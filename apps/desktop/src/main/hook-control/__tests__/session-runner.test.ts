@@ -7899,13 +7899,21 @@ describe('on-demand official project runner', () => {
     }));
   });
 
+  afterEach(async () => {
+    const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    vi.mocked(getSessionRowSnapshot).mockReset().mockResolvedValue(null);
+    vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValue(null);
+  });
+
   async function persistedQuery() {
-    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const { getSessionRowSnapshot, getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
     const workDir = 'D:/dialogue/2026-01-01/sess-new';
-    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+    const snapshot = {
       status: 'active', workingDir: workDir, workspaceKind: 'project', projectDir: 'D:/repo',
       title: null, userSendAt: null, providerId: null,
-    });
+    };
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce(snapshot);
+    vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce(snapshot);
     fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir });
   }
 
@@ -7980,5 +7988,189 @@ describe('on-demand official project runner', () => {
       .rejects.toThrow('not enough space');
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
     expect(projectAccess.activated).not.toHaveBeenCalled();
+  });
+
+  it('closes an idle ordinary live session on the old directory after prepare before binding the worktree', async () => {
+    const projectAccess = access();
+    const cleanup = vi.fn(async () => {});
+    const previous = dbAccount.current;
+    const run = vi.fn(async () => ({ changes: 1 }));
+    const set = vi.fn(() => ({ where: () => ({ run }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    const staleLive = {
+      ...makeFakeSession('sess-new'),
+      workDir: 'D:/dialogue/2026-01-01/sess-new',
+      imProjectQuery: undefined,
+    };
+    const events: string[] = [];
+    const closeSessionIfCurrent = vi.fn(async () => {
+      events.push('close');
+      return 'closed' as const;
+    });
+    (fakeMaker as unknown as { closeSessionIfCurrent?: typeof closeSessionIfCurrent }).closeSessionIfCurrent = closeSessionIfCurrent;
+    projectAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup });
+    h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+      fakeMaker.getSession.mockReturnValue(staleLive);
+      return () => {
+        events.push('release');
+      };
+    });
+    run.mockImplementationOnce(async () => {
+      events.push('bind');
+      return { changes: 1 };
+    });
+    try {
+      querySession(true);
+      await persistedQuery();
+      fakeMaker.createSession.mockImplementationOnce(async () => ({
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/repo/.cindy-worktrees/feature',
+      }));
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+      expect(result).toMatchObject({ status: 'ok' });
+      expect(closeSessionIfCurrent).toHaveBeenCalledWith(staleLive, 'runtime-refresh', { onlyIfIdle: true });
+      expect(events.slice(0, 2)).toEqual(['close', 'bind']);
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(fakeMaker.createSession).toHaveBeenLastCalledWith(expect.objectContaining({
+        id: 'sess-new',
+        workingDir: 'D:/repo/.cindy-worktrees/feature',
+        resumeSessionId: undefined,
+      }));
+    } finally {
+      delete (fakeMaker as unknown as { closeSessionIfCurrent?: unknown }).closeSessionIfCurrent;
+      fakeMaker.getSession.mockReturnValue(undefined);
+      dbAccount.current = previous;
+    }
+  });
+
+  it('cleans up prepared worktree and returns busy when a live session on the old directory cannot close', async () => {
+    const projectAccess = access();
+    const cleanup = vi.fn(async () => {});
+    const previous = dbAccount.current;
+    const run = vi.fn(async () => ({ changes: 1 }));
+    const set = vi.fn(() => ({ where: () => ({ run }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    const busyLive = {
+      ...makeFakeSession('sess-new'),
+      workDir: 'D:/dialogue/2026-01-01/sess-new',
+      imProjectQuery: undefined,
+    };
+    const closeSessionIfCurrent = vi.fn(async () => undefined as 'closed' | undefined);
+    (fakeMaker as unknown as { closeSessionIfCurrent?: typeof closeSessionIfCurrent }).closeSessionIfCurrent = closeSessionIfCurrent;
+    projectAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup });
+    h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+      fakeMaker.getSession.mockReturnValue(busyLive);
+      return () => {};
+    });
+    try {
+      querySession(true);
+      await persistedQuery();
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+      expect(result).toMatchObject({ status: 'error', errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH });
+      expect(closeSessionIfCurrent).toHaveBeenCalledWith(busyLive, 'runtime-refresh', { onlyIfIdle: true });
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(set).not.toHaveBeenCalled();
+      expect(projectAccess.activated).not.toHaveBeenCalled();
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (fakeMaker as unknown as { closeSessionIfCurrent?: unknown }).closeSessionIfCurrent;
+      fakeMaker.getSession.mockReturnValue(undefined);
+      dbAccount.current = previous;
+    }
+  });
+
+  it('refreshes switched route after reacquire and aborts without closing if workspace changed during prepare', async () => {
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const previous = dbAccount.current;
+    const run = vi.fn(async () => ({ changes: 1 }));
+    const set = vi.fn(() => ({ where: () => ({ run }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    const closeSessionIfCurrent = vi.fn(async () => 'closed' as 'closed' | undefined);
+    (fakeMaker as unknown as { closeSessionIfCurrent?: typeof closeSessionIfCurrent }).closeSessionIfCurrent = closeSessionIfCurrent;
+    try {
+      const projectAccess = access();
+      const cleanup = vi.fn(async () => {});
+      const switchedLive = {
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/dialogue/2026-01-01/sess-new',
+        agentKind: 'codex',
+        imProjectQuery: undefined,
+      };
+      projectAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup });
+      h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+        fakeMaker.getSession.mockReturnValue(switchedLive);
+        vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValueOnce({
+          status: 'active',
+          workingDir: 'D:/dialogue/2026-01-01/sess-new',
+          workspaceKind: 'project',
+          projectDir: 'D:/repo',
+          title: null,
+          userSendAt: null,
+          agentKind: 'codex',
+          model: 'gpt-5.4',
+          effort: 'xhigh',
+          fastMode: true,
+          providerId: 'openai',
+        });
+        return () => {};
+      });
+      closeSessionIfCurrent.mockResolvedValueOnce('closed');
+      querySession(true);
+      await persistedQuery();
+      fakeMaker.createSession.mockImplementationOnce(async () => ({
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/repo/.cindy-worktrees/feature',
+      }));
+      const okResult = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+      expect(okResult).toMatchObject({ status: 'ok' });
+      expect(closeSessionIfCurrent).toHaveBeenCalledWith(switchedLive, 'runtime-refresh', { onlyIfIdle: true });
+      expect(fakeMaker.createSession).toHaveBeenLastCalledWith(expect.objectContaining({
+        id: 'sess-new',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        effort: 'xhigh',
+        fastMode: true,
+        providerId: 'openai',
+        workingDir: 'D:/repo/.cindy-worktrees/feature',
+        resumeSessionId: undefined,
+      }));
+
+      fakeMaker.getSession.mockReturnValue(undefined);
+      closeSessionIfCurrent.mockClear();
+      set.mockClear();
+      const conflictAccess = access();
+      const conflictCleanup = vi.fn(async () => {});
+      const promotedLive = {
+        ...makeFakeSession('sess-new'),
+        workDir: 'D:/repo/.cindy-worktrees/other',
+        imProjectQuery: undefined,
+      };
+      conflictAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup: conflictCleanup });
+      h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+        fakeMaker.getSession.mockReturnValue(promotedLive);
+        vi.mocked(getSessionRowSnapshotStrict).mockReset().mockResolvedValueOnce({
+          status: 'active',
+          workingDir: 'D:/repo/.cindy-worktrees/other',
+          worktreePath: 'D:/repo/.cindy-worktrees/other',
+          workspaceKind: 'project',
+          projectDir: 'D:/repo',
+          title: null,
+          userSendAt: null,
+          providerId: null,
+        });
+        return () => {};
+      });
+      querySession(true);
+      await persistedQuery();
+      await expect(createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: conflictAccess.root, projectAccess: conflictAccess })))
+        .rejects.toThrow();
+      expect(closeSessionIfCurrent).not.toHaveBeenCalled();
+      expect(conflictCleanup).toHaveBeenCalledTimes(1);
+      expect(set).not.toHaveBeenCalled();
+    } finally {
+      delete (fakeMaker as unknown as { closeSessionIfCurrent?: unknown }).closeSessionIfCurrent;
+      fakeMaker.getSession.mockReturnValue(undefined);
+      dbAccount.current = previous;
+    }
   });
 });

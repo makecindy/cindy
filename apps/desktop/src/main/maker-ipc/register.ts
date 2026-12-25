@@ -589,7 +589,7 @@ import {
   type QuietTurnArchiveInput,
 } from '../../shared/agentInputQueue.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
-import { normalizeWorkingDirForProjectSettings } from '../../shared/workingDir.js';
+import { normalizeWorkingDirForProjectSettings, workingDirEquals } from '../../shared/workingDir.js';
 
 import { applyWithVerifiedModelWindow } from '../../shared/runtimeModelSwitchGate.js';
 import type { DesktopCommandContext } from '../commands/index.js';
@@ -12214,7 +12214,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     try {
       assertAccess?.();
       const wtMeta = worktreeStore.get(session.id);
-      if (wtMeta?.path) {
+      if (wtMeta?.path && workingDirEquals(wtMeta.path, session.workDir)) {
         const db = getDbClient().drizzle;
         await db
           .update(sessions)

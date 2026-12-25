@@ -36,6 +36,9 @@ import { getMaker, getMakerIfReady } from '../maker-host/index.js';
 import { invalidatePiEnvironment } from '../mcp-integrations/piEnvironment.desktop.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { WorktreeManager } from '../worktree/index.js';
+import { workingDirEquals } from '../../shared/workingDir.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { handoffSourceResolvers } from '../maker-ipc/handoffSourceResolvers.js';
 import { prepareHandoffWorktree } from '../maker-ipc/handoffWorktree.js';
 import {
@@ -736,6 +739,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
                   ...(options.onProgress ? { onProgress: options.onProgress } : {}),
                 }
               : undefined;
+          const owner = getCurrentDbClientSnapshot();
           const prep = await prepareHandoffWorktree(
             {
               getForSession: WorktreeManager.getForSession,
@@ -753,11 +757,33 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
             prepOptions,
           );
           if (!prep.ok) return { ok: false, message: prep.message };
+          const assertOwnerCurrent = () => {
+            if (owner && getCurrentDbClientSnapshot() !== owner) {
+              throw new Error('Project account changed');
+            }
+          };
           return {
             ok: true,
             sessionId: prep.sessionId,
             path: prep.meta.path,
-            cleanup: () => WorktreeManager.removeWorktreeForSession(prep.sessionId),
+            cleanup: async () => {
+              await WorktreeManager.discardPrecreatedWorktree(prep.sessionId, prep.meta.path, {
+                assertWriteAllowed: assertOwnerCurrent,
+                canRemove: async () => {
+                  assertOwnerCurrent();
+                  const current = await getSessionRowSnapshotStrict(prep.sessionId);
+                  assertOwnerCurrent();
+                  const isInsidePrepared = (dir: string | null | undefined): boolean => {
+                    if (!dir) return false;
+                    if (workingDirEquals(dir, prep.meta.path)) return true;
+                    const rel = path.relative(path.resolve(prep.meta.path), path.resolve(dir));
+                    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+                  };
+                  return ![current?.worktreePath, current?.workingDir, getMakerIfReady()?.getSession(prep.sessionId)?.workDir]
+                    .some(isInsidePrepared);
+                },
+              });
+            },
           };
         } catch (err) {
           return { ok: false, message: err instanceof Error ? err.message : String(err) };
