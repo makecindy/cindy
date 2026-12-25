@@ -330,6 +330,7 @@ const PI_APPROVAL_SURFACE_ABSENT_REASONS: ReadonlySet<string> = new Set([
   'no_listener_attached',
   'no_interaction_route',
   'interaction_route_released',
+  'hidden_session_interaction_unavailable',
 ]);
 
 function isPiApprovalSurfaceAbsentReason(reason: unknown): boolean {

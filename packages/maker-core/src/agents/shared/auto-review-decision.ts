@@ -150,6 +150,7 @@ export const SYSTEM_PERMISSION_DENIAL_REASONS: ReadonlySet<string> = new Set([
   'session_running_race',
   'turn_not_dispatched',
   'unattended_permission_blocked',
+  'hidden_session_interaction_unavailable',
 ]);
 
 export const SYSTEM_PERMISSION_DENIAL_PREFIXES: readonly string[] = Object.freeze([
@@ -178,6 +179,8 @@ export const PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE = 'No one confirmed it bef
 
 export const PERMISSION_UNATTENDED_BLOCKED_GUIDANCE = 'This scheduled run is unattended and an earlier permission confirmation timed out or had no approval channel; the user did not reject it. Do not retry interactive permission calls in this run. Use a non-interactive path or stop and report which permission is needed.';
 
+export const PERMISSION_HIDDEN_SESSION_INTERACTION_GUIDANCE = 'This task is running in the background without an interactive approval surface; the user did not reject it. Do not retry interactive permission calls. Use a non-interactive path or report which permission is needed.';
+
 const USER_DENIAL_PLACEHOLDER_REASONS: ReadonlySet<string> = new Set([
   'user denied',
   'user_denied',
@@ -198,6 +201,9 @@ export function formatPermissionDenial(source: 'auto' | 'user' | 'system', reaso
   if (source === 'user' && isUserDenialPlaceholderReason(trimmed)) return `${label}.`;
   if (source === 'system' && trimmed === 'unattended_permission_blocked') {
     return `${label} (${trimmed}). ${PERMISSION_UNATTENDED_BLOCKED_GUIDANCE}`;
+  }
+  if (source === 'system' && trimmed === 'hidden_session_interaction_unavailable') {
+    return `${label} (${trimmed}). ${PERMISSION_HIDDEN_SESSION_INTERACTION_GUIDANCE}`;
   }
   if (source === 'system' && isPermissionConfirmationTimeoutReason(trimmed)) {
     return `${label} (${trimmed!.slice(0, 240)}). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`;

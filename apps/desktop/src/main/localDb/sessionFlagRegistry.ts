@@ -18,6 +18,25 @@ let touchedWorkersDuringLoad = new Set<string>();
 const RETRY_AFTER_FAILURE_MS = 30_000;
 let failedAt = 0;
 
+type SessionHiddenListener = (sessionId: string, hidden: boolean) => void;
+const hiddenListeners = new Set<SessionHiddenListener>();
+
+export function onSessionHiddenChange(listener: SessionHiddenListener): () => void {
+  hiddenListeners.add(listener);
+  return () => {
+    hiddenListeners.delete(listener);
+  };
+}
+
+function notifySessionHiddenListeners(sessionId: string, hidden: boolean): void {
+  for (const listener of [...hiddenListeners]) {
+    try {
+      listener(sessionId, hidden);
+    } catch {
+    }
+  }
+}
+
 function currentClient(): DbClient | null {
   try {
     return currentDb.getCurrentDbClientSnapshot?.()?.client ?? null;
@@ -66,17 +85,22 @@ export function ensureSessionFlagRegistryLoaded(): Promise<void> {
           isNotNull(sessions.orcaRemoteLead),
         ));
       if (owner !== client) return;
+      const newlyHidden: string[] = [];
       for (const row of rows) {
         if (!touchedWorkersDuringLoad.has(row.id) && (row.orcaRole === 'worker' || row.orcaRemoteLead)) {
           orcaWorkerIds.add(row.id);
         }
-        if (!touchedHiddenDuringLoad.has(row.id) && row.hiddenAt != null) hiddenIds.add(row.id);
+        if (!touchedHiddenDuringLoad.has(row.id) && row.hiddenAt != null) {
+          if (!hiddenIds.has(row.id)) newlyHidden.push(row.id);
+          hiddenIds.add(row.id);
+        }
         if (!touchedMutedDuringLoad.has(row.id) && row.notificationsMuted) mutedIds.add(row.id);
       }
       loaded = true;
       touchedHiddenDuringLoad = new Set<string>();
       touchedMutedDuringLoad = new Set<string>();
       touchedWorkersDuringLoad = new Set<string>();
+      for (const sessionId of newlyHidden) notifySessionHiddenListeners(sessionId, true);
     } catch (error) {
       if (owner === client) failedAt = Date.now();
       log.warn('load session flags failed', {
@@ -124,9 +148,11 @@ export function noteSessionHidden(sessionId: string, hidden: boolean, client = c
   if (!client || client !== currentClient()) return;
   adopt(client);
   if (!loaded) touchedHiddenDuringLoad.add(sessionId);
+  const changed = hidden ? !hiddenIds.has(sessionId) : hiddenIds.has(sessionId);
   if (hidden) hiddenIds.add(sessionId);
   else hiddenIds.delete(sessionId);
   if (!loaded) void ensureSessionFlagRegistryLoaded();
+  if (changed) notifySessionHiddenListeners(sessionId, hidden);
 }
 
 export function noteSessionNotificationsMuted(

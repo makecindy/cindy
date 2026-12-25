@@ -5,6 +5,7 @@ import { GHOST_INSTALL_CONSENT_TOOL_NAME } from '../../../shared/ghostInstallCon
 import { FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON } from '../../cindy-brain/ghostInstallAutoConsent';
 
 import {
+  HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON,
   beginInteractionRoute,
   allowHostPagePermission,
   getActiveInteractionRoute,
@@ -14,6 +15,15 @@ import {
   noteInteractionRouteSteer,
   type InteractionHandler,
 } from '../interactionRouter';
+import {
+  noteSessionHidden,
+  resetSessionFlagRegistryForTesting,
+} from '../../localDb/sessionFlagRegistry';
+import {
+  clearCurrentDbClient,
+  setCurrentDbClient,
+} from '../../localDb/client/current';
+import type { DbClient } from '../../localDb/client/DbClient';
 import {
   beginUnattendedTurn,
   takeUnattendedPermissionBlocks,
@@ -746,4 +756,211 @@ it('cancels only eligible Forge recheck permission requests with allow dismissal
       decision: { kind: 'permission', behavior: 'deny', reason: 'session_aborted' },
     },
   ]);
+});
+
+describe('hidden background session interactions', () => {
+  function attachFlagDb(): DbClient {
+    const client = {
+      drizzle: {
+        select: () => ({
+          from: () => ({
+            where: async () => [],
+          }),
+        }),
+      },
+    } as unknown as DbClient;
+    setCurrentDbClient(client, 'test-owner');
+    return client;
+  }
+
+  it('fast-denies permission, ask_user_question, and plan_review while hidden and resumes after reveal', async () => {
+    const client = attachFlagDb();
+    try {
+      const host = makeSession();
+      const desktop = vi.fn<InteractionHandler>(async (request) => {
+        if (request.kind === 'ask_user_question') {
+          return { kind: 'ask_user_question', answers: { 'Which?': 'A' } };
+        }
+        if (request.kind === 'plan_review') {
+          return { kind: 'plan_review', behavior: 'allow' };
+        }
+        return { kind: 'permission', behavior: 'allow' };
+      });
+      installDesktopInteractionHandler(host.session, desktop);
+      noteSessionHidden(host.session.id, true, client);
+
+      await expect(host.dispatch(permission('hidden-perm'))).resolves.toEqual({
+        kind: 'permission',
+        behavior: 'deny',
+        reason: HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON,
+      });
+      await expect(host.dispatch(ask('hidden-ask-blocking'))).resolves.toEqual({
+        kind: 'ask_user_question',
+        answers: {},
+        dismissed: true,
+      });
+      await expect(host.dispatch({
+        kind: 'ask_user_question',
+        requestId: 'hidden-ask-async',
+        delivery: 'async',
+        questions: [{ question: 'Async?' }],
+      })).resolves.toEqual({
+        kind: 'ask_user_question',
+        answers: {},
+        dismissed: true,
+      });
+      await expect(host.dispatch({
+        kind: 'plan_review',
+        requestId: 'hidden-plan',
+        plan: 'Ship it',
+      })).resolves.toEqual({
+        kind: 'plan_review',
+        behavior: 'deny',
+        reason: HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON,
+        dismissed: true,
+      });
+      expect(desktop).not.toHaveBeenCalled();
+
+      noteSessionHidden(host.session.id, false, client);
+
+      await expect(host.dispatch(permission('revealed-perm'))).resolves.toEqual({
+        kind: 'permission',
+        behavior: 'allow',
+      });
+      await expect(host.dispatch(ask('revealed-ask'))).resolves.toEqual({
+        kind: 'ask_user_question',
+        answers: { 'Which?': 'A' },
+      });
+      await expect(host.dispatch({
+        kind: 'plan_review',
+        requestId: 'revealed-plan',
+        plan: 'Ship it',
+      })).resolves.toEqual({
+        kind: 'plan_review',
+        behavior: 'allow',
+      });
+      expect(desktop).toHaveBeenCalledTimes(3);
+    } finally {
+      resetSessionFlagRegistryForTesting();
+      clearCurrentDbClient(client);
+    }
+  });
+
+  it('keeps active channel-card and headless routes working for hidden sessions without invoking desktop UI', async () => {
+    const client = attachFlagDb();
+    try {
+      const host = makeSession();
+      const desktop = vi.fn<InteractionHandler>(async () => ({ kind: 'permission', behavior: 'deny', reason: 'desktop' }));
+      const channel = vi.fn<InteractionHandler>(async () => ({ kind: 'permission', behavior: 'allow' }));
+      installDesktopInteractionHandler(host.session, desktop);
+      noteSessionHidden(host.session.id, true, client);
+
+      const channelLease = beginInteractionRoute(host.session, {
+        route: {
+          sessionId: host.session.id,
+          turnId: 'im-turn',
+          origin: { kind: 'im', channel: 'feishu' },
+          interactionSurface: 'channel-card',
+        },
+        handle: channel,
+      });
+      try {
+        await expect(host.dispatch(permission('hidden-channel-perm'))).resolves.toEqual({
+          kind: 'permission',
+          behavior: 'allow',
+        });
+        expect(channel).toHaveBeenCalledOnce();
+        expect(desktop).not.toHaveBeenCalled();
+      } finally {
+        channelLease.release();
+      }
+
+      const headless = vi.fn<InteractionHandler>(async () => ({
+        kind: 'permission',
+        behavior: 'deny',
+        reason: 'headless_interaction_unavailable',
+      }));
+      const headlessLease = beginInteractionRoute(host.session, {
+        route: {
+          sessionId: host.session.id,
+          turnId: 'headless-turn',
+          origin: { kind: 'hook', source: 'feishu' },
+          interactionSurface: 'headless',
+        },
+        handle: headless,
+      });
+      try {
+        await expect(host.dispatch(permission('hidden-headless-perm'))).resolves.toEqual({
+          kind: 'permission',
+          behavior: 'deny',
+          reason: 'headless_interaction_unavailable',
+        });
+        expect(headless).toHaveBeenCalledOnce();
+        expect(desktop).not.toHaveBeenCalled();
+      } finally {
+        headlessLease.release();
+      }
+    } finally {
+      resetSessionFlagRegistryForTesting();
+      clearCurrentDbClient(client);
+    }
+  });
+
+  it('cancels dangling desktop-only pending interactions immediately when a session becomes hidden', async () => {
+    const client = attachFlagDb();
+    try {
+      const host = makeSession();
+      const cancelled: Array<{ id: string; decision: InteractionDecision }> = [];
+      installDesktopInteractionHandler(
+        host.session,
+        () => new Promise<InteractionDecision>(() => {}),
+        (id, decision) => cancelled.push({ id, decision }),
+      );
+
+      const pendingPerm = host.dispatch(permission('dangling-perm'));
+      const pendingAsk = host.dispatch(ask('dangling-ask'));
+      const pendingPlan = host.dispatch({ kind: 'plan_review', requestId: 'dangling-plan', plan: 'Plan' });
+
+      noteSessionHidden(host.session.id, true, client);
+
+      await expect(pendingPerm).resolves.toEqual({
+        kind: 'permission',
+        behavior: 'deny',
+        reason: HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON,
+      });
+      await expect(pendingAsk).resolves.toEqual({
+        kind: 'ask_user_question',
+        answers: {},
+        dismissed: true,
+      });
+      await expect(pendingPlan).resolves.toEqual({
+        kind: 'plan_review',
+        behavior: 'deny',
+        reason: HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON,
+        dismissed: true,
+      });
+      expect(cancelled).toEqual([
+        {
+          id: 'dangling-perm',
+          decision: { kind: 'permission', behavior: 'deny', reason: HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON },
+        },
+        {
+          id: 'dangling-ask',
+          decision: { kind: 'ask_user_question', answers: {}, dismissed: true },
+        },
+        {
+          id: 'dangling-plan',
+          decision: {
+            kind: 'plan_review',
+            behavior: 'deny',
+            reason: HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON,
+            dismissed: true,
+          },
+        },
+      ]);
+    } finally {
+      resetSessionFlagRegistryForTesting();
+      clearCurrentDbClient(client);
+    }
+  });
 });

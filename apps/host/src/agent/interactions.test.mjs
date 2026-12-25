@@ -12,7 +12,9 @@ import { createTurnExecutor } from './turn-executor.mjs';
 import { redactToolInputForUntrustedBoundary } from '../../../desktop/src/main/toolInputRedaction.ts';
 import { beginUnattendedTurn } from '../../../desktop/src/main/mcp-integrations/unattendedTurn.ts';
 import { defaultDecisionForPending } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
-import { beginInteractionRoute } from '../../../desktop/src/main/maker-ipc/interactionRouter.ts';
+import { beginInteractionRoute, HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON } from '../../../desktop/src/main/maker-ipc/interactionRouter.ts';
+import { noteSessionHidden, resetSessionFlagRegistryForTesting } from '../../../desktop/src/main/localDb/sessionFlagRegistry.ts';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 
 function createSession(id = 'task') {
   const session = {
@@ -473,4 +475,61 @@ test('Host boundary denials after a card differ from user and unlisted denials',
   assert.deepEqual(await changed, { kind: 'permission', behavior: 'deny', reason: 'owner_changed' });
 
   for (const reason of ['session_replaced', 'owner_changed']) assert.equal(isSystemPermissionDenialReason(reason), true);
+});
+
+test('hidden background sessions fast-deny interactions without publishing cards and dismiss pending ones when hidden', async t => {
+  const client = {
+    drizzle: {
+      select: () => ({
+        from: () => ({
+          where: async () => [],
+        }),
+      }),
+    },
+  };
+  setCurrentDbClient(client, 'host-owner');
+  const events = [];
+  const broker = createInteractionBroker({ hub: { publish: event => events.push(event) } });
+  t.after(() => {
+    broker.dispose();
+    resetSessionFlagRegistryForTesting();
+    clearCurrentDbClient(client);
+  });
+
+  const session = createSession('hidden-bg');
+  broker.attach(session, session.id);
+  noteSessionHidden(session.id, true, client);
+
+  const perm = await session.listener({ requestId: 'h-perm', kind: 'permission', toolName: 'Read' });
+  const askDecision = await session.listener({ requestId: 'h-ask', kind: 'ask_user_question', questions: [] });
+  const planDecision = await session.listener({ requestId: 'h-plan', kind: 'plan_review', plan: 'Plan' });
+
+  assert.deepEqual(perm, {
+    kind: 'permission',
+    behavior: 'deny',
+    reason: HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON,
+  });
+  assert.equal(isSystemPermissionDenialReason(perm.reason), true);
+  assert.deepEqual(askDecision, { kind: 'ask_user_question', answers: {}, dismissed: true });
+  assert.deepEqual(planDecision, {
+    kind: 'plan_review',
+    behavior: 'deny',
+    reason: HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON,
+    dismissed: true,
+  });
+  assert.deepEqual(broker.pending(session.id), []);
+  assert.deepEqual(events.filter(event => event.type === 'interaction_request'), []);
+
+  noteSessionHidden(session.id, false, client);
+  const pending = session.listener({ requestId: 'dangling-perm', kind: 'permission', toolName: 'Shell' });
+  assert.equal(broker.pending(session.id).length, 1);
+
+  noteSessionHidden(session.id, true, client);
+  assert.deepEqual(await pending, {
+    kind: 'permission',
+    behavior: 'deny',
+    reason: HIDDEN_SESSION_INTERACTION_UNAVAILABLE_REASON,
+  });
+  assert.deepEqual(broker.pending(session.id), []);
+  assert.equal(events.at(-1).type, 'interaction_dismissed');
 });

@@ -35,6 +35,7 @@ import {
   sameAutoReviewAuthority,
   formatPermissionDenial,
   PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
+  PERMISSION_HIDDEN_SESSION_INTERACTION_GUIDANCE,
   PERMISSION_UNATTENDED_BLOCKED_GUIDANCE,
   toolAutoReviewAction,
   type AutoReviewDecision,
@@ -1059,6 +1060,13 @@ describe('Host-stamped references the current message points at', () => {
     expect(isSystemPermissionDenialReason('unattended_permission_blocked')).toBe(true);
     const formatted = formatPermissionDenial('system', 'unattended_permission_blocked');
     expect(formatted).toContain(PERMISSION_UNATTENDED_BLOCKED_GUIDANCE);
+    expect(formatted).not.toContain(PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE);
+  });
+
+  it('treats hidden_session_interaction_unavailable as a system denial reason with background guidance', () => {
+    expect(isSystemPermissionDenialReason('hidden_session_interaction_unavailable')).toBe(true);
+    const formatted = formatPermissionDenial('system', 'hidden_session_interaction_unavailable');
+    expect(formatted).toContain(PERMISSION_HIDDEN_SESSION_INTERACTION_GUIDANCE);
     expect(formatted).not.toContain(PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE);
   });
 });
