@@ -525,6 +525,91 @@ describe('collectMenubarInputs', () => {
     if (mismatchedLive) expect(shown).not.toContain(mismatchedLive);
   });
 
+  it('keeps a renamed remote Antigravity engine name across panel sources and mobile widget snapshots', async () => {
+    const peer = {
+      deviceId: 'oregon', name: 'Oregon Desktop', platform: 'linux', online: true,
+      remoteControlEnabled: true, isSelf: false, controlEnabled: true, appVersion: '9.0.0',
+    };
+    const account = (id: string, identity: string) => ({
+      id, identity, plan: 'Pro', paused: false, running: 0, status: 'ready' as const, limit: 1, weight: 1, directory: '',
+      usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Gemini · Weekly', remainingPercent: 100, resetsAt: NOW + 86_400_000 }] } },
+    });
+    const readRemoteView = async (engineName: string, accounts: ReturnType<typeof account>[], privacy = false) => {
+      const engine = {
+        key: '_root__cindy-antigravity-acp:agy',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        ghostId: 'cindy-antigravity-acp',
+        harnessId: 'agy',
+        harnessBrand: 'antigravity' as const,
+        name: engineName,
+        reportsUsage: true as const,
+        availability: { state: 'available' as const },
+        models: [],
+        permissionModes: [],
+        defaultPermissionMode: 'ask' as const,
+        accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
+        remoteUse: { supported: true, enabled: true },
+      };
+      const remote = await readRemoteSubscriptions({
+        nowMs: NOW,
+        listDevices: async () => ({ devices: [peer] as never }),
+        invoke: async (_deviceId, channel) => {
+          if (channel === 'maker:provider:list') return { ok: true, result: { providers: [] } };
+          if (channel === 'maker:list-plugin-engines') return { ok: true, result: [engine] };
+          return { ok: true, result: { providerId: engine.providerId, configured: true, strategy: 'rotate', accounts } };
+        },
+      });
+      const raw = (key: string) => rawMainString(key, 'en');
+      const collected = await collectMenubarInputs(deps({
+        listProviders: async () => [],
+        listPluginEngines: async () => [],
+        readRemoteSubscriptions: async () => remote.sources,
+      }));
+      const view = buildMenubarView({
+        ...collected,
+        nowMs: NOW, locale: 'en', moneySymbol: '$',
+        settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy },
+        harnessLogos: MENUBAR_HARNESS_LOGOS,
+        uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+        t: createMenubarTranslate('en', raw),
+      });
+      return { remote, view, widget: buildUsageWidgetSnapshot(view, NOW, raw) };
+    };
+
+    const renamed = await readRemoteView('Gemini Oregon', [account('default', 'prickywy@example.test')]);
+    expect(renamed.remote.sources[0]).toMatchObject({ label: 'Gemini Oregon', providerName: 'Gemini Oregon' });
+    expect(renamed.view.sources.map(source => source.name)).toEqual(['Gemini Oregon · Oregon Desktop']);
+    expect(renamed.widget?.sources.map(source => source.name)).toEqual(['Gemini Oregon · Oregon Desktop']);
+
+    for (const defaultName of ['Google Gemini', 'Antigravity']) {
+      const unrenamed = await readRemoteView(defaultName, [account('default', 'prickywy@example.test')]);
+      expect(unrenamed.remote.sources[0]?.label).toBeUndefined();
+      expect(unrenamed.view.sources.map(source => source.name)).toEqual(['prickywy · Oregon Desktop']);
+      expect(unrenamed.widget?.sources.map(source => source.name)).toEqual(['prickywy · Oregon Desktop']);
+    }
+
+    const multi = await readRemoteView('Gemini Oregon', [
+      account('alpha', 'alice@example.test'),
+      account('bravo', 'bob@example.test'),
+    ]);
+    expect(multi.view.sources.map(source => source.name).sort()).toEqual([
+      'alice · Oregon Desktop',
+      'bob · Oregon Desktop',
+    ]);
+    expect(multi.widget?.sources.map(source => source.name).sort()).toEqual([
+      'alice · Oregon Desktop',
+      'bob · Oregon Desktop',
+    ]);
+
+    const masked = await readRemoteView('work@example.test', [account('default', 'ada@example.test')], true);
+    const serialized = JSON.stringify({ view: masked.view, widget: masked.widget });
+    expect(masked.remote.sources[0]?.brand).toBe('Google Gemini');
+    expect(masked.view.sources.map(source => source.name)).toEqual(['w•••k@example.test · Oregon Desktop']);
+    expect(masked.widget?.sources.map(source => source.name)).toEqual(['w•••k@example.test · Oregon Desktop']);
+    expect(serialized).not.toContain('work@example.test');
+    expect(serialized).not.toContain('ada@example.test');
+  });
+
   it.each([
     { label: 'a missing 5-hour reset', reading: ready(), value: '65', fills: [0.8, 0.65], resets: ['Weekly resets'], plan: '' },
     {
@@ -1973,6 +2058,31 @@ it('splits daily value and tokens by the five busiest models and sums the rest',
   expect(series.models.map((m) => m.name)).toEqual(['m1', 'm2', 'm3', 'm4', 'm5']);
   expect(series.daily).toEqual([[0, 0, 0, 0, 0, 4], [60, 50, 40, 30, 20, 10]]);
   expect(series.tokens[1]).toEqual([60_000, 50_000, 40_000, 30_000, 20_000, 10_000]);
+});
+
+it('ranks a model across plugin providers once and sends only the period totals hidden by the widget', () => {
+  const days = dayKeysEndingAt('2026-10-11', 31);
+  const row = (model: string, tokens: number, providerId = 'first', day = days[30]) => ({
+    day, model, tokens, providerId, agentKind: 'acp', money: { amount: 0 },
+  });
+  const payload = { modelDaily: [
+    row('shared', 35), row('shared', 30, 'second'), row('shared', 10, 'second', days[1]),
+    row('a', 70), row('b', 60), row('c', 50), row('d', 40), row('e', 22), row('f', 10),
+    row('e', 5, 'second', days[1]), row('f', 100, 'first', days[0]),
+  ] } as unknown as UsageHistoryPayload;
+  const scope = usageScope(payload, days, []);
+  const raw = (key: string) => rawMainString(key, 'en');
+  const view = buildMenubarView({
+    sources: [], tasks: [], updatedAtMs: NOW, usage: { days, scopes: { all: scope, local: scope } },
+    nowMs: NOW, locale: 'en', moneySymbol: '$', settings: DEFAULT_MENUBAR_SETTINGS,
+    harnessLogos: MENUBAR_HARNESS_LOGOS, uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+    t: createMenubarTranslate('en', raw),
+  });
+  const widget = buildUsageWidgetSnapshot(view, NOW, raw, scope.modelSeries)!.usage;
+  expect(widget.models?.map(model => model.name)).toEqual(['shared', 'a', 'b', 'c', 'd']);
+  expect(widget.daily.at(-1)?.modelTokens).toEqual([65, 70, 60, 50, 40, 22 + 10]);
+  expect(widget.otherModelTokens).toEqual([{ name: 'e', tokens: 27 }, { name: 'f', tokens: 10 }]);
+  expect(buildUsageWidgetSnapshot(view, NOW, raw, scope.modelSeries, 'desktop')!.usage.otherModelTokens).toBeUndefined();
 });
 
 it('labels usage with catalog display names and folds route variants together', () => {

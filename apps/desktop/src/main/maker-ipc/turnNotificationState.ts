@@ -4,6 +4,7 @@ import type { MessageSourceSendToSessionHint } from '@cindy/maker-shared/message
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { isSilencedSchedulerTurn } from '../scheduler-host/silent-output.js';
+import type { QuietArchiveAttempt } from '../scheduler-host/quietRunArchiveCore.js';
 
 export type TurnNotificationMode = 'notify' | 'silent';
 
@@ -37,6 +38,7 @@ export interface QuietTurnArchivePolicy {
   startedAtMs: number;
   createdForSilentDispatch: boolean;
   priorArchivedAt?: number | null;
+  userActionsUnchanged?: () => boolean;
 }
 
 export interface TurnNotificationRecord {
@@ -49,6 +51,7 @@ export interface TurnNotificationRecord {
   clientId?: string;
   turnGeneration?: number | null;
   quietArchive?: QuietTurnArchivePolicy;
+  canDeferQuietArchive?: boolean;
 }
 
 export interface BeginTurnNotificationInput {
@@ -59,6 +62,10 @@ export interface BeginTurnNotificationInput {
   turnGeneration?: number | null;
   quietArchive?: QuietTurnArchivePolicy;
   preserveExistingForAutoResume?: boolean;
+  queuedInput?: Pick<
+    AgentInputQueuedMessage,
+    'origin' | 'autoResume' | 'sourcePlugin' | 'botTaskCoordination' | 'autoReviewUserText' | 'orcaReportDelivery'
+  >;
 }
 
 export interface SettledTurnNotification {
@@ -66,7 +73,12 @@ export interface SettledTurnNotification {
   presetSilent: boolean;
   turnToken?: string;
   quietArchive?: QuietTurnArchivePolicy;
+  quietArchiveAttempt?: QuietArchiveAttempt;
 }
+
+type QuietArchiveContinuation =
+  | { kind: 'scheduler'; clientId: string; policy: QuietTurnArchivePolicy }
+  | { kind: 'collaboration'; confirmed: boolean; policy: QuietTurnArchivePolicy };
 
 export type TurnNotificationChangeEvent =
   | { type: 'silenced'; sessionId: string; turnToken: string }
@@ -85,15 +97,25 @@ export interface TurnNotificationRegistry {
   getInflightSilentToken(sessionId: string): string | null;
   hasQuietArchivePending(sessionId: string): boolean;
   settleTurn(sessionId: string, outcome: 'done' | 'error' | 'aborted', generation?: number): SettledTurnNotification;
-  clearSession(sessionId: string): void;
+  cancelDeferredQuietArchive(sessionId: string): void;
+  clearSession(sessionId: string, options?: { preserveDeferredQuietArchive?: boolean }): void;
   clearAll(): void;
   subscribe(listener: (event: TurnNotificationChangeEvent) => void): () => void;
 }
 
 export interface TurnNotificationRegistryOptions {
-  pendingQueue?: (sessionId: string) => readonly Pick<AgentInputQueuedMessage, 'clientId' | 'silent' | 'origin'>[];
+  pendingQueue?: (sessionId: string) => readonly Pick<AgentInputQueuedMessage, 'clientId' | 'silent' | 'origin' | 'orcaReportDelivery'>[];
   createToken?: () => string;
   isProjectKeyMuted?: (projectKey: string) => boolean;
+}
+
+function isTrustedOrcaWorkerReport(
+  item: Pick<AgentInputQueuedMessage, 'origin' | 'orcaReportDelivery'>,
+): boolean {
+  const senderSessionId = item.origin?.kind === 'orca' ? item.origin.senderSessionId : undefined;
+  const workerId = item.orcaReportDelivery?.workerId;
+  return typeof senderSessionId === 'string' && senderSessionId.length > 0
+    && typeof workerId === 'string' && workerId.length > 0;
 }
 
 export function createTurnNotificationRegistry(
@@ -106,7 +128,7 @@ export function createTurnNotificationRegistry(
   const isProjectKeyMuted =
     typeof optionsOrCreateToken === 'object' ? optionsOrCreateToken?.isProjectKeyMuted : undefined;
   const pendingQueue = typeof optionsOrCreateToken === 'object' ? optionsOrCreateToken.pendingQueue : undefined;
-  const continuations = new Map<string, { clientId: string; policy: QuietTurnArchivePolicy }>();
+  const continuations = new Map<string, QuietArchiveContinuation>();
   const records = new Map<string, TurnNotificationRecord>();
   const listeners = new Set<(event: TurnNotificationChangeEvent) => void>();
 
@@ -140,8 +162,25 @@ export function createTurnNotificationRegistry(
       }
       const next = continuations.get(sessionId);
       continuations.delete(sessionId);
-      const quietArchive = input.quietArchive ?? (input.mode === 'silent' && input.presetSilent &&
-        next && next.clientId === input.clientId ? next.policy : undefined);
+      const { queuedInput } = input;
+      const origin = queuedInput?.origin;
+      const request = queuedInput?.autoReviewUserText;
+      const presetSilent = input.mode === 'silent' && input.presetSilent;
+      const ordinaryHandoff = presetSilent && origin?.kind === 'session' &&
+        !origin.pluginReply && !origin.groupRequest && !origin.groupThread &&
+        !queuedInput?.sourcePlugin && !queuedInput?.botTaskCoordination &&
+        !queuedInput?.autoResume && (request === undefined || (typeof request === 'object' && request?.kind === 'agent-request'));
+      const workerReport = origin?.kind === 'orca' && queuedInput?.orcaReportDelivery !== undefined;
+      let quietArchive = input.quietArchive;
+      if (!quietArchive && next?.kind === 'collaboration' && next.confirmed && (ordinaryHandoff || workerReport)) {
+        continuations.set(sessionId, { ...next });
+        if (ordinaryHandoff) quietArchive = next.policy;
+      } else if (!quietArchive && next?.kind === 'scheduler' && presetSilent && next.clientId === input.clientId) {
+        quietArchive = next.policy;
+      }
+      const canDeferQuietArchive = ordinaryHandoff && quietArchive?.createdForSilentDispatch &&
+        quietArchive.priorArchivedAt == null;
+      if (quietArchive?.userActionsUnchanged && !canDeferQuietArchive) quietArchive = undefined;
       const wasSilent = existing ? resolveMode(existing) === 'silent' : false;
       const projectKey = input.projectKey !== undefined ? input.projectKey : existing?.projectKey;
       const record: TurnNotificationRecord = {
@@ -154,6 +193,7 @@ export function createTurnNotificationRegistry(
         ...(input.clientId !== undefined ? { clientId: input.clientId } : {}),
         ...(input.turnGeneration !== undefined ? { turnGeneration: input.turnGeneration } : {}),
         ...(quietArchive ? { quietArchive: { ...quietArchive } } : {}),
+        ...(canDeferQuietArchive ? { canDeferQuietArchive: true } : {}),
       };
       records.set(sessionId, record);
       const nowSilent = resolveMode(record) === 'silent';
@@ -286,13 +326,34 @@ export function createTurnNotificationRegistry(
       }
       records.delete(sessionId);
       const silenced = outcome === 'done' && resolveMode(record) === 'silent';
+      if (outcome !== 'done') continuations.delete(sessionId);
+      const next = continuations.get(sessionId);
+      const confirmed = next?.kind === 'collaboration' && next.confirmed;
       let quietArchive = silenced ? record.quietArchive : undefined;
       const queue = quietArchive && pendingQueue?.(sessionId);
       if (quietArchive && queue?.length) {
-        if (queue.every(item => item.silent && isIndependentSchedulerOrigin(item.origin))) {
-          continuations.set(sessionId, { clientId: queue[0].clientId, policy: quietArchive });
+        if (!confirmed && !quietArchive.userActionsUnchanged && queue.every(item => item.silent && isIndependentSchedulerOrigin(item.origin))) {
+          continuations.set(sessionId, { kind: 'scheduler', clientId: queue[0].clientId, policy: quietArchive });
+        } else if (!confirmed && record.canDeferQuietArchive && queue.every(isTrustedOrcaWorkerReport)) {
+          continuations.set(sessionId, { kind: 'collaboration', confirmed: true, policy: quietArchive });
         }
         quietArchive = undefined;
+      }
+      let quietArchiveAttempt: QuietArchiveAttempt | undefined;
+      if (quietArchive && record.canDeferQuietArchive) {
+        const candidate = { kind: 'collaboration' as const, confirmed, policy: quietArchive };
+        continuations.set(sessionId, candidate);
+        const isCurrent = () => continuations.get(sessionId) === candidate;
+        quietArchiveAttempt = {
+          afterCollaboration: confirmed,
+          ...(quietArchive.userActionsUnchanged ? { userActionsUnchanged: quietArchive.userActionsUnchanged } : {}),
+          isCurrent,
+          finish(result) {
+            if (!isCurrent()) return;
+            if (result === 'collaboration') candidate.confirmed = true;
+            else if (result === 'archived' || !candidate.confirmed) continuations.delete(sessionId);
+          },
+        };
       }
       emit({ type: 'settled', sessionId, turnToken: record.turnToken, silenced });
       return {
@@ -300,11 +361,23 @@ export function createTurnNotificationRegistry(
         presetSilent: record.presetSilent,
         turnToken: record.turnToken,
         ...(quietArchive ? { quietArchive } : {}),
+        ...(quietArchiveAttempt ? { quietArchiveAttempt } : {}),
       };
     },
 
-    clearSession(sessionId) {
-      continuations.delete(sessionId);
+    cancelDeferredQuietArchive(sessionId) {
+      if (continuations.get(sessionId)?.kind === 'collaboration') continuations.delete(sessionId);
+      const record = records.get(sessionId);
+      if (record?.canDeferQuietArchive) record.quietArchive = undefined;
+    },
+
+    clearSession(sessionId, options) {
+      const next = continuations.get(sessionId);
+      if (options?.preserveDeferredQuietArchive && next?.kind === 'collaboration' && next.confirmed) {
+        continuations.set(sessionId, { ...next });
+      } else {
+        continuations.delete(sessionId);
+      }
       const record = records.get(sessionId);
       if (!record) return;
       records.delete(sessionId);

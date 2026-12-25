@@ -26,3 +26,23 @@ export function createAnalyticsSettingsWriter(ports: {
     return ports.read();
   };
 }
+
+export function projectAnalyticsSettings(value: Pick<AnalyticsSettingsPayload, 'privacyConsentAccepted' | 'analyticsEnabled'>,
+  customized: boolean, allowed: boolean, terms: () => string, warn: (error: unknown) => void): AnalyticsSettingsPayload {
+  let legalTermsUpdateRequired = false;
+  if (value.privacyConsentAccepted) {
+    try {
+      legalTermsUpdateRequired = terms() === 'outdated';
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AdmissionError') throw error;
+      warn(error);
+    }
+  }
+  return {
+    privacyConsentAccepted: value.privacyConsentAccepted,
+    analyticsEnabled: value.analyticsEnabled,
+    analyticsEnabledCustomized: customized,
+    allowed,
+    legalTermsUpdateRequired,
+  };
+}

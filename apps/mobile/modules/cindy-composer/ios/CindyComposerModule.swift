@@ -5,9 +5,11 @@ public class CindyComposerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyComposer")
     Constant("available") { true }
+    Constant("interruptedKeyboardRecovery") { true }
     Constant("keyboardRecovery") { true }
     Constant("hardwareSubmit") { true }
-    Constant("caretPosition") { true }
+    Constant("detachDraftForSend") { true }
+    Constant("detachDraftAfterEdits") { true }
     View(CindyComposerView.self) {
       Events("onDocumentChange", "onSelectionChange", "onFocusChange", "onContentHeight", "onScrollEdge", "onPasteText", "onPasteImages")
       Prop("document") { (view: CindyComposerView, value: [String: Any]) in view.apply(value) }
@@ -23,16 +25,26 @@ public class CindyComposerModule: Module {
       Prop("chipColor") { (view: CindyComposerView, value: UIColor) in view.chipColor = value; view.updateStyle() }
       Prop("inputLabel") { (view: CindyComposerView, value: String) in view.editor.accessibilityLabel = value }
       Prop("inputHint") { (view: CindyComposerView, value: String) in view.editor.accessibilityHint = value }
-      Prop("trackCaretPosition") { (view: CindyComposerView, value: Bool) in view.trackCaretPosition = value }
       Prop("inputID") { (view: CindyComposerView, value: String) in view.editor.accessibilityIdentifier = value }
       AsyncFunction("focus") { (view: CindyComposerView) in view.focus() }
       AsyncFunction("blur") { (view: CindyComposerView) in view.blur() }
       AsyncFunction("setDocument") { (view: CindyComposerView, value: [String: Any], offset: Int, focus: Bool) in
-        guard view.apply(value) else { return }
+        let round = value["voiceKeyboardRound"] as? String
+        guard view.apply(value) else {
+          if let round { view.traceKeyboard(.writeFailed, round) }
+          return
+        }
+        if let round { view.traceKeyboard(.writeOK, round) }
         view.editor.selectedRange = NSRange(location: min(max(0, offset), view.editor.attributedText.length), length: 0)
         view.revealCaret()
-        if focus { view.focus() }
+        if focus { view.focus(round: round) }
         view.emitSelection()
+      }
+      AsyncFunction("detachDraftForSend") { (view: CindyComposerView, text: String, expectedRevision: Int) in
+        view.detachDraftForSend(text, expectedRevision: expectedRevision)
+      }
+      AsyncFunction("detachDraftAfterEdits") { (view: CindyComposerView, text: String, expectedRevision: Int, promise: Promise) in
+        view.detachDraftAfterEdits(text, expectedRevision: expectedRevision, promise: promise)
       }
       AsyncFunction("resolveLink") { (view: CindyComposerView, href: String, semantic: [String: Any]) in view.resolveLink(href, semantic: semantic) }
       AsyncFunction("insertNodes") { (view: CindyComposerView, nodes: [[String: Any]], revision: Int, start: Int, length: Int) in
@@ -96,6 +108,27 @@ final class ComposerTextView: UITextView {
   private let history = UndoManager()
   override var undoManager: UndoManager? { history }
   weak var owner: CindyComposerView?
+  private func beginCompositionEdit(at position: UITextPosition?) -> Int? {
+    let previous = owner?.compositionEditStart
+    if let position { owner?.compositionEditStart = offset(from: beginningOfDocument, to: position) }
+    return previous
+  }
+  override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+    let previous = beginCompositionEdit(at: markedTextRange?.start ?? selectedTextRange?.start)
+    defer { owner?.compositionEditStart = previous }
+    super.setMarkedText(markedText, selectedRange: selectedRange)
+  }
+  override func insertText(_ text: String) {
+    let previous = beginCompositionEdit(at: markedTextRange?.start)
+    defer { owner?.compositionEditStart = previous }
+    super.insertText(text)
+  }
+  override func unmarkText() {
+    let previous = beginCompositionEdit(at: markedTextRange?.start)
+    defer { owner?.compositionEditStart = previous }
+    super.unmarkText()
+    owner?.resumeDraftDetachAfterComposition()
+  }
   var atScrollTop: Bool { contentOffset.y <= -adjustedContentInset.top + 1 }
   var atScrollBottom: Bool {
     !isScrollEnabled || contentOffset.y >= contentSize.height + adjustedContentInset.bottom - bounds.height - 1
@@ -149,10 +182,9 @@ final class ComposerTextView: UITextView {
   }
 }
 
-final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizerDelegate {
+final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelegate, UIGestureRecognizerDelegate {
   let onDocumentChange = EventDispatcher()
   let onSelectionChange = EventDispatcher()
-  var trackCaretPosition = false
   let onFocusChange = EventDispatcher()
   let onContentHeight = EventDispatcher()
   let onScrollEdge = EventDispatcher()
@@ -161,6 +193,18 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
   let editor = ComposerTextView()
   let placeholder = UILabel()
   var revision = 0
+  private static let retainedEditCount = 64
+  private var editStarts: [Int] = []
+  private var currentEditStart: Int?
+  fileprivate var compositionEditStart: Int?
+  private struct DraftDetachRequest {
+    let text: String
+    let revision: Int
+    let promise: Promise
+    let id = UUID()
+  }
+  private var pendingDraftDetach: DraftDetachRequest?
+  deinit { pendingDraftDetach?.promise.resolve(nil) }
   var foreground = UIColor.label
   var chipColor = UIColor.secondarySystemFill
   private var applying = false
@@ -168,6 +212,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
   private var releasingForPresentation = false
   private static let minSoftwareKeyboardHeight: CGFloat = 100
   private var softwareKeyboardVisible = false
+  private var softwareKeyboardExpected = false
   private var keyboardHiddenWhileFocused = false
   private var recoveringKeyboard = false
   private var recoveryGeneration: UInt = 0
@@ -191,6 +236,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     editor.attributedText = NSAttributedString(string: "")
     editor.owner = self
     editor.delegate = self
+    editor.textStorage.delegate = self
     editor.backgroundColor = .clear
     editor.textContainerInset = UIEdgeInsets(top: 3, left: 0, bottom: 3, right: 0)
     editor.textContainer.lineFragmentPadding = 0
@@ -204,8 +250,12 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     addSubview(editor)
     editor.addSubview(placeholder)
     updateStyle()
+    if VoiceKeyboardTrace.enabled {
+      NotificationCenter.default.addObserver(self, selector: #selector(voiceKeyboardEvent(_:)),
+        name: Notification.Name("CindyVoiceKeyboardTrace"), object: nil)
+    }
     for name in [UIResponder.keyboardWillHideNotification, UIResponder.keyboardDidHideNotification] {
-      NotificationCenter.default.addObserver(self, selector: #selector(keyboardHidden), name: name, object: nil)
+      NotificationCenter.default.addObserver(self, selector: #selector(keyboardHidden(_:)), name: name, object: nil)
     }
     NotificationCenter.default.addObserver(self, selector: #selector(keyboardDidHide), name: UIResponder.keyboardDidHideNotification, object: nil)
     NotificationCenter.default.addObserver(self, selector: #selector(keyboardWillShow(_:)), name: UIResponder.keyboardWillShowNotification, object: nil)
@@ -229,9 +279,38 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     focusHeldForPresentation = false
     onFocusChange(["focused": false])
   }
-  @objc private func keyboardHidden() {
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if VoiceKeyboardTrace.enabled { _ = window?.keyboardLayoutGuide }
+  }
+
+  private lazy var voiceTrace = VoiceKeyboardTrace()
+
+  @objc private func voiceKeyboardEvent(_ note: Notification) {
+    guard let raw = note.userInfo?["stage"] as? String, let stage = VoiceKeyboardTrace.Stage(rawValue: raw),
+          let round = note.userInfo?["round"] as? String else { return }
+    if stage == .beforeTap {
+      voiceTrace.reset()
+      guard let window, window === (note.object as? UIWindow),
+            window.bounds.intersects(convert(bounds, to: window)), !isHidden else { return }
+    }
+    traceKeyboard(stage, round)
+  }
+
+  func traceKeyboard(_ stage: VoiceKeyboardTrace.Stage, _ round: String? = nil) {
+    guard VoiceKeyboardTrace.enabled else { return }
+    let height = window?.keyboardLayoutGuide.layoutFrame.height ?? 0
+    let visible = stage == .didShow || stage == .didHide
+      ? softwareKeyboardVisible : height >= Self.minSoftwareKeyboardHeight
+    voiceTrace.record(stage, round: round, key: window?.isKeyWindow == true,
+                      focused: editor.isFirstResponder, visible: visible)
+  }
+
+  @objc private func keyboardHidden(_ note: Notification) {
+    if note.name == UIResponder.keyboardWillHideNotification { traceKeyboard(.willHide) }
     guard editor.isFirstResponder, coveredByPresentation else { return }
     softwareKeyboardVisible = false
+    softwareKeyboardExpected = false
     keyboardHiddenWhileFocused = false
     recoveringKeyboard = false
     recoveryGeneration &+= 1
@@ -241,17 +320,29 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     releasingForPresentation = false
   }
   @objc private func keyboardDidHide() {
+    defer { traceKeyboard(.didHide) }
     let wasVisible = softwareKeyboardVisible
     softwareKeyboardVisible = false
     guard wasVisible, editor.isFirstResponder, !releasingForPresentation, !recoveringKeyboard else { return }
     keyboardHiddenWhileFocused = true
   }
   @objc private func keyboardWillShow(_ note: Notification) {
+    traceKeyboard(.willShow)
     guard Self.isSoftwareKeyboardFrame(note) else { return }
+    if editor.isFirstResponder { softwareKeyboardExpected = true }
     keyboardHiddenWhileFocused = false
   }
   @objc private func keyboardDidShow(_ note: Notification) {
-    guard Self.isSoftwareKeyboardFrame(note) else { return }
+    defer { traceKeyboard(.didShow) }
+    if let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+       frame.height < Self.minSoftwareKeyboardHeight {
+      softwareKeyboardVisible = false
+      if frame.height != 0 { softwareKeyboardExpected = false }
+      keyboardHiddenWhileFocused = softwareKeyboardExpected && editor.isFirstResponder
+        && !recoveringKeyboard && !releasingForPresentation
+      return
+    }
+    if editor.isFirstResponder { softwareKeyboardExpected = true }
     softwareKeyboardVisible = true
     keyboardHiddenWhileFocused = false
   }
@@ -263,19 +354,23 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
       self.recoverKeyboardIfNeeded()
     }
   }
-  func focus() {
+  func focus(round: String? = nil) {
+    traceKeyboard(.focusStart, round)
+    defer { traceKeyboard(.focusEnd, round) }
     if editor.isFirstResponder {
       recoverKeyboardIfNeeded()
       return
     }
     recoveryGeneration &+= 1
     recoveringKeyboard = false
+    softwareKeyboardExpected = false
     editor.becomeFirstResponder()
   }
   private func recoverKeyboardIfNeeded() {
     guard editor.isEditable, editor.isFirstResponder, keyboardHiddenWhileFocused, !recoveringKeyboard, !coveredByPresentation, window != nil else { return }
     keyboardHiddenWhileFocused = false
     softwareKeyboardVisible = false
+    softwareKeyboardExpected = false
     let selection = editor.selectedRange
     releasingForPresentation = true
     editor.resignFirstResponder()
@@ -337,6 +432,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     recoveryGeneration &+= 1
     keyboardHiddenWhileFocused = false
     recoveringKeyboard = false
+    softwareKeyboardExpected = false
     guard focusHeldForPresentation || wasRecoveringUnfocused else { editor.resignFirstResponder(); return }
     focusHeldForPresentation = false
     onFocusChange(["focused": false])
@@ -416,6 +512,80 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     if value["caret"] is Int { revealCaret() }
     return true
   }
+  func detachDraftForSend(_ text: String, expectedRevision: Int) -> Int? {
+    let nodes = documentNodes()
+    guard expectedRevision == revision,
+          nodes.allSatisfy({ $0["type"] as? String == "text" }),
+          nodes.compactMap({ $0["text"] as? String }).joined() == text else { return nil }
+    removeSentDraftPrefix(editor.attributedText.length)
+    return revision
+  }
+  func detachDraftAfterEdits(_ text: String, expectedRevision: Int, promise: Promise) {
+    guard pendingDraftDetach == nil else { promise.resolve(nil); return }
+    let request = DraftDetachRequest(text: text, revision: expectedRevision, promise: promise)
+    guard !finishDraftDetach(request) else { return }
+    pendingDraftDetach = request
+    DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+      guard let self else { return }
+      guard self.pendingDraftDetach?.id == request.id else { return }
+      self.pendingDraftDetach = nil
+      request.promise.resolve(nil)
+    }
+  }
+  private func finishDraftDetach(_ request: DraftDetachRequest) -> Bool {
+    let prefixLength = request.text.utf16.count
+    let source = editor.attributedText.string as NSString
+    let editsSinceCapture = revision - request.revision
+    guard prefixLength > 0, prefixLength <= source.length,
+          source.substring(to: prefixLength) == request.text,
+          documentNodes().allSatisfy({ $0["type"] as? String == "text" }),
+          editsSinceCapture >= 0, editsSinceCapture <= editStarts.count,
+          editStarts.suffix(editsSinceCapture).allSatisfy({ $0 >= prefixLength }),
+          editsSinceCapture > 0 || prefixLength == source.length else {
+      request.promise.resolve(nil)
+      return true
+    }
+    if editsSinceCapture > 0, let marked = editor.markedTextRange {
+      if editor.offset(from: editor.beginningOfDocument, to: marked.start) < prefixLength {
+        request.promise.resolve(nil)
+        return true
+      }
+      return false
+    }
+    let document = removeSentDraftPrefix(prefixLength)
+    request.promise.resolve(["document": document, "revision": revision])
+    return true
+  }
+  func resumeDraftDetachAfterComposition() {
+    guard !applying, let request = pendingDraftDetach, editor.markedTextRange == nil else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.pendingDraftDetach?.id == request.id else { return }
+      self.pendingDraftDetach = nil
+      if !self.finishDraftDetach(request) { self.pendingDraftDetach = request }
+    }
+  }
+  @discardableResult private func removeSentDraftPrefix(_ length: Int) -> [String: Any] {
+    let source = editor.attributedText!
+    let selection = editor.selectedRange
+    let remaining = source.attributedSubstring(from: NSRange(location: length, length: source.length - length))
+    deferred = nil
+    applying = true
+    editor.unmarkText()
+    if editor.markedTextRange != nil {
+      editor.setMarkedText(nil, selectedRange: NSRange(location: 0, length: 0))
+    }
+    editor.attributedText = remaining
+    editor.typingAttributes = typingStyle
+    let start = min(remaining.length, max(0, selection.location - length))
+    let end = min(remaining.length, max(start, NSMaxRange(selection) - length))
+    editor.selectedRange = NSRange(location: start, length: end - start)
+    applying = false
+    recordEdit(start: 0)
+    let document: [String: Any] = ["version": 1, "nodes": documentNodes()]
+    emitSelection()
+    measure()
+    return document
+  }
   func resolveLink(_ href: String, semantic: [String: Any]) {
     guard editor.markedTextRange == nil else { return }
     let text = NSMutableAttributedString(attributedString: editor.attributedText)
@@ -468,13 +638,24 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     textView.typingAttributes = typingStyle
     return true
   }
+  private func recordEdit(start: Int) {
+    revision += 1
+    currentEditStart = nil
+    if editStarts.count == Self.retainedEditCount { editStarts.removeFirst() }
+    editStarts.append(start)
+  }
+  func textStorage(_ textStorage: NSTextStorage, didProcessEditing editedMask: NSTextStorage.EditActions, range editedRange: NSRange, changeInLength delta: Int) {
+    guard !applying, editedMask.contains(.editedCharacters) else { return }
+    currentEditStart = min(currentEditStart ?? editedRange.location, editedRange.location)
+  }
   func textViewDidChange(_ textView: UITextView) {
     guard !applying else { return }
-    revision += 1
+    recordEdit(start: compositionEditStart ?? currentEditStart ?? 0)
     onDocumentChange(["document": ["version": 1, "nodes": documentNodes()], "revision": revision])
-    emitSelection(typing: true)
+    emitSelection()
     measure()
     if editor.markedTextRange == nil, let value = deferred { deferred = nil; apply(value) }
+    resumeDraftDetachAfterComposition()
   }
   func textViewDidChangeSelection(_ textView: UITextView) { if !applying { emitSelection() } }
   func scrollViewDidScroll(_ scrollView: UIScrollView) { emitScrollEdge() }
@@ -485,20 +666,11 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     lastScrollEdge = (top, bottom)
     onScrollEdge(["atTop": top, "atBottom": bottom])
   }
-  func emitSelection(typing: Bool = false) {
-    var event: [String: Any] = ["start": editor.selectedRange.location, "end": NSMaxRange(editor.selectedRange), "revision": revision]
-    if trackCaretPosition, editor.isFirstResponder, let window = editor.window,
-       let range = editor.selectedTextRange, range.isEmpty {
-      let rect = editor.caretRect(for: range.end)
-      if !rect.isNull, !rect.isInfinite, editor.bounds.intersects(rect) {
-        let caret = editor.convert(CGPoint(x: rect.midX, y: rect.midY), to: window)
-        event["caret"] = ["x": caret.x, "y": caret.y]
-        event["typing"] = typing
-      }
-    }
-    onSelectionChange(event)
+  func emitSelection() {
+    onSelectionChange(["start": editor.selectedRange.location, "end": NSMaxRange(editor.selectedRange), "revision": revision])
   }
   func textViewDidBeginEditing(_ textView: UITextView) {
+    traceKeyboard(.beganEditing)
     focusHeldForPresentation = false
     keyboardHiddenWhileFocused = false
     followsCaret = false
@@ -518,7 +690,9 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, UIGestureRecognizer
     editor.scrollRectToVisible(rect, animated: false)
   }
   func textViewDidEndEditing(_ textView: UITextView) {
+    traceKeyboard(.endedEditing)
     guard !releasingForPresentation else { return }
+    softwareKeyboardExpected = false
     recoveryGeneration &+= 1
     recoveringKeyboard = false
     focusHeldForPresentation = false

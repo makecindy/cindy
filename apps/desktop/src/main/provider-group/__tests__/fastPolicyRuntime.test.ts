@@ -13,6 +13,30 @@ import { createProviderGroupExternalLoad } from '../externalLoad.js';
 import type { ProviderGroupPickInput, ProviderGroupPickResult, ProviderGroupRouter } from '../router.js';
 import { providerShareGuestPeer, type ProviderShareOwned, type RemoteAgentFastPolicy, type RemoteAgentRequest } from '@cindy/device-link';
 
+const SLOW_FS_IO_BUDGET = {
+  testTimeoutMs: 15_000,
+  hookTimeoutMs: 30_000,
+  reason: 'slow-fs I/O budget for production fs calls across this file, not a timing allowance',
+  handshakeCriticalPathProductionFsCalls: 185,
+  handshakeMeasuredSecondsByMaxInjectedMs: { 0: 0.4, 10: 1.3, 25: 2.9, 50: 5.1 },
+  relaySourceIntersectionMs: { mainSideSeeds1To3: [3962, 4699], packageSeeds1To20: [4214, 5006], seed6TimedOutAt: 5006 },
+  outsideHandshakeMs: {
+    purgesExpiredRoutesSeeds1To5: [3127, 3434],
+    releasesStandbyHeadroomSeeds1To5: [3780, 4192],
+    restoresStandbyAuthoritySeeds1To5: [3842, 4290],
+    timedOutSeeds6To7AtStartLoad: [30, 43],
+  },
+  afterAllTemporaryCleanupTimedOutMs: 10_000,
+  evidence: [
+    'cindy-acceptance-evidence/host-stage5/sprint-20261217-1430/d7-provider-share-snapshot-1221/slowfs/fastpolicy',
+    'cindy-acceptance-evidence/host-stage5/sprint-20261217-1430/d7-provider-group-command-1221/slowfs/r4',
+    'cindy-acceptance-evidence/host-stage5/sprint-20261217-1430/d7-provider-group-command-1221/fastpolicy-x20',
+  ],
+} as const;
+if (process.env.CINDY_TEST_SLOW_FS === '1') {
+  vi.setConfig({ testTimeout: SLOW_FS_IO_BUDGET.testTimeoutMs, hookTimeout: SLOW_FS_IO_BUDGET.hookTimeoutMs });
+}
+
 const state = vi.hoisted(() => ({
   owner: 'test',
   stopHost: () => Promise.resolve(),
@@ -1279,10 +1303,14 @@ describe('direct commit admission races', () => {
       await commit(input);
     });
     const request = allocate('commit-race');
-    await ready;
-    state.delegatedAllowed = false;
-    state.modelChanged!();
-    release();
+    try {
+      const reachedCommit = await Promise.race([ready.then(() => true), request.then(() => false)]);
+      expect(reachedCommit, `Expected ${stage} allocation to reach its commit gate`).toBe(true);
+      state.delegatedAllowed = false;
+      state.modelChanged!();
+    } finally {
+      release();
+    }
     expect(await request).toBeNull();
     expect(delegation.delegatedProviderShareTaskAccess(guestPeer, 'commit-race')).toBeNull();
     await vi.waitFor(() => expect(state.usage!.listActiveDirectReceiptRoutes(state.owner)).toEqual([]));

@@ -10,6 +10,9 @@ import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerS
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
 import { personalFeishuReply } from '../../desktop/src/main/im/shared/botImConnectionStore.js';
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
+import { imChatMemberSettingsBotId } from '../../desktop/src/main/im/shared/guestGate.js';
+import type { ImChatSource } from '../../desktop/src/main/im/shared/chatSources.js';
+import { cachedFeishuGroupAvatar, feishuBotGroups } from '../../desktop/src/main/im/feishu/groupList.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
 import { isFeishuAppId } from '../../desktop/src/shared/feishuAppId.js';
@@ -92,11 +95,26 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     },
     createLogger: safeLog,
   };
+  const closeController = new AbortController();
+  const assertOwner = () => {
+    if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
+  };
+  const assertCurrent = () => {
+    assertOwner();
+    ports.assertWritable();
+  };
+  const assertRunning = () => {
+    closeController.signal.throwIfAborted();
+    assertCurrent();
+    if (!lifecycle.isStarted()) throwIpcError('PRECONDITION_FAILED', 'Feishu is paused');
+  };
   const im = (ports.createIm ?? ((h, opts) => createFeishuIM(h, { ...opts, ipc: true, registerAsDefault: false, redactRestErrors: true })))(host, {
-    shouldAnnounceLifecycle: () => ports.isCurrent(),
+    shouldAnnounceLifecycle: () => available() && lifecycle.isStarted(),
     resultOnlyReplies: () => ports.isCurrent() && personalFeishuReply()?.progressCard === false,
     reactionsEnabled: () => ports.isCurrent() && personalFeishuReply()?.reactions !== false,
-    guests: chatId => imChatMembersAllowed('feishu', im.getBotAppId() ?? '', chatId, ports.ownerRoot),
+    guests: chatId => imChatMembersAllowed(
+      'feishu', imChatMemberSettingsBotId('feishu', im.getBotAppId() ?? '', ports.ownerRoot), chatId, ports.ownerRoot),
+    requestGuard: { signal: closeController.signal, assertCurrent: assertRunning },
   });
   const attached = ports.attach(im);
   const unsubscribe = ports.onStatusInvalidated && im.onSettingsStateChange(ports.onStatusInvalidated);
@@ -110,13 +128,6 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     stopConnection: () => im.pause(),
     onStartError: () => log.warn('Feishu connection could not start'),
   });
-  const assertOwner = () => {
-    if (!ports.isCurrent()) throwIpcError('NOT_FOUND', 'Account changed');
-  };
-  const assertCurrent = () => {
-    assertOwner();
-    ports.assertWritable();
-  };
   const mutate = <T>(action: () => Promise<T>, assertDelivery?: () => void) => lifecycle.runWhileStarted(async () => {
     assertCurrent();
     const result = await action();
@@ -152,7 +163,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
         const validate = () => { check(); input?.assertWritable?.(); };
         validate();
         const result = await runs.run({ check: validate, status }, () =>
-          invoke(channel, { service: input?.service, runId: input?.runId, assertWritable: validate }));
+          invoke(channel, { service: input?.service, runId: input?.runId, assertWritable: validate, assertRollback: check }));
         check();
         return result;
       });
@@ -163,6 +174,20 @@ export function createHostFeishu(ports: HostFeishuPorts) {
         getStatus() { check(); return im.getStatus(); },
         getOwnerOpenId() { check(); return im.getOwnerOpenId(); },
         getBotAppId() { check(); return im.getBotAppId(); },
+      };
+    },
+    chatSource(check: () => void): ImChatSource {
+      check();
+      return {
+        botId() { check(); return im.getBotAppId() || null; },
+        connected() { check(); return im.getStatus().kind === 'connected'; },
+        async remote(refresh) {
+          check();
+          const groups = await feishuBotGroups(im, im.getBotAppId() ?? '', refresh);
+          check();
+          return groups;
+        },
+        cachedAvatar(botId, chatId) { check(); return cachedFeishuGroupAvatar(botId, chatId); },
       };
     },
     regionalPersonal(check: () => void, busy: () => boolean) {
@@ -183,6 +208,7 @@ export function createHostFeishu(ports: HostFeishuPorts) {
     start: () => lifecycle.start(),
     pause: () => lifecycle.stop(),
     async close() {
+      closeController.abort();
       try { await lifecycle.stop(); }
       finally { unsubscribe?.(); await im.dispose().finally(() => attached.unregister()); }
     },
@@ -221,11 +247,22 @@ export function createHostFeishu(ports: HostFeishuPorts) {
             const { verdict } = await im.reconnect(assertWritable);
             return { ...project(), verdict };
           }
+          case 'set-lifecycle-announcement': {
+            if (typeof input.enabled !== 'boolean') {
+              throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+            }
+            if (!im.setLifecycleAnnouncement(input.enabled)) {
+              throwIpcError('PRECONDITION_FAILED', 'Feishu lifecycle preference could not be saved');
+            }
+            return { ok: true as const };
+          }
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Feishu operation');
         }
         return project();
-      }, input.action === 'connect' || input.action === 'reconnect' ? scope?.assertDelivery : undefined);
+      }, input.action === 'connect' || input.action === 'reconnect' || input.action === 'set-lifecycle-announcement'
+        ? scope?.assertDelivery
+        : undefined);
     },
   };
 }

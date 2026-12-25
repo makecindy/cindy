@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
-import { act, createElement, createRef } from 'react';
+import { act, createElement, createRef, forwardRef, useCallback, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { runInNewContext } from 'node:vm';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
+import { useComposerPillOpen } from '@/session/useComposerPillOpen';
+import { useComposerPressFallback } from '@/session/composerPressFallback';
 import { Platform } from 'react-native';
-import { insertVoiceTranscriptDraftWithRange } from '@/session/mobileVoiceInput';
+import { resolveVoiceDraftAtFinish } from '@/session/mobileVoiceInput';
 import { ComposerRichInput, type ComposerRichInputHandle, type ComposerRichInputProps } from '@/session/ComposerRichInput';
 import { composerDocumentProjectedText, composerDocumentQuotes, composerDocumentsEqual, composerDocumentHasContent, normalizeComposerDocument, replaceComposerTextRange, resolveComposerDraftSyncAction, serializeComposerDocument, textComposerDocument, type ComposerDocument } from '@/session/composerDocument';
 import { buildQueuedMessageForEngine, buildQueuedTextMessage, createQueueEditTextState, resolveQueueEditTextSubmission, queuedMessageReplyQuote } from '@/session/inputProjection';
@@ -16,7 +18,9 @@ import { createComposerDraftSource } from '@/session/composerDraftSource';
 import { createComposerVoiceDictationMarks } from '@/session/composerVoiceDictation';
 import { applyNewSessionVoiceDictation } from '@/session/useNewSessionVoiceDictation';
 import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
-import { hasUncreatedHostSession } from '@/session/durableOutbox';
+import { hasUncreatedHostSession, type DurableOutboxRecord } from '@/session/durableOutbox';
+import { lateVoiceRefinementPatch, trackLateVoiceRefinement } from '@/session/lateVoiceRefinement';
+import { buildOutboxItem } from '@/session/sessionOutbox';
 
 const pageSource = ts.createSourceFile('session.tsx', readFileSync('app/sessions/[sessionId].tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const newSessionSource = ts.createSourceFile('new.tsx', readFileSync('app/sessions/new.tsx', 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -32,11 +36,12 @@ function collectPageCallbacks(node: ts.Node, sourceFile: ts.SourceFile = pageSou
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
-  if (ts.isVariableDeclaration(node) && ((sourceFile === pageSource && node.name.getText(sourceFile) === 'handleHoldToTalkAction')
+  if (ts.isVariableDeclaration(node) && (node.name.getText(sourceFile) === 'handleHoldToTalkAction'
     || ['restoreDraftAfterFailure', 'composerImagePasteHandlers', 'exitQueueEdit', 'cancelQueueEdit', 'finishQueueEditSave', 'beginQueueEdit', 'voiceDictationScope', 'applyComposerDocument', 'applyRichComposerChange', 'createMessageSession'].includes(node.name.getText(sourceFile)))
     && node.initializer && (ts.isCallExpression(node.initializer) || ts.isArrowFunction(node.initializer))) {
     const callback = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : node.initializer;
-    pageCallbacks.set(node.name.getText(sourceFile), ts.transpileModule(`(${callback.getText(sourceFile)})`, {
+    const callbackName = node.name.getText(sourceFile);
+    pageCallbacks.set(sourceFile === newSessionSource && callbackName === 'handleHoldToTalkAction' ? 'newHoldToTalkAction' : callbackName, ts.transpileModule(`(${callback.getText(sourceFile)})`, {
       compilerOptions: { target: ts.ScriptTarget.ES2022 },
     }).outputText);
   }
@@ -162,7 +167,7 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   root = createRoot(document.createElement('div'));
   let currentPasteHandlers = pasteHandlers;
   const renderDocument = (document: ComposerDocument, maxHeight = 264) => act(() => root!.render(createElement(ComposerRichInput, {
-    ref, document, hidden, editable, onChangeDocument, onPasteImagesLoadFailed, ...currentPasteHandlers,
+    ref, document, hidden, editable, preserveEditsBeforeSendClear: true, onChangeDocument, onPasteImagesLoadFailed, ...currentPasteHandlers,
     accessibilityLabel: 'input', placeholder: '', height: 40, maxHeight, onHeightChange,
     theme: { background: '#fff', border: '#aaa', chip: '#ddd', focus: '#555', placeholder: '#777', text: '#111', textSecondary: '#333' },
   })));
@@ -174,6 +179,167 @@ function mount(hidden = false, pasteHandlers: Pick<ComposerRichInputProps, 'onPa
   };
   return { ref, page, send, onChangeDocument, onHeightChange, onPasteImagesLoadFailed, renderDocument, renderPasteHandlers };
 }
+
+it('uses the WebView send capture for A and acknowledges only the current editor document', async () => {
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const sent = textComposerDocument('完整的 A');
+  const current = textComposerDocument('完整的 A正在输入 B');
+  const latest = textComposerDocument('B 最新');
+  const captureDraftForSend = vi.fn((requestId: number) => {
+    send({ type: 'snapshot', requestId, documentId: page.id, document: current, editRevision: 2,
+      sendDocument: sent, sendRevision: 1, pendingPaste: false });
+  });
+  const detachDraftAfterEdits = vi.fn((requestId: number) => {
+    send({ type: 'snapshot', requestId, documentId: page.id, document: latest, editRevision: 4, pendingPaste: false });
+  });
+  Object.assign(page, { captureDraftForSend, detachDraftAfterEdits });
+  const captured = await ref.current!.captureDraftForSend!(123, () => true);
+  expect(captured.document).toEqual(sent);
+  expect(captureDraftForSend).toHaveBeenCalledExactlyOnceWith(expect.any(Number), 123);
+  expect(onChangeDocument).toHaveBeenLastCalledWith(current);
+  await expect(captured.detach()).resolves.toBe(true);
+  expect(detachDraftAfterEdits).toHaveBeenCalledExactlyOnceWith(expect.any(Number), sent, page.id, 1, 123, expect.any(Number));
+  expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+  send({ type: 'change', documentId: page.id, document: current, editRevision: 3 });
+  expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+});
+
+it.each([false, true])('reconciles a WebView detach with no timely receipt, executed=%s', async (executed) => {
+  vi.useFakeTimers();
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const sent = textComposerDocument('message A');
+  const latest = textComposerDocument('latest B');
+  const editor = executed ? latest : textComposerDocument('message Alatest B');
+  let requestId = 0;
+  const detachDraftAfterEdits = vi.fn((id: number) => { requestId = id; });
+  const reconcileDraftDetach = vi.fn((id: number) => {
+    expect(id).toBe(requestId);
+    send({ type: 'snapshot', requestId: id, documentId: page.id, document: editor, editRevision: 2,
+      pendingPaste: !executed });
+  });
+  Object.assign(page, { detachDraftAfterEdits, reconcileDraftDetach });
+  const result = ref.current!.captureDraftDetachForSend!(sent, Date.now())();
+  send({ type: 'change', documentId: page.id, document: editor, editRevision: 2 });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(reconcileDraftDetach).toHaveBeenCalledOnce();
+  await expect(result).resolves.toBe(executed);
+  send({ type: 'snapshot', requestId, documentId: page.id, document: textComposerDocument('obsolete'),
+    editRevision: 1, pendingPaste: false });
+  expect(onChangeDocument).toHaveBeenLastCalledWith(editor);
+});
+
+it.each(['snapshot', 'change', 'negative-snapshot'] as const)('resolves a late detach with a newer editor request still pending via %s', async (proof) => {
+  vi.useFakeTimers();
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const first = textComposerDocument('A');
+  const latest = textComposerDocument('B latest');
+  let detachedRequestId = 0;
+  Object.assign(page, {
+    captureDraftForSend: (requestId: number) => send({ type: 'snapshot', requestId, documentId: page.id,
+      document: first, editRevision: 1, sendDocument: first, sendRevision: 1, pendingPaste: false }),
+    detachDraftAfterEdits: (requestId: number) => { detachedRequestId = requestId; },
+    reconcileDraftDetach: () => {},
+  });
+  const captured = await ref.current!.captureDraftForSend!(Date.now(), () => true);
+  const onLateDetach = vi.fn();
+  const outcome = captured.detachWithOutcome!(onLateDetach);
+  await vi.advanceTimersByTimeAsync(6000);
+  await expect(outcome).resolves.toBe('unknown');
+  expect(onLateDetach).not.toHaveBeenCalled();
+  send({ type: 'change', documentId: page.id, document: latest, editRevision: 4 });
+  page.snapshot.mockImplementation(() => {});
+  const pendingRead = ref.current!.flushDocument!();
+  void pendingRead.catch(() => {});
+  const negative = proof === 'negative-snapshot';
+  const delayed = { type: proof === 'change' ? 'change' : 'snapshot', documentId: page.id, editRevision: 2,
+    document: textComposerDocument(negative ? 'A plus an old B' : 'B old'),
+    ...(proof === 'change' ? { detachedRequestId } : { requestId: detachedRequestId, pendingPaste: negative }),
+  };
+  send({ ...delayed, documentId: page.id + 1 });
+  send({ ...delayed, requestId: detachedRequestId + 100, detachedRequestId: detachedRequestId + 100 });
+  send({ ...delayed, document: null });
+  send({ ...delayed, type: 'snapshot', requestId: detachedRequestId, pendingPaste: negative, editRevision: undefined });
+  expect(onLateDetach).not.toHaveBeenCalled();
+  send(delayed);
+  send(delayed);
+  expect(onLateDetach).toHaveBeenCalledExactlyOnceWith(negative ? 'not-detached' : 'detached');
+  expect(onChangeDocument).toHaveBeenLastCalledWith(latest);
+  send({ type: 'snapshot', requestId: page.snapshot.mock.lastCall![0], documentId: page.id,
+    document: latest, editRevision: 4, pendingPaste: false });
+  await expect(pendingRead).resolves.toEqual(latest);
+});
+
+it.each(['', 'B latest'])('confirms a timed-out detach from a fresh capture and preserves %j', async (text) => {
+  vi.useFakeTimers();
+  const { ref, page, send, onChangeDocument } = mount();
+  send({ type: 'ready' });
+  const first = textComposerDocument('A');
+  const current = textComposerDocument(text);
+  const captureDraftForSend = vi.fn((requestId: number) => send({ type: 'snapshot', requestId, documentId: page.id,
+    document: first, editRevision: 1, sendDocument: first, sendRevision: 1, pendingPaste: false }));
+  const detachDraftAfterEdits = vi.fn((_requestId: number) => {});
+  Object.assign(page, { captureDraftForSend, detachDraftAfterEdits, reconcileDraftDetach: () => {} });
+  const captured = await ref.current!.captureDraftForSend!(Date.now(), () => true);
+  const order: string[] = [];
+  const onLateDetach = vi.fn(() => {
+    expect(onChangeDocument).toHaveBeenLastCalledWith(current);
+    order.push('confirmed');
+  });
+  const outcome = captured.detachWithOutcome!(onLateDetach);
+  await vi.advanceTimersByTimeAsync(6000);
+  await expect(outcome).resolves.toBe('unknown');
+  const [detachedRequestId] = detachDraftAfterEdits.mock.lastCall!;
+  captureDraftForSend.mockImplementation(() => {});
+  const next = ref.current!.captureDraftForSend!(Date.now(), () => true).then(value => {
+    order.push('captured');
+    return value;
+  });
+  const [requestId] = captureDraftForSend.mock.lastCall!;
+  const snapshot = { type: 'snapshot', requestId, documentId: page.id, document: current, editRevision: 3,
+    sendDocument: current, sendRevision: 3, pendingPaste: false, detachedRequestId };
+  send({ ...snapshot, requestId: requestId + 100 });
+  expect(onLateDetach).not.toHaveBeenCalled();
+  send(snapshot);
+  send(snapshot);
+  await expect(next).resolves.toMatchObject({ document: current });
+  expect(onLateDetach).toHaveBeenCalledExactlyOnceWith('detached');
+  expect(order).toEqual(['confirmed', 'captured']);
+});
+
+it.each([false, true])('reports an actual WebView rebuild for a detach, after both timers=%s', async (timedOut) => {
+  vi.useFakeTimers();
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  const first = textComposerDocument('A from click');
+  let detachId = 0;
+  Object.assign(page, {
+    captureDraftForSend: (requestId: number) => send({ type: 'snapshot', requestId, documentId: page.id,
+      document: first, editRevision: 1, sendDocument: first, sendRevision: 1, pendingPaste: false }),
+    detachDraftAfterEdits: (requestId: number) => { detachId = requestId; },
+    reconcileDraftDetach: () => {},
+  });
+  const captured = await ref.current!.captureDraftForSend!(Date.now(), () => true);
+  const onLateDetach = vi.fn();
+  const result = captured.detachWithOutcome!(onLateDetach);
+  if (timedOut) {
+    await vi.advanceTimersByTimeAsync(6000);
+    await expect(result).resolves.toBe('unknown');
+  }
+  const oldMessage = bridge.onMessage;
+  const oldTermination = bridge.onContentProcessDidTerminate;
+  const oldDocumentId = page.id;
+  act(() => { oldTermination(); oldTermination(); });
+  expect(bridge.mounts).toBe(2);
+  await expect(result).resolves.toBe(timedOut ? 'unknown' : 'webview-rebuilt');
+  if (timedOut) expect(onLateDetach).toHaveBeenCalledExactlyOnceWith('webview-rebuilt');
+  else expect(onLateDetach).not.toHaveBeenCalled();
+  act(() => oldMessage({ nativeEvent: { data: JSON.stringify({ type: 'snapshot', requestId: detachId,
+    documentId: oldDocumentId, document: textComposerDocument(''), editRevision: 2, pendingPaste: false }) } }));
+  expect(onLateDetach).toHaveBeenCalledTimes(timedOut ? 1 : 0);
+});
 
 it('reads the visible send snapshot and acknowledges it without replacing the editor', async () => {
   const { ref, page, send, onChangeDocument, renderDocument } = mount();
@@ -307,7 +473,7 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     expect(onChangeDocument).not.toHaveBeenCalled();
     expect(composerDocumentRef.current).toEqual(restored);
     expect(source.getSnapshot().document).toEqual(restored);
-    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored);
+    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored, undefined);
     expect(saveComposerDraft).toHaveBeenCalledExactlyOnceWith('task', composerDocumentProjectedText(restored));
     expect(publish).not.toHaveBeenCalled();
     expect(bridge.requestFocus).not.toHaveBeenCalled();
@@ -315,7 +481,7 @@ it.each([false, true])('restores queue-edit draft without losing later typing or
     const continued = textComposerDocument('unsent personal draft continued');
     send({ type: 'change', documentId: page.id, document: continued });
     expect(composerDocumentRef.current).toEqual(continued);
-    expect(saveComposerDocumentDraft).toHaveBeenLastCalledWith('task', continued);
+    expect(saveComposerDocumentDraft).toHaveBeenLastCalledWith('task', continued, undefined);
   } finally {
     unsubscribe();
   }
@@ -387,7 +553,7 @@ it.each(['cancel', 'switch', 'dictated-save', 'original-dictation'] as const)(
       canConfigureSessionModel: false, readSessionRowNow: () => currentSession, commandNeedsRemoteSession: () => false,
       outboxDispatchBlockedNow: () => false, runtimeOptions: { planModeSupported: true }, outboxRef: { current: [] },
       setComposerVoiceHoldArmed: vi.fn(), Keyboard: { dismiss: vi.fn() }, dismissPromptRecommendation: vi.fn(),
-      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: vi.fn(),
+      emptyComposerDocument: () => textComposerDocument(''), requestMessageListFollowLatest: vi.fn(), exitQuestionReading: vi.fn(),
       waitForPendingUploads: async () => ({ failedCount: 0 }), prepareMobileQueuedSessionReferences: async (value: unknown) => value,
       invoke: vi.fn(), rememberSentAttachmentPreviews: vi.fn(), attachmentPreviews: {}, applyProjectionIfCurrent: vi.fn(),
       setMediaAssetAttachments: vi.fn(), setAttachmentPreviews: vi.fn(),
@@ -541,8 +707,8 @@ function voiceSelection(documentId: number, textLength = 5) {
   return { type: 'selection', documentId, before: caret, through: caret };
 }
 
-function mountVoiceOverlayEdit() {
-  Platform.OS = 'android';
+function mountVoiceOverlayEdit(platform: 'ios' | 'android' = 'android') {
+  Platform.OS = platform;
   const { ref, page, send, renderDocument } = mount();
   send({ type: 'ready' });
   const initialDocument = textComposerDocument('ab');
@@ -557,18 +723,121 @@ function mountVoiceOverlayEdit() {
     draftRef.current = composerDocumentProjectedText(value);
     renderDocument(value);
   };
+  const attachmentsRef = { current: [] as string[] };
   const bindings = {
     ...voiceDictationBindings(), draftRef, composerDocumentRef, composerInputRef: ref, Platform,
-    holdToTalkDraftSnapshotRef: { current: { initialDocument, initialDraft: 'ab', initialSelection: { start: 1, end: 1 } } },
-    insertVoiceTranscriptDraftWithRange, replaceComposerTextRange,
+    attachmentsRef, getPendingUploadCount: () => 0, composerDocumentsEqual, deviceId: 'phone',
+    getPendingCompanionReplyQuote: () => null, companionReplyQuoteScope: () => 'target',
+    holdToTalkDraftSnapshotRef: { current: { initialDocument, initialAttachments: attachmentsRef.current, initialUploadCount: 0, initialReply: null, initialDraft: 'ab', initialSelection: { start: 1, end: 1 } } },
+    resolveVoiceDraftAtFinish, replaceComposerTextRange,
     applyTypedComposerChange, holdToTalkDriverDepsRef: { current: { applyTypedComposerChange } },
     requestAnimationFrame: nextFrame, sendLatestRef: { current: sendLatest },
+    sendVoiceBubble: (_transcript: string, run: (clientId?: string) => Promise<unknown>) => { void run('voice-bubble'); },
     outboxSessionAliveRef, sessionId: 'here', navigation,
   };
   const handle = pageCallback('handleHoldToTalkAction', bindings);
   const refine = pageCallback('onBackgroundEditRefined', bindings);
-  return { ref, page, send, composerDocumentRef, outboxSessionAliveRef, sendLatest, nextFrame, navigation, handle, refine };
+  return { ref, page, send, composerDocumentRef, outboxSessionAliveRef, sendLatest, nextFrame, navigation, handle, refine, applyTypedComposerChange, attachmentsRef };
 }
+
+it('preserves edits made while a released voice message is finishing on both screens', () => {
+  const existing = mountVoiceOverlayEdit('ios');
+  const action = { type: 'send', text: '语音' };
+  existing.applyTypedComposerChange(textComposerDocument('新输入'));
+  existing.handle(action);
+  expect(composerDocumentProjectedText(existing.composerDocumentRef.current)).toBe('新输入\n语音');
+  expect(existing.sendLatest).not.toHaveBeenCalled();
+
+  const attachmentsRef = { current: [] };
+  const holdToTalkCreatePendingRef = { current: null };
+  const patchDraft = vi.fn();
+  const create = pageCallback('newHoldToTalkAction', {
+    ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, patchDraft, resolveVoiceDraftAtFinish,
+    getPendingUploadCount: () => 0, firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
+    firstMessageRef: { current: '新输入' },
+    holdToTalkDraftSnapshotRef: { current: { initialDraft: '', initialSelection: { start: 0, end: 0 },
+      initialAttachments: attachmentsRef.current, initialUploadCount: 0 } },
+  });
+  create(action);
+  expect(patchDraft).toHaveBeenCalledWith({ firstMessage: '新输入\n语音' });
+  expect(holdToTalkCreatePendingRef.current).toBeNull();
+});
+
+it('sends released words together with their polished text on both screens', () => {
+  const lateRefinement = { submittedText: '语音', refinedText: Promise.resolve('润色后的语音') };
+  const action = { type: 'send', text: '语音', lateRefinement };
+  const existing = mountVoiceOverlayEdit('ios');
+  existing.handle(action);
+  expect(existing.sendLatest).toHaveBeenCalledExactlyOnceWith({
+    documentOverride: textComposerDocument('a语音b'), lateRefinement, clientId: 'voice-bubble',
+  });
+
+  const attachmentsRef = { current: [] };
+  const holdToTalkCreatePendingRef = { current: null };
+  pageCallback('newHoldToTalkAction', {
+    ...voiceDictationBindings(), attachmentsRef, holdToTalkCreatePendingRef, patchDraft: vi.fn(), resolveVoiceDraftAtFinish,
+    getPendingUploadCount: () => 0, firstMessageSelectionRef: { current: null }, setFirstMessageSelection: vi.fn(),
+    firstMessageRef: { current: '' },
+    holdToTalkDraftSnapshotRef: { current: { initialDraft: '', initialSelection: { start: 0, end: 0 },
+      initialAttachments: attachmentsRef.current, initialUploadCount: 0 } },
+  })(action);
+  expect(holdToTalkCreatePendingRef.current).toEqual({ firstMessage: '语音', transcript: '语音', lateRefinement });
+});
+
+it('sends an unchanged original draft when a minimized recording heard no speech', () => {
+  const composer = mountVoiceOverlayEdit('ios');
+  composer.handle({ type: 'send', text: '' });
+  expect(composer.sendLatest).toHaveBeenCalledExactlyOnceWith({
+    documentOverride: textComposerDocument('ab'), clientId: 'voice-bubble',
+  });
+
+  composer.sendLatest.mockClear();
+  composer.applyTypedComposerChange(textComposerDocument('new draft'));
+  composer.handle({ type: 'send', text: '' });
+  expect(composer.sendLatest).not.toHaveBeenCalled();
+  expect(composerDocumentProjectedText(composer.composerDocumentRef.current)).toBe('new draft');
+});
+
+it('keeps a new attachment out of the automatic voice submission', () => {
+  const existing = mountVoiceOverlayEdit();
+  existing.attachmentsRef.current = ['photo'];
+  existing.handle({ type: 'send', text: '语音' });
+  expect(existing.sendLatest).not.toHaveBeenCalled();
+  expect(composerDocumentProjectedText(existing.composerDocumentRef.current)).toBe('ab\n语音');
+});
+
+it.each(['edit', 'focused', 'send', 'restore', 'left'] as const)('opens the iOS composer and recovers focus only for a current voice edit (%s)', action => {
+  vi.useFakeTimers();
+  const { page, handle, nextFrame, navigation, ref } = mountVoiceOverlayEdit('ios');
+  const shell = createRoot(document.createElement('div'));
+  let pill: ReturnType<typeof useComposerPillOpen>;
+  function Composer() {
+    pill = useComposerPillOpen(true, () => ref.current?.focus());
+    return null;
+  }
+  try {
+    act(() => shell.render(createElement(Composer)));
+    const type = action === 'send' || action === 'restore' ? action : 'edit';
+    act(() => handle({ type, text: '一行\n二行' }, pill.openForEdit));
+    expect(pill!.opening).toBe(type === 'edit');
+    if (action === 'left') navigation.isFocused.mockReturnValue(false);
+    act(() => nextFrame.mock.calls[0]?.[0]());
+    if (action === 'edit' || action === 'focused') {
+      expect(page.applyDocument.mock.lastCall?.slice(1, 3)).toEqual([true, { nodeIndex: 0, offset: 6 }]);
+    } else {
+      expect(page.applyDocument.mock.calls.some(([, focus]) => focus)).toBe(false);
+    }
+    if (action === 'focused') {
+      act(() => pill.finishOpening());
+      act(() => ref.current?.blur());
+    }
+    act(() => vi.runAllTimers());
+    expect(page.focus).toHaveBeenCalledTimes(action === 'edit' ? 1 : 0);
+    expect(pill!.opening).toBe(false);
+  } finally {
+    act(() => shell.unmount());
+  }
+});
 
 it.each(['edit', 'send', 'restore', 'switched', 'left'] as const)('respects the voice overlay action and active session on %s', action => {
   const { page, send, composerDocumentRef, outboxSessionAliveRef, sendLatest, nextFrame, navigation, handle } = mountVoiceOverlayEdit();
@@ -833,6 +1102,16 @@ it('applies the final dictation document without focusing and keeps the remember
   expect(ref.current?.getSelection('voice suffix')).toEqual({ start: 5, end: 5 });
 });
 
+it('moves the caret past an appended quote without focusing the web editor', () => {
+  const { ref, page, send } = mount();
+  send({ type: 'ready' });
+  const document: ComposerDocument = { version: 1, nodes: [{ type: 'text', text: 'draft' }, { type: 'quote', quote: { text: 'quoted' } }] };
+  act(() => ref.current?.applyDocumentAndSetSelectionToEnd(document, { focus: false }));
+  expect(page.document).toEqual(document);
+  expect(page.applyDocument.mock.lastCall?.slice(1, 3)).toEqual([false, { nodeIndex: 2, offset: 0 }]);
+  expect(page.focus).not.toHaveBeenCalled();
+});
+
 it('restores a hidden dictation draft without focusing or losing its saved insertion end', () => {
   const { ref, page, send } = mount(true);
   send({ type: 'ready' });
@@ -946,7 +1225,7 @@ it.each(['empty', 'follow-up', 'not-cleared', 'cancelled'] as const)('preserves 
   if (scenario === 'cancelled') {
     expect(saveComposerDocumentDraft).not.toHaveBeenCalled();
   } else {
-    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored);
+    expect(saveComposerDocumentDraft).toHaveBeenCalledExactlyOnceWith('task', restored, undefined);
     expect(page.document).toEqual(restored);
     if (scenario !== 'not-cleared') {
       send({ type: 'change', documentId: oldId, document: later });
@@ -1014,6 +1293,54 @@ it('dismisses the new-task keyboard on Send before async preparation finishes', 
   expect(dismiss).toHaveBeenCalledOnce();
   finishPreparation();
   await running;
+});
+
+it('keeps the polished words and the bubble already on screen when a new task is saved', async () => {
+  const noop = () => undefined;
+  const ref = <T,>(current: T) => ({ current });
+  const persistNewSessionCreationDraft = vi.fn(async ({ record }: { record: DurableOutboxRecord }) => record);
+  const replaceCreatedSessionRoute = vi.fn();
+  const setError = vi.fn();
+  const createMessageSession = pageCallback('createMessageSession', {
+    ...voiceDictationBindings(), AbortController, setError, persistNewSessionCreationDraft, replaceCreatedSessionRoute,
+    buildOutboxItem, trackLateVoiceRefinement, retractSubmittedDialogueCreation: noop, newSessionErrorFromSubmit: String,
+    leaveForeignOutboxRecovery: () => false, creatingRef: ref(false), mainCheckoutBusyRef: ref(false),
+    voicePermissionRequestInFlightRef: ref(false), voiceStartupInFlightRef: ref(false), voiceStopInFlightRef: ref(false),
+    voiceRecordingActiveRef: ref(false), voiceIsProcessing: false, voiceState: 'idle',
+    selectedDeviceId: 'd1', selectedDeviceName: 'Mac', selectedDeviceRef: ref('d1'), runtimePendingRef: ref(false),
+    pluginEnginePick: null, remoteAgentPick: null, effectiveModelGroupId: null, activeDraftSourceRouteId: null,
+    activeAttachedSourceRouteId: null, implicitMobileSourceRouteSelection: noop, hostModelGroupsPayload: null, sourcePinned: false,
+    planModeCapability: false, planModeDraftOn: false, collabDraft: null, deviceProvidersRef: ref({ ready: false }),
+    getCachedDeviceProviders: () => null,
+    draft: { agentKind: 'claude', model: '', permissionMode: 'ask', workspaceKind: 'dialogue', workingDir: '' },
+    prepareWorktreeCreateIntent: () => ({ applicable: false, enabled: false, eligibility: { status: 'ineligible' } }),
+    setCreateStartedAt: noop, setCreating: noop, setCreatePhase: noop, setComposerVoiceHoldArmed: noop, setCollabDraft: noop,
+    firstMessageRef: ref('spoken words'), firstMessageInputRef: ref(null), Keyboard: { dismiss: noop },
+    auth: { user: { id: 'u1' } }, getMobileAuthOwner: () => ({ accountKey: 'a1' }),
+    captureNewSessionOwner: () => ({ isCurrentOwner: () => true, worktreeAccountId: 'u1' }),
+    applyPluginEnginePick: (value: unknown) => value, applyRemoteAgentPick: (value: unknown) => value,
+    getSelfHostedRelayRouteGeneration: () => 1, createMobileMakerTransport: () => ({}), invoke: noop,
+    flushRecoveredDraft: async () => undefined, waitForPastePlaceholdersSettled: async () => undefined,
+    navigation: { isFocused: () => true }, router: {}, outboxRecoveryRef: ref(null), attachmentsRef: ref([]), attachmentPreviews: {},
+    getUploadPreview: () => [], validateNewSessionDraft: () => null, saveNewSessionPreferences: async () => undefined,
+    deviceDisplayName: () => 'Mac', createNewSessionId: () => 'new-task', createOutboxClientId: () => 'new-task-message',
+    holdNewSessionCreationDraft: () => noop, incomingShareSlotOrder: () => [], extractMobileSessionReferences: () => [],
+    handoffNewSessionAttachments: (_begin: unknown, _signal: unknown, save: (sources: unknown[]) => unknown) => save([]),
+    beginOutboxAttachmentHandoff: noop, getUploadedSource: noop, releaseUploadedSources: noop,
+    sessionFromCreateResult: () => ({}), outboxItemAttachments: () => [],
+    remoteSessionStore: { getSessionDeviceId: noop, upsertDeviceSession: noop }, noteLocalSend: noop,
+    beginNewSessionBackgroundDelivery: () => noop, holdBackgroundConnection: noop, newSessionDraftSyncPaused: true,
+    voiceDictionaryLearningTrackerRef: ref(null), composerAnnotationsRef: ref(null), mobileDebugLog: noop,
+  });
+  const refinedText = Promise.resolve('Polished words');
+  await createMessageSession({ submittedText: 'spoken words', refinedText }, 'voice-bubble');
+  expect(setError).toHaveBeenCalledExactlyOnceWith(null);
+  expect(replaceCreatedSessionRoute).toHaveBeenCalledOnce();
+  const saved = persistNewSessionCreationDraft.mock.calls[0]![0].record;
+  expect(saved.creation?.draft.firstMessage).toBe('spoken words');
+  expect(lateVoiceRefinementPatch(saved)).toMatchObject({
+    item: { clientId: 'voice-bubble', text: 'Polished words' }, creation: { draft: { firstMessage: 'Polished words' } },
+  });
 });
 
 it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only dismisses the task keyboard on the original Send before outbox handoff (%s)', async (editorKind) => {
@@ -1117,6 +1444,7 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
     composerDocumentsEqual,
     hydrateComposerMessageReferenceBodies: async (value: ComposerDocument) => value,
     resolvePastedSessionLinkLabel: vi.fn(),
+    exitQuestionReading: vi.fn(),
     requestMessageListFollowLatest: vi.fn(),
     beginOutboxAttachmentHandoff: () => handoffPromise,
     formatRemoteError: (err: unknown) => String(err),
@@ -1144,4 +1472,70 @@ it.each(['ios-native', 'android-webview', 'message-edit-resend'] as const)('only
   expect(taskAutoArchive.getState(currentSession.id)).toBe('cancelled');
   finishHandoff();
   await running;
+});
+
+it('dispatches only one Android Stop before the busy state commits and allows a later retry', async () => {
+  const declarations = new Map<string, ts.VariableStatement>();
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableStatement(node)) {
+      for (const declaration of node.declarationList.declarations) {
+        const name = declaration.name.getText(pageSource);
+        if (!declarations.has(name)) declarations.set(name, node);
+      }
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(pageSource);
+  const declaration = (name: string) => {
+    const node = declarations.get(name);
+    if (!node) throw new Error(`Missing production stop declaration: ${name}`);
+    return node;
+  };
+  const start = declaration('[stopPending, setStopPending]');
+  const end = declaration('pendingImagePreview');
+  const compiled = ts.transpileModule(`
+    ${declaration('RouteActionButton').getText(pageSource)}
+    (() => function StopButton() {
+      ${declaration('[queueBusy, setQueueBusy]').getText(pageSource)}
+      ${declaration('runQueueAction').getText(pageSource)}
+      ${pageSource.text.slice(start.getStart(pageSource), end.getStart(pageSource))}
+      const composerStopDisabled = queueBusy, composerStopDisabledReason = null, secondaryStop = false, splitComposer = false;
+      ${declaration('stopTint').getText(pageSource)}
+      ${declaration('renderComposerStopButton').getText(pageSource)}
+      return renderComposerStopButton();
+    })()
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React } }).outputText;
+  let failStop!: (error: Error) => void;
+  const pending = new Promise<boolean>((_, reject) => { failStop = reject; });
+  const stop = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(true);
+  const setError = vi.fn();
+  const target = document.createElement('div');
+  root = createRoot(target);
+  const sessionId = 'synthetic-task', deviceId = 'synthetic-device';
+  const StopButton = runInNewContext(compiled, {
+    React: { createElement }, forwardRef, useCallback, useRef, useState, useComposerPressFallback,
+    Platform: { OS: 'android' }, makeStyles: () => ({}), useThemedStyles: () => ({}), styles: {},
+    colors: {}, iconSize: {}, Square: () => null, ActivityIndicator: () => null,
+    COMPOSER_CONTROL_HIT_SLOP: 0, t: (key: string) => key,
+    sessionId, deviceId, outboxSessionAliveRef: { current: sessionId }, deviceIdRef: { current: deviceId },
+    outboxOwner: {}, isMobileAuthOwnerCurrent: () => true, navigation: { isFocused: () => true },
+    remoteStopUnavailable: false, outboxConnectionDispatchBlocked: false, playHaptic: vi.fn(),
+    remoteSessionStore: { captureInputProjectionAuthorityEpoch: () => 1 }, applyProjectionIfCurrent: vi.fn(),
+    setError, formatRemoteError: (error: Error) => error.message, maker: { input: { stop } },
+    captureRemoteInputStop: (input: { stop: typeof stop }, _device: string, id: string, options: unknown) =>
+      () => input.stop(id, options),
+    Pressable: ({ children, disabled, onPress, testID }: {
+      children: ReactNode; disabled: boolean; onPress?: () => void; testID: string;
+    }) => createElement('button', { disabled, onClick: onPress, 'data-testid': testID }, children),
+  }) as ComponentType;
+  act(() => root!.render(createElement(StopButton)));
+  const button = () => target.querySelector<HTMLButtonElement>('[data-testid="session.stopButton"]')!;
+  act(() => { button().click(); button().click(); });
+  expect(stop).toHaveBeenCalledExactlyOnceWith(sessionId, { keepQueue: true, pauseQueue: true });
+  expect(button().disabled).toBe(true);
+  await act(async () => failStop(new Error('fixture connection interrupted')));
+  expect(setError).toHaveBeenLastCalledWith('fixture connection interrupted');
+  expect(button().disabled).toBe(false);
+  await act(async () => button().click());
+  expect(stop).toHaveBeenCalledTimes(2);
 });

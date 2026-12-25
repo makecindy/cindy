@@ -7,6 +7,8 @@ import type { ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_MENUBAR_SETTINGS, type MenubarHelperMessage } from '../../../shared/menubarQuota.js';
+import type { AgentIslandSessionSnapshot } from '../../../shared/agentIsland.js';
+import { buildMenubarActivities } from '../activity.js';
 import { emptyMenubarInputs } from '../collect.js';
 import { buildMenubarView } from '../snapshot.js';
 import { MacMenubarNativeHost } from '../MacMenubarNativeHost.js';
@@ -124,6 +126,90 @@ it('upgrades an identity-less dev cache and keeps subsequent builds isolated by 
   expect(identities[0]).not.toBe(identities[1]);
   expect(identities.every(id => /^[a-zA-Z0-9.-]+$/.test(id))).toBe(true);
 });
+
+it('keeps emoji intact at the 240-char preview boundary and writes well-formed JSON lines to the helper', async () => {
+  const child = childProcess();
+  mocks.spawn.mockReturnValue(child);
+  const boundaryPreview = `${'a'.repeat(239)}🚀 tail`;
+  const sessions: AgentIslandSessionSnapshot[] = [
+    {
+      sessionId: 's-emoji',
+      title: 'Emoji boundary task',
+      projectName: 'cindy',
+      detail: boundaryPreview,
+      compactDetail: boundaryPreview,
+      phase: 'running',
+      workingPhase: 'replying',
+      agentKind: 'codex',
+      permissionAction: null,
+      attention: false,
+      activityLines: [],
+      messagePreview: { id: 'm1', kind: 'assistant', text: boundaryPreview },
+      startedAt: 1_000,
+      lastActivityAt: 2_000,
+    },
+    {
+      sessionId: 's-lone',
+      title: `Raw lone \ud83d surrogate`,
+      projectName: 'cindy',
+      detail: `detail \ude00 text`,
+      compactDetail: '',
+      phase: 'completed',
+      agentKind: 'claude-code',
+      permissionAction: null,
+      attention: true,
+      activityLines: [],
+      messagePreview: null,
+      startedAt: 1_000,
+      lastActivityAt: 3_000,
+    },
+  ];
+  const activities = buildMenubarActivities(sessions, false, (key) => key);
+  const view = {
+    ...buildMenubarView({
+      ...emptyMenubarInputs(Date.now(), 'Fixture'),
+      nowMs: Date.now(),
+      locale: 'en',
+      moneySymbol: '$',
+      settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings([], (key) => key, 'en'),
+      t: (key) => key,
+    }),
+    activities,
+  };
+  const host = new MacMenubarNativeHost({ onMessage: vi.fn() });
+  host.publish(view);
+  await vi.advanceTimersByTimeAsync(0);
+  child.stdout.write('{"type":"ready"}\n');
+  const rawLine = child.stdin.read().toString('utf8').trim();
+  const loneSurrogateEscape = /\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<!\\ud[89ab][0-9a-f]{2})\\ud[c-f][0-9a-f]{2}/i;
+  expect(rawLine).not.toMatch(loneSurrogateEscape);
+  const parsed = JSON.parse(rawLine) as { type: string; view: { activities: Array<{ sessionId: string; title: string; preview: string }> } };
+  expect(parsed.type).toBe('update');
+  expectAllStringsWellFormed(parsed);
+  expect(parsed.view.activities[0]?.preview).toBe(`${'a'.repeat(239)}🚀`);
+  expect(parsed.view.activities[1]?.title).toBe('Raw lone \ufffd surrogate');
+  expect(parsed.view.activities[1]?.preview).toBe('detail \ufffd text');
+  host.stop();
+});
+
+function expectAllStringsWellFormed(value: unknown): void {
+  if (typeof value === 'string') {
+    expect(value.isWellFormed()).toBe(true);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) expectAllStringsWellFormed(item);
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const [key, nested] of Object.entries(value)) {
+      expect(key.isWellFormed()).toBe(true);
+      expectAllStringsWellFormed(nested);
+    }
+  }
+}
 
 function childProcess() {
   const child = new EventEmitter() as ChildProcessByStdio<Writable, Readable, Readable> & {

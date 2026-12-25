@@ -1,8 +1,11 @@
+import { isSearchableSession, isTaskListSession } from '@cindy/maker-shared/session-identity';
 import {
   enforceExplicitConversationSearchResponse,
+  foldConversationSearchCase,
   matchExplicitConversationSearchText,
   parseConversationSearchQuery,
   conversationSearchResultKey,
+  conversationSearchStatusScope,
   emptyConversationSearchResponse,
   filterResultsByRequestFilters,
   mergeConversationSearchFanout,
@@ -17,6 +20,7 @@ import {
   type ConversationSearchSessionSummary,
   type ConversationSearchStatusFilter,
 } from '@cindy/maker-shared/conversation-search';
+import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { resolveProjectAliasForSessions, type ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
 import {
@@ -29,6 +33,7 @@ import type { DeviceAccessState } from '@cindy/maker-shared/device-list';
 import { collapseWorktreeDirForGrouping, sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import { parsePluginSessionSource, type PluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { deviceMirrorCleanupDisposition } from '@/device-link/presenceDevices';
@@ -80,6 +85,7 @@ export interface SearchConversationsAcrossDevicesDeps {
   projectAliases?: ProjectAliasDisplayIndex;
   invoke: ConversationSearchInvoke;
   getCachedSessions: () => readonly RemoteSession[];
+  listKnownSessions?: (deviceId: string) => readonly RemoteSession[];
   isDeviceUnresponsive?: (deviceId: string) => boolean;
   isCurrent?: () => boolean;
   onProgress?: (page: ConversationSearchResponse) => void;
@@ -141,18 +147,39 @@ function mergeDevicePages(
   const present = pages.filter((page): page is ConversationSearchResponse => page != null);
   if (deps.projectAliases?.size && !parseConversationSearchQuery(query).explicit) {
     const existingKeys = new Set(present.flatMap((page) => page.results.map(conversationSearchResultKey)));
-    const aliasMatches = deps.getCachedSessions().filter((session) =>
-      !existingKeys.has(conversationSearchSessionCacheKey(session)) &&
-      session.workspaceKind === 'project' && resolveProjectAliasForSessions([session], deps.projectAliases)
-        ?.toLowerCase().includes(query.toLowerCase()));
+    const foldedAliasQuery = foldConversationSearchCase(query);
+    const aliasMatches = deps.getCachedSessions().filter((session) => {
+      if (existingKeys.has(conversationSearchSessionCacheKey(session)) || session.workspaceKind !== 'project') {
+        return false;
+      }
+      const alias = resolveProjectAliasForSessions([session], deps.projectAliases);
+      return alias != null && foldConversationSearchCase(alias).includes(foldedAliasQuery);
+    });
     for (const origin of origins) present.push(searchCachedDeviceSessions(
       origin, requestForOrigin(origin, keywordRequest), aliasMatches, deps.projectAliases,
     ));
   }
   if (present.length === 0) return emptyConversationSearchResponse(query);
 
+  const known = new Map<string, RemoteSession>();
+  for (const { deviceId } of origins) {
+    for (const row of deps.listKnownSessions?.(deviceId) ?? []) {
+      known.set(`${deviceId}:${row.id}`, row);
+    }
+  }
+  const status = conversationSearchStatusScope(keywordRequest);
   return mergeConversationSearchFanout(
-    present.map(page => filterResultsByRequestFilters(page, keywordRequest)),
+    present.map(page => filterResultsByRequestFilters({
+      ...page,
+      results: page.results.filter(item => {
+        const cached = cachedSessionForSearchResult(item, known);
+        return isSearchableSession(cached ? {
+          status: item.session.status,
+          orcaRole: cached.orcaRole ?? item.session.orcaRole,
+          orcaRemoteLead: cached.orcaRemoteLead,
+        } : item.session, status);
+      }),
+    }, keywordRequest)),
     keywordRequest.limit ?? CONVERSATION_SEARCH_LIMIT,
     keywordRequest.sortBy ?? 'relevance',
   );
@@ -184,7 +211,7 @@ async function searchOneDevice(
     if (remoteIndexedSearchIgnoredWorkingDirs(raw, deviceRequest.filters?.workingDirs)) {
       return searchCachedDeviceSessions(origin, deviceRequest, deps.getCachedSessions());
     }
-    return finalizeRemotePage(raw, origin, deviceRequest);
+    return finalizeRemotePage(raw, origin, deviceRequest, deps);
   } catch (error) {
     if (deps.isCurrent?.() === false) return null;
     return searchCachedDeviceSessions(origin, requestForOrigin(origin, request), deps.getCachedSessions());
@@ -195,14 +222,52 @@ function finalizeRemotePage(
   response: ConversationSearchResponse,
   origin: ConversationSearchDeviceOrigin,
   request: ConversationSearchRequest,
+  deps: Pick<SearchConversationsAcrossDevicesDeps, 'getCachedSessions'>,
 ): ConversationSearchResponse {
+  const selected = request.filters?.pluginSource;
+  const needsPluginIdentity = Array.isArray(selected) && selected.length > 0;
+  const indexed = needsPluginIdentity && Array.isArray(response?.results)
+    ? {
+        ...response,
+        results: response.results.filter((item) => {
+          const session = item?.session;
+          return session?.source === 'plugin-page' && typeof session.id === 'string' && session.id.trim().length > 0
+            && (session.pluginSession === undefined || parsePluginSessionSource(session.pluginSession) !== undefined);
+        }),
+      }
+    : response;
+  const verified = stampRemoteSearchResponse(enforceExplicitConversationSearchResponse(indexed, request), {
+    deviceId: origin.deviceId,
+    deviceName: origin.deviceName,
+  });
   return filterResultsByRequestFilters(
-    stampRemoteSearchResponse(enforceExplicitConversationSearchResponse(response, request), {
-      deviceId: origin.deviceId,
-      deviceName: origin.deviceName,
-    }),
+    needsPluginIdentity ? withCachedPluginIdentities(verified, origin.deviceId, deps) : verified,
     request,
   );
+}
+
+function withCachedPluginIdentities(
+  page: ConversationSearchResponse,
+  deviceId: string,
+  deps: Pick<SearchConversationsAcrossDevicesDeps, 'getCachedSessions'>,
+): ConversationSearchResponse {
+  const missing = new Set(page.results.filter(({ session }) => session.pluginSession === undefined).map(({ session }) => session.id));
+  if (!missing.size) return page;
+  const evidence = new Map<string, PluginSessionSource | null>();
+  for (const row of deps.getCachedSessions()) {
+    if (!missing.has(row.id) || !sessionBelongsToDevice(row, deviceId)) continue;
+    const source = row.source === 'plugin-page' ? parsePluginSessionSource(row.pluginSession) ?? null : null;
+    const previous = evidence.get(row.id);
+    if (previous === undefined) evidence.set(row.id, source);
+    else if (previous?.instanceId !== source?.instanceId) evidence.set(row.id, null);
+  }
+  return {
+    ...page,
+    results: page.results.map((item) => {
+      const pluginSession = item.session.pluginSession === undefined ? evidence.get(item.session.id) : null;
+      return pluginSession ? { ...item, session: { ...item.session, pluginSession } } : item;
+    }),
+  };
 }
 
 export function searchCachedDeviceSessions(
@@ -211,20 +276,30 @@ export function searchCachedDeviceSessions(
   sessions: readonly RemoteSession[],
   projectAliases?: ProjectAliasDisplayIndex,
 ): ConversationSearchResponse {
-  const query = request.query.trim().toLowerCase();
-  if (!query) return emptyConversationSearchResponse('');
+  const trimmedQuery = request.query.trim();
+  if (!trimmedQuery) return emptyConversationSearchResponse('');
 
+  const foldedQuery = foldConversationSearchCase(trimmedQuery);
+  const parsed = parseConversationSearchQuery(trimmedQuery);
+  const matches = parsed.explicit
+    ? (text: string) => !!matchExplicitConversationSearchText(text, parsed)
+    : (text: string) => foldConversationSearchCase(text).includes(foldedQuery);
   const hits: ConversationSearchResultItem[] = [];
+  const status = conversationSearchStatusScope(request);
   sessions.forEach((session, index) => {
     if (!CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) return;
-    if (!sessionBelongsToDevice(session, origin.deviceId)) return;
-    const alias = session.companion?.taskProjectDir || session.workspaceKind === 'project'
-      ? resolveProjectAliasForSessions([session], projectAliases, origin.deviceId ?? undefined) : undefined;
-    const match = cachedConversationSearchMatch(session, query, request.unnamedLabel, alias ?? undefined);
-    if (!match) return;
+    if (!sessionBelongsToDevice(session, origin.deviceId) || !isSearchableSession(session, status)) return;
+    if (!matchesPluginSessionSource(session, request.filters?.pluginSource)) return;
+    const alias = !parsed.explicit && projectAliases && (session.companion?.taskProjectDir || session.workspaceKind === 'project')
+      ? resolveProjectAliasForSessions([session], projectAliases, origin.deviceId) : undefined;
+    const titleHit = matches(remoteSessionDisplayTitle(session, request.unnamedLabel))
+      || (session.source === 'plugin-page' && session.pluginSession && matches(session.pluginSession.name))
+      || (alias && matches(alias));
+    const contentHit = matches(sessionRowMessagePreview(session) ?? '');
+    if (!titleHit && !contentHit) return;
     hits.push({
       session: sessionToSearchSummary(session, origin),
-      matchKind: match.matchKind,
+      matchKind: titleHit && contentHit ? 'both' : titleHit ? 'title' : 'content',
       titleMatchIndices: [],
       titleScore: null,
       contentHit: null,
@@ -239,31 +314,10 @@ export function searchCachedDeviceSessions(
       results: hits,
       vectorUsed: false,
       vectorSkipReason: null,
-      poolCapped: parseConversationSearchQuery(request.query).explicit,
+      poolCapped: parsed.explicit,
     },
     request,
   );
-}
-
-function cachedConversationSearchMatch(
-  session: RemoteSession,
-  query: string,
-  unnamedLabel?: string,
-  projectAlias?: string,
-): { matchKind: 'title' | 'content' | 'both' } | null {
-  const parsed = parseConversationSearchQuery(query);
-  if (parsed.explicit) {
-    const titleHit = !!matchExplicitConversationSearchText(remoteSessionDisplayTitle(session, unnamedLabel), parsed);
-    const contentHit = !!matchExplicitConversationSearchText(sessionRowMessagePreview(session) ?? '', parsed);
-    if (!titleHit && !contentHit) return null;
-    return { matchKind: titleHit && contentHit ? 'both' : titleHit ? 'title' : 'content' };
-  }
-  const titleHit = remoteSessionDisplayTitle(session, unnamedLabel).toLowerCase().includes(query)
-    || projectAlias?.toLowerCase().includes(query) === true;
-  const contentHit = (sessionRowMessagePreview(session) ?? '').toLowerCase().includes(query);
-  if (!titleHit && !contentHit) return null;
-  if (titleHit && contentHit) return { matchKind: 'both' };
-  return { matchKind: titleHit ? 'title' : 'content' };
 }
 
 function sessionToSearchSummary(
@@ -272,6 +326,7 @@ function sessionToSearchSummary(
 ): ConversationSearchSessionSummary {
   return {
     id: session.id,
+    ...(session.pluginSession ? { pluginSession: session.pluginSession } : {}),
     title: session.title,
     tags: session.tags,
     workingDir: session.workingDir,
@@ -330,7 +385,9 @@ export function toSearchListItem(
   const stamped = cached
     ? {
         ...cached,
+        status: item.session.status,
         tags: item.session.tags ?? cached.tags,
+        pluginSession: item.session.pluginSession ?? cached.pluginSession,
         canonicalDeviceId: deviceId ?? cached.canonicalDeviceId,
         deviceLinkDeviceId: deviceId,
         deviceLinkDeviceName: item.session.deviceLinkDeviceName ?? cached.deviceLinkDeviceName,
@@ -339,6 +396,7 @@ export function toSearchListItem(
         id: item.session.id,
         title: item.session.title,
         tags: item.session.tags,
+        pluginSession: item.session.pluginSession,
         workingDir: item.session.workingDir,
         projectDir: item.session.projectDir,
         workspaceKind: item.session.workspaceKind,
@@ -484,14 +542,14 @@ export function scopedConversationSearchOrigins(
 }
 
 export function listConversationSearchProjects(
-  sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName' | 'orcaRole' | 'workingDir' | 'projectDir' | 'companion' | 'workspaceKind' | 'remoteHostId'>[],
+  sessions: readonly Pick<RemoteSession, 'canonicalDeviceId' | 'deviceLinkDeviceId' | 'deviceLinkDeviceName' | 'orcaRole' | 'orcaRemoteLead' | 'workingDir' | 'projectDir' | 'companion' | 'workspaceKind' | 'remoteHostId'>[],
   deviceIds?: ReadonlySet<string>,
   projectAliases?: ProjectAliasDisplayIndex,
 ): ConversationSearchProjectOption[] {
   const byKey = new Map<string, ConversationSearchProjectOption>();
   const groupedSessions = new Map<string, typeof sessions[number][]>();
   for (const session of sessions) {
-    if (session.orcaRole === 'worker') continue;
+    if (!isTaskListSession(session)) continue;
     if (deviceIds && !sessionBelongsToSelectedDevice(session, deviceIds)) continue;
     if (session.workspaceKind === 'dialogue' && !session.companion?.taskProjectDir) continue;
     const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId;

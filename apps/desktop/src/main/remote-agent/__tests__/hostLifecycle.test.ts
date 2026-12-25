@@ -1292,6 +1292,8 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
 
   async function createHarness(options: {
     idleMinutes?: number;
+    perDevice?: number;
+    total?: number;
     readMemory?: HostMemoryReader;
     policy?: Partial<IdleResidentReclaimPolicy> | false;
   } = {}) {
@@ -1303,7 +1305,7 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
     const runIds: string[] = [];
     let idleMinutes = options.idleMinutes ?? 30;
     const host = createRemoteAgentHost({
-      readLimits: () => ({ perDevice: 64, total: 256, idleMinutes }),
+      readLimits: () => ({ perDevice: options.perDevice ?? 64, total: options.total ?? 256, idleMinutes }),
       isAgentAvailable: () => true,
       startHosted: async (input) => {
         const controlled = createControlledHandle(input);
@@ -1321,13 +1323,12 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       idleResidentReclaim: options.policy,
     });
 
-    const openRun = async (n: number) => {
+    const openRun = async (n: number, controller = 'controller-1', sessionId = `task-${n}`) => {
       const id = runUuid(n);
-      const sessionId = `task-${n}`;
-      const hostSessionId = hostSessionIdFor('controller-1', sessionId);
+      const hostSessionId = hostSessionIdFor(controller, sessionId);
       const started = whenStarted();
       pendingStarts.set(hostSessionId, started.resolve);
-      await host.handle('controller-1', {
+      await host.handle(controller, {
         op: 'open',
         runId: id,
         agentKind: 'codex',
@@ -1335,7 +1336,7 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       });
       await started.promise;
       await settle();
-      runIds.push(id);
+      if (controller === 'controller-1') runIds.push(id);
       cursors.set(id, 0);
       rowsByRun.set(id, []);
       return { id, sessionId, controlled: handlesBySession.get(hostSessionId)! };
@@ -1390,6 +1391,106 @@ describe('gentle idle-resident LRU and low-memory early reclaim', () => {
       setIdleMinutes(minutes: number) { idleMinutes = minutes; },
     };
   }
+
+  it('at 5/5 makes room for one open using the oldest safely resumable completed turn', async () => {
+    const h = await createHarness({ perDevice: 5, total: 20 });
+    try {
+      const recent = await h.openRun(1);
+      const busy = await h.openRun(2);
+      const unsupported = await h.openRun(3);
+      const oldest = await h.openRun(4);
+      const fresh = await h.openRun(5);
+      for (const run of [busy, unsupported, oldest, recent]) {
+        run.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+        await settle();
+        clock += 1_000;
+      }
+      busy.controlled.setBusy({ liveBackground: async () => true });
+      unsupported.controlled.setBusy({ canResume: false });
+      await h.pollAll();
+      expect(h.host.limitUsage().total).toBe(5);
+      await h.openRun(6);
+      await h.pollAll();
+      expect(h.closedRowOf(oldest.id)).toEqual({ t: 'closed', reason: 'ended', idleReclaimed: true });
+      for (const run of [busy, unsupported, recent, fresh]) expect(h.closedRowOf(run.id)).toBeUndefined();
+      expect(h.host.limitUsage().total).toBe(5);
+    } finally {
+      await h.host.dispose();
+    }
+  });
+
+  it('never borrows another controller’s slot at the total limit or bypasses disabled reclaim', async () => {
+    const h = await createHarness({ perDevice: 2, total: 2 });
+    try {
+      const first = await h.openRun(1);
+      first.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      await h.openRun(2, 'controller-2');
+      await expect(h.openRun(3, 'controller-2')).rejects.toThrow('[TOTAL_LIMIT]');
+      h.setIdleMinutes(0);
+      await expect(h.openRun(4)).rejects.toThrow('[TOTAL_LIMIT]');
+      h.setIdleMinutes(30);
+      await h.openRun(5);
+      await h.pollAll();
+      expect(h.closedRowOf(first.id)).toMatchObject({ idleReclaimed: true });
+      expect(h.host.limitUsage().total).toBe(2);
+    } finally {
+      await h.host.dispose();
+    }
+  });
+
+  it('rechecks activity after a live work probe and preserves the run on probe failure', async () => {
+    const h = await createHarness({ perDevice: 1 });
+    try {
+      const first = await h.openRun(1);
+      first.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      await settle();
+      first.controlled.setBusy({ liveBackground: async () => { throw new Error('probe failed'); } });
+      await expect(h.openRun(2)).rejects.toThrow('[DEVICE_LIMIT]');
+      first.controlled.setBusy({ liveBackground: async () => {
+        h.setIdleMinutes(0);
+        return false;
+      } });
+      await expect(h.openRun(3)).rejects.toThrow('[DEVICE_LIMIT]');
+      h.setIdleMinutes(30);
+      first.controlled.setBusy({ liveBackground: async () => {
+        first.controlled.setBusy({ turn: true });
+        return false;
+      } });
+      await expect(h.openRun(4)).rejects.toThrow('[DEVICE_LIMIT]');
+      await h.pollAll();
+      expect(h.closedRowOf(first.id)).toBeUndefined();
+    } finally {
+      await h.host.dispose();
+    }
+  });
+
+  it('does not reclaim an unrelated task to supersede a busy session or exceed capacity during close', async () => {
+    const h = await createHarness({ perDevice: 2 });
+    const closing = whenStarted();
+    const release = whenStarted();
+    try {
+      const idle = await h.openRun(1);
+      const busy = await h.openRun(2);
+      busy.controlled.setBusy({ turn: true });
+      idle.controlled.emit({ type: 'done', source: 'codex', data: {} } as AgentEvent);
+      await settle();
+      await expect(h.openRun(3, 'controller-1', busy.sessionId)).rejects.toThrow('[DEVICE_LIMIT]');
+      idle.controlled.handle.close = async () => {
+        closing.resolve();
+        await release.promise;
+      };
+      const opening = h.openRun(4);
+      await closing.promise;
+      expect(h.host.limitUsage().total).toBe(2);
+      await expect(h.openRun(5)).rejects.toThrow('[DEVICE_LIMIT]');
+      release.resolve();
+      await opening;
+      expect(h.host.limitUsage().total).toBe(2);
+    } finally {
+      release.resolve();
+      await h.host.dispose();
+    }
+  });
 
   it('gently evicts coldest idle runs down to the hysteresis target with idleReclaimed, preserving recent runs', async () => {
     const h = await createHarness({
@@ -2420,6 +2521,162 @@ describe('hosted MCP session teardown during run close', () => {
       endEvents?.();
       releaseClose.resolve();
       await closeCall?.catch(() => undefined);
+      await host.dispose();
+    }
+  });
+
+  it('answers configured MCP GET stream and OAuth discovery probes locally without crossing device-link', async () => {
+    let tunnel: HostedStartInput['tunnel'] | undefined;
+    let endEvents: (() => void) | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (start) => {
+        tunnel = start.tunnel;
+        const live = liveHandle(start);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-local-mcp-get-short-circuit'),
+            mcpServers: ['cindy_helper'],
+          },
+        },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const auth = { authorization: `Bearer ${tunnel!.token}` };
+
+      const [helperGet, execGet, oauthGet, rootOauthGet, suffixedOauthGet] = await Promise.all([
+        fetch(`${tunnel!.url}/mcp/cindy_helper`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/mcp/cindy_exec`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/mcp/cindy_helper/.well-known/oauth-protected-resource`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/.well-known/oauth-protected-resource`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/.well-known/oauth-protected-resource/t/${encodeURIComponent(tunnel!.token)}/mcp/cindy_helper`, { headers: auth, signal: AbortSignal.timeout(500) }),
+      ]);
+
+      expect(helperGet.status).toBe(405);
+      expect(helperGet.headers.get('allow')).toBe('POST, DELETE');
+      expect(execGet.status).toBe(405);
+      expect(execGet.headers.get('allow')).toBe('POST');
+      expect(oauthGet.status).toBe(404);
+      expect(rootOauthGet.status).toBe(404);
+      expect(suffixedOauthGet.status).toBe(404);
+
+      const polledBeforePost = await host.handle('controller-1', {
+        op: 'poll',
+        runs: [{ runId: RUN_1, cursor: 0 }],
+        waitMs: 50,
+      }) as { runs: Array<{ data?: string; cursor: number }> };
+      const rowsBeforePost = Buffer.from(polledBeforePost.runs[0]?.data ?? '', 'base64')
+        .toString('utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { t?: string; request?: { method?: string; path?: string } });
+      expect(rowsBeforePost.filter((row) => row.t === 'request')).toEqual([]);
+
+      const unknownGetPromise = fetch(`${tunnel!.url}/mcp/unlisted_server`, { headers: auth });
+      const [unknownReq] = await readRequestsUntil(host, RUN_1, 1, polledBeforePost.runs[0]!.cursor);
+      expect(unknownReq?.request.path).toBe('/mcp/unlisted_server');
+      await host.handle('controller-1', {
+        op: 'reply',
+        runId: RUN_1,
+        requestId: unknownReq!.requestId,
+        payload: {
+          json: {
+            type: 'http',
+            status: 404,
+            headers: [['content-type', 'application/json']],
+            body: Buffer.from(JSON.stringify({ error: { code: 'NOT_FOUND' } })).toString('base64'),
+          },
+        },
+      });
+      const unknownGet = await unknownGetPromise;
+      expect(unknownGet.status).toBe(404);
+    } finally {
+      endEvents?.();
+      await host.dispose();
+    }
+  });
+
+  it('preserves controller 403 enforcement for hostToolsOnly built-in runs on cindy_exec and .well-known GET probes', async () => {
+    let tunnel: HostedStartInput['tunnel'] | undefined;
+    let endEvents: (() => void) | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (start) => {
+        tunnel = start.tunnel;
+        const live = liveHandle(start);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-host-tools-only-get'),
+            mcpServers: ['app_tools'],
+            options: {
+              model: 'default',
+              localApplication: {
+                mcpName: 'app_tools',
+                storageKey: 'a'.repeat(64),
+                hostToolsOnly: true,
+              },
+            },
+          },
+        },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const auth = { authorization: `Bearer ${tunnel!.token}` };
+
+      const appGet = await fetch(`${tunnel!.url}/mcp/app_tools`, { headers: auth, signal: AbortSignal.timeout(500) });
+      expect(appGet.status).toBe(405);
+      expect(appGet.headers.get('allow')).toBe('POST, DELETE');
+
+      const execGetPromise = fetch(`${tunnel!.url}/mcp/cindy_exec`, { headers: auth });
+      const wellKnownPromise = fetch(`${tunnel!.url}/.well-known/oauth-protected-resource`, { headers: auth });
+      const forwarded = await readRequestsUntil(host, RUN_1, 2);
+      expect(forwarded.map((item) => item.request.path).sort()).toEqual([
+        '/.well-known/oauth-protected-resource',
+        '/mcp/cindy_exec',
+      ]);
+      for (const item of forwarded) {
+        await host.handle('controller-1', {
+          op: 'reply',
+          runId: RUN_1,
+          requestId: item.requestId,
+          payload: {
+            json: {
+              type: 'http',
+              status: 403,
+              headers: [['content-type', 'application/json']],
+              body: Buffer.from(JSON.stringify({ error: { code: 'EACCES' } })).toString('base64'),
+            },
+          },
+        });
+      }
+      expect((await execGetPromise).status).toBe(403);
+      expect((await wellKnownPromise).status).toBe(403);
+    } finally {
+      endEvents?.();
       await host.dispose();
     }
   });

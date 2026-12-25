@@ -76,7 +76,8 @@ vi.mock('@/theme', () => {
   };
 });
 
-import { PiSubagentControlSheet } from '@/session/PiSubagentControlSheet';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { clearPiSubagentSheetCache, PiSubagentControlSheet } from '@/session/PiSubagentControlSheet';
 
 const run = {
   id: 'run-1', provider: 'pi', parentSessionId: 'parent', logicalAgentId: 'task-1',
@@ -99,7 +100,7 @@ beforeEach(() => {
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
     ? { supported: true, run } : { ok: true, controlled: 1 });
 });
-afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); });
+afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); clearPiSubagentSheetCache(); setMobileAuthOwner(null); });
 
 it('shows Codex tool progress as read-only activity', async () => {
   state.invoke.mockResolvedValue({ supported: true, run: {
@@ -133,6 +134,26 @@ it('expands command output and reads the next page of child dialogue', async () 
   expect(host.textContent).not.toContain('/bin/zsh');
   await press('devices.glance.showMore');
   expect(host.textContent).toContain('Verified 42');
+});
+
+it('reopens with the transcript page it already read, without waiting for another read', async () => {
+  setMobileAuthOwner('owner');
+  clearPiSubagentSheetCache();
+  const completed = { ...run, provider: 'codex', status: 'completed', children: [] };
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
+    ? { supported: true, run: completed }
+    : { supported: true, tailCursor: '1', entries: [{ id: 'a', sequence: 1, role: 'subagent', content: 'Cached page text' }] });
+  const codexTarget = { ...target, provider: 'codex' as const, runIdOrAlias: 'cache-reopen' };
+  await act(async () => root.render(<PiSubagentControlSheet target={codexTarget}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(host.textContent).toContain('Cached page text');
+  act(() => root.unmount());
+
+  state.invoke.mockImplementation(() => new Promise(() => {}));
+  root = createRoot(host);
+  await act(async () => root.render(<PiSubagentControlSheet target={codexTarget}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(host.textContent).toContain('Cached page text');
 });
 
 it('keeps visible Claude history on a read failure and retries the revised transcript', async () => {
@@ -296,6 +317,91 @@ it('waits for an in-flight poll before refreshing after a control write', async 
   expect(host.textContent).toContain('message.renderer.statusCompleted');
 });
 
+async function typeDraft(value: string) {
+  const draft = host.querySelector<HTMLTextAreaElement>('[data-testid="piSubagent.draft"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(draft, value);
+    draft.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+function controlActions() {
+  return state.invoke.mock.calls.filter(call => call[1] === 'maker:pi-subagent:control')
+    .map(call => (call[2] as Array<{ action: string }>)[0]!.action);
+}
+async function mountWithPendingReplies(current: SubagentRunDetail = run) {
+  const controls: Array<(value: unknown) => void> = [];
+  const reads: Array<{ resolve(value: unknown): void; reject(cause: Error): void }> = [];
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
+    ? { supported: true, run: current } : { supported: true, entries: [] });
+  await mount();
+  state.invoke.mockImplementation((_device, channel) => new Promise((resolve, reject) => {
+    if (channel === 'maker:pi-subagent:control') controls.push(resolve);
+    else if (channel === 'local-db:subagent-runs:detail') reads.push({ resolve, reject });
+    else resolve({ supported: true, entries: [] });
+  }));
+  return { controls, reads };
+}
+
+it.each([['steer', 'steer'], ['followUp', 'follow_up']])('allows stop once %s is accepted, without waiting for the refresh', async (id, action) => {
+  const { controls, reads } = await mountWithPendingReplies();
+  await typeDraft('Check the tests too');
+  await act(async () => button(`piSubagent.${id}`).click());
+  expect(button('piSubagent.stop').disabled).toBe(true);
+  await act(async () => button('piSubagent.stop').click());
+  expect(controlActions()).toEqual([action]);
+
+  await act(async () => controls[0]!({ ok: true, controlled: 1 }));
+  expect(reads).toHaveLength(1);
+  expect(host.querySelector<HTMLTextAreaElement>('[data-testid="piSubagent.draft"]')?.value).toBe('');
+  expect(button('piSubagent.stop').disabled).toBe(false);
+  await act(async () => button('piSubagent.stop').click());
+  expect(controlActions()).toEqual([action, 'stop']);
+
+  await act(async () => controls[1]!({ ok: true, controlled: 1 }));
+  await act(async () => reads[0]!.resolve({ supported: true, run: { ...run, status: 'failed' } }));
+  expect(host.textContent).toContain('message.renderer.statusRunning');
+  expect(reads).toHaveLength(2);
+  await act(async () => reads[1]!.resolve({ supported: true, run: { ...run, status: 'stopped' } }));
+  expect(host.textContent).toContain('message.renderer.statusStopped');
+});
+
+it('reports a failed refresh after an accepted direction as a load failure only', async () => {
+  const { controls, reads } = await mountWithPendingReplies();
+  await typeDraft('Check the tests too');
+  await act(async () => button('piSubagent.steer').click());
+  await act(async () => controls[0]!({ ok: true, controlled: 1 }));
+  await act(async () => reads[0]!.reject(new Error('read timed out')));
+  expect(host.textContent).toContain('message.piSubagentControl.loadFailed');
+  expect(host.textContent).not.toContain('message.piSubagentControl.controlFailed');
+});
+
+it('keeps a pending refresh out of the run opened next', async () => {
+  const { controls, reads } = await mountWithPendingReplies();
+  await typeDraft('Check the tests too');
+  await act(async () => button('piSubagent.steer').click());
+  await act(async () => controls[0]!({ ok: true, controlled: 1 }));
+  await act(async () => root.render(<PiSubagentControlSheet target={{ ...target, runIdOrAlias: 'spawn-2' }}
+    visible parentIsPi onClose={() => {}} onClosed={() => {}} />));
+  await act(async () => reads[1]!.resolve({ supported: true, run: { ...run, id: 'run-2' } }));
+  await act(async () => reads[0]!.resolve({ supported: true, run: { ...run, status: 'failed' } }));
+  expect(host.textContent).toContain('message.renderer.statusRunning');
+});
+
+it.each([
+  ['stop', run],
+  ['resume', { ...run, status: 'completed' } as SubagentRunDetail],
+])('keeps %s locked until the refresh shows the new run status', async (action, current) => {
+  const { controls, reads } = await mountWithPendingReplies(current);
+  if (action === 'resume') await typeDraft('Continue');
+  await act(async () => button(`piSubagent.${action}`).click());
+  await act(async () => controls[0]!({ ok: true, controlled: 1 }));
+  if (action === 'resume') await typeDraft('Continue again');
+  expect(button(`piSubagent.${action}`).disabled).toBe(true);
+  await act(async () => reads[0]!.resolve({ supported: true, run: current }));
+  await vi.waitFor(() => expect(button(`piSubagent.${action}`).disabled).toBe(false));
+  expect(controlActions()).toEqual([action]);
+});
+
 it('coalesces retries while a detail read is still in flight', async () => {
   let releaseSlowRead: ((value: unknown) => void) | undefined;
   let readCount = 0;
@@ -314,4 +420,85 @@ it('coalesces retries while a detail read is still in flight', async () => {
   await act(async () => { releaseSlowRead?.({ supported: true, run }); });
   await vi.waitFor(() => expect(detailReads()).toBe(3));
   expect(host.textContent).toContain('message.renderer.statusRunning');
+});
+
+function mockModelDetail(detail: unknown) {
+  state.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'local-db:subagent-runs:detail') return { supported: true, run: detail };
+    if (channel === 'local-db:subagent-runs:transcript') return { supported: true, entries: [] };
+    throw new Error('Unexpected request in model display fixture');
+  });
+}
+const detailModelText = () => host.querySelector('[data-testid="piSubagent.model"]')?.textContent;
+const unknownDetailModel = 'message.systemCard.modelLabel: message.usageCost.unknownModel';
+
+it('subagent detail model uses only the single Pi child recorded model without another request', async () => {
+  mockModelDetail({
+    ...run, model: 'parent-model-not-the-child',
+    children: [{ ...run.children![0], model: '  fixture-child-model  ' }],
+  });
+  await mount();
+  expect(detailModelText()).toBe('message.systemCard.modelLabel: fixture-child-model');
+  expect(host.textContent).not.toContain('parent-model-not-the-child');
+  expect(detailReads()).toBe(1);
+  expect(state.invoke.mock.calls.every(call =>
+    call[1] === 'local-db:subagent-runs:detail' || call[1] === 'local-db:subagent-runs:transcript',
+  )).toBe(true);
+});
+
+it('subagent detail model follows only the locally selected Pi child and keeps the overview unknown', async () => {
+  mockModelDetail({
+    ...run, model: 'aggregate-model-not-a-child',
+    children: [
+      { ...run.children![0], id: 'first', title: 'First fixture child', model: 'fixture-model-a' },
+      { ...run.children![0], id: 'second', title: 'Second fixture child', model: 'fixture-model-b' },
+      { ...run.children![0], id: 'third', title: 'Unrecorded fixture child' },
+    ],
+  });
+  await mount();
+  const requests = state.invoke.mock.calls.length;
+  expect(detailModelText()).toBe(unknownDetailModel);
+  const choose = async (label: string) => {
+    const item = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="piSubagent.child"]')]
+      .find(option => option.textContent === label);
+    expect(item).toBeTruthy();
+    await act(async () => item!.click());
+  };
+  await choose('First fixture child');
+  expect(detailModelText()).toBe('message.systemCard.modelLabel: fixture-model-a');
+  await choose('Second fixture child');
+  expect(detailModelText()).toBe('message.systemCard.modelLabel: fixture-model-b');
+  await choose('Unrecorded fixture child');
+  expect(detailModelText()).toBe(unknownDetailModel);
+  await choose('message.piSubagentControl.overview');
+  expect(detailModelText()).toBe(unknownDetailModel);
+  expect(host.textContent).not.toContain('aggregate-model-not-a-child');
+  expect(state.invoke.mock.calls).toHaveLength(requests);
+});
+
+it.each([
+  ['missing', undefined],
+  ['null', null],
+  ['blank', '   '],
+])('subagent detail model leaves an %s Pi model unrecorded', async (_label, model) => {
+  mockModelDetail({
+    ...run, model: 'parent-model-not-a-fallback',
+    children: [{ ...run.children![0], model }],
+  });
+  await mount();
+  expect(detailModelText()).toBe(unknownDetailModel);
+  expect(host.textContent).not.toContain('parent-model-not-a-fallback');
+});
+
+it('subagent detail model does not infer a non-Pi model from run or child metadata', async () => {
+  mockModelDetail({
+    ...run, provider: 'codex', model: 'unproven-run-model',
+    children: [{ ...run.children![0], model: 'unproven-child-model' }],
+  });
+  await act(async () => root.render(<PiSubagentControlSheet target={{ ...target, provider: 'codex' }}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(detailModelText()).toBe(unknownDetailModel);
+  expect(host.textContent).not.toContain('unproven-run-model');
+  expect(host.textContent).not.toContain('unproven-child-model');
+  expect(host.querySelector('[data-testid="piSubagent.stop"]')).toBeNull();
 });

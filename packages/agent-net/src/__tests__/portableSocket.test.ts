@@ -197,6 +197,60 @@ it('retires a failed LAN candidate and retries only that peer through the relay'
   } finally { socket.close(); }
 });
 
+it.each(['recovered', 'stuck', 'offline', 'fatal'])('recovers a lost peer after a network change: %s', async mode => {
+  const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
+  const { root, bootstrap } = createPrivateNetwork('Redial after drop', local);
+  const certificate = issueCertificate(root, { networkId: bootstrap.networkId, subject: bootstrap.ownerCertificate.subject, identity: remote, role: 'member' });
+  const device: DeviceView = { certificate, name: 'Remote', online: true, remoteControlEnabled: true, capabilities: [] };
+  const uplink = Object.assign(new EventEmitter(), { kind: 'agent-net' as const, devices: [device], delegations: [],
+    probeRelay: vi.fn(), send() {}, presence() {}, onDatagram() {}, close() {} });
+  const remoteId = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const drops: Array<() => void> = [];
+  const connect = vi.fn(async (): Promise<PeerChannel> => ({ remoteId, send() {}, onData() {}, onClose(callback) { drops.push(callback); },
+    close() {}, path: () => 'relay' }));
+  let fatal!: () => void;
+  const close = vi.fn();
+  const socket = await AgentNetSocket.openWithBindings({
+    client: { base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey, certificate: bootstrap.ownerCertificate, identity: local,
+      connect: async () => uplink },
+    userId: bootstrap.ownerCertificate.subject,
+    bindings: { verifyCertificate, createTransport: async options => {
+      fatal = options.onFatal!;
+      return { id: 'local', dial: {}, connect, close: async () => undefined };
+    } },
+  });
+  socket.on('close', close);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello', payload: { deviceName: 'Local', platform: 'test', appVersion: '1', remoteControlEnabled: true, busy: false } }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socket.pathTo('b-remote')).toBe('relay');
+    if (mode === 'fatal') {
+      fatal();
+      fatal();
+    } else {
+      drops[0]();
+      if (mode !== 'recovered') connect.mockImplementation(() => new Promise<PeerChannel>(() => {}));
+      socket.networkChanged();
+      socket.networkChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connect).toHaveBeenCalledTimes(2);
+      if (mode === 'offline') {
+        device.online = false;
+        uplink.emit('directory');
+      }
+      if (mode === 'recovered') expect(socket.pathTo('b-remote')).toBe('relay');
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(close).not.toHaveBeenCalled();
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    if (mode === 'stuck' || mode === 'fatal') {
+      expect(close).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledWith(1006, '');
+    } else expect(close).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); socket.close(); }
+});
+
 it.each(['initial failure', 'fresh directory', 'channel close'])('redials an online device after %s', async failure => {
   const local = generateIdentity('a-local'), remote = generateIdentity('b-remote');
   const { root, bootstrap } = createPrivateNetwork('Redial after drop', local);
@@ -2406,6 +2460,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
     };
   };
   const pathChanges: Array<[string, 'direct' | 'relay' | null]> = [];
+  const networkChanged = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
     client: {
       base: 'https://relay.example.test',
@@ -2422,6 +2477,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
         id: 'local',
         dial: {},
         connect: async () => makeChannel(),
+        networkChanged,
         relayRoute: () => ({ via: 'websocket', rttMs: null }),
         close: async () => undefined,
       }),
@@ -2444,6 +2500,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
 
     pathChanges.length = 0;
     socket.resetSessionsAfterSuspend();
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
     expect(session!.closedReason).toBe('DEVICE_OFFLINE');
     expect(socket.session(remote.deviceId)).toBeNull();
     expect(channelCloses).toBe(1);
@@ -2452,6 +2509,10 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
 
     await vi.advanceTimersByTimeAsync(50);
     expect(uplinkConnects).toBeGreaterThanOrEqual(2);
+
+    networkChanged.mockClear();
+    socket.resetSessionsAfterSuspend({ resetWebRtcBackoff: true });
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: true });
   } finally {
     socket.close();
     vi.useRealTimers();
@@ -2678,3 +2739,155 @@ it.each([
     }
   },
 );
+
+it('stops reconnecting a guest socket on 4401/4403/4408 and expired delegations, forwarding grant metadata to onRelayClosed', async () => {
+  vi.useFakeTimers();
+  const host = generateIdentity('guest-test-host');
+  const guest = generateIdentity('guest-test-device');
+  const { bootstrap } = createPrivateNetwork('Guest auth close', host);
+  const makeDelegation = (lifetimeMs: number) => createDelegation(host, bootstrap.ownerCertificate, {
+    kind: 'shared-task', resourceId: 'task-1', guest,
+    scope: { memberId: 'member-1', guestSubject: 'guest-sub', memberVersion: 1 }, now: Date.now(), lifetimeMs,
+  });
+  const liveDelegation = makeDelegation(600_000);
+  const expiredDelegation = makeDelegation(1_000);
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [], delegations: [liveDelegation],
+    send() {}, presence() {}, onDatagram() {}, close: vi.fn(),
+  });
+  const makeBindings = () => ({
+    verifyCertificate,
+    createTransport: async () => ({
+      id: 'guest-local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined,
+    }),
+  });
+  try {
+    for (const closeCode of [4401, 4403, 4408] as const) {
+      const uplink = makeUplink();
+      const connect = vi.fn(async () => uplink);
+      const onRelayClosed = vi.fn();
+      const socket = await AgentNetSocket.openWithBindings({
+        client: {
+          base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+          certificate: bootstrap.ownerCertificate, identity: guest, delegation: liveDelegation, connect,
+        },
+        userId: 'guest-sub',
+        onRelayClosed,
+        bindings: makeBindings(),
+      });
+      const closed: number[] = [];
+      socket.on('close', (code: number) => closed.push(code));
+      uplink.emit('close', closeCode, 'credential expired');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(closed).toEqual([1006]);
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(onRelayClosed).toHaveBeenCalledWith(closeCode, 'credential expired', undefined, { id: liveDelegation.id, expiresAt: liveDelegation.expiresAt });
+      socket.close();
+    }
+
+    const firstUplink = makeUplink();
+    let reconnectCalls = 0;
+    const reconnectRelayClosed = vi.fn();
+    const reconnectSocket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, identity: guest, delegation: liveDelegation,
+        connect: async () => {
+          reconnectCalls += 1;
+          if (reconnectCalls === 1) return firstUplink;
+          throw new Error('AGENT_NET_UPGRADE_401');
+        },
+      },
+      userId: 'guest-sub',
+      onRelayClosed: reconnectRelayClosed,
+      bindings: makeBindings(),
+    });
+    const reconnectClosed: number[] = [];
+    reconnectSocket.on('close', (code: number) => reconnectClosed.push(code));
+    firstUplink.emit('close', 1006, '');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reconnectCalls).toBe(2);
+    expect(reconnectClosed).toEqual([1006]);
+    expect(reconnectRelayClosed).toHaveBeenCalledWith(4401, undefined, 'AGENT_NET_UPGRADE_401', { id: liveDelegation.id, expiresAt: liveDelegation.expiresAt });
+    reconnectSocket.close();
+
+    vi.advanceTimersByTime(2_000);
+    const expiredConnect = vi.fn(async () => makeUplink());
+    const expiredDir = vi.fn(async () => []);
+    await expect(AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, identity: guest, delegation: expiredDelegation,
+        connect: expiredConnect, directory: expiredDir,
+      },
+      userId: 'guest-sub',
+      bindings: makeBindings(),
+    })).rejects.toThrow('AGENT_NET_DELEGATION_EXPIRED');
+    expect(expiredConnect).not.toHaveBeenCalled();
+
+    const dirUplink = makeUplink();
+    const dirSocket = await AgentNetSocket.openWithBindings({
+      client: {
+        base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+        certificate: bootstrap.ownerCertificate, identity: guest, delegation: makeDelegation(10_000),
+        connect: async () => dirUplink, directory: expiredDir,
+      },
+      userId: 'guest-sub',
+      bindings: makeBindings(),
+    });
+    const dirClosed: number[] = [];
+    dirSocket.on('close', (code: number) => dirClosed.push(code));
+    vi.advanceTimersByTime(15_000);
+    dirSocket.refreshDirectory();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(expiredDir).not.toHaveBeenCalled();
+    expect(dirClosed).toEqual([1006]);
+    dirSocket.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects replaceClient with AGENT_NET_SOCKET_CLOSED when the socket closes concurrently during connectRelay', async () => {
+  const host = generateIdentity('replace-host');
+  const guest = generateIdentity('replace-guest');
+  const { bootstrap } = createPrivateNetwork('Replace race', host);
+  const firstGrant = createDelegation(host, bootstrap.ownerCertificate, {
+    kind: 'shared-task', resourceId: 'task-r', guest,
+    scope: { memberId: 'member-r', guestSubject: 'guest-sub', memberVersion: 1 }, lifetimeMs: 600_000,
+  });
+  const secondGrant = createDelegation(host, bootstrap.ownerCertificate, {
+    kind: 'shared-task', resourceId: 'task-r', guest,
+    scope: { memberId: 'member-r', guestSubject: 'guest-sub', memberVersion: 1 }, lifetimeMs: 900_000,
+  });
+  const makeUplink = () => Object.assign(new EventEmitter(), {
+    kind: 'agent-net' as const, devices: [], delegations: [firstGrant],
+    send() {}, presence() {}, onDatagram() {}, close: vi.fn(),
+  });
+  const secondUplink = makeUplink();
+  let resolveNext!: (uplink: ReturnType<typeof makeUplink>) => void;
+  const socket = await AgentNetSocket.openWithBindings({
+    client: {
+      base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+      certificate: bootstrap.ownerCertificate, identity: guest, delegation: firstGrant,
+      connect: async () => makeUplink(),
+    },
+    userId: 'guest-sub',
+    bindings: {
+      verifyCertificate,
+      createTransport: async () => ({
+        id: 'guest-local', dial: {}, connect: async () => { throw new Error('unused'); }, close: async () => undefined,
+      }),
+    },
+  });
+  const replacing = socket.replaceClient({
+    base: 'https://relay.example.test', rootPublicKey: bootstrap.rootPublicKey,
+    certificate: bootstrap.ownerCertificate, identity: guest, delegation: secondGrant,
+    connect: () => new Promise(resolve => { resolveNext = resolve; }),
+  });
+  await Promise.resolve();
+  socket.close();
+  resolveNext(secondUplink);
+  await expect(replacing).rejects.toThrow('AGENT_NET_SOCKET_CLOSED');
+  expect(secondUplink.close).toHaveBeenCalled();
+});

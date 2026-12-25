@@ -210,6 +210,7 @@ export function startActivityPushSync(options: {
   let last: string | undefined;
   let accepted = options.initiallyRegistered === true;
   let unsupported = false;
+  let rejectedToken: string | undefined;
   let expiry: { activityId: string | null; timer: ReturnType<typeof setTimeout> } | undefined;
   const recovery = options.recovery ?? {};
   const watchExpiry = (activityId: string | null, expired: boolean) => {
@@ -262,12 +263,15 @@ export function startActivityPushSync(options: {
   const attempt = async (refresh: boolean, trigger: Trigger) => {
     try {
       assertCurrent();
-      if (unsupported || (trigger === "retry" && AppState.currentState !== "active")) return;
+      if (trigger === "retry" && AppState.currentState !== "active") return;
       const registration = await native.getPushRegistration!();
       assertCurrent();
       if (registration.accountScope !== options.accountScope) return;
       const isAndroid = Platform.OS === "android" || registration.platform === "android";
       const effectiveEnabled = registration.enabled && !paused;
+      const hasLiveActivity = isAndroid ? registration.active === true : !!registration.updateToken;
+      if (accepted && !isAndroid && effectiveEnabled && !registration.dismissed && !hasLiveActivity) options.onRegistered(false);
+      if (unsupported) return;
       const environment = !isAndroid && effectiveEnabled
         ? await readIosPushEnvironment()
         : null;
@@ -282,7 +286,6 @@ export function startActivityPushSync(options: {
       const { isStale, confirmedAt, staleAt, ...wireRegistration } = registration;
       const normalizedFcmToken = isAndroid ? normalizeAndroidFcmToken(androidChannels?.fcmToken) : null;
       const directStream = isAndroid && androidChannels?.directStream === true;
-      const hasLiveActivity = isAndroid ? registration.active === true : !!registration.updateToken;
       const identity = JSON.stringify([captured, owner.generation, options.accountScope,
         registration.activityId, isAndroid ? `${normalizedFcmToken ?? ""}:${directStream}` : registration.updateToken]);
       if (recovery.identity !== identity) {
@@ -297,7 +300,9 @@ export function startActivityPushSync(options: {
       if (isStale === false && recovery.wasStale)
         mobileDebugLog("info", "lifecycle", "activity-recovered");
       recovery.wasStale = isStale === true;
-      watchExpiry(registration.activityId, effectiveEnabled && isStale === true && hasLiveActivity);
+      const expired = effectiveEnabled && isStale === true && hasLiveActivity;
+      const deferExpiryUntilRegistered = !isAndroid && expired && !accepted;
+      if (!deferExpiryUntilRegistered) watchExpiry(registration.activityId, expired);
       const times = {
         confirmedAt: typeof confirmedAt === "number" && Number.isFinite(confirmedAt) ? confirmedAt : null,
         staleAt: typeof staleAt === "number" && Number.isFinite(staleAt) ? staleAt : null,
@@ -370,7 +375,7 @@ export function startActivityPushSync(options: {
       }
       const token = await options.getAccessToken();
       assertCurrent();
-      if (!token) {
+      if (!token || token === rejectedToken) {
         if (!accepted) options.onRegistered(false);
         return;
       }
@@ -405,7 +410,7 @@ export function startActivityPushSync(options: {
             const refreshedToken = await options.refreshAccessToken();
             assertCurrent();
             if (!refreshedToken || refreshedToken === token) {
-              unsupported = true;
+              rejectedToken = token;
               throw firstError;
             }
             await sendWithToken(refreshedToken);
@@ -422,7 +427,8 @@ export function startActivityPushSync(options: {
         recovery.failure = { enabled: sendPut, until, delay };
         if (refreshStale) recovery.pendingRefreshActivity = registration.activityId;
         const status = error && typeof error === "object" && "status" in error ? Number(error.status) : undefined;
-        if ((accepted || deferredRegistration || paused) && key !== last &&
+        const needsUpdateToken = !isAndroid && sendPut && hasLiveActivity;
+        if ((accepted || deferredRegistration || paused || needsUpdateToken) && key !== last &&
             (trigger === "event" || AppState.currentState === "active") &&
             (status === undefined || status === 408 || status === 429 || status >= 500)) {
           backgroundDemand ||= trigger === "event";
@@ -443,6 +449,7 @@ export function startActivityPushSync(options: {
       if (wantsRefresh && recovery.pendingRefreshActivity !== undefined) retryAfter(Math.max(0, refreshAt - Date.now()));
       last = key;
       accepted = sendPut;
+      if (deferExpiryUntilRegistered && accepted) watchExpiry(registration.activityId, true);
       if (sendPut) registeredOnceForGeneration = captured;
       const registeredWithBackground = sendPut && (isAndroid ? Boolean(normalizedFcmToken || directStream) : !!registration.updateToken);
       mobileDebugLog("info", "lifecycle", "activity-registration", {

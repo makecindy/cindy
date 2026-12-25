@@ -6,15 +6,14 @@
     "loading": "載入中…",
     "conflict": "群聊的顯示狀態已變更，請重試。"
   },
-  "assistant": {
-    "actingFor": "{{name}} · 替 {{person}}"
-  },
   "progress": {
     "stop": "停止",
     "stopMine": "停止我發起的",
     "stopAll": "全部停止",
     "stopAllHint": "包括其他人發起的",
-    "step": "第 {{step}}/{{total}} 步"
+    "step": "第 {{step}}/{{total}} 步",
+    "replyTo": "回覆 {{person}}",
+    "replyingTo": "正在回覆 {{person}}"
   },
   "newMessagesBoundary": "NEW",
   "title": "群聊",
@@ -73,7 +72,10 @@
     "avatarHint": "輕點開啟成員選單，長按可直接點名。",
     "allBots": "所有夥伴",
     "groupBuddyTag": "群夥伴",
-    "allBotsHint": "僅夥伴"
+    "allBotsHint": "僅夥伴",
+    "myBuddyTag": "我的夥伴",
+    "inThreadHint": "目前話題",
+    "recentHint": "最近相關"
   },
   "composer": {
     "label": "群聊訊息",
@@ -441,7 +443,12 @@
     "messageDeleteForbidden": "你沒有權限刪除這則訊息。",
     "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再發送。",
     "topicLocked": "此話題已鎖定，無法繼續回覆。",
-    "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
+    "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。",
+    "botInviteForbidden": "你無權向此群組新增夥伴。",
+    "externalInviteForbidden": "外部成員無法向此群組邀請新成員。",
+    "orgPolicyLocked": "此項目受組織政策限制，無法變更。",
+    "publicAddressConflict": "切換為僅限本組織成員前，須先停用公開群組連結。",
+    "joinRequestAlreadyDecided": "此入群申請已由其他管理員處理。"
   },
   "followUp": {
     "next": "分工 · 下一步",
@@ -456,7 +463,7 @@
     "attachmentFailed": "附件開啟失敗，請重試。",
     "attachmentPreviewLoading": "正在讀取附件…",
     "attachmentPreviewFailed": "無法預覽此附件，請重試。",
-    "attachmentPreviewTooLarge": "附件超過 10 MB，手機上無法預覽。",
+    "attachmentPreviewNoSpace": "裝置儲存空間不足，無法預覽附件。",
     "attachmentPreviewBinary": "此附件不是可閱讀的文字，無法預覽。",
     "attachmentPreviewTruncated": "預覽最多顯示 10,000 行、100,000 個字元。",
     "attachmentPreviewEmpty": "此檔案為空。",
@@ -579,7 +586,8 @@
     "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
     "chatModeSwitchedToStandard": "從這裡恢復一般對話",
     "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
-    "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話"
+    "chatModeSwitchedToStandardBy": "{{name}} 切換回了一般對話",
+    "openOriginalSession": "查看原對話"
   },
   "mask": {
     "toolAccess": "工具權限",
@@ -676,6 +684,9 @@
     "edit": "編輯",
     "add": "新增",
     "aboutEmpty": "新增群組主題和簡介，新成員一進來就知道這裡聊什麼。",
+    "info": "群組資料",
+    "infoEmpty": "可編輯群組名稱、主題和簡介。",
+    "infoTopicHint": "顯示在群組資料的第一行",
     "me": "我在本群",
     "myProfile": "我在本群的資料",
     "maskHint": "有人 @ 你時，由你的夥伴代你回覆",
@@ -735,6 +746,11 @@
     "accessChatHint": "只根據群組裡的訊息回答，不讀你的記憶和私人資料，也不呼叫工具。",
     "accessToolsTitle": "可以用工具和資料",
     "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作核准照常；撤回後，已經完成的操作無法撤銷。",
+    "ownedMemberAccessChatHint": "其他成員提問時，只根據群組裡的訊息回答，不讀你的記憶和私人資料，也不呼叫工具。",
+    "ownedMemberAccessToolsHint": "其他成員提問時，可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。",
+    "memberAccessNoneHint": "群組裡只有所屬成員能讓它回應。",
+    "memberAccessChatHint": "其他成員提問時，只根據群組裡的訊息回答，不讀所屬成員的記憶和私人資料，也不呼叫工具。",
+    "memberAccessToolsHint": "其他成員提問時，可以使用它已有的工具和所屬成員的私人資料，結果全群可見。原有的操作審批照常。",
     "capabilitiesRow": "{{name}} 的工具與授權",
     "capabilityScope": "這是 {{name}} 自己的工具與授權，不是僅限本群的設定。",
     "accessMenu": "在本群的權限",
@@ -773,7 +789,37 @@
     "transferLeaveLabel": "將群主轉交給",
     "transferLeaveConfirm": "轉讓並退出",
     "transferLeaveRowHint": "選擇新群主並一步完成轉讓退出",
-    "hideQuiet": "僅從我的列表隱藏"
+    "hideQuiet": "僅從我的列表隱藏",
+    "inviteBotsLocked": "僅群組擁有者與管理員可向此群組新增夥伴。",
+    "inviteBotsLockedExternal": "外部成員無法向此群組新增夥伴。",
+    "joinControlSection": "入群與邀請權限",
+    "joinRequestsTitle": "入群申請",
+    "joinRequestsHint": "檢視並審核待處理的入群申請。",
+    "joinRequestsEmpty": "目前沒有待處理的入群申請。",
+    "joinRequestApprove": "同意",
+    "joinRequestReject": "拒絕",
+    "joinRequestRejectAndBan": "拒絕並封鎖",
+    "joinScope": "可加入範圍",
+    "joinScopeAny": "所有人皆可加入",
+    "joinScopeOrgOnly": "僅限本組織成員",
+    "orgPolicyLockedHint": "受組織政策限制，僅供檢視。",
+    "joinScopeOrgOnlyConfirmTitle": "切換為僅限本組織成員加入？",
+    "joinScopeOrgOnlyExistingExternal": "目前群組內已有 {{count}} 位外部成員。切換後僅阻止新的外部帳號加入，既有成員不會被移出。",
+    "joinScopeOrgOnlyDisablePublicAddress": "切換為僅限本組織成員後，將同步停用公開群組連結。",
+    "joinVerification": "入群方式",
+    "joinVerificationOpen": "直接加入",
+    "joinVerificationExternalApproval": "外部成員須審核",
+    "joinVerificationApprovalRequired": "所有人須審核",
+    "joinVerificationClosed": "暫停透過連結加入",
+    "joinVerificationOpenHint": "符合範圍的成員憑有效連結即可直接加入。",
+    "joinVerificationExternalApprovalHint": "本組織成員免審直入，外部帳號須經擁有者或管理員審核。",
+    "joinVerificationApprovalRequiredHint": "透過邀請連結或公開連結入群皆須擁有者或管理員審核。",
+    "joinVerificationClosedHint": "暫停透過連結入群，恢復後未過期連結將繼續有效。",
+    "memberInvitePermission": "誰可以邀請成員",
+    "botInvitePermission": "誰可以新增夥伴",
+    "invitePermissionManagers": "僅擁有者與管理員",
+    "invitePermissionOrgMembers": "僅本組織成員",
+    "invitePermissionAllMembers": "所有成員"
   },
   "invitation": {
     "join": "加入群聊",
@@ -801,7 +847,11 @@
       "forbidden": "請聯絡邀請人確認加入權限。",
       "auth": "登入後，重新讀取這份邀請。",
       "network": "檢查網路後重試。目前邀請會保留。",
-      "uncertain": "尚未確認是否加入成功。重試將繼續確認這次加入。"
+      "uncertain": "尚未確認是否加入成功。重試將繼續確認這次加入。",
+      "org_required": "此群組僅限所屬組織成員加入，請切換至對應的企業帳號後重試。",
+      "banned": "你無法加入此群組。",
+      "join_disabled": "此群組已暫停透過邀請連結加入，請聯繫群組管理員。",
+      "approval_required": "此群組須經群組擁有者或管理員審核通過後才能加入。"
     },
     "joining": "正在加入…",
     "close": "關閉",
@@ -812,9 +862,21 @@
       "forbidden": "目前帳號無法加入",
       "auth": "請先登入",
       "network": "暫時無法讀取邀請",
-      "uncertain": "尚未確認加入結果"
+      "uncertain": "尚未確認加入結果",
+      "org_required": "須切換組織帳號",
+      "banned": "無法加入群組",
+      "join_disabled": "已暫停加入",
+      "approval_required": "需要入群審核"
     },
-    "externalFormatError": "請從原訊息重新開啟完整連結。"
+    "externalFormatError": "請從原訊息重新開啟完整連結。",
+    "requestJoin": "申請加入",
+    "withdrawRequest": "撤回申請",
+    "submitting": "正在提交申請…",
+    "withdrawing": "正在撤回申請…",
+    "pendingHint": "正在等待群組擁有者或管理員審核。",
+    "approvalRequiredHint": "提交申請後，須由群組擁有者或管理員審核通過才能加入。",
+    "noteLabel": "申請說明（選填）",
+    "notePlaceholder": "填寫申請說明，方便管理員核實身分（選填）"
   },
   "waitingForOwner": "等待確認",
   "externalBadge": "外部",
@@ -834,7 +896,9 @@
     "loadReactorsFailed": "暫時看不到回應成員",
     "unknownMember": "群成員",
     "you": "你",
-    "formerMember": "已退出"
+    "formerMember": "已退出",
+    "remaining_one": "及另外 {{count}} 人",
+    "remaining_other": "及另外 {{count}} 人"
   },
   "failureHint": {
     "title": "回覆失敗",

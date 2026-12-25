@@ -13,11 +13,24 @@ import {
 } from './protocol.js';
 import { isCodexResponseTimingLine, parseCodexResponseTiming, type CodexResponseTiming } from './response-timing.js';
 import { normalizeRustTracingLine, parseRustTracingEvent, readRustTracingField, type RustTracingEvent } from './rust-tracing.js';
-import type { Transport } from './transport.js';
+import type { BoundedLineReader, Transport } from './transport.js';
 
 const DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024;
 const OVERSIZED_ENVELOPE_PEEK_CHARS = 4_096;
 const MAX_STDERR_LOG_CHARS = 2_000;
+
+function validateTurnEncoding(method: string) {
+  return (key: string, value: unknown) => {
+    const invalidKey = !key.isWellFormed();
+    const text = invalidKey ? key : value;
+    if (typeof text === 'string' && !text.isWellFormed()) {
+      const field = invalidKey ? 'field name' : key === 'text' ? 'text' : 'params';
+      const offset = text.search(/[\uD800-\uDFFF]/u);
+      throw new TypeError(`Codex ${method}: invalid Unicode in ${field} at UTF-16 offset ${offset}`);
+    }
+    return value;
+  };
+}
 
 export class AppServerMessageTooLargeError extends Error {
   constructor(
@@ -214,7 +227,7 @@ export interface RequestProgressDeadline {
   describe?(): string;
 }
 
-const MAX_WRITE_FAILURE_TOMBSTONES = 128;
+const MAX_ABANDONED_REQUEST_TOMBSTONES = 128;
 function normalizeStderrLine(line: string): string {
   if (line.length <= MAX_STDERR_LOG_CHARS) return line;
   const omitted = line.length - MAX_STDERR_LOG_CHARS;
@@ -425,9 +438,9 @@ export class AppServerClient {
 
   private nextId = 1;
   private readonly pending = new Map<JsonRpcId, PendingRequest>();
-  private readonly writeFailureTombstones = new Map<
+  private readonly abandonedRequestTombstones = new Map<
     JsonRpcId,
-    { method: string; credentialGeneration?: string | null }
+    { reason: 'write-failed' | 'timed-out'; method: string; credentialGeneration?: string | null }
   >();
   private readonly notificationHandlers = new Map<string, NotificationHandler>();
   private readonly requestHandlers = new Map<string, ServerRequestHandler>();
@@ -458,9 +471,16 @@ export class AppServerClient {
       throw new Error('AppServerClient: cannot start after close()');
     }
     this.started = true;
-    const transport = this.createTransport();
+    const transport: Transport & Partial<BoundedLineReader> = this.createTransport();
     this.transport = transport;
-    transport.onLine((line) => this.handleLine(line));
+    if (transport.readBoundedLines) {
+      transport.readBoundedLines((line, originalBytes) => this.handleLine(line, originalBytes), {
+        maxBytes: this.maxLineBytes,
+        peekChars: OVERSIZED_ENVELOPE_PEEK_CHARS,
+      });
+    } else {
+      transport.onLine((line) => this.handleLine(line));
+    }
     transport.onStderr?.((line) => this.handleStderrLine(line));
     transport.onClose((info) => this.handleTransportClose(info.reason));
   }
@@ -514,7 +534,7 @@ export class AppServerClient {
         pending.reject(err);
       }
       this.pending.clear();
-      this.writeFailureTombstones.clear();
+      this.abandonedRequestTombstones.clear();
     }
     try {
       await this.closePromise;
@@ -536,7 +556,13 @@ export class AppServerClient {
     }
     const transport = this.transport;
     const id = this.nextId++;
-    const payload = JSON.stringify({ id, method, params });
+    let payload: string;
+    try {
+      const validate = method === Method.TurnStart || method === Method.TurnSteer ? validateTurnEncoding(method) : undefined;
+      payload = JSON.stringify({ id, method, params }, validate);
+    } catch (error) {
+      return Promise.reject(error);
+    }
     let credentialGeneration: string | null | undefined;
     try {
       credentialGeneration = this.captureCredentialGeneration?.();
@@ -593,6 +619,7 @@ export class AppServerClient {
             }
           }
           this.pending.delete(id);
+          this.rememberAbandonedRequest(id, 'timed-out', method, credentialGeneration);
           let detail: string | undefined;
           try {
             detail = progress?.describe?.();
@@ -608,7 +635,7 @@ export class AppServerClient {
         if (this.pending.get(id) !== pending) return;
         this.pending.delete(id);
         if (pending.timeoutId) clearTimeout(pending.timeoutId);
-        this.rememberWriteFailure(id, method, credentialGeneration);
+        this.rememberAbandonedRequest(id, 'write-failed', method, credentialGeneration);
         reject(err);
       });
     });
@@ -628,18 +655,18 @@ export class AppServerClient {
     this.requestHandlers.set(method, handler);
   }
 
-  private handleLine(line: string): void {
-    if (!line) return;
-    if (line.length > this.maxLineBytes) {
-      this.handleOversizedLine(line);
+  private handleLine(line: string, bytes = Buffer.byteLength(line)): void {
+    if (bytes > this.maxLineBytes) {
+      this.handleOversizedLine(line, bytes);
       return;
     }
+    if (!line) return;
 
     let msg: IncomingMessage;
     try {
       msg = JSON.parse(line) as IncomingMessage;
     } catch {
-      this.logger.warn('invalid JSON line', { length: line.length });
+      this.logger.warn('invalid JSON line', { bytes });
       return;
     }
 
@@ -664,11 +691,10 @@ export class AppServerClient {
       void this.dispatchNotification(msg.method, (msg as { params?: unknown }).params);
       return;
     }
-    this.logger.warn('unrecognized incoming message', { length: line.length });
+    this.logger.warn('unrecognized incoming message', { bytes });
   }
 
-  private handleOversizedLine(line: string): void {
-    const length = line.length;
+  private handleOversizedLine(line: string, length: number): void {
     const limit = this.maxLineBytes;
     const { id, method, ...scope } = peekOversizedEnvelope(line);
     if (id !== undefined && method !== undefined) {
@@ -681,8 +707,9 @@ export class AppServerClient {
     }
     if (id !== undefined) {
       const pending = this.pending.get(id);
-      this.logger.warn('oversized response dropped', { id, method: pending?.method, length, limit });
-      this.writeFailureTombstones.delete(id);
+      const method = pending?.method ?? this.abandonedRequestTombstones.get(id)?.method;
+      this.logger.warn('oversized response dropped', { id, method, length, limit });
+      this.abandonedRequestTombstones.delete(id);
       if (!pending) return;
       this.pending.delete(id);
       if (pending.timeoutId) clearTimeout(pending.timeoutId);
@@ -742,19 +769,27 @@ export class AppServerClient {
   private dispatchResponse(id: JsonRpcId, result: unknown, error: JsonRpcErrorObject | null): void {
     const pending = this.pending.get(id);
     if (!pending) {
-      const failedWrite = this.writeFailureTombstones.get(id);
-      if (failedWrite !== undefined) {
-        this.writeFailureTombstones.delete(id);
-        this.logger.warn('late response for request with failed write', {
-          id,
-          method: failedWrite.method,
-          hasError: error !== null,
-        });
+      const abandoned = this.abandonedRequestTombstones.get(id);
+      if (abandoned !== undefined) {
+        this.abandonedRequestTombstones.delete(id);
+        if (abandoned.reason === 'timed-out') {
+          this.logger.debug('late response for timed-out request', {
+            id,
+            method: abandoned.method,
+            hasError: error !== null,
+          });
+        } else {
+          this.logger.warn('late response for request with failed write', {
+            id,
+            method: abandoned.method,
+            hasError: error !== null,
+          });
+        }
         if (error) {
           this.notifyAuthInvalidated(
             error,
-            failedWrite.method,
-            failedWrite.credentialGeneration,
+            abandoned.method,
+            abandoned.credentialGeneration,
           );
         }
         return;
@@ -772,16 +807,17 @@ export class AppServerClient {
     pending.resolve(result);
   }
 
-  private rememberWriteFailure(
+  private rememberAbandonedRequest(
     id: JsonRpcId,
+    reason: 'write-failed' | 'timed-out',
     method: string,
     credentialGeneration?: string | null,
   ): void {
-    this.writeFailureTombstones.set(id, { method, credentialGeneration });
-    while (this.writeFailureTombstones.size > MAX_WRITE_FAILURE_TOMBSTONES) {
-      const oldestId = this.writeFailureTombstones.keys().next().value as JsonRpcId | undefined;
+    this.abandonedRequestTombstones.set(id, { reason, method, credentialGeneration });
+    while (this.abandonedRequestTombstones.size > MAX_ABANDONED_REQUEST_TOMBSTONES) {
+      const oldestId = this.abandonedRequestTombstones.keys().next().value as JsonRpcId | undefined;
       if (oldestId === undefined) break;
-      this.writeFailureTombstones.delete(oldestId);
+      this.abandonedRequestTombstones.delete(oldestId);
     }
   }
 

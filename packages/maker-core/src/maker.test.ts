@@ -476,6 +476,31 @@ describe('application-owned session lifecycle', () => {
       await maker.shutdown();
     }
   });
+  it('starts a device agent for a read-only project query without a local engine', async () => {
+    const startDeviceAgentSession = vi.fn(async () => createHandle({ id: 'remote-query' }));
+    const maker = new Maker({ agents: {}, storage: createStorage(), logger: createLogger(), startDeviceAgentSession });
+    const query = { requested: false, imLazyWorktree: true };
+    try {
+      const session = await maker.createSession({
+        id: 'remote-query-session', agentKind: 'codex', model: 'm', workingDir: '/tmp/scratch',
+        agentDeviceId: 'provider-share:owner', readOnlyTools: true, imProjectQuery: query,
+        projectDir: '/repo', extraDirs: ['/repo'],
+      });
+      expect(startDeviceAgentSession).toHaveBeenCalledWith(expect.objectContaining({
+        agentKind: 'codex', deviceId: 'provider-share:owner',
+        options: expect.objectContaining({
+          agentDeviceId: 'provider-share:owner', readOnlyTools: true, imProjectQuery: query,
+          projectDir: '/repo', extraDirs: ['/repo'],
+        }),
+      }));
+      expect(session.imProjectQuery).toBe(query);
+      await expect(maker.createSession({
+        id: 'acp-query-session', agentKind: 'acp', model: 'm', workingDir: '/tmp/scratch',
+        agentDeviceId: 'provider-share:owner', readOnlyTools: true, imProjectQuery: { requested: false },
+      })).rejects.toThrow('Read-only project access requires a supported local engine');
+      expect(startDeviceAgentSession).toHaveBeenCalledOnce();
+    } finally { await maker.shutdown(); }
+  });
   it('routes an application session to its selected device without requiring a local engine', async () => {
     const storage = createStorage(), handle = createHandle({ id: 'remote-native' });
     const startDeviceAgentSession = vi.fn(async () => handle);
@@ -729,6 +754,31 @@ describe('Maker local Pi package generation fence', () => {
     expect(onClose).not.toHaveBeenCalled();
     expect(await storage.get('hook-race')).toBeNull();
     expect(maker.listActiveSessions()).toEqual([]);
+  });
+
+  it('does not publish a remote Worker whose release patch is rejected during startup', async () => {
+    const entered = createDeferred();
+    const released = createDeferred();
+    const handle = createHandle({ id: 'released-during-start' });
+    handle.setVendorOptions = vi.fn(async () => { throw new Error('release patch rejected'); });
+    const storage = createStorage();
+    const maker = new Maker({
+      agents: { codex: createAgent(async () => handle) }, storage, logger: createLogger(),
+      lifecycleHooks: {
+        async onStartSucceeded() { entered.resolve(); await released.promise; },
+        async beforeSessionPublish(session) { await session.setVendorOptions({ orcaRemoteWorker: false }); },
+      },
+    });
+    const create = () => maker.createSession({ id: 'startup-release', agentKind: 'codex',
+      workingDir: '/repo', model: 'm', vendorOptions: { orcaRemoteWorker: true } });
+    try {
+      const starting = create();
+      await entered.promise;
+      released.resolve();
+      await expect(starting).rejects.toThrow('release patch rejected');
+      expect(maker.getSession('startup-release')).toBeUndefined();
+      expect(await storage.get('startup-release')).toBeNull();
+    } finally { await maker.shutdown(); }
   });
 
   it('publishes a local Pi startup when generation stays unchanged across async hooks', async () => {
@@ -5115,6 +5165,7 @@ describe('ordinary task on-demand checkout', () => {
       beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
       onBeforeStart?: (ctx: { agentKind: string; workingDir?: string }) => void | Promise<void>;
     } = {},
+    agentKind: 'codex' | 'pi' = 'codex',
   ) {
     const read = createAsyncQueue<AgentEvent>(), write = createAsyncQueue<AgentEvent>();
     const initial = createHandle({ id: '1111' }), next = createHandle({ id: '1111' });
@@ -5142,7 +5193,7 @@ describe('ordinary task on-demand checkout', () => {
     agent.capabilities.permissionModes.push(
       { id: 'ask', displayName: 'Ask' }, { id: 'auto', displayName: 'Auto' }, { id: 'bypassPermissions', displayName: 'Bypass' },
     );
-    const maker = new Maker({ agents: { codex: agent }, storage, logger: createLogger(),
+    const maker = new Maker({ agents: { [agentKind]: agent }, storage, logger: createLogger(),
       lifecycleHooks: {
         prepareStartOptions: (_, options) => {
           options.imProjectQuery = query;
@@ -5153,12 +5204,38 @@ describe('ordinary task on-demand checkout', () => {
       },
     });
     const open = () => maker.createSession({
-      id: 'snapshot', agentKind: 'codex', workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
+      id: 'snapshot', agentKind, workingDir: '/isolated', model: 'm', permissionMode: 'bypassPermissions', extraDirs: ['/base'],
     });
     return { storage, open, initial, next, query, read, write, start, maker };
   }
 
   const search = { operation: 'search_issues_and_prs', arguments_json: '{"owner":"owner","repo":"repo","q":"macOS in:title"}' };
+
+  it.each(['success', 'failure', 'cancel'] as const)('only restores Pi worktree tools after successful checkout: %s', async outcome => {
+    const f = fixture(vi.fn(async () => {
+      if (outcome === 'failure') throw new Error('Checkout failed');
+    }), {}, 'pi');
+    const session = await f.open();
+    const events: AgentEvent[] = [];
+    session.onEvent(event => events.push(event));
+    try {
+      expect(f.start.mock.calls[0][0].restoreWorktreeTools).toBeUndefined();
+      await session.send('Continue after checkout');
+      f.query.requested = true;
+      f.read.push({ type: 'done', data: { cancelled: outcome === 'cancel' } });
+      if (outcome === 'success') {
+        await vi.waitFor(() => expect(f.next.send).toHaveBeenCalledOnce());
+        expect(f.start.mock.calls[1][0]).toMatchObject({
+          restoreWorktreeTools: true, resumeSessionId: '1111', readOnlyTools: undefined,
+        });
+      } else {
+        await vi.waitFor(() => expect(events.some(event => event.type === (outcome === 'failure' ? 'error' : 'done')
+          && event.turnContinuationId === undefined)).toBe(true));
+        expect(f.start).toHaveBeenCalledOnce();
+        expect(f.next.send).not.toHaveBeenCalled();
+      }
+    } finally { await f.maker.shutdown(); }
+  });
 
   function queryOptions(session: Session) {
     return {
@@ -5294,6 +5371,7 @@ describe('ordinary task on-demand checkout', () => {
       await session.send('What changed?');
       expect(f.start.mock.calls[0][0]).toMatchObject({ readOnlyTools: true, extraDirs: [], writableDirs: [] });
       expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_read') }), expect.anything());
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_log') }), expect.anything());
       f.read.push({ type: 'done', data: {} });
       await vi.waitFor(() => expect(terminal).toHaveLength(1));
       expect(f.query.snapshot.activate).not.toHaveBeenCalled();

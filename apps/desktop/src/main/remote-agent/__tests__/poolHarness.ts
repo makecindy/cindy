@@ -1,5 +1,5 @@
 import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
-import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
+import { setSendToSessionLockStage, withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,7 +8,8 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
-import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
+import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../../maker-ipc/queuedInputOrigin.js';
+import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
 import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, type RemoteAgentKind } from '@cindy/device-link';
@@ -37,6 +38,7 @@ import { messages, sessions } from '../../localDb/schema';
 import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx';
 import { relocateForFreshStart } from '../../maker-ipc/sessionAgentSwitchHandler';
 import { withSharedSessionResumeRecovery } from '../../maker-ipc/sharedSessionResumeRecovery';
+import { enterImBootstrapSession } from '../../maker-ipc/imStartupDiagnostics';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import { RuntimePluginControlError } from '../../cindy-brain/runtimeControl';
 import { SessionCreationCleanupPendingError } from '@cindy/maker-core';
@@ -173,16 +175,20 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
   const noop = () => {};
   const none = async () => undefined;
   const query = { from: () => query, where: () => query, limit: async () => [] };
+  const dbClient = { drizzle: { select: () => query } };
+  const owner = { client: dbClient, userId: 'fixture', clientEpoch: 1 };
   const bindings = {
-    getDbClient: () => ({ drizzle: { select: () => query } }),
+    getDbClient: () => dbClient,
+    getCurrentDbClientSnapshot: () => owner,
+    assertBotDmThreadInputAllowed: none,
     botSessionLinks: {}, eq: noop, isShadowedCompanionSession: () => false, isCompanionShadowed: noop,
-    assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false,
+    assertTaskActionCurrent: none, hasTaskActionAuthorization: () => false, readTaskActionDispatchReceipt: () => undefined,
     captureDataOwnerBroadcastScope: noop, isDataOwnerBroadcastScopeCurrent: () => true,
     captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
     AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
     restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
-    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin,
+    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
     buildSessionCreatedBy, serializeSessionCreatedBy,
     withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
     extractPlainText: String, assertReviewExternalInputAllowed: none, syncBotLanePermission: none,
@@ -191,6 +197,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     handoffProvisioningHolder: null,
     withSendToSessionLock,
+    withSendToSessionLockAndWake,
     scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     prepareUnhealthySessionForSend: none, notifyAgentIslandUserPrompt: noop, dispatchAgentIslandUserPrompt: noop,
     rollbackAgentIslandUserPrompt: noop, commitAgentIslandUserPrompt: noop, runAcceptedCallback: none,
@@ -214,12 +221,14 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
-  const sendToSession: SendToSessionCallback = new Function('guardSharedTaskDispatch', 'tryGetOrcaCollabService', 'movedTaskRejection', 'reportGroupTaskResumed', compiledToolAdapter)(
-    (_dispatcherOf: unknown, send: unknown) => send,
-    () => collab,
-    () => null,
-    none,
-  );
+  const toolBindings = {
+    guardSharedTaskDispatch: (_dispatcherOf: unknown, send: unknown) => send,
+    tryGetOrcaCollabService: () => collab,
+    movedTaskRejection: () => null,
+    reportGroupTaskResumed: none,
+    TaskActionAuthorizationError,
+  };
+  const sendToSession: SendToSessionCallback = new Function(...Object.keys(toolBindings), compiledToolAdapter)(...Object.values(toolBindings));
   const registry = new XdtHelperToolRegistry();
   registerSendToSessionTool(registry, {
     sendToSession,
@@ -264,6 +273,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     failPendingSchedulerAutoResume: noop,
     publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
+    setSendToSessionLockStage,
     remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
@@ -288,6 +298,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     readSessionWritableDirsFromDb: none,
     hydrateProviderIdBeforeSessionStart: noop,
     readSessionAgentDeviceId: none,
+    restorePersonalModelRoute: noop,
     assertTaskPromptCurrent: noop,
     agentHandoffPending: { readGeneration: () => 0 },
     resolveDesktopHandoffWindow: noop,
@@ -331,6 +342,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     withRehydrateCloseSuppressed: (_id: string, run: () => unknown) => run(),
     createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
     logSessionStartTiming: noop,
+    enterImBootstrapSession,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
     withSharedSessionResumeRecovery, withSharedReconnectHandoff, runOutsideSharedTaskInvokeContext, isProviderShareAgentDeviceId,
     getDeviceLinkInvokeContext, CREATE_SESSION_AND_ENQUEUE_CHANNEL, admitMobileBoundByokSelection,
@@ -338,6 +350,8 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     createAgentSwitchBoundaryInsert, relocateForFreshStart,
     parseProviderShareAgentDeviceId: providerShareIdOfAgentDeviceId,
     probeSharedReconnectQuota, takeStoppedSharedReconnectOffer, withSharedReconnectOfferCapture,
+    readReplayHistoryPage: async (id: string) => ({ messages: await (ports.listMessagesForAgentHandoff as
+      ((...args: unknown[]) => Promise<unknown[]>) | undefined)?.(id, 2000, undefined, 'replay') ?? [], complete: true }),
     readAgentHandoffHistoryPage: async (
       id: string,
       opts?: { limit?: number | null; after?: unknown; role?: string },

@@ -1,6 +1,7 @@
 import type {
   ModelGroupAppliedException,
   ModelGroupAgentKind,
+  ModelGroupResolvedRoute,
   ModelGroupResolveResult,
   ModelGroupRouteNote,
   ModelGroupTraceEntry,
@@ -88,9 +89,10 @@ export function modelGroupSourceLabel(
   locationName: ModelGroupLocationName,
   t: ModelGroupTranslate,
 ): string {
-  return entry.agentDeviceId
-    ? t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device: locationName(entry.agentDeviceId) })
-    : entry.sourceName;
+  if (!entry.agentDeviceId) return entry.sourceName;
+  const device = locationName(entry.agentDeviceId);
+  if (device.startsWith(`${entry.sourceName} · `)) return device;
+  return t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device });
 }
 
 export function modelGroupSwitchOfferModelLabel(
@@ -119,6 +121,7 @@ export function buildModelGroupRouteNote(
   t: ModelGroupTranslate,
   locale: string,
   locationName: ModelGroupLocationName,
+  harnessName?: (route: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId'>) => string | undefined,
 ): ModelGroupRouteNoteBody | null {
   if (!result || result.outcome === 'missing') return null;
   if (result.outcome !== 'routed') {
@@ -130,7 +133,7 @@ export function buildModelGroupRouteNote(
     modelName: [
       result.modelName,
       modelGroupSourceLabel({ sourceName: result.sourceName, agentDeviceId: result.route.agentDeviceId }, locationName, t),
-      modelGroupHarnessLabel(result.route.agentKind),
+      harnessName?.(result.route) ?? modelGroupHarnessLabel(result.route.agentKind),
     ].filter(Boolean).join(' · '),
     ...(result.route.effort ? { effort: result.route.effort } : {}),
     reason: [

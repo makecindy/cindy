@@ -5,7 +5,7 @@ import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import type { SessionDeleteTarget } from '@cindy/maker-shared/device-link-contract';
 import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import type { DbClient } from '../client/DbClient.js';
-import type { SessionsSetTerminalStatusResult } from '../client/tx/types.js';
+import type { SessionsSetTerminalStatusArgs, SessionsSetTerminalStatusResult } from '../client/tx/types.js';
 import type { ProjectArchiveGuard } from '../projectArchiveGuard.js';
 import type { AccountRecordPorts } from './accountRecordActionsCore.js';
 import { getDbClient } from '../client/current.js';
@@ -192,7 +192,7 @@ export async function setTerminalSessionStatus(
   metadata?: ReturnType<typeof sessionPatchToRow>,
 ): Promise<SessionsSetTerminalStatusResult['deletedSideChats']> {
   try {
-    const args = { sessionId, status,
+    const args: SessionsSetTerminalStatusArgs = { sessionId, status,
       ...(idleArchiveCutoff !== undefined ? { idleArchiveCutoff } : {}),
       ...(archivedAt !== undefined ? { archivedAt } : {}),
       ...(projectGuard && { projectGuard }),
@@ -425,7 +425,21 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       snoozedUntil?: string | null;
       inboxHandled?: string | null | { reopen: string };
     },
-    options: { delivery?: Check; routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> } } = {},
+    options: {
+      delivery?: Check;
+      routeLockHeld?: boolean;
+      signal?: AbortSignal;
+      beforeWrite?: Check;
+      beforeCleanup?: Check;
+      isBusyForArchive?: (sessionId: string) => boolean;
+      idleArchiveCutoff?: number;
+      archivedAt?: number | null;
+      unusedOnly?: boolean;
+      projectGuard?: ProjectArchiveGuard;
+      markHandledSilent?: boolean;
+      preserveFiles?: boolean;
+      linkedArchive?: { parentId: string; finish: () => Promise<boolean | void> };
+    } = {},
   ): Promise<ReturnType<typeof sessionToCamel>> {
     const ownerScope = captureOwnerScope();
     const { discardWorktreeChanges: discardRequested, deleteTarget: deleteRequested, archiveSideChatParentId, ...patch } = rawPatch;
@@ -487,6 +501,13 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       });
       if (patch.title !== undefined) {
         setObj.titleSource = 'user';
+      }
+      if (
+        options.markHandledSilent === true &&
+        patch.inboxHandled !== undefined &&
+        !(patch.inboxHandled && typeof patch.inboxHandled === 'object')
+      ) {
+        setObj.lastTurnInboxPolicy = 'silent';
       }
       checkArchiveNotBusy();
       const guardedTerminal = !!options.delivery && (patch.status === 'archived' || patch.status === 'deleted');
@@ -602,12 +623,20 @@ export function createSessionPatcher<Owner>(effects: SessionPatchEffects<Owner>)
       if (pinOnly && !pinChanged) return updated;
       const linkedClosed = options.linkedArchive && await options.linkedArchive.finish() !== false;
       options.delivery?.();
-      effects.terminalEffects(updated, patch.status, ownerScope, dbClient, !!options.preserveFiles, options.beforeWrite);
+      effects.terminalEffects(updated, patch.status, ownerScope, dbClient, !!options.preserveFiles, options.beforeCleanup ?? options.beforeWrite);
       const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
         ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {};
-      const archivePatch = patch.status !== undefined ? { archivedAt: updated.archivedAt } : {};
+      const archivePatch = patch.status !== undefined ? {
+        archivedAt: updated.archivedAt,
+        ...(patch.status === 'active' && { lastTurnInboxPolicy: updated.lastTurnInboxPolicy }),
+      } : {};
       const { inboxHandled, ...fieldPatch } = patch;
-      const handledPatch = inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {};
+      const handledPatch = inboxHandled !== undefined
+        ? {
+            inboxHandledAt: updated.inboxHandledAt,
+            ...(setObj.lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy: updated.lastTurnInboxPolicy } : {}),
+          }
+        : {};
       const broadcastPatch =
         fieldPatch.pinnedAt === undefined ? fieldPatch : {
           ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),

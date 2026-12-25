@@ -27,20 +27,17 @@ import {
 } from './providerShareApprovalWindows.js';
 import { readDeviceLinkSettings } from './settings-store.desktop.js';
 import { ProviderShareListContinuity, ProviderShareListUnavailableError, onProviderShareAuthorityObservation } from './providerShareListContinuity.js';
+import { ownedSharePollDelay, revokeChangedShareMembers, checkOwnedShareGuestAccess, observeOwnedShareAuthority, readOwnedShares, withdrawOwnedShares, type OwnedProviderShareGuestDenial,
+  type OwnedShareGuestAccessCheck, type OwnedShareSnapshotPorts, type ProviderShareGuestAccess,
+  applyOwnedShareLinkRevocation, applyOwnedShareMemberChange, applyOwnedShareRequestDecision, OWNED_SHARE_HOT_AFTER_LINK_MS,
+} from './providerShareOwnedSnapshotCore.js';
 
 export { PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS } from './providerShareApprovalWindows.js';
 
 const log = createLogger('provider-share:host');
 
-const FAST_POLL_MS = 5_000;
-const SLOW_POLL_MS = 60_000;
-const HOT_AFTER_LINK_MS = 6 * 60_000;
 const ON_DEMAND_MIN_INTERVAL_MS = 5_000;
-export interface ProviderShareGuestAccess {
-  shareId: string;
-  memberId: string;
-  providerId: string;
-}
+export type { OwnedProviderShareGuestDenial, ProviderShareGuestAccess } from './providerShareOwnedSnapshotCore.js';
 
 export interface ProviderShareHostEvents {
   prepareSnapshot?(shares: readonly ProviderShareOwned[]): Promise<void>;
@@ -213,7 +210,7 @@ function schedule(rt: Runtime, reset = false): void {
     rt.timerDueAt = null;
     return;
   }
-  const delay = rt.retryAfterMs ?? (hot ? FAST_POLL_MS : SLOW_POLL_MS);
+  const delay = ownedSharePollDelay(rt, hot);
   const dueAt = performance.now() + delay;
   if (!reset && rt.timer && rt.timerDueAt !== null && rt.timerDueAt <= dueAt) return;
   if (rt.timer) clearTimeout(rt.timer);
@@ -233,18 +230,7 @@ function applySnapshot(rt: Runtime, next: ProviderShareOwned[], prepared = false
   if (changed) accessRevision++;
   rt.shares = next;
   rt.fetchedAt = Date.now();
-  for (const share of previous) {
-    for (const member of share.members) {
-      const after = next.find((item) => item.shareId === share.shareId)?.members.find((item) => item.memberId === member.memberId);
-      if (!after || after.joinedAt !== member.joinedAt) {
-        if (!prepared) rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, true);
-      }
-      else if (member.status === 'active' && after.status !== 'active'
-        && !rt.authorityRevokedMembers.has(JSON.stringify([share.shareId, member.memberId]))) {
-        rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
-      }
-    }
-  }
+  revokeChangedShareMembers(rt, previous, next, prepared);
   const now = Date.now();
   const pendingIds = new Set<string>();
   for (const share of next) {
@@ -391,55 +377,7 @@ export function startProviderShareHost(events: ProviderShareHostEvents, options:
     watchedSeen: remoteLinkState.watchedSeen,
   };
   runtime = rt;
-  rt.stopAuthority = onProviderShareAuthorityObservation(event => {
-    if (!event.received && current(rt) && event.isCurrent()) {
-      const wasComplete = rt.complete;
-      const unavailable = new Set([...event.shareIds, ...(event.unavailableAll ? rt.shares.map(share => share.shareId) : []), ...[...rt.shareAuthorities]
-        .filter(([, source]) => event.unavailableSources?.has(source)).map(([id]) => id)]);
-      if (event.incomplete || unavailable.size) {
-        rt.complete = false;
-        withdrawUnavailable(rt, new Set([...rt.unavailable, ...unavailable]));
-      }
-      let reduced = false;
-      if (event.owned) {
-        const next = new Map(event.owned.shares.map(share => [share.shareId, share]));
-        for (const share of rt.shares) if (event.owned.previousShareIds.has(share.shareId)
-          || next.has(share.shareId) || rt.shareAuthorities.get(share.shareId) === event.owned.sourceKey) {
-          const source = rt.shareAuthorities.get(share.shareId);
-          if (source && source !== event.owned.sourceKey && next.has(share.shareId)) {
-            rt.complete = false;
-            withdrawUnavailable(rt, new Set([...rt.unavailable, share.shareId]));
-            continue;
-          }
-          const after = next.get(share.shareId), members = new Map(after?.members.map(member => [member.memberId, member]));
-          for (const member of share.members) if (member.status === 'active') {
-            const saved = members.get(member.memberId), key = JSON.stringify([share.shareId, member.memberId]);
-            if (after?.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId
-              && saved?.status === 'active' && saved.joinedAt === member.joinedAt) continue;
-            rt.blockedMembers.add(key);
-            if (rt.authorityRevokedMembers.has(key)) continue;
-            rt.authorityRevokedMembers.add(key);
-            reduced = true;
-            rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
-          }
-        }
-        if (event.owned.confirmedAt) {
-          const renewed = rt.shares.filter(share => {
-            const after = next.get(share.shareId);
-            return rt.shareAuthorities.get(share.shareId) === event.owned!.sourceKey
-              && after?.providerId === share.providerId && after.hostDeviceId === share.hostDeviceId;
-          }).map(share => share.shareId);
-          rt.continuity.confirm(renewed, event.owned.confirmedAt);
-          const recovered = new Set(renewed.filter(id => !rt.continuity.isUnavailable(id)));
-          withdrawUnavailable(rt, new Set([...rt.unavailable].filter(id => !recovered.has(id))));
-        }
-      }
-      if (reduced) { rt.complete = false; rt.blockingRevision++; accessRevision++; notifyAccessChange(); }
-      if (wasComplete && !rt.complete && !unavailable.size && !reduced) for (const listener of snapshotListeners) {
-        try { listener(); } catch { log.warn('provider share completeness listener failed'); }
-      }
-    }
-  });
+  rt.stopAuthority = onProviderShareAuthorityObservation(event => observeOwnedShareAuthority(ownedPorts, rt, event));
   void refreshProviderShareHost('start');
 }
 
@@ -466,101 +404,7 @@ export function refreshProviderShareHost(reason: string): Promise<void> {
     withdrawUnavailable(rt, new Set(rt.shares.map(share => share.shareId)));
     return Promise.resolve();
   }
-  const readLocal = async () => {
-    while (current(rt)) {
-      let before = rt.shares;
-      const requestedBlockingRevision = rt.blockingRevision;
-      const requestedGeneration = activeOwnerScopeKey();
-      let observedBlockingRevision = requestedBlockingRevision;
-      const requestedWall = Date.now(), requestedMono = performance.now();
-      try {
-        const shares = await providerShareApi.listOwned();
-        if (!current(rt)) return;
-        if (activeOwnerScopeKey() !== requestedGeneration) continue;
-        if (rt.shares !== before || shares.authorityCurrent?.() === false
-          || rt.blockingRevision !== requestedBlockingRevision && !shares.authorityCurrent) continue;
-        rt.continuity.update(shares, requestedWall, requestedMono);
-        rt.retryAfterMs = shares.retryAfterMs;
-        const unavailable = new Set([...(shares.unavailableShareIds ?? []), ...rt.continuity.unavailable()]);
-        const self = getDeviceId();
-        const retained = new Set(shares.retainedShareIds);
-        const next = shares.filter((share) => !self || share.hostDeviceId === self).map(share => {
-          const source = shares.authoritySource?.(share.shareId), previousSource = rt.shareAuthorities.get(share.shareId);
-          if (source && previousSource && source !== previousSource) {
-            unavailable.add(share.shareId);
-            return before.find(old => old.shareId === share.shareId) ?? share;
-          }
-          if (source) rt.shareAuthorities.set(share.shareId, source);
-          return retained.has(share.shareId) ? before.find(old => old.shareId === share.shareId) ?? share : share;
-        });
-        if (shares.authorityIncomplete || shares.authorityConfirmed) {
-          const present = new Set(next.map(share => share.shareId));
-          for (const share of before) if (!present.has(share.shareId)) {
-            const source = rt.shareAuthorities.get(share.shareId);
-            const confirmed = source ? shares.authorityConfirmed?.(source) : undefined;
-            if (confirmed === true || confirmed === undefined && !shares.authorityIncomplete) continue;
-            next.push(share);
-            unavailable.add(share.shareId);
-          }
-        }
-        for (const share of before) for (const member of share.members) {
-          const afterShare = next.find((item) => item.shareId === share.shareId);
-          const after = afterShare?.members.find((item) => item.memberId === member.memberId);
-          if (afterShare?.providerId !== share.providerId || !after || after.status !== 'active' || after.joinedAt !== member.joinedAt) {
-            rt.blockedMembers.add(JSON.stringify([share.shareId, member.memberId]));
-          }
-        }
-        withdrawUnavailable(rt, unavailable);
-        const preparedBlockingRevision = rt.blockingRevision;
-        observedBlockingRevision = preparedBlockingRevision;
-        await rt.events.prepareSnapshot?.(next);
-        if (!current(rt)) return;
-        if (activeOwnerScopeKey() !== requestedGeneration) continue;
-        if (rt.shares !== before || rt.blockingRevision !== preparedBlockingRevision || shares.authorityCurrent?.() === false) continue;
-        for (const id of rt.continuity.unavailable()) unavailable.add(id);
-        withdrawUnavailable(rt, unavailable);
-        const complete = !shares.authorityIncomplete && unavailable.size === 0;
-        const completenessChanged = rt.complete !== complete;
-        rt.complete = complete;
-        before = next;
-        applySnapshot(rt, next, !!rt.events.prepareSnapshot, completenessChanged);
-        if (complete) { rt.blockedMembers.clear(); rt.authorityRevokedMembers.clear(); }
-        else {
-          const fresh = new Set(next.filter(share => !retained.has(share.shareId) && !unavailable.has(share.shareId)
-            && shares.shareBudgets?.some(item => item.shareId === share.shareId && item.remainingMs > 0)).map(share => share.shareId));
-          for (const key of rt.blockedMembers) {
-            const [shareId] = JSON.parse(key) as [string, string];
-            if (fresh.has(shareId)) rt.blockedMembers.delete(key);
-          }
-          for (const key of rt.authorityRevokedMembers) {
-            const [shareId] = JSON.parse(key) as [string, string];
-            if (fresh.has(shareId)) rt.authorityRevokedMembers.delete(key);
-          }
-        }
-        if (complete) {
-          const present = new Set(next.map(share => share.shareId));
-          for (const id of rt.shareAuthorities.keys()) if (!present.has(id)) rt.shareAuthorities.delete(id);
-        }
-        if (!rt.reconciled && complete) {
-          rt.reconciled = true;
-          rt.events.reconcile(new Map(rt.shares.map((share) => [share.shareId, new Set(share.members.map((member) => member.memberId))])));
-        }
-      } catch (error) {
-        if (activeOwnerScopeKey() !== requestedGeneration) continue;
-        const ownEvidence = error instanceof ProviderShareListUnavailableError && error.authorityCurrent?.() === true;
-        if (current(rt) && (rt.shares !== before || rt.blockingRevision !== observedBlockingRevision && !ownEvidence)) continue;
-        if (current(rt)) {
-          rt.complete = false;
-          if (error instanceof ProviderShareListUnavailableError) {
-            withdrawUnavailable(rt, new Set([...rt.unavailable, ...error.unavailableShareIds]));
-          }
-          rt.retryAfterMs = Math.min(60_000, (rt.retryAfterMs ?? 2_500) * 2);
-          log.warn('provider share snapshot refresh failed', { reason, error: error instanceof Error ? error.message : String(error) });
-        }
-      }
-      return;
-    }
-  };
+  const readLocal = () => readOwnedShares(ownedPorts, rt, reason);
   const local = rt.refreshing ?? readLocal().finally(() => {
     rt.refreshing = null;
     schedule(rt, true);
@@ -588,19 +432,22 @@ export function refreshProviderShareHost(reason: string): Promise<void> {
 }
 
 function withdrawUnavailable(rt: Runtime, unavailable: ReadonlySet<string>): void {
-  const added = [...unavailable].filter(id => !rt.unavailable.has(id));
-  const changed = added.length > 0 || [...rt.unavailable].some(id => !unavailable.has(id));
-  rt.unavailable = unavailable;
-  if (!changed) return;
-  rt.blockingRevision++;
-  accessRevision++;
-  for (const share of rt.shares) if (added.includes(share.shareId)) {
-    for (const member of share.members) if (member.status === 'active') {
-      rt.events.revoked({ shareId: share.shareId, memberId: member.memberId }, false);
-    }
-  }
-  notifyAccessChange();
+  withdrawOwnedShares(ownedPorts, rt, unavailable);
 }
+
+const ownedPorts: OwnedShareSnapshotPorts<Runtime> = {
+  current, ownerScopeKey: () => activeOwnerScopeKey(), selfDeviceId: () => getDeviceId(), listOwned: () => providerShareApi.listOwned(),
+  apply: applySnapshot, schedule: rt => schedule(rt), bumpAccess: () => { accessRevision++; }, notifyAccess: notifyAccessChange,
+  notifySnapshot() {
+    for (const listener of snapshotListeners) {
+      try { listener(); } catch { log.warn('provider share completeness listener failed'); }
+    }
+  },
+  remoteControlEnabled: () => readDeviceLinkSettings(false, 60_000).remoteControlEnabled,
+  providerRemote: providerId => pluginEngineKeyFromProviderId(providerId)
+    ? isPluginEngineOfferedToGuests(providerId) : isRemoteProviderInvocationAllowed(providerId),
+  warn: (message, data) => log.warn(message, data),
+};
 
 function notifyAccessChange(): void {
   for (const listener of [...snapshotListeners, ...accessListeners]) {
@@ -608,7 +455,7 @@ function notifyAccessChange(): void {
   }
 }
 
-export function markProviderShareHostActive(durationMs = HOT_AFTER_LINK_MS): void {
+export function markProviderShareHostActive(durationMs = OWNED_SHARE_HOT_AFTER_LINK_MS): void {
   const rt = runtime;
   if (!rt) return;
   rt.hotUntil = Math.max(rt.hotUntil, Date.now() + durationMs);
@@ -724,23 +571,9 @@ export function getProviderShareWatchedRequests(): ProviderShareWatchedRequest[]
   return [...(runtime?.watched.values() ?? [])];
 }
 
-export type OwnedProviderShareGuestDenial =
-  | 'host-not-running'
-  | 'host-scope-stale'
-  | 'not-guest-peer'
-  | 'snapshot-not-loaded'
-  | 'share-unknown'
-  | 'share-on-other-device'
-  | 'member-not-active'
-  | 'member-cleanup-pending'
-  | 'remote-control-off'
-  | 'provider-not-remote';
-
 export type ProviderShareGuestDenial = OwnedProviderShareGuestDenial | DelegatedProviderShareGuestDenial;
 
-type GuestAccessCheck = { access: ProviderShareGuestAccess } | { denied: OwnedProviderShareGuestDenial };
-
-let guestAccessSnapshot: Map<string, GuestAccessCheck> | undefined;
+let guestAccessSnapshot: Map<string, OwnedShareGuestAccessCheck> | undefined;
 export function withProviderShareGuestAccessSnapshot<T>(read: () => T): T {
   const previous = guestAccessSnapshot;
   guestAccessSnapshot = new Map();
@@ -748,7 +581,7 @@ export function withProviderShareGuestAccessSnapshot<T>(read: () => T): T {
   finally { guestAccessSnapshot = previous; }
 }
 
-function checkGuestAccess(controller: string): GuestAccessCheck {
+function checkGuestAccess(controller: string): OwnedShareGuestAccessCheck {
   const cached = guestAccessSnapshot?.get(controller);
   if (cached) return cached;
   const result = readGuestAccess(controller);
@@ -756,30 +589,11 @@ function checkGuestAccess(controller: string): GuestAccessCheck {
   return result;
 }
 
-function readGuestAccess(controller: string): GuestAccessCheck {
+function readGuestAccess(controller: string): OwnedShareGuestAccessCheck {
   const rt = runtime;
   if (!rt || rt.stopped || runtime !== rt) return { denied: 'host-not-running' };
   if (!current(rt)) return { denied: 'host-scope-stale' };
-  const peer = parseProviderSharePeer(controller);
-  if (!peer || peer.role !== 'guest') return { denied: 'not-guest-peer' };
-  if (rt.unavailable.has(peer.shareId) || rt.continuity.isUnavailable(peer.shareId)) return { denied: 'snapshot-not-loaded' };
-  const self = getDeviceId();
-  const share = rt.shares.find((item) => item.shareId === peer.shareId);
-  if (!share) return { denied: rt.fetchedAt === 0 || !rt.complete ? 'snapshot-not-loaded' : 'share-unknown' };
-  if (self && share.hostDeviceId !== self) return { denied: 'share-on-other-device' };
-  const member = share.members.find((item) => item.memberId === peer.memberId);
-  if (!member || member.status !== 'active') return { denied: 'member-not-active' };
-  if (rt.blockedMembers.has(JSON.stringify([share.shareId, member.memberId]))
-    || rt.events.memberReady?.({ shareId: share.shareId, memberId: member.memberId, joinedAt: member.joinedAt }) === false) {
-    return { denied: 'member-cleanup-pending' };
-  }
-  if (!readDeviceLinkSettings(false, 60_000).remoteControlEnabled) return { denied: 'remote-control-off' };
-  if (pluginEngineKeyFromProviderId(share.providerId)
-    ? !isPluginEngineOfferedToGuests(share.providerId)
-    : !isRemoteProviderInvocationAllowed(share.providerId)) {
-    return { denied: 'provider-not-remote' };
-  }
-  return { access: { shareId: share.shareId, memberId: member.memberId, providerId: share.providerId } };
+  return checkOwnedShareGuestAccess(ownedPorts, rt, controller);
 }
 
 export function providerShareGuestAccess(controller: string): ProviderShareGuestAccess | null {
@@ -835,33 +649,13 @@ export async function ensureProviderSharePeerKnown(controller: string): Promise<
 }
 
 export function applyLocalMemberChange(memberId: string, status: 'active' | 'paused' | 'removed', proof?: ProviderShareMemberCommit): void {
-  const rt = runtime;
-  if (!rt || proof && (!proof.member || !proof.isCurrent())) return;
-  const identity = proof?.member;
-  const mayResume = !proof || proof.allowsResume();
-  let unblocked = false, statusChanged = false;
-  const next = rt.shares.map((share) => identity && (rt.shareAuthorities.get(share.shareId) !== identity.sourceKey
-    || share.shareId !== identity.shareId || share.providerId !== identity.providerId || share.hostDeviceId !== identity.hostDeviceId) ? share : ({
-    ...share,
-    members: share.members.flatMap((member) => {
-      if (member.memberId !== memberId || identity && member.joinedAt !== identity.joinedAt || status === 'active' && !mayResume) return [member];
-      statusChanged ||= member.status !== status;
-      if (status === 'active') {
-        const key = JSON.stringify([share.shareId, memberId]);
-        unblocked = rt.blockedMembers.delete(key) || unblocked;
-        unblocked = rt.authorityRevokedMembers.delete(key) || unblocked;
-      }
-      return status === 'removed' ? [] : [{ ...member, status }];
-    }),
-  }));
-  const completenessChanged = !!proof && rt.complete;
-  if (proof) rt.complete = false;
-  applySnapshot(rt, next, false, completenessChanged);
-  if (unblocked && !statusChanged) { accessRevision++; notifyAccessChange(); }
+  if (runtime) applyOwnedShareMemberChange(ownedPorts, runtime, memberId, status, proof);
 }
 
 export function applyLocalRequestDecision(requestId: string): void {
-  const rt = runtime;
-  if (!rt) return;
-  applySnapshot(rt, rt.shares.map((share) => ({ ...share, requests: share.requests.filter((item) => item.requestId !== requestId) })));
+  if (runtime) applyOwnedShareRequestDecision(ownedPorts, runtime, requestId);
+}
+
+export function applyLocalLinkRevocation(linkId: string): void {
+  if (runtime) applyOwnedShareLinkRevocation(ownedPorts, runtime, linkId);
 }

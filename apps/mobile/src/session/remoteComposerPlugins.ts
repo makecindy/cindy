@@ -5,6 +5,14 @@ import {
   subscribeMobileAuthOwner,
   type MobileAuthOwnerGeneration,
 } from '@/auth/authOwnerGeneration';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
+import { coldStartRelayKey } from './mobileColdStartCache';
+import { utf8ByteLength } from './utf8ByteLength';
+import type { File } from 'expo-file-system';
 
 export const COMPOSER_ICON_REF_RE = /^[0-9a-f]{32}$/;
 export const MAX_COMPOSER_KNOWN_ICONS = 512;
@@ -84,8 +92,106 @@ const MAX_TRACKED_CATALOG_SCOPES = 256;
 const legacyOptionsDevices = new Set<string>();
 let cacheOwnerKey = '';
 
+const MAX_DISK_ICON_BYTES = 1024 * 1024;
+const diskIconSchema = z.object({
+  deviceId: z.string().min(1).max(512),
+  ref: z.string().regex(COMPOSER_ICON_REF_RE),
+  dataUrl: z.string().max(MAX_DISK_ICON_BYTES)
+    .regex(/^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/]+={0,2}$/),
+});
+const diskCacheSchema = z.object({
+  accountKey: z.string(),
+  relayKey: z.string(),
+  icons: z.array(diskIconSchema).max(MAX_CACHED_COMPOSER_ICONS),
+});
+
+let diskQueue = Promise.resolve();
+let hydration: Promise<void> | undefined;
+let hydrated = false;
+let diskFile: File | undefined;
+let cacheEpoch = 0;
+
+function queueDiskOperation(operation: (file: File) => Promise<void>): Promise<void> {
+  diskQueue = diskQueue.then(async () => {
+    const { File, Paths } = await import('expo-file-system');
+    await operation(new File(Paths.cache, 'composer-plugin-icons.v1.json'));
+  }).catch(() => undefined);
+  return diskQueue;
+}
+
+async function readDiskCache(file: File) {
+  if (!file.exists) return null;
+  try {
+    if (file.size <= MAX_CACHED_COMPOSER_ICON_BYTES) {
+      const parsed = diskCacheSchema.safeParse(JSON.parse(await file.text()));
+      if (parsed.success) return parsed.data;
+    }
+  } catch {
+    file.delete();
+    return null;
+  }
+  file.delete();
+  return null;
+}
+
+export function hydrateComposerPluginIcons(owner: MobileAuthOwnerGeneration): Promise<void> | undefined {
+  if (!ensureOwnerScope(owner) || !owner.accountKey || hydrated) return;
+  if (hydration) return hydration;
+  const epoch = cacheEpoch;
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  hydration = queueDiskOperation(async (file) => {
+    if (epoch !== cacheEpoch) return;
+    const cached = await readDiskCache(file);
+    if (epoch !== cacheEpoch) return;
+    if (cached?.accountKey === owner.accountKey && cached.relayKey === relayKey) {
+      for (const { deviceId, ref, dataUrl } of cached.icons) {
+        rememberComposerIcon(deviceId, ref, dataUrl);
+      }
+    } else if (cached) {
+      file.delete();
+    }
+    diskFile = file;
+  }).then(() => {
+    if (epoch === cacheEpoch) hydrated = true;
+  });
+  return hydration;
+}
+
+function persistComposerIcons(owner: MobileAuthOwnerGeneration): void {
+  if (!diskFile || !owner.accountKey) return;
+  const scope = JSON.stringify({
+    accountKey: owner.accountKey,
+    relayKey: coldStartRelayKey(getActiveSelfHostedRelay()),
+  });
+  const prefix = scope.slice(0, -1) + ',"icons":[';
+  let remaining = MAX_CACHED_COMPOSER_ICON_BYTES - utf8ByteLength(prefix) - 2;
+  const icons: string[] = [];
+  for (const { deviceId, ref, dataUrl } of [...cachedIcons.values()].reverse()) {
+    const icon = { deviceId, ref, dataUrl };
+    if (!diskIconSchema.safeParse(icon).success) continue;
+    const text = JSON.stringify(icon);
+    remaining -= utf8ByteLength(text) + (icons.length ? 1 : 0);
+    if (remaining < 0) break;
+    icons.push(text);
+  }
+  try {
+    if (icons.length) {
+      diskFile.write(prefix + icons.reverse().join(',') + ']}');
+    } else if (diskFile.exists) {
+      diskFile.delete();
+    }
+  } catch {
+    return;
+  }
+}
+
 function ownerScopeKey(owner: MobileAuthOwnerGeneration): string {
-  return JSON.stringify([owner.accountKey, owner.generation]);
+  return JSON.stringify([
+    owner.accountKey,
+    owner.generation,
+    coldStartRelayKey(getActiveSelfHostedRelay()),
+    getSelfHostedRelayRouteGeneration(),
+  ]);
 }
 
 function ensureOwnerScope(owner: MobileAuthOwnerGeneration): boolean {
@@ -176,15 +282,19 @@ export function resolveComposerPluginIcons(
   knownIconSnapshot?: ReadonlyMap<string, string>,
 ): ComposerPlugin[] {
   if (!ensureOwnerScope(owner)) return plugins;
-  return plugins.map((entry) => {
+  let iconsChanged = false;
+  const resolved = plugins.map((entry) => {
     if (!entry.iconRef) return entry;
     if (entry.iconDataUrl) {
+      iconsChanged ||= cachedIcons.get(iconCacheKey(deviceId, entry.iconRef))?.dataUrl !== entry.iconDataUrl;
       rememberComposerIcon(deviceId, entry.iconRef, entry.iconDataUrl);
       return entry;
     }
     const cached = readCachedComposerIcon(deviceId, entry.iconRef) ?? knownIconSnapshot?.get(entry.iconRef);
     return cached ? { ...entry, iconDataUrl: cached } : entry;
   });
+  if (iconsChanged) persistComposerIcons(owner);
+  return resolved;
 }
 
 export function captureComposerPluginCatalogScope(deviceId: string) {
@@ -280,15 +390,35 @@ export function resetComposerPluginConnection(deviceId: string): void {
 
 export function evictComposerPluginCacheForDevice(deviceId: string): void {
   resetComposerPluginConnection(deviceId);
-  const refs = iconRefsByDevice.get(deviceId);
-  if (refs) {
-    for (const ref of [...refs]) {
+  const owner = getMobileAuthOwner();
+  const removeIcons = () => {
+    const refs = iconRefsByDevice.get(deviceId);
+    if (!refs) return;
+    for (const ref of refs) {
       deleteCachedIconByKey(iconCacheKey(deviceId, ref));
     }
+    persistComposerIcons(owner);
+  };
+  if (hydrated) {
+    removeIcons();
+    return;
+  }
+  const pending = hydrateComposerPluginIcons(owner);
+  if (pending) {
+    const epoch = cacheEpoch;
+    hydration = pending.then(() => {
+      if (epoch === cacheEpoch) removeIcons();
+    });
+  } else {
+    removeIcons();
   }
 }
 
 export function clearComposerPluginCache(): void {
+  cacheEpoch += 1;
+  hydrated = false;
+  hydration = undefined;
+  diskFile = undefined;
   cachedIcons.clear();
   cachedIconBytes = 0;
   iconRefsByDevice.clear();
@@ -297,7 +427,29 @@ export function clearComposerPluginCache(): void {
   legacyOptionsDevices.clear();
 }
 
+let activeAccountKey = getMobileAuthOwner().accountKey;
+let activeRelayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+
 subscribeMobileAuthOwner?.(() => {
+  if (activeAccountKey) {
+    void queueDiskOperation(async (file) => {
+      if (file.exists) file.delete();
+    });
+  }
+  const owner = getMobileAuthOwner();
+  activeAccountKey = owner.accountKey;
+  clearComposerPluginCache();
+  cacheOwnerKey = ownerScopeKey(owner);
+});
+
+subscribeSelfHostedRelayRoute?.(() => {
+  const previousRelayKey = activeRelayKey;
+  activeRelayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  if (previousRelayKey !== activeRelayKey) {
+    void queueDiskOperation(async (file) => {
+      if ((await readDiskCache(file))?.relayKey === previousRelayKey) file.delete();
+    });
+  }
   clearComposerPluginCache();
   cacheOwnerKey = ownerScopeKey(getMobileAuthOwner());
 });

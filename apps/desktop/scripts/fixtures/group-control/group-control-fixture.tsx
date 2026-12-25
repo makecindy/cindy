@@ -58,8 +58,11 @@ interface GroupData {
   sidebar: boolean;
   controlled?: boolean;
   bubbles?: boolean;
+  narrowBubbles?: boolean;
+  paneWidth?: number;
   wrappedReactions?: boolean;
   reactionMotion?: boolean;
+  reactionHover?: boolean;
   reactionRecents?: boolean;
   replyComposer?: boolean;
   arrangement?: Queue;
@@ -159,6 +162,36 @@ function teammateReadMessages() {
   ];
 }
 
+function reactionHoverMessages() {
+  return [
+    message({ id: 'hover-four', sequence: 1, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+      content: 'Android 更新卡的评审已通过，可以准备发布了。', createdAt: T0,
+      reactions: [{ emoji: '🎉', count: 4, me: true }] }),
+    message({ id: 'hover-many', sequence: 2, authorKind: 'bot', authorBotId: 'b', authorName: 'Nova',
+      content: 'Cindy 正式发布，感谢大家这段时间的反馈！', createdAt: T0 + MINUTE,
+      reactions: [{ emoji: '🚀', count: 128, me: true }] }),
+    message({ id: 'hover-stacked', sequence: 3, authorKind: 'bot', authorBotId: 'a', authorName: 'Aster',
+      content: '新版已安装，可以新建会话试试。', createdAt: T0 + 2 * MINUTE,
+      reactions: [{ emoji: '🎉', count: 12, me: true }, { emoji: '👍', count: 3, me: false }] }),
+  ];
+}
+
+const reactionNames = ['Maya', 'Elena Park', 'Toby', 'Noah', '林小满', '陈恩泽', 'Alex Chen',
+  'Mina Zhou', 'Kevin Wu', '王梓涵', '张嘉豪', '周明远'];
+
+function fixtureReactors(data: GroupData, input: { messageId: string; emoji: string }) {
+  const self = { actorId: 'me', isSelf: true, name: 'You', formerMember: false };
+  if (!data.reactionHover) return { ok: true, reactors: [self] };
+  const count = input.messageId === 'hover-many' ? 100 : input.messageId === 'hover-stacked' && input.emoji === '🎉' ? 12 : 4;
+  const mine = input.emoji !== '👍';
+  const reactors = Array.from({ length: count - Number(mine) }, (_, index) => ({
+    actorId: `reactor-${index}`, isSelf: false,
+    name: reactionNames[index] ?? `${reactionNames[index % reactionNames.length]} ${Math.floor(index / reactionNames.length) + 1}`,
+    formerMember: index === 4,
+  }));
+  return { ok: true, reactors: mine ? [self, ...reactors] : reactors.slice(0, 3) };
+}
+
 function bubbleMessages(wrappedReactions = false) {
   const manyReactions = ['👍', '❤️', '😂', '🎉', '👀', '🙏', '✅', '🤔', '🔥', '👏', '🚀', '💯']
     .map((emoji) => ({ emoji, count: 1, me: false }));
@@ -227,6 +260,48 @@ function bubbleMessages(wrappedReactions = false) {
     message({
       id: 'q5', sequence: 9, isSelf: true, createdAt: T0 + 19 * MINUTE, content: '',
       threadShare: sharedReply, reactions: manyReactions,
+    }),
+  ];
+}
+
+function narrowBubbleMessages() {
+  return [
+    message({
+      id: 'nm1', sequence: 1, authorKind: 'user', isSelf: false, authorBotId: 'u-ming', authorName: 'mingzaily', createdAt: T0,
+      content: '这几天我看日志都是更新 iPhone 端的，Android play 上还是 12.11 的',
+    }),
+    message({
+      id: 'nm2', sequence: 2, authorKind: 'user', isSelf: false, authorBotId: 'u-ming', authorName: 'mingzaily', createdAt: T0 + MINUTE,
+      content: '@Ask Cindy 看最近 PR，现在是不是在重点把 Electron 主进程往 apps/host 拆？',
+      replyCount: 1,
+      threadPreview: {
+        replies: [{ id: 'nr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', text: '是的，正在分批迁移', attachments: [], createdAt: T0 + 2 * MINUTE }],
+        responders: [{ id: 'nr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster' }],
+      },
+    }),
+    message({
+      id: 'nm3', sequence: 3, authorKind: 'user', isSelf: false, authorBotId: 'u-ming', authorName: 'mingzaily', createdAt: T0 + 2 * MINUTE,
+      content: '好的',
+      reactions: [{ emoji: '👀', count: 1, me: false }],
+    }),
+    message({
+      id: 'nm4', sequence: 4, authorKind: 'user', isSelf: false, authorBotId: 'u-jue', authorName: 'jue wang', createdAt: T0 + 4 * MINUTE,
+      content: '才知道 cindy 还能有内置群',
+      reactions: [{ emoji: '👀', count: 2, me: true }],
+    }),
+    message({
+      id: 'nm5', sequence: 5, authorKind: 'user', isSelf: false, authorBotId: 'u-zoe', authorName: 'ZoeS-0928', createdAt: T0 + 6 * MINUTE,
+      content: '这是一条比较长的跨行消息，用来测试极窄屏幕下整行铺满并且右上角有回应表情时的悬停避让效果。',
+      reactions: [{ emoji: '👍', count: 3, me: false }],
+    }),
+    message({
+      id: 'nm6', sequence: 6, isSelf: true, createdAt: T0 + 7 * MINUTE,
+      content: '收到',
+      reactions: [{ emoji: '❤️', count: 1, me: false }],
+    }),
+    message({
+      id: 'nm7', sequence: 7, isSelf: true, createdAt: T0 + 8 * MINUTE,
+      content: '窄屏下发一条普通本人消息，确认右上外角悬停浮层贴合且不溢出窗口边界。',
     }),
   ];
 }
@@ -306,7 +381,7 @@ function threadSummaries() {
 }
 
 function groupFrom(data: GroupData) {
-  const bubbles = data.bubbles ? bubbleMessages(data.wrappedReactions) : null;
+  const bubbles = data.reactionHover ? reactionHoverMessages() : data.narrowBubbles ? narrowBubbleMessages() : data.bubbles ? bubbleMessages(data.wrappedReactions) : null;
   const receipts = data.readReceipts ? (data.readReceiptsTeammates ? teammateReadMessages() : data.readReceiptsMask ? maskReceiptMessages() : readReceiptMessages(data.readReceiptsFill)) : null;
   const planKind = data.workMentioned ? 'work' : 'talk';
   return {
@@ -345,7 +420,7 @@ function groupFrom(data: GroupData) {
       ? { id: 'p1', status: 'waiting', currentStep: 4, stepCount: 7, currentBotName: 'Pax', currentStepStatus: 'done', kind: planKind }
       : data.arrangement === 'running' ? { id: 'p1', status: 'running', currentStep: 1, stepCount: 2, currentBotName: 'Nova', currentStepStatus: 'running', kind: planKind } : null,
       singleSpeaker: true } : {}),
-    ...(data.bubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign || data.topicMode ? { serverBacked: true } : {}),
+    ...(data.bubbles || data.narrowBubbles || data.arrangement || data.division || data.readReceipts || data.planningForeign || data.topicMode ? { serverBacked: true } : {}),
     ...(data.topicMode ? {
       supportsTopicMode: true,
       supportsMessageDelete: true,
@@ -639,6 +714,7 @@ void mountPage({
         prewarm: async () => ({ ok: true }),
         start: forbid('voiceInput.start'),
       },
+      onSelectionContextMenuAddToChat: subscription('selection-context-menu'),
       agentIsland: { onSessionActivity: subscription('sessionActivity') },
       localDb: {
         sessions: { get: async (id: string) => ({ id, agentKind: 'claude', sdkSessionId: null }) },
@@ -671,7 +747,7 @@ void mountPage({
             const id = `sent-${input.clientId}`;
             group.messages = [...group.messages, message({ id, sequence: group.messages.length + 1,
               ...(input.title ? { title: input.title } : {}),
-              content: input.text, createdAt: Date.now(), isSelf: true }) as (typeof group.messages)[number]];
+              authorName: 'You', content: input.text, createdAt: Date.now(), isSelf: true }) as (typeof group.messages)[number]];
             resolve({ ok: true, messageId: id });
           }, { once: true });
         }) : data.topicMode === 'open' || data.topicMode === 'v2-manager' || data.topicMode === 'v2-slowmode' ? async (input: { text: string; title?: string; clientId: string }) => {
@@ -687,6 +763,7 @@ void mountPage({
         } : forbid('maker.stopBotGroupRound'),
         chatServer: {
           reactors: async () => ({ ok: true, reactors: [{ actorId: 'me', isSelf: true, name: 'You', formerMember: false }] }),
+          reactorsPage: async (input: { messageId: string; emoji: string }) => fixtureReactors(data, input),
           readers: async (input: { messageId: string }) => {
             if (input.messageId === 'tr-read') return { ok: true, readers: { messageId: input.messageId, eligibleCount: 2, readCount: 2, listed: true,
               readers: [{ actorId: 'a', name: 'Aster', readAt: null, formerMember: false }, { actorId: 'b', name: 'Nova', readAt: null, formerMember: false }] } };
@@ -776,7 +853,11 @@ void mountPage({
       now={Date.now()} selected={true} onOpenGroup={() => undefined}
     /> : null}</div> : undefined;
     const subject = (
-      <div className="min-h-0 flex-1" data-ui-page-subject>
+      <div
+        className={data.paneWidth ? 'h-full min-h-0 shrink-0 border-r border-[var(--border-default)]' : 'min-h-0 flex-1'}
+        style={data.paneWidth ? { width: data.paneWidth } : undefined}
+        data-ui-page-subject
+      >
         {data.replyComposer ? <div className="flex h-full flex-col justify-end">
           <BotGroupComposer groupId="fixture-group" draftKey="fixture-reply" mode="thread"
             members={[]} running={false} sendReply={forbid('sendReply')} />

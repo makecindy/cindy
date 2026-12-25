@@ -16,6 +16,7 @@ struct HoldToTalkStrings: Record {
   @Field var send = "Send"
   @Field var listening = "Listening"
   @Field var preparing = "Preparing speech recognition…"
+  @Field var minimize = "Collapse"
   @Field var accessibilityAction = "Hold to talk"
 }
 
@@ -94,15 +95,22 @@ enum HoldToTalkLimit {
   }
 }
 
+enum HoldToTalkInterruptionSource: String {
+  case touchCancelled, gestureCancelled, gestureFailed
+  case windowDetached, windowChanged, releaseWhileDetached
+  case appBackground, audioInterruption
+}
+
 enum HoldToTalkExternalAction: String, Equatable, Sendable {
   case send
   case edit
   case cancel
   case interrupted
   case limitReached
+  case minimize
 
-  var payload: [String: Any] {
-    ["kind": rawValue]
+  func payload(sessionId: String) -> [String: Any] {
+    ["kind": rawValue, "sessionId": sessionId]
   }
 }
 
@@ -112,6 +120,7 @@ final class HoldToTalkController {
   let voice: (any HoldToTalkVoiceBackend)?
   let externalMode: Bool
   let tapMode: Bool
+  let minimizeSupported: Bool
   let strings: HoldToTalkStrings
   let palette: HoldToTalkPalette
   private(set) var zone: HoldToTalkZone = .send
@@ -140,6 +149,7 @@ final class HoldToTalkController {
        limit: TimeInterval = HoldToTalkLimit.configured, onOutcome: @escaping (HoldToTalkOutcome) -> Void) {
     self.voice = voice
     self.externalMode = false
+    self.minimizeSupported = false
     self.tapMode = tapMode
     self.strings = strings
     self.palette = palette
@@ -151,10 +161,12 @@ final class HoldToTalkController {
 
   init(tapMode: Bool, strings: HoldToTalkStrings, palette: HoldToTalkPalette,
        limit: TimeInterval = HoldToTalkLimit.configured,
+       elapsedSeconds: TimeInterval? = nil,
        onExternalAction: @escaping (HoldToTalkExternalAction) -> Void,
        onExternalTimeoutDismiss: @escaping () -> Void) {
     self.voice = nil
     self.externalMode = true
+    self.minimizeSupported = tapMode && elapsedSeconds != nil
     self.tapMode = tapMode
     self.strings = strings
     self.palette = palette
@@ -162,6 +174,7 @@ final class HoldToTalkController {
     self.onOutcome = nil
     self.onExternalAction = onExternalAction
     self.onExternalTimeoutDismiss = onExternalTimeoutDismiss
+    self.elapsed = min(max(0, elapsedSeconds ?? 0), self.limit)
   }
 
   var displaySettled: String {
@@ -207,8 +220,12 @@ final class HoldToTalkController {
   }
 
   func begin() {
-    started = Date()
+    started = Date(timeIntervalSinceNow: -elapsed)
     voice?.begin()
+    if tapMode && elapsed >= limit {
+      hold()
+      return
+    }
     ticker = Task { @MainActor [weak self] in
       while !Task.isCancelled {
         try? await Task.sleep(for: .milliseconds(250))
@@ -262,6 +279,13 @@ final class HoldToTalkController {
   func release(at point: CGPoint? = nil) {
     if let point { move(to: point) }
     choose(zone)
+  }
+
+  func minimize() {
+    guard minimizeSupported, !closing else { return }
+    closing = true
+    ticker?.cancel()
+    finishExternal(.minimize, immediateDismiss: true)
   }
 
   func choose(_ zone: HoldToTalkZone) {
@@ -368,6 +392,16 @@ final class HoldToTalkController {
   }
 }
 
+enum VoiceKeyboardEvents {
+  static let enabled = ProcessInfo.processInfo.environment["CINDY_VOICE_KEYBOARD_TRACE"] == "1"
+
+  static func post(_ round: String?, _ stage: String, window: UIWindow? = nil) {
+    guard enabled, let round, round.hasPrefix("ios-tap-") else { return }
+    NotificationCenter.default.post(name: Notification.Name("CindyVoiceKeyboardTrace"), object: window,
+                                    userInfo: ["round": round, "stage": stage])
+  }
+}
+
 @available(iOS 18.0, *)
 @MainActor
 final class HoldToTalkDriver {
@@ -377,6 +411,8 @@ final class HoldToTalkDriver {
   private weak var owner: AnyObject?
   private var activeExternalSessionId: String?
   private var watchers: [NSObjectProtocol] = []
+  private var overlayStartedAt: TimeInterval = 0
+  var onInterruption: (([String: Any]) -> Void)?
 
   var active: Bool { current != nil }
 
@@ -412,6 +448,7 @@ final class HoldToTalkDriver {
   func beginExternal(owner: AnyObject, window: UIWindow?, tapMode: Bool, limit: TimeInterval,
                      strings: HoldToTalkStrings, palette: HoldToTalkPalette,
                      sessionId: String? = nil,
+                     elapsedSeconds: TimeInterval? = nil,
                      onAction: @escaping @MainActor (HoldToTalkExternalAction) -> Void) -> Bool {
     guard current == nil else { return false }
     let controller = HoldToTalkController(
@@ -419,8 +456,9 @@ final class HoldToTalkDriver {
       strings: strings,
       palette: palette,
       limit: limit,
+      elapsedSeconds: elapsedSeconds,
       onExternalAction: { [weak self] action in
-        if action == .cancel || action == .edit || action == .interrupted {
+        if action == .cancel || action == .edit || action == .interrupted || action == .minimize {
           self?.dismissExternal(sessionId: sessionId)
         }
         onAction(action)
@@ -445,12 +483,15 @@ final class HoldToTalkDriver {
 
   @discardableResult
   func beginExternalStandalone(sessionId: String, limit: TimeInterval, strings: HoldToTalkStrings, palette: HoldToTalkPalette,
+                               elapsedSeconds: TimeInterval? = nil,
                                onAction: @escaping @MainActor (HoldToTalkExternalAction) -> Void) -> Bool {
     let scene = UIApplication.shared.connectedScenes
       .compactMap { $0 as? UIWindowScene }
       .first { $0.activationState == .foregroundActive }
     let window = scene?.windows.first { $0.isKeyWindow } ?? scene?.windows.first
+    VoiceKeyboardEvents.post(sessionId, "beforeTap", window: window)
     window?.endEditing(true)
+    VoiceKeyboardEvents.post(sessionId, "afterEndEditing")
     return beginExternal(
       owner: self,
       window: window,
@@ -459,24 +500,29 @@ final class HoldToTalkDriver {
       strings: strings,
       palette: palette,
       sessionId: sessionId,
+      elapsedSeconds: elapsedSeconds,
       onAction: onAction
     )
   }
 
   func updateExternal(settled: String, pending: String, level: Float, phase: String, sessionId: String? = nil) {
-    if let sessionId, let active = activeExternalSessionId, sessionId != active {
+    if let sessionId, sessionId != activeExternalSessionId {
       return
     }
     current?.updateExternal(settled: settled, pending: pending, level: level, phase: phase)
   }
 
   func dismissExternal(sessionId: String? = nil) {
-    if let sessionId, let active = activeExternalSessionId, sessionId != active {
+    if let sessionId, sessionId != activeExternalSessionId {
       return
     }
     guard let current, current.externalMode else { return }
+    let round = activeExternalSessionId
+    VoiceKeyboardEvents.post(round, "dismissRequest")
     current.completeExternalDismiss()
-    HoldToTalkPresenter.shared.dismiss()
+    HoldToTalkPresenter.shared.dismiss {
+      VoiceKeyboardEvents.post(round, "dismissComplete")
+    }
     unwatch()
     self.current = nil
     self.owner = nil
@@ -493,9 +539,33 @@ final class HoldToTalkDriver {
     current?.release(at: point)
   }
 
-  func interrupt(owner: AnyObject) {
+  func interrupt(owner: AnyObject, source: HoldToTalkInterruptionSource) {
     guard owner === self.owner else { return }
-    current?.interrupt()
+    interruptCurrent(source: source)
+  }
+
+  private func interruptCurrent(source: HoldToTalkInterruptionSource, audioReason: UInt? = nil) {
+    guard let current else { return }
+    if let onInterruption, !current.closing {
+      let now = ProcessInfo.processInfo.systemUptime
+      var fields: [String: Any] = [
+        "source": source.rawValue,
+        "tapMode": current.tapMode,
+        "nativeElapsedMs": Int(max(0, now - overlayStartedAt) * 1000)
+      ]
+      if let target = owner as? CindyHoldToTalkTarget {
+        fields["targetInWindow"] = target.window != nil
+        if !current.tapMode, let start = target.touchStartedAt {
+          fields["touchElapsedMs"] = Int(max(0, now - start) * 1000)
+        }
+      }
+      if let id = activeExternalSessionId, let uuid = UUID(uuidString: id) {
+        fields["holdId"] = String(uuid.uuidString.prefix(8))
+      }
+      if let audioReason { fields["audioReason"] = audioReason }
+      onInterruption(fields)
+    }
+    current.interrupt()
   }
 
   @available(iOS 26.0, *)
@@ -507,15 +577,17 @@ final class HoldToTalkDriver {
   }
 
   private func watchInterruptions() {
+    overlayStartedAt = ProcessInfo.processInfo.systemUptime
     let center = NotificationCenter.default
     watchers = [
       center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.current?.interrupt() }
+        MainActor.assumeIsolated { self?.interruptCurrent(source: .appBackground) }
       },
       center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
         let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
         guard raw.flatMap(AVAudioSession.InterruptionType.init(rawValue:)) == .began else { return }
-        MainActor.assumeIsolated { self?.current?.interrupt() }
+        let reason = note.userInfo?[AVAudioSessionInterruptionReasonKey] as? UInt
+        MainActor.assumeIsolated { self?.interruptCurrent(source: .audioInterruption, audioReason: reason) }
       },
     ]
   }

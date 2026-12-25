@@ -1,3 +1,4 @@
+import { isSubscriptionDirectModel } from '../../../shared/subscriptionModels';
 import type { WorkerModelMemoryEdit } from './workerModelMemory';
 import type { PluginEngineSelection, resolveActivePluginEngine } from '@/lib/pluginEngineSelection';
 import type { OrcaRemoteWorkerDefault } from '@cindy/maker-shared/orca-team';
@@ -37,6 +38,8 @@ export const EMPTY_WORKER_PROJECT_DRAFT: WorkerProjectDraft = {
   sourceBranch: '',
 };
 
+export type TeamRoleEdit = 'model' | 'effort' | 'fast' | 'permission';
+
 export interface WorkerDraftValues {
   selectedRole: string | null;
   customRole: string;
@@ -64,6 +67,7 @@ export interface WorkerDraftValues {
   pluginEngine: PluginEngineSelection | null;
   pluginEngineOrigin: WorkerModelOrigin;
   modelSettingsEdited?: true;
+  teamRoleSources?: readonly TeamRoleEdit[];
   pendingModelMemoryEdits?: readonly WorkerModelMemoryEdit[];
   modelSelectionChosen: boolean;
   restoredModelSelection: boolean;
@@ -330,13 +334,17 @@ export function restoreWorkerDraft(
   };
 }
 
+export function resolveCompanionWorkerRole(companion?: { name: string } | null): string {
+  return companion?.name.trim().slice(0, 32) || 'teammate';
+}
+
 export function resolveWorkerDraftRole(
   { selectedRole, customRole }: WorkerDraftValues,
   companion: { name: string } | null,
   builtinRoleName: (role: string) => string,
 ): string {
   return companion
-    ? (companion.name.trim().slice(0, 32) || 'teammate')
+    ? resolveCompanionWorkerRole(companion)
     : (selectedRole ?? resolveCustomWorkerRole(customRole, builtinRoleName));
 }
 
@@ -378,27 +386,44 @@ interface WorkerDraftAvailability {
   modelAvailable: boolean;
 }
 
-export function canCreateWorker(draft: WorkerDraftValues, availability: WorkerDraftAvailability): boolean {
+export function unsupportedSshWorkerModel(values: WorkerDraftValues): boolean {
+  return values.pluginEngine !== null || values.modelGroup !== null || isSubscriptionDirectModel(values.model);
+}
+
+export function workerCreationIssue(
+  draft: WorkerDraftValues,
+  availability: WorkerDraftAvailability,
+): 'settings' | 'model' | 'companionGoal' | null {
   const {
     role, companion, companionLaunch, companionHasContext, projectReady, executionDevice,
     executionDeviceUnavailable, remoteDirMode, permissionSupported, pluginEngineAvailable,
     agentLocationUnsendable, customModelGroup, customModelGroupAvailable, modelAvailable,
   } = availability;
-  return (
+  const settingsReady = (
     (!draft.selectedBotKey || !!companion) &&
     projectReady &&
-    (!companionLaunch || draft.initialTask.trim().length > 0 || (companionHasContext && draft.carrySourceContext)) &&
     role.length >= 1 && role.length <= 32 &&
     (!executionDevice || remoteDirMode !== 'path' || isAbsoluteRemoteDir(draft.remoteDir.trim())) &&
-    !executionDeviceUnavailable && permissionSupported &&
-    (workerUsesCompanionDefaults(draft, companion)
-      ? companion?.kind === 'local' || executionDevice?.supportsCompanionWorker === true
-      : draft.pluginEngine
-        ? pluginEngineAvailable && !agentLocationUnsendable
-        : customModelGroup
-          ? customModelGroupAvailable
-          : modelAvailable && !agentLocationUnsendable)
+    !executionDeviceUnavailable &&
+    permissionSupported
   );
+  if (!settingsReady) return 'settings';
+  const modelReady = workerUsesCompanionDefaults(draft, companion)
+    ? companion?.kind === 'local' || executionDevice?.supportsCompanionWorker === true
+    : draft.pluginEngine
+      ? pluginEngineAvailable && !agentLocationUnsendable
+      : customModelGroup
+        ? customModelGroupAvailable
+        : modelAvailable && !agentLocationUnsendable;
+  if (!modelReady) return 'model';
+  if (companionLaunch && !draft.initialTask.trim() && !(companionHasContext && draft.carrySourceContext)) {
+    return 'companionGoal';
+  }
+  return null;
+}
+
+export function canCreateWorker(draft: WorkerDraftValues, availability: WorkerDraftAvailability): boolean {
+  return workerCreationIssue(draft, availability) === null;
 }
 
 type WorkerProjectRequest = Pick<CreateWorkerForm, 'projectPath' | 'workingDir' | 'worktree' | 'workerDialogue'>;

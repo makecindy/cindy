@@ -233,6 +233,11 @@ describe('ErrorMessageCard', () => {
       'acp-auth-required',
       'chat.subscriptionAccountError.licenseRequired',
     ],
+    [
+      'The current model source is unavailable.',
+      'provider_auth_or_access',
+      'chat.subscriptionAccountError.sourceUnavailable',
+    ],
   ])('localizes persisted plugin-engine error (%s, reason=%s)', (raw, reason, expectedKey) => {
     render(createElement(ErrorMessageCard, { message: raw, reason }));
     expect(screen.getByText(expectedKey)).toBeTruthy();
@@ -286,5 +291,16 @@ describe('bridge closure reason is not re-attributed', () => {
     render(createElement(ErrorMessageCard, { message: raw, reason: 'bridge_stream_closed' }));
     expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(/chat\.errorBanner\.upstreamStatusError/)).toBeNull();
+  });
+
+  it('continues a dismissed interrupted reply whose text was saved', async () => {
+    const onRetry = vi.fn(async () => undefined);
+    render(<ErrorMessageCard message={STREAM_RAW} reason={UPSTREAM_STREAM_INTERRUPTED_REASON} savedInterruptedReply onRetry={onRetry} />);
+
+    expect(screen.getByText('chat.errorBanner.streamInterruptedSavedReply')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'chat.interruptedBanner.continueAction' }));
+    });
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 });

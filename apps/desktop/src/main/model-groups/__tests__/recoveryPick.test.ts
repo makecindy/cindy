@@ -39,4 +39,56 @@ describe('mixed recovery strategies', () => {
     expect(recover('expiring', [{ ...other, via: ordered }, { ...remote, via: ordered }])).toBe(1);
     expect(recover('expiring', [{ ...remote, via: ordered }, { ...local, via: ordered }])).toBe(1);
   });
+
+  it('picks a healthy credits fallback over a cooling quota-bearing source during recovery', () => {
+    const now = 10_000;
+    const coolingQuota: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai', accountId: 'a1', model: 'gpt-6.2-sol' };
+    const healthyCredits: ModelGroupCandidate = { agentKind: 'codex', providerId: 'openai', accountId: 'a2', model: 'gpt-6.2-sol', allowCredits: true };
+    const route: ModelGroupRoute = { id: 'r-credits', name: 'Route', strategy: 'order', candidates: [coolingQuota, healthyCredits] };
+    const picked = pickRecoveryCandidate(
+      route,
+      [
+        { available: true, modelName: 'Sol', sourceName: 'A1', windows: null, coolingUntilMs: now + 60_000 },
+        { available: true, modelName: 'Sol', sourceName: 'A2', windows: [{ usedPercent: 100, resetAtMs: now + 3_600_000, windowMs: 604_800_000 }], credits: true },
+      ],
+      {
+        now,
+        lastPickedKey: modelGroupCandidateKey(coolingQuota),
+        current: coolingQuota,
+        allowCreditsFallback: true,
+      },
+    );
+    expect(picked?.index).toBe(1);
+    expect(picked?.trace[1]?.why).toBe('creditsFallback');
+
+    const healthyQuotaPicked = pickRecoveryCandidate(
+      route,
+      [
+        { available: true, modelName: 'Sol', sourceName: 'A1', windows: null },
+        { available: true, modelName: 'Sol', sourceName: 'A2', windows: [{ usedPercent: 100, resetAtMs: now + 3_600_000, windowMs: 604_800_000 }], credits: true },
+      ],
+      {
+        now,
+        lastPickedKey: modelGroupCandidateKey(coolingQuota),
+        current: coolingQuota,
+        allowCreditsFallback: true,
+      },
+    );
+    expect(healthyQuotaPicked?.index).toBe(0);
+
+    const bothCoolingPicked = pickRecoveryCandidate(
+      route,
+      [
+        { available: true, modelName: 'Sol', sourceName: 'A1', windows: null, coolingUntilMs: now + 60_000 },
+        { available: true, modelName: 'Sol', sourceName: 'A2', windows: [{ usedPercent: 100, resetAtMs: now + 3_600_000, windowMs: 604_800_000 }], credits: true, coolingUntilMs: now + 30_000 },
+      ],
+      {
+        now,
+        lastPickedKey: modelGroupCandidateKey(coolingQuota),
+        current: coolingQuota,
+        allowCreditsFallback: true,
+      },
+    );
+    expect(bothCoolingPicked?.index).toBe(0);
+  });
 });

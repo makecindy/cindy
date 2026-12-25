@@ -11,12 +11,19 @@ import { runIndependentSnapshotReads } from '@/device-link/sessionSnapshotSingle
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import * as sync from '@/session/homeDeviceSync';
 import { HomeDeviceRosterPublisher } from '@/session/homeDeviceRosterPublisher';
-import { buildHomeSections } from '@/session/homeSections';
+import { collectHomeListSnapshot, HOME_SCHEDULE_INDEX_KEY } from '@/session/homeListSnapshot';
+import { applyHomeContentFilters } from '@/session/homeContentFilters';
+import { EMPTY_HOME_PRIORITY_CONTEXT } from '@/session/homeListPriority';
+import { buildHomeSections, buildInboxHomeSections } from '@/session/homeSections';
+import { getHomeViewSession } from '@/session/homeViewSession';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
 import * as cache from '@/session/mobileHomeListCache';
 import { startBoundedStartupRead } from '@/session/mobileHomeStartup';
 import { buildInitialTeammateTaskSessions } from '@/session/readTeammateTasks';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
+import { restoreSessionScheduleIndexEntries } from '@/session/scheduleIndex';
+import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
+import { firstRemoteTaskPage } from '@/session/remoteTaskPages';
 import type { RemoteSession } from '@/session/types';
 
 const disk = vi.hoisted(() => new Map<string, string>());
@@ -30,6 +37,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync('src/session/HomeSurface.tsx', 'utf8'),
   ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const layoutSource = readFileSync('app/_layout.tsx', 'utf8');
 const callbacks = new Map<string, string>();
 function collect(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
@@ -37,7 +45,7 @@ function collect(node: ts.Node) {
     callbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
   }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'useEffect'
-    && node.arguments[0].getText(source).includes('getCachedHomeListState(homeCacheUserId)')) {
+    && node.arguments[0].getText(source).includes('getCachedHomeListState(homeCacheUserId')) {
     callbacks.set('startup', node.arguments[0].getText(source));
   }
   if (ts.isFunctionDeclaration(node) && node.name?.text === 'markDeviceViewsOffline') {
@@ -49,22 +57,34 @@ collect(source);
 const code = ts.transpileModule([...callbacks].map(([name, value]) => `const ${name} = ${value};`).join('\n') +
   '\nreturn { startup, loadHome, startSilentHomeSync, commitDisplayOrder };', { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
+it('prefetches Home with the active account and relay directory scope', () => {
+  expect(layoutSource).toMatch(/prefetchCachedHomeListState\(auth\.user\.id,\s*scopeKey\)/);
+  expect(layoutSource).toContain('getHomeDeviceDirectoryScopeKey(owner.accountKey)');
+});
+
 const user = 'test-owner';
-const key = cache.__testing.storageKeyForUser(user);
+let key = '';
 const row = (id: string, deviceId: string) => ({
   id, title: id, userId: user, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceId, status: 'active',
   workingDir: '', workspaceKind: 'dialogue', model: 'test', agentKind: 'cc',
   createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z',
 } as RemoteSession);
 const ref = <T>(current: T) => ({ current });
+type ScheduleIndex = Map<string, RemoteSessionScheduleInfo>;
+const readScheduleIndex = () => getHomeViewSession().read<ScheduleIndex>(HOME_SCHEDULE_INDEX_KEY, () => new Map());
 const noop = () => {};
 const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
-async function boot(preferencesReady = true) {
+const ACTIVE_NONE = { format: 'active-sessions-v2', sessions: [] };
+
+async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapshot> = {}) {
   vi.useFakeTimers();
   const read = Promise.withResolvers<string | null>();
   const list = Promise.withResolvers<RemoteSession[]>();
-  await cache.cacheHomeListSnapshot(user, [row('old-a', 'a'), row('old-b', 'b')]);
+  setMobileAuthOwner(user);
+  const homeDeviceDirectoryScopeKey = cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+  key = cache.__testing.storageKeyForUser(user, homeDeviceDirectoryScopeKey);
+  await cache.cacheHomeListSnapshot(user, saved.sessions ?? [row('old-a', 'a'), row('old-b', 'b')], homeDeviceDirectoryScopeKey, saved);
   const snapshot = JSON.parse(disk.get(key)!);
   snapshot.displayOrder = { scope: 'cached', keys: ['old-b', 'old-a'] };
   for (const device of snapshot.devices) device.projectAliases = {
@@ -72,19 +92,19 @@ async function boot(preferencesReady = true) {
   };
   const original = JSON.stringify(snapshot);
   vi.mocked(AsyncStorage.getItem).mockImplementationOnce(() => read.promise);
-  cache.prefetchCachedHomeListState(user);
+  cache.prefetchCachedHomeListState(user, homeDeviceDirectoryScopeKey);
   const devices = ['a', 'b'].map(deviceId => ({ deviceId, name: deviceId, online: deviceId === 'a',
     isSelf: false, platform: 'darwin', remoteControlEnabled: true, busy: false }));
   const directory = { devices, accountDirectory: true, partial: false, stale: false };
   const revokedDevices = new Set<string>();
   const owner = ref(1);
   const route = ref(1);
-  setMobileAuthOwner(user);
   vi.spyOn(routing, 'getSelfHostedRelayRouteGeneration').mockImplementation(() => route.current);
   const rosterVersionRef = ref(0);
   const directoryBudgetRef = ref({ expired: false, wallUntil: Infinity, monoUntil: Infinity });
   const readDeviceList = vi.fn(async () => directory);
-  const invoke = vi.fn(async (_device: string, method: string) => method === 'local-db:sessions:list' ? list.promise : null);
+  const invoke = vi.fn(async (_device: string, method: string) =>
+    method === 'local-db:sessions:list' ? list.promise : method === 'maker:list-active' ? ACTIVE_NONE : null);
   const setDisplayOrderSeed = vi.fn();
   const hydrateRemoteProjectAliases = vi.fn();
   const loadHomeRef = ref<() => void>(noop);
@@ -92,8 +112,9 @@ async function boot(preferencesReady = true) {
     ...presence, ...sync, ...cache, remoteSessionStore, startBoundedStartupRead, withTransientRemoteRetry,
     runIndependentSnapshotReads, toDeviceListItems, observeDirectoryBudgetExpiry, isSharedTaskPeer,
     HOME_LIST_SUBSCRIPTION_OWNER: 'home', HOME_DEVICE_HYDRATE_CONCURRENCY: 2, LIST_LIMIT: 200,
-    homeCacheUserId: user, accountGeneration: 1, homeAccountGenerationRef: owner,
-    getMobileAuthOwner, isMobileAuthOwnerCurrent,
+    homeCacheUserId: user, homeDeviceDirectoryScopeKey, homeRelayRouteGeneration: route.current,
+    accountGeneration: 1, homeAccountGenerationRef: owner,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage,
     getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, rosterVersionRef, directoryBudgetRef,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
     screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),
@@ -108,7 +129,7 @@ async function boot(preferencesReady = true) {
     homeHydrateInFlightByDeviceRef: ref(new Map()), homeDeviceSyncLimiterRef: ref(new sync.HomeDeviceSyncLimiter()),
     homeHydrateRerunTrackerRef: ref(sync.createHomeHydrateRerunTracker()), offlineReplayReadyDevicesRef: ref(new Map()),
     homeListFreshnessRef: ref({ capture: noop, markFresh: noop }), scheduleIndexDeferRegistryRef: ref({ schedule: noop }),
-    subscribe: noop, getColdStartScope: noop, putColdStartValue: noop, buildRecentWorkspaceOptions: noop,
+    subscribe: noop, getSubscriptionIdentity: () => 1, getColdStartScope: noop, putColdStartValue: noop, buildRecentWorkspaceOptions: noop,
     remoteProjectAliasesSnapshot: noop, buildInitialTeammateTaskSessions, readTeammateTasks: async ({ sessions }: { sessions: RemoteSession[] }) => sessions,
     subscribeMobileOfflineInboxIntents: () => noop, hydrateMobileOfflineInboxIntents: async () => {},
     triggerOfflineInboxReplayForDevice: noop, clearMobileOfflineInboxIntentsForDevice: noop,
@@ -119,6 +140,9 @@ async function boot(preferencesReady = true) {
     requestHomeFullReload: noop, updateDeviceConnectionState: noop, setRefreshing: noop, setDevices: noop,
     setLastSyncedAt: noop, setHomeDirectoryRetryAttempt: noop, setDirectoryAuthoritative: noop,
     setDeviceRosterState: noop, setDeviceConnectionStates: noop, setDisplayOrderSeed, hydrateRemoteProjectAliases,
+    collectHomeListSnapshot, restoreSessionScheduleIndexEntries,
+    setScheduleIndex: (update: (current: ScheduleIndex) => ScheduleIndex) =>
+      getHomeViewSession().write(HOME_SCHEDULE_INDEX_KEY, update(readScheduleIndex())),
     setError: (value: unknown) => { if (value) throw Error(String(value)); },
     formatRemoteError: (error: unknown) => { throw error; },
     setHomeListCacheHydrated: () => { bindings.homeListCacheHydrated = true; mount().startSilentHomeSync(); },
@@ -152,7 +176,10 @@ async function checkRows(ids: string[]) {
   await advance(1200);
   const saved = (devices: cache.CachedHomeDeviceSnapshot[]) => devices.flatMap(d => d.sessions.map(s => s.id)).sort();
   expect(saved(JSON.parse(disk.get(key)!).devices)).toEqual(ids);
-  expect(saved((await cache.getCachedHomeListState(user)).devices)).toEqual(ids);
+  expect(saved((await cache.getCachedHomeListState(
+    user,
+    cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey),
+  )).devices)).toEqual(ids);
 }
 
 it.each(['early', 'during', 'after', 'persisted', 'queued', 'preferences'])('restores only unrefreshed Home rows (%s)', async timing => {
@@ -224,6 +251,63 @@ it.each(['empty', 'deleted', 'archived', 'removed', 'disabled', 'revoked', 'unli
     await checkRows(['new-a']);
     expect(app.hydrateRemoteProjectAliases).not.toHaveBeenCalled();
   } finally { release(); }
+});
+
+it.each(['before', 'after'])('restores what grouping needs for the offline computer when the saved list loads %s the network', async order => {
+  const createdBySession = { kind: 'session' as const, sessionId: 'parent' };
+  const followUp: RemoteSessionScheduleInfo = { scheduleId: 'watch', scheduleName: 'Watch', hasActiveFollowUp: true,
+    unreadRunIds: [], unreadCount: 0, running: false, latestRunAt: 0 };
+  const app = await boot(true, {
+    sessions: [row('old-a', 'a'), { ...row('old-b', 'b'), createdBySession }],
+    scheduleIndex: new Map([['old-b', followUp]]),
+    inboxSignals: new Map([['old-a', { running: true }], ['old-b', { running: true }]]),
+  });
+  if (order === 'before') app.deliver();
+  await advance(2000);
+  app.finish([row('old-a', 'a')]);
+  await advance();
+  if (order === 'after') app.deliver();
+  await advance();
+
+  expect([...remoteSessionStore.getOfflineInboxSignals()]).toEqual([['old-b', { running: true }]]);
+  expect([...readScheduleIndex()]).toEqual([['old-b', followUp]]);
+  await advance(1200);
+  const { devices } = await cache.getCachedHomeListState(
+    user,
+    cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey),
+  );
+  expect(devices.find(({ deviceId }) => deviceId === 'a')?.inboxSignals).toBeUndefined();
+  expect(devices.find(({ deviceId }) => deviceId === 'b')).toMatchObject({
+    sessions: [{ id: 'old-b', createdBySession }],
+    scheduleIndex: { 'old-b': followUp },
+    inboxSignals: { 'old-b': { running: true } },
+  });
+});
+
+it('shows the same Needs attention count before and after an unchanged computer answers', async () => {
+  const at = (index: number) => new Date(Date.UTC(2026, 9, 1, 0, index)).toISOString();
+  const sessions = Array.from({ length: 200 }, (_, index) => ({
+    ...row(`task-${index}`, 'a'), lastActivityAt: at(index), updatedAt: at(index),
+    ...(index % 5 ? { createdBySession: { kind: 'session' as const, sessionId: 'parent' } } : {}),
+    ...(index === 1 ? { activeTurnStartedAt: 9, interruptedTurnStartedAt: 9 } : {}),
+  }));
+  const counts = () => ([true, false] as const).map((hideTaskCreated) => {
+    const home = applyHomeContentFilters(
+      buildMobileHomePresentation({ sessions: remoteSessionStore.getHomeSessions(), inboxMode: true, statusFilter: 'all' }),
+      { hideTaskCreated, lastActivity: 'all', projects: 'all', vendor: 'all' }, Date.now(),
+    );
+    return buildInboxHomeSections(home, new Set(), EMPTY_HOME_PRIORITY_CONTEXT, Date.now())
+      .find(section => section.key === 'inbox-inbox')?.data.length;
+  });
+  const app = await boot(true, { sessions });
+  app.deliver();
+  await advance();
+  const restored = counts();
+  await advance(2000);
+  app.finish(sessions);
+  await advance();
+  expect(counts()).toEqual([41, 200]);
+  expect(restored).toEqual([41, 200]);
 });
 
 it('keeps a successful empty RPC authoritative while restoring the offline computer', async () => {

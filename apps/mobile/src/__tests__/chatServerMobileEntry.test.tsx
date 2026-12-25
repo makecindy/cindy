@@ -15,8 +15,8 @@ const h = vi.hoisted(() => ({
   appState: 'active',
   foreground: new Set<(state: string) => void>(),
   put: vi.fn(async (..._args: unknown[]) => {}),
-  bgWorkBudgetMs: 25_000,
-  bgWorkBegin: vi.fn(async (maxMs: number) => ({ budgetMs: Math.min(maxMs, h.bgWorkBudgetMs), end: h.bgWorkEnd })),
+  backgroundBudgetMs: 25_000,
+  bgWorkBegin: vi.fn(async (maxMs: number) => ({ budgetMs: Math.min(maxMs, h.backgroundBudgetMs), end: h.bgWorkEnd })),
   bgWorkEnd: vi.fn(),
 }));
 vi.mock('@/notifications/backgroundWork', () => ({
@@ -64,16 +64,19 @@ import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
-import { enqueueChatMessage } from '@/chat/chatOutbox';
+import { enqueueChatMessage, pendingChatProjection } from '@/chat/chatOutbox';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { createChatOutboxDelivery } from '@/chat/chatOutbox';
+import { useChatClient } from '@/chat/useChatServer';
 import { createChatServerClient } from '@/chat/chatServerClient';
 import { forgetChatMessages } from '@/chat/chatMessageCache';
 import { getMobileAuthOwner, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { clearHistoryDisk } from '@/session/remoteHistoryDiskCache';
 import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex } from '@/chat/chatMessageCache';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { isRemoteResourceUnread, clearRemoteResourceCache, markRemoteResourceRead, readCachedChatRoster } from '@/device-link/remoteResourceCache';
 import { useBotGroupSettingsManagement } from '@/session/useBotGroupSettingsManagement';
+import { clearMobileBotGroupSlowmodeCooldown, useMobileBotGroupSlowmodeCooldown } from '@/session/botGroupSlowmode';
 import { configureNativeBackgroundUploadRuntime, type NativeBackgroundUploadOutcome } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import { clearAdoptedInFlightUploadsForTests, registerAdoptedInFlightUpload } from '@/session/inFlightUploadAdoption';
@@ -106,7 +109,7 @@ beforeEach(async () => {
   await clearRemoteResourceCache(); h.auth.user.id = 'owner';
   await mobileDurableOutbox.activate(''); h.disk.clear(); h.history.clear(); setMobileAuthOwner('owner');
   await mobileDurableOutbox.activate(getMobileAuthOwner().accountKey);
-  vi.clearAllMocks(); h.foreground.clear(); showChat = false; threadRootId = undefined; h.auth.accountGeneration = 1; h.legacy.items = []; h.targets = []; h.legacy.isOnline.mockReturnValue(false);
+  vi.clearAllMocks(); h.foreground.clear(); h.backgroundBudgetMs = 25_000; showChat = false; threadRootId = undefined; h.auth.accountGeneration = 1; h.legacy.items = []; h.targets = []; h.legacy.isOnline.mockReturnValue(false);
   h.put.mockImplementation(async () => {});
   vi.stubGlobal('WebSocket', class { close() {} });
   h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
@@ -922,6 +925,118 @@ it('lists and opens an existing joined server group with all computers and the r
   await act(async () => { await send({ text: 'hello', clientId: 'fixture-operation', mentions: { all: false, botIds: [] } }); });
   expect(h.auth.apiFetch).toHaveBeenCalledWith(`/v1/conversations/${id}/messages`, expect.objectContaining({ method: 'POST', body: { operationId: 'fixture-operation', content: [{ type: 'text', text: 'hello' }], mentions: [] } }));
 });
+it('skips chat re-renders when outbox rows change for other rooms or accounts', async () => {
+  showChat = true;
+  let renders = 0;
+  function OutboxProbe() { renders += 1; chat = useBotGroupChat(host, id, threadRootId); return null; }
+  await render(OutboxProbe);
+  expect(chat.state).toMatchObject({ kind: 'ready', group: { id } });
+  const account = getMobileAuthOwner().accountKey;
+  const rendersBefore = renders;
+  const pendingBefore = chat.pending;
+  await act(async () => {
+    await mobileDurableOutbox.activate('stranger-account');
+    await enqueueChatMessage(mobileDurableOutbox, 'stranger-account', 'unrelated-room',
+      { clientId: 'stranger-send', text: 'queued elsewhere', mentions: { all: false, botIds: [] } }, 0);
+    await mobileDurableOutbox.activate(account);
+    await enqueueChatMessage(mobileDurableOutbox, account, 'unrelated-room',
+      { clientId: 'other-room-send', text: 'queued in another room', mentions: { all: false, botIds: [] } }, 0);
+  });
+  expect(renders).toBe(rendersBefore);
+  expect(chat.pending).toBe(pendingBefore);
+  expect(chat.pending).toHaveLength(0);
+});
+it('delivers a group message whose saved row lands after the app already left', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  try {
+    await render(Bridge);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id,
+        { clientId: 'left-with-the-user', text: 'sent while leaving', mentions: { all: false, botIds: [] } }, 0);
+    });
+    for (let tick = 0; tick < 20 && posts().length === 0; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(h.appState).toBe('background');
+    expect(posts()).toHaveLength(1);
+  } finally {
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('keeps a queued group message unsent in the background when its window never opened', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await enqueueChatMessage(mobileDurableOutbox, account, id,
+      { clientId: 'no-window', text: 'waits for the foreground', mentions: { all: false, botIds: [] } }, 0);
+    h.appState = 'background';
+    await render(Bridge);
+    for (let tick = 0; tick < 10; tick++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(posts()).toHaveLength(0);
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+    for (let tick = 0; tick < 20 && posts().length === 0; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(posts()).toHaveLength(1);
+  } finally {
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
+it('does not retry a background chat send after its window closes', async () => {
+  const account = getMobileAuthOwner().accountKey;
+  h.backgroundBudgetMs = 60;
+  const posts = () => h.auth.apiFetch.mock.calls.filter(([path, options]) =>
+    path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST');
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  let rejectPosts = true;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path === `/v1/conversations/${id}/messages` && (options as any)?.method === 'POST' && rejectPosts) {
+      throw Object.assign(new Error('TRY_LATER'), { status: 503 });
+    }
+    return original(path, options);
+  });
+  function Bridge() { useChatOutboxDelivery(account); return null; }
+  try {
+    await render(Bridge);
+    h.appState = 'background';
+    await act(async () => h.foreground.forEach(fn => fn('background')));
+    await act(async () => {
+      await enqueueChatMessage(mobileDurableOutbox, account, id,
+        { clientId: 'background-failure', text: 'fails once', mentions: { all: false, botIds: [] } }, 0);
+    });
+    for (let tick = 0; tick < 20 && posts().length === 0; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(posts()).toHaveLength(1);
+    // real-wait: 窗口到期是投递路径里的真实定时器；只能真的等过 60ms 预算才能观察到「没有下一次」。
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
+    expect(posts()).toHaveLength(1);
+    rejectPosts = false;
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+    for (let tick = 0; tick < 20 && posts().length === 1; tick++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    }
+    expect(posts().length).toBeGreaterThan(1);
+  } finally {
+    h.backgroundBudgetMs = 25_000;
+    h.appState = 'active';
+    await act(async () => h.foreground.forEach(fn => fn('active')));
+  }
+});
+
 it('keeps the account owner label when quoting from a direct phone entry', async () => {
   const botId = '00000000-0000-4000-8000-000000000003';
   const owner = { id: self, kind: 'human', state: 'joined', name: 'Nickname A', ownerActorId: self, ownerName: '', role: 'member', avatar: null };
@@ -984,6 +1099,27 @@ it.each([
   expect(posts.map(([, { body }]) => body.replyToId)).toEqual([
     undefined, undefined, replyId, replyId, self, humanId,
   ]);
+});
+
+it.each(['standard', 'topic'])('does not infer the thread root author for a rich answer reply without an active source in a %s group', async chatMode => {
+  const author = '00000000-0000-4000-8000-000000000003';
+  const member = { id: author, kind: 'bot', state: 'joined', name: 'Cindy', role: 'member', ownerActorId: null };
+  const root = { id: self, seq: '1', authorId: author, author: { kind: 'bot', name: 'Cindy' },
+    content: [{ type: 'text', text: 'Topic' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+  const original = h.auth.apiFetch.getMockImplementation()!;
+  h.auth.apiFetch.mockImplementation(async (path, options) => {
+    if (path.endsWith('/snapshot')) return { room: { ...room, chat_mode: chatMode }, members: [member], messages: [root], cursor: '2' };
+    if (path.endsWith('/messages/' + self)) return root;
+    if (path.endsWith('/members')) return [member];
+    if (path.includes('/messages?')) return [];
+    return original(path, options);
+  });
+  showChat = true; threadRootId = self; await render();
+  await act(async () => {
+    await send({ clientId: 'rich-answer-reply', text: '我选列表', mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
+  });
+  const posts = h.auth.apiFetch.mock.calls.filter(([path, req]) => path.endsWith('/messages') && req.method === 'POST');
+  expect(posts.map(([, { body }]) => [body.threadRootId, body.mentions])).toEqual([[self, []]]);
 });
 
 it.each(['all', 'mentioned'])('confirms two topics in reverse order without switching their recipients in %s mode', async responseMode => {
@@ -2132,6 +2268,74 @@ it.each([false, true])('recovers an off-window share after restart without resen
   expect(alreadyShared ? saved.messages : saved.snapshot.messages).toContainEqual(alreadyShared ? reply : shared);
 });
 
+describe('mobile slowmode sent scope', () => {
+  const postedId = '00000000-0000-4000-8000-000000000030';
+  const topicRoom = { ...room, chat_mode: 'topic', slowmode_seconds: 60, topic_post_slowmode_seconds: 30 };
+  const members = [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }];
+
+  function topicApi(overrides: (path: string, options: any) => unknown) {
+    const original = h.auth.apiFetch.getMockImplementation()!;
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      const custom = overrides(path, options);
+      if (custom !== undefined) return custom;
+      if (path.startsWith('/v1/conversations?')) return [topicRoom];
+      if (path.endsWith('/snapshot')) return { room: topicRoom, members, messages: [], cursor: '1' };
+      return original(path, options);
+    });
+  }
+
+  async function sendUntitledTopic(clientId: string, overrides: (path: string, options: any) => unknown) {
+    topicApi(overrides);
+    clearMobileBotGroupSlowmodeCooldown(id);
+    let messageCooldown: ReturnType<typeof useMobileBotGroupSlowmodeCooldown> | undefined;
+    let topicCooldown: ReturnType<typeof useMobileBotGroupSlowmodeCooldown> | undefined;
+    function SlowmodeProbe() {
+      roster = useBotGroupRoster(h.targets, !showChat);
+      chat = useBotGroupChat(host, showChat ? id : '', threadRootId);
+      useEffect(() => { timelineChanges(); }, [chat.state]);
+      messageCooldown = useMobileBotGroupSlowmodeCooldown({ groupId: id, scope: 'message', intervalSeconds: 60 });
+      topicCooldown = useMobileBotGroupSlowmodeCooldown({ groupId: id, scope: 'topic_post', intervalSeconds: 30 });
+      return null;
+    }
+    showChat = true;
+    await render(SlowmodeProbe);
+    expect(chat.state.kind).toBe('ready');
+    await act(async () => { await send({ text: '无标题的话题', clientId, mentions: { all: false, botIds: [] } }); });
+    return {
+      message: () => messageCooldown,
+      topic: () => topicCooldown,
+    };
+  }
+
+  it('records an untitled topic post in the topic_post bucket so topic replies are not cooled down', async () => {
+    try {
+      const cooldown = await sendUntitledTopic('untitled-topic', (path, options) =>
+        path.endsWith('/messages') && options?.method === 'POST' ? { id: postedId, seq: '1' } : undefined);
+      expect(cooldown.message()).toMatchObject({ active: false, remainingMs: 0 });
+      expect(cooldown.topic()?.active).toBe(true);
+    } finally {
+      await act(async () => { clearMobileBotGroupSlowmodeCooldown(id); });
+    }
+  });
+
+  it('records a scope-less slowmode rejection for an untitled topic post in the topic_post bucket', async () => {
+    const retryAt = Date.now() + 45_000;
+    try {
+      const cooldown = await sendUntitledTopic('untitled-topic-limited', (path, options) => {
+        if (path.endsWith('/messages') && options?.method === 'POST') {
+          throw Object.assign(new Error('SLOWMODE_LIMITED'), { status: 429, retryAt, details: {} });
+        }
+        return undefined;
+      });
+      expect(cooldown.message()).toMatchObject({ active: false, remainingMs: 0 });
+      expect(cooldown.topic()?.active).toBe(true);
+      expect(cooldown.topic()?.remainingMs).toBeGreaterThan(40_000);
+    } finally {
+      await act(async () => { clearMobileBotGroupSlowmodeCooldown(id); });
+    }
+  });
+});
+
 describe('two-stage topic delivery boundaries', () => {
   const reply = '00000000-0000-4000-8000-000000000031';
   const shared = '00000000-0000-4000-8000-000000000032';
@@ -3086,6 +3290,7 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       expect(memberReads).toBe(1);
       expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
 
+      h.backgroundBudgetMs = 0;
       holdNextMembers = true;
       await act(async () => {
         await enqueueChatMessage(mobileDurableOutbox, account, id, {
@@ -3102,21 +3307,24 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       await act(async () => { h.foreground.forEach(fn => fn('background')); });
       expect(heldSignal?.aborted).toBe(false);
       expect(h.bgWorkBegin).toHaveBeenCalled();
+      expect(h.bgWorkEnd).toHaveBeenCalled();
 
       await act(async () => {
         releaseMembers?.();
         for (let tick = 0; tick < 20; tick++) await Promise.resolve();
       });
-      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
-      expect(h.bgWorkEnd).toHaveBeenCalled();
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([
+        expect.objectContaining({ item: expect.objectContaining({ clientId: 'abort-on-bg' }) }),
+      ]);
 
       h.appState = 'active';
       await act(async () => {
         h.foreground.forEach(fn => fn('active'));
-        for (let tick = 0; tick < 12; tick++) await Promise.resolve();
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
       });
       expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
     } finally {
+      h.backgroundBudgetMs = 25_000;
       h.appState = 'active';
       releaseMembers?.();
     }
@@ -3303,18 +3511,25 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       if (method === 'POST') return { id: sentId, seq: '2', revision: 1 } as T;
       throw new Error('Unexpected history request');
     });
-    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages });
+    const onPosted = vi.fn(() => store.getSnapshot()[0]?.chat?.messageId);
+    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages, onPosted });
     await enqueueChatMessage(store, account, id, { clientId: 'held-receipt', text: 'Sent', mentions: { all: false, botIds: [] } }, 0);
     const sending = runner.send(false);
     try {
       await writing;
+      expect(onPosted).not.toHaveBeenCalled();
+      const projection = pendingChatProjection(store.getSnapshot()[0]!);
+      expect(projection).toBeDefined();
       if (duringWrite === 'revocation') await forgetChatMessages(id);
       else await cacheChatMessages(id, { ...cache, page: {
         ...cache.page, snapshot: { ...cache.page.snapshot, cursor: '3' }, messages: [pushed, first],
       } });
       release();
       await sending;
+      await projection;
       const value = await readChatMessages(id);
+      expect(onPosted).toHaveBeenCalledTimes(duringWrite === 'revocation' ? 0 : 1);
+      if (duringWrite === 'newer page') expect(onPosted).toHaveReturnedWith(sentId);
       if (duringWrite === 'revocation') {
         expect(value).toBeNull();
         expect([...h.history.keys()].filter(key => key !== 'index.json')).toEqual([]);
@@ -3394,5 +3609,49 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
     h.focused = false;
     await render();
     await expect(chat.act('stop')).rejects.toThrow('OWNER_CHANGED');
+  });
+
+  it('evicts idle group history caches under memory pressure while keeping the mounted group room intact', async () => {
+    const idleRoomId = '00000000-0000-4000-8000-000000000799';
+    const idleRoom = { ...room, id: idleRoomId, name: 'Idle Group' };
+    const members = [{ id: self, kind: 'human', state: 'joined', name: 'Me', ownerActorId: self, ownerName: '', role: 'member', avatar: null }];
+    const activeMsg = { id: '00000000-0000-4000-8000-000000000791', seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Active msg' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    const idleMsg = { id: '00000000-0000-4000-8000-000000000792', seq: '1', authorId: self, author: { kind: 'human', name: 'Me' }, content: [{ type: 'text', text: 'Idle msg' }], createdAt: '2026-10-09', deleted: false, threadRootId: null };
+    h.auth.apiFetch.mockImplementation(async (path: string, options: any) => {
+      options.assertCurrent();
+      if (path === '/v1/me') return { actor: { id: self, kind: 'human' } };
+      if (path === `/v1/conversations/${id}/snapshot`) return { room, members, messages: [activeMsg], cursor: '1' };
+      if (path === `/v1/conversations/${idleRoomId}/snapshot`) return { room: idleRoom, members, messages: [idleMsg], cursor: '1' };
+      if (path.includes('/messages?')) return path.includes(id) ? [activeMsg] : [idleMsg];
+      if (path.endsWith('/plans') || path.includes('/execution-failures?') || path.endsWith('/executions')) return [];
+      return [];
+    });
+
+    let activeRoomId = idleRoomId;
+    let clientApi!: ReturnType<typeof useChatClient>;
+    function SwitchingProbe() {
+      clientApi = useChatClient();
+      chat = useBotGroupChat(host, activeRoomId);
+      return null;
+    }
+
+    await render(SwitchingProbe);
+    await flushChatMessageCache();
+    expect(peekChatMessages(idleRoomId)).not.toBeNull();
+    expect(clientApi.client.peekSnapshot(idleRoomId)).toBeDefined();
+
+    activeRoomId = id;
+    await render(SwitchingProbe);
+    await flushChatMessageCache();
+    expect(peekChatMessages(id)).not.toBeNull();
+    expect(clientApi.client.peekSnapshot(id)).toBeDefined();
+
+    runMemoryPressureReleasers();
+
+    expect(peekChatMessages(id)).not.toBeNull();
+    expect(clientApi.client.peekSnapshot(id)).toBeDefined();
+    expect(peekChatMessages(idleRoomId)).toBeNull();
+    expect(clientApi.client.peekSnapshot(idleRoomId)).toBeUndefined();
+    expect(chat.state.kind).toBe('ready');
   });
 });

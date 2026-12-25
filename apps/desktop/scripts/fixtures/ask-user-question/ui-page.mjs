@@ -37,6 +37,9 @@ export default {
     'option-preview': { about: 'Option preview renders readable markdown outside the option button', viewport: { width: 760, height: 760 }, data: { question: '发出预览这条现状说明，要发吗？', preview: true } },
     'option-preview-narrow': { about: 'Option preview remains readable and scrollable at 320 px', viewport: { width: 320, height: 640 }, data: { question: '发出预览这条现状说明，要发吗？', preview: true } },
     'async-image-compose': { about: 'Async question supports single-select option, note, image thumbnails, and removal', viewport: { width: 800, height: 700 }, data: { question: '你希望按哪一版调整？', asyncImages: true } },
+    'async-remote-compose': { about: 'Remote async question submits a single-select option and note together without image controls', data: { question: '你希望按哪一版调整？', asyncRemote: true } },
+    'blocking-multi-compose': { about: 'Blocking multi-step single-select keeps typed supplement when clicking an option and preserves 1-click fast advance on unexpanded steps', viewport: { width: 800, height: 620 }, data: { question: '' } },
+    'blocking-back-supplement': { about: 'Returning to a fast-selected blocking single-select step and opening custom input keeps the selected option checked for supplementing', viewport: { width: 800, height: 620 }, data: { question: '' } },
     'answered-images': { about: 'Answered bubbles show pure-image answers without Skipped and combined option + note + image', viewport: { width: 800, height: 640 }, data: { question: '' } },
     'multi-step-unlabeled': { about: 'Multi-question unlabeled step pills share the header row as uniform 28px circles flush with options and input', viewport: { width: 840, height: 560 }, data: { question: '' } },
     'async-queue-multi': { about: 'Multi-card async queue overview and labeled step pills stay pinned above scroll without duplicate headers', viewport: { width: 820, height: 640 }, data: { question: '' } },
@@ -153,6 +156,92 @@ export default {
       radius: parseFloat(getComputedStyle(node).borderTopLeftRadius),
       width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height,
     }));
+    if (ui.case === 'blocking-multi-compose') {
+      const q1Label = '同时发送：先发评论再私聊通知';
+      const q1RawLabel = `${q1Label} (Recommended)`;
+      const q2Label = '顺手现在就修';
+      const q2RawLabel = `${q2Label} (Recommended)`;
+      const note = '私聊里顺带附一下评论链接';
+      const addImage = page.getByTestId('ask-user-add-image');
+      const receipt = page.getByTestId('mcp-form-receipt');
+      assert.equal(await addImage.count(), 0);
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.customAnswer') }).click();
+      assert.equal(await addImage.count(), 0);
+      const input = page.getByPlaceholder(await ui.t('chat.askUserQuestion.answerPlaceholder'));
+      await input.fill(note);
+      const q1Option = page.getByRole('button', { name: new RegExp(q1Label) });
+      await q1Option.click();
+      await page.waitForTimeout(350);
+      await ui.capture('after-option-click');
+      assert.equal(await receipt.count(), 0);
+      assert.equal(await q1Option.getAttribute('aria-pressed'), 'true');
+      assert.equal(await input.inputValue(), note);
+      await page.getByTestId('ask-user-custom-next').click();
+      await page.getByText('过期状态判断这块，要不要顺手一起修？', { exact: true }).waitFor();
+      await page.getByRole('button', { name: new RegExp(q2Label) }).click();
+      await receipt.waitFor({ state: 'attached' });
+      assert.deepEqual(JSON.parse(await receipt.textContent()), {
+        send: JSON.stringify([q1RawLabel, note]),
+        quota: q2RawLabel,
+      });
+      return;
+    }
+    if (ui.case === 'blocking-back-supplement') {
+      const q1Label = '同时发送：先发评论再私聊通知';
+      const q1RawLabel = `${q1Label} (Recommended)`;
+      const q2Label = '顺手现在就修';
+      const q2RawLabel = `${q2Label} (Recommended)`;
+      const note = '发完把链接发我确认';
+      const receipt = page.getByTestId('mcp-form-receipt');
+      await page.getByRole('button', { name: new RegExp(q1Label) }).click();
+      await page.getByText('过期状态判断这块，要不要顺手一起修？', { exact: true }).waitFor();
+      await page.getByRole('button', { name: new RegExp(await ui.t('chat.askUserQuestion.back')) }).click();
+      await page.getByText('是否按调整后的草稿发送评论和消息？', { exact: true }).waitFor();
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.customAnswer') }).click();
+      await ui.capture('back-open-supplement');
+      const q1Option = page.getByRole('button', { name: new RegExp(q1Label) });
+      assert.equal(await q1Option.getAttribute('aria-pressed'), 'true');
+      const input = page.getByPlaceholder(await ui.t('chat.askUserQuestion.answerPlaceholder'));
+      await input.fill(note);
+      await page.getByTestId('ask-user-custom-next').click();
+      await page.getByText('过期状态判断这块，要不要顺手一起修？', { exact: true }).waitFor();
+      await page.getByRole('button', { name: new RegExp(q2Label) }).click();
+      await receipt.waitFor({ state: 'attached' });
+      assert.deepEqual(JSON.parse(await receipt.textContent()), {
+        send: JSON.stringify([q1RawLabel, note]),
+        quota: q2RawLabel,
+      });
+      return;
+    }
+    if (ui.case === 'async-remote-compose') {
+      const label = '可以，按这版实现';
+      const note = '按钮保留在右下角';
+      const addImage = page.getByTestId('ask-user-add-image');
+      const receipt = page.getByTestId('mcp-form-receipt');
+      const option = page.getByRole('button', { name: new RegExp(label) });
+      assert.equal(await addImage.count(), 0);
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.customAnswer') }).click();
+      assert.equal(await addImage.count(), 0);
+      const input = page.getByPlaceholder(await ui.t('chat.askUserQuestion.answerPlaceholder'));
+      await input.fill(note);
+      await option.click();
+      assert.equal(await receipt.count(), 0);
+      assert.equal(await option.getAttribute('aria-pressed'), 'true');
+      await option.click();
+      assert.equal(await receipt.count(), 0);
+      assert.equal(await option.getAttribute('aria-pressed'), 'false');
+      assert.equal(await input.inputValue(), note);
+      await option.click();
+      assert.equal(await option.getAttribute('aria-pressed'), 'true');
+      assert.equal(await receipt.count(), 0);
+      await ui.capture('selected');
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.submit'), exact: true }).click();
+      await receipt.waitFor();
+      assert.deepEqual(JSON.parse(await receipt.textContent()), {
+        answers: { '你希望按哪一版调整？': JSON.stringify([label, note]) },
+      });
+      return;
+    }
     if (ui.case === 'async-image-compose') {
       const strip = page.getByTestId('ask-user-image-strip');
       const firstThumbnail = strip.getByAltText('layout-a.png', { exact: true });

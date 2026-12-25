@@ -3,6 +3,7 @@ import { useLayoutEffect } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { File as BrowserFile, Blob as BrowserBlob } from 'node:buffer';
+import { COMPOSER_DRAFT_NEW_SESSION_KEY, type ComposerDraftChangedEvent } from '@cindy/device-link';
 import { type InstalledGhost } from '../../shared/ghost';
 
 const toastWarning = vi.hoisted(() => vi.fn());
@@ -24,14 +25,17 @@ vi.mock('@/lib/toast', () => ({
 }));
 
 import { useAttachments } from '@/hooks/useAttachments';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { buildMakerUserContentBlocks, type SdkAttachmentBlock } from '@/lib/messageAttachmentPayload';
 import {
   clearDraft,
   discardDraft,
   getDraft,
   moveDraftToSession,
+  resetComposerDraftSyncForTest,
   saveDraft,
   setComposerDraftOwner,
+  waitForComposerDraftHydration,
 } from '@/lib/composerDraftStore';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 import {
@@ -91,6 +95,124 @@ afterEach(() => {
 });
 
 describe('useAttachments inline rejections', () => {
+  it('shows a removable placeholder before cache completion without submitting or persisting it', async () => {
+    const cache = deferred<{ url: string }>();
+    const cacheImageFromPath = vi.fn(() => cache.promise);
+    Object.assign(window.electronAPI, { cacheImageFromPath });
+    const { result, unmount } = renderHook(() => useAttachments(undefined, NEW_MAKER_DRAFT_KEY));
+    let add!: Promise<void>;
+    await act(async () => { add = result.current.addFiles(fileListOf([{ name: 'slow.png', size: 10 }])); });
+    expect(cacheImageFromPath).toHaveBeenCalledOnce();
+    expect(result.current.pendingImages).toMatchObject([{ name: 'slow.png' }]);
+    expect(result.current.attachments).toHaveLength(0);
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments ?? []).toHaveLength(0);
+    act(() => result.current.removeFile(result.current.pendingImages![0]!.id));
+    expect(result.current.pendingImages).toBeUndefined();
+    await act(async () => { cache.resolve({ url: 'cindy-media://blobs/late.png' }); await add; });
+    expect(result.current.attachments).toHaveLength(0);
+    expect(getDraft(NEW_MAKER_DRAFT_KEY)?.attachments ?? []).toHaveLength(0);
+    unmount();
+  });
+
+  it('keeps mixed batch order and skips a cancelled image even after its cache write', async () => {
+    const cache = deferred<{ url: string }>();
+    const cacheImageFromPath = vi.fn().mockResolvedValueOnce({ url: 'cindy-media://blobs/first.png' })
+      .mockReturnValueOnce(cache.promise);
+    Object.assign(window.electronAPI, { cacheImageFromPath });
+    const { result, unmount } = renderHook(() => useAttachments('mixed-batch'));
+    let add!: Promise<void>;
+    await act(async () => {
+      add = result.current.addFiles(fileListOf(['first.png', 'note.txt', 'second.png'].map(name => ({ name, size: 10 }))));
+    });
+    expect(cacheImageFromPath).toHaveBeenCalledTimes(2);
+    expect(result.current.pendingImages).toHaveLength(2);
+    act(() => result.current.removeFile(result.current.pendingImages![0]!.id));
+    await act(async () => { cache.resolve({ url: 'cindy-media://blobs/second.png' }); await add; });
+    expect(result.current.pendingImages).toBeUndefined();
+    expect(result.current.attachments.map(file => file.name)).toEqual(['note.txt', 'second.png']);
+    unmount();
+    clearDraft('mixed-batch');
+  });
+
+  it('isolates pending pasted images across drafts and cancels them on discard', async () => {
+    const cache = deferred<{ url: string }>();
+    Object.assign(window.electronAPI, { cacheImageFromBuffer: () => cache.promise });
+    const { result, rerender, unmount } = renderHook((key: string) => useAttachments(undefined, key), { initialProps: 'pending-a' });
+    let add!: Promise<void>;
+    await act(async () => {
+      add = result.current.addClipboardImage(new BrowserBlob(['abc'], { type: 'image/png' }) as unknown as Blob);
+    });
+    expect(result.current.pendingImages).toHaveLength(1);
+    rerender('pending-b');
+    expect(result.current.pendingImages).toBeUndefined();
+    rerender('pending-a');
+    expect(result.current.pendingImages).toHaveLength(1);
+    act(() => result.current.discardFiles());
+    await act(async () => { cache.resolve({ url: 'cindy-media://blobs/late.png' }); await add; });
+    expect(result.current.pendingImages).toBeUndefined();
+    expect(result.current.attachments).toEqual([]);
+    unmount();
+    clearDraft('pending-a');
+  });
+
+  it('keeps a picked image as a media reference through new-task draft restore and send', async () => {
+    const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const cacheImageFromPath = vi.fn(async () => ({ url }));
+    const readFileForAttachment = vi.fn();
+    Object.assign(window.electronAPI, { cacheImageFromPath, readFileForAttachment });
+    const files = fileListOf([{ name: 'large.png', size: 5 }]);
+    const sourcePath = window.electronAPI.getFilePath(files[0]!);
+    const draft = renderHook(() => useAttachments(undefined, NEW_MAKER_DRAFT_KEY));
+    await act(() => draft.result.current.addFiles(files));
+    expect(cacheImageFromPath).toHaveBeenCalledWith({
+      sessionId: NEW_MAKER_DRAFT_KEY, sourcePath, originalName: 'large.png',
+    });
+    expect(readFileForAttachment).not.toHaveBeenCalled();
+    expect(draft.result.current.attachments).toMatchObject([{ url, path: sourcePath }]);
+    expect(draft.result.current.attachments[0]).not.toHaveProperty('base64');
+    draft.unmount();
+
+    const restored = renderHook(() => useAttachments(undefined, NEW_MAKER_DRAFT_KEY));
+    expect(buildMakerUserContentBlocks('', [], restored.result.current.attachments)).toEqual([
+      { type: 'image', path: url, originalName: 'large.png', originalPath: sourcePath,
+        mimeType: 'image/png', pathOrigin: 'desktop-host' },
+    ]);
+    restored.unmount();
+    clearDraft(NEW_MAKER_DRAFT_KEY);
+  });
+
+  it('caches pasted bytes under the selected device draft without creating a task', async () => {
+    const key = remoteNewMakerDraftKey('device-a');
+    const url = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    const cacheImageFromBuffer = vi.fn(async () => ({ url }));
+    Object.assign(window.electronAPI, { cacheImageFromBuffer });
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    const image = new BrowserBlob([bytes], { type: 'image/png' }) as unknown as Blob;
+    const { result, unmount } = renderHook(() => useAttachments(undefined, key));
+    await act(() => result.current.addClipboardImage(image));
+    expect(cacheImageFromBuffer).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: key, buffer: bytes, mimeType: 'image/png',
+    }));
+    expect(getDraft(key)?.attachments).toMatchObject([{ url, size: bytes.length }]);
+    expect(result.current.attachments[0]).not.toHaveProperty('base64');
+    unmount();
+    clearDraft(key);
+  });
+
+  it('falls back to inline image data when the new-task file cache fails', async () => {
+    const cacheImageFromPath = vi.fn().mockRejectedValue(new Error('cache unavailable'));
+    const readFileForAttachment = vi.fn(async () => ({ success: true, data: 'YWJj' }));
+    Object.assign(window.electronAPI, { cacheImageFromPath, readFileForAttachment });
+    const { result, unmount } = renderHook(() => useAttachments(undefined, NEW_MAKER_DRAFT_KEY));
+    await act(() => result.current.addFiles(fileListOf([{ name: 'fallback.png', size: 3 }])));
+    expect(cacheImageFromPath).toHaveBeenCalledOnce();
+    expect(readFileForAttachment).toHaveBeenCalledOnce();
+    expect(result.current.attachments).toMatchObject([{ base64: 'YWJj', name: 'fallback.png' }]);
+    expect(result.current.rejections).toEqual([]);
+    unmount();
+    clearDraft(NEW_MAKER_DRAFT_KEY);
+  });
+
   it('shows a MCP App attachment in the mounted composer without replacing text', () => {
     const sessionId = 'mcp-app-mounted-composer';
     const text = { type: 'doc' as const, content: [{ type: 'paragraph' as const, content: [{ type: 'text' as const, text: 'keep this draft' }] }] };
@@ -185,19 +307,80 @@ describe('useAttachments inline rejections', () => {
     clearDraft('plugin-move-remove-A');
     clearDraft('plugin-move-remove-B');
   });
+  it.each(['same', 'replaced'] as const)('checks the actual image when a clipboard plugin receives a %s Host echo', async variant => {
+    enableAttachmentProvider(['.png']);
+    const pending = deferred<unknown>();
+    plugins.call.mockImplementation((_session, input) => input.op === 'plugin-action' ? pending.promise : Promise.resolve({}));
+    const url = `cindy-media://blobs/${'a'.repeat(64)}.png`;
+    const mediaUrl = variant === 'same' ? url : url.replace('aaaa', 'bbbb');
+    const sessionKey = COMPOSER_DRAFT_NEW_SESSION_KEY;
+    let push!: (event: ComposerDraftChangedEvent) => void;
+    const mutate = vi.fn(async () => ({ applied: true, revision: 2, draft: null }));
+    Object.assign(window.electronAPI, {
+      cacheImageFromBuffer: async () => ({ url }),
+      composerDraft: {
+        list: async () => ({ drafts: [], revision: 1, clearedBySessionKey: {} }),
+        get: vi.fn(), mutate,
+        onChanged: (cb: typeof push) => { push = cb; return () => {}; },
+      },
+    });
+    setComposerDraftOwner('clipboard-echo-owner');
+    await waitForComposerDraftHydration();
+    const { result, unmount } = renderHook(() => useAttachments(undefined, NEW_MAKER_DRAFT_KEY));
+    try {
+      const image = new BrowserBlob(['abc'], { type: 'image/png' }) as unknown as Blob;
+      await act(async () => result.current.addClipboardImage(image));
+      expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action' }));
+      const file = result.current.attachments[0]!;
+      expect(file.path).toMatch(/^clipboard:/);
+      expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'addAttachment',
+        attachment: expect.objectContaining({ id: file.id, mediaUrl: url }) }));
+      const { id, name, originalName, mimeType, size, ext } = file;
+      const echo = (revision: number, source: string) => act(() => push({ sessionKey, op: 'addAttachment', revision, updatedAt: 1000,
+        draft: { sessionKey, revision, text: '', updatedAt: 1000, attachments: [
+          { id, name, originalName, mimeType, size, ext, category: 'image', mediaUrl: source, addedAt: 1000 },
+        ] } }));
+      echo(3, url);
+      expect(result.current.attachments[0]?.path).toBe(file.path);
+      if (variant === 'replaced') {
+        echo(4, mediaUrl);
+        expect(result.current.attachments[0]?.path).toBe(mediaUrl);
+      }
+      await act(async () => pending.resolve({ handled: true, text: 'Parsed clipboard', files: [] }));
+      const draft = getDraft(NEW_MAKER_DRAFT_KEY);
+      if (variant === 'same') {
+        expect(plugins.call).not.toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action-cancel' }));
+        expect(JSON.stringify(draft?.text)).toContain('Parsed clipboard');
+        expect(result.current.attachments).toHaveLength(0);
+      } else {
+        expect(plugins.call).toHaveBeenCalledWith(null, expect.objectContaining({ op: 'plugin-action-cancel' }));
+        expect(JSON.stringify(draft?.text ?? '')).not.toContain('Parsed clipboard');
+        expect(result.current.attachments[0]?.url).toBe(mediaUrl);
+      }
+    } finally {
+      unmount();
+      clearDraft(NEW_MAKER_DRAFT_KEY);
+      resetComposerDraftSyncForTest();
+    }
+  });
+
   it.each(['complete', 'fail'])('protects the inactive inline input until the plugin settles: %s', async outcome => {
     enableAttachmentProvider(['.png']);
     const pending = deferred<unknown>();
     plugins.call.mockReturnValue(pending.promise);
     const cache = vi.fn(async () => ({ url: 'cindy-media://blobs/budget.png' }));
-    Object.assign(window.electronAPI, { cacheImageFromBuffer: cache });
+    const initialCache = vi.fn().mockRejectedValue(new Error('cache unavailable'));
+    Object.assign(window.electronAPI, { cacheImageFromBuffer: initialCache });
     const source = 'plugin-budget-source';
     const { result, rerender, unmount } = renderHook(({ key }) => useAttachments(undefined, key), { initialProps: { key: source } });
     const blob = Object.assign(new Blob(['abc'], { type: 'image/png' }), { arrayBuffer: async () => new ArrayBuffer(3) });
     try {
       await act(async () => result.current.addClipboardImage(blob));
+      expect(initialCache).toHaveBeenCalledOnce();
+      Object.assign(window.electronAPI, { cacheImageFromBuffer: cache });
       expect(plugins.call).toHaveBeenCalledOnce();
       const input = getDraft(source)!.attachments[0]!;
+      expect(input.base64).toBe('YWJj');
       act(() => rerender({ key: 'plugin-budget-away' }));
       saveDraft('plugin-budget-pressure', { text: null, attachments: [{ ...input, id: 'pressure', base64: 'YWFh'.repeat(2 * 1024 * 1024) }] });
       await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -868,5 +1051,107 @@ describe('useAttachments inline rejections', () => {
 
     unmount();
     clearDraft('webm-routing-session');
+  });
+
+  it.each([0, 1])('recovers empty clipboard bytes even when the reported size is %i', async size => {
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    const url = 'cindy-media://blobs/recovered.png';
+    const readImageFromClipboard = vi.fn(async () => bytes.buffer);
+    const cacheImageFromBuffer = vi.fn(async () => ({ url }));
+    Object.assign(window.electronAPI, { readImageFromClipboard, cacheImageFromBuffer });
+    const image = new BrowserBlob([], { type: 'image/png' }) as unknown as Blob;
+    Object.defineProperty(image, 'size', { value: size });
+    const { result, unmount } = renderHook(() => useAttachments('win-paste'));
+    await act(() => result.current.addClipboardImage(image));
+    expect(readImageFromClipboard).toHaveBeenCalledOnce();
+    expect(cacheImageFromBuffer).toHaveBeenCalledWith(expect.objectContaining({ buffer: bytes }));
+    expect(result.current.attachments).toMatchObject([{ size: bytes.byteLength, url }]);
+    unmount();
+    clearDraft('win-paste');
+  });
+
+  it('keeps getAttachmentsCount synchronous across addFiles commit, unrelated rerender, removeFile, and clearFiles', async () => {
+    const file = new File(['pdf'], 'report.pdf', { type: 'application/pdf' });
+    Object.assign(window.electronAPI, {
+      getFilePath: vi.fn(() => '/tmp/report.pdf'),
+      stageChatAttachment: vi.fn(async () => ({ success: false, error: 'skip' })),
+      readFileForAttachment: vi.fn(async () => ({ success: true, data: '' })),
+    });
+    const { result, rerender, unmount } = renderHook(() => useAttachments('sync-count-session'));
+    let countAtBeforeCommit = -1;
+    await act(async () => {
+      await result.current.addFiles([file], {
+        onBeforeCommit: () => {
+          countAtBeforeCommit = result.current.getAttachmentsCount();
+        },
+      });
+      expect(result.current.getAttachmentsCount()).toBe(1);
+    });
+    expect(countAtBeforeCommit).toBe(0);
+    rerender();
+    expect(result.current.getAttachmentsCount()).toBe(1);
+
+    const addedId = result.current.attachments[0]!.id;
+    act(() => {
+      result.current.removeFile(addedId);
+      expect(result.current.getAttachmentsCount()).toBe(0);
+    });
+
+    await act(async () => {
+      await result.current.addFiles([file]);
+      expect(result.current.getAttachmentsCount()).toBe(1);
+      result.current.clearFiles();
+      expect(result.current.getAttachmentsCount()).toBe(0);
+    });
+    unmount();
+    clearDraft('sync-count-session');
+  });
+
+  it('invokes onBeforeCommit after persisting a remounted draft so the reopened panel observes the new count', async () => {
+    const cacheDeferred = deferred<{ url: string }>();
+    const cacheImageFromPath = vi.fn(() => cacheDeferred.promise);
+    Object.assign(window.electronAPI, {
+      getFilePath: vi.fn(() => '/tmp/photo.png'),
+      stageChatAttachment: vi.fn(async () => ({ success: false, error: 'skip' })),
+      cacheImageFromPath,
+    });
+    const file = new File(['png'], 'photo.png', { type: 'image/png' });
+    const first = renderHook(() => useAttachments('remount-session', 'remount-draft'));
+    let countAtBeforeCommit = -1;
+    let pendingAdd!: Promise<void>;
+    act(() => {
+      pendingAdd = first.result.current.addFiles([file], {
+        onBeforeCommit: () => {
+          countAtBeforeCommit = second.result.current.getAttachmentsCount();
+        },
+      });
+    });
+    await vi.waitFor(() => expect(cacheImageFromPath).toHaveBeenCalledOnce());
+    first.unmount();
+
+    const second = renderHook(() => useAttachments('remount-session', 'remount-draft'));
+    expect(second.result.current.getAttachmentsCount()).toBe(0);
+
+    await act(async () => {
+      cacheDeferred.resolve({ url: 'xdt-image://cache/photo.png' });
+      await pendingAdd;
+    });
+
+    expect(countAtBeforeCommit).toBe(1);
+    expect(second.result.current.getAttachmentsCount()).toBe(1);
+    second.unmount();
+    clearDraft('remount-draft');
+  });
+
+  it('rejects an empty screenshot without caching or adding a file card', async () => {
+    const cacheImageFromBuffer = vi.fn();
+    Object.assign(window.electronAPI, { cacheImageFromBuffer, readImageFromClipboard: async () => null });
+    const { result, unmount } = renderHook(() => useAttachments('empty-paste'));
+    await act(() => result.current.addClipboardImage(new BrowserBlob([], { type: 'image/png' }) as unknown as Blob));
+    expect(cacheImageFromBuffer).not.toHaveBeenCalled();
+    expect(result.current.attachments).toEqual([]);
+    expect(result.current.rejections[0]?.message).toContain('logic.fileTypes.fileEmpty');
+    unmount();
+    clearDraft('empty-paste');
   });
 });

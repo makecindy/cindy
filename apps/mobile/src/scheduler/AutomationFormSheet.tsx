@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   StyleSheet,
   View,
@@ -15,6 +16,7 @@ import {
   ChevronsUpDown,
   X,
 } from 'lucide-react-native';
+import { resolveSystemTimezone } from '@cindy/maker-shared/schedule-form';
 import type {
   RemoteSchedule,
   RemoteScheduleWriteInput,
@@ -52,8 +54,10 @@ import {
   ALL_INTERVAL_OPTION_MINUTES,
   buildValidatedAutomationWriteInput,
   createInitialAutomationFormState,
+  isAutomationFormDirty,
   parseClockParts,
   type AutomationCadencePreset,
+  type AutomationFormSnapshot,
   type AutomationHostTarget,
 } from './automationsModel';
 import { AutomationTimePickerDialog } from './AutomationTimePickerDialog';
@@ -149,6 +153,7 @@ function FormDropdownRow({
   value,
   options,
   disabled = false,
+  allowSingle = false,
   onSelect,
   testID,
   optionTestIDPrefix,
@@ -158,6 +163,7 @@ function FormDropdownRow({
   value: string;
   options: readonly DropdownOption[];
   disabled?: boolean;
+  allowSingle?: boolean;
   onSelect(value: string): void;
   testID?: string;
   optionTestIDPrefix?: string;
@@ -166,7 +172,7 @@ function FormDropdownRow({
   const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState(false);
   const native = usesNativePullDownMenu();
-  const interactive = !disabled && options.length > 1;
+  const interactive = !disabled && options.length > (allowSingle ? 0 : 1);
 
   const actions = useMemo<NativePullDownAction[]>(
     () =>
@@ -276,6 +282,7 @@ export function AutomationFormSheet({
   );
 
   const [snap, setSnap] = useState<ContextSheetSnap>('full');
+  const [surfaceEpoch, setSurfaceEpoch] = useState(0);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [draft, setDraft] = useState(() => createInitialAutomationFormState(initialSchedule).draft);
   const [cadence, setCadence] = useState(() => createInitialAutomationFormState(initialSchedule).cadence);
@@ -292,6 +299,8 @@ export function AutomationFormSheet({
   initialScheduleRef.current = initialSchedule;
   const initialDeviceIdRef = useRef(initialDeviceId);
   initialDeviceIdRef.current = initialDeviceId;
+  const initialFormRef = useRef<AutomationFormSnapshot | null>(null);
+  const deviceBeforeSelectionRef = useRef<string | null>(null);
 
   const formSessionKey = visible
     ? mode === 'edit'
@@ -308,6 +317,8 @@ export function AutomationFormSheet({
     const currentInitialDeviceId = initialDeviceIdRef.current;
     setSnap('full');
     const initial = createInitialAutomationFormState(mode === 'edit' ? initialScheduleRef.current : null);
+    initialFormRef.current = initial;
+    deviceBeforeSelectionRef.current = null;
     setDraft(initial.draft);
     setCadence(initial.cadence);
     setCadenceTouched(false);
@@ -333,7 +344,7 @@ export function AutomationFormSheet({
   useEffect(() => {
     if (!visible || mode !== 'create' || selectedDeviceId) return;
     const fallback = onlineTargets[0]?.deviceId ?? '';
-    if (fallback) setSelectedDeviceId(fallback);
+    if (fallback) setSelectedDeviceId((current) => current || fallback);
   }, [visible, mode, selectedDeviceId, onlineTargets]);
 
   const heights = useMemo(
@@ -347,6 +358,13 @@ export function AutomationFormSheet({
 
   const isScriptMode = draft.executionMode === 'script';
   const targetName = targets.find((item) => item.deviceId === selectedDeviceId)?.deviceName ?? '';
+  const selectedMissing =
+    mode === 'create' &&
+    Boolean(selectedDeviceId) &&
+    !targets.some((item) => item.deviceId === selectedDeviceId);
+  const computerLabel = selectedMissing
+    ? t('session.collab.deviceUnavailable')
+    : targetName || onlineTargets[0]?.deviceName || '';
 
   const deviceOptions = useMemo<DropdownOption[]>(
     () =>
@@ -393,13 +411,13 @@ export function AutomationFormSheet({
     }));
   }, [activeIntervalMinutes, t]);
 
+  const activeTimezone = draft.timezone.trim() || resolveSystemTimezone();
   const timezoneOptions = useMemo<DropdownOption[]>(() => {
-    const current = draft.timezone.trim();
-    const list = current && !COMMON_TIMEZONES.includes(current)
-      ? [current, ...COMMON_TIMEZONES]
+    const list = !COMMON_TIMEZONES.includes(activeTimezone)
+      ? [activeTimezone, ...COMMON_TIMEZONES]
       : [...COMMON_TIMEZONES];
     return list.map((tz) => ({ value: tz, label: tz }));
-  }, [draft.timezone]);
+  }, [activeTimezone]);
 
   const showTimezonePicker =
     cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
@@ -410,6 +428,7 @@ export function AutomationFormSheet({
   const handleSelectDevice = (nextDeviceId: string) => {
     setSelectedDeviceId(nextDeviceId);
     if (nextDeviceId !== selectedDeviceId) {
+      deviceBeforeSelectionRef.current ??= selectedDeviceId;
       setModelDisplay(null);
       setDraft((prev) => ({
         ...prev,
@@ -426,8 +445,8 @@ export function AutomationFormSheet({
   };
 
   const handleSave = async () => {
-    if (saving) return;
-    if (!selectedDeviceId) {
+    if (saving || !visible) return;
+    if (!selectedDeviceId || selectedMissing) {
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
     }
@@ -463,19 +482,43 @@ export function AutomationFormSheet({
         ? 'automations.form.save'
         : 'automations.form.create',
   );
-  const submitDisabled = saving || !selectedDeviceId;
+  const submitDisabled = saving || !selectedDeviceId || selectedMissing;
+
+  const requestClose = () => {
+    if (saving) return false;
+    const originalDeviceId = deviceBeforeSelectionRef.current;
+    const deviceChanged = mode === 'create' && originalDeviceId !== null && selectedDeviceId !== originalDeviceId;
+    if (!deviceChanged && !isAutomationFormDirty(initialFormRef.current, draft, cadence, cadenceTouched)) {
+      onClose();
+      return false;
+    }
+    Alert.alert(
+      t('automations.form.unsavedTitle'),
+      t('automations.form.unsavedBody'),
+      [
+        { text: t('automations.form.keepEditing'), style: 'cancel' },
+        { text: t('automations.form.discard'), style: 'destructive', onPress: onClose },
+      ],
+    );
+    return true;
+  };
+
+  const requestSwipeClose = () => {
+    if (requestClose()) setSurfaceEpoch((value) => value + 1);
+  };
 
   return (
     <>
     <SheetModal
       keyboardAvoiding
       visible={visible && !modelPickerOpen}
-      onRequestClose={saving ? () => undefined : onClose}
-      onBackdropPress={saving ? () => undefined : onClose}
+      onRequestClose={requestClose}
+      onBackdropPress={requestClose}
     >
       <SheetSurface
+        key={surfaceEpoch}
         title={t(mode === 'edit' ? 'automations.form.editTitle' : 'automations.form.createTitle')}
-        onClose={saving ? () => undefined : onClose}
+        onClose={requestSwipeClose}
         heights={heights}
         snap={snap}
         onSnapChange={setSnap}
@@ -489,7 +532,7 @@ export function AutomationFormSheet({
             disabled={saving}
             hitSlop={spacing.xs}
             onPress={() => {
-              if (!saving) onClose();
+              requestClose();
             }}
             style={({ pressed }) => [
               styles.headerCircleButton,
@@ -529,14 +572,15 @@ export function AutomationFormSheet({
         <View style={styles.content}>
           {errorText ? <ErrorNotice message={errorText} testID="automations.form.error" /> : null}
 
-          {targetName || onlineTargets.length > 0 ? (
+          {targetName || selectedMissing || onlineTargets.length > 0 ? (
             <View style={styles.card}>
               <FormDropdownRow
                 label={t('automations.form.computer')}
-                valueLabel={targetName || onlineTargets[0]?.deviceName || ''}
+                valueLabel={computerLabel}
                 value={selectedDeviceId}
                 options={deviceOptions}
-                disabled={saving || mode === 'edit' || onlineTargets.length <= 1}
+                disabled={saving || mode === 'edit'}
+                allowSingle={selectedMissing}
                 onSelect={(nextDeviceId) => handleSelectDevice(nextDeviceId)}
                 testID="automations.form.deviceDropdown"
                 optionTestIDPrefix="automations.form.device"
@@ -681,8 +725,8 @@ export function AutomationFormSheet({
                   <View style={styles.divider} />
                   <FormDropdownRow
                     label={t('automations.form.timezone')}
-                    valueLabel={draft.timezone || 'Asia/Shanghai'}
-                    value={draft.timezone || 'Asia/Shanghai'}
+                    valueLabel={activeTimezone}
+                    value={activeTimezone}
                     options={timezoneOptions}
                     disabled={saving}
                     onSelect={(timezone) => setDraft((prev) => ({ ...prev, timezone }))}
@@ -760,7 +804,7 @@ export function AutomationFormSheet({
             </View>
           </View>
 
-          {!isScriptMode && selectedDeviceId ? (
+          {!isScriptMode && selectedDeviceId && !selectedMissing ? (
             <View style={styles.section}>
               <Text style={styles.sectionLabel}>{t('models.picker.title')}</Text>
               <View style={styles.card}>
@@ -781,53 +825,55 @@ export function AutomationFormSheet({
             </View>
           ) : null}
 
-          <View style={styles.section}>
-            <Text style={styles.sectionLabel}>{t('automations.form.options')}</Text>
-            <View style={styles.card}>
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: draft.persistentSession, disabled: saving }}
-                disabled={saving}
-                onPress={() =>
-                  setDraft((prev) => ({ ...prev, persistentSession: !prev.persistentSession }))
-                }
-                style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
-              >
-                <Text style={styles.switchLabel}>{t('automations.form.persistentSession')}</Text>
-                <CompactFormSwitch
-                  accessibilityLabel={t('automations.form.persistentSession')}
+          {!isScriptMode ? (
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>{t('automations.form.options')}</Text>
+              <View style={styles.card}>
+                <Pressable
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: draft.persistentSession, disabled: saving }}
                   disabled={saving}
-                  value={draft.persistentSession}
-                  onValueChange={(persistentSession) =>
-                    setDraft((prev) => ({ ...prev, persistentSession }))
+                  onPress={() =>
+                    setDraft((prev) => ({ ...prev, persistentSession: !prev.persistentSession }))
                   }
-                  testID="automations.form.persistent"
-                />
-              </Pressable>
-              <View style={styles.divider} />
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: draft.silentWhenIdle, disabled: saving }}
-                disabled={saving}
-                onPress={() =>
-                  setDraft((prev) => ({ ...prev, silentWhenIdle: !prev.silentWhenIdle }))
-                }
-                style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
-              >
-                <Text style={styles.switchLabel}>{t('automations.form.silentWhenIdle')}</Text>
-                <CompactFormSwitch
-                  accessibilityLabel={t('automations.form.silentWhenIdle')}
+                  style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
+                >
+                  <Text style={styles.switchLabel}>{t('automations.form.persistentSession')}</Text>
+                  <CompactFormSwitch
+                    accessibilityLabel={t('automations.form.persistentSession')}
+                    disabled={saving}
+                    value={draft.persistentSession}
+                    onValueChange={(persistentSession) =>
+                      setDraft((prev) => ({ ...prev, persistentSession }))
+                    }
+                    testID="automations.form.persistent"
+                  />
+                </Pressable>
+                <View style={styles.divider} />
+                <Pressable
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: draft.silentWhenIdle, disabled: saving }}
                   disabled={saving}
-                  value={draft.silentWhenIdle}
-                  onValueChange={(silentWhenIdle) =>
-                    setDraft((prev) => ({ ...prev, silentWhenIdle }))
+                  onPress={() =>
+                    setDraft((prev) => ({ ...prev, silentWhenIdle: !prev.silentWhenIdle }))
                   }
-                  testID="automations.form.silentWhenIdle"
-                />
-              </Pressable>
+                  style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
+                >
+                  <Text style={styles.switchLabel}>{t('automations.form.silentWhenIdle')}</Text>
+                  <CompactFormSwitch
+                    accessibilityLabel={t('automations.form.silentWhenIdle')}
+                    disabled={saving}
+                    value={draft.silentWhenIdle}
+                    onValueChange={(silentWhenIdle) =>
+                      setDraft((prev) => ({ ...prev, silentWhenIdle }))
+                    }
+                    testID="automations.form.silentWhenIdle"
+                  />
+                </Pressable>
+              </View>
+              <Text style={styles.sectionFooter}>{t('automations.form.optionsHint')}</Text>
             </View>
-            <Text style={styles.sectionFooter}>{t('automations.form.optionsHint')}</Text>
-          </View>
+          ) : null}
         </View>
       </SheetSurface>
     </SheetModal>

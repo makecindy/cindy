@@ -5,6 +5,7 @@ import type { InteractiveCardSpec } from '@cindy/im';
 import type { QuestionControls } from '../../maker-ipc/interactionRouter';
 import { imText } from './imText';
 import {
+  attributeImQuestion,
   encodeAskOptionAnswers,
   formatAskAnswersForDisplay,
   formatAskOptionPreviewLines,
@@ -23,6 +24,13 @@ export interface QuestionCardLook {
 }
 
 const RECEIPT_TITLE_ANSWER_MAX = 60;
+
+export function needsQuestionSubmitButton(question: QuestionRequest['questions'][number]): boolean {
+  if (question.multiSelect) return true;
+  const { answerConstraints, options } = question;
+  const hasFreeTextChoice = options?.length && !answerConstraints?.choices;
+  return answerConstraints?.required === false && !hasFreeTextChoice;
+}
 
 function withMultiSelectHint(question: QuestionRequest['questions'][number]): string {
   if (!question.multiSelect) return question.question;
@@ -45,8 +53,7 @@ export function createQuestionCard(
   let submitted = false;
   let settledAnswers: Record<string, string> | undefined;
   let tail = Promise.resolve();
-  const requiresSubmit = request.questions.length > 1
-    || request.questions.some(q => q.multiSelect || q.answerConstraints?.required === false);
+  const requiresSubmit = request.questions.length > 1 || request.questions.some(needsQuestionSubmitButton);
   const answerFor = (qi: number): string => {
     const q = request.questions[qi];
     if (written.has(qi)) return encodeAskOptionAnswers(q.multiSelect === true, [written.get(qi)!]);
@@ -154,10 +161,10 @@ export function createQuestionCard(
   }, () => { closed = true; return update(); }).catch(() => undefined);
   return {
     id, ready, completed,
-    async submit(): Promise<boolean> { return this.click(`${id}:${revision}:submit`); },
-    async replyText(text: string): Promise<boolean> {
+    async submit(isOwner?: boolean): Promise<boolean> { return this.click(`${id}:${revision}:submit`, isOwner); },
+    async replyText(text: string, isOwner?: boolean): Promise<boolean> {
       if (closed || submitted || !text.trim()) return false;
-      if (requiresSubmit && text.trim().toLowerCase() === 'ok') return this.submit();
+      if (requiresSubmit && text.trim().toLowerCase() === 'ok') return this.submit(isOwner);
       const numbered = /^(\d+)\s*[:：]\s*([\s\S]+)$/.exec(text.trim());
       const qi = request.questions.length === 1 ? 0 : numbered ? Number(numbered[1]) - 1 : -1;
       const value = request.questions.length === 1 ? text.trim() : numbered?.[2].trim() ?? '';
@@ -175,12 +182,12 @@ export function createQuestionCard(
       revision += 1;
       if (request.questions.length === 1 && !q.multiSelect) {
         submitted = true;
-        controls.answer({ kind: 'ask_user_question', answers: { [answerKey(q)]: answerFor(qi) } });
+        controls.answer(attributeImQuestion({ kind: 'ask_user_question', answers: { [answerKey(q)]: answerFor(qi) } }, isOwner));
       }
       await update();
       return true;
     },
-    async click(buttonId: string): Promise<boolean> {
+    async click(buttonId: string, isOwner?: boolean): Promise<boolean> {
       if (closed || submitted || !buttonId.startsWith(`${id}:${revision}:`)) return false;
       const action = buttonId.slice(`${id}:${revision}:`.length);
       if (action === 'submit') {
@@ -200,7 +207,7 @@ export function createQuestionCard(
           return false;
         }
         submitted = true;
-        controls.answer({ kind: 'ask_user_question', answers });
+        controls.answer(attributeImQuestion({ kind: 'ask_user_question', answers }, isOwner));
         await update();
         return true;
       }
@@ -217,7 +224,7 @@ export function createQuestionCard(
       revision += 1;
       if (request.questions.length === 1 && !q.multiSelect && selected.size === 1) {
         submitted = true;
-        controls.answer({ kind: 'ask_user_question', answers: { [answerKey(q)]: q.options[oi].label } });
+        controls.answer(attributeImQuestion({ kind: 'ask_user_question', answers: { [answerKey(q)]: q.options[oi].label } }, isOwner));
       }
       await update();
       return true;

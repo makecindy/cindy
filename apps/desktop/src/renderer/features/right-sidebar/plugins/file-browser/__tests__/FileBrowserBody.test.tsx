@@ -4,6 +4,8 @@ import { EditorView } from '@codemirror/view';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
+import { dispatchForwardedAppShortcut } from '@/lib/desktopShortcutCommands';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { FileBrowserBody } from '../FileBrowserBody';
 import type { FileBrowserState } from '../index';
@@ -396,5 +398,121 @@ it.each(['A', 'B'])('preserves the draft through a failed focus recheck and reco
   } finally {
     view.unmount();
     vi.useRealTimers();
+  }
+});
+
+it.each(['keyboard', 'forwarded'])('routes %s save to the visible file rather than a retained tab', async source => {
+  const writeFile = vi.fn().mockResolvedValue({ ok: true, size: 7, mtimeMs: 2 });
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: {
+      listDir: async () => [], startWatch: vi.fn(), stopWatch: vi.fn(), onEvent: () => () => {}, writeFile,
+      readFile: async ({ relPath }: { relPath: string }) => ({
+        ok: true, data: { relPath, content: 'A', size: 1, mtimeMs: 1, truncated: false },
+      }),
+    },
+    search: { onEvent: () => () => {} }, onSelectionContextMenuAddToChat: () => () => {},
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const tabs = (active: number, shellVisible = true) => ['first.txt', 'second.txt'].map((path, index) => (
+    <FileBrowserBody key={path} state={{ selectedFilePath: path }} active={active === index} shellVisible={shellVisible}
+      ctx={{ sessionId: 'shortcut', tabId: path, remoteHostId: null, deviceLinkDeviceId: null, workdir: '/keys-' + source,
+        patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }} />
+  ));
+  const view = render(<>{tabs(0)}</>);
+  const edit = (index: number) => {
+    const node = view.container.querySelectorAll<HTMLElement>('.cm-editor')[index];
+    const editor = EditorView.findFromDOM(node)!;
+    act(() => { editor.dispatch({ changes: { from: 1, insert: ' ' + index } }); });
+  };
+  const active = source === 'keyboard' ? 1 : 0;
+  const metaKey = getAppShortcutPlatform() === 'darwin';
+  const save = () => source === 'keyboard'
+    ? !fireEvent.keyDown(window, { key: 's', code: 'KeyS', metaKey, ctrlKey: !metaKey })
+    : dispatchForwardedAppShortcut('save-file');
+  try {
+    await act(async () => {});
+    edit(0);
+    await act(async () => { view.rerender(<>{tabs(1)}</>); });
+    edit(1);
+    await act(async () => { view.rerender(<>{tabs(active)}</>); });
+    await act(async () => { expect(save()).toBe(true); });
+    expect(writeFile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      relPath: active ? 'second.txt' : 'first.txt', content: 'A ' + active,
+    }));
+    await act(async () => { view.rerender(<>{tabs(active, false)}</>); });
+    expect(save()).toBe(false);
+    expect(dispatchForwardedAppShortcut('search-in-project')).toBe(false);
+    expect(writeFile).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+it.each([
+  ['CHANNEL_NOT_ALLOWED'],
+  ["[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'file-browser:remote-op' not allowed remotely"],
+])('reports remote file browsing as not offered or allowed when the channel is denied (%s)', async message => {
+  const invoke = vi.fn(async () => {
+    throw new Error(message);
+  });
+  vi.stubGlobal('electronAPI', {
+    deviceLink: {
+      invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), onRemotePush: () => () => {},
+      onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+    },
+    fileBrowser: { listDir: vi.fn(), onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const ctx = { sessionId: '', tabId: 'browser', remoteHostId: null, deviceLinkDeviceId: 'peer', workdir: '/remote-denied',
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+  const view = render(<FileBrowserBody ctx={ctx} state={{ selectedFilePath: null }} />);
+  try {
+    const notices = await view.findAllByText(i18n.t('rightSidebar.fileBrowser.channelNotAllowed'));
+    expect(notices.length).toBeGreaterThan(0);
+    expect(view.container.textContent).not.toMatch(/upgrade|update|older|version|升级|更新|版本/i);
+    for (const notice of notices) {
+      expect(within(notice.parentElement!).queryByRole('button')).toBeNull();
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+it('retries a remote file tree after an ordinary load failure', async () => {
+  const workdir = '/remote-retry';
+  let fail = true;
+  const listDirPaths: string[] = [];
+  const invoke = vi.fn(async (_deviceId: string, _channel: string, [{ op, relPath }]: [{ op: string; relPath?: string }]) => {
+    if (op === 'caps') return { ok: false, message: 'unknown op: caps' };
+    if (op === 'listDir') {
+      listDirPaths.push(relPath ?? '');
+      if (fail) throw new Error('device link tunnel is not connected');
+      return relPath ? [] : [{ name: 'notes', relPath: 'notes', type: 'directory', size: 0, mtimeMs: 1 }];
+    }
+    return null;
+  });
+  vi.stubGlobal('electronAPI', {
+    deviceLink: {
+      invoke, subscribe: vi.fn(), unsubscribe: vi.fn(), onRemotePush: () => () => {},
+      onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+    },
+    fileBrowser: { listDir: vi.fn(), onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const ctx = { sessionId: '', tabId: 'browser', remoteHostId: null, deviceLinkDeviceId: 'peer', workdir,
+    patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} };
+  const view = render(<FileBrowserBody ctx={ctx} state={{ selectedFilePath: null }} />);
+  try {
+    const errors = await view.findAllByText(i18n.t('rightSidebar.fileBrowser.loadFailed'));
+    expect(errors.length).toBeGreaterThan(0);
+    expect(listDirPaths).toEqual(['']);
+    fail = false;
+    fireEvent.click(within(errors[0].parentElement!).getByRole('button'));
+    await waitFor(() => expect(listDirPaths).toEqual(['', '']));
+    await waitFor(() => expect(view.queryAllByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toEqual([]));
+  } finally {
+    view.unmount();
   }
 });

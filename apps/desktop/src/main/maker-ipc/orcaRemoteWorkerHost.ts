@@ -15,18 +15,24 @@ import {
   type OrcaRemoteWorkerCompanionSummary,
   type OrcaRemoteWorkerOpenRequest,
   type OrcaRemoteWorkerOpenResult,
-  type OrcaRemoteWorkerWorktreeResult,
+  type OrcaRemoteWorkerModel,
   type OrcaRemoteWorkerModelsRequest,
   type OrcaRemoteWorkerModelsResult,
+  type OrcaRemoteWorkerWorktreeResult,
 } from '@cindy/device-link';
+import type { AgentKind } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
 import { revokedWorkerModelAccess } from './orcaServiceFailure.js';
 import { isModelGroupTaskEffort } from '../../shared/modelGroups.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { createLogger } from '../logger.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import type { OrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
+import type { OrcaWorkerProviderSnapshot } from './orcaWorkerCreationService.js';
+import type { SessionExecutionResolverDeps } from './sessionExecutionSelection.js';
 import type { OpenedSessionRow, openSession } from '../localDb/sessionOpening.js';
 
 const log = createLogger('orca-remote-worker');
@@ -48,6 +54,14 @@ export type RemoteCompanionWorkerSpecResult =
     }
   | { ok: false; errorCode: string; message: string };
 
+interface VisibleLocalWorkerModel extends OrcaRemoteWorkerModel {
+  providers?: Array<{
+    id: string;
+    name: string;
+    modelDetails?: NonNullable<OrcaWorkerProviderSnapshot['modelDetailsByModel']>[string];
+  }>;
+}
+
 export function createOrcaRemoteWorkerSessionOpener(deps: {
   openSession: typeof openSession;
   insertSession(row: OpenedSessionRow): Promise<void>;
@@ -55,6 +69,9 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
   modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare'>;
   broadcastSessionCreated(sessionId: string): void;
   isSelfDeviceId?(deviceId: string): boolean;
+  readLocalDraftDefault: SessionExecutionResolverDeps['readDefault'];
+  readVisibleLocalModels(agent: AgentKind): Promise<readonly VisibleLocalWorkerModel[]>;
+  discoverVisibleLocalModels: ((agent: AgentKind, assertCurrent: () => void) => Promise<readonly VisibleLocalWorkerModel[]>) | null;
   resolveAgentSelection?(request: OrcaRemoteWorkerOpenRequest): Promise<OrcaRemoteWorkerOpenRequest>;
   resolveBotWorkerSpec?(botId: string): Promise<RemoteCompanionWorkerSpecResult>;
   linkBotToCollabSession?(botId: string, sessionId: string): Promise<boolean>;
@@ -73,6 +90,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
     const assertOwner = owned?.check ?? deps.captureOwner?.() ?? (() => {});
     assertOwner();
     let companion: OrcaRemoteWorkerCompanionSummary | undefined;
+    let companionDefaultsApplied = false;
     if (request.botId) {
       if (!deps.resolveBotWorkerSpec || !deps.linkBotToCollabSession) {
         fail('UNSUPPORTED_CAPABILITY', 'companion Workers are unavailable on this computer');
@@ -95,6 +113,7 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         && !request.providerId
         && spec.agent
       ) {
+        companionDefaultsApplied = true;
         request = {
           ...request,
           agentKind: spec.agent,
@@ -150,6 +169,44 @@ export function createOrcaRemoteWorkerSessionOpener(deps: {
         throw error;
       }
       assertOwner();
+    } else if (!modelGroup && request.agentDeviceId == null && request.providerId == null) {
+      assertOwner();
+      const draft = companionDefaultsApplied ? undefined : deps.readLocalDraftDefault();
+      const model = request.model ?? draft?.model;
+      if (model) {
+        const matchingDraft = draft?.agentKind === request.agentKind && draft.model === model ? draft : undefined;
+        let providerId = request.model === undefined ? matchingDraft?.providerId : undefined;
+        let rememberedEffort = matchingDraft?.effort;
+        let rememberedFastMode = matchingDraft?.fastMode;
+        if (!providerId) {
+          const models = await deps.readVisibleLocalModels(request.agentKind);
+          assertOwner();
+          let availableModel = models.find(entry => entry.id === model);
+          if (!availableModel?.defaultProviderId && deps.discoverVisibleLocalModels) {
+            const discovered = await deps.discoverVisibleLocalModels(request.agentKind, assertOwner);
+            assertOwner();
+            availableModel = discovered.find(entry => entry.id === model);
+          }
+          if (!availableModel?.defaultProviderId) throwIpcError('PROVIDER_ROUTE_UNAVAILABLE', 'Choose a visible Worker model');
+          providerId = availableModel.defaultProviderId;
+          const tuning = availableModel.providers?.find(provider => provider.id === providerId)?.modelDetails;
+          if (rememberedEffort && !tuning?.effortsUnknown && !tuning?.efforts.includes(rememberedEffort)) {
+            rememberedEffort = undefined;
+          }
+          const supportsFastMode = tuning?.supportsFastMode === true;
+          const supportsUltrafastMode = request.agentKind === 'codex' && tuning?.supportsUltrafastMode === true;
+          if (rememberedFastMode && (!supportsFastMode || (rememberedFastMode === 'ultrafast' && !supportsUltrafastMode))) {
+            rememberedFastMode = undefined;
+          }
+        }
+        request = {
+          ...request,
+          model,
+          providerId,
+          effort: request.effort ?? rememberedEffort,
+          fastMode: request.fastMode ?? rememberedFastMode,
+        };
+      }
     }
     const { row } = await deps.openSession({
       id: request.sessionId,
@@ -259,8 +316,10 @@ export interface OrcaRemoteWorkerHostDeps {
   localRuntimeInstanceId?(sessionId: string): string | null;
   previousProviderReceipt?(deviceId: string, sessionId: string): Promise<unknown>;
   providerArchive?(deviceId: string, sessionId: string, runId?: string, check?: () => void): Promise<unknown>;
+  deviceDisplayName?(deviceId: string): string | null | undefined;
   closeRuntime?(sessionId: string, origin: 'orca-archive', providerRun?: string, check?: () => void): Promise<void>;
   captureOwner?(): () => void;
+  releaseLiveWorker?(sessionId: string, assertOwner?: () => void): Promise<void>;
   writeRemoteLead(sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }): Promise<void>;
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   onMutationStarted?(): void;
@@ -271,19 +330,24 @@ function fail(code: string, message: string): never {
   throw new Error(`[${code}] ${message}`);
 }
 
-function failProviderArchive(error: unknown, provider: string): never {
+function failProviderArchive(error: unknown, provider: string, deviceName?: string | null): never {
   const code = /^\[(REMOTE_[A-Z_]+)\]/.exec(error instanceof Error ? error.message : '')?.[1];
+  const label = deviceName ? `${provider}（${deviceName}）` : provider;
   switch (code) {
     case undefined: throw error;
-    case 'REMOTE_AGENT_BUSY': fail('WORKER_STATE_CHANGED', `${provider}上的 Worker 仍在执行任务或正在启动，请稍后重试归档。`);
-    case 'REMOTE_AGENT_INVALID': case 'REMOTE_AGENT_PEER_TOO_OLD':
-      fail('UNSUPPORTED_CAPABILITY', `请更新${provider}上的 Cindy 后重试归档。`);
+    case 'REMOTE_AGENT_BUSY': fail('WORKER_STATE_CHANGED', `${label}上的 Worker 仍在执行任务或正在启动，请稍后重试归档。`);
+    case 'REMOTE_AGENT_PEER_TOO_OLD':
+      fail('UNSUPPORTED_CAPABILITY', `请更新${label}上的 Cindy 后重试归档。`);
+    case 'REMOTE_AGENT_INVALID':
+      fail('UNSUPPORTED_CAPABILITY', `${label}无法识别或未授权处理此次归档，Worker 已保留。请确认该电脑上的 Cindy 已登录后重试归档。`);
+    case 'REMOTE_AGENT_UNAVAILABLE':
+      fail('UNSUPPORTED_CAPABILITY', `${label}暂时无法确认此 Worker 的运行状态，Worker 已保留。请确认该电脑上的 Cindy 正在运行后重试归档。`);
     case 'REMOTE_AGENT_WORKER_UNCLOSED':
-      fail('UNSUPPORTED_CAPABILITY', `${provider}上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在${provider}上重启 Cindy 后重试归档。`);
+      fail('UNSUPPORTED_CAPABILITY', `${label}上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在${label}上重启 Cindy 后重试归档。`);
     case 'REMOTE_AGENT_OFFLINE': case 'REMOTE_AGENT_TIMEOUT': case 'REMOTE_AGENT_UNRESPONSIVE': case 'REMOTE_AGENT_LINK_BUSY':
-      fail('UNSUPPORTED_CAPABILITY', `暂时连不上${provider}，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。`);
+      fail('UNSUPPORTED_CAPABILITY', `暂时连不上${label}，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。`);
     default:
-      fail('UNSUPPORTED_CAPABILITY', `${provider}尚未确认此 Worker 已停止，Worker 已保留。若${provider}上的 Cindy 不是最新版本，请更新后重试归档。`);
+      fail('UNSUPPORTED_CAPABILITY', `${label}尚未确认此 Worker 已停止，Worker 已保留。请稍后重试归档。`);
   }
 }
 
@@ -416,6 +480,8 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
           await deps.writeRemoteLead(sessionId, { ...lead, releasedAt: deps.now() });
           assertOwner?.();
         }
+        await deps.releaseLiveWorker?.(sessionId, assertOwner);
+        assertOwner?.();
         return { released: true };
       });
     },
@@ -445,24 +511,26 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
       }
       const liveDevice = deps.liveAgentDeviceId?.(sessionId);
       const agentDevice = liveDevice === undefined ? session.agentDeviceId : liveDevice;
-      if (prepare && !agentDevice && deps.localRuntimeInstanceId) {
+      const receiptDevice = agentDevice && !isProviderShareAgentDeviceId(agentDevice) ? agentDevice : null;
+      if (prepare && !receiptDevice && deps.localRuntimeInstanceId) {
         return { sessionId, target: { deviceId: null, runId: deps.localRuntimeInstanceId(sessionId) } };
       }
-      if (prepare && agentDevice) {
+      if (prepare && receiptDevice) {
         if (!deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
-        const snapshot = await deps.providerArchive(agentDevice, sessionId).catch(error => failProviderArchive(error, '供应电脑'));
+        const snapshot = await deps.providerArchive(receiptDevice, sessionId)
+          .catch(error => failProviderArchive(error, '供应电脑', deps.deviceDisplayName?.(receiptDevice)));
         assertOwner?.();
         if (!snapshot || typeof snapshot !== 'object' || !('sessionId' in snapshot) || snapshot.sessionId !== sessionId
           || !('runId' in snapshot)) fail('PRECONDITION_FAILED', 'Worker provider run unavailable');
-        return { sessionId, target: parseOrcaArchiveTarget({ deviceId: agentDevice, runId: snapshot.runId }) };
+        return { sessionId, target: parseOrcaArchiveTarget({ deviceId: receiptDevice, runId: snapshot.runId }) };
       }
-      if (target !== undefined && target.deviceId !== (agentDevice ?? null)) {
+      if (target !== undefined && target.deviceId !== receiptDevice) {
         fail('WORKER_STATE_CHANGED', 'Worker provider changed');
       }
       for (const previous of lead.previousProviderDevices ?? []) {
-        if (previous === agentDevice) continue;
+        if (previous === receiptDevice || isProviderShareAgentDeviceId(previous)) continue;
         const receipt = await deps.previousProviderReceipt?.(previous, sessionId)
-          .catch(error => failProviderArchive(error, '先前的供应电脑'));
+          .catch(error => failProviderArchive(error, '先前的供应电脑', deps.deviceDisplayName?.(previous)));
         assertOwner?.();
         if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
           || !('runId' in receipt) || typeof receipt.runId !== 'string' || !receipt.runId
@@ -471,11 +539,11 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
         }
       }
       if (!deps.closeRuntime) fail('UNSUPPORTED_CAPABILITY', 'Worker archive unavailable');
-      if (agentDevice) {
+      if (receiptDevice) {
         if (!target?.deviceId || !deps.providerArchive) fail('UNSUPPORTED_CAPABILITY', '无法确认供应电脑上的 Worker 已停止。');
         deps.onMutationStarted?.();
-        const receipt = await deps.providerArchive(agentDevice, sessionId, target.runId, ...(ownedCheck ? [ownedCheck] : []))
-          .catch(error => failProviderArchive(error, '供应电脑'));
+        const receipt = await deps.providerArchive(receiptDevice, sessionId, target.runId, ...(ownedCheck ? [ownedCheck] : []))
+          .catch(error => failProviderArchive(error, '供应电脑', deps.deviceDisplayName?.(receiptDevice)));
         assertOwner?.();
         if (!receipt || typeof receipt !== 'object' || !('sessionId' in receipt) || receipt.sessionId !== sessionId
           || !('runId' in receipt) || receipt.runId !== target.runId

@@ -11,44 +11,71 @@ import kotlin.math.roundToInt
 
 enum class WidgetKind { Quota, Usage }
 
-enum class WidgetFamily(val refWidth: Float, val refHeight: Float) {
-  Strip(110f, 48f), Small(158f, 158f), Medium(338f, 158f), Large(338f, 354f);
+internal data class WidgetRenderGeometry(
+  val widthDp: Float,
+  val heightDp: Float,
+  val density: Float,
+  val pxWidth: Int,
+  val pxHeight: Int,
+  val scale: Float,
+  val layoutWidth: Float,
+  val layoutHeight: Float,
+  val family: WidgetFamily,
+)
 
-  companion object {
-    fun of(widthDp: Float, heightDp: Float): WidgetFamily = when {
-      heightDp < 120f && widthDp >= 250f && widthDp >= heightDp * 1.4f -> Strip
-      widthDp < 220f -> Small
-      heightDp >= 240f -> Large
-      else -> Medium
-    }
-  }
+internal fun computeWidgetRenderGeometry(
+  widthDp: Float,
+  heightDp: Float,
+  density: Float,
+  family: WidgetFamily? = null,
+): WidgetRenderGeometry {
+  val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(widthDp, heightDp)
+  val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+  val resolvedFamily = family ?: WidgetFamily.of(safeWidth, safeHeight)
+  val (pxWidth, pxHeight) = widgetBitmapPixelSize(safeWidth, safeHeight, safeDensity)
+  val scale = min(1f, min(safeWidth / resolvedFamily.refWidth, safeHeight / resolvedFamily.refHeight))
+    .coerceAtLeast(1e-4f)
+  return WidgetRenderGeometry(
+    widthDp = safeWidth,
+    heightDp = safeHeight,
+    density = safeDensity,
+    pxWidth = pxWidth,
+    pxHeight = pxHeight,
+    scale = scale,
+    layoutWidth = safeWidth / scale,
+    layoutHeight = safeHeight / scale,
+    family = resolvedFamily,
+  )
 }
 
 object WidgetRenderer {
   fun render(
     context: Context, kind: WidgetKind, state: WidgetState, widthDp: Float, heightDp: Float, density: Float, dark: Boolean,
-    nowMs: Long = System.currentTimeMillis(), family: WidgetFamily = WidgetFamily.of(widthDp, heightDp),
-    pinnedCount: Int = 0,
+    nowMs: Long = System.currentTimeMillis(), family: WidgetFamily? = null,
+    pinnedCount: Int = 0, allSubscriptions: Boolean = false, page: Int = 0,
   ): Bitmap {
-    val pxWidth = max(1, (widthDp * density).roundToInt())
-    val pxHeight = max(1, (heightDp * density).roundToInt())
-    val bitmap = Bitmap.createBitmap(pxWidth, pxHeight, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
-    val scale = min(1f, min(widthDp / family.refWidth, heightDp / family.refHeight))
-    val width = widthDp / scale
-    val height = heightDp / scale
-    canvas.scale(density * scale, density * scale)
-    val palette = WidgetPalette(dark)
-    val painter = WidgetPainter(context, canvas, palette)
-    val corner = cornerRadiusDp(context) / scale
-    drawBackdrop(painter, palette, width, height, corner)
-    canvas.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, width, height), corner, corner, Path.Direction.CW) })
-    val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), width, height, family, pinnedCount)
-    when (kind) {
-      WidgetKind.Quota -> scene.quota(state)
-      WidgetKind.Usage -> scene.usage(state)
+    val geometry = computeWidgetRenderGeometry(widthDp, heightDp, density, family)
+    val bitmap = Bitmap.createBitmap(geometry.pxWidth, geometry.pxHeight, Bitmap.Config.ARGB_8888)
+    try {
+      val canvas = Canvas(bitmap)
+      canvas.scale(geometry.density * geometry.scale, geometry.density * geometry.scale)
+      val palette = WidgetPalette(dark)
+      val painter = WidgetPainter(context, canvas, palette)
+      val corner = cornerRadiusDp(context) / geometry.scale
+      drawBackdrop(painter, palette, geometry.layoutWidth, geometry.layoutHeight, corner)
+      canvas.clipPath(Path().apply { addRoundRect(RectF(0f, 0f, geometry.layoutWidth, geometry.layoutHeight), corner, corner, Path.Direction.CW) })
+      val pager = widgetPagerGeometry(geometry.widthDp, geometry.heightDp, geometry.scale)
+      val scene = Scene(painter, palette, WidgetFormat(context, state.snapshotOrNull, nowMs), geometry.layoutWidth, geometry.layoutHeight,
+        geometry.family, pinnedCount, allSubscriptions, page, pager)
+      when (kind) {
+        WidgetKind.Quota -> scene.quota(state)
+        WidgetKind.Usage -> scene.usage(state)
+      }
+      return bitmap
+    } catch (error: Throwable) {
+      if (!bitmap.isRecycled) runCatching { bitmap.recycle() }
+      throw error
     }
-    return bitmap
   }
 
   private fun cornerRadiusDp(context: Context): Float {
@@ -72,6 +99,9 @@ object WidgetRenderer {
   private class Scene(
     val p: WidgetPainter, val pal: WidgetPalette, val f: WidgetFormat, val w: Float, val h: Float, val family: WidgetFamily,
     val pinnedCount: Int = 0,
+    val allSubscriptions: Boolean = false,
+    val pageRequested: Int = 0,
+    val pager: WidgetPagerGeometry = widgetPagerGeometry(w, h, 1f),
   ) {
     fun sys(size: Float, color: Int, weight: Weight = Weight.Regular) = TextStyle(size, color, weight)
     fun num(size: Float, color: Int, weight: Weight = Weight.Semibold) = TextStyle(size, color, weight, barlow = true)
@@ -108,6 +138,25 @@ object WidgetRenderer {
       val bounds = RectF(x - 30, y - 20, x + width + 30, y + height + 30)
       p.faded(if (s.stale) 0.45f else 1f, bounds) {
         if (tint != null && fraction > 0) p.glow(x + width / 2, y + height, 17f, 7f, withAlpha(tint, 0.5f * 0.45f), blur = 4f)
+        val layers = min(2, s.accountCount - 1)
+        if (layers > 0) {
+          p.canvas.save()
+          p.canvas.clipPath(Path().apply {
+            fillType = Path.FillType.EVEN_ODD
+            addRect(bounds, Path.Direction.CW)
+            addRoundRect(rect, radius, radius, Path.Direction.CW)
+          })
+          for (layer in layers downTo 1) {
+            val dx = layer * (if (width < 25f) 3f else 4f)
+            val echo = RectF(rect).apply {
+              inset(width * 0.04f * layer, height * 0.04f * layer)
+              offset(dx, 0f)
+            }
+            p.fillRect(echo, radius, pal.wellBottom)
+            p.borderRect(echo, radius, 0.8f, pal.ink4)
+          }
+          p.canvas.restore()
+        }
         p.fillGradient(rect, radius, pal.wellTop, pal.wellBottom)
         p.innerShadow(rect, radius, pal.wellShade, dy = 1f, blur = 1.5f)
         val well = RectF(x + inset, y + inset, x + width - inset, y + height - inset)
@@ -228,18 +277,24 @@ object WidgetRenderer {
       tube(s, x + (width - tubeWidth) / 2, y, tubeWidth, tubeHeight)
       y += tubeHeight + (if (stacked) 8f else 6f)
       val nameStyle = sys(nameSize, pal.ink2)
+      val count = s.countLabel
+      val countStyle = sys(10f, pal.ink2, Weight.Medium)
+      val countWidth = if (count == null) 0f else min(width - 14f, p.textWidth(count, countStyle) + 2f)
       if (stacked) {
         val logo = nameSize + 1.5f
-        p.logo(s.displayLogo, s.monogram, x + (width - logo) / 2, y, logo, pal.ink)
+        val left = x + (width - logo - countWidth) / 2
+        p.logo(s.displayLogo, s.monogram, left, y, logo, pal.ink)
+        if (count != null) p.fitText(count, left + logo + 2f, y, countStyle, countWidth - 2f, minScale = 0.75f)
         y += logo + 4f
-        p.fitText(s.name, x + 2, y, nameStyle, width - 4, Align.Center)
+        p.fitText(s.name, x + 2, y, nameStyle, width - 4, Align.Center, minScale = 0.75f)
         y += p.lineHeight(nameStyle)
       } else {
-        val textWidth = min(p.textWidth(s.name, nameStyle), width - 13f)
-        val left = x + (width - (10f + 3f + textWidth)) / 2
+        val textWidth = min(p.textWidth(s.name, nameStyle), max(0f, width - 13f - countWidth))
+        val left = x + (width - (13f + textWidth + countWidth)) / 2
         val rowHeight = max(10f, p.lineHeight(nameStyle))
         p.logo(s.displayLogo, s.monogram, left, y + (rowHeight - 10f) / 2, 10f, pal.ink)
-        p.fitText(s.name, left + 13f, y + (rowHeight - p.lineHeight(nameStyle)) / 2, nameStyle, textWidth)
+        p.fitText(s.name, left + 13f, y + (rowHeight - p.lineHeight(nameStyle)) / 2, nameStyle, textWidth, minScale = 0.8f)
+        if (count != null) p.fitText(count, left + 15f + textWidth, y, countStyle, countWidth - 2f, minScale = 0.75f)
         y += rowHeight
       }
       y += if (stacked) 3f else 1f
@@ -272,18 +327,36 @@ object WidgetRenderer {
           when {
             sources.isEmpty() -> empty(f.text("noSources"), f.text("emptyBody"))
             single != null -> singleSource(sources[0], single)
-            else -> quotaColumns(sources)
+            else -> {
+              val page = widgetQuotaRows(sources, pinnedCount, w, family, allSubscriptions, pageRequested, pager.scale)
+              quotaColumns(page)
+              drawQuotaPager(page)
+            }
           }
         }
       }
     }
 
-    private fun quotaStrip(sources: List<WidgetSource>) {
-      val pool = subscriptionsFirst(sources)
+    private fun drawQuotaPager(page: WidgetQuotaPage) {
+      if (!page.hasPager) return
+      val scale = pager.scale
+      val rect = RectF(pager.layoutLeft, pager.layoutTop, pager.layoutRight, pager.layoutBottom)
+      val radius = rect.height() / 2
+      p.fillRect(rect, radius, pal.tile)
+      p.borderRect(rect, radius, max(0.5f, 0.6f / scale), pal.line)
+      val style = TextStyle(10.5f / scale, pal.ink2, Weight.Medium)
+      val lineHeight = p.lineHeight(style)
+      val label = "${page.index + 1}/${page.count} ›"
+      p.fitText(label, rect.left + 4f / scale, rect.top + (rect.height() - lineHeight) / 2, style,
+        rect.width() - 8f / scale, Align.Center, minScale = 0.8f)
+    }
+
+    private fun quotaStrip(sources: List<WidgetSource>, reservedRight: Float = 0f) {
+      val list = sources
+      if (list.isEmpty()) return
       val pad = 10f
-      val count = ((w - 2 * pad) / 66f).toInt().coerceIn(1, 6).coerceAtMost(pool.size)
-      val list = pool.take(count)
-      val colWidth = (w - 2 * pad) / list.size
+      val contentRight = w - reservedRight
+      val colWidth = (contentRight - 2 * pad) / list.size
       val valueStyle = num(17f, pal.ink)
       val nameStyle = sys(9.5f, pal.ink2)
       val whenStyle = sys(9.5f, pal.ink2, Weight.Medium)
@@ -320,45 +393,44 @@ object WidgetRenderer {
           p.fitText(s.label ?: "—", tx, y, sys(10.5f, pal.ink2, Weight.Semibold), width)
         }
         y += p.lineHeight(valueStyle) + extra
-        p.fitText(s.name, tx, y, nameStyle, textWidth)
+        val count = s.countLabel
+        val countWidth = if (count == null) 0f else min(textWidth / 2, p.textWidth(count, nameStyle) + 2f)
+        p.fitText(s.name, tx, y, nameStyle, textWidth - countWidth, minScale = 0.8f)
+        if (count != null) p.fitText(count, tx + textWidth - countWidth, y, nameStyle, countWidth, Align.End, minScale = 0.75f)
         y += p.lineHeight(nameStyle)
         p.fitText(f.whenText(s, coarse = true), tx, y, sys(9.5f, pal.resetTint(f.resetLevel(s)) ?: pal.ink2, Weight.Medium), textWidth)
         p.canvas.restore()
       }
     }
 
-    private fun subscriptionsFirst(sources: List<WidgetSource>): List<WidgetSource> {
-      val rest = sources.drop(pinnedCount)
-      val subscriptions = rest.filter { it.kind == "subscription" }
-      return sources.take(pinnedCount) + (if (subscriptions.isEmpty()) rest else subscriptions)
-    }
-
-    private fun quotaColumns(sources: List<WidgetSource>) {
+    private fun quotaColumns(page: WidgetQuotaPage) {
+      val list = page.rows
+      val paged = page.hasPager
+      val reserveTop = if (paged) widgetPagerReserveTop(pager.scale, family) else 0f
       when (family) {
-        WidgetFamily.Strip -> quotaStrip(sources)
+        WidgetFamily.Strip -> quotaStrip(list, if (paged) widgetPagerReserveRight(pager.scale, family) else 0f)
         WidgetFamily.Small -> {
-          val list = subscriptionsFirst(sources).take(4)
           val stale = f.staleLabel(6.0)
-          var top = 13f
-          if (stale != null) top += staleLine(stale, 8f, 13f, w - 16f) + 4f
+          var top = maxOf(13f, if (paged) reserveTop else 13f)
+          if (stale != null) top += staleLine(stale, 8f, top, w - 16f) + 4f
           columns(list, 8f, w - 8f, top, h - 12f, 0f, 22f, if (stale == null) 62f else 44f, 400f, 16f, 9.5f, 10f, 10f, stacked = true, coarseWhen = true)
         }
         WidgetFamily.Large -> {
-          val list = sources.take(7)
           val stale = f.staleLabel(6.0) != null
           val update = sys(11f, if (stale) pal.warn else pal.ink3, if (stale) Weight.Medium else Weight.Regular)
-          p.fitText(f.updatedLabel(), 14f, 16f, update, w - 28f, Align.End)
+          val headerTop = maxOf(16f, if (paged) reserveTop else 16f)
+          p.fitText(f.updatedLabel(), 14f, headerTop, update, w - 28f, Align.End)
           val card = monthCardHeight()
-          val top = 16f + p.lineHeight(update) + 10f
+          val top = headerTop + p.lineHeight(update) + 10f
           columns(list, 14f, w - 14f, top, h - 14f - card - 8f, if (list.size > 6) 2f else 4f, 38f, 100f, 400f, 20f, 12f, 10.5f, 10.5f, stacked = true, coarseWhen = false)
           monthCard(f.snapshot, 14f, h - 14f - card, w - 28f, card)
         }
         WidgetFamily.Medium -> {
-          val list = sources.take(6)
+          val stacked = list.size > 4 && list.any { it.countLabel != null }
           val stale = f.staleLabel(6.0)
-          var top = 14f
-          if (stale != null) top += staleLine(stale, 16f, 14f, w - 32f) + 4f
-          columns(list, 12f, w - 12f, top, h - 12f, 0f, 28f, if (stale == null) 72f else 54f, 400f, 18f, 11f, 10.5f, 10f, stacked = false, coarseWhen = false)
+          var top = maxOf(14f, if (paged) reserveTop else 14f)
+          if (stale != null) top += staleLine(stale, 16f, top, w - 32f) + 4f
+          columns(list, 12f, w - 12f, top, h - 12f, 0f, 28f, if (stale == null) 72f else 54f, 400f, 18f, 11f, 10.5f, 10f, stacked = stacked, coarseWhen = false)
         }
       }
     }

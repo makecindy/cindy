@@ -14,7 +14,10 @@ export { SessionError, SessionPeer, newSessionRequestId, type SessionConfig, typ
   type SessionResult } from './session/peer.js';
 export type { SessionLane } from './session/lanes.js';
 export { AgentNetSharingClient, AgentNetSharingError, type SharingClientOptions, type SharingRequestOptions } from './sharingClient.js';
-export { AgentNetSharingTransport, type SharingTransportScope, type SharingTransportOptions } from './sharingTransport.js';
+export {
+  AgentNetSharingTransport, isAgentNetGuestAuthRejection, isAgentNetDelegationExpired,
+  type SharingTransportScope, type SharingTransportOptions,
+} from './sharingTransport.js';
 export { syncAgentNetSharingOrigins } from './sharingOrigins.js';
 export { createProviderShareMembershipReader, PROVIDER_SHARE_MEMBERSHIPS_PATH, type ProviderShareMembershipReader,
   type ProviderShareMembershipReaderOptions } from './sharingMemberships.js';
@@ -24,7 +27,7 @@ export { encodeAgentNetSharingInvitation, decodeAgentNetSharingInvitation, build
 export {
   AgentNetSessionLinks, agentNetRequestLane, agentNetSessionLane, isSessionUnlinkedPushChannel, type AgentNetSessionLinksOptions,
 } from './session/sessionLinks.js';
-export { outboundOnSession, routeSessionPeers, type RouteSessionPeersOptions } from './session/sessionRouting.js';
+export { isDeviceLinkDrainedForHandoff, outboundOnSession, routeSessionPeers, type RouteSessionPeersOptions } from './session/sessionRouting.js';
 export {
   PEER_LINK_CONNECTION_METHODS, PEER_LINK_DEVICE_LINK_TRANSPORT_METHODS, PEER_LINK_MERGED_METHODS, PEER_LINK_ROUTED_METHODS, SESSION_INVOKE_REPLAY,
   type PeerInvokePayload, type PeerLinkConnectionMethod, type PeerLinkDeviceLinkTransportMethod, type PeerLinkMergedMethod, type PeerLinkRoutedMethod,
@@ -44,11 +47,15 @@ export {
   DEFAULT_CLOUDFLARE_STUN_SERVERS,
   AgentNetWebRtcOverlay,
   parseAgentNetRtcSignal,
+  selectRelayTlsIceServers,
   stripTcpHostCandidatesFromSdp,
   validateAgentNetIceServers,
   type AgentNetIceServer,
+  type AgentNetRtcIceTransportPolicy,
+  type AgentNetRtcOfferOptions,
   type AgentNetRtcOpenInfo,
   type AgentNetRtcPeerPort,
+  type AgentNetRtcRetryMemory,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,

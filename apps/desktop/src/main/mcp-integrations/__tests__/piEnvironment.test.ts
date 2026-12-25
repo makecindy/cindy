@@ -40,7 +40,7 @@ import {
   invalidatePiEnvironment,
   shutdownPiEnvironment,
 } from '../piEnvironment.desktop.js';
-import { withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
+import { startCodexHttpBridge, withMcpRouteIdentity } from '../codexHttpBridge.desktop.js';
 import { countLiveBridgeMcpSessions } from '../codexHttpBridge.desktop.js';
 
 function noopLogger(): Logger {
@@ -1364,6 +1364,35 @@ describe('piEnvironment per-session identity', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  it('keeps builtin cindy_helper available when custom MCP providers are not ready', async () => {
+    const env = createPiEnvironment({
+      startCodexHttpBridge,
+      withMcpRouteIdentity,
+      ensureMcpProvidersReady: async () => {
+        throw new Error('Custom MCP database is not ready');
+      },
+    });
+    const { logger, entries } = recordingLogger();
+    const providers: McpProvider[] = [
+      makeProvider('cindy_helper'),
+      new CustomMcpProvider({
+        id: 'custom_stale', name: 'Stale custom', transport: 'http',
+        url: 'https://custom.example.test/mcp', headers: {},
+      }, () => 'CUSTOM_TOKEN'),
+    ];
+    try {
+      const config = await env.getPiExtraSpawnConfig(providers, logger, {
+        sessionId: 'pi-helper-ready', workingDir: '/fixture', vendorOptions: {},
+      });
+      expect(config?.mcpBridge?.servers.map(server => server.name)).toEqual(['cindy_helper']);
+      expect(JSON.stringify(config)).not.toContain('CUSTOM_TOKEN');
+      expect(entries.some(entry => entry.message.includes('readiness check failed'))).toBe(true);
+      config?.disposeSessionCtx?.();
+    } finally {
+      await env.shutdownPiEnvironment();
+    }
+  });
+
   it('replaces a custom MCP with the same name for new sessions and removes it after deletion', async () => {
     const makeCustom = (url: string) => new CustomMcpProvider({
       id: 'custom_saved', name: 'Saved', transport: 'http', url, headers: {},
@@ -1611,6 +1640,7 @@ describe('piEnvironment per-session identity', () => {
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
+      hasAttestedDescendantContext: () => false,
       unregisterThreadContext: vi.fn(),
       registerSessionCtx: vi.fn(),
       unregisterSessionCtx: vi.fn(),
@@ -1687,6 +1717,7 @@ describe('piEnvironment per-session identity', () => {
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
+      hasAttestedDescendantContext: () => false,
       unregisterThreadContext: vi.fn(),
       registerSessionCtx: vi.fn(),
       unregisterSessionCtx: vi.fn(),
@@ -1722,6 +1753,7 @@ describe('piEnvironment per-session identity', () => {
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
+      hasAttestedDescendantContext: () => false,
       unregisterThreadContext: vi.fn(),
       registerSessionCtx,
       unregisterSessionCtx,
@@ -1766,6 +1798,7 @@ describe('piEnvironment per-session identity', () => {
       withDiscoveryContext: async (_ctx, run) => run(),
       prepareToolCancellation: () => () => {},
       registerThreadContext: vi.fn(),
+      hasAttestedDescendantContext: () => false,
       unregisterThreadContext: vi.fn(),
       registerSessionCtx: vi.fn(),
       unregisterSessionCtx: vi.fn(),

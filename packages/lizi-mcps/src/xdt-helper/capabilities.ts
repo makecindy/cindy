@@ -11,6 +11,9 @@ export interface CapabilityEntry {
   detail: string;
 }
 
+const CROSS_DEVICE_DEV_TEST_GUIDE =
+  '【一台电脑开发、另一台电脑实机测试】按目的选方式：远程桌面适合人工看屏、登录和直接交互；远程任务（新建任务时选目标设备，或 Agent 用 send_to_session 指定 device）适合让目标电脑上的 Agent 直接执行检出、构建、测试和桌面自动操作。Windows 上自动操作默认关闭，无需额外系统权限，开启后只对新开或重启的会话生效（Claude Code 的 MCP 列表在会话启动时固定）；遇到需要用户手动登录或输入时，改走远程桌面或请用户在目标机协助。远程任务在目标机执行且不继承源端路径，结果和文件留在目标机，控制端可在对话中查看返回的远端文件/图片；源码和构建物目前必须通过目标机可访问的 Git 仓库检出或外部方式同步，不能把本机文件随消息带到另一台电脑。list_machines 只能说明电脑是否在线可达，不能确认远程桌面或自动操作是否就绪，需要到目标机任务里用本地能力/设置入口检查。';
+
 export const CAPABILITIES: readonly CapabilityEntry[] = [
   {
     key: 'rich-answers',
@@ -51,6 +54,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【设置】需要用户检查时，调用 get_settings_link(page="computer-use")，展示返回的任务电脑 Markdown 链接。位置是「设置 → 自动操作 → 自动操作电脑」（Settings → Automation → Computer automation）。若宿主无法生成链接，说明原因。由用户本人操作开关，并按 macOS 页面提示授予辅助功能和屏幕录制权限。',
       '【开启之后】Codex 任务的工具桥会自动刷新;Claude Code 任务的 MCP 列表在任务启动时固定,开启后让用户再发一条消息或新建任务,然后用 cindy_computer 的 list_tools 确认它已出现,再继续。',
       '【能做什么】list_windows / get_window_state 读窗口与无障碍树和截图,click / set_value / type_text / press_key / hotkey / scroll 操作目标窗口。Electron 与网页里的文本用 set_value;iOS 模拟器窗口不接受合成输入,用 xcrun simctl 或 AXe;有人正在用电脑时前台输入会被拒(USER_INPUT_ACTIVE),此时先改走后台(后台点击、菜单、set_value、文件或命令行),都不行才等待或询问;锁屏类快捷键被拒(HOTKEY_BLOCKED)。',
+      CROSS_DEVICE_DEV_TEST_GUIDE,
     ].join(' '),
   },
   {
@@ -80,8 +84,9 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【原则】用户本人能做的操作(含跨电脑)，Agent 也应有对应工具；是否执行由权限档与自动审核决定。数据保存在各自的电脑上：下结论「没有 / 没人在跟」之前，先确认查的是不是只有本机。',
       '【任务】cindy_helper history 类：list_tasks(收件箱待处理/进行中/需关注/稍后处理视图及实时状态，支持 teammate_id 与 device=local|all|<deviceId>)、list_sessions / search_chat_history(device=local|all|<deviceId>)、get_chat_history(deviceId::sessionId)、get_task_digest(一件任务的 ≤2KB 摘要：状态、当前动作摘要、已持续分钟、最后的要求与回答、待答问题、错误、模型路线、runtime_generation、PR、排队数；deviceId::sessionId 只读)、list_dispatched_tasks(本任务用 send_to_session 新建的本机任务一览：阶段、闲置分钟、PR、最近一行；查看派出任务先用它，不逐个读摘要)、list_session_queue(返回队列明细并附带当前运行态，deviceId::sessionId)、list_history_devices 可跨电脑；list_workdirs 仅本机。handoff 类 send_to_session：发给既有任务可跨电脑(deviceId::sessionId)，支持的宿主也可用完整复制任务链接发给当前账号已加入的共享任务；给已有任务发消息前拿不准它在做什么或有没有排队时先查 get_task_digest（queued_count > 0 再看 list_session_queue），支持 delivery="queue"（默认排队，适合独立后续，入队回执可读时附带 queue_position / queued_count / other_queued_messages）或 delivery="steer"（纠偏/紧急补充时优先同轮插话，空闲自动启动、不支持或边界忙时安全回退排队）；新建任务用 device 选择任务电脑；支持 silent=true 静默投递（不弹窗/不亮未读绿点/不进收件箱待处理）。control 类 complete_sessions（收件箱完成：普通任务归档，置顶/自动化任务记已处理不归档）、open_session（在桌面主窗口切到目标本机或跨电脑任务，仅桌面端）、archive_sessions / unarchive_sessions / pin_sessions / unpin_sessions / snooze_sessions / delete_session / fork_session / rewind_session 以及排队消息控制、严格插话（steer_session）、优雅停止（stop_session_turn）、运行控制（control_session）、运行探针与设置（get_session_runtime / set_session_runtime，含权限档与退出智能路由）、任务上下文窗口（get_session_context_window / set_session_context_window）均支持跨电脑(deviceId::sessionId)；改名、移动、标签、当前轮次静默/恢复提醒（silence_current_turn / notify_current_turn）与项目移除仅本机；list_projects(device) 与 create/get/update_project_info 支持跨电脑。usage 类 get_subscription_usage / get_provider_usage_history / get_provider_group 均支持 device 指定同账号已授权电脑。',
       '【定时任务】cindy_scheduler：schedule_list / get / list_runs(device=local|all|<deviceId>，list 可用 query 做文本筛选)与 schedule_update / pause / resume / delete / run_now / schedule_create(device=<deviceId>)可跨电脑；schedule_set_pre_run_hook、当前运行的通知设置仅本机；本机定时任务可用 agentDeviceId 让每次新建的任务在其它电脑或分享来的供应商上运行（schedule_list_models 查位置与模型）。',
-      '【伙伴】cindy_helper bots 类：普通任务也可用 list_agents 可跨电脑发现伙伴，返回伙伴主对话的 session_id(另一台电脑上为 deviceId::sessionId)，发消息用 send_to_session；get_teammate_home / move_teammate_home 查看与更换任一伙伴的主力电脑(跨电脑，更换按权限档)；资料、能力仅本机。list_teammate_projects / set_teammate_project 读取与修改自身关联项目，资料按需读取，关联不授予任务责任或执行权限。',
+      '【伙伴】cindy_helper bots 类：普通本机任务与伙伴任务均可用 list_agents（跨电脑发现伙伴，返回主对话 session_id，发消息用 send_to_session）、create_teammate（创建伙伴）、delete_teammate（永久删除本机或云端离线伙伴，须核对 confirm_name 且禁止删自身，可选 keep_local_project）、control_teammate（暂停/恢复/重启/重试邀请/云同步开关/项目仓库）、get_teammate_home / move_teammate_home（查看与更换主力电脑）、teammate_workspace_migration（本机工作区迁移）、manage_teammate_profile（读写任意本机伙伴资料/人设/模型/记忆开关/保密输入/壁纸）、manage_teammate_capabilities（读写能力/个人技能含启停与删改/关联项目）、manage_teammate_memory（查改删伙伴记忆）、manage_teammate_voice（查改伙伴音色）与 manage_teammate_channels（查改非凭证消息平台渠道绑定）；所有写删与高风险操作固定逐次确认。伙伴在自身任务中仍可沿用自省工具（get_teammate_state / update_teammate_profile / list_teammate_projects / set_teammate_project 等）。',
       `【群聊消息】cindy_helper groups 类用于已加入的多人群聊。${GROUP_MESSAGE_GUIDE} 群内向当前群发言可省略 group_id。查老对话或历史任务请用 history 类。`,
+      CROSS_DEVICE_DEV_TEST_GUIDE,
       '【跨电脑的前提】对方电脑在线、同一账号、已开启远程控制。离线、未开启、版本不支持或超时会按电脑写明原因，结果里的 partial=true 表示有电脑没查到。主力电脑在别处的伙伴是例外：它和用户的对话存在云端，那台电脑离线时 search_chat_history 也能查到（cloud_hits，关键词子串匹配）。',
       '【跨电脑】send_to_session 不传 target_session_id 时新建普通任务，device 选择任务和文件所在电脑；list_projects(device) 查该电脑项目，list_available_models(device, provider_device_id) 查模型；provider_device_id 仅选择模型供应商位置。list_agents 可由普通任务发现已有伙伴，使用其 session_id 发消息。定时任务仍用 schedule_create(device=)。',
     ].join(' '),
@@ -331,10 +336,17 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     ].join(' '),
   },
   {
+    key: 'file-delivery',
+    title: '在对话里交付文件',
+    oneLiner: '用 deliver_files 交付 PDF、文档、压缩包等原件，手机和电脑都能打开文件卡片。',
+    detail: '传 files 数组，每项提供 path 和可选的 title。一次 1–20 份，每份最多 100 MiB。用任务相对路径或绝对路径。用户可预览支持的格式、保存或分享；回复中简述内容即可。只是给用户看的图片用 media 的 import_image 放进正文，用户要保存原图时才用这里。外部 IM 发送仍使用对应渠道的工具。',
+  },
+  {
     key: 'ai-art',
     title: 'AI 绘画 / 视频生成(media 工具)',
     oneLiner: 'agent 通过 Cindy Core 的 media 工具调用 Cindy AI 或用户自带连接做文生图、改图、文生视频、图生视频,也用它交付已有图片。',
     detail: [
+      'Cindy 对话内交付已有文件用 deliver_files，可一次交付多个 PDF、文档或压缩包，桌面和手机均可访问。',
       '旧 lizi_art 的 image_generate / video_generate 等工具已不再提供。统一走 Cindy Core 的 media 工具:list_models 查当前连接已声明的生图 / 视频模型(能力 image.generate / image.edit / video.generate / video.image_to_video),prepare → request 发起生成,异步任务按 recommended_poll_after_ms 调 poll。自带模型不要求开启 Cindy AI；空清单时先核对供应商停用状态及实际 runtime 的媒体声明，缺 Guide 时通过 manage_media_guide 补齐。',
       '不要猜模型名或实际连接；prepare 固定 Guide 快照。原调用已付费但 Guide 解析不适配时，补好 Guide，重新 prepare 并传 source_invocation_id 复用原回执，随后直接 request/poll；所有配置、调用和文件交接仍走当前任务权限，不得自动重新生成。',
       '结果是 cindy-media:// / xdt-image:// / xdt-video:// 受管地址,在回复里直接嵌入展示一次即可,手机端也能看;把已有截图或本地图片发给用户用 import_image。生成结果不自动附图给模型,是否查看图片或视频由 Agent 按任务需要决定。需要查看、抽帧或分析媒体时可主动用 resolve_local_path 按当前权限取得 Host 本机路径,再自行选择已有工具;无需用户先问存储位置,也不要把 Host 路径当作 SSH 工作区路径。',
@@ -358,6 +370,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '入口:设置 →「远程连接」。同一 Cindy 账号登录的设备自动出现,无需手动配对;每台设备卡上按方向分两行:「我可以:控制它」与「它可以:控制本机」,两项各自独立开关,本机另有允许被控制的总开关。手机 App 只做控制端,任务与数据都在被控电脑上。',
       '控制端可查看与推进被控电脑上的任务(发消息、审批、切模型等),账号密钥与全局设置等不开放给控制端。主列表标题「全部任务 ▾」可切换只看本机或某台远程电脑。',
       'SSH 远端主机:在同一页添加主机(也读取 ~/.ssh/config),可在远端安装 Claude Code / Codex / Pi(未安装时首条消息自动安装)并新建远端任务,agent 进程与文件都在远端。',
+      CROSS_DEVICE_DEV_TEST_GUIDE,
       'agent 侧跨电脑能力(查任务、给另一台电脑的任务发消息、管定时任务等)见 self-management。',
     ].join(' '),
   },

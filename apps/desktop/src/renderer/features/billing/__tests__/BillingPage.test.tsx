@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 
+import type { ProviderView } from '@cindy/model-providers';
+import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
+import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInstance } from 'i18next';
@@ -182,6 +185,40 @@ async function selectSubscriptionManagementAction(action: string) {
 }
 
 describe('BillingPage remote catalog rendering', () => {
+
+  it('renders MiniMax in a separate third-party quota section without invoking checkout', async () => {
+    const token = beginProvidersRefresh();
+    commitProvidersSnapshot(token, {
+      dataOwnerId: getDataOwnerGeneration().dataOwnerId,
+      ownerGeneration: 1,
+      providerOrder: ['mini-test', 'mini-other', 'mini-metered'],
+      providers: [['mini-test', 'MiniMax Work'], ['mini-other', 'MiniMax Personal'], ['mini-metered', 'MiniMax Metered']].map(([id, name]) => ({
+        id, name, source: 'user', connected: true, auth: { method: 'apiKey' },
+        routing: { codex: { upstream: 'https://api.minimax.io/v1', authStrategy: 'api-key-header' } },
+      } as ProviderView)),
+    });
+    const fetchProviderAccountUsage = vi.fn(async ({ providerId }: { providerId: string }) => providerId === 'mini-metered'
+      ? { status: 'unsupported' }
+      : { status: 'ready', stale: false, snapshot: { kind: 'minimax-plan-quota', fetchedAt: Date.now(),
+          windows: [{ id: 'weekly', remainingPercent: providerId === 'mini-test' ? 46 : 73, resetsAt: null, durationMs: null }] },
+        });
+    Object.defineProperty(window.electronAPI, 'maker', { value: { fetchProviderAccountUsage }, configurable: true });
+    try {
+      render(<BillingPage />);
+      const quota = (await screen.findByText('providerAccountUsage.minimax.thirdPartyTitle')).closest('section')!;
+      const work = (await within(quota).findByText('MiniMax Work')).closest('[data-slot=provider-account-usage]') as HTMLElement;
+      const personal = (await within(quota).findByText('MiniMax Personal')).closest('[data-slot=provider-account-usage]') as HTMLElement;
+      expect(await within(work).findByText('46%')).toBeTruthy();
+      expect(await within(personal).findByText('73%')).toBeTruthy();
+      expect(within(quota).queryByText('MiniMax Metered')).toBeNull();
+      expect(within(quota).queryByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeNull();
+      const balance = (await screen.findByText('billing.balance.title')).closest('section')!;
+      expect(within(balance).queryByText('46%')).toBeNull();
+      expect(checkout.startTopup).not.toHaveBeenCalled();
+      expect(checkout.startSubscription).not.toHaveBeenCalled();
+    } finally { invalidateProvidersSnapshot(); }
+  });
+
   beforeEach(() => {
     Object.assign(checkout.state, {
       open: false,
@@ -1673,6 +1710,25 @@ describe('BillingPage remote catalog rendering', () => {
       'disabled',
       false,
     );
+  });
+
+  it.each([
+    [undefined, '10', /¥10[.]00$/],
+    ['0.000000000', '0', /^[^-]*¥0[.]00$/],
+    ['0', '15', /^[^-]*¥15[.]00$/],
+    ['5', '20', /^[^-]*¥20[.]00$/],
+    ['25', '20', /^[^-]*¥20[.]00$/],
+    ['5', '0.000000000', /^-.*¥5[.]00$/],
+    ['5', '0', /^-.*¥5[.]00$/],
+    ['0.000000001', '0', /^-\(<.*¥0[.]01\)$/],
+  ] as const)('shows debt %s only when available balance %s is zero', async (debtCredits, available, amount) => {
+    vi.mocked(window.electronAPI.billing.getBalance).mockResolvedValue({
+      available, promotionalCredits: available, purchasedCredits: '0', planCredits: '0',
+      debtCredits, scale: 9, observedAt: '2026-07-23T12:00:00.000Z',
+    });
+    render(<BillingPage />);
+    const section = screen.getByText('billing.balance.title').closest('section')!;
+    expect(await within(section).findByText(amount)).toBeTruthy();
   });
 
   it('深链 ?intent=topup 直接打开充值弹窗，并把参数摘掉防返回/刷新重复弹', async () => {

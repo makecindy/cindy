@@ -16,6 +16,7 @@ import { useNavigate } from 'react-router-dom';
 
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { Button } from '@/components/ui/button';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   SETTINGS_DIVIDER,
@@ -55,8 +56,8 @@ import {
   removeBotImConnection,
   useBotImConnections,
 } from './botImConnectionClient';
+import { BotChannelAddDialog } from './BotChannelAddDialog';
 import {
-  BotIMessageFormDialog,
   BotImConnectionDialog,
   ChannelStatusValue,
   ConnectionLanes,
@@ -228,7 +229,7 @@ function officialStatusFromHook(
 }
 
 function officialProviderDetails(
-  provider: 'telegram' | 'feishu' | 'discord' | 'x',
+  provider: 'telegram' | 'feishu' | 'discord' | 'wecom' | 'dingtalk' | 'x',
   view: Partial<ProviderHookView>,
 ): HandedOverDetails {
   const bindings = Array.isArray(view.bindings) ? view.bindings : [];
@@ -311,7 +312,7 @@ function useHandedOverSettingsApps(botId: string, enabled: boolean) {
         if (hookView?.companionBotId === botId) {
           officialDetails.slack = officialSlackDetails(hookView);
         }
-        for (const provider of ['telegram', 'feishu', 'discord', 'x'] as const) {
+        for (const provider of ['telegram', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const) {
           const view = hookView?.[provider] as Partial<ProviderHookView> | undefined;
           if (view?.companionBotId === botId) {
             officialDetails[provider] = officialProviderDetails(provider, view);
@@ -497,7 +498,10 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const { im, wechat, x: remoteX } = target.channels;
   const pluginBindingSupported = isLocal && botImPluginBindingSupported(im);
   const installedPlugins = useInstalledGhosts(pluginBindingSupported);
-  const { payload, loading, apply } = useBotImConnections(im, target, installedPlugins);
+  const { payload, loading, failed: imFailed, retry: retryIm, apply } = useBotImConnections(im, target, installedPlugins);
+  const [xFailed, setXFailed] = useState(false);
+  const [wechatFailed, setWechatFailed] = useState(false);
+  const [sharedAttempt, setSharedAttempt] = useState(0);
   const { confirm } = useConfirmDialog();
   const handover = useHandedOverSettingsApps(bot.id, isLocal);
   const [wechatExpanded, setWechatExpanded] = useState(false);
@@ -603,9 +607,11 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
   const initialLoading = (loading && !payload) || !handover.ready;
   const hasBuiltInLocalPlatforms = handover.apps.length > 0 || mine.length > 0;
   const hasLocalPlatforms = hasBuiltInLocalPlatforms || pluginConnections.length > 0;
-  const canAddIMessage = isLocal && target.channels.canEnterCredentials && typeof im?.add === 'function';
-  const canAddLocal = canAddIMessage || candidates.length > 0;
+  const canAddBuiltIn = isLocal && target.channels.canEnterCredentials && typeof im?.add === 'function';
+  const canAddLocal = canAddBuiltIn || candidates.length > 0;
   const hasRemoteExtra = Boolean(remoteX || wechat);
+  const sharedShown = Boolean((remoteX && !xFailed) || (wechat && !wechatFailed));
+  const readFailed = imFailed || Boolean(remoteX && xFailed) || Boolean(wechat && wechatFailed);
 
   return (
     <SettingsDrawerScope>
@@ -777,20 +783,32 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
               </>
             ) : (
               <>
+                {readFailed ? (
+                  <ErrorNotice
+                    role="alert"
+                    message={t('bots.remoteSettings.loadFailed')}
+                    actions={
+                      <Button variant="secondary" size="sm" onClick={() => { retryIm(); setSharedAttempt((value) => value + 1); }}>
+                        {t('bots.retry')}
+                      </Button>
+                    }
+                  />
+                ) : null}
                 {mine.length > 0 ? <SettingsCard>{renderLegacyRows()}</SettingsCard> : null}
                 {hasRemoteExtra ? (
-                  <SettingsSection title={mine.length > 0 ? t('bots.channels.remoteShared.title', { device: target.deviceName ?? '' }) : undefined}>
+                  <SettingsSection title={mine.length > 0 && sharedShown ? t('bots.channels.remoteShared.title', { device: target.deviceName ?? '' }) : undefined}>
                     <div className="flex flex-col gap-3">
-                      {remoteX ? <RemoteOfficialXCard bot={bot} api={remoteX} deviceName={target.deviceName ?? ''} /> : null}
+                      {remoteX ? <RemoteOfficialXCard key={`x-${sharedAttempt}`} bot={bot} api={remoteX} deviceName={target.deviceName ?? ''} onReadFailed={setXFailed} /> : null}
                       {wechat ? (
-                        <WechatBotSection companion={{ id: bot.id, name: bot.name }} expanded={wechatExpanded}
+                        <WechatBotSection key={`wechat-${sharedAttempt}`} companion={{ id: bot.id, name: bot.name }} expanded={wechatExpanded}
+                          onReadFailed={setWechatFailed}
                           host={{ name: target.deviceName ?? '', api: wechat }}
                           onToggle={() => setWechatExpanded((expanded) => !expanded)} />
                       ) : null}
                     </div>
                   </SettingsSection>
                 ) : null}
-                {mine.length === 0 && !hasRemoteExtra ? (
+                {mine.length === 0 && !hasRemoteExtra && !imFailed ? (
                   <SettingsCard>
                     <SettingsRow
                       title={t('bots.channels.emptyTitle')}
@@ -819,11 +837,11 @@ export function BotChannelsPage({ bot }: { bot: BotProfile }) {
           />
         ) : null}
         {addingLocal ? (
-          <BotIMessageFormDialog
-            botId={bot.id}
-            botName={bot.name}
+          <BotChannelAddDialog
+            key={bot.id}
+            bot={bot}
             api={im}
-            canAddIMessage={canAddIMessage}
+            canAddBuiltIn={canAddBuiltIn}
             candidates={candidates}
             onChoosePlugin={(id, name) => {
               setAddingLocal(false);

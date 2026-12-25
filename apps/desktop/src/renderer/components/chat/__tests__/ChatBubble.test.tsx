@@ -8,11 +8,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { Tooltip } from '@/components/ui/tooltip';
+import i18n from '@/i18n';
 import type { QueuedMessage } from '@/lib/makerChatStore';
 import { LOCAL_FILE_ORIGIN, resolveSessionFileOrigin } from '@/lib/sessionFileOrigin';
 import { ChatBubble } from '../ChatBubble';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { PendingQueueBubble } from '../PendingQueueBubble';
+import { appendPendingQueueItems } from '../pendingQueueItems';
 import { UserMessage } from '../UserMessage';
 
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
@@ -107,16 +109,15 @@ describe('ChatBubble and UserMessage own-bubble scoping', () => {
     pluginMessage.unmount();
   });
 
-  it('forwards entry.sharedTaskAuthor in PendingQueueBubble so host does not tint guest queued input', () => {
-    const sharedPeer = sharedTaskHostPeer('host-device-1', 'task-share-1');
-    const queuedGuestEntry = {
+  function queuedGuestInput(text = 'Guest queued input') {
+    return {
       clientId: 'q-1',
-      text: 'Guest queued input',
+      text,
       createOpts: { workingDir: '' },
       chatMessage: {
         clientId: 'q-1',
         role: 'user' as const,
-        content: 'Guest queued input',
+        content: text,
         createdAt: '2026-12-15T00:00:00Z',
       },
       sharedTaskAuthor: {
@@ -127,15 +128,17 @@ describe('ChatBubble and UserMessage own-bubble scoping', () => {
         displayName: 'Guest',
       },
     } as QueuedMessage;
+  }
 
-    const hostView = render(
+  function renderHostQueue(entry: QueuedMessage) {
+    return render(
       <MemoryRouter>
         <ConfirmDialogProvider>
           <Tooltip.Provider>
             <ChatSessionFileProvider value={{ sessionId: 'session-1', workingDir: '', origin: LOCAL_FILE_ORIGIN }}>
               <PendingQueueBubble
                 pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
-                entry={queuedGuestEntry}
+                entry={entry}
                 sessionId="session-1"
                 viewerAccountId="acct-host"
                 index={0}
@@ -153,6 +156,49 @@ describe('ChatBubble and UserMessage own-bubble scoping', () => {
         </ConfirmDialogProvider>
       </MemoryRouter>,
     );
+  }
+
+  it.each(['file', 'image'] as const)('shows a passive shared %s label after the guest preview was stripped', category => {
+    const entry = queuedGuestInput(category === 'image' ? '' : 'Read this');
+    const ext = category === 'image' ? '.png' : '.pdf';
+    const name = `sample${ext}`;
+    const path = 'xdt-attach-oss://private-storage-reference';
+    entry.files = [{ id: 'upload', name, path, url: path, ext, size: 10, category,
+      mimeType: category === 'image' ? 'image/png' : 'application/pdf' }];
+    const view = renderHostQueue(entry);
+    expect(view.getByText(name).closest('a,button,[role="button"]')).toBeNull();
+    expect(view.container.innerHTML).not.toContain(path);
+    expect(view.container.querySelector('img')).toBeNull();
+    if (entry.text) expect(view.getByText(entry.text)).toBeTruthy();
+    const history = { ...entry.chatMessage, files: [{ name, path: '/host/local' }] };
+    expect(appendPendingQueueItems([], [entry.chatMessage], [history])).toEqual([]);
+    view.unmount();
+  });
+
+  it('keeps ordinary queue previews and never displays a path supplied as a guest file name', () => {
+    const entry = queuedGuestInput();
+    const file = { id: 'file', name: 'sample.pdf', path: '/host/sample.pdf', ext: '.pdf', size: 1,
+      category: 'file' as const, mimeType: 'application/pdf' };
+    entry.files = [file];
+    entry.chatMessage.files = [file];
+    const preview = renderHostQueue(entry);
+    expect(preview.getByText(file.name).closest('button')).not.toBeNull();
+    preview.unmount();
+    delete entry.chatMessage.files;
+    const local = renderHostQueue({ ...entry, sharedTaskAuthor: undefined });
+    expect(local.queryByText(file.name)).toBeNull();
+    local.unmount();
+    const unsafe = renderHostQueue({ ...entry, files: [{ ...file, name: 'C:\\guest\\private.pdf' }] });
+    expect(unsafe.getByText(i18n.t('ccAgent.autoTitle.file')).closest('button')).toBeNull();
+    expect(unsafe.container.innerHTML).not.toContain('private.pdf');
+    expect(unsafe.container.innerHTML).not.toContain(file.path);
+    unsafe.unmount();
+  });
+
+  it('forwards entry.sharedTaskAuthor in PendingQueueBubble so host does not tint guest queued input', () => {
+    const sharedPeer = sharedTaskHostPeer('host-device-1', 'task-share-1');
+    const queuedGuestEntry = queuedGuestInput();
+    const hostView = renderHostQueue(queuedGuestEntry);
     expect(hostView.container.querySelector('.chat-own-bubble')).toBeNull();
     hostView.unmount();
 

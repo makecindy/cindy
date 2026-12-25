@@ -51,11 +51,12 @@ export interface ProviderModelsFetchResult {
 
 type OAuth = ReturnType<typeof createGenericOAuthService>;
 
-export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryUrl, readGenericOAuthAccessToken }: {
+export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryUrl, readGenericOAuthAccessToken, getGenericOAuthLoginGeneration }: {
   outboundFetch: typeof fetch;
   deriveModelsDiscoveryUrl: OAuth['deriveModelsDiscoveryUrl'];
   readGenericOAuthAccessToken: OAuth['readGenericOAuthAccessToken'];
-}) {
+  getGenericOAuthLoginGeneration: OAuth['getGenericOAuthLoginGeneration'];
+}, discoverOpenRouterImages = true) {
   const FETCH_TIMEOUT_MS = 10_000;
   const MAX_ERROR_BODY_BYTES = 16 * 1024;
   const INVALID_DISCOVERY_URL = 'model discovery requires HTTP(S) URLs without embedded credentials';
@@ -130,10 +131,12 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
     provider: Provider | undefined,
     agent: AgentKind,
     storageProviderId: string,
-    isCurrent: () => boolean,
+    isOwnerCurrent: () => boolean,
     fetchImpl: typeof fetch = outboundFetch,
     headers?: Record<string, string>,
   ): Promise<ProviderModelsFetchResult> {
+    const login = getGenericOAuthLoginGeneration(storageProviderId);
+    const isCurrent = () => isOwnerCurrent() && getGenericOAuthLoginGeneration(storageProviderId) === login;
     const oauth = provider?.auth.oauth;
     const route = provider?.routing[agent];
     if (provider?.source !== 'user' || provider.auth.method !== 'oauth' || !oauth || !route || route.disabled || !isCurrent()) {
@@ -156,6 +159,7 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       authMethod: 'oauth',
       apiKey: token,
       headers,
+      isCurrent,
       redirect: 'error',
     }, async (url, init) => {
       if (!isCurrent()) throw new Error('Provider model refresh is no longer current');
@@ -410,7 +414,7 @@ export function createProviderModelFetch({ outboundFetch, deriveModelsDiscoveryU
       const page = await fetchImpl(nextUrl, { ...init, redirect: 'error', signal: AbortSignal.timeout(Math.max(1, Math.min(FETCH_TIMEOUT_MS, pageDeadline - Date.now()))) });
       if (!page.ok) { await page.body?.cancel(); throw new Error('catalog page failed'); }
       return parsePage(JSON.parse(await readLimitedBody(page, spec.responseByteLimit ?? 8 * 1024 * 1024)));
-    });
+    }, discoverOpenRouterImages);
     const emptyCatalogAllowed = url === 'https://ollama.com/v1/models'
       || url === 'https://inference.hinoki.security/v1/models';
     const catalogError = emptyCatalogAllowed && json !== null && typeof json === 'object'

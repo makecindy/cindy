@@ -1,7 +1,7 @@
 import { actualSourceIdForModel, effectiveSourceIdForModel, findCatalogModel, displayNameOfStoredModelId, unifiedModelKeyId, type ProviderView, type ListedSourceRef } from '@cindy/model-providers';
 import { dbToMakerAgentKind, isPluginEngineKind, normalizeDbEngineKind } from '../../../shared/agentKindConversion';
-import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
-import { pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
+import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
+import { isPluginEngineModelDisabled, PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId, type PluginEngineView } from '../../../shared/pluginEngines';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { isPersistentScheduleExecutionBlocker, isScheduleFailureSupersededBySession } from '@cindy/maker-shared/schedule-model';
@@ -21,7 +21,8 @@ type TaskProviderName = Pick<ProviderView, 'id' | 'name' | 'subscriptionPoolAlia
 type PluginEngineIdentity = Partial<Pick<PluginEngineView, 'name' | 'iconDataUrl'>>;
 
 export interface ProviderTaskNextTurn {
-  kind: 'pendingSwitch' | 'pendingRoute';
+  kind: 'pendingSwitch' | 'pendingRoute' | 'disabledSource';
+  disabledReason?: 'source' | 'model';
   modelName?: string;
   source?: TaskProviderName | string;
   engineName?: string;
@@ -84,9 +85,10 @@ export function providerTaskKey(deviceId: string | null, providerId: string): st
 export interface ProviderTaskRouteIndex {
   selfDeviceId: string | null;
   local: readonly ProviderView[];
-  remote: ReadonlyMap<string, { providers: readonly ProviderView[] }>;
+  remote: ReadonlyMap<string, { providers: readonly ProviderView[]; retained?: boolean }>;
   shares: readonly { shareId: string; providerId: string; providerLabel?: string }[];
-  engines: readonly { deviceId: string | null; engine: Pick<PluginEngineView, 'providerId' | 'models'> & PluginEngineIdentity }[];
+  engines: readonly { deviceId: string | null; engine: Pick<PluginEngineView, 'providerId' | 'models'> & PluginEngineIdentity
+    & Partial<Pick<PluginEngineView, 'suspended' | 'disabledModels' | 'defaultModelAllowed'>> }[];
   sourceLabels?: ReadonlyMap<string, string>;
   deviceNames?: ReadonlyMap<string, string>;
   engineIdentities?: ProviderTaskRouteIndex['engines'];
@@ -372,7 +374,25 @@ export function resolveProviderTaskNextTurn(
       return modelName ? { kind: 'pendingRoute', modelName, routing } : undefined;
     }
   }
-  return target ? taskRouteChanges(index, currentTarget, target, !!alignmentTarget) : undefined;
+  if (target) return taskRouteChanges(index, currentTarget, target, !!alignmentTarget);
+  const providerId = current.providerId?.trim();
+  if (!providerId || !currentTaskRouteSelection(session) || isProviderShareAgentDeviceId(currentDeviceId)) return undefined;
+  const remote = currentDeviceId ? index.remote.get(currentDeviceId) : undefined;
+  if (currentDeviceId && (!remote || remote.retained)) return undefined;
+  const catalog = remote?.providers ?? index.local;
+  const hostProviderId = pluginEngineHostProviderIdFromProviderId(providerId);
+  const provider = catalog.find(view => view.id === (hostProviderId ?? providerId));
+  const isPlugin = isPluginEngineKind(current.agentKind);
+  const engine = isPlugin ? taskEngine(index, providerId, currentDeviceId) : undefined;
+  if (provider?.suspended === true || provider?.removed === true || engine?.suspended === true) {
+    return { kind: 'disabledSource', disabledReason: 'source' };
+  }
+  const disabledModel = isPlugin
+    ? (current.model === PLUGIN_ENGINE_DEFAULT_MODEL && engine?.defaultModelAllowed === false)
+      || isPluginEngineModelDisabled(current.model, engine?.disabledModels?.map(model => model.id))
+    : findCatalogModel(provider, current.model, dbToMakerAgentKind(current.agentKind), { exact: true })?.disabled === true;
+  if (disabledModel) return { kind: 'disabledSource', disabledReason: 'model' };
+  return undefined;
 }
 
 export function rankProviderTasks(
@@ -398,7 +418,7 @@ export function rankProviderTasks(
       && !failure.preRunBlocked
       && !/^pre-run hook\b/i.test(failure.errorMsg?.trim() ?? '')
       && !isPersistentScheduleExecutionBlocker(failure.errorMsg);
-    const scheduleError = (!!failure || schedule?.hasUnreadFailedRun === true)
+    const scheduleError = schedule?.hasUnreadFailedRun === true
       && !restartedAfterScheduleFailure
       && !isScheduleFailureSupersededBySession(failure, { ...session, hasErrorTail: currentError });
     const ownAttention = attention.get(session.id);
@@ -412,9 +432,11 @@ export function rankProviderTasks(
       interruption: session, liveActivity,
       pendingIssueConfirm: local?.pendingIssueConfirm,
       attentionKind,
-      isUrgentFromContext: currentError || scheduleError || local?.worktreeStatus === 'failed',
+      isUrgentFromContext: scheduleError || local?.worktreeStatus === 'failed',
       isRunning: running || local?.worktreeStatus === 'creating',
-      hasAttentionNotification: attentionKind !== undefined || schedule?.hasUnreadRun === true,
+      hasAttentionNotification: currentError
+        ? attentionKind === 'error'
+        : attentionKind !== undefined || schedule?.hasUnreadRun === true,
     });
     const kind = resolveSessionRowRightStatus(projected, false);
     const status: ProviderTaskStatus = kind === 'running' || kind === 'awaiting' || kind === 'error' ? kind : 'idle';

@@ -1,10 +1,20 @@
+import { CHAT_ATTACHMENT_IPC, IMAGE_CACHE_IPC } from './attachmentIngress.js';
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
+
+export const WALLPAPER_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+export const WALLPAPER_VIDEO_MAX_BYTES = 100 * 1024 * 1024;
+export const WALLPAPER_IMAGE_BASE64_LIMIT = 4 * Math.ceil(WALLPAPER_IMAGE_MAX_BYTES / 3);
+export const WALLPAPER_VIDEO_BASE64_LIMIT = 4 * Math.ceil(WALLPAPER_VIDEO_MAX_BYTES / 3);
+export const WALLPAPER_IMPORT_BODY_LIMIT = WALLPAPER_VIDEO_BASE64_LIMIT + WALLPAPER_IMAGE_BASE64_LIMIT + 65_536;
+export const WALLPAPER_UPLOAD_CHANNELS = ['appearance-settings:import-wallpaper', 'appearance-settings:select-theme', 'companion-wallpapers:import-wallpaper'] as const;
 
 const text = { type: 'string' } as const;
 const number = { type: 'number' } as const;
 const boolean = { type: 'boolean' } as const;
 const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object', properties }) as const;
 const urls = { type: 'array', items: text, maxItems: 1000 } as const;
+const hashes = { type: 'array', items: { ...text, maxLength: 64 }, maxItems: 10_000 } as const;
+const removal = object({ deleted: number, freedBytes: number, skipped: number });
 const windowScope = {
   contractVersion: 1, audience: ['local'], nativeOnly: true, sender: 'trusted-app-renderer', documentScope: 'connection',
 } as const;
@@ -14,6 +24,10 @@ const key = { ...text, nonBlank: true, maxLength: 256 } as const;
 const optionalNumber = { ...number, optional: true, nullable: true } as const;
 const optionalText = { ...text, optional: true } as const;
 const optionalResource = { type: 'json', optional: true } as const;
+const wallpaperMedia = object({ data: { ...text, nonBlank: true, maxLength: WALLPAPER_VIDEO_BASE64_LIMIT }, mimeType: { ...text, enum: ['image/webp', 'video/mp4'] } });
+const wallpaperImageMedia = object({ data: { ...text, nonBlank: true, maxLength: WALLPAPER_IMAGE_BASE64_LIMIT }, mimeType: { ...text, enum: ['image/webp'] } });
+const themeSelection = { ...object({ defaults: optionalResource, wallpaper: { ...wallpaperMedia, optional: true }, fallbackWallpaper: { ...wallpaperImageMedia, optional: true } }), nullable: true } as const;
+const resetFields = { type: 'array', maxItems: 32, items: { ...text, nonBlank: true, maxLength: 64 } } as const;
 const wallpaper = {
   wallpaperOverlay: { ...number, optional: true }, wallpaperVisibility: optionalNumber,
   desktopVisibility: optionalNumber, wallpaperBlur: optionalNumber,
@@ -34,10 +48,30 @@ const appearance = object({
 });
 
 export const WAVE4_MEDIA_IPC = [
+  { ...write, timeoutMs: 120_000, channel: 'appearance-settings:import-wallpaper', params: [wallpaperMedia], result: appearance },
   { ...write, channel: 'appearance-settings:remove-wallpaper', params: [], result: appearance },
+  { ...write, channel: 'appearance-settings:reset-fields', params: [resetFields], result: appearance },
+  { ...write, timeoutMs: 120_000, channel: 'appearance-settings:select-theme', params: [themeSelection], result: appearance },
+  ...CHAT_ATTACHMENT_IPC,
+  {
+    ...write, channel: 'cindy-media:chat-attachments-clear', awaitsAcceptedWork: 'write',
+    params: [], result: object({ cleared: boolean }),
+  },
   {
     ...windowScope, channel: 'cindy-media:report-draft-urls', access: 'write', ipcKind: 'event',
     params: [urls], result: { type: 'void' },
+  },
+  {
+    ...write, channel: 'cindy-media:storage-cleanup', awaitsAcceptedWork: 'write', timeoutMs: 120_000,
+    params: [object({
+      draftUrls: urls, scope: { ...text, enum: ['remote-media'], optional: true }, zeroRefHashes: hashes, evictCacheHashes: hashes,
+      deadDirNames: { type: 'array', items: { ...text, maxLength: 64 }, maxItems: 8 }, cleanTmpFiles: boolean,
+    })],
+    result: object({
+      protectionComplete: { ...boolean, optional: true }, zeroRef: removal, cacheEvicted: removal,
+      deadDirs: object({ removed: { type: 'array', items: text }, skipped: { type: 'array', items: text }, freedBytes: number }),
+      tmpFilesRemoved: number, tmpFilesSkipped: number, freedBytes: number,
+    }),
   },
   {
     ...windowScope, channel: 'cindy-media:storage-scan', access: 'read',
@@ -56,7 +90,9 @@ export const WAVE4_MEDIA_IPC = [
     }),
   },
   { ...write, channel: 'companion-wallpapers:delete-entry', params: [key], result: { type: 'void' } },
+  { ...write, timeoutMs: 120_000, channel: 'companion-wallpapers:import-wallpaper', params: [key, wallpaperMedia], result: entries },
   { ...write, channel: 'companion-wallpapers:remove-wallpaper', params: [key], result: entries },
   { ...write, channel: 'companion-wallpapers:reset', params: [key], result: entries },
   { ...write, channel: 'companion-wallpapers:set-patch', params: [key, patch], result: entries },
+  ...IMAGE_CACHE_IPC,
 ] as const satisfies readonly HostIpcEntry[];

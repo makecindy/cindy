@@ -23,6 +23,11 @@ function taskListConversationKind(href: Href): 'session' | 'group' | 'cloud' | '
   }
 }
 
+export function isPaneDetailRoute(segments: string[]) {
+  if (segments[0] === 'sessions') return segments[1] === '[sessionId]' || segments[1] === 'new';
+  return segments[0] === 'companions' && segments[1] === 'groups' && segments[2] === '[groupId]';
+}
+
 export function isTaskListConversation(href: Href): boolean {
   return taskListConversationKind(href) !== null;
 }
@@ -36,9 +41,14 @@ export function taskListScreenAnimation(params: unknown, preparing = false): 'no
   return preparing || taskListEntryParams(params).taskListEntry === 'sidebar' ? 'none' : 'default';
 }
 
-export function inheritTaskListEntry(destination: Href, sourceParams: unknown): Href {
+export function inheritSessionEntry(destination: Href, sourceParams: { sessionEntry?: unknown; taskListEntry?: unknown }): Href {
   if (typeof destination !== 'object') return destination;
-  return { ...destination, params: { ...destination.params, ...taskListEntryParams(sourceParams) } } as Href;
+  const { sessionEntry } = sourceParams;
+  return { ...destination, params: {
+    ...destination.params,
+    ...taskListEntryParams(sourceParams),
+    ...(sessionEntry === 'drillDown' || sessionEntry === 'taskList' ? { sessionEntry } : {}),
+  } } as Href;
 }
 
 export function drawerConversationTarget(href: Href): SessionDrawerRouteTarget | null {

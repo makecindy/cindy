@@ -622,6 +622,56 @@ describe('plugin data, tables and call actions', () => {
   const parse = (...ops: Record<string, unknown>[]) =>
     new RichAnswerStream().update(ops.map((op, i) => line(i + 1, op)).join(''), true);
 
+  it.each(['状态', 'status'])('preserves Chinese table fields alongside %s in column order and text', async (status) => {
+    const { richAnswerText, richTableColumns, richTableRows } = await import('../richAnswer');
+    const rows = [{ [status]: '完成', 项目: '校对' }];
+    const source = line(1, { version: 1, op: 'create', id: 'work', kind: 'table', props: {
+      label: '清单', columns: [{ key: '项目', label: '事项' }, { key: status, label: '进度' }], rows,
+    } });
+    const doc = new RichAnswerStream().update(source, true);
+    const table = doc.nodes.get('work')!;
+    expect(richTableColumns(table).map(column => column.key)).toEqual(['项目', status]);
+    expect(richTableRows(table, richResolvedValues(doc))).toEqual(rows);
+    expect(richAnswerText('```cindy-ui\n' + source + '```')).toBe('清单\n\n| 事项 | 进度 |\n| --- | --- |\n| 校对 | 完成 |');
+  });
+
+  it('computes Chinese fields from edited rows without treating them as node IDs', async () => {
+    const { richTableRows } = await import('../richAnswer');
+    const doc = parse(
+      { op: 'create', id: 'items', kind: 'table', props: { bind: 'rows', columns: [
+        { key: '数量', input: 'number' },
+        { key: '总价', value: { op: 'mul', args: [{ ref: 'row.数量' }, 5] } },
+      ] } },
+      { op: 'create', id: '数量', kind: 'text' },
+    );
+    expect(doc.rejectedLines).toMatchObject([{ field: 'id' }]);
+    const table = doc.nodes.get('items')!;
+    expect(richTableRows(table, richResolvedValues(doc))).toEqual([]);
+    const edited = richResolvedValues(doc, { rows: [{ 数量: 3 }, {}] });
+    expect(richTableRows(table, edited)).toEqual([{ 数量: 3, 总价: 15 }, {}]);
+  });
+
+  it('keeps table keys bounded and excludes unsafe names and paths even for computed fields', async () => {
+    const { richTableColumns, richTableRows } = await import('../richAnswer');
+    const longest = '列'.repeat(80);
+    const keys = ['__proto__', 'prototype', 'constructor', '', '行.列', longest + '列', longest, '项目_id-1'];
+    const columns = keys.map(key => ({ key, value: 1 }));
+    const doc = parse({ op: 'create', id: 't', kind: 'table', props: { columns, rows: [{}] } });
+    const table = doc.nodes.get('t')!;
+    expect(richTableColumns(table).map(column => column.key)).toEqual([longest, '项目_id-1']);
+    expect(richTableRows(table, {})).toEqual([{ [longest]: 1, '项目_id-1': 1 }]);
+  });
+
+  it('exports only own cells and link targets from dynamic rows', async () => {
+    const { richTableMarkdown } = await import('../richAnswer');
+    const doc = parse({ op: 'create', id: 't', kind: 'table', props: {
+      columns: [{ key: '项目', link: 'url' }], rows: { ref: 'items' },
+    } });
+    const inherited = { 项目: '隐藏', url: 'https://example.com' };
+    const items = [Object.create(inherited), Object.assign(Object.create(inherited), { 项目: '校对' })];
+    expect(richTableMarkdown(doc.nodes.get('t')!, { items })).toBe('| 项目 |\n| --- |\n|  |\n| 校对 |');
+  });
+
   it('totals an editable table through calculated columns and ignores a blank new row', async () => {
     const { richTableRows } = await import('../richAnswer');
     const doc = parse(
@@ -928,6 +978,10 @@ describe('limits and layout found in review', () => {
 describe('rich answer delivery guide', () => {
   it('keeps literal send buttons in the resident basic prompt and syntax first in the full guide', async () => {
     const { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } = await import('../richAnswerGuide');
+    for (const [prompt, budget] of [[ANSWER_DELIVERY_PROMPT, 3353], [PI_ANSWER_DELIVERY_PROMPT, 3453], [RICH_ANSWER_GUIDE, 15449]] as const) {
+      expect(new TextEncoder().encode(prompt).byteLength).toBeLessThan(budget);
+      expect(prompt).toContain('last [客户端说明]');
+    }
     for (const prompt of [ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT]) {
       expect(prompt).toContain('button: {label,send}');
       expect(prompt).toContain('rich-answers');

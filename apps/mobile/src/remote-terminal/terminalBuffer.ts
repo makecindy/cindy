@@ -9,18 +9,18 @@ export type AnsiTone =
   | 'cyan';
 
 export interface TerminalSpan {
-  text: string;
-  tone: AnsiTone;
-  bold: boolean;
-  dim: boolean;
-  italic: boolean;
-  underline: boolean;
-  inverse: boolean;
+  readonly text: string;
+  readonly tone: AnsiTone;
+  readonly bold: boolean;
+  readonly dim: boolean;
+  readonly italic: boolean;
+  readonly underline: boolean;
+  readonly inverse: boolean;
 }
 
 export interface TerminalLine {
-  id: number;
-  spans: TerminalSpan[];
+  readonly id: number;
+  readonly spans: readonly TerminalSpan[];
 }
 
 export interface TerminalBufferSnapshot {
@@ -106,8 +106,10 @@ interface MutableLine {
   id: number;
   cells: Cell[];
   wrapped?: boolean;
-  snapshotSpans?: TerminalSpan[];
+  snapshotLine?: TerminalLine;
 }
+
+type MutableSpan = { -readonly [K in keyof TerminalSpan]: TerminalSpan[K] };
 
 function sameStyle(a: TextStyle, b: TextStyle): boolean {
   return (
@@ -120,8 +122,8 @@ function sameStyle(a: TextStyle, b: TextStyle): boolean {
   );
 }
 
-function projectLineSpans(line: MutableLine): TerminalSpan[] {
-  const spans: TerminalSpan[] = [];
+function projectLineSpans(line: MutableLine): MutableSpan[] {
+  const spans: MutableSpan[] = [];
   for (const cell of line.cells) {
     if (cell.continuation) continue;
     const last = spans[spans.length - 1];
@@ -140,6 +142,11 @@ function projectLineSpans(line: MutableLine): TerminalSpan[] {
     }
   }
   return spans;
+}
+
+function snapshotLineOf(line: MutableLine): TerminalLine {
+  const spans = projectLineSpans(line).map((span) => Object.freeze(span));
+  return Object.freeze({ id: line.id, spans: Object.freeze(spans) });
 }
 
 function ansiColorToTone(code: number): AnsiTone {
@@ -234,6 +241,7 @@ export class AnsiTerminalBuffer {
       let consumed = 0;
       let idx = 0;
       let paraCursorMapped = false;
+      let rowsEmitted = 0;
 
       while (idx < flatCells.length) {
         const cell = flatCells[idx]!;
@@ -242,6 +250,7 @@ export class AnsiTerminalBuffer {
         if (row.cells.length > 0 && row.cells.length + step > nextCols) {
           row.wrapped = true;
           newLines.push(row);
+          rowsEmitted += 1;
           row = { id: this.nextLineId++, cells: [], wrapped: false };
         }
         if (cursorOffset !== null && !paraCursorMapped && cursorOffset < consumed + step) {
@@ -257,6 +266,8 @@ export class AnsiTerminalBuffer {
       }
 
       newLines.push(row);
+      rowsEmitted += 1;
+      if (end === start && rowsEmitted === 1) row.snapshotLine = this.lines[start]!.snapshotLine;
       if (cursorOffset !== null && !paraCursorMapped) {
         const extra = Math.max(0, cursorOffset - consumed);
         mappedRow = newLines.length - 1;
@@ -408,12 +419,8 @@ export class AnsiTerminalBuffer {
   }
 
   snapshot(): TerminalBufferSnapshot {
-    const out: TerminalLine[] = this.lines.map((line) => {
-      const spans = line.snapshotSpans ??= projectLineSpans(line);
-      return { id: line.id, spans: spans.map((span) => ({ ...span })) };
-    });
     return {
-      lines: out,
+      lines: this.lines.map((line) => (line.snapshotLine ??= snapshotLineOf(line))),
       truncated: this.truncated,
       droppedLines: this.droppedLines,
     };
@@ -437,7 +444,7 @@ export class AnsiTerminalBuffer {
 
   private editCurrentLine(): MutableLine {
     const line = this.currentLine();
-    if (line.snapshotSpans) line.snapshotSpans = undefined;
+    if (line.snapshotLine) line.snapshotLine = undefined;
     return line;
   }
 
@@ -515,7 +522,7 @@ export class AnsiTerminalBuffer {
 
   private handleCsi(params: string, cmd: string): void {
     if (cmd === 'm') {
-      this.applySgr(params);
+      if (/^[\d;:]*$/.test(params)) this.applySgr(params);
       return;
     }
     if (cmd === 'J') {
@@ -739,7 +746,7 @@ export class AnsiTerminalBuffer {
       dropCount += 1;
     }
     if (dropCount > 0) {
-      line.snapshotSpans = undefined;
+      line.snapshotLine = undefined;
       line.cells.splice(0, dropCount);
       this.totalChars = Math.max(0, this.totalChars - removedChars);
       this.cursorCol = Math.max(0, this.cursorCol - dropCount);

@@ -11,6 +11,9 @@ export function projectToolResultPresentation(outer: Record<string, unknown>): R
   if (outer.ok !== true || result === null || typeof result !== 'object' || Array.isArray(result)) return outer;
   const inner = result as Record<string, unknown>;
   const projected: Record<string, unknown> = { ...inner, ...outer, ...(inner._xdt_render_image === false ? { _xdt_render_image: false } : {}) };
+  for (const key of ['xdt_delivered_files', 'xdt_saved_files']) {
+    if (!Object.hasOwn(outer, key)) delete projected[key];
+  }
   if (inner.xdt_media_inline === true) {
     if (!Object.hasOwn(outer, 'xdt_image_url')) delete projected.xdt_image_url;
     if (!Object.hasOwn(outer, 'xdt_video_url')) delete projected.xdt_video_url;
@@ -37,6 +40,29 @@ export interface ToolResultDiagnostics {
   completed?: number;
   total?: number;
 }
+
+export const COMPUTER_TOOL_ERROR_CODES = [
+  'INVALID_ARGS', 'UNKNOWN_TOOL', 'COMPUTER_DRIVER_ERROR', 'CUA_UNAVAILABLE',
+  'COMPUTER_DRIVER_INCOMPATIBLE', 'STALE_SNAPSHOT', 'SECURE_FIELD',
+  'PATH_NOT_ALLOWED', 'REQUEST_CANCELLED', 'ACTION_OUTCOME_UNKNOWN',
+  'POSTCONDITION_NOT_SATISFIED', 'POSTCONDITION_UNVERIFIABLE', 'DESKTOP_INPUT_BUSY', 'DESKTOP_INPUT_YIELDED',
+  'APP_NOT_INSTALLED', 'USER_INPUT_ACTIVE', 'HOTKEY_BLOCKED', 'COMPUTER_USE_DISABLED',
+  'SECURE_FIELD_CHECK_UNAVAILABLE', 'COMPUTER_DRIVER_UPDATING', 'DRIVER_OUTPUT_SCHEMA_MISMATCH',
+  'RECOVERY_FAILED', 'RECOVERY_TIMEOUT', 'REPLAY_BUDGET_EXCEEDED', 'TRAJECTORY_VALIDATION_FAILED',
+  'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SYSTEM_DIALOG_REQUIRES_PERSON',
+  'window_id_not_found', 'window_not_found', 'stale_element_token',
+  'screenshot_context_missing', 'zoom_context_missing', 'capture_expired', 'typed_output_mismatch',
+  'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'window_owner_pid_mismatch',
+  'invalid_arguments', 'element_bounds_unavailable', 'element_not_visible', 'px_capture_unavailable', 'ax_app_launching', 'user_busy',
+  'background_unavailable', 'foreground_unavailable', 'browser_consent_required',
+  'minimized_or_hidden_window', 'target_focus_unconfirmed', 'off_space_or_ax_unresolved', 'tool_invocation_failed',
+  'element_outside_target_window', 'type_text_incomplete', 'select_menu_would_raise_window',
+  'window_not_key', 'no_focused_text_input', 'delivery_failed', 'target_occluded', 'target_changed',
+  'px_frame_mismatch', 'app_unresponsive', 'ax_window_unresolved', 'popup_keyboard_grab', 'write_not_applied',
+  'screen_locked', 'internal_error',
+] as const;
+
+export type ComputerToolErrorCode = typeof COMPUTER_TOOL_ERROR_CODES[number];
 
 export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnostics | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
@@ -67,9 +93,11 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
       'APP_NOT_INSTALLED', 'USER_INPUT_ACTIVE', 'HOTKEY_BLOCKED', 'COMPUTER_USE_DISABLED',
       'SECURE_FIELD_CHECK_UNAVAILABLE', 'COMPUTER_DRIVER_UPDATING', 'DRIVER_OUTPUT_SCHEMA_MISMATCH',
       'RECOVERY_FAILED', 'RECOVERY_TIMEOUT', 'REPLAY_BUDGET_EXCEEDED', 'TRAJECTORY_VALIDATION_FAILED',
-      'SCREEN_SHARING_REQUIRES_FOREGROUND_HID',
+      'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SYSTEM_DIALOG_REQUIRES_PERSON',
       'window_id_not_found', 'window_not_found', 'stale_element_token',
-      'screenshot_context_missing', 'capture_expired', 'typed_output_mismatch',
+      'screenshot_context_missing', 'zoom_context_missing', 'capture_expired', 'typed_output_mismatch',
+      'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'window_owner_pid_mismatch',
+      'invalid_arguments', 'element_bounds_unavailable', 'element_not_visible', 'px_capture_unavailable', 'ax_app_launching', 'user_busy',
       'background_unavailable', 'foreground_unavailable', 'browser_consent_required',
       'minimized_or_hidden_window', 'target_focus_unconfirmed', 'off_space_or_ax_unresolved', 'tool_invocation_failed',
       'element_outside_target_window', 'type_text_incomplete', 'select_menu_would_raise_window',
@@ -115,6 +143,24 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
     }
     if (text.length > maxDiagnosticTextLength) return isError ? { isError: true } : undefined;
     if (!text.startsWith('{') && !text.startsWith('"')) return isError ? { isError: true } : undefined;
+    if (isError && text.startsWith('{')) {
+      const marker = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: ";
+      const at = text.indexOf(marker);
+      if (at > 0) {
+        const tail = text.slice(at + marker.length);
+        const hint = /\nIf your input does not match this schema, correct it and call the tool again\. If it matches, the error above has another cause\. If the corrected call fails the same way, call ToolSearch with query "select:[\w.-]+" to load the tool, then call it again\.$/.exec(tail);
+        if (!hint) return { isError: true };
+        try {
+          const schema = JSON.parse(tail.slice(0, hint.index));
+          const refusal = JSON.parse(text.slice(0, at));
+          if (schema?.type === 'object' && schema.properties && typeof schema.properties === 'object'
+            && !Array.isArray(schema.properties) && refusal?.ok === false && typeof refusal.errorCode === 'string') {
+            return sanitizeToolResultDiagnostics({ isError: true, ok: false, errorCode: refusal.errorCode });
+          }
+        } catch { return { isError: true }; }
+        return { isError: true };
+      }
+    }
     try { value = JSON.parse(text); } catch { return isError ? { isError: true } : undefined; }
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return isError ? { isError: true } : undefined;
@@ -155,6 +201,8 @@ export function extractToolResultDiagnostics(content: unknown, unwrapMcp = true)
       Array.isArray(root.xdt_audio_tracks) ||
       Array.isArray(root._xdt_audio_tracks) ||
       Array.isArray(root.xdt_media_produced) ||
+      Array.isArray(root.xdt_delivered_files) ||
+      Array.isArray(root.xdt_saved_files) ||
       Array.isArray(root._xdt_model_files) ||
       Array.isArray(object(root._xdt_actions).buttons))
   ) {

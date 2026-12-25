@@ -23,6 +23,7 @@ import {
 import { MODEL_IMAGE_PREVIEW_BUDGET } from '../shared/image-compressor.js';
 import { supportsCodexPersistentEffort } from './version-gates.js';
 import { CodexForkError } from './fork-error.js';
+import { COMPACTION_STORM_MAX_SKIPPED_USAGE } from './compaction-storm.js';
 import { MANUAL_ABORT_RECOVERY_GRACE_MS, Session } from '../../session.js';
 import { withFastModePolicy } from '../shared/fast-mode-policy.js';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
@@ -48,6 +49,7 @@ import {
   AgentStartupCleanupPendingError,
   type AgentDeps,
   type AgentSessionHandle,
+  type SendOptions,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
 import type { AuthAdapter } from '../../interfaces/auth-adapter.js';
@@ -295,6 +297,7 @@ const { MockCodexTransport, createdTransports, createdStdioOptions, spawnedChild
   const createdTransports: MockCodexTransport[] = [];
   const spawnedChildren: ChildProcessWithoutNullStreams[] = [];
   const createdStdioOptions: Array<{
+    exclusiveReader?: boolean;
     extraArgs?: string[];
     env?: Record<string, string>;
     onProcessSpawned?: (pid: number, child: ChildProcessWithoutNullStreams) => void | (() => void);
@@ -403,6 +406,82 @@ function createDeps(
 }
 
 describe('Codex managed Skill startup', () => {
+  it.each([
+    'linked', 'private-subscription', 'external-subscription', 'other-account', 'other-target', 'other-thread', 'missing', 'archived',
+  ] as const)(
+    'binds a canonical Windows rollout to its verified runtime home (%s)', async variant => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-linked-sessions-'));
+      const home = path.join(root, 'account');
+      const physical = path.join(root, 'physical');
+      const id = '0199ae4e-d6b0-7755-a755-66754cd7a847';
+      const directory = variant === 'archived' ? 'archived_sessions' : 'sessions';
+      const file = path.join(physical, directory, '2026', '12', '17', `rollout-2026-12-17T10-00-00-${id}.jsonl`);
+      const rolloutPath = path.toNamespacedPath(file);
+      const historyHome = path.toNamespacedPath(physical);
+      const active = variant === 'other-account' ? path.join(root, 'other-account') : home;
+      const subscription: NativeSubscriptionAccount | undefined =
+        variant === 'private-subscription' || variant === 'external-subscription' ? {
+          id: 'owner:openai:default', defaultProfile: true, assertCurrent() {},
+          configDir: variant === 'external-subscription' ? home : path.join(root, 'external'),
+          historyDir: variant === 'private-subscription' ? home : path.join(root, 'private'),
+          readState: async () => ({ authenticated: true, authSource: 'oauth' }),
+          readCodexTokens: async () => ({ accessToken: 'fixture', chatgptAccountId: 'fixture-account' }),
+        } : undefined;
+      const expected = process.platform === 'win32' && (variant === 'linked' || subscription) ? home : historyHome;
+      const prepare = vi.fn<NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>>(async () => ({
+        extraArgs: [], extraEnv: {}, codexProxyActive: true,
+      }));
+      const project = vi.fn(async (target: string) => {
+        if (variant === 'linked' && process.platform === 'win32' && target === historyHome) {
+          throw Object.assign(new Error('junction unavailable'), { code: 'EISDIR' });
+        }
+      });
+      const deps = createDeps({}, {
+        prepareCodexSkills: project, prepareCodexExtraSpawnConfig: prepare,
+        resolveCodexThreadStorage: async () => ({ historyHome, sqliteHome: home, rolloutPath }),
+        prepareCodexResumeSession: async () => variant === 'missing' ? undefined : rolloutPath,
+      });
+      deps.auth.getAuthEnv = async () => ({ CODEX_HOME: active });
+      MockCodexTransport.onCreate = transport => {
+        const codexHome = createdStdioOptions[createdTransports.length].env?.CODEX_HOME;
+        transport.setMockResponse('initialize', { result: { userAgent: 'mock-codex', codexHome } });
+        transport.setMockResponse('config/read', { result: { config: { cli_auth_credentials_store: 'ephemeral' } } });
+        transport.setMockResponse('account/login/start', { result: { type: 'chatgptAuthTokens' } });
+        transport.setMockResponse('thread/read', { result: { thread: { id, path: rolloutPath } } });
+        transport.setMockResponse('thread/resume', { result: { thread: { id, path: rolloutPath }, model: 'gpt-5.4' } });
+      };
+      const agent = new CodexAgent(deps);
+      try {
+        await fs.mkdir(home, { recursive: true });
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        const storedId = variant === 'other-thread' ? 'other' : id;
+        if (variant !== 'missing') await fs.writeFile(file, JSON.stringify({ type: 'session_meta', payload: { id: storedId } }) + '\n');
+        const target = variant === 'other-target' ? path.join(root, 'elsewhere') : path.join(physical, directory);
+        await fs.mkdir(target, { recursive: true });
+        await fs.symlink(target, path.join(home, directory), 'junction');
+        const handle = await agent.startSession({
+          sessionId: 'linked-resume', resumeSessionId: id, providerId: subscription ? 'openai' : 'xd',
+          model: 'gpt-5.4', workingDir: root, [NATIVE_SUBSCRIPTION_ACCOUNT]: subscription,
+        });
+        expect(prepare.mock.calls[0][1].runtimeCodexHome).toBe(expected);
+        expect(createdStdioOptions[0].env?.CODEX_HOME).toBe(expected);
+        expect(createdStdioOptions[0].extraArgs).toContain(`sqlite_home=${JSON.stringify(home)}`);
+        expect(createdStdioOptions[0].extraArgs).toContain('cli_auth_credentials_store="ephemeral"');
+        if (expected === subscription?.configDir) expect(project).not.toHaveBeenCalled();
+        else expect(project).toHaveBeenCalledWith(expected, expected === subscription?.historyDir ? subscription.configDir : undefined);
+        const requests = createdTransports[0].lines.map(line => JSON.parse(line));
+        if (subscription) expect(requests.some(rpc => rpc.method === 'account/login/start')).toBe(true);
+        const resume = requests.find(rpc => rpc.method === 'thread/resume');
+        expect(resume.params.threadId).toBe(id);
+        if (variant !== 'missing') expect(resume.params.path).toBe(rolloutPath);
+        await handle.close();
+      } finally {
+        await agent.dispose();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('does not submit a Bot thread when refreshed discovery has an unscoped error', async () => {
     const agent = new CodexAgent(createDeps({}, { prepareCodexSkills: async () => {} }));
     const host = installFakeHost(agent, method => method === Method.SkillsList
@@ -6265,6 +6344,7 @@ describe('CodexAgent.refreshLocalModels', () => {
       [{ pid: 7_001, child: spawnedChildren[0], role: 'task-host' }],
       [{ pid: 7_002, child: spawnedChildren[1], role: 'control-plane-service' }],
     ]);
+    expect(createdStdioOptions.map(options => options.exclusiveReader)).toEqual([true, true]);
     expect(createdTransports[0].closed).toBe(false);
     expect(prepareCodexLocalCredentialModeSwitch).not.toHaveBeenCalled();
     expect(createdTransports[0].lines.some((line) => (
@@ -6707,6 +6787,99 @@ describe('CodexAgent.startSession developerInstructions', () => {
     await expect(agent.startSession({ sessionId: 'resume-provider-refusal', model: 'gpt-6.1-sol', providerId: 'openai',
       workingDir: '/repo', resumeSessionId: '11111111-1111-1111-1111-111111111111' })).rejects.toThrow();
     expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadFork)).toHaveLength(0);
+  });
+
+  describe('missing provider on an imported Codex thread', () => {
+    const original = '11111111-1111-1111-1111-111111111111';
+    const next = '22222222-2222-2222-2222-222222222222';
+    const target = 'cindy_gateway';
+    const opts = { sessionId: 'imported', providerId: 'xd', model: 'fixture-model', workingDir: '/repo', resumeSessionId: original };
+    let home: string;
+    const rollout = (id: string) => path.join(home, 'sessions', `rollout-${id}.jsonl`);
+    const write = (id: string, provider: string) => fs.writeFile(rollout(id), JSON.stringify({
+      type: 'session_meta', payload: { id, history_mode: 'paginated', model_provider: provider },
+    }) + '\n');
+
+    beforeEach(async () => {
+      home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-import-'));
+      await fs.mkdir(path.join(home, 'sessions'));
+      await write(original, 'custom');
+      await write(next, target);
+    });
+    afterEach(async () => { await fs.rm(home, { recursive: true, force: true }); });
+
+    function setup(options: {
+      source?: string; code?: number; selected?: string; imported?: boolean; prepared?: boolean;
+      returned?: string; parent?: string; route?: string; failFork?: boolean; cancel?: AbortController;
+    } = {}) {
+      const record = vi.fn(async () => {});
+      const check = vi.fn(async () => {
+        options.cancel?.abort();
+        return options.imported ?? true;
+      });
+      const agent = new CodexAgent(createDeps({}, {
+        prepareCodexResumeSession: async () => options.prepared === false ? undefined : rollout(original),
+        isCurrentCodexImport: check, recordCodexThreadLocation: record,
+      }));
+      const host = installFakeHost(agent, method => {
+        if (method === Method.ThreadResume) throw new AppServerResponseError(method, {
+          code: options.code ?? -32600, message: 'Provider unavailable',
+          data: { type: 'modelProviderNotConfigured', modelProvider: options.source ?? 'custom' },
+        });
+        if (method === Method.ThreadFork) {
+          if (options.failFork) throw new Error('fork refused');
+          return { thread: { id: options.returned ?? next, forkedFromId: options.parent ?? original,
+            modelProvider: target, path: rollout(next) }, modelProvider: options.route ?? target, model: opts.model };
+        }
+        return undefined;
+      }, { codexHome: home, codexProxyActive: true, defaultModelProviderId: options.selected ?? target });
+      return { agent, check, record, calls: (method: string) => host.request.mock.calls.filter(([name]) => name === method) };
+    }
+
+    it('retains the source bytes and binds the validated fork before sending', async () => {
+      const { agent, check, record, calls } = setup();
+      const bytes = await fs.readFile(rollout(original));
+      const handle = await agent.startSession(opts);
+      try {
+        expect(handle.id).toBe(next);
+        expect(check).toHaveBeenCalledWith({ sessionId: opts.sessionId, threadId: original, providerId: 'xd', rolloutPath: rollout(original) });
+        expect(calls(Method.ThreadFork)).toHaveLength(1);
+        expect(calls(Method.ThreadFork)[0][1]).toMatchObject({ threadId: original, modelProvider: target, path: rollout(original) });
+        expect(record).toHaveBeenCalledWith(next, home, rollout(next));
+        expect(await fs.readFile(rollout(original))).toEqual(bytes);
+        expect(calls(Method.ThreadStart)).toHaveLength(0);
+      } finally { await handle.close(); }
+    });
+
+    it.each([
+      { imported: false }, { prepared: false }, { source: target }, { source: '' }, { source: 'other' },
+      { selected: '' }, { code: -32000 },
+    ])('keeps the refusal without sufficient import or provider evidence (%j)', async options => {
+      const { agent, calls, record } = setup(options);
+      await expect(agent.startSession(opts)).rejects.toThrow('Provider unavailable');
+      expect(calls(Method.ThreadFork)).toHaveLength(0);
+      expect(calls(Method.ThreadStart)).toHaveLength(0);
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it('honors cancellation during import verification', async () => {
+      const cancel = new AbortController();
+      const { agent, calls } = setup({ cancel });
+      await expect(agent.startSession({ ...opts, startupSignal: cancel.signal })).rejects.toBeInstanceOf(AgentStartupStoppedError);
+      expect(calls(Method.ThreadFork)).toHaveLength(0);
+    });
+
+    it.each([
+      { returned: original }, { returned: '' }, { parent: next }, { route: 'custom' },
+      { returned: '33333333-3333-3333-3333-333333333333' }, { failFork: true },
+    ])('never commits or retries an invalid fork (%j)', async options => {
+      const { agent, record, calls } = setup(options);
+      await expect(agent.startSession(opts)).rejects.toThrow();
+      expect(calls(Method.ThreadResume)).toHaveLength(1);
+      expect(calls(Method.ThreadFork)).toHaveLength(1);
+      expect(calls(Method.ThreadStart)).toHaveLength(0);
+      expect(record).not.toHaveBeenCalled();
+    });
   });
 
   it('forks history when a switched provider resumes a thread saved on cindy_openai', async () => {
@@ -7202,6 +7375,32 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(unregisterCodexMcpThreadContext).toHaveBeenCalledWith('start-thread-id');
     expect(unregisterCodexMcpThreadContext).toHaveBeenCalledWith('child-thread-id');
     expect(unregisterCodexMcpThreadContext).toHaveBeenCalledWith('grandchild-thread-id');
+  });
+
+  it('probes the Cindy gateway for the registered descendant thread and instance', async () => {
+    const registerCodexDescendantMcpProbe = vi.fn();
+    const agent = new CodexAgent(createDeps({ systemPrompt: 'HOST PRODUCT PROMPT' }, {
+      registerCodexMcpThreadContext: vi.fn(), registerCodexDescendantMcpProbe,
+    }));
+    const host = installFakeHost(agent, undefined, { codexProxyActive: true });
+    const handle = await agent.startSession({
+      sessionId: 'probe-session', sessionInstanceId: 'probe-instance', model: 'gpt-5.4', workingDir: '/repo',
+    });
+    host.getThreadHandlers()?.descendantThreadStarted?.({ thread: { id: 'future-child', parentThreadId: 'start-thread-id' } });
+    expect(registerCodexDescendantMcpProbe).toHaveBeenCalledOnce();
+    const input = registerCodexDescendantMcpProbe.mock.calls[0]![0] as { threadId: string; sessionInstanceId: string; probe: () => Promise<boolean> };
+    expect(input).toMatchObject({ threadId: 'future-child', sessionInstanceId: 'probe-instance' });
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_call: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(true);
+    expect(host.request).toHaveBeenLastCalledWith(Method.McpServerStatusList,
+      expect.objectContaining({ threadId: 'future-child', serverName: 'cindy', detail: 'toolsAndAuthOnly' }), expect.anything());
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { ghost_info: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(false);
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { list_tools: {}, call_tool: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(true);
+    host.request.mockResolvedValueOnce({ data: [{ name: 'cindy', runtimeStatus: 'connected', tools: { list_tools: {} } }], nextCursor: null });
+    expect(await input.probe()).toBe(false);
+    await handle.close();
   });
 
   it('keeps thread/start developerInstructions on the websocket provider and registers child route context', async () => {
@@ -9408,6 +9607,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     const agent = new CodexAgent(deps);
     try {
       await expect(agent.listAgentSkills({ workingDir: path.join(os.tmpdir(), 'codex-skill-project') })).rejects.toThrow('Skill discovery unavailable');
+      expect(createdStdioOptions.map(options => options.exclusiveReader)).toEqual([true]);
       expect(createdTransports).toHaveLength(1);
       expect(createdTransports[0].closed).toBe(true);
     } finally { await agent.dispose(); }
@@ -9705,6 +9905,110 @@ describe('CodexAgent MCP thread context hooks', () => {
     }
   });
 
+  it.each([
+    { source: '/probe 参数  "a b"\nnext line', local: true, enabled: true, selected: true },
+    { source: '/probe', local: true, enabled: false, selected: false },
+    { source: '/probe', local: true, enabled: true, hostDisabled: true, selected: false },
+    { source: '/unknown 参数', local: true, enabled: true, selected: false },
+    { source: 'Explain /probe', local: true, enabled: true, selected: false },
+    { source: '/probe 参数', local: false, enabled: true, selected: false },
+  ])('dispatches decorated local Skill input on send and steer: $source (local=$local, enabled=$enabled, hostDisabled=$hostDisabled)', async ({ source, local, enabled, hostDisabled, selected }) => {
+    const skillPath = '/repo/.agents/skills/probe/SKILL.md';
+    const wire = `[UI language] 简体中文\n\n${source}\n`;
+    const agent = new CodexAgent({ ...createDeps(), getDisabledSkillPaths: () => hostDisabled ? [skillPath] : [] });
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.SkillsList) return { data: [{ cwd: '/repo', errors: [], skills: [
+        { name: 'probe', path: skillPath, enabled, scope: 'repo' },
+      ] }] };
+      if (method === Method.TurnStart) return { turn: { id: 'probe-turn' } };
+      if (method === Method.TurnSteer) return { turnId: 'probe-turn' };
+      return undefined;
+    }, { userAgent: 'mock-codex/0.167.2' });
+    const handle = await agent.startSession({ sessionId: 'session-desktop-skill', model: 'gpt-5.4', workingDir: '/repo' });
+    const options: SendOptions = {
+      [AUTO_REVIEW_SOURCE_CONTENT]: source,
+      ...(local ? { [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: source } } : {}),
+    };
+    const expected = [
+      ...(selected ? [{ type: 'skill', name: 'probe', path: skillPath }] : []),
+      { type: 'text', text: wire },
+    ];
+    try {
+      await handle.send({ type: 'user', content: wire }, options);
+      await handle.steer({ type: 'user', content: wire }, options);
+      for (const method of [Method.TurnStart, Method.TurnSteer]) {
+        const request = host.request.mock.calls.find(([rpc]) => rpc === method)?.[1];
+        expect(request).toMatchObject({ input: expected });
+      }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    ['send', false, 'rpc'], ['send', true, 'rpc'], ['steer', false, 'rpc'], ['steer', true, 'rpc'],
+    ['send', false, 'path'], ['send', true, 'path'], ['steer', false, 'path'], ['steer', true, 'path'],
+  ] as const)('bounds a local skill lookup during %s (cancel=%s, stage=%s)', async (method, cancel, stage) => {
+    MockCodexTransport.userAgent = 'mock-codex/0.167.2';
+    const agent = new CodexAgent({ ...createDeps(), getDisabledSkillPaths: () => stage === 'path' ? ['/repo/disabled'] : [] });
+    const handle = await agent.startSession({ sessionId: 'silent-skill-list', model: 'gpt-5.4', workingDir: '/repo' });
+    const transport = createdTransports[0];
+    transport.setMockResponse(Method.TurnStart, { result: { turn: { id: 'probe-turn' } } });
+    transport.setMockResponse(Method.TurnSteer, { result: { turnId: 'probe-turn' } });
+    const requests = () => transport.lines.map(line => JSON.parse(line));
+    const dispatchRpc = method === 'send' ? Method.TurnStart : Method.TurnSteer;
+    const reply = deferred<void>();
+    const abort = new AbortController();
+    const raw = '/probe 参数';
+    const wire = `[UI language] English\n\n${raw}`;
+    const skillPath = path.resolve('/repo/probe/SKILL.md');
+    const realpath = fs.realpath;
+    const delayedPath = vi.spyOn(fs, 'realpath').mockImplementation(async (source, options) => {
+      if (stage !== 'path' || source !== skillPath) return realpath(source, options);
+      await reply.promise;
+      return skillPath;
+    });
+    try {
+      if (method === 'steer') await handle.send({ type: 'user', content: 'Start a turn' });
+      if (stage === 'rpc') MockCodexTransport.beforeSkillsListResponse = () => reply.promise;
+      else transport.setMockResponse(Method.SkillsList, { result: { data: [{ cwd: '/repo', errors: [], skills: [
+        { name: 'probe', path: skillPath, enabled: true, scope: 'repo' },
+      ] }] } });
+      vi.useFakeTimers();
+      let result: string | undefined;
+      const pending = handle[method]({ type: 'user', content: wire }, {
+        signal: abort.signal,
+        [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: raw },
+      }).then(() => { result = 'accepted'; }, error => { result = String(error); });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests().filter(request => request.method === Method.SkillsList)).toHaveLength(1);
+      if (stage === 'path') expect(delayedPath).toHaveBeenCalledWith(skillPath);
+      expect(requests().some(request => request.method === dispatchRpc)).toBe(false);
+      if (cancel) {
+        abort.abort();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result).toMatch(/cancelled before acceptance/);
+        if (method === 'send') expect(handle.isTurnRunning?.()).toBe(false);
+      } else {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(result).toBe('accepted');
+        expect(requests().filter(request => request.method === dispatchRpc).map(request => request.params.input))
+          .toEqual([[{ type: 'text', text: wire }]]);
+      }
+      reply.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      await pending;
+      expect(requests().filter(request => request.method === dispatchRpc)).toHaveLength(cancel ? 0 : 1);
+      expect(transport.closed).toBe(false);
+    } finally {
+      reply.resolve();
+      delayedPath.mockRestore();
+      vi.useRealTimers();
+      await handle.close();
+      await agent.dispose();
+    }
+  });
+
   it.each(['system', 'admin'] as const)(
     'keeps a palette-hidden %s Skill directly invocable',
     async (scope) => {
@@ -9781,7 +10085,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     } finally { await agent.dispose(); }
   });
 
-  it('resolves local provider OAuth slash Skills without listing on the live task host', async () => {
+  it.each([false, true])('resolves local provider OAuth slash Skills without listing on the live task host (decorated=%s)', async decorated => {
     const cwd = '/repo-xai';
     const skillPath = '/skills/release/SKILL.md';
     const agent = new CodexAgent(createDeps({}, {
@@ -9803,13 +10107,17 @@ describe('CodexAgent MCP thread context hooks', () => {
         }], errors: [] }] } });
       };
 
-      await handle.send({ type: 'user', content: '/release Prepare release notes' });
+      const source = '/release Prepare release notes';
+      const content = decorated ? `[UI language] Classical Chinese\n\n${source}` : source;
+      await handle.send({ type: 'user', content }, decorated ? {
+        [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'desktop' }, rawChannelText: source },
+      } : undefined);
 
       const taskRequests = taskTransport.lines.map(line => JSON.parse(line));
       expect(taskRequests.some(request => request.method === Method.SkillsList)).toBe(false);
       expect(taskRequests.find(request => request.method === Method.TurnStart)?.params.input).toEqual([
         { type: 'skill', name: 'release', path: skillPath },
-        { type: 'text', text: 'Prepare release notes' },
+        { type: 'text', text: decorated ? content : 'Prepare release notes' },
       ]);
       expect(createdTransports).toHaveLength(2);
       await handle.close();
@@ -12726,7 +13034,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       order.push('discovery');
       const result = await run();
       order.push('released');
-      if (!resume) expect(boundInstance).toBe(ctx.sessionInstanceId);
+      expect(boundInstance).toBe(ctx.sessionInstanceId);
       return result;
     };
     const agent = new CodexAgent(deps);
@@ -12747,6 +13055,72 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(order).toEqual(['discovery', 'native', 'released']);
     await handle.close();
   });
+
+  it.each([
+    ['success', null],
+    ['write failure', 'history write failed'],
+    ['wrong thread', 'unexpected thread'],
+    ['replaced host', 'app-server was replaced'],
+  ] as const)(
+    'keeps discovery separate from tool execution while recording a resumed thread (%s)', async (outcome, failure) => {
+      const id = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      const file = path.join('/history', 'sessions', 'rollout.jsonl');
+      const writing = deferred<void>();
+      const finish = deferred<void>();
+      const register = vi.fn();
+      const unregister = vi.fn();
+      const close = vi.fn();
+      let discovering: string | undefined;
+      const agent = new CodexAgent(createDeps({}, {
+        prepareCodexResumeSession: async () => file,
+        recordCodexThreadLocation: async () => {
+          writing.resolve();
+          await finish.promise;
+          if (outcome === 'write failure') throw new Error('history write failed');
+        },
+        withCodexMcpDiscoveryContext: async (ctx, run) => {
+          discovering = ctx.sessionInstanceId;
+          try { return await run(); } finally { discovering = undefined; }
+        },
+        registerCodexMcpThreadContext: register,
+        unregisterCodexMcpThreadContext: unregister,
+        closeCodexMcpSessionInstance: close,
+      }));
+      installFakeHost(agent, method => method === Method.ThreadResume ? {
+        thread: { id: outcome === 'wrong thread' ? 'other-thread' : id, path: file }, model: 'gpt-5.4',
+      } : undefined, { codexHome: '/history' });
+      const start = agent.startSession({
+        sessionId: 'restore', sessionInstanceId: 'restoring-instance', workingDir: '/repo',
+        resumeSessionId: id, model: 'gpt-5.4',
+      });
+      try {
+        if (outcome !== 'wrong thread') {
+          await Promise.race([writing.promise, start]);
+          expect(discovering).toBe('restoring-instance');
+          expect(register).not.toHaveBeenCalled();
+          if (outcome === 'replaced host') (agent as unknown as { hosts: Map<string, unknown> }).hosts.clear();
+        }
+        finish.resolve();
+        if (failure) {
+          await expect(start).rejects.toThrow(failure);
+          expect(register).not.toHaveBeenCalled();
+        } else {
+          const handle = await start;
+          await handle.close();
+          expect(register).toHaveBeenCalledTimes(1);
+          expect(register).toHaveBeenCalledWith(expect.objectContaining({
+            threadId: id, sessionInstanceId: 'restoring-instance', mcpCallerKind: 'root',
+          }));
+          expect(unregister).toHaveBeenCalledWith(id, 'restoring-instance');
+        }
+        expect(discovering).toBeUndefined();
+        expect(close).toHaveBeenCalledWith('restoring-instance');
+      } finally {
+        finish.resolve();
+        await agent.dispose();
+      }
+    },
+  );
 
   it.each([{ bot: true, resume: false }, { bot: true, resume: true }, { bot: false, resume: false }])(
     'enables the remote helper transport only for a Bot (bot=$bot, resume=$resume)', async ({ bot, resume }) => {
@@ -14617,14 +14991,17 @@ describe('CodexAgent MCP thread context hooks', () => {
     });
 
     it.each([
-      { receipt: 'request-a', matched: true },
-      { receipt: 'request-b', matched: false },
-      { receipt: undefined, matched: false },
-    ])('correlates a terminal budget response to its native request ($receipt)', async ({ receipt, matched }) => {
+      { receipt: 'request-a', observed: 'request-a', matched: true },
+      { receipt: 'request-b', observed: 'request-a', matched: false },
+      { receipt: undefined, observed: 'request-a', matched: false },
+      { receipt: undefined, observed: null, matched: true },
+      { receipt: undefined, observed: undefined, matched: false },
+      { receipt: undefined, observed: undefined, normalized: true, matched: true },
+    ])('correlates a terminal budget response to its native request ($receipt, $observed)', async ({ receipt, observed, normalized, matched }) => {
       vi.useFakeTimers();
       try {
-        const lookup = vi.fn(() => 'request-a');
-        const agent = new CodexAgent(createDeps({}, { getCodexBudgetRequestId: lookup }));
+        const lookup = vi.fn(() => normalized ? { normalized } : observed === undefined ? undefined : { requestId: observed });
+        const agent = new CodexAgent(createDeps({}, { getCodexBudgetResponse: lookup }));
         const host = installCapacityHost(agent);
         const handle = await agent.startSession({ sessionId: 'budget-session', model: 'gpt-5.4', workingDir: '/repo' });
         await handle.send({ type: 'user', content: 'hello' });
@@ -14633,11 +15010,11 @@ describe('CodexAgent MCP thread context hooks', () => {
         host.getThreadHandlers()?.error?.({
           threadId: 'start-thread-id', turnId: 'turn-1', willRetry: false,
           error: { message: TERMINAL_RATE_LIMIT_MESSAGE + (receipt ? `, request id: ${receipt}` : ''),
-            codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
+            codexErrorInfo: normalized ? 'usageLimitExceeded' : { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
         });
         await vi.advanceTimersByTimeAsync(20_000);
         expect(events.find(event => event.type === 'error')?.data).toMatchObject(matched
-          ? { reason: 'request_budget_exceeded', isTerminal: true, willRetry: false }
+          ? { reason: 'request_budget_exceeded', errorStatus: 429, isTerminal: true, willRetry: false }
           : { reason: 'terminal-rate-limit-retry', isTerminal: false, willRetry: true });
         expect(turnStartCount(host)).toBe(matched ? 1 : 2);
         if (receipt) expect(lookup).toHaveBeenCalledWith('budget-session', 'start-thread-id', 'turn-1');
@@ -18666,8 +19043,10 @@ describe('CodexAgent MCP thread context hooks', () => {
       const safe = ['complete', 'missing-name', 'missing-arguments', 'missing-both'].includes(source);
       expect(result.action).toBe(safe ? 'accept' : 'decline');
       expect(policy).toHaveBeenCalledWith(safe || source === 'ghost-call'
-        ? { serverName: 'cindy', toolName: tool, toolParams: args }
-        : source === 'ambiguous-with-params' ? { serverName: 'cindy', toolParams: args } : { serverName: 'cindy' });
+        ? { serverName: 'cindy', toolName: tool, toolParams: args, sessionId: 'mcp-evidence' }
+        : source === 'ambiguous-with-params'
+          ? { serverName: 'cindy', toolParams: args, sessionId: 'mcp-evidence' }
+          : { serverName: 'cindy', sessionId: 'mcp-evidence' });
       expect(review).toHaveBeenCalledTimes(source === 'ghost-call' || source === 'ambiguous-with-params' ? 1 : 0);
       expect(resolver).not.toHaveBeenCalled();
       await handle.close();
@@ -18699,7 +19078,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       requestedSchema: {}, _meta: { codex_approval_kind: 'mcp_tool_call' } });
     expect(result.action).toBe('accept');
     expect(policy).toHaveBeenLastCalledWith({ serverName: 'cindy', toolName: 'ghost_info',
-      toolParams: { ghost_id: 'current-plugin' } });
+      toolParams: { ghost_id: 'current-plugin' }, sessionId: 'omitted-context' });
     await handle.close();
   });
 
@@ -18739,6 +19118,9 @@ describe('CodexAgent MCP thread context hooks', () => {
     ['interaction_timeout', `Cindy could not approve this tool call (interaction_timeout). ${PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE}`],
     ['auto-block', 'Cindy Auto-review denied this tool call.'],
     ['no_interaction_route', 'Cindy could not approve this tool call: no_interaction_route'],
+    ['owner_changed', 'Cindy could not approve this tool call: owner_changed'],
+    ['session_replaced', 'Cindy could not approve this tool call: session_replaced'],
+    ['unknown_code', 'User denied this tool call via Cindy: unknown_code'],
     [undefined, 'User denied this tool call via Cindy.'],
     ['User denied', 'User denied this tool call via Cindy.'],
     ['  User denied  ', 'User denied this tool call via Cindy.'],
@@ -18871,6 +19253,7 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(policy).toHaveBeenCalledWith({
       serverName: 'cindy_contacts',
       toolParams: { name: 'contacts_search', args: { query: 'Carol' } },
+      sessionId: 'session-trusted-elicitation',
     });
     await handle.close();
   });
@@ -19077,6 +19460,58 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it('never offers or persists session approval for cindy call_tool or missing toolName even when policy is prompt', async () => {
+    const agent = new CodexAgent(createDeps({}, {
+      getMcpToolApprovalPolicy: () => 'prompt',
+    }));
+    const host = installFakeHost(agent);
+
+    const handle = await agent.startSession({
+      sessionId: 'session-cindy-multiplexed-elicitation',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'ask',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.mcpServerElicitation) throw new Error('expected mcpServerElicitation handler');
+    const resolver = vi.fn(async (req: InteractionRequest) => {
+      expect(req).toMatchObject({ kind: 'permission', toolName: 'mcp:cindy' });
+      if (req.kind !== 'permission') throw new Error('expected permission request');
+      expect(req.suggestions).toBeUndefined();
+      return {
+        kind: 'permission' as const,
+        behavior: 'allow' as const,
+        permissionUpdates: [{ destination: 'session' }],
+      };
+    });
+    handle.setInteractionResolver(resolver);
+
+    const metas: Array<Record<string, unknown>> = [
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'call_tool', tool_params: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_params: { name: 'ghost_call', args: { ghost_id: 'demo', tool: 'read' } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_params: '{"name":"ghost_call","args":{"ghost_id":"demo","tool":"read"}}' },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'] },
+    ];
+
+    for (const meta of metas) {
+      expect(await handlers.mcpServerElicitation({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        serverName: 'cindy',
+        mode: 'form',
+        _meta: meta,
+        message: 'Allow tool call',
+        requestedSchema: {},
+      })).toEqual({
+        action: 'accept',
+        content: null,
+        _meta: null,
+      });
+    }
+    expect(resolver).toHaveBeenCalledTimes(4);
+    await handle.close();
+  });
+
   it.each(['companion_connections', 'companion_import'])('does not persist an imported bridge approval across tools or operations: %s', async (serverName) => {
     const policy = vi.fn(() => 'prompt-each-time' as const);
     const agent = new CodexAgent(createDeps({}, { getMcpToolApprovalPolicy: policy }));
@@ -19111,7 +19546,7 @@ describe('CodexAgent MCP thread context hooks', () => {
       })).toEqual({
         action: index === 0 ? 'accept' : 'decline', content: null, _meta: null,
       });
-      expect(policy).toHaveBeenLastCalledWith({ serverName, toolName, toolParams });
+      expect(policy).toHaveBeenLastCalledWith({ serverName, toolName, toolParams, sessionId: 'session-imported-mcp-approval' });
     }
     expect(resolver).toHaveBeenCalledTimes(3);
     await handle.close();
@@ -20397,7 +20832,11 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.steer!({ type: 'user', content: 'Send this.' }, source('/tmp/attachment-b.txt'));
     expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
     expect(reviewer).toHaveBeenCalledTimes(2);
-    expect(reviewer.mock.calls[0][0].userIntent).toBe(reviewer.mock.calls[1][0].userIntent);
+    const currentUserReferences = { attachments: { images: 0, files: 1 } };
+    expect(reviewer.mock.calls.map(([request]) => request.userIntent)).toEqual([
+      { earlierUserMessages: [], currentUserMessage: 'Send this.', currentUserReferences },
+      { earlierUserMessages: ['Send this.'], currentUserMessage: 'Send this.', currentUserReferences },
+    ]);
     release({ verdict });
     expect(await old).toMatchObject({ verdict: 'block', reason: expect.stringContaining('User instructions changed') });
     await handle.close();
@@ -21206,6 +21645,39 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it('refuses Worker questions in canonical and namespaced dynamic calls and MCP forms, while preserving approval', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'worker-mcp-input', model: 'gpt-5.4', workingDir: '/repo', vendorOptions: { orcaRemoteWorker: true },
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.dynamicToolCall || !handlers.mcpServerElicitation) throw new Error('expected input handlers');
+    const resolve = vi.fn(async (_request: InteractionRequest) => ({ kind: 'permission' as const, behavior: 'allow' as const }));
+    handle.setInteractionResolver(resolve);
+    const route = { threadId: 'start-thread-id', turnId: 'turn-1' };
+    try {
+      for (const [namespace, tool] of [[null, 'cindy__ask_user_question'], ['cindy', 'ask_user_question']] as const) {
+        const result = await handlers.dynamicToolCall({
+          ...route, callId: String(namespace), namespace, tool, arguments: { questions: [{ question: 'Which mode?' }] },
+        }, { requestId: 'ask-' + namespace });
+        expect(result).toMatchObject({ success: false, contentItems: [{
+          type: 'inputText', text: expect.stringContaining('ORCA_WORKER_USER_QUESTION_NOT_ALLOWED'),
+        }] });
+      }
+      const form = { ...route, serverName: 'third_party', mode: 'form' as const,
+        message: 'Which mode?', requestedSchema: { type: 'object', properties: { mode: { type: 'string' } } } };
+      await expect(handlers.mcpServerElicitation(form)).resolves.toMatchObject({ action: 'decline' });
+      expect(resolve).not.toHaveBeenCalled();
+      await expect(handlers.mcpServerElicitation({ ...form, _meta: { codex_approval_kind: 'mcp_tool_call' } }))
+        .resolves.toMatchObject({ action: 'accept' });
+      expect(resolve).toHaveBeenCalledOnce();
+      expect(resolve.mock.calls[0]?.[0]).toMatchObject({ kind: 'permission', toolName: 'mcp:third_party' });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('routes untrusted MCP server elicitations through approval UI', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installFakeHost(agent);
@@ -21361,6 +21833,37 @@ describe('CodexAgent MCP thread context hooks', () => {
     await explicitHandle.close();
     await implicitHandle.close();
   });
+
+  it.each([{ orcaRole: 'worker' }, { orcaRole: null, orcaRemoteWorker: true }])(
+    'refuses native questions until the current Codex Worker is released (%j)',
+    async vendorOptions => {
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent);
+      const handle = await agent.startSession({
+        sessionId: 'worker-native-input', model: 'gpt-5.4', workingDir: '/repo', vendorOptions,
+      });
+      const handlers = host.getThreadHandlers();
+      if (!handlers?.requestUserInput) throw new Error('expected requestUserInput handler');
+      const resolve = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: { 'Which mode?': 'Fast' } }));
+      handle.setInteractionResolver(resolve);
+      const ask = (requestId: string) => handlers.requestUserInput!({
+        threadId: 'start-thread-id', turnId: 'turn-1', itemId: requestId,
+        questions: [{ id: 'mode', question: 'Which mode?', header: 'Mode', isOther: false,
+          isSecret: false, options: [{ label: 'Fast', description: null }] }],
+      }, { requestId });
+      try {
+        expect(await ask('blocked')).toMatchObject({ answers: { mode: {
+          answers: [expect.stringContaining('ORCA_WORKER_USER_QUESTION_NOT_ALLOWED')],
+        } } });
+        expect(resolve).not.toHaveBeenCalled();
+        await handle.setVendorOptions!({ orcaRole: null, orcaRemoteWorker: false });
+        expect(await ask('released')).toEqual({ answers: { mode: { answers: ['Fast'] } } });
+        expect(resolve).toHaveBeenCalledOnce();
+      } finally {
+        await handle.close();
+      }
+    },
+  );
 
   it('routes native requestUserInput without tool context to ask_user_question', async () => {
     const agent = new CodexAgent(createDeps());
@@ -21834,6 +22337,11 @@ describe('CodexAgent MCP thread context hooks', () => {
       });
       expectSample(100, 1_000, true);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(120 - cachedInputTokens);
+      const routeGeneration = handle.readCurrentContext?.()?.routeGeneration;
+      expect(routeGeneration).toEqual(expect.any(String));
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 10_000, contextWindow: undefined },
+      });
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
           total: { totalTokens: 530, inputTokens: 30, outputTokens: 500, cachedInputTokens },
@@ -21844,12 +22352,16 @@ describe('CodexAgent MCP thread context hooks', () => {
       now = 11_000;
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
+          modelContextWindow: 8192,
           total: { totalTokens: 540, inputTokens: 40, outputTokens: 500, cachedInputTokens },
           last: { inputTokens: 10, outputTokens: 0, cachedInputTokens: 0 },
         },
       });
       expectSample(500, 5_000, false);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(540 - cachedInputTokens);
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 11_000, contextWindow: 8192 },
+      });
       handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
       await waitForExpectation(() => expect(events.some((event) => event.type === 'done')).toBe(true));
       expect(events.find((event) => event.type === 'done')?.data.usage.durationMs).toBe(5_000);
@@ -21858,6 +22370,7 @@ describe('CodexAgent MCP thread context hooks', () => {
         tokenSpeed: { tokens: 500, elapsedMs: 5_000, average: 100, streaming: false },
       });
       await handle.send({ type: 'user', content: 'next turn' });
+      expect(handle.readCurrentContext?.()).toEqual({ routeGeneration });
       expect(handle.getUsageSnapshot().outputTokens).toBe(0);
       expect(handle.getUsageSnapshot()).not.toHaveProperty('generationDurationMs');
     } finally {
@@ -23502,6 +24015,99 @@ describe('CodexAgent MCP thread context hooks', () => {
     expect(resolver).toHaveBeenCalledOnce();
     return { host, handle, handlers, params, decision, resolver, events };
   }
+
+  it.each(['progress-first', 'late-failure', 'release-before-completion'] as const)(
+    'keeps Codex Worker question feedback scoped to the active turn (%s)', async scenario => {
+      const agent = new CodexAgent(createDeps());
+      const feedback = deferred<unknown>();
+      let turnSeq = 0;
+      const host = installFakeHost(agent, (method) => {
+        if (method === Method.TurnStart) return { turn: { id: `worker-turn-${++turnSeq}` } };
+        if (method === Method.TurnSteer) return feedback.promise;
+        return undefined;
+      });
+      const handle = await agent.startSession({ sessionId: 'async-worker', model: 'gpt-5.4', workingDir: '/repo',
+        vendorOptions: { orcaRemoteWorker: true } });
+      const resolve = vi.fn();
+      handle.setInteractionResolver(resolve);
+      const events = await collectAgentEvents(handle);
+      const steers = () => host.request.mock.calls.filter(([method]) => method === Method.TurnSteer);
+      try {
+        await handle.send({ type: 'user', content: 'Work independently.' });
+        const handlers = host.getThreadHandlers()!;
+        const params = { threadId: 'start-thread-id', turnId: 'worker-turn-1', item: asyncQuestionItem };
+        if (scenario === 'progress-first') {
+          const progress = { ...params, item: { ...asyncQuestionItem, id: 'progress', questions: undefined,
+            phase: 'commentary', text: 'Progress update' } };
+          handlers.itemStarted?.(progress);
+          handlers.itemCompleted?.(progress);
+          expect(steers()).toHaveLength(0);
+          await waitForExpectation(() => expect(events.some(event => event.type === 'text'
+            && (event.data as { text?: string }).text === 'Progress update')).toBe(true));
+        }
+        handlers.itemStarted?.({ ...params, item: { ...asyncQuestionItem, questions: undefined } });
+        if (scenario === 'release-before-completion') {
+          await handle.setVendorOptions!({ orcaRemoteWorker: false });
+        }
+        handlers.itemCompleted?.(params);
+        handlers.itemCompleted?.(params);
+        expect(resolve).not.toHaveBeenCalled();
+        expect(steers()).toHaveLength(1);
+        expect(steers()[0]?.[1]).toMatchObject({
+          expectedTurnId: params.turnId,
+          input: [{ type: 'text', text: expect.stringContaining(scenario === 'release-before-completion'
+            ? 'This question was not delivered' : 'ORCA_WORKER_USER_QUESTION_NOT_ALLOWED') }],
+        });
+        if (scenario === 'release-before-completion') expect(JSON.stringify(steers()[0]?.[1])).not.toContain('send_to_lead');
+        if (scenario === 'late-failure') {
+          handlers.turnCompleted?.({ threadId: params.threadId, turn: { id: params.turnId, status: 'completed' } });
+          await waitForExpectation(() => expect(events.some(event => event.type === 'done')).toBe(true));
+          await handle.send({ type: 'user', content: 'New turn' });
+          feedback.reject(new Error('delayed feedback failure'));
+          await feedback.promise.catch(() => {});
+          expect(events.filter(event => event.type === 'error')).toEqual([]);
+        } else {
+          feedback.resolve({});
+          expect(askUserTurnStartCalls(host)).toHaveLength(1);
+        }
+      } finally {
+        feedback.resolve({});
+        await handle.close();
+      }
+    },
+  );
+
+  it('only dispatches a new async question after release when a completed-only Worker question is replayed', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installFakeHost(agent, method =>
+      method === Method.TurnStart ? { turn: { id: 'worker-turn' } } : undefined);
+    const handle = await agent.startSession({ sessionId: 'async-worker', model: 'gpt-5.4', workingDir: '/repo',
+      vendorOptions: { orcaRemoteWorker: true } });
+    const resolve = vi.fn(async (_request: InteractionRequest): Promise<InteractionDecision> =>
+      ({ kind: 'ask_user_question', answers: {}, dismissed: true }));
+    handle.setInteractionResolver(resolve);
+    try {
+      await handle.send({ type: 'user', content: 'Work independently.' });
+      const handlers = host.getThreadHandlers()!;
+      const params = { threadId: 'start-thread-id', turnId: 'worker-turn', item: asyncQuestionItem };
+      handlers.itemCompleted?.(params);
+      expect(resolve).not.toHaveBeenCalled();
+
+      await handle.setVendorOptions!({ orcaRemoteWorker: false });
+      handlers.itemCompleted?.(params);
+      expect(resolve).not.toHaveBeenCalled();
+
+      const newQuestion = { ...asyncQuestionItem, id: 'released-question',
+        questions: asyncQuestionItem.questions.map(question => ({ ...question, title: 'Use the updated option?' })) };
+      handlers.itemCompleted?.({ ...params, item: newQuestion });
+      expect(resolve).toHaveBeenCalledOnce();
+      expect(resolve.mock.calls[0]?.[0]).toMatchObject({
+        kind: 'ask_user_question', delivery: 'async', questions: [{ question: 'Use the updated option?' }],
+      });
+    } finally {
+      await handle.close();
+    }
+  });
 
   it('shows one card without fallback prose, and delegates async lifetime to Session', async () => {
     const { host, handle, handlers, params, decision, resolver, events } = await runningAsyncQuestion();
@@ -29243,6 +29849,7 @@ describe('CodexAgent turn lifecycle', () => {
         data: {
           message: expect.stringContaining(status === 407 ? 'https://example.invalid/apply' : '[MODEL_SELECTION_UNAVAILABLE]'),
           reason: status === 407 ? 'account_access_denied' : 'model_unavailable', isTerminal: true, willRetry: false,
+          ...(status === 403 ? { errorStatus: 403 } : {}),
         },
       });
       expect(await nextEvent(iterator)).toMatchObject({ type: 'status', data: { isRunning: false } });
@@ -35333,6 +35940,95 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each([
+    { statuses: [524], expected: 524 },
+    { statuses: [502, 524], expected: 524 },
+    { statuses: [524, 503], expected: 503 },
+    { statuses: [524, undefined], expected: 524 },
+  ])('projects the latest HTTP status once without another request: %j', async ({ statuses, expected }) => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'gateway-timeout');
+      const count = (method: string) => host.request.mock.calls.filter(([called]) => called === method).length;
+      const terminals = () => seen.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal);
+      statuses.forEach((status, index) => handlers.error?.({
+        threadId: 'start-thread-id', turnId: 'turn-1', willRetry: true,
+        error: { message: `Reconnecting... ${index + 1}/5`,
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: status ?? null } },
+          additionalDetails: 'https://private.invalid/?token=secret PRIVATE_RESPONSE',
+        },
+      } as never));
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS - 1);
+      expect(count(Method.TurnInterrupt)).toBe(0);
+      expect(seen.filter(e => (e.data as { errorStatus?: number } | null)?.errorStatus === 524)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(2);
+      const error = { message: `unexpected status ${expected}`, codexErrorInfo: 'other' };
+      handlers.error?.({ threadId: 'start-thread-id', turnId: 'turn-1', willRetry: false, error } as never);
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed', error } } as never);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS * 2);
+      expect(terminals()).toHaveLength(1);
+      expect(terminals()[0]!.data).toMatchObject({
+        reason: 'codex_reconnect_stalled', errorStatus: expected, reconnectAttempt: statuses.length,
+        message: expect.stringMatching(new RegExp(`\\(HTTP ${expected}\\)$`)),
+      });
+      expect(count(Method.TurnInterrupt)).toBe(1);
+      expect(count(Method.TurnStart)).toBe(1);
+      expect(count(Method.ThreadFork)).toBe(0);
+      expect(JSON.stringify(seen)).not.toMatch(/private|secret|PRIVATE_RESPONSE/);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('drops an HTTP 524 diagnosis after progress and ignores one from an earlier turn', async () => {
+    vi.useFakeTimers();
+    try {
+      const { handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'gateway-timeout-reset');
+      const reconnect = (turnId: string, status?: number) => handlers.error?.({
+        threadId: 'start-thread-id', turnId, willRetry: true,
+        error: { message: 'Reconnecting... 1/5',
+          ...(status ? { codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: status } } } : {}) },
+      } as never);
+      const stalled = () => seen.filter(e => e.type === 'error'
+        && (e.data as { reason?: string }).reason === 'codex_reconnect_stalled');
+      reconnect('turn-1', 524);
+      handlers.agentMessageDelta?.({ threadId: 'start-thread-id', turnId: 'turn-1', itemId: 'answer', delta: 'Recovered' });
+      handlers.itemCompleted?.({ threadId: 'start-thread-id', turnId: 'turn-1',
+        item: { type: 'agentMessage', id: 'answer', text: 'Recovered', phase: 'final_answer' },
+      } as never);
+      reconnect('turn-1');
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(stalled()).toHaveLength(1);
+      expect(stalled()[0]!.data).not.toHaveProperty('errorStatus');
+      await handle.send({ type: 'user', content: 'next' });
+      handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } } as never);
+      reconnect('turn-2');
+      reconnect('turn-1', 524);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS + 1);
+      expect(stalled()).toHaveLength(2);
+      expect(stalled()[1]!.data).not.toHaveProperty('errorStatus');
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps the existing classification for a direct HTTP 524 failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, handle, handlers, seen } = await startReconnectTurn(new CodexAgent(createDeps()), 'gateway-timeout-direct');
+      const error = { message: 'stream disconnected before completion: stream closed before response.completed',
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 524 } } };
+      handlers.error?.({ threadId: 'start-thread-id', turnId: 'turn-1', willRetry: false, error } as never);
+      handlers.turnCompleted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'failed', error } } as never);
+      await vi.advanceTimersByTimeAsync(RECONNECT_STALL_MS * 2);
+      const terminals = seen.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal);
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]!.data).toMatchObject({ reason: 'upstream-stream-interrupted' });
+      expect(terminals[0]!.data).not.toHaveProperty('errorStatus');
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt)).toEqual([]);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      await handle.close();
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each([false, true])('clears gateway diagnosis on real progress (late success: %s)', async lateSuccess => {
     vi.useFakeTimers();
     try {
@@ -35369,6 +36065,8 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     { before: 502, during: 503, expected: 503 },
     { before: 502, during: undefined, expected: undefined },
     { before: 502, during: null, expected: 502 },
+    { before: 524, during: null, expected: 524 },
+    { before: 502, during: 524, expected: 524 },
   ])('preserves current reconnect facts when Stop fails: %j', async scenario => {
     vi.useFakeTimers();
     try {
@@ -36623,7 +37321,12 @@ describe('CodexAgent context window reporting', () => {
     expect(handle.getUsageSnapshot().contextWindow).toBe(372_000);
 
     if (!handle.setModel) throw new Error('expected setModel support');
+    const previous = handle.readCurrentContext?.();
+    expect(previous?.sample?.usedTokens).toBe(100);
+    expect(previous?.sample?.contextWindow).toBeUndefined();
     await handle.setModel('gpt-5.6-sol', { providerId: 'other' } as never);
+    expect(handle.readCurrentContext?.()?.routeGeneration).not.toBe(previous?.routeGeneration);
+    expect(handle.readCurrentContext?.()?.sample).toBeUndefined();
 
     await handle.send({ type: 'user', content: 'again' });
     handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } } as never);
@@ -38009,6 +38712,39 @@ describe('CodexAgent custom provider context window override', () => {
     await agent.dispose();
   });
 
+  it.each([
+    { contextProviderId: undefined, expected: 240_000, compact: 216_000 },
+    { contextProviderId: 'openai-sub-local', expected: 640_000, compact: 480_000 },
+  ])('uses the local subscription window and compaction settings for $contextProviderId', async ({ contextProviderId, expected, compact }) => {
+    const windowFor = (source?: string | null) => source === 'openai-sub-local' ? 640_000 : 240_000;
+    const resolveInfo = vi.fn<NonNullable<AgentDeps['resolveCodexContextWindowInfo']>>(async () => null);
+    const agent = new CodexAgent(createDeps({}, {
+      resolveCodexThreadContextWindow: windowFor,
+      resolveModelContextLimit: windowFor,
+      resolveModelCompactionPct: source => source === 'openai-sub-local' ? 75 : 90,
+      resolveCodexContextWindowInfo: resolveInfo,
+    }));
+    const host = installFakeHost(agent, method => method === Method.ConfigRead ? { config: {} } : undefined);
+    const handle = await agent.startSession({
+      sessionId: 'local-subscription-context', model: 'gpt-5.4', providerId: 'openai', workingDir: '/repo',
+      [NATIVE_SUBSCRIPTION_ACCOUNT]: {
+        id: 'local', configDir: '/fixture/.codex-local', contextProviderId,
+        assertCurrent() {}, readState: async () => ({ authenticated: true }),
+      },
+    });
+    try {
+      expect(host.getHost.mock.calls[0]?.[2]).toMatchObject({
+        customContextProviderId: contextProviderId ?? 'openai', customContextWindow: expected,
+      });
+      await handle.getCodexContextWindowInfo?.();
+      expect(resolveInfo.mock.calls[0]?.[1]).toMatchObject({
+        model_context_window: expected, model_auto_compact_token_limit: compact,
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('uses a one-session host and injects the explicit window with the real model slug', async () => {
     const agent = new CodexAgent(createDeps({}, {
       resolveCodexThreadContextWindow: async (providerId, modelId) =>
@@ -38434,21 +39170,65 @@ describe('CodexAgent compaction storm escalation', () => {
     handlers: ThreadEventHandlers,
     turnId: string,
     inputTokens: number,
+    opts?: { window?: number; outputTokens?: number },
   ): void {
     usageTotal += inputTokens;
+    pushUsageSnapshot(handlers, turnId, inputTokens, usageTotal, opts);
+  }
+
+  function pushUsageSnapshot(
+    handlers: ThreadEventHandlers,
+    turnId: string,
+    inputTokens: number,
+    totalTokens: number,
+    opts?: { window?: number; outputTokens?: number },
+  ): void {
     handlers.tokenUsageUpdated?.({
       threadId: 'start-thread-id',
       turnId,
       tokenUsage: {
         total: {
-          totalTokens: usageTotal,
-          inputTokens: usageTotal,
+          totalTokens,
+          inputTokens: totalTokens,
           cachedInputTokens: 0,
           outputTokens: 0,
         },
-        last: { inputTokens, cachedInputTokens: 0, outputTokens: 0 },
-        modelContextWindow: 258_400,
+        last: { inputTokens, cachedInputTokens: 0, outputTokens: opts?.outputTokens ?? 0 },
+        modelContextWindow: opts?.window ?? 258_400,
       },
+    } as never);
+  }
+
+  function pushCompletedCommand(
+    handlers: ThreadEventHandlers,
+    turnId: string,
+    seq: number,
+    command: string,
+  ): void {
+    handlers.itemStarted?.({
+      threadId: 'start-thread-id',
+      turnId,
+      item: { id: `cmd-${seq}`, type: 'commandExecution', command, cwd: '/repo', status: 'inProgress' },
+    } as never);
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId,
+      item: {
+        id: `cmd-${seq}`, type: 'commandExecution', command, cwd: '/repo',
+        status: 'completed', aggregatedOutput: 'segment done', exitCode: 0,
+      },
+    } as never);
+  }
+
+  function pushCompactionBoundary(
+    handlers: ThreadEventHandlers,
+    turnId: string,
+    seq: number,
+  ): void {
+    handlers.itemCompleted?.({
+      threadId: 'start-thread-id',
+      turnId,
+      item: { id: `compact-${seq}`, type: 'contextCompaction' },
     } as never);
   }
 
@@ -38460,11 +39240,7 @@ describe('CodexAgent compaction storm escalation', () => {
     post: number,
   ): void {
     pushUsageTokens(handlers, turnId, pre);
-    handlers.itemCompleted?.({
-      threadId: 'start-thread-id',
-      turnId,
-      item: { id: `compact-${seq}`, type: 'contextCompaction' },
-    } as never);
+    pushCompactionBoundary(handlers, turnId, seq);
     pushUsageTokens(handlers, turnId, 0);
     pushUsageTokens(handlers, turnId, post);
   }
@@ -38533,7 +39309,7 @@ describe('CodexAgent compaction storm escalation', () => {
     await handle.close();
   });
 
-  it('压缩确实生效时不熔断 —— 正常长会话不被误杀', async () => {
+  it.each(['normal', 'duplicate-after', 'stale-after', 'stale-before'])('压缩确实生效时不熔断 (%s)', async (scenario) => {
     const agent = new CodexAgent(createDeps());
     const host = installStormHost(agent);
     const handle = await agent.startSession({
@@ -38548,7 +39324,54 @@ describe('CodexAgent compaction storm escalation', () => {
     handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
 
     for (const [i, [pre, post]] of HEALTHY_ROUNDS.entries()) {
-      pushCompactionCycle(handlers, 'turn-1', i, pre, post);
+      if (scenario === 'stale-before') pushUsageTokens(handlers, 'turn-1', post);
+      pushUsageTokens(handlers, 'turn-1', pre);
+      if (scenario === 'stale-before') pushUsageSnapshot(handlers, 'turn-1', post, usageTotal - pre);
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0);
+      if (scenario === 'duplicate-after') pushUsageSnapshot(handlers, 'turn-1', pre, usageTotal);
+      if (scenario === 'stale-after') pushUsageSnapshot(handlers, 'turn-1', pre - 1_000, usageTotal - 1_000);
+      pushUsageTokens(handlers, 'turn-1', post);
+    }
+
+    await flushEvents();
+    expect(seen.filter(ev => ev.type === 'compact_boundary')).toHaveLength(HEALTHY_ROUNDS.length);
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段音频处理回放: 窗口内略涨且每段不同工具完成时不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-replay',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    const segments = [
+      ['0', '60'], ['60', '120'], ['120', '180'], ['180', '240'],
+    ] as const;
+    for (let i = 0; i < segments.length; i += 1) {
+      const [start, end] = segments[i]!;
+      pushCompletedCommand(
+        handlers, 'turn-1', i,
+        `whisper --start ${start} --end ${end} seg-${start}-${end}.wav && ffmpeg -i seg-${start}-${end}.wav seg-${start}-${end}.mp4`,
+      );
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
     }
 
     await flushEvents();
@@ -38556,6 +39379,98 @@ describe('CodexAgent compaction storm escalation', () => {
     expect(
       host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
     ).toBe(false);
+    await handle.close();
+  });
+
+  it('压缩后仅输出增量帧不冒用旧输入水位触发熔断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-output-only-delta',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const pushFrame = (
+      totalInput: number,
+      totalOutput: number,
+      lastInput: number,
+      lastOutput: number,
+    ): void => {
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: {
+            totalTokens: totalInput + totalOutput,
+            inputTokens: totalInput,
+            cachedInputTokens: 0,
+            outputTokens: totalOutput,
+          },
+          last: { inputTokens: lastInput, cachedInputTokens: 0, outputTokens: lastOutput },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+    };
+
+    pushFrame(286_000, 1_000, 286_000, 1_000);
+    const rounds: ReadonlyArray<readonly [number, number, number, number]> = [
+      [286_000, 286_000, 30_000, 1_200],
+      [316_000, 30_000, 10_000, 1_400],
+      [326_000, 10_000, 5_000, 1_600],
+    ];
+    for (const [i, [preTotal, staleLastInput, postInput, output]] of rounds.entries()) {
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushFrame(preTotal, output, staleLastInput, 200);
+      pushFrame(preTotal + postInput, output, postInput, 0);
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('零标记超过上限后放弃该次判断，同样大小的新请求仍可触发熔断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-same-input',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    pushCompactionCycle(handlers, 'turn-1', 1, 200_000, 200_000);
+    pushCompactionCycle(handlers, 'turn-1', 2, 200_000, 200_000);
+    pushCompactionBoundary(handlers, 'turn-1', 3);
+    for (let i = 0; i < COMPACTION_STORM_MAX_SKIPPED_USAGE + 1; i++) {
+      pushUsageTokens(handlers, 'turn-1', 0);
+    }
+    pushUsageTokens(handlers, 'turn-1', 200_000);
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    const interrupts = () => host.request.mock.calls.filter(([method]) => method === Method.TurnInterrupt);
+    expect(interrupts()).toHaveLength(0);
+
+    pushCompactionCycle(handlers, 'turn-1', 4, 200_000, 200_000);
+    await flushEvents();
+    expect(findStormError(seen)?.data).toMatchObject({
+      reason: 'codex_compaction_not_converging',
+      isTerminal: true,
+    });
+    expect(interrupts()).toHaveLength(1);
     await handle.close();
   });
 
@@ -39251,6 +40166,67 @@ describe('unpublished Codex runtime cleanup', () => {
   });
 });
 
+it.each([
+  ['cindy', false], ['cindy', true], ['cindy_helper', false], ['cindy_helper', true],
+] as const)('recovers a catalog-observed %s disconnect on the next turn (resumed: %s)', async (gateway, resumed) => {
+  const helperTools = { list_tools: {}, call_tool: {} };
+  const pluginTools = { ghost_info: {}, ghost_call: {} };
+  const agent = new CodexAgent(createDeps());
+  const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  let state = 'connected';
+  let turns = 0;
+  let probes = 0;
+  const host = installFakeHost(agent, (method, params) => {
+    if (method === Method.ThreadResume || method === Method.ThreadStart) {
+      state = 'connected';
+      return { thread: { id: threadId }, model: 'gpt-5.4' };
+    }
+    if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+    if (method === Method.McpServerStatusList) {
+      const { serverName } = params as { serverName: string };
+      const tools = serverName === 'cindy_helper' ? helperTools : turns === 0 ? { obsolete: {} } : pluginTools;
+      if (serverName !== gateway) {
+        return { data: [{ name: serverName, runtimeStatus: 'connected', tools }], nextCursor: null };
+      }
+      probes++;
+      return { data: [{ name: serverName, runtimeStatus: state, tools }], nextCursor: null };
+    }
+    if (method === Method.TurnStart) return { turn: { id: `turn-${++turns}` } };
+    return undefined;
+  }, { buildSessionMcpConfig: () => ({ 'mcp_servers.cindy.command': 'fixture', 'mcp_servers.cindy_helper.command': 'helper' }) });
+  try {
+    const handle = await agent.startSession({ sessionId: 'canvas', sessionInstanceId: 'canvas-instance',
+      ...(resumed ? { resumeSessionId: threadId } : {}), model: 'gpt-5.4', workingDir: '/repo' });
+    const catalog = () => handle.readMcpServerTools!(gateway);
+    expect((await catalog())?.tools).toEqual(gateway === 'cindy'
+      ? [{ name: 'obsolete' }] : [{ name: 'list_tools' }, { name: 'call_tool' }]);
+    await handle.send({ type: 'user', content: 'first' });
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+    state = 'failed';
+    const failed = { state: 'failed', tools: [] };
+    expect(await Promise.all([catalog(), catalog()])).toEqual([failed, failed]);
+    expect(state).toBe('failed');
+    const before = probes;
+    await handle.send({ type: 'user', content: 'read canvas' });
+    expect(probes - before).toBe(2);
+    expect(handle.id).toBe(threadId);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params))
+      .toMatchObject(['first', 'read canvas'].map(text => ({ threadId, input: [{ type: 'text', text }] })));
+    expect(host.retire).not.toHaveBeenCalled();
+    expect((await catalog())?.tools).toEqual(gateway === 'cindy'
+      ? [{ name: 'ghost_info' }, { name: 'ghost_call' }] : [{ name: 'list_tools' }, { name: 'call_tool' }]);
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    state = 'disabled';
+    expect(await catalog()).toEqual({ state: 'disabled', tools: [] });
+    const disabled = probes;
+    await handle.send({ type: 'user', content: 'continue' });
+    expect(probes).toBe(disabled);
+    expect(turns).toBe(3);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(resumed ? 2 : 1);
+    await handle.close();
+  } finally { await agent.dispose(); }
+});
+
 describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverName => {
   const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   async function setup(state: string | null | (() => string | null), background: () => Promise<unknown> = async () => ({ data: [], nextCursor: null }), recover = true) {
@@ -39281,6 +40257,60 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
       resumeSessionId: threadId, model: 'gpt-5.4', workingDir: '/repo' });
     return { agent, host, handle };
   }
+  it.each([
+    ['failed', 'failed', 1], ['authenticationRequired', 'needs-auth', 0], ['starting', 'pending', 0], ['disabled', 'disabled', 0],
+  ] as const)('after catalog status %s, rechecks only confirmed failure and leaves a healthy thread intact', async (status, report, probes) => {
+    let state = 'connected';
+    const { agent, host, handle } = await setup(() => state);
+    try {
+      state = status;
+      expect((await handle.readMcpServerTools!(serverName))?.state).toBe(report);
+      state = 'connected';
+      host.request.mockClear();
+      await handle.send({ type: 'user', content: 'continue' });
+      host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'helper-turn', status: 'completed' } });
+      await handle.send({ type: 'user', content: 'next' });
+      expect(host.request.mock.calls.filter(([method, params]) => method === Method.McpServerStatusList
+        && (params as { serverName: string }).serverName === serverName)).toHaveLength(probes);
+      expect(host.request.mock.calls.some(([method]) => method === Method.ThreadResume)).toBe(false);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+  it('ignores a late catalog failure from the thread replaced by rollback', async () => {
+    const { agent, host, handle } = await setup('connected');
+    try {
+      const response = deferred<unknown>();
+      host.request.mockImplementationOnce(() => response.promise);
+      const stale = handle.readMcpServerTools!(serverName);
+      await handle.commitRewindFiles!('', '', { tailTurnsToDrop: 1 });
+      expect(handle.id).toBe('rollback-thread-id');
+      response.resolve({ data: [{ name: serverName, runtimeStatus: 'failed' }], nextCursor: null });
+      expect((await stale)?.state).toBe('failed');
+      host.request.mockClear();
+      await handle.send({ type: 'user', content: 'continue after rewind' });
+      expect(host.request.mock.calls.some(([method]) => method === Method.McpServerStatusList)).toBe(false);
+      expect(host.request.mock.calls.find(([method]) => method === Method.TurnStart)?.[1]).toMatchObject({ threadId: handle.id });
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
+  it.each(['disabled', 'removed'])('ignores catalog failures for a %s gateway even with its peer enabled', async mode => {
+    let state = 'connected';
+    const { agent, host, handle } = await setup(() => state);
+    try {
+      const peer = serverName === 'cindy' ? 'cindy_helper' : 'cindy';
+      host.getSessionMcpConfig.mockReturnValue({
+        [`mcp_servers.${peer}.command`]: 'healthy-peer',
+        ...(mode === 'disabled' ? { [`mcp_servers.${serverName}.command`]: 'fixture', [`mcp_servers.${serverName}.enabled`]: false } : {}),
+      });
+      state = 'failed';
+      expect((await handle.readMcpServerTools!(serverName))?.state).toBe('failed');
+      host.request.mockClear();
+      await handle.send({ type: 'user', content: 'continue' });
+      expect(host.request.mock.calls.some(([method]) => method === Method.McpServerStatusList)).toBe(false);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart)).toHaveLength(1);
+      await handle.close();
+    } finally { await agent.dispose(); }
+  });
   it.each(['connected', 'failed'] as const)('rechecks an inconclusive probe and reports only a confirmed failure (%s)', async state => {
     let checks = 0;
     const { agent, host, handle } = await setup(() => {

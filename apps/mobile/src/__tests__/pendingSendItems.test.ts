@@ -1089,6 +1089,28 @@ describe('pending_send 渲染接线', () => {
     expect(isPendingSendItemSelected(item, expanded.pendingSendSelectedClientId)).toBe(true);
   });
 
+  it('carries a paused flag and the pause or resume action onto queued bubbles only', () => {
+    const actions = {
+      moveUp: { disabled: true, disabledReason: null, targetIndex: null },
+      moveDown: { disabled: true, disabledReason: null, targetIndex: null },
+      remove: { disabled: false, disabledReason: null },
+      edit: { disabled: false, disabledReason: null },
+      steer: { disabled: true, disabledReason: 'paused' },
+    };
+    const holdAction = { kind: 'release' as const, disabled: false, disabledReason: null };
+    const [paused, plain] = build({
+      queue: [{ ...queued('paused'), held: true as const }, queued('plain')],
+      presentationByClientId: new Map([
+        ['paused', { actions, hint: null, holdAction }],
+        ['plain', { actions, hint: null, holdAction: null }],
+      ]),
+    });
+
+    expect(paused).toMatchObject({ held: true, holdAction });
+    expect(plain).not.toHaveProperty('held');
+    expect(plain).not.toHaveProperty('holdAction');
+  });
+
 
 });
 
@@ -1251,6 +1273,38 @@ describe('pending bubble source labels', () => {
     const [bubble] = build({ outbox: [outboxItem('o1')] });
     expect(bubble.source).toBeNull();
   });
+
+  it('marks session-origin queued rows as task letters and leaves group, automation, plugin and own rows unmarked', () => {
+    const items = build({
+      queue: [
+        withOrigin('mate', { kind: 'session', senderSessionId: 'dev-1::task-1', senderBotId: 'b1', senderBotName: '豆包', senderMessageClientId: 'msg-1', displayText: 'body' }),
+        withOrigin('task', { kind: 'session', senderSessionId: 's1', senderSessionTitle: '发布清单', displayText: 'body' }),
+        withOrigin('group', { kind: 'session', senderSessionId: 's2', groupRequest: { groupId: 'g1', speakerId: 'u1', speakerName: '负责人' }, displayText: 'body' }),
+        withOrigin('auto', { kind: 'scheduler', scheduleId: 'sch-1', displayText: 'body' }),
+        { ...queued('plugin'), sourcePlugin: { pluginId: 'pl-1', name: '日报' }, origin: { kind: 'session', senderSessionId: 's3' } } as QueuedRemoteMessage,
+        queued('mine', 'hello'),
+      ],
+    });
+    const byId = Object.fromEntries(items.map((entry) => [entry.clientId, entry]));
+    expect(byId.mate.taskLetter).toEqual({ senderSessionId: 'dev-1::task-1', senderTitle: '豆包', senderMessageClientId: 'msg-1' });
+    expect(byId.task.taskLetter).toEqual({ senderSessionId: 's1', senderTitle: '发布清单' });
+    expect(byId.group.taskLetter).toBeUndefined();
+    expect(byId.auto.taskLetter).toBeUndefined();
+    expect(byId.plugin.taskLetter).toBeUndefined();
+    expect(byId.mine.taskLetter).toBeUndefined();
+  });
+
+  it('leaves plugin follow-ups that only carry origin.pluginReply unmarked', () => {
+    const items = build({
+      queue: [
+        withOrigin('plugin-follow-up', { kind: 'session', senderSessionId: 's1', pluginReply: { pluginId: 'pl-1', name: '日报' } }),
+        withOrigin('task', { kind: 'session', senderSessionId: 's1' }),
+      ],
+    });
+    const byId = Object.fromEntries(items.map((entry) => [entry.clientId, entry]));
+    expect(byId['plugin-follow-up'].taskLetter).toBeUndefined();
+    expect(byId.task.taskLetter).toEqual({ senderSessionId: 's1', senderTitle: null });
+  });
 });
 
 
@@ -1321,5 +1375,67 @@ describe('lag-resilient ordering and creation failure deduplication', () => {
     expect(item.phase).toBe('failed');
     expect(item.hideFailureNotice).toBe(true);
     expect(isPendingSendItemSelected(item, 'first')).toBe(false);
+  });
+});
+
+describe('shared task author name on queued messages', () => {
+  const author = { sharedTaskId: 'task', sessionId: 's', memberId: 'synthetic-member', accountId: 'synthetic-account' };
+  const authored = (clientId: string, fields: Record<string, unknown>) =>
+    ({ ...queued(clientId), sharedTaskAuthor: { ...author, ...fields } }) as unknown as QueuedRemoteMessage;
+
+  it('carries only the visible name for queued and settling messages', () => {
+    const items = build({
+      queue: [authored('a', { displayName: ' Synthetic Member ' })],
+      settling: [authored('b', { displayName: 'Another Member' })],
+    });
+    expect(items.map((item) => item.sharedAuthorName).sort()).toEqual(['Another Member', 'Synthetic Member']);
+    expect(JSON.stringify(items)).not.toMatch(/synthetic-member|synthetic-account/);
+  });
+
+  it.each([{}, { displayName: '' }, { displayName: '   ' }, { displayName: 7 }])(
+    'omits the name when only identifiers are usable: %o', (fields) => {
+      const [item] = build({ queue: [authored('a', fields)] });
+      expect(item).toEqual(build({ queue: [queued('a')] })[0]);
+    },
+  );
+
+  it('changes nothing else compared with a message without an author', () => {
+    const [{ sharedAuthorName, ...rest }] = build({ queue: [authored('a', { displayName: 'Synthetic Member' })] });
+    expect(sharedAuthorName).toBe('Synthetic Member');
+    expect(rest).toEqual(build({ queue: [queued('a')] })[0]);
+  });
+});
+
+describe('shared task queued author name fallback', () => {
+  const accountId = 'synthetic-account';
+  const memberId = 'synthetic-member';
+  const longId = `synthetic-${'x'.repeat(100)}`;
+  const nameOf = (displayName: string, ids: Record<string, string> = {}) => build({
+    queue: [{ ...queued('a'), sharedTaskAuthor: { sharedTaskId: 'task', sessionId: 's', accountId, memberId,
+      displayName, ...ids } } as unknown as QueuedRemoteMessage],
+  })[0].sharedAuthorName;
+
+  it.each([
+    [accountId], [memberId], [`  ${accountId}\n`], [`\u200B${accountId}\u200D`], [`\u2066${memberId}\u2069`],
+  ])('omits a name that is the same author identifier: %j', (displayName) => {
+    expect(nameOf(displayName)).toBeUndefined();
+  });
+
+  it('omits an identifier longer than the visible name limit', () => {
+    expect(nameOf(longId, { accountId: longId })).toBeUndefined();
+    expect(nameOf(longId, { memberId: longId })).toBeUndefined();
+  });
+
+  it.each([
+    ['\u200B\u200C\u200D'], ['\u2060\uFEFF'], ['\u202A\u202E\u202C'], ['\u2066 \u2069'], ['\u061C\u200E\u200F'],
+  ])('omits a name without visible characters: %j', (displayName) => {
+    expect(nameOf(displayName)).toBeUndefined();
+  });
+
+  it.each([
+    ['Synthetic Member'], [`Member ${accountId}`], [`${memberId} (guest)`], ['合成成员'],
+    ['\u{1F469}\u200D\u{1F4BB}'], ['\u200Fعضو'], ['می\u200Cشود'],
+  ])('keeps a real name unchanged: %j', (displayName) => {
+    expect(nameOf(displayName)).toBe(displayName);
   });
 });

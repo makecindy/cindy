@@ -83,9 +83,10 @@ export function renderCindyKnownHosts(content: string | null, entries: readonly 
   return next === (content ?? '') ? null : next;
 }
 
-export async function updateCindyKnownHosts(homeDir: string, entries: readonly DeviceHostKeys[]): Promise<boolean> {
+export async function updateCindyKnownHosts(homeDir: string, entries: readonly DeviceHostKeys[], check?: () => void): Promise<boolean> {
   const filePath = cindyKnownHostsPath(homeDir);
   const sshDir = path.dirname(filePath);
+  check?.();
   await fs.mkdir(sshDir, { recursive: true, mode: 0o700 });
   return withCrossProcessLock(`${filePath}.lock`, { label: 'cindy-known-hosts', waitMs: 12_000 }, async (lock) => {
     if (!lock.held) throw new KnownHostsFileError('CONFLICT', 'cindy_known_hosts is busy in another process');
@@ -95,12 +96,14 @@ export async function updateCindyKnownHosts(homeDir: string, entries: readonly D
       if (next === null) return false;
       const temp = path.join(sshDir, `.${CINDY_KNOWN_HOSTS_FILE}.cindy-${process.pid}-${randomBytes(6).toString('hex')}`);
       try {
+        check?.();
         await fs.writeFile(temp, Buffer.from(next, 'latin1'), { flag: 'wx', mode: 0o600 });
         await fs.chmod(temp, 0o600);
         if (await readExact(filePath) !== content) {
           await fs.unlink(temp).catch(() => undefined);
           continue;
         }
+        check?.();
         await fs.rename(temp, filePath);
         return true;
       } catch (error) {

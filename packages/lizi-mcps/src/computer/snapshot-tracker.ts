@@ -14,8 +14,11 @@ interface SnapshotMeta {
   driverSnapshotId?: string;
   carried?: boolean;
   elements?: Map<string, number>;
+  indices?: Set<number>;
   frames?: Map<number, ElementFrame>;
   secureElements?: Set<number>;
+  secureFocused?: boolean;
+  secureFocusUnknown?: boolean;
 }
 
 export interface WindowObservationScope {
@@ -35,8 +38,10 @@ export class WindowSnapshotTracker {
   private readonly metaById = new Map<string, SnapshotMeta>();
   private readonly aliasToId = new Map<string, string>();
   private seq = 0;
+  private evictedWindow = false;
 
   clear(): void {
+    this.evictedWindow = false;
     this.latestByWindow.clear();
     this.metaById.clear();
     this.aliasToId.clear();
@@ -53,10 +58,7 @@ export class WindowSnapshotTracker {
   record(sessionId: string | undefined, pid: number, windowId: number, scope?: WindowObservationScope): string {
     const sessionKey = sessionId ?? '';
     const windowKey = this.windowKey(sessionKey, pid, windowId);
-    if (!this.latestByWindow.has(windowKey) && this.latestByWindow.size >= MAX_TRACKED_WINDOWS) {
-      const oldestKey = this.latestByWindow.keys().next().value;
-      if (oldestKey !== undefined) this.latestByWindow.delete(oldestKey);
-    }
+    this.reserveWindow(windowKey);
     while (this.metaById.size >= MAX_TRACKED_SNAPSHOTS) {
       const oldestId = this.metaById.keys().next().value;
       if (oldestId === undefined) break;
@@ -76,13 +78,45 @@ export class WindowSnapshotTracker {
     return this.latestByWindow.get(this.windowKey(sessionId ?? '', pid, windowId))?.scope;
   }
 
+  beginRead(sessionId: string | undefined, pid: number, windowId: number): () => boolean {
+    const key = this.windowKey(sessionId ?? '', pid, windowId);
+    const scope = this.latestByWindow.get(key)?.scope;
+    this.reserveWindow(key);
+    this.latestByWindow.set(key, { scope });
+    return this.guardObservation(sessionId, pid, windowId);
+  }
+
+  private reserveWindow(key: string): void {
+    this.latestByWindow.delete(key);
+    if (this.latestByWindow.size >= MAX_TRACKED_WINDOWS) {
+      const oldest = this.latestByWindow.keys().next().value;
+      this.evictedWindow = true;
+      if (oldest !== undefined) this.latestByWindow.delete(oldest);
+    }
+  }
+
+  guardObservation(sessionId: string | undefined, pid: number, windowId: number): () => boolean {
+    const key = this.windowKey(sessionId ?? '', pid, windowId);
+    const observed = this.latestByWindow.get(key);
+    return () => this.latestByWindow.get(key) === observed
+      && (!observed?.snapshotId || this.metaById.has(observed.snapshotId));
+  }
+
+  requiresFreshIndex(sessionId: string | undefined, pid: number, windowId: number | undefined, index: number): boolean {
+    if (windowId === undefined) return this.evictedWindow || this.latestByWindow.size > 0;
+    const window = this.latestByWindow.get(this.windowKey(sessionId ?? '', pid, windowId));
+    if (!window) return this.evictedWindow;
+    return !window.snapshotId || !this.metaById.get(window.snapshotId)?.indices?.has(index);
+  }
+
   invalidate(
     sessionId: string | undefined,
     pid: number,
     windowId: number,
   ): void {
-    const window = this.latestByWindow.get(this.windowKey(sessionId ?? '', pid, windowId));
-    if (window) window.snapshotId = undefined;
+    const key = this.windowKey(sessionId ?? '', pid, windowId);
+    const window = this.latestByWindow.get(key);
+    if (window) this.latestByWindow.set(key, { scope: window.scope });
   }
 
   latestObservation(
@@ -120,7 +154,10 @@ export class WindowSnapshotTracker {
     const id = this.record(sessionId, from.pid, from.windowId, window.scope);
     this.registerAlias(id, driverSnapshotId);
     const meta = this.metaById.get(id);
-    if (meta) Object.assign(meta, { elements, secureElements, carried: true });
+    if (meta) Object.assign(meta, {
+      elements, indices: from.indices, secureElements, secureFocused: from.secureFocused === true,
+      secureFocusUnknown: from.secureFocusUnknown === true, carried: true,
+    });
     return id;
   }
 
@@ -162,25 +199,74 @@ export class WindowSnapshotTracker {
     const meta = this.metaById.get(snapshotId);
     if (!meta || !Array.isArray(elements)) return;
     meta.elements = new Map();
+    meta.indices = new Set();
     meta.frames = new Map();
     meta.secureElements = new Set();
+    meta.secureFocused = false;
+    meta.secureFocusUnknown = false;
+    let hasSecureElement = false;
+    let hasFocusMetadata = false;
     for (const element of elements.slice(0, 2000)) {
+      const secure = isSecureElementMetadata(element);
+      const focus = typeof element?.focused === 'boolean'
+        ? element.focused
+        : typeof element?.is_focused === 'boolean'
+          ? element.is_focused
+          : typeof element?.isFocused === 'boolean' ? element.isFocused : undefined;
+      if (focus !== undefined) hasFocusMetadata = true;
+      if (secure) {
+        hasSecureElement = true;
+        if (focus === true) meta.secureFocused = true;
+      }
       if (typeof element?.element_index !== 'number') continue;
+      meta.indices.add(element.element_index);
       if (typeof element.element_token === 'string') meta.elements.set(element.element_token, element.element_index);
       const frame = readFrame(element.frame);
       if (frame) meta.frames.set(element.element_index, frame);
-      if (isSecureElementMetadata(element)) meta.secureElements.add(element.element_index);
+      if (secure) meta.secureElements.add(element.element_index);
     }
+    meta.secureFocusUnknown = hasSecureElement && !hasFocusMetadata;
   }
 
   isSecureElement(
     sessionId: string | undefined,
     pid: number,
     windowId: number | undefined,
-    index: number,
+    index: number | undefined,
     snapshotId?: string,
   ): boolean {
-    return this.targetMeta(sessionId, pid, windowId, snapshotId)?.secureElements?.has(index) === true;
+    if (index === undefined && windowId === undefined && snapshotId === undefined) {
+      return this.hasSecureWindowState(sessionId, pid, meta => meta.secureFocused === true);
+    }
+    const meta = this.targetMeta(sessionId, pid, windowId, snapshotId);
+    return index === undefined ? meta?.secureFocused === true : meta?.secureElements?.has(index) === true;
+  }
+
+  isSecureFocusUnknown(
+    sessionId: string | undefined,
+    pid: number,
+    windowId: number | undefined,
+    snapshotId?: string,
+  ): boolean {
+    if (windowId === undefined && snapshotId === undefined) {
+      return this.hasSecureWindowState(sessionId, pid, meta => meta.secureFocusUnknown === true);
+    }
+    return this.targetMeta(sessionId, pid, windowId, snapshotId)?.secureFocusUnknown === true;
+  }
+
+  private hasSecureWindowState(
+    sessionId: string | undefined,
+    pid: number,
+    matches: (meta: SnapshotMeta) => boolean,
+  ): boolean {
+    const sessionKey = sessionId ?? '';
+    const prefix = `${sessionKey}\u0000${pid}\u0000`;
+    for (const [key, window] of this.latestByWindow) {
+      if (!key.startsWith(prefix) || window.snapshotId === undefined) continue;
+      const meta = this.metaById.get(window.snapshotId);
+      if (meta?.sessionKey === sessionKey && meta.pid === pid && matches(meta)) return true;
+    }
+    return false;
   }
 
   isCarried(sessionId: string | undefined, pid: number, windowId: number | undefined, snapshotId?: string): boolean {

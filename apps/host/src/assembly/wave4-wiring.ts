@@ -1,9 +1,11 @@
+import { bindPluginTaskCreation } from './plugin-task-creation.js';
 import path from 'node:path';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { getOrCreateHostDeviceId } from '../auth/device-identity.mjs';
 import { createCredentialStore } from '../credentials/store.mjs';
 import type { DeletionRetirement } from '../agent/wave4/runtimeOwners.js';
 import { batchAccount, batchOneSources, batchThreeSources, batchTwoSources } from './wiring/services.js';
+import type { TaskCopyReceiverLink } from './task-copy-receiver.js';
 
 type AccountServices = Parameters<typeof batchAccount>[0];
 type BatchOneInput = Parameters<typeof batchOneSources>[1];
@@ -12,7 +14,12 @@ type BatchTwoInput = Parameters<typeof batchTwoSources>[1];
 type BatchThreeInput = Parameters<typeof batchThreeSources>[1];
 type Store = Awaited<ReturnType<typeof createCredentialStore>>;
 type AccountAuth = Parameters<typeof batchAccount>[3];
-type CompanionDeviceLister = { listCompanionDevices: BatchTwoInput['listCompanionDevices'] };
+type CompanionDeviceLister = {
+  listCompanionDevices: BatchTwoInput['listCompanionDevices'];
+  getRemoteLinkCloseEpoch?: (deviceId: string) => number;
+  captureSharedTaskTransport?: NonNullable<BatchTwoInput['captureSharedTaskTransport']>;
+} & Partial<import('../agent/wave4/setupMigrationCore.js').SetupLink>
+  & Partial<NonNullable<ReturnType<NonNullable<BatchOneInput['deviceLink']>>>>;
 
 export interface Wave4WiringDeps {
   currentDeviceId(): string | null | undefined;
@@ -41,7 +48,7 @@ export interface Wave4StartupInput {
   market: BatchThreeInput['market'];
   refresh: BatchThreeInput['refresh'];
   invalidate: BatchThreeInput['invalidate'];
-  groupEntry: BatchThreeInput['groupEntry'];
+  groupEntry: () => (NonNullable<ReturnType<BatchThreeInput['groupEntry']>> & { readProjectDir?(groupId: string): string | null }) | null;
   idleMaintenance: BatchThreeInput['idleMaintenance'];
   background: BatchThreeInput['background'];
   getScheduler: BatchThreeInput['getScheduler'];
@@ -70,6 +77,7 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
   }
   function startupSources(input: Wave4StartupInput) {
     const services = readServices();
+    bindPluginTaskCreation(services, input);
     return {
       batch: batchOneSources(services, {
         current: input.current,
@@ -80,6 +88,8 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         fallback: input.fallback,
         observeControl: input.observeControl,
         invalidateBot: input.invalidateBot,
+        deviceLink: input.deviceLink,
+        groupEntry: input.groupEntry,
       }),
       second: batchTwoSources(services, {
         current: input.current,
@@ -89,6 +99,20 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         members: input.members,
         appPath: path.dirname(input.layout.drizzleDir),
         plugins: input.plugins,
+        captureSharedTaskTransport: () => {
+          const link = input.deviceLink();
+          return input.current() ? (link?.captureSharedTaskTransport?.() ?? null) : null;
+        },
+        setupLink() {
+          const link = input.deviceLink();
+          return input.current() && link?.captureRemoteAgentAccess && link.invokeRemoteWorker
+            ? link as import('../agent/wave4/setupMigrationCore.js').SetupLink : null;
+        },
+        taskLink() {
+          const link = input.deviceLink();
+          return input.current() && typeof (link as Partial<TaskCopyReceiverLink> | null | undefined)?.getSelfDeviceId === 'function'
+            ? link as TaskCopyReceiverLink : null;
+        },
         listCompanionDevices: () => {
           const link = input.deviceLink();
           if (!input.current() || !link) throwIpcError('PRECONDITION_FAILED', 'Device link unavailable');
@@ -100,6 +124,7 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         layout: input.layout,
         credentials: input.credentials,
         plugins: input.plugins,
+        deviceLink: input.deviceLink,
         market: input.market,
         refresh: input.refresh,
         invalidate: input.invalidate,

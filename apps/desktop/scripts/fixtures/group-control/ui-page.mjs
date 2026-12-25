@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { origin } from '../../ui-page/run.mjs';
 
 const members = [
   { botId: 'a', name: 'Aster' },
@@ -80,6 +81,14 @@ export default {
       about: 'Mac send flicker regression: real composer/outbox/timeline, controlled slow receipt; row geometry stays stable and failed sends remain retryable',
       data: { ...base, messages: 40, sendStatus: true },
     },
+    'composer-lists': {
+      about: 'Group lists recognize markers, continue and exit on Shift+Enter, and roundtrip through plain-text copy and paste',
+      data: { ...base, sidebar: false },
+    },
+    'reply-composer-lists': {
+      about: 'Topic reply lists share group list continuation and Markdown clipboard behavior',
+      data: { ...base, sidebar: false, replyComposer: true },
+    },
     'human-line-breaks': {
       about: 'Send numbered multiline prose through the group composer and read it after its receipt',
       data: { ...base, messages: 0, sendStatus: true, sidebar: false },
@@ -158,6 +167,10 @@ export default {
     'reaction-colors': {
       about: 'The picker replaces message actions without moving the bubble; keyboard focus and full-color emoji are preserved',
       data: { ...base, bubbles: true, reactionMotion: true },
+    },
+    'reaction-hover': {
+      about: 'Four names, a truncated scrollable list, and a names card inside the expanded reaction details',
+      data: { ...base, name: 'Cindy 发布讨论', sidebar: false, bubbles: true, reactionHover: true },
     },
     arrangement: {
       about: 'Single-speaker server group, nobody named: the queue card stands on its own, Aster answered and Nova is speaking next by itself',
@@ -244,6 +257,39 @@ export default {
       about: 'Stacked reactions keep both toolbars level with their bubbles; server messages with empty mention ids still open unique member cards',
       viewport: { width: 800, height: 800 },
       data: { ...base, bubbles: true, wrappedReactions: true },
+    },
+    'bubbles-narrow': {
+      about: 'Narrow and ultra-narrow group chat: zero rest-state toolbars, author-row right hover overlay, continued/self corner hover overlay with reaction collision avoidance',
+      viewport: { width: 440, height: 820 },
+      data: {
+        name: 'Cindy反馈交流',
+        sidebar: false,
+        messages: 0,
+        narrowBubbles: true,
+        members: [
+          { botId: 'a', name: 'Aster', actorKind: 'bot', isOwned: true },
+          { botId: 'u-ming', name: 'mingzaily', actorKind: 'human', isOwned: false, external: true },
+          { botId: 'u-jue', name: 'jue wang', actorKind: 'human', isOwned: false, external: true },
+          { botId: 'u-zoe', name: 'ZoeS-0928', actorKind: 'human', isOwned: false, external: true },
+        ],
+      },
+    },
+    'bubbles-ultra-narrow': {
+      about: 'Real minimum 216px chat pane (360px min window with 40% expanded sidebar): hover toolbars stay single-row, on top, and inside row/bubble bounds',
+      viewport: { width: 360, height: 820 },
+      data: {
+        name: 'Cindy反馈交流',
+        sidebar: false,
+        paneWidth: 216,
+        messages: 0,
+        narrowBubbles: true,
+        members: [
+          { botId: 'a', name: 'Aster', actorKind: 'bot', isOwned: true },
+          { botId: 'u-ming', name: 'mingzaily', actorKind: 'human', isOwned: false, external: true },
+          { botId: 'u-jue', name: 'jue wang', actorKind: 'human', isOwned: false, external: true },
+          { botId: 'u-zoe', name: 'ZoeS-0928', actorKind: 'human', isOwned: false, external: true },
+        ],
+      },
     },
   },
   async ready(page) {
@@ -432,6 +478,60 @@ export default {
       await page.getByRole('button', { name: '❤️', exact: true }).click();
       assert.equal(await badge.getAttribute('aria-pressed'), 'true');
       assert.equal(await anchor.count(), 0, 'reduced motion skips the flight and sprite');
+      return;
+    }
+    if (ui.case === 'reaction-hover') {
+      const key = name => `bots.groupChat.server.${name}`;
+      const badge = id => page.locator(`[data-bot-group-message-id="${id}"] [data-message-reactions] > button`);
+      const four = badge('hover-four');
+      await four.hover();
+      const tooltip = page.getByRole('tooltip').filter({ hasText: 'Elena Park' });
+      await tooltip.getByText(await ui.t(key('reactionPeople'), { count: 4 }), { exact: true }).waitFor();
+      assert.equal(await four.textContent(), '🎉4');
+      assert.equal(await four.getAttribute('aria-expanded'), null);
+      assert.equal(await four.isVisible(), true);
+      assert.equal(await tooltip.evaluate(node => getComputedStyle(node).textAlign), 'center');
+      await ui.capture('four-names');
+      await page.keyboard.press('Escape');
+      await tooltip.waitFor({ state: 'detached' });
+
+      const many = badge('hover-many');
+      await many.hover();
+      const large = page.getByRole('region', { name: await ui.t(key('reactionPeople'), { count: 128 }), exact: true });
+      const remainder = large.getByText(await ui.t(key('reactorsRemaining'), { count: 28 }), { exact: true });
+      await remainder.waitFor();
+      const list = large.locator('[tabindex="-1"]');
+      assert.ok(await list.evaluate(node => node.scrollHeight > node.clientHeight));
+      await ui.capture('first-page-and-remainder');
+      await list.hover();
+      await page.mouse.wheel(0, 90);
+      await page.waitForFunction(() => document.querySelector('[role="region"] [tabindex="-1"]')?.scrollTop > 0);
+      assert.equal(await remainder.isVisible(), true);
+      await page.keyboard.press('Escape');
+      await large.waitFor({ state: 'detached' });
+
+      const stacked = badge('hover-stacked');
+      await stacked.click();
+      const dialog = page.getByRole('dialog', { name: await ui.t(key('reactionTotal'), { emoji: '🎉 👍', count: 15 }), exact: true });
+      const childBadge = dialog.getByRole('button', { name: await ui.t(key('reactionCount'), { emoji: '🎉', count: 12 }), exact: true });
+      const avatars = dialog.getByTestId('reaction-avatars');
+      await avatars.getByText('E', { exact: true }).waitFor();
+      assert.equal(await avatars.textContent(), 'EMT');
+      await childBadge.hover();
+      await tooltip.getByText(await ui.t(key('reactionPeople'), { count: 12 }), { exact: true }).waitFor();
+      const names = await tooltip.textContent();
+      assert.ok(names.includes('林小满'));
+      assert.ok(!names.includes(await ui.t(key('reactorFormer'), { name: '林小满' })));
+      assert.equal(await childBadge.getAttribute('aria-expanded'), null);
+      assert.equal(await childBadge.isVisible(), true);
+      assert.equal(await dialog.isVisible(), true);
+      await ui.capture('expanded-with-names');
+      await page.keyboard.press('Escape');
+      await tooltip.waitFor({ state: 'detached' });
+      assert.equal(await dialog.isVisible(), true);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await stacked.isVisible(), true);
       return;
     }
     if (ui.case === 'reaction-colors') {
@@ -670,6 +770,65 @@ export default {
       await ui.capture('share-pending');
       return;
     }
+    if (ui.case === 'composer-lists' || ui.case === 'reply-composer-lists') {
+      const input = page.locator('[data-bot-group-composer]').getByRole('textbox');
+      const copyPlainText = () => input.evaluate(async element => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const data = new DataTransfer();
+        element.dispatchEvent(new ClipboardEvent('copy', { bubbles: true, cancelable: true, clipboardData: data }));
+        return data.getData('text/plain');
+      });
+      const pastePlainText = text => input.evaluate((element, value) => {
+        const data = new DataTransfer();
+        data.setData('text/plain', value);
+        element.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+      }, text);
+      for (const [marker, nextMarker, tag, style, lines] of [
+        ['7. ', '8. ', 'ol', 'decimal', ['第一项', '第二项']],
+        ['- ', '- ', 'ul', 'disc', ['无序第一项', '无序第二项']],
+      ]) {
+        await input.pressSequentially(marker);
+        const items = input.locator(`${tag} > li`);
+        await items.first().waitFor();
+        assert.equal(await input.evaluate(element => element === document.activeElement), true);
+        await page.keyboard.insertText(lines[0]);
+        await input.press('Shift+Enter');
+        await page.keyboard.insertText(lines[1]);
+        assert.deepEqual(await items.allTextContents(), lines);
+        assert.equal(await items.first().evaluate(item => getComputedStyle(item).listStyleType), style);
+        if (tag === 'ol') {
+          await input.press('Shift+ArrowLeft');
+          assert.equal(await copyPlainText(), lines[1].slice(-1));
+        }
+        await items.last().locator('p').evaluate(element => {
+          const range = document.createRange();
+          range.selectNodeContents(element);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        });
+        const itemText = await copyPlainText();
+        assert.equal(itemText, `${nextMarker}${lines[1]}`);
+        await pastePlainText(itemText);
+        assert.deepEqual(await items.allTextContents(), lines);
+        await pastePlainText('\n\n续行');
+        await input.press('ControlOrMeta+A');
+        const copied = await copyPlainText();
+        const indent = ' '.repeat(nextMarker.length);
+        const listText = `${marker}${lines[0]}\n${nextMarker}${lines[1]}\n${indent}\n${indent}续行`;
+        const previousList = tag === 'ul' ? '7. 第一项\n8. 第二项\n   \n   续行\n' : '';
+        assert.equal(copied, previousList + listText);
+        await pastePlainText(copied);
+        assert.deepEqual(await items.allTextContents(), [lines[0], `${lines[1]}续行`]);
+        assert.equal(await items.last().locator('br').count(), 2);
+        if (tag === 'ol') assert.equal(await input.locator('ol').getAttribute('start'), '7');
+        await input.press('Shift+Enter');
+        await input.press('Shift+Enter');
+        assert.equal(await items.count(), 2);
+      }
+      await ui.capture('ordered-and-bulleted');
+      return;
+    }
     if (ui.case === 'human-line-breaks') {
       const input = page.locator('textarea');
       await input.fill('一、甲\n二、乙\n\n三、丙\n\n\n**四、丁**');
@@ -827,7 +986,7 @@ export default {
       for (const kind of ['video', 'audio']) {
         const media = timeline.locator(kind);
         assert.equal(await media.count(), 1, `${kind} keeps a native media control`);
-        assert.ok((await media.getAttribute('src'))?.startsWith('http://cindy-ui.test/assets/'));
+        assert.ok((await media.getAttribute('src'))?.startsWith(`${origin}/assets/`));
       }
       return;
     }
@@ -1281,6 +1440,114 @@ export default {
       return;
     }
 
+    if (ui.case === 'bubbles-narrow' || ui.case === 'bubbles-ultra-narrow') {
+      await page.locator('[data-bot-group-message-id="nm1"]').waitFor();
+      await page.mouse.move(0, 0);
+      const restOpacities = await page.evaluate(() =>
+        [...document.querySelectorAll('[data-bot-group-message-actions]')].map((el) => ({
+          id: el.closest('[data-bot-group-message-id]')?.getAttribute('data-bot-group-message-id'),
+          opacity: getComputedStyle(el).opacity,
+          inBubble: Boolean(el.closest('[data-testid="bot-group-bubble"], [data-testid="bot-group-self-bubble"]')),
+        })),
+      );
+      for (const item of restOpacities) {
+        assert.equal(item.opacity, '0', `${item.id} toolbar stays hidden at rest`);
+        assert.equal(item.inBubble, false, `${item.id} toolbar renders outside ChatBubble`);
+      }
+      await ui.capture('rest');
+
+      const inspectHover = async (id, label) => {
+        const row = page.locator(`[data-bot-group-message-id="${id}"]`);
+        await row.scrollIntoViewIfNeeded();
+        const bubble = row.locator('[data-testid="bot-group-bubble"], [data-testid="bot-group-self-bubble"]').first();
+        await bubble.hover();
+        await page.waitForFunction(
+          (msgId) => {
+            const el = document.querySelector(`[data-bot-group-message-id="${msgId}"] [data-bot-group-message-actions]`);
+            return el && Number(getComputedStyle(el).opacity) > 0.9;
+          },
+          id,
+        );
+        const geo = await page.evaluate((msgId) => {
+          const r = document.querySelector(`[data-bot-group-message-id="${msgId}"]`);
+          const layout = r.querySelector('.chat-bubble-layout').getBoundingClientRect();
+          const author = r.querySelector('.chat-bubble-author')?.getBoundingClientRect() ?? null;
+          const b = r.querySelector('[data-testid="bot-group-bubble"], [data-testid="bot-group-self-bubble"]').getBoundingClientRect();
+          const barEl = r.querySelector('[data-bot-group-message-actions]');
+          const bar = barEl.getBoundingClientRect();
+          const hit = document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2);
+          const react = r.querySelector('[data-message-reactions]')?.getBoundingClientRect() ?? null;
+          const timeline = document.querySelector('[data-testid="bot-group-timeline"]').getBoundingClientRect();
+          const overlapReact = react
+            ? !(bar.right <= react.left || bar.left >= react.right || bar.bottom <= react.top || bar.top >= react.bottom)
+            : false;
+          return {
+            narrow: layout.width <= 480,
+            mode: r.querySelector('.chat-bubble-layout')?.dataset.narrowToolbar ?? 'wide',
+            layoutWidth: Math.round(layout.width),
+            hasAuthor: Boolean(author),
+            insideX: bar.left >= timeline.left - 1 && bar.right <= timeline.right + 1,
+            insideRowY: bar.top >= b.top - 1 && bar.bottom <= b.bottom + 1,
+            singleRow: bar.height <= 36,
+            onTop: Boolean(hit && barEl.contains(hit)),
+            barTopRelBubble: Math.round(bar.top - b.top),
+            barBottomRelBubble: Math.round(bar.bottom - b.bottom),
+            barRightRelLayout: Math.round(bar.right - layout.right),
+            overlapReact,
+          };
+        }, id);
+        assert.ok(geo.insideX, `${id} hover toolbar stays within timeline horizontally: ${JSON.stringify(geo)}`);
+        assert.ok(geo.singleRow, `${id} hover toolbar stays single-row: ${JSON.stringify(geo)}`);
+        assert.ok(geo.onTop, `${id} hover toolbar paints on top of sibling rows: ${JSON.stringify(geo)}`);
+        await ui.capture(label);
+        return geo;
+      };
+
+      const gAuthor = await inspectHover('nm1', 'hover-author');
+      if (gAuthor.narrow && gAuthor.mode === 'author') {
+        assert.ok(gAuthor.barTopRelBubble < 0, `nm1 author-row toolbar sits above bubble: ${JSON.stringify(gAuthor)}`);
+      }
+
+      const gCont = await inspectHover('nm2', 'hover-continued');
+      if (gCont.narrow) {
+        assert.ok(gCont.insideRowY, `nm2 continued toolbar stays inside its own bubble vertically: ${JSON.stringify(gCont)}`);
+      }
+
+      const gContReact = await inspectHover('nm3', 'hover-continued-reaction');
+      if (gContReact.narrow) {
+        assert.ok(gContReact.insideRowY, `nm3 toolbar stays inside its own row without invading neighbors: ${JSON.stringify(gContReact)}`);
+        assert.equal(gContReact.overlapReact, false, `nm3 toolbar avoids corner reaction badge: ${JSON.stringify(gContReact)}`);
+      }
+      if (ui.case === 'bubbles-ultra-narrow') {
+        assert.equal(gContReact.mode, 'side', `ultra-narrow short continued bubble places compacted toolbar beside bubble: ${JSON.stringify(gContReact)}`);
+        const moreLabel = await ui.t('chat.messageActionBar.moreActions');
+        const moreBtn = page.locator('[data-bot-group-message-id="nm3"] [data-bot-group-message-actions]').getByRole('button', { name: moreLabel, exact: true });
+        await moreBtn.click();
+        const menu = page.locator('[role="menu"]').last();
+        await menu.waitFor();
+        const menuItems = await menu.locator('[role="menuitem"]').allTextContents();
+        assert.ok(menuItems.length >= 4, `ultra-narrow more menu includes folded quote & topic actions: ${JSON.stringify(menuItems)}`);
+        await ui.capture('ultra-narrow-more-menu');
+        await page.keyboard.press('Escape');
+        await moreBtn.evaluate((el) => el.blur());
+      }
+
+      await inspectHover('nm4', 'hover-author-short-reaction');
+      await inspectHover('nm5', 'hover-author-long-reaction');
+
+      const gSelfReact = await inspectHover('nm6', 'hover-self-reaction');
+      if (gSelfReact.narrow) {
+        assert.ok(gSelfReact.insideRowY, `nm6 toolbar stays inside its own row without invading neighbors: ${JSON.stringify(gSelfReact)}`);
+        assert.equal(gSelfReact.overlapReact, false, `nm6 toolbar avoids corner reaction badge: ${JSON.stringify(gSelfReact)}`);
+      }
+
+      const gSelf = await inspectHover('nm7', 'hover-self');
+      if (gSelf.narrow) {
+        assert.ok(gSelf.insideRowY, `nm7 self toolbar stays inside its own bubble vertically: ${JSON.stringify(gSelf)}`);
+      }
+      return;
+    }
+
     if (ui.case.startsWith('bubbles')) {
       const answer = page.getByText('Android 更新卡那个 PR', { exact: false });
       await answer.waitFor();
@@ -1302,12 +1569,13 @@ export default {
         const bar = document.querySelector(`${row} [data-bot-group-message-actions]`).getBoundingClientRect();
         const bubble = document.querySelector(`${row} [data-testid="bot-group-bubble"]`).getBoundingClientRect();
         const timeline = document.querySelector('[data-testid="bot-group-timeline"]').getBoundingClientRect();
-        const narrow = document.querySelector(`${row} .chat-bubble-layout`).getBoundingClientRect().width <= 480;
-        return { gap: bar.left - bubble.right, inside: bar.right <= timeline.right, narrow,
-          below: bar.top > bubble.top && bar.left >= bubble.left && bar.right <= bubble.right };
+        const layout = document.querySelector(`${row} .chat-bubble-layout`).getBoundingClientRect();
+        const narrow = layout.width <= 480;
+        return { gap: bar.left - bubble.right, inside: bar.left >= timeline.left - 1 && bar.right <= timeline.right + 1, narrow,
+          authorHover: bar.top < bubble.top && bar.right <= layout.right + 1 };
       }, row);
-      assert.ok(geometry.narrow ? geometry.below : geometry.gap >= 0 && geometry.gap <= 32,
-        `toolbar stays below narrow content or beside wide content: ${JSON.stringify(geometry)}`);
+      assert.ok(geometry.narrow ? geometry.authorHover : geometry.gap >= 0 && geometry.gap <= 32,
+        `toolbar stays in narrow author header or beside wide content: ${JSON.stringify(geometry)}`);
       assert.ok(geometry.inside, 'toolbar stays inside the timeline');
       assert.ok(await toolbar.isVisible());
       const corners = await page.evaluate(() => ['a2', 'q3'].map((id) => {
@@ -1330,13 +1598,14 @@ export default {
           && Math.abs(id === 'a2' ? badge.right - bubble.right : badge.left - bubble.left) <= 5,
           inside: badge.left >= timeline.left && badge.right <= timeline.right,
           narrow: document.querySelector(`${row} .chat-bubble-layout`).getBoundingClientRect().width <= 480,
+          hasAuthor: Boolean(document.querySelector(`${row} .chat-bubble-layout > .chat-bubble-author`)),
           toolbarTop: bar.top - bubble.top, stack: reactions.querySelectorAll('button[aria-haspopup="dialog"]').length };
       }));
       for (const c of corners) {
         assert.ok(c.inside, `${c.id} reactions stay inside the timeline`);
         assert.ok(c.corner, `${c.id} reactions touch the outer top corner`);
         assert.deepEqual(c.withReactions, c.withoutReactions, `${c.id} geometry is stable`);
-        assert.ok(c.narrow ? c.toolbarTop > 0 : Math.abs(c.toolbarTop) <= 1,
+        assert.ok(c.narrow ? (c.hasAuthor ? c.toolbarTop < 0 : c.toolbarTop >= 0) : Math.abs(c.toolbarTop) <= 1,
           `${c.id} toolbar follows the available content width (${c.toolbarTop}px)`);
         assert.equal(c.stack, 1, `${c.id} has one stack`);
       }

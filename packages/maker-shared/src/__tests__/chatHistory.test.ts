@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createChatHistory, type ChatHistoryBatch, type ChatHistoryState, type ChatHistoryStore } from '../chatHistory.js';
+import {
+  createChatHistory,
+  DEFAULT_CHAT_HISTORY_MAX_PAGES,
+  type ChatHistoryBatch,
+  type ChatHistoryState,
+  type ChatHistoryStore,
+  type ChatHistoryWriteDelta,
+} from '../chatHistory.js';
 
 function fixture() {
   const disk = new Map<string, ChatHistoryState>();
@@ -433,28 +440,29 @@ describe('durable chat history', () => {
     const f = fixture();
     await f.open().snapshot('room');
     const state = f.disk.get('room')!;
-    for (let seq = 500; seq >= 1; seq--) {
+    const cap = DEFAULT_CHAT_HISTORY_MAX_PAGES;
+    for (let seq = cap; seq >= 1; seq--) {
       state.messages[String(seq)] = f.message(String(seq));
-      state.pages[seq === 500 ? 'limit=1' : `limit=1&before=${seq + 1}`] = [String(seq)];
+      state.pages[seq === cap ? 'limit=1' : `limit=1&before=${seq + 1}`] = [String(seq)];
     }
     f.disk.set('room', state);
     const cache = f.open();
-    await cache.receive('room', { cursor: '11', changes: [{ type: 'message.created', data: { message: f.message('501') } }] }, '10');
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'message.created', data: { message: f.message(String(cap + 1)) } }] }, '10');
     f.api.mockImplementation(async route => {
       const before = new URL(`https://fixture${route}`).searchParams.get('before');
-      return [f.message(before ? String(Number(before) - 1) : '501')];
+      return [f.message(before ? String(Number(before) - 1) : String(cap + 1))];
     });
     const messagesApi = f.api.getMockImplementation()!;
     f.api.mockImplementation(async route => route.startsWith('/changes?')
       ? { cursor: '11', changes: [] } : messagesApi(route));
-    for (let seq = 501; seq >= 2; seq--) {
-      const query = new URLSearchParams(seq === 501 ? 'limit=1' : `limit=1&before=${seq + 1}`);
+    for (let seq = cap + 1; seq >= 2; seq--) {
+      const query = new URLSearchParams(seq === cap + 1 ? 'limit=1' : `limit=1&before=${seq + 1}`);
       expect((await cache.page('room', query)).map(message => message.id)).toEqual([String(seq)]);
     }
     expect(f.api.mock.calls.filter(([route]) => route.includes('/messages?'))).toHaveLength(0);
-    expect(Object.keys(f.disk.get('room')!.pages)).toHaveLength(500);
+    expect(Object.keys(f.disk.get('room')!.pages)).toHaveLength(cap);
     expect(await cache.page('room', new URLSearchParams('limit=1&before=2'))).toEqual([f.message('1')]);
-    expect(Object.keys(f.disk.get('room')!.pages)).toHaveLength(500);
+    expect(Object.keys(f.disk.get('room')!.pages)).toHaveLength(cap);
   });
 
   it('reauthorizes personal snapshot metadata after reconnect even when room changes are empty', async () => {
@@ -777,6 +785,36 @@ describe('durable chat history', () => {
     expect(cold.root.id).toBe(coldRoot.id);
     expect(cold.page.map(m => m.id)).toEqual([coldReply.id]);
     expect(f.store.write).toHaveBeenCalledTimes(1);
+
+    const agedRoot = { ...f.message('3'), replyCount: 1 };
+    const agedReply = { ...f.message('7'), threadRootId: agedRoot.id };
+    f.api.mockResolvedValueOnce(agedRoot);
+    await cache.message('room', agedRoot.id);
+    await cache.receive('room', { cursor: '7', changes: [{ type: 'message.created', data: { message: agedReply } }] }, '6');
+    let releaseAggregate!: () => void;
+    let releaseAgedPage!: () => void;
+    const aggregateGate = new Promise<void>(resolve => { releaseAggregate = resolve; });
+    const agedPageGate = new Promise<void>(resolve => { releaseAgedPage = resolve; });
+    started.length = 0;
+    (f.store.write as ReturnType<typeof vi.fn>).mockClear();
+    f.api.mockImplementation(async route => {
+      started.push(route);
+      if (route.endsWith(`/messages/${agedRoot.id}`)) { await aggregateGate; return { ...agedRoot, replyCount: 2 }; }
+      if (route.includes(`threadRootId=${agedRoot.id}&limit=50`)) { await agedPageGate; return [agedReply]; }
+      throw new Error(`Unexpected route: ${route}`);
+    });
+    const pendingAged = cache.thread('room', agedRoot.id, new URLSearchParams(`threadRootId=${agedRoot.id}&limit=50`));
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    expect(started.sort()).toEqual([
+      `/conversations/room/messages/${agedRoot.id}`,
+      `/conversations/room/messages?threadRootId=${agedRoot.id}&limit=50`,
+    ]);
+    releaseAggregate();
+    releaseAgedPage();
+    const aged = await pendingAged;
+    expect(aged.root.replyCount).toBe(2);
+    expect(aged.page.map(m => m.id)).toEqual([agedReply.id]);
+    expect(f.store.write).toHaveBeenCalledTimes(1);
   });
 
   it('retains cached topic pages when an existing peer leaves or changes role while reader membership stays unchanged', async () => {
@@ -821,5 +859,112 @@ describe('durable chat history', () => {
     expect(f.api).not.toHaveBeenCalled();
     expect(readSpy).not.toHaveBeenCalled();
     expect(f.store.write).not.toHaveBeenCalled();
+  });
+
+  it('emits incremental write deltas for bootstrap, new messages, read receipts, unchanged metadata refreshes, and legacy page trimming', async () => {
+    const f = fixture();
+    const deltas: Array<ChatHistoryWriteDelta | undefined> = [];
+    const store: ChatHistoryStore = {
+      read: room => f.store.read(room),
+      write: async (room, state, delta) => {
+        deltas.push(delta ? structuredClone(delta) : undefined);
+        await f.store.write(room, state, delta);
+      },
+    };
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store,
+      current: () => true,
+      newGeneration: () => 'gen-1',
+      coalesceWrites: true,
+      maxPages: 3,
+      maxIdleMessages: 4,
+    });
+    f.api.mockResolvedValueOnce({ room: { id: 'room', kind: 'group' }, messages: [f.message('9')], reads: [], cursor: '10' });
+    await cache.snapshot('room');
+    expect(deltas.at(-1)).toEqual({ fullReplace: true, upsertedIds: [], removedIds: [] });
+    expect(cache.cachedRooms()).toEqual(['room']);
+
+    await cache.receive('room', { cursor: '11', changes: [{ type: 'message.created', data: { message: f.message('11') } }] }, '10');
+    expect(deltas.at(-1)).toEqual({ fullReplace: false, upsertedIds: ['11'], removedIds: [] });
+
+    await cache.readState('room', { threadRootId: null, readSeq: '11', following: false, muted: false, notificationScope: null });
+    expect(deltas.at(-1)).toEqual({ fullReplace: false, upsertedIds: [], removedIds: [] });
+
+    cache.invalidate('room', true);
+    f.setBatch({ cursor: '11', changes: [] });
+    f.api.mockImplementationOnce(async () => ({ cursor: '11', changes: [] }));
+    f.api.mockImplementationOnce(async () => ({
+      room: { id: 'room', kind: 'group' },
+      messages: [f.message('11'), f.message('9')],
+      reads: [{ thread_key: 'main', read_seq: '11' }],
+      cursor: '11',
+    }));
+    await cache.snapshot('room');
+    expect(deltas.at(-1)).toEqual({ fullReplace: false, upsertedIds: [], removedIds: [] });
+
+    const oversized = f.disk.get('room')!;
+    for (let seq = 1; seq <= 6; seq += 1) {
+      oversized.messages[`old-${seq}`] = { ...f.message(String(seq)), id: `old-${seq}` };
+      oversized.pages[`limit=1&before=${seq + 1}`] = [`old-${seq}`];
+    }
+    f.disk.set('room', oversized);
+    const restarted = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store,
+      current: () => true,
+      newGeneration: () => 'gen-2',
+      coalesceWrites: true,
+      maxPages: 3,
+    });
+    deltas.length = 0;
+    f.setBatch({ cursor: '11', changes: [] });
+    await restarted.snapshot('room');
+    expect(Object.keys(f.disk.get('room')!.pages)).toHaveLength(3);
+    expect(deltas).toHaveLength(1);
+    expect(deltas[0]?.fullReplace).toBe(false);
+    expect(deltas[0]?.upsertedIds).toEqual([]);
+    expect(deltas[0]?.removedIds.sort()).toEqual(['old-1', 'old-2', 'old-3']);
+  });
+
+  it('releaseIdle evicts idle rooms while keeping retained and in-flight rooms and reloads evicted rooms from disk', async () => {
+    const f = fixture();
+    const cache = createChatHistory({
+      api: f.api as <T>(route: string) => Promise<T>,
+      store: f.store,
+      current: () => true,
+      newGeneration: () => 'gen-idle',
+      coalesceWrites: true,
+      maxIdleMessages: 4000,
+    });
+    f.api.mockResolvedValueOnce({ room: { id: 'room-active', kind: 'group' }, messages: [f.message('1')], reads: [], cursor: '1' });
+    f.api.mockResolvedValueOnce({ room: { id: 'room-idle', kind: 'group' }, messages: [f.message('2')], reads: [], cursor: '2' });
+    f.api.mockResolvedValueOnce({ room: { id: 'room-busy', kind: 'group' }, messages: [f.message('3')], reads: [], cursor: '3' });
+    await cache.snapshot('room-active');
+    await cache.snapshot('room-idle');
+    await cache.snapshot('room-busy');
+    expect(cache.cachedRooms().sort()).toEqual(['room-active', 'room-busy', 'room-idle']);
+
+    let releasePending!: (value: unknown) => void;
+    let markApiEntered!: () => void;
+    const apiEntered = new Promise<void>(resolve => { markApiEntered = resolve; });
+    f.api.mockImplementationOnce(() => new Promise(resolve => {
+      releasePending = resolve;
+      markApiEntered();
+    }));
+    const inFlight = cache.page('room-busy', new URLSearchParams('limit=20&before=3'));
+    await apiEntered;
+
+    expect(cache.releaseIdle(new Set(['room-active']))).toBe(1);
+    expect(cache.cachedRooms().sort()).toEqual(['room-active', 'room-busy']);
+    expect(cache.committedSnapshot('room-idle')).toBeUndefined();
+
+    releasePending([f.message('1')]);
+    await inFlight;
+    expect(cache.cachedRooms().sort()).toEqual(['room-active', 'room-busy']);
+
+    f.setBatch({ cursor: '2', changes: [] });
+    const restored = await cache.snapshot('room-idle');
+    expect(restored.messages.map(message => message.id)).toEqual(['2']);
   });
 });

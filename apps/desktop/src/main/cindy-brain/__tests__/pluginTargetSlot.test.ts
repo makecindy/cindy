@@ -13,10 +13,17 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 import { PluginTargetSlot, type PluginTargetAdapter, type PluginTargetReceipt, type PluginTargetStore } from '../pluginTargetSlot.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { ensurePluginTaskApproval, pluginCapabilityApproval, PluginTaskApprovalGate } from '../taskCapability.js';
+import { handlePluginTaskRequest } from '../taskSlot.js';
+import type { InstalledGhost } from '../../../shared/ghost.js';
 
 const loadPipe = createGhostProductionCallbacks<{
   send(event: { sender: { id: number; isDestroyed(): boolean } }, payload: unknown): Promise<unknown>;
 }>({ variables: ['executionPipe'], callbacks: { send: ['ipcMain.handle', 'ghost-pipe:send'] } });
+const loadConsentPipe = createGhostProductionCallbacks<{
+  send(event: { sender: { id: number; isDestroyed(): boolean } }, payload: unknown): Promise<unknown>;
+}>({ functions: ['requestPluginTaskApproval'], variables: ['executionPipe', 'taskApprovalGate'],
+  callbacks: { send: ['ipcMain.handle', 'ghost-pipe:send'] } });
 
 const receipts = new Map<string, PluginTargetReceipt>();
 const key = (pluginId: string, requestKey: string) => JSON.stringify([pluginId, requestKey]);
@@ -37,9 +44,10 @@ const store: PluginTargetStore = {
     receipts.set(identity, receipt);
     return structuredClone(receipt);
   },
-  accept: async (id, delivery) => {
+  accept: async (id, delivery, worktreeBaseStaleReason) => {
     const receipt = [...receipts.values()].find(row => row.id === id)!;
-    if (receipt.status !== 'cancelled') Object.assign(receipt, { status: 'accepted', delivery });
+    if (receipt.status !== 'cancelled') Object.assign(receipt, { status: 'accepted', delivery,
+      ...(worktreeBaseStaleReason ? { worktreeBaseStaleReason } : {}) });
   },
 };
 
@@ -99,12 +107,16 @@ describe('plugin target queries and delivery', () => {
     expect(await query()).toMatchObject({ settled:true,result:{outcome:'completed',outputMessageId:'reply'} });
     expect(f.send).toHaveBeenCalledOnce();
   });
-  it('persists only the original target receipt when recovery finally fails after a rebuild', async () => {
+  function openReceiptDatabase() {
     const db = new Database(':memory:');
     db.exec(`CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
       operation TEXT NOT NULL, target_id TEXT NOT NULL, request_key TEXT NOT NULL,
       fingerprint TEXT NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL,
       UNIQUE(plugin_id, operation, target_id, request_key));`);
+    return db;
+  }
+  it('persists only the original target receipt when recovery finally fails after a rebuild', async () => {
+    const db = openReceiptDatabase();
     try {
       const durable = createPluginTargetStore({ drizzle: drizzle(db) } as unknown as DbClient, () => {});
       const f = delegatedFixture();
@@ -237,6 +249,108 @@ describe('plugin target queries and delivery', () => {
     await expect(f.call({ ...request, permissionMode: 'auto' }))
       .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
   });
+  it.each([
+    { useWorktree: 'yes' }, { useWorktree: 1 }, { baseRef: 1 }, { baseRef: null },
+    { useWorktree: true, baseRef: '' }, { useWorktree: true, baseRef: '   ' },
+    { useWorktree: true, baseRef: '-bad' }, { useWorktree: true, baseRef: 'bad\0ref' },
+    { useWorktree: true, baseRef: 'x'.repeat(1025) },
+    { baseRef: 'main' }, { useWorktree: false, baseRef: 'main' },
+  ])('rejects invalid worktree parameters %j before reserving a project request', async params => {
+    const f = fixture();
+    const request = { ...f.request, target: { kind: 'project', id: 'chosen' }, ...params };
+    await expect(f.call(request)).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(receipts.size).toBe(0);
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it.each([
+    { target: { kind: 'task', id: 'chosen' }, useWorktree: true },
+    { target: { kind: 'bot', id: 'chosen' }, useWorktree: true },
+    { target: { kind: 'task', id: 'chosen' }, baseRef: 'main' },
+    { target: { kind: 'bot', id: 'chosen' }, baseRef: 'main' },
+  ])('rejects worktree options for non-project targets %j before delivery', async change => {
+    const f = fixture();
+    await expect(f.call({ ...f.request, ...change })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(receipts.size).toBe(0);
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it('forwards normalized worktree options once and rejects changed worktree parameters on replay', async () => {
+    const f = fixture();
+    const request = { ...f.request, target: { kind: 'project', id: 'chosen' }, title: 'Worktree task',
+      useWorktree: true, baseRef: '  feature/base  ' };
+    await f.call(request);
+    await f.call(request);
+    expect(f.create).toHaveBeenCalledOnce();
+    expect(f.create.mock.calls[0]?.[8]).toEqual({ useWorktree: true, baseRef: 'feature/base' });
+    expect(f.send).toHaveBeenCalledOnce();
+    const restarted = new PluginTargetSlot();
+    restarted.adapter = f.slot.adapter;
+    expect(await restarted.handle('plugin', structuredClone(request), f.guard)).toMatchObject({ accepted: true });
+    await expect(f.call({ ...request, baseRef: 'other' }))
+      .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    await expect(f.call({ ...request, baseRef: undefined }))
+      .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    await expect(f.call({ ...request, useWorktree: false, baseRef: undefined }))
+      .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    await expect(f.call({ ...request, baseRef: 'feature/other' }))
+      .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
+    expect(f.create).toHaveBeenCalledOnce();
+    expect(f.send).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ['not-on-remote', 'not-on-remote'],
+    ['fetch-failed', 'fetch-failed'],
+    [undefined, undefined],
+    ['unexpected diagnostic', undefined],
+  ])('preserves only public worktree reasons through the target pipe and SQLite replay: %s', async (reason, expected) => {
+    const db = openReceiptDatabase();
+    try {
+      const f = fixture();
+      const client = { drizzle: drizzle(db) } as unknown as DbClient;
+      f.slot.adapter!.store = () => createPluginTargetStore(client, f.guard);
+      if (reason) f.create.mockResolvedValueOnce({ staleBaseReason: reason });
+      const { send } = loadPipe({
+        ghostIdForLogicWebContents: () => 'plugin', requireGhostAvailableForActiveSession: () => {},
+        getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+        findGhostForInstanceId: () => ({ manifest: { agent: { targets: true } } }),
+        handlePluginTaskRequest: async () => ({ ok: true }), pluginTaskHandler: null,
+        requestPluginTaskApproval: async () => true, pluginTargetAuthorizationRevision: f.approvalRevision,
+        pluginTargetSlot: f.slot,
+      });
+      const request = { ...f.request, type: 'targets-request', target: { kind: 'project', id: 'chosen' },
+        useWorktree: true, baseRef: 'origin/topic' };
+      const sent = await send({ sender: { id: 1, isDestroyed: () => false } }, request);
+      const receipt = await f.slot.adapter!.store().get('plugin', request.requestKey);
+      const data = { taskId: receipt!.taskId, accepted: true, delivery: 'queue',
+        ...(expected ? { worktreeBaseStaleReason: expected } : {}) };
+      expect(sent).toStrictEqual({ ok: true, data });
+      const restarted = new PluginTargetSlot();
+      restarted.adapter = f.slot.adapter;
+      expect(await restarted.handle('plugin', request, f.guard)).toStrictEqual(data);
+      const query = await restarted.handle('plugin', { kind: 'get', requestKey: request.requestKey }, f.guard);
+      expect(query).toMatchObject({ taskId: data.taskId, status: 'accepted', delivery: 'queue' });
+      if (expected) expect(query).toHaveProperty('worktreeBaseStaleReason', expected);
+      else expect(query).not.toHaveProperty('worktreeBaseStaleReason');
+      expect(receipt!.worktreeBaseStaleReason).toBe(expected);
+      expect(f.create).toHaveBeenCalledOnce();
+      expect(f.send).toHaveBeenCalledOnce();
+    } finally {
+      db.close();
+    }
+  });
+  it('keeps the legacy request identity when worktree options are absent or false', async () => {
+    const request = { ...fixture().request, target: { kind: 'project', id: 'chosen' } };
+    const first = fixture();
+    await first.call(request);
+    const hash = [...receipts.values()][0]!.hash;
+    expect(first.create.mock.calls[0]).toHaveLength(6);
+    receipts.clear();
+    const second = fixture();
+    await second.call({ ...request, useWorktree: false });
+    expect([...receipts.values()][0]!.hash).toBe(hash);
+    expect(second.create).toHaveBeenCalledOnce();
+  });
   it('rejects permission changes for existing targets and unsupported modes before delivery', async () => {
     const f = fixture();
     for (const kind of ['task', 'bot']) {
@@ -333,6 +447,7 @@ describe('plugin target queries and delivery', () => {
     ['INVALID_INVOCATION', 'INVALID_INVOCATION'],
     ['UNSUPPORTED_CAPABILITY', 'UNSUPPORTED_CAPABILITY'],
     ['TASK_BUSY', 'TASK_BUSY'],
+    ['WORKTREE_UNAVAILABLE', 'WORKTREE_UNAVAILABLE'],
     ['private adapter failure', 'HOST_NOT_READY'],
   ])('preserves the public target error boundary for %s', async (cause, expected) => {
     const f = fixture();
@@ -372,6 +487,95 @@ describe('plugin target queries and delivery', () => {
     })).toEqual({ ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'UNSUPPORTED_CAPABILITY', retryable: false } });
     expect(tasks).not.toHaveBeenCalled(); expect(approval).not.toHaveBeenCalled();
     expect(f.send).not.toHaveBeenCalled(); expect(receipts.size).toBe(0);
+  });
+  it('asks the main window for tasks then targets on first target use and keeps a declined capability quiet', async () => {
+    const f = fixture();
+    const ghost = { enabled: true, dir: '/fixture/plugin', approval: { state: 'approved', revision: 'r1' },
+      manifest: { schemaVersion: 3, id: 'plugin', name: 'Plugin', version: '1.0.0', kind: 'chip', entry: 'main.js',
+        agent: { tasks: true, targets: true, observe: true } } } as InstalledGhost;
+    const prompts: string[][] = [];
+    const answers = [true, true, false];
+    const flags: Record<string, keyof InstalledGhost> = {
+      tasks: 'taskCapabilityApproved', targets: 'targetCapabilityApproved', observe: 'observeCapabilityApproved',
+    };
+    const approveTaskCapability = vi.fn(async (_id: string, _revision: string, _current: () => boolean, capability: string) => {
+      Object.assign(ghost, { [flags[capability]!]: true });
+      return true;
+    });
+    const { send } = loadConsentPipe({
+      ghostIdForLogicWebContents: () => 'plugin', requireGhostAvailableForActiveSession: () => {},
+      getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      findGhostForInstanceId: () => ghost, isCurrentPluginInteraction: () => true, getGhostManager: () => ({ approveTaskCapability }),
+      PluginTaskApprovalGate, ensurePluginTaskApproval, pluginCapabilityApproval, handlePluginTaskRequest, pluginTaskHandler: null,
+      getDeepLinkMainWindow: () => ({ webContents: {} }), isTrustedAppRendererWindow: () => true,
+      createWindowGhostInstallConsentPrompt: () => async ({ facts }: { facts: { added: Array<{ key: string }> } }) => {
+        prompts.push(facts.added.map(item => item.key));
+        return answers.shift() ?? false;
+      },
+      pluginTargetAuthorizationRevision: () => 'approved-install', pluginTargetSlot: f.slot,
+    });
+    const sender = { id: 1, isDestroyed: () => false };
+    const denied = { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
+    expect(await send({ sender }, { type: 'targets-request', kind: 'list', targetKind: 'task' })).toMatchObject({ ok: true });
+    expect(prompts).toEqual([['agent:tasks'], ['agent:targets']]);
+    const observe = { type: 'observe-request', kind: 'project-tasks', project: 'consent-project' };
+    expect(await send({ sender }, observe)).toEqual(denied);
+    expect(await send({ sender }, observe)).toEqual(denied);
+    expect(prompts).toEqual([['agent:tasks'], ['agent:targets'], ['agent:observe']]);
+    expect(approveTaskCapability.mock.calls.map(call => call[3])).toEqual(['tasks', 'targets']);
+  });
+  it('records fixed stage and reason codes for rejected target requests without identifiers', async () => {
+    const warnings: unknown[][] = [];
+    const log = { warn: (...args: unknown[]) => { warnings.push(args); } };
+    const sender = { sender: { id: 1, isDestroyed: () => false } };
+    const deps = (ghost: unknown, slot: PluginTargetSlot) => ({
+      ghostIdForLogicWebContents: () => 'plugin-secret-id',
+      requireGhostAvailableForActiveSession: () => {},
+      getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      findGhostForInstanceId: () => ghost,
+      handlePluginTaskRequest: async () => ({ ok: true }),
+      pluginTaskHandler: null,
+      requestPluginTaskApproval: async () => true,
+      pluginTargetAuthorizationRevision: () => 'approved-install',
+      pluginTargetSlot: slot,
+      log,
+    });
+    const manifest = { schemaVersion: 3, id: 'plugin-secret-id', name: 'Secret Plugin Name', version: '1.0.0',
+      kind: 'chip', entry: 'main.js', agent: { targets: true } };
+    const missingCapability = loadPipe(deps({ manifest: { ...manifest, agent: {} } }, fixture().slot));
+    expect(await missingCapability.send(sender, {
+      type: 'targets-request', kind: 'resolve', session: 'group-session-secret',
+    })).toEqual({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } });
+    const deniedApproval = loadPipe({ ...deps({ manifest }, fixture().slot), requestPluginTaskApproval: async () => false });
+    expect(await deniedApproval.send(sender, {
+      type: 'targets-request', kind: 'resolve', session: 'group-session-secret',
+    })).toEqual({ ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } });
+    const unavailable = fixture();
+    unavailable.slot.adapter!.targetForSession = async () => {
+      throw Object.assign(new Error('TARGET_UNAVAILABLE'), { code: 'TARGET_UNAVAILABLE' });
+    };
+    const groupSession = loadPipe(deps({ manifest }, unavailable.slot));
+    expect(await groupSession.send(sender, {
+      type: 'targets-request', kind: 'resolve', session: 'group-session-secret',
+    })).toEqual({ ok: false, error: { code: 'TARGET_UNAVAILABLE', message: 'TARGET_UNAVAILABLE', retryable: false } });
+    const canonical = fixture();
+    canonical.candidates.mockResolvedValue([{ id: 'bot-secret', label: 'Partner', detail: '' }]);
+    canonical.slot.adapter!.targetForSession = async () => ({ kind: 'bot', id: 'bot-secret' });
+    canonical.slot.adapter!.session = async () => 'canonical-session-secret';
+    const resolved = loadPipe(deps({ manifest }, canonical.slot));
+    expect(await resolved.send(sender, {
+      type: 'targets-request', kind: 'resolve', session: 'canonical-session-secret',
+    })).toEqual({ ok: true, data: { kind: 'bot', id: 'bot-secret', label: 'Partner', detail: '' } });
+    expect(warnings).toEqual([
+      ['plugin target request failed', { stage: 'capability', code: 'PERMISSION_DENIED' }],
+      ['plugin target request failed', { stage: 'authorization', code: 'PERMISSION_DENIED' }],
+      ['plugin target request failed', { stage: 'resolve', code: 'TARGET_UNAVAILABLE' }],
+    ]);
+    const logged = JSON.stringify(warnings);
+    expect(logged).not.toContain('plugin-secret-id');
+    expect(logged).not.toContain('Secret Plugin Name');
+    expect(logged).not.toContain('group-session-secret');
+    expect(logged).not.toContain('canonical-session-secret');
   });
   it('records accepted target input once and preserves the Host parent across receipt replay', async () => {
     const f = fixture();
@@ -447,11 +651,7 @@ describe('plugin target queries and delivery', () => {
       delegation: { execution: false } });
   });
   it.each(['accepted', 'pending', 'cancelled'] as const)('replays a pre-remote-route SQLite receipt after upgrade with status %s', async status => {
-    const db = new Database(':memory:');
-    db.exec(`CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
-      operation TEXT NOT NULL, target_id TEXT NOT NULL, request_key TEXT NOT NULL,
-      fingerprint TEXT NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL,
-      UNIQUE(plugin_id, operation, target_id, request_key));`);
+    const db = openReceiptDatabase();
     try {
       const receipt = {
         id: 'plugin-target:df6c18b9-9a5f-4cb4-9b59-6dece6e14533', pluginId: 'plugin', requestKey: 'send',

@@ -229,7 +229,7 @@ await cindy.tasks.updatePage({ taskId, phase: 'completed', preview: '已检查 3
 
 使用 [插件页面任务](plugin-agent-tasks.md#4112a-新建插件页面任务) 中的 `cindy.tasks.createPage` 把已获准的 `scope: "task"` 视图绑定到任务。宿主会在已打开任务的页面上下文中提供 `cindy.source.{instanceId,viewId,sessionId}` 和 `cindy.context.{sessionId,task}`，`task` 包含 `title` 与 `status`。标题与归档变化按现有 SDK host-context 事件更新。业务参数请由插件按 Session ID 读取。
 
-纯静态 HTML 可以在该具名视图声明中设置 `readyWhen: "document-load"`。此时实际文档加载完成即就绪，页面无需接入 SDK。省略此字段时，任务主页面以 MCP Apps SDK 初始化成功为就绪，包括加载后稍晚才启动 SDK 的页面。宿主仅在就绪页面处于前台时自动标读。该字段只接受 `scope: "task"` 的视图声明，且只影响任务主页面。
+纯静态 HTML 可以在该具名视图声明中设置 `readyWhen: "document-load"`。此时实际文档加载完成即就绪，页面无需接入 SDK。省略此字段时，任务主页面以 `@modelcontextprotocol/ext-apps` SDK 初始化成功为就绪，包括加载后稍晚才启动 SDK 的页面。宿主仅在就绪页面处于前台时自动标读。该字段只接受 `scope: "task"` 的视图声明，且只影响任务主页面。
 
 页面在当前设备展示，资源与页面可见工具由原提供端分发。同账号远程访问和获准的共享交互继续走交互视图的 `tools/list`、`tools/call` 与现有回执。归档任务仍可打开原页面并读取归档状态。旧版宿主缺少页面任务操作时，插件可以通过能力检测保留原工作流。
 
@@ -258,6 +258,7 @@ await cindy.tasks.updatePage({ taskId, phase: 'completed', preview: '已检查 3
 - `resolve({target:{kind,id}})`：复核已保存或本次选择的目标，返回最新 `{kind,id,label,detail}`。只查询，不创建任务、不打开 UI、不保存绑定；固定目标失效返回 TARGET_UNAVAILABLE，不自动替换。插件可将 `{kind,id}` 存入自己的配置。project 的 id 是 Cindy 已有项目目录，task/bot 的 id 是任务/伙伴标识。
 - `resolve({session:sessionId})`：按会话查询同样的目标元数据。普通可用任务返回 `kind:'task'`，伙伴主对话返回 `kind:'bot'` 且 `id` 为伙伴 ID；伙伴的其他会话、失效或不可用会话返回 `TARGET_UNAVAILABLE`。`session` 与 `target` 必须二选一，同时传入返回 `INVALID_PARAMS`；只查询，不创建或切换会话。
 - `send({target:{kind,id},requestKey,text,context?,title?,autoTitle?,route?,permissionMode?,delivery?,attachments?})`：直接指定目标，Host 当次复核。project 在目录中新建普通任务，可传统一模型目录的 route 和已授权范围内的 permissionMode；task/bot 沿用接收方模型、权限、目录，不接受 route 或 permissionMode。`delivery` 为 `queue | steer`，缺省 queue；project 不接受 steer。steer 尝试同轮注入，不停止当前轮，空闲或插话暂不可用时入队。返回 `{taskId,accepted:true,delivery:"queue"|"steer"}` 表示实际接受路径，不表示执行完成。筛查拒绝返回 DELIVERY_REJECTED，不入队重试；ACK 未知返回 DELIVERY_UNCERTAIN，不得换键重发。不开放读取任意任务历史或改模。
+- 桌面端向 project 发送时，可用 `useWorktree:true` 创建工作树，并用 `baseRef` 指定基线。显式远端分支刷新失败但仍能从本地副本建树时，发送成功回执、同键重放和 `targets.get({requestKey})` 都会带上 `worktreeBaseStaleReason`。值为 `not-on-remote` 表示远端没有该分支，`fetch-failed` 表示拉取失败。旧回执缺少该字段，不能据此断定基线已刷新。无法建树时返回 `WORKTREE_UNAVAILABLE`，不会改在项目原目录创建任务。
 - project 新建任务使用远程模型前，检查 `typeof cindy.targets.capabilities === 'function'` 且 `(await cindy.targets.capabilities({})).remoteRoutes === true`。此标记独立于 `tasks.capabilities().remoteRoutes`；支持时原样传入统一选择器返回的完整 route，包括可选 `agentDeviceId`（同账号电脑或 `share:<shareId>`）与 `modelGroup`（智能路由）。仅改变模型执行来源，项目目录仍在插件执行电脑上；显式远程来源不可用时返回 `ROUTE_UNAVAILABLE`，不改用同名本机供应商。旧 Host 缺少此标记时，新选择须限制 `allowRemote:false`，已保存的远程选择提示升级，不得删除 `agentDeviceId` 后执行。既有 task/bot 目标仍沿用接收方配置。
 - 同一次 send 重试沿用相同 requestKey、target、内容和 delivery（缺省与 queue 等价）；同键参数变化返回 REQUEST_KEY_CONFLICT。新版回执使用版本化摘要，route 的执行来源和智能路由同样参与幂等检查，不能在未知结果时修改后重试。升级前的旧回执按原摘要只读回放，不补写路由或重新执行，无法据此确认旧任务的实际模型来源。Host 在执行前持久保留投递回执，重启后已接受的请求返回原结果，未确定结果的请求返回 DELIVERY_UNCERTAIN，不再次创建或投递。普通投递回执不保存正文或附件字节；显式委派另保存下述有界执行范围。不要通过更换 requestKey 绕过未知结果，应先让用户在 Cindy 检查。
 - `cancel({requestKey})`：使本次请求及迟到的发送失效，仅撤回本插件该请求尚未执行的输入；不会停止接收方其他输入，也不保证撤销已经开始的工作。新操作使用新的 requestKey。
@@ -679,7 +680,7 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
   - 允许：`{kind:'permission', decision:'allow'}` / `{kind:'plan', decision:'allow'}` 只用于 `allowHere` 为 true 的请求，会弹出 Cindy 自己的确认框，完整显示真实请求；用户在框里点允许才生效，取消时返回 `{answered:false}`。`allowHere` 为 false 时返回 `ALLOW_IN_CINDY`，请用 `open` 让用户在 Cindy 里允许。插件页面画不出、也点不到这个框，不要自己再做一层「确认允许」。同一时间只开一个框，再请求返回 `TASK_BUSY`；框打开期间请求变了或已在别处处理，返回 `TARGET_UNAVAILABLE`。
   - 只能回答 `interaction` 给出的内容，不能改写工具输入，也不能「本会话一直允许」。其他电脑上的伙伴经它的主力电脑作答（需那台电脑在线并开启远程控制）。
   - 回答后请求会从 `interactions` 里消失；用户在 Cindy、手机或其他插件里先处理了，同样消失，插件据此关掉自己的界面。
-- `watch()` / `unwatch({subscriptionId})`：每插件一个订阅，再次 `watch` 会替换旧订阅。伙伴活动、新回复和用户阅读后提交的已读变化沿用 `cindy.onHostMessage` 的 `{type:'companions-changed', subscriptionId, seq}` 通知。插件收到后重新 `list` 即可读取 `unread`。其他电脑上伙伴的变化也会通知。每插件最快 1 秒一次，订阅期间另有约 5 秒一次的心跳。逻辑页关闭、撤权或卸载后订阅自动结束。
+- `watch()` / `unwatch({subscriptionId})`：每插件一个订阅，再次 `watch` 会替换旧订阅。伙伴活动、新回复和用户阅读后提交的已读变化沿用 `cindy.onHostMessage` 的 `{type:'companions-changed', subscriptionId, seq}` 通知。插件收到后重新 `list` 即可读取 `unread`。其他电脑上伙伴的变化也会通知。每插件最快 1 秒一次，订阅期间另有约 5 秒一次的心跳；纯心跳带 `reason:'heartbeat'`，窗口内若合并了真实变化则不带该字段。插件可把心跳后的读取延后并合并，但仍应保留周期性读取，以便发现漏掉的变化通知。逻辑页关闭、撤权或卸载后订阅自动结束。
 - 不存在、已归档、不可见、请求已不在等待，或主力电脑当前连不上的伙伴返回 `TARGET_UNAVAILABLE`；参数或回答不对返回 `INVALID_PARAMS`；要允许确认框显示不全的请求返回 `ALLOW_IN_CINDY`；宿主未就绪返回 `HOST_NOT_READY`。不能发消息、改伙伴设置或停止伙伴；派活请改用 `cindy.targets` 并声明对应权限。
 
 ```js
@@ -697,8 +698,21 @@ if (typeof cindy.companions?.list === 'function') {
     }
     draw(companions);
   };
+  let heartbeatReconciliation = null;
   const { subscriptionId } = await cindy.companions.watch();
-  cindy.onHostMessage(msg => { if (msg?.type === 'companions-changed' && msg.subscriptionId === subscriptionId) render(); });
+  cindy.onHostMessage(msg => {
+    if (msg?.type !== 'companions-changed' || msg.subscriptionId !== subscriptionId) return;
+    if (msg.reason === 'heartbeat') {
+      if (heartbeatReconciliation === null) heartbeatReconciliation = setTimeout(() => {
+        heartbeatReconciliation = null;
+        render();
+      }, 30_000);
+      return;
+    }
+    if (heartbeatReconciliation !== null) clearTimeout(heartbeatReconciliation);
+    heartbeatReconciliation = null;
+    render();
+  });
   await render();
 }
 

@@ -8,14 +8,26 @@ import { useTranslation } from 'react-i18next';
 import { AudioLines, Brain, Camera, FileText, Hand, History, Info, Link2, MessageCircle, Monitor, Settings2, Sparkles } from 'lucide-react-native';
 import { isInFlightDeviceLinkError, isRemoteSessionDeletionUnknown, resolveRemoteText, type RemoteResource, type RemoteResourceRef, type RemoteText } from '@cindy/device-link';
 import { useAuth } from '@/auth/AuthContext';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { NativeSwitch } from '@/platform/chrome';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { invokeRemoteResourceAction, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { readRemoteCollectionCache } from '@/device-link/remoteResourceAvailability';
+import { coldStartRelayKey } from './mobileColdStartCache';
 import { CompanionSettingsRow as ContextSheetRow } from './CompanionSettingsRow';
 import { CompanionChoice } from './CompanionChoice';
 import { CompanionSheet } from './CompanionSheet';
@@ -43,6 +55,145 @@ import { MobileVoiceSettingsSheet } from '@/voice-call/MobileVoiceSettingsSheet'
 const AVATAR_SIZE = 48;
 const fieldMaxLength = (id: string) => id === 'name' || id === 'confirmName' ? 200 : id === 'body' ? 55000 : 12000;
 const normalizeTeammateName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
+
+const MAX_COMPANION_PROFILE_CACHE = 48;
+const COMPANION_PROFILE_CACHE_TTL_MS = 10 * 60 * 1000;
+
+interface CompanionProfileCacheScope {
+  owner: MobileAuthOwnerGeneration;
+  relayKey: string;
+  relayGeneration: number;
+}
+
+interface CompanionProfileCacheEntry {
+  data: CompanionProfileData;
+  deviceId: string;
+  collectionId: string;
+  resourceId: string;
+  updatedAt: number;
+}
+
+const companionProfileCache = new Map<string, CompanionProfileCacheEntry>();
+
+export function clearCompanionProfileCache(): void {
+  companionProfileCache.clear();
+}
+
+function captureProfileCacheScope(): CompanionProfileCacheScope | null {
+  const owner = getMobileAuthOwner();
+  if (owner.switching || !owner.accountKey.trim()) return null;
+  return {
+    owner,
+    relayKey: coldStartRelayKey(getActiveSelfHostedRelay()),
+    relayGeneration: getSelfHostedRelayRouteGeneration(),
+  };
+}
+
+function isProfileCacheScopeCurrent(scope: CompanionProfileCacheScope | null): scope is CompanionProfileCacheScope {
+  if (!scope) return false;
+  return (
+    isMobileAuthOwnerCurrent(scope.owner)
+    && coldStartRelayKey(getActiveSelfHostedRelay()) === scope.relayKey
+    && getSelfHostedRelayRouteGeneration() === scope.relayGeneration
+  );
+}
+
+function buildProfileCacheKey(
+  scope: CompanionProfileCacheScope,
+  accountGeneration: number,
+  deviceId: string,
+  collectionId: string,
+  resourceKind: string,
+  resourceId: string,
+  locale: string,
+): string {
+  return JSON.stringify([
+    scope.owner.accountKey,
+    scope.owner.generation,
+    scope.relayKey,
+    scope.relayGeneration,
+    accountGeneration,
+    deviceId,
+    collectionId,
+    resourceKind,
+    resourceId,
+    locale,
+  ]);
+}
+
+function getCachedCompanionProfile(
+  accountGeneration: number,
+  deviceId: string,
+  collectionId: string,
+  resourceKind: string | undefined,
+  resourceId: string | undefined,
+  locale: string,
+): CompanionProfileData | null {
+  const scope = captureProfileCacheScope();
+  if (!scope || !deviceId || !collectionId || !resourceKind || !resourceId) return null;
+  const key = buildProfileCacheKey(scope, accountGeneration, deviceId, collectionId, resourceKind, resourceId, locale);
+  const entry = companionProfileCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.updatedAt > COMPANION_PROFILE_CACHE_TTL_MS) {
+    companionProfileCache.delete(key);
+    return null;
+  }
+  companionProfileCache.delete(key);
+  companionProfileCache.set(key, entry);
+  return entry.data;
+}
+
+function putCachedCompanionProfile(
+  scope: CompanionProfileCacheScope | null,
+  accountGeneration: number,
+  deviceId: string,
+  collectionId: string,
+  resourceKind: string | undefined,
+  resourceId: string | undefined,
+  locale: string,
+  data: CompanionProfileData | null,
+): void {
+  if (!data || !isProfileCacheScopeCurrent(scope) || !deviceId || !collectionId || !resourceKind || !resourceId) return;
+  const key = buildProfileCacheKey(scope, accountGeneration, deviceId, collectionId, resourceKind, resourceId, locale);
+  companionProfileCache.delete(key);
+  companionProfileCache.set(key, {
+    data,
+    deviceId,
+    collectionId,
+    resourceId,
+    updatedAt: Date.now(),
+  });
+  while (companionProfileCache.size > MAX_COMPANION_PROFILE_CACHE) {
+    const oldest = companionProfileCache.keys().next().value;
+    if (oldest === undefined) return;
+    companionProfileCache.delete(oldest);
+  }
+}
+
+function invalidateCompanionProfileEntries(
+  deviceId: string,
+  collectionId: string,
+  resourceId: string,
+): void {
+  const subPrefix = `settings:${resourceId}/`;
+  for (const [key, entry] of companionProfileCache.entries()) {
+    if (
+      entry.deviceId === deviceId
+      && entry.collectionId === collectionId
+      && (entry.resourceId === resourceId || entry.resourceId.startsWith(subPrefix))
+    ) {
+      companionProfileCache.delete(key);
+    }
+  }
+}
+
+subscribeMobileAuthOwner(() => {
+  clearCompanionProfileCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearCompanionProfileCache();
+});
 
 export interface CompanionProfileSheetProps {
   initialPage?: 'home' | 'memory' | 'capabilities';
@@ -86,7 +237,9 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const showReplyTargets = useCompanionReplyTargetPreference();
-  const [data, setData] = useState<CompanionProfileData | null>(null);
+  const [data, setData] = useState<CompanionProfileData | null>(() =>
+    getCachedCompanionProfile(accountGeneration, deviceId, collectionId, resource?.ref.kind, resource?.ref.id, i18n.language),
+  );
   const [page, setPage] = useState('home');
   const [modelStage, setModelStage] = useState<'profile' | 'closing-profile' | 'picker' | 'closing-picker' | 'closing-profile-voice' | 'voice' | 'closing-voice'>('profile');
   const [modelIndex, setModelIndex] = useState(0);
@@ -108,6 +261,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const inFlight = useRef(false);
   const generation = useRef(0);
   const current = useRef('');
+  const resourceBinding = `${accountGeneration}:${deviceId}:${collectionId}:${resource?.ref.kind}:${resource?.ref.id}:${i18n.language}`;
+  const lastResourceBindingRef = useRef(resourceBinding);
   const binding = `${accountGeneration}:${deviceId}:${collectionId}:${resource?.ref.kind}:${resource?.ref.id}:${visible}`;
   current.current = binding;
   useEffect(() => () => { current.current = ''; }, []);
@@ -135,11 +290,13 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const refresh = useCallback(async () => {
     const started = binding;
     const sequence = ++generation.current;
+    const cacheScope = captureProfileCacheScope();
     setError(false);
     setNameTakenOnSave(false);
     try {
       const next = await read();
       if (current.current === started && generation.current === sequence) {
+        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource?.ref.kind, resource?.ref.id, i18n.language, next);
         const draft = draftScope.current;
         if (next && draft.dirty && draft.page !== 'editor' && next.resource.revision !== draft.base?.resource.revision) {
           setConflict({ page: draft.page, next });
@@ -148,22 +305,58 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     } catch {
       if (current.current === started && generation.current === sequence) setError(true);
     }
-  }, [binding, read]);
+  }, [accountGeneration, binding, collectionId, deviceId, i18n.language, read, resource?.ref.id, resource?.ref.kind]);
   useEffect(() => {
+    const sameResource = lastResourceBindingRef.current === resourceBinding;
+    lastResourceBindingRef.current = resourceBinding;
     setModelSelection(false);
-    setModelStage('profile'); setConflict(null); setEditor(null); setEditorPanel(null); setEditorLoading(false); setData(null); setPage(props.initialPage === 'memory' ? 'memoryEntries' : props.initialPage === 'capabilities' ? 'skills' : 'home'); setValues({}); setReceipt(null); setConfirmation(null); setDeleted(false); setError(false); setNameTakenOnSave(false); setEditing(false); setBusy(false);
+    setModelStage('profile');
+    setConflict(null);
+    setEditorPanel(null);
+    setEditorLoading(false);
+    if (!sameResource) {
+      setEditor(null);
+      setData(getCachedCompanionProfile(accountGeneration, deviceId, collectionId, resource?.ref.kind, resource?.ref.id, i18n.language));
+    } else {
+      const cached = getCachedCompanionProfile(accountGeneration, deviceId, collectionId, resource?.ref.kind, resource?.ref.id, i18n.language);
+      if (cached) setData((prev) => prev ?? cached);
+    }
+    setPage(props.initialPage === 'memory' ? 'memoryEntries' : props.initialPage === 'capabilities' ? 'skills' : 'home');
+    setValues({});
+    setReceipt(null);
+    setConfirmation(null);
+    setDeleted(false);
+    setError(false);
+    setNameTakenOnSave(false);
+    setEditing(false);
+    setBusy(false);
     return () => { generation.current++; };
-  }, [binding]);
+  }, [accountGeneration, binding, collectionId, deviceId, i18n.language, props.initialPage, resource?.ref.id, resource?.ref.kind, resourceBinding]);
   useEffect(() => { if (visible && online) void refresh(); }, [visible, online, refresh]);
 
   const openEditor = async (resourceId: string) => {
     if (inFlight.current || !online || !resource) return;
     const started = binding; const sequence = ++generation.current;
-    setConflict(null); setEditorResourceId(resourceId); setPage('editor'); setEditor(null); setEditorPanel(null); setEditorLoading(true); setEditing(false); setError(false); setNameTakenOnSave(false);
+    const cacheScope = captureProfileCacheScope();
+    const cachedEditor = getCachedCompanionProfile(accountGeneration, deviceId, collectionId, resource.ref.kind, resourceId, i18n.language);
+    setConflict(null); setEditorResourceId(resourceId); setPage('editor');
+    if (cachedEditor) {
+      setEditor(cachedEditor);
+      if ((cachedEditor.panels.length === 1 || cachedEditor.panels.length === 2 && cachedEditor.panels[1]?.id === 'remove') && cachedEditor.panels[0]?.action) {
+        setEditorPanel(cachedEditor.panels[0].id); setValues(cachedEditor.panels[0].values);
+      } else {
+        setEditorPanel(null);
+      }
+      setEditorLoading(false);
+    } else {
+      setEditor(null); setEditorPanel(null); setEditorLoading(true);
+    }
+    setEditing(false); setError(false); setNameTakenOnSave(false);
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, { ...resource.ref, collectionId, id: resourceId }, i18n.language);
       if (current.current !== started || sequence !== generation.current) return;
+      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resourceId, i18n.language, next);
       setEditor(next);
       if ((next.panels.length === 1 || next.panels.length === 2 && next.panels[1]?.id === 'remove') && next.panels[0]?.action) {
         setEditorPanel(next.panels[0].id); setValues(next.panels[0].values);
@@ -217,12 +410,14 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
       setConfirmation(null); setEditing(false); setModelSelection(false);
       if (target.id === 'delete') {
         deletionAccepted = true;
+        invalidateCompanionProfileEntries(deviceId, collectionId, resource.ref.id);
         if (wallpaperKey) void clearCompanionWallpaper(wallpaperKey).catch(() => undefined);
         pendingDeleted.current = toast?.kind === 'toast' ? label(toast.message) : t('devices.companionProfile.deleteSucceeded');
         setDeleted(true);
         onClose();
         return true;
       }
+      const cacheScope = captureProfileCacheScope();
       if (page === 'editor' && editor) {
         let ref = editor.resource.ref;
         if (target.id === 'remove' || ref.id.endsWith('/skills/new')) ref = { ...ref, id: ref.id.slice(0, ref.id.lastIndexOf('/')) };
@@ -230,15 +425,21 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
           await openLink(deviceId);
           const next = await loadCompanionProfile(invoke, deviceId, ref, i18n.language);
           if (current.current !== started) return false;
+          putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, ref.kind, ref.id, i18n.language, next);
           setEditorResourceId(ref.id); setEditor(next); const nextPanel = next.panels.find(item => item.id === target.id && item.action);
           setEditorPanel(nextPanel?.id ?? null); setValues(nextPanel?.values ?? {});
-          const root = await read(); if (current.current === started) setData(root);
+          const root = await read();
+          if (current.current === started) {
+            putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, root);
+            setData(root);
+          }
         } catch { if (current.current === started) setError(true); }
         return true;
       }
       try {
         const next = await read();
         if (current.current !== started) return false;
+        putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, resource.ref.kind, resource.ref.id, i18n.language, next);
         setData(next); setValues(next?.panels.find(item => item.id === target.id)?.values ?? {});
       } catch { setError(true); }
       return true;
@@ -291,10 +492,12 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
     if (!editor) { await openEditor(editorResourceId); return; }
     const started = binding;
     const sequence = ++generation.current;
+    const cacheScope = captureProfileCacheScope();
     try {
       await openLink(deviceId);
       const next = await loadCompanionProfile(invoke, deviceId, editor.resource.ref, i18n.language);
       if (current.current !== started || generation.current !== sequence) return;
+      putCachedCompanionProfile(cacheScope, accountGeneration, deviceId, collectionId, editor.resource.ref.kind, editor.resource.ref.id, i18n.language, next);
       if (dirty && next.resource.revision !== editor.resource.revision) {
         setConflict({ page: 'editor', next }); setError(false);
       } else { setEditor(next); setError(false); }
@@ -415,7 +618,7 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
   const openArtifactTask = (taskId: string) => { pendingTask.current = taskId; onClose(); };
   const confirm = (target: ProfilePanel | null) => { setConfirmation(target); if (target && (target.id === 'delete' || page === 'home')) { setValues({}); setEditing(false); } };
   const selectEditorPanel = (item: ProfilePanel) => { setEditorPanel(item.id); setValues(item.values); setEditing(false); };
-  const retry = () => { if (page === 'editor') void retryEditor(); else void refresh(); };
+  const retry = () => { if (page === 'editor') { void retryEditor(); if (automations.error) automations.retry(); } else void refresh(); };
   const modelPicker = (
     <MountOnFirstOpen open={visible && (modelStage === 'closing-profile' || modelStage === 'picker')}>
       {() => (
@@ -500,7 +703,8 @@ function CompanionProfileSheetContent(props: CompanionProfileSheetProps) {
         <NativeSwitch accessibilityLabel={label(row.title)} value={row.on} disabled={!online || !!automations.pending}
           onValueChange={on => automations.toggle(row.id, on)} seedColor={colors.inputCaret} />
       </View>)}</View>
-    </View> : null;
+    </View> : automations.emptyText ? noteText(automations.emptyText)
+    : automations.error ? error ? <></> : <View style={styles.field} testID="companionProfile.automationsError"><View accessibilityRole="alert">{noteText(t('devices.resources.loadFailed'))}<MainWindowActionButton action={{ label: t('devices.resources.retry'), disabled: !online, onPress: automations.retry }} /></View></View> : null;
   const editorView = panel?.id === 'automations' && page === 'editor' ? automationsView ?? spinner : panel ? <>
     {formPanel(panel)}
     {editor?.panels.filter(item => item.id === 'remove' && item.action).map(item => <View key={item.id} style={styles.group}>{actionRow(item, () => confirm(item), true)}</View>)}

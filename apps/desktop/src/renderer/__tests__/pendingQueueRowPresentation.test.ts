@@ -190,6 +190,56 @@ describe('PendingQueueBubble after a plugin edit', () => {
     expect(rendered.container.querySelector('[data-pending-queue-message="client-1"]')).toBe(bubble);
     if (withAttachment) expect(rendered.getByText(file.name, { exact: true })).toBeTruthy();
   });
+
+  it('unwraps queued ghostAgent plugin envelopes in PendingQueueBubble without leaking metadata JSON', async () => {
+    const visibleText = 'Approve plan and proceed';
+    const persistedContent = JSON.stringify({
+      text: visibleText,
+      ghostAgent: {
+        schemaVersion: 1,
+        ghostId: 'example-plugin',
+        ghostVersion: '1.0.0',
+        mode: 'continue',
+        trigger: 'user-action',
+        promptTemplate: '{{user_message}}',
+        userMessage: visibleText,
+        eventJson: '{"action":"approve"}',
+      },
+    });
+    const entry = queuedMessage({
+      text: visibleText,
+      persistedContent,
+      chatMessage: { ...queuedMessage().chatMessage, content: persistedContent },
+      sourcePlugin: { pluginId: 'example-plugin', name: 'Example Plugin' },
+    });
+    expect(getPendingQueueRowPresentation(entry)).toMatchObject({
+      isPlugin: true,
+      displayText: visibleText,
+      rangedSourceText: null,
+    });
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry,
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      onEdit: () => {},
+      onSteer: async () => false,
+      onRemove: () => {},
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(rendered.getByText(visibleText, { exact: true })).toBeTruthy();
+    expect(rendered.getByText('Example Plugin', { exact: true })).toBeTruthy();
+    expect(rendered.container.textContent).not.toContain('ghostAgent');
+    expect(rendered.container.textContent).not.toContain('eventJson');
+  });
 });
 
 it('keeps an unsent input and delete visible when only retry is blocked for this route', async () => {
@@ -214,6 +264,40 @@ it('keeps an unsent input and delete visible when only retry is blocked for this
   await act(async () => { view.rerender(createElement(PendingQueueBubble, props)); });
   fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
   expect(onRetryDelivery).toHaveBeenCalledWith('client-1');
+
+  const entry = queuedMessage({ isPendingEnqueue: true, remoteDelivery: { state: 'unconfirmed' } });
+  view.rerender(createElement(PendingQueueBubble, { ...props, entry, retainedUnsent: false }));
+  fireEvent.click(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }));
+  expect(onRetryDelivery).toHaveBeenCalledTimes(2);
+  expect(onRetryDelivery).toHaveBeenLastCalledWith(entry.clientId);
+});
+
+it('shows a missing working directory only on the blocked message and keeps its edit action', async () => {
+  const entry = queuedMessage();
+  const props = {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+    entry, index: 1, count: 2, editingClientId: null, steeringClientIds: [], editLocks: [], interactionLocks: [],
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+  };
+  const row = (missingWorkdirClientId?: string) => createElement(PendingQueueBubble, { ...props, missingWorkdirClientId });
+  const view = render(row('another-message'), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  const queued = i18n.t('newChat.pendingQueue.queued');
+  const blocked = i18n.t('newChat.pendingQueue.workdirMissing');
+  expect(view.getByRole('button', { name: queued })).toBeTruthy();
+  view.rerender(row(entry.clientId));
+  expect(view.getByText(entry.text)).toBeTruthy();
+  expect(view.queryByRole('button', { name: queued })).toBeNull();
+  const trigger = view.getByRole('button', { name: blocked });
+  await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+  const edit = view.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
+  await act(async () => { fireEvent.click(edit); });
+  expect(props.onEdit).toHaveBeenCalledWith(entry);
+  view.rerender(row());
+  expect(view.queryByRole('button', { name: blocked })).toBeNull();
+  expect(view.getByRole('button', { name: queued })).toBeTruthy();
 });
 
 describe('PendingQueueBubble merge actions', () => {
@@ -343,6 +427,39 @@ describe('PendingQueueBubble steer action', () => {
 
     await act(async () => { fireEvent.click(cancelItem); });
     expect(onRemove).toHaveBeenCalledWith('continue-1');
+  });
+
+  it('labels a missing-workdir queue head clearly while keeping edit and cancel actions available', async () => {
+    const onRemove = vi.fn();
+    const onEdit = vi.fn();
+    const entry = queuedMessage({ clientId: 'blocked-1', text: 'resend after worktree fix' });
+    const rendered = render(createElement(PendingQueueBubble, {
+      pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
+      entry,
+      index: 0,
+      count: 1,
+      editingClientId: null,
+      steeringClientIds: [],
+      editLocks: [],
+      interactionLocks: [],
+      missingWorkdirClientId: 'blocked-1',
+      onEdit,
+      onRemove,
+      onMove: () => {},
+    }), {
+      wrapper: ({ children }: PropsWithChildren) =>
+        createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+    });
+    await act(async () => {});
+    expect(rendered.queryByText(i18n.t('newChat.pendingQueue.queued'))).toBeNull();
+    const trigger = rendered.getByRole('button', { name: i18n.t('newChat.pendingQueue.workdirMissing') }) as HTMLButtonElement;
+    expect(trigger.disabled).toBe(false);
+    await act(async () => { fireEvent.keyDown(trigger, { key: 'Enter' }); });
+    const editItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.editAction') });
+    expect(editItem).toBeTruthy();
+    const cancelItem = rendered.getByRole('menuitem', { name: i18n.t('newChat.pendingQueue.cancelSend') });
+    await act(async () => { fireEvent.click(cancelItem); });
+    expect(onRemove).toHaveBeenCalledWith('blocked-1');
   });
 });
 

@@ -1,8 +1,9 @@
 import { catalogModelIdCandidates, type AgentKind, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from './agentKindConversion';
+import { isProviderShareAgentDeviceId } from './providerShare';
 
 export function findContextWindowModels(provider: Provider, agent: AgentKind, modelId: string): CatalogModel[] {
-  const ids = catalogModelIdCandidates(modelId, provider.routing[agent]?.modelIdRewrite?.stripPrefix, { exact: true });
+  const ids = catalogModelIdCandidates(modelId, provider.routing?.[agent]?.modelIdRewrite?.stripPrefix, { exact: true });
   for (const id of ids) {
     const matches = (provider.models[agent] ?? []).filter(model => model.id === id);
     if (matches.length) return matches;
@@ -14,6 +15,8 @@ export interface ContextWindowSession {
   agentKind?: string | null;
   model?: string | null;
   providerId?: string | null;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
 }
 
 export function resolveVerifiedContextWindow(
@@ -41,11 +44,53 @@ export function resolveVerifiedContextWindow(
   return Math.min(budget, maximum);
 }
 
+export function resolveConfiguredContextWindowValue(input: {
+  catalog: Pick<Catalog, 'providers'>;
+  agent: AgentKind;
+  sourceProviderId: string | null | undefined;
+  modelId: string;
+  sessionBudget?: number | null;
+  modelLimit?: number | null;
+  verification?: 'required';
+}): number | null {
+  const { catalog, agent, sourceProviderId, modelId, sessionBudget, modelLimit, verification } = input;
+  const rows = catalog.providers
+    .filter(provider => provider.id === sourceProviderId && provider.routing?.[agent]?.disabled !== true)
+    .flatMap(provider => findContextWindowModels(provider, agent, modelId));
+  const declaredMax = rows.length === 1
+    && typeof rows[0]!.contextWindowMax === 'number'
+    && Number.isFinite(rows[0]!.contextWindowMax)
+    && rows[0]!.contextWindowMax > 0
+    ? Math.round(rows[0]!.contextWindowMax)
+    : null;
+  const requested = typeof sessionBudget === 'number' && Number.isFinite(sessionBudget) && sessionBudget > 0
+    ? Math.round(sessionBudget) : null;
+  const clampedByCatalog = requested !== null && declaredMax !== null
+    ? Math.min(requested, declaredMax) : requested;
+  const limit = modelLimit === undefined ? null : modelLimit;
+  const budget = clampedByCatalog === null ? limit : limit === null ? clampedByCatalog : Math.min(clampedByCatalog, limit);
+  const budgetValue = typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? budget : null;
+  const verified = resolveVerifiedContextWindow(catalog, agent, sourceProviderId, modelId, budget);
+  if (verified !== null) return verified;
+  if (verification === 'required') {
+    return rows.length === 1 && limit !== null && budgetValue !== null ? budgetValue : null;
+  }
+  if (budgetValue === null) return null;
+  return rows.length === 1 && rows[0]!.contextWindowVerified !== true ? budgetValue : null;
+}
+
+export function resolveShareClientDefaultWindow(clientLimit: number | null, catalogDefault: number | null, catalogMax: number | null): number | null {
+  if (clientLimit === null || !Number.isFinite(clientLimit) || clientLimit <= 0) return catalogDefault;
+  const rounded = Math.round(clientLimit);
+  return catalogMax === null ? rounded : Math.min(rounded, catalogMax);
+}
+
 export function resolveRouteContextWindowBounds(
   catalog: Pick<Catalog, 'providers'>,
   agent: AgentKind,
   providerId: string | null | undefined,
   modelId: string,
+  source: 'catalog' | 'remote' | 'share' = 'catalog',
 ): { providerId: string; defaultWindow: number; maxWindow: number | null } | null {
   const candidates: { providerId: string; model: CatalogModel }[] = [];
   for (const provider of catalog.providers) {
@@ -65,6 +110,15 @@ export function resolveRouteContextWindowBounds(
       ? Math.round(model.contextWindowMax)
       : null;
   const maxWindow = declaredMax ?? (model.contextWindowVerified === true ? contextWindow : null);
+  const override = model.contextWindowOverride;
+  if ((source === 'remote' || source === 'share') && typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    const effective = Math.round(Math.min(override, maxWindow ?? override));
+    return {
+      providerId: sourceProviderId,
+      defaultWindow: effective,
+      maxWindow: source === 'share' ? (maxWindow ?? effective) : effective,
+    };
+  }
   const anchor = maxWindow ?? contextWindow;
   if (anchor === null) return null;
   const defaultWindow = contextWindow === null ? anchor : Math.min(contextWindow, anchor);
@@ -89,6 +143,7 @@ export function projectSessionContextWindow<
 >(session: T, resolve?: (session: ContextWindowSession) => number | null): T {
   if (Number.isFinite(session.contextWindow) && session.contextWindow > 0 &&
       session.contextWindowRuntime === session.contextWindow) return session;
+  if (!session.remoteHostId && isProviderShareAgentDeviceId(session.agentDeviceId)) return session;
   const window = resolve?.(session);
   return window && Number.isFinite(window) && window > 0 && window !== session.contextWindow
     ? { ...session, contextWindow: window }

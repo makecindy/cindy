@@ -1,3 +1,5 @@
+import { Maker, type AgentSessionHandle, type BaseAgent, type SessionMeta } from '@cindy/maker-core';
+import { clearOrcaMcpHydrated, isOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded, releaseOrcaWorkerRuntime } from '../orcaMcpHydrationCache.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
@@ -18,6 +20,7 @@ import {
   type OrcaRemoteWorkerHostDeps,
 } from '../orcaRemoteWorkerHost.js';
 import type { OrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
+import { remoteAgentInvoker } from '../../remote-agent/controller/runClient.js';
 
 const request = {
   sessionId: 'w_remote_1',
@@ -25,6 +28,12 @@ const request = {
   permissionMode: 'auto',
   title: 'Worker · 转写',
   lead: { leadSessionId: 'lead-1', leadTitle: '整理产品访谈报告', workerLabel: '转写' },
+};
+
+const localModelReaders = {
+  readLocalDraftDefault: () => undefined,
+  readVisibleLocalModels: async () => [],
+  discoverVisibleLocalModels: null,
 };
 
 const { archiveLog, debugLog } = vi.hoisted(() => ({ archiveLog: vi.fn(), debugLog: vi.fn() }));
@@ -93,6 +102,7 @@ describe('orca remote worker host', () => {
       const value = await commit(row, () => {}); return { row, value }; });
     const resolveAgentSelection = vi.fn(async input => ({ ...input, model: 'remote-only', providerId }));
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession: openSession as unknown as Parameters<typeof createOrcaRemoteWorkerSessionOpener>[0]['openSession'],
       insertSession, bootstrapSession, broadcastSessionCreated, resolveAgentSelection,
     });
@@ -105,6 +115,7 @@ describe('orca remote worker host', () => {
   it('returns the model computer refusal to the Lead before opening the remote Worker', async () => {
     const openSession = vi.fn();
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession, insertSession: vi.fn(), bootstrapSession: vi.fn(), broadcastSessionCreated: vi.fn(),
       resolveAgentSelection: async () => { throw Object.assign(new Error('denied'), { code: 'ACCESS_REVOKED' }); },
     });
@@ -117,7 +128,7 @@ describe('orca remote worker host', () => {
   it('rejects an owner switch while resolving the model computer', async () => {
     const openSession = vi.fn();
     let current = true;
-    const opener = createOrcaRemoteWorkerSessionOpener({ openSession,
+    const opener = createOrcaRemoteWorkerSessionOpener({ ...localModelReaders, openSession,
       captureOwner: () => () => { if (!current) throw new Error('owner changed'); },
       resolveAgentSelection: async input => { current = false; return input; },
       insertSession: vi.fn(), bootstrapSession: vi.fn(), broadcastSessionCreated: vi.fn(),
@@ -177,6 +188,7 @@ describe('orca remote worker host', () => {
     { agentKind: 'pi' as const, routeTaskEffort: null, expected: undefined },
     { agentKind: 'acp' as const, routeTaskEffort: undefined, expected: 'high' },
   ])('admits and replays a routed $agentKind Worker once with requested effort $routeTaskEffort', async ({ agentKind, routeTaskEffort, expected }) => {
+    debugLog.mockClear();
     const { deps, sessions } = setup();
     const row = { id: request.sessionId, agentKind, model: 'worker-model',
       providerId: agentKind === 'acp' ? 'acp-plugin:fixture:engine' : 'worker-provider',
@@ -201,6 +213,7 @@ describe('orca remote worker host', () => {
       supportsModelGroup: true,
       supportsPluginEngines: true,
       openSession: createOrcaRemoteWorkerSessionOpener({
+        ...localModelReaders,
         resolveAgentSelection: admit,
         openSession: openSession as unknown as Parameters<typeof createOrcaRemoteWorkerSessionOpener>[0]['openSession'],
         modelGroupStart: { prepare }, bootstrapSession, broadcastSessionCreated: vi.fn(),
@@ -221,6 +234,9 @@ describe('orca remote worker host', () => {
     expect(bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({ id: row.id }), expect.any(Function), 'group-receipt');
     await expect(host.open({ ...request, modelGroup: 'coding' })).resolves.toEqual(first);
     expect(prepare).toHaveBeenCalledOnce();
+    expect(debugLog.mock.calls).toEqual(
+      routeTaskEffort === 'future-tier' ? [['Ignoring unknown Worker route task effort']] : [],
+    );
   });
 
   it('is idempotent for the same caller and lead', async () => {
@@ -355,6 +371,69 @@ describe('orca remote worker host', () => {
     expect(deps.closeRuntime).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    ['share:friend', undefined],
+    ['share:friend', ['share:earlier']],
+    [null, ['share:friend']],
+  ])('archives a Worker on shared provider %s after shared providers %s by closing its own runtime', async (device, previous) => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    const row = sessions.get(request.sessionId)!;
+    row.agentDeviceId = device;
+    row.orcaRemoteLead!.previousProviderDevices = previous;
+    deps.localRuntimeInstanceId = () => 'local-instance';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    deps.providerArchive = vi.fn();
+    deps.previousProviderReceipt = vi.fn();
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    expect(pinned).toEqual({ sessionId: request.sessionId, target: { deviceId: null, runId: 'local-instance' } });
+    await expect(host.archive(pinned)).resolves.toEqual({ runtimeClosed: true });
+    expect(deps.closeRuntime).toHaveBeenCalledExactlyOnceWith(request.sessionId, 'orca-archive');
+    expect(sessions.get(request.sessionId)?.orcaRemoteLead).toMatchObject({ releasedAt: 1_000, runtimeClosed: true });
+    expect(deps.providerArchive).not.toHaveBeenCalled();
+    expect(deps.previousProviderReceipt).not.toHaveBeenCalled();
+  });
+
+  it.each(['close-failed', 'replaced'] as const)('keeps a shared-provider Worker when its own runtime is %s', async failure => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    sessions.get(request.sessionId)!.agentDeviceId = 'share:friend';
+    let instance = 'first';
+    deps.localRuntimeInstanceId = () => instance;
+    deps.closeRuntime = vi.fn(async () => { throw new Error('close failed'); });
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    if (failure === 'replaced') instance = 'second';
+    await expect(host.archive(pinned)).rejects.toThrow(failure === 'replaced' ? /WORKER_STATE_CHANGED/ : 'close failed');
+    expect(deps.closeRuntime).toHaveBeenCalledTimes(failure === 'replaced' ? 0 : 1);
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+  });
+
+  it.each(['current', 'previous'] as const)('still requires the same-account %s provider receipt beside a shared provider', async which => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    const row = sessions.get(request.sessionId)!;
+    row.agentDeviceId = which === 'current' ? 'A' : 'share:friend';
+    row.orcaRemoteLead!.previousProviderDevices = [which === 'current' ? 'share:friend' : 'A'];
+    deps.localRuntimeInstanceId = () => 'local-instance';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    let stopped = false;
+    const receipt = async (_device: string, sessionId: string) => {
+      if (!stopped) throw new Error('[REMOTE_AGENT_WORKER_UNCLOSED] provider reply');
+      return { sessionId, runId: 'run-1', runtimeClosed: true };
+    };
+    deps.providerArchive = vi.fn(async (device, sessionId, runId) => runId ? receipt(device, sessionId) : { sessionId, runId: 'run-1' });
+    deps.previousProviderReceipt = vi.fn(receipt);
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(/UNSUPPORTED_CAPABILITY/);
+    expect(deps.closeRuntime).not.toHaveBeenCalled();
+    expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+    stopped = true;
+    await expect(host.archive(pinned)).resolves.toEqual({ runtimeClosed: true });
+    for (const [device] of [...vi.mocked(deps.providerArchive).mock.calls, ...vi.mocked(deps.previousProviderReceipt).mock.calls]) {
+      expect(device).toBe('A');
+    }
+  });
+
   it.each([false, true])('rejects an old confirmation but lets a fresh archive select the replacement run (lost stop reply=%s)', async lostReply => {
     const { host, deps } = setup();
     await host.open(request);
@@ -388,12 +467,15 @@ describe('orca remote worker host', () => {
   });
 
   it.each([
-    ['REMOTE_AGENT_WORKER_UNCLOSED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例/],
-    ['REMOTE_AGENT_PEER_TOO_OLD', 'current', /^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy/],
-    ['REMOTE_AGENT_UNAVAILABLE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑尚未确认.*Worker 已保留。若供应电脑上的 Cindy 不是最新版本/],
-    ['REMOTE_AGENT_OFFLINE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑/],
-    ['REMOTE_AGENT_BUSY', 'current', /^\[WORKER_STATE_CHANGED\] 供应电脑上的 Worker 仍在执行任务或正在启动/],
-    ['REMOTE_AGENT_WORKER_UNCLOSED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑上这个 Worker 还有未确认关闭的运行实例/],
+    ['REMOTE_AGENT_WORKER_UNCLOSED', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在供应电脑上重启 Cindy 后重试归档。$/],
+    ['REMOTE_AGENT_PEER_TOO_OLD', 'current', /^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy 后重试归档。$/],
+    ['REMOTE_AGENT_INVALID', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑无法识别或未授权处理此次归档，Worker 已保留。请确认该电脑上的 Cindy 已登录后重试归档。$/],
+    ['REMOTE_AGENT_UNAVAILABLE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 供应电脑暂时无法确认此 Worker 的运行状态，Worker 已保留。请确认该电脑上的 Cindy 正在运行后重试归档。$/],
+    ['REMOTE_AGENT_OFFLINE', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。$/],
+    ['REMOTE_AGENT_TIMEOUT', 'current', /^\[UNSUPPORTED_CAPABILITY\] 暂时连不上供应电脑，无法确认 Worker 已停止，Worker 已保留。请等它在线后重试归档。$/],
+    ['REMOTE_AGENT_BUSY', 'current', /^\[WORKER_STATE_CHANGED\] 供应电脑上的 Worker 仍在执行任务或正在启动，请稍后重试归档。$/],
+    ['REMOTE_AGENT_WORKER_UNCLOSED', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑上这个 Worker 还有未确认关闭的运行实例，Worker 已保留。若一直如此，可在先前的供应电脑上重启 Cindy 后重试归档。$/],
+    ['REMOTE_AGENT_INVALID', 'previous', /^\[UNSUPPORTED_CAPABILITY\] 先前的供应电脑无法识别或未授权处理此次归档，Worker 已保留。请确认该电脑上的 Cindy 已登录后重试归档。$/],
   ])('keeps the Worker and explains %s from the %s provider', async (code, which, explanation) => {
     const { host, deps, sessions } = setup();
     await host.open(request);
@@ -410,8 +492,59 @@ describe('orca remote worker host', () => {
     }
     const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
     await expect(host.archive(pinned)).rejects.toThrow(explanation);
+    if (code === 'REMOTE_AGENT_INVALID' || code === 'REMOTE_AGENT_UNAVAILABLE') {
+      await expect(host.archive(pinned)).rejects.not.toThrow(/更新/);
+    }
     expect(deps.closeRuntime).not.toHaveBeenCalled();
     expect(deps.writeRemoteLead).not.toHaveBeenCalled();
+  });
+
+  it('names the provider computer when archive failures identify the device', async () => {
+    const { host, deps, sessions } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.deviceDisplayName = deviceId => deviceId === 'dev-xdpc' ? 'Provider PC' : 'Old PC';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => {
+      if (runId) throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] provider reply');
+      return { sessionId, runId: 'run-1' };
+    });
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑（Provider PC）上的 Cindy 后重试归档。$/);
+    deps.providerArchive = vi.fn(async (_device, sessionId, runId) => {
+      if (runId) throw new Error('[REMOTE_AGENT_INVALID] provider reply');
+      return { sessionId, runId: 'run-1' };
+    });
+    await expect(host.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 供应电脑（Provider PC）无法识别或未授权处理此次归档/);
+    deps.liveAgentDeviceId = () => null;
+    deps.localRuntimeInstanceId = () => 'local-instance';
+    sessions.get(request.sessionId)!.agentDeviceId = null;
+    sessions.get(request.sessionId)!.orcaRemoteLead!.previousProviderDevices = ['A'];
+    deps.previousProviderReceipt = vi.fn(async () => { throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] provider reply'); });
+    const localPinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(localPinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 请更新先前的供应电脑（Old PC）上的 Cindy 后重试归档。$/);
+  });
+
+  it('reports a transport policy denial from the provider as unavailable instead of outdated', async () => {
+    const { host, deps } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    const denial = { message: 'Transport disabled by current host policy' };
+    deps.providerArchive = vi.fn(async (deviceId, sessionId, runId) => {
+      const invoke = remoteAgentInvoker(deviceId, async (_target, _channel, args) => {
+        const payload = (args as unknown[])[0] as { runId?: string };
+        return payload.runId
+          ? { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: denial.message } }
+          : { ok: true, result: { sessionId, runId: 'run-1' } };
+      });
+      return invoke([{ op: 'worker-archive', sessionId, ...(runId ? { runId } : {}), acceptsArchiveReasons: true }]);
+    });
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 供应电脑暂时无法确认此 Worker 的运行状态/);
+    denial.message = "channel 'maker:remote-agent:v1' not allowed remotely";
+    const fresh = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(fresh)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy 后重试归档。$/);
   });
 
   it('archives a Worker whose current provider run ended at startup', async () => {
@@ -451,11 +584,84 @@ describe('orca remote worker host', () => {
 
   it('marks release once and keeps the task', async () => {
     const { host, deps, sessions } = setup();
+    deps.releaseLiveWorker = vi.fn(async id => {
+      expect(sessions.get(id)?.orcaRemoteLead?.releasedAt).toBe(1_000);
+    });
     await host.open(request);
     await expect(host.release({ sessionId: 'w_remote_1' })).resolves.toEqual({ released: true });
     await expect(host.release({ sessionId: 'w_remote_1' })).resolves.toEqual({ released: true });
     expect(deps.writeRemoteLead).toHaveBeenCalledTimes(1);
+    expect(deps.releaseLiveWorker).toHaveBeenCalledTimes(2);
     expect(sessions.get('w_remote_1')?.orcaRemoteLead?.releasedAt).toBe(1_000);
+  });
+
+  it('keeps release retryable if the live update fails, and skips it if the write fails', async () => {
+    const { host, deps, sessions } = setup();
+    deps.releaseLiveWorker = vi.fn(async () => {});
+    await host.open(request);
+    vi.mocked(deps.writeRemoteLead).mockRejectedValueOnce(new Error('write failed'));
+    const release = () => host.release({ sessionId: request.sessionId });
+    await expect(release()).rejects.toThrow('write failed');
+    expect(deps.releaseLiveWorker).not.toHaveBeenCalled();
+    vi.mocked(deps.releaseLiveWorker).mockRejectedValueOnce(new Error('live update failed'));
+    await expect(release()).rejects.toThrow('live update failed');
+    expect(sessions.get(request.sessionId)?.orcaRemoteLead?.releasedAt).toBe(1_000);
+    await expect(release()).resolves.toEqual({ released: true });
+    expect(deps.writeRemoteLead).toHaveBeenCalledTimes(2);
+    expect(deps.releaseLiveWorker).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a real Maker release during abort without mutating a later ordinary instance', async () => {
+    const { host, deps } = setup();
+    const rows = new Map<string, SessionMeta>();
+    const abort = Promise.withResolvers<void>();
+    const patch = vi.fn(async () => {}).mockRejectedValueOnce(new Error('adapter unavailable'));
+    const makeHandle = () => {
+      const closed = Promise.withResolvers<void>();
+      return { id: '<pending>', agentKind: 'claude-code', setInteractionResolver() {},
+        setVendorOptions: patch, abort: () => abort.promise,
+        async close() { closed.resolve(); }, async *events() { await closed.promise; } } as unknown as AgentSessionHandle;
+    };
+    const options = { id: request.sessionId, agentKind: 'claude-code' as const, workingDir: '/repo', model: 'model' };
+    const maker = new Maker({
+      agents: { 'claude-code': { capabilities: { availableModels: [] }, async dispose() {}, async startSession() { return makeHandle(); } } as unknown as BaseAgent },
+      storage: {
+        async create(meta) { const row = { ...meta, createdAt: 1, updatedAt: 1 }; rows.set(row.id, row); return row; },
+        async get(id) { return rows.get(id) ?? null; }, async list() { return [...rows.values()]; },
+        async update(id, changes) { const row = { ...rows.get(id)!, ...changes }; rows.set(id, row); return row; },
+        async compareAndClearSdkSessionId() { return false; }, async delete(id) { rows.delete(id); },
+      },
+      logger: { child() { return this; }, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} },
+    });
+    deps.releaseLiveWorker = (id, guard) => releaseOrcaWorkerRuntime(maker, id, () => guard?.());
+    try {
+      await host.open(request);
+      const workerOptions = { ...options, vendorOptions: { orcaRemoteWorker: true } };
+      const worker = await maker.createSession(workerOptions);
+      markOrcaMcpHydratedIfNeeded(worker.id, workerOptions);
+      const stopping = worker.abort();
+      expect(worker.getStatus()).toBe('aborting');
+      await expect(host.release({ sessionId: worker.id })).rejects.toThrow('adapter unavailable');
+      expect(worker.blocksOrcaUserQuestions()).toBe(true);
+      expect(isOrcaMcpHydrated(worker.id)).toBe(true);
+      await expect(host.release({ sessionId: worker.id })).resolves.toEqual({ released: true });
+      expect(worker.blocksOrcaUserQuestions()).toBe(false);
+      expect(isOrcaMcpHydrated(worker.id)).toBe(false);
+      expect(maker.getSession(worker.id)).toBe(worker);
+      abort.resolve();
+      await stopping;
+      await maker.closeSession(worker.id);
+      const ordinary = await maker.createSession(options);
+      markOrcaMcpHydratedIfNeeded(ordinary.id, { vendorOptions: { orcaRole: 'lead' } });
+      await expect(host.release({ sessionId: ordinary.id })).resolves.toEqual({ released: true });
+      expect(patch).toHaveBeenCalledTimes(2);
+      expect(maker.getSession(ordinary.id)).toBe(ordinary);
+      expect(isOrcaMcpHydrated(ordinary.id)).toBe(true);
+    } finally {
+      abort.resolve();
+      clearOrcaMcpHydrated(options.id);
+      await maker.shutdown();
+    }
   });
 
   it('treats a task deleted on this computer as released', async () => {
@@ -550,6 +756,7 @@ describe('orca remote worker host', () => {
       return { row };
     });
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession: openSession as never,
       insertSession: vi.fn(async () => { events.push('insert'); }),
       bootstrapSession: vi.fn(async () => { events.push('bootstrap'); }),
@@ -596,6 +803,7 @@ describe('orca remote worker host', () => {
   it('unlinks companion collab binding when remote Worker bootstrap fails', async () => {
     const unlinkBotCollabSession = vi.fn(async () => {});
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession: (async (input: { id?: string; body: Record<string, unknown> }, persist: (opened: Record<string, unknown>, assertCurrent: () => void) => Promise<void>) => {
         const row = { id: input.id ?? 'w_fail', workingDir: '/tmp', model: 'm', agentKind: 'cc' };
         await persist(row, () => {});
@@ -633,6 +841,7 @@ describe('orca remote worker host', () => {
       return { row };
     });
     const opener = createOrcaRemoteWorkerSessionOpener({
+      ...localModelReaders,
       openSession: openSession as never,
       insertSession: vi.fn(async () => {}),
       bootstrapSession: vi.fn(async () => {}),

@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   scope: '',
   listDir: vi.fn(),
   readFile: vi.fn(),
+  exportFile: vi.fn(),
+  download: vi.fn(),
   scroll: vi.fn(),
   pager: null as any,
   renderCurrent: false,
@@ -24,6 +26,7 @@ vi.mock('react-native', async () => {
     createElement('div', { 'data-testid': testID }, children);
   return {
     View, Text: View, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'ios' },
+    AppState: { currentState: 'active', addEventListener: () => ({ remove: () => {} }) },
     Pressable: ({ children, disabled, onPress, accessibilityLabel, testID }: {
       children?: ReactNode; disabled?: boolean; onPress?: () => void; accessibilityLabel?: string; testID?: string;
     }) => createElement('div', { 'aria-label': accessibilityLabel, 'data-testid': testID,
@@ -56,6 +59,7 @@ vi.mock('expo-router', () => {
     },
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
+    useNavigation: () => router,
     useIsFocused: () => state.focused,
     useFocusEffect: () => {},
   };
@@ -95,7 +99,7 @@ vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
 vi.mock('@/session/remoteAbsFileFetch', () => ({}));
 vi.mock('@/session/pdfPreviewSource', () => ({}));
-vi.mock('@/session/fileBrowserExport', () => ({}));
+vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: state.exportFile }));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
 vi.mock('@/session/HtmlFileReader', () => ({}));
 vi.mock('@/session/HtmlPreviewLoading', () => ({}));
@@ -130,11 +134,13 @@ vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => state.thumb
 vi.mock('@/session/ImageLightbox', () => ({}));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
   retainRemoteFilePreview: async (uri: string) => ({ uri, release() {} }),
+  withDownloadedRemoteMediaFile: state.download,
 }));
 
 const entries = ['a.txt', 'b.txt', 'README.md', 's.txt', 't.txt', 'z.txt'].map(name => ({
   name, relPath: name, type: 'file' as const, size: 12200, mtimeMs: 1,
 }));
+const previewLines = Array.from({ length: 3000 }, (_, index) => `line-${String(index).padStart(4, '0')}-${'x'.repeat(40)}`);
 let root: Root;
 let host: HTMLDivElement;
 let resolveListing: (value: unknown) => void;
@@ -151,6 +157,8 @@ beforeEach(() => {
   state.focused = true;
   state.screenOptions = null;
   state.thumbUri = 'file:///thumb.png';
+  state.exportFile.mockReset().mockResolvedValue('file:///cache/workdir.txt');
+  state.download.mockReset();
   state.scroll.mockClear();
   state.readFile.mockReset().mockResolvedValue({ ok: true, data: { content: '# Example', mtimeMs: 1 } });
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => { resolveListing = resolve; rejectListing = reject; }));
@@ -228,6 +236,54 @@ describe('cached file preview presentation', () => {
     await act(async () => resolveListing({ entries: entries.map(entry => ({ ...entry, [field]: 99 })) }));
     expect(host.querySelector('[data-source]')).toBeNull();
     expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
+  });
+
+  it('passes the parent-capped lines and full joined text to the text viewer', async () => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    state.readFile.mockResolvedValue({ ok: true, data: { content: previewLines.join('\n'), mtimeMs: 1 } });
+    await open();
+    const viewer = host.querySelector('[data-source]');
+    expect(viewer?.getAttribute('data-lines-count')).toBe('3000');
+    expect(viewer?.textContent).toContain('line-2999-');
+  });
+
+  it.each(['truncated', 'oversize'])('opens a %s workdir file in pages and drops its local copy on blur', async kind => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    const stat = { size: 15 * 1024 * 1024, mtimeMs: 1, relPath: 'a.txt' };
+    state.readFile.mockResolvedValue(kind === 'truncated'
+      ? { ok: true, data: { ...stat, content: 'partial', truncated: true } }
+      : { ok: false, code: 'OVERSIZE', stat });
+    state.download.mockImplementation(async (_url, _mime, _limit, _read, signal, _overflow, options) => {
+      expect(options.expectedBytes).toBe(stat.size);
+      const page = { file: { size: stat.size, uri: 'file:///cache/staged' }, count: 240, first: 'paged content' };
+      expect(options.retainUntil(page)).toBe(signal);
+      return page;
+    });
+    await open();
+    expect(state.exportFile).toHaveBeenCalledWith(expect.objectContaining({ stream: false }), '/repo', 'a.txt', 1);
+    expect(host.querySelector('[data-page]')?.textContent).toBe('paged content');
+    expect(host.querySelector('[data-source]')).toBeNull();
+    const signal = state.download.mock.calls[0]![4];
+    expect(signal.aborted).toBe(false);
+    await focus(false);
+    expect(signal.aborted).toBe(true);
+    expect(host.querySelector('[data-page]')).toBeNull();
+    await focus(true);
+    expect(state.download).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-page]')?.textContent).toBe('paged content');
+  });
+
+  it('keeps the readable prefix if the full export of a truncated file fails', async () => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    state.readFile.mockResolvedValue({ ok: true, data: { size: 4000000, content: 'partial', mtimeMs: 1, truncated: true } });
+    state.exportFile.mockRejectedValue(new Error('offline'));
+    await open();
+    expect(host.querySelector('[data-source]')?.textContent).toBe('partial');
+    expect(host.querySelector('[data-testid="filePreview.truncBanner"]')).not.toBeNull();
+    expect(state.download).not.toHaveBeenCalled();
   });
 
   it('restarts an interrupted read and ignores a late response from before blur', async () => {
@@ -473,7 +529,20 @@ describe('cached file preview presentation', () => {
 });
 
 vi.mock('expo-file-system', () => ({ File: class {} }));
-vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text }: { text: string }) => <span data-source>{text}</span> }));
+vi.mock('@/session/PagedTextDocument', () => ({
+  PagedTextDocument: ({ pages }: { pages: { first: string } }) => <span data-page>{pages.first}</span>,
+}));
+vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text, lines }: { text?: string; lines?: readonly string[] }) => <span data-source data-lines-count={lines ? String(lines.length) : undefined}>{text}</span> }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
+
+it('keeps images between documents and videos when browsing from a document', async () => {
+  const mixed = ['a.txt', 'b.png', 'c.mp4'].map(name => ({ ...entries[0], name, relPath: name }));
+  state.params.relPath = 'a.txt';
+  storeCachedListing(state.scope, '/repo', '', mixed);
+  await open(false);
+  expect(state.pager.data.map((item: {name: string}) => item.name)).toEqual(['a.txt', 'b.png', 'c.mp4']);
+  await act(async () => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 } } }));
+  expect(state.pager.initialScrollIndex).toBe(1);
+});

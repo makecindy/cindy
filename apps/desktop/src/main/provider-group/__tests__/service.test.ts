@@ -240,6 +240,42 @@ describe('companion group failover eligibility', () => {
     expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
   });
 
+  it('keeps a result-only Claude sign-in refusal on the original session', async () => {
+    const h = companionHarness();
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = {
+      rt: newRuntimeState(), tracker: new UsageTracker(),
+      turn: {
+        text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false, hasEmittedText: false, uiEmittedText: '',
+        pendingApiError: null, interruptRequested: false, generation: 0, interruptGeneration: 0, lastAssistantMsgHadSubstance: true,
+      },
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, getModel: () => MODEL, getEffort: () => 'high',
+      getPermissionMode: () => 'auto', onSessionId: vi.fn(), getSdkSessionId: () => undefined, getLogTitle: () => undefined,
+    };
+    translateSdkMessage({
+      type: 'result', is_error: true,
+      result: "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session.",
+    }, queue, ctx);
+    queue.end();
+    const relayed = [];
+    for await (const event of queue) {
+      const failure = relayRunFailureOf(event);
+      if (failure) relayed.push(failure);
+    }
+    expect(relayed).toEqual([{
+      reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', message: expect.stringContaining('new session'),
+    }]);
+    const failure = relayed[0]!;
+    expect(decideProviderGroupFailure(failure, 'run')).toEqual({ action: 'stay', why: 'session-login-mismatch' });
+    expect(mixedPoolRecoveryDisposition(failure, false)).toBeNull();
+    expect(h.service.mayHandleTurnError('s1', failure)).toBe(false);
+    await h.service.onTurnError('s1', failure, 1);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+  });
+
   it.each(['canonical', 'thread'])('relocates a failed %s input once without scheduling quota recovery', async role => {
     const h = companionHarness(role);
     await h.service.onTurnError('s1', { message: "You've hit your usage limit", sdkError: 'rate_limit' }, 1);
@@ -724,6 +760,22 @@ describe('onTurnError (automatic switch)', () => {
       1_000_000 + (cause === 'overload' ? PROVIDER_GROUP_FAILURE_COOLDOWN_MS : PROVIDER_GROUP_DEFAULT_COOLDOWN_MS),
     );
     expect(h.router.coolingUntil('anthropic', 'local', 'claude-sonnet-5')).toBeNull();
+  });
+
+  it('shows source-unavailable on the switch card for the ACP source-unavailable notice while keeping auth cooling', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    h.service.onTurnError('s1', {
+      reason: 'provider_auth_or_access',
+      message: 'The current model source is unavailable.',
+    }, 7);
+    await flush();
+    expect(h.deps.continueSession).toHaveBeenCalledWith('s1', 99, expect.objectContaining({
+      agentSwitch: { from: 'local-name', to: `${MINI.key}-name`, cause: 'source-unavailable' },
+    }));
+    expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBe(
+      1_000_000 + PROVIDER_GROUP_FAILURE_COOLDOWN_MS,
+    );
   });
 
   it('switches back to this computer with its provider when a remote member fails', async () => {
@@ -1353,6 +1405,20 @@ describe('beforeSend when the next computer cannot be reached from here', () => 
     }
   });
 
+  it('switches at once from a shared computer shown offline when the live check finds the share gone', async () => {
+    const h = harness({ members: [STUDIO, LOCAL], offline: [STUDIO.key],
+      row: { sdkSessionId: 'native', agentDeviceId: STUDIO.agentDeviceId, providerId: STUDIO.providerId } });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: STUDIO.key, at: 1 });
+    h.probe.mockResolvedValue('unavailable');
+    const progress = vi.fn();
+    await h.service.beforeSend('s1', { progress });
+    expect(h.probe).toHaveBeenCalledTimes(1);
+    expect(h.deps.sleep).not.toHaveBeenCalled();
+    expect(progress.mock.calls.map(([state]) => state)).not.toContain('waiting');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+  });
+
   it('tries the next computer instead of sending to the one that is cooling down', async () => {
     const h = coolingLocal([LOCAL, MINI, STUDIO]);
     h.deps.switchAgentLocation.mockRejectedValueOnce(new Error(UNREACHABLE_TARGET));
@@ -1906,6 +1972,17 @@ describe('switching accounts between messages to balance quota', () => {
 });
 
 describe('onTurnError — one decision for every failure (failurePolicy)', () => {
+  it('keeps the current route and surfaces a gateway budget rejection', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    const signals = { errorStatus: 429, message: '{"error":{"type":"budget_exceeded","code":"429","budget":{"scope":"user"}}}' };
+    expect(h.service.mayHandleTurnError('s1', signals)).toBe(false);
+    await h.service.onTurnError('s1', signals, 7);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledTimes(1);
+  });
+
   it('returns an explicit shared-provider scope refusal without relocating or continuing', async () => {
     const h = harness();
     h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });

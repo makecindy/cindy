@@ -41,6 +41,10 @@ import {
   AUTH_ACCOUNT_VAULT_KEY,
   AUTH_SESSION_KEY,
 } from '../authCredentialKeys';
+import {
+  isUndecryptableCredentialError,
+  UndecryptableCredentialError,
+} from '../authSafeStorageHealth';
 
 const source = ts.createSourceFile(
   'authManager.ts',
@@ -52,6 +56,8 @@ const names = new Set([
   'assertNotClientModeLocalAuthWrite',
   'apiFetch',
   'clearAuth',
+  'recoverAccountFreeOwnerAtStartup',
+  'withAccountFreeOwnerCommit',
   'finishColdStartSignedOut',
   'recoverActiveResourceSession',
   'readStoredRefreshTokenCandidates',
@@ -66,6 +72,8 @@ const names = new Set([
   'initialize',
   'receiveHostAuthState',
   'getCurrentUserId',
+  'getDeviceId',
+  'getRetiredDeviceIds',
   'invalidateSession',
   'refresh',
   'scheduleRefresh',
@@ -131,7 +139,11 @@ const COLD_START_REFRESH_TOKEN_REPLACEMENT_RECHECK_DELAYS_MS = [100, 250];
 const RUNTIME_REFRESH_TOKEN_REPLACEMENT_RECHECK_DELAYS_MS = [250, 1000];
 const credentialStoreHealth = {
   unavailable: false,
-  noteRecovered() { this.unavailable = false; },
+  noteRecovered() {
+    const wasUnavailable = this.unavailable;
+    this.unavailable = false;
+    return wasUnavailable;
+  },
   reset() { this.unavailable = false; },
   noteStartupFailure() { this.unavailable = true; },
 };
@@ -145,22 +157,15 @@ const snapshotLoggedOutAuthState = (ownerBoundaryPending = false) => ({
 const readPersistedAuthSession = () => saved.session;
 let readStoredRefreshTokenCandidates = () => [saved.session?.refreshToken];
 const assertLoginFlowCurrent = (epoch) => { if (epoch !== loginFlowEpoch) throw new Error('superseded'); };
-const recoverAccountFreeOwnerAtStartup = async (mode, reason, unavailable, options = {}) => {
-  onStartupFallback();
-  // Exercise the real cleanup reached by the production owner transition. Its
-  // timeout flag must preserve uncertainty while the minute-long retry waits.
-  clearAuth({ notify: false, nextMode: mode, preservePersistedRefreshToken: true,
-    credentialStoreUnavailable: unavailable,
-    coldStartTimeoutRecovery: options.coldStartTimeoutRecovery,
-    preserveResourceRefreshUncertainty: options.preserveResourceRefreshUncertainty });
-};
 ${source.statements
   .filter((node) => ts.isFunctionDeclaration(node) && names.has(node.name?.text ?? ''))
   .map((node) => node.getText(source).replace(/^export /, '')
+    .replace('function withAccountFreeOwnerCommit(', 'function productionAccountFreeOwnerCommit(')
     .replace('function refreshPassportSessionSingleFlight(', 'function productionRefreshPassportSessionSingleFlight(')
     .replace('function readStoredRefreshTokenCandidates(', 'function productionReadStoredRefreshTokenCandidates('))
   .join('\n')}
 return {
+  productionAccountFreeOwnerCommit,
   fetch: apiFetch, start: initialize, getLoginState, dispatchLoginAction, enterLocalMode, runtimeRefresh: refresh, reset: () => runLoginAction({ type: 'reset' }),
   manualLogin: () => runLoginAction({ type: 'discover', identifier: 'test@example.invalid' }),
   state: snapshotAuthState,
@@ -173,7 +178,7 @@ return {
   clearRuntimeAuth: () => clearAuth({ preservePersistedRefreshToken: true }),
   renewPassport: (client) => productionRefreshPassportSessionSingleFlight(client, 'global', 'passport-original'),
   hostAuth: (reader) => { authRefreshOverride = reader; },
-  getCurrentUserId, receiveHostAuthState,
+  getCurrentUserId, getDeviceId, getRetiredDeviceIds, receiveHostAuthState,
   seedStalePerAccountState: () => {
     currentUser = { id: 'stale-a' };
     accessToken = 'stale-token-a';
@@ -263,11 +268,13 @@ function setup(random = 0) {
   });
   const reconcileDesktopActiveAuthSession = vi.fn(async () => saved.session);
   const hasPotentiallyPersistedAuthCredentials = vi.fn(() => !!saved.session);
+  const onStartupFallback = vi.fn(async () => {});
   const deps = {
     process: { platform: 'linux', env: {} },
     watchNetworkChanges,
     reconcileDesktopActiveAuthSession,
     hasPotentiallyPersistedAuthCredentials,
+    isUndecryptableCredentialError,
     writePersistedAuthSession: (refreshToken: string, realm: string) => {
       saved.session = { version: 1, realm, refreshToken };
       return true;
@@ -296,7 +303,28 @@ function setup(random = 0) {
     instanceAuthReady: () => { throw new Error('managed instance path'); },
     authenticateManagedInstance: () => { throw new Error('managed instance path'); },
     assertInstanceAuthMutationAllowed: () => {},
-    onStartupFallback: vi.fn(),
+    onStartupFallback,
+    assertLifecycleWriteCurrent: vi.fn(),
+    isGhostSkillProjectionBoundaryStableForOwner: () => false,
+    withGhostSkillProjectionOwnerCommit: async (hooks: {
+      assertTransitionCurrent(): void;
+      prepareTransition(input: { ownerChanged: boolean }): Promise<void>;
+      prepareCommit(): Promise<void>;
+      commit(): void;
+    }) => {
+      await onStartupFallback();
+      hooks.assertTransitionCurrent();
+      await hooks.prepareTransition({ ownerChanged: false });
+      await hooks.prepareCommit();
+      hooks.commit();
+    },
+    notifyRendererAuthBoundaryPending: vi.fn(),
+    enterOwnerChangeShellPending: vi.fn(),
+    leaveOwnerChangeShellPending: vi.fn(),
+    beginAppSessionBoundary: () => () => {},
+    projectionRepairTeardown: vi.fn(async () => {}),
+    requestStableOwnerPostCommit: vi.fn(),
+    LOCAL_DATA_OWNER_ID: 'test-local',
     transactAuthAccountVault: transaction,
     accountVaultKey,
     passportVaultKey,
@@ -336,9 +364,11 @@ function setup(random = 0) {
     removeSafe: vi.fn(),
     resetLoginFlowState: vi.fn(),
     canaryFlagStore: { clear: vi.fn() },
+    invalidateCanaryFlagCache: vi.fn(),
+    invalidateAccountDeletionReceiptPresenceCache: vi.fn(),
     clearPerAccountIntegrationsInBackground: vi.fn(),
     commitActiveAppSession: vi.fn(),
-    isOwnerChangeShellPending: () => false,
+    isOwnerChangeShellPending: vi.fn(() => false),
     isLoginFlowCommitSealed: () => false,
     ownerChangeShellGate: { isPending: () => false },
     sealedLoginFlowCommitDepths: new Set(),
@@ -359,12 +389,12 @@ function setup(random = 0) {
     clearActiveDesktopOrgSplash: vi.fn(),
     isPassiveSharedUserDataInstance: vi.fn(() => false),
     canRestoreAuthSessionForMembership: () => true,
-    getActiveAppSession: () => ({ mode: 'signed-out', dataOwnerId: null }),
-    withCloudOwnerCommit: async (options: any) => {
+    getActiveAppSession: vi.fn(() => ({ mode: 'signed-out', dataOwnerId: null })),
+    withCloudOwnerCommit: vi.fn(async (options: any) => {
       await options.prepareTransition();
       await options.prepareCommit?.();
       options.commit();
-    },
+    }),
     accountSwitchTeardown: vi.fn(async () => {}),
     claimLegacyNamespaceForVerifiedUser: vi.fn(async () => {}),
     mapMembershipToAuthUser: (value: unknown) => value,
@@ -388,6 +418,7 @@ function setup(random = 0) {
     notifyAuthListeners: vi.fn(),
   };
   const main = new Function(...Object.keys(deps), compiled)(...Object.values(deps));
+  deps.withAccountFreeOwnerCommit.mockImplementation(main.productionAccountFreeOwnerCommit);
   return {
     ...main,
     saved,
@@ -488,6 +519,65 @@ describe('saved login recovery after startup network failure', () => {
     const options = h.deps.watchCloudGuestReconnect.mock.calls[0][5];
     expect(options.prepare()).toEqual(expect.any(Function));
     await expect(h.getLoginState()).resolves.toEqual({ success: true, state: { step: 'identifier' } });
+  });
+
+  it.each(['before-timeout', 'while-queued'] as const)('keeps a restored login published %s when the startup deadline fires', async timing => {
+    const h = setup();
+    const refresh = Promise.withResolvers<typeof h.ok>();
+    const lock = Promise.withResolvers<void>();
+    const migration = Promise.withResolvers<void>();
+    h.request.mockReturnValueOnce(refresh.promise);
+    h.deps.onStartupFallback.mockReturnValueOnce(lock.promise);
+    h.deps.migrateLocalProviderBindingsAfterCloudCommit.mockReturnValueOnce(migration.promise);
+    const startup = h.start();
+    if (timing === 'before-timeout') refresh.resolve(h.ok);
+    await vi.advanceTimersByTimeAsync(20_000);
+    if (timing === 'before-timeout') {
+      expect(h.deps.onStartupFallback).not.toHaveBeenCalled();
+    } else {
+      expect(h.deps.onStartupFallback).toHaveBeenCalledOnce();
+      refresh.resolve(h.ok);
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(h.deps.commitCloudAppSession).toHaveBeenCalledOnce();
+    expect(h.state().isAuthenticated).toBe(true);
+    lock.resolve();
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+    migration.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.deps.projectionRepairTeardown).not.toHaveBeenCalled();
+    expect(h.deps.clearPerAccountIntegrationsInBackground).not.toHaveBeenCalled();
+    expect(h.deps.commitVolatileAppSession).not.toHaveBeenCalled();
+    expect(h.deps.commitActiveAppSession).not.toHaveBeenCalled();
+    expect(h.state().isAuthenticated).toBe(true);
+    expect(h.saved.session.refreshToken).toBe('test-rotated');
+  });
+
+  it('leaves an explicit logout alone when an earlier timeout acquires the owner lock', async () => {
+    const h = setup();
+    const lock = Promise.withResolvers<void>();
+    h.deps.onStartupFallback.mockReturnValueOnce(lock.promise);
+    const startup = h.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(h.deps.onStartupFallback).toHaveBeenCalledOnce();
+    h.logoutForTest();
+    lock.resolve();
+    await expect(startup).resolves.toMatchObject({ isAuthenticated: false, recoveringSession: false });
+    expect(h.deps.projectionRepairTeardown).not.toHaveBeenCalled();
+    expect(h.deps.commitVolatileAppSession).not.toHaveBeenCalled();
+    expect(h.deps.commitActiveAppSession).not.toHaveBeenCalled();
+    expect(h.saved.session).toBeNull();
+  });
+
+  it('retains the volatile fallback when the timeout itself fails to commit signed-out mode', async () => {
+    const h = setup();
+    const failure = new Error('synthetic session write failure');
+    h.deps.commitActiveAppSession.mockImplementationOnce(() => { throw failure; });
+    const startup = expect(h.start()).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await startup;
+    expect(h.deps.commitVolatileAppSession).toHaveBeenCalledWith('signed-out');
+    expect(h.saved.session.refreshToken).toBe('test-refresh');
   });
 
   it('keeps slowly retrying beyond three failures and restores the original account after the startup fallback', async () => {
@@ -1029,7 +1119,76 @@ describe('saved login recovery after startup network failure', () => {
       recoveringSession: false,
     });
     expect(expiredHarness.deps.notifyRenderer).toHaveBeenCalled();
+
+    const undecryptableHarness = setup();
+    undecryptableHarness.deps.reconcileDesktopActiveAuthSession.mockRejectedValue(
+      new Error('lock busy'),
+    );
+    const undecryptableStart = undecryptableHarness.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(undecryptableStart).resolves.toMatchObject({ recoveringSession: true });
+    undecryptableHarness.deps.notifyRenderer.mockClear();
+
+    undecryptableHarness.deps.reconcileDesktopActiveAuthSession.mockRejectedValue(
+      new UndecryptableCredentialError(),
+    );
+    undecryptableHarness.triggerNetworkChange();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(undecryptableHarness.state()).toMatchObject({
+      isAuthenticated: false,
+      recoveringSession: false,
+    });
+    expect(undecryptableHarness.credentialStoreHealth.unavailable).toBe(false);
+    expect(undecryptableHarness.deps.notifyRenderer).toHaveBeenCalled();
   });
+
+  it('exits cold-start recovery immediately on permanently undecryptable credentials without clearing files or blocking login', async () => {
+    const h = setup();
+    h.deps.reconcileDesktopActiveAuthSession.mockRejectedValue(new UndecryptableCredentialError());
+
+    await expect(h.start()).resolves.toMatchObject({
+      isAuthenticated: false,
+      recoveringSession: false,
+    });
+    expect(h.credentialStoreHealth.unavailable).toBe(false);
+    expect(h.isNetworkWatchActive()).toBe(false);
+    expect(h.clear).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.deps.reconcileDesktopActiveAuthSession).toHaveBeenCalledTimes(1);
+    expect(h.request).not.toHaveBeenCalled();
+  });
+
+  it.each(['cancel-recovery', 'stop-recovery', 'local-mode'] as const)(
+    'ignores a late UndecryptableCredentialError when initial reconcile is superseded by %s',
+    async (action) => {
+      const h = setup();
+      let rejectReconcile!: (error: Error) => void;
+      h.deps.reconcileDesktopActiveAuthSession.mockImplementationOnce(
+        () => new Promise((_, reject) => { rejectReconcile = reject; }),
+      );
+
+      const startup = h.start();
+      await vi.advanceTimersByTimeAsync(0);
+      if (action === 'cancel-recovery') {
+        h.cancelRecovery();
+      } else if (action === 'stop-recovery') {
+        h.stop();
+      } else {
+        await h.enterLocalMode();
+      }
+      h.deps.onStartupFallback.mockClear();
+      h.clear.mockClear();
+
+      rejectReconcile(new UndecryptableCredentialError());
+      await expect(startup).resolves.toMatchObject({
+        isAuthenticated: false,
+        recoveringSession: false,
+      });
+      expect(h.deps.onStartupFallback).not.toHaveBeenCalled();
+      expect(h.clear).not.toHaveBeenCalled();
+    },
+  );
 
   it('back action stops recovery, clears recoveringSession, preserves credentials, and notifies renderer', async () => {
     const h = setup();
@@ -1195,6 +1354,17 @@ describe('delegated Host owner state', () => {
     expect(h.deps.commitVolatileAppSession).toHaveBeenLastCalledWith('signed-out');
     expect(h.saved).toEqual(original);
   });
+  it('reports the connected Host device without importing the desktop identity into its history', async () => {
+    const h = setup();
+    expect(h.getDeviceId()).toBe('test-device');
+    h.hostAuth(async () => ({ isAuthenticated: true, user: { id: 'host-owner' }, deviceId: 'service-device' }));
+    await h.start();
+    expect(h.getDeviceId()).toBe('service-device');
+    expect(h.getRetiredDeviceIds()).toEqual([]);
+    h.receiveHostAuthState({ isAuthenticated: false, user: null, deviceId: null });
+    expect(h.getDeviceId()).toBe('test-device');
+  });
+
   it('commits the remote owner at startup and clears it on a logout event', async () => {
     const h = setup();
     const state = { isAuthenticated: true, user: { id: 'host-owner' } };
@@ -2388,6 +2558,232 @@ describe('startup refresh callers sharing one saved session', () => {
     expect(h.clear).not.toHaveBeenCalled();
     expect(h.saved.session.refreshToken).toBe('test-refresh');
   });
+
+  describe('cold-start stage diagnostic', () => {
+    const allowedStages = new Set([
+      'initialize-enter',
+      'reconcile-start',
+      'reconcile-end',
+      'refresh-start',
+      'realm-ready',
+      'refresh-request-start',
+      'refresh-response',
+      'credential-commit-start',
+      'credential-commit-end',
+      'owner-transition-start',
+      'owner-transition-end',
+      'initialize-return',
+    ]);
+    type LogEntry = { at: number; level: 'debug' | 'info' | 'warn' | 'error'; args: unknown[] };
+    const recordLogs = (h: ReturnType<typeof setup>) => {
+      const entries: LogEntry[] = [];
+      for (const level of ['debug', 'info', 'warn', 'error'] as const) {
+        h.deps.log[level].mockImplementation((...args: unknown[]) => {
+          entries.push({ at: Date.now(), level, args });
+        });
+      }
+      return entries;
+    };
+    const isStageEntry = (entry: LogEntry) => entry.args[0] === 'cold-start auth stage';
+    const stageTimeline = (entries: LogEntry[], startedAt: number) =>
+      entries.filter(isStageEntry).map((entry) => [
+        (entry.args[1] as { stage: string }).stage,
+        entry.at - startedAt,
+      ]);
+    const legacyTimeline = (entries: LogEntry[], startedAt: number) =>
+      entries.filter((entry) => !isStageEntry(entry)).map((entry) => ({
+        level: entry.level,
+        args: entry.args,
+        at: entry.at - startedAt,
+      }));
+    const stages = (h: ReturnType<typeof setup>): string[] =>
+      h.deps.log.info.mock.calls
+        .filter((call: unknown[]) => call[0] === 'cold-start auth stage')
+        .map((call: unknown[]) => (call[1] as { stage: string }).stage);
+    const expectSanitizedStages = (entries: LogEntry[]) => {
+      const stageEntries = entries.filter(isStageEntry);
+      expect(stageEntries.length).toBeGreaterThan(0);
+      for (const entry of stageEntries) {
+        expect(entry.level).toBe('info');
+        expect(entry.args).toHaveLength(2);
+        const payload = entry.args[1] as Record<string, unknown>;
+        expect(Object.keys(payload)).toEqual(['stage']);
+        expect(allowedStages.has(payload.stage as string)).toBe(true);
+        expect(JSON.stringify(payload)).not.toMatch(
+          /test-refresh|test-rotated|test-access|original|test-user-data|Error|status/,
+        );
+      }
+    };
+    const recordTimeoutScenario = async (
+      stall: 'realm-discovery' | 'refresh-request' | 'credential-commit' | 'owner-transition',
+    ) => {
+      const h = setup();
+      const entries = recordLogs(h);
+      const startedAt = Date.now();
+      if (stall === 'realm-discovery') {
+        h.deps.loadClientEndpointsForRealm.mockReturnValueOnce(new Promise<void>(() => {}));
+      } else if (stall === 'refresh-request') {
+        h.request.mockReturnValueOnce(new Promise<typeof h.ok>(() => {}));
+      } else if (stall === 'credential-commit') {
+        h.request.mockResolvedValueOnce(h.ok);
+        h.transaction.mockReturnValueOnce(new Promise<never>(() => {}));
+      } else {
+        h.request.mockResolvedValueOnce(h.ok);
+        h.deps.withCloudOwnerCommit.mockReturnValueOnce(new Promise<never>(() => {}));
+      }
+      const startup = h.start();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(startup).resolves.toMatchObject({ isAuthenticated: false, recoveringSession: true });
+      return { h, entries, startedAt };
+    };
+
+    it('legacy logs cannot distinguish stalled realm discovery, refresh request, credential commit, or owner transition at the gate timeout', async () => {
+      const realm = await recordTimeoutScenario('realm-discovery');
+      const refresh = await recordTimeoutScenario('refresh-request');
+      const commit = await recordTimeoutScenario('credential-commit');
+      const owner = await recordTimeoutScenario('owner-transition');
+
+      const expectedLegacy = [{
+        level: 'warn',
+        args: ['cold-start auth still pending after 20000ms — recovering the account-free projection before startup continues'],
+        at: 20_000,
+      }];
+      for (const scenario of [realm, refresh, commit, owner]) {
+        expect(legacyTimeline(scenario.entries, scenario.startedAt)).toEqual(expectedLegacy);
+        expectSanitizedStages(scenario.entries);
+      }
+
+      expect(stageTimeline(realm.entries, realm.startedAt)).toEqual([
+        ['initialize-enter', 0],
+        ['reconcile-start', 0],
+        ['reconcile-end', 0],
+        ['refresh-start', 0],
+        ['initialize-return', 20_000],
+      ]);
+      expect(stageTimeline(refresh.entries, refresh.startedAt)).toEqual([
+        ['initialize-enter', 0],
+        ['reconcile-start', 0],
+        ['reconcile-end', 0],
+        ['refresh-start', 0],
+        ['realm-ready', 0],
+        ['refresh-request-start', 0],
+        ['initialize-return', 20_000],
+      ]);
+      expect(stageTimeline(commit.entries, commit.startedAt)).toEqual([
+        ['initialize-enter', 0],
+        ['reconcile-start', 0],
+        ['reconcile-end', 0],
+        ['refresh-start', 0],
+        ['realm-ready', 0],
+        ['refresh-request-start', 0],
+        ['refresh-response', 0],
+        ['credential-commit-start', 0],
+        ['initialize-return', 20_000],
+      ]);
+      expect(stageTimeline(owner.entries, owner.startedAt)).toEqual([
+        ['initialize-enter', 0],
+        ['reconcile-start', 0],
+        ['reconcile-end', 0],
+        ['refresh-start', 0],
+        ['realm-ready', 0],
+        ['refresh-request-start', 0],
+        ['refresh-response', 0],
+        ['credential-commit-start', 0],
+        ['credential-commit-end', 0],
+        ['owner-transition-start', 0],
+        ['initialize-return', 20_000],
+      ]);
+    });
+
+    it('marks the first credential reconcile as pending when it outlasts the gate window before the timeout gate is armed', async () => {
+      const h = setup();
+      const entries = recordLogs(h);
+      const startedAt = Date.now();
+      const reconcileGate = Promise.withResolvers<typeof h.saved.session>();
+      h.deps.reconcileDesktopActiveAuthSession.mockReturnValueOnce(reconcileGate.promise);
+      const startup = h.start();
+      let settled = false;
+      void startup.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(legacyTimeline(entries, startedAt)).toEqual([]);
+      expect(stageTimeline(entries, startedAt)).toEqual([
+        ['initialize-enter', 0],
+        ['reconcile-start', 0],
+      ]);
+      expect(settled).toBe(false);
+
+      h.request.mockResolvedValueOnce(h.ok);
+      reconcileGate.resolve(h.saved.session);
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(startup).resolves.toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+      expectSanitizedStages(entries);
+    });
+
+    it('marks initialize entry and return for early branches and the existing-login owner transition', async () => {
+      const shell = setup();
+      shell.deps.isOwnerChangeShellPending.mockReturnValue(true);
+      const shellEntries = recordLogs(shell);
+      const shellAt = Date.now();
+      await expect(shell.start()).resolves.toMatchObject({ isAuthenticated: false });
+      expect(stageTimeline(shellEntries, shellAt)).toEqual([
+        ['initialize-enter', 0],
+        ['initialize-return', 0],
+      ]);
+
+      const local = setup();
+      local.deps.getActiveAppSession.mockReturnValue({ mode: 'local', dataOwnerId: 'test-local' });
+      const localEntries = recordLogs(local);
+      const localAt = Date.now();
+      await expect(local.start()).resolves.toMatchObject({ isAuthenticated: false });
+      expect(stageTimeline(localEntries, localAt)).toEqual([
+        ['initialize-enter', 0],
+        ['initialize-return', 0],
+      ]);
+
+      const cloud = setup();
+      cloud.activateRuntime();
+      const cloudEntries = recordLogs(cloud);
+      const cloudAt = Date.now();
+      await expect(cloud.start()).resolves.toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+      expect(stageTimeline(cloudEntries, cloudAt)).toEqual([
+        ['initialize-enter', 0],
+        ['owner-transition-start', 0],
+        ['owner-transition-end', 0],
+        ['initialize-return', 0],
+      ]);
+      expectSanitizedStages(shellEntries);
+      expectSanitizedStages(localEntries);
+      expectSanitizedStages(cloudEntries);
+    });
+
+    it('marks the request stage when the gate times out before the refresh response arrives', async () => {
+      const h = setup();
+      const entries = recordLogs(h);
+      const startedAt = Date.now();
+      const refreshGate = Promise.withResolvers<typeof h.ok>();
+      h.request.mockReturnValueOnce(refreshGate.promise);
+      const startup = h.start();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(startup).resolves.toMatchObject({ isAuthenticated: false, recoveringSession: true });
+      expect(stageTimeline(entries, startedAt)).toEqual([
+        ['initialize-enter', 0],
+        ['reconcile-start', 0],
+        ['reconcile-end', 0],
+        ['refresh-start', 0],
+        ['realm-ready', 0],
+        ['refresh-request-start', 0],
+        ['initialize-return', 20_000],
+      ]);
+
+      refreshGate.resolve(h.ok);
+      await vi.advanceTimersByTimeAsync(0);
+      const afterLateResponse = stages(h);
+      expect(afterLateResponse).toContain('refresh-response');
+      expect(afterLateResponse).toContain('owner-transition-end');
+      expectSanitizedStages(entries);
+    });
+  });
+
 });
 
 describe('delegated profile avatar picker', () => {

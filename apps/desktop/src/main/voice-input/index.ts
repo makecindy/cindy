@@ -25,6 +25,7 @@ import {
   type DictationDictionaryAdviceInput,
   type DictationDictionaryAdviceResult,
   type EditableRange,
+  type HybridAsrStatus,
   type SpeechSegment,
   type AsrEvent,
   type AsrProvider,
@@ -45,7 +46,16 @@ import {
 import { getMaker } from '../maker-host/index.js';
 import { getEffectiveAuxiliaryModelChainSnapshot } from '../utility-model/resolveAuxiliaryModelChain.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { getProviderSecretStore } from '../secrets/providerSecretStore.js';
+import { getProviderSecretStore, readCustomProviderKey } from '../secrets/providerSecretStore.js';
+import { getActiveCatalog } from '../maker-host/active-catalog.js';
+import {
+  OpenAiCompatibleTranscriptionProvider,
+} from './OpenAiCompatibleTranscriptionProvider.js';
+import {
+  listReusableCustomAsrProviders,
+  resolveCustomAsrHttpConnection,
+  type CustomAsrReusableProviderSummary,
+} from './customAsrProviderReuse.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedTopLevelCindyRendererEvent,
@@ -110,6 +120,7 @@ import {
   resolveMicrophonePermissionSnapshot,
   type VoiceInputMicrophonePermissionCache,
 } from './permissions.js';
+import { hasWindowsMuteDiagnostic } from '../../../../remote-daemon/src/platform/windowsMute.js';
 import { systemAudioMuteGuard } from './SystemAudioMuteGuard.js';
 import { VoiceInputOperationQueue } from './VoiceInputOperationQueue.js';
 import {
@@ -168,6 +179,7 @@ import {
 } from '../../shared/voiceInputRefinerProfiles.js';
 import {
   canReuseVoiceInputCustomAsrCredential,
+  isCustomHttpBatchAsrProtocol,
   MAX_CUSTOM_ASR_API_KEY_CHARS,
   resolveVoiceInputCustomAsrWebsocketUrl,
 } from '../../shared/voiceInputCustomAsr.js';
@@ -251,7 +263,11 @@ type VoiceInputReadiness = {
   settingsTab: 'api-keys' | 'connections' | 'providers';
   error?: string;
   authErrorReason?: string;
-  failureReason?: 'custom-asr-config-missing' | 'custom-asr-key-missing' | 'codex-realtime-unsupported';
+  failureReason?:
+    | 'custom-asr-config-missing'
+    | 'custom-asr-key-missing'
+    | 'custom-asr-provider-unavailable'
+    | 'codex-realtime-unsupported';
 };
 
 type VoiceInputRefinerReadiness = {
@@ -290,6 +306,7 @@ type VoiceInputModelSelectionIpcResult = {
   }>;
   readiness: VoiceInputReadiness;
   customAsrApiKeyConfigured: boolean;
+  customAsrReusableProviders?: CustomAsrReusableProviderSummary[];
 };
 
 type VoiceInputSystemPermissions = {
@@ -364,7 +381,8 @@ function classifyRefinementRejectionReason(reason: unknown): string {
     return trimmed;
   }
   const lower = trimmed.toLowerCase();
-  if (lower.includes('timeout') || lower.includes('timed out') || lower.includes('abort')) {
+  if (lower === 'refinement stopped producing text' || lower === 'refinement deadline exceeded'
+    || lower.includes('timeout') || lower.includes('timed out') || lower.includes('abort')) {
     return 'timeout';
   }
   if (lower.includes('cancel')) return 'cancelled';
@@ -392,9 +410,9 @@ let rendererVerifiedMicrophonePermission = false;
 let cachedVoiceInputReadiness: VoiceInputReadiness | null = null;
 let cachedVoiceInputReadinessOwner: ReturnType<typeof activeOwnerScopeKey> | undefined;
 let readinessRefreshPromise: Promise<VoiceInputReadiness> | null = null;
-const voiceInputReadyListeners = new Set<() => void>();
+const voiceInputReadinessListeners = new Set<(ready: boolean) => void>();
 let lastModelSelectionSignature = '';
-let modelSelectionGeneration = 0;
+let readinessGeneration = 0;
 const MAX_REFINEMENT_SIDE_CONTEXT_CHARS = 1_200;
 const MAX_REFINEMENT_REPLY_TO_MESSAGE_CHARS = 500;
 const MAX_USER_REFINEMENT_INSTRUCTIONS_CHARS = 1_000;
@@ -547,6 +565,11 @@ function summarizeTimelineEventForLog(event: VoiceTimelineEvent): Record<string,
       delete summary[key];
     }
   }
+  delete summary.message;
+  if (event.type === 'refine_rejected') summary.reason = classifyRefinementRejectionReason(event.reason);
+  if (event.type === 'asr_recovery_failed' || event.type === 'asr_session_rotation_failed') {
+    summary.reason = event.reason === 'empty_transcript' ? 'empty_transcript' : 'error';
+  }
   return summary;
 }
 
@@ -554,8 +577,10 @@ function summarizeVoiceLatency(
   events: ReadonlyMap<string, VoiceTimelineEvent>,
   submitted: Extract<VoiceTimelineEvent, { type: 'submitted' }>,
   provider: string | null,
+  hybridStatus?: HybridAsrStatus,
 ): Record<string, unknown> {
   const start = events.get(`${submitted.runId}:start_clicked`);
+  const stop = events.get(`${submitted.runId}:stop_clicked`);
   const elapsed = (type: VoiceTimelineEvent['type']): number | undefined => {
     const event = events.get(`${submitted.runId}:${type}`);
     if (!event || !start) return undefined;
@@ -571,6 +596,9 @@ function summarizeVoiceLatency(
     firstPartialMs: elapsed('first_partial'),
     stableReceivedMs: elapsed('stable_received'),
     submittedMs: elapsed('submitted'),
+    stopToSubmittedMs: stop ? Math.max(0, submitted.at - stop.at) : undefined,
+    deferredPreviewCount: hybridStatus?.deferredPreviewCount,
+    fallbackReason: hybridStatus?.fallbackReason,
     submitSource: submitted.source,
   };
 }
@@ -819,8 +847,36 @@ function resolveVoiceInputProviderModel(provider: VoiceInputProviderKind): strin
     : getVoiceInputAsrProfile(provider).model;
 }
 
+function isActiveCustomHttpBatchAsr(selection?: VoiceInputModelSelection): boolean {
+  const active = selection ?? readActiveVoiceInputModelSelection('check-custom-http-batch');
+  return active.asrProvider === 'custom-realtime-asr'
+    && isCustomHttpBatchAsrProtocol(active.customAsr?.protocol);
+}
+
+function readCustomAsrReusableProviders(): CustomAsrReusableProviderSummary[] {
+  try {
+    return listReusableCustomAsrProviders(getActiveCatalog(), readCustomProviderKey);
+  } catch (error) {
+    log.warn('failed to list reusable custom ASR providers', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return [];
+  }
+}
+
+function resolveActiveCustomHttpBatchConnection(customAsr: VoiceInputCustomAsrConfig | undefined) {
+  return resolveCustomAsrHttpConnection(
+    customAsr,
+    getActiveCatalog(),
+    readCustomProviderKey,
+    () => getProviderSecretStore().get('voice-asr'),
+    claudeUpstreamEndpoint(),
+  );
+}
+
 function voiceInputConnectionTestConfigurationKey(
   selection: VoiceInputModelSelection,
+  customHttpConnection: ReturnType<typeof resolveActiveCustomHttpBatchConnection> | null,
 ): string {
   return JSON.stringify({
     ownerIdentity: getActiveAppSession().dataOwnerId ?? 'local',
@@ -828,6 +884,9 @@ function voiceInputConnectionTestConfigurationKey(
     asrProvider: selection.asrProvider,
     asrProviderChain: selection.asrProviderChain,
     customAsr: selection.customAsr ?? null,
+    customHttpRoute: customHttpConnection?.ok
+      ? [customHttpConnection.endpointUrl, customHttpConnection.allowUnauthenticated]
+      : customHttpConnection?.error ?? null,
     customAsrCredentialRevision,
   });
 }
@@ -1230,6 +1289,8 @@ type PressPrewarmedManagedSession = {
 };
 
 let pendingPressPrewarm: PressPrewarmedManagedSession | null = null;
+let pressPrewarmGeneration = 0;
+let connectingDictationProviders = 0;
 
 class ClaimedPrewarmAsrProvider implements AsrProvider {
   private readonly inner: FallbackAsrProvider;
@@ -1309,6 +1370,7 @@ class ClaimedPrewarmAsrProvider implements AsrProvider {
 }
 
 export function discardManagedVoiceInputPressPrewarm(reason = 'discarded'): void {
+  pressPrewarmGeneration++;
   const entry = pendingPressPrewarm;
   if (!entry) return;
   pendingPressPrewarm = null;
@@ -1326,7 +1388,7 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   sourceLanguage?: string;
   refinementEnabled?: boolean;
 }): Promise<void> {
-  if (disableRealtimePreconnect) return;
+  if (disableRealtimePreconnect || connectingDictationProviders > 0) return;
   if (isVoiceInputByokMode() || !isCindyVoiceServiceReady()) return;
   const offlineMode = resolveOfflineVoiceInputMode();
   if (offlineMode === 'always') return;
@@ -1336,8 +1398,9 @@ async function prewarmManagedVoiceInputOnPress(options?: {
   const storedSettings = voiceInputDataStore.getSettings();
   const asrLanguageHint = resolveAsrLanguageHint(options?.sourceLanguage ?? storedSettings.language);
   const canRefine = (options?.refinementEnabled ?? storedSettings.refinementEnabled) !== false;
+  const generation = ++pressPrewarmGeneration;
   const cloudAsrChain = await resolveStartableAsrChain();
-  if (cloudAsrChain.length === 0) return;
+  if (generation !== pressPrewarmGeneration || cloudAsrChain.length === 0) return;
   const parallelSherpaAvailable = offlineMode === 'fallback'
     && typeof getLocalAsrService().getEngine === 'function';
   const startableAsrChain = offlineMode === 'fallback' && !parallelSherpaAvailable
@@ -1439,6 +1502,7 @@ function claimManagedVoiceInputPressPrewarm(criteria: {
   canRefine: boolean;
   asrChainKey: string;
 }): { voiceContext: CindyVoiceRunContext; provider: ClaimedPrewarmAsrProvider } | null {
+  pressPrewarmGeneration++;
   const entry = pendingPressPrewarm;
   if (!entry) return null;
   if (
@@ -1555,13 +1619,15 @@ export async function prewarmVoiceInputProvider(options?: {
         const recognitionHints = readCurrentAsrRecognitionHints();
         if (provider === 'custom-realtime-asr') {
           const customAsr = readActiveVoiceInputModelSelection('custom-asr-prewarm').customAsr;
-          const customAsrKey = getProviderSecretStore().get('voice-asr');
-          if (customAsr && customAsrKey) {
-            await prewarmRealtimeAsrWebSocketSession(buildCustomRealtimeAsrProviderOptions(
-              customAsr,
-              asrLanguageHint,
-              recognitionHints,
-            ));
+          if (customAsr && !isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
+            const customAsrKey = getProviderSecretStore().get('voice-asr');
+            if (customAsrKey) {
+              await prewarmRealtimeAsrWebSocketSession(buildCustomRealtimeAsrProviderOptions(
+                customAsr,
+                asrLanguageHint,
+                recognitionHints,
+              ));
+            }
           }
         } else if (profile.auth === 'codex') {
           const token = await desktopCodexAuthAdapter.getAccessToken();
@@ -1614,6 +1680,7 @@ type AsrCredentialReadiness = {
   error?: string;
   authErrorReason?: string;
   failureReason?: VoiceInputReadiness['failureReason'];
+  gatewayConflict?: true;
 };
 
 async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): Promise<AsrCredentialReadiness> {
@@ -1637,6 +1704,26 @@ async function getAsrProfileCredentialReadiness(profile: VoiceInputAsrProfile): 
         error: profile.missingCredentialMessage,
         failureReason: 'custom-asr-config-missing',
       };
+    }
+    if (isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
+      let resolved: ReturnType<typeof resolveActiveCustomHttpBatchConnection>;
+      try {
+        resolved = resolveActiveCustomHttpBatchConnection(customAsr);
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : profile.missingCredentialMessage,
+          failureReason: 'custom-asr-provider-unavailable',
+        };
+      }
+      return resolved.ok
+        ? { ok: true }
+        : {
+            ok: false,
+            error: resolved.error,
+            failureReason: resolved.failureReason,
+            gatewayConflict: resolved.gatewayConflict,
+          };
     }
     const hasCustomAsrKey = getProviderSecretStore().has('voice-asr');
     return {
@@ -1745,18 +1832,27 @@ async function getVoiceInputReadiness(): Promise<VoiceInputReadiness> {
     serviceMode,
   );
   if (offlineMode === 'always') return localReadiness();
-  for (const kind of resolveVoiceInputAsrChain()) {
-    const profile = getVoiceInputAsrProfile(kind);
-    const credential = await getAsrProfileCredentialReadiness(profile);
-    if (credential.ok) return toVoiceInputReadiness(kind, profile, credential, serviceMode);
-  }
-  if (offlineMode === 'fallback') return localReadiness();
   const primary = resolveVoiceInputProviderKind();
   const primaryProfile = getVoiceInputAsrProfile(primary);
+  const customCredential = primary === 'custom-realtime-asr'
+    ? await getAsrProfileCredentialReadiness(primaryProfile)
+    : undefined;
+  if (customCredential?.gatewayConflict) {
+    return toVoiceInputReadiness(primary, primaryProfile, customCredential, serviceMode);
+  }
+  for (const kind of resolveVoiceInputAsrChain()) {
+    const profile = getVoiceInputAsrProfile(kind);
+    const credential = (kind === primary ? customCredential : undefined)
+      ?? await getAsrProfileCredentialReadiness(profile);
+    if (credential.ok || credential.gatewayConflict) {
+      return toVoiceInputReadiness(kind, profile, credential, serviceMode);
+    }
+  }
+  if (offlineMode === 'fallback') return localReadiness();
   return toVoiceInputReadiness(
     primary,
     primaryProfile,
-    await getAsrProfileCredentialReadiness(primaryProfile),
+    customCredential ?? await getAsrProfileCredentialReadiness(primaryProfile),
     serviceMode,
   );
 }
@@ -1831,11 +1927,11 @@ async function refreshVoiceInputSystemPermissions(): Promise<VoiceInputSystemPer
 async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInputReadiness> {
   readActiveVoiceInputModelSelection(`readiness:${reason}`);
   if (readinessRefreshPromise) return readinessRefreshPromise;
-  const generation = modelSelectionGeneration;
+  const generation = readinessGeneration;
   const owner = activeOwnerScopeKey();
   readinessRefreshPromise = getVoiceInputReadiness()
     .then((readiness) => {
-      const current = generation === modelSelectionGeneration && owner === activeOwnerScopeKey()
+      const current = generation === readinessGeneration && owner === activeOwnerScopeKey()
         && !isAppSessionBoundaryPending();
       if (current) {
         cachedVoiceInputReadiness = readiness;
@@ -1847,12 +1943,13 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
         provider: readiness.provider,
         auth: readiness.auth,
       });
-      if (readiness.ok && current) {
-        for (const listener of voiceInputReadyListeners) {
+      if (current) {
+        const ready = readiness.ok || canPrewarmWithoutLocalReadiness();
+        for (const listener of voiceInputReadinessListeners) {
           try {
-            listener();
+            listener(ready);
           } catch (error) {
-            log.warn('voice input ready listener failed', {
+            log.warn('voice input readiness listener failed', {
               error: error instanceof Error ? error.message : String(error),
             });
           }
@@ -1861,21 +1958,25 @@ async function refreshVoiceInputReadinessCache(reason: string): Promise<VoiceInp
       return readiness;
     })
     .finally(() => {
-      if (generation === modelSelectionGeneration) readinessRefreshPromise = null;
+      if (generation === readinessGeneration) readinessRefreshPromise = null;
     });
   return readinessRefreshPromise;
 }
 
-export function onVoiceInputReady(listener: () => void): () => void {
-  voiceInputReadyListeners.add(listener);
-  return () => { voiceInputReadyListeners.delete(listener); };
+export function onVoiceInputReadinessChanged(listener: (ready: boolean) => void): () => void {
+  voiceInputReadinessListeners.add(listener);
+  return () => { voiceInputReadinessListeners.delete(listener); };
+}
+
+function canPrewarmWithoutLocalReadiness(): boolean {
+  return getAppCapabilities().canUseCindyAccountServices || getPersistedAppSessionMode() === 'cloud';
 }
 
 export async function canGlobalVoiceInputOverlayStartDictation(): Promise<boolean> {
-  if (getAppCapabilities().canUseCindyAccountServices) return true;
-  if (getPersistedAppSessionMode() === 'cloud') return true;
+  if (canPrewarmWithoutLocalReadiness()) return true;
   try {
-    return (await refreshVoiceInputReadinessCache('global-overlay-prewarm')).ok;
+    const readiness = await refreshVoiceInputReadinessCache('global-overlay-prewarm');
+    return readiness.ok && readiness === cachedVoiceInputReadiness;
   } catch (error) {
     log.debug('global overlay readiness check failed; keeping prewarm', {
       error: error instanceof Error ? error.message : String(error),
@@ -1884,14 +1985,18 @@ export async function canGlobalVoiceInputOverlayStartDictation(): Promise<boolea
   }
 }
 
+function invalidateVoiceInputReadiness(): void {
+  readinessGeneration += 1;
+  cachedVoiceInputReadiness = null;
+  cachedVoiceInputReadinessOwner = undefined;
+  readinessRefreshPromise = null;
+}
+
 function resetVoiceInputModelSelectionCaches(
   reason: string,
   selection: ReturnType<typeof getVoiceInputModelSelection>,
 ): void {
-  modelSelectionGeneration += 1;
-  cachedVoiceInputReadiness = null;
-  cachedVoiceInputReadinessOwner = undefined;
-  readinessRefreshPromise = null;
+  invalidateVoiceInputReadiness();
   inFlightPrewarm = null;
   inFlightPrewarmKey = '';
   lastPrewarmKey = '';
@@ -1967,13 +2072,24 @@ function assertCustomAsrCredentialScope(
   patch: VoiceInputModelSelectionPatch,
   secretUpdate: CustomAsrSecretUpdate,
 ): void {
-  if (!Object.prototype.hasOwnProperty.call(patch, 'customAsr')) return;
-  if (!patch.customAsr || secretUpdate.action !== 'none') return;
+  const hasCustomAsrPatch = Object.prototype.hasOwnProperty.call(patch, 'customAsr');
+  const nextCustomAsr = hasCustomAsrPatch ? patch.customAsr : currentSelection.customAsr;
+  if (!nextCustomAsr) return;
+  if (nextCustomAsr.providerId) {
+    if (secretUpdate.action === 'set') {
+      throwIpcError(
+        'INVALID_PARAMS',
+        'customAsrApiKey must not be saved when reusing a configured model provider',
+      );
+    }
+    return;
+  }
+  if (!hasCustomAsrPatch || secretUpdate.action !== 'none') return;
   if (!getProviderSecretStore().has('voice-asr')) return;
 
   if (!canReuseVoiceInputCustomAsrCredential(
-    currentSelection.customAsr?.websocketUrl,
-    patch.customAsr.websocketUrl,
+    currentSelection.customAsr?.providerId ? undefined : currentSelection.customAsr?.websocketUrl,
+    nextCustomAsr.websocketUrl,
   )) {
     throwIpcError(
       'INVALID_PARAMS',
@@ -2069,7 +2185,29 @@ async function buildVoiceInputModelSelectionIpcResult(
     })),
     readiness,
     customAsrApiKeyConfigured: getProviderSecretStore().has('voice-asr'),
+    customAsrReusableProviders: readCustomAsrReusableProviders(),
   };
+}
+
+function createCustomHttpBatchAsrProvider(
+  resolved: ReturnType<typeof resolveActiveCustomHttpBatchConnection>,
+  model: string,
+  sourceLanguage?: string,
+  recognitionHints?: AsrRecognitionHints,
+): OpenAiCompatibleTranscriptionProvider {
+  if (!resolved.ok) throw new Error(resolved.error);
+  return new OpenAiCompatibleTranscriptionProvider({
+    endpointUrl: resolved.endpointUrl,
+    apiKey: resolved.apiKey,
+    allowUnauthenticated: resolved.allowUnauthenticated,
+    readGatewayUrl: resolved.source === 'standalone' ? claudeUpstreamEndpoint : undefined,
+    model,
+    sourceLanguage,
+    recognitionHints,
+    missingCredentialMessage: resolved.source === 'provider'
+      ? 'API key is required for the selected model provider.'
+      : 'API key is required for custom HTTP batch ASR.',
+  });
 }
 
 async function createVoiceInputProvider(
@@ -2097,11 +2235,20 @@ async function createVoiceInputProvider(
     }
     const customAsr = readActiveVoiceInputModelSelection('custom-asr-create').customAsr;
     if (!customAsr) throw new Error(profile.missingCredentialMessage);
+    const recognitionHints = readCurrentAsrRecognitionHints();
+    if (isCustomHttpBatchAsrProtocol(customAsr.protocol)) {
+      return createCustomHttpBatchAsrProvider(
+        resolveActiveCustomHttpBatchConnection(customAsr),
+        customAsr.model,
+        sourceLanguage,
+        recognitionHints,
+      );
+    }
     if (!getProviderSecretStore().has('voice-asr')) throw new Error(profile.missingCredentialMessage);
     return new RealtimeAsrWebSocketProvider(buildCustomRealtimeAsrProviderOptions(
       customAsr,
       sourceLanguage,
-      readCurrentAsrRecognitionHints(),
+      recognitionHints,
     ));
   }
   const recognitionHints = readCurrentAsrRecognitionHints(voiceContext ? contextHotwords : undefined);
@@ -2253,6 +2400,7 @@ export function registerVoiceInputIpc(): void {
   registerVoiceInputDataStoreIpc(isGlobalVoiceInputOverlaySender);
   registerVoiceSpeakerFilterIpc();
   registerVoiceLocalAsrIpc(() => {
+    invalidateVoiceInputReadiness();
     void refreshVoiceInputReadinessCache('local-asr-model-changed');
   });
   voiceInputDataStore.onSettingsUpdated((before, after) => {
@@ -2264,6 +2412,7 @@ export function registerVoiceInputIpc(): void {
       getLocalAsrService().cancelDownload();
       getLocalAsrService().releaseEngine('offline_disabled');
     }
+    invalidateVoiceInputReadiness();
     void refreshVoiceInputReadinessCache('offline-asr-settings-changed');
   });
   voiceConversationDictation =
@@ -2279,7 +2428,10 @@ export function registerVoiceInputIpc(): void {
       const language = resolveAsrLanguageHint(voiceInputDataStore.getSettings().language);
       const managed = !isVoiceInputByokMode();
       const chain = (await resolveStartableAsrChain()).filter(
-        (kind) => getVoiceInputAsrProfile(kind).mode !== 'batch-http',
+        (kind) => (
+          getVoiceInputAsrProfile(kind).mode !== 'batch-http'
+          && !(kind === 'custom-realtime-asr' && isActiveCustomHttpBatchAsr())
+        ),
       );
       assertVoiceInputOwnerScopeCurrent(owner, snapshot);
       if (!chain.length || (managed && !isCindyVoiceServiceReady())) throw new Error('ASR unavailable');
@@ -2299,7 +2451,7 @@ export function registerVoiceInputIpc(): void {
     app.once('before-quit', () => {
       discardManagedVoiceInputPressPrewarm('app_quit');
       shutdownMacOnDeviceSpeechHelper();
-      void systemAudioMuteGuard.restoreAll();
+      void systemAudioMuteGuard.restoreAll().catch(() => undefined);
     });
     app.on('browser-window-focus', () => {
       refreshMicrophonePermissionCache();
@@ -2440,7 +2592,9 @@ export function registerVoiceInputIpc(): void {
       const selection = readActiveVoiceInputModelSelection('connection-test');
       const provider = selection.asrProvider;
       const profile = getVoiceInputAsrProfile(provider);
-      const providerModel = resolveVoiceInputProviderModel(provider);
+      const providerModel = provider === 'custom-realtime-asr'
+        ? selection.customAsr?.model ?? profile.model
+        : profile.model;
 
       if (
         !isVoiceInputByokMode()
@@ -2455,14 +2609,30 @@ export function registerVoiceInputIpc(): void {
         };
       }
 
+      const customHttpConnection = isActiveCustomHttpBatchAsr(selection)
+        ? resolveActiveCustomHttpBatchConnection(selection.customAsr)
+        : null;
       return runSerializedVoiceInputConnectionTest({
         provider,
         providerModel,
-        configurationKey: voiceInputConnectionTestConfigurationKey(selection),
-        createProvider: () => {
+        configurationKey: voiceInputConnectionTestConfigurationKey(selection, customHttpConnection),
+        apiKey: customHttpConnection?.ok ? customHttpConnection.apiKey : undefined,
+        createProvider: async () => {
           invalidatePrewarmedRealtimeAsrWebSocketSession();
+          if (customHttpConnection) {
+            return createCustomHttpBatchAsrProvider(
+              customHttpConnection, providerModel, undefined, readCurrentAsrRecognitionHints(),
+            );
+          }
           return createVoiceInputProvider(provider, undefined);
         },
+        probe: customHttpConnection
+          ? async (asrProvider) => {
+            if (asrProvider instanceof OpenAiCompatibleTranscriptionProvider) {
+              await asrProvider.probeConnection();
+            }
+          }
+          : undefined,
         onError: (error) => {
           log.warn('voice input connection test failed', {
             provider,
@@ -2541,7 +2711,7 @@ export function registerVoiceInputIpc(): void {
       return { ok: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      log.warn('system audio mute failed', { error: message });
+      if (!hasWindowsMuteDiagnostic(error)) log.warn('system audio mute failed', { error: message });
       await restoreSystemAudioForSender(event.sender.id, payload?.recordingId);
       return { ok: false, error: message };
     } finally {
@@ -2556,7 +2726,7 @@ export function registerVoiceInputIpc(): void {
       return { ok: true };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      log.warn('system audio restore failed', { error: message });
+      if (!hasWindowsMuteDiagnostic(error)) log.warn('system audio restore failed', { error: message });
       return { ok: false, error: message };
     } finally {
       maybeResumeVoiceConversationAfterDictation();
@@ -2754,6 +2924,7 @@ export function registerVoiceInputIpc(): void {
       ? new HybridAsrProvider({
           cloud: cloudProvider,
           local: localHybridAsr.provider,
+          preferLocalFinalOnSlowStart: localHybridAsr.kind === 'macos-speech',
           onCloudTranscriptObserved: observeCloudSpokenText,
           onStatusChanged: (status) => {
             if (status.cloudReady && !status.cloudFailed) {
@@ -2763,12 +2934,6 @@ export function registerVoiceInputIpc(): void {
         })
       : null;
     const asrProvider: AsrProvider = hybridAsr ?? cloudProvider;
-    const resolveActiveProviderLabel = (): string | null => {
-      if (hybridAsr && localHybridAsr && hybridAsr.getStatus().activeSource === 'local') {
-        return localHybridAsr.kind;
-      }
-      return cloudProvider.activeProviderKind;
-    };
     if (canRefine && effectiveRefinerProfile) {
       const customCacheScope = payload?.refinementCacheScope;
       try {
@@ -2847,21 +3012,48 @@ export function registerVoiceInputIpc(): void {
         });
       }
     }
+    let firstAsrConnectedMs: number | undefined;
+    let asrConnectionCount = 0;
+    let submissionReported = false;
+    let terminalReported = false;
     const timelineEvents = new Map<string, VoiceTimelineEvent>();
     const logger = new VoiceTimelineLogger((timelineEvent) => {
-      log.debug('timeline', summarizeTimelineEventForLog(timelineEvent));
+      const timelineSummary = summarizeTimelineEventForLog(timelineEvent);
+      log.debug('timeline', timelineSummary);
+      if (
+        timelineEvent.type === 'asr_stall_warning' ||
+        timelineEvent.type === 'asr_recovery_attempted' ||
+        timelineEvent.type === 'asr_recovery_failed' ||
+        timelineEvent.type === 'asr_session_rotation_failed' ||
+        timelineEvent.type === 'asr_stop_error_ignored' ||
+        timelineEvent.type === 'transcript_salvaged'
+      ) {
+        log.warn(timelineEvent.type.replace(/_/g, ' '), timelineSummary);
+      }
       timelineEvents.set(`${timelineEvent.runId}:${timelineEvent.type}`, timelineEvent);
-      if (timelineEvent.type === 'submitted') {
-        log.info('latency summary', summarizeVoiceLatency(
-          timelineEvents,
-          timelineEvent,
-          resolveActiveProviderLabel(),
-        ));
+      if (timelineEvent.type === 'asr_connected') {
+        firstAsrConnectedMs ??= Math.round(timelineEvent.elapsedMs);
+        asrConnectionCount += 1;
+      }
+      if (timelineEvent.type === 'submitted' && !admission.cancelled && !event.sender.isDestroyed()) {
+        const hybridStatus = hybridAsr?.getStatus();
+        submissionReported = true;
+        const provider = hybridStatus?.activeSource === 'local' && localHybridAsr
+          ? localHybridAsr.kind
+          : cloudProvider.activeProviderKind;
+        log.info('latency summary', {
+          ...summarizeVoiceLatency(timelineEvents, timelineEvent, provider, hybridStatus),
+          firstAsrConnectedMs,
+          asrConnectionCount,
+          pressPrewarmed: Boolean(claimedPrewarm),
+        });
       } else if (timelineEvent.type === 'speculative_refine_skipped') {
         log.info('speculative refinement skipped', summarizeTimelineEventForLog(timelineEvent));
       } else if (timelineEvent.type === 'refine_accepted' || timelineEvent.type === 'refine_rejected') {
         const start = timelineEvents.get(`${timelineEvent.runId}:start_clicked`);
+        const submitted = timelineEvents.get(`${timelineEvent.runId}:submitted`);
         log.info('refinement latency summary', {
+          submittedToRefineMs: submitted ? Math.max(0, timelineEvent.at - submitted.at) : undefined,
           runId: timelineEvent.runId,
           outcome: timelineEvent.type === 'refine_accepted' ? 'accepted' : 'rejected',
           ...(timelineEvent.type === 'refine_rejected'
@@ -2889,6 +3081,7 @@ export function registerVoiceInputIpc(): void {
       refiner,
       audioGate,
       pauseRefinementEnabled: true,
+      prefetchShortSentence: true,
       refineRequestBudget: voiceContext ? () => voiceContext.refineRequestBudget() : undefined,
       sessionRotation: voiceContext
         ? { getMaxSessionMs: () => voiceContext.maxSessionMs() }
@@ -2897,6 +3090,17 @@ export function registerVoiceInputIpc(): void {
       logger,
       callbacks: {
         onStateChanged: (state, outcome) => {
+          if (runId && outcome && !submissionReported && !terminalReported) {
+            terminalReported = true;
+            const salvaged = timelineEvents.get(`${runId}:transcript_salvaged`);
+            log.info('ended without submission summary', {
+              runId,
+              outcome: admission.cancelled ? 'cancelled' : outcome,
+              stopped: timelineEvents.has(`${runId}:stop_clicked`),
+              hadDraft: timelineEvents.has(`${runId}:draft_changed`),
+              transcriptKept: salvaged?.type === 'transcript_salvaged' && salvaged.accepted,
+            });
+          }
           if (runId) emit({ type: 'state', runId, state, outcome });
         },
         onDraftChanged: (text, segment, source) => {
@@ -2909,16 +3113,6 @@ export function registerVoiceInputIpc(): void {
           }
           if (runId) emit({ type: 'submitted', runId, text, segment });
           return makeEditableRange(text, segment);
-        },
-        onRefinementPreview: (text, segment, range) => {
-          if (!runId) return;
-          emit({
-            type: 'refinement-preview',
-            runId,
-            text,
-            segment,
-            range,
-          });
         },
         applyRefinement: (range, refinedText) => {
           if (!runId) return false;
@@ -2937,6 +3131,7 @@ export function registerVoiceInputIpc(): void {
       },
     });
 
+    connectingDictationProviders++;
     try {
       runId = await controller.start();
       if (!isStartCurrent()) {
@@ -2999,6 +3194,8 @@ export function registerVoiceInputIpc(): void {
           ? (getVoiceInputRateLimitMessage(error) ?? CINDY_VOICE_SERVICE_UNAVAILABLE_MESSAGE)
           : message,
       };
+    } finally {
+      connectingDictationProviders--;
     }
   };
   ipcMain.handle('voice-input:start', async (event, payload: StartPayload | undefined): Promise<StartResult> => {
@@ -3157,7 +3354,9 @@ async function restoreSystemAudioForSender(webContentsId: number, recordingId?: 
   try {
     await releaseSystemAudioForSender(webContentsId, recordingId);
   } catch (error) {
-    log.warn('system audio restore failed', { error: error instanceof Error ? error.message : String(error) });
+    if (!hasWindowsMuteDiagnostic(error)) {
+      log.warn('system audio restore failed', { error: error instanceof Error ? error.message : String(error) });
+    }
   }
 }
 
@@ -3176,27 +3375,14 @@ async function releaseSystemAudioForSender(webContentsId: number, recordingId?: 
 }
 
 function logRefineSummary(event: VoiceTimelineEvent, context: DictationRefinementContext): void {
-  if (event.type === 'refine_accepted') {
-    log.debug('refine_summary', {
-      runId: event.runId,
-      accepted: true,
-      elapsedMs: Math.round(event.elapsedMs),
-      basedOnText: event.basedOnText,
-      refinedText: event.refinedText,
-      context: summarizeRefinementContext(context),
-    });
-    return;
-  }
-
-  if (event.type === 'refine_rejected') {
-    log.debug('refine_summary', {
-      runId: event.runId,
-      accepted: false,
-      reason: event.reason,
-      elapsedMs: event.elapsedMs === undefined ? undefined : Math.round(event.elapsedMs),
-      basedOnText: event.basedOnText,
-      refinedText: event.refinedText,
-      context: summarizeRefinementContext(context),
-    });
-  }
+  if (event.type !== 'refine_accepted' && event.type !== 'refine_rejected') return;
+  log.debug('refine_summary', {
+    runId: event.runId,
+    accepted: event.type === 'refine_accepted',
+    ...(event.type === 'refine_rejected' ? { reason: classifyRefinementRejectionReason(event.reason) } : {}),
+    elapsedMs: event.elapsedMs === undefined ? undefined : Math.round(event.elapsedMs),
+    basedOnChars: event.basedOnText?.length,
+    refinedChars: event.refinedText?.length,
+    context: summarizeRefinementContext(context),
+  });
 }

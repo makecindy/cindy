@@ -4,9 +4,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Select } from '@/components/ui/select';
 
+import { Switch } from '@/components/ui/switch';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import {
   Copy,
@@ -17,6 +17,7 @@ import {
 import type { LucideIcon } from 'lucide-react';
 
 import { basename, cn } from '@/lib/utils';
+import { useLiveView } from '@/lib/liveView';
 import { createLogger } from '@/lib/logger';
 import { openNewTaskLocalDialogue } from '@/features/cc-agent/lib/newTaskEntry';
 import { prefillThemeCreatorDraft } from '@/lib/themeCreatorDraft';
@@ -28,7 +29,6 @@ import {
   useFontSettings,
 } from '@/hooks/useFontSettings';
 import { useSidebarCardMode, useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
-import { useLimitedAppearanceMascot, useLimitedAppearancePreference, useSeasonalLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { getThemeFamilies, resolveFamilyVariant, type ThemeFamily } from '@/themes/families';
 import { resolveThemeValue } from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
@@ -390,15 +390,19 @@ function FontSizeRow({
 }
 
 export function AppearanceSection() {
+  const liveView = useLiveView();
   const navigate = useNavigate();
   const { theme, setTheme, familyId, setFamily } = useTheme();
   const {
     customizedKeys,
     uiFamily,
+    uiFontResource,
     codeFamily,
+    codeFontResource,
     uiSize,
     codeSize,
     terminalFamily,
+    terminalFontResource,
     terminalSize,
     setUiFamily,
     setCodeFamily,
@@ -416,12 +420,6 @@ export function AppearanceSection() {
   const customized = (key: string, legacy: boolean) => customizedKeys ? customizedKeys.includes(key) : legacy;
   const { mode: sidebarViewMode, setMode: setSidebarViewMode } = useSidebarCardMode();
   const { mode: sidebarMainViewMode, setMode: setSidebarMainViewMode } = useSidebarMainViewMode();
-  const {
-    preference: limitedAppearancePreference,
-    setPreference: setLimitedAppearancePreference,
-  } = useLimitedAppearancePreference();
-  const seasonalEffect = useSeasonalLimitedAppearance();
-  const { shown: mascotShown, setShown: setMascotShown } = useLimitedAppearanceMascot();
   const { t } = useTranslation();
   const [creatingTheme, setCreatingTheme] = useState(false);
   const [localThemesVersion, setLocalThemesVersion] = useState(0);
@@ -648,38 +646,6 @@ export function AppearanceSection() {
               }
             />
 
-            {seasonalEffect ? (
-              <SettingsRow
-                title={<span id={appearanceSettings.limitedAppearance.targetId}>{t(appearanceSettings.limitedAppearance.titleKey)}</span>}
-                trailing={
-                  <div className="flex items-center gap-4">
-                  {limitedAppearancePreference === seasonalEffect ? (
-                    <label className="flex cursor-pointer select-none items-center gap-2 whitespace-nowrap text-13 text-[var(--text-secondary)]">
-                      <Checkbox
-                        data-settings-search-action="Toggle the cat on the composer for the seasonal interface effect"
-                        checked={mascotShown}
-                        onChange={(event) => setMascotShown(event.target.checked)}
-                      />
-                      {t('settings.appearance.limitedAppearance.mascot')}
-                    </label>
-                  ) : null}
-                  <Select
-                    data-setting-id={appearanceSettings.limitedAppearance.id}
-                    label={t(appearanceSettings.limitedAppearance.titleKey)}
-                    value={limitedAppearancePreference === seasonalEffect ? seasonalEffect : 'off'}
-                    options={[
-                      { value: 'off', label: t('settings.appearance.limitedAppearance.options.off') },
-                      { value: seasonalEffect, label: t(`settings.appearance.limitedAppearance.options.${seasonalEffect}`) },
-                    ]}
-                    className="w-max min-w-[120px] shrink-0"
-                    contentClassName="w-max min-w-[var(--radix-select-trigger-width)]"
-                    onValueChange={(value) => setLimitedAppearancePreference(value === seasonalEffect ? seasonalEffect : 'off')}
-                  />
-                  </div>
-                }
-              />
-            ) : null}
-
             {window.electronAPI?.platform === 'darwin' ? (
               <SettingsRow
                 className="cindy-segmented-row"
@@ -760,6 +726,7 @@ export function AppearanceSection() {
               <FontFamilyPicker data-setting-id={appearanceSettings.fontUiFamilyLabel.id}
                 ariaLabel={t('settings.appearance.font.uiFamily.aria')}
                 value={uiFamily}
+                resource={uiFontResource}
                 presets={UI_FONT_PRESETS}
                 previewSample={t('settings.appearance.font.previewSamples.ui')}
                 previewFallbackFamily="var(--app-font-ui-default)"
@@ -784,6 +751,7 @@ export function AppearanceSection() {
               <FontFamilyPicker data-setting-id={appearanceSettings.fontCodeFamilyLabel.id}
                 ariaLabel={t('settings.appearance.font.codeFamily.aria')}
                 value={codeFamily}
+                resource={codeFontResource}
                 presets={CODE_FONT_PRESETS}
                 previewSample={CODE_FONT_PREVIEW_SAMPLE}
                 previewLanguage="typescript"
@@ -809,6 +777,7 @@ export function AppearanceSection() {
               <FontFamilyPicker data-setting-id={appearanceSettings.fontTerminalFamilyLabel.id}
                 ariaLabel={t('settings.appearance.font.terminalFamily.aria')}
                 value={terminalFamily}
+                resource={terminalFontResource}
                 presets={TERMINAL_FONT_PRESETS}
                 previewSample={t('settings.appearance.font.previewSamples.terminal')}
                 previewFallbackFamily={DEFAULT_TERMINAL_FONT_FAMILY}
@@ -861,6 +830,22 @@ export function AppearanceSection() {
               }
             />
 
+            {liveView.available && (
+              <SettingsRow
+                id={appearanceSettings.liveView.targetId}
+                title={t(appearanceSettings.liveView.titleKey)}
+                hint={<span id="live-view-hint">{t(appearanceSettings.liveView.descriptionKey)}</span>}
+                trailing={
+                  <Switch
+                    data-setting-id={appearanceSettings.liveView.id}
+                    aria-label={t(appearanceSettings.liveView.titleKey)}
+                    aria-describedby="live-view-hint"
+                    checked={liveView.enabled}
+                    onCheckedChange={liveView.toggle}
+                  />
+                }
+              />
+            )}
             <LayoutResetControl />
             <ChatLayoutSettings />
           </SettingsCard>

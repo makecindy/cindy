@@ -36,6 +36,16 @@ export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   {
+    owner: 'B', kind: 'invoke', onlyModule: 'git-review/ipc.ts',
+    channel: /^git-review:(preview-local-merge|local-merge)$/,
+    reason: '本机桌面任务工作树与本地分支间的快进预览与执行，Host 客户端明确拒绝，设备链路不转发',
+  },
+  {
+    owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',
+    kind: 'invoke', onlyModule: 'maker-ipc/orcaWorkerLabelIpc.desktop.ts',
+    channel: /^orca:suggest-worker-labels$/,
+  },
+  {
     owner: 'W', reason: '可信窗口回执会话模型偏好的准备与保存结果', kind: 'event',
     onlyModule: 'host-platform/session-model-preference.desktop.ts', channel: /^maker:sync-session-model-pref$/,
   },
@@ -55,20 +65,38 @@ export const OWNERSHIP_RULES = [
     owner: 'B', reason: '未打包的 Desktop 注册本机插件开发调试入口', kind: 'invoke',
     onlyModule: 'cindy-brain/index.ts', developmentOnly: true, channel: /^ghosts:dev-runtime$/,
   },
+  {
+    owner: 'B',
+    reason: '桌面内嵌插件逻辑页（ghostPreload）内部探活管道；客户端附着模式拒绝该管道，Host 进程内经 Chromium 沙箱 __cindyPluginRequest(ping) 承担',
+    kind: 'invoke', onlyModule: 'cindy-brain/index.ts', embeddedPluginPipeOnly: true, channel: /^ghost-pipe:ping$/,
+  },
   { owner: 'W', reason: '窗口草稿与默认项归窗口，Host 默认值只经显式 apply 更新', channel: /^maker:sync-new-maker-draft$/ },
   { owner: 'W', reason: '当前可信窗口的浏览器标签与桌面窗口目录', channel: /^maker:at-context:list$/ },
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
+  { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口在本机浏览器授权 MCP，凭据只留在执行电脑', channel: /^desktop:mcp:authorize$/ },
+  { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口断开本机 MCP 的 OAuth 授权，只清除本机凭据', channel: /^desktop:mcp:disconnect$/ },
   { owner: 'W', reason: '受信任桌面窗口打开本机设置，不经 Host', channel: /^maker:settings:open-local$/ },
+  { owner: 'W', kind: 'invoke', reason: '仅桌面本机选择和保存托管引擎目录，连接 Host 时不注册', channel: /^engine-root:(get|choose|reset)$/ },
   { owner: 'W', reason: '客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理', channel: /^check-environment$/ },
   { owner: 'W', reason: '窗口读取 Desktop 存量迁移执行进程的阶段和进度', channel: /^legacy-migration:get-state$/ },
   { owner: 'W', reason: '窗口刷新选中的本机主题，与桌面主题目录监视共用刷新器', channel: /^local-themes:list$/ },
   { owner: 'W', reason: '可信窗口发出就绪信号，由桌面启动编排接收', channel: /^app:ready-for-bot$/ },
   { owner: 'W', reason: '可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口', channel: /^safe-storage-read$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口', channel: /^setup-migration:state$/ },
+  {
+    owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',
+    reason: '原窗确认插件安装、接收进度并把迁移交给 Host（setup-migration:host-execute）；技能、插件、SSH、密钥和 Host 读取的设置由 Host 写，本窗只留本机设备设置、界面自有项和旧版 Host 的回退',
+    channel: /^setup-migration:apply$/,
+  },
   { owner: 'W', reason: '可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储', channel: /^setup-migration:reload-resume$/ },
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
+  {
+    owner: 'C', sub: 'device-link',
+    reason: '仅配对控制器通过 Device Link 调用，device-link.ts 注册后由 workerCollaborationCore.ts 校验并执行，无普通渲染器调用方',
+    channel: /^desktop-cmd:run$/,
+  },
   {
     owner: 'C', sub: 'device-link',
     reason: '远端调用由 Host 的 device-link 注册并执行',
@@ -100,7 +128,6 @@ export const OWNERSHIP_RULES = [
     channel: /^(cloud-login-window:(state|presented)|device-terminal:(state|ready|presented))$/,
   },
   { owner: 'W', kind: 'invoke', reason: '窗口确认存量迁移对话框，只解开本进程等待中的迁移或清空阶段，与 get-state 同属桌面启动状态', channel: /^legacy-migration:confirm$/ },
-  { owner: 'W', kind: 'invoke', reason: '启动页读取 Desktop 打开本机库时自身瘦身作业的内存进度；Host 不跑这项作业', channel: /^local-db:maintenance:startup-progress$/ },
 
   { owner: 'W', kind: 'invoke', reason: '外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读', channel: /^local-themes:write$/ },
   { owner: 'W', kind: 'invoke', reason: '添加 SSH 主机时按窗口填写的用户、主机名与公钥路径拼出安装命令，不读写本机或 Host 状态；客户端模式也由本机窗口注册', channel: /^maker:remote-ssh:build-install-cmd-inline$/ },
@@ -119,6 +146,11 @@ export const OWNERSHIP_RULES = [
     owner: 'B',
     reason: '插件 UI 提示的稍后状态随桌面进程退出清空',
     channel: /^ghosts:defer-ui-prompt$/,
+  },
+  {
+    owner: 'B', kind: 'event',
+    reason: '本机连接确认宿主在渲染进程挂载就绪的窗口本地信号，仅解除当前窗口等待中的弹窗投递，不写业务状态',
+    channel: /^local-agent:confirmation:ready$/,
   },
   {
     owner: 'B',
@@ -1114,6 +1146,25 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
     return false;
   }
 
+  function guardedForEmbeddedPluginPipe(call) {
+    const fn = functionBody(call.arguments[1]);
+    if (!fn || !ts.isBlock(fn.body) || fn.body.statements.length === 0) return false;
+    const first = fn.body.statements[0];
+    if (!ts.isExpressionStatement(first) || !ts.isCallExpression(first.expression)) return false;
+    const guardCall = first.expression;
+    if (guardCall.arguments.length !== 1 || !ts.isIdentifier(guardCall.expression)) return false;
+    const guardDecl = checker.getSymbolAtLocation(guardCall.expression)?.declarations?.[0];
+    if (!guardDecl || !ts.isImportSpecifier(guardDecl)
+      || (guardDecl.propertyName ?? guardDecl.name).text !== 'assertEmbeddedPluginPipeOwner'
+      || !/^\.\/pluginPipeOwnershipCore(?:\.js)?$/.test(guardDecl.parent.parent.parent.moduleSpecifier.text)) return false;
+    const arg = guardCall.arguments[0];
+    if (!ts.isCallExpression(arg) || arg.arguments.length !== 0 || !ts.isIdentifier(arg.expression)) return false;
+    const modeDecl = checker.getSymbolAtLocation(arg.expression)?.declarations?.[0];
+    return Boolean(modeDecl && ts.isImportSpecifier(modeDecl)
+      && (modeDecl.propertyName ?? modeDecl.name).text === 'isHostClientMode'
+      && /^\.\.\/host-client-mode(?:\.js)?$/.test(modeDecl.parent.parent.parent.moduleSpecifier.text));
+  }
+
   function register(call, method, scope, bound = false, receiver) {
     const kind = REGISTER_METHODS.get(method);
     if (call.arguments.length < 2) return unsupported(call);
@@ -1139,6 +1190,7 @@ export function scanIpcRegistrations(program, service, sourcePaths) {
       for (const channel of values) registrations.push({
         gui, sync, channel, kind, ...at, enclosing, perWebContents: atWindow,
         ...(channel === 'ghosts:dev-runtime' && registeredInUnpackagedApp(call) && { developmentOnly: true }),
+        ...(channel === 'ghost-pipe:ping' && guardedForEmbeddedPluginPipe(call) && { embeddedPluginPipeOnly: true }),
         registeredAt: at.file === registeredAt.file && at.line === registeredAt.line ? undefined : `${registeredAt.file}:${registeredAt.line}`,
       });
     }
@@ -1633,6 +1685,7 @@ export function classify(registration, contract) {
   const rule = OWNERSHIP_RULES.find((r) => (!r.kind || r.kind === (registration.sync ? 'sync' : registration.kind ?? 'invoke'))
     && (!r.onlyModule || (!registration.multipleModules && owningFile(registration) === MAIN_PREFIX + r.onlyModule))
     && (!r.developmentOnly || registration.developmentOnly)
+    && (!r.embeddedPluginPipeOnly || registration.embeddedPluginPipeOnly)
     && (r.channel?.test(registration.channel) || r.module?.test(module)));
   if (rule?.owner === 'B') return { category: 'B', reason: rule.reason, basis: 'rule' };
   if (registration.sync) {
@@ -1816,11 +1869,13 @@ export function summarize({ registrations, unresolved, adapters = [], contract, 
     const existing = channels.get(key);
     if (existing) {
       const developmentOnly = existing.developmentOnly && registration.developmentOnly;
+      const embeddedPluginPipeOnly = existing.embeddedPluginPipeOnly && registration.embeddedPluginPipeOnly;
       if (owningFile(existing) !== owningFile(registration)) existing.multipleModules = true;
       if (existing.perWebContents && !registration.perWebContents) {
         Object.assign(existing, registration, { perWebContents: false, group: moduleGroup(owningFile(registration)) });
       }
       if (!developmentOnly) delete existing.developmentOnly;
+      if (!embeddedPluginPipeOnly) delete existing.embeddedPluginPipeOnly;
       existing.sites.push(`${registration.file}:${registration.line}`);
       existing.gui = [...new Set([...existing.gui, ...(registration.gui ?? [])])].sort();
       existing.sync ||= Boolean(registration.sync);

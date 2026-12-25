@@ -1,10 +1,9 @@
 import { memo, useCallback, useRef, useState, type MouseEvent, type ReactNode } from 'react';
-import { ArrowUpRight, Check, ChevronDown, ChevronRight, Users } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, PanelRight, Users } from 'lucide-react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import {
   DropdownMenu,
   DropdownMenuFixedAnchor,
@@ -36,9 +35,15 @@ import { BotAvatar } from './BotAvatar';
 import { BotRelativeTimestamp } from './BotRelativeTimestamp';
 import type { BotChatIdentity } from './BotSessionContentHeader';
 import { BotTaskStatusIcon } from './BotTaskStatusIcon';
+import { botTaskStatusLabelKey } from './botTaskStatusLabel';
 import { TeammateSessionMenu } from './TeammateSessionMenu';
 import type { BotWorkspaceTaskItem, BotWorkspaceTasksSummary } from './useBotWorkspaceData';
+import {
+  useBotPendingTaskOpenTargetPreference,
+  type BotPendingTaskOpenTarget,
+} from './useBotPendingTaskOpenTargetPreference';
 import { useTeammateMenuPointerGuard } from './useTeammateMenuPointerGuard';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 export const MAX_NESTED_VISIBLE = 3;
 
@@ -53,13 +58,17 @@ export type CompletePartnerTask = (session: BotWorkspaceTaskItem['session']) => 
 function NestedTaskRowActions({
   item,
   isActive,
+  preferSplitAction,
   onCompleteTask,
   onOpen,
+  onOpenPanel,
 }: {
   item: BotWorkspaceTaskItem;
   isActive: boolean;
+  preferSplitAction: boolean;
   onCompleteTask?: CompletePartnerTask;
   onOpen: (event: MouseEvent<HTMLButtonElement>) => void;
+  onOpenPanel: () => void;
 }) {
   const { t } = useTranslation();
   const canComplete =
@@ -71,9 +80,15 @@ function NestedTaskRowActions({
 
   return (
     <div className="pointer-events-none flex w-0 shrink-0 items-center gap-0.5 overflow-visible opacity-0 transition-opacity group-hover/nested:pointer-events-auto group-hover/nested:w-auto group-hover/nested:pr-1 group-hover/nested:opacity-100 group-focus-within/nested:pointer-events-auto group-focus-within/nested:w-auto group-focus-within/nested:pr-1 group-focus-within/nested:opacity-100">
-      <SessionAction label={t('bots.workspace.openInMain')} isActive={isActive} onClick={onOpen}>
-        <ArrowUpRight size={12} aria-hidden />
-      </SessionAction>
+      {preferSplitAction ? (
+        <SessionAction label={t('bots.workspace.openInSplit')} isActive={isActive} onClick={onOpenPanel}>
+          <PanelRight size={12} aria-hidden />
+        </SessionAction>
+      ) : (
+        <SessionAction label={t('bots.workspace.openInMain')} isActive={isActive} onClick={onOpen}>
+          <ArrowUpRight size={12} aria-hidden />
+        </SessionAction>
+      )}
       {canComplete && onCompleteTask ? (
         <SessionAction
           inboxComplete
@@ -95,6 +110,8 @@ function NestedTaskRow({
   rowTestId,
   buttonPaddingClass,
   leading,
+  defaultOpenTarget,
+  canOpenPanel,
   onOpenPanel,
   onOpenMain,
   onContextMenu,
@@ -106,15 +123,38 @@ function NestedTaskRow({
   rowTestId: string;
   buttonPaddingClass: string;
   leading?: ReactNode;
+  defaultOpenTarget: BotPendingTaskOpenTarget;
+  canOpenPanel: boolean;
   onOpenPanel: () => void;
   onOpenMain: (newWindow: boolean) => void;
   onContextMenu: (event: MouseEvent<HTMLDivElement>) => void;
   onCompleteTask?: CompletePartnerTask;
 }) {
   const { t } = useTranslation();
+  const preferSplitAction = defaultOpenTarget === 'main' && canOpenPanel;
   const task = item.session;
   const isDone = item.bucket === 'archived';
   const title = task.title?.trim() || t('bots.collab.backgroundTask');
+  const [statusFocused, setStatusFocused] = useState(false);
+  const statusLabelKey = botTaskStatusLabelKey(item.status, item.unreadDone);
+  const statusLabel = statusLabelKey ? t(statusLabelKey) : undefined;
+
+  const groupName = task.createdBySession?.botId ? task.createdBySession.groupName?.trim() : undefined;
+  const taskTitle = (
+    <span
+      title={title}
+      className={cn(
+        'block min-w-0 flex-1 truncate text-13 leading-[1.38]',
+        isActive
+          ? 'font-medium text-[var(--text-primary)]'
+          : isDone
+            ? 'text-[var(--sidebar-list-muted)]'
+            : 'text-[var(--sidebar-nav-text)]',
+      )}
+    >
+      {title}
+    </span>
+  );
 
   return (
     <div
@@ -136,6 +176,7 @@ function NestedTaskRow({
       onDragEnd={(event) => finishSessionDrag(event, task.id, task.deviceLinkDeviceId)}
       className={cn(
         'group/nested relative flex min-w-0 items-center rounded-lg transition-colors',
+        groupName && '[container-type:inline-size]',
         isActive
           ? SIDEBAR_LIST_ROW_ACTIVE_CLASS
           : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover',
@@ -143,11 +184,19 @@ function NestedTaskRow({
     >
       <button
         type="button"
+        aria-label={title}
+        aria-description={statusLabel}
+        onFocus={event => setStatusFocused(event.currentTarget.matches(':focus-visible'))}
+        onBlur={() => setStatusFocused(false)}
         onMouseDown={preventMiddleClickAutoscroll}
         onClick={(event) => {
           if (isSidebarNewWindowActivation(event)) {
             event.preventDefault();
             onOpenMain(true);
+            return;
+          }
+          if (defaultOpenTarget === 'main') {
+            onOpenMain(false);
             return;
           }
           onOpenPanel();
@@ -159,25 +208,28 @@ function NestedTaskRow({
           onOpenMain(true);
         }}
         className={cn(
-          'flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
+          'flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
           buttonPaddingClass,
         )}
       >
-        <BotTaskStatusIcon status={item.status} unread={item.unreadDone} size={12} />
+        <Tip text={statusLabel} side="top" forceOpen={statusFocused} onEscapeKeyDown={() => setStatusFocused(false)}>
+          <span className="inline-flex shrink-0">
+            <BotTaskStatusIcon status={item.status} unread={item.unreadDone} size={12} label={statusLabel} />
+          </span>
+        </Tip>
         {leading}
-        <span
-          title={title}
-          className={cn(
-            'min-w-0 flex-1 truncate text-13 leading-[1.38]',
-            isActive
-              ? 'font-medium text-[var(--text-primary)]'
-              : isDone
-                ? 'text-[var(--sidebar-list-muted)]'
-                : 'text-[var(--sidebar-nav-text)]',
-          )}
-        >
-          {title}
-        </span>
+        {groupName ? (
+          <span className="flex min-w-0 flex-1 items-center gap-2 [@container(max-width:216px)]:block [@container(max-width:216px)]:py-1">
+            {taskTitle}
+            <span
+              title={groupName}
+              className="flex min-w-0 max-w-[45%] items-center gap-1 text-11 text-[var(--sidebar-list-muted)] [@container(max-width:216px)]:max-w-full"
+            >
+              <Users size={11} className="shrink-0" aria-hidden />
+              <span className="truncate">{groupName}</span>
+            </span>
+          </span>
+        ) : taskTitle}
         <span className="flex shrink-0 items-center gap-1">
           <BotRelativeTimestamp
             timestampAt={item.activityAt}
@@ -190,8 +242,10 @@ function NestedTaskRow({
       <NestedTaskRowActions
         item={item}
         isActive={isActive}
+        preferSplitAction={preferSplitAction}
         onCompleteTask={onCompleteTask}
         onOpen={(event) => onOpenMain(isSidebarNewWindowActivation(event))}
+        onOpenPanel={onOpenPanel}
       />
     </div>
   );
@@ -200,6 +254,8 @@ function NestedTaskRow({
 interface NestedTaskContextMenuState {
   open: boolean;
   item: BotWorkspaceTaskItem;
+  canOpenPanel: boolean;
+  onOpenInPanel?: () => void;
   x: number;
   y: number;
   trigger: HTMLButtonElement | null;
@@ -208,6 +264,8 @@ interface NestedTaskContextMenuState {
 function nestedTaskContextMenuFromEvent(
   event: MouseEvent<HTMLElement>,
   item: BotWorkspaceTaskItem,
+  canOpenPanel: boolean,
+  onOpenInPanel?: () => void,
 ): NestedTaskContextMenuState {
   event.preventDefault();
   event.stopPropagation();
@@ -215,6 +273,8 @@ function nestedTaskContextMenuFromEvent(
   return {
     open: true,
     item,
+    canOpenPanel,
+    onOpenInPanel,
     x: event.clientX,
     y: event.clientY,
     trigger: clickedButton ?? event.currentTarget.querySelector('button'),
@@ -223,11 +283,13 @@ function nestedTaskContextMenuFromEvent(
 
 function NestedTaskContextMenu({
   state,
+  defaultOpenTarget,
   onClose,
   onOpenInMain,
   onTaskAction,
 }: {
   state: NestedTaskContextMenuState | null;
+  defaultOpenTarget: BotPendingTaskOpenTarget;
   onClose: () => void;
   onOpenInMain: (item: BotWorkspaceTaskItem) => void;
   onTaskAction?: BotNestedTaskAction;
@@ -236,7 +298,7 @@ function NestedTaskContextMenu({
   const pointerGuard = useTeammateMenuPointerGuard(state?.open ? state : null);
 
   if (!state) return null;
-  const { item, x, y, trigger, open } = state;
+  const { item, canOpenPanel, onOpenInPanel, x, y, trigger, open } = state;
   const session = item.session;
   const canMarkRead = item.unreadDone && item.attention === 'done';
   const returnFocus = () => {
@@ -271,9 +333,15 @@ function NestedTaskContextMenu({
           },
         }}
         contextItems={<>
-          <DropdownMenuItem onSelect={() => onOpenInMain(item)}>
-            {t('bots.workspace.openInMain')}
-          </DropdownMenuItem>
+          {defaultOpenTarget === 'main' && canOpenPanel && onOpenInPanel ? (
+            <DropdownMenuItem onSelect={onOpenInPanel}>
+              {t('bots.workspace.openInSplit')}
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem onSelect={() => onOpenInMain(item)}>
+              {t('bots.workspace.openInMain')}
+            </DropdownMenuItem>
+          )}
           {canMarkRead && (
             <DropdownMenuItem onSelect={handleMarkRead}>
               {t('agentIsland.native.markRead')}
@@ -290,14 +358,20 @@ export function BotNestedExpandToggle({
   expanded,
   count,
   onToggle,
+  hasNestedTasks = false,
 }: {
   expanded: boolean;
   count: number;
   onToggle: () => void;
+  hasNestedTasks?: boolean;
 }) {
   const { t } = useTranslation();
-  if (count <= 0) return null;
-  const label = expanded ? t('bots.workspace.collapseNested') : t('bots.workspace.nestedCount', { count });
+  if (!hasNestedTasks && count <= 0) return null;
+  const label = expanded
+    ? t('bots.workspace.collapseNested')
+    : count > 0
+      ? t('bots.workspace.needsResponse', { count })
+      : t('bots.workspace.expandNested');
   return (
     <Tip text={label} side="right">
       <button
@@ -355,6 +429,7 @@ export function BotSidebarNestedTasks({
   const navigate = useNavigate();
   const location = useLocation();
   const rightSidebarHost = useRightSidebarHost();
+  const { target: defaultOpenTarget } = useBotPendingTaskOpenTargetPreference();
   const [contextMenu, setContextMenu] = useState<NestedTaskContextMenuState | null>(null);
   const [showAllInline, setShowAllInline] = useState(false);
   const closeMenu = useCallback(() => setContextMenu((menu) => menu?.open ? { ...menu, open: false } : menu), []);
@@ -389,20 +464,21 @@ export function BotSidebarNestedTasks({
     navigate(route);
   };
 
+  const canOpenTaskPanel = Boolean(bot && partnerSessionId && partnerRoute && !rightSidebarHost?.isDetached?.());
   const openTaskInPanel = (item: BotWorkspaceTaskItem) => {
     if (!bot || !partnerSessionId || !partnerRoute || rightSidebarHost?.isDetached?.()) {
       void openTaskInMain(item, false);
       return;
     }
     ensureOnPartnerRoute();
-    void openBotGlanceTab({
+    void settleUserSidebarOpen(openBotGlanceTab({
       sessionId: partnerSessionId,
       bot,
       cloudHome,
       selectedTaskId: item.session.id,
       selectedTaskDeviceId: item.session.deviceLinkDeviceId ?? null,
       userInitiated: true,
-    });
+    }));
   };
 
   const visibleTasks = showAllInline ? activeTasks : activeTasks.slice(0, MAX_NESTED_VISIBLE);
@@ -410,8 +486,8 @@ export function BotSidebarNestedTasks({
 
   return (
     <div className="pl-2.5" data-testid="bot-nested-container">
-      <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-1 pb-1">
-        <div data-testid="bot-nested-tasks" className="flex flex-col gap-0.5">
+      <SectionCollapse collapsed={!expanded}>
+        <div data-testid="bot-nested-tasks" className="flex flex-col gap-0.5 pt-1 pb-1">
           {visibleTasks.map((item) => (
             <NestedTaskRow
               key={`nested:${item.session.deviceLinkDeviceId ?? ''}:${item.session.id}`}
@@ -420,9 +496,11 @@ export function BotSidebarNestedTasks({
               now={now}
               rowTestId="bot-nested-task-row"
               buttonPaddingClass="pl-3.5 pr-2"
+              defaultOpenTarget={defaultOpenTarget}
+              canOpenPanel={canOpenTaskPanel}
               onOpenPanel={() => openTaskInPanel(item)}
               onOpenMain={(newWindow) => void openTaskInMain(item, newWindow)}
-              onContextMenu={(event) => setContextMenu(nestedTaskContextMenuFromEvent(event, item))}
+              onContextMenu={(event) => setContextMenu(nestedTaskContextMenuFromEvent(event, item, canOpenTaskPanel, () => openTaskInPanel(item)))}
               onCompleteTask={onCompleteTask}
             />
           ))}
@@ -447,6 +525,7 @@ export function BotSidebarNestedTasks({
       </SectionCollapse>
       <NestedTaskContextMenu
         state={contextMenu}
+        defaultOpenTarget={defaultOpenTarget}
         onClose={closeMenu}
         onTaskAction={onTaskAction}
         onOpenInMain={(item) => void openTaskInMain(item, false)}
@@ -524,6 +603,7 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
   const navigate = useNavigate();
   const location = useLocation();
   const rightSidebarHost = useRightSidebarHost();
+  const { target: defaultOpenTarget } = useBotPendingTaskOpenTargetPreference();
   const [showAllInline, setShowAllInline] = useState(false);
   const [contextMenu, setContextMenu] = useState<NestedTaskContextMenuState | null>(null);
   const closeMenu = useCallback(() => setContextMenu((menu) => menu?.open ? { ...menu, open: false } : menu), []);
@@ -532,16 +612,17 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
 
   const uniquePartnerCount = new Set(entries.map((entry) => entry.partnerKey)).size;
   const workingCount = entries.filter((entry) => entry.item.status === 'running').length;
+  const awaitingCount = entries.filter((entry) => entry.item.status === 'awaiting').length;
   const hasError = entries.some((e) => e.item.status === 'error');
-  const hasAwaiting = entries.some((e) => e.item.status === 'awaiting');
+  const hasAwaiting = awaitingCount > 0;
   const hasUnreadDone = entries.some((e) => e.item.unreadDone);
 
-  const summaryLabel =
-    workingCount > 0 && workingCount < entries.length
-      ? `${t('bots.workspace.nestedCount', { count: entries.length })} · ${t('bots.workspace.summaryInProgress', { count: workingCount })}`
-      : workingCount > 0
-        ? t('bots.workspace.summaryInProgress', { count: workingCount })
-        : t('bots.workspace.nestedCount', { count: entries.length });
+  const summaryLabel = awaitingCount > 0
+    ? t('bots.workspace.needsResponse', { count: awaitingCount })
+    : '';
+  const toggleLabel = summaryLabel || (expanded
+    ? t('bots.workspace.collapseNested')
+    : t('bots.workspace.expandNested'));
 
   const visibleEntries = showAllInline ? entries : entries.slice(0, MAX_NESTED_VISIBLE);
   const hasMoreEntries = entries.length > MAX_NESTED_VISIBLE;
@@ -576,42 +657,65 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
         navigate(entry.partnerRoute);
       }
     }
-    void openBotGlanceTab({
+    void settleUserSidebarOpen(openBotGlanceTab({
       sessionId: partnerSessionId,
       bot: entry.bot,
       cloudHome: entry.cloudHome,
       selectedTaskId: entry.item.session.id,
       selectedTaskDeviceId: entry.item.session.deviceLinkDeviceId ?? null,
       userInitiated: true,
-    });
+    }));
   };
+
+  const errorLabel = t(botTaskStatusLabelKey('error'));
+  const awaitingLabel = t(botTaskStatusLabelKey('awaiting'));
+  const runningLabel = t(botTaskStatusLabelKey('running'));
+  const unreadLabel = t(botTaskStatusLabelKey('pending', true));
+  const summaryStatusLabels = [
+    ...(hasError ? [errorLabel] : []),
+    ...(hasAwaiting ? [awaitingLabel] : []),
+    ...(workingCount > 0 ? [runningLabel] : []),
+    ...(hasUnreadDone ? [unreadLabel] : []),
+  ];
+  const collapsedStatusTip = summaryStatusLabels.length > 0
+    ? summaryStatusLabels.join(' · ')
+    : toggleLabel;
 
   return (
     <div data-testid="bot-icons-active-tasks" className="pr-0 pl-3 pb-1">
-      <button
-        type="button"
-        data-testid="bot-icons-active-toggle"
-        aria-expanded={expanded}
-        onClick={onToggleExpand}
-        className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2.5 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      <Tip
+        text={collapsedStatusTip}
+        side="right"
+        controlledOpen={expanded || summaryStatusLabels.length === 0 ? false : undefined}
+        resetHoverOnControlChange
       >
-        {expanded ? (
-          <ChevronDown size={11} className="shrink-0" aria-hidden />
-        ) : (
-          <ChevronRight size={11} className="shrink-0" aria-hidden />
-        )}
-        <span className="min-w-0 flex-1 truncate tabular-nums">{summaryLabel}</span>
-        {!expanded ? (
-          <span className="flex shrink-0 items-center gap-1.5">
-            {hasError ? <BotTaskStatusIcon status="error" size={11} /> : null}
-            {hasAwaiting ? <BotTaskStatusIcon status="awaiting" size={11} /> : null}
-            {workingCount > 0 ? <BotTaskStatusIcon status="running" size={11} /> : null}
-            {hasUnreadDone ? <AttentionDot tone="done" size={5} /> : null}
-          </span>
-        ) : null}
-      </button>
+        <button
+          type="button"
+          data-testid="bot-icons-active-toggle"
+          aria-label={toggleLabel}
+          aria-expanded={expanded}
+          onClick={onToggleExpand}
+          className="flex h-7 w-full items-center gap-1.5 rounded-lg px-2.5 text-left text-11 leading-[1.333] text-[var(--sidebar-list-muted)] transition-colors hover:bg-sidebar-item-hover hover:text-[var(--sidebar-nav-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          {expanded ? (
+            <ChevronDown size={11} className="shrink-0" aria-hidden />
+          ) : (
+            <ChevronRight size={11} className="shrink-0" aria-hidden />
+          )}
+          <span className="min-w-0 flex-1 truncate tabular-nums">{summaryLabel}</span>
+          {!expanded ? (
+            <span className="flex shrink-0 items-center gap-1.5">
+              {hasError ? <BotTaskStatusIcon status="error" size={11} label={errorLabel} /> : null}
+              {hasAwaiting ? <BotTaskStatusIcon status="awaiting" size={11} label={awaitingLabel} /> : null}
+              {workingCount > 0 ? <BotTaskStatusIcon status="running" size={11} label={runningLabel} /> : null}
+              {hasUnreadDone ? <BotTaskStatusIcon status="pending" unread size={11} label={unreadLabel} /> : null}
+            </span>
+          ) : null}
+        </button>
+      </Tip>
 
-      <SectionCollapse collapsed={!expanded} innerClassName="flex flex-col gap-0.5 pt-0.5">
+      <SectionCollapse collapsed={!expanded}>
+        <div className="flex flex-col gap-0.5 pt-0.5">
         {visibleEntries.map((entry) => {
           const { item, bot } = entry;
           const task = item.session;
@@ -628,6 +732,7 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
               </span>
             )
           ) : null;
+          const canOpenEntryPanel = Boolean(entry.bot && entry.bot.sessionId && entry.partnerRoute && !rightSidebarHost?.isDetached?.());
           return (
             <NestedTaskRow
               key={`icon-task:${entry.partnerKey}:${task.deviceLinkDeviceId ?? ''}:${task.id}`}
@@ -637,9 +742,11 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
               rowTestId="bot-icons-task-row"
               buttonPaddingClass="px-2.5"
               leading={leading}
+              defaultOpenTarget={defaultOpenTarget}
+              canOpenPanel={canOpenEntryPanel}
               onOpenPanel={() => openEntryInPanel(entry)}
               onOpenMain={(newWindow) => void openTaskInMain(item, newWindow)}
-              onContextMenu={(event) => setContextMenu(nestedTaskContextMenuFromEvent(event, item))}
+              onContextMenu={(event) => setContextMenu(nestedTaskContextMenuFromEvent(event, item, canOpenEntryPanel, () => openEntryInPanel(entry)))}
               onCompleteTask={onCompleteTask}
             />
           );
@@ -659,9 +766,11 @@ export const BotIconStripActiveTasks = memo(function BotIconStripActiveTasks({
             </span>
           </button>
         ) : null}
+        </div>
       </SectionCollapse>
       <NestedTaskContextMenu
         state={contextMenu}
+        defaultOpenTarget={defaultOpenTarget}
         onClose={closeMenu}
         onTaskAction={onTaskAction}
         onOpenInMain={(item) => void openTaskInMain(item, false)}

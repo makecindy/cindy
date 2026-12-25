@@ -64,10 +64,13 @@ import {
   resolveWorktreeGitDirFast,
   type GitOperationStateKind,
 } from './conflictSnapshot';
-import { OperationBudget, SnapshotOperationDeadlineError, operationWait } from '../utils/operationBudget';
+import {
+  OperationBudget, SnapshotOperationDeadlineError, assertGitDirectoryReady, operationWait, quarantineGitDirectory,
+} from '../utils/operationBudget';
 import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
-import { listRecycleRecords } from './recycleJournal';
+import { listRecycleRecords, readRecycleRecord, writeRecycleRecord } from './recycleJournal';
+import { isPendingReservationRecycle } from './recycleRecordCore';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { withWorktreeRestoreMutation } from './restoreLock';
 import { worktreeManagerPorts } from './WorktreeManagerPorts.js';
@@ -78,6 +81,7 @@ import {
   recordBackgroundCheckoutFailure,
 } from './backgroundCheckoutFailure';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
+import { canRetryLongPathCheckout, restoreMissingLongPaths } from './longPathCheckout';
 import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
@@ -113,6 +117,7 @@ function classifyAny(err: unknown, classifyCheckoutHook = false): ClassifyInput 
       stderr: err.stderr,
       exitCode: err.exitCode,
       cause: err.cause ?? err,
+      ...(err.timedOut ? { timedOut: true } : {}),
     };
   }
   if (err instanceof Error) {
@@ -463,15 +468,15 @@ export async function revParseCommit(repoDir: string, ref: string): Promise<stri
   }
 }
 
-async function verifyWorktreeSource(baseRepo: string, ref: string, signal?: AbortSignal): Promise<boolean> {
+async function verifyWorktreeSource(baseRepo: string, ref: string, signal?: AbortSignal) {
   try {
-    await gitExec(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], baseRepo, { signal });
+    const { stdout } = await gitExec(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], baseRepo, { signal });
     throwIfCreateAborted(signal);
-    return true;
+    return { ref, commit: stdout.trim() };
   } catch (error) {
     throwIfCreateAborted(signal);
     if (error instanceof GitExecError && error.exitCode === 1 && !error.timedOut && !error.aborted
-      && !error.cleanupUnconfirmed && !error.stderr.trim() && !error.stdout.trim()) return false;
+      && !error.cleanupUnconfirmed && !error.stderr.trim() && !error.stdout.trim()) return null;
     throw error;
   }
 }
@@ -618,12 +623,76 @@ async function hasInheritedSparseCheckout(
   return true;
 }
 
-const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 const CHECKOUT_TIMEOUT_MS = 120_000;
+const BACKGROUND_FULL_CHECKOUT_TIMEOUT_MS = 300_000;
 
-function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts, skipHook = false) {
+function parseCheckoutProgressLine(rawLine: string): MultiboxProgressUpdate | null {
+  const match = /^(?:Updating files|Checking out files):\s*(\d{1,3})%\s*\((\d+)\/(\d+)\)(?:,\s*([\d.]+\s*(?:bytes|[KMGT]i?B|B)(?:\s*\|\s*[\d.]+\s*(?:bytes|[KMGT]i?B|B)\/s)?))?/.exec(rawLine.trim());
+  if (!match) return null;
+  const rawPercent = Number(match[1]);
+  const filesDone = Number(match[2]);
+  const filesTotal = Number(match[3]);
+  if (!Number.isFinite(rawPercent) || rawPercent < 0 || rawPercent > 100
+    || !Number.isFinite(filesDone) || !Number.isFinite(filesTotal) || filesTotal <= 0) return null;
+  const bytesText = match[4]?.replace(/\s+/g, ' ').trim().slice(0, 48);
+  return {
+    phase: 'checkout',
+    percent: Math.round(rawPercent),
+    filesDone,
+    filesTotal,
+    ...(bytesText ? { bytesText } : {}),
+  };
+}
+
+function checkoutProgressGitOptions(
+  onProgress: ((progress: MultiboxProgressUpdate) => void) | undefined,
+): Pick<GitExecOpts, 'onStderrLine'> {
+  if (!onProgress) return {};
+  return {
+    onStderrLine: (line: string) => {
+      const update = parseCheckoutProgressLine(line);
+      if (update) onProgress(update);
+    },
+  };
+}
+
+async function hasPromisorRemote(baseRepo: string, signal?: AbortSignal): Promise<boolean> {
+  const options = { signal, timeoutMs: CHECKOUT_TIMEOUT_MS, repairSafeDirectory: false };
+  try {
+    const { stdout } = await gitExec(
+      ['config', '--name-only', '--get-regexp', '^(extensions[.]partialclone|remote[.].*[.]promisor)$'],
+      baseRepo,
+      options,
+    );
+    return Boolean(stdout.trim());
+  } catch (error) {
+    if (error instanceof GitExecError && error.exitCode === 1 && !error.aborted && !error.timedOut
+      && !error.cleanupUnconfirmed && !error.stderr.trim()) return false;
+    throw error;
+  }
+}
+
+async function needsBatchCheckout(worktreePath: string, deadlineAtMs: number, signal?: AbortSignal): Promise<boolean> {
+  const options = {
+    signal,
+    deadlineAtMs,
+    repairSafeDirectory: false,
+    extraEnv: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+  };
+  try {
+    const missing = await gitExec(['rev-list', '--objects', '--quiet', '--no-walk', '--missing=print', 'HEAD'], worktreePath, options);
+    if (!missing.stdout.trim()) return false;
+  } catch (error) {
+    if (!(error instanceof GitExecError) || error.cause?.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'
+      || error.cleanupUnconfirmed || error.aborted || error.timedOut) throw error;
+  }
+  const { stdout } = await gitExec(['--list-cmds=builtins'], worktreePath, options);
+  return stdout.split(/\r?\n/).includes('hook');
+}
+
+function checkoutPaths(worktreePath: string, paths: readonly string[], options: GitExecOpts) {
   const checkout = ['checkout', '--no-recurse-submodules', 'HEAD', '--', ...paths];
-  return gitExec(skipHook ? ['-c', 'core.hooksPath=.git', ...checkout] : checkout, worktreePath, {
+  return gitExec(checkout, worktreePath, {
     ...options,
     enableLongPaths: true,
   });
@@ -632,29 +701,28 @@ function checkoutPaths(worktreePath: string, paths: readonly string[], options: 
 async function checkoutRemainingPaths(
   worktreePath: string,
   options: GitExecOpts,
-  stage?: { checkedOut: readonly string[] | null; selectiveCheckoutError?: unknown },
   runHookSeparately = false,
+  precheckedPaths: readonly string[] = [],
 ): Promise<void> {
-  const excludes = stage ? BACKGROUND_CHECKOUT_EXCLUDES : [];
-  const paths = ['.', ...excludes.map(name => `:(exclude)${name}`)];
-  const splitHook = runHookSeparately
+  const splitHook = (runHookSeparately || precheckedPaths.length > 0)
     && (await gitExec(['--list-cmds=builtins'], worktreePath, options)).stdout.split(/\r?\n/).includes('hook');
-  try {
-    await checkoutPaths(worktreePath, paths, options, splitHook);
-  } catch (error) {
-    if (!(error instanceof GitExecError) || error.exitCode !== 1 || error.aborted || error.timedOut
-      || error.cleanupUnconfirmed) throw error;
-    const unmatched = paths.map(name => `error: pathspec '${name}' did not match any file(s) known to git`);
-    const errors = error.stderr.trimEnd().split(/\r?\n/);
-    if (!errors.includes(unmatched[0]!) || errors.some(line => !unmatched.includes(line))) throw error;
-    if (stage?.checkedOut === null) throw stage.selectiveCheckoutError ?? error;
-    throwIfCreateAborted(options.signal);
-    const { stdout } = await gitExec(['ls-tree', '-z', '--name-only', 'HEAD'], worktreePath, options);
-    throwIfCreateAborted(options.signal);
-    const checkedOut = excludes.filter(name => stage?.checkedOut?.includes(name));
-    if (stdout !== checkedOut.map(name => name + '\0').join('')) throw error;
-    if (stdout.length === 0) await gitExec(['update-index', '--force-write-index'], worktreePath, options);
-    return;
+  if (precheckedPaths.length > 0) {
+    if (!splitHook) {
+      const { stdout } = await gitExec(['ls-tree', '-z', '--name-only', 'HEAD'], worktreePath, options);
+      if (stdout.split('\0').every(name => !name || precheckedPaths.includes(name))) return;
+      await checkoutPaths(worktreePath, ['.', ...precheckedPaths.map(name => `:(exclude)${name}`)], options);
+      return;
+    }
+    await gitExec(['read-tree', '-m', '-u', '-v', '--no-recurse-submodules', 'HEAD'], worktreePath, {
+      ...options,
+      enableLongPaths: true,
+    });
+  } else {
+    const checkout = ['checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'];
+    await gitExec(splitHook ? ['-c', 'core.hooksPath=.git', ...checkout] : checkout, worktreePath, {
+      ...options,
+      enableLongPaths: true,
+    });
   }
   if (splitHook) {
     const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, options);
@@ -669,12 +737,12 @@ async function stageCheckout(
   signal: AbortSignal,
   requireSelectiveCheckout: () => boolean,
   onQueueWaitStart: () => void,
+  onProgress?: (progress: MultiboxProgressUpdate) => void,
 ): Promise<{ fullCheckoutPromise: Promise<void> }> {
   const t0 = Date.now();
   throwIfCreateAborted(signal);
 
   let existingPaths: string[] = [];
-  let checkedOut: string[] | null = null;
   let selectiveCheckoutError: unknown;
   try {
     const { stdout } = await gitExec(
@@ -686,7 +754,6 @@ async function stageCheckout(
       .split(/\r?\n/)
       .map((s) => s.trim())
       .filter(Boolean);
-    if (existingPaths.length === 0) checkedOut = [];
   } catch (err) {
     throwIfCreateAborted(signal);
     if (requireSelectiveCheckout()) throw err;
@@ -701,12 +768,11 @@ async function stageCheckout(
     try {
       await withCheckoutQueue(() => checkoutPaths(worktreePath, existingPaths, {
         disableAutoMaintenance: true,
-        timeoutMs: CHECKOUT_TIMEOUT_MS,
+        idleTimeoutMs: CHECKOUT_TIMEOUT_MS,
         extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
         onSpawn: onCheckoutChildSpawn,
         ...(signal ? { signal } : {}),
       }), signal, onQueueWaitStart);
-      checkedOut = existingPaths;
       log.info(
         `[stageCheckout] selective checkout done in ${Date.now() - t0}ms (${existingPaths.length} paths)`,
       );
@@ -724,17 +790,21 @@ async function stageCheckout(
 
   throwIfCreateAborted(signal);
   const bgT0 = Date.now();
-  const fullCheckoutPromise = withCheckoutQueue(() => checkoutRemainingPaths(
-    worktreePath,
-    {
-      disableAutoMaintenance: true,
-      timeoutMs: CHECKOUT_TIMEOUT_MS,
-      extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
-      onSpawn: onCheckoutChildSpawn,
-      ...(signal ? { signal } : {}),
-    },
-    { checkedOut, selectiveCheckoutError },
-  ), signal, onQueueWaitStart)
+  const fullCheckoutPromise = withCheckoutQueue(() => selectiveCheckoutError
+    ? Promise.reject(selectiveCheckoutError)
+    : checkoutRemainingPaths(
+      worktreePath,
+      {
+        disableAutoMaintenance: true,
+        idleTimeoutMs: BACKGROUND_FULL_CHECKOUT_TIMEOUT_MS,
+        extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
+        onSpawn: onCheckoutChildSpawn,
+        ...(signal ? { signal } : {}),
+        ...checkoutProgressGitOptions(onProgress),
+      },
+      false,
+      existingPaths,
+    ), signal, onQueueWaitStart)
     .then(() => {
       log.info(
         `[stageCheckout] background full checkout done for ${worktreePath} in ${Date.now() - bgT0}ms`,
@@ -827,6 +897,7 @@ async function rollbackPartialCreate(snap: CreatedSnapshot, assertWriteAllowed?:
         if (hasKeepSentinel(wp) || hasLiveSessionReference({ path: wp }, await readLiveKeys())) return false;
         const rollbackBranch = snap.pendingReceipt?.branch ?? snap.createdBranch;
         if (rollbackBranch && !(await readRecoverableCreatedBranchTip(rollbackBranch)).safe) return false;
+        if (rollbackBranch?.sourceRef && await readAttachedWorktreeBranch(wp) !== rollbackBranch.branch) return false;
         if (multibox && snap.checkoutIncomplete) {
           const dirExists = await pathExists(wp);
           const registered = await isRegisteredWorktreePath(baseRepo, wp);
@@ -935,6 +1006,23 @@ async function readRecoverableCreatedBranchTip(
   return { safe: tip === origin.sourceCommit, tip };
 }
 
+async function deleteUnclaimedBranch(baseRepo: string, branch: string, expectedTip: string): Promise<boolean> {
+  const ref = `refs/heads/${branch}`;
+  const { stdout } = await gitExec([
+    'for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref,
+  ], baseRepo);
+  if (stdout.trimEnd() !== `${ref}\0${expectedTip}\0\0`) return false;
+  await gitExec(['update-ref', '-d', ref, expectedTip, '--no-deref'], baseRepo);
+  return true;
+}
+
+async function withdrawUnclaimedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
+  if (!tip || origin.preexisted) return true;
+  if (!safe || !(await deleteUnclaimedBranch(origin.baseRepo, origin.branch, tip))) return false;
+  return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
+}
+
 async function assertActivationBranchRecoverable(current: WorktreeMeta): Promise<void> {
   const { safe, tip } = await readRecoverableCreatedBranchTip(activationBranchOrigin(current));
   if (!tip) return;
@@ -972,13 +1060,21 @@ interface CreatedBranchOrigin {
   branch: string;
   preexisted: boolean;
   sourceCommit: string | null;
+  sourceRef?: string;
 }
 
 async function withdrawCreatedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  if (!origin.sourceRef) return withdrawUnclaimedBranch(origin);
   const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
   if (!tip || origin.preexisted) return true;
   if (!safe) return false;
-  await gitExec(['update-ref', '-d', `refs/heads/${origin.branch}`, tip], origin.baseRepo);
+  const ref = `refs/heads/${origin.branch}`;
+  if (origin.sourceRef) {
+    if ((await verifyWorktreeSource(origin.baseRepo, origin.sourceRef))?.commit !== tip) return false;
+    const { stdout } = await gitExec(['for-each-ref', '--format=%(refname) %(objectname) %(symref) %(worktreepath)', ref], origin.baseRepo);
+    if (stdout.trimEnd() !== `${ref} ${tip}`) return false;
+  }
+  await gitExec(['update-ref', '-d', ref, tip, '--no-deref'], origin.baseRepo);
   return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
 }
 
@@ -1312,6 +1408,60 @@ export async function awaitBackgroundCheckout(sessionId: string): Promise<void> 
   await activeBackgroundCheckouts.get(sessionId)?.done;
 }
 
+async function retryLongPathCheckout(
+  meta: WorktreeMeta,
+  signal: AbortSignal | undefined,
+  options: { assertWriteAllowed?: () => void },
+): Promise<boolean> {
+  const owner = store.captureOwnerStamp();
+  if (meta.ownerStamp && meta.ownerStamp.dataOwnerId !== owner.dataOwnerId) return false;
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    options.assertWriteAllowed?.();
+    const current = store.captureOwnerStamp();
+    if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+      throw new Error('Worktree owner changed before background checkout retry');
+    }
+  };
+  return withWorktreeResourceLock(meta.path, async () => {
+    const latest = readAfterWait(meta.sessionId, options);
+    if (!latest || latest.generation !== meta.generation || latest.path !== meta.path || latest.branch !== meta.branch
+      || latest.baseRepo !== meta.baseRepo || latest.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId) return false;
+    if (!latest.backgroundCheckoutPending) return true;
+    const generation = latest.generation;
+    if (!generation || !canRetryLongPathCheckout(latest, getBackgroundCheckoutFailure(meta.sessionId))) return false;
+    assertGitDirectoryReady(meta.path);
+    const lease = await acquireWorktreeRuntimeLease('checkout:' + meta.sessionId, meta.path, assertCurrent);
+    if (!lease) return false;
+    let release = true;
+    try {
+      const publish = (next: WorktreeMeta) => store.set(meta.sessionId, next, assertCurrent, {
+        owner, expectedGeneration: generation, syncDb: false, assertWriteAllowed: assertCurrent,
+      });
+      const restored = await withCheckoutQueue(() => restoreMissingLongPaths(latest, {
+        signal, assertBeforeSpawn: assertCurrent, onSpawn: pid => recordWorktreeRuntimeLeaseChild(lease, pid),
+      }, head => publish({ ...latest, longPathRecovery: { generation, head } })), signal);
+      if (!restored) return false;
+      assertCurrent();
+      const next = { ...latest };
+      delete next.backgroundCheckoutPending;
+      delete next.longPathRecovery;
+      await publish(next);
+      clearBackgroundCheckoutFailure(meta.sessionId);
+      return true;
+    } catch (error) {
+      if (error instanceof GitExecError && error.cleanupUnconfirmed) {
+        release = false;
+        quarantineGitDirectory(meta.path);
+        recordBackgroundCheckoutFailure(meta.sessionId, error);
+      }
+      throw error;
+    } finally {
+      if (release) await releaseWorktreeRuntimeLease(lease);
+    }
+  }, signal, assertCurrent);
+}
+
 export async function ensureBackgroundCheckoutReady(
   sessionId: string,
   signal?: AbortSignal,
@@ -1321,8 +1471,11 @@ export async function ensureBackgroundCheckoutReady(
   const active = activeBackgroundCheckouts.get(sessionId);
   if (!active) {
     const priorFailure = getBackgroundCheckoutFailure(sessionId);
+    const meta = readAfterWait(sessionId, readOptions);
+    if (meta?.backgroundCheckoutPending && meta.sessionId === sessionId && canRetryLongPathCheckout(meta, priorFailure)
+      && await retryLongPathCheckout(meta, signal, readOptions)) return;
     if (priorFailure) throw priorFailure;
-    if (readAfterWait(sessionId, readOptions)?.backgroundCheckoutPending) {
+    if (meta?.backgroundCheckoutPending) {
       throw new Error(
         `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
       );
@@ -1610,14 +1763,15 @@ async function createWorktreeInner(
       }
     }
 
-    const checkoutSource = await timed('verify source', async () => {
+    const verifiedSource = await timed('verify source', async () => {
       if (!sourceBranch.startsWith('refs/') && sourceBranch !== 'HEAD' && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(sourceBranch)) {
         const localRef = `refs/heads/${sourceBranch}`;
-        if (await verifyWorktreeSource(baseRepo, localRef, signal)) return localRef;
+        const local = await verifyWorktreeSource(baseRepo, localRef, signal);
+        if (local) return local;
       }
-      return await verifyWorktreeSource(baseRepo, sourceBranch, signal) ? sourceBranch : null;
+      return verifyWorktreeSource(baseRepo, sourceBranch, signal);
     });
-    if (!checkoutSource) {
+    if (!verifiedSource) {
       return {
         ok: false,
         error: {
@@ -1628,11 +1782,17 @@ async function createWorktreeInner(
       };
     }
 
+    const checkoutSource = verifiedSource.ref;
     if (options?.refreshDefaultSource) {
       await refreshSelectedDefaultSource(baseRepo, sourceBranch);
     }
 
-    const taken = await timed('collect taken names', () => getTakenNames(baseRepo));
+    const [taken, partialClone] = await Promise.all([
+      timed('collect taken names', () => getTakenNames(baseRepo)),
+      options?.awaitFullCheckout && !resolvedSparseProfile && !deferCheckout
+        ? hasPromisorRemote(baseRepo, signal)
+        : false,
+    ]);
     const requestedName = shouldGenerateName ? generateUniqueName(taken) : req.name;
     const nameError = validateWorktreeName(requestedName);
     if (nameError) {
@@ -1781,11 +1941,18 @@ async function createWorktreeInner(
           ? {
               baseRepo,
               branch,
-              preexisted: (await readLocalBranchTip(baseRepo, branch).catch(() => null)) !== null,
+              preexisted: (await readLocalBranchTip(baseRepo, branch)) !== null,
               sourceCommit: await revParseCommit(baseRepo, checkoutSource),
             }
           : undefined);
       const createGitOpts = signal ? { signal } : undefined;
+      const onWorktreeProgress = options?.onProgress;
+      const reportCheckoutProgress = onWorktreeProgress
+        ? (progress: MultiboxProgressUpdate) => {
+            assertWriteAllowed?.();
+            onWorktreeProgress(progress);
+          }
+        : undefined;
       let multiboxEnv: Record<string, string> | undefined;
       let multiboxWarnings: string[] | undefined;
       if (useMultibox) {
@@ -1834,6 +2001,9 @@ async function createWorktreeInner(
           return { ok: false, error: classifyError(classifyAny(err)) };
         }
       } else {
+        const sourceCommit = !branchOrigin && options?.refreshDefaultSource && checkoutSource.startsWith('refs/remotes/origin/')
+          ? await revParseCommit(baseRepo, checkoutSource)
+          : verifiedSource.commit;
         const addArgs = buildWorktreeAddArgs(branch, worktreePath, checkoutSource);
         try {
           await timed('git worktree add', () => gitExec(addArgs, baseRepo, createGitOpts));
@@ -1850,6 +2020,9 @@ async function createWorktreeInner(
             recordIncompleteWorktreeCreate(snap, pathPreexisted, worktreePath, baseRepo, false, branchOrigin);
             return { ok: false, error: classifyError(classifyAny(err)) };
           }
+        }
+        if (!branchOrigin && sourceCommit) {
+          snap.createdBranch = { baseRepo, branch, preexisted: false, sourceCommit, sourceRef: checkoutSource };
         }
       }
       snap.worktreeAdded = { path: worktreePath, baseRepo, multibox: useMultibox };
@@ -1871,17 +2044,20 @@ async function createWorktreeInner(
         releaseRepoQueue();
         let requireCompleteCheckout = true;
         try {
-          const sparse = resolvedSparseProfile
-            ? true
-            : await hasInheritedSparseCheckout(baseRepo, worktreePath, signal);
+          const partialDeadline = performance.now() + CHECKOUT_TIMEOUT_MS;
+          const [sparse, batchPartialCheckout] = await Promise.all([
+            resolvedSparseProfile ? true : hasInheritedSparseCheckout(baseRepo, worktreePath, signal),
+            partialClone && needsBatchCheckout(worktreePath, partialDeadline, signal),
+          ]);
           requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
           if (requireCompleteCheckout) {
             const gitOptions: GitExecOpts = {
               disableAutoMaintenance: true,
-              timeoutMs: CHECKOUT_TIMEOUT_MS,
+              idleTimeoutMs: CHECKOUT_TIMEOUT_MS,
               extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
               signal,
               onSpawn: (pid) => recordWorktreeRuntimeLeaseChild(checkoutLease, pid),
+              ...checkoutProgressGitOptions(reportCheckoutProgress),
             };
             await timed(resolvedSparseProfile ? 'sparse checkout' : 'full checkout', () => withCheckoutQueue(async () => {
               if (resolvedSparseProfile) {
@@ -1891,17 +2067,17 @@ async function createWorktreeInner(
                   gitOptions,
                   () => { snap.checkoutIncomplete = false; },
                 );
-              } else if (sparse) {
+              } else if (sparse || batchPartialCheckout) {
                 const { stdout } = await gitExec(['rev-parse', '--verify', 'HEAD'], worktreePath, gitOptions);
                 const head = stdout.trim();
-                await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', head], worktreePath, {
+                await gitExec(['read-tree', '-m', '-u', '--no-recurse-submodules', '-v', head], worktreePath, {
                   ...gitOptions,
                   enableLongPaths: true,
                 });
                 snap.checkoutIncomplete = false;
                 await gitExec(['hook', 'run', '--ignore-missing', 'post-checkout', '--', head, head, '0'], worktreePath, gitOptions);
               } else {
-                await checkoutRemainingPaths(worktreePath, gitOptions, undefined, Boolean(onRollbackConfirmed));
+                await checkoutRemainingPaths(worktreePath, gitOptions, Boolean(onRollbackConfirmed));
                 snap.checkoutIncomplete = false;
               }
             }, signal));
@@ -1919,6 +2095,7 @@ async function createWorktreeInner(
               bgAbortController!.signal,
               () => requireCompleteCheckout || Boolean(options?.strictSelectiveCheckout),
               () => { requireCompleteCheckout = true; },
+              reportCheckoutProgress,
             ));
             bgPromise = stageRes.fullCheckoutPromise
               .then(async () => {
@@ -2457,6 +2634,8 @@ async function removeWorktreeForSessionInner(
   }
   if (meta.pendingCommit) {
     if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return 'claimed';
+    const record = options.preserveDirty ? null : await readRecycleRecord(meta.path);
+    const pending = isPendingReservationRecycle(record, meta) ? record : null;
     const hasValidReservation = (await pathExists(meta.path)) && (await isValidReservation(meta));
     if (hasValidReservation) {
       await releaseCheckout(meta, () => assertWrite?.());
@@ -2477,7 +2656,15 @@ async function removeWorktreeForSessionInner(
     ) {
       await withdrawCreatedBranch(activationBranchOrigin(meta)).catch(() => undefined);
     }
-    await forgetReservationRef(meta, () => assertWrite?.()).catch(() => undefined);
+    if (pending && !(await isWorktreeDirectoryAbsentOnDisk(meta.path))) {
+      throw new Error('The reserved project directory changed');
+    }
+    await forgetReservationRef(meta, () => assertWrite?.()).catch(error => {
+      if (pending) throw error;
+    });
+    if (pending) {
+      await writeRecycleRecord({ ...pending, phase: 'removed', reason: undefined }, undefined, assertWrite);
+    }
     await store.del(sessionId, meta, undefined, assertWrite);
     return null;
   }
@@ -2901,11 +3088,7 @@ export async function discardPrecreatedWorktree(
   let branchDeleted = false;
   if (branchTipToDelete) {
     try {
-      await gitExec(
-        ['update-ref', '-d', `refs/heads/${meta.branch}`, branchTipToDelete],
-        meta.baseRepo,
-      );
-      branchDeleted = true;
+      branchDeleted = await deleteUnclaimedBranch(meta.baseRepo, meta.branch, branchTipToDelete);
     } catch (err) {
       log.warn(
         `[worktree] discarded pre-created directory but preserved branch ${meta.branch}:`,

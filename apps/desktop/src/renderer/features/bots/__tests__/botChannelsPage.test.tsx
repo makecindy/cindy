@@ -5,10 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { __resetInstalledGhostsStoreForTest } from '@/cindy-brain/useInstalledGhosts';
 
 import type {
+  BotImAdoptablePersonalBotsPayload,
   BotImConnectionListPayload,
   BotImConnectionView,
   BotImPluginConnectionView,
 } from '../../../../shared/botImConnection';
+import { BOT_SETTINGS_OPS, type BotSettingsOp } from '../../../../shared/botRemoteSettings';
+import { createIpcError } from '../../../../shared/ipc-errors';
 import type { BotProfile } from '../botStore';
 
 const mocks = vi.hoisted(() => ({
@@ -18,6 +21,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.toastError, success: vi.fn() } }));
+vi.mock('qrcode', () => ({ toDataURL: vi.fn(async () => 'data:image/png;base64,qr') }));
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate, useInRouterContext: () => true }));
 vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
@@ -37,6 +41,7 @@ import { BotImConnectionDialog } from '../BotImConnectionDialog';
 import type { BotImConnectionApi } from '../botImConnectionClient';
 import { BotSettingsTargetContext, type BotSettingsTarget } from '../botSettingsTarget';
 import { localBotSettingsTarget } from '../localBotSettingsTarget';
+import { createRemoteBotSettingsTarget } from '../remoteBotSettingsTarget';
 
 function profile(id: string, name: string): BotProfile {
   return {
@@ -70,6 +75,12 @@ function connection(overrides: Partial<BotImConnectionView> = {}): BotImConnecti
 }
 
 function installApi(payload: BotImConnectionListPayload) {
+  const feishuListeners = new Set<
+    (status: { status: string; runId?: number; error?: string }) => void
+  >();
+  const wecomListeners = new Set<
+    (status: { status: string; runId?: number; error?: string }) => void
+  >();
   const api = {
     list: vi.fn(async () => payload),
     add: vi.fn(async () => ({
@@ -77,11 +88,45 @@ function installApi(payload: BotImConnectionListPayload) {
       connection: connection({ id: 'ffffffffffff', botContextId: '222' }),
     })),
     remove: vi.fn(async () => ({ connections: [], archivedSessionIds: ['lane-1'] })),
-    listAdoptable: vi.fn(async () => ({ bots: [] })),
+    listAdoptable: vi.fn(async (): Promise<BotImAdoptablePersonalBotsPayload> => ({ bots: [] })),
     adopt: vi.fn(),
+    feishuRegistrationBegin: vi.fn(async () => ({
+      ok: true,
+      userCode: 'CODE-123',
+      verificationUrl: 'https://example.test/authorize',
+      expiresIn: 60,
+      runId: 7,
+    })),
+    feishuRegistrationCancel: vi.fn(async () => ({ ok: true })),
+    onFeishuRegistrationStatus: vi.fn(
+      (listener: (status: { status: string; runId?: number; error?: string }) => void) => {
+        feishuListeners.add(listener);
+        return () => feishuListeners.delete(listener);
+      },
+    ),
+    wecomRegistrationBegin: vi.fn(async () => ({
+      ok: true,
+      verificationUrl: 'https://example.test/wecom',
+      qrPageUrl: 'https://example.test/wecom-qr',
+      expiresIn: 60,
+      runId: 9,
+    })),
+    wecomRegistrationCancel: vi.fn(async () => ({ ok: true })),
+    onWecomRegistrationStatus: vi.fn(
+      (listener: (status: { status: string; runId?: number; error?: string }) => void) => {
+        wecomListeners.add(listener);
+        return () => wecomListeners.delete(listener);
+      },
+    ),
     onChanged: vi.fn(() => () => undefined),
     ...groupsApi,
     ...lanesApi,
+    emitFeishuRegistration(status: { status: string; runId?: number; error?: string }) {
+      for (const listener of feishuListeners) listener(status);
+    },
+    emitWecomRegistration(status: { status: string; runId?: number; error?: string }) {
+      for (const listener of wecomListeners) listener(status);
+    },
   };
   Object.assign(window, { electronAPI: { botImConnection: api } });
   return api as unknown as BotImConnectionApi & typeof api;
@@ -650,7 +695,10 @@ describe('BotChannelsPage', () => {
     fireEvent.click(await screen.findByRole('button', { name: /bots\.channels\.removeAria/ }));
     await waitFor(() => expect(api.remove).toHaveBeenCalledWith({ id: 'a1b2c3d4e5f6' }));
     expect(mocks.confirm).toHaveBeenCalledWith(
-      expect.objectContaining({ description: 'bots.channels.removeConfirm.description:{"name":"Mia"}' }),
+      expect.objectContaining({
+        layer: 'modal-nested',
+        description: 'bots.channels.removeConfirm.description:{"name":"Mia"}',
+      }),
     );
     expect(onApplied).toHaveBeenCalledWith({ connections: [], archivedSessionIds: ['lane-1'] });
   });
@@ -694,6 +742,27 @@ describe('BotChannelsPage for a teammate on another computer', () => {
     adopt: vi.fn(),
     onChanged: vi.fn(() => () => undefined),
     ...extra,
+  });
+
+  it('keeps the remote connection on cancel and presents a failed removal above its settings', async () => {
+    const api = remoteApi();
+    const own = renderRemote(api);
+    await openConnectionDetail('telegram');
+    const remove = await screen.findByRole('button', { name: /bots\.channels\.removeAria/ });
+    mocks.confirm.mockResolvedValueOnce(false);
+    fireEvent.click(remove);
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    expect(api.remove).not.toHaveBeenCalled();
+    api.remove.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(remove);
+    await waitFor(() => expect(mocks.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'bots.channels.removeConfirm.failed',
+      layer: 'modal-nested',
+      showCancel: false,
+    })));
+    expect(api.remove).toHaveBeenCalledTimes(1);
+    expect(own.remove).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.getByRole('button', { name: /bots\.channels\.removeAria/ }).hasAttribute('disabled')).toBe(false));
   });
 
   it('lists and removes connections through the other computer, never this window', async () => {
@@ -796,6 +865,81 @@ describe('BotChannelsPage for a teammate on another computer', () => {
   });
 });
 
+describe('BotChannelsPage when the other computer cannot be read', () => {
+  const X = 'settings.tina.prefs.providerX';
+  const failed = 'bots.remoteSettings.loadFailed';
+  const withoutShared = BOT_SETTINGS_OPS.filter((op) => !/^channels\.(x|wechat)\./.test(op));
+  const connected: Record<string, unknown> = {
+    'channels.im.list': { connections: [connection()] },
+    'channels.x.get': { available: true, visible: true, enabled: true, connected: true, companionBotId: null },
+    'channels.wechat.get': {
+      state: { phase: 'connected', bound: true, queuedTasks: 0 },
+      channelSettings: { companionBotId: null },
+    },
+  };
+  function renderTarget(ops: readonly BotSettingsOp[] = BOT_SETTINGS_OPS) {
+    const link = { values: null as Record<string, unknown> | null };
+    const invoke = async (_device: string, _channel: string, [request]: [{ input: { op: string } }]) => {
+      if (!link.values) throw createIpcError('DEVICE_LINK_NOT_CONNECTED', 'offline');
+      return { result: { ok: true, value: link.values[request.input.op] ?? null }, effects: [] };
+    };
+    Object.assign(window, { electronAPI: {
+      deviceLink: { invoke },
+      maker: { imDefaultSettingsGet: async () => ({ agentKind: 'codex', agents: {} }) },
+    } });
+    const { target } = createRemoteBotSettingsTarget({
+      deviceId: 'mac', deviceName: 'Studio', botId: 'bot-1', ops: new Set(ops), online: () => true,
+    });
+    return { link, show: () => render(
+      <BotSettingsTargetContext.Provider value={target}><BotChannelsPage bot={mia} /></BotSettingsTargetContext.Provider>,
+    ) };
+  }
+
+  it('shows one failure instead of a disconnected state, and one retry restores every platform', async () => {
+    const { link, show } = renderTarget();
+    show();
+    expect(await screen.findByText(failed)).toBeTruthy();
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.queryByText('settings.wechatBot.status.disconnected')).toBeNull();
+
+    link.values = connected;
+    fireEvent.click(screen.getByRole('button', { name: 'bots.retry' }));
+    expect(await screen.findByText('bots.channels.platform.telegram')).toBeTruthy();
+    expect(await screen.findByLabelText(X)).toBeTruthy();
+    expect(await screen.findByText('settings.wechatBot.status.connected')).toBeTruthy();
+    expect(screen.queryByText(failed)).toBeNull();
+  });
+
+  it('does not say nothing is connected when a computer without X or WeChat cannot be read', async () => {
+    renderTarget(withoutShared).show();
+    expect(await screen.findByText(failed)).toBeTruthy();
+    expect(screen.queryByText('bots.channels.emptyTitle')).toBeNull();
+  });
+
+  it('still shows the real empty and disconnected states after a successful read', async () => {
+    const empty = {
+      'channels.im.list': { connections: [] },
+      'channels.x.get': { available: false, visible: false, enabled: false, connected: false, companionBotId: null },
+      'channels.wechat.get': {
+        state: { phase: 'disconnected', bound: false, queuedTasks: 0 },
+        channelSettings: { companionBotId: null },
+      },
+    };
+    const older = renderTarget(withoutShared);
+    older.link.values = empty;
+    older.show();
+    expect(await screen.findByText('bots.channels.emptyTitle')).toBeTruthy();
+    expect(screen.queryByText(failed)).toBeNull();
+    cleanup();
+
+    const current = renderTarget();
+    current.link.values = empty;
+    current.show();
+    expect(await screen.findByText('settings.wechatBot.status.disconnected')).toBeTruthy();
+    expect(screen.queryByText(failed)).toBeNull();
+  });
+});
+
 describe('BotChannelsPage unified Settings handover and legacy preload compatibility', () => {
   it('lists handed-over WeChat and X with live status and account, linking directly to Settings without leaking project tables', async () => {
     installApi({ connections: [] });
@@ -864,6 +1008,32 @@ describe('BotChannelsPage unified Settings handover and legacy preload compatibi
       expect(screen.queryByRole('button', { name: /settings\.imBot\.apps\.wechat/ })).toBeNull();
       expect(screen.getByRole('button', { name: /settings\.imBot\.apps\.x/ })).toBeTruthy();
     });
+  });
+
+  it('lists the handed-over official WeCom (organization) bot under WeCom with the linked member', async () => {
+    installApi({ connections: [] });
+    Object.assign(window.electronAPI, {
+      hookControl: {
+        get: vi.fn(async () => ({
+          hook: {
+            enabled: false,
+            wecom: {
+              enabled: true,
+              status: 'connected',
+              companionBotId: 'bot-1',
+              binding: { state: 'confirmed', principalName: null, principalId: 'member-1' },
+            },
+          },
+        })),
+        onStatusChanged: vi.fn(() => () => undefined),
+      },
+    });
+    render(<BotChannelsPage bot={mia} />);
+    const wecomRow = await screen.findByRole('button', { name: /settings\.imBot\.apps\.wecom/ });
+    expect(within(wecomRow).getByText('member-1')).toBeTruthy();
+    expect(within(wecomRow).getByText('bots.channels.status.connected')).toBeTruthy();
+    fireEvent.click(wecomRow);
+    expect(mocks.navigate).toHaveBeenLastCalledWith('/settings?tab=im-bot&imApp=wecom');
   });
 
   it('shows a single Settings redirect card when empty or when older preload APIs are absent', async () => {
@@ -1001,6 +1171,7 @@ it('adds a local iMessage connection from BotChannelsPage and hides the create a
   const dialog = await screen.findByRole('dialog', {
     name: `bots.channels.add.title:${JSON.stringify({ name: mia.name })}`,
   });
+  fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.imessage' }));
   const submit = within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' });
   expect((submit as HTMLButtonElement).disabled).toBe(true);
 
@@ -1059,4 +1230,247 @@ it('adds a local iMessage connection from BotChannelsPage and hides the create a
   );
   expect(await screen.findByText('bots.channels.emptyTitle')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'bots.channels.add.button' })).toBeNull();
+});
+
+describe('BotChannelsPage multi-platform add dialog', () => {
+  it('defaults to creating a new dedicated Feishu/Lark bot via QR even when a personal Feishu bot exists, without overwriting other connections', async () => {
+    const otherBotFeishu = connection({
+      id: 'feishu-other-1',
+      botId: 'bot-2',
+      channel: 'feishu',
+      service: 'feishu',
+      botContextId: 'cli_other123456',
+      status: { kind: 'connected', appId: 'cli_other123456' },
+      identity: { username: null, ownerUserId: null },
+    });
+    const createdLark = connection({
+      id: 'feishu-mia-1',
+      botId: mia.id,
+      channel: 'feishu',
+      service: 'lark',
+      botContextId: 'cli_mia987654321',
+      status: { kind: 'connected', appId: 'cli_mia987654321' },
+      identity: { username: null, ownerUserId: null },
+    });
+    const api = installApi({ connections: [otherBotFeishu] });
+    api.listAdoptable.mockResolvedValue({
+      bots: [{ channel: 'feishu', identity: 'cli_personal1234', service: 'feishu' }],
+    });
+
+    render(<BotChannelsPage bot={mia} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.feishu' }));
+
+    const createOption = await within(dialog).findByRole('radio', {
+      name: 'bots.channels.add.source.manualFeishu',
+    });
+    const existingOption = within(dialog).getByRole('radio', {
+      name: /bots\.channels\.add\.source\.existing/,
+    });
+    expect(createOption.getAttribute('aria-checked')).toBe('true');
+    expect(existingOption.getAttribute('aria-checked')).toBe('false');
+    expect(within(dialog).queryByRole('button', { name: 'bots.channels.add.confirm' })).toBeNull();
+
+    const scroller = within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' }).closest('.overflow-y-auto');
+    expect(scroller?.className).toContain('-mx-1');
+    expect(scroller?.className).toContain('px-1');
+    expect(scroller?.className).toContain('overflow-x-hidden');
+
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'settings.feishuBot.services.lark' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' }));
+    await waitFor(() =>
+      expect(api.feishuRegistrationBegin).toHaveBeenCalledWith({ botId: mia.id, service: 'lark' }),
+    );
+    expect(await within(dialog).findByText('CODE-123')).toBeTruthy();
+
+    api.list.mockResolvedValue({ connections: [otherBotFeishu, createdLark] });
+    act(() => {
+      api.emitFeishuRegistration({ status: 'success', runId: 7 });
+    });
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('cli_mia9••••4321')).toBeTruthy();
+    expect(api.adopt).not.toHaveBeenCalled();
+  });
+
+  it('cancels an active Feishu QR registration when switching platforms or closing the dialog', async () => {
+    const api = installApi({ connections: [] });
+    render(<BotChannelsPage bot={mia} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.feishu' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' }));
+    await within(dialog).findByText('CODE-123');
+
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.telegram' }));
+    await waitFor(() => expect(api.feishuRegistrationCancel).toHaveBeenCalledWith(7));
+
+    api.feishuRegistrationBegin.mockResolvedValueOnce({
+      ok: true,
+      userCode: 'CODE-456',
+      verificationUrl: 'https://example.test/authorize-2',
+      expiresIn: 60,
+      runId: 8,
+    });
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.feishu' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.feishuBot.qr.begin' }));
+    await within(dialog).findByText('CODE-456');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'bots.cancel' }));
+    await waitFor(() => expect(api.feishuRegistrationCancel).toHaveBeenCalledWith(8));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('adopts an existing personal Feishu bot only when explicitly selected and handles missing personal bot errors', async () => {
+    const adopted = connection({
+      id: 'feishu-adopted',
+      botId: mia.id,
+      channel: 'feishu',
+      service: 'feishu',
+      botContextId: 'cli_personal1234',
+      status: { kind: 'connected', appId: 'cli_personal1234' },
+      identity: { username: null, ownerUserId: null },
+    });
+    const api = installApi({ connections: [] });
+    api.listAdoptable.mockResolvedValue({
+      bots: [{ channel: 'feishu', identity: 'cli_personal1234', service: 'feishu' }],
+    });
+    api.adopt.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] PERSONAL_BOT_NOT_CONFIGURED'));
+    api.adopt.mockResolvedValueOnce({ connections: [adopted], connection: adopted });
+
+    render(<BotChannelsPage bot={mia} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.feishu' }));
+
+    const existingOption = await within(dialog).findByRole('radio', {
+      name: /bots\.channels\.add\.source\.existing/,
+    });
+    fireEvent.click(existingOption);
+    expect(within(dialog).getByText(`bots.channels.add.source.moveNote:${JSON.stringify({ name: mia.name })}`)).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }));
+    expect(await within(dialog).findByRole('alert')).toBeTruthy();
+    expect(within(dialog).getByRole('alert').textContent).toBe('bots.channels.add.errors.personalBotGone');
+
+    fireEvent.click(existingOption);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }));
+    await waitFor(() => expect(api.adopt).toHaveBeenLastCalledWith({ botId: mia.id, channel: 'feishu' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('cli_pers••••1234')).toBeTruthy();
+  });
+
+  it('supports WeCom QR registration with cancellation and manual Bot ID/Secret fallback', async () => {
+    const createdWecom = connection({
+      id: 'wecom-1',
+      botId: mia.id,
+      channel: 'wecom',
+      botContextId: 'aib_wecom123456',
+      status: { kind: 'connected', appId: 'aib_wecom123456' },
+      identity: { username: null, ownerUserId: null },
+    });
+    const api = installApi({ connections: [] });
+    api.add.mockResolvedValueOnce({ connections: [createdWecom], connection: createdWecom });
+
+    render(<BotChannelsPage bot={mia} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.wecom' }));
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.wecomBot.qr.begin' }));
+    await waitFor(() => expect(api.wecomRegistrationBegin).toHaveBeenCalledWith({ botId: mia.id }));
+    await within(dialog).findByAltText('settings.wecomBot.qr.qrAlt');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.wecomBot.qr.switchToManual' }));
+    await waitFor(() => expect(api.wecomRegistrationCancel).toHaveBeenCalledWith(9));
+
+    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.wecom.botIdLabel'), {
+      target: { value: 'aib_wecom123456' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.wecom.secretLabel'), {
+      target: { value: 'wecom-secret' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }));
+
+    await waitFor(() =>
+      expect(api.add).toHaveBeenCalledWith({
+        botId: mia.id,
+        channel: 'wecom',
+        wecomBotId: 'aib_wecom123456',
+        secret: 'wecom-secret',
+      }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('adds Telegram with timeout retry preservation and surfaces conflict errors for DingTalk and Discord', async () => {
+    const createdTg = connection({
+      id: 'tg-new',
+      botId: mia.id,
+      channel: 'telegram',
+      botContextId: '999',
+      identity: { username: 'mia_new_bot', ownerUserId: '123456' },
+    });
+    const api = installApi({ connections: [] });
+    api.add
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] CONNECT_FAILED: timeout'))
+      .mockResolvedValueOnce({ connections: [createdTg], connection: createdTg })
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] APP_IN_USE: already connected'))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] TOKEN_IN_USE: already connected'));
+
+    render(<BotChannelsPage bot={mia} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    let dialog = await screen.findByRole('dialog');
+
+    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.telegram.tokenLabel'), {
+      target: { value: '123456:abcdefghijklmnopqrstuvwxyz' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.telegram.ownerLabel'), {
+      target: { value: '123456' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('bots.channels.add.errors.connectTimedOut');
+    expect((within(dialog).getByLabelText('bots.channels.add.telegram.tokenLabel') as HTMLInputElement).value).toBe(
+      '123456:abcdefghijklmnopqrstuvwxyz',
+    );
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(await screen.findByText('@mia_new_bot')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'bots.channels.add.button' }));
+    dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.dingtalk' }));
+    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.dingtalk.appKeyLabel'), {
+      target: { value: 'ding-key' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.dingtalk.appSecretLabel'), {
+      target: { value: 'ding-secret' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('bots.channels.add.errors.conflict');
+
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'bots.channels.platform.discord' }));
+    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.discord.tokenLabel'), {
+      target: { value: 'discord.bot.token' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('bots.channels.add.discord.ownerLabel'), {
+      target: { value: '123456789012345678' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'bots.channels.add.confirm' }));
+    expect((await within(dialog).findByRole('alert')).textContent).toBe('bots.channels.add.errors.conflict');
+  });
+
+  it('shows only third-party plugin candidates when add API is unavailable', async () => {
+    const api = installApi({ connections: [] });
+    Object.assign(api, { add: undefined, bindPlugin: vi.fn() });
+    installPluginRoster([acmePlugin]);
+    render(<BotChannelsPage bot={mia} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'bots.channels.add.button' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).queryByRole('radiogroup', { name: 'bots.channels.add.platformLabel' })).toBeNull();
+    expect(within(dialog).getByRole('button', { name: 'Acme Chat' })).toBeTruthy();
+  });
 });

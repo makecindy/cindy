@@ -1,3 +1,5 @@
+import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
+import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
   captureCindyGroupPlanOwner,
@@ -6,12 +8,15 @@ import {
 import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import { readSessionDelegationDepth } from '../../../desktop/src/main/maker-ipc/sessionDelegationDepthCore.js';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { withPluginSchedulerApproval } from '../../../desktop/src/main/cindy-brain/pluginSchedulerApproval.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
@@ -29,7 +34,6 @@ import { readCurrentSessionProject, renameProject, removeProject } from '../../.
 import { scheduleRefusalLabel } from '../../../desktop/src/main/mcp-integrations/scheduleRefusalLabelsCore.js';
 import { updateProjectInfo } from '../../../desktop/src/main/projectInfoCore.js';
 import { resolveHelperSurface } from '../../../desktop/src/main/mcp-integrations/helperSurface.js';
-import { DeviceLinkError } from '@cindy/device-link';
 import type { ChatHistoryReaderDeps } from '../../../desktop/src/main/mcp-integrations/remoteChatHistory.js';
 import { getCurrentDbClientSnapshot, tryGetDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { HostTerminalService } from '../../../desktop/src/main/terminal/hostTerminalService.js';
@@ -45,7 +49,7 @@ import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
 
-const PROJECT_WRITE_TOOLS = new Set(['create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
+const PROFILE_WRITE_TOOLS = new Set(['ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
 
 interface Options {
   profileDir: string;
@@ -71,8 +75,10 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  isSessionCallerBlocked?: (sessionId: string) => boolean;
   companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
+  providerSettings?: HostProviderSettingsCommands;
   taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
@@ -80,7 +86,9 @@ interface Options {
   hostDiagnostics?: HostDiagnosticsToolCallbacks;
   withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
+  listActiveSessionIds?: () => Iterable<string>;
   groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
+  botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
   hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
   t(key: string): string;
 }
@@ -89,7 +97,27 @@ export function createHostToolService(options: Options) {
   const sendToSessionCreateDeduplicator = createSendToSessionCreateDeduplicator({
     getScopeKey: () => activeOwnerScopeKey(),
   });
-  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork });
+  const createBreakerLogger = createLogger('host-tools:create-breaker');
+  const sendToSessionCreateBreaker = createSendToSessionCreateBreaker({
+    getScopeKey: () => activeOwnerScopeKey(),
+    listActiveSessionIds: options.listActiveSessionIds,
+    readDelegationDepth: (sessionId, maxHops) => {
+      const db = current() ? tryGetDbClient() : null;
+      return readSessionDelegationDepth(db, sessionId, maxHops);
+    },
+    onCheckDegraded: (event) => createBreakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
+    onTripped: (event) => {
+      createBreakerLogger.warn('send_to_session create circuit breaker tripped', {
+        reason: event.reason,
+        callerKey: event.callerKey,
+        current: event.current,
+        limit: event.limit,
+        isLocalTarget: event.isLocalTarget,
+        ...(event.retryAfterSeconds !== undefined ? { retryAfterSeconds: event.retryAfterSeconds } : {}),
+      });
+    },
+  });
+  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork, trackDisposedExits: true });
   let closed = false;
   const current = () => !closed && options.current();
   const authorizeTaskCall = createTaskToolCallAuthorizer({
@@ -102,7 +130,7 @@ export function createHostToolService(options: Options) {
   });
   const authorizeCall: ToolCallAuthorizer = async call => {
     const writesProfile = call.server === 'cindy_scheduler' ||
-      (call.server === 'cindy_helper' && PROJECT_WRITE_TOOLS.has(call.tool));
+      (call.server === 'cindy_helper' && PROFILE_WRITE_TOOLS.has(call.tool));
     const profileHold = () => writesProfile ? options.profileHold?.() : null;
     let held = profileHold();
     if (held) {
@@ -171,11 +199,12 @@ export function createHostToolService(options: Options) {
     beginProjectImportWait: id => options.getSession(id)?.beginProjectImportWait(),
     deviceId: () => options.deviceId?.() ?? 'local',
     withAccountDataAccess,
-    invokeRemote: async (device, channel, args, request) => {
-      request?.preSend?.();
-      if (!options.invokeRemote) throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
-      return options.invokeRemote(device, channel, args);
-    },
+    ...(options.invokeRemote ? {
+      invokeRemote: async (device, channel, args, request) => {
+        request?.preSend?.();
+        return options.invokeRemote!(device, channel, args);
+      },
+    } : {}),
     local: {
       createProject: async input => {
         const result = await createProject(input);
@@ -253,6 +282,7 @@ export function createHostToolService(options: Options) {
         },
       } : {}),
       getLocalDeviceId: options.deviceId,
+      getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
       authorizeCall,
       withAccountDataAccess,
@@ -260,10 +290,18 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.providerSettings ? { providerSettings: createHostProviderSettings(options.providerSettings, options, withAccountDataAccess) } : {}),
       ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
         () => options.taskModels!(params)) } : {}),
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
-      ...(options.groupTasks ? { sendToSession: options.groupTasks, sendToSessionCreateDeduplicator } : {}),
+      ...(options.groupTasks
+        ? {
+            sendToSession: options.groupTasks,
+            sendToSessionCreateDeduplicator,
+            sendToSessionCreateBreaker,
+            ...(options.deviceId ? { isLocalTaskDevice: (device: string) => device === options.deviceId?.() } : {}),
+          }
+        : {}),
       ...(options.groupChat
         ? {
             groupChat: createGroupChatToolCallbacks(
@@ -287,8 +325,48 @@ export function createHostToolService(options: Options) {
         },
       } : {}),
       ...(options.turnNotification ? { turnNotification: options.turnNotification } : {}),
-      hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
+      hostServices: createHostServiceToolExecutor(services, {
+        pluginCall: getPluginHostToolCaller,
+        getGhost: options.getGhost,
+        supportsPluginServer,
+        crossDeviceAvailable: false,
+        listDevices: async (context) => {
+          const assertNotBlocked = () => {
+            if (
+              context.sessionId
+              && (options.isSessionCallerBlocked?.(context.sessionId)
+                || options.companionHistory?.isCallerBlocked?.(context.sessionId))
+            ) {
+              throw new Error('PERMISSION_DENIED');
+            }
+          };
+          try {
+            return await withAccountDataAccess(context.sessionId, async (assertCurrent) => {
+              await assertCurrent();
+              assertNotBlocked();
+              return {
+                devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+                crossDeviceAvailable: false,
+              };
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : '';
+            if (
+              message === 'PERMISSION_DENIED'
+              || message === 'OWNER_SCOPE_CHANGED'
+              || message === 'Account data is unavailable for this task'
+            ) {
+              throw new Error('PERMISSION_DENIED');
+            }
+            throw error;
+          }
+        },
+      }),
       ...(options.hostDiagnostics ? { hostDiagnostics: options.hostDiagnostics } : {}),
+      botDmThreads: options.botDmThreads && {
+        ...options.botDmThreads,
+        sessionUrl: (id: string) => buildSessionDeepLink(id, { deviceId: options.deviceId?.() }),
+      },
       productHelpDocs: HELP_KNOWLEDGE,
       resolveSurface: async ({ sessionId }) => {
         const db = current() ? tryGetDbClient() : null;
@@ -296,7 +374,7 @@ export function createHostToolService(options: Options) {
       },
       history: createHistoryToolCallbacks({
         authorizeCall,
-        invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }),
+        invokeRemote: options.invokeRemote,
         ...(options.companionHistory ? {
           companionCloud: {
             ...options.companionHistory,
@@ -350,7 +428,7 @@ export function createHostToolService(options: Options) {
       return (await authorizeCall({ sessionId, server: 'cindy_helper', tool: 'history', args: {} })).ok;
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
-      return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
+      return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
         owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
         modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
@@ -358,9 +436,15 @@ export function createHostToolService(options: Options) {
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'
             ? 'Computer control is not connected to this Node plugin runtime.'
             : 'This execution environment does not support the requested Host service.' },
-      });
+      }));
     },
     stopPlugin(id: string) { options.confirmations.cancelPlugin(id); terminal.disposePlugin(id); },
-    close() { closed = true; services.replace([]); terminal.disposeScoped(); },
+    close() {
+      closed = true;
+      sendToSessionCreateDeduplicator.clear();
+      sendToSessionCreateBreaker.clear();
+      services.replace([]);
+      terminal.disposeScoped();
+    },
   };
 }
