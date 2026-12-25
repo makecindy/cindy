@@ -10,6 +10,9 @@ const input = vi.hoisted(() => ({
   onSubmitEditing: undefined as undefined | ((event: { nativeEvent: { text: string } }) => void),
   value: undefined as string | undefined,
 }));
+const modal = vi.hoisted(() => ({
+  onRequestClose: undefined as undefined | (() => void),
+}));
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -17,8 +20,10 @@ vi.mock('react-native', async () => {
     createElement('div', { onClick: onPress, 'data-testid': testID, 'aria-label': accessibilityLabel }, children);
   return {
     Platform: { OS: 'android' },
-    Modal: ({ children, visible }: { children?: ReactNode; visible?: boolean }) =>
-      visible ? createElement('div', null, children) : null,
+    Modal: ({ children, visible, onRequestClose }: { children?: ReactNode; visible?: boolean; onRequestClose?: () => void }) => {
+      modal.onRequestClose = onRequestClose;
+      return visible ? createElement('div', null, children) : null;
+    },
     View: view,
     Text: view,
     Pressable: view,
@@ -77,8 +82,30 @@ vi.mock('@/session/nativeModalPresentation', () => ({
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
-function Harness({ onSave, initialDraft = 'Old title' }: { onSave: (title: string) => void; initialDraft?: string }) {
+type ModalControl = {
+  close(): void;
+  open(title: string, id?: string): void;
+  setDraft(value: string): void;
+};
+
+function Harness({ onSave, onCancel, initialDraft = 'Old title', control }: {
+  onSave: (title: string) => void;
+  onCancel?: () => void;
+  initialDraft?: string;
+  control?: ModalControl;
+}) {
+  const [, setTask] = useState({ id: 'task-a', title: initialDraft });
   const [draft, setDraft] = useState(initialDraft);
+  const [visible, setVisible] = useState(true);
+  if (control) {
+    control.close = () => setVisible(false);
+    control.open = (title, id = title) => {
+      setTask({ id, title });
+      setDraft(title);
+      setVisible(true);
+    };
+    control.setDraft = setDraft;
+  }
   const confirm = (titleOverride?: unknown) => {
     const raw = typeof titleOverride === 'string' ? titleOverride : draft;
     const title = raw.trim();
@@ -88,18 +115,25 @@ function Harness({ onSave, initialDraft = 'Old title' }: { onSave: (title: strin
   return createElement(RenameSessionModal, {
     draft,
     onChangeDraft: setDraft,
-    onCancel: () => {},
+    onCancel: () => {
+      onCancel?.();
+      setVisible(false);
+    },
     onConfirm: confirm as (title?: string) => void,
     saving: false,
-    visible: true,
+    visible,
   });
 }
 
-async function renderModal(onSave: (title: string) => void) {
+async function renderModal(onSave: (title: string) => void, options: {
+  initialDraft?: string;
+  onCancel?: () => void;
+  control?: ModalControl;
+} = {}) {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   const host = document.createElement('div');
   const root = createRoot(host);
-  await act(async () => root.render(createElement(Harness, { onSave })));
+  await act(async () => root.render(createElement(Harness, { onSave, ...options })));
   const save = () => host.querySelector<HTMLButtonElement>('[data-testid="home.renameSession.save"]')!;
   return { host, root, save };
 }
@@ -108,6 +142,7 @@ beforeEach(() => {
   input.onChangeText = undefined;
   input.onSubmitEditing = undefined;
   input.value = undefined;
+  modal.onRequestClose = undefined;
 });
 
 it('saves the final native keyboard edit before the changed draft is rendered', async () => {
@@ -161,6 +196,84 @@ it('saves a rendered manual edit through the save button', async () => {
     expect(input.value).toBe('Typed title');
     await act(async () => save().click());
     expect(onSave).toHaveBeenCalledExactlyOnceWith('Typed title');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('retires a captured native submit when the rename is cancelled in the same batch', async () => {
+  const onSave = vi.fn();
+  const onCancel = vi.fn();
+  const { host, root } = await renderModal(onSave, { onCancel });
+  try {
+    const retiredSubmit = input.onSubmitEditing!;
+    const cancel = host.querySelector<HTMLButtonElement>('[data-testid="home.renameSession.cancel"]')!;
+    await act(async () => {
+      cancel.click();
+      retiredSubmit({ nativeEvent: { text: 'Old pane immediate' } });
+    });
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onSave).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('retires a captured native submit on request close and after another task opens', async () => {
+  const onSave = vi.fn();
+  const onCancel = vi.fn();
+  const control = {} as ModalControl;
+  const { root } = await renderModal(onSave, { onCancel, control });
+  try {
+    const retiredSubmit = input.onSubmitEditing!;
+    await act(async () => {
+      modal.onRequestClose?.();
+      retiredSubmit({ nativeEvent: { text: 'Old pane immediate' } });
+    });
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onSave).not.toHaveBeenCalled();
+    await act(async () => control.open('New task', 'task-b'));
+    expect(input.value).toBe('New task');
+    await act(async () => retiredSubmit({ nativeEvent: { text: 'Old pane late' } }));
+    expect(onSave).not.toHaveBeenCalled();
+    await act(async () => input.onSubmitEditing?.({ nativeEvent: { text: 'Valid new task rename' } }));
+    expect(onSave).toHaveBeenCalledExactlyOnceWith('Valid new task rename');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('submits only once when native Done and save arrive together', async () => {
+  const onSave = vi.fn();
+  const { root, save } = await renderModal(onSave);
+  try {
+    const saveButton = save();
+    await act(async () => {
+      input.onChangeText?.('Final');
+      input.onSubmitEditing?.({ nativeEvent: { text: 'Final title' } });
+      saveButton.click();
+    });
+    expect(onSave).toHaveBeenCalledExactlyOnceWith('Final title');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it('does not keep a dirty draft when the same title is reopened in one batch', async () => {
+  const onSave = vi.fn();
+  const control = {} as ModalControl;
+  const { root, save } = await renderModal(onSave, { initialDraft: 'Same title', control });
+  try {
+    expect(input.value).toBe('Same title');
+    await act(async () => {
+      input.onChangeText?.('Dirty A');
+      control.close();
+      control.setDraft('Same title');
+      control.open('Same title', 'task-b');
+    });
+    expect(input.value).toBe('Same title');
+    await act(async () => save().click());
+    expect(onSave).toHaveBeenCalledExactlyOnceWith('Same title');
   } finally {
     await act(async () => root.unmount());
   }
