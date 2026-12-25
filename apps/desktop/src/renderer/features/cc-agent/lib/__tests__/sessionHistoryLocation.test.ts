@@ -149,3 +149,13 @@ it('does not publish a late fallback page into the tail after focus changed', as
   expect(await pending).toBeNull();
   expect(tail.getSnapshot()).toBe(original);
 });
+
+it('does not treat a blank assistant message as a visible search hit', async () => {
+  const { rows, tail } = await fixture();
+  rows.push({
+    ...rows[0], id: 'msg-blank', clientId: 'client-blank', role: 'assistant', content: '   ',
+    createdAt: new Date(1300).toISOString(),
+  });
+  await tail.refresh();
+  expect(await locateSessionHistoryHit('s', 'client-blank', undefined, false, null, () => true)).toBeNull();
+});
