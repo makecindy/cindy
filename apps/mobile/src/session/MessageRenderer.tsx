@@ -1056,6 +1056,7 @@ export function MessageRenderer({
   const anchoredTurnTopKeyRef = useRef<string | null>(null);
   const anchoredTurnTopTargetIndexRef = useRef<number | null>(null);
   const disclosureResizePendingRef = useRef(new Map<string, boolean>());
+  const disclosureUnmeasuredRef = useRef(new Set<string>());
   const disclosureFollowSuspendedRef = useRef(false);
   const disclosureViewportRef = useRef<MessageScrollMetrics | null>(null);
   if (focusedItemKeyRef.current) {
@@ -1067,9 +1068,11 @@ export function MessageRenderer({
   const releaseTurnTopAnchor = useCallback((expanding: boolean | null = true, disclosureKey = 'default') => {
     if (expanding === null) {
       disclosureResizePendingRef.current.delete(disclosureKey);
+      disclosureUnmeasuredRef.current.delete(disclosureKey);
       return;
     }
     disclosureResizePendingRef.current.set(disclosureKey, expanding);
+    disclosureUnmeasuredRef.current.add(disclosureKey);
     if (typeof anchoredTurnTopKeyRef !== 'undefined') {
       anchoredTurnTopKeyRef.current = null;
     }
@@ -3876,7 +3879,9 @@ export function MessageRenderer({
     const previousTail = previousItemKeysRef.current.at(-1);
     const nextTail = listDataRef.current.at(-1)?.key;
     if (!previousTail || !nextTail || previousTail === nextTail) return;
-    disclosureResizePendingRef.current.clear();
+    for (const key of disclosureResizePendingRef.current.keys()) {
+      if (!disclosureUnmeasuredRef.current.has(key)) disclosureResizePendingRef.current.delete(key);
+    }
     disclosureViewportRef.current = null;
   }, []);
 
@@ -3901,6 +3906,7 @@ export function MessageRenderer({
       const expanding = [...disclosureResizePendingRef.current.values()].some(Boolean);
       if (!expanding) {
         disclosureResizePendingRef.current.clear();
+        disclosureUnmeasuredRef.current.clear();
       } else {
         for (const [key, value] of disclosureResizePendingRef.current) {
           if (!value) disclosureResizePendingRef.current.delete(key);
@@ -3928,6 +3934,9 @@ export function MessageRenderer({
           clearProgrammaticScroll();
           setIsAwayFromBottom(true);
         }
+      }
+      for (const key of disclosureResizePendingRef.current.keys()) {
+        disclosureUnmeasuredRef.current.delete(key);
       }
     }
     if (readingOlderRef.current) {
