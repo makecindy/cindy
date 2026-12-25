@@ -60,6 +60,7 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
     agentPluginManagement?: boolean;
     agentPluginWriteReceipts?: boolean;
     agentPluginUninstall?: boolean;
+    composerPetConsent?: boolean;
   }>('snapshot', { read: 'capabilities' });
   const assertSupported = async () => {
     const capabilities = await readCapabilities();
@@ -100,7 +101,7 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
           ok: true,
           items: page.items.map(item => catalogItem(item, {
             exists: item.installState === 'installed' || item.installState === 'update-available',
-            errorCode: item.enabled === false ? 'GHOST_ASLEEP' : null,
+            errorCode: null,
           })),
           has_more: page.nextCursor !== null,
           complete: !page.unavailableReason && !page.organizationAccessError && page.unavailableCustomSourceNames.length === 0,
@@ -191,7 +192,7 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
       let committed = false;
       let accepted = false;
       try {
-        await assertSupported();
+        const capabilities = await assertSupported();
         const identity = { ghostId: target.ghostId, namespace: target.namespace };
         const [before, detail] = await Promise.all([
           invokePlugin(identity, { kind: 'inspect' }),
@@ -210,7 +211,7 @@ export function createRemotePluginAgent(options: RemotePluginOptions) {
         let receipt = await call<PluginManagementReceipt>('begin', {
           operationId, kind: 'install', pluginId: target.pluginId,
           expectedReleaseId: target.releaseId, expectedManifest: detail.manifest,
-          expectedInstalledApproval: before.approval, uiConsentVersion: 1,
+          expectedInstalledApproval: before.approval, uiConsentVersion: capabilities.composerPetConsent === true ? 2 : 1,
         }, before.instanceId);
         accepted = true;
         while (receipt.operationId === operationId) {

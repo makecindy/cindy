@@ -1,3 +1,6 @@
+import { admitHostProfile } from '../agent/handover-admission.ts';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { captureSshKeySelection, createSshKeyOperations } from '../../../desktop/src/main/remote-ssh/sshKeyOperationsCore.ts';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
@@ -377,5 +380,180 @@ test('revocation during the last session enumeration or grace period stops the n
     if (retireAt < 4) await assert.rejects(result, /retired/);
     else assert.equal((await result).terminated, 1);
     assert.deepEqual(sent, ['SIGTERM', 'SIGKILL'].slice(0, retireAt - 2));
+  }
+});
+
+function authFixture(f, scenario) {
+  const sent = [];
+  const attempts = [];
+  let changedSource = false;
+  const oldHost = f.original;
+  const replacement = { ...oldHost, async exec() { sent.push('foreign'); throw Error('wrong instance'); } };
+  oldHost.exec = async (op, options) => {
+    attempts.push(op);
+    if (op === 'publish') {
+      if (scenario === 'revoked') f.state.current = false;
+      if (scenario === 'source-changed') changedSource = true;
+    }
+    options?.beforeDispatch?.();
+    if (op === 'publish' && scenario === 'retired-before-input') f.state.current = false;
+    options?.beforeInput?.();
+    sent.push(op);
+    if (op === 'inspect' && scenario === 'close-before-delivery') f.state.current = false;
+    if (op === 'publish' && scenario.startsWith('lost')) {
+      if (scenario === 'lost-replaced') f.ports.pool.get = () => replacement;
+      throw Error('receipt unavailable');
+    }
+    return { exitCode: 0, stdout: '', stderr: '' };
+  };
+  f.ports.codexAuth = {
+    async select(current) {
+      current();
+      return { current() { assert.equal(changedSource, false, 'source changed'); },
+        async publish(host) { await host.exec('publish'); } };
+    },
+    async inspect(host) {
+      await host.exec('inspect');
+      return { remoteExists: true, remoteMtime: null };
+    },
+    async restart(host) {
+      await host.exec('restart');
+      return scenario === 'restart-failed' ? { ok: false, reason: 'pkill_failed', detail: 'private diagnostic' } : { ok: true };
+    },
+  };
+  return { sent, attempts };
+}
+
+test('SSH login uses only the admitted connection and separates publication from daemon refresh', async t => {
+  for (const scenario of ['healthy', 'restart-failed', 'lost-original', 'lost-replaced', 'retired-before-input', 'revoked', 'source-changed']) {
+    const f = await fixture(t);
+    const { sent, attempts } = authFixture(f, scenario);
+    const result = f.api.syncCodexAuth(f.original.id);
+    if (scenario === 'healthy' || scenario === 'restart-failed') {
+      assert.deepEqual(await result, { ok: true, daemonRestart: scenario === 'healthy' ? { ok: true } : { ok: false, reason: 'pkill_failed' } });
+      assert.deepEqual(sent, ['publish', 'restart']);
+    } else if (scenario === 'retired-before-input') {
+      await assert.rejects(result, /RESULT_UNKNOWN/);
+      assert.deepEqual(sent, []);
+    } else if (scenario.startsWith('lost')) {
+      await assert.rejects(result, /RESULT_UNKNOWN/);
+      assert.deepEqual(sent, scenario === 'lost-original' ? ['publish', 'inspect'] : ['publish']);
+    } else {
+      await assert.rejects(result, scenario === 'revoked' ? /PERMISSION_DENIED/ : /source changed/);
+      assert.deepEqual(sent, []);
+      assert.deepEqual(attempts, ['publish']);
+    }
+    assert.equal(f.state.connects, 0);
+  }
+});
+
+test('SSH login status delivers only metadata to the original local document', async t => {
+  const f = await fixture(t);
+  const { sent } = authFixture(f, 'healthy');
+  assert.deepEqual(await f.api.checkCodexAuth(f.original.id), { localExists: true, remoteExists: true, remoteMtime: null });
+  assert.deepEqual(sent, ['inspect']);
+  assert.throws(() => f.capture({ source: 'device', current: () => true }, new AbortController().signal), /PERMISSION_DENIED/);
+  f.ports.codexAuth.inspect = async () => { throw Error('private transport diagnostic'); };
+  await assert.rejects(f.api.checkCodexAuth(f.original.id), error => error.code === 'SSH_EXEC_FAILED' && !error.message.includes('private'));
+  authFixture(f, 'close-before-delivery');
+  await assert.rejects(f.api.checkCodexAuth(f.original.id), /PERMISSION_DENIED|retired/);
+});
+
+test('the closed SSH key executor retains the original document, file pair, agent and profile lease', async t => {
+  const f = await fixture(t);
+  const priv = path.join(f.ssh, 'fixture');
+  const pub = priv + '.pub';
+  let loads = 0, generates = 0, agent = 0;
+  let beforeLoad = () => {};
+  const generate = async () => {
+    generates++;
+    await writeFile(priv, 'inert fixture');
+    await writeFile(pub, 'ssh-ed25519 AAAA sample');
+    return { privateKeyPath: priv, pubkeyPath: pub, pubkeyContent: 'ssh-ed25519 AAAA sample', fingerprintSha256: null };
+  };
+  f.ports.localKeys = createSshKeyOperations({
+    directory: f.ssh, captureAgent() { const initial = agent; return () => assert.equal(agent, initial, 'agent changed'); },
+    async generate(_, admit) { admit(); return generate(); },
+    async load(_, admit) { beforeLoad(); admit(); loads++; return { success: true, failureReason: null, errorHint: null, stderr: '' }; },
+    async list(options) { options.selected(captureSshKeySelection(f.ssh, pub)); return []; },
+  });
+  const generated = await f.api.generateKey({ name: 'fixture' });
+  assert.equal(generated.agentLoaded, true);
+  await f.api.listLocalKeys();
+  assert.equal((await f.api.readPubkey(pub)).content, 'ssh-ed25519 AAAA sample');
+  assert.match(f.api.buildInstallCommand('fixture', pub).command, /ssh-copy-id/);
+  assert.equal(f.state.exec, 0);
+  const other = f.capture({ ...f.document }, new AbortController().signal);
+  await assert.rejects(other.readPubkey(pub), /PRECONDITION_FAILED/);
+  await fs.rename(pub, pub + '.old');
+  await writeFile(pub, 'ssh-ed25519 BBBB sample');
+  await assert.rejects(f.api.readPubkey(pub), /PRECONDITION_FAILED/);
+  await f.api.listLocalKeys();
+  agent++;
+  await assert.rejects(f.api.addKeyToAgent({ privateKeyPath: priv }), /agent changed/);
+  await f.api.listLocalKeys();
+  beforeLoad = () => { f.state.current = false; };
+  await assert.rejects(f.api.addKeyToAgent({ privateKeyPath: priv }), /PERMISSION_DENIED/);
+  assert.deepEqual([generates, loads, f.state.connects], [1, 1, 0]);
+});
+
+test('worktree names keep the original document and lease across dispatch and delivery', async t => {
+  const f = await fixture(t);
+  const root = f.ports.directory.homeDir;
+  const profile = path.join(root, 'CindyHost', resolveHostRegion());
+  await mkdir(profile, { recursive: true });
+  const prior = process.env.CINDY_HOST_APP_DATA_DIR;
+  if (process.platform === 'linux') process.env.CINDY_HOST_APP_DATA_DIR = root;
+  let held = false;
+  const occupancy = await admitHostProfile(profile, root, {
+    target: profile, importSource: f.ports.directory.profileDir, assertCurrent() {},
+    async verifyRetirement(profile) {
+      return { profile, inventory: 'complete', telegram: 'unused', discord: 'unused', feishu: 'unused', writerPids: [] };
+    },
+  }, () => held);
+  try {
+    const lease = occupancy.admission;
+    assert.ok(lease);
+    f.ports.directory.profileDir = profile;
+    f.ports.directory.captureWriteAdmission = () => lease.assertCurrent;
+    async function request(change, point = 'result', admission = lease) {
+      const caller = new AbortController();
+      let owner = 'A', generation = 1, live = true, calls = 0;
+      const changeState = () => {
+        if (change === 'hold') held = true;
+        if (change === 'owner') owner = 'B';
+        if (change === 'generation') generation++;
+        if (change === 'document') live = false;
+        if (change === 'abort') caller.abort();
+        if (change === 'release') occupancy.release();
+      };
+      f.ports.loadModel = async () => {
+        if (point === 'load') changeState();
+        return async () => {
+          calls++;
+          if (point === 'result') changeState();
+          return { ok: true, text: 'update handbook' };
+        };
+      };
+      const document = { source: 'local', current: () => owner === 'A' && generation === 1 && live };
+      const api = assembleSshDirectoryOperations(f.ports, admission)(document, caller.signal);
+      try {
+        const response = api.generateName({ taskText: 'update handbook' });
+        if (change === 'hold' && point === 'result' && admission === lease) {
+          assert.deepEqual(await response, { name: 'update-handbook' });
+        } else {
+          await assert.rejects(response, /WRITER_STILL_RUNNING|PERMISSION_DENIED|AbortError|HANDOVER_UNVERIFIED/);
+        }
+        assert.equal(calls, point === 'load' ? 0 : 1);
+      } finally { held = false; }
+    }
+    await request('hold', 'load');
+    await request('hold');
+    await request('hold', 'result', { profile, assertCurrent: lease.assertCurrent });
+    for (const change of ['owner', 'generation', 'document', 'abort', 'release']) await request(change);
+  } finally {
+    occupancy.release();
+    if (prior === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = prior;
   }
 });

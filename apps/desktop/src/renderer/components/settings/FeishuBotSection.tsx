@@ -33,6 +33,7 @@ import { ImChatSettingsCard } from './ImChatSettingsSection';
 import { ImBotDefaultsCard } from './ImChannelProjectRows';
 import { ImReplyTargetField, useImReplyTarget } from './ImReplyTargetField';
 import { FeishuBotQrConfig } from './FeishuBotQrConfig';
+import { FeishuCardSetupLinks } from './FeishuCardSetupLinks';
 
 const APP_LAUNCHER_URL: Record<FeishuBotService, string> = {
   feishu: 'https://open.feishu.cn/page/launcher?from=backend_oneclick',
@@ -388,6 +389,7 @@ function SavedCredentialsCard(props: {
           </div>
         </div>
       )}
+      <FeishuCardSetupLinks service={props.service} appId={props.appId} />
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {!hasError && reconnectButton}
         <Button data-settings-search-action="Clear the failed bot connection"
@@ -505,6 +507,8 @@ function ManualConfig(props: {
           {props.showSecret ? <Eye size={18} /> : <EyeOff size={18} />}
         </button>
       </div>
+
+      <FeishuCardSetupLinks service={props.service} appId={props.appId} manual />
 
       <div className="flex min-h-[18px] items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
@@ -658,7 +662,7 @@ export function FeishuBotSettings({
       defaults={<ImBotDefaultsCard channel="feishu" appName={name} settingId={imBotSettings.feishu.id} />}
       chats={(
         <div id={imBotSettings.feishuGroups.targetId} className="scroll-mt-4">
-          <ImChatSettingsCard channel="feishu" />
+          <ImChatSettingsCard channel="feishu" companionId={replyTarget.companionBotId} />
         </div>
       )}
       more={(
@@ -704,6 +708,9 @@ export function FeishuBotSettings({
               />
             </SettingsBlock>
           ) : null}
+          <SettingsBlock>
+            <FeishuCardSetupLinks service={service} appId={appId} />
+          </SettingsBlock>
           <SettingsRow data-settings-search-action="Clear the failed bot connection" danger title={t('settings.imBot.rows.unbind')}
             disabled={isClearing || isReconnecting} onClick={() => void handleClearClick()} />
         </SettingsCard>

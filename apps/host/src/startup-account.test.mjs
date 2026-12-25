@@ -32,6 +32,7 @@ import { retainDbClient, waitForRetainedDbClient } from '../../desktop/src/main/
 import { isPluginTaskAgentDeviceId } from '../../desktop/src/shared/pluginTasks.ts';
 import { assertSavedRemotePluginTaskRouteUnchanged } from './agent/plugin-task-route.ts';
 import { createMigrationProgress } from './assembly/migration-progress.ts';
+import { isHostRuntimeLivenessOpen } from './auth/local-mode.ts';
 
 const source = ts.createSourceFile('main.ts', readFileSync(new URL('./main.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 test('owner storage closes only after retained auxiliary usage has settled', async () => {
@@ -62,7 +63,7 @@ test('owner storage closes only after retained auxiliary usage has settled', asy
 const accountReadFunctions = ['resolveAccountUser', 'adoptAuthenticatedAccount', 'adoptAccountRead'];
 const functions = [];
 function visit(node) {
-  if (ts.isFunctionDeclaration(node) && ['ensureRuntime', ...accountReadFunctions].includes(node.name?.text)) {
+  if (ts.isFunctionDeclaration(node) && ['openHostOwnerDatabase', 'ensureRuntime', ...accountReadFunctions].includes(node.name?.text)) {
     functions.push(node.getText(source).replaceAll('import.meta.url', "'file:///test/main.ts'"));
   } else if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'validateTaskConfig') {
     functions.push(`const validatePluginTaskConfig = ${node.initializer.getText(source)};`);
@@ -71,7 +72,7 @@ function visit(node) {
 visit(source);
 const compiled = ts.transpileModule(`
 let activeOwner = null, runtimeLease = null, currentSessionToken = null, accountUser = null, currentDeviceId = null, remoteIdentityReady = false;
-let closeStorage = null, sessionStorage = null;
+let closeStorage = null, sessionStorage = null, ownerDatabaseEpoch = 0;
 let authClosed = false, authRefreshEpoch = 0;
 let account = { authenticated: false, realm: 'global' };
 const runtime = { owner: null };
@@ -87,6 +88,12 @@ function testAccountReader(deps) {
   });
 }
 
+const maintenanceChecks = new Map();
+function maintenanceCheckFor(ownerId) {
+  if (!maintenanceChecks.has(ownerId)) maintenanceChecks.set(ownerId, async () => {});
+  return maintenanceChecks.get(ownerId);
+}
+
 function setup(overrides = {}) {
   const opens = [];
   const steps = [];
@@ -99,8 +106,17 @@ function setup(overrides = {}) {
     observeSkillProjectionBoundary: (ownerId) => { steps.push(`boundary:${ownerId}`); return 'stable'; },
     startupSettled: false, shuttingDown: false, migrationProgress: createMigrationProgress(),
     getActiveDataOwnerPushStamp: () => ({ ownerGeneration: 0 }), isAppSessionBoundaryPending: () => false,
+    LOCAL_PROFILE_DATA_OWNER_ID: 'local-v1',
+    isHostRuntimeLivenessOpen,
+    getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: null, generation: 0 }),
     acquireHostRuntimeLease: () => ({ held: true, release() {} }),
     profileOccupancy: { admission: null },
+    maintenanceSupervision: {
+      openDatabasePorts: (ownerId) => {
+        steps.push(`maintenance-ports:${ownerId}`);
+        return { checkMaintenance: maintenanceCheckFor(ownerId) };
+      },
+    },
     createDesktopScanner: () => async () => [], hostLog: { info() {} }, OwnerDatabaseError, HostProfileInUseError,
     imClaimPersistence: () => ({ recover() {} }),
     HostAccountMismatchError, HostSignInRequiredError,
@@ -188,7 +204,8 @@ test('matching owner authentication proceeds to its own database', async () => {
   assert.equal(h.opens.length, 1);
   assert.equal(h.opens[0].ownerId, 'account-b');
   assert.equal(h.opens[0].admission, admission);
-  assert.deepEqual(h.steps, ['owner:account-b', 'boundary:account-b', 'open']);
+  assert.equal(h.opens[0].checkMaintenance, maintenanceCheckFor('account-b'));
+  assert.deepEqual(h.steps, ['owner:account-b', 'boundary:account-b', 'maintenance-ports:account-b', 'open']);
 });
 
 test('an explicit owner cannot open private data without a verified login', async () => {

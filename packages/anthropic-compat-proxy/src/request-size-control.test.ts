@@ -1,7 +1,7 @@
 import { win32 } from 'node:path';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, type InlineImagePreprocessor } from './request-size-control.js';
+import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, summarizeInlineRequestImages, type InlineImagePreprocessor } from './request-size-control.js';
 import { classifyRequestSizeError } from './request-size-errors.js';
 
 const imageData = (value: number, bytes = 400) => Buffer.alloc(bytes, value).toString('base64');
@@ -108,6 +108,68 @@ describe('request size control', () => {
     const parsed = JSON.parse(result!.body.toString()) as { input: Array<{ content: Array<{ type: string; text?: string }> }> };
     expect(parsed.input[0].content[0].type).toBe('input_text');
     expect(parsed.input[0].content[0].text).toContain('/tmp/recovered-0.png');
+  });
+
+  it.each(['function_call_output', 'custom_tool_call_output'])('preserves only the oldest audio needed from %s', async type => {
+    const audio = (value: number) => ({ audio_url: `data:audio/wav;base64,${imageData(value, 1800)}`, type: 'input_audio' });
+    const conclusion = { type: 'input_text', text: 'The second take is clearer.' };
+    const original = { input: [
+      { type: type.replace('_output', ''), call_id: 'listen' },
+      { output: [audio(1), conclusion, audio(2)], call_id: 'listen', type },
+      { role: 'user', content: 'Continue.' },
+    ] };
+    const raw = Buffer.from(JSON.stringify(original));
+    const saved: [Buffer, string][] = [];
+    const save = async (bytes: Buffer, mime: string) => { saved.push([bytes, mime]); return 'take.wav'; };
+    const policy = { parsedBody: original, triggerBytes: raw.length - 1, targetBytes: raw.length - 1500 };
+    expect(await controlRequestSize(raw, 'responses', { triggerBytes: raw.length }, save)).toBeNull();
+    expect(await controlRequestSize(raw, 'responses', { ...policy, allowRemoval: false }, save)).toBeNull();
+    const result = await controlRequestSize(raw, 'responses', policy, save);
+    expect(saved).toEqual([[Buffer.alloc(1800, 1), 'audio/wav']]);
+    expect(result).toMatchObject({ removedImages: 0, imageCount: 0, reason: 'budget' });
+    expect(result!.bytes).toBeLessThanOrEqual(policy.targetBytes);
+    expect(result!.parsedBody).toEqual(JSON.parse(result!.body.toString()));
+    expect(result!.parsedBody).toEqual({ input: [
+      original.input[0],
+      { type, call_id: 'listen', output: [
+        { type: 'input_text', text: expect.stringContaining('Preserved local file: "take.wav"') }, conclusion, audio(2),
+      ] },
+      original.input[2],
+    ] });
+    expect(JSON.stringify(original)).toBe(raw.toString());
+    await expect(controlRequestSize(raw, 'responses', policy, async () => { throw new Error('disk full'); })).rejects.toThrow('disk full');
+  });
+
+  it('does not use audio for image count, conversion or single-image limits', async () => {
+    const audio = { type: 'input_audio', audio_url: `data:audio/mpeg;base64,${imageData(1, 900)}` };
+    const image = { type: 'input_image', image_url: `data:image/png;base64,${imageData(2)}` };
+    const raw = Buffer.from(JSON.stringify({ input: [{ type: 'function_call_output', output: [audio, image] }] }));
+    const prepared: string[] = [];
+    expect(countInlineRequestImages(raw, 'responses')).toBe(1);
+    const result = await controlRequestSize(raw, 'responses', {
+      triggerImages: 0, targetImages: 0, singleImageMaxBytes: 500,
+      preprocessor: { async prepare(input) { prepared.push(input.mimeType); return null; } },
+    }, preserve);
+    expect(prepared).toEqual(['image/png']);
+    expect(result).toMatchObject({ imageCount: 1, removedImages: 1 });
+    expect(JSON.parse(result!.body.toString()).input[0].output[0]).toEqual(audio);
+  });
+
+  it('ignores non-tool, remote, malformed and non-audio URLs when looking for recoverable audio', async () => {
+    const part = (audio_url: unknown) => ({ type: 'input_audio', audio_url });
+    const valid = part(`data:audio/wav;base64,${imageData(1, 1200)}`);
+    const raw = Buffer.from(JSON.stringify({ input: [
+      { role: 'user', content: [valid] },
+      { type: 'message', output: [valid] },
+      { type: 'function_call_output', output: [
+        part('https://example.invalid/a.wav'), part('data:image/png;base64,AQID'), part('AQID'),
+        part('data:audio/wav;base64,'), part('data:audio/wav;base64,AAA'), part('data:audio/wav;base64,!@#$'),
+        part({ url: valid.audio_url }),
+      ] },
+    ] }));
+    expect(countInlineRequestImages(raw, 'responses')).toBe(0);
+    await expect(controlRequestSize(raw, 'responses', { triggerBytes: 256, targetBytes: 128 },
+      async () => { throw new Error('unexpected preserve'); })).rejects.toThrow('REQUEST_TEXT_TOO_LARGE');
   });
 
   it('supports Anthropic tool_result and Chat Completions image shapes', async () => {
@@ -367,6 +429,7 @@ describe('buffer-level media scanner and lazy base64 fast path', () => {
     { json: '{"type" \n\t : \r "image_url"}', expected: true },
     { json: '{"type":"document","note":"中文"}', expected: true },
     { json: '{"type":"input_file"}', expected: true },
+    { json: '{"type": "input_audio"}', expected: true },
     { json: '{"type":"image"}', expected: true },
     { json: '{"type":"input_text","text":"not image"}', expected: false },
     { json: '{"other":"image"}', expected: false },
@@ -549,6 +612,54 @@ describe('properties from fix history (request size rules)', () => {
     if (format === 'chat') return { type: 'image_url', image_url: { url: `data:${mime};base64,${data}` } };
     return { type: part.kind === 'pdf' ? 'document' : 'image', source: { type: 'base64', media_type: mime, data } };
   }
+
+  it('summarizeInlineRequestImages splits tool-result and other images with encoded bytes', () => {
+    const userImage = imageData(1, 300);
+    const toolImage = imageData(2, 600);
+    const responses = Buffer.from(JSON.stringify({ input: [
+      { role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${userImage}` }] },
+      { type: 'custom_tool_call_output', call_id: 'shot', output: [{ type: 'input_image', image_url: `data:image/png;base64,${toolImage}` }] },
+    ] }));
+    expect(summarizeInlineRequestImages(responses, 'responses')).toEqual({
+      imageCount: 2, toolResultImageCount: 1, toolResultEncodedBytes: toolImage.length,
+      otherImageCount: 1, otherEncodedBytes: userImage.length, totalEncodedBytes: userImage.length + toolImage.length,
+    });
+    expect(countInlineRequestImages(responses, 'responses')).toBe(2);
+
+    const anthropic = Buffer.from(JSON.stringify({ messages: [
+      { role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: userImage } }] },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'shot', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: toolImage } }] }] },
+    ] }));
+    expect(summarizeInlineRequestImages(anthropic, 'anthropic')).toEqual({
+      imageCount: 2, toolResultImageCount: 1, toolResultEncodedBytes: toolImage.length,
+      otherImageCount: 1, otherEncodedBytes: userImage.length, totalEncodedBytes: userImage.length + toolImage.length,
+    });
+
+    const chat = Buffer.from(JSON.stringify({ messages: [
+      { role: 'user', content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${userImage}` } }] },
+      { role: 'tool', tool_call_id: 'shot', content: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${toolImage}` } }] },
+    ] }));
+    expect(summarizeInlineRequestImages(chat, 'chat')).toEqual({
+      imageCount: 2, toolResultImageCount: 1, toolResultEncodedBytes: toolImage.length,
+      otherImageCount: 1, otherEncodedBytes: userImage.length, totalEncodedBytes: userImage.length + toolImage.length,
+    });
+  });
+
+  it('summarizeInlineRequestImages returns zeros for bad, remote and non-image input', () => {
+    const zero = {
+      imageCount: 0, toolResultImageCount: 0, toolResultEncodedBytes: 0,
+      otherImageCount: 0, otherEncodedBytes: 0, totalEncodedBytes: 0,
+    };
+    expect(summarizeInlineRequestImages(Buffer.alloc(0), 'responses')).toEqual(zero);
+    expect(summarizeInlineRequestImages(Buffer.from('{"input":[{"role":"user"'), 'responses')).toEqual(zero);
+    const mixed = Buffer.from(JSON.stringify({ input: [{ role: 'user', content: [
+      { type: 'input_image', image_url: 'https://example.invalid/a.png' },
+      { type: 'input_image', image_url: 'data:image/png;base64,ab!d' },
+      { type: 'input_file', file_data: `data:application/pdf;base64,${imageData(3, 300)}` },
+      { type: 'input_audio', audio_url: `data:audio/wav;base64,${imageData(4, 300)}` },
+    ] }] }));
+    expect(summarizeInlineRequestImages(mixed, 'responses')).toEqual(zero);
+  });
 
   it('countInlineRequestImages counts exactly the valid inline images of the wire format', () => {
     fc.assert(

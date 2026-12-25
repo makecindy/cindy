@@ -1,13 +1,15 @@
-import { useSyncExternalStore } from 'react';
+import { useContext, useSyncExternalStore } from 'react';
 import { ArrowUpRight, ChevronRight, CornerDownRight, ListTodo } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
+import { BotGroupViewSessionContext } from './botGroupViewSessionContext';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { useSessionAttentionKind } from '@/lib/sessionAttentionStore';
 import { sessionsStore } from '@/lib/sessionsStore';
+import { cn } from '@/lib/utils';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type {
   BotGroupLiveTaskItem,
@@ -44,14 +46,27 @@ function resolvePrivateTaskStatus(
   return null;
 }
 
-export function BotGroupTaskCard({ task, owned, botId }: { task: BotGroupTaskCardView; owned: boolean; botId: string | null }) {
+const INSET_CARD_SURFACE = 'rounded-lg bg-[var(--surface)]';
+const ELEVATED_CARD_SURFACE = 'rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]';
+
+export function BotGroupTaskCard({
+  task,
+  owned,
+  botId,
+  inset = true,
+}: {
+  task: BotGroupTaskCardView;
+  owned: boolean;
+  botId: string | null;
+  inset?: boolean;
+}) {
   const { t } = useTranslation();
   const profiles = useBotProfiles();
   const cloud = useCompanionCloud();
   if (owned && botId !== null && companionRunsHere(cloud, profiles.map((bot) => bot.id), botId)) {
     return (
       <div data-testid="bot-group-task" data-state={task.state} className="min-w-0 max-w-full">
-        <BotTaskCard card={task.meta} sessionId={task.meta.parentSessionId ?? undefined} inset />
+        <BotTaskCard card={task.meta} sessionId={task.meta.parentSessionId ?? undefined} surface={inset ? 'inset' : 'elevated'} />
       </div>
     );
   }
@@ -60,7 +75,10 @@ export function BotGroupTaskCard({ task, owned, botId }: { task: BotGroupTaskCar
     <div
       data-testid="bot-group-task"
       data-state={task.state}
-      className="flex w-fit min-w-0 max-w-full items-start gap-2.5 rounded-lg bg-[var(--surface)] px-3 py-2"
+      className={cn(
+        'flex w-fit min-w-0 max-w-full items-start gap-2.5 px-3 py-2',
+        inset ? INSET_CARD_SURFACE : ELEVATED_CARD_SURFACE,
+      )}
     >
       <ListTodo size={14} aria-hidden className="mt-1 shrink-0 text-[var(--text-tertiary)]" />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -73,20 +91,32 @@ export function BotGroupTaskCard({ task, owned, botId }: { task: BotGroupTaskCar
   );
 }
 
-export function BotGroupLiveTaskCard({ task }: { task: NonNullable<BotGroupMessageView['liveTask']> }) {
+export function BotGroupLiveTaskCard({
+  task,
+  inset = true,
+}: {
+  task: NonNullable<BotGroupMessageView['liveTask']>;
+  inset?: boolean;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const viewSession = useContext(BotGroupViewSessionContext);
   const state = t(`bots.groupChat.task.live.${task.state}`);
   const asked = task.requesterName ? t('bots.groupChat.task.askedBy', { requester: task.requesterName }) : '';
   const status = [asked, state, task.summary].filter(Boolean).join(' · ');
   const open = () => {
+    if (viewSession) {
+      if (task.deviceId) viewSession(task.taskId, task.here ? 'local' : task.deviceId);
+      return;
+    }
     if (!task.here && task.deviceId) remoteProjectsStore.pinSessionOrigin(task.deviceId, task.taskId);
     void resolveSessionRoute(task.taskId, undefined, task.here ? undefined : { remote: true }).then(route => navigate(route));
   };
+  const title = task.title || t('bots.groupChat.task.untitled');
   const body = <>
     <ListTodo size={14} aria-hidden className="mt-1 shrink-0 text-[var(--text-tertiary)]" />
     <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-left">
-      <span className="truncate text-13 font-medium leading-[1.846] text-[var(--text-primary)]">{task.title || t('bots.groupChat.task.untitled')}</span>
+      <span title={title} className="truncate text-13 font-medium leading-[1.846] text-[var(--text-primary)]">{title}</span>
       <span title={status} className="min-w-0 truncate text-12 leading-[1.667] text-[var(--text-tertiary)]">{status}</span>
     </span>
   </>;
@@ -95,11 +125,24 @@ export function BotGroupLiveTaskCard({ task }: { task: NonNullable<BotGroupMessa
     {t('bots.groupChat.task.pr', { number: task.prUrl.split('/').pop() })}<ArrowUpRight size={12} aria-hidden />
   </button> : null;
   return (
-    <div data-testid="bot-group-live-task" data-state={task.state}
-      className="flex w-fit min-w-0 max-w-full items-start gap-1 rounded-lg bg-[var(--surface)]">
+    <div
+      data-testid="bot-group-live-task"
+      data-state={task.state}
+      className={cn(
+        'flex w-fit min-w-0 max-w-full items-start gap-1',
+        inset ? INSET_CARD_SURFACE : ELEVATED_CARD_SURFACE,
+      )}
+    >
       {task.openable ? (
-        <button type="button" onClick={open} aria-label={t('bots.groupChat.task.open', { title: task.title })}
-          className="flex min-w-0 flex-1 items-start gap-2.5 rounded-lg px-3 py-2 outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
+        <button
+          type="button"
+          onClick={open}
+          aria-label={t('bots.groupChat.task.open', { title: task.title })}
+          className={cn(
+            'flex min-w-0 flex-1 items-start gap-2.5 px-3 py-2 outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            inset ? 'rounded-lg' : 'rounded-xl',
+          )}
+        >
           {body}
         </button>
       ) : <div className="flex min-w-0 flex-1 items-start gap-2.5 px-3 py-2">{body}</div>}
@@ -108,9 +151,18 @@ export function BotGroupLiveTaskCard({ task }: { task: NonNullable<BotGroupMessa
   );
 }
 
-function BotGroupPrivateTaskEntry({ taskRef, fallbackDeviceId }: { taskRef: BotGroupStartedTaskRef; fallbackDeviceId?: string }) {
+function BotGroupPrivateTaskEntry({
+  taskRef,
+  fallbackDeviceId,
+  inset = true,
+}: {
+  taskRef: BotGroupStartedTaskRef;
+  fallbackDeviceId?: string;
+  inset?: boolean;
+}) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const viewSession = useContext(BotGroupViewSessionContext);
   const cloud = useCompanionCloud();
   const selfDeviceId = cloud?.selfDeviceId ?? null;
   const deviceId = taskRef.deviceId ?? fallbackDeviceId ?? null;
@@ -141,20 +193,33 @@ function BotGroupPrivateTaskEntry({ taskRef, fallbackDeviceId }: { taskRef: BotG
     : resolvePrivateTaskStatus(here ? localLive?.phase : remoteLive?.phase, here ? attention : undefined, localRecordStatus === 'active');
   const dot = status === 'needs-action' ? 'awaiting' : status === 'error' ? 'error' : null;
   const open = () => {
+    if (viewSession) {
+      if (deviceId && taskRef.deviceId !== null) viewSession(taskRef.taskId, here ? 'local' : deviceId);
+      return;
+    }
     if (!here && deviceId) remoteProjectsStore.pinSessionOrigin(deviceId, taskRef.taskId);
     void resolveSessionRoute(taskRef.taskId, undefined, here ? undefined : { remote: true }).then(route => navigate(route));
   };
   return (
-    <div data-testid="bot-group-private-task" data-state={status ?? 'unknown'}
-      className="flex w-fit min-w-0 max-w-full items-center rounded-lg bg-[var(--surface)]">
+    <div
+      data-testid="bot-group-private-task"
+      data-state={status ?? 'unknown'}
+      className={cn(
+        'flex w-fit min-w-0 max-w-full items-center',
+        inset ? INSET_CARD_SURFACE : ELEVATED_CARD_SURFACE,
+      )}
+    >
       <button
         type="button"
         onClick={open}
         aria-label={t('bots.groupChat.task.open', { title })}
-        className="flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-1.5 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        className={cn(
+          'flex min-h-8 min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+          inset ? 'rounded-lg' : 'rounded-xl',
+        )}
       >
         <CornerDownRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
-        <span className="min-w-0 truncate text-13 font-medium leading-[1.846] text-[var(--text-primary)]">{title}</span>
+        <span title={title} className="min-w-0 truncate text-13 font-medium leading-[1.846] text-[var(--text-primary)]">{title}</span>
         {status ? (
           <span className="inline-flex shrink-0 items-center gap-1 text-12 leading-[1.667] text-[var(--text-tertiary)]">
             <span aria-hidden>·</span>
@@ -172,10 +237,12 @@ export function BotGroupMessageTasks({
   liveTasks,
   process,
   groupId,
+  inset = true,
 }: {
   liveTasks?: readonly BotGroupLiveTaskItem[];
   process?: BotGroupProcessRef;
   groupId?: string;
+  inset?: boolean;
 }) {
   const publicTasks = liveTasks ?? [];
   const publicIds = new Set(publicTasks.map(task => task.taskId));
@@ -185,9 +252,9 @@ export function BotGroupMessageTasks({
   if (!publicTasks.length && !privateTasks.length) return null;
   return (
     <div data-testid="bot-group-task-entries" className="flex min-w-0 max-w-full flex-col gap-1.5">
-      {publicTasks.map(task => <BotGroupLiveTaskCard key={task.taskId} task={task} />)}
+      {publicTasks.map(task => <BotGroupLiveTaskCard key={task.taskId} task={task} inset={inset} />)}
       {privateTasks.map(taskRef => (
-        <BotGroupPrivateTaskEntry key={taskRef.taskId} taskRef={taskRef} fallbackDeviceId={process?.deviceId} />
+        <BotGroupPrivateTaskEntry key={taskRef.taskId} taskRef={taskRef} fallbackDeviceId={process?.deviceId} inset={inset} />
       ))}
     </div>
   );

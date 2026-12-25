@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Compartir / Guardar todo",
+    "showAll": "Mostrar todos los archivos",
     "titleFallback": "Archivos remotos",
     "workdirSuffix": " · Directorio de trabajo",
     "footerOnline": "Conectado · Sincronización en vivo",
@@ -53,9 +55,13 @@
       "today": "Hoy {{time}}",
       "yesterday": "Ayer {{time}}",
       "empty": "La carpeta está vacía",
-      "summaryMixed": "{{dirs}} carpetas, {{files}} archivos",
-      "summaryDirs": "{{count}} carpetas",
-      "summaryFiles": "{{count}} archivos",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "{{count}} carpeta",
+      "summaryDirs_many": "{{count}} carpetas",
+      "summaryDirs_other": "{{count}} carpetas",
+      "summaryFiles_one": "{{count}} archivo",
+      "summaryFiles_many": "{{count}} archivos",
+      "summaryFiles_other": "{{count}} archivos",
       "workdir": "Directorio de trabajo"
     },
     "preview": {
@@ -99,6 +105,9 @@
     "downloadFailed": "Descarga fallida",
     "fetchingVideo": "Obteniendo video desde tu computadora…",
     "fetchingAudio": "Obteniendo audio desde tu computadora…",
+    "pauseVideo": "Pausar vídeo",
+    "fullscreenVideo": "Pantalla completa",
+    "videoControls": "Mostrar u ocultar los controles de reproducción",
     "videoBuffering": "Almacenando en búfer…",
     "videoBufferingPercent": "Almacenando en búfer {{percent}}%",
     "fetchAvFailed": "Error de recuperación: {{detail}}",
@@ -114,6 +123,7 @@
     "readFailed": "Error de lectura",
     "truncated2mb": "El archivo supera los 2 MB; mostrando solo los primeros 2 MB",
     "truncatedLines": "Mostrando solo las primeras {{lines}} líneas",
+    "truncatedLongLines": "Las líneas largas se muestran solo hasta {{limit}} caracteres",
     "htmlUpdateMobile": "Actualiza Cindy en este teléfono para previsualizar páginas web. Todavía puedes ver el código fuente.",
     "htmlUpdateDesktop": "Actualiza Cindy en la computadora conectada para previsualizar esta página web.",
     "htmlSnapshotTooLarge": "Esta carpeta es demasiado grande para previsualizarla. Mueve la página web y sus recursos a una carpeta más pequeña.",

@@ -1,8 +1,9 @@
 import { projectHandoffPreview, type HandoffCoverage } from '../../maker-ipc/agentHandoff.js';
 import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
 import { rebroadcastAgentSwitchBoundaryWith } from '../agentSwitchRows.js';
-import { parseAgentMetaRecord, patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesRow,
+import { patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesRow,
   writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry, writeWindowMessageAgentMeta } from '../messageMutations.js';
+import { cancelPendingAsyncAskUserByRequestId } from '../staleAsyncAskUserReconcile.js';
 import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
@@ -21,6 +22,7 @@ import {
   lt,
   gt,
   desc,
+  inArray,
   isNull,
   or,
   sql,
@@ -32,9 +34,9 @@ import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
 import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
-import type { ContextRebuildArgs } from '../client/tx/types';
 import { latestVisiblePreviewRow } from '../latestMessageText';
-import { isEmptyAssistantContent } from '../sessionListProjection.sql';
+import { parseNavIndexPageOptions, readSessionNavIndex } from '../messageNavIndex';
+import { finishMessageEdit, publishMessagePreview } from './messageEditExecutionCore.js';
 import { dailySessionUsage, messages, sessions } from '../schema';
 import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
 import { readMessagesAround } from '../messagesAroundRead.js';
@@ -58,12 +60,13 @@ import { adoptLegacySessionBeforeOpen } from '../../session-import/legacy';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context';
 import { onMessageCreated as onChatMessageCreatedForEmbedding } from '../../embedders/chat-history-embedder';
 import { recomputePrRefsForSession } from '../../git-context/prRefsStore';
-import { reconcileCorrectedMessagePrRefs, reconcileUpdatedMessagePrRefs, reconcileUpdatedToolResultCards, trackMessagePrRefs } from '../messagePrRefs';
+import { reconcileCorrectedMessagePrRefs, trackMessagePrRefs } from '../messagePrRefs';
 import {
   isSyntheticTriggerText,
   mergeDismissedIntoErrorContent,
 } from '../../../shared/interruptedTurn.js';
 import { turnEstimateAmounts } from '../../../shared/turnEstimateAmounts.js';
+import { mediaValueEstimates } from '../../../shared/mediaValueEstimates.js';
 import { readSessionCostDetails } from '../../usage/sessionCostDetails.js';
 import {
   addCompatibleRegionalMoney,
@@ -95,7 +98,7 @@ import { hasTaskChangeListener, publishTaskChange } from '../taskEvents.js';
 import { createMessageClearRecovery } from '../messageClearRecovery.js';
 import { markLatestAgentHandoffConsumedWithPorts } from '../agentHandoffPendingQueries.js';
 
-export { listMessagesForAgentHandoff, readAgentHandoffHistoryPage, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
+export { listMessagesForAgentHandoff, readAgentHandoffHistoryPage, readReplayHistoryPage, readAutoReviewHistoryPage } from '../agentHandoffHistory.js';
 export { findLatestContextRebuildMeta, findLatestUserMessageForRebuild } from '../contextRebuildQueries.js';
 export { findForkParentSessionId, findPendingAgentHandoff, findPendingForkOrigin } from '../agentHandoffPendingQueries.js';
 
@@ -196,55 +199,6 @@ function broadcastOwnedPayload(
       }
     } catch {
     }
-  }
-}
-
-function isVisibleSessionListPreviewRow(row: MessageRow): boolean {
-  if (row.role !== 'user' && row.role !== 'assistant') return false;
-  if (row.rewindAt != null) return false;
-  if (row.role === 'user' && isAutoResumeUserRow(row.agentMeta)) return false;
-  return true;
-}
-
-async function maybeBroadcastSessionListPreview(
-  sessionId: string,
-  row: MessageRow,
-  ownerScope?: DataOwnerBroadcastScope | null,
-  isCurrent?: () => boolean,
-): Promise<void> {
-  if (isCurrent?.() === false || !isVisibleSessionListPreviewRow(row)) return;
-  let latest: Awaited<ReturnType<typeof latestVisiblePreviewRow>>;
-  try {
-    latest = await latestVisiblePreviewRow(sessionId);
-  } catch (err) {
-    log.warn('session list preview latest-row check failed (swallowed)', {
-      sessionId,
-      clientId: row.clientId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return;
-  }
-  const emptyRow = row.role === 'assistant' && isEmptyAssistantContent(row.content);
-  if (isCurrent?.() === false || (!emptyRow && latest?.clientId !== row.clientId)) return;
-  if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
-  const preview = emptyRow
-    ? extractMessagePreview(latest?.content, latest?.role)
-    : extractMessagePreview(row.content, row.role);
-  broadcastOwnedPayload('local-db:sessions:patched', { sessionId, patch: { preview } }, ownerScope);
-}
-
-function isAutoResumeUserRow(agentMetaJson: string | null): boolean {
-  if (!agentMetaJson) return false;
-  try {
-    const parsed: unknown = JSON.parse(agentMetaJson);
-    return Boolean(
-      parsed &&
-      typeof parsed === 'object' &&
-      !Array.isArray(parsed) &&
-      (parsed as { autoResume?: unknown }).autoResume === true,
-    );
-  } catch {
-    return false;
   }
 }
 
@@ -430,6 +384,12 @@ export function registerMessageIpc(
     },
   );
 
+  ipcMain.handle('local-db:messages:nav-index', async (event, sessionId: unknown, opts?: unknown) => {
+    if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    const sid = requireString(sessionId, 'sessionId');
+    return readSessionNavIndex(sid, parseNavIndexPageOptions(opts));
+  });
+
   ipcMain.handle('local-db:messages:estimatedSessionValue', async (_e, sessionId: unknown, options?: { includeBreakdown?: boolean; clientId?: unknown }) => {
     const sid = requireString(sessionId, 'sessionId');
     if (options?.includeBreakdown === true && options.clientId !== undefined) {
@@ -461,13 +421,14 @@ export function registerMessageIpc(
     const rows = await db
       .select({
         clientId: messages.clientId,
+        role: messages.role,
         agentMeta: messages.agentMeta,
       })
       .from(messages)
       .where(
         and(
           eq(messages.sessionId, sid),
-          eq(messages.role, 'assistant'),
+          inArray(messages.role, ['assistant', 'user']),
           isNull(messages.rewindAt),
           ...visibleConds,
         ),
@@ -910,22 +871,7 @@ export async function commitMessageDeletion(
 export function commitContextRebuild(
   sessionId: string,
   handoff: string,
-  meta: {
-    reason:
-      | 'context-overflow'
-      | 'model-window-switch'
-      | 'pi-prompt-timeout'
-      | 'native-session-recovery'
-      | 'idle-gap';
-    sourceUserClientId: string | null;
-    handoffCoverage?: HandoffCoverage;
-    sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
-    sourceModel?: string | null;
-    sourceProviderId?: string | null;
-    expectedClearedAt?: number | null;
-    expectedSdkSessionId?: string;
-    replacementRoute?: ContextRebuildArgs['replacementRoute'];
-  },
+  meta: Parameters<typeof commitContextRebuildWithPorts>[3],
 ): Promise<{ updatedAt: number }> {
   return commitContextRebuildWithPorts({
     now: () => Date.now(),
@@ -1121,10 +1067,37 @@ export async function updateMessageContent(
   return finishMessageContentEdit(dbClient, sessionId, clientId, updated, ownerScope, isCurrent, original, undefined, finalSnapshot?.isCurrent);
 }
 
+export async function reconcilePendingAsyncAskUserByRequestId(
+  sessionId: string,
+  requestId: string,
+  acceptedAt = Date.now(),
+): Promise<Message[]> {
+  if (!sessionId || !requestId) return [];
+  const dbClient = getDbClient();
+  invalidateSessionGetFlight(sessionId);
+  let rows: Awaited<ReturnType<typeof cancelPendingAsyncAskUserByRequestId>>;
+  try {
+    rows = await cancelPendingAsyncAskUserByRequestId(dbClient, sessionId, requestId, acceptedAt);
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+  return rows.map((row) => messageToCamel(row));
+}
+
 export function withAccountMessageEditAdmission<T>(edit: (sessionId: string, clientId: string, content: unknown) => Promise<T>) {
   return (sessionId: string, clientId: string, content: unknown) => {
     assertAccountMessageContentAvailable(safeStringify(content));
     return edit(sessionId, clientId, content);
+  };
+}
+
+function messageEditEffects(owner: DataOwnerBroadcastScope | null | undefined) {
+  return {
+    restore: restoreTaskImageRows,
+    invalidate: (id: string) => broadcastSubagentRunsInvalidated(id, owner),
+    preview(sessionId: string, preview: ReturnType<typeof extractMessagePreview>) {
+      if (isOwnerBroadcastScopeCurrent(owner)) broadcastOwnedPayload('local-db:sessions:patched', { sessionId, patch: { preview } }, owner);
+    },
   };
 }
 
@@ -1147,38 +1120,24 @@ export function createAccountMessageEditExecutor(dbClient: DbClient) {
 async function finishMessageContentEdit(dbClient: DbClient, sessionId: string, clientId: string,
   updated: MessageRow | null | undefined, ownerScope: ReturnType<typeof captureOwnerBroadcastScope>,
   isCurrent: () => boolean, original?: MessageRow, guard?: () => void, previewCurrent?: () => boolean) {
-  if (guard) assertAccountMessageContentAvailable(updated?.content ?? '');
-  const row = updated ? (guard
-    ? await restoreTaskImageRows(dbClient, [updated], guard)
-    : await restoreTaskImageRows(dbClient, [updated]))[0] : undefined;
-  guard?.();
-  if (row && (!previewCurrent || isCurrent())) {
-    if (row.rewindAt === null && (row.agentKind === 'cc' || row.agentKind === null)
-      && typeof parseAgentMetaRecord(row.agentMeta)?.parentUuid === 'string') {
-      broadcastSubagentRunsInvalidated(sessionId, ownerScope);
-    }
-    if (!guard) trackMessageMediaWrite(dbClient, row.id, commitMessageMediaRefs({
-      sessionId,
-      role: row.role,
-      content: row.content,
-    }).then(() => undefined).catch((err) => {
-      log.warn('message media ref commit failed (update)', {
-        sessionId,
-        clientId,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }));
-    await maybeBroadcastSessionListPreview(sessionId, row, ownerScope, previewCurrent);
-  }
-  if (original?.role === 'assistant') await reconcileAssistantDerivedState(original, dbClient, isCurrent, ownerScope, false);
-  else if (row && (row.role === 'user' || row.role === 'assistant')) {
-    if (guard) await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent, guard);
-    else await reconcileUpdatedMessagePrRefs(dbClient, sessionId, row.id, isCurrent);
-  } else if (row && row.role === 'tool_result' && isCurrent()) {
-    if (guard) await reconcileUpdatedToolResultCards(row, { client: dbClient, guard });
-    else await reconcileUpdatedToolResultCards(row);
-  }
-  return row ? messageToCamel(row) : null;
+  return finishMessageEdit(dbClient, sessionId, updated, messageEditEffects(ownerScope), isCurrent, guard, previewCurrent,
+    guard ? undefined : {
+      reconcileAssistant: original?.role === 'assistant'
+        ? () => reconcileAssistantDerivedState(original, dbClient, isCurrent, ownerScope, false) : undefined,
+      commit(row) {
+        trackMessageMediaWrite(dbClient, row.id, commitMessageMediaRefs({
+          sessionId,
+          role: row.role,
+          content: row.content,
+        }).then(() => undefined).catch((err) => {
+          log.warn('message media ref commit failed (update)', {
+            sessionId,
+            clientId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }));
+      },
+    });
 }
 
 export async function commitDesktopGoalEdit(edit: GoalEdit, assertCurrent: () => void, noteCommitted: () => void) {
@@ -1266,7 +1225,7 @@ async function finishCreatedMessage(
   }
   if (opts?.shouldBroadcast?.() !== false && isOwnerBroadcastScopeCurrent(ownerScope)) {
     broadcastMessageRow(sessionId, msg, ownerScope);
-    await maybeBroadcastSessionListPreview(sessionId, restoredRow, ownerScope, opts?.shouldBroadcast);
+    await publishMessagePreview(undefined, sessionId, restoredRow, messageEditEffects(ownerScope).preview, opts?.shouldBroadcast);
   }
   void onChatMessageCreatedForEmbedding(msg).catch(() => {
   });
@@ -1287,7 +1246,7 @@ export async function updateAgentMeta(
 }
 
 export function extractEstimatedSessionValueEntries(
-  rows: Array<{ clientId: string; agentMeta: string | null }>,
+  rows: Array<{ clientId: string; agentMeta: string | null; role?: string }>,
 ): EstimatedSessionValueEntry[] {
   const entries: EstimatedSessionValueEntry[] = [];
   for (const row of rows) {
@@ -1302,6 +1261,12 @@ export function extractEstimatedSessionValueEntries(
       continue;
     }
     if (!meta) continue;
+    if (row.role === 'user') {
+      const [media, ...moreMedia] = mediaValueEstimates(meta);
+      if (media) entries.push({ clientId: row.clientId, money: media, ...(moreMedia.length ? { additionalEstimates: moreMedia } : {}) });
+      continue;
+    }
+    if (row.role !== undefined && row.role !== 'assistant') continue;
     const [money, ...additionalEstimates] = turnEstimateAmounts(meta);
     if (!money) continue;
     entries.push({

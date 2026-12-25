@@ -10,6 +10,7 @@ import {
   BookOpen,
   GitPullRequest,
   Home,
+  Info,
   Monitor,
   Radio,
   Settings2,
@@ -442,7 +443,7 @@ function BotGlanceTabBodyInner({
       id: 'overview',
       label: t('bots.glance.tabTitle'),
       icon: <Home size={13} aria-hidden />,
-      badge: data.inboxCount > 0 ? data.inboxCount : undefined,
+      badge: data.awaitingCount > 0 ? data.awaitingCount : undefined,
       badgeAccent: true,
     },
     {
@@ -552,6 +553,7 @@ function BotGlanceTabBodyInner({
             key={liveBot.id}
             botId={liveBot.id}
             botName={liveBot.name}
+            canonicalSessionId={matchedLocalProfile?.canonicalSessionId ?? null}
             onOpenSettings={() => openSettingsPage('channels')}
           />
         ) : null}
@@ -612,9 +614,14 @@ function BotGlanceTabBodyInner({
           ? t('bots.glance.doneCount', { count: data.archivedCount })
           : t('bots.workspace.summaryIdle');
 
-  const glanceTaskSections = [
+  const glanceTaskSections: Array<{
+    id: string;
+    label: string;
+    hint?: string;
+    items: readonly BotWorkspaceTaskItem[];
+  }> = [
     ...(activeTasks.length > 0
-      ? [{ id: 'active', label: t('bots.glance.recentTasks'), items: activeTasks }]
+      ? [{ id: 'active', label: t('bots.glance.recentTasks'), hint: t('bots.glance.activeTasksHint'), items: activeTasks }]
       : []),
     ...(data.snoozed.length > 0
       ? [{ id: 'snoozed', label: t('ccAgent.sidebar.inbox.snoozed'), items: data.snoozed }]
@@ -702,6 +709,18 @@ function BotGlanceTabBodyInner({
               id={section.id}
               testId={`bot-glance-section-${section.id}`}
               label={section.label}
+              headerAction={section.hint ? (
+                <Tip text={section.hint} side="left">
+                  <button
+                    type="button"
+                    data-testid="bot-glance-active-hint"
+                    aria-label={section.hint}
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  >
+                    <Info size={12} aria-hidden />
+                  </button>
+                </Tip>
+              ) : undefined}
               items={section.items}
               itemKey={taskRowKey}
               sessionVariant={sessionVariant}

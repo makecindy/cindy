@@ -11,6 +11,7 @@ import {
   sanitizeSourceName,
   type MessageSourceDevice,
 } from '@cindy/maker-shared/message-source';
+import { sharedTaskAuthorAccountId, sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
 import {
   parseChatQuoteSegments,
   stripChatQuoteMarkerLines,
@@ -40,6 +41,7 @@ import { parseOrcaPersistedMessage, readOrcaPersistedSource } from '@/session/or
 
 export type MobilePendingSendPhase =
   | 'queued'
+  | 'saving'
   | 'sending'
   | 'settling'
   | 'accepted'
@@ -57,6 +59,7 @@ export interface MobilePendingSendSource {
 }
 
 export type MobilePendingSendActions = QueueRowPresentation['actions'];
+export type MobilePendingSendHoldAction = NonNullable<QueueRowPresentation['holdAction']>;
 
 export interface MobilePendingSendItem {
   type: 'pending_send';
@@ -72,6 +75,8 @@ export interface MobilePendingSendItem {
   timelineAnchor?: MobileOutboxDisplayItem['timelineAnchor'];
   dispatchedOutbox?: true;
   waitingForRemoteAccount?: true;
+  held?: true;
+  holdAction?: MobilePendingSendHoldAction;
   queueIndex: number | null;
   thumbs: MobileOutboxThumb[];
   fileCount: number;
@@ -86,6 +91,7 @@ export interface MobilePendingSendItem {
   hint: string | null;
   source?: MobilePendingSendSource | null;
   sourceDevice?: MessageSourceDevice;
+  sharedAuthorName?: string;
   waitingFor?: MobilePendingSendWaitingFor;
   sentAt?: number;
   replyQuote?: ChatReplyQuote;
@@ -448,13 +454,31 @@ export interface BuildPendingSendItemsInput {
   confirmedQueueClientIds?: ReadonlySet<string>;
   editingClientId: string | null;
   steeringClientIds: ReadonlySet<string>;
-  presentationByClientId: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }>;
+  presentationByClientId: ReadonlyMap<string, {
+    actions: MobilePendingSendActions;
+    hint: string | null;
+    holdAction?: MobilePendingSendHoldAction | null;
+  }>;
   previewByOssRef?: ReadonlyMap<string, string>;
   getImagePreview?: GetSentMessageImagePreview;
   outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
 }
 
 export type MobilePendingSendWaitingFor = 'network' | 'computer' | 'previous';
+
+const INVISIBLE_NAME_CHARACTERS = /[\u0080-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E0FFF}]/gu;
+
+function visibleNameKey(value: string | undefined): string | undefined {
+  return sanitizeSourceName(value?.replace(INVISIBLE_NAME_CHARACTERS, ''));
+}
+
+function queuedSharedAuthorName(item: QueuedRemoteMessage): string | undefined {
+  const rawName = sharedTaskAuthorName(item);
+  const key = visibleNameKey(rawName);
+  if (!key || key === visibleNameKey(sharedTaskAuthorAccountId(item))
+    || key === visibleNameKey(sharedTaskAuthorMemberId(item))) return undefined;
+  return sanitizeSourceName(rawName);
+}
 
 export function buildPendingSendItems(input: BuildPendingSendItemsInput): MobilePendingSendItem[] {
   const items: MobilePendingSendItem[] = [];
@@ -469,6 +493,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     if ((!unsent && (outboxMatch?.historyConfirmation || outboxMatch?.failed)) || isHiddenPendingQueueClientId(item.clientId)
       || seen.has(item.clientId) || input.hiddenClientIds.has(item.clientId)) return;
     seen.add(item.clientId);
+    const sharedAuthorName = queuedSharedAuthorName(item);
     const attachments = queuedAttachmentThumbs(item, input.previewByOssRef, input.getImagePreview);
     const presentation = queueIndex === null
       ? null
@@ -497,6 +522,8 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       ...(carryAnchor && (outboxMatch.historyAnchor || outboxMatch.timelineAnchor)
         ? { dispatchedOutbox: true as const } : {}),
       ...(phase === 'queued' && item.waitingForRemoteAccount === true ? { waitingForRemoteAccount: true as const } : {}),
+      ...(phase === 'queued' && item.held === true ? { held: true as const } : {}),
+      ...(phase === 'queued' && presentation?.holdAction ? { holdAction: presentation.holdAction } : {}),
       queueIndex,
       thumbs: attachments.thumbs,
       fileCount: attachments.fileCount,
@@ -508,6 +535,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       hint: presentation?.hint ?? null,
       source: pendingSendSource(item),
       ...(readMessageSourceDevice(item) ? { sourceDevice: readMessageSourceDevice(item) } : {}),
+      ...(sharedAuthorName ? { sharedAuthorName } : {}),
       ...(replyQuote ? { replyQuote } : {}),
     });
   };
@@ -521,7 +549,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       || (input.hiddenClientIds.has(item.clientId) && !item.historyConfirmation)) return;
     seen.add(item.clientId);
     const uploadsPending = item.attachmentCount > 0 && item.uploadedCount < item.attachmentCount;
-    const waitingFor = !item.failed && !item.dispatching && !item.deliveryAccepted
+    const waitingFor = !item.savingLocally && !item.failed && !item.dispatching && !item.deliveryAccepted
       ? item.waitingForPrevious ? 'previous' : input.outboxWaitingFor ?? null
       : null;
     const dispatchedOutbox = Boolean(
@@ -537,7 +565,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       text: item.quotesEncoded ? stripChatQuoteMarkerLines(item.text) : item.text,
       sentInlineTokens: buildPendingSentInlineTokens(item),
       phase: item.historyConfirmation || item.failed ? 'failed'
-        : item.deliveryAccepted ? 'accepted' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
+        : item.savingLocally ? 'saving' : item.deliveryAccepted ? 'accepted' : waitingFor ? 'waiting' : uploadsPending ? 'uploading' : 'sending',
       ...(item.historyConfirmation ? { historyConfirmation: item.historyConfirmation } : {}),
       ...(item.historyAnchor ? { historyAnchor: item.historyAnchor } : {}),
       ...(item.timelineAnchor ? { timelineAnchor: item.timelineAnchor } : {}),
@@ -611,7 +639,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
 }
 
 export function pendingSendSpins(phase: MobilePendingSendPhase): boolean {
-  return phase === 'sending' || phase === 'settling' || phase === 'uploading';
+  return phase === 'saving' || phase === 'sending' || phase === 'settling' || phase === 'uploading';
 }
 
 export function pendingSendPreparationKey(

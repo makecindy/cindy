@@ -1,31 +1,32 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { fork } from 'node:child_process';
-import type { Serializable } from 'node:child_process';
+import { startHostImportProbe } from '../agent/import-project-probe.js';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { createCheckoutHandler } from '../../../desktop/src/main/worktree/checkoutHandler.js';
 import { createBranchSyncHandlers, parseBranchSyncRequest } from '../../../desktop/src/main/worktree/branchSyncHandlers.js';
 import { withWorktreeGitAdmission } from '../../../desktop/src/main/worktree/gitExec.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { BRANCH_SYNC_ERROR_PREFIX } from '../../../desktop/src/shared/worktreeBranchSync.js';
-import { importExecution, type DirectoryPorts, type ImportRuntime } from '../../../desktop/src/main/session-import/sessionImportOwnership.js';
+import { BRANCH_SYNC_ERROR_PREFIX, type BranchSyncReply } from '../../../desktop/src/shared/worktreeBranchSync.js';
+import { importExecution, type BoundImportAttachment, type DirectoryPorts, type ImportRuntime } from '../../../desktop/src/main/session-import/sessionImportOwnership.js';
 import { assertProjectWrite, projectOperationPath } from '../../../desktop/src/main/utils/importProjectOperationLease.js';
 import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
-import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
+import { DrizzleScheduleStorage, withCommittedProjectScheduleRead } from '../../../desktop/src/main/scheduler-host/storage.js';
 import { ProjectAutomationLoader } from '../../../desktop/src/main/scheduler-host/project-automation-loader.js';
 import { createProjectOperationLease, type ProjectOperationResource } from '../../../desktop/src/main/utils/importProjectOperationLease.js';
-import { guardDrizzleWriteSession } from '../agent/scheduler-call-context.js';
+import { guardDrizzleWriteSession, runWithScheduleWriteGuard } from '../agent/scheduler-call-context.js';
 import { captureDomainAdmission, type DomainAdmissionLease } from './domain-admission.js';
 
 type LoaderPorts = ConstructorParameters<typeof ProjectAutomationLoader>[0];
 type StoragePorts = ConstructorParameters<typeof DrizzleScheduleStorage>;
-type Operation = { client: DbClient; assertWrite(): void };
+type Operation = { client: DbClient; assertWrite(): void; assertReply(): void; committedReadFailure?: { error: unknown } };
 
 export function createImportProjectOperations(ports: {
   profileDir: string;
   lockRoot: string;
   capture(): { lease: DomainAdmissionLease & { assertReply(): void }; client: DbClient };
   pin(directory: string): ProjectOperationResource;
+  bindAttachment?(file: string): BoundImportAttachment | null;
+  pinImport?(directory: string): ProjectOperationResource;
   pinGit?(checkout: string): ProjectOperationResource;
   confirmLegacy?(sender: unknown): boolean;
 }) {
@@ -36,7 +37,10 @@ export function createImportProjectOperations(ports: {
     if (retired) throw Error('Project operation unavailable');
     const { client, lease } = ports.capture();
     const checkLease = captureDomainAdmission(ports.profileDir, lease);
-    return { client, assertWrite() {
+    return { client, assertReply() {
+      if (retired) throw Error('Project operation unavailable');
+      lease.assertReply();
+    }, assertWrite() {
       if (retired) throw Error('Project operation unavailable');
       checkLease();
     } };
@@ -66,7 +70,18 @@ export function createImportProjectOperations(ports: {
   const resources = createProjectOperationLease({ lockRoot: ports.lockRoot, capture: () => {
     const active = current();
     return () => { current(); active.assertWrite(); };
-  }, pin: ports.pin });
+  }, pin(directory) {
+    const active = current();
+    const resource = ports.pin(directory);
+    return { identity: resource.identity, pathFor: path => resource.pathFor(path), close: () => resource.close(),
+      assertCurrent() {
+        if (active.committedReadFailure) throw active.committedReadFailure.error;
+        resource.assertCurrent();
+      } };
+  } });
+  const importResources = ports.pinImport ? createProjectOperationLease({
+    lockRoot: ports.lockRoot, capture: () => current().assertWrite, pin: ports.pinImport,
+  }) : resources;
   const gitResources = createProjectOperationLease({
     lockRoot: ports.lockRoot, capture: () => current().assertWrite,
     pin(repo) {
@@ -74,15 +89,25 @@ export function createImportProjectOperations(ports: {
       return ports.pinGit(repo);
     },
   });
-  const runGit = <T>(repo: string, task: () => Promise<T>) => execute(() => gitResources.run(repo,
-    () => withWorktreeGitAdmission(assertProjectWrite, task, projectOperationPath)));
+  const runGit = <T>(repo: string, task: () => Promise<T>) => execute(() => gitResources.run(repo, () => {
+    const active = current();
+    return withWorktreeGitAdmission(assertProjectWrite, task, projectOperationPath, {
+      assertCurrent() { active.assertReply(); projectOperationPath(repo, true); },
+      bindCwd: dir => projectOperationPath(dir, true),
+    });
+  }));
   function trackOperation<T>(result: Promise<T>): Promise<T> {
     pending.add(result);
     void result.then(() => pending.delete(result), () => pending.delete(result));
     return result;
   }
   function execute<T>(work: () => Promise<T>): Promise<T> {
-    return trackOperation(scope.run(captureOperation(), work));
+    const active = captureOperation();
+    return trackOperation(scope.run(active, async () => {
+      const result = await work();
+      active.assertReply();
+      return result;
+    }));
   }
   return {
     confirmLegacy(sender: unknown) {
@@ -94,10 +119,21 @@ export function createImportProjectOperations(ports: {
     },
     worktree<Event>(deps: Parameters<typeof createCheckoutHandler<Event>>[0]) {
       const checkout = createCheckoutHandler({ ...deps, runOperation: runGit, captureReadAdmission: captureReplyAdmission });
-      const callingOwner = new AsyncLocalStorage<string>();
-      const sync = createBranchSyncHandlers({ ...deps, getCallerScope: () => callingOwner.getStore() ?? deps.getCallerScope() }).sync;
-      type ReplyOrigin = { owner: string; assertReply(): void };
+      type ReplyOrigin = { owner: string; assertReply(): void; released: Promise<void> };
+      type SyncCall = { origin: ReplyOrigin; operation?: { id: string; outcome: Promise<unknown> } };
+      const calling = new AsyncLocalStorage<SyncCall>();
       const origins = new Map<string, ReplyOrigin>();
+      const sync = createBranchSyncHandlers({
+        ...deps,
+        getCallerScope: () => calling.getStore()?.origin.owner ?? deps.getCallerScope(),
+        resultReady(id, outcome) {
+          const call = calling.getStore();
+          if (!call) return origins.get(id)?.released;
+          call.operation = { id, outcome };
+          origins.set(id, call.origin);
+          return call.origin.released;
+        },
+      }).sync;
       const settledOrigins = new Map<string, ReturnType<typeof setTimeout>>();
       function forgetOrigin(id: string) {
         clearTimeout(settledOrigins.get(id));
@@ -134,53 +170,63 @@ export function createImportProjectOperations(ports: {
           admit();
           return trackOperation(deliver(sync(event, input), admit));
         }
-        const origin = { owner, assertReply };
-        const accepted = Promise.withResolvers<Awaited<ReturnType<typeof sync>>>();
-        let operationId: string | undefined;
-        const work = runGit(req.baseRepo, () => callingOwner.run(owner, async () => {
-          let result = await sync(event, input);
-          if ('pending' in result) origins.set(operationId = result.operationId, origin);
-          accepted.resolve(result);
-          while ('pending' in result) result = await sync(event, { ...req, waitForResult: true, operationId: result.operationId });
+        const released = Promise.withResolvers<void>();
+        const origin = { owner, assertReply, released: released.promise };
+        const accepted = Promise.withResolvers<BranchSyncReply>();
+        const call: SyncCall = { origin };
+        let direct: BranchSyncReply | undefined;
+        const work = runGit(req.baseRepo, () => calling.run(call, async () => {
+          const first = sync(event, input);
+          if (!call.operation) {
+            direct = await first;
+            return;
+          }
+          accepted.resolve(first);
+          await call.operation.outcome;
         }));
-        void work.then(() => operationId && settleOrigin(operationId), () => operationId && settleOrigin(operationId));
-        void work.catch(accepted.reject);
+        function finish(error?: unknown) {
+          released.resolve();
+          if (call.operation) settleOrigin(call.operation.id);
+          else if (direct) accepted.resolve(direct);
+          else accepted.reject(error);
+        }
+        void work.then(() => finish(), finish);
         return deliver(accepted.promise, replyAdmission(origin, assertReply));
       } };
     },
-    sessionImport(runtime: ImportRuntime & Pick<DirectoryPorts, 'scanPaths'>, probeEntry: string, resourceRoot: string,
+    sessionImport(runtime: ImportRuntime & Pick<DirectoryPorts, 'scanPaths'>, probeEntry: string | undefined, resourceRoot: string,
       sources?: readonly import('../../../desktop/src/main/session-import/types.js').SourceAdapter[]) {
-      const startProbe = () => {
-        const child = fork(probeEntry, [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-          env: { ...process.env, CINDY_SESSION_IMPORT_PROBE: '1' } });
-        const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
-        return Object.assign(child, { closed, postMessage: (data: Serializable) => child.send(data) });
-      };
       function assertImportOwner() {
         const snapshot = getCurrentDbClientSnapshot();
         if (current().client !== snapshot?.client || snapshot.userId !== getActiveDataOwnerPushStamp().dataOwnerId) throw Error('Import database changed');
       }
       type Executor = typeof import('../../../desktop/src/main/session-import/executor.js');
       type Scan = typeof import('../../../desktop/src/main/session-import/scan.js');
-      function run<T>(task: (executor: Executor, scan: Scan) => T | Promise<T>) {
+      function run<T>(task: (executor: Executor, scan: Scan) => T | Promise<T>, destination?: string) {
         const accepted = Promise.withResolvers<T>();
-        const work = execute(() => resources.run(resourceRoot, async () => {
-          const { client } = current();
+        const work = execute(() => importResources.run(resourceRoot, async () => {
+          const active = current();
+          const { client } = active;
           const jobs = new Set<Promise<unknown>>();
           function track<V>(job: Promise<V>) {
             jobs.add(job);
             void job.then(() => jobs.delete(job), () => jobs.delete(job));
             return job;
           }
-          await importExecution.run({ runtime: { ...runtime, startProbe }, client, sources,
-            preSend: () => { assertImportOwner(); assertProjectWrite(); }, pathFor: projectOperationPath, track }, async () => {
+          const pinned = destination && ports.pinImport ? ports.pin(destination) : undefined;
+          await importExecution.run({ runtime: { ...runtime, startProbe: () => startHostImportProbe(probeEntry) }, client, sources,
+            bindAttachment: ports.bindAttachment,
+            preSend: () => { assertImportOwner(); assertProjectWrite(); pinned?.assertCurrent(); }, pathFor: projectOperationPath, track }, async () => {
             try {
               const executor = await import('../../../desktop/src/main/session-import/executor.js');
               const scan = await import('../../../desktop/src/main/session-import/scan.js');
               assertProjectWrite();
-              accepted.resolve(await task(executor, scan));
+              const result = await task(executor, scan);
+              active.assertReply();
+              accepted.resolve(result);
             } finally {
               while (jobs.size) await Promise.allSettled([...jobs]);
+              pinned?.close();
             }
           });
         }));
@@ -202,7 +248,7 @@ export function createImportProjectOperations(ports: {
           assertImportOwner();
           return executor.cancelImport(id);
         }),
-        relocate: (id: string, dir: string) => run(executor => executor.relocateImportedSession(id, dir)),
+        relocate: (id: string, dir: string) => run(executor => executor.relocateImportedSession(id, dir), dir),
       };
     },
     createStorage(broadcast: StoragePorts[1], replyOrigins?: StoragePorts[4]) {
@@ -217,7 +263,23 @@ export function createImportProjectOperations(ports: {
       }, replyOrigins);
     },
     projectAutomation(deps: Omit<LoaderPorts, 'getDb' | 'runProjectMutation'>) {
-      const loader = new ProjectAutomationLoader({ ...deps, getDb, runProjectMutation: resources.run });
+      const loader = new ProjectAutomationLoader({ ...deps, getDb, runProjectMutation(directory, mutation) {
+        const active = current();
+        return resources.run(directory, () => runWithScheduleWriteGuard({
+          assertOwner: active.assertReply, assertHold: assertWrite,
+        }, () => withCommittedProjectScheduleRead(async read => {
+          try {
+            active.assertReply();
+            projectOperationPath(directory, true);
+            const result = await read(guardedDb(active.client, active.assertReply));
+            active.assertReply();
+            return result;
+          } catch (error) {
+            active.committedReadFailure = { error };
+            throw error;
+          }
+        }, mutation)));
+      } });
       return {
         pendingImports: () => execute(() => loader.listPendingImports()),
         reconcile: (...args: Parameters<typeof loader.reconcile>) => execute(() => loader.reconcile(...args)),
@@ -227,7 +289,7 @@ export function createImportProjectOperations(ports: {
     },
     async drain() {
       retired = true;
-      await Promise.all([resources.drain(), gitResources.drain()]);
+      await Promise.all([resources.drain(), gitResources.drain(), importResources.drain()]);
       await Promise.allSettled([...pending]);
     },
   };

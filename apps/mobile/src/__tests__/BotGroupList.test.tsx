@@ -41,7 +41,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     i18n: { language: 'zh-CN' },
   }),
 }));
-vi.mock('lucide-react-native', () => ({ Plus: () => null, Check: () => null, Users: () => null }));
+vi.mock('lucide-react-native', () => ({ Plus: () => null, Check: () => null, Users: () => null, ChevronDown: () => null, BellOff: ({ testID, accessibilityLabel }: any) => el('span', { 'data-testid': testID, 'aria-label': accessibilityLabel }) }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = () => h.dark ? tokens.darkColors : tokens.lightColors;
@@ -181,7 +181,7 @@ describe('group row', () => {
     expect(byId('botGroups.item.mac.g-int')?.querySelector('[data-testid="botGroup.externalBadge"]')).toBeNull();
   });
 
-  it('never shows an error dot on group rows even for legacy error phase while preserving awaiting status', async () => {
+  it('never shows error or awaiting dots on group rows', async () => {
     const errored = row('mac', 'g-err', { timestamp: 10, preview: 'hi', teammateActivity: { phase: 'error' } });
     const awaiting = row('mac', 'g-wait', { timestamp: 9, preview: 'hi', teammateActivity: { phase: 'needs-interaction' } });
     await act(async () => root.render(el('div', null,
@@ -189,30 +189,77 @@ describe('group row', () => {
       el(BotGroupListRow, { key: awaiting.key, row: awaiting, online: true, last: true, onPress: () => {} }),
     )));
     expect(byId('botGroups.item.mac.g-err')?.querySelector('[data-testid="teammate.status.error"]')).toBeNull();
-    expect(byId('botGroups.item.mac.g-wait')?.querySelector('[data-testid="teammate.status.awaiting"]')).not.toBeNull();
+    expect(byId('botGroups.item.mac.g-wait')?.querySelector('[data-testid="teammate.status.awaiting"]')).toBeNull();
   });
 
-  it('distinguishes @me blue count from ordinary neutral count and omits duplicate avatar unread dots', async () => {
+  it('aligns group notification modes with neutral count, @me blue count, muted icons, and zero gray avatar dots', async () => {
     const plain = {
       ...row('', 'g-plain', { timestamp: 10, preview: 'hi', lastReplyAt: 10 }),
       lastReplySequence: '10',
+      notificationMode: 'all' as const,
       chatUnread: { count: 3, mentioned: false, threadCount: 0, threadMentioned: false },
     };
     const mentioned = {
       ...row('', 'g-mention', { timestamp: 11, preview: '@me hi', lastReplyAt: 11 }),
       lastReplySequence: '11',
+      notificationMode: 'all' as const,
       chatUnread: { count: 2, mentioned: true, threadCount: 0, threadMentioned: false },
     };
+    const mentionsQuiet = {
+      ...row('', 'g-mentions-quiet', { timestamp: 12, preview: 'chat', lastReplyAt: 12 }),
+      lastReplySequence: '12',
+      notificationMode: 'mentions' as const,
+      chatUnread: { count: 4, mentioned: false, threadCount: 0, threadMentioned: false },
+    };
+    const mentionsPing = {
+      ...row('', 'g-mentions-ping', { timestamp: 13, preview: '@me ping', lastReplyAt: 13 }),
+      lastReplySequence: '13',
+      notificationMode: 'mentions' as const,
+      chatUnread: { count: 2, mentioned: true, threadCount: 0, threadMentioned: false },
+    };
+    const muted = {
+      ...row('', 'g-none', { timestamp: 14, preview: '@me muted', lastReplyAt: 14 }),
+      lastReplySequence: '14',
+      notificationMode: 'none' as const,
+      chatUnread: { count: 5, mentioned: true, threadCount: 0, threadMentioned: false },
+    };
+    const legacyUnread = row('mac', 'g-legacy', { timestamp: 15, preview: 'legacy', lastReplyAt: 15 });
     await act(async () => root.render(el('div', null,
       el(BotGroupListRow, { key: plain.key, row: plain, online: true, onPress: () => {} }),
-      el(BotGroupListRow, { key: mentioned.key, row: mentioned, online: true, last: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: mentioned.key, row: mentioned, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: mentionsQuiet.key, row: mentionsQuiet, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: mentionsPing.key, row: mentionsPing, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: muted.key, row: muted, online: true, onPress: () => {} }),
+      el(BotGroupListRow, { key: legacyUnread.key, row: legacyUnread, online: true, last: true, onPress: () => {} }),
     )));
     const plainRow = byId('botGroups.item..g-plain')!;
     const mentionRow = byId('botGroups.item..g-mention')!;
+    const mentionsQuietRow = byId('botGroups.item..g-mentions-quiet')!;
+    const mentionsPingRow = byId('botGroups.item..g-mentions-ping')!;
+    const mutedRow = byId('botGroups.item..g-none')!;
+    const legacyRow = byId('botGroups.item.mac.g-legacy')!;
+
     expect(plainRow.querySelector('[data-testid="companion.row.unread"]')?.textContent).toBe('3');
+    expect(plainRow.querySelector('[data-testid="companion.row.muted"]')).toBeNull();
     expect(plainRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
     expect(mentionRow.querySelector('[data-testid="companion.row.unread"]')?.textContent).toBe('@ 2');
+    expect(mentionRow.querySelector('[data-testid="companion.row.muted"]')).toBeNull();
     expect(mentionRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
+    expect(mentionsQuietRow.querySelector('[data-testid="companion.row.unread"]')).toBeNull();
+    expect(mentionsQuietRow.querySelector('[data-testid="companion.row.muted"]')?.getAttribute('aria-label')).toBe('groupChat.settings.notifications.mentions');
+    expect(mentionsQuietRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
+    expect(mentionsPingRow.querySelector('[data-testid="companion.row.unread"]')?.textContent).toBe('@ 2');
+    expect(mentionsPingRow.querySelector('[data-testid="companion.row.muted"]')).toBeNull();
+    expect(mentionsPingRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
+    expect(mutedRow.querySelector('[data-testid="companion.row.unread"]')).toBeNull();
+    expect(mutedRow.querySelector('[data-testid="companion.row.muted"]')?.getAttribute('aria-label')).toBe('groupChat.settings.notifications.none');
+    expect(mutedRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
+
+    expect(legacyRow.querySelector('[data-testid="teammate.status.unread"]')).toBeNull();
   });
 });
 
@@ -230,7 +277,7 @@ describe('create from the home teammate section + menu', () => {
     const onGroupCreated = await render();
     const titles = [...node.querySelectorAll('[data-testid^="teammates.createMenu.action."]')].map((entry) => entry.textContent);
     expect(titles).toEqual(['devices.companions.createTeammate', 'groupChat.create.title']);
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     expect(byId('botGroup.create')).not.toBeNull();
     await click('botGroup.create.submit');
     expect(node.textContent).toContain('groupChat.create.nameRequired');
@@ -259,7 +306,7 @@ describe('create from the home teammate section + menu', () => {
   it.each([0, 1])('creates with %i selected teammates and no minimum-count notice', async (count) => {
     if (count === 0) h.teammates.rows = [];
     const onGroupCreated = await render();
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     expect(node.textContent).not.toContain('groupChat.create.description');
     expect(node.textContent).not.toContain('groupChat.create.computerNote');
     expect(node.textContent).not.toContain('groupChat.create.notEnoughBots');
@@ -279,7 +326,7 @@ describe('create from the home teammate section + menu', () => {
     h.dark = dark;
     const { lightColors, darkColors } = await import('@/theme/tokens');
     await render();
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     await act(async () => { h.inputs['botGroup.create.name'].onChangeText('   '); });
     await click('botGroup.create.submit');
     const error = node.querySelector('[role="alert"]') as HTMLElement;
@@ -295,7 +342,7 @@ describe('create from the home teammate section + menu', () => {
   it('focuses the name and can select a teammate beyond the sixth row', async () => {
     h.teammates.rows = Array.from({ length: 12 }, (_, index) => teammate(`bot-${index}`, `Bot ${index}`));
     await render();
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     h.inputs['botGroup.create.name'].ref.current = { focus: h.focus };
     expect(h.focus).not.toHaveBeenCalled();
     h.onShow?.();
@@ -312,7 +359,7 @@ describe('create from the home teammate section + menu', () => {
 
   it('shows the host’s reason when it refuses', async () => {
     await render();
-    await click('teammates.createMenu.action.group:mac');
+    await click('teammates.createMenu.action.group');
     await act(async () => { h.inputs['botGroup.create.name'].onChangeText('官网'); });
     await click('botGroup.create.member.abu');
     await click('botGroup.create.member.mimi');
@@ -321,30 +368,53 @@ describe('create from the home teammate section + menu', () => {
     expect(byId('botGroup.create.error')?.textContent).toBe('groupChat.errors.memberUnavailable');
   });
 
-  it('asks which computer hosts the group when several support it, remembered computer first', async () => {
+  it('keeps the group form open with an inline device selector when several support it', async () => {
     const onGroupCreated = await render([mac, pc]);
-    const hosts = [...node.querySelectorAll('[data-testid^="teammates.createMenu.action.group:"]')].map((entry) => entry.textContent);
+    expect(byId('teammates.createMenu.action.group')).not.toBeNull();
+    await click('teammates.createMenu.action.group');
+    expect(byId('botGroup.create')).not.toBeNull();
+    const hosts = [...node.querySelectorAll('[data-testid^="botGroup.create.device.action."]')].map((entry) => entry.textContent);
     expect(hosts).toEqual(['PC', 'Mac']);
-    await click('teammates.createMenu.action.group:pc');
+    await click('botGroup.create.device.action.1');
     expect(byId('botGroup.create')).not.toBeNull();
     expect(node.textContent).not.toContain('groupChat.create.computerNote');
     expect(onGroupCreated).not.toHaveBeenCalled();
   });
 
+  it('confirms before discarding a group draft when changing devices', async () => {
+    await render([mac, pc]);
+    await click('teammates.createMenu.action.group');
+    await act(async () => { h.inputs['botGroup.create.name'].onChangeText('Draft'); });
+    await click('botGroup.create.device.action.1');
+    expect(h.alert).toHaveBeenCalledOnce();
+    expect(h.invoke).not.toHaveBeenCalled();
+    const discard = h.alert.mock.calls[0][2]!.find((button: any) => button.style === 'destructive');
+    await act(async () => discard.onPress());
+    expect(h.inputs['botGroup.create.name'].value).toBe('');
+    await act(async () => { h.inputs['botGroup.create.name'].onChangeText('Fresh'); });
+    h.invoke.mockResolvedValueOnce({ effects: [
+      { kind: 'navigate', target: { kind: 'resource', ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g10' } } },
+    ] });
+    await click('botGroup.create.submit');
+    expect(h.invoke.mock.calls.at(-1)?.[0]).toBe('mac');
+  });
+
   it('falls back to a sheet of the same choices where the platform has no anchored menu', async () => {
     await render([mac, pc], false);
-    expect(byId('teammates.createChooser')).toBeNull();
+    expect(byId('teammates.kindChooser')).toBeNull();
     await click('teammates.create');
-    expect(byId('teammates.createChooser')).not.toBeNull();
-    await click('teammates.createChooser.group.pc');
-    expect(byId('teammates.createChooser')).toBeNull();
+    expect(byId('teammates.kindChooser')).not.toBeNull();
+    await click('teammates.kindChooser.group');
+    expect(byId('botGroup.create')).not.toBeNull();
+    expect(node.querySelectorAll('[data-testid^="botGroup.create.device.action."]')).toHaveLength(2);
+    await click('botGroup.create.device.action.0');
     expect(byId('botGroup.create')).not.toBeNull();
     expect(node.textContent).not.toContain('groupChat.create.computerNote');
   });
 
   it('keeps the single-purpose teammate button when no computer supports group chats', async () => {
     await render([]);
-    expect(byId('teammates.createMenu')).toBeNull();
+    expect(byId('teammates.createMenu')).not.toBeNull();
     expect(byId('teammates.create')).not.toBeNull();
   });
 });

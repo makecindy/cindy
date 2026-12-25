@@ -1,3 +1,6 @@
+import { isPassiveSharedUserDataInstance } from '../authManager.js';
+import { selectDesktopCodexAuth, sshCodexAuthActions, type SshCodexAuthExecutor } from './sshCodexAuthCore.js';
+import { createSshKeyOperations, captureSshAgentSession } from './sshKeyOperationsCore.js';
 import { captureLocalSshDocument, assertSshDocument, assertSshOwner, statRemotePath, listRemoteDir, withReadySshHost } from './sshConnectedPathCore.js';
 import { cleanupPiDaemons } from './piCleanupCore.js';
 import { createSshUpgradeSessions } from './remoteSshUpgradeCore.js';
@@ -8,7 +11,8 @@ export { buildRemotePiQuickTestModelsJson } from './remoteSshAgentTransportCore.
 import { createSshAgentActions } from './remoteSshActionsCore.js';
 import { reconcileSshDirectory, remoteConnectionFieldsChanged, reloadSshDirectory, SshHostOwnershipConflictError } from './remoteSshReloadCore.js';
 import { normalizeAddInput, captureSshConfigAdmission } from './sshDirectoryActionsCore.js';
-import { app, ipcMain, BrowserWindow } from 'electron';
+import { withSshDirectoryWriterLock } from './sshDirectoryWriterLockCore.js';
+import { app, ipcMain, BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import { onPowerMonitorEvent } from '../powerMonitorHub.js';
 import { t } from '../i18n.desktop.js';
 import { confirmInWindow } from '../mainConfirmation.js';
@@ -39,7 +43,6 @@ import {
   hostKeyId,
   RemoteHost,
   type ConnectOpts,
-  type CodexAuthState,
   type HostConfig,
   type HostSnapshot,
   type SshConfigDiagnostic,
@@ -53,6 +56,7 @@ import {
 } from '@cindy/maker-remote-ssh';
 
 import { createLogger } from '../logger.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
 import { throwIpcError, requireString, requireObject, requireEnum } from '../utils/ipcValidate.js';
 import { isIpcError, isIpcErrorCode } from '../../shared/ipc-errors.js';
 import { and, eq, ne } from 'drizzle-orm';
@@ -75,7 +79,6 @@ import {
   buildInstallCommand,
   generateNewKey,
   listLocalSshKeys,
-  readPubkey,
 } from './ssh-keys.js';
 import {
   getSshHostAgentProxy,
@@ -123,18 +126,14 @@ import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppre
 import { RemoteHostHydrationQueue } from './hydration-queue.js';
 import { nudgeNetworkWatch, watchNetworkChanges } from '../device-link/networkChanges.js';
 import type { SshHostDeviceLabel } from '../../shared/sshAccess.js';
+import { formatSshAgentUnavailableMessage } from '../../shared/sshAgentUnavailableMessage.js';
 
 export { redactSshSensitiveText };
 
 const log = createLogger('remote-ssh/ipc');
 
-function formatAgentUnavailableError(reason?: AgentUnavailableReason): string {
-  switch (reason) {
-    case 'environment-unset': return t('settings.remote.agentError.environmentUnset');
-    case 'endpoint-empty': return t('settings.remote.agentError.endpointEmpty');
-    case 'endpoint-unavailable': return t('settings.remote.agentError.endpointUnavailable');
-    default: return t('ipcError.SSH_AGENT_UNAVAILABLE');
-  }
+export function formatAgentUnavailableError(reason?: AgentUnavailableReason): string {
+  return formatSshAgentUnavailableMessage(t, reason);
 }
 
 async function installRemoteAgent(
@@ -217,7 +216,13 @@ let initPromise: Promise<void> | null = null;
 let registered = false;
 const sshConfigPath = defaultSshConfigPath();
 const managedSshConfigPath = defaultManagedSshConfigPath();
+const keyOperations = createSshKeyOperations({
+  directory: path.dirname(sshConfigPath), captureAgent: () => captureSshAgentSession(() => process.env.SSH_AUTH_SOCK),
+  list: listLocalSshKeys, generate: generateNewKey, load: addKeyToAgent,
+});
 const remoteHostHydrationQueue = new RemoteHostHydrationQueue();
+const runSshDirectoryWrite = <T>(work: () => Promise<T>) =>
+  remoteHostHydrationQueue.run(() => withSshDirectoryWriterLock(work));
 let sshConfigWarnings: string[] = [];
 let sshConfigDiagnostic: SshConfigDiagnostic | null = null;
 let remoteFileBrowserEndpointInvalidator: ((hostId: string) => Promise<void>) | null = null;
@@ -455,13 +460,14 @@ export async function ensureRemoteAgentInstalledOrInstall(
       broadcastSilentInstallStatus({ hostId, agentKind, phase: 'done' });
       return result;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      const code = (err as { code?: string }).code;
+      const knownCode = isIpcErrorCode((err as { code?: unknown } | null)?.code);
+      const detail = err instanceof SyntaxError ? 'SyntaxError' : err instanceof Error ? err.message : String(err);
+      const msg = knownCode ? detail : redactCredentialText(redactHostLocalPaths(host.config, detail) ?? detail);
       if (!failureNotified) {
         broadcastSilentInstallStatus({ hostId, agentKind, phase: 'failed', message: msg });
       }
-      if (!code || !isIpcErrorCode(code)) {
-        log.error('silent-install: unexpected error', { hostId, agentKind, error: msg });
+      if (!knownCode) {
+        log.error('silent-install: unexpected error', { agentKind, code: extractSafeTransportErrorCode(err) });
         throwIpcError('INTERNAL', msg);
       }
       throw err;
@@ -794,7 +800,7 @@ export async function addRemoteSshHost(
   await ensureHydrated();
   const alias = input.id;
   const check = current && captureSshConfigAdmission(current, () => getPool().get(alias));
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     check?.();
     if (getPool().get(input.id)) {
       throwIpcError('ALREADY_EXISTS', `host already exists: ${input.id}`);
@@ -916,7 +922,7 @@ export async function updateRemoteSshHost(
   await ensureHydrated();
   const alias = requireString(requireObject(rawHost).id, 'id');
   const check = current && captureSshConfigAdmission(current, () => getPool().get(alias));
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     check?.();
     const raw = requireObject(rawHost, 'host');
     const id = requireString(raw.id, 'id');
@@ -1054,7 +1060,7 @@ export async function removeRemoteSshHost(
   await ensureHydrated();
   const alias = id;
   const check = current && captureSshConfigAdmission(current, () => getPool().get(alias));
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     check?.();
     const host = getPool().get(id);
     if (!host) throwIpcError('SSH_HOST_NOT_FOUND', `unknown host: ${id}`);
@@ -1183,7 +1189,7 @@ export async function upsertPinnedDeviceHost(
   options: { expectPresent: boolean },
 ): Promise<PinnedDeviceHostOutcome> {
   await ensureHydrated();
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     const latest = await readLatestSshConfigOrThrow();
     const existing = latest.hosts.find((host) => host.id === spec.alias);
     if (!existing && options.expectPresent) return 'missing';
@@ -1270,7 +1276,7 @@ export async function renamePinnedDeviceHost(
   spec: PinnedDeviceHostSpec,
 ): Promise<PinnedDeviceHostRenameOutcome> {
   await ensureHydrated();
-  return remoteHostHydrationQueue.run(async () => {
+  return runSshDirectoryWrite(async () => {
     const latest = await readLatestSshConfigOrThrow();
     const existing = latest.hosts.find((host) => host.id === fromAlias);
     if (!existing?.managedByCindy || existing.hostKeyAlias !== spec.hostKeyAlias) return 'missing';
@@ -1590,127 +1596,74 @@ export function registerRemoteSshIpc(): void {
     return readSshCodexModelList(args, listSshCodexProviders);
   });
 
-  ipcMain.handle(REMOTE_SSH_INVOKE.CHECK_CODEX_AUTH, async (_event, args: unknown) => {
-    const obj = requireObject(args);
-    const id = requireString(obj.id, 'id');
-    const host = requireConnectedHost(id);
-
-    const localAuthPath = await resolveLocalCodexAuthPath();
-    const localExists = localAuthPath != null;
-    let remote: CodexAuthState;
-    try {
-      remote = await checkRemoteCodexAuth(host);
-    } catch (err) {
-      throwIpcError('SSH_EXEC_FAILED', `check remote codex auth failed: ${String((err as Error).message ?? err)}`);
-    }
-    return {
-      localExists,
-      remoteExists: remote.remoteExists,
-      remoteMtime: remote.remoteMtime,
-    };
-  });
-
-  ipcMain.handle(REMOTE_SSH_INVOKE.SYNC_CODEX_AUTH, async (_event, args: unknown) => {
-    const obj = requireObject(args);
-    const id = requireString(obj.id, 'id');
-    const host = requireConnectedHost(id);
-
-    const localAuthPath = await resolveLocalCodexAuthPath();
-    if (!localAuthPath) {
-      throwIpcError(
-        'SSH_AGENT_NOT_INSTALLED',
-        'no local Codex auth.json found; log in via Cindy (or `codex login`) first',
-      );
-    }
-
-    let content: string;
-    try {
-      content = await fs.readFile(localAuthPath, 'utf-8');
-    } catch (err) {
-      throwIpcError('INTERNAL', `failed to read local Codex auth: ${String((err as Error).message ?? err)}`);
-    }
-
-    try {
-      await pushRemoteCodexAuth(host, content);
-    } catch (err) {
-      throwIpcError('SSH_EXEC_FAILED', `push to remote failed: ${String((err as Error).message ?? err)}`);
-    }
-
-    const daemonRestart = await killRemoteCodexDaemon(host);
-    if (!daemonRestart.ok) {
-      log.warn('failed to kill remote codex daemon after auth sync (auth.json pushed ok, but daemon may still use old auth)', {
-        hostId: id,
-        detail: daemonRestart.detail,
+  function codexAuth(event: IpcMainInvokeEvent, args: unknown, action: 'check' | 'sync') {
+    const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+    const id = requireString(requireObject(args).id, 'id');
+    const current = () => { assertSshDocument(document); if (action === 'sync') assertActiveKeyWriter(); };
+    return withReadySshHost(id, current, hostId => getPool().get(hostId),
+      async host => (await host.captureReadyHostKey()).assertCurrent, async (host, current) => {
+        const auth = sshCodexAuthActions(host, current, desktopCodexAuth);
+        return action === 'check' ? await auth.check() : await auth.sync();
       });
-    }
+  }
+  ipcMain.handle(REMOTE_SSH_INVOKE.CHECK_CODEX_AUTH, (event, args) => codexAuth(event, args, 'check'));
+  ipcMain.handle(REMOTE_SSH_INVOKE.SYNC_CODEX_AUTH, (event, args) => codexAuth(event, args, 'sync'));
 
-    log.info('audit: remote codex auth synced', {
-      operation: 'remote_codex_auth_sync',
-      hostId: id,
-      hostname: host.snapshot()?.config?.hostname ?? null,
-      user: host.snapshot()?.config?.user ?? null,
-      port: host.snapshot()?.config?.port ?? null,
-      authBytes: content.length,
-      daemonRestartOk: daemonRestart.ok,
-    });
-
-    return { ok: true as const, daemonRestart };
-  });
-
-  ipcMain.handle(REMOTE_SSH_INVOKE.LIST_LOCAL_KEYS, async () => {
+  ipcMain.handle(REMOTE_SSH_INVOKE.LIST_LOCAL_KEYS, async (event) => {
+    const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+    const current = () => assertSshDocument(document);
     try {
-      const keys = await listLocalSshKeys();
-      return { keys };
+      return await keyOperations.list(document, current);
     } catch (err) {
+      if (isIpcError(err)) throw err;
       throwIpcError('INTERNAL', `list local keys failed: ${String((err as Error).message ?? err)}`);
     }
   });
 
-  ipcMain.handle(REMOTE_SSH_INVOKE.GENERATE_KEY, async (_event, args: unknown) => {
+  ipcMain.handle(REMOTE_SSH_INVOKE.GENERATE_KEY, async (event, args: unknown) => {
+    const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+    const current = () => { assertSshDocument(document); assertActiveKeyWriter(); };
     const obj = requireObject(args);
     const name = typeof obj.name === 'string' ? obj.name : undefined;
     const comment = typeof obj.comment === 'string' ? obj.comment : undefined;
     const passphrase = typeof obj.passphrase === 'string' ? obj.passphrase : undefined;
     try {
-      const result = await generateNewKey({ name, comment, passphrase });
-      const addRes = await addKeyToAgent({
-        privateKeyPath: result.privateKeyPath,
-        passphrase,
-      });
-      return {
-        result,
-        agentLoaded: addRes.success,
-        agentErrorHint: addRes.errorHint,
-        agentFailureReason: addRes.failureReason,
-      };
+      return await keyOperations.generate(document, { name, comment, passphrase }, current);
     } catch (err) {
+      if (isIpcError(err)) throw err;
       throwIpcError(
         'INTERNAL',
-        `ssh-keygen failed: ${String((err as Error).message ?? err)}`,
+        'ssh-keygen failed',
       );
     }
   });
 
-  ipcMain.handle(REMOTE_SSH_INVOKE.ADD_KEY_TO_AGENT, async (_event, args: unknown) => {
+  ipcMain.handle(REMOTE_SSH_INVOKE.ADD_KEY_TO_AGENT, async (event, args: unknown) => {
+    const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+    const current = () => { assertSshDocument(document); assertActiveKeyWriter(); };
     const obj = requireObject(args);
     const privateKeyPath = requireString(obj.privateKeyPath, 'privateKeyPath');
     const passphrase = typeof obj.passphrase === 'string' ? obj.passphrase : undefined;
-    const result = await addKeyToAgent({ privateKeyPath, passphrase });
-    return { result };
+    return keyOperations.load(document, { privateKeyPath, passphrase }, current);
   });
 
-  ipcMain.handle(REMOTE_SSH_INVOKE.READ_PUBKEY, async (_event, args: unknown) => {
+  ipcMain.handle(REMOTE_SSH_INVOKE.READ_PUBKEY, async (event, args: unknown) => {
+    const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+    const current = () => assertSshDocument(document);
     const obj = requireObject(args);
     const pubkeyPath = requireString(obj.pubkeyPath, 'pubkeyPath');
     try {
-      const content = await readPubkey(pubkeyPath);
+      const content = await keyOperations.read(document, pubkeyPath, current);
       return { content };
     } catch (err) {
+      if (isIpcError(err)) throw err;
       throwIpcError('NOT_FOUND', `read pubkey failed: ${String((err as Error).message ?? err)}`);
     }
   });
 
-  ipcMain.handle(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD, async (_event, args: unknown) => {
+  ipcMain.handle(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD, async (event, args: unknown) => {
+    const document = captureLocalSshDocument(event, assertTrustedAppRendererEvent);
+    const current = () => assertSshDocument(document);
     const obj = requireObject(args);
     const id = requireString(obj.id, 'id');
     const pubkeyPath = requireString(obj.pubkeyPath, 'pubkeyPath');
@@ -1718,9 +1671,10 @@ export function registerRemoteSshIpc(): void {
     if (!host) {
       throwIpcError('SSH_HOST_NOT_FOUND', `unknown host: ${id}`);
     }
+    const selected = keyOperations.checkPublic(document, pubkeyPath, current);
     const cfg = host.config;
     return {
-      command: buildInstallCommand(cfg.user, cfg.hostname, cfg.port, pubkeyPath, process.platform),
+      command: buildInstallCommand(cfg.user, cfg.hostname, cfg.port, selected, process.platform),
       platform: process.platform,
     };
   });
@@ -1851,7 +1805,7 @@ printf '%s\\n' "$abs"
   if (result.exitCode !== 0) {
     throw new Error(`bash exit=${result.exitCode}: ${result.stderr.trim().slice(0, 200) || '(no stderr)'}`);
   }
-  const resolvedPath = result.stdout.trim().split(/\r?\n/).pop() ?? '';
+  const resolvedPath = result.stdout.replace(/\r?\n$/, '').split(/\r?\n/).pop() ?? '';
   if (!resolvedPath) {
     throw new Error('mkdir succeeded but resolved path is empty');
   }
@@ -1893,20 +1847,16 @@ export async function startAutoConnectHostsBackground(): Promise<void> {
   });
 }
 
-async function resolveLocalCodexAuthPath(): Promise<string | null> {
-  const candidates = [
-    path.join(app.getPath('userData'), 'codex-home', 'auth.json'),
-    getCodexCliAuthPath(),
-  ];
-  for (const candidate of candidates) {
-    try {
-      const stat = await fs.stat(candidate);
-      if (stat.isFile() && stat.size > 0) return candidate;
-    } catch {
-    }
-  }
-  return null;
+function assertActiveKeyWriter() {
+  if (isPassiveSharedUserDataInstance()) throwIpcError('PRECONDITION_FAILED', 'Use the active Cindy instance');
 }
+
+const desktopCodexAuth: SshCodexAuthExecutor = {
+  inspect: checkRemoteCodexAuth,
+  restart: killRemoteCodexDaemon,
+  select: current => selectDesktopCodexAuth(path.join(app.getPath('userData'), 'codex-home', 'auth.json'),
+    getCodexCliAuthPath(), current, pushRemoteCodexAuth),
+};
 
 interface InstallProgressPushPayload {
   hostId: string;

@@ -1,7 +1,7 @@
-import { useRef } from 'react';
-import { Pressable, StyleSheet, View, type ScrollViewProps } from 'react-native';
+import { useEffect, useMemo, useRef } from 'react';
+import { AccessibilityInfo, Platform, Pressable, StyleSheet, View, type ScrollViewProps } from 'react-native';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
-import { Bot, Crown, File, FileImage, Forward, Ghost, MessageSquare, Send, Timer } from 'lucide-react-native';
+import { Bot, Crown, File, FileImage, Forward, Ghost, MessageSquare, Send } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -9,21 +9,24 @@ import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScal
 import { messageBubbleBase, userMessageBubble } from './messageBubbleStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { FileBrowserSegmentedControl } from './FileBrowserSegmentedControl';
-import { agentSenderName, automationOriginLabel, imSourceHeaderTitle, sessionOriginLabel, sourcePluginLabel } from './messageSourceLabels';
+import { agentSenderName, imSourceHeaderTitle, sessionOriginLabel, sourcePluginLabel } from './messageSourceLabels';
 import type { MyQuestion } from './myQuestions';
 
 export interface MyQuestionsMenu {
   questions: readonly MyQuestion[];
   current(questions: readonly MyQuestion[]): string | undefined;
   hasOlder: boolean;
+  hasMoreCount?: boolean;
   loadingEarlier: boolean;
+  loadError?: 'retry' | 'unavailable' | null;
   onLoadEarlier(): void;
   onJump(clientId: string): void;
 }
 
-export function MyQuestionsCount({ count, mixed, filtered, onChange }: { count: number; mixed: boolean; filtered: boolean; onChange(value: boolean): void }) {
+export function MyQuestionsCount({ count, hasMoreCount, mixed, filtered, onChange }: { count: number; hasMoreCount?: boolean; mixed: boolean; filtered: boolean; onChange(value: boolean): void }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const countLabel = t(hasMoreCount ? 'session.questions.countMore' : 'session.questions.count', { count });
   return <View>
     {mixed ? <FileBrowserSegmentedControl value={filtered ? 'mine' : 'all'} onChange={value => onChange(value === 'mine')}
       accessibilityLabel={t(filtered ? 'session.questions.onlyMine' : 'session.questions.showAll')}
@@ -31,7 +34,7 @@ export function MyQuestionsCount({ count, mixed, filtered, onChange }: { count: 
         { value: 'all', label: t('session.questions.all'), accessibilityLabel: t('session.questions.showAll') },
         { value: 'mine', label: t('session.questions.mine'), accessibilityLabel: t('session.questions.onlyMine') },
       ]} style={styles.filter} testID="session.myQuestions.filter" /> : null}
-    <Text style={styles.count}>{t('session.questions.count', { count })}</Text>
+    <Text style={styles.count} accessibilityLabel={countLabel}>{countLabel}</Text>
   </View>;
 }
 
@@ -47,7 +50,14 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { colors: bubble } = useUserBubbleAppearance();
-  const rows: readonly Row[] = model.hasOlder ? [EARLIER, ...model.questions] : model.questions;
+  const loadErrorText = model.loadError
+    ? t(model.loadError === 'retry' ? 'session.questions.loadFailed' : 'session.questions.indexUnavailable') : null;
+  useEffect(() => {
+    if (loadErrorText && Platform.OS === 'ios') {
+      AccessibilityInfo.announceForAccessibilityWithOptions(loadErrorText, { queue: true });
+    }
+  }, [loadErrorText]);
+  const rows = useMemo<readonly Row[]>(() => model.hasOlder ? [EARLIER, ...model.questions] : model.questions, [model.hasOlder, model.questions]);
   const ref = useRef<LegendListRef>(null);
   const positionedHeight = useRef<number | undefined>(undefined);
   const hasInteracted = useRef(false);
@@ -69,11 +79,14 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
     }}
     renderItem={({ item }) => {
       if ('earlier' in item) return (
-        <Pressable style={styles.earlier} accessibilityRole="button"
-          disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
-          onPress={() => { hasInteracted.current = true; model.onLoadEarlier(); }}>
-          <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.questions.loading' : 'session.questions.loadEarlier')}</Text>
-        </Pressable>
+        <>
+          <Pressable style={styles.earlier} accessibilityRole="button" testID="session.myQuestions.loadEarlier"
+            disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
+            onPress={() => { hasInteracted.current = true; model.onLoadEarlier(); }}>
+            <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.questions.loading' : 'session.questions.loadEarlier')}</Text>
+          </Pressable>
+          {loadErrorText ? <Text style={styles.loadError} accessibilityRole="alert" testID="session.myQuestions.loadError">{loadErrorText}</Text> : null}
+        </>
       );
       const current = item.clientId === currentId;
       const preview = item.preview || t('session.questions.attachments', { count: item.attachmentsOnly ?? 0 });
@@ -88,12 +101,11 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
       }] : source?.orcaCard ? [{ label: source.orcaCard.title, Icon: Bot }] : [
         ...(authorName ? [{ label: authorName, Icon: undefined }] : []),
         ...(source?.sourcePlugin ? [{ label: sourcePluginLabel(source.sourcePlugin), Icon: Ghost }]
-          : source?.automationOrigin ? [{ label: automationOriginLabel(source.automationOrigin), Icon: Timer }]
           : source?.sessionOrigin ? [{ label: sessionOriginLabel(source.sessionOrigin),
             Icon: source.sessionOrigin.groupRequest || source.sessionOrigin.groupThread ? MessageSquare : Send }] : []),
         ...(source?.hookSource ? [{
-          label: [item.imSenderName, imSourceHeaderTitle(source.hookSource.im), source.hookSource.channelName].filter(Boolean).join(' · '),
-          Icon: source.hookSource.im === 'telegram' ? Send : MessageSquare,
+          label: [item.imSenderName, imSourceHeaderTitle(source.hookSource.im, source.hookSource), source.hookSource.channelName].filter(Boolean).join(' · '),
+          Icon: source.hookSource.im === 'telegram' && !source.hookSource.platformName ? Send : MessageSquare,
         }] : []),
       ];
       const previewRow = (
@@ -140,6 +152,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   count: { textAlign: 'center', fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textTertiary, paddingBottom: spacing.sm },
   earlier: { minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   actionText: { fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium, color: colors.textPrimary },
+  loadError: { textAlign: 'center', fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textSecondary, paddingHorizontal: spacing.lg, paddingBottom: spacing.sm },
   row: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.sm, paddingVertical: spacing.xs },
   marker: { width: 2, alignSelf: 'stretch', borderRadius: radius.pill },
   bubble: { ...messageBubbleBase, ...userMessageBubble(colors), flexShrink: 1, alignSelf: 'center', maxWidth: undefined, minHeight: 44 - 2 * spacing.xs, flexDirection: 'row', alignItems: 'center', paddingVertical: spacing.xs, paddingHorizontal: spacing.sm },

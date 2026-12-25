@@ -1,9 +1,11 @@
+import { mp4Metadata, readMovieMetadata } from '@cindy/im/media';
 import type { DomesticWechatPorts } from '../domesticImOperationsCore.js';
-import { readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding } from './channelSettings.js';
+import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding, writeWechatWorkingDir } from './channelSettings.js';
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
-import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatCommitPollBatch, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
-import type Database from 'better-sqlite3';
+import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatCommitPollBatch, wechatStopAll, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
+import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
 import { findImQuestionReply } from '../shared/questionPresentation';
+import { attributeImQuestion } from '../shared/interactionCardModel';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -23,7 +25,7 @@ import {
   asWechatIlinkError,
   chunkWechatText,
   filterWechatMarkdown,
-  WECHAT_MEDIA_MAX_BYTES,
+  type WechatUploadRequest,
   WechatIlinkError,
   type WechatAuthorizationEvent,
   type WechatCredentials,
@@ -31,7 +33,8 @@ import {
   type WechatTransport,
 } from '@cindy/wechat-ilink';
 import type { InteractionDecision, InteractionRequest } from '@cindy/maker-core';
-import type { SharedPermission } from '../../maker-ipc/sharedPermission';
+import type { TextInteractionOptions } from '../shared/textInteractionSettlement';
+import type { MigratedDecisionResolver, PlanDecisionSource } from '../../maker-ipc/sessionExecutionActions';
 import { interactionChoiceReceivedText, permissionOutcomeText } from '../shared/permissionPresentation';
 
 import { autoReviewUnavailablePromptLine, permissionOperationPreview, permissionPromptDescription } from '../shared/autoReviewUnavailablePrompt';
@@ -58,8 +61,12 @@ import { getImLocale, imText } from '../shared/imText.js';
 import { isLocalePreference, modernLocaleOf } from '../../../shared/locale.js';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
 import { ui } from './uiText';
-import { countQueuedWechatTasks, WechatTaskStore, type WechatActiveBinding, type WechatTask } from './taskStore';
+import { runWechatWrite, countQueuedWechatTasks, WechatTaskStore, type WechatActiveBinding, type WechatTask } from './taskStore';
 import type { WechatExpiryHistoryRow } from '../../localDb/client/tx/types';
+import {
+  WECHAT_OUTBOX_AGE_LIMIT_MS,
+  WECHAT_OUTBOX_ATTEMPT_LIMIT,
+} from '../../localDb/client/tx/types';
 import type { DbClient } from '../../localDb/client/DbClient';
 import type { createWechatMediaStaging, WechatTaskAttachment } from './mediaStagingCore.js';
 
@@ -71,6 +78,10 @@ const DELAYED_REPLY_NOTICE_AFTER_MS = 30 * 60_000;
 const AUTH_BASE_URL = 'https://ilinkai.weixin.qq.com';
 const EMPTY_POLL_DELAY_MS = 100;
 const IDLE_PUMP_DELAY_MS = 200;
+const EXPIRY_RECOUNT_ATTEMPTS = 3;
+const OUTBOX_ATTEMPTS_PER_ROUND = 3;
+const BLOCKING_OUTBOX_ATTEMPT_LIMIT = 2 * OUTBOX_ATTEMPTS_PER_ROUND;
+const LINK_FAILURE_CODES: ReadonlySet<string> = new Set(['HTTP_ERROR', 'NETWORK_ERROR', 'TIMEOUT']);
 const RECONNECT_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 
 export type WechatBotPhase =
@@ -128,7 +139,7 @@ function activePeerIdForSession<
 interface PendingWechatInteraction {
   request: InteractionRequest;
   words: ReplyWords;
-  resolve: (decision: InteractionDecision) => void;
+  resolve: MigratedDecisionResolver;
   timer: NodeJS.Timeout;
 }
 
@@ -168,17 +179,6 @@ async function removeBindingFiles(media: Media, paths: readonly string[], scope?
   }
 }
 
-function runWechatBindingWrite<T>(client: DbClient, scope: DomesticImScope, operation: (db: Database.Database) => T): T {
-  scope.assertCurrent();
-  if (!client.withMemberDatabase) throw new Error('[UNSUPPORTED_CAPABILITY] Guarded WeChat binding database unavailable');
-  return client.withMemberDatabase(db => db.transaction(() => {
-    scope.assertCurrent();
-    const result = operation(db);
-    scope.assertCurrent();
-    return result;
-  }).immediate());
-}
-
 function mayContinue(scope?: DomesticImScope, committed?: () => void) {
   committed?.();
   try { scope?.assertCurrent(); return true; }
@@ -191,6 +191,7 @@ function mayContinue(scope?: DomesticImScope, committed?: () => void) {
 
 export interface WechatIMDeps {
   host: IMHost;
+  instanceScope?: DomesticImScope & { assertDeliveryCurrent?(): void };
   getDbClient(): DbClient;
   createTransport(args: {
     credentials: StoredWechatCredentials | null;
@@ -205,11 +206,13 @@ export interface WechatIMDeps {
 
 export class WechatIM extends BaseIM implements RichChannelIM {
   readonly #deps: WechatIMDeps;
+  readonly #instance?: DomesticImScope;
   readonly #statusHandlers = new Set<(status: IMStatus) => void>();
   readonly #messageHandlers = new Set<(event: IMMessageEvent) => void>();
   readonly #activeTasks = new Map<string, ActiveTask>();
   readonly #pendingInteractions = new Map<string, PendingWechatInteraction>();
   #state: Omit<WechatBotState, 'bound'> = { phase: 'disconnected', queuedTasks: 0 };
+  #deferredPollState: { epoch: object; phase: WechatBotPhase; errorCode?: string } | null = null;
   #hasBinding = false;
   #store: WechatTaskStore | null = null;
   #turnRuntime: TurnRuntime | null = null;
@@ -227,6 +230,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   #authorizationAbort: AbortController | null = null;
   #authorizationScope?: DomesticImScope;
   #nextExpiryCheckAt = 0;
+  #recountAttempts = 0;
+  #receiveLinkDown = false;
+  #sendLinkDown = false;
+  #recountFailures = new WeakMap<AbortSignal, number>();
   #pollBarrier: Promise<void> = Promise.resolve();
   #compatibilityDisabled = false;
   #compatibilityRevision = 0;
@@ -234,9 +241,55 @@ export class WechatIM extends BaseIM implements RichChannelIM {
 
   constructor(deps: WechatIMDeps, private readonly media: Media) {
     super('wechat', deps.host);
+    const original = deps.instanceScope;
     this.#deps = deps;
+    if (original) {
+      original.assertCurrent();
+      if (original.platform !== 'wechat' || !original.owner) throw new Error('WECHAT_ACCOUNT_SCOPE_CLOSED');
+      const client = deps.getDbClient();
+      const snapshot = getCurrentDbClientSnapshot();
+      const clientEpoch = snapshot?.clientEpoch;
+      const generation = deps.captureAccountGeneration();
+      const checkIdentity = () => {
+        if (original.signal.aborted || generation === null || !deps.isAccountGenerationCurrent(generation)
+          || deps.getDbClient() !== client || snapshot !== getCurrentDbClientSnapshot()
+          || snapshot?.clientEpoch !== clientEpoch || (snapshot && snapshot.client !== client)) throw new Error('WECHAT_ACCOUNT_SCOPE_CLOSED');
+      };
+      checkIdentity();
+      this.#instance = {
+        ...original,
+        assertCurrent() { checkIdentity(); original.assertCurrent(); },
+        assertDelivery() {
+          checkIdentity();
+          if (typeof original.assertDeliveryCurrent === 'function') original.assertDeliveryCurrent();
+          else (original.assertDelivery ?? original.assertCurrent).call(original);
+        },
+      };
+      this.#deps = { ...deps, getDbClient: () => { checkIdentity(); return client; } };
+    }
     this.#compatibilityDisabled = deps.isCompatibilityDisabled();
   }
+
+  operationScope(request?: DomesticImScope): DomesticImScope | undefined {
+    const instance = this.#instance;
+    if (!instance) return request;
+    if (!request) return instance;
+    if (request.owner !== instance.owner || request.platform !== 'wechat') throw new Error('WECHAT_ACCOUNT_SCOPE_CLOSED');
+    return {
+      ...request,
+      signal: AbortSignal.any([instance.signal, request.signal]),
+      assertCurrent() { instance.assertCurrent(); request.assertCurrent(); },
+      assertDelivery() { instance.assertDelivery!(); (request.assertDelivery ?? request.assertCurrent).call(request); },
+      forBot: id => this.operationScope(request.forBot(id))!,
+    };
+  }
+
+  #newStore(db: DbClient, key: Uint8Array) {
+    const instance = this.#instance;
+    return new WechatTaskStore(db, key, instance?.assertCurrent, () => this.#epoch?.signal.throwIfAborted());
+  }
+
+  resetWorkingDirectory<T>(update: () => T) { return this.#queueLifecycle(async () => update()); }
 
   attachTurnRuntime(runtime: TurnRuntime): void {
     if (this.#turnRuntime) throw new Error('WeChat turn runtime already attached.');
@@ -253,7 +306,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
 
   updateCompanionBinding(update: () => void, options: { cancelPendingIf?: () => boolean; scope?: DomesticImScope; committed?: () => void } = {}): Promise<void> {
     return this.#queueLifecycle(async () => {
-      const scope = options.scope;
+      const scope = this.operationScope(options.scope);
       scope?.assertCurrent();
       const cancelPending = options.cancelPendingIf?.() ?? false;
       if (options.cancelPendingIf && !cancelPending) return;
@@ -277,17 +330,22 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         if (cancelPending) {
           if (!options.cancelPendingIf?.()) throw new Error('WECHAT_BINDING_CHANGED');
           if (binding) {
-            const stopped = await db.tx('wechatStopAll', {
+            const stop = {
               expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
               bindingEpoch: binding.bindingEpoch, now: this.#now(),
               errorCode: 'COMPANION_DELETED', cancelPending: true,
-            });
+            };
+            const stopped = scope
+              ? runWechatWrite(db, scope.assertCurrent, handle => wechatStopAll(handle, stop), binding.bindingEpoch)
+              : await db.tx('wechatStopAll', stop);
+            scope?.assertCurrent();
             this.#publishExpiryHistory(stopped?.history, generation);
             const released = await db.query<{ absPath: string }>(
               `SELECT abs_path AS absPath FROM wechat_file_attachments
                WHERE binding_epoch = ? AND status = 'released'`,
               [binding.bindingEpoch],
             );
+            scope?.assertCurrent();
             await this.media.removeReleasedWechatFiles(released.map(({ absPath }) => absPath));
           }
         }
@@ -297,11 +355,19 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         scope?.assertCurrent();
         await this.#turnRuntime?.runner.disposeAllSessions();
         scope?.assertCurrent();
+        if (cancelPending && !options.cancelPendingIf?.()) throw new Error('WECHAT_BINDING_CHANGED');
         update();
         updated = true;
       } finally {
         if ((!cancelPending || updated) && epoch && this.#isCompatibilityRevisionAllowed(revision)) {
+          if (updated && !mayContinue(scope, options.committed)) {
+            this.#setState({ phase: 'disconnected', queuedTasks: 0 });
+            return;
+          }
           const binding = await this.#requireStore().getActiveBinding();
+          if (this.#instance && binding && binding.bindingEpoch !== epoch.binding.bindingEpoch) {
+            throw new Error('WECHAT_BINDING_EPOCH_STALE');
+          }
           if (binding && (!updated || mayContinue(scope, options.committed))) {
             try { await this.#startEpoch(binding, epoch.credentials, revision, scope ?? epoch.scope); }
             catch (error) { if (!updated || mayContinue(scope, options.committed)) throw error; }
@@ -355,7 +421,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
 
   async #resumeStoredBinding(revision: number): Promise<void> {
     const generation = this.#deps.captureAccountGeneration();
+    this.#instance?.assertCurrent();
     const active = await this.#readActiveBindingWithoutKey();
+    this.#instance?.assertCurrent();
     if (!this.#isCompatibilityRevisionCurrent(revision)) return;
     if (!active) {
       this.#hasBinding = false;
@@ -381,13 +449,15 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       return;
     }
     if (!this.#store) {
-      this.#store = new WechatTaskStore(this.#deps.getDbClient(), key);
-      const stopped = await this.#store.stopAll({
+      const store = this.#newStore(this.#deps.getDbClient(), key);
+      const stopped = await store.stopAll({
         expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
         bindingEpoch: active.bindingEpoch,
         now: this.#now(),
         errorCode: 'PROCESS_RESTARTED',
-      });
+      }).catch(error => { store.destroy(); throw error; });
+      this.#store = store;
+      this.#instance?.assertCurrent();
       this.#publishExpiryHistory(stopped?.history, generation);
     }
     if (!this.#isCompatibilityRevisionAllowed(revision)) return;
@@ -399,12 +469,14 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   dispose(): Promise<void> {
     this.cancelAuthorization();
     return this.#queueLifecycle(async () => {
-      await this.#stopEpoch();
-      this.#store?.destroy();
-      this.#store = null;
-      this.#activeTasks.clear();
-      this.#hasBinding = false;
-      this.#setState({ phase: 'disconnected', queuedTasks: 0 });
+      try { await this.#stopEpoch(); }
+      finally {
+        this.#store?.destroy();
+        this.#store = null;
+        this.#activeTasks.clear();
+        this.#hasBinding = false;
+        this.#setState({ phase: 'disconnected', queuedTasks: 0 });
+      }
     });
   }
 
@@ -412,7 +484,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   }
 
   async authorize(signal?: AbortSignal, request?: { scope: DomesticImScope; ownerRoot?: string; openUrl(url: string): Promise<void> }): Promise<{ started: true }> {
-    const scope = request?.scope;
+    const scope = this.operationScope(request?.scope);
     scope?.assertCurrent();
     const openUrl = (url: string) => request ? request.openUrl(url) : this.#deps.openAuthorizationUrl(url);
     if (scope) signal = signal ? AbortSignal.any([signal, scope.signal]) : scope.signal;
@@ -520,13 +592,18 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     this.#authorizationAbort?.abort();
     this.#authorizationAbort = null;
     if (this.#state.phase === 'authorizing' || this.#state.phase === 'waiting_confirmation') {
-      const next = { ...this.#state, phase: authorizationCancelPhase(Boolean(this.#epoch), this.#hasBinding) };
+      const deferred = this.#epoch && this.#deferredPollState?.epoch === this.#epoch ? this.#deferredPollState : null;
+      this.#deferredPollState = null;
+      const next = deferred
+        ? { ...this.#state, phase: deferred.phase, errorCode: deferred.errorCode }
+        : { ...this.#state, phase: authorizationCancelPhase(Boolean(this.#epoch), this.#hasBinding) };
       try { original?.assertCurrent(); } catch { this.#state = next; return; }
       this.#setState(next);
     }
   }
 
   unbind(scope?: DomesticImScope, ownerRoot?: string, committed?: () => void): Promise<void> {
+    scope = this.operationScope(scope);
     scope?.assertCurrent();
     this.cancelAuthorization(scope);
     return this.#queueLifecycle(() => this.#unbind(scope, ownerRoot, committed));
@@ -545,7 +622,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     const key = this.#readDataKey();
     if (!key) throw new Error('WECHAT_DATA_KEY_UNAVAILABLE');
-    const store = this.#store ?? new WechatTaskStore(this.#deps.getDbClient(), key);
+    const store = this.#store ?? this.#newStore(this.#deps.getDbClient(), key);
     await this.#stopEpoch(scope);
     const cleanup = await this.#releaseBinding(store, active.bindingEpoch, scope);
     if (mayContinue(scope, committed)) {
@@ -663,7 +740,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   async handleTextInteraction(
     userId: string,
     request: InteractionRequest,
-    options?: { timeoutMs?: number; sharedPermission?: SharedPermission },
+    options?: TextInteractionOptions,
   ): Promise<InteractionDecision> {
     const shared = options?.sharedPermission;
     if (shared?.decision) return shared.result;
@@ -683,7 +760,15 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     const result = new Promise<InteractionDecision>((resolve) => {
       resolvePending = resolve;
     });
-    const settle = (decision: InteractionDecision) => shared ? shared.decide(decision) : resolvePending(decision);
+    const withSource = (decision: InteractionDecision, source: PlanDecisionSource = 'system') => {
+      if (decision.kind === 'plan_review') options?.recordPlanSource?.(decision, source);
+      return decision;
+    };
+    const settle: MigratedDecisionResolver = (decision, source) => {
+      const attributed = withSource(decision, source);
+      if (shared) shared.decide(attributed);
+      else resolvePending(attributed);
+    };
     const timer = setTimeout(() => {
       this.#pendingInteractions.delete(userId);
       settle(defaultWechatInteractionDecision(request, 'wechat_interaction_timeout'));
@@ -708,7 +793,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         clearTimeout(pending.timer);
         this.#pendingInteractions.delete(userId);
       }
-      return shared ? shared.result : defaultWechatInteractionDecision(request, 'wechat_interaction_send_failed');
+      return shared ? shared.result : withSource(defaultWechatInteractionDecision(request, 'wechat_interaction_send_failed'));
     }
     return result;
   }
@@ -751,20 +836,13 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     if (!contextToken) return { ok: false, reason: 'SEND_FAIL' };
     let uploadedSuccessfully = false;
     try {
-      const local = await readOutboundWechatFile(absPath, displayName);
-      epoch.scope?.assertCurrent();
-      opts?.assertCurrent?.();
-      if (this.#compatibilityDisabled || epoch.signal.aborted) {
-        return { ok: false, reason: 'SEND_FAIL' };
-      }
-      const uploaded = await epoch.transport.uploadMedia(
-        {
-          peerId: userId,
-          bytes: local.bytes,
-          fileName: local.fileName,
-          kind: local.kind,
-        },
-        epoch.signal,
+      const check = () => {
+        epoch.scope?.assertCurrent();
+        opts?.assertCurrent?.();
+        if (this.#compatibilityDisabled || epoch.signal.aborted) throw new Error('WECHAT_SEND_STALE');
+      };
+      const uploaded = await withOutboundWechatFile(absPath, displayName, check, local =>
+        epoch.transport.uploadMedia({ peerId: userId, ...local }, epoch.signal),
       );
       uploadedSuccessfully = true;
       epoch.scope?.assertCurrent();
@@ -828,7 +906,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   async commitFinal(output: ImFinalOutput): Promise<void> {
     const active = this.#activeTasks.get(output.userId);
     if (!active) throw new Error('WECHAT_NO_ACTIVE_TASK');
-    const chunks = chunkWechatText(normalizeFinalOutputText(output.text));
+    const mediaAbsPaths = output.mediaAbsPaths ?? [];
+    const unsentImages = output.unsentImagesReported ? 0 : mediaAbsPaths.length - MAX_REPLY_IMAGES;
+    const text = unsentImages > 0
+      ? [output.text.trimEnd(), imText('imBot.text.shared.images.notSent', { count: unsentImages })].filter(Boolean).join('\n\n')
+      : output.text;
+    const chunks = chunkWechatText(normalizeFinalOutputText(text));
     if (chunks.length === 0) chunks.push('');
     const kind =
       output.terminal === 'done'
@@ -840,23 +923,23 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       bindingEpoch: active.task.bindingEpoch,
       taskId: active.task.id,
       now: this.#now(),
-      outbox: chunks.map((chunk, index) => ({
-        id: randomUUID(),
-        clientId: randomUUID(),
-        kind,
-        chunkIndex: index,
-        text: chunk,
-        ...(index === 0 && output.mediaAbsPaths?.length
-          ? {
-              mediaJson: JSON.stringify(
-                output.mediaAbsPaths.slice(0, 4).map((absPath) => ({
-                  absPath,
-                  clientId: randomUUID(),
-                })),
-              ),
-            }
-          : {}),
-      })),
+      outbox: [
+        ...chunks.map((chunk, index) => ({
+          id: randomUUID(),
+          clientId: randomUUID(),
+          kind,
+          chunkIndex: index,
+          text: chunk,
+        })),
+        ...mediaAbsPaths.slice(0, MAX_REPLY_IMAGES).map((absPath, index) => ({
+          id: randomUUID(),
+          clientId: randomUUID(),
+          kind,
+          chunkIndex: chunks.length + index,
+          text: '',
+          mediaJson: JSON.stringify([{ absPath, clientId: randomUUID() }]),
+        })),
+      ],
     });
     if (!result.committed) throw new Error('WECHAT_TERMINAL_COMMIT_REJECTED');
     active.terminalCommitted = true;
@@ -909,7 +992,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     };
     const key = this.#readDataKey() ?? randomBytes(32);
     const db = this.#deps.getDbClient();
-    const store = this.#store ?? new WechatTaskStore(db, key);
+    const store = this.#store ?? this.#newStore(db, key);
     const previous = await store.getActiveBinding();
     scope?.assertCurrent();
     if (!this.#isGenerationCurrent(generation) || !this.#isCompatibilityRevisionAllowed(compatibilityRevision))
@@ -925,7 +1008,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     this.#store = store;
     const args = { bindingEpoch, expectedActiveEpoch: previous?.bindingEpoch ?? null, initialCursor: '', now: this.#now() };
     if (!scope) saveCredentials();
-    const activated = scope ? runWechatBindingWrite(db, scope, handle => {
+    const activated = scope ? runWechatWrite(db, scope.assertCurrent, handle => {
       const activation = wechatActivateBindingEpoch(handle, args);
       if (activation.activated) saveCredentials();
       return activation;
@@ -973,7 +1056,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
 
   async #releaseBinding(store: WechatTaskStore, bindingEpoch: string, scope?: DomesticImScope) {
     if (scope) {
-      return runWechatBindingWrite(this.#deps.getDbClient(), scope, db => {
+      return runWechatWrite(this.#deps.getDbClient(), scope.assertCurrent, db => {
         wechatCloseBindingEpoch(db, { bindingEpoch, now: this.#now() });
         return wechatUnbindCleanup(db, { bindingEpoch });
       });
@@ -988,6 +1071,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     compatibilityRevision: number,
     scope?: DomesticImScope,
   ): Promise<void> {
+    scope?.assertCurrent();
+    scope = this.#instance ?? scope;
     scope?.assertCurrent();
     if (!this.#isCompatibilityRevisionAllowed(compatibilityRevision)) return;
     const generation = this.#deps.captureAccountGeneration();
@@ -1015,6 +1100,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     scope?.assertCurrent();
     this.#nextExpiryCheckAt = 0;
+    this.#receiveLinkDown = false;
+    this.#sendLinkDown = false;
     const drain = Promise.allSettled([
       this.#pollLoop(binding, transport, signal, generation, scope),
       this.#taskPump(binding, signal, generation, scope),
@@ -1070,8 +1157,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     try {
       scope?.assertCurrent();
       epoch.scope?.assertCurrent();
-      await epoch.transport.notifyStop(new AbortController().signal);
+      await epoch.transport.notifyStop(this.#instance?.signal ?? new AbortController().signal);
     } catch (error) {
+      if (this.#instance) {
+        scope?.assertCurrent();
+        epoch.scope?.assertCurrent();
+      }
       this.log.warn('WeChat stop notification failed', {
         code: machineErrorCode(error),
       });
@@ -1135,8 +1226,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             mediaBlobs,
             mediaRefs,
             fileAttachments,
-          }, scope
-            ? args => runWechatBindingWrite(this.#deps.getDbClient(), scope, db => wechatCommitPollBatch(db, args))
+          }, scope && !this.#instance
+            ? args => runWechatWrite(this.#deps.getDbClient(), scope.assertCurrent, db => wechatCommitPollBatch(db, args))
             : undefined);
           scope?.assertCurrent();
           if (committed.committed) this.#publishExpiryHistory(committed.history, generation);
@@ -1194,7 +1285,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
               const message = result.messages[index];
               if (message) {
                 scope?.assertCurrent();
-                const answer = findImQuestionReply(this, message);
+                const answer = findImQuestionReply(this, message, () => this.isOwner(message.senderId) ? 'owner' : 'guest');
                 if (answer) { await answer(); continue; }
                 await this.#handleInteractionReplyMessage(message, transport, signal);
               }
@@ -1211,11 +1302,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         }
         cursor = result.cursor;
         failures = 0;
+        this.#receiveLinkDown = false;
         if (this.#state.phase === 'reconnecting') {
-          this.#setState({ ...this.#state, phase: 'connected', errorCode: undefined });
+          this.#setPollState({ ...this.#state, phase: 'connected', errorCode: undefined });
         }
         if (result.messages.length > 0) {
-          this.#setState({
+          this.#setPollState({
             ...this.#state,
             phase: 'connected',
             lastInboundAt: now,
@@ -1229,7 +1321,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         scope?.assertCurrent();
         const safe = asWechatIlinkError(error);
         if (safe.code === 'AUTH_REPLACED' || safe.code === 'AUTH_EXPIRED') {
-          this.#setState({
+          this.#setPollState({
             ...this.#state,
             phase: 'needs_reauth',
             errorCode: safe.code.toLowerCase(),
@@ -1237,14 +1329,15 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           return;
         }
         if (!safe.retryable) {
-          this.#setState({
+          this.#setPollState({
             ...this.#state,
             phase: 'error',
             errorCode: safe.code.toLowerCase(),
           });
           return;
         }
-        this.#setState({
+        this.#receiveLinkDown = LINK_FAILURE_CODES.has(safe.code);
+        this.#setPollState({
           ...this.#state,
           phase: 'reconnecting',
           errorCode: safe.code.toLowerCase(),
@@ -1262,15 +1355,26 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     generation: number,
     scope?: DomesticImScope,
   ): Promise<void> {
+    let leaseFailures = 0;
+    let releasedInRow = 0;
+    let releasedTaskId: string | null = null;
     while (!signal.aborted && this.#isGenerationCurrent(generation)) {
       scope?.assertCurrent();
       await this.#pollBarrier;
       scope?.assertCurrent();
       if (signal.aborted) break;
-      const task = await this.#requireStore().leaseNextTask({
-        bindingEpoch: binding.bindingEpoch,
-        now: this.#now(),
-      });
+      let task: WechatTask | null;
+      try {
+        task = await this.#requireStore().leaseNextTask({
+          bindingEpoch: binding.bindingEpoch,
+          now: this.#now(),
+        });
+        leaseFailures = 0;
+      } catch (error) {
+        await this.#backOffTaskStorage('lease', error, leaseFailures, signal, generation, scope);
+        leaseFailures += 1;
+        continue;
+      }
       scope?.assertCurrent();
       if (signal.aborted) {
         if (task) await this.#requireStore().releaseDispatch(task.bindingEpoch, task.id);
@@ -1282,26 +1386,74 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       }
       try {
         await this.#processTask(task);
+        releasedInRow = 0;
       } catch (error) {
         this.log.warn('WeChat task processing failed', {
           task: shortId(task.id),
           code: machineErrorCode(error),
         });
-        const interrupted = await this.#requireStore().commitInterrupted({
+        if (await this.#settleFailedTask(task, machineErrorCode(error), signal, generation, scope)) {
+          if (releasedTaskId !== task.id) releasedInRow = 0;
+          releasedTaskId = task.id;
+          const untilExpiry = Math.max(0, task.expiresAt - this.#now());
+          await delay(Math.min(withJitter(taskStorageBackoff(releasedInRow)), untilExpiry), signal);
+          releasedInRow += 1;
+        } else {
+          releasedInRow = 0;
+        }
+      }
+      if (signal.aborted || !this.#isGenerationCurrent(generation)) break;
+      const recounted = await this.#recountQueuedTasks(binding.bindingEpoch, signal, generation, scope);
+      if (!recounted) this.#recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
+    }
+  }
+
+  async #settleFailedTask(
+    task: WechatTask,
+    errorCode: string,
+    signal: AbortSignal,
+    generation: number,
+    scope?: DomesticImScope,
+  ): Promise<boolean> {
+    const store = this.#requireStore();
+    for (let failures = 0; failures <= RECONNECT_DELAYS_MS.length; failures += 1) {
+      if (failures > 0 && (signal.aborted || !this.#isGenerationCurrent(generation))) return false;
+      try {
+        const interrupted = await store.commitInterrupted({
           bindingEpoch: task.bindingEpoch,
           taskId: task.id,
           now: this.#now(),
-          errorCode: machineErrorCode(error),
+          errorCode,
         });
-        if (!interrupted) {
-          await this.#requireStore().releaseDispatch(task.bindingEpoch, task.id);
+        return !interrupted && await store.releaseDispatch(task.bindingEpoch, task.id);
+      } catch (error) {
+        if (failures === RECONNECT_DELAYS_MS.length) {
+          this.log.warn('WeChat task settlement abandoned', {
+            task: shortId(task.id),
+            code: storageErrorCode(error),
+          });
+          return false;
         }
+        await this.#backOffTaskStorage('settle', error, failures, signal, generation, scope);
       }
-      this.#setState({
-        ...this.#state,
-        queuedTasks: await this.#requireStore().countQueuedTasks(binding.bindingEpoch),
-      });
     }
+    return false;
+  }
+
+  async #backOffTaskStorage(
+    stage: 'lease' | 'settle',
+    error: unknown,
+    failures: number,
+    signal: AbortSignal,
+    generation: number,
+    scope?: DomesticImScope,
+  ): Promise<void> {
+    if (signal.aborted || !this.#isGenerationCurrent(generation)) return;
+    scope?.assertCurrent();
+    if (failures < RECONNECT_DELAYS_MS.length) {
+      this.log.warn('WeChat task storage unavailable', { stage, code: storageErrorCode(error) });
+    }
+    await delay(withJitter(taskStorageBackoff(failures)), signal);
   }
 
   async #processTask(task: WechatTask): Promise<void> {
@@ -1368,8 +1520,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             senderId: task.peerId, senderIsOwner: requesterIsOwner,
           } : {}),
         },
+        requesterIsOwner,
         ...(companion ? {
-          requesterIsOwner,
           messageOrigin: { chat: { kind: 'direct' as const }, sender: { id: task.peerId, isOwner: requesterIsOwner } },
         } : {}),
         ...(peerChatId ? {
@@ -1411,16 +1563,23 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           }
         },
         inheritCompanionOwnerPermissions: true,
-        turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
-          isOwner: requesterIsOwner,
-          onInteractionStateChange: (state) => {
-            void this.#requireStore().setWaitingDesktop(
-              task.bindingEpoch,
-              task.id,
-              state === 'waiting',
-            );
-          },
-        }),
+        onInteractionStateChange: (state) => {
+          if (signal.aborted) return;
+          void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
+            .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
+        },
+        ...(requesterIsOwner
+          ? {}
+          : {
+              turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
+                isOwner: requesterIsOwner,
+                onInteractionStateChange: (state) => {
+                  if (signal.aborted) return;
+                  void this.#requireStore().setWaitingDesktop(task.bindingEpoch, task.id, state === 'waiting')
+                    .catch(error => this.log.warn('WeChat waiting state not persisted', { code: machineErrorCode(error) }));
+                },
+              }),
+            }),
       });
     } catch (error) {
       if (error instanceof PluginEngineUnsupportedError) {
@@ -1476,7 +1635,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     clearTimeout(pending.timer);
     this.#pendingInteractions.delete(task.peerId);
-    pending.resolve(decision);
+    const respondentIsOwner = this.isOwner(task.peerId);
+    pending.resolve(attributeImQuestion(decision, respondentIsOwner), respondentIsOwner ? 'user' : 'unverified');
     await this.#commitAcceptedReply(task, interactionChoiceReceivedText());
     await this.#flushCurrentOutbox(task.bindingEpoch);
   }
@@ -1492,7 +1652,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     if (decision) {
       clearTimeout(pending.timer);
       this.#pendingInteractions.delete(message.senderId);
-      pending.resolve(decision);
+      const respondentIsOwner = this.isOwner(message.senderId);
+      pending.resolve(attributeImQuestion(decision, respondentIsOwner), respondentIsOwner ? 'user' : 'unverified');
     }
     try {
       await transport.sendMessage(
@@ -1797,7 +1958,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       const now = this.#now();
       if (now >= this.#nextExpiryCheckAt) {
         this.#nextExpiryCheckAt = Infinity;
-        const scan = await this.#deps.getDbClient().tx('wechatExpirePendingTasks', {
+        const scan = await this.#requireStore().expirePendingTasks({
           bindingEpoch: binding.bindingEpoch,
           now,
           expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
@@ -1805,10 +1966,47 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         scope?.assertCurrent();
         this.#publishExpiryHistory(scan?.history, generation);
         this.#nextExpiryCheckAt = Math.min(this.#nextExpiryCheckAt, scan?.nextExpiryAt ?? Infinity);
+        this.#recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
       }
       await this.#flushOutbox(transport, binding.bindingEpoch, signal);
+      if (this.#recountAttempts > 0 && !signal.aborted) {
+        const recounted = await this.#recountQueuedTasks(binding.bindingEpoch, signal, generation, scope);
+        this.#recountAttempts = recounted ? 0 : this.#recountAttempts - 1;
+      }
       await delay(1_000, signal);
     }
+  }
+
+  async #recountQueuedTasks(
+    bindingEpoch: string,
+    signal: AbortSignal,
+    generation: number,
+    scope?: DomesticImScope,
+  ): Promise<boolean> {
+    const store = this.#requireStore();
+    let queuedTasks: number;
+    try {
+      queuedTasks = await store.countQueuedTasks(bindingEpoch);
+    } catch (error) {
+      scope?.assertCurrent();
+      if (!signal.aborted && this.#isGenerationCurrent(generation)) {
+        const failures = this.#recountFailures.get(signal) ?? 0;
+        this.#recountFailures.set(signal, failures + 1);
+        if (failures < RECONNECT_DELAYS_MS.length) {
+          this.log.warn('WeChat queued task recount failed', { code: storageErrorCode(error) });
+        }
+      }
+      return false;
+    }
+    this.#recountFailures.delete(signal);
+    scope?.assertCurrent();
+    if (
+      !signal.aborted && this.#epoch?.signal === signal && this.#isGenerationCurrent(generation) &&
+      this.#state.queuedTasks !== queuedTasks
+    ) {
+      this.#setState({ ...this.#state, queuedTasks });
+    }
+    return true;
   }
 
   async #flushCurrentOutbox(bindingEpoch: string): Promise<void> {
@@ -1827,9 +2025,25 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     const sentNotices = new Set<string>();
     for (const item of await store.listDueOutbox(bindingEpoch, this.#now())) {
       if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
-      for (let immediateAttempt = 0; immediateAttempt < 3; immediateAttempt += 1) {
-        if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
-        if (!(await store.claimOutbox(bindingEpoch, item.id))) break;
+      const nowBeforeSend = this.#now();
+      const attemptLimitReached = item.attempts >= WECHAT_OUTBOX_ATTEMPT_LIMIT;
+      if (attemptLimitReached) {
+        await store.recordOutboxFailure({
+          bindingEpoch,
+          outboxId: item.id,
+          nextRetryAt: nowBeforeSend,
+          terminal: true,
+          errorCode: 'WECHAT_OUTBOX_ATTEMPTS_EXHAUSTED',
+          now: nowBeforeSend,
+          fromPending: true,
+        });
+        continue;
+      }
+      let retryWithFreshContext = false;
+      for (let immediateAttempt = 0; immediateAttempt <= OUTBOX_ATTEMPTS_PER_ROUND; immediateAttempt += 1) {
+        if (!this.#isSendEpochCurrent(bindingEpoch, signal) || this.#isLinkDown()) return;
+        const priorAttempts = item.attempts + immediateAttempt;
+        if (!(await store.claimOutbox(bindingEpoch, item.id, priorAttempts))) break;
         if (!this.#isSendEpochCurrent(bindingEpoch, signal)) {
           await store.recordOutboxFailure({
             bindingEpoch,
@@ -1842,21 +2056,32 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         }
         try {
           await this.#sendOutboxItem(transport, bindingEpoch, item, signal, sentNotices);
+          this.#sendLinkDown = false;
           await store.markOutboxDelivered(bindingEpoch, item.id, this.#now());
           break;
         } catch (error) {
           const failure = classifyOutboxSendError(error);
-          const retryNow = failure.retryable && immediateAttempt < 2;
-          await store.recordOutboxFailure({
+          const attempts = priorAttempts + 1;
+          const now = this.#now();
+          const linkFailure = LINK_FAILURE_CODES.has(failure.code);
+          this.#sendLinkDown = linkFailure;
+          const agesOut = !linkFailure && failure.code !== 'ABORTED';
+          const exhausted = attempts >= WECHAT_OUTBOX_ATTEMPT_LIMIT
+            || (agesOut && now - item.createdAt >= WECHAT_OUTBOX_AGE_LIMIT_MS);
+          const terminal = !failure.retryable || exhausted;
+          const retryNow = failure.retryable && !exhausted && !retryWithFreshContext && attempts % OUTBOX_ATTEMPTS_PER_ROUND !== 0;
+          const checkBlocking = failure.retryable && !exhausted && !retryNow && attempts >= BLOCKING_OUTBOX_ATTEMPT_LIMIT &&
+            this.#isSendEpochCurrent(bindingEpoch, signal);
+          const result = await store.recordOutboxFailure({
             bindingEpoch,
             outboxId: item.id,
-            nextRetryAt: failure.retryable
-              ? retryNow
-                ? this.#now()
-                : this.#now() + retryDelay(item.attempts + immediateAttempt + 1)
-              : this.#now(),
-            terminal: !failure.retryable,
+            nextRetryAt: terminal || retryNow ? now : now + retryDelay(attempts),
+            terminal,
             errorCode: failure.code,
+            now: agesOut ? now : undefined,
+            terminalIfBlocking: checkBlocking
+              ? { now, contextNonce: retryWithFreshContext ? undefined : item.contextNonce }
+              : undefined,
           });
           if (failure.code === 'AUTH_REPLACED' || failure.code === 'AUTH_EXPIRED') {
             this.#setState({
@@ -1866,10 +2091,15 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             });
             return;
           }
-          if (!retryNow) break;
+          retryWithFreshContext = result.retryWithFreshContext === true;
+          if (!retryNow && !retryWithFreshContext) break;
         }
       }
     }
+  }
+
+  #isLinkDown(): boolean {
+    return this.#receiveLinkDown && this.#sendLinkDown;
   }
 
   async #sendOutboxItem(
@@ -1935,19 +2165,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     for (const media of mediaItems) {
       this.#assertSendEpochCurrent(bindingEpoch, signal);
-      const local = await readOutboundWechatFile(media.absPath);
-      this.#assertSendEpochCurrent(bindingEpoch, signal);
-      await sendDelayedNotice();
-      this.#assertSendEpochCurrent(bindingEpoch, signal);
-      const uploaded = await transport.uploadMedia(
-        {
-          peerId,
-          bytes: local.bytes,
-          fileName: local.fileName,
-          kind: local.kind,
-        },
-        signal,
-      );
+      const check = () => this.#assertSendEpochCurrent(bindingEpoch, signal);
+      const uploaded = await withOutboundWechatFile(media.absPath, undefined, check, async local => {
+        await sendDelayedNotice();
+        check();
+        return transport.uploadMedia({ peerId, ...local }, signal);
+      });
       this.#assertSendEpochCurrent(bindingEpoch, signal);
       await transport.sendMedia(
         {
@@ -2073,6 +2296,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
   }
 
   #requireStore(): WechatTaskStore {
+    this.#instance?.assertCurrent();
     this.#epoch?.scope?.assertCurrent();
     if (!this.#store) throw new Error('WECHAT_STORE_NOT_READY');
     return this.#store;
@@ -2116,8 +2340,19 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     return this.#deps.isAccountGenerationCurrent(generation);
   }
 
+  #setPollState(state: Omit<WechatBotState, 'bound'>): void {
+    if (!this.#authorizationAbort) {
+      this.#deferredPollState = null;
+      this.#setState(state);
+      return;
+    }
+    this.#deferredPollState = this.#epoch ? { epoch: this.#epoch, phase: state.phase, errorCode: state.errorCode } : null;
+    this.#setState({ ...state, phase: this.#state.phase, errorCode: this.#state.errorCode });
+  }
+
   #setState(state: Omit<WechatBotState, 'bound'>): void {
     this.#state = state;
+    try { this.#instance?.assertDelivery?.(); } catch { return; }
     this.host.ipc.broadcast('wechatBot:state-changed', this.getState());
     const status = this.getStatus();
     for (const handler of this.#statusHandlers) handler(status);
@@ -2216,6 +2451,8 @@ function acceptedPollTaskIds(
   return new Set(result.insertedTaskIds.filter((taskId) => !rejected.has(taskId)));
 }
 
+export const MAX_REPLY_IMAGES = 4;
+
 const PERMANENT_OUTBOX_ERROR_CODES = new Set([
   'ENOENT',
   'WECHAT_FILE_EMPTY',
@@ -2283,14 +2520,12 @@ function parseOutboxMedia(raw: string): OutboxMedia[] {
   return value as OutboxMedia[];
 }
 
-async function readOutboundWechatFile(
+async function withOutboundWechatFile<T>(
   absPath: string,
-  displayName?: string,
-): Promise<{
-  bytes: Uint8Array;
-  fileName: string;
-  kind: 'image' | 'video' | 'file';
-}> {
+  displayName: string | undefined,
+  check: () => void,
+  upload: (input: Omit<WechatUploadRequest, 'peerId'>) => Promise<T>,
+): Promise<T> {
   if (!path.isAbsolute(absPath)) {
     throw Object.assign(new Error('WeChat outbound path must be absolute.'), {
       code: 'ENOENT',
@@ -2309,20 +2544,45 @@ async function readOutboundWechatFile(
         code: 'WECHAT_FILE_EMPTY',
       });
     }
-    if (stat.size > WECHAT_MEDIA_MAX_BYTES) {
-      throw Object.assign(new Error('WeChat outbound file exceeds 5 MB.'), {
+    if (!Number.isSafeInteger(stat.size + 16)) {
+      throw Object.assign(new Error('WeChat outbound file size is not representable.'), {
         code: 'WECHAT_FILE_TOO_LARGE',
       });
     }
-    const bytes = await handle.readFile();
-    if (bytes.byteLength !== stat.size) {
-      throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
-    }
-    return {
-      bytes,
-      fileName: sanitizeOutboundFileName(displayName ?? path.basename(absPath)),
-      kind: detectOutboundWechatKind(bytes),
+    const fileName = sanitizeOutboundFileName(displayName ?? path.basename(absPath));
+    const read = async (offset: number, length: number) => {
+      check();
+      const buffer = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      check();
+      if (!bytesRead) throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
+      return buffer.subarray(0, bytesRead);
     };
+    const chunkSize = 256 * 1024;
+    const head = await read(0, Math.min(stat.size, chunkSize));
+    const candidate = detectOutboundWechatKind(head);
+    const movie = candidate === 'video'
+      ? head.length === stat.size ? mp4Metadata(head) : await readMovieMetadata(handle, stat.size, check)
+      : undefined;
+    const kind = movie?.hasVideo === false ? 'file' : candidate;
+    const metadata = { fileName, kind, ...(movie?.hasVideo && movie.durationMs ? { durationMs: movie.durationMs } : {}) };
+    check();
+    if (head.length === stat.size) return await upload({ bytes: head, ...metadata });
+    const bytes = {
+      byteLength: stat.size,
+      async *chunks() {
+        let offset = 0;
+        while (offset < stat.size) {
+          const next = await read(offset, Math.min(chunkSize, stat.size - offset));
+          offset += next.length;
+          yield next;
+        }
+        const end = await handle.stat();
+        check();
+        if (end.size !== stat.size || end.mtimeMs !== stat.mtimeMs) throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
+      },
+    };
+    return await upload({ bytes, ...metadata });
   } finally {
     await handle.close();
   }
@@ -2357,6 +2617,23 @@ function detectOutboundWechatKind(bytes: Uint8Array): 'image' | 'video' | 'file'
 
 function withJitter(value: number): number {
   return Math.round(value * (0.8 + Math.random() * 0.4));
+}
+
+function taskStorageBackoff(failures: number): number {
+  return RECONNECT_DELAYS_MS[Math.min(failures, RECONNECT_DELAYS_MS.length - 1)]!;
+}
+
+const STORAGE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'DB_TRANSPORT_NOT_SENT', 'DB_TRANSPORT_OUTCOME_UNKNOWN', 'DB_RPC_CANCELLED', 'WORKER_RPC_ERROR',
+  'SQLITE_ERROR', 'SQLITE_BUSY', 'SQLITE_BUSY_RECOVERY', 'SQLITE_BUSY_SNAPSHOT', 'SQLITE_LOCKED',
+  'SQLITE_INTERRUPT', 'SQLITE_NOMEM', 'SQLITE_FULL', 'SQLITE_READONLY', 'SQLITE_CANTOPEN',
+  'SQLITE_IOERR', 'SQLITE_IOERR_READ', 'SQLITE_IOERR_SHORT_READ', 'SQLITE_NOTADB',
+  'SQLITE_CORRUPT', 'SQLITE_CORRUPT_INDEX', 'SQLITE_SCHEMA',
+]);
+
+function storageErrorCode(error: unknown): string {
+  const code = error instanceof Error ? (error as Error & { code?: unknown }).code : undefined;
+  return typeof code === 'string' && STORAGE_ERROR_CODES.has(code) ? code : 'UNKNOWN';
 }
 
 function shortId(value: string): string {
@@ -2529,29 +2806,48 @@ export function createDomesticWechatOperations(im: WechatIM, deps: {
   botActive(id: string): Promise<boolean>;
   changed(owner: string, state: ReturnType<typeof readWechatChannelSettings>): void;
 }): DomesticWechatPorts {
+  async function change(request: DomesticImScope, botId?: string | null, allowReassign = false, selected?: string) {
+    const scope = im.operationScope(request)!;
+    const check = () => scope.assertCurrent();
+    const deliver = () => {
+      if (deps.committed) deps.committed();
+      if (!deps.committed || scope !== request) (scope.assertDelivery ?? scope.assertCurrent).call(scope);
+    };
+    check();
+    const root = deps.ownerRoot(scope.owner);
+    const original = captureWechatSettings(root);
+    const previous = original.state.companionBotId;
+    const ids = [...new Set([botId, previous].filter((id): id is string => !!id))].sort();
+    const result = await deps.withLocks(ids, async () => {
+      check();
+      if (botId && !await deps.botActive(botId)) throw new Error('BOT_INACTIVE');
+      check();
+      original.check();
+      if (botId && previous && previous !== botId && !allowReassign) throw new Error('WECHAT_COMPANION_IN_USE');
+      if (botId === undefined) {
+        return im.resetWorkingDirectory(() => selected === undefined
+          ? resetWechatWorkingDir(root, check, original)
+          : writeWechatWorkingDir(selected, root, check, original));
+      }
+      let state: ReturnType<typeof readWechatChannelSettings> | undefined;
+      await im.updateCompanionBinding(() => {
+        state = writeWechatCompanionBinding(botId, root, check, original);
+      }, { scope: request, committed: deliver });
+      if (!state) throw new Error('WECHAT_BINDING_CHANGED');
+      return state;
+    });
+    deliver();
+    deps.changed(scope.owner, result);
+    deliver();
+    return result;
+  }
   return {
     state: () => im.getState(),
     authorize: (scope, openUrl) => im.authorize(scope.signal, { scope, openUrl, ownerRoot: deps.ownerRoot(scope.owner) }),
     cancel: scope => im.cancelAuthorization(scope),
     unbind: scope => im.unbind(scope, deps.ownerRoot(scope.owner), deps.committed),
-    async setCompanion(botId, allowReassign, scope) {
-      const root = deps.ownerRoot(scope.owner);
-      const previous = readWechatChannelSettings(root, 'write').companionBotId;
-      const ids = [...new Set([botId, allowReassign && previous].filter((id): id is string => !!id))].sort();
-      return deps.withLocks(ids, async () => {
-        scope.assertCurrent();
-        if (botId && !await deps.botActive(botId)) throw new Error('BOT_INACTIVE');
-        scope.assertCurrent();
-        const current = readWechatChannelSettings(root, 'write').companionBotId;
-        if (current !== previous || (botId && current && current !== botId && !allowReassign))
-          throw new Error('WECHAT_COMPANION_IN_USE');
-        await im.updateCompanionBinding(() => writeWechatCompanionBinding(botId, root, scope.assertCurrent), { scope, committed: deps.committed });
-        (deps.committed ?? scope.assertCurrent)();
-        const state = readWechatChannelSettings(root, 'write');
-        deps.changed(scope.owner, state);
-        return state;
-      });
-    },
-    resetWorkingDirectory: scope => resetWechatWorkingDir(deps.ownerRoot(scope.owner), scope.assertCurrent),
+    setCompanion: (botId, allowReassign, scope) => change(scope, botId, allowReassign),
+    resetWorkingDirectory: scope => Promise.resolve().then(() => change(scope)),
+    setWorkingDirectory: (selected, scope) => Promise.resolve().then(() => change(scope, undefined, false, selected)),
   };
 }

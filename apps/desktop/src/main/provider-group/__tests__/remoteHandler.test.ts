@@ -44,12 +44,13 @@ import { createGroupContinuityExecutor } from '../continuityExecutor';
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://fixture.invalid' }));
 
 vi.mock('@cindy/device-link', async () => {
-  const [protocol, transport, metadata, group, share] = await Promise.all([
+  const [protocol, transport, metadata, group, share, remoteAgent] = await Promise.all([
     import('../../../../../../packages/device-link/src/protocol.js'),
     import('../../../../../../packages/device-link/src/transport.js'),
     import('../../../../../../packages/device-link/src/metadataContinuity.js'),
     import('../../../../../../packages/device-link/src/providerGroup.js'),
     import('../../../../../../packages/device-link/src/providerShareCatalog.js'),
+    import('../../../../../../packages/device-link/src/remoteAgent.js'),
   ]);
   return {
     CATALOG_SOURCE_PUSH_CHANNELS: metadata.CATALOG_SOURCE_PUSH_CHANNELS,
@@ -66,6 +67,7 @@ vi.mock('@cindy/device-link', async () => {
     isProviderAccessDeniedError: metadata.isProviderAccessDeniedError,
     isScopedPeer: protocol.isScopedPeer,
     parseProviderSharePeer: protocol.parseProviderSharePeer,
+    parseRemoteAgentGroupCooling: remoteAgent.parseRemoteAgentGroupCooling,
     readProviderMetadataContinuity: metadata.readProviderMetadataContinuity,
     readProviderRunningTurns: group.readProviderRunningTurns,
     readProviderShareGuestRunning: share.readProviderShareGuestRunning,
@@ -271,6 +273,25 @@ describe('provider-group:remote', () => {
       ok: true, result: await handleProviderGroupRemote(d, 'laptop', args[0]),
     }));
     expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs } });
+  });
+
+  it('preserves member cooling metadata across computers while honoring full and usageLimit precedence', async () => {
+    const d = deps();
+    const cooling = { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 };
+    const client = createProviderGroupRemoteClient(async (_device, _channel, args) => ({
+      ok: true, result: await handleProviderGroupRemote(d, 'laptop', args[0]),
+    }));
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', cooling });
+
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code', reservePercent: 20 })).toEqual({ kind: 'unavailable', cooling });
+
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], full: true, cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', full: true });
+
+    d.router.pick.mockResolvedValueOnce({ kind: 'unavailable', resolved: [], usageLimit: { resetAtMs: 5_000_000 }, cooling } as never);
+    expect(await client.pick('mini', { ...PICK, agentKind: 'claude-code' })).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs: 5_000_000 } });
   });
 
   it('stamps a group view with the host first-hop budget', async () => {
@@ -610,7 +631,7 @@ describe('完整用量报告分批传输', () => {
 
   it('单日超过 3000 行时每帧仍受上限约束，收齐前保留旧记录，最后完整替换一次', async () => {
     let received = [usageRow(9000)];
-    const replace = vi.fn<ProviderGroupRemoteHandlerDeps['replaceReportedUsage']>((_controller, _sinceDay, incoming) => { received = incoming; });
+    const replace = vi.fn<NonNullable<ProviderGroupRemoteHandlerDeps['replaceReportedUsage']>>((_controller, _sinceDay, incoming) => { received = incoming; });
     const d = deps({ replaceReportedUsage: replace });
     const invoke = vi.fn<ProviderGroupRemoteInvoke>(async (_device, _channel, args) => {
       const request = args[0] as { rows: unknown[]; offset: number };
@@ -1033,4 +1054,28 @@ it('does not expose local plugin groups through ordinary provider lists or share
   expect(decorateProviderListWithGroups({ providers: [{ id: providerId }] }, readGroup))
     .toEqual({ providers: [{ id: providerId }] });
   expect(readGroup).not.toHaveBeenCalled();
+});
+
+describe('可等待的报量入口', () => {
+  const report = (seq: number) => ({
+    action: 'usage', seq, sinceDay: null,
+    rows: providerGroupUsageRowsForWire([{ day: '2026-10-11', providerId: 'anthropic', memberKey: MINI.key, kind: 'claude-code', model: 'm',
+      turns: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0, lastAt: 1 }]),
+  });
+
+  it('等入口落盘后才记序号；失败不记、重试照常提交；已提交的重复直接确认；不再走同步替换', async () => {
+    let fail = true;
+    const accept = vi.fn<NonNullable<ProviderGroupRemoteHandlerDeps['acceptReportedUsage']>>(async () => {
+      if (fail) throw new Error('disk refused');
+      return true;
+    });
+    const d = deps({ acceptReportedUsage: accept });
+    await expect(handleProviderGroupRemote(d, 'laptop', report(1))).rejects.toThrow('disk refused');
+    fail = false;
+    await expect(handleProviderGroupRemote(d, 'laptop', report(1))).resolves.toEqual({});
+    await expect(handleProviderGroupRemote(d, 'laptop', report(1))).resolves.toEqual({});
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(accept.mock.calls[1]?.[1]).toMatchObject({ seq: 1, sinceDay: null });
+    expect(d.replaceReportedUsage).not.toHaveBeenCalled();
+  });
 });

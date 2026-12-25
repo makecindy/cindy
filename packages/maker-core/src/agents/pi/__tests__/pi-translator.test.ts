@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MODEL_REQUEST_USAGE, MODEL_SUBAGENT_USAGE } from '../../shared/tool-lifecycle.js';
 import { findMessageTodoInsertions, getLatestMessageTodoState } from '@cindy/maker-shared/message-render';
 
 import { verifyPiResponsesCompletion } from '../responses-completion.js';
 import { rewriteContextModeDoctorPath } from '../context-mode-doctor-path.js';
 import {
+  beginPiModelRequest,
   createPiTranslateContext,
   disposePiTranslateContext,
   isCurrentTurnHostAbortRequested,
@@ -12,6 +14,7 @@ import {
   PI_DEFAULT_RUNNING_STATUS,
   pushPiTurnStartReset,
   pushPiTurnStartStatus,
+  recordPiRequestStartedAt,
   rollbackPiHostTurnStart,
   translatePiEvent,
   usageSnapshotOf,
@@ -592,6 +595,37 @@ describe('pi translator', () => {
     expect(errors[0]?.data).toMatchObject({ errorStatus: 403, isTerminal: true });
     expect(JSON.stringify(errors)).not.toContain('secret-token');
     expect(events.find(event => event.type === 'done')?.data).toMatchObject({ status: 'failed' });
+    disposePiTranslateContext(ctx);
+  });
+
+  it.each([
+    [404, { code: 'item_not_found', message: "Item with id 'rs_fixture' not found" }, 'item_not_found'],
+    [404, { code: 'route_not_found', message: 'No route found' }, 'route_not_found'],
+    [404, { code: 'model_not_found', message: 'The model does not exist' }, 'model_unavailable'],
+    [404, { type: 'model_not_found', message: 'The model does not exist' }, 'model_unavailable'],
+    [400, { code: 'model_not_found', message: 'The model does not exist' }, 'model_unavailable'],
+    [400, { type: 'model_not_found', message: 'The model does not exist' }, 'model_unavailable'],
+    [400, { code: 'model_not_found', type: 'content_policy_violation', message: 'Blocked' }, 'provider-safety-refusal'],
+    [400, { code: 'model_not_found', type: 'context_length_exceeded', message: 'Too many input tokens' }, 'context-overflow'],
+    [404, { code: 'untrusted_fixture_code', message: 'Not found' }, 'upstream-http-error'],
+    [422, { code: 'untrusted_fixture_code', message: 'Invalid input' }, undefined],
+    [502, { message: 'Bad Gateway' }, undefined],
+    [429, { message: 'Too many concurrent requests' }, 'upstream-overload'],
+  ])('keeps status %i and the safe reason on settled Cindy API errors', (status, body, reason) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', api: 'openai-responses', content: [], stopReason: 'error',
+      errorMessage: `cindy API error (${status}): ${JSON.stringify({ ...body, message: body.message + '; Authorization: Bearer fixture-token' })}`,
+      usage: { input: 0, output: 0 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const errors = events.filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({ errorStatus: status, isTerminal: true });
+    expect((errors[0]?.data as { reason?: string }).reason).toBe(reason);
+    expect(JSON.stringify(errors)).not.toContain('fixture-token');
     disposePiTranslateContext(ctx);
   });
 
@@ -1940,8 +1974,49 @@ describe('pi translator', () => {
     events.length = 0;
     translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { estimatedTokensAfter: postTokens } }), queue, ctx);
     expect(ctx.contextTokens).toBe(579216);
-    expect(events.find(event => event.type === 'compact_boundary')?.data).not.toHaveProperty('postTokens');
-    expect(events.some(event => event.type === 'status')).toBe(false);
+    const boundary = events.find(event => event.type === 'compact_boundary');
+    expect(boundary?.data).toMatchObject({ boundaryId: expect.stringMatching(/^pi-compact:/) });
+    expect(boundary?.data).not.toHaveProperty('postTokens');
+    const status = events.find(event => event.type === 'status');
+    expect(status?.data).toMatchObject({ status: 'Thinking...', contextTokens: 579216, isRunning: true });
+    expect(status?.data).not.toHaveProperty('contextSnapshotAuthoritative');
+  });
+
+  it('assigns distinct boundaryId values and clears compacting status for idle and failed compactions', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 200_000, estimatedTokensAfter: 50_000 } }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), queue, ctx);
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: { tokensBefore: 200_000, estimatedTokensAfter: 50_000 } }), queue, ctx);
+
+    const boundaries = events.filter((e) => e.type === 'compact_boundary');
+    expect(boundaries).toHaveLength(2);
+    const ids = boundaries.map((e) => (e.data as { boundaryId?: string }).boundaryId);
+    expect(ids[0]).toMatch(/^pi-compact:/);
+    expect(ids[1]).toMatch(/^pi-compact:/);
+    expect(ids[0]).not.toBe(ids[1]);
+    expect(events.filter((e) => e.type === 'status' && (e.data as { status?: string; isRunning?: boolean }).status === 'Done' && (e.data as { isRunning?: boolean }).isRunning === false)).toHaveLength(2);
+
+    const streamingCtx = createPiTranslateContext(noopLogger);
+    const { queue: sq, events: se } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), sq, streamingCtx);
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), sq, streamingCtx);
+    se.length = 0;
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: null, aborted: true }), sq, streamingCtx);
+    expect(se.some((e) => e.type === 'compact_boundary')).toBe(false);
+    expect(se.find((e) => e.type === 'status')?.data).toMatchObject({ status: 'Thinking...', isRunning: true });
+
+    const idleAbortCtx = createPiTranslateContext(noopLogger);
+    const { queue: iaq, events: iae } = makeQueue();
+    translatePiEvent(ev({ type: 'compaction_start', reason: 'threshold' }), iaq, idleAbortCtx);
+    iae.length = 0;
+    translatePiEvent(ev({ type: 'compaction_end', reason: 'threshold', result: null, aborted: true }), iaq, idleAbortCtx);
+    expect(iae.some((e) => e.type === 'compact_boundary')).toBe(false);
+    expect(iae.find((e) => e.type === 'status')).toMatchObject({
+      turnScope: 'background',
+      data: expect.objectContaining({ status: 'Done', isRunning: false }),
+    });
   });
 
   it('does not emit compact_boundary for aborted or failed compaction_end', () => {
@@ -2427,6 +2502,42 @@ describe('pi translator', () => {
     expect(usage.turnDurationMs).toEqual(expect.any(Number));
   });
 
+  it('never reuses a payload identity after a retry, an unmetered reply or a new turn', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue } = makeQueue();
+    const reply = (input?: number) => translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], ...(input !== undefined ? { usage: { input, output: 2 } } : {}),
+    } }), queue, ctx);
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1 }), queue, ctx);
+      expect(ctx.pendingModelRequest).toBeUndefined();
+      beginPiModelRequest(ctx);
+      reply();
+      reply(10);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toBeUndefined();
+      beginPiModelRequest(ctx);
+      beginPiModelRequest(ctx);
+      reply(11);
+      reply(12);
+      expect(ctx.turnUsageSegments.slice(-2).map(row => row[MODEL_REQUEST_USAGE])).toEqual([undefined, undefined]);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      const identity = beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'message_end', message: { role: 'toolResult', content: [] } }), queue, ctx);
+      reply(20);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toEqual(identity);
+      expect(Reflect.has(ctx.usageReceipts.at(-1)!, MODEL_REQUEST_USAGE)).toBe(false);
+      reply(30);
+      expect(ctx.turnUsageSegments.at(-1)?.[MODEL_REQUEST_USAGE]).toBeUndefined();
+      beginPiModelRequest(ctx);
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      expect(ctx.pendingModelRequest).toBeUndefined();
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
   it('queues a price tier only for assistant message starts', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue } = makeQueue();
@@ -2558,6 +2669,57 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result }), next.queue, ctx);
     translatePiEvent(ev({ type: 'agent_settled' }), next.queue, ctx);
     expect(next.events.find((event) => event.type === 'done')?.data).toMatchObject({ silentStop: true });
+  });
+
+  it.each([
+    ['with plain args', { name: 'send_to_worker', args: { target_session_id: 'worker', message: 'work' } }, 'resumed', true, undefined],
+    ['with omitted args', { name: 'send_to_worker' }, 'already-active', true, undefined],
+    ['with null-proto envelope and args', Object.assign(Object.create(null), { name: 'send_to_worker', args: Object.assign(Object.create(null), { target_session_id: 'worker' }) }), 'queued', true, undefined],
+    ['when receipt is not ok', { name: 'send_to_worker', args: { target_session_id: 'worker' } }, 'queued', false, true],
+    ['when wake kind is unknown', { name: 'send_to_worker', args: { target_session_id: 'worker' } }, 'unknown', true, true],
+  ])('tracks progressive cindy_orca call_tool send_to_worker dispatches (%s)', (_label, envelope, wakeKind, ok, expectedSilentStop) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolCallId: 'dispatch-call-tool', toolName: 'cindy_mcp_call_tool' };
+    const args = { server: 'cindy_orca', tool: 'call_tool', args: envelope };
+    const result = { content: [{ type: 'text', text: JSON.stringify({ ok, wake_kind: wakeKind }) }] };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result, isError: false }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const done = events.find((event) => event.type === 'done');
+    expect(done?.data).toMatchObject({ status: 'completed', result: '' });
+    expect((done?.data as { silentStop?: boolean }).silentStop).toBe(expectedSilentStop);
+  });
+
+  it.each([
+    ['missing envelope', { server: 'cindy_orca', tool: 'call_tool' }],
+    ['null envelope', { server: 'cindy_orca', tool: 'call_tool', args: null }],
+    ['array envelope', { server: 'cindy_orca', tool: 'call_tool', args: [] }],
+    ['non-plain envelope instance', { server: 'cindy_orca', tool: 'call_tool', args: Object.assign(new (class Envelope {})(), { name: 'send_to_worker', args: {} }) }],
+    ['extra envelope key', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: {}, extra: 1 } }],
+    ['null inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: null } }],
+    ['array inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: [] } }],
+    ['non-plain inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: new Date() } }],
+    ['padded inner tool name', { server: 'cindy_orca', tool: 'call_tool', args: { name: ' send_to_worker', args: {} } }],
+    ['other orca inner tool', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'create_worker', args: {} } }],
+    ['other MCP server', { server: 'other_server', tool: 'call_tool', args: { name: 'send_to_worker', args: {} } }],
+  ])('ignores malformed or non-matching cindy_orca call_tool envelopes (%s)', (_label, args) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolCallId: 'dispatch-bad', toolName: 'cindy_mcp_call_tool' };
+    const result = { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'resumed' }) }] };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result, isError: false }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.find((event) => event.type === 'done')?.data).toMatchObject({
+      status: 'completed',
+      result: '',
+      silentStop: true,
+    });
   });
 
   it.each([
@@ -3064,7 +3226,7 @@ describe('pi translator', () => {
       translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
       const segments = [
         {
-          id: 'r1',
+          id: 'child-a:1',
           model: 'gpt-5.5',
           input: 100,
           output: 10,
@@ -3073,7 +3235,7 @@ describe('pi translator', () => {
           cost: 0.01,
         },
         {
-          id: 'r2',
+          id: 'child-a:2',
           model: 'gpt-5.5',
           input: 200,
           output: 20,
@@ -3110,6 +3272,12 @@ describe('pi translator', () => {
       ).usage;
       expect(usage.segmentsComplete).toBe(true);
       expect(usage.segments).toHaveLength(2);
+      const rows = usage.segments as Record<symbol, unknown>[];
+      expect(rows.map(row => row[MODEL_SUBAGENT_USAGE])).toEqual(Array(2).fill({
+        childId: JSON.stringify(['sa-1', 'child-a']), includedInTurnTotal: true,
+      }));
+      expect(ctx.usageReceipts).toHaveLength(2);
+      expect(ctx.usageReceipts.every(row => !(MODEL_SUBAGENT_USAGE in row))).toBe(true);
     });
 
     it('falls back to token-only accounting when child segments do not cover the cumulative total', () => {
@@ -3904,4 +4072,299 @@ describe('#10651 DSML output', () => {
       }
     },
   );
+});
+
+describe('Pi request dispatch timestamps', () => {
+  it('stamps each turn usage segment with its recorded request dispatch time across multiple calls', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const firstDispatchedAt = Date.parse('2026-12-21T11:59:58+08:00');
+    const secondDispatchedAt = Date.parse('2026-12-21T12:00:05+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+
+      recordPiRequestStartedAt(ctx, firstDispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'toolUse',
+            content: [],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      recordPiRequestStartedAt(ctx, secondDispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 2000, output: 200 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number; inputTokens: number }> };
+      };
+      expect(done.usage?.segments).toHaveLength(2);
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(firstDispatchedAt);
+      expect(done.usage?.segments?.[1]?.requestedAt).toBe(secondDispatchedAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(firstDispatchedAt);
+      expect(ctx.usageReceipts[1]?.requestedAt).toBe(secondDispatchedAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('prefers post-hook dispatchedAt over earlier controlModelRequest identity timestamp', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const dispatchedAt = Date.parse('2026-12-21T12:00:05+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      const identity = beginPiModelRequest(ctx);
+      expect(identity.requestStartedAt).toBeGreaterThan(0);
+      recordPiRequestStartedAt(ctx, dispatchedAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number }> };
+      };
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(dispatchedAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(dispatchedAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('overwrites superseded dispatch timestamps from suppressed retries without contaminating the next call', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const rejectedAttemptAt = Date.parse('2026-12-21T11:59:58+08:00');
+    const retriedAttemptAt = Date.parse('2026-12-21T12:00:05+08:00');
+    const nextRequestAt = Date.parse('2026-12-21T12:01:00+08:00');
+    try {
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+
+      recordPiRequestStartedAt(ctx, rejectedAttemptAt);
+      recordPiRequestStartedAt(ctx, retriedAttemptAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'toolUse',
+            content: [],
+            usage: { input: 1000, output: 100 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'turn_start' }), queue, ctx);
+      recordPiRequestStartedAt(ctx, nextRequestAt);
+      translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'deepseek-chat' } }), queue, ctx);
+      translatePiEvent(
+        ev({
+          type: 'message_end',
+          message: {
+            role: 'assistant',
+            model: 'deepseek-chat',
+            stopReason: 'stop',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input: 2000, output: 200 },
+          },
+        }),
+        queue,
+        ctx,
+      );
+
+      translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+      const done = events.find((e) => e.type === 'done')?.data as {
+        usage?: { segments?: Array<{ requestedAt?: number }> };
+      };
+      expect(done.usage?.segments).toHaveLength(2);
+      expect(done.usage?.segments?.[0]?.requestedAt).toBe(retriedAttemptAt);
+      expect(done.usage?.segments?.[1]?.requestedAt).toBe(nextRequestAt);
+      expect(ctx.usageReceipts[0]?.requestedAt).toBe(retriedAttemptAt);
+      expect(ctx.usageReceipts[1]?.requestedAt).toBe(nextRequestAt);
+    } finally {
+      disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('carries structured and Chinese retry reset times on auto_retry_start', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 3,
+        errorMessage: 'HTTP 429 Too Many Requests', retryAfter: 90,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 2, maxAttempts: 3,
+        errorMessage: 'HTTP 429 Too Many Requests', resets_at: 1769253600,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 3, maxAttempts: 3,
+        errorMessage: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 3, maxAttempts: 3,
+        errorMessage: 'HTTP 429: 请求过于频繁，明天北京时间 18:58 后可重试',
+      }), queue, ctx);
+      const retries = events.filter(event => event.type === 'error').map(event => event.data);
+      expect(retries).toEqual([
+        expect.objectContaining({
+          isTerminal: false, willRetry: true, errorStatus: 429,
+          usageResetAt: Date.parse('2026-01-24T10:01:30.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-24T11:20:00.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-24T10:58:00.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-25T10:58:00.000Z'),
+        }),
+      ]);
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['HTTP 429: 请求过于频繁，18:58 前不再请求', {}],
+    ['HTTP 429: 请求过于频繁，明天（北京时间）：18:58 后可重试（UTC）', {}],
+    ['HTTP 429: 请求过于频繁，18:58 后可重试（CST）', {}],
+    ['HTTP 429: 请求过于频繁，今天北京时间 17:58 后可重试', {}],
+    ['HTTP 429 Too Many Requests', { resetAt: '2026-01-24T18:58:00' }],
+    ['HTTP 529 overloaded_error', { retryAfter: 90 }],
+    ['HTTP 503 service unavailable', { retryAfter: 90 }],
+    ['HTTP 429: 请求过于频繁，18:58 后可参加会议（Asia/Shanghai）', {}],
+  ])('does not attach a reset time for %s', (message, fields) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: message, ...fields,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false, finalError: message, ...fields,
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error');
+      expect(errors).toHaveLength(2);
+      for (const error of errors) expect(error.data).not.toHaveProperty('usageResetAt');
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['HTTP 503 service unavailable', 503],
+    ['HTTP 429 Too Many Requests from another provider', 429],
+  ])('does not reuse a pending reset for a different error: %s', (message, status) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'message_end',
+        message: {
+          role: 'assistant', stopReason: 'error', content: [], usage: { input: 0, output: 0 },
+          errorMessage: 'HTTP 429 Too Many Requests {"retryAfter":90}',
+        },
+      }), queue, ctx);
+      expect(ctx.pendingAssistantError?.usageResetAt).toBe(Date.parse('2026-01-24T10:01:30Z'));
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2, errorMessage: message,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false, finalError: message,
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error');
+      expect(errors).toHaveLength(2);
+      for (const error of errors) {
+        expect(error.data).toMatchObject({ errorStatus: status });
+        expect(error.data).not.toHaveProperty('usageResetAt');
+      }
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it('carries a retry reset time into the exhausted terminal error and omits untrusted times', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: 'HTTP 429 Too Many Requests',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false,
+        finalError: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error').map(event => event.data);
+      expect(errors[0]).toMatchObject({ isTerminal: false, willRetry: true });
+      expect(errors[0]).not.toHaveProperty('usageResetAt');
+      expect(errors[2]).toMatchObject({
+        isTerminal: true,
+        usageResetAt: Date.parse('2026-01-24T10:58:00.000Z'),
+      });
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
 });

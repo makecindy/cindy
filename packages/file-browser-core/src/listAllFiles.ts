@@ -1,10 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { createInterface } from 'node:readline';
 
 import { loadIgnoreMatcher } from './ignore.js';
 import { scopedLogger } from './logging.js';
+import { createRipgrepStderrTracker } from './ripgrepStderr.js';
 
 const log = scopedLogger('file-browser/listAllFiles');
 
@@ -29,7 +29,7 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
   const start = Date.now();
 
   return new Promise((resolve, reject) => {
-    const rgArgs = ['--files', '--hidden', '--no-messages', '--', '.'];
+    const rgArgs = ['--files', '--null', '--hidden', '--', '.'];
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(args.rgPath, rgArgs, {
@@ -45,7 +45,8 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
     const files: string[] = [];
     let truncated = false;
     let killed = false;
-    const reader = createInterface({ input: child.stdout });
+    let pending = '';
+    const stderr = createRipgrepStderrTracker();
 
     function killRg(reason: string) {
       if (killed) return;
@@ -63,34 +64,42 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
       }, KILL_GRACE_MS).unref();
     }
 
-    reader.on('line', (raw) => {
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
       if (truncated) return;
-      const normalized = raw.replace(/\\/g, '/');
-      const clean = normalized.startsWith('./') ? normalized.slice(2) : normalized;
-      if (!clean) return;
-      if (files.length >= cap) {
-        truncated = true;
-        killRg('cap exceeded');
-        return;
+      const paths = (pending + chunk).split('\0');
+      pending = paths.pop()!;
+      for (const raw of paths) {
+        const normalized = raw.replace(/\\/g, '/');
+        const clean = normalized.startsWith('./') ? normalized.slice(2) : normalized;
+        if (!clean) continue;
+        if (files.length >= cap) {
+          truncated = true;
+          killRg('cap exceeded');
+          return;
+        }
+        files.push(clean);
       }
-      files.push(clean);
     });
+
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => stderr.push(chunk));
 
     child.on('error', (err) => {
       log.error('rg process error', { error: String(err) });
-      reader.close();
       reject(err);
     });
 
     child.on('close', (code, signal) => {
-      reader.close();
       const elapsedMs = Date.now() - start;
       if (!truncated && signal !== null) {
         log.warn('rg killed by signal', { signal, elapsedMs, files: files.length });
         reject(new Error(`ripgrep killed by signal ${signal}`));
         return;
       }
-      if (!truncated && code !== null && code >= 2) {
+      const skippedPaths = code === 2 && files.length > 0 && stderr.onlySkippedPaths();
+      if (skippedPaths) log.warn('rg skipped unreadable paths', { elapsedMs, files: files.length });
+      if (!truncated && code !== null && code >= 2 && !skippedPaths) {
         log.warn('rg exited with fatal error', { code, signal, elapsedMs, files: files.length });
         reject(new Error(`ripgrep exited with code ${code}${signal ? ` (signal: ${signal})` : ''}`));
         return;

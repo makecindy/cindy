@@ -3,12 +3,16 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { stripDraftProjectMentions } from '../lib/draftProjectMentions';
+import { deviceLinkProjectKey, projectIdentityKeyForSession } from '../lib/projectGrouping';
 import { clearDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
 
 import type { Effort, ProviderView } from '@cindy/model-providers';
 import { chatEligibleSourcesForModel, effectiveSourceIdForModel, getModel, isModelSelectableForNewRoute, reconcileInvocationEffort } from '@cindy/model-providers';
 import { isDeviceModelVisible, resolveFastSupported } from '@/lib/providerModels';
 import * as taskDraft from '@/state/newMakerDraft';
+import * as workdirMemory from '@/state/workdirModelMemory';
+import { loadSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference } from '../sshSessionModelSelection';
+import { sshModel, sshProvider } from './sshModelFixtures';
 import type { RemoteProjectTarget } from '@/components/new-chat/AddRemoteProjectDialog';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { parseDeviceProvidersPayload } from '@/hooks/useDeviceProviders';
@@ -176,6 +180,8 @@ function harness(options: {
     effectiveAgentDeviceId: options.separateAgent ? 'agent-device' : undefined,
     dataOwnerId: 'owner-test',
     rememberDeviceTaskWorkspace: vi.fn(),
+    projectIdentityKeyForSession,
+    selectDraftProject: vi.fn(),
     capabilityAgentKind: 'pi',
     agentCatalogProviders: [provider('source', ['low'])],
     isSameNewMakerDevice, normalizeDbAgentKind, resolveDeviceLinkDraftDefaults,
@@ -203,12 +209,13 @@ function harness(options: {
     setWtOneOff: vi.fn(), setWtExistingWorktree: vi.fn(), setWtUseMainOnce: vi.fn(),
     setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
     confirmedEngineRef: { current: null }, setConfirmedEngine: vi.fn(),
-    prepareLocalWorkdirModelRestore: () => ({ draftFields: {} }),
+    prepareWorkdirModelRestore: () => ({ draftFields: {} }),
   };
   const applyDraftTarget = callback<(request: unknown) => void>('applyDraftTarget', bindings);
   const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', { ...bindings, applyDraftTarget });
   return {
     invoke, patchDraft, setRemoteDraftState, recordRecentDeviceUsage, defaults, dlSeedKeyRef,
+    selectDraftProject: bindings.selectDraftProject,
     evictDeviceCapabilities: bindings.evictDeviceCapabilities,
     evictDeviceProviders: bindings.evictDeviceProviders,
     setRemoteDraftPermission: bindings.setRemoteDraftPermission,
@@ -227,6 +234,242 @@ function harness(options: {
 }
 
 describe('remote project draft catalog ownership', () => {
+  it('keeps a pending SSH model restore when New task targets the same project again', () => {
+    const target = { deviceId: null, remoteHostId: 'studio', workingDir: '/work' };
+    const choice = { kind: 'builtin', vendor: 'pi', model: 'remote-model', providerId: 'source-pi', effort: 'high' };
+    const pendingWorkdirRestoreRef = { current: null };
+    const setPendingWorkdirModelRestore = vi.fn();
+    const setRestoredWorkdirModel = vi.fn();
+    const bindings = {
+      ...workdirMemory, pendingWorkdirRestoreRef, setPendingWorkdirModelRestore, setRestoredWorkdirModel,
+      dirPickBeforeSignatureRef: { current: null }, shownModelSignature: 'cc', setAlternateModel: vi.fn(),
+      effectiveAgentDeviceId: null, isDeviceLinkDraft: false,
+      getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }), isDataOwnerGenerationCurrent: () => true,
+      getWorkdirModelChoice: () => choice,
+      workdirModelSelectabilityContext: {
+        availableAgentsLoaded: false, availableVendors: new Set(['cc', 'pi']),
+        providers: [sshProvider('source-pi', [sshModel('remote-model')], 'pi')],
+      },
+    };
+    const prepare = callback<(req: typeof target, flags: object) => void>('prepareWorkdirModelRestore', {
+      ...bindings, clearPendingLocalWorkdirModelRestore: callback('clearPendingLocalWorkdirModelRestore', bindings),
+    });
+    prepare(target, { deviceChanged: true, workingDirChanged: true });
+    expect(setPendingWorkdirModelRestore).toHaveBeenLastCalledWith(true);
+    prepare(target, { deviceChanged: false, workingDirChanged: false });
+    expect(setPendingWorkdirModelRestore).toHaveBeenLastCalledWith(true);
+    bindings.workdirModelSelectabilityContext.availableAgentsLoaded = true;
+    effect('const pending = pendingWorkdirRestoreRef.current', {
+      ...bindings, currentWorkdirKey: workdirMemory.normalizeWorkdirMemoryKey(target.workingDir), effectiveRemoteHostId: target.remoteHostId,
+      buildRestoredWorkdirChoicePlan: (_key: string, host: string, builtin: object) => ({ host, builtin }),
+    })();
+    expect(setRestoredWorkdirModel).toHaveBeenCalledWith({ host: target.remoteHostId, builtin: choice });
+    expect(setPendingWorkdirModelRestore).toHaveBeenLastCalledWith(false);
+  });
+
+  function sshProject({
+    currentHost = null, stored = 'remote-model', loaded = true, effort, preset, fromDevice = false, loadFailed = false,
+    piRoute = 'enabled', restoring, restored = false, retryAvailableAgents, retrySshLocalAgents,
+  }: {
+    currentHost?: string | null; stored?: string | null; loaded?: boolean; effort?: Effort;
+    preset?: Effort; fromDevice?: boolean; loadFailed?: boolean;
+    piRoute?: 'enabled' | 'disabled' | 'missing';
+    restoring?: { host: string; path: string };
+    restored?: boolean; retryAvailableAgents?: () => void; retrySshLocalAgents?: () => void;
+  }) {
+    const localProviders = [
+      sshProvider('source-cc', [sshModel('draft-model')], 'claude-code'),
+      sshProvider('source-pi', [sshModel('remote-model')], 'pi'),
+    ];
+    if (piRoute === 'disabled') localProviders[1].routing.pi!.disabled = true;
+    if (piRoute === 'missing') delete localProviders[1].routing.pi;
+    const memory = stored ? { kind: 'builtin', vendor: 'pi', model: stored, providerId: 'source-pi', effort } : null;
+    const getWorkdirModelChoice = vi.fn(() => memory);
+    const setWorkdirModelChoice = vi.fn();
+    const createSession = vi.fn(async () => ({ id: 'new-session' }));
+    const setSessionRuntime = vi.fn();
+    const pendingWorkdirRestoreRef = { current: null };
+    if (restoring) {
+      const prepare = callback<(req: object, flags: object) => void>('prepareWorkdirModelRestore', {
+        ...workdirMemory, getWorkdirModelChoice, pendingWorkdirRestoreRef,
+        getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }),
+        workdirModelSelectabilityContext: { availableAgentsLoaded: false, availableVendors: new Set(['cc']), providers: localProviders },
+        effectiveAgentDeviceId: null, isDeviceLinkDraft: false,
+        clearPendingLocalWorkdirModelRestore: vi.fn(), setPendingWorkdirModelRestore: vi.fn(),
+      });
+      prepare({ deviceId: null, remoteHostId: restoring.host, workingDir: restoring.path },
+        { deviceChanged: true, workingDirChanged: true });
+      expect(pendingWorkdirRestoreRef.current).toMatchObject({ remoteHostId: restoring.host, choice: memory });
+    }
+    const add = callback<(target: RemoteProjectTarget) => Promise<void>>('handleRemoteProjectAdded', {
+      pendingWorkdirRestoreRef,
+      ...workdirMemory, normalizeDbAgentKind, dbToMakerAgentKind, getWorkdirModelChoice, setWorkdirModelChoice,
+      loadSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference,
+      resolveBuiltinVendorPermissionMode: taskDraft.resolveBuiltinVendorPermissionMode,
+      draft: { vendor: restored ? 'pi' : 'cc', workingDir: '/work' }, draftModelChosenByUser: true,
+      activeRestoredWorkdir: restored ? { builtin: memory } : null,
+      effectiveRemoteHostId: currentHost, effectiveWorkingDir: '/work', effectiveAgentDeviceId: null,
+      workdirModelSelectabilityContext: {
+        availableVendors: new Set(['cc', 'pi']), availableAgentsLoaded: loaded, providers: localProviders,
+      },
+      localProviders, localProvidersLoading: false, localProvidersLoadFailed: loadFailed,
+      capabilityAgentKind: restored ? 'pi' : 'claude-code', draftInitialModel: restored ? stored : 'draft-model',
+      chatInitialProviderId: restored ? 'source-pi' : 'source-cc',
+      draftInitialEffort: restored ? effort : 'low', effectiveFastMode: false, getProviderModelEffort: () => preset,
+      getDataOwnerGeneration: () => ({ dataOwnerId: 'owner' }), isDataOwnerGenerationCurrent: () => true,
+      isDeviceLinkDraft: fromDevice, usesDeviceCatalog: fromDevice,
+      retryAvailableAgents, retrySshLocalAgents,
+      sshLocalVendors: new Set(['cc']), sshLocalAgentsLoaded: loaded, getComposerDraft: () => null, NEW_MAKER_DRAFT_KEY: 'new',
+      chatInitialPermissionMode: 'acceptEdits', effectivePlanMode: false, effectiveCollab: { enabled: false },
+      createSession, rememberCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: vi.fn(),
+      makerChatStore: { setSessionRuntime }, setAlternateModel: vi.fn(), resetDraftWorkspaceAfterSend: vi.fn(),
+      navigate: vi.fn(), log: { error: vi.fn() },
+    });
+    return {
+      add: () => add({ kind: 'ssh', hostId: 'target-host', path: '/work' }),
+      createSession, setSessionRuntime, setWorkdirModelChoice,
+    };
+  }
+
+  it.each([
+    { currentHost: null, stored: 'remote-model', expected: 'pi' },
+    { currentHost: 'other-host', stored: 'remote-model', expected: 'pi' },
+    { currentHost: 'target-host', stored: 'remote-model', expected: 'cc' },
+    { currentHost: null, stored: 'retired-model', expected: 'cc' },
+    { currentHost: null, stored: null, expected: 'cc' },
+  ] as const)('adds an SSH project from $currentHost with $stored without saving automatic defaults', async ({
+    currentHost, stored, expected,
+  }) => {
+    const { add, createSession, setSessionRuntime, setWorkdirModelChoice } = sshProject({ currentHost, stored });
+    await add();
+    expect(createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      remoteHostId: 'target-host', workingDir: '/work', agentKind: expected,
+      model: expected === 'pi' ? 'remote-model' : 'draft-model',
+      providerId: expected === 'pi' ? 'source-pi' : 'source-cc',
+      permissionMode: expected === 'pi' ? 'ask' : 'acceptEdits',
+    }));
+    expect(setSessionRuntime).toHaveBeenCalledWith('new-session', expect.objectContaining({
+      remoteHostId: 'target-host', agentKind: dbToMakerAgentKind(expected),
+    }));
+    expect(setWorkdirModelChoice).not.toHaveBeenCalled();
+  });
+
+  it.each(['disabled', 'missing'] as const)('keeps the current SSH engine when the saved Pi route is %s', async (piRoute) => {
+    const h = sshProject({ piRoute });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      remoteHostId: 'target-host', agentKind: 'cc', providerId: 'source-cc', model: 'draft-model',
+    }));
+    expect(h.setSessionRuntime).toHaveBeenCalledWith('new-session', expect.objectContaining({
+      remoteHostId: 'target-host', agentKind: 'claude-code',
+    }));
+    expect(h.setWorkdirModelChoice).not.toHaveBeenCalled();
+  });
+
+  it('keeps direct SSH creation pending while the remembered engine roster loads and retries with Pi', async () => {
+    const loading = sshProject({ loaded: false });
+    await expect(loading.add()).rejects.toMatchObject({ reason: 'catalog-loading' });
+    expect(loading.createSession).not.toHaveBeenCalled();
+    expect(loading.setSessionRuntime).not.toHaveBeenCalled();
+    expect(loading.setWorkdirModelChoice).not.toHaveBeenCalled();
+    const ready = sshProject({});
+    await ready.add();
+    expect(ready.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'pi', model: 'remote-model',
+    }));
+  });
+
+  it.each([false, true])('retries only the failed local SSH roster when using a device catalog is %s', async (fromDevice) => {
+    const retryAvailableAgents = vi.fn();
+    const retrySshLocalAgents = vi.fn();
+    const h = sshProject({ loaded: false, fromDevice, retryAvailableAgents, retrySshLocalAgents });
+    await expect(h.add()).rejects.toMatchObject({ reason: 'catalog-error' });
+    expect(retryAvailableAgents).toHaveBeenCalledTimes(fromDevice ? 0 : 1);
+    expect(retrySshLocalAgents).toHaveBeenCalledTimes(fromDevice ? 1 : 0);
+    expect(h.createSession).not.toHaveBeenCalled();
+    expect(h.setSessionRuntime).not.toHaveBeenCalled();
+    expect(h.setWorkdirModelChoice).not.toHaveBeenCalled();
+  });
+
+  it('keeps a pending SSH-local lookup separate from a failed device lookup', async () => {
+    const retryAvailableAgents = vi.fn();
+    const h = sshProject({ loaded: false, fromDevice: true, retryAvailableAgents });
+    await expect(h.add()).rejects.toMatchObject({ reason: 'catalog-loading' });
+    expect(retryAvailableAgents).not.toHaveBeenCalled();
+    expect(h.createSession).not.toHaveBeenCalled();
+  });
+
+  it('retains provider failure while checking an unresolved SSH engine roster', async () => {
+    const h = sshProject({ loaded: false, loadFailed: true });
+    await expect(h.add()).rejects.toMatchObject({ reason: 'catalog-error' });
+    expect(h.createSession).not.toHaveBeenCalled();
+  });
+
+  it('waits for the SSH project restore instead of reusing a manual model from the previous project', async () => {
+    const target = { currentHost: 'target-host', restoring: { host: 'target-host', path: '/work/' } };
+    const loading = sshProject({ ...target, loaded: false });
+    await expect(loading.add()).rejects.toMatchObject({ reason: 'catalog-loading' });
+    expect(loading.createSession).not.toHaveBeenCalled();
+    expect(loading.setSessionRuntime).not.toHaveBeenCalled();
+    expect(loading.setWorkdirModelChoice).not.toHaveBeenCalled();
+    const ready = sshProject(target);
+    await ready.add();
+    expect(ready.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      remoteHostId: 'target-host', workingDir: '/work', agentKind: 'pi', model: 'remote-model',
+    }));
+  });
+
+  it.each([
+    { host: 'other-host', path: '/work' },
+    { host: 'target-host', path: '/other' },
+  ])('ignores a pending restore for a different SSH project at $host:$path', async (restoring) => {
+    const h = sshProject({ currentHost: 'target-host', loaded: false, restoring });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'cc' }));
+  });
+
+  it.each([
+    { effort: 'high', preset: 'low', expected: 'high' },
+    { effort: 'low', preset: 'high', expected: 'low' },
+    { effort: undefined, preset: 'low', expected: 'low' },
+  ] as const)('keeps the restored SSH project effort $effort on retry over preset $preset', async (choice) => {
+    const h = sshProject({ ...choice, currentHost: 'target-host', restored: true });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      remoteHostId: 'target-host', workingDir: '/work', agentKind: 'pi', model: 'remote-model',
+      providerId: 'source-pi', effort: choice.expected,
+    }));
+    expect(h.setWorkdirModelChoice).not.toHaveBeenCalled();
+  });
+
+  it('can create with the current manual SSH choice while the saved engine roster loads', async () => {
+    const h = sshProject({ currentHost: 'target-host', loaded: false });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentKind: 'cc' }));
+  });
+
+  it('checks the local engine roster for direct SSH creation from Device Link', async () => {
+    const h = sshProject({ fromDevice: true });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'cc', model: 'draft-model',
+    }));
+  });
+
+  it.each([
+    { effort: 'high', preset: 'low', expected: 'high' },
+    { effort: 'low', preset: 'high', expected: 'low' },
+    { effort: undefined, preset: 'low', expected: 'low' },
+  ] as const)('creates SSH tasks with project effort $effort and model preset $preset', async ({
+    effort, preset, expected,
+  }) => {
+    const h = sshProject({ effort, preset });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'pi', model: 'remote-model', effort: expected,
+    }));
+  });
+
   it('only evicts the target host direct cache so its routed shared-model catalogs stay warm', async () => {
     const h = harness({ previous: selection('low') });
     await h.add();
@@ -244,6 +487,7 @@ describe('remote project draft catalog ownership', () => {
       const h = harness({ sourceDeviceId: null });
       h.patchDraft.mockImplementation(taskDraft.patchDraft);
       h.changeDevice();
+      expect(h.selectDraftProject).toHaveBeenCalledWith(null, true);
       expect(taskDraft.getDraft().deviceLinkDeviceId).toBe('target-device');
       expect(taskDraft.getDraft().collab).toEqual({ enabled: false, worker: 'codex' });
       expect(h.setRemoteDraftPermission).toHaveBeenCalledWith(null);
@@ -275,6 +519,7 @@ describe('remote project draft catalog ownership', () => {
     expect(h.dlSeedKeyRef.current).toBe('target-device:pi');
     expect(h.patchDraft).toHaveBeenCalledWith(expect.objectContaining({ deviceLinkDeviceId: 'target-device' }));
     expect(h.recordRecentDeviceUsage).toHaveBeenCalledWith('owner-test', 'target-device');
+    expect(h.selectDraftProject).toHaveBeenCalledWith(deviceLinkProjectKey('target-device', '/remote/project'), true);
   });
 
   it.each([false, true])('clears effort when the target source explicitly has no efforts (same device: %s)', async (sameDevice) => {
@@ -479,7 +724,7 @@ describe('Agent location chosen on a controlled new-task draft', () => {
     const pushActiveDraftPref = vi.fn();
     const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
       localModelIssue: null, localAlternate: null, setAlternateModel: vi.fn(), usesDeviceCatalog: true, pushActiveDraftPref,
-      setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(), setDlSel: vi.fn(),
+      setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(), setDlSel: vi.fn(), editDlSelection: vi.fn(),
       setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
       normalizeDbAgentKind, dbToMakerAgentKind, modelCatalogKey, patchDraft,
@@ -1509,7 +1754,7 @@ describe('the remote draft holder follows the displayed model', () => {
       setDraftFavoriteAnchor: vi.fn(), getDraft: () => ({}), switchVendor: vi.fn(),
       setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
-      normalizeDbAgentKind, dbToMakerAgentKind, setDlSel: vi.fn(), patchDraft: vi.fn(),
+      normalizeDbAgentKind, dbToMakerAgentKind, setDlSel: vi.fn(), editDlSelection: vi.fn(), patchDraft: vi.fn(),
       catalogDeviceId: 'target-device', usesDeviceCatalog: true,
       dlRuntimeTouchedRef: { current: false }, dlExplicitChoiceRef: { current: false },
       dlSeedKeyRef: { current: null }, dlSeedCapabilitiesRef: { current: null },
@@ -1545,7 +1790,7 @@ describe('the remote draft holder follows the displayed model', () => {
         } satisfies AgentCapabilities,
         deviceDraftDefaults: null, capabilityAgentKind: 'pi', agentCatalogProviders: [],
         isDeviceLinkDraft: true, catalogDeviceId: deviceId, effectiveDeviceLinkDeviceId: deviceId,
-        resolveDeviceLinkDraftDefaults, setDlSel: vi.fn(), pushActiveDraftPref,
+        resolveDeviceLinkDraftDefaults, editDlSelection: vi.fn(), pushActiveDraftPref,
         dlSel: staleHolder, deviceLinkInitial: staleHolder, isCloudDeviceId,
         markDefaultTupleCustomized: vi.fn(), patchActiveTuplePrefs: vi.fn(),
         setRemoteDraftPluginEngine: vi.fn(), setRemoteDraftModelGroup: vi.fn(), setRemoteDraftPermission: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
@@ -1646,6 +1891,7 @@ describe('the seeded source is pinned only by an explicit model or source choice
       dlRuntimeTouchedRef,
       dlExplicitChoiceRef,
       setDlSel,
+      editDlSelection: setDlSel,
       sshCodexDraftHostId: null,
       patchSshDraftSelection: vi.fn(),
       usesDeviceCatalog: true,
@@ -1832,24 +2078,38 @@ describe('the seed keeps a restored explicit choice', () => {
   });
 });
 
-it('applies a replacement for an unavailable saved model only to the current local draft', () => {
-  const setAlternateModel = vi.fn();
-  const switchVendor = vi.fn();
-  const patchVendorPrefs = vi.fn();
-  const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
-    localModelIssue: 'engine', localAlternate: null, usesDeviceCatalog: false, isDeviceLinkDraft: false,
-    effectiveRemoteHostId: null, setAlternateModel, dataOwnerGeneration: 12, location: { key: 'draft-page' },
-    switchVendor, patchVendorPrefs, clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
-  });
-  select({
-    vendor: 'pi', providerId: 'xd', modelId: 'auto', effort: 'high', fast: false, favoriteUid: null,
-  });
-  expect(setAlternateModel).toHaveBeenCalledWith({
-    ownerGeneration: 12, pageKey: 'draft-page', agentDevice: null, vendor: 'pi', prefs: { providerId: 'xd', model: 'auto', effort: 'high' },
-    fast: false, favoriteUid: null,
-  });
-  expect(switchVendor).not.toHaveBeenCalled();
-  expect(patchVendorPrefs).not.toHaveBeenCalled();
+it.each(['engine', 'source', 'model'] as const)('persists the explicitly selected replacement when the saved %s is unavailable', localModelIssue => {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
+  };
+  vi.stubGlobal('window', { localStorage: storage });
+  vi.stubGlobal('localStorage', storage);
+  taskDraft.__resetForTest();
+  try {
+    taskDraft.switchVendor('pi', { userSelected: true });
+    taskDraft.patchVendorPrefs('pi', { model: 'old-model', providerId: 'old-source' });
+    const setAlternateModel = vi.fn();
+    const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
+      ...taskDraft, savedDraft: taskDraft.getDraft(), localModelIssue, localAlternate: null,
+      usesDeviceCatalog: false, isDeviceLinkDraft: false, effectiveRemoteHostId: null, effectiveAgentDeviceId: null,
+      setAlternateModel, dataOwnerGeneration: 12, location: { key: 'draft-page' },
+      clearPendingLocalWorkdirModelRestore: vi.fn(), forgetRemoteAlternateDraftModel: vi.fn(),
+      setDraftFavoriteAnchor: vi.fn(), normalizeDbAgentKind, setRemoteDraftPluginEngine: vi.fn(),
+      rememberLocalWorkdirModelChoice: vi.fn(), buildBuiltinWorkdirModelChoice: vi.fn(),
+    });
+    select({ vendor: 'codex', providerId: 'new-source', modelId: 'new-model', effort: 'high', fast: false, favoriteUid: null });
+    taskDraft.__reloadForTest();
+    expect(taskDraft.readAppDefaultModelRoute(taskDraft.getDraft())).toMatchObject({
+      harness: 'codex', providerId: 'new-source', model: 'new-model', effort: 'high',
+    });
+    expect(setAlternateModel).toHaveBeenLastCalledWith(null);
+  } finally {
+    taskDraft.__resetForTest();
+    vi.unstubAllGlobals();
+  }
 });
 
 it.each([
@@ -1875,17 +2135,10 @@ it.each([
   expect(alternate?.prefs.effort).toBe('medium');
   const next = { ...recent, modelId: 'next-model', providerId: 'next-source', effort: 'high', favoriteUid };
   select(alternate, null)(next);
-  if (savedModelIssue) {
-    expect(setAlternateModel).toHaveBeenLastCalledWith(expect.objectContaining({
-      prefs: { model: next.modelId, providerId: next.providerId, effort: next.effort }, favoriteUid,
-    }));
-    expect(patchVendorPrefs).not.toHaveBeenCalled();
-    expect(rememberLocalWorkdirModelChoice).not.toHaveBeenCalled();
-  } else {
-    expect(setAlternateModel).toHaveBeenLastCalledWith(null);
-    expect(patchVendorPrefs).toHaveBeenLastCalledWith('pi', { model: next.modelId, providerId: next.providerId, effort: next.effort });
-    expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledOnce();
-  }
+  expect(setAlternateModel).toHaveBeenLastCalledWith(null);
+  expect(patchVendorPrefs).toHaveBeenNthCalledWith(1, 'pi', { model: recent.modelId, providerId: recent.providerId });
+  expect(patchVendorPrefs).toHaveBeenLastCalledWith('pi', { model: next.modelId, providerId: next.providerId, effort: next.effort });
+  expect(rememberLocalWorkdirModelChoice).toHaveBeenCalledOnce();
 });
 
 it('remembers an explicit remote replacement and applies the latest same-device selection', () => {
@@ -1895,17 +2148,19 @@ it('remembers an explicit remote replacement and applies the latest same-device 
   const setDlSel = vi.fn();
   const dlExplicitChoiceRef = { current: false };
   const dlSeedKeyRef = { current: null };
-  const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
+  const bindings = {
     localModelIssue: null, localAlternate: { agentDevice: { deviceId: 'other-computer' } }, usesDeviceCatalog: true,
     effectiveRemoteHostId: null, setAlternateModel, dataOwnerGeneration: 12, location: { key: 'draft-page' },
     switchVendor, patchDraft, normalizeDbAgentKind, dbToMakerAgentKind,
     forgetRemoteAlternateDraftModel: vi.fn(),
     getDraft: () => ({}), setRemoteDraftPluginEngine: vi.fn(), setDraftFavoriteAnchor: vi.fn(), effectiveAgentDeviceId: undefined,
     clearPendingLocalWorkdirModelRestore: vi.fn(), rememberLocalWorkdirModelChoice: vi.fn(),
-    setDlSel, dlExplicitChoiceRef, dlSeedKeyRef, dlRuntimeTouchedRef: { current: false },
+    setDlSel, editDlSelection: setDlSel, dlExplicitChoiceRef, dlSeedKeyRef, dlRuntimeTouchedRef: { current: false },
     dlSeedCapabilitiesRef: { current: null }, isDeviceLinkDraft: false,
     modelCatalogKey, controlledModelRoute: { catalogHostDeviceId: undefined },
-  });
+    patchVendorPrefs: vi.fn(), markDefaultTupleCustomized: vi.fn(), buildBuiltinWorkdirModelChoice: vi.fn(),
+  };
+  const select = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', bindings);
   const agentDevice = { deviceId: 'other-computer', name: 'Other computer' };
   select({ vendor: 'pi', providerId: 'xd', modelId: 'auto', effort: 'high',
     fast: false, favoriteUid: null, agentDevice });
@@ -1926,12 +2181,17 @@ it('remembers an explicit remote replacement and applies the latest same-device 
   expect(setDlSel).toHaveBeenLastCalledWith({
     model: 'remote-codex', providerId: 'openai', effort: 'high', fastMode: false,
   });
-  select({ vendor: 'codex', providerId: 'openai', modelId: 'local-model', effort: 'high',
+  const selectLocal = callback<(selection: unknown) => void>('handleUnifiedDraftSelect', {
+    ...bindings, localAlternate: null, effectiveAgentDeviceId: agentDevice.deviceId,
+    getDraft: () => ({ agentDeviceId: agentDevice.deviceId }),
+  });
+  selectLocal({ vendor: 'codex', providerId: 'openai', modelId: 'local-model', effort: 'high',
     fast: false, favoriteUid: null, agentDevice: null });
   expect(setDlSel).toHaveBeenLastCalledWith(null);
   expect(dlSeedKeyRef.current).toBeNull();
   expect(dlExplicitChoiceRef.current).toBe(false);
   expect(switchVendor).toHaveBeenLastCalledWith('codex', { userSelected: true });
+  expect(bindings.patchVendorPrefs).toHaveBeenLastCalledWith('codex', { model: 'local-model', providerId: 'openai', effort: 'high' });
 });
 
 it('clears a same-account remote ACP default via production cleanup effect on unpair while keeping offline and share selections', async () => {

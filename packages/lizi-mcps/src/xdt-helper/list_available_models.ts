@@ -1,4 +1,3 @@
-import { routeSelectionGuidance } from '../shared/routeSelectionGuidance.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -12,7 +11,7 @@ type ModelMembershipSource = 'account-catalog' | 'public-catalog' | 'user-config
 export interface ModelDescriptor {
   id: string;
   label: string;
-  providers?: Array<{ id: string; name: string; modelDetails?: { membershipSource?: ModelMembershipSource } }>;
+  providers?: Array<{ id: string; name: string; access?: { kind: string }; modelDetails?: { membershipSource?: ModelMembershipSource } }>;
   defaultProviderId?: string | null;
 }
 
@@ -67,7 +66,7 @@ export interface PluginEngineDescriptor {
   name: string;
   available: boolean;
   message?: string;
-  models: Array<{ id: string; label: string; efforts?: string[] }>;
+  models: Array<{ id: string; label: string; efforts?: string[]; defaultEffort?: string }>;
 }
 
 export interface AvailableCustomRouteSummary {
@@ -131,7 +130,7 @@ function toToolAgentDeviceId(value: string | null): string {
   return value ?? LOCAL_AGENT_DEVICE;
 }
 
-const CUSTOM_ROUTE_SELECTION_GUIDANCE = routeSelectionGuidance('custom_routes', 'model_group');
+const CUSTOM_ROUTE_SELECTION_GUIDANCE = 'model_group 选择托管路由，组内可能切换来源或型号。型号与具体来源是不同约束。';
 
 const DESCRIPTION = [
   '查询当前任务可用的模型。Codex、Claude Code、Pi、ACP 的型号不可跨引擎使用。',
@@ -139,8 +138,8 @@ const DESCRIPTION = [
   'device 是任务电脑，取 list_machines 返回的 deviceId。provider_device_id 是该电脑可用的供应商位置，取 locations。local 相对任务电脑。省略时沿用当前位置；execution_device_id、agent_device_id 是兼容旧名。',
   '原目录返回 custom_routes、merged_provider_routes（旧宿主用 model_groups），可将 id 传给 model_group 托管选路。引擎列表为 codex、claude_code、pi、plugin_engines。查不到插件目录时 plugin_engine_catalog_unavailable=true；引擎 unavailable 时不能用。',
   '普通任务用 send_to_session 或 set_session_runtime 选 device、provider_device_id、agent_kind、model；Worker 用 execution_device_id、agent_device_id、agent。直连可传目录内 provider_id（以目标工具支持为准），否则沿用默认来源。ACP 的 model 省略或填 default 时由引擎选择。',
-  'providers[].membership_source 为 account-catalog、public-catalog 或 user-configured，省略表示未知。订阅优先按账号目录判断，目录列出也不保证准入；不可自行改用按量或其它账号。',
-  '仅在用户明确选折扣路由时使用 tier=budget（Codex API key 模式）。官方或仅点名型号用 tier=standard；两者可能同名。保留用户显式添加或指定的型号。',
+  'providers[].membership_source 为 account-catalog、public-catalog 或 user-configured，省略表示未知。公共目录为候选信息，账号目录也不保证上游准入。沿用用户授权的计费与账号范围。',
+  'tier=budget 表示 Codex API key 模式的折扣路由，tier=standard 表示其余型号，显示名可能相同。型号和来源可分别约束。',
 ].join('\n');
 
 export function registerListAvailableModelsTool(

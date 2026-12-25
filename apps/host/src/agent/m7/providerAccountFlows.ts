@@ -29,12 +29,8 @@ type Session = { scope: LoginOperation; controller: AbortController; done?: Prom
 type Fence = { loginGeneration: string; controller: AbortController; done?: Promise<unknown> };
 type Connection = Parameters<ReturnType<typeof createProviderPartition>['connection']>[2];
 
-export function createProviderAccountFlows(ports: Ports) {
-  const quota = createProviderPartition(ports.quota);
-
-  const sessions = new WeakMap<object, Map<string, Session>>();
+export function createProviderQuotaCapture(ports: Pick<Ports, 'current'>) {
   const partitions = new WeakMap<object, string>();
-  const fences = new Map<string, Fence>();
 
   function capture(caller: ProviderCaller): ProviderOperation {
     const { original, signal } = caller;
@@ -71,6 +67,25 @@ export function createProviderAccountFlows(ports: Ports) {
     return Object.freeze({ target, caller: 'window', document, signal, admission: lease, holdGeneration,
       ownerScope: Object.freeze({ dataOwnerId: owner, ownerGeneration }), assertCurrent, assertDelivery });
   }
+
+  return capture;
+}
+
+export function createProviderQuotaFlows(ports: Pick<Ports, 'current' | 'quota'>) {
+  const quota = createProviderPartition(ports.quota);
+  const capture = createProviderQuotaCapture(ports);
+  const handlers = {
+    'maker:provider:account-usage': (c: ProviderCaller, input: ProviderAccountUsageRequest) => quota.usage(capture(c), input),
+    'maker:provider:bailian-quota-connection': (c: ProviderCaller, input: Connection) => quota.connection(capture(c), 'bailian', input),
+    'maker:provider:qianfan-quota-connection': (c: ProviderCaller, input: Connection) => quota.connection(capture(c), 'qianfan', input),
+  };
+  return { capture, handlers };
+}
+
+export function createProviderAccountFlows(ports: Ports) {
+  const { capture, handlers: quotaHandlers } = createProviderQuotaFlows(ports);
+  const sessions = new WeakMap<object, Map<string, Session>>();
+  const fences = new Map<string, Fence>();
 
   function sessionKey(family: Family, id: string) {
     if (typeof id !== 'string' || !id || id.length > 256) throw new Error('Invalid provider');
@@ -145,9 +160,7 @@ export function createProviderAccountFlows(ports: Ports) {
     return true;
   }
   const handlers = {
-    'maker:provider:account-usage': (c: ProviderCaller, input: ProviderAccountUsageRequest) => quota.usage(capture(c), input),
-    'maker:provider:bailian-quota-connection': (c: ProviderCaller, input: Connection) => quota.connection(capture(c), 'bailian', input),
-    'maker:provider:qianfan-quota-connection': (c: ProviderCaller, input: Connection) => quota.connection(capture(c), 'qianfan', input),
+    ...quotaHandlers,
     'maker:provider:oauth:login': (c: ProviderCaller, id: string, input: Login) => start(c, 'provider', id, { ...input }),
     'maker:provider:oauth:logout': (c: ProviderCaller, id: string) => start(c, 'provider', id, null).done,
     'maker:provider:oauth:cancel': (c: ProviderCaller, id: string, request: Cancel) => cancel(c, 'provider', id, request),

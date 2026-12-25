@@ -73,63 +73,67 @@ const efforts = new Set([
 ]);
 export function validModelMetadata(value: unknown): value is ModelMetadata {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  return Object.entries(value).every(([key, v]) => {
-    if (!(MODEL_METADATA_FIELDS as readonly string[]).includes(key))
-      return false;
-    if (key === 'nativeApi') return v === null ||
-      (MODEL_NATIVE_APIS as readonly unknown[]).includes(v);
-    if (key === "mode")
-      return typeof v === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(v);
-    if (key === "modalities") {
-      if (!v || typeof v !== "object" || Array.isArray(v)) return false;
-      const m = v as Record<string, unknown>;
-      return (
-        Object.keys(m).every((k) => k === "input" || k === "output") &&
-        [m.input, m.output].every(
-          (list) =>
-            Array.isArray(list) &&
-            list.length <= 16 &&
-            list.every(
-              (item) =>
-                typeof item === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(item),
-            ) &&
-            new Set(list).size === list.length,
-        )
-      );
-    }
-    if (key === "officialDocs") {
-      if (typeof v !== "string" || v.length > 2048) return false;
-      try {
-        const url = new URL(v);
-        return url.protocol === "https:" && !url.username && !url.password;
-      } catch {
-        return false;
-      }
-    }
-    if (["name", "description", "group"].includes(key)) {
-      const maxLength = key === "name" ? 256 : key === "group" ? 128 : 2000;
-      return (
-        typeof v === "string" && v.trim().length > 0 && v.length <= maxLength
-      );
-    }
-    if (["contextWindow", "contextWindowMax", "maxOutputTokens"].includes(key))
-      return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
-    if (key === "efforts")
-      return (
-        Array.isArray(v) &&
-        v.every((e) => efforts.has(e)) &&
-        new Set(v).size === v.length
-      );
-    if (key === "reasoningOffEffort") return v === "none";
-    if (key === "defaultEffort") return v === null || efforts.has(v as string);
-    return typeof v === "boolean";
-  });
+  return Object.entries(value).every(([key, field]) =>
+    (MODEL_METADATA_FIELDS as readonly string[]).includes(key) && validModelMetadataField(key, field),
+  );
 }
+
+function validModelMetadataField(key: string, v: unknown): boolean {
+  if (key === 'nativeApi') return v === null ||
+    (MODEL_NATIVE_APIS as readonly unknown[]).includes(v);
+  if (key === "mode")
+    return typeof v === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(v);
+  if (key === "modalities") {
+    if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+    const m = v as Record<string, unknown>;
+    return (
+      Object.keys(m).every((k) => k === "input" || k === "output") &&
+      [m.input, m.output].every(
+        (list) =>
+          Array.isArray(list) &&
+          list.length <= 16 &&
+          list.every(
+            (item) =>
+              typeof item === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(item),
+          ) &&
+          new Set(list).size === list.length,
+      )
+    );
+  }
+  if (key === "officialDocs") {
+    if (typeof v !== "string" || v.length > 2048) return false;
+    try {
+      const url = new URL(v);
+      return url.protocol === "https:" && !url.username && !url.password;
+    } catch {
+      return false;
+    }
+  }
+  if (key === "name" || key === "description" || key === "group") {
+    const maxLength = key === "name" ? 256 : key === "group" ? 128 : 2000;
+    return (
+      typeof v === "string" && v.trim().length > 0 && v.length <= maxLength
+    );
+  }
+  if (key === "contextWindow" || key === "contextWindowMax" || key === "maxOutputTokens")
+    return typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+  if (key === "efforts")
+    return (
+      Array.isArray(v) &&
+      v.every((e) => efforts.has(e)) &&
+      new Set(v).size === v.length
+    );
+  if (key === "reasoningOffEffort") return v === "none";
+  if (key === "defaultEffort") return v === null || efforts.has(v as string);
+  return typeof v === "boolean";
+}
+
 export function pickModelMetadata(value: object | undefined): ModelMetadata {
   const result: Record<string, unknown> = {};
+  if (value === undefined) return result;
   for (const key of MODEL_METADATA_FIELDS) {
     const v = (value as Record<string, unknown> | undefined)?.[key];
-    if (v !== undefined && validModelMetadata({ [key]: v })) result[key] = v;
+    if (v !== undefined && validModelMetadataField(key, v)) result[key] = v;
   }
   return result as ModelMetadata;
 }
@@ -143,6 +147,7 @@ export function mergeModelMetadata(
 ): ModelMetadata {
   const result: ModelMetadata = {};
   for (const layer of layers) {
+    if (layer === undefined) continue;
     const fields = pickModelMetadata(layer);
     Object.assign(result, fields);
     for (const [flagKey, modality] of MODALITY_FLAG_FIELDS) {
@@ -381,7 +386,7 @@ export function expandedRegistryEntries(
       if (defaultEffort === null || runtimeClear) delete expanded.defaultEffort;
       delete expanded.supportsImageInput;
       delete expanded.supportsAudioInput;
-      const key = JSON.stringify(
+      const key = entry.routes.length === 1 ? "" : JSON.stringify(
         { ...expanded, routes: undefined },
         (_key, value) =>
           value && typeof value === "object" && !Array.isArray(value)
@@ -470,6 +475,7 @@ export function applyModelMetadata(
 }
 
 export interface DiscoveredModel {
+  openRouterTextOnly?: true;
   opaqueModelId?: true;
   discoverySnapshotId?: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -480,10 +486,28 @@ export interface DiscoveredModel {
   discoveredCost?: import("./types.js").ModelCost;
   discoveredMetadata?: ModelMetadata;
 }
+
+export function mergeDiscoveredModelMetadata(
+  previous: ModelMetadata | undefined,
+  incoming: ModelMetadata,
+  source: { openRouterCatalog: boolean; openRouterTextOnly?: true },
+): ModelMetadata {
+  const merged = mergeModelMetadata(previous, incoming);
+  if (previous?.mode === 'image_generation' && incoming.mode === undefined) {
+    if (source.openRouterTextOnly) delete merged.mode;
+    else if (source.openRouterCatalog && previous.modalities?.output.includes('image') &&
+        incoming.modalities?.output.length === 1 && incoming.modalities.output[0] === 'text') {
+      merged.modalities = { ...incoming.modalities, output: ['text', 'image'] };
+    }
+  }
+  return merged;
+}
+
 export function mergeDiscoveredRuntimeModels(
   existing: readonly import("./types.js").ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
   hideNew = false,
+  openRouterCatalog = false,
 ) {
   const models = existing.map((model) => ({ ...model }));
   const added: import("./types.js").ProviderRuntimeModelConfig[] = [];
@@ -497,7 +521,9 @@ export function mergeDiscoveredRuntimeModels(
       ? { supportsUltrafastMode: model.supportsUltrafastMode === true } : {};
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
-    const discoveredMetadata = mergeModelMetadata(previousMetadata, incomingMetadata);
+    const discoveredMetadata = mergeDiscoveredModelMetadata(previousMetadata, incomingMetadata, {
+      openRouterCatalog, openRouterTextOnly: model.openRouterTextOnly,
+    });
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;
     }

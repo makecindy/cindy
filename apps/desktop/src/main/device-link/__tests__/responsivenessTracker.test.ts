@@ -569,6 +569,9 @@ describe('classifyDeviceSendFailure / classifyDeviceSendSuccess', () => {
       classifyDeviceSendFailure(new DeviceLinkError('ACCESS_REVOKED', 'revoked')),
     ).toBe('responded');
     expect(
+      classifyDeviceSendFailure(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Untrusted transport mode')),
+    ).toBe('responded');
+    expect(
       classifyDeviceSendFailure(new DeviceLinkError('NOT_CONNECTED', 'lost')),
     ).toBe('inconclusive');
     expect(classifyDeviceSendFailure(new Error('random'))).toBe('inconclusive');
@@ -615,6 +618,22 @@ describe('classifyDeviceSendFailure / classifyDeviceSendSuccess', () => {
     await vi.waitFor(() => {
       expect(h.tracker.isUnresponsive(DEV)).toBe(false);
     });
+    expect(h.onUnresponsiveChanged).toHaveBeenLastCalledWith(DEV, false, false);
+  });
+
+  it('熔断 open 后探测收到 CHANNEL_NOT_ALLOWED → 关熔断,5 分钟内的 5s 节拍不再重发探测', async () => {
+    const h = harness();
+    await openBreaker(h);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    h.probeInvoke.mockRejectedValue(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'Untrusted transport mode'));
+    for (let elapsed = 0; elapsed < 5 * 60_000; elapsed += 5_000) {
+      h.tracker.probeTick();
+      await Promise.resolve();
+      await Promise.resolve();
+      h.advance(5_000);
+    }
+    expect(h.probeInvoke).toHaveBeenCalledTimes(1);
+    expect(h.tracker.isUnresponsive(DEV)).toBe(false);
     expect(h.onUnresponsiveChanged).toHaveBeenLastCalledWith(DEV, false, false);
   });
 

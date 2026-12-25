@@ -6,9 +6,18 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { AdmissionError, admissionDiagnosticCode, type AdmissionDiagnosticCode } from './handover-error.js';
+
+export { AdmissionError, admissionDiagnosticCode, type AdmissionDiagnosticCode };
 
 export const WRITER_ADMISSION_LEDGER_FILE = 'writer-admission.sqlite';
 export const WRITER_ADMISSION_MARKER_FILE = 'writer-admission.adopted.json';
+
+export type AdmissionCheck = 'profile-directory' | 'ledger-identity' | 'ledger-header' |
+  'ledger-occupancy' | 'ledger-sqlite-open' | 'ledger-sqlite-transaction' | 'ledger-sqlite-read' |
+  'ledger-contents' | 'adoption-marker' | 'migration-manifest';
+
+export type AdmissionDiagnostic = (check: AdmissionCheck, code?: AdmissionDiagnosticCode) => void;
 
 const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
 const READ_ONLY_NOFOLLOW = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
@@ -29,31 +38,6 @@ function getActiveLedgerInodes(): Map<string, ActiveLedgerState> {
     holder[ACTIVE_LEDGER_INODES_KEY] = map;
   }
   return map;
-}
-
-const guidance = {
-  WRITER_RESTART_REQUIRED: '检测到未退场的旧版后台进程，请先完全退出旧版或重启电脑后重试。',
-  WRITER_UPGRADE_REQUIRED: '请升级 Cindy 后重新启动。',
-  HOST_PROFILE_ADOPTED: '此资料已切换到本机 Host，请关闭旧版桌面并使用客户端模式。',
-  WRITER_STILL_RUNNING: '请关闭仍在使用此资料的 Cindy 进程，再重新启动。',
-  HANDOVER_UNVERIFIED: '无法确认写者已退出或交接记录完整，请关闭旧版本并核对资料目录。',
-};
-
-const ADMISSION_ERROR_TAG = Symbol.for('cindy.AdmissionError');
-
-export class AdmissionError extends Error {
-  readonly code: keyof typeof guidance;
-  readonly [ADMISSION_ERROR_TAG] = true;
-
-  static [Symbol.hasInstance](value: unknown): boolean {
-    return value instanceof Error && (value as { [ADMISSION_ERROR_TAG]?: boolean })[ADMISSION_ERROR_TAG] === true;
-  }
-
-  constructor(code: keyof typeof guidance) {
-    super(`${code}: ${guidance[code]}`);
-    this.name = 'AdmissionError';
-    this.code = code;
-  }
 }
 
 export interface AdmissionLease {
@@ -112,13 +96,14 @@ function verifyLedgerHeader(file: string, expected: BigIntStats): void {
   }
 }
 
-function readAdoptionMarker(root: string): 'absent' | 'adopted' {
+function readAdoptionMarker(root: string, diagnostic?: AdmissionDiagnostic): 'absent' | 'adopted' {
   const file = join(root, WRITER_ADMISSION_MARKER_FILE);
   let stat: BigIntStats;
   try {
     stat = lstatSync(file, { bigint: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'absent';
+    diagnostic?.('adoption-marker', admissionDiagnosticCode(error));
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   }
   if (!isRegularSingleLink(stat) || stat.size === 0n || stat.size > BigInt(MAX_MARKER_BYTES)) {
@@ -127,7 +112,8 @@ function readAdoptionMarker(root: string): 'absent' | 'adopted' {
   let fd: number;
   try {
     fd = openSync(file, READ_ONLY_NOFOLLOW);
-  } catch {
+  } catch (error) {
+    diagnostic?.('adoption-marker', admissionDiagnosticCode(error));
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   }
   try {
@@ -157,6 +143,7 @@ function readAdoptionMarker(root: string): 'absent' | 'adopted' {
     return 'adopted';
   } catch (error) {
     if (error instanceof AdmissionError) throw error;
+    diagnostic?.('adoption-marker', admissionDiagnosticCode(error));
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   } finally {
     closeSync(fd);
@@ -188,7 +175,7 @@ function ensureAdoptionMarker(root: string): void {
   }
 }
 
-function openLedger(profile: string, mode: 'shared' | 'exclusive') {
+function openLedger(profile: string, mode: 'shared' | 'exclusive', diagnostic?: AdmissionDiagnostic) {
   let db: DatabaseSync | undefined;
   let retained = false;
   let currentMode: 'shared' | 'exclusive' = mode;
@@ -210,10 +197,12 @@ function openLedger(profile: string, mode: 'shared' | 'exclusive') {
       }
     }
   };
+  let check: AdmissionCheck = 'profile-directory';
   try {
     mkdirSync(profile, { recursive: true, mode: 0o700 });
     const root = realpathSync(profile);
     const file = join(root, WRITER_ADMISSION_LEDGER_FILE);
+    check = 'ledger-identity';
     let identity = lstatSync(file, { bigint: true, throwIfNoEntry: false });
     if (!identity) {
       try { closeSync(openSync(file, 'wx', 0o600)); }
@@ -232,6 +221,7 @@ function openLedger(profile: string, mode: 'shared' | 'exclusive') {
     key = inodeKey;
     const beforeOpen = checkIdentity();
     const existing = activeLedgerInodes.get(inodeKey);
+    check = 'ledger-occupancy';
     if (existing && (existing.shared > 0 || existing.exclusive > 0)) {
       if (existing.exclusive > 0) throw new AdmissionError('WRITER_STILL_RUNNING');
       if (existing.shared > 0 && beforeOpen.size > 0n && existing.size === 0n) {
@@ -241,6 +231,7 @@ function openLedger(profile: string, mode: 'shared' | 'exclusive') {
         throw new AdmissionError('WRITER_STILL_RUNNING');
       }
     } else if (beforeOpen.size > 0n) {
+      check = 'ledger-header';
       verifyLedgerHeader(file, beforeOpen);
     }
     const entry = existing ?? { shared: 0, exclusive: 0, size: beforeOpen.size };
@@ -248,7 +239,9 @@ function openLedger(profile: string, mode: 'shared' | 'exclusive') {
     if (mode === 'exclusive') entry.exclusive += 1;
     else entry.shared += 1;
     retained = true;
+    check = 'ledger-sqlite-open';
     db = new DatabaseSync(file);
+    check = 'ledger-identity';
     checkIdentity();
     const upgradeToExclusive = () => {
       if (currentMode === 'exclusive') return;
@@ -266,6 +259,7 @@ function openLedger(profile: string, mode: 'shared' | 'exclusive') {
     };
     return { db, root, checkIdentity, close, upgradeToExclusive, updateSize };
   } catch (error) {
+    diagnostic?.(check, admissionDiagnosticCode(error));
     close();
     return fail(error);
   }
@@ -275,12 +269,15 @@ function readLedger(
   db: DatabaseSync,
   profile: string,
   preloaded?: Array<Record<string, unknown>>,
+  checking?: (check: AdmissionCheck) => void,
 ): 'pending' | 'host' {
   const objects = preloaded ?? db.prepare("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").all();
   if (objects.length !== 1 || objects[0].type !== 'table' || objects[0].name !== 'handover') {
     throw new AdmissionError('HANDOVER_UNVERIFIED');
   }
+  checking?.('ledger-sqlite-read');
   const records = db.prepare('SELECT minimum, state, profile FROM handover').all();
+  checking?.('ledger-contents');
   if (records.length !== 1) throw new AdmissionError('HANDOVER_UNVERIFIED');
   const { minimum, state } = records[0];
   if (records[0].profile !== profile) throw new AdmissionError('HANDOVER_UNVERIFIED');
@@ -296,17 +293,24 @@ function readLockedLedger(
   db: DatabaseSync,
   root: string,
   checkIdentity: () => BigIntStats,
+  checking?: (check: AdmissionCheck) => void,
 ): 'pending' | 'host' | null {
+  checking?.('ledger-identity');
   checkIdentity();
+  checking?.('ledger-sqlite-read');
   const objects = db.prepare("SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'").all();
+  checking?.('ledger-identity');
   const stat = checkIdentity();
+  checking?.('ledger-contents');
   if (stat.size === 0n) {
     if (objects.length !== 0) throw new AdmissionError('HANDOVER_UNVERIFIED');
     return null;
   }
+  checking?.('ledger-sqlite-read');
   const mode = db.prepare('PRAGMA journal_mode').get()?.journal_mode;
+  checking?.('ledger-contents');
   if (mode !== 'delete') throw new AdmissionError('HANDOVER_UNVERIFIED');
-  return readLedger(db, root, objects);
+  return readLedger(db, root, objects, checking);
 }
 
 function assertUnfencedProfile(root: string, code: 'HOST_PROFILE_ADOPTED' | 'HANDOVER_UNVERIFIED'): void {
@@ -340,19 +344,25 @@ function lease(profile: string, close: () => void, assertWritable?: () => void):
   };
 }
 
-export function isHostProfileAdopted(profile: string): boolean {
+export function isHostProfileAdopted(profile: string, diagnostic?: AdmissionDiagnostic): boolean {
+  let check: AdmissionCheck = 'profile-directory';
+  const unverified = (error?: unknown) => {
+    diagnostic?.(check, admissionDiagnosticCode(error));
+    return true;
+  };
   try {
     let root: string;
     try { root = realpathSync(profile); }
-    catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT'; }
+    catch (error) { return (error as NodeJS.ErrnoException).code !== 'ENOENT' && unverified(error); }
     const file = join(root, WRITER_ADMISSION_LEDGER_FILE);
+    check = 'ledger-identity';
     let stat: BigIntStats | undefined;
     try { stat = lstatSync(file, { bigint: true }); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return unverified(error);
     }
     if (stat) {
-      if (!isRegularSingleLink(stat)) return true;
+      if (!isRegularSingleLink(stat)) return unverified();
       const active = getActiveLedgerInodes().get(ledgerInodeKey(stat));
       if (active) {
         if (active.exclusive > 0) return true;
@@ -360,15 +370,23 @@ export function isHostProfileAdopted(profile: string): boolean {
       }
       if (stat.size > 0n) return true;
     }
-    if (readAdoptionMarker(root) === 'adopted') return true;
+    check = 'adoption-marker';
+    if (readAdoptionMarker(root, diagnostic) === 'adopted') return true;
+    check = 'migration-manifest';
     assertUnfencedProfile(root, 'HOST_PROFILE_ADOPTED');
-    if (readAdoptionMarker(root) !== 'absent') return true;
+    check = 'adoption-marker';
+    if (readAdoptionMarker(root, diagnostic) !== 'absent') return true;
+    check = 'ledger-identity';
     if (stat) {
       const now = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-      return !isSameRegularLedger(now, stat) || now.size !== 0n || realpathSync(profile) !== root;
+      if (!isSameRegularLedger(now, stat) || now.size !== 0n) return unverified();
     }
-    return realpathSync(profile) !== root;
-  } catch { return true; }
+    check = 'profile-directory';
+    return realpathSync(profile) !== root && unverified();
+  } catch (error) {
+    if (error instanceof AdmissionError && error.code === 'HOST_PROFILE_ADOPTED') return true;
+    return unverified(error);
+  }
 }
 
 export function withUnadoptedProfile(profile: string, operation: (pending: boolean) => void): void {
@@ -388,15 +406,34 @@ export function withUnadoptedProfile(profile: string, operation: (pending: boole
   finally { close(); }
 }
 
-export function enterLegacyWriter(profile: string): Pick<AdmissionLease, 'release'> {
-  const { db, root, checkIdentity, close } = openLedger(profile, 'shared');
+export function enterLegacyWriter(profile: string, diagnostic?: AdmissionDiagnostic): Pick<AdmissionLease, 'release'> {
+  return admitLegacyProfile(profile, 'shared', diagnostic);
+}
+
+export function enterLegacyRecoveryWriter(profile: string, diagnostic?: AdmissionDiagnostic): AdmissionLease {
+  return admitLegacyProfile(profile, 'exclusive', diagnostic);
+}
+
+function admitLegacyProfile(profile: string, mode: 'shared' | 'exclusive', diagnostic?: AdmissionDiagnostic): AdmissionLease {
+  const { db, root, checkIdentity, close } = openLedger(profile, mode, diagnostic);
+  let check: AdmissionCheck = 'ledger-sqlite-transaction';
   try {
-    db.exec('BEGIN');
-    if (readLockedLedger(db, root, checkIdentity)) throw new AdmissionError('HOST_PROFILE_ADOPTED');
-    if (readAdoptionMarker(root) === 'adopted') throw new AdmissionError('HOST_PROFILE_ADOPTED');
+    db.exec(mode === 'exclusive' ? 'BEGIN EXCLUSIVE' : 'BEGIN');
+    if (readLockedLedger(db, root, checkIdentity, current => { check = current; })) {
+      check = 'ledger-contents';
+      throw new AdmissionError('HOST_PROFILE_ADOPTED');
+    }
+    check = 'adoption-marker';
+    if (readAdoptionMarker(root, diagnostic) === 'adopted') throw new AdmissionError('HOST_PROFILE_ADOPTED');
+    check = 'migration-manifest';
     assertUnfencedProfile(root, 'HOST_PROFILE_ADOPTED');
-    return lease(root, close);
+    return lease(root, close, () => {
+      if (checkIdentity().size !== 0n || readAdoptionMarker(root) !== 'absent') {
+        throw new AdmissionError('HANDOVER_UNVERIFIED');
+      }
+    });
   } catch (error) {
+    diagnostic?.(check, admissionDiagnosticCode(error));
     close();
     return fail(error);
   }

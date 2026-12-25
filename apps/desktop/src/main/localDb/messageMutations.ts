@@ -166,6 +166,7 @@ export function parseAgentMetaRecord(agentMeta: string | null): Record<string, u
 export interface VisibleToolUseMessageLink {
   clientId: string;
   toolUseId: string;
+  backgroundBash?: boolean;
 }
 
 export interface MessageAgentMetaPatchResult {
@@ -173,11 +174,26 @@ export interface MessageAgentMetaPatchResult {
   next: Record<string, unknown>;
 }
 
+function isBackgroundBashResult(value: unknown): value is { taskId: string; summary?: unknown } {
+  return !!value && typeof value === 'object' && 'taskId' in value && typeof value.taskId === 'string';
+}
+
 function mergeAgentMetaPatch(agentMeta: string | null, patch: Record<string, unknown>) {
   const previous = parseAgentMetaRecord(agentMeta) ?? {};
   const next = { ...previous, ...patch };
+  const incoming = patch.backgroundBashResult;
+  const stored = previous.backgroundBashResult;
+  if (
+    isBackgroundBashResult(incoming) && incoming.summary === undefined &&
+    isBackgroundBashResult(stored) && stored.taskId === incoming.taskId &&
+    typeof stored.summary === 'string' && /^exit code -?[0-9]{1,4}$/.test(stored.summary)
+  ) {
+    next.backgroundBashResult = { ...incoming, summary: stored.summary };
+  }
   return { previous, next, serialized: serializePersistedAgentMeta(next) };
 }
+
+const MAX_AGENT_META_PATCH_ATTEMPTS = 8;
 
 export async function patchMessageAgentMetaWithResultRow(
   dbClient: DbClient,
@@ -204,18 +220,24 @@ export async function patchMessageAgentMetaWithResultRow(
     }).immediate());
   }
   const db = dbClient.drizzle;
-  const rows = await db
-    .select({ agentMeta: messages.agentMeta })
-    .from(messages)
-    .where(key)
-    .limit(1);
-  if (rows.length === 0) return null;
-  const { previous, next, serialized } = mergeAgentMetaPatch(rows[0].agentMeta, patch);
-  await db
-    .update(messages)
-    .set({ agentMeta: serialized })
-    .where(key);
-  return { previous, next };
+  let messageId: string | undefined;
+  for (let attempt = 0; attempt < MAX_AGENT_META_PATCH_ATTEMPTS; attempt++) {
+    const [row] = await db
+      .select({ id: messages.id, agentMeta: messages.agentMeta })
+      .from(messages)
+      .where(key)
+      .limit(1);
+    if (!row || (messageId !== undefined && messageId !== row.id)) return null;
+    messageId = row.id;
+    const { previous, next, serialized } = mergeAgentMetaPatch(row.agentMeta, patch);
+    const result = await db
+      .update(messages)
+      .set({ agentMeta: serialized })
+      .where(and(key, eq(messages.id, messageId), sql`${messages.agentMeta} IS ${row.agentMeta}`))
+      .run();
+    if (result.changes === 1) return { previous, next };
+  }
+  throw new Error('Message metadata kept changing during update');
 }
 
 export async function findVisibleToolUseMessageByAliasesRow(
@@ -229,6 +251,10 @@ export async function findVisibleToolUseMessageByAliasesRow(
     .select({
       clientId: messages.clientId,
       toolUseId: messages.toolUseId,
+      backgroundBash: sql<number>`CASE WHEN json_valid(${messages.content}) THEN
+        json_extract(${messages.content}, '$.toolName') = 'Bash'
+        AND json_type(${messages.content}, '$.input.run_in_background') = 'true'
+        ELSE 0 END`,
     })
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id))
@@ -244,7 +270,7 @@ export async function findVisibleToolUseMessageByAliasesRow(
     .orderBy(desc(messages.createdAt))
     .limit(1);
   return row?.clientId && row.toolUseId
-    ? { clientId: row.clientId, toolUseId: row.toolUseId }
+    ? { clientId: row.clientId, toolUseId: row.toolUseId, ...(row.backgroundBash === 1 ? { backgroundBash: true } : {}) }
     : null;
 }
 

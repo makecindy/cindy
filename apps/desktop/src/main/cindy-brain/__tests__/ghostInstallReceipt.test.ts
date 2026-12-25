@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { composerPetApproval, getPluginHostUi } from '@cindy/plugin-protocol';
 import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -190,6 +191,26 @@ describe('GhostInstallReceiptStore cleanup', () => {
       skillContentSha256: {},
     });
   }
+
+  it('keeps old receipt data usable without granting pet events and round-trips explicit approval', async () => {
+    const base = createSetupReceipt();
+    const parsed = validateGhostManifest({
+      schemaVersion: 3, id: 'hello', name: 'Hello', version: '1.0.0', kind: 'chip', entry: 'main.js', minCindyVersion: '0.1.180',
+      mcpApps: { ui: { resources: [{ uri: 'ui://a', file: 'index.html' }], tools: {} },
+        host: { views: [{ id: 'a', title: 'A', resourceUri: 'ui://a' }], composerPet: { view: 'a', width: 48, height: 48 } } },
+    });
+    if (!parsed.ok) throw new Error(parsed.reason);
+    const manifest = parsed.manifest;
+    const approvedComposerPet = composerPetApproval(getPluginHostUi(manifest));
+    expect(approvedComposerPet).toBeTruthy();
+    const legacy = createGhostInstallReceipt({ ...base, manifest });
+    await store.write(legacy);
+    const prior = store.read('hello');
+    expect(prior.state).toBe('approved');
+    if (prior.state === 'approved') expect(prior.receipt.approvedComposerPet).toBeUndefined();
+    await store.write(createGhostInstallReceipt({ ...base, manifest, approvedComposerPet }));
+    expect(store.read('hello')).toMatchObject({ state: 'approved', receipt: { approvedComposerPet } });
+  });
 
   it('commits a disabled receipt without snapshot work and still verifies re-enabling', async () => {
     const base = createSetupReceipt();
@@ -465,10 +486,10 @@ describe('GhostInstallReceiptStore cleanup', () => {
     });
     const publish = lockedStore.write(next);
     await ensureStarted;
-    const remove = lockedStore.remove('hello', 'invalid', invalid.fingerprint);
+    const removalRejected = expect(lockedStore.remove('hello', 'invalid', invalid.fingerprint))
+      .rejects.toThrow('Cannot identify the installed approval');
     releaseEnsure();
-    await publish;
-    await expect(remove).rejects.toThrow('Cannot identify the installed approval');
+    await Promise.all([publish, removalRejected]);
     expect(lockedStore.read('hello')).toMatchObject({ state: 'approved', receipt: { revision: next.revision } });
     expect(fs.existsSync(lockedStore.skillSnapshotRoot('hello', next.revision))).toBe(true);
     expect(await fs.promises.readFile(path.join(lockedStore.skillSnapshotRoot('hello', next.revision), 'SKILL.md'), 'utf8')).toBe('new');

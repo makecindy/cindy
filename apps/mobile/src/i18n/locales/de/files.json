@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Alle teilen / sichern",
+    "showAll": "Alle Dateien anzeigen",
     "titleFallback": "Remote-Dateien",
     "workdirSuffix": " · Arbeitsverzeichnis",
     "footerOnline": "Verbunden · Live-Synchronisierung",
@@ -53,9 +55,11 @@
       "today": "Heute {{time}}",
       "yesterday": "Gestern {{time}}",
       "empty": "Ordner ist leer",
-      "summaryMixed": "{{dirs}} Ordner, {{files}} Dateien",
-      "summaryDirs": "{{count}} Ordner",
-      "summaryFiles": "{{count}} Dateien",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "{{count}} Ordner",
+      "summaryDirs_other": "{{count}} Ordner",
+      "summaryFiles_one": "{{count}} Datei",
+      "summaryFiles_other": "{{count}} Dateien",
       "workdir": "Arbeitsverzeichnis"
     },
     "preview": {
@@ -99,6 +103,9 @@
     "downloadFailed": "Download fehlgeschlagen",
     "fetchingVideo": "Video wird von deinem Computer abgerufen…",
     "fetchingAudio": "Audio wird von deinem Computer abgerufen…",
+    "pauseVideo": "Video pausieren",
+    "fullscreenVideo": "Vollbild",
+    "videoControls": "Wiedergabesteuerung ein- oder ausblenden",
     "videoBuffering": "Wird gepuffert…",
     "videoBufferingPercent": "Wird gepuffert: {{percent}}%",
     "fetchAvFailed": "Abruf fehlgeschlagen: {{detail}}",
@@ -114,6 +121,7 @@
     "readFailed": "Lesen fehlgeschlagen",
     "truncated2mb": "Datei ist größer als 2 MB; nur die ersten 2 MB werden angezeigt",
     "truncatedLines": "Nur die ersten {{lines}} Zeilen werden angezeigt",
+    "truncatedLongLines": "Lange Zeilen werden auf {{limit}} Zeichen gekürzt",
     "htmlUpdateMobile": "Aktualisiere Cindy auf diesem Smartphone, um Webseiten in der Vorschau anzuzeigen. Du kannst weiterhin den Quelltext ansehen.",
     "htmlUpdateDesktop": "Aktualisiere Cindy auf dem verbundenen Computer, um diese Webseite in der Vorschau anzuzeigen.",
     "htmlSnapshotTooLarge": "Dieser Ordner ist zu groß für eine Vorschau. Verschiebe die Webseite und ihre Ressourcen in einen kleineren Ordner.",

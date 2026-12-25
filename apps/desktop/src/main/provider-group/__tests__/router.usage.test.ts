@@ -339,6 +339,25 @@ describe('provider-group quota routing', () => {
     expect(await h.pick()).toMatchObject({ kind: 'unavailable', usageLimit: { resetAtMs: null } });
   });
 
+  it('reports model cooling with the earliest cooldown end without claiming quota exhaustion', async () => {
+    const h = harness();
+    const remote = h.config.members[1].key;
+    h.router.markCooling('anthropic', 'local', NOW + 1_800_000, OPUS);
+    h.router.markCooling('anthropic', remote, NOW + 600_000, OPUS);
+    const earliest = await h.pick(OPUS);
+    expect(earliest).toMatchObject({ kind: 'unavailable', cooling: { model: OPUS, resetAtMs: NOW + 600_000 } });
+    expect(earliest).not.toHaveProperty('usageLimit');
+
+    h.config.members[1].paused = true;
+    const localOnly = await h.pick(OPUS);
+    expect(localOnly).toMatchObject({ kind: 'unavailable', cooling: { model: OPUS, resetAtMs: NOW + 1_800_000 } });
+    expect(localOnly).not.toHaveProperty('usageLimit');
+
+    expect(await h.pick('missing-model')).not.toHaveProperty('cooling');
+    h.config.members[0].paused = true;
+    expect(await h.pick(OPUS)).not.toHaveProperty('cooling');
+  });
+
   it('isolates error cooldowns by model while total quota and account failures still block all models', async () => {
     const h = harness();
     h.config.strategy = 'order';

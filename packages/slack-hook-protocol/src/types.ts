@@ -104,7 +104,31 @@ export interface TaskDispatchOptions {
   effort?: string | null;
 }
 
+export const DISCORD_EXTENDED_UPLOAD_FEATURE = 'discord-upload-25m-v1';
+export const DISCORD_STANDARD_UPLOAD_LIMIT = 20 * 1024 * 1024;
+export const ATTACHMENT_UPLOAD_FEATURE = 'attachment-upload-v1';
+export const MAX_ATTACHMENT_UPLOADS = 128;
+export const ATTACHMENT_LIMITS = {
+  telegram: 50 * 1024 * 1024,
+  discord: 25 * 1024 * 1024 - 1,
+  wecom: 50 * 1024 * 1024,
+  dingtalk: 20 * 1024 * 1024,
+  feishu: 30 * 1024 * 1024,
+  slack: 1_000_000_000,
+} as const;
+export const TELEGRAM_UPLOAD_FEATURE = 'telegram-upload-v1';
+export const TELEGRAM_LOCAL_UPLOAD = 'telegram-local-upload-2000000000-v1';
+export const TELEGRAM_LOCAL_DOWNLOAD = 'telegram-local-download-2000000000-v1';
+export const TELEGRAM_DOWNLOAD_CHUNKS = 'telegram-task-file-chunks-v1';
+export const TELEGRAM_DOWNLOAD_CHUNK_BYTES = 4 * 1024 * 1024;
+export const TELEGRAM_LOCAL_LIMIT = 2_000_000_000;
+export const TELEGRAM_UPLOAD_CHUNK = 1024 * 1024;
+export const TELEGRAM_UPLOAD_LIMIT = ATTACHMENT_LIMITS.telegram;
+
 export interface TaskAttachment {
+  telegramDownload?: { id: string; size: number };
+  telegramUploadId?: string;
+  attachmentUploadId?: string;
   name: string | null;
   mimeType: string;
   dataBase64: string;
@@ -134,7 +158,19 @@ export interface ThreadContextEntry {
   ownerName?: string;
 }
 
+export interface FeishuGroupContext {
+  chatId: string;
+  mentioned: boolean;
+  repliedToBot: boolean;
+  inThread: boolean;
+  chatMode: 'group' | 'topic' | null;
+  replyInThread?: boolean;
+}
+
+export type FeishuGroupDecision = 'legacy' | 'ignore' | 'origin' | 'thread';
+
 export interface TaskSource {
+  feishuGroup?: FeishuGroupContext;
   xContext?: { requesterId: string; requesterName?: string; truncated: boolean };
   im: string;
   channelName?: string | null;
@@ -308,7 +344,7 @@ export interface BindStatePayload {
   communications?: (BindStateEntry & { enabled: boolean })[];
 }
 
-export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord'] as const;
+export const HOOK_PROVIDERS = ['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const;
 export type HookProvider = (typeof HOOK_PROVIDERS)[number];
 
 export const PROVIDER_BIND_STATES = [
@@ -407,10 +443,11 @@ export interface ProviderBindStatusPayload {
 export type ProviderBindUpdatePayload = ProviderBindStatusPayload;
 export type ProviderBindStatePayload = ProviderBindStatusPayload;
 
-export const QUERY_KINDS = ['workspaces', 'models', 'sessions', 'session-new'] as const;
+export const QUERY_KINDS = ['workspaces', 'models', 'sessions', 'session-new', 'feishu-group-decision'] as const;
 export type QueryKind = (typeof QUERY_KINDS)[number];
 
 export interface QueryRequestPayload {
+  feishuGroup?: FeishuGroupContext;
   queryId: string;
   kind: QueryKind;
   sessionNew?: {
@@ -451,6 +488,7 @@ export interface QuerySessionEntry {
 }
 
 export interface QueryResponsePayload {
+  feishuGroupDecision?: FeishuGroupDecision;
   queryId: string;
   kind: QueryKind;
   ok: boolean;
@@ -646,6 +684,10 @@ export const HOOK_FEATURE_PROVIDER_X = 'provider:x';
 export const HOOK_FEATURE_PROVIDER_FEISHU = 'provider:feishu';
 
 export const HOOK_FEATURE_PROVIDER_DISCORD = 'provider:discord';
+
+export const HOOK_FEATURE_PROVIDER_WECOM = 'provider:wecom';
+
+export const HOOK_FEATURE_PROVIDER_DINGTALK = 'provider:dingtalk';
 
 export const HOOK_FEATURE_LIFECYCLE_ANNOUNCEMENT = 'lifecycle-announcement-v1';
 
@@ -1108,3 +1150,8 @@ export interface ImOutboundPollResult {
   chatId: string;
   threadId?: string | null;
 }
+export const HOOK_FEATURE_FEISHU_GROUP_SETTINGS = 'feishu-group-settings-v1';
+export const FEISHU_GROUP_SETTINGS_SYNC = 'feishu.group.settings.sync';
+export const HOOK_FEATURE_FEISHU_GROUP_VALIDATION = 'feishu-group-validation-v1';
+export const FEISHU_GROUP_VALIDATE = 'feishu.group.validate';
+export const FEISHU_GROUP_VALIDATION_BATCH_SIZE = 10;

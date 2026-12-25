@@ -6,15 +6,14 @@
     "loading": "読み込み中…",
     "conflict": "グループの表示状態が変わりました。もう一度お試しください。"
   },
-  "assistant": {
-    "actingFor": "{{name}} · {{person}} の代わり"
-  },
   "progress": {
     "stop": "停止",
     "stopMine": "自分の依頼を停止",
     "stopAll": "すべて停止",
     "stopAllHint": "他の人の依頼も含みます",
-    "step": "ステップ {{step}}/{{total}}"
+    "step": "ステップ {{step}}/{{total}}",
+    "replyTo": "{{person}} への返信",
+    "replyingTo": "{{person}} に返信中"
   },
   "newMessagesBoundary": "NEW",
   "title": "グループチャット",
@@ -73,7 +72,10 @@
     "avatarHint": "タップでメンバーのメニューを開き、長押しでメンションします。",
     "allBots": "すべての仲間",
     "groupBuddyTag": "グループの仲間",
-    "allBotsHint": "仲間のみ"
+    "allBotsHint": "仲間のみ",
+    "myBuddyTag": "自分の仲間",
+    "inThreadHint": "このスレッド",
+    "recentHint": "最近"
   },
   "composer": {
     "label": "グループチャットのメッセージ",
@@ -100,7 +102,11 @@
     "removeTitle": "タイトルを削除",
     "managersOnlyTopicNotice": "新しいトピックを作成できるのはグループ所有者と管理者のみです。既存のトピックを開いて返信できます。",
     "newTopic": "新しいトピック",
-    "closeNewTopic": "作成欄を閉じる"
+    "closeNewTopic": "作成欄を閉じる",
+    "slowmodeActive": "低速モード：{{duration}}ごとに1件",
+    "slowmodeTopicActive": "低速モード：{{duration}}ごとに新規トピック1件",
+    "slowmodeCooldown": "低速モード · あと {{duration}} で送信可能",
+    "slowmodeTopicCooldown": "低速モード · あと {{duration}} でトピック作成可能"
   },
   "timeline": {
     "newMessages_one": "新着メッセージ {{count}} 件",
@@ -389,7 +395,18 @@
     "topicPostPermission": "新しいトピックを作成できる人",
     "topicPostPermissionAll": "すべてのメンバー",
     "topicPostPermissionManagers": "グループ所有者と管理者のみ",
-    "replyModeTopicAllNote": "トピックモードでは、自動返信はメイン画面の新規トピックのみに適用されます。トピック内の返信は @ メンションまたは引用が必要です。"
+    "replyModeTopicAllNote": "トピックモードでは、自動返信はメイン画面の新規トピックのみに適用されます。トピック内の返信は @ メンションまたは引用が必要です。",
+    "slowmodeSection": "低速モード",
+    "slowmodeOff": "オフ",
+    "slowmodeSeconds": "{{count}}秒",
+    "slowmodeMinutes": "{{count}}分",
+    "slowmodeHours": "{{count}}時間",
+    "messageSlowmode": "メッセージ間隔",
+    "messageSlowmodeHint": "メンバーの連続送信の最小間隔。グループオーナー、管理者、仲間は対象外です。",
+    "topicPostSlowmode": "新規トピック間隔",
+    "topicPostSlowmodeHint": "メンバーの新規トピック作成と返信の最小間隔。グループオーナー、管理者、仲間は対象外です。",
+    "topicReplySlowmode": "トピック返信間隔",
+    "topicReplySlowmodeHint": "メンバーのトピック内連続返信の最小間隔。グループオーナー、管理者、仲間は対象外です。"
   },
   "errors": {
     "memberLimit": "グループチャットには仲間が 2〜6 人必要です",
@@ -423,7 +440,15 @@
     "topicPostForbidden": "新しいトピックを作成できるのはグループ所有者と管理者のみです。",
     "threadShareForbidden": "トピックモードでは返信をメイン画面に共有できません。",
     "topicRootDeleted": "元のトピックが削除されたため、返信できません。",
-    "messageDeleteForbidden": "このメッセージを削除する権限がありません。"
+    "messageDeleteForbidden": "このメッセージを削除する権限がありません。",
+    "slowmodeLimited": "低速モードが有効です。クールダウン後に再送信してください。",
+    "topicLocked": "このトピックはロックされているため返信できません。",
+    "topicLockForbidden": "トピックのロック・解除はグループオーナーまたは管理者のみ行えます。",
+    "botInviteForbidden": "このグループに仲間を追加する権限がありません。",
+    "externalInviteForbidden": "外部メンバーは新しいメンバーを招待できません。",
+    "orgPolicyLocked": "この設定は組織ポリシーによりロックされています。",
+    "publicAddressConflict": "組織メンバー限定に切り替える前に公開リンクを無効にしてください。",
+    "joinRequestAlreadyDecided": "この参加リクエストはすでに別の管理者によって処理されました。"
   },
   "followUp": {
     "next": "分担 · 次のステップ",
@@ -438,7 +463,7 @@
     "attachmentFailed": "添付ファイルを開けませんでした。もう一度お試しください。",
     "attachmentPreviewLoading": "添付ファイルを読み込み中…",
     "attachmentPreviewFailed": "この添付ファイルをプレビューできません。もう一度お試しください。",
-    "attachmentPreviewTooLarge": "ファイルが10 MBを超えているため、スマートフォンではプレビューできません。",
+    "attachmentPreviewNoSpace": "添付ファイルのプレビューに必要な空き容量が端末にありません。",
     "attachmentPreviewBinary": "この添付ファイルは読み取り可能なテキストではないため、プレビューできません。",
     "attachmentPreviewTruncated": "プレビューは最大10,000行、100,000文字まで表示します。",
     "attachmentPreviewEmpty": "このファイルは空です。",
@@ -554,7 +579,15 @@
     "deleteMessageBody": "削除すると元に戻せず、グループの全メンバーから非表示になります。",
     "deleteTopicTitle": "このトピックを削除しますか？",
     "deleteTopicMessage": "元のトピックは完全に削除され、既存の返信は読み取り専用として残ります。",
-    "deleteMessageConfirm": "削除"
+    "deleteMessageConfirm": "削除",
+    "lockTopic": "トピックをロック",
+    "unlockTopic": "トピックのロック解除",
+    "lockTopicFailed": "トピックのロック状態を更新できませんでした。",
+    "chatModeSwitchedToTopic": "ここからトピックモード",
+    "chatModeSwitchedToStandard": "ここから通常チャット",
+    "chatModeSwitchedToTopicBy": "{{name}} がトピックモードをオンにしました · 以降の投稿はトピックとして表示されます",
+    "chatModeSwitchedToStandardBy": "{{name}} が通常チャットに切り替えました",
+    "openOriginalSession": "元の会話を見る"
   },
   "mask": {
     "toolAccess": "ツールの権限",
@@ -651,6 +684,9 @@
     "edit": "編集",
     "add": "追加",
     "aboutEmpty": "トピックと説明を追加すると、新しいメンバーがこのグループの目的をすぐに分かります。",
+    "info": "グループ情報",
+    "infoEmpty": "グループ名、トピック、説明を編集できます。",
+    "infoTopicHint": "「グループ情報」の最初に表示されます",
     "me": "このグループでの自分",
     "myProfile": "このグループでのプロフィール",
     "maskHint": "@ されたとき、仲間が代わりに返信します",
@@ -710,6 +746,11 @@
     "accessChatHint": "グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
     "accessToolsTitle": "ツールと情報も使える",
     "accessToolsHint": "{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+    "ownedMemberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
+    "ownedMemberAccessToolsHint": "他のメンバーが尋ねたときは、{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+    "memberAccessNoneHint": "このグループで応答を求められるのは所有者のみです。",
+    "memberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。所有者の記憶や個人情報は読まず、ツールも使いません。",
+    "memberAccessToolsHint": "他のメンバーが尋ねたときは、既存ツールと所有者の個人情報を使えます。結果は全員に表示されます。既存の承認ルールは引き続き適用されます。",
     "capabilitiesRow": "{{name}} のツールと権限",
     "capabilityScope": "これは{{name}}自身のツールと利用権限で、このグループだけの設定ではありません。",
     "accessMenu": "このグループでの権限",
@@ -748,7 +789,37 @@
     "transferLeaveLabel": "新しい管理者",
     "transferLeaveConfirm": "譲渡して退出",
     "transferLeaveRowHint": "新しい管理者を選んで一度に退出",
-    "hideQuiet": "リストから非表示にするのみ"
+    "hideQuiet": "リストから非表示にするのみ",
+    "inviteBotsLocked": "グループオーナーと管理者のみ仲間を追加できます。",
+    "inviteBotsLockedExternal": "外部メンバーはこのグループに仲間を追加できません。",
+    "joinControlSection": "参加・招待の権限",
+    "joinRequestsTitle": "参加リクエスト",
+    "joinRequestsHint": "保留中のグループ参加リクエストを確認・承認します。",
+    "joinRequestsEmpty": "保留中の参加リクエストはありません。",
+    "joinRequestApprove": "承認",
+    "joinRequestReject": "拒否",
+    "joinRequestRejectAndBan": "拒否してブロック",
+    "joinScope": "参加可能な範囲",
+    "joinScopeAny": "誰でも参加可能",
+    "joinScopeOrgOnly": "組織メンバーのみ",
+    "orgPolicyLockedHint": "組織ポリシーによって管理されています。",
+    "joinScopeOrgOnlyConfirmTitle": "新規参加を組織メンバーのみに制限しますか？",
+    "joinScopeOrgOnlyExistingExternal": "現在 {{count}} 名の外部メンバーが参加しています。切り替えても既存メンバーは削除されず、新規の外部アカウントのみブロックされます。",
+    "joinScopeOrgOnlyDisablePublicAddress": "組織メンバー限定に切り替えると、公開グループリンクは無効になります。",
+    "joinVerification": "参加方法",
+    "joinVerificationOpen": "直接参加",
+    "joinVerificationExternalApproval": "外部メンバーのみ承認制",
+    "joinVerificationApprovalRequired": "全員承認制",
+    "joinVerificationClosed": "リンクからの参加を一時停止",
+    "joinVerificationOpenHint": "条件を満たすユーザーは有効なリンクから直接参加できます。",
+    "joinVerificationExternalApprovalHint": "組織メンバーは直接参加でき、外部アカウントは管理者の承認が必要です。",
+    "joinVerificationApprovalRequiredHint": "招待リンク・公開リンクからの参加にはすべて管理者の承認が必要です。",
+    "joinVerificationClosedHint": "再開されるまで招待リンク・公開リンクからの参加を停止します。",
+    "memberInvitePermission": "メンバーを招待できる人",
+    "botInvitePermission": "仲間を追加できる人",
+    "invitePermissionManagers": "オーナーと管理者",
+    "invitePermissionOrgMembers": "組織メンバー",
+    "invitePermissionAllMembers": "すべてのメンバー"
   },
   "invitation": {
     "join": "グループに参加",
@@ -776,7 +847,11 @@
       "forbidden": "招待した人に参加権限を確認してください。",
       "auth": "ログイン後、この招待を再読み込みしてください。",
       "network": "接続を確認して再試行してください。この招待は保持されます。",
-      "uncertain": "参加できたかまだ確認できていません。再試行すると同じ参加リクエストを確認します。"
+      "uncertain": "参加できたかまだ確認できていません。再試行すると同じ参加リクエストを確認します。",
+      "org_required": "このグループは組織メンバー限定です。該当する組織アカウントに切り替えて再試行してください。",
+      "banned": "このグループには参加できません。",
+      "join_disabled": "現在、招待リンクからの参加は一時停止されています。",
+      "approval_required": "このグループに参加するには、グループオーナーまたは管理者の承認が必要です。"
     },
     "joining": "参加中…",
     "close": "閉じる",
@@ -787,9 +862,21 @@
       "forbidden": "このアカウントでは参加できません",
       "auth": "ログインしてください",
       "network": "招待を読み込めません",
-      "uncertain": "参加結果を確認できていません"
+      "uncertain": "参加結果を確認できていません",
+      "org_required": "組織アカウントが必要",
+      "banned": "参加できません",
+      "join_disabled": "参加を一時停止中",
+      "approval_required": "承認が必要です"
     },
-    "externalFormatError": "元のメッセージから完全なリンクを開き直してください。"
+    "externalFormatError": "元のメッセージから完全なリンクを開き直してください。",
+    "requestJoin": "参加をリクエスト",
+    "withdrawRequest": "リクエストを取り下げる",
+    "submitting": "リクエストを送信中…",
+    "withdrawing": "リクエストを取り下げ中…",
+    "pendingHint": "グループオーナーまたは管理者の確認をお待ちください。",
+    "approvalRequiredHint": "参加するには、グループオーナーまたは管理者の承認が必要です。",
+    "noteLabel": "申請メモ（任意）",
+    "notePlaceholder": "管理者へのメッセージを入力（任意）"
   },
   "waitingForOwner": "所有者の確認待ち",
   "externalBadge": "外部",
@@ -809,7 +896,9 @@
     "loadReactorsFailed": "リアクションしたメンバーを読み込めませんでした",
     "unknownMember": "メンバー",
     "you": "あなた",
-    "formerMember": "退出済み"
+    "formerMember": "退出済み",
+    "remaining_one": "ほか {{count}} 人",
+    "remaining_other": "ほか {{count}} 人"
   },
   "failureHint": {
     "title": "返信に失敗",
@@ -820,6 +909,8 @@
   "topicCard": {
     "replyTopic": "トピックに返信",
     "expand": "展開",
-    "collapse": "折りたたむ"
+    "collapse": "折りたたむ",
+    "lockedBadge": "ロック済み",
+    "viewTopic": "トピックを見る"
   }
 }

@@ -8,6 +8,7 @@ export type HostedContextWindowBudgetResolver = (
   providerId: string | null,
   model: string,
   budget: number,
+  options?: { guest?: boolean },
 ) => number | null;
 
 export function hostedContextWindowBudget(
@@ -15,10 +16,13 @@ export function hostedContextWindowBudget(
   kind: RemoteAgentKind,
   providerId: string | null,
   resolve: HostedContextWindowBudgetResolver,
+  settleOptions?: { guest?: boolean },
 ): { contextWindowBudget?: number } {
   const requested = normalizeContextWindowBudget(options.contextWindowBudget);
   if (requested === null) return {};
-  const settled = normalizeContextWindowBudget(resolve(kind, providerId, options.model, requested));
+  const settled = normalizeContextWindowBudget(
+    settleOptions ? resolve(kind, providerId, options.model, requested, settleOptions) : resolve(kind, providerId, options.model, requested),
+  );
   return settled === null ? {} : { contextWindowBudget: settled };
 }
 
@@ -46,9 +50,11 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
       storageDirectory: input.localApplicationStorage,
     } } : {}),
     sessionId: input.hostSessionId,
+    ...(input.startupSignal ? { startupSignal: input.startupSignal } : {}),
     ...(input.confirmRuntimeSelection ? { confirmHostedRuntimeSelection: true } : {}),
     workingDir: input.shadowDir,
     model: options.model,
+    ...(options.compactionPolicy !== undefined ? { compactionPolicy: options.compactionPolicy } : {}),
     ...(!input.guest && options.subscriptionReservePercent ? { subscriptionReservePercent: options.subscriptionReservePercent } : {}),
     ...(options.providerId !== undefined ? { providerId: options.providerId } : {}),
     ...(options.effort ? { effort: options.effort as StartSessionOptions['effort'] } : {}),
@@ -69,7 +75,10 @@ export function hostedStartOptions(input: Omit<HostedStartInput, 'kind'>): Start
     ...(options.displayReasoning ? { displayReasoning: options.displayReasoning as StartSessionOptions['displayReasoning'] } : {}),
     ...(options.resumeSessionId ? { resumeSessionId: options.resumeSessionId } : {}),
     ...(options.codexHistoryHasProductPrompt !== undefined ? { codexHistoryHasProductPrompt: options.codexHistoryHasProductPrompt } : {}),
-    ...(options.vendorOptions ? { vendorOptions: { ...options.vendorOptions } } : {}),
+    ...(options.vendorOptions || options.requireNativeResume ? { vendorOptions: {
+      ...options.vendorOptions,
+      ...(options.requireNativeResume ? { _cindyRequireNativeResume: true } : {}),
+    } } : {}),
     extraDirs: [...(input.extraDirs ?? workspace.extraDirs)],
     writableDirs: [...(input.writableDirs ?? workspace.writableDirs)],
     deviceHosted: {

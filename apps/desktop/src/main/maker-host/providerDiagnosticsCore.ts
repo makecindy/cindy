@@ -5,6 +5,7 @@ import { withAuxiliaryUsage } from '../usage/auxiliaryUsage.js';
 import { parseAuxiliaryResponse, type AuxiliaryUsageRecorder } from '../../shared/auxiliaryUsage.js';
 
 import {
+  XAI_MODEL_PREFIX,
   appendProviderRequestPath,
   providerModelRecord,
   providerPresetModelRecord,
@@ -32,10 +33,17 @@ import { withOpenCodeGoSessionHeader } from './opencode-go-session.js';
 import { withProviderAppAttribution } from './provider-app-attribution.js';
 import { createMakerLogger } from './logger-adapter.js';
 import { bedrockFailureDiagnostic, hostCredentialEndpointAllowed, invocationModelRecord, probePiProvider, readBoundedResponseText, requiresNativeProviderAuth } from './pi-provider-transport.js';
-import { getProviderRouteCredentialRevision, isProviderRouteMutationInProgress, buildRouteDecision, providerRoutingForModel } from './provider-route.js';
+import {
+  buildRouteDecision,
+  getProviderRouteCredentialRevision,
+  isProviderRouteMutationInProgress,
+  providerRoutingForModel,
+  readProviderOAuthToken,
+} from './provider-route.js';
 
 import type { ProviderConnectionTestInput, ProviderConnectionTestResult } from '../../shared/providerConnectionTest.js';
 import { probeProviderProtocols } from './provider-protocol-probe.js';
+import { isZhipuQuotaError } from './zhipuQuotaError.js';
 
 const nativeProbeContext = new AsyncLocalStorage<symbol>();
 const bedrockRuntimeDnsSuffixes = new Set([
@@ -547,6 +555,9 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
     } catch {
     }
     let cls = classifyProviderError({ status: res.status, bodyText });
+    if (isZhipuQuotaError(res.status, res.url || url, bodyText)) {
+      cls = { code: 'QUOTA_EXCEEDED', retryable: false, detail: 'Zhipu 1113' };
+    }
     if (spec.requireResponsesGeneration && res.status === 403 && !cls.billingCode) {
       try {
         const body: unknown = JSON.parse(bodyText);
@@ -558,8 +569,10 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
       } catch { }
     }
     const retryAt = cls.code === 'RATE_LIMITED' ? providerRetryAfterAt(res.headers.get('retry-after'), Date.now()) : undefined;
+    const billingCode = cls.billingCode === 'budget_exceeded' ? 'insufficient_quota'
+      : cls.billingCode === 'insufficient_balance_error' ? 'credit_balance_exhausted' : cls.billingCode;
     return { ok: false, code: cls.code, status: res.status, latencyMs, detail: cls.detail,
-      ...(cls.billingCode ? { billingCode: cls.billingCode } : {}), ...(retryAt !== undefined ? { retryAt } : {}) };
+      ...(billingCode ? { billingCode } : {}), ...(retryAt !== undefined ? { retryAt } : {}) };
   }
 
   async function resolveSavedProbeSpec(providerId: string, agent: AgentKind, probeModelId?: string): Promise<ProviderProbeSpec> {
@@ -611,10 +624,13 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
       const resolved = probeModel({ agent, modelId: model.id, baseUrl, wireProtocol, catalogPresetId, ...native });
       assertProbeApi(resolved?.execution.pi.api);
     }
-    if (routing.authStrategy === 'oauth-token') {
+    const grokSubscription = routing.authStrategy === 'provider-oauth-header' && provider.auth.native === 'xai';
+    if (grokSubscription || routing.authStrategy === 'oauth-token') {
       const revision = getProviderRouteCredentialRevision(providerId);
       const connectionSignature = JSON.stringify({ auth: provider.auth, routing, route: model.route, api: modelApi });
-      const oauthToken = await oauthProbeTokenReader(providerId);
+      const oauthToken = grokSubscription
+        ? await readProviderOAuthToken(providerId, agent)
+        : await oauthProbeTokenReader(providerId);
       const currentProvider = getActiveCatalog().providers.find(p => p.id === providerId);
       const currentModel = currentProvider?.models[agent]?.find(m => m.id === model.id);
       const currentSignature = currentProvider && currentModel
@@ -624,6 +640,19 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
         || getProviderRouteCredentialRevision(providerId) !== revision
         || currentProvider?.source !== 'user' || currentSignature !== connectionSignature) {
         throw new Error('provider_oauth_login_changed');
+      }
+      if (grokSubscription) {
+        if (!oauthToken) throw new Error('provider_oauth_refresh_failed');
+        return {
+          providerId,
+          agent,
+          baseUrl: 'https://api.x.ai/v1',
+          wireProtocol: 'openai-responses',
+          modelId: model.id.startsWith(XAI_MODEL_PREFIX) ? model.id.slice(XAI_MODEL_PREFIX.length) : model.id,
+          apiKey: null,
+          headers: { authorization: `Bearer ${oauthToken}` },
+          requireResponsesGeneration: true,
+        };
       }
       return {
         providerId,

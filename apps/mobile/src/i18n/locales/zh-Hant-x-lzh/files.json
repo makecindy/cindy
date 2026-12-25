@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "盡享或存",
+    "showAll": "觀諸文卷",
     "titleFallback": "遠端之卷",
     "workdirSuffix": " · 工作目錄",
     "footerOnline": "已連線 · 即時同步",
@@ -53,9 +55,11 @@
       "today": "今日 {{time}}",
       "yesterday": "昨日 {{time}}",
       "empty": "卷匣空空",
-      "summaryMixed": "卷匣 {{dirs}} 個、卷 {{files}} 份",
-      "summaryDirs": "卷匣 {{count}} 個",
-      "summaryFiles": "卷 {{count}} 份",
+      "summaryMixed": "{{dirs}}、{{files}}",
+      "summaryDirs_one": "卷匣 {{count}} 個",
+      "summaryDirs_other": "卷匣 {{count}} 個",
+      "summaryFiles_one": "卷 {{count}} 份",
+      "summaryFiles_other": "卷 {{count}} 份",
       "workdir": "工作目錄"
     },
     "preview": {
@@ -99,6 +103,9 @@
     "downloadFailed": "取下未成",
     "fetchingVideo": "方自機取回影…",
     "fetchingAudio": "方自機取回聲…",
+    "pauseVideo": "暫止影像",
+    "fullscreenVideo": "全屏觀之",
+    "videoControls": "顯隱播放諸鍵",
     "videoBuffering": "方緩衝…",
     "videoBufferingPercent": "方緩衝 {{percent}}%",
     "fetchAvFailed": "取回未成：{{detail}}",
@@ -114,6 +121,7 @@
     "readFailed": "讀取未成",
     "truncated2mb": "卷逾 2 MB，僅示前 2 MB 之內容",
     "truncatedLines": "僅示前 {{lines}} 行",
+    "truncatedLongLines": "行過長者，僅示其前 {{limit}} 字",
     "htmlUpdateMobile": "請更新手機版 Cindy 後先覽網頁；仍可轉觀原始碼。",
     "htmlUpdateDesktop": "請更新所連之機上之 Cindy，方可先覽網頁。",
     "htmlSnapshotTooLarge": "卷匣過大，請將網頁及其資源移入較小之卷匣後再試。",

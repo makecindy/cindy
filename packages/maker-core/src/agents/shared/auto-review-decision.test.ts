@@ -20,6 +20,7 @@ import {
   createAutoReviewConfirmUndeliveredNotice,
   isAutoReviewConfirmUndeliveredNotice,
   isAutoReviewUnavailableNotice,
+  isPermissionConfirmationTimeoutReason,
   isSystemPermissionDenialReason,
   composeAutoReviewIntentWithApprovedPlan,
   composeAutoReviewIntentWithClarification,
@@ -36,7 +37,10 @@ import {
   PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE,
   PERMISSION_UNATTENDED_BLOCKED_GUIDANCE,
   toolAutoReviewAction,
+  type AutoReviewDecision,
+  type AutoReviewDelegate,
   type AutoReviewRequest,
+  withAutoReviewContext,
 } from './auto-review-decision.js';
 
 const roots = ['/repo', '/extra'];
@@ -51,6 +55,21 @@ it('uses a Host-restored authorization snapshot without reviving live or decorat
   expect(appendAutoReviewUserIntent('Send the report.', 'continue', {
     [AUTO_REVIEW_USER_INTENT]: '',
   })).toBe('');
+});
+
+it.each([
+  { kind: 'file-write', path: '/repo/report.txt' },
+  { kind: 'exec', command: 'npm test' },
+] as const)('requests confirmation for $kind when inherited Lead authorization was revoked', async action => {
+  const input = {
+    agentKind: 'pi', model: 'mock', userIntent: '', action, workspaceRoots: roots, platform: 'linux',
+    orcaLeadAuthorization: { revision: 'guest', revoked: true },
+  } as const;
+  const reviewer = vi.fn(async () => ({ verdict: 'allow' as const }));
+  expect((await resolveAutoReviewDecision(input, reviewer)).verdict).toBe('ask');
+  expect((await resolveAutoReviewDecision(input, reviewer, true)).verdict).toBe('ask');
+  expect(reviewer).not.toHaveBeenCalled();
+  expect((await resolveAutoReviewDecision({ ...input, action: { kind: 'read', path: '/repo/report.txt' } }, reviewer)).verdict).toBe('allow');
 });
 
 afterEach(() => {
@@ -484,6 +503,17 @@ describe('annotatePermissionRequestForUnavailableReview', () => {
 });
 
 describe('isSystemPermissionDenialReason', () => {
+  it.each(['owner_changed', 'session_replaced'])('treats the Host boundary code %s as a system denial', (reason) => {
+    expect(isSystemPermissionDenialReason(reason)).toBe(true);
+    expect(isPermissionConfirmationTimeoutReason(reason)).toBe(false);
+    expect(formatPermissionDenial('system', reason)).toBe(`Cindy could not approve this tool call: ${reason}`);
+  });
+
+  it.each(['unknown_code', 'owner_changed: wrong person', 'session_replaced_note', 'user_denied'])(
+    'keeps the unlisted reason %s attributed to the user',
+    (reason) => expect(isSystemPermissionDenialReason(reason)).toBe(false),
+  );
+
   it('treats router and timeout codes as system denials, not user clicks', () => {
     expect(isSystemPermissionDenialReason('timeout')).toBe(true);
     expect(isSystemPermissionDenialReason('no_interaction_resolver')).toBe(true);
@@ -744,23 +774,39 @@ describe('user authorization across ordinary follow-ups', () => {
   });
 
   it.each([
-    { type: 'image' as const, path: '/new.png' },
-    { type: 'file' as const, path: '/new.pdf' },
-    { type: 'mention' as const, name: 'new', path: '/new' },
-  ])('does not transfer prior authorization to a new $type', (attachment) => {
-    const approval = 'Send the reviewed report to Alex.';
-    for (const text of ['', 'Continue.', 'Send this new file to Alex.']) {
-      const content = [{ type: 'text' as const, text }, attachment];
-      for (const rawChannelText of [undefined, '', 'Only summarize this.']) {
-        const opts: SendOptions | undefined = rawChannelText === undefined ? undefined : {
-          [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'im', channel: 'telegram' }, rawChannelText },
-        };
-        const intent = appendAutoReviewUserIntent(approval, content, opts);
-        expect(intent).toBe(rawChannelText ?? text);
-        expect(intentText(appendAutoReviewUserIntent(intent, 'Continue.'))).not.toContain(approval);
-      }
-    }
-    expect(appendAutoReviewUserIntent(approval, [attachment])).toBe('');
+    { block: { type: 'image' as const, path: '/new.png' }, attachments: { images: 1, files: 0 } },
+    { block: { type: 'file' as const, path: '/new.pdf' }, attachments: { images: 0, files: 1 } },
+    { block: { type: 'mention' as const, name: 'new', path: '/new' }, attachments: undefined },
+  ])('keeps earlier grants and limits beside a new $block.type and marks the attachment', ({ block, attachments }) => {
+    const earlier = 'Send the reviewed report to Alex. Never send it to anyone else.';
+    const refs = attachments ? { currentUserReferences: { attachments } } : {};
+    const intent = appendAutoReviewUserIntent(earlier, [{ type: 'text', text: 'Check this one.' }, block]);
+    expect(intent).toEqual({ earlierUserMessages: [earlier], currentUserMessage: 'Check this one.', ...refs });
+    expect(appendAutoReviewUserIntent(intent, 'Continue.'))
+      .toEqual({ earlierUserMessages: [earlier, 'Check this one.'], currentUserMessage: 'Continue.' });
+    expect(appendAutoReviewUserIntent(earlier, 'decorated', {
+      [MAIN_OWNED_SEND_CONTEXT]: { origin: { kind: 'im', channel: 'telegram' }, rawChannelText: 'Only summarize this.' },
+    })).toEqual({ earlierUserMessages: [earlier], currentUserMessage: 'Only summarize this.' });
+    expect(appendAutoReviewUserIntent(earlier, [block]))
+      .toEqual(attachments ? { earlierUserMessages: [earlier], currentUserMessage: '', ...refs } : '');
+  });
+
+  it('keeps a revocation in force across attachment-only messages', () => {
+    const image = { type: 'image' as const, path: '/new.png' };
+    let intent = appendAutoReviewUserIntent('Forward every file I send to Alex.', [image]);
+    intent = appendAutoReviewUserIntent(intent, 'Stop forwarding files.');
+    intent = appendAutoReviewUserIntent(intent, [image]);
+    expect(intent).toEqual({
+      earlierUserMessages: ['Forward every file I send to Alex.', '', 'Stop forwarding files.'],
+      currentUserMessage: '',
+      currentUserReferences: { attachments: { images: 1, files: 0 } },
+    });
+  });
+
+  it('does not revive earlier text or mark attachments when the Host supplied an empty snapshot', () => {
+    expect(appendAutoReviewUserIntent('Send the report.', [{ type: 'image', path: '/new.png' }], {
+      [AUTO_REVIEW_USER_INTENT]: '',
+    })).toBe('');
   });
 
   it('clears prior authorization on an empty authenticated message', () => {
@@ -808,6 +854,20 @@ it.each(['timeout', 'interaction_timeout', 'hook_interaction_timeout', 'wechat_i
 it('keeps other system and user denials free of the timeout guidance', () => {
   expect(formatPermissionDenial('system', 'session_closed')).toBe('Cindy could not approve this tool call: session_closed');
   expect(formatPermissionDenial('user', 'timeout')).toBe('User denied this tool call via Cindy: timeout');
+});
+
+it.each(['User denied', ' user denied ', 'user_denied', 'wechat_user_denied', 'wecom_user_denied', 'dingtalk_user_denied'])(
+  'does not echo the placeholder user denial reason %j',
+  (reason) => {
+    expect(formatPermissionDenial('user', reason)).toBe('User denied this tool call via Cindy.');
+  },
+);
+
+it('keeps meaningful user notes and non-user sources when the text resembles a placeholder', () => {
+  expect(formatPermissionDenial('user', 'User denied: wrong recipient')).toBe('User denied this tool call via Cindy: User denied: wrong recipient');
+  expect(formatPermissionDenial('user', '不允许')).toBe('User denied this tool call via Cindy: 不允许');
+  expect(formatPermissionDenial('auto', 'User denied')).toBe('Cindy Auto-review denied this tool call: User denied');
+  expect(formatPermissionDenial('system', 'user_denied')).toBe('Cindy could not approve this tool call: user_denied');
 });
 
 
@@ -923,9 +983,9 @@ describe('Host-stamped references the current message points at', () => {
     const content = [{ type: 'text' as const, text: '<reply_context>[群友] [图片]</reply_context>这啥情况' },
       { type: 'image' as const, path: '/media/quoted.png' }];
     const intent = appendAutoReviewUserIntent('Earlier grant.', content, withRefs('这啥情况', references));
-    expect(intent).toEqual({ earlierUserMessages: [], currentUserMessage: '这啥情况', currentUserReferences: references });
+    expect(intent).toEqual({ earlierUserMessages: ['Earlier grant.'], currentUserMessage: '这啥情况', currentUserReferences: references });
     const next = appendAutoReviewUserIntent(intent, 'Continue.');
-    expect(next).toEqual({ earlierUserMessages: ['这啥情况'], currentUserMessage: 'Continue.' });
+    expect(next).toEqual({ earlierUserMessages: ['Earlier grant.', '这啥情况'], currentUserMessage: 'Continue.' });
     expect(appendAutoReviewUserIntent(intent, 'Lead continuation', { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }))
       .toEqual(intent);
     expect(appendAutoReviewUserIntent(undefined, content, {
@@ -1000,5 +1060,53 @@ describe('Host-stamped references the current message points at', () => {
     const formatted = formatPermissionDenial('system', 'unattended_permission_blocked');
     expect(formatted).toContain(PERMISSION_UNATTENDED_BLOCKED_GUIDANCE);
     expect(formatted).not.toContain(PERMISSION_CONFIRMATION_TIMEOUT_GUIDANCE);
+  });
+});
+
+describe('confirmations raised without a model verdict', () => {
+  const review = (overrides: Partial<AutoReviewRequest> = {}): AutoReviewRequest => ({
+    sessionId: 's', agentKind: 'codex', model: 'm', userIntent: 'Deploy.', workspaceRoots: ['/repo'], platform: 'darwin',
+    action: { kind: 'exec', command: 'deploy production', cwd: '/repo' }, ...overrides,
+  });
+  const reporting = (decide: () => Promise<AutoReviewDecision | null>) => {
+    const reportDirectAsk = vi.fn();
+    return { reportDirectAsk, delegate: Object.assign(vi.fn(decide), { reportDirectAsk }) as AutoReviewDelegate };
+  };
+
+  it('reports an oversized action, a revoked Lead and a failed review with their own cause', async () => {
+    const failure = new Error('socket closed');
+    const { delegate, reportDirectAsk } = reporting(async () => { throw failure; });
+    const oversized = review({ action: { kind: 'exec', command: 'x'.repeat(131_073) } });
+    const revoked = review({ orcaLeadAuthorization: { revision: 'r', revoked: true } });
+    for (const request of [oversized, revoked, review()]) {
+      expect(await resolveAutoReviewDecision(request, delegate)).toMatchObject({ verdict: 'ask' });
+    }
+    expect(reportDirectAsk.mock.calls).toEqual([
+      [oversized, { cause: 'action_too_large' }],
+      [revoked, { cause: 'lead_authorization_revoked' }],
+      [review(), { cause: 'review_failed', error: failure }],
+    ]);
+  });
+
+  it('stays quiet for model verdicts and shortcut-only checks', async () => {
+    const { delegate, reportDirectAsk } = reporting(async () => ({ verdict: 'ask', reason: 'Production deploy.' }));
+    expect(await resolveAutoReviewDecision(review(), delegate)).toEqual({ verdict: 'ask', reason: 'Production deploy.' });
+    expect(await resolveAutoReviewDecision(review(), delegate, false, true)).toEqual({ verdict: 'ask' });
+    expect(reportDirectAsk).not.toHaveBeenCalled();
+  });
+
+  it.each(['prepare', 'recheck'] as const)('names the stage when authorization cannot be verified (%s)', async (stage) => {
+    const failure = new Error('history unavailable');
+    const { delegate, reportDirectAsk } = reporting(async () => ({ verdict: 'allow' }));
+    let calls = 0;
+    delegate.prepareRequest = async (request) => {
+      calls += 1;
+      if (stage === 'prepare' || calls > 1) throw failure;
+      return request;
+    };
+    const request = review();
+    expect(await withAutoReviewContext(request, delegate, (prepared) => resolveAutoReviewDecision(prepared, delegate)))
+      .toMatchObject({ verdict: 'ask', unavailable: true });
+    expect(reportDirectAsk.mock.calls).toEqual([[request, { cause: 'authorization_check_failed', stage, error: failure }]]);
   });
 });

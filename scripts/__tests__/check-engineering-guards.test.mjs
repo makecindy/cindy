@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   evaluateAgainstBaseline,
   scanFileSource,
+  scanModelVocabulary,
   scanRepository,
 } from '../check-engineering-guards.mjs';
 
@@ -350,4 +351,109 @@ test('noUnapprovedNativeMessageBox blocks dialog.showMessageBox outside allowlis
     export function fatal() { return dialog.showMessageBoxSync({ message: 'fatal' }); }`,
   );
   assert.equal(syncCall.filter((h) => h.rule === 'noUnapprovedNativeMessageBox').length, 0);
+});
+
+test('noLocalModelVocabulary blocks hand-written vendor lists and family maps outside the model identity rules', () => {
+  const vendorList = scanModelVocabulary(
+    'apps/desktop/src/main/someFeature.ts',
+    `export const isOpenAi = (id: string) => /^(?:chatgpt|codex|openai|openai-codex)\\//.test(id);`,
+  );
+  assert.equal(vendorList.length, 1);
+  assert.equal(vendorList[0].line, 1);
+
+  const familyMap = scanModelVocabulary(
+    'apps/mobile/src/someFeature.ts',
+    `const families = {
+      moonshotai: 'kimi',
+      'z-ai': 'glm',
+      alibaba: 'qwen',
+      tencent: 'hunyuan',
+    };`,
+  );
+  assert.equal(familyMap.length, 1);
+  assert.equal(familyMap[0].line, 2);
+
+  const ordinaryAlternation = scanModelVocabulary(
+    'apps/desktop/src/renderer/someFeature.ts',
+    `const tiers = /^(?:low|medium|high|xhigh)$/; const isClaude = /^(?:anthropic\\/)?claude-/;`,
+  );
+  assert.equal(ordinaryAlternation.length, 0);
+
+  const allowlisted = scanModelVocabulary(
+    'packages/model-providers/src/providerBranding.ts',
+    `const logos = /^(?:chatgpt|codex|openai|openai-codex)$/;`,
+  );
+  assert.equal(allowlisted.length, 0);
+});
+
+test('noSignedBigintInodeComparison blocks relational comparisons of bigint inodes against 0n', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/inodeCheck.ts',
+    `import fs from 'node:fs';
+    export function badChecks(p: string) {
+      const stat = fs.lstatSync(p, { bigint: true });
+      const ino = stat.ino;
+      const file_inode = stat.ino;
+      return stat.ino > 0n && stat.ino <= 0n && 0n < stat?.ino && ino < 0n && file_inode >= 0n;
+    }`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noSignedBigintInodeComparison').length, 5);
+
+  const good = scanFileSource(
+    'apps/desktop/src/main/inodeCheck.ts',
+    `import fs from 'node:fs';
+    export function goodChecks(p: string) {
+      const stat = fs.lstatSync(p, { bigint: true });
+      return stat.ino !== 0n && stat.ino === 0n && stat.size > 0n && stat.dev >= 0n;
+    }`,
+  );
+  assert.equal(good.filter((h) => h.rule === 'noSignedBigintInodeComparison').length, 0);
+});
+
+test('noAdHocExecutionPolicyGates blocks scattered forceConfirmToolCall, destructiveGuard imports, and SUBJECT_SEAL forgery', () => {
+  const bad = scanFileSource(
+    'apps/desktop/src/main/im/custom/adapter.ts',
+    `import { channelForceConfirmToolCall, checkChannelDestructiveToolCall } from '../shared/channelToolPolicy.js';
+    const forged = { [SUBJECT_SEAL]: true, zone: 'self' };
+    export function makePolicy() {
+      return {
+        forceConfirmToolCall: channelForceConfirmToolCall,
+        check: checkChannelDestructiveToolCall,
+        forged,
+      };
+    }`,
+  );
+  assert.equal(bad.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 4);
+
+  const evasionAttempts = scanFileSource(
+    'apps/desktop/src/main/im/custom/evasion.ts',
+    `export { channelForceConfirmToolCall } from '../shared/channelToolPolicy.js';
+    export { checkDestructiveToolCall } from '../../destructiveGuard.js';
+    import * as toolPolicy from '../shared/channelToolPolicy.js';
+    import * as guard from '../../destructiveGuard.js';
+    export function sneaky() {
+      const fn = toolPolicy.channelForceConfirmMutatingToolCall;
+      const check = guard.checkChannelDestructiveToolCall;
+      return { ['forceConfirmToolCall']: fn, check };
+    }`,
+  );
+  assert.equal(evasionAttempts.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 5);
+
+  const allowlistedBridge = scanFileSource(
+    'apps/desktop/src/main/policy/executionPolicyBridgeCore.ts',
+    `import { channelForceConfirmToolCall } from '../im/shared/channelToolPolicy.js';
+    export function build() {
+      return { forceConfirmToolCall: channelForceConfirmToolCall };
+    }`,
+  );
+  assert.equal(allowlistedBridge.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
+
+  const goodAdapter = scanFileSource(
+    'apps/desktop/src/main/im/custom/adapter.ts',
+    `import { resolveImBotTurnPermissionPolicy } from '../../policy/executionPolicyBridgeCore.js';
+    export function policyFor(id: string) {
+      return resolveImBotTurnPermissionPolicy({ channel: 'generic', isOwner: false, chatKind: 'group', origin: { kind: 'im', channel: 'slack', taskId: id } });
+    }`,
+  );
+  assert.equal(goodAdapter.filter((h) => h.rule === 'noAdHocExecutionPolicyGates').length, 0);
 });

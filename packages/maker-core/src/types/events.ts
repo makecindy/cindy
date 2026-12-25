@@ -1,4 +1,5 @@
 import type { AnnotationRegion } from '@cindy/maker-shared/image-annotation';
+import type { AnnotationMark } from '@cindy/maker-shared/image-annotation-marks';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 
@@ -201,7 +202,9 @@ export interface AskUserQuestionImageAttachment {
   annotated?: boolean;
   annotationSourceUrl?: string;
   annotationStrokes?: Array<{ points: Array<{ x: number; y: number }> }>;
+  annotationMarks?: AnnotationMark[];
   annotationRegions?: AnnotationRegion[];
+  annotationCrop?: AnnotationRegion;
 }
 
 export interface AskUserQuestionItem {
@@ -335,6 +338,7 @@ export interface ForkSdkSessionOptions {
   title?: string;
   workingDir?: string;
   stripEncryptedReasoning?: boolean;
+  shouldRestoreArchivedSource?: () => boolean | Promise<boolean>;
   localStripWriter?: {
     assertCurrent(): void;
     registerRollout(receipt: { check(): void; discard(): void }): void;

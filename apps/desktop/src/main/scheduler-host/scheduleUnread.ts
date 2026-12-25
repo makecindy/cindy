@@ -50,6 +50,35 @@ export function failureKindSql(alias: RunTable) {
     ELSE 'execution' END`;
 }
 
+export function healthyPrecheckSourceSql(alias: RecoveryRunAlias) {
+  const row = sql.raw(alias);
+  return sql`CASE
+    WHEN ${mergedPrFollowEndedRunSql(alias)} THEN 'ended'
+    WHEN ${row}.status IN ('skipped', 'failed') AND CASE WHEN json_valid(${row}.pre_run_hook_result)
+      THEN json_extract(${row}.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END
+      THEN COALESCE(json_extract(${row}.pre_run_hook_result, '$.checkSource'), 'script')
+  END`;
+}
+
+function failedPrecheckSourceSql(alias: RunTable) {
+  const row = sql.raw(alias);
+  return sql`CASE
+    WHEN ${precheckSourceSql(alias)} IS NOT NULL THEN COALESCE(CASE WHEN json_valid(${row}.pre_run_hook_result)
+      THEN json_extract(${row}.pre_run_hook_result, '$.checkSource') END, 'script')
+    WHEN ${row}.status = 'failed' AND ${row}.pre_run_hook_result IS NULL THEN CASE
+      WHEN ${row}.error_msg LIKE 'Stopped by plugin "%'
+        OR (${row}.error_msg LIKE 'Plugin "%'
+          AND ${row}.error_msg LIKE '%" was unavailable or did not answer; handled by this task''s failure setting')
+        THEN 'plugin'
+      WHEN ${row}.error_msg IN ('PR status lookup is unavailable on this host', 'PR_VERIFICATION_FAILED')
+        OR substr(${row}.error_msg, 1, ${'PR_VERIFICATION_FAILED: '.length}) = 'PR_VERIFICATION_FAILED: ' THEN 'pr-status'
+    END
+    WHEN ${row}.status = 'interrupted' AND ${row}.error_msg = 'app restarted'
+      AND (${row}.session_id IS NULL OR trim(${row}.session_id) = '')
+      AND ${row}.pre_run_hook_result IS NULL AND ${row}.cost_attribution = 'unavailable' THEN 'any'
+  END`;
+}
+
 export function failureRecoveredSql(alias: RunTable) {
   const row = sql.raw(alias);
   return sql<boolean>`CASE WHEN ${row}.status IN ('failed', 'interrupted') THEN EXISTS (
@@ -58,19 +87,13 @@ export function failureRecoveredSql(alias: RunTable) {
       AND recovered.fired_at >= ${row}.fired_at
       AND (recovered.fired_at > ${row}.fired_at
         OR (recovered.fired_at = ${row}.fired_at AND recovered.id > ${row}.id))
-      AND (recovered.status = 'success' OR (
-        (
-          (recovered.status IN ('skipped', 'failed')
-            AND CASE WHEN json_valid(recovered.pre_run_hook_result)
-              THEN json_extract(recovered.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END)
-          OR ${mergedPrFollowEndedRunSql('recovered')}
-        )
-        AND (${precheckSourceSql(alias)} IS NOT NULL OR (
-          ${row}.status = 'interrupted' AND ${row}.error_msg = 'app restarted'
-          AND (${row}.session_id IS NULL OR trim(${row}.session_id) = '')
-          AND ${row}.pre_run_hook_result IS NULL AND ${row}.cost_attribution = 'unavailable'
-        ))
-      ))
+      AND (recovered.status = 'success' OR CASE ${healthyPrecheckSourceSql('recovered')}
+        WHEN 'ended' THEN ${failedPrecheckSourceSql(alias)} IS NOT NULL
+        WHEN 'script' THEN ${failedPrecheckSourceSql(alias)} IN ('script', 'any')
+        WHEN 'plugin' THEN ${failedPrecheckSourceSql(alias)} IN ('plugin', 'any')
+        WHEN 'pr-status' THEN ${failedPrecheckSourceSql(alias)} IN ('pr-status', 'any')
+        ELSE 0
+      END)
   ) ELSE 0 END`;
 }
 

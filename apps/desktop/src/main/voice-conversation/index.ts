@@ -1,3 +1,4 @@
+import { onceWebContentsEvent, onWebContentsEvent } from '../webContentsEventHubCore.js';
 import { loadGatewayRealtimeGuide, peekGatewayRealtimeGuide } from '../model-access/index.js';
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
@@ -6,7 +7,7 @@ import { isTopLevelTitleAssistant } from '../localDb/latestMessageText.logic.js'
 import { getDbClient } from '../localDb/client/current.js';
 import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { createHash } from 'node:crypto';
-import { CompanionCallDialogue } from './dialogue.js';
+import { CompanionCallDialogue, CompanionSpeechUnsupportedError } from './dialogue.js';
 import {
   normalizeRealtimeVoiceSelection,
   normalizeRealtimeVoiceTier,
@@ -458,11 +459,11 @@ export function registerVoiceConversationIpc(deps: {
       void remoteClient.end(sender);
       voiceCallCoordinator.windowGone(sender);
     };
-    event.sender.once('destroyed', () => {
+    onceWebContentsEvent(event.sender, 'destroyed', () => {
       observed.delete(sender);
       released();
     });
-    event.sender.on('did-navigate', released);
+    onWebContentsEvent(event.sender, 'did-navigate', released);
   };
   const handle = (
     name: string,
@@ -488,6 +489,8 @@ export function registerVoiceConversationIpc(deps: {
           throwIpcError('VOICE_QUOTA_EXCEEDED', 'Voice conversation quota exhausted.');
         if (error instanceof Error && error.message === 'busy')
           throwIpcError('VOICE_CONVERSATION_BUSY', 'Another voice session is using the microphone.');
+        if (error instanceof CompanionSpeechUnsupportedError)
+          throwIpcError('VOICE_MODEL_UNAVAILABLE', 'This companion does not support speech synthesis calls.');
         if (error instanceof Error && error.message === 'remote_model_unavailable')
           throwIpcError('VOICE_MODEL_UNAVAILABLE', 'Voice conversation model is not configured on the host.');
         if (error instanceof Error && error.message === 'remote_unsupported_host')

@@ -1,23 +1,24 @@
 import * as groupChatContract from '@cindy/maker-shared/botGroupChat';
 import { RichAnswerStream, splitRichAnswer } from '@cindy/maker-shared/rich-answer';
+import * as groupSettingsStore from '../groupBotSettingsStore.js';
 import { createGroupAssistantTasks } from '../groupAssistantTask.js';
 import { createChatExecutionCore, type ChatExecutionCorePorts } from '../chatExecutionCore.js';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import { setTimeout as yieldToIo } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import ts from 'typescript';
+import { createSessionControlInputBuilder } from './sessionControlInputHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
-import { HOST_ONLY_AGENT_PREFIX, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 const avatarUpload = vi.hoisted(() => vi.fn());
 const videoPut = vi.hoisted(() => vi.fn());
 vi.mock('../../ossPublicUpload.js', () => ({ uploadPublicAsset: avatarUpload }));
 const fixture = vi.hoisted(() => ({ upload: vi.fn<(...args: Parameters<ReturnType<typeof import('../chatServerMedia.js').createChatMedia>['upload']>) => Promise<unknown[]>>(async () => []), download: vi.fn(), packaged: true, urls: [] as string[], wsUrls: [] as string[], exists: vi.fn(), config: '', handle: vi.fn(), profiles: [] as unknown[], sockets: [] as import('ws').WebSocket[], token: 'isolated-test-token', refresh: vi.fn(async () => true), requests: [] as Array<{ url: string; token: string; actor?: string }> }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => fixture.token, refresh: fixture.refresh }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
-const replyFiles = vi.hoisted(() => ({ prepare: vi.fn(async (text: string, _sessionId?: string, _assertCurrent?: () => void, _fallbackId?: string | null, _omitOutsideWorkingDir?: boolean, _workingDir?: string | null): Promise<{ text: string; attachments: unknown[]; omittedFiles?: number }> => ({ text, attachments: [] })) }));
+const replyFiles = vi.hoisted(() => ({ prepare: vi.fn(async (text: string, _sessionId?: string, _assertCurrent?: () => void, _fallbackId?: string | null, _omitOutsideWorkingDir?: boolean, _workingDir?: string | null): Promise<{ text: string; inlineLinkedText?: string; attachments: unknown[]; omittedFiles?: number }> => ({ text, attachments: [] })) }));
 vi.mock('../chatServerReplyFiles.js', () => ({ prepareChatReplyFiles: replyFiles.prepare }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: fixture.upload, download: fixture.download }) }));
 const replyImages = vi.hoisted(() => vi.fn<typeof import('../chatServerReplyImages.js').prepareChatReplyImages>(async text => ({ text, attachments: [] })));
@@ -54,7 +55,7 @@ vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({
   forgetRoom: vi.fn(),
 }) }));
 beforeEach(() => { sendJournal.enabled = false; sendJournal.rows.clear(); });
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ read: () => null, save: vi.fn(), forget: vi.fn(), flush: vi.fn(), dispose: vi.fn() }) }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: migration.read, save: migration.save }) }));
 vi.mock('electron', () => ({ net: { fetch: videoPut }, app: { get isPackaged() { return fixture.packaged; }, getPath: () => '/isolated' },
   nativeImage: { createFromBuffer: () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }) }) } }));
@@ -125,7 +126,7 @@ vi.mock('ws', async () => {
     terminate = vi.fn(() => { this.emit('close'); });
   } };
 });
-import { isRetiredGroupWelcomeInput, ChatResponseError, REACTION_REVISION_MESSAGE_LIMIT, splitChatMessageText, withChatServer } from '../chatServer.js';
+import { isRetiredGroupWelcomeInput, ChatResponseError, REACTION_REVISION_MESSAGE_LIMIT, splitChatMessageText, withChatRoomAuthority, withChatServer } from '../chatServer.js';
 import { t } from '../../i18n.desktop.js';
 import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { projectBotGroupExecutionFailures } from '@cindy/maker-shared/botGroupPresentation';
@@ -234,6 +235,9 @@ describe('Chat Server result delivery and refresh', () => {
   let service: BotGroupChatService;
   let deps: BotGroupChatServiceDeps;
   let claimed = false;
+  const startServer = () => withChatServer({
+    listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn(),
+  } as unknown as BotGroupChatService, deps);
   function response(route: string) {
     if (route === '/me') return { body: { actor: { id: selfId } } };
     if (route === '/actors') return { body: [{ id: botId, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
@@ -264,7 +268,7 @@ describe('Chat Server result delivery and refresh', () => {
       dispatch: vi.fn(async (input: Parameters<BotGroupChatServiceDeps['dispatch']>[0]) => { await input.onAccepted?.(); return { ok: true }; }),
       onChanged: vi.fn(),
     } as unknown as BotGroupChatServiceDeps;
-    service = withChatServer({ listGroups: vi.fn(async () => ({ ok: true, groups: [] })), settleLaneTurn: vi.fn(async () => false), dispose: vi.fn() } as unknown as BotGroupChatService, deps);
+    service = startServer();
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); fixture.config = ''; vi.clearAllMocks(); });
 
@@ -417,6 +421,44 @@ describe('Chat Server result delivery and refresh', () => {
     for (const other of ['executions', 'plans', 'execution-failures'].filter(name => name !== resource)) {
       expect(fixture.handle.mock.calls.filter(([route]) => route.split('?')[0] === `/conversations/${roomId}/${other}`)).toHaveLength(1);
     }
+  });
+
+  it('reads a complete message page after a rate-limited summary list', async () => {
+    const summaryMessage = { id: execution.source_message_id, seq: '1', content: [{ type: 'text', text: 'Summary message' }],
+      authorId: botId, author: { kind: 'bot' }, createdAt: '2026-10-03T00:00:00Z' };
+    const detailMessage = { id: '50000000-0000-4000-8000-000000000002', seq: '2', content: [{ type: 'text', text: 'Full detail message' }],
+      authorId: botId, author: { kind: 'bot' }, createdAt: '2026-10-03T00:00:01Z' };
+    let planReads = 0;
+    let messageReads = 0;
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [{ ...room(roomId), head: '2' }] };
+      if (route.endsWith(`/conversations/${roomId}/snapshot`)) {
+        return { body: { ...response(route).body, members: [
+          { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' },
+          { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: selfId },
+        ], messages: [summaryMessage] } };
+      }
+      if (route.includes(`/conversations/${roomId}/messages?`)) {
+        messageReads += 1;
+        return { body: [summaryMessage, detailMessage] };
+      }
+      if (route === `/conversations/${roomId}/plans`) {
+        planReads += 1;
+        if (planReads === 1) return { status: 429, headers: { 'retry-after': '30' }, body: { error: { code: 'RATE_LIMITED' } } };
+      }
+      return response(route);
+    });
+
+    const listed = await service.listGroups();
+    expect(listed).toMatchObject({ ok: true, groups: [{ metadataRetryAt: expect.any(Number) }] });
+    const opened = await service.getGroup(roomId);
+    expect(opened).toMatchObject({ ok: true, group: { messages: expect.arrayContaining([
+      expect.objectContaining({ id: summaryMessage.id }),
+      expect.objectContaining({ id: detailMessage.id }),
+    ]) } });
+    expect(opened.ok && opened.group.messages).toHaveLength(2);
+    expect(messageReads).toBe(1);
+    expect(planReads).toBe(1);
   });
 
   it('settles the group alert through stopping a failed plan without needing its Session', async () => {
@@ -689,12 +731,12 @@ describe('Chat Server result delivery and refresh', () => {
     const result = await service.getGroup(roomId);
     if (!result.ok) throw new Error(result.errorCode);
     const owner = name?.trim() || 'Account B';
-    expect(result.group.members.find(m => m.actorId === botId)).toMatchObject({ name: `Companion X (${owner})`, ownerName: owner, ownerActorId: ownerId, isOwned: false });
-    expect(result.group.messages[0]).toMatchObject({ authorName: `Companion X (${owner})`, authorBotId: botId });
+    expect(result.group.members.find(m => m.actorId === botId)).toMatchObject({ name: 'Companion X', ownerName: owner, ownerActorId: ownerId, isOwned: false });
+    expect(result.group.messages[0]).toMatchObject({ authorName: 'Companion X', authorBotId: botId });
     if (name !== null) expect(result.group.messages[1]).toMatchObject({ authorName: name, authorBotId: ownerId, authorKind: 'user' });
     expect(bot).toMatchObject({ name: 'Companion X', ownerName: 'Account B', ownerActorId: ownerId });
   });
-  it.each(['Account B', ''])('keeps direct owner labels from account %s', async ownerName => {
+  it.each(['Account B', ''])('keeps direct companion plain while preserving ownerName %s', async ownerName => {
     const bot = { id: botId, kind: 'bot', name: 'Companion X', state: 'joined', role: 'member', ownerActorId: selfId, ownerName };
     const members = [bot, { id: selfId, kind: 'human', name: 'Nickname A', state: 'joined', role: 'member', ownerActorId: selfId }];
     const messages = [{ id: execution.source_message_id, seq: '1', authorId: botId, author: { kind: 'bot', name: 'Companion X' },
@@ -703,9 +745,8 @@ describe('Chat Server result delivery and refresh', () => {
       : route.includes('/messages?') ? { body: messages } : response(route));
     const result = await service.getGroup(roomId, { conversationKind: 'direct' });
     if (!result.ok) throw new Error(result.errorCode);
-    const label = ownerName ? 'Companion X (Account B)' : 'Companion X';
-    expect(result.group).toMatchObject({ name: label, messages: [{ authorName: label }], lastMessage: { authorName: label } });
-    expect(result.group.members.find(m => m.actorId === botId)).toMatchObject({ name: label, ownerName });
+    expect(result.group).toMatchObject({ name: 'Companion X', messages: [{ authorName: 'Companion X' }], lastMessage: { authorName: 'Companion X' } });
+    expect(result.group.members.find(m => m.actorId === botId)).toMatchObject({ name: 'Companion X', ownerName });
     expect(bot.ownerName).toBe(ownerName);
   });
   describe('分工 auto-continue on this computer (bot-group-chat.md §7.4)', () => {
@@ -1003,7 +1044,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(result.reactors.map(r => r.actorId)).toEqual(all);
     const byId = new Map(result.reactors.map(r => [r.actorId, r]));
     expect(byId.get(selfId)).toEqual({ actorId: selfId, name: 'Dash', isSelf: true, formerMember: false });
-    expect(byId.get(botId)).toEqual({ actorId: botId, name: 'Cindy (Chris)', isSelf: false, formerMember: false });
+    expect(byId.get(botId)).toEqual({ actorId: botId, name: 'Cindy', isSelf: false, formerMember: false });
     expect(byId.get(former)).toEqual({ actorId: former, name: 'Ada', isSelf: false, formerMember: true });
     expect(byId.get(unknown)).toEqual({ actorId: unknown, name: null, isSelf: false, formerMember: false });
     expect(fixture.handle.mock.calls.filter(([route]) => String(route).includes('/reactions'))).toHaveLength(12);
@@ -1238,7 +1279,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (!result.ok) throw new Error(result.errorCode);
       expect(result.readers).toEqual({ messageId: target, eligibleCount: 3, readCount: 3, listed: true,
         readers: [{ actorId: peer, name: 'Peer', readAt: Date.parse('2026-10-03T00:00:05Z'), formerMember: false },
-          { actorId: bot, name: 'Cindy (Me)', readAt: null, formerMember: false },
+          { actorId: bot, name: 'Cindy', readAt: null, formerMember: false },
           { actorId: former, name: 'Ada', readAt: null, formerMember: true }] });
       const reads = () => fixture.handle.mock.calls.filter(([route]) => String(route).endsWith('/readers')).length;
       await service.chatServer!.readers({ groupId: roomId, messageId: target });
@@ -1379,6 +1420,38 @@ describe('Chat Server result delivery and refresh', () => {
     })));
   });
 
+  it('posts text, file and picture together and confirms only after the server stored the message', async () => {
+    const commit = vi.fn(), discard = vi.fn();
+    const attachments = [
+      { id: 'report', name: 'report.pdf', category: 'pdf' as const, mimeType: 'application/pdf', size: 9, url: null, path: '/fixture/report.pdf', ext: '.pdf' },
+      { id: 'chart', name: 'chart.png', category: 'image' as const, mimeType: 'image/png', size: 12, url: 'cindy-media://blobs/chart.png', path: '/fixture/chart.png', ext: '.png' },
+    ];
+    const media = attachments.map((attachment, index) => ({ type: 'media' as const,
+      mediaId: `80000000-0000-4000-8000-00000000000${index + 1}`, caption: attachment.name }));
+    deps.prepareAttachments = vi.fn(async () => ({ ok: true as const, attachments, commit, discard }));
+    const input = { groupId: roomId, text: 'both files', clientId: 'mixed-send-1', mentions: { all: false, botIds: [] }, attachments };
+    const posts = () => fixture.handle.mock.calls.filter(([route, method]) => route === `/conversations/${roomId}/messages` && method === 'POST');
+    fixture.upload.mockRejectedValueOnce(new Error('MEDIA_UPLOAD_FAILED'));
+    expect(await service.sendMessage(input)).toMatchObject({ ok: false });
+    expect(posts()).toHaveLength(0);
+    expect(discard).toHaveBeenCalledOnce();
+    expect(commit).not.toHaveBeenCalled();
+    const stored = Promise.withResolvers<void>();
+    fixture.upload.mockResolvedValue(media);
+    fixture.handle.mockImplementation(async (route, method) => {
+      if (route !== `/conversations/${roomId}/messages` || method !== 'POST') return response(route);
+      await stored.promise;
+      return { body: { id: '50000000-0000-4000-8000-000000000009' } };
+    });
+    const sending = service.sendMessage(input);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts().map(([, , body]) => body.content)).toEqual([[{ type: 'text', text: 'both files' }, ...media]]);
+    expect(commit).not.toHaveBeenCalled();
+    stored.resolve();
+    expect(await sending).toEqual({ ok: true, messageId: '50000000-0000-4000-8000-000000000009' });
+    expect(commit).toHaveBeenCalledOnce();
+  });
+
   it.each(['changed', 'deleted'] as const)('replays an uncertain thread attachment POST after its source is %s', async source => {
     const attachment = { id: 'file', name: 'notes.md', category: 'text' as const,
       mimeType: 'text/markdown', size: 12, url: null, path: '/fixture/notes.md', ext: '.md' };
@@ -1507,7 +1580,7 @@ describe('Chat Server result delivery and refresh', () => {
       origin: 'bot', deleted: false, threadRootId: null, createdAt: '2026-10-03T00:00:00Z', content: [
         buildBotGroupQuoteCard({ messageId: '70000000-0000-4000-8000-000000000009', authorName: 'Someone', authorKind: 'user',
           excerpt: 'nested quote', attachmentCount: 0, attachmentName: null, sequence: 3 }),
-        { type: 'text', text: 'Original\n\nwords' }, { type: 'media', mediaId, caption: 'plan.pdf' }], ...overrides });
+        { type: 'text', text: `Original\n\n[words](cindy-attachment://${mediaId})` }, { type: 'media', mediaId, caption: 'plan.pdf' }], ...overrides });
     function quoteResponse(original: unknown, responseMode = 'all', chatMode = 'standard') {
       return (route: string, method: string) => {
         if (route === `/conversations/${roomId}/messages/${quotedId}`) return original ? { body: original } : { status: 404, body: { error: { code: 'MESSAGE_NOT_FOUND' } } };
@@ -1525,10 +1598,11 @@ describe('Chat Server result delivery and refresh', () => {
         quote: { messageId: quotedId } })).toEqual({ ok: true, messageId: 'saved-quote' });
       const body = posts()[0]![2];
       expect(body.content).toEqual([
-        buildBotGroupQuoteCard({ messageId: quotedId, authorName: 'Bot (Dash)', authorKind: 'bot', excerpt: 'Original words',
+        buildBotGroupQuoteCard({ messageId: quotedId, authorName: 'Bot', authorKind: 'bot', excerpt: 'Original words',
           attachmentCount: 1, attachmentName: 'plan.pdf', sequence: 7 }),
         { type: 'text', text: 'Agreed' },
       ]);
+      expect(body.content[0].fallback).toBe('> Bot: Original words 📎 plan.pdf');
       expect(body.mentions).toEqual([botId]);
       expect(body.deferExecution).toBe(false);
       expect(body).not.toHaveProperty('threadRootId');
@@ -1602,6 +1676,13 @@ describe('Chat Server result delivery and refresh', () => {
         : await service.sendMessage({ ...input, quote: { messageId: quotedId } });
       expect(result).toMatchObject({ ok: true });
       expect(posts()[0]![2].mentions).toEqual([botId]);
+    });
+
+    it('does not infer the thread root author when a thread reply comes from a rich answer without an active source', async () => {
+      fixture.handle.mockImplementation(quoteResponse(quoted(), 'mentioned'));
+      expect(await service.chatServer!.reply({ groupId: roomId, rootId: quotedId, text: 'Pick A', clientId: 'thread-rich-answer',
+        mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })).toMatchObject({ ok: true });
+      expect(posts()[0]![2].mentions).toEqual([]);
     });
 
     it.each(['standard', 'topic'])('replies to a specific message in the same %s thread with only final mentions', async mode => {
@@ -1869,6 +1950,85 @@ describe('Chat Server result delivery and refresh', () => {
     const prompt = vi.mocked(deps.dispatch).mock.calls[0][0].message;
     expect(prompt).toContain('link it in your reply as Markdown with a path inside your working directory');
     expect(prompt).toContain('A path outside your working directory is not uploaded');
+  });
+  it.each([
+    ['owner-attachment-only', 'owner-attachment', undefined, true],
+    ['owned-companion-handoff', 'owned-companion', undefined, true],
+    ['guest-companion-handoff', 'guest-companion', true, false],
+    ['guest-text', 'guest-human', true, false],
+  ] as const)('tags cloud-group companion dispatch guest status from authenticated ownership (%s)', async (_label, scenario, expectedGuest, expectsAuthorityCheck) => {
+    const otherId = '30000000-0000-4000-8000-000000000099';
+    const ownedPeerBotId = '20000000-0000-4000-8000-000000000002';
+    const guestPeerBotId = '20000000-0000-4000-8000-000000000099';
+    const requesterId =
+      scenario === 'owner-attachment'
+        ? selfId
+        : scenario === 'owned-companion'
+          ? ownedPeerBotId
+          : scenario === 'guest-companion'
+            ? guestPeerBotId
+            : otherId;
+    const accessMode = scenario === 'owner-attachment' || scenario === 'owned-companion' ? 'owner' : 'chat';
+    const isHuman = scenario === 'owner-attachment' || scenario === 'guest-human';
+    let checkedMembers = false;
+    const sourceMessage = {
+      id: execution.source_message_id,
+      seq: '1',
+      authorId: requesterId,
+      author: { kind: isHuman ? 'human' : 'bot', name: scenario },
+      origin: isHuman ? 'user' : 'bot',
+      deleted: false,
+      threadRootId: null,
+      createdAt: '2026-10-03T00:00:00Z',
+      content: scenario === 'owner-attachment'
+        ? [{ type: 'media', mediaId: '60000000-0000-4000-8000-000000000001', kind: 'file', mimeType: 'text/plain', name: 'spec.txt', size: 12 }]
+        : [{ type: 'text', text: `${scenario} prompt` }],
+    };
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: selfId, accessRevision: 1 },
+      { id: ownedPeerBotId, kind: 'bot', name: 'OwnedPeer', state: 'joined', role: 'member', ownerActorId: selfId, accessRevision: 1 },
+      { id: guestPeerBotId, kind: 'bot', name: 'GuestPeer', state: 'joined', role: 'member', ownerActorId: otherId, accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner', ownerActorId: selfId },
+      { id: otherId, kind: 'human', name: 'Guest', state: 'joined', role: 'member', ownerActorId: otherId },
+    ];
+    fixture.download.mockResolvedValue({
+      id: 'att-1', name: 'spec.txt', category: 'text', mimeType: 'text/plain', size: 12, url: null, path: '/fixture/spec.txt', ext: '.txt',
+    });
+    fixture.handle.mockImplementation(route => {
+      if (route === '/executions/claim') {
+        const next = claimed
+          ? null
+          : {
+              ...execution,
+              access_mode: accessMode,
+              requester_id: requesterId,
+            };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.endsWith('/snapshot')) {
+        return { body: { room: room(roomId), members, messages: [sourceMessage], cursor: '1' } };
+      }
+      if (route === `/conversations/${roomId}/members`) {
+        checkedMembers = true;
+        return { body: members };
+      }
+      if (route === `/conversations/${roomId}/messages/${execution.source_message_id}`) {
+        return { body: sourceMessage };
+      }
+      if (route.includes('/messages?')) {
+        return { body: [sourceMessage] };
+      }
+      if (route === `/conversations/${roomId}/executions/${execution.id}` || route.endsWith('/heartbeat')) {
+        return { body: { execution: { ...execution, access_mode: accessMode, requester_id: requesterId } } };
+      }
+      return response(route);
+    });
+    await start();
+    const dispatched = vi.mocked(deps.dispatch).mock.calls[0][0];
+    expect(checkedMembers).toBe(expectsAuthorityCheck);
+    expect(dispatched.autoReviewUserText).toBe('');
+    expect(dispatched.channelGuestInput).toBe(expectedGuest);
   });
   it('records the execution trace through the production Chat Server entry', async () => {
     const trace: string[] = [];
@@ -2538,9 +2698,103 @@ describe('Chat Server result delivery and refresh', () => {
     expect(data.currentRequest.replyToMention).toBe(supported ? `@${requesterName} (Owner)` : undefined);
     const shown = await service.getGroup(roomId);
     if (!shown.ok) throw new Error(shown.errorCode);
-    expect(shown.group.members.filter(m => m.isOwned && m.actorKind === 'bot').map(m => m.name)).toEqual(['Bot', 'Luna', 'Cindy']);
+    expect(shown.group.members.filter(m => m.isOwned && m.actorKind === 'bot').map(m => m.name))
+      .toEqual(['Bot', namesake ? 'Luna (Owner)' : 'Luna', 'Cindy (Owner)']);
     await service.settleLaneTurn({ ...terminal, resultText: `${data.currentRequest.replyToMention ?? ''} review done. @Bot is done. @Cindy, anything to add?` });
     if (supported) expect(deliveries()[0][2].mentions).toEqual([requesterId, groupCindy]);
+    else expect(deliveries()[0][2]).not.toHaveProperty('mentions');
+  });
+
+  it('excludes disabled group assistant from agent prompt participant and reply names', async () => {
+    const ownerCindy = '20000000-0000-4000-8000-000000000004';
+    const groupCindy = '20000000-0000-4000-8000-000000000003';
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', displayName: 'Bot', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'member', guestAccess: 'chat', accessRevision: 1, avatar: null },
+      { id: ownerCindy, kind: 'bot', name: 'Cindy', displayName: 'Cindy', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'member', guestAccess: 'chat', accessRevision: 1, avatar: null },
+      { id: groupCindy, kind: 'bot', assistant: true, name: 'Cindy', displayName: 'Cindy', nickname: null, state: 'joined', ownerActorId: groupCindy, ownerName: '', role: 'member', guestAccess: 'chat', accessRevision: 1, avatar: null },
+    ];
+    const source = { id: execution.source_message_id, seq: '1', authorId: ownerCindy, author: { kind: 'bot', name: 'Cindy' },
+      origin: 'bot', content: [{ type: 'text', text: 'Please review' }], deleted: false, threadRootId: null };
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith(`/messages/${source.id}`)) return { body: source };
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { groupTeammateMentions: 1 } } };
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), assistant: false }, members, messages: [], cursor: '1' } };
+      return response(route);
+    });
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', description: 'Writes the code', avatar: null, status: 'active' }];
+    await vi.advanceTimersByTimeAsync(2000);
+    const prompt = vi.mocked(deps.dispatch).mock.calls[0][0].message;
+    const data = [...prompt.matchAll(/<untrusted-data>\n(.*?)\n<\/untrusted-data>/g)].map(match => JSON.parse(match[1])).find(block => block.participants);
+    expect(data.participants.rows).toContainEqual(['Cindy', 'bot', 'Owner']);
+    expect(data.participants.rows).not.toContainEqual(['Cindy (Owner)', 'bot', 'Owner']);
+    expect(data.currentRequest.replyToMention).toBe('@Cindy');
+    const shown = await service.getGroup(roomId);
+    if (!shown.ok) throw new Error(shown.errorCode);
+    expect(shown.group.members.find(m => m.actorId === ownerCindy)?.name).toBe('Cindy');
+  });
+
+  it.each([
+    { scenario: 'unique short name', label: 'Luna', resolves: true },
+    { scenario: 'duplicate short name', label: 'Luna', duplicate: true },
+    { scenario: 'duplicate short name across mixed display names', label: 'Luna', duplicate: true, duplicateDisplayName: 'Luna' },
+    { scenario: 'explicit display name beside a member with no display name', label: 'Moon', displayName: 'Moon', duplicate: true, resolves: true },
+    { scenario: 'no matching member', label: 'Unknown' },
+    { scenario: 'human full name takes priority', label: 'Luna', humanNamesake: 'joined' },
+    { scenario: 'human full name beats display name', label: 'Luna', humanNamesake: 'joined', displayName: 'Luna' },
+    { scenario: 'human full name beats nickname', label: 'Luna', humanNamesake: 'joined', nickname: 'Luna' },
+    { scenario: 'human org name beats fallback short name', orgNamesake: true, label: 'Ann · Studio' },
+    { scenario: 'human org name beats explicit short name', orgNamesake: true, label: 'Ann · Studio', displayName: 'Ann · Studio' },
+    { scenario: 'qualified bot with fallback short name', orgNamesake: true, label: 'Ann · Studio (Chris)', resolves: true },
+    { scenario: 'qualified bot with explicit short name', orgNamesake: true, label: 'Ann · Studio (Chris)', displayName: 'Ann · Studio', resolves: true },
+    { scenario: 'human bare name still beats explicit short name', orgNamesake: true, label: 'Ann', displayName: 'Ann' },
+    { scenario: 'speaker cannot wake itself', label: 'Bot' },
+    { scenario: 'bot full name with a human namesake', label: 'Luna (Alice)', humanNamesake: 'joined', resolves: true },
+    { scenario: 'departed human does not shadow the short name', label: 'Luna', humanNamesake: 'left', resolves: true },
+    { scenario: 'full name with duplicate short names', label: 'Luna (Alice)', duplicate: true, resolves: true },
+    { scenario: 'same owner', label: 'Luna', sameOwner: true, resolves: true },
+    { scenario: 'own companion legacy full name beats another member nickname', label: 'Luna (Owner)', sameOwner: true, legacyNickname: true, resolves: true },
+    { scenario: 'departed namesake', label: 'Luna', duplicate: true, departed: true, resolves: true },
+    { scenario: 'departed target', label: 'Luna (Alice)', left: true },
+    { scenario: 'capability disabled', label: 'Luna', disabled: true },
+  ])('settles an ordinary group reply with snapshot names: $scenario', async ({
+    label, resolves, duplicate, sameOwner, departed, left, disabled, humanNamesake, displayName, nickname, duplicateDisplayName, legacyNickname, orgNamesake,
+  }) => {
+    const ownerId = '30000000-0000-4000-8000-000000000002';
+    const peerId = '20000000-0000-4000-8000-000000000002';
+    const owner = { id: selfId, kind: 'human', name: 'Owner', state: 'joined', role: 'owner' };
+    const speaker = { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member',
+      ownerActorId: selfId, nickname: null, guestAccess: 'chat', accessRevision: 1 };
+    const ownerName = orgNamesake ? 'Chris' : 'Alice';
+    const members = [
+      owner,
+      { ...owner, id: ownerId, name: ownerName, role: 'member' },
+      speaker,
+      { ...speaker, id: peerId, name: orgNamesake ? 'Ann · Studio' : 'Luna', displayName, nickname, ownerActorId: sameOwner ? selfId : ownerId, state: left ? 'left' : 'joined' },
+      ...(orgNamesake ? [{ ...owner, id: '30000000-0000-4000-8000-000000000005', name: 'Ann', orgName: 'Studio', showOrgName: true, role: 'member' }] : []),
+      ...(humanNamesake ? [{ ...owner, id: '30000000-0000-4000-8000-000000000003', name: 'Luna', role: 'member', state: humanNamesake }] : []),
+      ...(legacyNickname ? [{ ...owner, id: '30000000-0000-4000-8000-000000000004', name: 'Reviewer', nickname: 'Luna (Owner)', role: 'member' }] : []),
+      ...(duplicate ? [{ ...speaker, id: '20000000-0000-4000-8000-000000000003', name: 'Luna', displayName: duplicateDisplayName,
+        state: departed ? 'left' : 'joined' }] : []),
+    ];
+    const source = { id: execution.source_message_id, seq: '1', authorId: ownerId, author: { kind: 'human', name: ownerName },
+      origin: 'user', content: [{ type: 'text', text: 'Please review' }], deleted: false, threadRootId: null,
+      createdAt: '2026-10-03T00:00:00Z' };
+    fixture.handle.mockImplementation(route => {
+      if (route === '/me') return { body: { actor: { id: selfId },
+        capabilities: { independentReplies: 1, groupSingleSpeaker: 1, ...(disabled ? {} : { groupTeammateMentions: 1 }) } } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [source], cursor: '1' } };
+      if (route.endsWith(`/messages/${source.id}`)) return { body: source };
+      if (route === '/executions/claim') {
+        const next = claimed ? null : { ...execution, requester_id: ownerId };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      return response(route);
+    });
+    await start();
+    expect(await service.settleLaneTurn({ ...terminal, resultText: `@${label} please take over.` })).toBe(true);
+    expect(deliveries()).toHaveLength(1);
+    if (resolves) expect(deliveries()[0][2].mentions).toEqual([peerId]);
     else expect(deliveries()[0][2]).not.toHaveProperty('mentions');
   });
 
@@ -2674,7 +2928,7 @@ describe('Chat Server result delivery and refresh', () => {
     expect(box.message?.content).toEqual([
       { type: 'text', text: 'Started working on login' },
       expect.objectContaining({ namespace: 'cindy.task', schemaRevision: 2,
-        data: { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Owner', botName: 'Bot (Owner)' } }),
+        data: { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'running', requesterName: 'Owner', botName: 'Bot' } }),
       expect.objectContaining({ namespace: 'cindy.work-record' }),
     ]);
     await vi.advanceTimersByTimeAsync(15_000);
@@ -2941,6 +3195,8 @@ describe('Chat Server result delivery and refresh', () => {
     expect(blocks.filter(b => b.namespace === 'cindy.task').map(b => (b.data as { taskId: string }).taskId)).toEqual(['task-a', 'task-b']);
     const processBlock = blocks.find(b => b.namespace === 'cindy.work-record') as { data?: { startedTasks?: Array<{ taskId: string }> } } | undefined;
     expect(processBlock?.data?.startedTasks?.map(t => t.taskId)).toEqual(['task-silent', 'already-carded']);
+    expect(Object.values(taskCardStore.value)).toContainEqual(expect.objectContaining({
+      taskId: 'task-b', openerTaskId: 'lane', allowsTaskReturn: false, returnAuthorized: true }));
   });
 
   it('lets a silent local task return to its Desktop opener without tracking a public card', async () => {
@@ -3137,9 +3393,10 @@ describe('Chat Server result delivery and refresh', () => {
       return;
     }
     const reference = threadImage ? t('bots.groupChat.assistant.replyingTo').replace('{{name}}', 'Speaker').replace('{{text}}', 'screen.png') + '\n' : '';
-    const message = `${words}\n\n${t('bots.groupChat.task.othersSaid')}\n${reference}Ann：Mind the changelog too`;
-    expect(input).toMatchObject({ targetSessionId: 'task-1', message, persistedContent: message,
-      origin: { kind: 'session', senderSessionId: '', senderBotId: 'local-bot',
+    const message = `${words}\n\n${t('bots.groupChat.task.othersSaid')}\n${reference}Ann：Mind the\nchangelog too`;
+    const persistedContent = `${words}\n\n${t('bots.groupChat.task.othersSaid')}\n${reference}Ann：Mind the changelog too`;
+    expect(input).toMatchObject({ targetSessionId: 'task-1', message, persistedContent,
+      origin: { kind: 'session', senderSessionId: '', senderBotId: 'local-bot', displayText: persistedContent,
         groupThread: { groupId: roomId, groupName: 'Room', speakerId, speakerName: 'Owner' } } });
     expect(input.attachments).toEqual([photo]);
     if (!onlyImage) expect(verifiedOwnerRequestText(input.autoReviewUserText)).toBe(words);
@@ -3153,6 +3410,83 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(15_000);
     expect(fixture.handle.mock.calls.filter(([route, method]) => method === 'POST' && route === `/conversations/${roomId}/messages`)
       .map(([, , body]) => [body.threadRootId ?? null, body.content.at(-1).text])).toEqual([[rootId, 'Owner turn']]);
+  });
+
+  it('delivers a recent task-thread attachment even when its text is omitted, without repeating it or downloading excluded files', async () => {
+    const rootId = '70000000-0000-4000-8000-000000000001';
+    const peerId = '30000000-0000-4000-8000-000000000002';
+    const file = (n: number) => ({ type: 'media', mediaId: `80000000-0000-4000-8000-${String(n).padStart(12, '0')}`, caption: `lesson-${n}.docx` });
+    const downloaded = (n: number) => ({ id: file(n).mediaId, name: file(n).caption, category: 'file',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', size: 12,
+      path: path.join(os.tmpdir(), file(n).caption), url: null });
+    fixture.download.mockReset().mockImplementation(async (_room: string, mediaId: string) => downloaded(Number(mediaId.slice(-12))));
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', displayName: 'Bot', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'member', guestAccess: 'tools', accessRevision: 1, avatar: null },
+      { id: selfId, kind: 'human', name: 'Me', displayName: 'Me', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Me', role: 'owner', guestAccess: 'none', accessRevision: 1, avatar: null },
+      { id: peerId, kind: 'human', name: 'Ann', displayName: 'Ann', nickname: null, state: 'joined', ownerActorId: peerId, ownerName: 'Ann', role: 'member', guestAccess: 'none', accessRevision: 1, avatar: null },
+    ];
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Fix login', state: 'idle' as const }));
+    taskCardStore.value = { [rootId]: { roomId, botId, threadRootId: null, taskId: 'task-1', openerTaskId: 'opener', deviceId: null,
+      title: 'Fix login', requesterName: 'Me', botName: 'Bot', state: 'running', revision: 1, createdAt: Date.now(), requesterId: selfId } };
+    const msg = (n: number, authorId: string, content: unknown[], extra: Record<string, unknown> = {}) => {
+      const actor = members.find(m => m.id === authorId)!;
+      return { id: `50000000-0000-4000-8000-${String(n).padStart(12, '0')}`, seq: String(n), authorId,
+        author: { kind: actor.kind, name: actor.name }, origin: 'user', deleted: false, threadRootId: rootId,
+        content, createdAt: '2026-10-03T00:00:00Z', ...extra };
+    };
+    const long = (n: number) => {
+      const marker = `LONG_${n}_END`;
+      return '长'.repeat(4000 - marker.length) + marker;
+    };
+    const earlyNote = 'EARLY_ATTACHMENT_NOTE';
+    const history = [
+      msg(1, peerId, [file(1)]),
+      ...Array.from({ length: 10 }, (_, i) => msg(i + 2, peerId, [{ type: 'text', text: `filler ${i + 2}` }])),
+      msg(12, peerId, [file(2), { type: 'text', text: earlyNote }]),
+      ...Array.from({ length: 9 }, (_, i) => msg(i + 13, peerId, [{ type: 'text', text: long(i + 1) }])),
+      msg(22, peerId, [file(3)], { deleted: true }),
+      msg(100, selfId, [{ type: 'text', text: 'Please read the file' }]),
+    ];
+    const requests = [
+      { ...execution, id: '40000000-0000-4000-8000-000000000101', source_message_id: msg(100, selfId, []).id, requester_id: selfId, access_mode: 'owner' as const, context_seq: '100' },
+      { ...execution, id: '40000000-0000-4000-8000-000000000102', source_message_id: msg(200, selfId, []).id, requester_id: selfId, access_mode: 'owner' as const, context_seq: '200' },
+    ];
+    const queue = [requests[0]];
+    fixture.handle.mockImplementation((route: string, method: string) => {
+      if (route === '/executions/claim') return { body: { execution: queue.shift() ?? null } };
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: members };
+      const single = /\/messages\/([0-9a-f-]{36})$/.exec(route);
+      if (single && method === 'GET') return { body: history.find(m => m.id === single[1]) ?? {} };
+      if (route.includes('/messages?threadRootId=')) {
+        const params = new URLSearchParams(route.split('?')[1]);
+        return { body: history.filter(m => m.threadRootId === params.get('threadRootId') && BigInt(m.seq) < BigInt(params.get('before')!)) };
+      }
+      if (route.startsWith(`/conversations/${roomId}/messages?limit=`) && route.includes('before=')) {
+        const before = BigInt(new URLSearchParams(route.split('?')[1]).get('before')!);
+        return { body: history.filter(m => BigInt(m.seq) < before && !m.threadRootId) };
+      }
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') return { body: { id: '70000000-0000-4000-8000-0000000000c1', revision: 1 } };
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(deps.dispatch).toHaveBeenCalledTimes(1);
+    const first = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    expect(first.targetSessionId).toBe('task-1');
+    expect(first.attachments).toEqual([downloaded(2)]);
+    expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
+    expect(first.message).toContain(long(9));
+    expect(first.message).not.toContain('LONG_1_END');
+    expect(first.message).not.toContain(earlyNote);
+    expect(await service.settleLaneTurn({ ...terminal, sessionId: 'task-1', activeInputClientId: first.clientId, resultText: 'Done' })).toBe(true);
+    history.push(msg(200, selfId, [{ type: 'text', text: 'Continue' }]));
+    queue.push(requests[1]!);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(deps.dispatch).toHaveBeenCalledTimes(2);
+    const second = vi.mocked(deps.dispatch).mock.calls[1]![0];
+    expect(second.attachments).toBeUndefined();
+    expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
   });
 
   describe('the group Cindy', () => {
@@ -3353,6 +3687,41 @@ describe('Chat Server result delivery and refresh', () => {
         await vi.advanceTimersByTimeAsync(12_000);
         expect(dispatched().at(-1)!.attachments).toEqual([downloaded(1), downloaded(2)]);
       });
+
+      it.each(['main', 'thread'] as const)('delivers a recent-window attachment even when its text is omitted, without repeating it or downloading excluded files (%s)', async scope => {
+        const root = message(1, peerId, 'Topic root');
+        const inThread = scope === 'thread' ? { threadRootId: root.id } : {};
+        if (scope === 'thread') history.push(root);
+        const push = (n: number, text: string, extra: Record<string, unknown> = {}) =>
+          history.push(message(n, peerId, text, { ...inThread, ...extra }));
+        const long = (n: number) => {
+          const marker = `LONG_${n}_END`;
+          return '长'.repeat(4000 - marker.length) + marker;
+        };
+        const earlyNote = 'EARLY_ATTACHMENT_NOTE';
+        push(1, '', { content: [file(1)] });
+        for (let n = 2; n <= 11; n++) push(n, `filler ${n}`);
+        push(12, '', { content: [file(2), { type: 'text', text: earlyNote }] });
+        for (let n = 13; n <= 21; n++) push(n, long(n - 12));
+        push(22, '', { deleted: true, content: [file(3)] });
+        const source = message(100, selfId, '@Cindy read the file', inThread);
+        history.push(source);
+        queue.push(request(100));
+        await vi.advanceTimersByTimeAsync(12_000);
+        const first = dispatched()[0]!;
+        expect(first.attachments).toEqual([downloaded(2)]);
+        expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
+        expect(first.message).toContain(t('bots.groupChat.assistant.earlierOmitted'));
+        expect(first.message).toContain(long(9));
+        expect(first.message).not.toContain('LONG_1_END');
+        expect(first.message).not.toContain(earlyNote);
+        await service.settleLaneTurn({ ...terminal, sessionId: first.targetSessionId, activeInputClientId: first.clientId, resultText: 'Done' });
+        history.push(message(200, selfId, 'Continue', inThread));
+        queue.push(request(200));
+        await vi.advanceTimersByTimeAsync(12_000);
+        expect(dispatched()[1]!.attachments).toBeUndefined();
+        expect(fixture.download.mock.calls).toEqual([[roomId, file(2).mediaId]]);
+      });
     });
     it('backs off a refused lane lookup and recovers without replaying the active turn', async () => {
       const source = message(5, selfId, 'hello');
@@ -3449,6 +3818,10 @@ describe('Chat Server result delivery and refresh', () => {
     });
 
     it('delivers your request into the group task and answers with that turn', async () => {
+      const deliveredAssistantSessions: string[] = [];
+      deps.onGroupAssistantReplyDelivered = vi.fn((sessionId: string) => {
+        deliveredAssistantSessions.push(sessionId);
+      });
       history.push(message(2, peerId, 'The build is red\nagain'));
       await ask(5, '@Cindy please fix it');
       expect(fixture.requests.some(r => r.url.endsWith('/v1/executions/claim') && r.actor === cindyId)).toBe(true);
@@ -3456,33 +3829,144 @@ describe('Chat Server result delivery and refresh', () => {
       expect(deps.ensureGroupAssistantSession).toHaveBeenCalledExactlyOnceWith({ title: 'Group chat·Cindy · please fix it', projectDir: null });
       const [input] = dispatched();
       expect(input).toMatchObject({ groupAssistantTask: true, targetSessionId: 'group-task-1', resumeWithStoredPermissionMode: true,
-        message: `@Cindy please fix it\n\n${t('bots.groupChat.assistant.groupRecent')}\nAnn：The build is red again`,
+        message: `@Cindy please fix it\n\n${t('bots.groupChat.assistant.groupRecent')}\nAnn：The build is red\nagain`,
+        persistedContent: `@Cindy please fix it\n\n${t('bots.groupChat.assistant.groupRecent')}\nAnn：The build is red again`,
         origin: { kind: 'session', senderSessionId: '', groupRequest: { groupId: roomId, groupName: 'Room', speakerId: selfId, speakerName: 'Chris' } } });
-      expect(input!.persistedContent).toBe(input!.message);
       expect(input!.clientId.startsWith('bot-group:')).toBe(false);
       expect(verifiedOwnerRequestText(input!.autoReviewUserText)).toBe('@Cindy please fix it');
       expect(buildMessageSourceNote(messageSourceSenderFromMeta({ origin: input!.origin })))
         .toContain(`由「Chris」(member_id: ${selfId})在群聊「Room」(group_id: ${roomId})里交给群里的 Cindy，发言人就是本机用户`);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: 'typed-here', resultText: 'Mine' })).toBe(false);
+      expect(deliveredAssistantSessions).toEqual([]);
       expect(await service.settleLaneTurn({ ...terminal, sessionId: 'group-task-1', activeInputClientId: input!.clientId, resultText: 'Fixed in #12' })).toBe(true);
       expect(deliveries()).toHaveLength(1);
       expect(deliveries()[0][2].content[0]).toEqual({ type: 'text', text: 'Fixed in #12' });
+      expect(deliveredAssistantSessions).toEqual(['group-task-1']);
       expect(fixture.requests.filter(r => r.url.includes('/executions/') && r.url.endsWith(request(5).id)).every(r => r.actor === cindyId)).toBe(true);
       expect(deps.abortLane).not.toHaveBeenCalled();
     });
 
-    it.each(['main', 'topic'])('reports only the public model failure when starting a new %s group assistant task', async scope => {
-      deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: false as const, errorCode: 'MODEL_UNAVAILABLE', message: 'private route details' }));
+    it('preserves full multi-line thread content for the model while keeping persisted preview compact', async () => {
+      const root = message(1, peerId, 'Crash report thread');
+      const reportTail = '### 4. Third-party DLLs\n- None\n[38] Cindy.exe+0x2D3D194';
+      const longReport = `### 1. Runtime\n${'frame-details '.repeat(120)}\n\n### 3. Stack\n\`\`\`text\n[00] Cindy.exe+0x1BF2B0F\n\`\`\`\n\n${reportTail}`;
+      history.push(
+        root,
+        message(2, selfId, '@Cindy look into it', { threadRootId: root.id }),
+        message(3, peerId, longReport, { threadRootId: root.id }),
+        message(4, selfId, '@Cindy check this report', { threadRootId: root.id }),
+      );
+      queue.push(request(2));
+      await vi.advanceTimersByTimeAsync(12_000);
+      await service.settleLaneTurn({ ...terminal, sessionId: dispatched()[0]!.targetSessionId, activeInputClientId: dispatched()[0]!.clientId, resultText: 'Need dump' });
+      queue.push(request(4));
+      await vi.advanceTimersByTimeAsync(12_000);
+      const followUp = dispatched()[1]!;
+      expect(followUp.message).toContain(longReport);
+      expect(followUp.message).toContain(reportTail);
+      expect(followUp.persistedContent).not.toContain(reportTail);
+      expect(followUp.persistedContent).toContain('…');
+      expect(followUp.origin).toMatchObject({ displayText: followUp.persistedContent });
+    });
+
+    it('attaches a read_group_messages hint with message_ids when a single background message exceeds the per-message limit', async () => {
+      const huge = message(2, peerId, `HEAD\n${'x'.repeat(17_000)}\nTAIL`);
+      history.push(huge);
+      await ask(5, '@Cindy summarize the log');
+      const [input] = dispatched();
+      expect(input!.message).toContain('HEAD\n');
+      expect(input!.message).not.toContain('\nTAIL');
+      expect(input!.message).toContain(`read_group_messages with message_ids: [${JSON.stringify(huge.id)}]`);
+    });
+
+    it.each(['main', 'thread'] as const)('passes full quoted text for an earlier long message in %s without duplicating messages already in full background', async scope => {
+      const root = message(1, peerId, 'Topic root');
+      const threadExtra = scope === 'thread' ? { threadRootId: root.id } : {};
+      const tailMarker = 'FINAL_STACK_FRAME_0x2D3D29A';
+      const longEarlier = `Earlier report\n${'detail-line\n'.repeat(40)}${tailMarker}`;
+      const earlier = message(2, peerId, longEarlier, threadExtra);
+      const quote = buildBotGroupQuoteCard({
+        messageId: earlier.id,
+        authorName: 'Ann',
+        authorKind: 'user',
+        excerpt: longEarlier.replace(/\s+/g, ' ').slice(0, 280),
+        sequence: 2,
+        attachmentCount: 0,
+        attachmentName: null,
+      });
+      history.push(
+        ...(scope === 'thread' ? [root] : []),
+        earlier,
+        message(3, selfId, '@Cindy first turn', threadExtra),
+        message(4, selfId, '', { ...threadExtra, content: [quote, { type: 'text', text: '@Cindy check the quoted report' }] }),
+      );
+      queue.push(request(3));
+      await vi.advanceTimersByTimeAsync(12_000);
+      const firstInput = dispatched()[0]!;
+      expect(firstInput.message).toContain(tailMarker);
+      await service.settleLaneTurn({ ...terminal, sessionId: firstInput.targetSessionId, activeInputClientId: firstInput.clientId, resultText: 'First done' });
+
+      queue.push(request(4));
+      await vi.advanceTimersByTimeAsync(12_000);
+      const secondInput = dispatched()[1]!;
+      expect(secondInput.message).toContain(longEarlier);
+      expect(secondInput.message).toContain(tailMarker);
+      expect(secondInput.persistedContent).not.toContain(tailMarker);
+      expect(secondInput.message.split(tailMarker)).toHaveLength(2);
+    });
+
+    it.each([
+      ['main', 'LANE_UNAVAILABLE', 'RUNTIME_ERROR', true],
+      ['topic', 'LANE_UNAVAILABLE', 'RUNTIME_ERROR', true],
+      ['main', 'MODEL_UNAVAILABLE', 'MODEL_UNAVAILABLE', false],
+      ['topic', 'MODEL_UNAVAILABLE', 'MODEL_UNAVAILABLE', false],
+    ] as const)('keeps safe task start diagnostics local for the %s group assistant (%s → %s)', async (scope, errorCode, code, unsupportedEffort) => {
+      const endpoint = 'https://fb0420-private.example.invalid/v1';
+      const privatePath = '/Volumes/fb0420-private/project';
+      const token = 'fb0420-synthetic-test-token';
+      const reason = unsupportedEffort ? 'effort "low" not supported by model "synthetic-pi". valid: none' : 'Private model startup details';
+      const summary = unsupportedEffort ? 'The selected reasoning effort is not supported by this model.' : code;
+      deps.ensureGroupAssistantSession = vi.fn(async () => ({ ok: false as const, errorCode,
+        message: `${reason} via ${endpoint} in ${privatePath} Authorization: Bearer ${token}` }));
       const root = message(1, peerId, 'Topic');
-      history.push(root, message(5, selfId, '@Cindy hello', { threadRootId: scope === 'topic' ? root.id : null }));
-      queue.push(request(5));
+      const source = message(5, selfId, '@Cindy hello', { threadRootId: scope === 'topic' ? root.id : null });
+      const claimed = request(5);
+      history.push(root, source);
+      queue.push(claimed);
+      const handle = fixture.handle.getMockImplementation()!;
+      let failed = false;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (body?.action === 'fail') failed = true;
+        if (route.includes('/execution-failures?')) {
+          return { body: failed ? [{ ...claimed, status: 'failed', failure_code: code }] : [] };
+        }
+        if (scope === 'topic' && route.includes(`/messages?threadRootId=${root.id}`) && !route.includes('before=')) {
+          return { body: [source] };
+        }
+        return handle(route, method, body);
+      });
       await vi.advanceTimersByTimeAsync(12_000);
       expect(deps.ensureGroupAssistantSession).toHaveBeenCalledOnce();
       expect(deps.dispatch).not.toHaveBeenCalled();
       const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
       expect(failures).toHaveLength(1);
-      expect(failures[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:MODEL_UNAVAILABLE' });
-      expect(JSON.stringify(failures[0][2])).not.toContain('private route details');
+      expect(failures[0]![2]).toMatchObject({ detail: `cindy-runtime-error:${code}` });
+      expect(deliveries()).toHaveLength(0);
+      const authority = { assertReadable: () => {}, assertWritable: () => {} };
+      const group = scope === 'main' ? await withChatRoomAuthority(authority, roomId,
+        () => service.getGroup(roomId, { sourceMessageIds: [source.id] })) : null;
+      const thread = scope === 'topic' ? await withChatRoomAuthority(authority, roomId,
+        () => service.chatServer!.thread({ groupId: roomId, rootId: root.id })) : null;
+      const localFailures = group?.ok ? group.group.executionFailures : thread?.ok ? thread.executionFailures : undefined;
+      const outbound = JSON.stringify(fixture.handle.mock.calls);
+      for (const detail of ['synthetic-pi', 'Private model startup details', endpoint, privatePath, token, 'localDiagnostic',
+        ...(unsupportedEffort ? [summary] : [])]) {
+        expect(outbound).not.toContain(detail);
+      }
+      expect(localFailures).toEqual([expect.objectContaining({ executionId: claimed.id, code,
+        localDiagnostic: expect.objectContaining({ stage: 'dispatch', summary }),
+      })]);
+      if (!unsupportedEffort) expect(localFailures?.[0]?.localDiagnostic?.errorCode).toBeUndefined();
     });
 
     it('names the substitute model even when the task settles before dispatch returns', async () => {
@@ -4466,10 +4950,15 @@ describe('Chat Server result delivery and refresh', () => {
     }
   });
 
-  it('delivers a PDF reply and retries a lost completion ACK without another upload', async () => {
-    const file = { id: 'pdf', name: 'report.pdf', category: 'file', mimeType: 'application/pdf', size: 0, path: null, url: null };
-    replyFiles.prepare.mockResolvedValue({ text: 'Report', attachments: [file] });
-    fixture.upload.mockResolvedValueOnce([{ type: 'media', mediaId: 'pdf', caption: 'report.pdf' }]);
+  it('preserves an inline PDF link when retrying a lost completion ACK without another upload', async () => {
+    const refKey = '60000000-0000-4000-8000-000000000010';
+    const file = { id: 'pdf', name: 'report.pdf', category: 'file', mimeType: 'application/pdf', size: 0, path: null, url: null, inlineRefKeys: [refKey] };
+    const block = { type: 'media' as const, mediaId: 'uploaded-pdf', caption: 'report.pdf' };
+    replyFiles.prepare.mockResolvedValue({ text: 'Report', inlineLinkedText: `[Report](cindy-reply-ref://${refKey})`, attachments: [file] });
+    fixture.upload.mockImplementationOnce(async (_room, _source, [attachment], _actor, _assertCurrent, _onFileOmitted, onUploaded) => {
+      onUploaded?.(attachment!, block);
+      return [block];
+    });
     let attempts = 0;
     fixture.handle.mockImplementation((route, _method, body) => {
       if (body?.action === 'complete' && ++attempts === 1) throw new Error('ECONNRESET');
@@ -4478,7 +4967,7 @@ describe('Chat Server result delivery and refresh', () => {
     await startFileReply();
     const uploads = fixture.upload.mock.calls.length;
     await service.settleLaneTurn({ ...terminal, resultText: '[Report](./report.pdf)' });
-    expect(deliveries()[0][2].content).toEqual([{ type: 'text', text: 'Report' }, { type: 'media', mediaId: 'pdf', caption: 'report.pdf' }, processRecord]);
+    expect(deliveries()[0][2].content).toEqual([{ type: 'text', text: '[Report](cindy-attachment://uploaded-pdf)' }, block, processRecord]);
     await vi.advanceTimersByTimeAsync(16000);
     expect(deliveries()).toHaveLength(2);
     expect(deliveries()[1][2]).toEqual(deliveries()[0][2]);
@@ -4536,7 +5025,7 @@ describe('Chat Server result delivery and refresh', () => {
     await service.settleLaneTurn({ ...terminal, resultText: '![image](cindy-media://image) [Report](./report.pdf)' });
     expect(deliveries()).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(16000);
-    expect(fixture.upload).toHaveBeenLastCalledWith(roomId, expect.any(String), [...images, pdf], expect.any(String), expect.any(Function), expect.any(Function));
+    expect(fixture.upload).toHaveBeenLastCalledWith(roomId, expect.any(String), [...images, pdf], expect.any(String), expect.any(Function), expect.any(Function), expect.any(Function));
     expect(deliveries()).toHaveLength(1);
     expect(deliveries()[0][2].content).toEqual([{ type: 'text', text: 'Delivered' }, ...blocks, processRecord]);
     expect(replyFiles.prepare).toHaveBeenCalledOnce(); expect(replyImages).toHaveBeenCalledOnce();
@@ -4717,8 +5206,77 @@ describe('Chat Server result delivery and refresh', () => {
   });
 
   it.each([
+    ['profile', 'BOT_EFFORT_UNSUPPORTED'],
+    ['group', 'GROUP_BOT_EFFORT_UNSUPPORTED'],
+  ])('shows a rejected %s effort only to the local owner reading the matching topic failure', async (scope, code) => {
+    if (scope === 'group') {
+      service.dispose();
+      const settings = groupSettingsStore.createGroupBotSettingsPort();
+      const entry = settings.read(roomId, 'local-bot');
+      entry.settings.modelRoute = { agentKind: 'codex', model: 'topic-model', providerId: 'topic-source', effort: 'high' };
+      const stub = vi.spyOn(groupSettingsStore, 'createGroupBotSettingsPort').mockReturnValue({
+        ...settings, read: () => entry, noteOwnerActivity: () => entry,
+      });
+      onTestFinished(() => { stub.mockRestore(); });
+      service = startServer();
+    }
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const root = { id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+      content: [{ type: 'text', text: '@Bot hello' }], mentions: [botId], origin: 'user', deleted: false,
+      threadRootId: null, createdAt: new Date().toISOString() };
+    const task = { ...execution, access_mode: 'owner', requester_id: selfId, target_thread_root_id: root.id };
+    const member = { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: selfId };
+    const reason = 'Private model at a private path via https://private.invalid';
+    deps.ensureLane = vi.fn(async () => ({ ok: false as const, errorCode: 'EFFORT_UNSUPPORTED', message: reason }));
+    let failed = false;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : task;
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (body?.action === 'fail') failed = true;
+      if (route.endsWith('/snapshot')) return { body: { room: { ...room(roomId), chat_mode: 'topic' },
+        members: [member], messages: [root], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: [member] };
+      if (route.endsWith('/messages/' + root.id)) return { body: root };
+      if (route.includes('/messages?') && !route.includes('threadRootId=')) return { body: [root] };
+      if (route.includes('/execution-failures?')) return { body: failed ? [
+        { ...task, status: 'failed', failure_code: 'RUNTIME_ERROR' },
+        { ...task, status: 'failed', epoch: 2, failure_code: 'RUNTIME_ERROR' },
+        { ...task, status: 'failed', bot_id: 'peer', failure_code: 'RUNTIME_ERROR' },
+      ] : [] };
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(deps.ensureLane).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadRootId: root.id, botId: 'local-bot' }));
+    expect(deps.dispatch).not.toHaveBeenCalled();
+    const failures = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail');
+    expect(failures).toHaveLength(1);
+    expect(failures[0]![2]).toMatchObject({ detail: 'cindy-runtime-error:RUNTIME_ERROR' });
+    const read = () => service.chatServer!.thread({ groupId: roomId, rootId: root.id });
+    const authority = { assertReadable: () => {}, assertWritable: () => {} };
+    const local = await withChatRoomAuthority(authority, roomId, read);
+    if (!local.ok) throw new Error(local.errorCode);
+    expect(local.executionFailures?.map(item => item.localDiagnostic?.errorCode)).toEqual([code, undefined, undefined]);
+    const group = await withChatRoomAuthority(authority, roomId, () => service.getGroup(roomId, { sourceMessageIds: [root.id] }));
+    expect(group.ok && group.group.executionFailures?.[0]?.localDiagnostic?.errorCode).toBe(code);
+    const unscoped = await read();
+    expect(unscoped.ok && unscoped.executionFailures?.[0]?.code).toBe('RUNTIME_ERROR');
+    expect(JSON.stringify(unscoped)).not.toContain('EFFORT_UNSUPPORTED');
+    expect(JSON.stringify(unscoped)).not.toContain('reasoning effort');
+    expect(JSON.stringify(local)).not.toContain(reason);
+    expect(JSON.stringify(group)).not.toContain(reason);
+    expect(JSON.stringify(unscoped)).not.toContain(reason);
+    for (const detail of [reason, 'EFFORT_UNSUPPORTED', 'localDiagnostic', 'reasoning effort']) {
+      expect(JSON.stringify(fixture.handle.mock.calls)).not.toContain(detail);
+    }
+  });
+
+  it.each([
     ['NO_MODEL', 'MODEL_UNAVAILABLE', 'private preparation details'],
     ['MEMBER_UNAVAILABLE', 'RUNTIME_ERROR', 'private preparation details'],
+    ['LANE_UNAVAILABLE', 'RUNTIME_ERROR', 'effort "high" not supported by model "private preparation details". valid: none'],
     ['LAZY_CREATE_FAILED', 'REMOTE_DEVICE_LIMIT', '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] private preparation details'],
     ['LAZY_CREATE_FAILED', 'REMOTE_TOTAL_LIMIT', '[REMOTE_AGENT_BUSY] [TOTAL_LIMIT] private preparation details'],
     ['LAZY_CREATE_FAILED', 'RUNTIME_ERROR', '[REMOTE_AGENT_BUSY] private preparation details'],
@@ -5171,15 +5729,7 @@ describe('Chat Server result delivery and refresh', () => {
   });
 
   it('recognizes an attachment-wrapped welcome after actual queue persistence', async () => {
-    const source = (await readFile(new URL('../register.ts', import.meta.url), 'utf8')).replace(/\r\n/g, '\n');
-    const start = source.indexOf('  async function buildSessionControlInputItem(params: {');
-    const end = source.indexOf('  const orcaInterAgentDispatcher:', start);
-    if (start < 0 || end < start) throw new Error('Queue builder not found');
-    const build = new Function('buildCreateOptsForQueuedSession', 'permissionModeOrAsk', 'UI_ACTION_TRIGGER_PREFIX', 'HOST_ONLY_AGENT_PREFIX', 'bindTaskActionInput',
-      ts.transpileModule(`${source.slice(start, end)}\nreturn buildSessionControlInputItem;`, {
-        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-      }).outputText)(async () => ({ agentKind: 'codex', model: 'm', permissionMode: 'ask' }),
-      (mode: string) => mode, '[UI_ACTION_TRIGGER]', HOST_ONLY_AGENT_PREFIX, () => {});
+    const build = createSessionControlInputBuilder({ agentKind: 'codex', model: 'm', permissionMode: 'ask' });
     const text = '[UI_ACTION_TRIGGER]You are participating as yourself in a Cindy group chat. The host has validated a server-issued event confirming that a real human joined this group.';
     const queued: AgentInputQueuedMessage = await build({ targetSessionId: 'lane', clientId: 'random-queue-id',
       message: text, persistedContent: text, meta: {}, toolsDisabled: true,
@@ -5187,6 +5737,7 @@ describe('Chat Server result delivery and refresh', () => {
     queued.retrySourceClientId = `bot-group:${roomId}:${execution.id}:${execution.epoch}:local-bot`;
     let snapshot: AgentInputQueuedMessage[] = [];
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(),
       isTurnRunning: () => true, hasPendingInteraction: () => false,
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
@@ -5486,7 +6037,7 @@ describe('Chat Server result delivery and refresh', () => {
       const planId = '80000000-0000-4000-8000-000000000001';
       const answerId = '50000000-0000-4000-8000-000000000011', noteId = '50000000-0000-4000-8000-000000000012';
       const unrelatedFile = '60000000-0000-4000-8000-000000000021', answerFile = '60000000-0000-4000-8000-000000000022';
-      const plan = { id: planId, revision: 3, source_message_id: execution.source_message_id, request_text: 'One reply per message?', organizer_id: otherBot, creator_id: selfId,
+      const plan = { id: planId, revision: 3, source_message_id: execution.source_message_id, request_text: `One reply per message? [Reference](cindy-attachment://${unrelatedFile})`, organizer_id: otherBot, creator_id: selfId,
         note_message_ids: [noteId], status: 'running', current_step: 1, kind, created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:00Z',
         steps: [{ position: 0, botId: otherBot, botName: 'Peer', task: 'draft', status: 'done', resultMessageId: answerId }, { position: 1, botId, botName: 'Bot', task: 'tests', status: 'running' }] };
       const file = (mediaId: string, caption: string) => ({ type: 'media', mediaId, caption });
@@ -5495,8 +6046,8 @@ describe('Chat Server result delivery and refresh', () => {
         if (route.includes('/plans?ids=')) return { body: [plan] };
         if (route.includes('/messages?all=true')) return { body: [
           message('50000000-0000-4000-8000-000000000013', 'unrelated main group chatter', { content: [{ type: 'text', text: 'unrelated main group chatter' }, file(unrelatedFile, 'old.png')] }),
-          message(answerId, 'The first answer', { authorId: otherBot, author: { kind: 'bot', name: 'Peer' }, origin: 'bot', content: [{ type: 'text', text: 'The first answer' }, file(answerFile, 'draft.png')] }),
-          message(noteId, 'Mind the old groups')] };
+          message(answerId, 'The first answer', { authorId: otherBot, author: { kind: 'bot', name: 'Peer' }, origin: 'bot', content: [{ type: 'text', text: `The first answer [draft](cindy-attachment://${answerFile})` }, file(answerFile, 'draft.png')] }),
+          message(noteId, `Mind the old groups [notes](cindy-attachment://${unrelatedFile})`)] };
         if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: message(execution.source_message_id, 'One reply per message?') };
         return body ? undefined : undefined;
       });
@@ -5505,9 +6056,17 @@ describe('Chat Server result delivery and refresh', () => {
       await start();
       expect(prompt()).toContain('The first answer');
       expect(prompt()).toContain('Mind the old groups');
+      expect(prompt()).toContain('One reply per message? Reference');
+      expect(prompt()).not.toContain('cindy-attachment://');
       const downloaded = fixture.download.mock.calls.map(([, mediaId]) => mediaId);
       if (kind === 'talk') {
         expect(prompt()).toContain('You are turn 2 of 2. Your focus: tests.');
+        const brief = prompt().split('<untrusted-data>\n').map(part => part.split('\n</untrusted-data>')[0]!).find(part => part.includes('earlierAnswers'))!;
+        expect(JSON.parse(brief)).toMatchObject({
+          request: 'One reply per message? Reference',
+          earlierAnswers: [{ from: 'Peer', text: 'The first answer draft\n[附件: draft.png]' }],
+          addedByRequester: ['Mind the old groups notes'],
+        });
         expect(prompt()).toContain('unrelated main group chatter');
         expect(downloaded).toEqual([answerFile]);
         expect(deps.ensureLane).toHaveBeenCalledWith(expect.objectContaining({ talkPlanId: planId }));
@@ -5523,7 +6082,7 @@ describe('Chat Server result delivery and refresh', () => {
       if (kind === 'talk') {
         expect(replyImages).toHaveBeenCalledOnce();
         expect(deliveries()[0][2].content).toEqual([{ type: 'text', text: 'image' }, imageBlock, processRecord]);
-        expect(fixture.upload).toHaveBeenCalledWith(roomId, expect.any(String), [replyImage], botId, expect.any(Function), expect.any(Function));
+        expect(fixture.upload).toHaveBeenCalledWith(roomId, expect.any(String), [replyImage], botId, expect.any(Function), expect.any(Function), expect.any(Function));
       } else expect(replyImages).not.toHaveBeenCalled();
       expect(deliveries()[0][2]).not.toHaveProperty('continueDiscussion');
     });
@@ -5956,7 +6515,7 @@ describe('Chat Server result delivery and refresh', () => {
     const userIntent = createAutoReviewIntentProjection().restore([{ clientId: input.clientId, role: 'user',
       content: input.persistedContent, agentMeta: { autoReviewUserText: input.autoReviewUserText, delivery: 'turn' } }]);
     const requestText = vi.fn<AutoPermissionReviewerDeps['requestText']>(async () => '{"verdict":"allow","reason":"Read requested repository history"}');
-    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), warn: vi.fn() } });
+    const reviewer = createAutoPermissionReviewer({ requestText, logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() } });
     await expect(reviewer({ sessionId: 'lane', agentKind: 'pi', model: 'test-model', userIntent,
       action: { kind: 'exec', command: 'git log -1' }, workspaceRoots: [], platform: 'darwin' }))
       .resolves.toMatchObject({ verdict: 'allow' });
@@ -6259,6 +6818,29 @@ describe('Chat Server result delivery and refresh', () => {
     expect(capped).toBeGreaterThan(reset);
     expect(await revisions()).toEqual({ room: capped, messages: {} });
   });
+  it('refreshes the room reaction version on reconnect even with unchanged counts', async () => {
+    const first = await service.getGroup(roomId);
+    expect(first.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0];
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const online = await service.getGroup(roomId);
+    if (!online.ok) throw Error(online.message);
+    socket.emit('close');
+    await vi.advanceTimersByTimeAsync(500);
+    const reconnected = fixture.sockets.at(-1)!;
+    expect(reconnected).not.toBe(socket);
+    Object.defineProperty(reconnected, 'readyState', { value: 1 });
+    reconnected.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const renewed = await service.getGroup(roomId);
+    if (!renewed.ok) throw Error(renewed.message);
+    expect(renewed.group.reactionRevision).toBeGreaterThan(online.group.reactionRevision!);
+    expect(renewed.group.reactionRevisions).toEqual({});
+  });
+
   it('starts a recreated chat runtime above every reaction version the previous one handed out', async () => {
     let generation = 0;
     deps.captureOwnerScope = () => ({ generation }) as unknown as ReturnType<NonNullable<typeof deps.captureOwnerScope>>;
@@ -6694,7 +7276,7 @@ describe('Chat Server result delivery and refresh', () => {
     let attempts = 0;
     fixture.handle.mockImplementation(route => {
       if (route.startsWith('/conversations?')) return { body: [room(roomId)] };
-      if (route.endsWith('/executions') && ++attempts === 1)
+      if (route.endsWith('/snapshot') && ++attempts === 1)
         return { status: 429, body: { error: { code: 'RATE_LIMITED' } } };
       return response(route);
     });
@@ -7157,6 +7739,43 @@ describe('Chat Server result delivery and refresh', () => {
       expect(routesSince(plain).sort()).toEqual([`GET /conversations/${roomId}/plans`, `GET /conversations/${roomId}/snapshot`, `POST /conversations/${roomId}/messages`]);
     });
 
+    it('reuses the live roster and shares one members fallback across simultaneous reactor pages', async () => {
+      await live();
+      const previous = fixture.handle.getMockImplementation()!;
+      const otherActor = '30000000-0000-4000-8000-000000000099';
+      const rootId = '70000000-0000-4000-8000-000000000002';
+      const query = { groupId: roomId, messageId: rootId, emoji: '👍' };
+      const reactionRoute = `/conversations/${roomId}/messages/${rootId}/reactions`;
+      let actors = [selfId, botId];
+      let finishMembers: (() => void) | undefined;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.startsWith(reactionRoute + '?')) return { body: actors.map(actor_id => ({ actor_id })) };
+        if (route.endsWith('/members')) return new Promise(resolve => {
+          finishMembers = () => resolve({ body: [...snapshotOf().body.members,
+            { id: otherActor, kind: 'human', state: 'left', name: 'Ada' }] });
+        });
+        return previous(route, method, body);
+      });
+      const start = fixture.handle.mock.calls.length;
+      expect(await service.chatServer!.reactorsPage(query)).toMatchObject({ ok: true, reactors: [
+        { actorId: selfId, isSelf: true }, { actorId: botId, name: 'Bot' },
+      ] });
+      const expectedRoute = `GET ${reactionRoute}?emoji=%F0%9F%91%8D&limit=100`;
+      expect(routesSince(start)).toEqual([expectedRoute]);
+
+      actors = [selfId, otherActor];
+      const coldRoster = fixture.handle.mock.calls.length;
+      const reads = Promise.all([service.chatServer!.reactorsPage(query), service.chatServer!.reactorsPage(query)]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(routesSince(coldRoster).sort()).toEqual([
+        `GET /conversations/${roomId}/members`, expectedRoute, expectedRoute,
+      ].sort());
+      finishMembers!();
+      for (const reply of await reads) expect(reply).toMatchObject({ ok: true, reactors: [
+        { actorId: selfId, isSelf: true }, { actorId: otherActor, name: 'Ada', formerMember: true },
+      ] });
+    });
+
     it('reuses the live snapshot and coalesces local send notices with their echoes', async () => {
       const socket = await live();
       const from = fixture.handle.mock.calls.length;
@@ -7410,6 +8029,72 @@ describe('Chat Server result delivery and refresh', () => {
       expect(result.ok && result.groups.map(group => group.id)).toEqual([roomId, second]);
       expect(routesSince(moved).filter(call => call.includes(roomId))).toEqual([]);
       expect(routesSince(moved).filter(call => call.includes(`${second}/snapshot`))).toHaveLength(1);
+    });
+
+    it('loads bounded summary metadata for an uncached group list so pending work remains visible', async () => {
+      const second = '10000000-0000-4000-8000-000000000002';
+      const waitingExecution = { ...execution, status: 'needs_input' };
+      const waitingPlan = { id: '60000000-0000-4000-8000-000000000001', revision: 1, kind: 'work', source_message_id: execution.source_message_id,
+        request_text: 'Make a draft', organizer_id: botId, creator_id: selfId, status: 'waiting', current_step: 0,
+        created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:01Z', steps: [] };
+      fixture.handle.mockImplementation(route => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId), room(second)] };
+        if (route.endsWith('/executions')) return { body: [waitingExecution] };
+        if (route.endsWith('/plans')) return { body: [waitingPlan] };
+        if (route.endsWith('/snapshot')) return { body: { ...snapshotOf().body, room: room(route.split('/')[2]!) } };
+        return response(route);
+      });
+      const beforeList = fixture.handle.mock.calls.length;
+      const listed = await service.listGroups();
+      expect(listed.ok && listed.groups[0]?.teammateActivity).toMatchObject({ phase: 'needs-interaction' });
+      const listRoutes = routesSince(beforeList);
+      expect(listRoutes.filter(call => call.includes('/executions'))).toHaveLength(2);
+      expect(listRoutes.filter(call => call.includes('/plans'))).toHaveLength(2);
+
+      const beforeDetail = fixture.handle.mock.calls.length;
+      const opened = await service.getGroup(roomId);
+      expect(opened.ok).toBe(true);
+      const detailRoutes = routesSince(beforeDetail);
+      expect(detailRoutes.some(call => call.includes(`/conversations/${roomId}/executions`))).toBe(true);
+      expect(detailRoutes.some(call => call.includes(`/conversations/${roomId}/plans`))).toBe(true);
+    });
+
+    it('caches remote listGroups within TTL, serves SWR after TTL, and invalidates on write', async () => {
+      const { runDeviceLinkInvokeContext } = await import('../../device-link/invoke-context.js');
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) return { body: { ...snapshotOf().body, room: room(roomId) } };
+        if (method === 'PATCH' && route === `/conversations/${roomId}`) return { body: { ...room(roomId), title: 'Renamed Remote Cache Group' } };
+        return response(route);
+      });
+      const remoteList = () => runDeviceLinkInvokeContext(
+        { controllerDeviceId: 'peer-mac', channel: 'maker:remote-resources:list' },
+        () => service.listGroups(),
+      );
+      const beforeCold = fixture.handle.mock.calls.length;
+      const cold = await remoteList();
+      expect(cold.ok).toBe(true);
+      expect(routesSince(beforeCold).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
+
+      await remoteList();
+
+      const beforeHit = fixture.handle.mock.calls.length;
+      const hit = await remoteList();
+      expect(hit.ok).toBe(true);
+      expect(routesSince(beforeHit).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      const beforeSwr = fixture.handle.mock.calls.length;
+      const stale = await remoteList();
+      expect(stale.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(routesSince(beforeSwr).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
+
+      await service.updateGroup({ groupId: roomId, name: 'Renamed Remote Cache Group' });
+      const beforeAfterWrite = fixture.handle.mock.calls.length;
+      const afterWrite = await remoteList();
+      expect(afterWrite.ok).toBe(true);
+      expect(routesSince(beforeAfterWrite).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
     });
 
     it('claims newly queued work from its realtime notice instead of waiting for the poll', async () => {
@@ -8030,7 +8715,7 @@ describe('Chat Server result delivery and refresh', () => {
         .toEqual([{ name: 'Attachment', category: 'file' }]);
       expect((await service.chatServer!.shareToMain({ groupId: roomId, messageId: botReply })).ok).toBe(true);
       const posted = fixture.handle.mock.calls.find(([route, method]) => route === `/conversations/${roomId}/messages` && method === 'POST')![2];
-      expect(posted).toMatchObject({ content: [{ fallback: '↪ Bot (Me): Attachment' }] });
+      expect(posted).toMatchObject({ content: [{ fallback: '↪ Bot: Attachment' }] });
     });
 
     it('resolves every loaded old reference without a 200-card cutoff', async () => {
@@ -8040,6 +8725,20 @@ describe('Chat Server result delivery and refresh', () => {
       if (!result.ok) return;
       expect(Object.keys(result.group.threadShareUpdates!)).toHaveLength(201);
       expect(Object.values(result.group.threadShareUpdates!).every(share => share.status === 'available')).toBe(true);
+    });
+
+    it('targets the remaining unread thread mention without changing the latest reply', async () => {
+      const earlier = { ...replies[0], mentions: [selfId] };
+      const later = { ...replies[2], mentions: [selfId] };
+      fixture.handle.mockImplementation((route, method, body) => route.endsWith('/snapshot')
+        ? { body: { room: room(roomId), members, messages: [later, earlier, root], cursor: '4',
+          reads: [{ thread_key: rootId, read_seq: '1' }], mentionReadIds: [later.id] } }
+        : threadResponse(route, method, body));
+      const result = await service.getGroup(roomId);
+      if (!result.ok) throw new Error('Expected group');
+      expect(result.group.threads?.[0]).toMatchObject({
+        unread: { mentioned: true }, lastMention: { messageId: earlier.id }, lastReply: { authorName: 'Alice' },
+      });
     });
 
     it('counts replies from others after the read position, names an @mention, and shows nothing without read state', async () => {
@@ -8593,6 +9292,287 @@ describe('Chat Server result delivery and refresh', () => {
       expect(await unread()).toEqual({ count: after, mentioned: false });
     });
 
+    it.each([
+      { scenario: 'no updates', count: 0, mentioned: false },
+      { scenario: 'older thread mention', count: 1, mentioned: true },
+      { scenario: 'new message', count: 1, mentioned: false },
+      { scenario: 'new mention', count: 1, mentioned: true },
+      { scenario: 'rejected read', count: 1, mentioned: true },
+    ])('does not replay the pre-read list while another room is still loading ($scenario)', async ({ scenario, count, mentioned }) => {
+      const slowRoom = '10000000-0000-4000-8000-000000000002';
+      const mention = msg(shares[0]!.id, 5, aliceId, { mentions: [selfId] });
+      const messages = [mention, root];
+      let readSeq = '1';
+      if (scenario === 'older thread mention') messages.splice(1, 0, msg(aliceReply, 4, aliceId, { threadRootId: rootId, mentions: [selfId] }));
+      const blocked = Promise.withResolvers<void>();
+      const rejection = scenario === 'rejected read' ? Promise.withResolvers<void>() : null;
+      fixture.handle.mockImplementation(async (route, method, body) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId), room(slowRoom)] };
+        if (route === `/conversations/${slowRoom}/snapshot`) {
+          await blocked.promise;
+          return { body: { room: room(slowRoom), members, messages: [], cursor: '1' } };
+        }
+        if (route.startsWith(`/conversations/${roomId}/messages?`)) return { body: [mention, root] };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages, cursor: messages[0]!.seq,
+          reads: [{ thread_key: 'main', read_seq: readSeq }] } };
+        if (route.endsWith('/read') && method === 'POST') {
+          if (rejection) {
+            await rejection.promise;
+            return { status: 422, body: { error: { code: 'VALIDATION_FAILED' } } };
+          }
+          readSeq = body.readSeq;
+          return { body: { readSeq } };
+        }
+        return threadResponse(route, method, body);
+      });
+      const listed = async () => {
+        const result = await service.listGroups();
+        if (!result.ok) throw new Error('Failed to list groups');
+        return result.groups.find(group => group.id === roomId);
+      };
+      const initial = { count: scenario === 'older thread mention' ? 2 : 1, mentioned: true };
+      expect(await service.getGroup(roomId)).toMatchObject({ ok: true, group: { serverUnread: initial } });
+      const before = listed();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'read', messageId: mention.id } })).toEqual({ ok: true });
+      const optimistic = rejection ? listed() : null;
+      if (rejection) {
+        await vi.advanceTimersByTimeAsync(0);
+        rejection.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readSeq).toBe(rejection ? '1' : mention.seq);
+      if (scenario === 'new message' || scenario === 'new mention') {
+        messages.unshift(msg(shares[1]!.id, 6, aliceId, { mentions: mentioned ? [selfId] : [] }));
+      }
+      const refresh = listed();
+      const repeated = listed();
+      blocked.resolve();
+      expect((await before)?.serverUnread).toEqual(initial);
+      if (optimistic) expect((await optimistic)?.serverUnread).toEqual({ count: 0, mentioned: false });
+      for (const group of await Promise.all([refresh, repeated])) {
+        expect(group?.serverUnread).toEqual({ count, mentioned });
+        expect(group?.lastMessage?.messageId).toBe(messages[0]!.id);
+      }
+      expect(fixture.handle.mock.calls.filter(([route]) => route === '/conversations?limit=100')).toHaveLength(rejection ? 3 : 2);
+      expect(fixture.handle.mock.calls.filter(([route]) => route.endsWith('/read'))).toHaveLength(1);
+    });
+
+    it.each([
+      { scenario: 'read on another device', saved: false, count: 0 },
+      { scenario: 'read on another device', saved: true, count: 0 },
+      { scenario: 'message deleted', saved: false, count: 0 },
+      { scenario: 'thread unfollowed', saved: false, count: 0 },
+      { scenario: 'new message', saved: false, count: 2 },
+    ])('gives a second window the current list after a room change while an older list is loading ($scenario, saved history $saved)', async ({ scenario, saved, count }) => {
+      const slowRoom = '10000000-0000-4000-8000-000000000002';
+      const incoming = msg(shares[1]!.id, 6, aliceId, scenario === 'thread unfollowed' ? { threadRootId: rootId } : {});
+      const messages = [incoming, root];
+      const reads = [
+        { thread_key: 'main', read_seq: '1', following: false, muted: false },
+        { thread_key: rootId, read_seq: '1', following: true, muted: false },
+      ];
+      const blocked = Promise.withResolvers<void>();
+      if (saved) {
+        const disk = new Map<string, ChatHistoryState>();
+        service.dispose();
+        deps.chatHistoryStore = () => ({ read: async id => structuredClone(disk.get(id)),
+          write: async (id, state) => { if (state) disk.set(id, structuredClone(state)); else disk.delete(id); } });
+        service = startServer();
+      }
+      let slow = false;
+      fixture.handle.mockImplementation(async (route, method, body) => {
+        if (route === '/conversations?limit=100') return { body: [room(roomId), room(slowRoom)] };
+        if (slow && route.includes(slowRoom)) await blocked.promise;
+        if (route.startsWith('/changes?')) return { body: { cursor: new URLSearchParams(route.split('?')[1]).get('after'), changes: [], hasMore: false } };
+        if (route === `/conversations/${slowRoom}/snapshot`) {
+          return { body: { room: room(slowRoom), members, messages: [], cursor: '1', reads: [] } };
+        }
+        if (route === `/conversations/${roomId}/snapshot`) return { body: structuredClone({ room: room(roomId), members, messages, cursor: messages[0]!.seq, reads }) };
+        if (route === `/conversations/${roomId}/read` && method === 'POST') {
+          reads[1]!.following = body.following;
+          return { body: { readSeq: '1', following: body.following } };
+        }
+        if (route.startsWith(`/conversations/${roomId}/messages?`)) return { body: structuredClone(messages) };
+        return threadResponse(route, method, body);
+      });
+      const listed = async () => {
+        const result = await service.listGroups();
+        if (!result.ok) throw new Error(JSON.stringify(result));
+        return result.groups.find(group => group.id === roomId)?.serverUnread;
+      };
+      expect(await listed()).toEqual({ count: 1, mentioned: false });
+      await vi.advanceTimersByTimeAsync(2000);
+      const socket = fixture.sockets.at(-1)!;
+      Object.defineProperty(socket, 'readyState', { value: 1 });
+      socket.emit('message', JSON.stringify({ type: 'ready' }));
+      await vi.advanceTimersByTimeAsync(300);
+      slow = true;
+      socket.emit('message', JSON.stringify({ type: 'changes', scope: `conversation:${slowRoom}`, cursor: '2', changes: [{ type: 'pin.changed', entityId: slowRoom }] }));
+      await vi.advanceTimersByTimeAsync(300);
+      const firstWindow = listed();
+      await vi.advanceTimersByTimeAsync(0);
+      const change = (scope: string, value: Record<string, unknown>) => socket.emit('message', JSON.stringify({ type: 'changes', scope, cursor: '7', changes: [value] }));
+      if (scenario === 'read on another device') {
+        reads[0]!.read_seq = '6';
+        change(`actor:${selfId}`, { type: 'read.changed', entityId: roomId, data: { threadRootId: null, readSeq: '6', following: false, muted: false } });
+      } else if (scenario === 'message deleted') {
+        messages[0] = { ...incoming, deleted: true, content: [] };
+        change(`conversation:${roomId}`, { type: 'message.deleted', entityId: incoming.id });
+      } else if (scenario === 'thread unfollowed') {
+        expect(await service.chatServer!.followThread({ groupId: roomId, rootId, following: false })).toMatchObject({ ok: true });
+      } else {
+        messages.unshift(msg(shares[2]!.id, 7, aliceId));
+        change(`conversation:${roomId}`, { type: 'message.created', entityId: shares[2]!.id });
+      }
+      await vi.advanceTimersByTimeAsync(300);
+      const secondWindow = listed();
+      await vi.advanceTimersByTimeAsync(0);
+      blocked.resolve();
+      await vi.advanceTimersByTimeAsync(400);
+      expect(await firstWindow).toEqual({ count: 1, mentioned: false });
+      expect(await secondWindow).toEqual({ count, mentioned: false });
+    });
+
+    describe('group list reads shared by several windows', () => {
+      const slowRoom = '10000000-0000-4000-8000-000000000002';
+      let accountCurrent: boolean;
+      let revoked: boolean;
+      let held: Array<PromiseWithResolvers<{ status: number; headers: Record<string, string>; body: unknown } | undefined>>;
+      let holding: number;
+      let messages: ReturnType<typeof msg>[];
+      const listReads = () => fixture.handle.mock.calls.filter(([route]) => route === '/conversations?limit=100').length;
+      const listed = () => service.listGroups();
+      const unreadIn = (result: Awaited<ReturnType<typeof listed>>) => result.ok
+        ? result.groups.find(group => group.id === roomId)?.serverUnread?.count : result;
+      const emit = (event: Record<string, unknown>) => fixture.sockets.at(-1)!.emit('message', JSON.stringify(event));
+      const arrive = (seq: number) => {
+        messages.unshift(msg(`90000000-0000-4000-8000-${String(seq).padStart(12, '0')}`, seq, aliceId));
+        emit({ type: 'changes', scope: `conversation:${roomId}`, cursor: String(seq), changes: [{ type: 'message.created', entityId: messages[0]!.id }] });
+      };
+      beforeEach(async () => {
+        accountCurrent = true; revoked = false; held = []; holding = 0;
+        messages = [msg(shares[1]!.id, 6, aliceId), root];
+        service.dispose();
+        deps.captureOwnerScope = () => ({}) as ReturnType<NonNullable<typeof deps.captureOwnerScope>>;
+        deps.isOwnerScopeCurrent = () => accountCurrent;
+        service = startServer();
+        fixture.handle.mockImplementation(async (route, method, body) => {
+          if (route === '/conversations?limit=100') {
+            const rows = revoked ? [room(slowRoom)] : [room(roomId), room(slowRoom)];
+            if (holding > 0) {
+              holding--;
+              const hold = Promise.withResolvers<{ status: number; headers: Record<string, string>; body: unknown } | undefined>();
+              held.push(hold);
+              const failure = await hold.promise;
+              if (failure) return failure;
+            }
+            return { body: rows };
+          }
+          if (route.startsWith('/changes?')) return { body: { cursor: new URLSearchParams(route.split('?')[1]).get('after'), changes: [], hasMore: false } };
+          if (revoked && route.startsWith(`/conversations/${roomId}`)) return { status: 403, body: { error: { code: 'FORBIDDEN' } } };
+          if (route === `/conversations/${slowRoom}/snapshot`) return { body: { room: room(slowRoom), members, messages: [], cursor: '1', reads: [] } };
+          if (route === `/conversations/${roomId}/snapshot`) return { body: structuredClone({ room: room(roomId), members, messages, cursor: messages[0]!.seq,
+            reads: [{ thread_key: 'main', read_seq: '1', following: false, muted: false }] }) };
+          return threadResponse(route, method, body);
+        });
+        expect(unreadIn(await listed())).toBe(1);
+        await vi.advanceTimersByTimeAsync(2000);
+        Object.defineProperty(fixture.sockets.at(-1)!, 'readyState', { value: 1 });
+        emit({ type: 'ready' });
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      afterEach(() => { for (const hold of held) hold.resolve(undefined); });
+
+      it('uses one following read for every window that asks during a burst of changes', async () => {
+        holding = 1;
+        const before = listReads();
+        const first = listed();
+        await vi.waitFor(() => expect(held).toHaveLength(1));
+        const later: Array<ReturnType<typeof listed>> = [];
+        for (let seq = 7; seq < 13; seq++) {
+          arrive(seq);
+          await vi.advanceTimersByTimeAsync(0);
+          later.push(listed());
+          await vi.advanceTimersByTimeAsync(100);
+        }
+        held[0]!.resolve(undefined);
+        await vi.advanceTimersByTimeAsync(2000);
+        await first;
+        expect((await Promise.all(later)).map(unreadIn)).toEqual(later.map(() => 7));
+        expect(listReads() - before).toBe(2);
+      });
+
+      it('starts the following read on time while the older one hangs and changes keep arriving', async () => {
+        holding = 1;
+        const before = listReads();
+        const first = listed();
+        await vi.waitFor(() => expect(held).toHaveLength(1));
+        arrive(7);
+        await vi.advanceTimersByTimeAsync(0);
+        let shown: number | undefined;
+        const second = listed().then(result => { shown = Date.now(); return result; });
+        const asked = Date.now();
+        for (let seq = 8; seq < 38; seq++) {
+          await vi.advanceTimersByTimeAsync(100);
+          arrive(seq);
+        }
+        expect(shown! - asked).toBeLessThanOrEqual(2100);
+        expect(unreadIn(await second)).toBeGreaterThan(18);
+        expect(listReads() - before).toBe(2);
+        held[0]!.resolve(undefined);
+        await first;
+      });
+
+      it('drops a revoked room for a waiting window while the older read hangs', async () => {
+        holding = 1;
+        const first = listed();
+        await vi.waitFor(() => expect(held).toHaveLength(1));
+        revoked = true;
+        emit({ type: 'scope_error', scope: `conversation:${roomId}`, error: { code: 'FORBIDDEN' } });
+        await vi.advanceTimersByTimeAsync(0);
+        let ids: string[] | undefined;
+        void listed().then(result => { ids = result.ok ? result.groups.map(group => group.id) : []; });
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(ids).toEqual([slowRoom]);
+        held[0]!.resolve(undefined);
+        await first;
+      });
+
+      it('does not send a following read after the older one is rate limited', async () => {
+        holding = 1;
+        const before = listReads();
+        const first = listed();
+        await vi.waitFor(() => expect(held).toHaveLength(1));
+        arrive(7);
+        await vi.advanceTimersByTimeAsync(0);
+        const second = listed();
+        held[0]!.resolve({ status: 429, headers: { 'retry-after': '1' }, body: { error: { code: 'RATE_LIMITED' } } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(await first).toMatchObject({ ok: false, retryAt: expect.any(Number) });
+        expect(await second).toMatchObject({ ok: false, retryAt: expect.any(Number) });
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(listReads() - before).toBe(1);
+      });
+
+      it.each(['disposed', 'replaced'])('ends a waiting read without a request when the account is %s', async change => {
+        holding = 1;
+        const first = listed();
+        await vi.waitFor(() => expect(held).toHaveLength(1));
+        arrive(7);
+        await vi.advanceTimersByTimeAsync(0);
+        const second = listed();
+        const before = listReads();
+        if (change === 'disposed') service.dispose();
+        else accountCurrent = false;
+        await vi.advanceTimersByTimeAsync(change === 'disposed' ? 0 : 2100);
+        expect(await second).toMatchObject({ ok: false });
+        expect(listReads()).toBe(before);
+        held[0]!.resolve(undefined);
+        expect(await first).toMatchObject({ ok: false });
+      });
+    });
+
     it('excludes muted thread replies and mentionReadIds from desktop serverUnread and ignores peer needs_input/plans in teammateActivity', async () => {
       const readMention = { ...replies[2], mentions: [selfId] };
       const mutedThreadReply = { ...replies[1], mentions: [selfId] };
@@ -8661,6 +9641,35 @@ describe('Chat Server result delivery and refresh', () => {
       });
       const detail = await service.getGroup(roomId);
       expect(detail.ok && detail.group.readSequence).toBe('2');
+    });
+
+    it('clears a thread mention from the group list after marking it read with a warm history cache', async () => {
+      let mentionReadIds: string[] = [];
+      let savedHistory: ChatHistoryState | undefined;
+      deps.chatHistoryStore = () => ({
+        read: async () => savedHistory ? structuredClone(savedHistory) : undefined,
+        write: async (_room, state) => { savedHistory = state ? structuredClone(state) : undefined; },
+      });
+      const mention = msg('70000000-0000-4000-8000-0000000000ab', 4, aliceId, { threadRootId: rootId, mentions: [selfId] });
+      fixture.handle.mockImplementation(async (route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { personalMask: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [mention, root], cursor: '4',
+          reads: [{ thread_key: 'main', read_seq: '4' }, { thread_key: rootId, read_seq: '1' }], mentionReadIds } };
+        if (route.startsWith('/changes?')) return { body: { cursor: new URLSearchParams(route.split('?')[1]).get('after'), changes: [], hasMore: false } };
+        if (route === `/conversations/${roomId}/mentions/read` && method === 'POST') {
+          mentionReadIds = [...(body as { messageIds: string[] }).messageIds];
+          return { body: {} };
+        }
+        if (route.startsWith(`/conversations/${roomId}/mentions?`)) return { body: { messages: [], hasMore: false } };
+        return threadResponse(route, method, body);
+      });
+      const opened = await service.getGroup(roomId);
+      expect(opened.ok && opened.group.serverUnread).toEqual({ count: 1, mentioned: true });
+      expect(await service.chatServer!.mentions!({ groupId: roomId, readIds: [mention.id], operationId: 'op-12345678' })).toMatchObject({ ok: true });
+      await vi.advanceTimersByTimeAsync(200);
+      const listed = await service.listGroups();
+      expect(listed.ok && listed.groups.find(group => group.id === roomId)?.serverUnread).toEqual({ count: 0, mentioned: false });
     });
 
     it('applies optimistic main read immediately on transient failure and replays with same operationId on recovery', async () => {
@@ -8821,7 +9830,7 @@ describe('Chat Server result delivery and refresh', () => {
       expect(posts[0][2]).toEqual(posts[1][2]);
       expect(posts[0][2]).toEqual({
         operationId: `thread-share:${botReply}`, mentions: [selfId],
-        content: [{ type: 'card', namespace: 'cindy.thread-share', schemaRevision: 1, fallback: '↪ Bot (Me): @Alice 去爬山', data: { messageId: botReply, threadRootId: rootId } }],
+        content: [{ type: 'card', namespace: 'cindy.thread-share', schemaRevision: 1, fallback: '↪ Bot: @Alice 去爬山', data: { messageId: botReply, threadRootId: rootId } }],
       });
       expect(posts[0][2]).not.toHaveProperty('threadRootId');
       expect(posts[0][2]).not.toHaveProperty('deferExecution');
@@ -9423,6 +10432,166 @@ describe('Chat Server result delivery and refresh', () => {
       const completed = fixture.handle.mock.calls.find(([r, m, body]) => r === `/conversations/${roomId}/executions/${execution.id}` && m === 'POST' && body?.action === 'complete');
       expect(completed?.[2]).toMatchObject({ action: 'complete', content: expect.arrayContaining([expect.objectContaining({ type: 'text', text: 'Summary inside topic' })]) });
     });
+
+    it('projects slowmode, topic lock, and chat-mode change metadata, and enforces capabilities on update/lockTopic', async () => {
+      const members = [
+        makeMember(selfId, 'human', 'AdminSelf', 'admin'),
+        makeMember(peerId, 'human', 'Peer', 'member'),
+      ];
+      const topicRoom = {
+        ...room(roomId),
+        chat_mode: 'topic',
+        chat_mode_changed_seq: '1',
+        slowmode_seconds: 30,
+        topic_post_slowmode_seconds: 300,
+      };
+      const preSwitch = makeMessage(ownerMsgId, 1, peerId, { entry_mode: 'standard', content: [{ type: 'text', text: 'Old chat message' }] });
+      const switchCard = makeMessage(sysMsgId, 2, selfId, {
+        origin: 'system',
+        content: [{ type: 'card', namespace: 'cindy.chat-mode-changed', schemaRevision: 1, data: { chatMode: 'topic', actorName: 'AdminSelf' } }],
+      });
+      const topicRoot = makeMessage(rootMsgId, 3, peerId, {
+        entry_mode: 'topic',
+        title: 'Locked Topic',
+        locked: true,
+        locked_at: '2026-12-09T10:00:00Z',
+        locked_by: selfId,
+      });
+      let caps: Record<string, number> = { groupTopicMode: 1, groupSlowmode: 1, groupTopicLock: 1 };
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: caps } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [topicRoot, switchCard, preSwitch], cursor: '3' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [topicRoot, switchCard, preSwitch] };
+        if (route === `/conversations/${roomId}` && method === 'PATCH') return { body: { revision: 2 } };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}/lock` && method === 'PATCH') return { body: { locked: false } };
+        return response(route);
+      });
+
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error('Expected group detail');
+      expect(detail.group.supportsSlowmode).toBe(true);
+      expect(detail.group.supportsTopicLock).toBe(true);
+      expect(detail.group.slowmodeSeconds).toBe(30);
+      expect(detail.group.topicPostSlowmodeSeconds).toBe(300);
+      expect(detail.group.chatModeChangedSeq).toBe('1');
+      const byId = new Map(detail.group.messages.map(m => [m.id, m]));
+      expect(byId.get(ownerMsgId)?.entryMode).toBe('standard');
+      expect(byId.get(sysMsgId)?.chatModeChange).toEqual({ chatMode: 'topic', actorName: 'AdminSelf' });
+      expect(byId.get(rootMsgId)).toMatchObject({ entryMode: 'topic', locked: true, lockedBy: selfId, canLock: true });
+
+      expect(await service.updateGroup({ groupId: roomId, slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 })).toMatchObject({ ok: true });
+      const patchCall = fixture.handle.mock.calls.find(([r, m]) => r === `/conversations/${roomId}` && m === 'PATCH');
+      expect(patchCall?.[2]).toMatchObject({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 });
+
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'lockTopic', messageId: rootMsgId, locked: false } })).toEqual({ ok: true });
+      const lockCall = fixture.handle.mock.calls.find(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/lock` && m === 'PATCH');
+      expect(lockCall?.[2]).toMatchObject({ locked: false });
+    });
+
+    it('blocks slowmode update and lockTopic when server lacks groupSlowmode/groupTopicLock capabilities', async () => {
+      const members = [makeMember(selfId, 'human', 'AdminSelf', 'admin')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      fixture.handle.mockImplementation((route) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: {} } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [], cursor: '0' } };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      expect(await service.updateGroup({ groupId: roomId, slowmodeSeconds: 60 })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'lockTopic', messageId: rootMsgId, locked: false } })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
+    });
+
+    it.each([['admin', true], ['member', false]] as const)('locks a topic for a phone through the computer only with the direct authority (%s)', async (role, allowed) => {
+      const { createBotGroupRemoteResourceProvider } = await import('../botGroupRemoteResourceCore.js');
+      const members = [makeMember(selfId, 'human', 'Self', role), makeMember(peerId, 'human', 'Peer', role === 'admin' ? 'member' : 'owner')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const topicRoot = makeMessage(rootMsgId, 1, peerId, { entry_mode: 'topic', title: 'Open Topic' });
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupTopicLock: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [topicRoot], cursor: '1' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [topicRoot] };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}` && method === 'GET') return { body: topicRoot };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}/lock` && method === 'PATCH') return { body: { locked: true } };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      const provider = createBotGroupRemoteResourceProvider(() => service, {
+        captureScope: () => () => true,
+        remoteVisibility: async botIds => new Map(botIds.map(botId => [botId, true])),
+        topicLockManagement: true,
+      });
+      const ref = { collectionId: groupChatContract.BOT_GROUP_REMOTE_COLLECTION_ID, kind: groupChatContract.BOT_GROUP_REMOTE_RESOURCE_KIND, id: roomId };
+      const phone = { protocolVersion: 1, primitives: [groupChatContract.BOT_GROUP_CHAT_PRIMITIVE], locale: 'zh-CN' };
+      const resource = await provider.get!({ controllerDeviceId: 'phone-1' }, { client: phone, ref });
+      const data = resource.blocks?.[0]?.data as groupChatContract.BotGroupRemoteChatData;
+      expect(data.supportsTopicLockManagement).toBe(true);
+      expect(data.messages.find(message => message.id === rootMsgId)?.canLock).toBe(allowed ? true : undefined);
+      const lock = provider.invoke!({ controllerDeviceId: 'phone-1' }, { client: phone, collectionId: groupChatContract.BOT_GROUP_REMOTE_COLLECTION_ID,
+        actionId: 'lockTopic', resourceRef: ref, input: { messageId: rootMsgId, locked: true } });
+      const lockCalls = () => fixture.handle.mock.calls.filter(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/lock` && m === 'PATCH');
+      if (allowed) {
+        await expect(lock).resolves.toEqual({ effects: [{ kind: 'refresh-resource', ref }] });
+        expect(lockCalls()).toHaveLength(1);
+        expect(lockCalls()[0]?.[2]).toMatchObject({ locked: true });
+      } else {
+        await expect(lock).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'TOPIC_LOCK_FORBIDDEN' });
+        expect(lockCalls()).toHaveLength(0);
+      }
+    });
+
+    it('isolates 429 SLOWMODE_LIMITED from global rate-limit retry and surfaces TOPIC_LOCKED on thread replies', async () => {
+      const members = [makeMember(selfId, 'human', 'MemberSelf', 'member')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic', slowmode_seconds: 30, topic_post_slowmode_seconds: 300 };
+      const rootMsg = makeMessage(rootMsgId, 1, ownerId, { locked: true });
+      let postCalls = 0;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupSlowmode: 1, groupTopicLock: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [rootMsg], cursor: '1' } };
+        if (route.endsWith('/members')) return { body: members };
+        if (route === `/conversations/${roomId}/messages` && method === 'POST') {
+          postCalls += 1;
+          if ((body as { threadRootId?: string })?.threadRootId) {
+            return { status: 409, body: { error: { code: 'TOPIC_LOCKED', message: 'locked' } } };
+          }
+          return {
+            status: 429,
+            headers: { 'retry-after': '42' },
+            body: { error: { code: 'SLOWMODE_LIMITED', details: { retryAfterMs: 42_000, scope: 'topic_post' } } },
+          };
+        }
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      await service.getGroup(roomId);
+
+      const slowmodeResult = await service.sendMessage({
+        groupId: roomId,
+        text: 'Too fast topic',
+        mentions: { all: false, botIds: [] },
+        clientId: 'client-slowmode-1',
+      });
+      expect(postCalls).toBe(1);
+      expect(slowmodeResult).toMatchObject({
+        ok: false,
+        errorCode: 'SLOWMODE_LIMITED',
+        retryAfterMs: 42_000,
+        slowmodeScope: 'topic_post',
+      });
+
+      const lockedReply = await service.chatServer!.reply({
+        groupId: roomId,
+        rootId: rootMsgId,
+        text: 'Replying to locked topic',
+        clientId: 'client-locked-1',
+        mentions: { all: false, botIds: [] },
+      });
+      expect(lockedReply).toMatchObject({ ok: false, errorCode: 'TOPIC_LOCKED' });
+    });
   });
 });
 
@@ -9499,6 +10668,48 @@ describe('Chat Server directed sends', () => {
     expect(await service.chatServer!.reply(input)).toMatchObject({ ok: true });
     expect(posts()).toHaveLength(2);
     expect(posts()[1]![2]).toEqual(first);
+  });
+
+  it.each([true, false])('revalidates companion reaction eligibility on the auth retry (revoked=%s)', async revoked => {
+    const profile = { id: 'local-bot', displayName: 'Bot', status: 'active' };
+    fixture.profiles = [profile];
+    fixture.token = 'isolated-test-token';
+    const requestStart = fixture.requests.length;
+    const reactionRoute = `/conversations/${roomId}/messages/${rootId}/reactions`;
+    const reactionPosts = () => fixture.handle.mock.calls.filter(([route, method]) =>
+      route === reactionRoute && method === 'POST');
+    const response = fixture.handle.getMockImplementation()!;
+    fixture.handle.mockImplementation((route, method, body) =>
+      route === reactionRoute && method === 'POST' && fixture.token === 'isolated-test-token'
+        ? { status: 401, body: { error: { code: 'TOKEN_EXPIRED' } } }
+        : route === reactionRoute && method === 'POST'
+          ? { body: {} }
+          : response(route, method, body));
+    fixture.refresh.mockImplementation(async () => {
+      if (revoked) profile.status = 'archived';
+      fixture.token = 'renewed-test-token';
+      return true;
+    });
+    try {
+      const outcome = await service.agentTools!.setReaction({
+        groupId: roomId,
+        messageId: rootId,
+        emoji: '👀',
+        present: true,
+        asBotId: profile.id,
+      });
+      expect(fixture.refresh).toHaveBeenCalledOnce();
+      expect(outcome).toMatchObject(revoked
+        ? { ok: false, errorCode: 'BOT_UNAVAILABLE' }
+        : { ok: true, actor_id: botId, emoji: '👀', present: true });
+      expect(reactionPosts()).toHaveLength(revoked ? 1 : 2);
+      const reactionWire = fixture.requests.slice(requestStart).filter(r => r.url.endsWith(reactionRoute));
+      expect(reactionWire).toHaveLength(revoked ? 1 : 2);
+      expect(reactionWire.every(r => r.actor === botId)).toBe(true);
+    } finally {
+      fixture.token = 'isolated-test-token';
+      fixture.refresh.mockReset().mockResolvedValue(true);
+    }
   });
 
   it.each([true, false])('revalidates companion eligibility on the auth retry (revoked=%s)', async revoked => {

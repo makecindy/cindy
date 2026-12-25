@@ -1,3 +1,4 @@
+import { botDmThreadActiveIdsSql } from '../botDmThreadAuthorityCore.js';
 import { ensureDmThread, listDmThreads, type EnsureBotDmThreadResult } from '../botDmThreadOperationsCore.js';
 import { emitSessionCreated } from './sessionCreatedBroadcast.js';
 import { readBotProfileSource } from '../../../shared/botProfileSources.js';
@@ -10,7 +11,7 @@ import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../sh
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
 import { watchCompanionRemoteSessionProjection } from '../../companion-cloud/remoteSessionProjection.js';
 import fs from 'node:fs/promises';
-import { chooseAvatarSource } from '../../profileEdit.js';
+import { chooseAvatarSource, COMPANION_AVATAR_FILE_EXTENSIONS } from '../../profileEdit.js';
 import { toSdrAvatarImage } from '../../hdrAvatarToSdr.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -242,11 +243,13 @@ export async function ensureBotDmThreadSession(input: {
 }, onCreated?: (id: string, subject: string, initialTitle: string) => void, guard?: () => void): Promise<EnsureBotDmThreadResult> {
   const owner = captureBotOperationOwner(undefined, guard);
   const permission = guard ? scopedBotPermissionSync(guard) : { syncBotLanePermission, syncBotLinkedLanePermissions };
-  return ensureDmThread({
+  const result = await ensureDmThread({
     ...owner, ...permission, client: getDbClient(), guard, onCreated,
     assertDeliveryCurrent: owner.assertCurrent,
     readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
   }, input);
+  if (result.ok && result.created) emitSessionCreated(result.sessionId);
+  return result;
 }
 
 export async function listBotDmThreads(botId: string, rootSessionId: string, guard?: () => void): Promise<BotDmThreadSummary[]> {
@@ -393,16 +396,19 @@ async function readRemoteBotProfile(client: ReturnType<typeof getDbClient>, botI
       inArray(botSessionLinks.role, ['canonical', 'history', 'thread']),
       or(ne(botSessionLinks.role, 'thread'), isNull(botSessionLinks.archivedAt)),
       ne(sessions.status, 'deleted'),
-    ));
+    )).orderBy(desc(sessions.updatedAt));
+  const activeTopics = new Set(personalSessions.some(session => session.role === 'thread' && session.status === 'active')
+    ? (await client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [botId])).map(topic => topic.sessionId) : []);
   owner.assertCurrent();
   const { hiddenAt: _hiddenAt, ...visibleProfile } = profile;
   return {
     ...visibleProfile,
     canonicalSessionId: canonicalResolution.canonicalSessionId ?? undefined,
     dmThreadsSupported: true,
-    sessions: personalSessions.map(({ routeKey, ...row }) => ({ ...row,
-      ...(row.role === 'thread' ? { threadRoot: parseBotDmThreadRouteKey(routeKey) } : {}),
-    })),
+    sessions: personalSessions.filter(session => session.role !== 'thread' || session.status !== 'active' || activeTopics.has(session.id))
+      .map(({ routeKey, ...row }) => ({ ...row,
+        ...(row.role === 'thread' ? { threadRoot: parseBotDmThreadRouteKey(routeKey) } : {}),
+      })),
   };
 }
 
@@ -969,7 +975,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       showAvatarOpenDialog: async () => {
         const options: OpenDialogOptions = {
           properties: ['openFile'],
-          filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+          filters: [{ name: 'Images', extensions: COMPANION_AVATAR_FILE_EXTENSIONS }],
         };
         const selection = owner
           ? await dialog.showOpenDialog(owner, options)
@@ -978,7 +984,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       },
       readFile: (filePath) => fs.readFile(filePath),
       toSdrAvatar: toSdrAvatarImage,
-    });
+    }, undefined, { allowGif: true });
     boundary.assertCurrent();
     return source;
   });
@@ -1006,7 +1012,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       const owner = BrowserWindow.fromWebContents(event.sender);
       const options: OpenDialogOptions = {
         properties: ['openFile'],
-        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+        filters: [{ name: 'Images', extensions: COMPANION_AVATAR_FILE_EXTENSIONS }],
       };
       const selection = owner
         ? await dialog.showOpenDialog(owner, options)
@@ -1118,16 +1124,18 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     const owner = captureBotOperationOwner();
     return listBotFollowScopes({ ...owner, client: getDbClient() });
   });
-  ipcMain.handle('local-db:bots:skills:list', async (event, rawBotId: unknown) => {
+  const listSkills = (forConfigSync: boolean) => async (event: Electron.IpcMainInvokeEvent, rawBotId: unknown) => {
     assertTrustedAppRendererEvent(event);
     const botId = readText(rawBotId, 'botId', 128, true);
     const owner = captureBotOperationOwner();
     await getBotRemoteSettingsSource(botId);
     owner.assertCurrent();
-    const skills = await listBotSkillsForBot(botId);
+    const skills = await listBotSkillsForBot(botId, { forConfigSync });
     owner.assertCurrent();
     return skills;
-  });
+  };
+  ipcMain.handle('local-db:bots:skills:list', listSkills(false));
+  ipcMain.handle('local-db:bots:skills:list-for-sync', listSkills(true));
   ipcMain.handle('local-db:bots:memory:list', (event, id, query) => {
     assertTrustedAppRendererEvent(event);
     return memory.list(id, query);

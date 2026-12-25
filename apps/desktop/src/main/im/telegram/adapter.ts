@@ -69,7 +69,11 @@ export function buildTelegramAdapter(
   const isCompanion = (): boolean => Boolean(
     typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
   );
-  const ownerGroupTurnPolicies = new WeakSet<object>();
+  const connectedBotContext = (botId: string) => {
+    const companion = typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
+    const status = telegramIm.getStatus?.();
+    return botId && companion === botId && status?.kind === 'connected' ? status.appId : null;
+  };
   return {
     channel: 'telegram',
     getBotDisplayName: () => telegramIm.botName,
@@ -98,6 +102,13 @@ export function buildTelegramAdapter(
     queuedEmoji: '👀',
     terminalReactionEmoji: (kind) => (kind === 'error' ? '👎' : null),
     projectSwitching: true,
+    connectedOwnerChatForInput(botId, input) {
+      const direct = input.telegramDirectReply;
+      const owner = telegramIm.getOwnerUserId();
+      const appId = owner ? connectedBotContext(botId) : null;
+      return appId && direct?.companionId === botId && direct.botContextId === appId &&
+        direct.userId === owner ? direct.userId : undefined;
+    },
     companionLane: (userId) => {
       const lane = decodeTelegramLaneUserId(userId);
       if (lane) return { kind: 'group', chatId: lane.chatId, threadId: lane.threadId };
@@ -147,17 +158,11 @@ export function buildTelegramAdapter(
     },
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      if (isCompanion()) {
-        return event.speaker.isOwner
-          ? undefined
-          : createTelegramGuestTurnPermissionPolicy(event.messageId, false);
-      }
-      const policy = createTelegramGuestTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
-      if (event.speaker.isOwner) ownerGroupTurnPolicies.add(policy);
-      return policy;
+      if (event.speaker.isOwner === true) return undefined;
+      return createTelegramGuestTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode, policy) =>
-      mode === 'bypassPermissions' && (isCompanion() || ownerGroupTurnPolicies.has(policy)),
+    turnPolicyOptionalForMode: (mode) =>
+      mode === 'bypassPermissions' && isCompanion(),
     groupHistoryAccessFor: (event): GroupHistoryAccessScope | undefined => {
       const lane = decodeTelegramLaneUserId(event.senderId);
       if (

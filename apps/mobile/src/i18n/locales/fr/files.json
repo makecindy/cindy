@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Tout partager / enregistrer",
+    "showAll": "Voir tous les fichiers",
     "titleFallback": "Fichiers distants",
     "workdirSuffix": " · Répertoire de travail",
     "footerOnline": "Connecté · En direct",
@@ -53,9 +55,13 @@
       "today": "Aujourd'hui {{time}}",
       "yesterday": "Hier {{time}}",
       "empty": "Le dossier est vide",
-      "summaryMixed": "{{dirs}} dossiers, {{files}} fichiers",
-      "summaryDirs": "{{count}} dossiers",
-      "summaryFiles": "{{count}} fichiers",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "{{count}} dossier",
+      "summaryDirs_many": "{{count}} dossiers",
+      "summaryDirs_other": "{{count}} dossiers",
+      "summaryFiles_one": "{{count}} fichier",
+      "summaryFiles_many": "{{count}} fichiers",
+      "summaryFiles_other": "{{count}} fichiers",
       "workdir": "Répertoire de travail"
     },
     "preview": {
@@ -99,6 +105,9 @@
     "downloadFailed": "Échec du téléchargement",
     "fetchingVideo": "Récupération de la vidéo depuis votre ordinateur…",
     "fetchingAudio": "Récupération de l'audio depuis votre ordinateur…",
+    "pauseVideo": "Mettre la vidéo en pause",
+    "fullscreenVideo": "Plein écran",
+    "videoControls": "Afficher ou masquer les commandes de lecture",
     "videoBuffering": "Chargement…",
     "videoBufferingPercent": "Chargement {{percent}} %",
     "fetchAvFailed": "Échec de la récupération : {{detail}}",
@@ -114,6 +123,7 @@
     "readFailed": "Échec de la lecture",
     "truncated2mb": "Le fichier dépasse 2 Mo ; seuls les 2 premiers Mo sont affichés",
     "truncatedLines": "Seules les {{lines}} premières lignes sont affichées",
+    "truncatedLongLines": "Les lignes longues sont limitées à {{limit}} caractères",
     "htmlUpdateMobile": "Mettez à jour Cindy sur ce téléphone pour prévisualiser les pages web. Vous pouvez toujours consulter la source.",
     "htmlUpdateDesktop": "Mettez à jour Cindy sur l'ordinateur connecté pour prévisualiser cette page web.",
     "htmlSnapshotTooLarge": "Ce dossier est trop volumineux pour l'aperçu. Déplacez la page web et ses ressources dans un dossier plus petit.",

@@ -5,6 +5,8 @@ import { dataOwnerStorageKey } from '../../desktop/src/main/appSessionState.js';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { createSerializedConnectionLifecycle } from '../../desktop/src/main/im/connectionLifecycle.js';
 import { createPersonalTelegramTransport } from '../../desktop/src/main/im/telegram/personalTransport.js';
+import { listTelegramKnownGroups } from '../../desktop/src/main/im/telegram/groupWindow.js';
+import { imChatEntriesOfWindow, type ImChatSource } from '../../desktop/src/main/im/shared/chatSources.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
 import { createOutboundTransport } from '../../desktop/src/main/maker-host/outbound-fetch.js';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.js';
@@ -118,6 +120,39 @@ export function createHostTelegram(ports: HostTelegramPorts) {
     goOnline: () => mutate(() => transport.goOnline()),
   };
   return {
+    regionalPersonal(check: () => void, busy: () => boolean) {
+      check();
+      const run = (action: () => Promise<unknown>) => lifecycle.runWhileStarted(async () => {
+        check();
+        await action();
+        check();
+      });
+      return {
+        identity() { check(); const name = transport.getConfigState().botUsername; return name ? `@${name}` : null; },
+        isBusy() { check(); return busy(); },
+        stop: () => run(() => transport.goOffline(undefined, check)),
+        start: () => run(() => transport.goOnline(check)),
+        clear: () => run(() => transport.disconnect(check)),
+      };
+    },
+    telegramContextId(check: () => void) { check(); return transport.botContextId; },
+    chatSource(check: () => void): ImChatSource {
+      check();
+      return {
+        botId() { check(); return transport.botContextId || null; },
+        connected() { check(); return transport.getStatus().kind === 'connected'; },
+        async known(botId) {
+          check();
+          const rows = await listTelegramKnownGroups(botId);
+          check();
+          return imChatEntriesOfWindow(rows);
+        },
+        members: {
+          get(chatId) { check(); return transport.groupApprovalOf(chatId) === 'approved'; },
+          set(chatId, on, name) { check(); return transport.setGroupApproval(chatId, on, name); },
+        },
+      };
+    },
     start: () => lifecycle.start(),
     pause: () => lifecycle.stop(),
     async close() {
@@ -155,6 +190,14 @@ export function createHostTelegram(ports: HostTelegramPorts) {
           case 'offline':
             await transport.goOffline(undefined, check);
             break;
+          case 'sync-profile': {
+            if (typeof input.name !== 'string') {
+              throwIpcError('INVALID_PARAMS', 'Invalid Telegram bot name');
+            }
+            const synced = await transport.syncBotProfileName(input.name);
+            check();
+            return { synced };
+          }
           default:
             throwIpcError('INVALID_PARAMS', 'Unknown Telegram operation');
         }

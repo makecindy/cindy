@@ -9,14 +9,25 @@ import { Tip } from '@/components/ui/tooltip';
 import { BotAvatar } from '@/features/bots/BotAvatar';
 import { cn } from '@/lib/utils';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import {
+  getRemoteSessionActivity,
+  useRemoteSessionActivity,
+} from '@/features/device-link/remoteSessionActivityStore';
 import { isAgentIslandSupported } from '@/hooks/useAgentIslandSettings';
 import { useAgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
+import {
+  clearSessionAttention,
+  getSessionAttentionKind,
+  registerActiveViewedSession,
+  useSessionAttentionKind,
+} from '@/lib/sessionAttentionStore';
 import { CCAgentSessionView } from './CCAgentSessionView';
 import { CreateWorkerPopover, type WorkerLeadModelDefault } from './CreateWorkerPopover';
 import { EditWorkerPopover } from './EditWorkerPopover';
 import { RemoteWorkerSessionPane } from './RemoteWorkerSessionPane';
 import { WorkerListToolbar } from './RolePillDropdown';
+import { workerDeviceName } from './workerArchive';
 import { useOrcaWorkerSelection } from './hooks/useOrcaWorkerSelection';
 import { useWorkerAgentDevices } from './hooks/useWorkerAgentDevices';
 import { getLeadWorkerCreationDialog, useOrcaWorkerCreationDialog } from './useOrcaWorkerCreationDialog';
@@ -77,6 +88,30 @@ function sameVisibleSessionPayload(
   return a.length === b.length && a.every((value, index) => value === b[index]);
 }
 
+function useViewedWorkerSessionAttention(
+  sessionId: string | null,
+  deviceId: string | undefined,
+  visible: boolean,
+): void {
+  const localAttentionKind = useSessionAttentionKind(deviceId ? '' : sessionId ?? '');
+  const remoteActivity = useRemoteSessionActivity(deviceId ? sessionId ?? '' : '', deviceId);
+  useEffect(() => {
+    if (!visible || !sessionId) return;
+    return registerActiveViewedSession(sessionId, deviceId);
+  }, [deviceId, sessionId, visible]);
+  useEffect(() => {
+    if (!visible || !sessionId) return;
+    if (deviceId) {
+      const activity = getRemoteSessionActivity(sessionId, deviceId);
+      if (activity?.phase !== 'completed' || activity.attention !== true) return;
+      clearSessionAttention(sessionId, { intent: 'passive', deviceId });
+      return;
+    }
+    if (getSessionAttentionKind(sessionId) !== 'done') return;
+    clearSessionAttention(sessionId, { intent: 'passive' });
+  }, [deviceId, localAttentionKind, remoteActivity, sessionId, visible]);
+}
+
 export function OrcaWorkerPanel({
   leadSessionId,
   leadTaskTitle,
@@ -113,6 +148,7 @@ export function OrcaWorkerPanel({
     refreshCreationState,
     selectedWorkerRecord,
     selectedWorkerId,
+    focusSync,
     workerSessionId,
     createOpen,
     setCreateOpen,
@@ -133,6 +169,7 @@ export function OrcaWorkerPanel({
     onFocusWorkerSessionIdConsumed,
     onSelectionIntentCleared,
   });
+  const restoreEditFocus = useRef<(() => void) | undefined>(undefined);
   const lastAgentIslandPayloadRef = useRef<string | string[] | null>(null);
   const [splitWorkerId, setSplitWorkerId] = useState<string | null>(null);
   useEffect(() => {
@@ -145,6 +182,12 @@ export function OrcaWorkerPanel({
     if (pinned) return pinned;
     return workers.find((w) => w.workerId !== shownWorker.workerId) ?? null;
   }, [shownWorker, splitWorkerId, workers]);
+  const handlePanelSwitchFocus = useCallback((workerId: string) => {
+    if (shownWorker && secondaryWorker?.workerId === workerId) {
+      setSplitWorkerId(shownWorker.workerId);
+    }
+    handleSwitchFocus(workerId);
+  }, [handleSwitchFocus, secondaryWorker, shownWorker]);
   const handleToggleSplitWorker = useCallback(() => {
     if (secondaryWorker) {
       setSplitWorkerId(null);
@@ -162,6 +205,25 @@ export function OrcaWorkerPanel({
     typeof deviceId === 'string' ? deviceId : null,
     workers.filter((worker) => !worker.executionDevice && worker.sessionId).map((worker) => worker.sessionId),
     workerSessionId && !remoteDevice ? workerSessionId : null,
+  );
+  const fallbackWorkerDeviceId = typeof deviceId === 'string' ? deviceId : undefined;
+  const viewedPrimarySessionId =
+    workerSessionId && workerSessionId !== leadSessionId
+      ? remoteDevice?.remoteSessionId ?? workerSessionId
+      : null;
+  useViewedWorkerSessionAttention(
+    viewedPrimarySessionId,
+    remoteDevice?.deviceId ?? fallbackWorkerDeviceId,
+    workerConversationVisible && workerSessionId !== null && (remoteDevice !== undefined || workerOriginReady),
+  );
+  const viewedSecondarySessionId =
+    secondaryWorker && secondaryWorker.sessionId !== leadSessionId
+      ? secondaryRemoteDevice?.remoteSessionId ?? secondaryWorker.sessionId
+      : null;
+  useViewedWorkerSessionAttention(
+    viewedSecondarySessionId,
+    secondaryRemoteDevice?.deviceId ?? fallbackWorkerDeviceId,
+    workerConversationVisible && secondaryWorker !== null,
   );
 
   const editingRemote = typeof deviceId === 'string';
@@ -243,15 +305,19 @@ export function OrcaWorkerPanel({
           worker={selectedWorkerRecord ?? focusedWorker}
           workers={workers}
           selectedWorkerId={selectedWorkerId}
+          focusSync={focusSync}
           activeWorkerCount={activeWorkerCount}
           softLimit={softLimit}
           hardLimit={hardLimit}
-          onSwitchFocus={handleSwitchFocus}
+          onSwitchFocus={handlePanelSwitchFocus}
           onOpenCreate={() => void openCreate()}
           onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings}
           pluginEngineDeviceId={typeof deviceId === 'string' ? deviceId : undefined}
           onArchiveWorker={handleArchiveWorker}
-          onEditWorker={canEditWorker ? handleOpenEditWorker : undefined}
+          onEditWorker={canEditWorker ? (workerId, restoreFocus) => {
+            restoreEditFocus.current = restoreFocus;
+            handleOpenEditWorker(workerId);
+          } : undefined}
           clearAttentionWhenVisible={workerConversationVisible}
           trailingActions={
             !isSidebarWindow() && workers.length >= 2 ? (
@@ -318,7 +384,7 @@ export function OrcaWorkerPanel({
                 <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
                 {shownWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
-                    · {shownWorker.executionDevice.deviceName}
+                    · {workerDeviceName(t, shownWorker.executionDevice)}
                   </span>
                 ) : null}
               </div>
@@ -349,7 +415,7 @@ export function OrcaWorkerPanel({
                 <span className="min-w-0 truncate">{shownWorker.bot?.name ?? shownWorker.role}</span>
                 {shownWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
-                    · {shownWorker.executionDevice.deviceName}
+                    · {workerDeviceName(t, shownWorker.executionDevice)}
                   </span>
                 ) : null}
               </div>
@@ -389,7 +455,7 @@ export function OrcaWorkerPanel({
                 <span className="min-w-0 truncate">{secondaryWorker.bot?.name ?? secondaryWorker.role}</span>
                 {secondaryWorker.executionDevice?.deviceName ? (
                   <span className="shrink-0 truncate text-10 font-normal text-[var(--text-tertiary)]">
-                    · {secondaryWorker.executionDevice.deviceName}
+                    · {workerDeviceName(t, secondaryWorker.executionDevice)}
                   </span>
                 ) : null}
               </span>
@@ -449,6 +515,7 @@ export function OrcaWorkerPanel({
         open={!!editWorker}
         worker={editWorker}
         onClose={handleCloseEditWorker}
+        restoreFocus={restoreEditFocus.current}
         onSave={handleUpdateWorker}
       />
     </div>

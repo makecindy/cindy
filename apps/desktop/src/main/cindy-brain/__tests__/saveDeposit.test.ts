@@ -44,6 +44,19 @@ describe('sanitizeSaveFileName', () => {
 });
 
 describe('SaveDepositVault', () => {
+  it('reports only completed saves with their actual collision-free path and size', async () => {
+    const vault = new SaveDepositVault();
+    const onSaved = vi.fn();
+    const entry = vault.deposit({ ghostId: 'g1', dirAbs: saveDir, workdirAbs: workdir, onSaved });
+    if (!entry.ok) throw new Error(entry.message);
+    const { token } = entry.receipt;
+    await vault.write('other', token, '报告.pdf', new Uint8Array([1]));
+    await vault.write('g1', token, '报告.pdf', new Uint8Array([2, 3]));
+    await vault.write('g1', token, '报告.pdf', new Uint8Array([4]));
+    const target = fs.realpathSync(saveDir);
+    expect(onSaved.mock.calls).toEqual([[path.join(target, '报告.pdf'), 2], [path.join(target, '报告 (1).pdf'), 1]]);
+  });
+
   it('deposit:钳制 workdir 内已存在目录;receipt 只带 token + 目录名', () => {
     const vault = new SaveDepositVault();
     const ok = vault.deposit({ ghostId: 'g1', dirAbs: saveDir, workdirAbs: workdir });

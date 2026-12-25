@@ -28,7 +28,7 @@ export interface StorageIpcDeps {
   clearChatAttachmentsDir?: () => Promise<void>;
   getLegacyImagesDirStats?: () => Promise<FixedDirectoryStats>;
   getChatAttachmentsDirStats?: () => Promise<FixedDirectoryStats>;
-  clearRemoteMediaMemory?: () => void;
+  clearRemoteMediaMemory?: () => void | (() => void);
 }
 
 export interface StorageScanParams {
@@ -189,11 +189,11 @@ export function createStorageIpcHandlers(deps: StorageIpcDeps) {
       try {
         const report = await recycler.reconcile(deps.db);
         if (report.orphanFiles.length || report.missingFiles.length || report.strayPaths.length) {
-          log.warn('reconcile found inconsistencies', {
+          log.warn('reconcile found inconsistencies', JSON.stringify({
             orphans: report.orphanFiles.map((o) => o.absPath),
             missing: report.missingFiles.map((m) => `${m.hash}${m.ext}`),
             stray: report.strayPaths,
-          });
+          }));
         }
         return summarizeReconciliation(report, orphan => orphan.absPath);
       } catch (err) {

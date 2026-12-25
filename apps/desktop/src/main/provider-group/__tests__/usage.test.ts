@@ -9,6 +9,7 @@ import {
   PROVIDER_GROUP_USAGE_MAX_AGE_MS, PROVIDER_GROUP_USAGE_READ_TIMEOUT_MS,
   providerGroupShareQuotaFromInsights, providerGroupShareQuotaSnapshot,
   providerGroupClaudeQuotaSnapshotFresh,
+  quotaWindowsScheduleState,
 } from '../usage';
 
 const NOW = 1_000_000;
@@ -287,6 +288,35 @@ describe('received share quota for group ranking', () => {
     expect(state.headroom).toBe(60);
     expect(state.fiveHourLeft).toBeNull();
     expect(state.minWindowLeft).toBe(5);
+  });
+
+  it('treats unknown-span period windows as long cycle windows without suppressing timed weekly urgency', () => {
+    const unknownPeriod = { usedPercent: 95, resetAtMs: NOW + 16 * 3_600_000, windowMs: 0 };
+    const weekly = { usedPercent: 20, resetAtMs: NOW + DAY, windowMs: 7 * DAY };
+    const fiveHour = { usedPercent: 10, resetAtMs: NOW + 2 * 3_600_000, windowMs: 5 * 3_600_000 };
+    const state = quotaWindowsScheduleState([fiveHour, weekly, unknownPeriod], NOW);
+    expect(state.fiveHourTight).toBe(false);
+    expect(state.fiveHourLeft).toBe(90);
+    expect(state.headroom).toBe(5);
+    expect(state.urgency).toEqual(urgencyOneDayLeft(20));
+    expect(state.quota).toEqual(weekly);
+
+    const nullResetMonth = { usedPercent: 30, resetAtMs: null, windowMs: 0 };
+    const withNullResetMonth = quotaWindowsScheduleState([fiveHour, weekly, nullResetMonth], NOW);
+    expect(withNullResetMonth.headroom).toBe(70);
+    expect(withNullResetMonth.urgency).toEqual(urgencyOneDayLeft(20));
+    expect(withNullResetMonth.quota).toEqual(weekly);
+  });
+
+  it('includes exhausted monthly windows in quotaWindowsScheduleState limited and headroom', () => {
+    const rolling = { usedPercent: 1, resetAtMs: NOW + 9 * 60_000, windowMs: 5 * 3_600_000 };
+    const weekly = { usedPercent: 78, resetAtMs: NOW + 70 * 3_600_000, windowMs: 7 * DAY };
+    const monthly = { usedPercent: 100, resetAtMs: NOW + 16 * 3_600_000, windowMs: 0 };
+    const state = quotaWindowsScheduleState([rolling, weekly, monthly], NOW);
+    expect(state.limited).toBe(true);
+    expect(state.resetAtMs).toBe(monthly.resetAtMs);
+    expect(state.headroom).toBe(0);
+    expect(state.fiveHourTight).toBe(false);
   });
 });
 

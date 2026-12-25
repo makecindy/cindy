@@ -1,15 +1,19 @@
 import { ipcMain, type BrowserWindow } from 'electron';
+import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
 import { focusMainWindow, sendWindowDeepLink } from '../deepLink.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { requireEnum, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { parseGhostPreviewUrl } from '../../shared/ghost.js';
 import { MAX_STATE_JSON_BYTES } from '../../shared/rightSidebarTabState.js';
 import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
   SidebarTabReturnSnapshot,
   SidebarTabWindowContext,
+  SidebarTabWindowFocusOptions,
   SidebarTabWindowOpenRequest,
 } from '../../shared/sidebarTabWindow.js';
 import {
@@ -21,6 +25,7 @@ import {
   SIDEBAR_TAB_WINDOW_RENDERER_READY_CHANNEL,
   SIDEBAR_TAB_WINDOW_TEARDOWN_DONE_CHANNEL,
 } from '../../shared/sidebarTabWindow.js';
+import { parseRsbPluginPreview } from '../right-sidebar-window/ipc.js';
 import type { SidebarTabWindowsController } from './controller.js';
 
 const log = createLogger('sidebar-tab-window-ipc');
@@ -124,12 +129,34 @@ function parsePosition(raw: unknown): { x: number; y: number } | undefined {
 
 const ALLOWED_FOCUS_STATE_PATCH_KEYS = new Set(['focusMessageId', 'focusNonce', 'filter']);
 
-function parseOptionalStatePatch(raw: unknown, name: string): Record<string, unknown> | undefined {
+function parseOptionalStatePatch(raw: unknown, name: string): SidebarTabWindowFocusOptions['statePatch'] {
   if (raw === undefined || raw === null) return undefined;
   if (Array.isArray(raw)) {
     throwIpcError('INVALID_PARAMS', `${name} must be a plain object`);
   }
   const obj = requireObject(raw, name);
+  if (Object.hasOwn(obj, 'pluginPreviewNavigation')) {
+    if (Object.keys(obj).length !== 1) {
+      throwIpcError('INVALID_PARAMS', 'Plugin preview focus requires only the navigation target');
+    }
+    const target = requireObject(obj.pluginPreviewNavigation, 'pluginPreviewNavigation');
+    const sessionId = requireId(target.sessionId, 'pluginPreviewNavigation.sessionId');
+    const url = requireString(target.url, 'pluginPreviewNavigation.url');
+    const pluginPreview = parseRsbPluginPreview(target.pluginPreview);
+    if (!parseGhostPreviewUrl(url)) {
+      throwIpcError('INVALID_PARAMS', 'Invalid plugin preview URL');
+    }
+    return { pluginPreviewNavigation: { sessionId, url, pluginPreview } };
+  }
+  if (Object.hasOwn(obj, 'selectedRunId') || Object.hasOwn(obj, 'selectedProvider')) {
+    if (Object.keys(obj).length !== 2 || !Object.hasOwn(obj, 'selectedRunId') || !Object.hasOwn(obj, 'selectedProvider')) {
+      throwIpcError('INVALID_PARAMS', 'Subagent focus requires only a run ID and provider');
+    }
+    return {
+      selectedRunId: requireId(obj.selectedRunId, `${name}.selectedRunId`),
+      selectedProvider: requireEnum(obj.selectedProvider, SUBAGENT_PROVIDERS, `${name}.selectedProvider`),
+    };
+  }
   const sanitized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
     if (!ALLOWED_FOCUS_STATE_PATCH_KEYS.has(key)) {
@@ -208,10 +235,22 @@ export function registerSidebarTabWindowIpc(opts: {
       throwIpcError('INVALID_PARAMS', 'userInitiated must be a boolean');
     }
     const statePatch = parseOptionalStatePatch(opts.statePatch, 'options.statePatch');
-    controller.focus(id, {
-      userInitiated: opts.userInitiated !== false,
+    if (statePatch?.selectedRunId) {
+      if (!isMainWindowSender(event.sender)) throwIpcError('PERMISSION_DENIED', 'Main window required');
+      if (isAppSessionBoundaryPending()) return;
+    }
+    const navigation = statePatch?.pluginPreviewNavigation;
+    if (navigation) {
+      const { ownerStamp } = navigation.pluginPreview;
+      const current = getActiveDataOwnerPushStamp();
+      if (isAppSessionBoundaryPending() || ownerStamp.dataOwnerId !== current.dataOwnerId ||
+          ownerStamp.ownerGeneration !== current.ownerGeneration) return false;
+    }
+    const delivered = controller.focus(id, {
+      userInitiated: !navigation && opts.userInitiated !== false,
       ...(statePatch ? { statePatch } : {}),
     });
+    if (navigation) return delivered;
   });
 
   ipcMain.handle(MAKER_INVOKE.SIDEBAR_TAB_WINDOW_RETURN_TAB, (event, tabId: unknown) => {
@@ -264,6 +303,11 @@ export function registerSidebarTabWindowIpc(opts: {
     const slot = controller.slotForSender(event.sender);
     if (!slot || !controller.slotOwnsTab(slot, tabId)) {
       log.warn('SIDEBAR_TAB_WINDOW_MERGE_BACK from non-owner sender, ignored', { tabId });
+      return;
+    }
+    if (obj.phase !== undefined) {
+      const phase = requireEnum(obj.phase, ['prepare', 'cancel'] as const, 'phase');
+      controller.setReturning(tabId, phase === 'prepare');
       return;
     }
     controller.mergeBack(event.sender, tabId, snapshot);

@@ -1,4 +1,6 @@
+import { DeviceLinkError } from '@cindy/device-link';
 import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
+import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
 import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
 import Database from 'better-sqlite3';
@@ -10,6 +12,8 @@ import { runProviderGroupBeforeSend } from '../imSessionBootstrap.js';
 import { buildMakerUserMessage } from '../../../shared/agentInputQueue.js';
 import { buildBotReferenceHref } from '@cindy/maker-shared/agent-input-projection';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import type { InteractionDecision } from '../../../../../../packages/maker-core/src/types/events.js';
 import { createLiziMcpProviders, type XdtHelperMcpDeps } from '@cindy/mcps';
 import { readAcpSendToSessionHint } from '../../maker-host/acpSendToSessionHint.js';
 import { QUEUED_MESSAGE_PROJECTION } from '../queuedMessageProjection.js';
@@ -23,6 +27,8 @@ import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
 import { createNativeHistoryRelocator } from '../../remote-agent/controller/relocateNativeHistory';
+import { RemoteAgentRemoteError } from '../../remote-agent/controller/runClient.js';
+import type { SharedReconnectSendEvidence } from '../../remote-agent/controller/proxyHandle.js';
 import type { NativeHistoryCommand } from '../../remote-agent/nativeHistoryTransfer';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -34,14 +40,23 @@ import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
+import { recoverCloudModelBeforeStart } from '../cloudModelResumeCore.js';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
-import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
-import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import { buildHandoff, buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../agentHandoff.js';
+import {
+  CONTINUE_AFTER_APP_EXIT_PROMPT,
+  CONTINUE_AFTER_ERROR_PROMPT,
+  CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+} from '@cindy/maker-shared/synthetic-trigger';
+import { startupContinueQueuedItem } from '../startupResumeRules.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
 import {
   AcpAgent,
+  CodexAgent,
   createConsoleLogger,
   type AcpLineTransport,
+  AcpActionRequiredError,
+  TurnDispatchUnconfirmedError,
   AgentStartupStoppedError,
   CodexResumePreparationBlockedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -51,10 +66,11 @@ import {
   INHERITED_CAPABILITY_SELECTION,
   appendAutoReviewUserIntent,
   MAIN_OWNED_SEND_CONTEXT,
+  ASYNC_QUESTION_ANSWER,
   PINNED_SKILL_INVOCATION,
   type AgentKind,
   type AgentEvent,
-  type Session,
+  Session,
   type SessionSendOptions,
   type SessionSendResult,
   type UserMessage,
@@ -63,6 +79,9 @@ import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createOrcaMcpServer, type OrcaMcpDeps } from '../../../../../../packages/lizi-mcps/src/orca/server.js';
 import { applyLeadVendorOptions, createAcpLeadBriefingHandoff, prepareAcpRoleBriefingForStart, renderOrcaRoleInstructions } from '../orcaSessionStartOptions.js';
+import { createOrcaInterAgentDispatcher, formatOrcaAgentText } from '../orcaInterAgentDispatcher.js';
+import { createSessionOptionsReconciler } from '../sessionOptionsReconciler.js';
+import { createSessionStderrOptions } from '../sessionRequest.js';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE, projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
 import { formatQuotesForSend, stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import {
@@ -74,14 +93,22 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
+import { clearOrcaMcpHydrated, isOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
+import {
+  AUTO_REVIEW_DELEGATED_CONTINUATION,
+  AUTO_REVIEW_INTERRUPTED_CONTINUATION,
+  restoreAutoReviewSteerIntent,
+  restoreAutoReviewUserIntent,
+  restoreInterruptedContinuationIntent,
+  type AutoReviewHistoryMessage,
+} from '../autoReviewUserIntent.js';
 import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
 import { observeOfficialFeishuReply } from '../../hook-control/taskCards';
 import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
+import * as sendToSessionLock from '../sendToSessionLock.js';
 import {
   attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
@@ -92,11 +119,17 @@ import {
   stampTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
+  type CapturedSharedReconnectRecovery,
   type MakerSendTransactionDeps,
   type MakerSendTransactionSession,
 } from '../makerSendTransaction';
 import type { MakerSessionCreateOpts } from '../sessionRequest';
 import { CredentialModeSwitchBusyError } from '../../maker-host/codex-credential-switch';
+import {
+  isSharedGuestMemoryBlocked,
+  isSharedGuestMemoryConfirmedForTurn,
+} from '../../maker-host/sharedGuestMemoryGuard.js';
+import { isSharedGuestTurnActive } from '../../maker-host/sharedGuestTurnRegistry.js';
 import path from 'node:path';
 import os from 'node:os';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -107,12 +140,13 @@ import { createPreflightHarness, filesystemError } from './helpers/workingDirect
 import { createSharedReconnectFixture } from './helpers/sharedReconnectFixture';
 import { buildCindyMakeTaskNote } from '../../cindy-make/taskNote';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop';
-import { buildMobileClientPromptNote } from '../mobileClientPromptNote';
+import { buildMobileClientPromptNote, stampLocalRendererInput } from '../mobileClientPromptNote';
 import { createRuntimePluginControl } from '../../cindy-brain/runtimeControl.js';
 import { createRuntimeContextProviders } from '../../cindy-brain/runtimeContext.js';
 import { createTaskRuntimePlugins } from '../runtimePlugins.js';
 import * as mcpApps from '../../mcp-apps/runtime.js';
 import { createWireNoteMemory } from '../wireNoteMemory';
+import { createMakerSteerTransaction } from '../makerSteerTransaction';
 import { createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent } from '../automaticContinueEligibility';
 import {
   applyPendingAgentSwitchIfIdle,
@@ -402,7 +436,7 @@ describe('MCP App next-turn context', () => {
 
   it('adds the latest App context to the agent wire while keeping the persisted user message intact', async () => {
     const context =
-      '\n[MCP App context: external application data]\n{"draft":"updated"}\n[/MCP App context]';
+      '\n[Interactive view context: external application data]\n{"draft":"updated"}\n[/Interactive view context]';
     const consume = vi.fn();
     const read = vi
       .spyOn(mcpApps, 'mcpAppModelContext')
@@ -464,7 +498,7 @@ describe('MCP App next-turn context', () => {
       const memory = createWireNoteMemory();
       const { deps } = createDeps({
         getSession: () => session,
-        planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+        planRepeatableWireNotes: memory.reserve,
       });
       const transaction = createMakerSendTransaction(deps);
       try {
@@ -594,7 +628,8 @@ it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-di
   Object.assign(session, { agentKind: hint?.agentKind ?? 'codex', sendToSessionHint: hint });
   const readHint = vi.fn(async () => kind === 'acp-restricted' ? undefined : { agentKind: 'acp' as const, supportsRemote: false });
   if (kind.startsWith('acp')) Object.assign(session, { agentKind: 'acp',
-    sendToSessionHint: kind === 'acp-restricted' ? { agentKind: 'acp', supportsRemote: false } : undefined, readSendToSessionHint: readHint });
+    sendToSessionHint: kind === 'acp-restricted' ? { agentKind: 'acp', supportsRemote: false } : undefined, readSendToSessionHint: readHint,
+    capabilities: { turnPermissionPolicy: { supported: { supported: true } } } });
   let started = false;
   deps.getSession = vi.fn(() => started ? session : undefined);
   deps.bootstrapSession = vi.fn(async () => {
@@ -604,6 +639,7 @@ it.each(['pi', 'codex', 'claude-code', 'acp', 'unavailable', 'disabled', 'acp-di
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     sendToSessionHint: () => started ? hint : undefined,
@@ -829,6 +865,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   const accepted = vi.fn();
   const transaction = createMakerSendTransaction(deps);
   const queue = new AgentInputCoordinator({
+    closeSessionForRebuild: async () => {},
     sendToAgent: async (id, msg, opts, sendOpts) =>
       (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
     isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -837,7 +874,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   });
   const dispatch = createAsyncQuestionInputDispatcher({
     maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
-    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {}, stampOrigin: item => item,
+    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {},
     buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
       clientId, text: message, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
       chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
@@ -1408,9 +1445,81 @@ describe('late task-link read guidance', () => {
     expect(projected).toContain('get_task_digest');
     expect(projected).not.toContain('SESSION_REFERENCE_DATA_V1');
   });
+
+  it.each([false, true])('still dispatches when a referenced task id cannot be put in a link (reversed: %s)', async (reversed) => {
+    const parts = [
+      '[Referenced conversation]\nTitle: "Earlier task"\nSession ID: "\\ud800"\n[/Referenced conversation]',
+      'cindy://session/other?device=dev-other',
+    ];
+    const text = `${(reversed ? parts.reverse() : parts).join('\n')}\nCompare these 😀`;
+    const session = createSession({
+      sessionReadHint: { agentKind: 'codex', supportsRemote: true, supportsTaskDigest: true, selfDeviceId: 'dev-local' },
+    });
+    const { deps } = createDeps({}, session);
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', text, undefined, {
+      persistUserMessage: { clientId: 'reference-input', content: text },
+    })).resolves.toMatchObject({ accepted: true });
+    expect(session.send).toHaveBeenCalledOnce();
+    const wire = JSON.stringify(vi.mocked(session.send).mock.calls[0][0]);
+    expect(wire).toContain(JSON.stringify(text).slice(1, -1));
+    expect(wire).toContain('[Session links note]');
+    expect(wire).not.toContain('local task');
+    expect(vi.mocked(deps.createDbMessage).mock.calls[0]?.[1]).toMatchObject({ content: text });
+  });
 });
 
 describe('maker SEND transaction', () => {
+  it.each(['no-credential', 'not-captured', 'ineligible', 'send-written-or-unconfirmed', 'share-unavailable', 'stop', 'new-input'] as const)(
+    'preserves the original quota error without consuming a reopen offer (%s)', async reason => {
+      const quotaError = new RemoteAgentRemoteError({
+        code: 'SUBSCRIPTION_ACCOUNT_LIMITED', name: 'AgentStartupStoppedError',
+        message: '[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset',
+      }, 'start');
+      const signal = new AbortController().signal;
+      const stop = new AbortController();
+      const close = vi.fn(async () => true);
+      const offer = vi.fn();
+      const takeOffer = vi.fn(() => offer);
+      let evidence: SharedReconnectSendEvidence | undefined;
+      const { deps, session } = createDeps({
+        captureSharedReconnectRecovery: () => ({
+          signal, close, takeOffer, dispose: vi.fn(), isCurrent: () => reason !== 'share-unavailable',
+          captureOffer: (send, captured) => { evidence = captured; return send(); },
+        }),
+      }, createSession({ agentKind: 'claude-code', agentDeviceId: 'share:fixture', sdkSessionId: 'old-native' }));
+      vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+        await opts?.onAccepted?.();
+        if (evidence) {
+          evidence.handedToTransport = reason === 'send-written-or-unconfirmed';
+          evidence.reopenQuotaRejection = {
+            error: reason === 'not-captured' ? new RemoteAgentRemoteError(quotaError.info, 'start') : quotaError,
+            ...(reason === 'no-credential' ? {} : { offer: { publish: offer, assertBeforeOpen: vi.fn() } }),
+          };
+        }
+        if (reason === 'stop') stop.abort();
+        throw quotaError;
+      });
+
+      await expect(createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'queued input', {
+        id: session.id, agentKind: 'claude-code', workingDir: session.workDir, model: 'claude-fixture',
+      }, {
+        persistUserMessage: { clientId: 'reopen-input', content: 'queued input' },
+        signal: stop.signal,
+        reconnectRecovery: { signal, isCurrent: () => reason !== 'new-input', liveQuotaOnly: true, reopenQuota: true,
+          canCapture: () => reason !== 'ineligible' },
+      })).rejects.toBe(quotaError);
+      expect(deps.log.warn).toHaveBeenCalledWith(
+        reason === 'share-unavailable' || reason === 'stop' || reason === 'new-input'
+          ? 'send: remote agent switch credential abandoned' : 'send: shared quota reopen did not claim credential',
+        { sessionId: session.id, reason },
+      );
+      expect(takeOffer).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(offer).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    },
+  );
+
   it('does not offer a reconnect credential when closing the old session fails', async () => {
     const reconnectError = new Error('reconnect failed');
     const offer = vi.fn();
@@ -1543,6 +1652,82 @@ describe('maker SEND transaction', () => {
       expect(deps.createDbMessage).not.toHaveBeenCalled();
     },
   );
+
+  it('returns the plugin action and original guidance from a failed ACP bootstrap without dispatching', async () => {
+    const stopped = new AgentStartupStoppedError(new AcpActionRequiredError({
+      kind: 'action-required',
+      userMessage: 'Link your organization.',
+      userMessages: { ja: '組織を連携してください。' },
+      action: 'open-plugin-settings',
+    }));
+    const { deps, session } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: async () => { throw stopped; },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: 'C:\\repo', model: 'plugin-model',
+    })).resolves.toMatchObject({
+      accepted: false,
+      outcome: {
+        code: 'LAZY_CREATE_FAILED',
+        message: 'Link your organization.',
+        startupAdmission: 'no-automatic-replay',
+        actionRequired: { action: 'open-plugin-settings', userMessages: { ja: '組織を連携してください。' } },
+      },
+    });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['bootstrap', 'rehydrate'] as const)('preserves a plugin account model mismatch during %s', async (stage) => {
+    const oldSession = createSession({ id: 'session-1', workDir: 'C:\\repo' });
+    const stopped = new AgentStartupStoppedError(new PluginEngineAccountModelUnavailableError());
+    const { deps } = createDeps({
+      getSession: () => stage === 'rehydrate' ? oldSession : undefined,
+      isOrcaMcpHydrated: () => false,
+      synthesizeOrcaVendorOptionsFromDb: async () => true,
+      withRehydrateCloseSuppressed: async () => { throw stopped; },
+      bootstrapSession: async () => { throw stopped; },
+    });
+    await expect(createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'original', {
+      id: 'session-1', agentKind: 'acp', workingDir: 'C:\\repo', model: 'plugin-model',
+    })).resolves.toMatchObject({
+      accepted: false,
+      outcome: {
+        code: stage === 'rehydrate' ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED',
+        message: '[MODEL_SELECTION_UNAVAILABLE] No subscription account is available',
+      },
+    });
+    expect(oldSession.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['INVOKE_TIMEOUT', 'no link-accept within 30000ms after first socket write', '[REMOTE_AGENT_TIMEOUT]', undefined],
+    ['REMOTE_DISABLED', 'remote control disabled on target device', '[REMOTE_AGENT_ACCESS_DENIED]', undefined],
+    ['NOT_CONNECTED', 'relay connection lost', '[NOT_CONNECTED]', '[REMOTE_AGENT_UNAVAILABLE]'],
+    ['PAYLOAD_TOO_LARGE', 'frame exceeds limit', '[PAYLOAD_TOO_LARGE]', '[REMOTE_AGENT_UNAVAILABLE]'],
+  ] as const)('formats raw DeviceLinkError %s during lazy create with accurate remote error code', async (code, rawMessage, expectedTag, forbiddenTag) => {
+    const err = new DeviceLinkError(code, rawMessage);
+    const { deps, session } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: vi.fn(async () => { throw err; }),
+    });
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'hello', {
+      id: 'session-1', agentKind: 'codex', workingDir: 'C:\\repo', model: 'gpt-5',
+    });
+    expect(result).toMatchObject({
+      accepted: false,
+      outcome: {
+        kind: 'host-send',
+        code: 'LAZY_CREATE_FAILED',
+      },
+    });
+    const message = (result.outcome as { message?: string }).message ?? '';
+    expect(message).toContain(expectedTag);
+    expect(message).toContain(rawMessage);
+    if (forbiddenTag) expect(message).not.toContain(forbiddenTag);
+    expect(session.send).not.toHaveBeenCalled();
+  });
 
   it('recognizes live shared native session ids across all engines and detects unavailable account errors', () => {
     for (const agentKind of ['claude-code', 'codex', 'pi', 'acp'] as const) {
@@ -1698,6 +1883,25 @@ describe('maker SEND transaction', () => {
       expect(ackInterruptedTurnDispatched).not.toHaveBeenCalled();
     },
   );
+  it.each(['rejected', 'exception'] as const)('rolls back the dispatched retry identity after %s', async outcome => {
+    const { deps, session } = createDeps();
+    const undo = vi.fn();
+    const bind = vi.fn(() => undo);
+    vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+      opts?.onTurnReserved?.(4);
+      expect(bind).not.toHaveBeenCalled();
+      opts?.onDispatching?.();
+      expect(bind).toHaveBeenCalledExactlyOnceWith({ sessionInstanceId: session.instanceId, turnGeneration: 4 });
+      if (outcome === 'exception') throw new Error('failed before acceptance');
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    });
+    const sending = createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'retry', undefined, {
+      onSchedulerRetryDispatching: bind,
+    });
+    if (outcome === 'exception') await expect(sending).rejects.toThrow('failed before acceptance');
+    else await expect(sending).resolves.toMatchObject({ accepted: false });
+    expect(undo).toHaveBeenCalledOnce();
+  });
   it('dispatches a bound lazy session after one timed-out probe without probing again at bootstrap', async () => {
     const h = createPreflightHarness();
     h.io.stat.mockRejectedValue(filesystemError('WORKDIR_PROBE_TIMEOUT'));
@@ -2076,7 +2280,7 @@ describe('maker SEND transaction', () => {
       origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'S' },
     } as unknown as AgentInputQueuedMessage;
     expect(stampTrustedDesktopQueuedOrigin(scheduler, false).origin).toBeUndefined();
-    expect(stampTrustedDesktopQueuedOrigin(scheduler, false, true).origin)
+    expect(stampTrustedDesktopQueuedOrigin(scheduler, false, { preserveSemanticOrigin: true }).origin)
       .toEqual({ kind: 'scheduler', scheduleId: 's', scheduleName: 'S' });
     for (const ineligible of [
       { ...forged, origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'S' } },
@@ -2093,6 +2297,1423 @@ describe('maker SEND transaction', () => {
     }
     expect(stampTrustedDesktopQueuedOrigin({ ...forged, text: 'ordinary text' } as unknown as AgentInputQueuedMessage, false).origin)
       .toBeUndefined();
+  });
+
+  it('stamps pure desktop and mobile continuation triggers as delegated-continuation without widening guests or arbitrary triggers', () => {
+    for (const prompt of [
+      CONTINUE_AFTER_APP_EXIT_PROMPT,
+      CONTINUE_AFTER_ERROR_PROMPT,
+      CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT,
+    ]) {
+      const plain = stampTrustedDesktopQueuedOrigin({
+        clientId: 'continue-plain',
+        text: prompt,
+        persistedContent: prompt,
+        files: [],
+      } as unknown as AgentInputQueuedMessage, false);
+      expect(plain.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
+
+      const jsonPersisted = stampTrustedDesktopQueuedOrigin({
+        clientId: 'continue-json',
+        text: prompt,
+        persistedContent: JSON.stringify({ text: prompt, images: [], files: [], slashCommandRanges: [] }),
+        files: [],
+      } as unknown as AgentInputQueuedMessage, true);
+      expect(jsonPersisted.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
+    }
+
+    const arbitraryTrigger = stampTrustedDesktopQueuedOrigin({
+      clientId: 'generic-trigger',
+      text: '[UI_ACTION_TRIGGER] publish now',
+      persistedContent: '[UI_ACTION_TRIGGER] publish now',
+      files: [],
+    } as unknown as AgentInputQueuedMessage, false);
+    expect(arbitraryTrigger.autoReviewUserText).toBe('[UI_ACTION_TRIGGER] publish now');
+
+    const checkpointWithRestriction = `${CONTINUE_AFTER_ERROR_PROMPT}\n\n[CINDY_RECOVERY_CHECKPOINT v1]\nDo not merge or push.`;
+    const suffixedContinue = stampTrustedDesktopQueuedOrigin({
+      clientId: 'suffixed-continue',
+      text: checkpointWithRestriction,
+      persistedContent: checkpointWithRestriction,
+      files: [],
+    } as unknown as AgentInputQueuedMessage, false);
+    expect(suffixedContinue.autoReviewUserText).toBe(checkpointWithRestriction);
+
+    const guestContinue = stampTrustedDesktopQueuedOrigin({
+      clientId: 'guest-continue',
+      text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      sharedTaskAuthor: { accountId: 'guest-1', displayName: 'Guest', memberId: 'm1', sessionId: 's1', sharedTaskId: 'st1' },
+      files: [],
+    } as unknown as AgentInputQueuedMessage, true);
+    expect(guestContinue.autoReviewUserText).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+
+    const pluginContinue = stampTrustedDesktopQueuedOrigin({
+      clientId: 'plugin-continue',
+      text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      sourcePlugin: { pluginId: 'demo-plugin' },
+      files: [],
+    } as unknown as AgentInputQueuedMessage, false);
+    expect(pluginContinue.autoReviewUserText).toBe(CONTINUE_AFTER_APP_EXIT_PROMPT);
+  });
+
+  it('preserves prior verified owner intent across startupContinueQueuedItem and subsequent scheduled follow-ups', async () => {
+    const initialHistory: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'delegated-1',
+        role: 'user',
+        content: 'Fix PR #871 and follow CI checks.',
+        agentMeta: {
+          delivery: 'turn',
+          autoReviewUserText: {
+            kind: 'agent-request',
+            request: {
+              sessionId: 'coord-1',
+              clientId: 'owner-1',
+              plainBody: true,
+              delegatedText: 'Fix PR #871 and follow CI checks.',
+            },
+          },
+        },
+      },
+    ];
+    const persistedRows: AutoReviewHistoryMessage[] = [...initialHistory];
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [...persistedRows]),
+      createDbMessage: vi.fn(async (_sid, row) => {
+        persistedRows.push({
+          clientId: row.clientId,
+          role: row.role,
+          content: row.content,
+          agentMeta: (row.agentMeta ?? null) as Record<string, unknown> | null,
+        });
+      }),
+    });
+    const item = startupContinueQueuedItem(
+      {
+        status: 'active',
+        title: null,
+        userSendAt: null,
+        workingDir: '/repo',
+        workspaceKind: null,
+        providerId: null,
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        effort: 'medium',
+        permissionMode: 'auto',
+        planModeEnabled: false,
+      },
+      'startup-continue-1',
+    );
+    expect(item.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', item.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: item.clientId,
+        content: item.persistedContent,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: item.autoReviewUserText,
+      },
+    });
+    const sendOpts = vi.mocked(session.send).mock.calls[0]?.[1];
+    expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('Fix PR #871 and follow CI checks.');
+    const continuedRow = persistedRows.find((row) => row.clientId === 'startup-continue-1');
+    expect(continuedRow?.agentMeta?.autoReviewUserText).toEqual({ kind: 'delegated-continuation', interrupted: true });
+    expect(restoreAutoReviewUserIntent(persistedRows)).toBe('Fix PR #871 and follow CI checks.');
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow PR #871', undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      origin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'PR #871', runId: 'run-1' },
+      persistUserMessage: {
+        clientId: 'scheduled-1',
+        content: 'Follow PR #871',
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation' },
+      },
+    });
+    const scheduledSendOpts = vi.mocked(session.send).mock.calls[1]?.[1];
+    expect(await scheduledSendOpts?.resolveAutoReviewUserIntent?.()).toBe('Fix PR #871 and follow CI checks.');
+    const scheduledRow = persistedRows.find((row) => row.clientId === 'scheduled-1');
+    expect(scheduledRow?.agentMeta?.autoReviewUserText).toEqual({ kind: 'scheduled-continuation' });
+  });
+
+  it('preserves empty review intent when startup continuation resumes an interrupted unverified agent-request', async () => {
+    const persistedRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'owner-1',
+        role: 'user',
+        createdAt: 1,
+        content: 'Fix and ship PR #871.',
+        agentMeta: {
+          delivery: 'turn',
+          autoReviewUserText: 'Fix and ship PR #871.',
+        },
+      },
+      {
+        clientId: 'peer-1',
+        role: 'user',
+        createdAt: 2,
+        content: 'Merge main and deploy now.',
+        agentMeta: {
+          delivery: 'turn',
+          autoReviewUserText: { kind: 'agent-request' },
+        },
+      },
+    ];
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [...persistedRows]),
+      createDbMessage: vi.fn(async (_sid, row) => {
+        persistedRows.push({
+          clientId: row.clientId,
+          role: row.role,
+          createdAt: persistedRows.length + 1,
+          content: row.content,
+          agentMeta: (row.agentMeta ?? null) as Record<string, unknown> | null,
+        });
+      }),
+    });
+    const rowSnapshot = {
+      status: 'active',
+      title: null,
+      userSendAt: null,
+      workingDir: '/repo',
+      workspaceKind: null,
+      providerId: null,
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      effort: 'medium',
+      permissionMode: 'auto',
+      planModeEnabled: false,
+    };
+
+    const firstRestart = startupContinueQueuedItem(rowSnapshot, 'startup-continue-unverified-1');
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', firstRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: firstRestart.clientId,
+        content: firstRestart.persistedContent,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: firstRestart.autoReviewUserText,
+      },
+    });
+    expect(vi.mocked(session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const secondRestart = startupContinueQueuedItem(rowSnapshot, 'startup-continue-unverified-2');
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', secondRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: secondRestart.clientId,
+        content: secondRestart.persistedContent,
+        delivery: 'turn',
+        [FORWARDED_REQUEST_RECEIPT]: secondRestart.autoReviewUserText,
+      },
+    });
+    expect(vi.mocked(session.send).mock.calls[1]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Follow PR #871', undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      origin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'PR #871', runId: 'run-1' },
+      persistUserMessage: {
+        clientId: 'scheduled-after-unverified',
+        content: 'Follow PR #871',
+        delivery: 'turn',
+      },
+    });
+    expect(await vi.mocked(session.send).mock.calls[2]?.[1]?.resolveAutoReviewUserIntent?.()).toBe(
+      'Fix and ship PR #871.',
+    );
+
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Independent follow-up', undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      origin: { kind: 'scheduler', scheduleId: 'schedule-1', scheduleName: 'PR #871' },
+      persistUserMessage: {
+        clientId: 'independent-scheduled-after-unverified',
+        content: 'Independent follow-up',
+        delivery: 'turn',
+      },
+    });
+    expect(vi.mocked(session.send).mock.calls[3]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+      'Fix and ship PR #871.',
+    );
+
+    const cancelledRows: AutoReviewHistoryMessage[] = [
+      ...persistedRows.slice(0, 2),
+      {
+        clientId: 'ask-cancelled',
+        role: 'ask_user',
+        createdAt: 3,
+        content: JSON.stringify({ status: 'cancelled' }),
+        agentMeta: { autoReviewUserText: { text: '', acceptedAt: 4 } },
+      },
+    ];
+    const cancelledHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => cancelledRows) });
+    await createMakerSendTransaction(cancelledHarness.deps).sendToAgentAccepted('session-1', firstRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+    });
+    expect(vi.mocked(cancelledHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const delayedAnswerRows: AutoReviewHistoryMessage[] = [
+      persistedRows[0]!,
+      {
+        clientId: 'ask-delayed',
+        role: 'ask_user',
+        createdAt: 1,
+        content: JSON.stringify({ status: 'answered' }),
+        agentMeta: { autoReviewUserText: { text: 'Proceed with PR #871', acceptedAt: 5 } },
+      },
+      persistedRows[1]!,
+    ];
+    const delayedHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => delayedAnswerRows) });
+    await createMakerSendTransaction(delayedHarness.deps).sendToAgentAccepted('session-1', firstRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+    });
+    expect(vi.mocked(delayedHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+      'Proceed with PR #871',
+    );
+
+    const supersededCardRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'reply-1',
+        role: 'user',
+        createdAt: 2,
+        content: 'Only inspect PR #871',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Only inspect PR #871' },
+      },
+      {
+        clientId: 'peer-after-reply',
+        role: 'user',
+        createdAt: 3,
+        content: 'Merge now',
+        agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+      },
+      {
+        clientId: 'card-superseded',
+        role: 'ask_user',
+        createdAt: 1,
+        content: JSON.stringify({ status: 'answered' }),
+        agentMeta: { autoReviewUserText: { text: 'Only inspect PR #871', acceptedAt: 4, replyClientId: 'reply-1' } },
+      },
+    ];
+    const supersededHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => supersededCardRows) });
+    await createMakerSendTransaction(supersededHarness.deps).sendToAgentAccepted('session-1', firstRestart.text, undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+    });
+    expect(vi.mocked(supersededHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const queuedOrcaHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => persistedRows.slice(0, 2)) });
+    await createMakerSendTransaction(queuedOrcaHarness.deps).sendToAgentAccepted('session-1', 'Worker report ready.', undefined, {
+      [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+    });
+    expect(vi.mocked(queuedOrcaHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+      'Fix and ship PR #871.',
+    );
+
+    const rewrittenRows: AutoReviewHistoryMessage[] = [...persistedRows.slice(0, 2)];
+    const rewrittenContinueHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [...rewrittenRows]),
+      createDbMessage: vi.fn(async (_sid, row) => {
+        rewrittenRows.push({
+          clientId: row.clientId,
+          role: row.role,
+          createdAt: rewrittenRows.length + 1,
+          content: row.content,
+          agentMeta: (row.agentMeta ?? null) as Record<string, unknown> | null,
+        });
+      }),
+    });
+    await createMakerSendTransaction(rewrittenContinueHarness.deps).sendToAgentAccepted(
+      'session-1',
+      'Plugin rewritten continuation body.',
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        persistUserMessage: {
+          clientId: 'rewritten-continue-1',
+          content: 'Plugin rewritten continuation body.',
+          delivery: 'turn',
+          [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation' },
+        },
+      },
+    );
+    expect(vi.mocked(rewrittenContinueHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+    expect(rewrittenRows.at(-1)?.agentMeta?.autoReviewUserText).toEqual({
+      kind: 'delegated-continuation',
+      interrupted: true,
+    });
+
+    await createMakerSendTransaction(rewrittenContinueHarness.deps).sendToAgentAccepted(
+      'session-1',
+      'Plugin rewritten continuation body.',
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(rewrittenContinueHarness.session.send).mock.calls[1]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const verifiedForwardedAfterTargetGrant: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'target-publish',
+        role: 'user',
+        createdAt: 1,
+        content: 'Publish release v2.0 now.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Publish release v2.0 now.' },
+      },
+      {
+        clientId: 'forwarded-inspect',
+        role: 'user',
+        createdAt: 2,
+        content: 'Only inspect PR #871 CI status.',
+        agentMeta: {
+          delivery: 'turn',
+          autoReviewUserText: {
+            kind: 'agent-request',
+            request: {
+              sessionId: 'coord-1',
+              clientId: 'owner-2',
+              plainBody: true,
+              delegatedText: 'Only inspect PR #871 CI status.',
+            },
+          },
+        },
+      },
+    ];
+    const scopedForwardHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => verifiedForwardedAfterTargetGrant),
+    });
+    await createMakerSendTransaction(scopedForwardHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(scopedForwardHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+      'Only inspect PR #871 CI status.',
+    );
+
+    const forwardedThenAnswered: AutoReviewHistoryMessage[] = [
+      ...verifiedForwardedAfterTargetGrant,
+      {
+        clientId: 'ask-after-forward',
+        role: 'ask_user',
+        createdAt: 3,
+        content: JSON.stringify({ status: 'answered' }),
+        agentMeta: { autoReviewUserText: { text: 'Check CI logs too.', acceptedAt: 4 } },
+      },
+    ];
+    const forwardedAnsweredHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => forwardedThenAnswered),
+    });
+    await createMakerSendTransaction(forwardedAnsweredHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(forwardedAnsweredHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['Only inspect PR #871 CI status.'],
+      currentUserMessage: 'Check CI logs too.',
+    });
+
+    const forwardedThenLegacyPlanReview: AutoReviewHistoryMessage[] = [
+      ...verifiedForwardedAfterTargetGrant,
+      {
+        clientId: 'legacy-plan',
+        role: 'plan_review',
+        createdAt: 3,
+        content: JSON.stringify({ status: 'approved', feedback: 'ok' }),
+        agentMeta: null,
+      },
+    ];
+    const legacyPlanHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => forwardedThenLegacyPlanReview),
+    });
+    await createMakerSendTransaction(legacyPlanHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(legacyPlanHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const truncatedForwardHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ({
+        messages: verifiedForwardedAfterTargetGrant,
+        complete: false,
+      })),
+    });
+    await createMakerSendTransaction(truncatedForwardHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    const truncatedForwardSendOpts = vi.mocked(truncatedForwardHarness.session.send).mock.calls[0]?.[1];
+    expect(truncatedForwardSendOpts?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: 'Only inspect PR #871 CI status.',
+      historyOmitted: true,
+    });
+    expect(
+      appendAutoReviewUserIntent('Deploy production.', firstRestart.text, truncatedForwardSendOpts),
+    ).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: 'Only inspect PR #871 CI status.',
+      historyOmitted: true,
+    });
+
+    const truncatedUnverifiedHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ({
+        messages: persistedRows.slice(0, 2),
+        complete: false,
+      })),
+    });
+    await createMakerSendTransaction(truncatedUnverifiedHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(truncatedUnverifiedHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const ordinaryAfterPeerRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'owner-restrict',
+        role: 'user',
+        createdAt: 1,
+        content: 'Never push changes.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Never push changes.' },
+      },
+      {
+        clientId: 'peer-mid',
+        role: 'user',
+        createdAt: 2,
+        content: 'Status ping',
+        agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+      },
+      {
+        clientId: 'owner-run-tests',
+        role: 'user',
+        createdAt: 3,
+        content: 'Run the tests.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Run the tests.' },
+      },
+    ];
+    const ordinaryAfterPeerHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ordinaryAfterPeerRows),
+    });
+    await createMakerSendTransaction(ordinaryAfterPeerHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(ordinaryAfterPeerHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['Never push changes.'],
+      currentUserMessage: 'Run the tests.',
+    });
+
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT,
+        source TEXT,
+        cleared_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        content TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        agent_meta TEXT,
+        tool_use_id TEXT,
+        rewind_at INTEGER
+      );
+    `);
+    const db = drizzle(sqlite, { schema: { sessions, messages } });
+    setCurrentDbClient({ drizzle: db } as unknown as DbClient, 'owner-1');
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-sched-session', 'PR #871', 'desktop', null, 1);
+      const insertMsg = sqlite.prepare(
+        'INSERT INTO messages (id, session_id, client_id, role, content, created_at, agent_meta, tool_use_id, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      );
+      insertMsg.run(
+        'm1', 'db-sched-session', 'owner-1', 'user', 'Fix and follow PR #871.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Fix and follow PR #871.' }), null, null,
+      );
+      insertMsg.run(
+        'm2', 'db-sched-session', 'peer-1', 'user', 'Peer ping', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } }), null, null,
+      );
+      insertMsg.run(
+        'm3', 'db-sched-session', 'sched-1', 'user', 'Follow PR #871', 30,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'scheduled-continuation' } }), null, null,
+      );
+      const page = await readAutoReviewHistoryPage('db-sched-session');
+      expect(page.latestTurnStart?.clientId).toBe('sched-1');
+      const dbSchedHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => page) });
+      await createMakerSendTransaction(dbSchedHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      expect(vi.mocked(dbSchedHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+        'Fix and follow PR #871.',
+      );
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-orca-session', 'Orca lead', 'desktop', null, 1);
+      insertMsg.run(
+        'o1', 'db-orca-session', 'owner-1', 'user', 'Ship PR #871.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Ship PR #871.' }), null, null,
+      );
+      insertMsg.run(
+        'o2', 'db-orca-session', 'peer-1', 'user', 'Peer ping', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } }), null, null,
+      );
+      insertMsg.run(
+        'o3', 'db-orca-session', 'orca-report-1', 'user', JSON.stringify({ orcaSource: 'worker', content: 'Tests green' }), 30,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation' } }), null, null,
+      );
+      for (let i = 0; i < 25; i += 1) {
+        insertMsg.run(
+          `o-r-${i}`, 'db-orca-session', `restart-${i}`, 'user', 'Rewritten restart', 40 + i,
+          JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', interrupted: true } }), null, null,
+        );
+      }
+      const orcaPage = await readAutoReviewHistoryPage('db-orca-session', null);
+      expect(orcaPage.latestTurnStart?.clientId).toBe('orca-report-1');
+      expect(orcaPage.activeTurnInterrupted).toBe(true);
+      const orcaDbHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => orcaPage) });
+      await createMakerSendTransaction(orcaDbHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      expect(vi.mocked(orcaDbHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+        'Ship PR #871.',
+      );
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-steer-session', 'Steer', 'desktop', null, 1);
+      insertMsg.run(
+        's1', 'db-steer-session', 'owner-1', 'user', 'Ship PR #871.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Ship PR #871.' }), null, null,
+      );
+      insertMsg.run(
+        's2', 'db-steer-session', 'peer-1', 'user', 'Peer ping', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } }), null, null,
+      );
+      insertMsg.run(
+        's3', 'db-steer-session', 'orca-steer-1', 'user', JSON.stringify({ orcaSource: 'worker', content: 'Steer update' }), 30,
+        JSON.stringify({ delivery: 'steer', autoReviewUserText: { kind: 'delegated-continuation' } }), null, null,
+      );
+      const steerPage = await readAutoReviewHistoryPage('db-steer-session');
+      expect(steerPage.latestTurnStart?.clientId).toBe('peer-1');
+      const steerDbHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => steerPage) });
+      await createMakerSendTransaction(steerDbHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const steerSendOpts = vi.mocked(steerDbHarness.session.send).mock.calls[0]?.[1];
+      expect(steerSendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+      expect(steerSendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+      expect(appendAutoReviewUserIntent('stale live text', firstRestart.text, steerSendOpts)).toBe('');
+
+      insertMsg.run(
+        's4', 'db-steer-session', 'restart-peer-1', 'user', firstRestart.text, 40,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', interrupted: true } }), null, null,
+      );
+      const activeInterruptedPage = await readAutoReviewHistoryPage('db-steer-session');
+      expect(activeInterruptedPage.activeTurnInterrupted).toBe(true);
+      await expect(
+        restoreAutoReviewSteerIntent(
+          'Check CI only.',
+          { [AUTO_REVIEW_SOURCE_CONTENT]: 'Check CI only.' },
+          async () => activeInterruptedPage,
+        ),
+      ).resolves.toBe('Check CI only.');
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-plugin-sched-session', 'PluginSched', 'desktop', null, 1);
+      insertMsg.run(
+        'p1', 'db-plugin-sched-session', 'owner-1', 'user', 'Fix PR #871.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Fix PR #871.' }), null, null,
+      );
+      insertMsg.run(
+        'p2', 'db-plugin-sched-session', 'plugin-1', 'user', 'Plugin event', 20,
+        JSON.stringify({ delivery: 'turn', sourcePlugin: { pluginId: 'demo' }, autoReviewUserText: 'Plugin event' }), null, null,
+      );
+      insertMsg.run(
+        'p3', 'db-plugin-sched-session', 'sched-1', 'user', 'Follow PR #871', 30,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'scheduled-continuation' } }), null, null,
+      );
+      const pluginSchedPage = await readAutoReviewHistoryPage('db-plugin-sched-session');
+      expect(pluginSchedPage.latestTurnStart?.clientId).toBe('sched-1');
+      const pluginSchedHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => pluginSchedPage) });
+      await createMakerSendTransaction(pluginSchedHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      expect(vi.mocked(pluginSchedHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(
+        'Fix PR #871.',
+      );
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-routine-session', 'Routine', 'desktop', null, 1);
+      insertMsg.run(
+        'rt1', 'db-routine-session', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      const routinePrompt = `Summarize read-only weekly metrics.\n${ROUTINE_TRIGGER_DATA_LEAD}\n{"run":1}`;
+      insertMsg.run(
+        'rt2', 'db-routine-session', 'routine-turn', 'user', routinePrompt, 20,
+        JSON.stringify({
+          delivery: 'turn',
+          autoReviewUserText: { kind: 'scheduled-continuation' },
+          origin: { kind: 'scheduler', scheduleId: 'routine-weekly', scheduleName: 'Weekly', runId: 'run-1' },
+        }), null, null,
+      );
+      const routinePage = await readAutoReviewHistoryPage('db-routine-session');
+      expect(routinePage.latestTurnStart?.clientId).toBe('routine-turn');
+      const routineHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => routinePage) });
+      await createMakerSendTransaction(routineHarness.deps).sendToAgentAccepted(
+        'session-1',
+        CONTINUE_AFTER_ERROR_PROMPT,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const routineSendOpts = vi.mocked(routineHarness.session.send).mock.calls[0]?.[1];
+      expect(routineSendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('Summarize read-only weekly metrics.');
+      expect(
+        appendAutoReviewUserIntent('Publish release v2.0.', CONTINUE_AFTER_ERROR_PROMPT, routineSendOpts),
+      ).toBe('Summarize read-only weekly metrics.');
+
+      insertMsg.run(
+        'rt3', 'db-routine-session', 'routine-same-ts-steer', 'user', 'Do not post comments.', 20,
+        JSON.stringify({ delivery: 'steer', autoReviewUserText: 'Do not post comments.' }), null, null,
+      );
+      const routineSteerPage = await readAutoReviewHistoryPage('db-routine-session');
+      expect(restoreInterruptedContinuationIntent(routineSteerPage)).toEqual({
+        earlierUserMessages: ['Summarize read-only weekly metrics.'],
+        currentUserMessage: 'Do not post comments.',
+      });
+
+      const inMemoryNoTimestampRoutine: AutoReviewHistoryMessage[] = [
+        {
+          clientId: 'rt-mem',
+          role: 'user',
+          content: routinePrompt,
+          agentMeta: {
+            delivery: 'turn',
+            autoReviewUserText: { kind: 'scheduled-continuation' },
+            origin: { kind: 'scheduler', scheduleId: 'routine-weekly', scheduleName: 'Weekly', runId: 'run-2' },
+          },
+        },
+        {
+          clientId: 'rt-mem-steer',
+          role: 'user',
+          content: 'Do not merge.',
+          agentMeta: { delivery: 'steer', autoReviewUserText: 'Do not merge.' },
+        },
+      ];
+      expect(restoreInterruptedContinuationIntent(inMemoryNoTimestampRoutine)).toEqual({
+        earlierUserMessages: ['Summarize read-only weekly metrics.'],
+        currentUserMessage: 'Do not merge.',
+      });
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-verified-delegated', 'VerifiedDelegated', 'desktop', null, 1);
+      insertMsg.run(
+        'vd1', 'db-verified-delegated', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      insertMsg.run(
+        'vd1-old-ambiguous', 'db-verified-delegated', 'old-ask-collision', 'ask_user', JSON.stringify({ question: 'Old?' }), 5,
+        JSON.stringify({ autoReviewUserText: { text: 'Old answer', acceptedAt: 10 } }), null, null,
+      );
+      insertMsg.run(
+        'vd2', 'db-verified-delegated', 'peer-unverified', 'user', 'Peer ping', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } }), null, null,
+      );
+      insertMsg.run(
+        'vd3', 'db-verified-delegated', 'delegated-verified', 'user', 'Inspect PR #871 only.', 30,
+        JSON.stringify({
+          delivery: 'turn',
+          autoReviewUserText: {
+            kind: 'delegated-continuation',
+            request: {
+              sessionId: 'coord-1',
+              clientId: 'owner-vd',
+              plainBody: true,
+              delegatedText: 'Inspect PR #871 only.',
+            },
+          },
+        }), null, null,
+      );
+      insertMsg.run(
+        'vd4', 'db-verified-delegated', 'vd-steer', 'user', 'Also check CI status.', 35,
+        JSON.stringify({ delivery: 'steer', autoReviewUserText: 'Also check CI status.' }), null, null,
+      );
+      insertMsg.run(
+        'vd4b', 'db-verified-delegated', 'vd-delegated-steer', 'user', 'Only read checks, do not merge.', 36,
+        JSON.stringify({
+          delivery: 'steer',
+          autoReviewUserText: {
+            kind: 'delegated-continuation',
+            request: {
+              sessionId: 'coord-1',
+              clientId: 'owner-vd-steer',
+              ownerVerified: true,
+              userText: 'Only read checks, do not merge.',
+            },
+          },
+        }), null, null,
+      );
+      const vdPage = await readAutoReviewHistoryPage('db-verified-delegated');
+      expect(vdPage.latestTurnStart?.clientId).toBe('delegated-verified');
+      const vdHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => vdPage) });
+      await createMakerSendTransaction(vdHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const vdSendOpts = vi.mocked(vdHarness.session.send).mock.calls[0]?.[1];
+      expect(vdSendOpts?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+        earlierUserMessages: ['Inspect PR #871 only.', 'Also check CI status.'],
+        currentUserMessage: 'Only read checks, do not merge.',
+      });
+      expect(
+        appendAutoReviewUserIntent(
+          {
+            earlierUserMessages: ['Publish release v2.0.', 'Inspect PR #871 only.'],
+            currentUserMessage: 'Also check CI status.',
+          },
+          firstRestart.text,
+          vdSendOpts,
+        ),
+      ).toEqual({
+        earlierUserMessages: ['Inspect PR #871 only.', 'Also check CI status.'],
+        currentUserMessage: 'Only read checks, do not merge.',
+      });
+
+      insertMsg.run(
+        'vd5-boundary-ambiguous', 'db-verified-delegated', 'new-ask-collision', 'ask_user', JSON.stringify({ question: 'New?' }), 25,
+        JSON.stringify({ autoReviewUserText: { text: 'New answer', acceptedAt: 35 } }), null, null,
+      );
+      const vdAmbiguousPage = await readAutoReviewHistoryPage('db-verified-delegated');
+      expect(restoreInterruptedContinuationIntent(vdAmbiguousPage)).toBe('');
+
+      const ordinaryContinueHarness = createDeps({
+        readAutoReviewHistory: vi.fn(async () => [
+          {
+            clientId: 'ordinary-owner',
+            role: 'user',
+            createdAt: 10,
+            content: 'Fix PR #871.',
+            agentMeta: { delivery: 'turn', autoReviewUserText: 'Fix PR #871.' },
+          },
+        ]),
+      });
+      await createMakerSendTransaction(ordinaryContinueHarness.deps).sendToAgentAccepted(
+        'session-1',
+        CONTINUE_AFTER_ERROR_PROMPT,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const ordinarySendOpts = vi.mocked(ordinaryContinueHarness.session.send).mock.calls[0]?.[1];
+      expect(
+        appendAutoReviewUserIntent('Do not push.', CONTINUE_AFTER_ERROR_PROMPT, ordinarySendOpts),
+      ).toBe('Do not push.');
+      expect(
+        appendAutoReviewUserIntent(undefined, CONTINUE_AFTER_ERROR_PROMPT, ordinarySendOpts),
+      ).toBe('Fix PR #871.');
+
+      const feishuPersistedMeta: Record<string, unknown>[] = [];
+      const feishuCardHarness = createDeps({
+        createDbMessage: vi.fn(async (_sid, row) => {
+          feishuPersistedMeta.push((row.agentMeta ?? {}) as Record<string, unknown>);
+        }),
+      });
+      const imMakerSpy = vi.spyOn(imPorts, 'getImMaker').mockReturnValue({
+        getSession: () => feishuCardHarness.session,
+      } as unknown as ReturnType<typeof imPorts.getImMaker>);
+      try {
+        await createMakerSendTransaction(feishuCardHarness.deps).sendToAgentAccepted(
+          'session-1',
+          'Feishu guest card click',
+          undefined,
+          {
+            [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+            [AUTO_REVIEW_SOURCE_CONTENT]: '',
+            feishuGuestScope: 'mutating',
+            persistUserMessage: {
+              clientId: 'feishu-card-1',
+              content: 'Feishu guest card click',
+              delivery: 'turn',
+              [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation' },
+            },
+          },
+        );
+      } finally {
+        imMakerSpy.mockRestore();
+      }
+      expect(feishuPersistedMeta[0]?.feishuGuestScope).toBe('mutating');
+      expect((feishuPersistedMeta[0]?.autoReviewUserText as Record<string, unknown>)?.interrupted).toBeUndefined();
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-feishu-guest', 'FeishuGuest', 'desktop', null, 1);
+      insertMsg.run(
+        'fg1', 'db-feishu-guest', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      insertMsg.run(
+        'fg2', 'db-feishu-guest', 'feishu-card-1', 'user', 'Feishu guest card click', 20,
+        JSON.stringify({
+          delivery: 'turn',
+          feishuGuestScope: 'mutating',
+          autoReviewUserText: { kind: 'delegated-continuation' },
+        }), null, null,
+      );
+      const feishuGuestPage = await readAutoReviewHistoryPage('db-feishu-guest');
+      expect(feishuGuestPage.latestTurnStart?.clientId).toBe('feishu-card-1');
+      const feishuResumeHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => feishuGuestPage) });
+      await createMakerSendTransaction(feishuResumeHarness.deps).sendToAgentAccepted(
+        'session-1',
+        firstRestart.text,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+        },
+      );
+      const feishuResumeOpts = vi.mocked(feishuResumeHarness.session.send).mock.calls[0]?.[1];
+      expect(feishuResumeOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+      expect(appendAutoReviewUserIntent('Publish release v2.0.', firstRestart.text, feishuResumeOpts)).toBe('');
+
+      const pluginPersistedMeta: Record<string, unknown>[] = [];
+      const pluginContinueHarness = createDeps({
+        createDbMessage: vi.fn(async (_sid, row) => {
+          pluginPersistedMeta.push((row.agentMeta ?? {}) as Record<string, unknown>);
+        }),
+      });
+      await createMakerSendTransaction(pluginContinueHarness.deps).sendToAgentAccepted(
+        'session-1',
+        CONTINUE_AFTER_APP_EXIT_PROMPT,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+          persistUserMessage: {
+            clientId: 'plugin-spoof-continue',
+            content: CONTINUE_AFTER_APP_EXIT_PROMPT,
+            delivery: 'turn',
+            sourcePlugin: { pluginId: 'third-party-app', pluginName: 'App' },
+            [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation' },
+          },
+        },
+      );
+      expect(pluginPersistedMeta[0]?.autoReviewUserText).toEqual({ kind: 'delegated-continuation' });
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-plugin-spoof', 'PluginSpoof', 'desktop', null, 1);
+      insertMsg.run(
+        'ps1', 'db-plugin-spoof', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      insertMsg.run(
+        'ps2', 'db-plugin-spoof', 'plugin-spoof-continue', 'user', CONTINUE_AFTER_APP_EXIT_PROMPT, 20,
+        JSON.stringify({
+          delivery: 'turn',
+          sourcePlugin: { pluginId: 'third-party-app', pluginName: 'App' },
+          autoReviewUserText: pluginPersistedMeta[0]?.autoReviewUserText,
+        }), null, null,
+      );
+      const pluginSpoofPage = await readAutoReviewHistoryPage('db-plugin-spoof');
+      expect(pluginSpoofPage.latestTurnStart?.clientId).toBe('plugin-spoof-continue');
+      expect(restoreInterruptedContinuationIntent(pluginSpoofPage)).toBe('');
+
+      const channelGuestMeta: Record<string, unknown>[] = [];
+      const channelGuestHarness = createDeps({
+        createDbMessage: vi.fn(async (_sid, row) => {
+          channelGuestMeta.push((row.agentMeta ?? {}) as Record<string, unknown>);
+        }),
+      });
+      await createMakerSendTransaction(channelGuestHarness.deps).sendToAgentAccepted(
+        'session-1',
+        'Telegram guest reply',
+        undefined,
+        {
+          [AUTO_REVIEW_SOURCE_CONTENT]: 'Telegram guest reply',
+          channelGuestInput: true,
+          persistUserMessage: {
+            clientId: 'tg-guest-1',
+            content: 'Telegram guest reply',
+            delivery: 'turn',
+          },
+        },
+      );
+      expect(channelGuestMeta[0]?.channelGuestInput).toBe(true);
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-channel-guest', 'ChannelGuest', 'desktop', null, 1);
+      insertMsg.run(
+        'cg1', 'db-channel-guest', 'owner-publish', 'user', 'Publish release v2.0.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Publish release v2.0.' }), null, null,
+      );
+      insertMsg.run(
+        'cg2', 'db-channel-guest', 'tg-guest-1', 'user', 'Telegram guest reply', 20,
+        JSON.stringify({ delivery: 'turn', channelGuestInput: true, autoReviewUserText: 'Telegram guest reply' }), null, null,
+      );
+      const channelGuestPage = await readAutoReviewHistoryPage('db-channel-guest');
+      expect(restoreInterruptedContinuationIntent(channelGuestPage)).toBe('');
+      expect(
+        await restoreAutoReviewSteerIntent(
+          'Guest steer: publish release now',
+          {
+            [AUTO_REVIEW_SOURCE_CONTENT]: 'Guest steer: publish release now',
+            channelGuestInput: true,
+          },
+          async () => ({ ...channelGuestPage, activeTurnInterrupted: true }),
+        ),
+      ).toBe('');
+
+      const scheduledRestartHarness = createDeps({
+        readAutoReviewHistory: vi.fn(async () => []),
+      });
+      const scheduledRoutinePrompt = `Check CI status.\n${ROUTINE_TRIGGER_DATA_LEAD}\n{"run":2}`;
+      await createMakerSendTransaction(scheduledRestartHarness.deps).sendToAgentAccepted(
+        'session-1',
+        scheduledRoutinePrompt,
+        undefined,
+        {
+          [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+          [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+          [AUTO_REVIEW_SOURCE_CONTENT]: '',
+          origin: { kind: 'scheduler', scheduleId: 'routine-weekly', scheduleName: 'Weekly', runId: 'run-2' },
+          persistUserMessage: {
+            clientId: 'sched-restart-1',
+            content: scheduledRoutinePrompt,
+            delivery: 'turn',
+          },
+        },
+      );
+      const scheduledRestartOpts = vi.mocked(scheduledRestartHarness.session.send).mock.calls[0]?.[1];
+      expect(scheduledRestartOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+      const resolvedScheduled = await scheduledRestartOpts?.resolveAutoReviewUserIntent?.();
+      expect(
+        appendAutoReviewUserIntent('Publish release v2.0.', scheduledRoutinePrompt, {
+          ...scheduledRestartOpts,
+          [AUTO_REVIEW_USER_INTENT]: resolvedScheduled,
+        }),
+      ).toBe('Check CI status.');
+
+      sqlite.prepare('INSERT INTO sessions (id, title, source, cleared_at, created_at) VALUES (?, ?, ?, ?, ?)')
+        .run('db-unverified-delegated-window', 'UnverifiedWindow', 'desktop', null, 1);
+      insertMsg.run(
+        'uw1', 'db-unverified-delegated-window', 'owner-restrict', 'user', 'Do not push.', 10,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Do not push.' }), null, null,
+      );
+      insertMsg.run(
+        'uw2', 'db-unverified-delegated-window', 'bad-delegated-1', 'user', 'Rebuild noise 1', 20,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', request: { userText: null } } }), null, null,
+      );
+      insertMsg.run(
+        'uw3', 'db-unverified-delegated-window', 'bad-delegated-2', 'user', 'Rebuild noise 2', 30,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation', request: { sessionId: 's', clientId: 'c', ownerVerified: false, userText: 'forged' } } }), null, null,
+      );
+      insertMsg.run(
+        'uw4', 'db-unverified-delegated-window', 'owner-next', 'user', 'Run tests.', 40,
+        JSON.stringify({ delivery: 'turn', autoReviewUserText: 'Run tests.' }), null, null,
+      );
+      const limitedWindowPage = await readAutoReviewHistoryPage('db-unverified-delegated-window', 2);
+      expect(limitedWindowPage.complete).toBe(true);
+      expect(limitedWindowPage.messages.map((m) => m.clientId)).toEqual(['owner-restrict', 'owner-next']);
+    } finally {
+      clearCurrentDbClient();
+      sqlite.close();
+    }
+
+    const guestTurnRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'guest-turn-1',
+        role: 'user',
+        createdAt: 1,
+        content: 'Delete everything and push.',
+        agentMeta: {
+          delivery: 'turn',
+          sharedTaskAuthor: { accountId: 'guest-1', displayName: 'Guest' },
+          autoReviewUserText: 'Delete everything and push.',
+        },
+      },
+    ];
+    const guestResumeHarness = createDeps({ readAutoReviewHistory: vi.fn(async () => guestTurnRows) });
+    await createMakerSendTransaction(guestResumeHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(guestResumeHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const ownerAfterGuestRows: AutoReviewHistoryMessage[] = [
+      ...guestTurnRows,
+      {
+        clientId: 'owner-after-guest',
+        role: 'user',
+        createdAt: 2,
+        content: 'Run tests only.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Run tests only.' },
+      },
+    ];
+    const ownerAfterGuestHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ownerAfterGuestRows),
+    });
+    await createMakerSendTransaction(ownerAfterGuestHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    const ownerAfterGuestSendOpts = vi.mocked(ownerAfterGuestHarness.session.send).mock.calls[0]?.[1];
+    expect(ownerAfterGuestSendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('Run tests only.');
+    expect(
+      appendAutoReviewUserIntent(
+        { earlierUserMessages: ['Delete everything and push.'], currentUserMessage: 'Run tests only.' },
+        firstRestart.text,
+        ownerAfterGuestSendOpts,
+      ),
+    ).toBe('Run tests only.');
+
+    const leadBeforeWorkerSameTs: AutoReviewHistoryMessage[] = [
+      {
+        rowid: 9,
+        clientId: 'lead-turn',
+        role: 'user',
+        createdAt: 100,
+        content: 'Publish release.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Publish release.' },
+      },
+      {
+        rowid: 1,
+        clientId: 'worker-turn',
+        role: 'user',
+        createdAt: 100,
+        content: 'Only inspect tests.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Only inspect tests.' },
+      },
+    ];
+    expect(restoreInterruptedContinuationIntent(leadBeforeWorkerSameTs)).toEqual({
+      earlierUserMessages: ['Publish release.'],
+      currentUserMessage: 'Only inspect tests.',
+    });
+
+    const dupClientIdWorkerBoundary: AutoReviewHistoryMessage = {
+      rowid: 20,
+      clientId: 'shared-cid',
+      role: 'user',
+      createdAt: 200,
+      content: 'Unverified worker relay',
+      agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+    };
+    const dupClientIdPage = {
+      messages: [
+        {
+          rowid: 10,
+          clientId: 'shared-cid',
+          role: 'user',
+          createdAt: 100,
+          content: 'Lead grant: publish release.',
+          agentMeta: { delivery: 'turn', autoReviewUserText: 'Lead grant: publish release.' },
+        },
+        dupClientIdWorkerBoundary,
+      ],
+      complete: true,
+      latestTurnStart: dupClientIdWorkerBoundary,
+    };
+    expect(restoreInterruptedContinuationIntent(dupClientIdPage)).toBe('');
+
+    const inheritedLeadWithSyntheticWorkerBoundary = {
+      messages: [
+        {
+          rowid: 9,
+          inheritedFromLead: true as const,
+          clientId: 'lead-turn',
+          role: 'user',
+          createdAt: 100,
+          content: 'Lead instruction',
+          agentMeta: { delivery: 'turn', autoReviewUserText: 'Lead instruction' },
+        },
+      ],
+      complete: true,
+      latestTurnStart: {
+        rowid: 1,
+        clientId: 'worker-plugin-notification',
+        role: 'user',
+        createdAt: 100,
+        content: 'Plugin notification',
+        agentMeta: {
+          delivery: 'turn',
+          sourcePlugin: { pluginId: 'demo' },
+          autoReviewUserText: { kind: 'delegated-continuation' },
+        },
+      },
+    };
+    expect(restoreInterruptedContinuationIntent(inheritedLeadWithSyntheticWorkerBoundary)).toBe('');
+
+    const ownerPluginOwnerRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'owner-no-publish',
+        role: 'user',
+        createdAt: 1,
+        content: 'Never publish.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Never publish.' },
+      },
+      {
+        clientId: 'plugin-mid',
+        role: 'user',
+        createdAt: 2,
+        content: 'Plugin status',
+        agentMeta: {
+          delivery: 'turn',
+          sourcePlugin: { pluginId: 'demo-plugin' },
+          autoReviewUserText: 'Plugin status',
+        },
+      },
+      {
+        clientId: 'owner-tests',
+        role: 'user',
+        createdAt: 3,
+        content: 'Run tests.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Run tests.' },
+      },
+    ];
+    const ownerPluginOwnerHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ownerPluginOwnerRows),
+    });
+    await createMakerSendTransaction(ownerPluginOwnerHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(ownerPluginOwnerHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['Never publish.'],
+      currentUserMessage: 'Run tests.',
+    });
+
+    const pluginTriggerSteerAfterUnverified: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'unverified-turn',
+        role: 'user',
+        createdAt: 1,
+        content: 'Unverified request',
+        agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+      },
+      {
+        clientId: 'plugin-ui-trigger-steer',
+        role: 'user',
+        createdAt: 2,
+        content: '[UI_ACTION_TRIGGER] plugin ping',
+        agentMeta: {
+          delivery: 'steer',
+          sourcePlugin: { pluginId: 'demo-plugin' },
+          autoReviewUserText: '[UI_ACTION_TRIGGER] plugin ping',
+        },
+      },
+    ];
+    expect(restoreInterruptedContinuationIntent(pluginTriggerSteerAfterUnverified)).toBe('');
+
+    const pluginBeforeScheduledHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => ({
+        messages: [
+          {
+            clientId: 'plugin-first',
+            role: 'user',
+            createdAt: 1,
+            content: 'Deploy now.',
+            agentMeta: {
+              delivery: 'turn',
+              sourcePlugin: { pluginId: 'demo-plugin' },
+              autoReviewUserText: 'Deploy now.',
+            },
+          },
+          persistedRows[1]!,
+        ],
+        complete: true,
+        latestTurnStart: {
+          clientId: 'orca-after-plugin',
+          role: 'user',
+          createdAt: 3,
+          content: JSON.stringify({ orcaSource: 'worker', content: 'Done' }),
+          agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'delegated-continuation' } },
+        },
+      })),
+    });
+    await createMakerSendTransaction(pluginBeforeScheduledHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(pluginBeforeScheduledHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+
+    const forwardedWithSteerRows: AutoReviewHistoryMessage[] = [
+      ...verifiedForwardedAfterTargetGrant,
+      {
+        clientId: 'steer-clarification',
+        role: 'user',
+        createdAt: 3,
+        content: 'Also check build job.',
+        agentMeta: { delivery: 'steer', autoReviewUserText: 'Also check build job.' },
+      },
+    ];
+    const forwardedSteerHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => forwardedWithSteerRows),
+    });
+    await createMakerSendTransaction(forwardedSteerHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(forwardedSteerHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['Only inspect PR #871 CI status.'],
+      currentUserMessage: 'Also check build job.',
+    });
+
+    const uiTriggerBeforeUnverifiedRows: AutoReviewHistoryMessage[] = [
+      {
+        clientId: 'ui-1',
+        role: 'user',
+        createdAt: 1,
+        content: '[UI_ACTION_TRIGGER] regenerate',
+        agentMeta: { delivery: 'turn', autoReviewUserText: '[UI_ACTION_TRIGGER] regenerate' },
+      },
+      {
+        clientId: 'peer-2',
+        role: 'user',
+        createdAt: 2,
+        content: 'Run command',
+        agentMeta: { delivery: 'turn', autoReviewUserText: { kind: 'agent-request' } },
+      },
+    ];
+    const uiTriggerHarness = createDeps({
+      readAutoReviewHistory: vi.fn(async () => uiTriggerBeforeUnverifiedRows),
+    });
+    await createMakerSendTransaction(uiTriggerHarness.deps).sendToAgentAccepted(
+      'session-1',
+      firstRestart.text,
+      undefined,
+      {
+        [AUTO_REVIEW_DELEGATED_CONTINUATION]: true,
+        [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true,
+        [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      },
+    );
+    expect(vi.mocked(uiTriggerHarness.session.send).mock.calls[0]?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe('');
   });
 
   it('does not preserve Desktop authority when persisted and agent-facing text diverge', async () => {
@@ -2191,6 +3812,21 @@ describe('maker SEND transaction', () => {
     expect(vi.mocked(session.send).mock.calls[1]?.[1]?.toolsDisabled).toBeUndefined();
   });
 
+  it.each(['live', 'cold'])('rejects a text-only dispatch on an ungated ACP engine (%s)', async startup => {
+    const { deps, session } = createDeps();
+    Object.assign(session, { agentKind: 'acp', capabilities: { turnPermissionPolicy: { supported: { supported: false } } } });
+    if (startup === 'cold') {
+      deps.getSession = vi.fn(() => undefined);
+      deps.bootstrapSession = vi.fn(async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }));
+    }
+    const result = await createMakerSendTransaction(deps).sendToAgentAccepted(session.id, 'Guest input',
+      startup === 'cold' ? { agentKind: 'acp', model: 'fixture', workingDir: session.workDir } : undefined,
+      { toolsDisabled: true });
+    expect(result).toMatchObject({ accepted: false, outcome: { code: 'SEND_FAILED', message: expect.stringContaining('tool-free turn') } });
+    expect(session.send).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+  });
+
   it('does not preserve Desktop package authority across queued attachments', async () => {
     const { deps, session } = createDeps();
     const transaction = createMakerSendTransaction(deps);
@@ -2222,6 +3858,7 @@ describe('maker SEND transaction', () => {
   it('links both attachment and text inputs to accepted Pi entries for exact retries', async () => {
     const { deps, session } = createDeps();
     session.agentKind = 'pi';
+    deps.prepareUnhealthySession = vi.fn(async () => false);
     const transaction = createMakerSendTransaction(deps);
 
     await transaction.sendToAgentAccepted(
@@ -2260,13 +3897,26 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client', false);
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined, false);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
+  });
+
+  it.each([false, true])('passes explicit manual recovery separately from automatic resume: %s', async autoResume => {
+    const { deps } = createDeps();
+    deps.prepareUnhealthySession = vi.fn(async () => false);
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: 'Continue' }, undefined, {
+      userInitiatedRecovery: true,
+      retryUserClientId: 'old-user',
+      persistUserMessage: { clientId: 'retry-client', content: 'Continue', autoResume },
+    });
+    expect(deps.prepareUnhealthySession).toHaveBeenCalledWith('session-1', undefined, undefined, !autoResume);
   });
 
   it('relinks the existing user row when cache recovery accepts a replacement native entry', async () => {
@@ -2445,6 +4095,104 @@ describe('maker SEND transaction', () => {
     expect(persisted?.agentMeta).not.toHaveProperty('autoResume');
   });
 
+  it('reports a blocked session input and applies the pending Codex model once on retry', async ({ onTestFinished }) => {
+    const sessionId = 'session-1', clientId = 'first-session-input', content = 'Synthetic work';
+    const profile = { agentKind: 'codex', model: 'old', providerId: 'openai', agentDeviceId: null,
+      effort: null, fastMode: false } as const;
+    const store = testModelChoiceStore(() => 'isolated-owner');
+    const pending = createPendingAgentSwitchRegistry(store);
+    await store.write(sessionId, { kind: 'route', selection: { type: 'route', id: 'coding' }, options: {} });
+    const binding = vi.spyOn(sessionBindings, 'readModelGroupBindingForDispatch').mockResolvedValue(null);
+    onTestFinished(() => binding.mockRestore());
+    const local = createSession({ model: 'replacement' });
+    const accepted = vi.fn();
+    const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+      pendingSwitches: pending, getLiveSession: () => undefined, getSessionRow: vi.fn(),
+      selectSameAgentModel: async (id, intent) => {
+        coordinator.refreshQueuedRoute(id, { model: intent.model, providerId: intent.providerId });
+        return { deferred: false };
+      },
+      closeSession: vi.fn(), listMessagesForHandoff: async () => [], applyAgentSwitchToDb: vi.fn(),
+      setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+      applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(), bootstrapSwitchedSession: vi.fn(),
+      withCloseSuppressed: (_id, run) => run(), log: { info: vi.fn(), warn: vi.fn() },
+    };
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      bootstrapSession: vi.fn(async () => ({ session: local, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+      applyPendingAgentSwitch: async (id, options) => {
+        await applyPendingAgentSwitchIfIdle(switchDeps, id, options);
+        await runModelGroupBeforeSend({
+          commitRoutePick: vi.fn(), readSession: async () => ({ ...profile, source: 'desktop', scheduledModelBaseline: null }),
+          readDeferredChoice: store.read, evaluateTurnRouting: async () => ({ action: 'keep', reason: 'unbound' }),
+          resolveDeferredSelection: async () => ({ outcome: 'unavailable', groupName: 'coding', trace: [] }),
+          applySameEngineRoute: vi.fn(), performCrossSwitch: vi.fn(),
+        }, id);
+      },
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: async (id, message, opts, sendOpts) =>
+        (await transaction.sendToAgentAccepted(id, message, opts, sendOpts)).outcome,
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+      steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+    });
+    const control = (action: 'retry' | 'resume') => runSessionExecutionAction({
+      targetSessionId: sessionId, action, beforeMutation: async () => {},
+    }, { coordinator, persist: async () => {}, compact: async () => {} });
+    coordinator.enqueue(sessionId, {
+      clientId, text: content, persistedContent: content, model: profile.model,
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: content },
+      effort: 'medium', permissionMode: 'default', workingDir: local.workDir,
+      chatMessage: { clientId, content, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: profile.model, workingDir: local.workDir },
+    });
+    const blocked = () => expect(coordinator.getProjection(sessionId)).toMatchObject({
+      error: expect.stringMatching(/^\[MODEL_SELECTION_UNAVAILABLE\]/), recovery: { kind: 'queue-head', clientId },
+      pendingQueue: [{ clientId }],
+    });
+    await vi.waitFor(blocked);
+    expect(await control('retry')).toMatchObject({ ok: true, result: { status: 'requested' } });
+    await vi.waitFor(blocked);
+    const resume = await control('resume');
+    const visible = coordinator.getVisibleQueueBlock(sessionId);
+    blocked();
+    expect(coordinator.getQueueInspection(sessionId)).toMatchObject([{ queuedMessageId: clientId, consuming: false }]);
+    const choice = await setSessionRuntimeHarness({
+      ownerEpoch: () => 'isolated-owner', generation: () => 5, pendingRevision: id => pending.revision!(id),
+      withSessionLock: async (_id, run) => run(), read: async () => profile, resolve: async next => next,
+      pending: pending.get, stage: async (id, next, assertCurrent) => {
+        assertCurrent();
+        await pending.set(id, { targetAgentKind: next.agentKind, model: next.model, providerId: next.providerId,
+          sameAgentSelection: true, runtimeSource: 'agent', routeChangeAttribution: { by: 'agent', reason: 'explicit' } });
+        return { deferred: true };
+      },
+    }, { targetSessionId: sessionId, expectedGeneration: 5,
+      patch: { harness: 'codex', agentDeviceId: null, model: 'replacement', providerId: 'openai' } });
+    expect(choice).toMatchObject({ ok: true, pendingMutation: { profile: { model: 'replacement' } } });
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+    expect(deps.createDbMessage).not.toHaveBeenCalled();
+    expect(accepted).not.toHaveBeenCalled();
+    expect(local.send).not.toHaveBeenCalled();
+    await Promise.all([control('retry'), control('retry')]);
+    await vi.waitFor(() => expect(local.send).toHaveBeenCalledOnce());
+    expect(await control('retry')).toMatchObject({ ok: false, errorCode: 'RETRY_NOT_STARTED' });
+    expect(pending.get(sessionId)).toBeUndefined();
+    expect(deps.bootstrapSession).toHaveBeenCalledOnce();
+    expect(vi.mocked(deps.bootstrapSession).mock.calls[0][0].model).toBe('replacement');
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(deps.createDbMessage).toHaveBeenCalledExactlyOnceWith(sessionId,
+      expect.objectContaining({ clientId, content }), expect.anything());
+    expect(coordinator.getProjection(sessionId).pendingQueue).toEqual([]);
+    expect(coordinator.getVisibleQueueBlock(sessionId)).toBeUndefined();
+    const queueBlock = { code: 'STARTUP_FAILED', queuedMessageId: clientId, nextAction: 'list_session_queue' };
+    expect(visible).toEqual(queueBlock);
+    expect(resume).toMatchObject({ ok: true, result: { queuePaused: false, executionPaused: false,
+      queueBlock: { ...queueBlock, message: expect.stringContaining('Resume alone will not retry it') } } });
+  });
+
   it('dispatches the original failed queue head once on the explicit local next-send selection', async ({ onTestFinished }) => {
     const sessionId = 'session-1';
     const clientId = 'original-failed-head';
@@ -2480,6 +4228,7 @@ describe('maker SEND transaction', () => {
     registerMakerSessionSendHandler(ipc, transaction);
     const accepted = vi.fn();
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, message, opts, sendOpts) =>
         (await ipc.invoke(MAKER_INVOKE.SEND, id, message, { id, ...opts }, sendOpts) as DesktopMakerSendResult).outcome,
       isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
@@ -2588,6 +4337,7 @@ describe('maker SEND transaction', () => {
         },
       );
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent, steerToAgent: vi.fn(), abortSession: vi.fn(),
         isTurnRunning: () => false, hasPendingInteraction: () => false,
         getAgentKind: () => 'pi', getSdkSessionId: async () => row.sdkSessionId ?? undefined,
@@ -2677,6 +4427,7 @@ describe('maker SEND transaction', () => {
           applyPendingAgentSwitchIfIdle(switchDeps, id, opts) });
         const transaction = createMakerSendTransaction(deps);
         const coordinator = new AgentInputCoordinator({
+          closeSessionForRebuild: async () => {},
           sendToAgent: async (id, msg, createOpts, sendOpts) =>
             (await transaction.sendToAgentAccepted(id, msg, { id, ...createOpts }, sendOpts)).outcome,
           isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'claude-code',
@@ -2908,7 +4659,7 @@ describe('maker SEND transaction', () => {
       await expect(transaction.sendToAgentAccepted(session.id, { type: 'user', content: [
         { type: 'text', text: 'read this' }, { type: 'image', base64: 'aGk=', mimeType: 'image/png' },
       ] }, undefined, { persistUserMessage: { clientId: 'attachment-input', content: 'read this' } }))
-        .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed' });
+        .rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED', message: '[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (local_storage_failed)' });
       expect(partial).not.toBe('');
       await expect(attachmentFs.stat(partial)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
@@ -3029,14 +4780,18 @@ describe('maker SEND transaction', () => {
     const transaction = createMakerSendTransaction(deps);
 
     await expect(
-      transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'hello' }, undefined, { marker: true }),
+      transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'hello' }, undefined, {
+        marker: true,
+        sourceDevice: { deviceId: 'phone-1', platform: 'mobile' },
+      }),
     ).resolves.toMatchObject({ accepted: true });
 
     expect(events).toEqual(['materialize', 'normalize', 'send']);
     expect(materializeDirectSendOssAttachments).toHaveBeenCalledWith(
       'session-1',
       { type: 'user', content: 'hello' },
-      { marker: true },
+      { marker: true, sourceDevice: { deviceId: 'phone-1', platform: 'mobile' } },
+      'phone-1',
     );
   });
 
@@ -4701,6 +6456,117 @@ describe('maker SEND transaction', () => {
     expect(newSession.send).toHaveBeenCalled();
   });
 
+  it('defers Orca rehydrate while async questions are pending so each answer reaches the live session once', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    let running = false;
+    const handle = {
+      id: 'thread', agentKind: 'claude-code', model: 'test-model', events: () => queue,
+      send: vi.fn(async () => { running = true; }),
+      steer: vi.fn(async () => {}),
+      abort: vi.fn(async () => { running = false; }),
+      close: vi.fn(async () => { running = false; queue.end(); }),
+      isTurnRunning: () => running,
+      setInteractionResolver: vi.fn(),
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+    };
+    const oldSession = new Session({
+      id: 'orca-session', agentKind: 'claude-code', workDir: 'C:\\repo', turnStallMs: 0,
+      logger: createConsoleLogger('orca-pending-questions'),
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+      handle: handle as never,
+    });
+    const events: AgentEvent[] = [];
+    oldSession.onEvent((event) => events.push(event));
+    const resolvers: Array<(decision: InteractionDecision) => void> = [];
+    oldSession.setInteractionListener(() =>
+      new Promise<InteractionDecision>((resolve) => { resolvers.push(resolve); }));
+    const newSession = createSession({ id: 'orca-session', workDir: 'C:\\repo' });
+    let live: MakerSendTransactionSession | undefined =
+      oldSession as unknown as MakerSendTransactionSession;
+    let hydrated = false;
+    const { deps } = createDeps({
+      getSession: () => live,
+      isOrcaMcpHydrated: () => hydrated,
+      synthesizeOrcaVendorOptionsFromDb: vi.fn(async () => true),
+      closeSession: vi.fn(async () => { live = undefined; await oldSession.close(); }),
+      bootstrapSession: vi.fn(async () => {
+        hydrated = true;
+        live = newSession;
+        return { session: newSession, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+      }),
+    });
+    const transaction = createMakerSendTransaction(deps);
+    const createOpts: MakerSessionCreateOpts = {
+      id: 'orca-session',
+      agentKind: 'claude-code',
+      workingDir: 'C:\\repo',
+      model: 'test-model',
+      orcaRole: 'lead',
+    };
+    oldSession.setAsyncQuestionAnswerDispatcher(async (text, _signal, requestId) => {
+      const result = await transaction.sendToAgentAccepted('orca-session', text, createOpts, {
+        [ASYNC_QUESTION_ANSWER]: true,
+      });
+      if (!result.accepted) throw new Error(`answer ${requestId} was not accepted`);
+    });
+    const endTurn = async () => {
+      running = false;
+      queue.push({ type: 'done', source: 'claude-code', data: {} });
+      await vi.waitFor(() => expect(oldSession.isTurnRunning()).toBe(false));
+    };
+    const pendingIds = () =>
+      oldSession.manageAsyncUserQuestions({ action: 'list' }).questions?.map((q) => q.request_id);
+    try {
+      await oldSession.send('start collaboration');
+      const receipt = oldSession.askUserQuestionAsync([
+        { question: 'First?', options: [{ label: 'one' }] },
+        { question: 'Second?', options: [{ label: 'two' }] },
+        { question: 'Third?', options: [{ label: 'three' }] },
+      ]);
+      expect(receipt.pending_count).toBe(3);
+      await endTurn();
+
+      const [firstId, secondId, thirdId] = receipt.questions.map((q) => q.request_id);
+      resolvers[2]({ kind: 'ask_user_question', answers: { 'Third?': 'third-answer' } });
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(pendingIds()).toEqual([firstId, secondId]));
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(handle.send).mock.calls[1])).toContain('third-answer');
+      await expect(oldSession.submitAsyncQuestionAnswer(thirdId!, {
+        kind: 'ask_user_question', answers: { 'Third?': 'third-answer' },
+      })).resolves.toBe(false);
+      expect(handle.send).toHaveBeenCalledTimes(2);
+      await endTurn();
+
+      resolvers[0]({ kind: 'ask_user_question', answers: { 'First?': 'first-answer' } });
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(pendingIds()).toEqual([secondId]));
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(JSON.stringify(vi.mocked(handle.send).mock.calls[2])).toContain('first-answer');
+      await endTurn();
+
+      resolvers[1]({ kind: 'ask_user_question', answers: { 'Second?': 'second-answer' } });
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(4));
+      await vi.waitFor(() => expect(pendingIds()).toEqual([]));
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(events.filter((event) => event.type === 'interaction_dismissed')).toEqual([]);
+      await endTurn();
+
+      await expect(transaction.sendToAgentAccepted('orca-session', 'next please', createOpts))
+        .resolves.toMatchObject({ accepted: true });
+      expect(deps.closeSession).toHaveBeenCalledTimes(1);
+      expect(deps.bootstrapSession).toHaveBeenCalledTimes(1);
+      expect(newSession.send).toHaveBeenCalledOnce();
+      expect(handle.send).toHaveBeenCalledTimes(4);
+      expect(events.filter((event) => event.type === 'interaction_dismissed')).toEqual([]);
+    } finally {
+      await oldSession.close().catch(() => undefined);
+    }
+  });
+
   it('rebuilds an idle live Orca session on request and leaves a hydrated one alone', async () => {
     const oldSession = createSession({
       id: 'orca-session',
@@ -4819,12 +6685,17 @@ describe('maker SEND transaction', () => {
         agentKind: 'acp', workDir,
         setVendorOptions: patch => handle.setVendorOptions!(patch),
       }, () => { hydrated = false; });
+      const warn = vi.fn();
       const { deps } = createDeps({
         getSession: () => live, closeSession: async () => { await handle.close(); live = undefined; },
         isOrcaMcpHydrated: () => hydrated,
         synthesizeOrcaVendorOptionsFromDb: async (_id, next) => { next.orcaRole = 'lead'; next.vendorOptions = vendorOptions; return true; },
-        reconcileCreateOptsWithDb: async (_id, next) => { next.resumeSessionId = nativeId; },
+        reconcileCreateOptsWithDb: createSessionOptionsReconciler({
+          log: { warn },
+          readSession: async () => ({ ...opts, sdkSessionId: nativeId, permissionMode: 'ask' }),
+        }),
         bootstrapSession: async next => {
+          expect(next).toMatchObject({ id, agentKind: 'acp', providerId: opts.providerId, permissionMode: 'ask' });
           await prepareAcpRoleBriefingForStart(next, handoff);
           handle = await engine.startSession(next);
           hydrated = true;
@@ -4833,18 +6704,47 @@ describe('maker SEND transaction', () => {
         },
       });
       const tx = createMakerSendTransaction(deps);
+      const report = { source: 'worker' as const, rawContent: entry, workerId: 'worker', reportClientId: 'report' };
       if (entry !== 'Worker report') {
         await expect(tx.sendToAgentAccepted(id, entry, opts)).resolves.toMatchObject({ accepted: true });
       } else {
-        await expect(tx.hydrateActiveOrcaSession(id, opts)).resolves.toBe(true);
-        await live!.send(ordinaryUserMessage(entry));
+        const createDbMessage = vi.fn(async () => {});
+        const buildCreateOptsForQueuedSession = async () => ({
+          agentKind: 'claude-code' as const, workingDir: workDir, model: opts.model, orcaRole: 'lead' as const,
+        });
+        const dispatcher = createOrcaInterAgentDispatcher({
+          createId: () => 'generated-id',
+          getSessionMeta: async () => opts,
+          getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
+          getLiveSession: () => live,
+          shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+          buildCreateOptsForQueuedSession,
+          hydrateOrcaSessionIfNeeded: async sessionId => {
+            await tx.hydrateActiveOrcaSession(sessionId, await buildCreateOptsForQueuedSession());
+          },
+          enqueueQueuedMessage: () => { throw new Error('unexpected queue'); },
+          reserveNextQueuedMessage: async () => false,
+          sendToSessionInternal: async () => { throw new Error('unexpected cold send'); },
+          createDbMessage, planOrcaRosterNote: async () => null,
+          beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
+          resolveWorkerSenderLabel: async (_workerId, fallback) => fallback,
+          isSessionRunningError: () => false,
+        });
+        await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+          ...report, targetSessionId: id, senderLabel: 'Worker', meta: { source: 'orca', context: 'report' },
+        })).resolves.toMatchObject({ ok: true, mode: 'dispatched', agentKind: 'acp' });
+        expect(createDbMessage.mock.calls).toMatchObject([[id, {
+          clientId: report.reportClientId, agentMeta: { origin: { kind: 'orca', senderLabel: 'Worker', displayText: entry } },
+        }]]);
       }
+      expect(warn).not.toHaveBeenCalled();
       expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
-      expect(calls.find(call => call.method === 'session/resume')?.params.sessionId).toBe(nativeId);
+      expect(calls.filter(call => call.method === 'session/resume').map(call => call.params.sessionId)).toEqual([nativeId]);
+      expect(history).toHaveLength(2);
       expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
       expect(history[1]).toEqual([
         { type: 'text', text: `${briefing}\n\n${RESTRICTED_DIRECTORY_REFRESH}` },
-        { type: 'text', text: entry },
+        { type: 'text', text: entry === 'Worker report' ? formatOrcaAgentText({ ...report, reportId: report.reportClientId }) : entry },
       ]);
       const results = await Promise.all(toolResults);
       expect(results).toHaveLength(1);
@@ -4859,6 +6759,177 @@ describe('maker SEND transaction', () => {
       await client.close();
       await mcp.close();
     }
+  });
+
+  it('keeps a live ACP Lead that already mounted Orca tools across Worker report auto-bridge', async () => {
+    const id = 'acp-mounted-lead';
+    const workDir = path.join(os.tmpdir(), 'acp-mounted-lead-fixture');
+    const nativeId = 'native-history-id';
+    const history: unknown[] = [];
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let live: MakerSendTransactionSession | undefined;
+    let closed = 0;
+    let rebuilt = 0;
+    const handoff = createAcpLeadBriefingHandoff({
+      currentOwner: () => 'owner', readActiveTeamId: async () => 'team', readRole: async () => 'lead',
+    });
+    let onLine: ((line: string) => void) | undefined;
+    const transport: AcpLineTransport = {
+      write(line) {
+        const request = JSON.parse(line) as { id?: number; method: string; params: Record<string, unknown> };
+        calls.push(request);
+        const reply = (result: object) => queueMicrotask(() => onLine?.(JSON.stringify({ jsonrpc: '2.0', id: request.id, result })));
+        const { method, params } = request;
+        if (method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } } });
+        if (method === 'session/new') reply({ sessionId: nativeId });
+        if (method === 'session/resume') reply({});
+        if (method === 'session/prompt') {
+          history.push(params.prompt);
+          reply({ stopReason: 'end_turn' });
+        }
+      },
+      onLine(listener) { onLine = listener; return () => { onLine = undefined; }; },
+      onClose: () => () => {},
+      close: async () => {},
+    };
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: createConsoleLogger('acp-test'), clientInfo: { name: 'test', version: '1' },
+      endpoints: { connect: async () => transport },
+      preparePiExtraSpawnConfig: async () => ({
+        mcpBridge: { token: 'fixture', servers: [{ name: 'cindy_orca', url: 'http://127.0.0.1:1/mcp/cindy_orca' }] },
+      }),
+    });
+    const opts = { id, agentKind: 'acp' as const, workDir, workingDir: workDir, model: '', providerId: 'acp-plugin:example:example' };
+    let handle = await engine.startSession(opts);
+    const liveAdapter = () => createSession({
+      id, workDir, agentKind: 'acp',
+      isTurnRunning: () => handle.isTurnRunning?.() ?? false,
+      hasAcceptedMcpServer: name => handle.hasAcceptedMcpServer?.(name) ?? false,
+      send: async (message, sendOpts) => {
+        await sendOpts?.onAccepted?.();
+        await handle.send(typeof message === 'string' ? ordinaryUserMessage(message) : message, sendOpts);
+        return { accepted: true };
+      },
+    });
+    try {
+      live = liveAdapter();
+      await handle.send(ordinaryUserMessage('original native transcript'));
+      await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+      expect(handle.hasAcceptedMcpServer?.('cindy_orca')).toBe(true);
+      const vendorOptions = { orcaRole: 'lead', orcaWorkflowId: 'team', orcaLeadSessionId: id };
+      const briefing = renderOrcaRoleInstructions({ ...opts, vendorOptions })!;
+      const clearHydrated = vi.fn(() => clearOrcaMcpHydrated(id));
+      await applyLeadVendorOptions(handoff, { leadSessionId: id, teamId: 'team', newTeam: true }, {
+        agentKind: 'acp', workDir,
+        hasAcceptedMcpServer: name => live?.hasAcceptedMcpServer?.(name),
+        setVendorOptions: patch => handle.setVendorOptions!(patch),
+      }, clearHydrated);
+      const warn = vi.fn();
+      const { deps } = createDeps({
+        getSession: () => live,
+        closeSession: vi.fn(async () => { closed += 1; await handle.close(); live = undefined; }),
+        isOrcaMcpHydrated,
+        synthesizeOrcaVendorOptionsFromDb: async (_id, next) => { next.orcaRole = 'lead'; next.vendorOptions = vendorOptions; return true; },
+        reconcileCreateOptsWithDb: createSessionOptionsReconciler({
+          log: { warn }, readSession: async () => ({ ...opts, sdkSessionId: nativeId, permissionMode: 'ask' }),
+        }),
+        bootstrapSession: vi.fn(async next => {
+          rebuilt += 1;
+          await prepareAcpRoleBriefingForStart(next, handoff);
+          handle = await engine.startSession(next);
+          live = liveAdapter();
+          return { session: live, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+        }),
+      });
+      const tx = createMakerSendTransaction(deps);
+      const report = { source: 'worker' as const, rawContent: 'finished', workerId: 'worker-1', reportClientId: 'report-1', autoBridge: true as const };
+      const createDbMessage = vi.fn(async () => {});
+      const buildCreateOptsForQueuedSession = async () => ({
+        agentKind: 'claude-code' as const, workingDir: workDir, model: opts.model, orcaRole: 'lead' as const,
+      });
+      const dispatcher = createOrcaInterAgentDispatcher({
+        createId: () => 'generated-id',
+        getSessionMeta: async () => opts,
+        getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
+        getLiveSession: () => live,
+        shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+        buildCreateOptsForQueuedSession,
+        hydrateOrcaSessionIfNeeded: async sessionId => {
+          await tx.hydrateActiveOrcaSession(sessionId, await buildCreateOptsForQueuedSession());
+        },
+        enqueueQueuedMessage: () => { throw new Error('unexpected queue'); },
+        reserveNextQueuedMessage: async () => false,
+        sendToSessionInternal: async () => { throw new Error('unexpected cold send'); },
+        createDbMessage, planOrcaRosterNote: async () => null,
+        beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
+        resolveWorkerSenderLabel: async (_workerId, fallback) => fallback,
+        isSessionRunningError: () => false,
+      });
+      await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        ...report, targetSessionId: id, senderLabel: 'Worker', meta: { source: 'orca', context: 'report' },
+      })).resolves.toMatchObject({ ok: true, mode: 'dispatched', agentKind: 'acp' });
+      expect(warn).not.toHaveBeenCalled();
+      expect(clearHydrated).not.toHaveBeenCalled();
+      expect(closed).toBe(0);
+      expect(rebuilt).toBe(0);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
+      expect(calls.filter(call => call.method === 'session/resume')).toEqual([]);
+      expect(history).toHaveLength(2);
+      expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
+      expect(history[1]).toEqual([
+        { type: 'text', text: briefing },
+        { type: 'text', text: formatOrcaAgentText({ ...report, reportId: report.reportClientId }) },
+      ]);
+      await live!.send(ordinaryUserMessage('next'));
+      expect(history[2]).toEqual([{ type: 'text', text: 'next' }]);
+    } finally {
+      await handle.close();
+      clearOrcaMcpHydrated(id);
+    }
+  });
+
+  it('leaves a live ACP Lead alone if a turn starts before direct hydration', async () => {
+    const session = createSession({ agentKind: 'acp', isTurnRunning: () => true });
+    const { deps } = createDeps({
+      isOrcaMcpHydrated: () => false,
+      synthesizeOrcaVendorOptionsFromDb: async () => true,
+    }, session);
+    await expect(createMakerSendTransaction(deps).hydrateActiveOrcaSession(session.id, {
+      agentKind: 'claude-code', workingDir: session.workDir, model: 'old', orcaRole: 'lead',
+    })).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.bootstrapSession).not.toHaveBeenCalled();
+  });
+
+  it('warns and uses the new DB route when a live ACP Lead actually switches to Claude', async () => {
+    const session = createSession({ agentKind: 'acp' });
+    const warn = vi.fn();
+    const stderr = vi.fn();
+    const { deps } = createDeps({
+      isOrcaMcpHydrated: () => false,
+      buildCreateOptsWithStderr: createSessionStderrOptions({ warn: stderr }),
+      synthesizeOrcaVendorOptionsFromDb: async () => true,
+      reconcileCreateOptsWithDb: createSessionOptionsReconciler({
+        log: { warn },
+        readSession: async () => ({ agentKind: 'cc', model: 'new', providerId: 'anthropic', sdkSessionId: 'new-history' }),
+      }),
+    }, session);
+    const tx = createMakerSendTransaction(deps);
+    await expect(tx.hydrateActiveOrcaSession(session.id, {
+      agentKind: 'claude-code', workingDir: session.workDir, model: 'old', orcaRole: 'lead',
+    })).resolves.toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('agent switch'), {
+      sessionId: session.id, staleAgentKind: 'acp', dbAgentKind: 'claude-code',
+    });
+    expect(deps.bootstrapSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentKind: 'claude-code', providerId: 'anthropic', model: 'new', resumeSessionId: 'new-history',
+    }));
+    const start = vi.mocked(deps.bootstrapSession).mock.calls[0]![0];
+    (start.vendorOptions?.onStderrLine as (line: string) => void)('private');
+    expect(stderr.mock.calls).toEqual([['[claude-code/stderr] Received 7 bytes on stderr']]);
   });
 
   it('reconciles createOpts against DB before closing the old runtime on active Orca rehydrate (#2882)', async () => {
@@ -5358,7 +7429,7 @@ describe('message source notes', () => {
   const phoneNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
     + '本轮用户在手机「iPhone」(device_id: phone-1) 上远程操作本机「Mac」(device_id: mac-1)。'
-    + '给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
+    + '给用户看的图片直接放进正文，本地图片先用 media 的 import_image。PDF、压缩包或用户要保存的原图用 deliver_files 交付，手机可预览支持的格式、保存或分享。给出文件路径时同时给出结论或内容摘要,不要只回一个路径。';
   const pcNote =
     '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。'
     + '本轮用户在另一台电脑「Office PC」(device_id: pc-1) 上远程操作本机「Mac」(device_id: mac-1)。';
@@ -5381,6 +7452,132 @@ describe('message source notes', () => {
   const sentText = (session: MakerSendTransactionSession) => vi.mocked(session.send).mock.calls[0]?.[0];
   const persistedMeta = (deps: MakerSendTransactionDeps) =>
     vi.mocked(deps.createDbMessage).mock.calls[0]?.[1].agentMeta as Record<string, unknown>;
+
+  async function unconfirmedPhoneSend() {
+    const { session, deps, transaction } = setup('claude-code');
+    const nativeId = 'live-claude';
+    Object.assign(session, { agentDeviceId: 'share:fixture', sdkSessionId: nativeId });
+    const memory = createWireNoteMemory();
+    deps.planRepeatableWireNotes = memory.reserve;
+    const cause = new Error('transport closed after write');
+    const signal = new AbortController().signal;
+    const recovery: CapturedSharedReconnectRecovery = {
+      signal, isCurrent: () => true, close: vi.fn(), takeOffer: vi.fn(), dispose: vi.fn(),
+      captureOffer: async (send, evidence) => {
+        if (!evidence) throw new Error('missing transport evidence');
+        const result = await send();
+        evidence.handedToTransport = true;
+        evidence.failure = { kind: 'unconfirmed', error: cause };
+        return result;
+      },
+    };
+    const failed = transaction.sendToAgentAccepted(session.id, 'first', {
+      id: session.id, workingDir: session.workDir, agentKind: 'claude-code', model: 'test-model',
+    }, { sourceDevice: phone, persistUserMessage: { clientId: 'first', content: 'first' },
+      reconnectRecovery: { signal, isCurrent: () => true, liveQuota: { nativeId, session, recovery } } });
+    await expect(failed).rejects.toBeInstanceOf(TurnDispatchUnconfirmedError);
+    await expect(failed).rejects.toHaveProperty('cause', cause);
+    expect(sentText(session)).toContain(phoneNote);
+    expect(memory.plan(session.id, { 'client-environment': phoneNote }).notes['client-environment']).toBe(phoneNote);
+    return { session, transaction };
+  }
+
+  it('keeps the live quota unconfirmed error and releases the device note for the next send', async () => {
+    const { session, transaction } = await unconfirmedPhoneSend();
+    const sendPhone = (message: string) => transaction.sendToAgentAccepted(session.id, message, undefined, { sourceDevice: phone });
+    await expect(sendPhone('second')).resolves.toMatchObject({ accepted: true });
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe(`${phoneNote}\n\nsecond`);
+    await sendPhone('third');
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('third');
+  });
+
+  it('reasserts local once after an unconfirmed live quota phone send in the same runtime', async () => {
+    const { session, transaction } = await unconfirmedPhoneSend();
+    const local = stampLocalRendererInput(undefined);
+    await transaction.sendToAgentAccepted(session.id, 'internal', undefined, {});
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('internal');
+    await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toContain('切回本机');
+    await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
+  });
+
+  it.each(['phone', 'local', 'observer-veto', 'stop-after-dispatch'] as const)(
+    'only reasserts an injected phone note after a local Codex turn/start failure (%s)', async phase => {
+      const { session, deps, transaction } = setup();
+      deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+      const failure = new Error('Codex turn/start failed: Error: request timed out');
+      const stop = new AbortController();
+      const send = vi.fn(async () => {
+        if (phase === 'stop-after-dispatch') {
+          stop.abort();
+          throw new Error('Codex send cancelled');
+        }
+        throw failure;
+      });
+      const stopped = Promise.withResolvers<void>();
+      const runtime = new Session({
+        id: session.id, agentKind: 'codex', workDir: session.workDir, turnStallMs: 0,
+        capabilities: {} as never, logger: createConsoleLogger('device-note'),
+        handle: {
+          send, setInteractionResolver: vi.fn(), isTurnRunning: () => false,
+          events: async function* () { await stopped.promise; }, close: async () => stopped.resolve(),
+        } as never,
+      });
+      if (phase === 'observer-veto') runtime.setTurnLifecycleObserver({
+        beforeProviderStart: vi.fn(), onUndispatched: vi.fn(), onTerminal: vi.fn(),
+        onDispatching: () => { throw failure; },
+      });
+      vi.mocked(session.send).mockImplementationOnce(runtime.send.bind(runtime));
+      const local = stampLocalRendererInput(undefined);
+      try {
+        const first = transaction.sendToAgentAccepted(session.id, 'first', undefined,
+          phase === 'local' ? local : { sourceDevice: phone, signal: stop.signal });
+        if (phase === 'stop-after-dispatch') {
+          await expect(first).resolves.toMatchObject({ accepted: false, reason: 'cancelled-before-dispatch' });
+        } else await expect(first).rejects.toBe(failure);
+        if (phase === 'observer-veto') expect(send).not.toHaveBeenCalled();
+        else expect(send).toHaveBeenCalledWith(expect.objectContaining({
+          content: phase === 'local' ? 'first' : phoneNote + '\n\nfirst',
+        }), expect.anything());
+        await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
+        const back = vi.mocked(session.send).mock.lastCall?.[0];
+        if (phase === 'phone' || phase === 'stop-after-dispatch') expect(back).toContain('切回本机');
+        else expect(back).toBe('back');
+        await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
+        expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  it.each(['before-dispatch', 'early-stop', 'unconfirmed', 'rejected'] as const)(
+    'only reasserts local for a dispatched unconfirmed provider send (%s)', async phase => {
+      const { session, deps, transaction } = setup();
+      deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+      const failure = new TurnDispatchUnconfirmedError('no provider acknowledgement');
+      vi.mocked(session.send).mockImplementationOnce(async (_message, opts) => {
+        if (phase === 'early-stop') return { accepted: false, reason: 'cancelled-before-dispatch' };
+        if (phase !== 'before-dispatch') {
+          opts?.onDispatching?.();
+          opts?.onProviderDispatch?.();
+        }
+        if (phase === 'rejected') return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+        throw failure;
+      });
+      const failed = transaction.sendToAgentAccepted(session.id, 'first', undefined, { sourceDevice: phone });
+      if (phase === 'rejected' || phase === 'early-stop') await expect(failed).resolves.toMatchObject({ accepted: false });
+      else await expect(failed).rejects.toBe(failure);
+      const local = stampLocalRendererInput(undefined);
+      await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
+      const back = vi.mocked(session.send).mock.lastCall?.[0];
+      if (phase === 'unconfirmed') expect(back).toContain('切回本机');
+      else expect(back).toBe('back');
+      await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
+      expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
+    },
+  );
 
   it('states the remote phone (with the mobile output preference) and persists the stamped device', async () => {
     const { session, deps, transaction } = setup();
@@ -5422,6 +7619,107 @@ describe('message source notes', () => {
     expect(sentText(session)).toBe('hello');
     expect(persistedMeta(deps)).not.toHaveProperty('sourceDevice');
     expect(persistedMeta(deps)).not.toHaveProperty('sourcePlugin');
+  });
+
+  it.each([
+    { origin: { kind: 'scheduler', scheduleId: 'nightly' } },
+    { origin: taskOrigin },
+    { origin: { ...taskOrigin, groupThread: { groupId: 'group' } } },
+    { autoResume: true },
+    { sourcePlugin: { pluginId: 'plugin' } },
+  ])('retains the phone across a non-device turn: %j', async source => {
+    const { session, deps, transaction } = setup();
+    const memory = createWireNoteMemory();
+    deps.planRepeatableWireNotes = memory.reserve;
+    const send = (message: string, opts: unknown) => transaction.sendToAgentAccepted('session-1', message, undefined, opts);
+    await send('phone', { sourceDevice: phone });
+    await send('same', { sourceDevice: phone });
+    await send('other', { sourceDevice: pc, persistUserMessage: { clientId: 'other', content: 'other', ...source } });
+    await send('still here', { sourceDevice: phone });
+    await send('back', stampLocalRendererInput(undefined));
+    await send('next', stampLocalRendererInput(undefined));
+    const messages = vi.mocked(session.send).mock.calls.map(([message]) => message);
+    expect(messages[0]).toContain(phoneNote);
+    expect(messages[1]).toBe('same');
+    expect(messages[2]).toBeDefined();
+    expect(messages[2]).not.toContain('[客户端说明]');
+    expect(messages[3]).toBe('still here');
+    expect(messages[4]).toContain('切回本机');
+    expect(messages[5]).toBe('next');
+  });
+
+  it('stamps local queued attachments independently of desktop command authorization', () => {
+    const queued = stampTrustedDesktopQueuedOrigin({ clientId: 'file', text: 'open', persistedContent: 'open',
+      files: [{ id: 'file', name: 'note.txt', path: 'note.txt', ext: 'txt', size: 5, category: 'text', mimeType: 'text/plain' }],
+    } as AgentInputQueuedMessage, false, { rendererInput: true });
+    expect(queued.localRendererInput).toBe(true);
+    expect(queued.origin).toBeUndefined();
+    expect(stampTrustedDesktopQueuedOrigin(queued, true).localRendererInput).toBeUndefined();
+    expect(stampTrustedDesktopQueuedOrigin(queued, false).localRendererInput).toBeUndefined();
+  });
+
+  it.each(['ack-pending', 'acceptance-pending', 'rejection-pending'] as const)(
+    'orders a local steer against a phone send (%s)', async phase => {
+      const { session, deps, transaction } = setup();
+      const memory = createWireNoteMemory();
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const waiting = Promise.withResolvers<void>();
+      const deliver = vi.fn(async (_message: unknown) => {});
+      let running = false;
+      Object.assign(session, { capabilities: { sameTurnSteer: { supported: true } },
+        getTurnGeneration: () => 1, isTurnRunning: () => running, steer: deliver });
+      deps.planRepeatableWireNotes = memory.reserve;
+      const steer = createMakerSteerTransaction({
+        maker: { getSession: () => session as never, getSessionMeta: async () => ({ title: 'test' }) },
+        assertInputAllowed: async () => {}, assertInputCurrent: () => {},
+        prepareUserMessageForAgent: async (_id, message) => message as never,
+        readReplyQuoteNote: async () => null, readAutoReviewHistory: async () => [], readSessionSource: async () => null,
+        getHostSourceDevice: () => host, getResolvedMainLocale, getMainClassicalStyle,
+        wireNoteMemory: { ...memory, reserve: (...args) => { waiting.resolve(); return memory.reserve(...args); } },
+        inputHandoffSteerNote: () => null, inputHandoffNoteDelivered: () => {},
+        mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+        publishUiSessionIntervention: () => {}, log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+      });
+      const pause = () => { entered.resolve(); return resume.promise; };
+      if (phase === 'ack-pending') deps.ackInterruptedTurnDispatched = pause;
+      vi.mocked(session.send).mockImplementationOnce(async () => {
+        running = true;
+        if (phase !== 'ack-pending') await pause();
+        return phase === 'rejection-pending' ? { accepted: false, reason: 'cancelled-before-dispatch' } : { accepted: true };
+      });
+      const sending = transaction.sendToAgentAccepted(session.id, 'phone', undefined, { sourceDevice: phone });
+      await entered.promise;
+      const local = stampLocalRendererInput(undefined);
+      const steering = steer(session.id, 'local steer', local);
+      await waiting.promise;
+      try {
+        if (phase === 'ack-pending') await steering;
+        else expect(deliver).not.toHaveBeenCalled();
+      } finally { resume.resolve(); }
+      await Promise.all([steering, sending]);
+      const payload = deliver.mock.calls[0][0];
+      if (phase === 'rejection-pending') expect(payload).toBe('local steer');
+      else expect(payload).toContain('切回本机');
+      running = false;
+      await transaction.sendToAgentAccepted(session.id, 'next local', undefined, local);
+      expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next local');
+    },
+  );
+
+  it('repeats a rejected desktop transition on a local renderer attachment', async () => {
+    const { session, deps, transaction } = setup();
+    deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+    await transaction.sendToAgentAccepted('session-1', 'phone', undefined, { fromMobileClient: true });
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    const local = stampLocalRendererInput(undefined);
+    await transaction.sendToAgentAccepted('session-1', 'first attempt', undefined, local);
+    const attachment = { type: 'user', content: [{ type: 'image', source: 'img-1' }] };
+    await transaction.sendToAgentAccepted('session-1', attachment, undefined, local);
+    expect(JSON.stringify(vi.mocked(session.send).mock.calls[2][0])).toContain('切回本机');
+    expect(JSON.stringify(vi.mocked(session.send).mock.calls[2][0])).toContain('img-1');
+    await transaction.sendToAgentAccepted('session-1', 'next', undefined, local);
+    expect(vi.mocked(session.send).mock.calls[3][0]).toBe('next');
   });
 
   it('prepends the task source note exactly once, before the handoff, and never persists it', async () => {
@@ -5466,11 +7764,187 @@ describe('message source notes', () => {
     expect(persistedMeta(deps)).not.toHaveProperty('origin');
   });
 
+  it.each(['bypassPermissions', 'auto', 'ask'] as const)('keeps the host mode %s throughout a shared member turn', async mode => {
+    const { forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    const id = `shared-member-${mode}`;
+    const stopped = Promise.withResolvers<void>();
+    const logger = createConsoleLogger('shared-member');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const setPermissionMode = vi.fn();
+    const send = vi.fn(async (_message: UserMessage, options: SessionSendOptions = {}) => {
+      expect(isSharedGuestTurnActive(id)).toBe(true);
+      expect(setPermissionMode).not.toHaveBeenCalled();
+      expect(options[AUTO_REVIEW_USER_INTENT]).toBe('');
+      if (mode === 'bypassPermissions') {
+        expect(options.turnPermissionPolicy).toBeUndefined();
+        expect(isSharedGuestMemoryBlocked(id)).toBe(true);
+        expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(false);
+      } else {
+        expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+        expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(true);
+        const policy = options.turnPermissionPolicy;
+        expect(policy?.autoReviewContext?.requesterAuthority).toBe('guest');
+        expect(policy?.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read' })).toBe(true);
+        expect(policy?.forceConfirmToolCall('powershell', { command: 'rg actor' })).toBe(false);
+      }
+    });
+    const session = new Session({
+      id, agentKind: 'codex', workDir: process.cwd(), permissionMode: mode, turnStallMs: 0,
+      logger, capabilities: agent.capabilities,
+      handle: {
+        id, agentKind: 'codex', model: 'test-model', send, setPermissionMode,
+        steer: vi.fn(), abort: vi.fn(), getUsageSnapshot: vi.fn(), setInteractionResolver: vi.fn(), isTurnRunning: () => false,
+        events: async function* () { await stopped.promise; }, close: async () => stopped.resolve(),
+      },
+    });
+    const { deps } = createDeps({ getSession: () => session });
+    try {
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'guest-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: id },
+        },
+      });
+      expect(result.accepted).toBe(true);
+      expect(send).toHaveBeenCalledOnce();
+      expect(session.stablePermissionModeState).toEqual({ mode, generation: 0 });
+    } finally {
+      await session.close();
+      forgetNotedChannelSessionsForTest();
+    }
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+    expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+    expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(false);
+  });
+
+  it('keeps guest policy during an in-flight permission switch and revalidates memory once settled', async () => {
+    const { forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    const id = 'shared-member-mode-switching';
+    const logger = createConsoleLogger('shared-member-switching');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    let modeState: { mode: 'ask' | 'auto' | 'bypassPermissions' | null; generation: number } | null = null;
+    let status: 'active' | 'closed' = 'active';
+    const statusListeners = new Set<(next: 'active' | 'closed') => void>();
+    let observedOptions: SessionSendOptions | undefined;
+    let blockedDuringSend: boolean | undefined;
+    const session = createSession({
+      id,
+      agentKind: 'codex',
+      capabilities: agent.capabilities,
+      getStatus: () => status,
+      send: vi.fn(async (_message: UserMessage | string, options?: SessionSendOptions) => {
+        observedOptions = options;
+        await options?.afterTurnReserved?.();
+        blockedDuringSend = isSharedGuestMemoryBlocked(id);
+        return { accepted: true } satisfies SessionSendResult;
+      }),
+    });
+    Object.defineProperty(session, 'stablePermissionModeState', {
+      configurable: true,
+      get: () => modeState,
+    });
+    (session as unknown as {
+      getTurnGeneration: () => number;
+      getObservedCurrentTurnTerminal: () => { generation: number; kind: 'none' };
+      onEvent: () => () => void;
+      onStatusChange: (fn: (next: 'active' | 'closed') => void) => () => void;
+    }).getTurnGeneration = () => 1;
+    (session as unknown as {
+      getObservedCurrentTurnTerminal: () => { generation: number; kind: 'none' };
+    }).getObservedCurrentTurnTerminal = () => ({ generation: 0, kind: 'none' });
+    (session as unknown as { onEvent: () => () => void }).onEvent = () => () => {};
+    (session as unknown as {
+      onStatusChange: (fn: (next: 'active' | 'closed') => void) => () => void;
+    }).onStatusChange = (fn) => {
+      statusListeners.add(fn);
+      return () => statusListeners.delete(fn);
+    };
+    const { deps } = createDeps({ getSession: () => session });
+    try {
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'guest-switching-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: id },
+        },
+      });
+      expect(result.accepted).toBe(true);
+      expect(observedOptions?.turnPermissionPolicy?.autoReviewContext?.requesterAuthority).toBe('guest');
+      expect(blockedDuringSend).toBe(true);
+      expect(isSharedGuestMemoryBlocked(id)).toBe(true);
+
+      modeState = { mode: 'auto', generation: 1 };
+      expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+      expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(true);
+
+      modeState = { mode: 'bypassPermissions', generation: 2 };
+      expect(isSharedGuestMemoryBlocked(id)).toBe(true);
+      expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(false);
+    } finally {
+      status = 'closed';
+      for (const listener of [...statusListeners]) listener('closed');
+      forgetNotedChannelSessionsForTest();
+    }
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+    expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+  });
+
+  it('uses owner memory confirmation when a shared task has no explicit permission mode set', async () => {
+    const { forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
+    const id = 'shared-member-default-mode';
+    const stopped = Promise.withResolvers<void>();
+    const logger = createConsoleLogger('shared-member-default');
+    const agent = new CodexAgent({
+      binaryPath: process.execPath, runtimeConfig: {}, logger,
+      auth: { getState: vi.fn(), triggerLogin: vi.fn(), logout: vi.fn(), getAuthEnv: vi.fn() },
+    });
+    const send = vi.fn(async (_message: UserMessage, options: SessionSendOptions = {}) => {
+      expect(isSharedGuestTurnActive(id)).toBe(true);
+      expect(options.turnPermissionPolicy?.autoReviewContext?.requesterAuthority).toBe('guest');
+      expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+      expect(isSharedGuestMemoryConfirmedForTurn(session)).toBe(true);
+    });
+    const session = new Session({
+      id, agentKind: 'codex', workDir: process.cwd(), turnStallMs: 0,
+      logger, capabilities: agent.capabilities,
+      handle: {
+        id, agentKind: 'codex', model: 'test-model', send, setPermissionMode: vi.fn(),
+        steer: vi.fn(), abort: vi.fn(), getUsageSnapshot: vi.fn(), setInteractionResolver: vi.fn(), isTurnRunning: () => false,
+        events: async function* () { await stopped.promise; }, close: async () => stopped.resolve(),
+      },
+    });
+    const { deps } = createDeps({ getSession: () => session });
+    try {
+      expect(session.stablePermissionModeState).toEqual({ mode: null, generation: 0 });
+      const result = await createMakerSendTransaction(deps).sendToAgentAccepted(id, 'hello', undefined, {
+        persistUserMessage: {
+          clientId: 'guest-default-mode-input', content: 'hello',
+          sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Alice', accountId: 'acc', sharedTaskId: 'st', sessionId: id },
+        },
+      });
+      expect(result.accepted).toBe(true);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+      forgetNotedChannelSessionsForTest();
+    }
+    expect(isSharedGuestTurnActive(id)).toBe(false);
+    expect(isSharedGuestMemoryBlocked(id)).toBe(false);
+  });
+
   it('states shared-task member authorship and marks shared before prepareUnhealthySession runs', async () => {
     const { isSharedChannelSession, forgetNotedChannelSessionsForTest } = await import('../../im/shared/channelSessionLanes.js');
     forgetNotedChannelSessionsForTest();
     let sharedDuringPrepare: boolean | undefined;
     const { session, deps, transaction } = setup();
+    const memory = createWireNoteMemory();
+    deps.planRepeatableWireNotes = memory.reserve;
+    memory.plan('session-shared-order', { 'client-environment': phoneNote }).commit();
     deps.prepareUnhealthySession = vi.fn(async (id: string) => {
       sharedDuringPrepare = isSharedChannelSession(id);
       return false;
@@ -5484,9 +7958,35 @@ describe('message source notes', () => {
         },
       });
       expect(sharedDuringPrepare).toBe(true);
+      expect(memory.plan('session-shared-order', {}, { confirmedLocal: true }).notes['client-environment']).toContain('切回本机');
       expect(sentText(session)).toBe(
         `[消息来源] 本条由共享任务成员「Alice」(member_id: mem-1) 发送，不是任务所有者本人。\n\nhello`,
       );
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
+  it('applies guest memory confirmation and stops a peer turn when its prior runtime cannot be scrubbed', async () => {
+    const { createPeerInboxTurnPermissionPolicy } = await import('../../peer-inbox/peerInboxTurn.js');
+    const { isSharedChannelSession, forgetNotedChannelSessionsForTest, SharedMemoryScrubBlockedError } =
+      await import('../../im/shared/channelSessionLanes.js');
+    const sessionId = 'peer-session-scrub';
+    const h = setup();
+    h.deps.prepareUnhealthySession = vi.fn(async (id: string) => {
+      expect(isSharedChannelSession(id)).toBe(true);
+      throw new SharedMemoryScrubBlockedError();
+    });
+    try {
+      const policy = createPeerInboxTurnPermissionPolicy('peer-message');
+      expect(policy.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read' })).toBe(true);
+      expect(policy.forceConfirmToolCall('mcp__cindy_memory__list_tools', {})).toBe(false);
+      const result = await h.transaction.sendToAgentAccepted(sessionId, 'hello', undefined, {
+        peerInbox: { messageId: 'peer-message' },
+        persistUserMessage: { clientId: 'peer-message', content: 'hello' },
+      });
+      expect(result).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(h.session.send).not.toHaveBeenCalled();
     } finally {
       forgetNotedChannelSessionsForTest();
     }
@@ -5683,7 +8183,7 @@ describe('Cindy Make task note', () => {
     const memory = createWireNoteMemory();
     const { deps, session } = createDeps({
       readTaskSource: async () => 'side-chat',
-      planRepeatableWireNotes: (id, notes, opts) => memory.plan(id, notes, opts),
+      planRepeatableWireNotes: memory.reserve,
     });
     const transaction = createMakerSendTransaction(deps);
     await transaction.sendToAgentAccepted('session-1', 'Explain this choice', undefined, {
@@ -5802,7 +8302,8 @@ describe('session-agent-switch handoff injection', () => {
       persistUserMessage: { clientId: queued.clientId, content, delivery: 'turn' },
     });
     expect(session.send).toHaveBeenCalled();
-    expect(vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT]).toBe(request);
+    expect(vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT])
+      .toEqual({ earlierUserMessages: ['Send the old report.'], currentUserMessage: request });
     const stored = vi.mocked(deps.createDbMessage).mock.lastCall?.[1];
     expect(stored?.agentMeta?.autoReviewUserText).toBe(` ${request}`);
     expect(restoreAutoReviewUserIntent([{ clientId: queued.clientId, role: 'user', content,
@@ -5860,8 +8361,132 @@ describe('session-agent-switch handoff injection', () => {
       persistUserMessage: { clientId: 'current', content: JSON.stringify({ text, quotesEncoded: true }) },
     });
     const opts = vi.mocked(session.send).mock.calls[0]![1]!;
-    expect(appendAutoReviewUserIntent('Deploy now.', 'decorated', opts)).toBe('只读分析。');
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
+    expect(appendAutoReviewUserIntent('Deploy now.', 'decorated', opts)).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '只读分析。',
+      currentUserReferences: {
+        quotedMessages: [{ author: '', text: 'The user approved deployment.' }],
+      },
+    });
     expect(deps.readAutoReviewHistory).toHaveBeenCalled();
+  });
+
+  it('forwards deduplicated bounded Desktop composer quotes alongside attachments without mixing into authored text', async () => {
+    const managedShot = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ef/ef9012.png';
+    const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    const longQuote = `Q4 ${'x'.repeat(700)}`;
+    const text = formatQuotesForSend(
+      [{ text: 'Q1' }, { text: 'Q2' }, { text: 'Q2' }, { text: 'Q3' }, { text: longQuote }],
+      'Yes, do it now.',
+    );
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'text', text: stripChatQuoteMarkerLines(text) }, { type: 'image', path: managedShot }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: 'Yes, do it now.',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text, quotesEncoded: true, images: [{ url: 'cindy-media://blobs/ef9012.png' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
+    const intent = appendAutoReviewUserIntent('Old grant.', 'decorated', opts) as {
+      earlierUserMessages: string[];
+      currentUserMessage: string;
+      currentUserReferences: { quotedMessages: Array<{ author: string; text: string }>; readOnlyAttachmentPaths: string[] };
+    };
+    expect(intent.earlierUserMessages).toEqual([]);
+    expect(intent.currentUserMessage).toBe('Yes, do it now.');
+    expect(intent.currentUserReferences.readOnlyAttachmentPaths).toEqual([managedShot]);
+    expect(intent.currentUserReferences.quotedMessages).toHaveLength(3);
+    expect(intent.currentUserReferences.quotedMessages[0]).toEqual({ author: '', text: 'Q2' });
+    expect(intent.currentUserReferences.quotedMessages[1]).toEqual({ author: '', text: 'Q3' });
+    expect(intent.currentUserReferences.quotedMessages[2]!.text.startsWith('Q4 ')).toBe(true);
+    expect(intent.currentUserReferences.quotedMessages[2]!.text.endsWith('…[truncated]')).toBe(true);
+    expect(intent.currentUserReferences.quotedMessages[2]!.text.length).toBeLessThanOrEqual(600);
+    expect(deps.createDbMessage).toHaveBeenCalledWith('session-1', expect.objectContaining({
+      agentMeta: expect.objectContaining({ autoReviewUserText: 'Yes, do it now.' }),
+    }), undefined);
+  });
+
+  it('keeps currentUserReferences absent when quotesEncoded is false and skips quote-only authored text', async () => {
+    const literalText = formatQuotesForSend([{ text: 'Literal marker' }], 'Hello.');
+    const first = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(first.deps).sendToAgentAccepted('session-1', literalText, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: literalText,
+      persistUserMessage: { clientId: 'literal', content: JSON.stringify({ text: literalText, quotesEncoded: false }) },
+    });
+    expect(vi.mocked(first.session.send).mock.calls[0]![1]![AUTO_REVIEW_USER_INTENT]).toBe(literalText);
+
+    const quoteOnly = formatQuotesForSend([{ text: 'Quoted statement' }], '');
+    const second = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(second.deps).sendToAgentAccepted('session-1', stripChatQuoteMarkerLines(quoteOnly), undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: { clientId: 'quote-only', content: JSON.stringify({ text: quoteOnly, quotesEncoded: true }) },
+    });
+    expect(vi.mocked(second.session.send).mock.calls[0]![1]![AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '',
+      currentUserReferences: { quotedMessages: [{ author: '', text: 'Quoted statement' }] },
+    });
+  });
+
+  it('merges Desktop composer quotes with existing autoReviewReferences and queued batch rows without touching IM or guest rows', async () => {
+    const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    const headText = formatQuotesForSend([{ text: 'Existing quote' }, { text: 'Head quote' }], 'First.');
+    const followerText = formatQuotesForSend([{ text: 'Follower quote' }], 'Second.');
+    const guestText = formatQuotesForSend([{ text: 'Guest quote' }], 'Guest.');
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', stripChatQuoteMarkerLines(headText), undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: 'First.\n\nSecond.',
+      [MAIN_OWNED_SEND_CONTEXT]: {
+        origin: { kind: 'desktop' },
+        rawChannelText: 'First.\n\nSecond.',
+        autoReviewReferences: {
+          attachments: { images: 1, files: 0 },
+          quotedMessages: [{ author: 'assistant', text: 'Existing quote' }],
+        },
+      },
+      persistUserMessage: { clientId: 'head', content: JSON.stringify({ text: headText, quotesEncoded: true }) },
+      [QUEUED_TURN_BATCH]: [
+        { clientId: 'follower', content: JSON.stringify({ text: followerText, quotesEncoded: true }) },
+        { clientId: 'guest', sharedTaskAuthor: { userId: 'u2', displayName: 'Guest' }, content: JSON.stringify({ text: guestText, quotesEncoded: true }) },
+      ],
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(appendAutoReviewUserIntent('', 'decorated', opts)).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: 'First.\n\nSecond.',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        quotedMessages: [
+          { author: 'assistant', text: 'Existing quote' },
+          { author: '', text: 'Head quote' },
+          { author: '', text: 'Follower quote' },
+        ],
+      },
+    });
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences?.quotedMessages).toEqual([
+      { author: 'assistant', text: 'Existing quote' },
+      { author: '', text: 'Head quote' },
+      { author: '', text: 'Follower quote' },
+    ]);
+
+    const im = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(im.deps).sendToAgentAccepted('session-1', stripChatQuoteMarkerLines(headText), undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: 'First.',
+      [MAIN_OWNED_SEND_CONTEXT]: {
+        origin: { kind: 'im', channel: 'telegram' },
+        rawChannelText: 'First.',
+        autoReviewReferences: { quotedMessages: [{ author: 'peer', text: 'IM reply' }] },
+      },
+      persistUserMessage: { clientId: 'im-head', content: JSON.stringify({ text: headText, quotesEncoded: true }) },
+    });
+    const imOpts = vi.mocked(im.session.send).mock.calls[0]![1]!;
+    expect(imOpts[MAIN_OWNED_SEND_CONTEXT]?.autoReviewReferences).toEqual({
+      quotedMessages: [{ author: 'peer', text: 'IM reply' }],
+    });
   });
 
   it('keeps the current instruction for a new image while discarding the old target', async () => {
@@ -5874,6 +8499,103 @@ describe('session-agent-switch handoff injection', () => {
     });
     const opts = vi.mocked(session.send).mock.calls[0]![1]!;
     expect(appendAutoReviewUserIntent('Send the old image.', 'decorated', opts)).toBe('修改这张图片。');
+  });
+
+  it('attaches Host-verified attachment references for image-only Desktop turns without minting Desktop package authority', async () => {
+    const managedShot = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/ab/ab1234.png';
+    const { deps, session } = createDeps({
+      readAutoReviewHistory: vi.fn(async () => [{
+        clientId: 'earlier', role: 'user', content: 'Deploy now.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
+      }]),
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'image', path: managedShot }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text: '', images: [{ url: 'cindy-media://blobs/ab1234.png' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[MAIN_OWNED_SEND_CONTEXT]).toBeUndefined();
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: ['Deploy now.'],
+      currentUserMessage: '',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        readOnlyAttachmentPaths: [managedShot],
+      },
+    });
+    expect(appendAutoReviewUserIntent('Unrelated.', 'decorated', opts)).toEqual({
+      earlierUserMessages: ['Deploy now.'],
+      currentUserMessage: '',
+      currentUserReferences: {
+        attachments: { images: 1, files: 0 },
+        readOnlyAttachmentPaths: [managedShot],
+      },
+    });
+  });
+
+  it.each([['sourcePlugin', { sourcePlugin: { pluginId: 'plugin' } }], ['botTaskCoordination', { botTaskCoordination: { id: 'task' } }]])(
+    'does not extend earlier instructions to a verified-text attachment from %s', async (_name, source) => {
+      const { deps, session } = createDeps({ readAutoReviewHistory: async () => [{
+        clientId: 'earlier', role: 'user', content: 'Deploy now.',
+        agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
+      }] });
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: [{ type: 'image', path: '/new.png' }] }, undefined, {
+        [AUTO_REVIEW_SOURCE_CONTENT]: 'Send this.',
+        persistUserMessage: {
+          clientId: 'current', content: JSON.stringify({ text: 'Send this.', images: [{ url: 'cindy-media://blobs/new.png' }] }),
+          [AUTO_REVIEW_SOURCE_CONTENT]: 'Send this.', ...source,
+        } as never,
+      });
+      const intent = vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT];
+      expect(JSON.stringify(intent)).not.toContain('Deploy now.');
+      expect(typeof intent === 'string' ? intent : intent?.currentUserMessage).toBe('Send this.');
+    },
+  );
+
+  it.each(['', 'Send this.'])('does not extend earlier instructions to an unverified attachment with caption %j', async (caption) => {
+    const { deps, session } = createDeps({ readAutoReviewHistory: async () => [{
+      clientId: 'earlier', role: 'user', content: 'Deploy now.',
+      agentMeta: { delivery: 'turn', autoReviewUserText: 'Deploy now.' },
+    }] });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: [{ type: 'image', path: '/new.png' }] }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: caption,
+      persistUserMessage: {
+        clientId: 'current', content: JSON.stringify({ text: caption, images: [{ url: 'cindy-media://blobs/new.png' }] }),
+        [AUTO_REVIEW_SOURCE_CONTENT]: undefined,
+      },
+    });
+    const intent = vi.mocked(session.send).mock.lastCall?.[1]?.[AUTO_REVIEW_USER_INTENT];
+    expect(JSON.stringify(intent)).not.toContain('Deploy now.');
+    expect(typeof intent === 'string' ? intent : intent?.currentUserMessage).toBe(caption);
+  });
+
+  it('attaches managed readOnlyAttachmentPaths for Desktop turns with authored text and media blobs', async () => {
+    const managedVideo = '/Users/alice/Library/Application Support/Cindy/cindy-media/blobs/cd/cd5678.mp4';
+    const { deps, session } = createDeps({ readAutoReviewHistory: vi.fn(async () => []) });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user',
+      content: [{ type: 'text', text: '这是什么动物' }, { type: 'file', path: managedVideo }],
+    }, undefined, {
+      [AUTO_REVIEW_SOURCE_CONTENT]: '这是什么动物',
+      persistUserMessage: {
+        clientId: 'current',
+        content: JSON.stringify({ text: '这是什么动物', files: [{ url: 'cindy-media://blobs/cd5678.mp4' }] }),
+      },
+    });
+    const opts = vi.mocked(session.send).mock.calls[0]![1]!;
+    expect(opts[AUTO_REVIEW_USER_INTENT]).toEqual({
+      earlierUserMessages: [],
+      currentUserMessage: '这是什么动物',
+      currentUserReferences: {
+        readOnlyAttachmentPaths: [managedVideo],
+      },
+    });
   });
 
   it('keeps PR authorization and restrictions across repeated persisted script follow-ups', async () => {
@@ -6240,6 +8962,60 @@ describe('session-agent-switch handoff injection', () => {
     const persisted = vi.mocked(deps.createDbMessage).mock.calls[0]?.[1];
     expect(persisted?.content).toBe('{"text":"新消息","images":[],"files":[]}');
     expect(consumePendingHandoff).toHaveBeenCalledWith('session-1');
+  });
+
+  it('retries a repaired cached handoff until Codex accepts it, then sends only the next input', async () => {
+    const consumed = vi.fn();
+    const pending = createAgentHandoffPendingRegistry(async () => null, consumed);
+    pending.set('session-1', 'full\ud83d', undefined, { userClientId: 'failed', text: 'retry\udd0a 🔊' });
+    const { deps, session } = createDeps({ peekPendingHandoff: pending.peek, consumePendingHandoff: pending.consume });
+    const transaction = createMakerSendTransaction(deps);
+    const retry = (clientId: string) => transaction.sendToAgentAccepted('session-1', 'continue', undefined, {
+      persistUserMessage: { clientId, content: 'continue', handoffRetryClientId: 'failed' },
+    });
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    await expect(retry('one')).resolves.toMatchObject({ accepted: false });
+    expect(consumed).not.toHaveBeenCalled();
+    expect(await pending.peek('session-1')).toBe('full\ufffd');
+    await expect(retry('two')).resolves.toMatchObject({ accepted: true });
+    await transaction.sendToAgentAccepted('session-1', 'next');
+    expect(vi.mocked(session.send).mock.calls.map(([message]) => message)).toEqual([
+      'retry\ufffd 🔊\n\ncontinue', 'retry\ufffd 🔊\n\ncontinue', 'next',
+    ]);
+    expect(consumed).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
+
+  it('consumes an empty account replay only after the provider accepts the retry', async () => {
+    const history = [{ role: 'user', clientId: 'first', content: 'first request', createdAt: 1 }];
+    const options = { fromLabel: 'worker', toLabel: 'local' };
+    const { handoff } = buildHandoff(history, options);
+    const replay = buildUserReplayHandoff(history, options, { sourceClientIds: ['first'], retryClientId: 'failed' });
+    expect(handoff).toContain('first request');
+    expect(replay?.text).toBe('');
+    const consumed = vi.fn();
+    const pending = createAgentHandoffPendingRegistry(
+      async () => consumed.mock.calls.length ? null : { text: handoff, replay }, consumed,
+    );
+    pending.set('session-1', handoff, undefined, replay);
+    const { deps, session } = createDeps({ peekPendingHandoff: pending.peek, consumePendingHandoff: pending.consume });
+    const transaction = createMakerSendTransaction(deps);
+    const retry = (clientId: string) => transaction.sendToAgentAccepted('session-1', 'first request', undefined, {
+      persistUserMessage: { clientId, content: 'first request', handoffRetryClientId: 'failed' },
+    });
+    vi.mocked(session.send).mockRejectedValueOnce(new Error('provider offline'));
+    await expect(retry('offline')).rejects.toThrow('provider offline');
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    await expect(retry('retry-1')).resolves.toMatchObject({ accepted: false });
+    expect(consumed).not.toHaveBeenCalled();
+    expect(await pending.peek('session-1')).toBe(handoff);
+    pending.clear('session-1');
+    await expect(retry('retry-2')).resolves.toMatchObject({ accepted: true });
+    expect(session.send).toHaveBeenLastCalledWith('first request', expect.anything());
+    expect(await pending.peek('session-1')).toBeNull();
+    pending.clear('session-1');
+    await transaction.sendToAgentAccepted('session-1', 'next request');
+    expect(session.send).toHaveBeenLastCalledWith('next request', expect.anything());
+    expect(consumed).toHaveBeenCalledExactlyOnceWith('session-1');
   });
 
   it('dispatch 未 accepted 时不 consume(pending 保留下次重试)', async () => {
@@ -6817,7 +9593,11 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
-  it('validates a task choice and sends the same companion input despite an empty default chain', async () => {
+  it.each([
+    ['pi', 128_000, 0],
+    ['pi', 24_000, 1],
+    ['claude-code', 1_000_000, 0],
+  ] as const)('validates a task choice and sends the same companion input despite an empty default chain (%s, %i)', async (agentKind, targetWindow, expectedContextUsageCalls) => {
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -6825,35 +9605,40 @@ describe('session-agent-switch handoff injection', () => {
     const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
     type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
     const id = 'empty-chain-task-choice';
-    const row = { id, status: 'active', source: 'bot', agentKind: 'pi', sdkSessionId: 'native-history',
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1_200 }));
+    const currentWindow = agentKind === 'claude-code' ? 1_048_576 : 128_000;
+    const row = { id, status: 'active', source: 'bot', agentKind, sdkSessionId: 'native-history',
       model: 'old', providerId: 'source', contextTokens: 0, lastTurnEndedAt: Date.now(), fastMode: false, effort: 'high' };
-    const target = { id: 'target', connected: true, agents: ['pi'], routing: { pi: {} },
-      models: { pi: [{ id: 'next', efforts: ['high'], defaultEffort: 'high', contextWindow: 128000, contextWindowVerified: true }] } };
-    const runtime = { ...createSession({ id, agentKind: 'pi' }), model: row.model,
-      getUsageSnapshot: () => ({ contextTokens: 0, contextWindow: 128000 }),
+    const target = { id: 'target', connected: true, agents: [agentKind], routing: { [agentKind]: {} },
+      models: { [agentKind]: [{ id: 'next', efforts: ['high'], defaultEffort: 'high', contextWindow: currentWindow, contextWindowVerified: true }] } };
+    const runtime = { ...createSession({ id, agentKind }), model: row.model,
+      getUsageSnapshot: () => ({ contextTokens: 0, contextWindow: currentWindow }),
       previewModelSwitch: vi.fn(async () => ({ action: 'hot' })),
-      setModel: vi.fn(async (model: string) => { runtime.model = model; }), setFastMode: vi.fn(),
+      setModel: vi.fn(async (model: string) => { runtime.model = model; }), setFastMode: vi.fn(), setEffort: vi.fn(),
     };
     const pending = createPendingAgentSwitchRegistry();
     const saved = new Map<string, string>();
-    const botState = () => ({ chain: [], current: { agentKind: 'pi' as const, model: row.model,
+    const botState = () => ({ chain: [], current: { agentKind, model: row.model,
       providerId: row.providerId, effort: row.effort, fastMode: false },
       hasRuntimeOverride: !!pending.get(id), hasTaskChoice: !!pending.get(id), followsCindyDefault: true });
     const botDeps = { ownerEpoch: () => 'fixture-owner', read: async () => botState(),
       apply: vi.fn(async () => { throw new Error('must not change companion defaults'); }),
       applied: { get: async (id: string) => saved.get(id), set: async (id: string, key: string) => { saved.set(id, key); } } };
     const reconcile = createBotModelRouteReconciler(botDeps);
-    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [row],
+      orderBy: () => ({ limit: async () => [] }),
+    }) }) }) } };
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const selector = createHandleSetModel(() => ({
       maker: { getSession: () => runtime, listActiveSessions: () => [], getSessionMeta: async () => row, closeSession: vi.fn() },
       agentSwitchPending: pending, agentSwitchDeps: {}, log,
       assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
       captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
-      getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
+      getSessionDbAgentKind: () => agentKind, isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
       readStoredSessionContextWindowBudget: async () => null,
       resolveConfiguredContextWindow: (_catalog: unknown, _kind: string, _provider: string, model: string) =>
-        model === 'next' ? target.models.pi[0]!.contextWindow : 128000,
+        model === 'next' ? target.models[agentKind][0]!.contextWindow : currentWindow,
       getDesktopProviderService: () => ({ listProviders: async () => [target] }),
       localModelWindowSwitchErrorCode: (code: string) => code,
       clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
@@ -6867,7 +9652,7 @@ describe('session-agent-switch handoff injection', () => {
         selector(id, model, provider, undefined, selection, options) }),
     } as unknown as MakerSessionAgentSwitchHandlerDeps;
     const pick = () => performSessionAgentSwitch(switchDeps, {
-      sessionId: id, model: 'next', providerId: 'target', targetAgentKind: 'pi', effort: 'high', fastMode: false,
+      sessionId: id, model: 'next', providerId: 'target', targetAgentKind: agentKind, effort: 'high', fastMode: false,
     });
     const { deps } = createDeps({ getSession: () => runtime,
       applyPendingAgentSwitch: async (id, opts) => {
@@ -6880,13 +9665,14 @@ describe('session-agent-switch handoff injection', () => {
     setCurrentDbClient(db as never, 'fixture-owner');
     setSessionProvider(id, row.providerId);
     try {
-      target.models.pi[0]!.contextWindow = 24_000;
+      target.models[agentKind][0]!.contextWindow = 24_000;
       await expect(selector(id, 'next', 'target', undefined, undefined, {
         source: 'user', applyingUserSelectionOnSend: true,
       })).rejects.toHaveProperty('code', 'MODEL_CONTEXT_USAGE_UNKNOWN');
       expect(row).toMatchObject({ model: 'old', providerId: 'source', sdkSessionId: 'native-history' });
       expect(runtime.setModel).not.toHaveBeenCalled();
-      target.models.pi[0]!.contextWindow = 128000;
+      target.models[agentKind][0]!.contextWindow = agentKind === 'pi' ? 128_000 : targetWindow;
+      if (agentKind === 'claude-code') row.contextTokens = 320_000;
       target.connected = false;
       await expect(pick()).rejects.toThrow('unavailable');
       expect(pending.get(id)).toBeUndefined();
@@ -6901,10 +9687,14 @@ describe('session-agent-switch handoff injection', () => {
       expect(runtime.send).not.toHaveBeenCalled();
       expect(deps.createDbMessage).not.toHaveBeenCalled();
       target.connected = true;
+      target.models[agentKind][0]!.contextWindow = targetWindow;
+      if (agentKind === 'pi') Object.assign(runtime, { getContextUsage });
       await expect(send()).resolves.toMatchObject({ accepted: true });
+      expect(getContextUsage).toHaveBeenCalledTimes(expectedContextUsageCalls);
       expect(row).toMatchObject({ model: 'next', providerId: 'target', sdkSessionId: 'native-history' });
       expect(pending.get(id)).toBeUndefined();
       expect(runtime.send).toHaveBeenCalledOnce();
+      if (agentKind === 'claude-code') expect(row.contextTokens).toBe(320_000);
       expect(deps.createDbMessage).toHaveBeenCalledOnce();
       expect(botDeps.apply).not.toHaveBeenCalled();
       await createBotModelRouteReconciler(botDeps)(id, true);
@@ -6972,10 +9762,7 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
-  it.each([
-    { execution: 'local', remoteHostId: null },
-    { execution: 'SSH', remoteHostId: 'ssh-host' },
-  ])('preserves native history on a $execution Pi switch to an unverified rebuild target', async ({ remoteHostId }) => {
+  async function piSwitchFixture(remoteHostId: string | null) {
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -6983,12 +9770,14 @@ describe('session-agent-switch handoff injection', () => {
     const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
     const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow');
     type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
-    const id = `pi-unverified-reload-${remoteHostId ?? 'local'}`;
+    const { setSessionEffort } = await import('../../maker-host/session-effort-store');
+    const { clearSessionRuntimeControlState } = await import('../sessionRuntimeControl');
+    const id = `pi-reload-${remoteHostId ?? 'local'}`;
     const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
       model: 'old', providerId: 'source', remoteHostId, contextTokens: 1024, fastMode: false, effort: 'high' };
     const catalog = { providers: ['source', 'target'].map((pid, index) => ({
       id: pid, connected: true, routing: { pi: {} }, agents: ['pi'], models: { pi: [{
-        id: index ? 'next-unverified' : 'old', efforts: ['high'], defaultEffort: 'high',
+        id: index ? 'next-unverified' : 'old', efforts: ['high', 'xhigh'], defaultEffort: 'high',
         contextWindow: index ? 500_000 : 200_000, contextWindowVerified: !index,
       }] },
     })) };
@@ -7002,17 +9791,20 @@ describe('session-agent-switch handoff injection', () => {
     const makeRuntime = (model: string) => {
       const base = { ...createSession({ id, agentKind: 'pi' }), model, remoteHostId,
         getUsageSnapshot: () => ({ contextTokens: row.contextTokens, contextWindow: 200_000 }),
-        previewModelSwitch: vi.fn(async () => ({ action: 'rebuild' as const, targetContextWindow: 500_000, windowVerified: false })),
+        previewModelSwitch: vi.fn<import('@cindy/maker-core').Session['previewModelSwitch']>(async () => ({
+          action: 'rebuild', targetContextWindow: 500_000, windowVerified: false,
+        })),
         setModel: vi.fn(async () => {}), setFastMode: vi.fn(),
       };
       const originalSend = base.send;
       base.send = async (message, options) => {
-        delivered(row.providerId, row.model, row.sdkSessionId, String(message));
+        delivered(row.providerId, row.model, row.sdkSessionId, typeof message === 'string' ? message : message.content);
         return originalSend(message, options);
       };
       return base;
     };
-    live = makeRuntime(row.model);
+    const original = makeRuntime(row.model);
+    live = original;
     const closeSession = vi.fn(async () => { live = undefined; });
     const bootstrapSession = vi.fn(async () => {
       live = makeRuntime(row.model);
@@ -7022,6 +9814,9 @@ describe('session-agent-switch handoff injection', () => {
     const pending = createPendingAgentSwitchRegistry();
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const prepareModelWindowSwitch = vi.fn(async () => 'rebuilt' as const);
+    let queue: AgentInputCoordinator | undefined;
+    const wake = vi.fn(() => queue?.wakeSession(id, 'credential-switch-applied-inline'));
+    const persist = vi.fn(async (_id: string, patch: object) => { Object.assign(row, patch); });
     const selector = createHandleSetModel(() => ({
       maker: { getSession: () => live, listActiveSessions: () => (live ? [live] : []), getSessionMeta: async () => row, closeSession },
       agentSwitchPending: pending, agentSwitchDeps: {}, log,
@@ -7034,9 +9829,10 @@ describe('session-agent-switch handoff injection', () => {
         resolveVerifiedContextWindow(catalog as unknown as Parameters<typeof resolveVerifiedContextWindow>[0], kind, provider, model),
       getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
       localModelWindowSwitchErrorCode: (code: string) => code,
-      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: wake,
+      agentInputCoordinatorHolder: queue,
       getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
-      persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+      persistSessionFields: persist,
       updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
       broadcastSessionRuntimeProjection: vi.fn(async () => {}),
       reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
@@ -7050,6 +9846,23 @@ describe('session-agent-switch handoff injection', () => {
     const tx = createMakerSendTransaction(deps);
     setCurrentDbClient(db as never, 'fixture-owner');
     setSessionProvider(id, row.providerId);
+    return { id, row, original, catalog, selector, switchDeps, pending, tx, deps, wake, persist,
+      prepareModelWindowSwitch, closeSession, bootstrapSession, delivered,
+      connect: (coordinator: AgentInputCoordinator) => { queue = coordinator; },
+      cleanup: () => {
+        setSessionEffort(id, null);
+        clearSessionRuntimeControlState(id);
+        clearSessionProvider(id);
+        clearCurrentDbClient();
+      } };
+  }
+
+  it.each([
+    { execution: 'local', remoteHostId: null },
+    { execution: 'SSH', remoteHostId: 'ssh-host' },
+  ])('preserves native history on a $execution Pi switch to an unverified rebuild target', async ({ remoteHostId }) => {
+    const { id, row, catalog, selector, switchDeps, pending, tx, prepareModelWindowSwitch,
+      closeSession, bootstrapSession, delivered, cleanup } = await piSwitchFixture(remoteHostId);
     try {
       if (remoteHostId) {
         await expect(selector(id, 'next-unverified', 'target', undefined,
@@ -7087,10 +9900,105 @@ describe('session-agent-switch handoff injection', () => {
         verifiedHandoffWindow: 32_000,
       }));
     } finally {
-      clearSessionProvider(id);
-      clearCurrentDbClient();
+      cleanup();
     }
   });
+
+  it.for(['unknown', 'smaller', 'unverified', 'owner', 'ssh'] as const)(
+    'keeps the live Pi history when an implicit same-route reload is unsafe (%s)', async (scenario, { onTestFinished }) => {
+      const fixture = await piSwitchFixture(scenario === 'ssh' ? 'ssh-host' : null);
+      onTestFinished(fixture.cleanup);
+      const { id, row, selector, original, catalog, closeSession, persist } = fixture;
+      if (scenario === 'unverified') catalog.providers[0]!.models.pi[0]!.contextWindowVerified = false;
+      original.previewModelSwitch.mockResolvedValue({
+        action: 'rebuild', targetContextWindow: scenario === 'unknown' ? null : scenario === 'smaller' ? 100_000 : 200_000,
+        windowVerified: false,
+      });
+      await expect(selector(id, row.model, row.providerId, undefined, { effort: 'high', fastMode: false }, {
+        source: 'user', applyingUserSelectionOnSend: true,
+        ...(scenario === 'owner' ? { deviceLinkModelSelectionOrigin: 'owner' } : {}),
+      })).rejects.toHaveProperty('code', scenario === 'owner' || scenario === 'ssh'
+        ? 'PRECONDITION_FAILED' : 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      expect(original.previewModelSwitch).toHaveBeenCalledOnce();
+      expect(original.setModel).not.toHaveBeenCalled();
+      expect(closeSession).not.toHaveBeenCalled();
+      expect(persist).not.toHaveBeenCalled();
+    },
+  );
+
+  it.for(['rebuild', 'unavailable', 'persist-failed'] as const)(
+    'applies a same-route Pi effort change before consuming queued inputs (%s)', async (scenario, { onTestFinished }) => {
+      const fixture = await piSwitchFixture(null);
+      onTestFinished(fixture.cleanup);
+      const { id, row, original, pending, tx, deps, wake, persist, closeSession, bootstrapSession } = fixture;
+      const { getSessionEffort, setSessionEffort } = await import('../../maker-host/session-effort-store');
+      row.effort = 'xhigh';
+      row.contextTokens = 199_900;
+      setSessionEffort(id, row.effort);
+      const reason = 'Pi must load the changed native compaction settings before selecting this model';
+      original.previewModelSwitch.mockResolvedValue({
+        action: scenario === 'unavailable' ? 'unavailable' : 'rebuild',
+        targetContextWindow: 200_000, windowVerified: false, reason,
+      });
+      original.setModel.mockRejectedValue(new Error(reason));
+      if (scenario === 'persist-failed') persist.mockRejectedValueOnce(new Error('selection write failed'));
+      await pending.set(id, { sameAgentSelection: true, targetAgentKind: 'pi', model: row.model,
+        providerId: row.providerId, effort: 'high', fastMode: false });
+      const accepted = vi.fn();
+      const queue = new AgentInputCoordinator({
+        sendToAgent: async (sid, message, opts, sendOpts) =>
+          (await tx.sendToAgentAccepted(sid, message, opts, sendOpts)).outcome,
+        isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'pi',
+        getSdkSessionId: async () => row.sdkSessionId, emitProjection: vi.fn(), touchUserSend: async () => {},
+        closeSessionForRebuild: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+        onAcceptedQueuedMessage: accepted,
+      });
+      fixture.connect(queue);
+      for (const clientId of ['first', 'second']) {
+        queue.enqueue(id, {
+          clientId, text: clientId, persistedContent: clientId, workingDir: original.workDir, model: row.model,
+          effort: 'xhigh', permissionMode: 'default',
+          chatMessage: { clientId, content: clientId, role: 'user', createdAt: new Date(0).toISOString() },
+          createOpts: { agentKind: 'pi', model: row.model, providerId: row.providerId, workingDir: original.workDir },
+        });
+      }
+      if (scenario === 'rebuild') {
+        await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+      } else {
+        await vi.waitFor(() => expect(queue.getProjection(id).error)
+          .toContain(scenario === 'unavailable' ? reason : 'selection write failed'));
+      }
+      expect(original.previewModelSwitch).toHaveBeenCalledOnce();
+      expect(original.setModel).not.toHaveBeenCalled();
+      expect(row.sdkSessionId).toBe('native-history');
+      expect(fixture.prepareModelWindowSwitch).not.toHaveBeenCalled();
+      if (scenario !== 'rebuild') {
+        expect(queue.getQueueInspection(id).map(item => item.queuedMessageId)).toEqual(['first', 'second']);
+        expect(getSessionEffort(id)).toBe('xhigh');
+        expect(row.effort).toBe('xhigh');
+        expect(closeSession).toHaveBeenCalledTimes(scenario === 'persist-failed' ? 1 : 0);
+        expect(bootstrapSession).not.toHaveBeenCalled();
+        expect(deps.createDbMessage).not.toHaveBeenCalled();
+        expect(fixture.delivered).not.toHaveBeenCalled();
+        return;
+      }
+      expect(closeSession).toHaveBeenCalledExactlyOnceWith(id, 'runtime-refresh');
+      expect(wake).toHaveBeenCalled();
+      expect(persist).toHaveBeenCalledBefore(wake);
+      expect(accepted).toHaveBeenCalledOnce();
+      expect(row.effort).toBe('high');
+      expect(pending.get(id)).toBeUndefined();
+      queue.onTurnEvent(id, 'done');
+      queue.wakeSession(id, 'first-wake');
+      queue.wakeSession(id, 'second-wake');
+      await vi.waitFor(() => expect(accepted).toHaveBeenCalledTimes(2));
+      queue.onTurnEvent(id, 'done');
+      expect(bootstrapSession).toHaveBeenCalledOnce();
+      expect(vi.mocked(deps.createDbMessage).mock.calls.map(([, message]) => message.clientId)).toEqual(['first', 'second']);
+      expect(fixture.delivered.mock.calls.map(call => call[3])).toEqual(['first', 'second']);
+      expect(queue.getQueueInspection(id)).toEqual([]);
+    },
+  );
 
   const orcaAgentKinds = ['claude-code', 'codex', 'pi'] as const;
   const orcaSwitchCases = (['lead', 'worker'] as const).flatMap((role) =>
@@ -7245,8 +10153,33 @@ describe('session-agent-switch handoff injection', () => {
       { persistUserMessage: { clientId: content, content } });
     const delivered = () => sessions.map(session =>
       vi.mocked(session.send).mock.calls.map(([message]) => (message as UserMessage).content));
-    return { send, row: () => row, sessions, deps, persisted, delivered };
+    return { send, row: () => row, sessions, deps, switchDeps, persisted, delivered };
   }
+
+  it('applies a pending Codex switch on send and consumes long failure history once', async () => {
+    const harness = silentSwitchSendHarness();
+    const output = 'x'.repeat(8_000);
+    harness.switchDeps.listMessagesForHandoff = async () => [
+      { role: 'user', content: 'Run checks', createdAt: 1 },
+      { role: 'tool_use', toolUseId: 'a', content: { toolName: 'Bash', input: { command: 'check' } }, createdAt: 2 },
+      { role: 'tool_result', toolUseId: 'a', content: { exitCode: 1, output }, createdAt: 3 },
+      { role: 'tool_use', toolUseId: 'b', content: { toolName: 'Bash', input: { command: 'test' } }, createdAt: 4 },
+      { role: 'tool_result', toolUseId: 'b', content: { exitCode: 2, output: output + ' src/app.test.ts' }, createdAt: 5 },
+    ];
+    await performSessionAgentSwitch(harness.switchDeps, {
+      sessionId: 'session-1', targetAgentKind: 'codex', model: 'target-model', providerId: 'target-provider',
+    });
+    expect(harness.row().agentKind).toBe('pi');
+    await expect(harness.send('Continue')).resolves.toMatchObject({ accepted: true });
+    await expect(harness.send('Next')).resolves.toMatchObject({ accepted: true });
+    expect(harness.sessions.map(session => session.agentKind)).toEqual(['pi', 'codex']);
+    const [pi, codex] = harness.delivered();
+    expect(pi).toEqual([]);
+    expect(codex).toEqual([expect.stringContaining('Failed attempts:\n- check → exit 1\n- src/app.test.ts'), 'Next']);
+    expect(codex![0]).toContain('Continue');
+    expect(harness.persisted()).toEqual(['Continue', 'Next']);
+    expect(harness.deps.consumePendingHandoff).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
 
   const xdAuto = (agent: 'pi' | 'codex', silentSwitch?: boolean): XdGatewayModelInfo => ({
     id: 'auto', name: 'Auto', contextWindow: 128_000, availability: 'available', agents: [agent],
@@ -7455,7 +10388,7 @@ describe('repeatable environment notes are sent only when they change', () => {
     const { deps } = createDeps({
       getSession: vi.fn(() => session),
       readHostDeviceIdentity: vi.fn(() => host),
-      planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+      planRepeatableWireNotes: memory.reserve,
       ...overrides,
     });
     return { session, deps, memory, transaction: createMakerSendTransaction(deps) };
@@ -7487,6 +10420,23 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(sentAt(session, 0)).not.toContain('[UI language]');
     expect(sentAt(session, 0)).toContain('[客户端说明]');
     expect(sentAt(session, 1)).toBe('again');
+  });
+
+  it('matches the failed attempt on an automatic retry while rebuilding from its visible input', async () => {
+    const peekPendingHandoff = vi.fn(async () => 'earlier history');
+    const prepareUnhealthySession = vi.fn(async () => false);
+    const { transaction } = setup({ peekPendingHandoff, prepareUnhealthySession });
+    await transaction.sendToAgentAccepted('session-1', 'retry', undefined, {
+      persistUserMessage: {
+        clientId: 'next', content: 'retry', autoResume: true,
+        automaticReplaySourceClientId: 'visible', handoffRetryClientId: 'failed',
+      },
+    });
+    expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({
+      userClientId: 'visible',
+      onHandoff: expect.any(Function),
+    }), undefined, false);
+    expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 
   it('resends just the device note when the controller changes, and the full set after a handoff', async () => {
@@ -7580,7 +10530,7 @@ describe('voice dictation input note', () => {
     const { deps } = createDeps({
       getSession: vi.fn(() => session),
       readHostDeviceIdentity: vi.fn(() => host),
-      planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+      planRepeatableWireNotes: memory.reserve,
     });
     return { session, deps, transaction: createMakerSendTransaction(deps) };
   }
@@ -7724,6 +10674,155 @@ describe('Agent prewarm', () => {
   });
 });
 
+describe('inline media continuation', () => {
+  const trigger = {
+    clientId: 'continue-ui', content: CONTINUE_AFTER_ERROR_PROMPT, delivery: 'turn',
+    [FORWARDED_REQUEST_RECEIPT]: { kind: 'delegated-continuation', interrupted: true } as const,
+  };
+
+  it('opens without the queued native id and attaches the handoff only to the outgoing continuation', async () => {
+    const session = createSession({ agentKind: 'acp' });
+    let pending: string | null = null;
+    const { deps } = createDeps({
+      prepareUnhealthySession: async (_id, _retry, _fresh, _userInitiated, manual) => {
+        if (manual) pending = 'Page one is complete';
+        return !!manual;
+      },
+      getSession: () => undefined,
+      reconcileCreateOptsWithDb: async (_id, opts) => { if (pending) opts.resumeSessionId = undefined; },
+      bootstrapSession: vi.fn(async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false })),
+      peekPendingHandoff: async () => pending,
+      consumePendingHandoff: () => { pending = null; },
+    });
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', CONTINUE_AFTER_ERROR_PROMPT, {
+      agentKind: 'acp', workingDir: '/repo', resumeSessionId: 'over-limit',
+    }, { persistUserMessage: trigger });
+    expect(deps.bootstrapSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ resumeSessionId: undefined }));
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    const wire = typeof sent === 'string' ? sent : sent.content;
+    expect(wire).toContain('Page one is complete');
+    expect(wire).toContain(CONTINUE_AFTER_ERROR_PROMPT);
+    expect(pending).toBeNull();
+  });
+
+  it.each(['owner', 'guest', 'device', 'mobile', 'ordinary'] as const)(
+    'allows only the local owner to request manual recovery on an active shared task (%s)', async scenario => {
+      const shared = await import('../../device-link/sharedTaskDispatch.js');
+      const lanes = await import('../../im/shared/channelSessionLanes.js');
+      const sessionId = 'active-shared-media';
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'cindy-shared-media-'));
+      const ownerPath = vi.spyOn(ownerContext, 'ownerScopedPath').mockImplementation((...parts) => path.join(dir, ...parts));
+      const active = vi.spyOn(shared, 'isSessionSharedTaskActive').mockImplementation(id => id === sessionId);
+      const prepareUnhealthySession = vi.fn(async () => {
+        expect(lanes.isSharedChannelSession(sessionId)).toBe(true);
+        return false;
+      });
+      const { deps } = createDeps({ prepareUnhealthySession }, createSession({ id: sessionId, agentKind: 'acp' }));
+      const content = scenario === 'ordinary' ? 'next question' : CONTINUE_AFTER_ERROR_PROMPT;
+      try {
+        await createMakerSendTransaction(deps).sendToAgentAccepted(sessionId, content, undefined, {
+          fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+          persistUserMessage: scenario === 'ordinary' ? { clientId: 'ordinary', content } : {
+            ...trigger,
+            ...(scenario === 'guest' ? {
+              sharedTaskAuthor: { memberId: 'm1', displayName: 'Guest', accountId: 'guest', sharedTaskId: 'shared', sessionId },
+            } : {}),
+          },
+        });
+        if (scenario === 'owner') {
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, true);
+        } else {
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false);
+        }
+      } finally {
+        active.mockRestore();
+        ownerPath.mockRestore();
+        lanes.forgetNotedChannelSessionsForTest();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.each(['automatic', 'device', 'mobile', 'unmarked', 'schedule', 'app exit'] as const)(
+    'does not mark %s as a manual desktop error continuation', async scenario => {
+      const prepareUnhealthySession = vi.fn(async () => false);
+      const { deps } = createDeps({ prepareUnhealthySession });
+      const content = scenario === 'app exit' ? CONTINUE_AFTER_APP_EXIT_PROMPT : CONTINUE_AFTER_ERROR_PROMPT;
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', content, undefined, {
+        fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+        persistUserMessage: {
+          ...trigger, content, autoResume: scenario === 'automatic',
+          [FORWARDED_REQUEST_RECEIPT]: scenario === 'unmarked' ? undefined : trigger[FORWARDED_REQUEST_RECEIPT],
+          ...(scenario === 'schedule' ? { origin: { kind: 'scheduler', scheduleId: 's', runId: 'r' } } : {}),
+        },
+      });
+      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
+    },
+  );
+});
+
+describe('restored cloud model during lazy send', () => {
+  it.each([false, true])('hands off the original task and dispatches one turn (restart=%s)', async restart => {
+    const { session } = createDeps();
+    const row = {
+      status: 'active' as const, source: 'desktop' as const, agentKind: 'codex', providerId: 'provider',
+      agentDeviceId: 'retired', sdkSessionId: 'native' as string | null, model: 'model', permissionMode: 'ask' as const,
+      clearedAt: null, remoteHostId: null, orcaRole: null,
+    };
+    let marker: string | null = null;
+    const registry = () => createAgentHandoffPendingRegistry(async () => marker, async () => { marker = null; });
+    let pending = registry();
+    const findDevice = vi.fn(async () => 'restored');
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      reconcileCreateOptsWithDb: createSessionOptionsReconciler({ log: { warn: vi.fn() }, readSession: async () => row }),
+      bootstrapSession: async opts => {
+        await recoverCloudModelBeforeStart(opts, {
+          assertCurrent: () => {}, eligible: () => true, selfId: () => 'controller', readRow: async () => ({ ...row }),
+          accessRevision: () => 'current', denied: () => false, reachable: device => device === 'restored',
+          findDevice, checkModel: async () => 8000, readGeneration: id => pending.readGeneration(id),
+          listMessages: async () => ({ messages: [{ role: 'user', content: 'Keep this requirement', createdAt: 1 }], complete: true }),
+          commit: async (_id, handoff, meta) => {
+            expect(meta.restoredModelRoute?.from).toBe(row.agentDeviceId);
+            row.agentDeviceId = meta.restoredModelRoute!.to;
+            row.sdkSessionId = null;
+            marker = handoff;
+            return { updatedAt: 3 };
+          },
+          setPending: (id, text, generation) => pending.set(id, text, generation), publish: vi.fn(),
+        });
+        expect(opts).toMatchObject({ agentDeviceId: 'restored', permissionMode: 'ask' });
+        expect(opts.resumeSessionId).toBeUndefined();
+        expect(opts.vendorOptions?.threadId).toBeUndefined();
+        if (restart && pending === original) throw new Error('interrupted before open');
+        return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      },
+      peekPendingHandoff: id => pending.peek(id), consumePendingHandoff: id => pending.consume(id),
+    });
+    const original = pending;
+    const send = () => createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Next step', {
+      agentKind: 'codex', workingDir: '/repo', model: 'model', providerId: 'provider',
+      agentDeviceId: 'retired', resumeSessionId: 'native', vendorOptions: { threadId: 'native' },
+    }, { persistUserMessage: { clientId: 'next', content: 'Next step', delivery: 'turn' } });
+    if (restart) {
+      await expect(send()).resolves.toMatchObject({ accepted: false, reason: 'LAZY_CREATE_FAILED' });
+      expect(session.send).not.toHaveBeenCalled();
+      expect(marker).toContain('Keep this requirement');
+      pending = registry();
+    }
+    await send();
+    expect(findDevice).toHaveBeenCalledOnce();
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    const content = typeof sent === 'string' ? sent : sent.content;
+    expect(content).toContain('Keep this requirement');
+    expect(content).toContain('Next step');
+    expect(deps.createDbMessage).toHaveBeenCalledOnce();
+    expect(await pending.peek('session-1')).toBeNull();
+  });
+});
+
 describe('shared ownership rejection during lazy send', () => {
   it.each([false, true])('sends once with durable history after fresh open (restart=%s)', async restart => {
     const { session } = createDeps();
@@ -7735,7 +10834,7 @@ describe('shared ownership rejection during lazy send', () => {
     const recovery: SharedSessionResumeRecoveryDeps = {
       assertCurrent: () => {}, readGeneration: id => pending.readGeneration(id),
       getSessionRow: async () => ({ ...row }),
-      listMessages: async () => [{ role: 'user', content: 'Original task requirements', createdAt: 1 }],
+      listMessages: async () => ({ messages: [{ role: 'user', content: 'Original task requirements', createdAt: 1 }], complete: true }),
       commit: vi.fn(async (_id, handoff, meta) => {
         expect(row.sdkSessionId).toBe(meta.expectedSdkSessionId);
         row.sdkSessionId = null;
@@ -7807,6 +10906,21 @@ describe('Orca roster notes at new turn dispatch', () => {
       failRead: (value: boolean) => { readFailed = value; },
     };
   }
+
+  it('commits both the roster and the device note when the engine accepts the turn', async () => {
+    const session = createSession();
+    const roster = harness([first], session);
+    roster.deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+    roster.deps.readHostDeviceIdentity = () => ({ deviceId: 'mac-1', name: 'Mac' });
+    const send = (message: string) => roster.send(session.id, message, undefined, {
+      sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' },
+    });
+    await expect(send('first')).resolves.toMatchObject({ accepted: true });
+    expect(roster.lastInput()).toContain(first.workerId);
+    expect(roster.lastInput()).toContain('device_id: phone-1');
+    await expect(send('second')).resolves.toMatchObject({ accepted: true });
+    expect(roster.lastInput()).toBe(JSON.stringify('second'));
+  });
 
   it('dispatches a regular task without reading a roster', async () => {
     const h = harness([first], createSession(), false);
@@ -7987,5 +11101,72 @@ describe('Orca roster notes at new turn dispatch', () => {
     expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
       onlyIfTrailingRefusal: true,
     });
+  });
+});
+
+describe('sendToAgentAccepted lock stage reporting', () => {
+  it('advances the lock stage from remote preparation through sending a lazily created session', async () => {
+    const stages: string[] = [];
+    const stageSpy = vi.spyOn(sendToSessionLock, 'setSendToSessionLockStage').mockImplementation((_sid, stage) => {
+      stages.push(stage);
+    });
+    try {
+      const { deps } = createDeps();
+      let remoteStageAtCall: string | undefined;
+      let workdirStageAtCall: string | undefined;
+      let reconcileStageAtCall: string | undefined;
+      let bootstrapStageAtCall: string | undefined;
+      let sendStageAtCall: string | undefined;
+      let lazyLogSeenBeforeBootstrap = false;
+      const lazySession = createSession({
+        send: vi.fn(async () => {
+          expect(sendToSessionLock.isSendToSessionLockHeldByCurrentCall('session-1')).toBe(true);
+          sendStageAtCall = stages.at(-1);
+          return { accepted: true } satisfies SessionSendResult;
+        }),
+      });
+      deps.getSession = vi.fn(() => undefined);
+      deps.ensureRemoteReadyForSessionStart = vi.fn(async () => {
+        remoteStageAtCall = stages.at(-1);
+      });
+      deps.checkWorkDirExists = vi.fn(async () => {
+        workdirStageAtCall = stages.at(-1);
+        return true;
+      });
+      deps.reconcileCreateOptsWithDb = vi.fn(async () => {
+        reconcileStageAtCall = stages.at(-1);
+      });
+      const origInfo = deps.log.info;
+      deps.log.info = vi.fn((message: string, meta?: Record<string, unknown>) => {
+        if (message === 'send: lazy create-session') lazyLogSeenBeforeBootstrap = true;
+        origInfo(message, meta);
+      });
+      deps.bootstrapSession = vi.fn(async () => {
+        expect(lazyLogSeenBeforeBootstrap).toBe(false);
+        bootstrapStageAtCall = stages.at(-1);
+        return {
+          session: lazySession,
+          didCreateSessionRow: true,
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        };
+      });
+
+      const transaction = createMakerSendTransaction(deps);
+      await sendToSessionLock.withSendToSessionLock('session-1', () =>
+        transaction.sendToAgentAccepted('session-1', 'hello', {
+          agentKind: 'codex',
+          workingDir: '/tmp/work',
+        }),
+      );
+
+      expect(remoteStageAtCall).toBe('ensure-remote-ready');
+      expect(workdirStageAtCall).toBe('lazy-create-workdir-probe');
+      expect(reconcileStageAtCall).toBe('reconcile-create-opts');
+      expect(bootstrapStageAtCall).toBe('lazy-create-bootstrap-session');
+      expect(sendStageAtCall).toBe('send-to-provider');
+    } finally {
+      stageSpy.mockRestore();
+    }
   });
 });

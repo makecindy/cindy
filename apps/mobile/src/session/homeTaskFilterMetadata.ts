@@ -1,7 +1,12 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import type { AutoRunTiming } from '@cindy/maker-shared/live-task-priority';
+import type { RemoteSession } from './types';
 
 export interface HomeTaskFilterMetadata {
   ownedSharedSessions: ReadonlySet<string>;
+  teammateKey?: (session: RemoteSession) => string | undefined;
+  isGroupAssistant?: (session: RemoteSession) => boolean;
+  autoRuns?: (session: RemoteSession) => readonly AutoRunTiming[] | undefined;
 }
 
 type Owner = ReturnType<typeof getMobileAuthOwner>;
@@ -19,7 +24,10 @@ export function publishHomeTaskFilterMetadata(
   if (!owner.accountId || !isMobileAuthOwnerCurrent(owner)) return;
   if (!focused && published?.surfaceId !== surfaceId) return;
   if (published?.surfaceId === surfaceId &&
-      published.metadata.ownedSharedSessions === metadata.ownedSharedSessions) return;
+      published.metadata.ownedSharedSessions === metadata.ownedSharedSessions &&
+      published.metadata.teammateKey === metadata.teammateKey &&
+      published.metadata.isGroupAssistant === metadata.isGroupAssistant &&
+      published.metadata.autoRuns === metadata.autoRuns) return;
   published = { owner, surfaceId, metadata };
   for (const listener of listeners) listener();
 }

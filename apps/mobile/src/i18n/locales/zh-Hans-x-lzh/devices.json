@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "年度回顾",
+    "poster": "年度海报",
+    "share": "分享视频",
+    "templates": "模板",
+    "done": "完成",
+    "saved": "已保存到相册",
+    "connect": "连接电脑后即可同步用量记录",
+    "partial": "部分电脑未同步",
+    "retry": "重试",
+    "failed": "保存失败，请检查权限或关闭配乐后重试",
+    "hint": "上滑换模板，左右滑动切换章节，长按暂停",
+    "single": "所选电脑",
+    "invite": "君之 {{year}} 岁记",
+    "daysTogether": "与 Cindy 共度 {{days}} 日",
+    "oneDay": "与 Cindy 共此日",
+    "save": "存影",
+    "empty": "未用",
+    "watch": "{{year}} 年回顾"
+  },
   "widgetGuideAction": "添小组件",
   "widgetGuideIntro": "小组件可置于主屏；无须开启 Cindy，即可观订阅余量及今日词元用度。",
   "widgetGuideExample": "主屏之上，Cindy 小组件与应用图标并列。",
@@ -11,6 +31,8 @@
   "widgetGuideDismiss": "已悉",
   "usageOther": "其余",
   "usageTitle": "用度总览",
+  "usageAutomatic": "自动",
+  "usageAutomaticAway": "暂不能通 {{name}}",
   "usageAllComputers": "诸电脑",
   "usageAllWaitingNotice": "尚未同步：{{names}}",
   "usageAllOutdatedNotice": "须更新 Cindy：{{names}}",
@@ -30,6 +52,7 @@
     "title": "器物总管",
     "openDevice": "察 {{name}} 之详情",
     "details": "器物详情",
+    "savedDetails": "前次所记",
     "retry": "再试",
     "unknown": "尚无所知",
     "notFound": "此器已不在君之名籍中。",
@@ -137,10 +160,30 @@
       "recheckA11y": "复查 Cindy 新版",
       "checkFailed": "暂未能查新版。",
       "listBadgeA11y": "更「{{name}}」之 Cindy 至 {{version}}",
+      "noAvailableNow": "今渠暂无可易之新版",
+      "verifiedAt": "核验之时 {{time}}",
+      "checkAgain": "复查更新",
+      "unsupported": "此机不支远程核查更新。",
+      "legacyChannel": "此机暂未能核实今渠之最新版。",
+      "downloadedTitle": "已取 {{version}}",
+      "computerOffline": "此机已离线，复连后可复查。",
+      "restartUnverified": "未能核实重启后之现行版次。机复连后可复查。",
+      "installUnverified": "未能确证安装既成。请往彼机察看是否须准许权柄或手装。",
+      "idleInstall": "闲时自装更新",
+      "windowStart": "起始之时",
+      "anyTime": "闲时不限时辰",
+      "windowDuration": "历时",
+      "windowHours_one": "{{count}} 小时",
+      "windowHours_other": "{{count}} 小时",
+      "desktopTimeZone": "依彼机时区 {{zone}}",
+      "savingPolicy": "方存并向彼机复读…",
+      "policyUnverified": "未能确证所设已存。请查彼机后再试。",
       "confirm": {
         "title": "更「{{name}}」上之 Cindy 乎？",
         "description": "将自 {{from}} 更至 {{to}}。更毕此机将重启 Cindy，远连暂断。",
         "busyWarning": "此机尚有行务或暗工。合条件之对话事务将于更新重启后自续，幕后指令与在途生成则止。",
+        "interruptionHint": "重启或致差事中辍，幕后指令与在途生成或止。",
+        "localPermissionHint": "若系统索求准许，须于彼机确认。",
         "linuxPermissionHint": "Linux 受管所装者，或须于彼机键入密令。",
         "windowsPermissionHint": "若装于护目录中，或须于彼机准许权柄。",
         "action": "即刻更新"
@@ -165,8 +208,36 @@
         "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
         "rateLimited": "操作过于频繁，请稍后再试。",
         "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
-        "failed": "未能唤醒“{{name}}”。"
-      }
+        "failed": "未能唤醒“{{name}}”。",
+        "sent": "已向“{{name}}”发唤醒包，候其上线…",
+        "timeout": "候之逾时，“{{name}}”犹未上线。或已闭机、未启网络唤醒，抑或 {{appName}} 未随系统自启。",
+        "powerDisabled": "“{{name}}”未启远程电源控制。",
+        "powerUpdateRequired": "请先更新“{{name}}”之 {{appName}}，再行远程休眠、重启与关机。",
+        "sleepSent": "已向“{{name}}”发送休眠指令。",
+        "sleepFailed": "未能让“{{name}}”进入休眠。",
+        "restartSent": "已向“{{name}}”发重启令。",
+        "restartFailed": "未能重启“{{name}}”。",
+        "shutdownSent": "已向“{{name}}”发关机令。",
+        "shutdownFailed": "未能关闭“{{name}}”。"
+      },
+      "powerSectionTitle": "电源与锁屏",
+      "sleepButton": "远程休眠",
+      "sleepConfirmTitle": "让“{{name}}”进入休眠？",
+      "sleepConfirmDescription": "“{{name}}”将立即进入休眠并暂停远程连接，正在运行的任务可能会被中断。",
+      "sleepConfirmAction": "确认休眠",
+      "restartButton": "远程重启",
+      "restartConfirmTitle": "重启“{{name}}”？",
+      "restartConfirmDescription": "“{{name}}”将即刻重启，远连与正行差事俱将中断。",
+      "restartConfirmAction": "即刻重启",
+      "shutdownButton": "远程关机",
+      "shutdownConfirmTitle": "关闭“{{name}}”？",
+      "shutdownConfirmDescription": "“{{name}}”将即刻断电关机，未存之稿恐有失。关机后（S5）若主板未启关机唤醒，将难再由局域网远程唤醒。",
+      "shutdownConfirmAction": "即刻关机",
+      "powerDisabledHint": "休眠、重启与关机未启。请于该机「本机」设置中启之。",
+      "powerUpdateHint": "更新该机 {{appName}} 后，方可用休眠、重启与关机。",
+      "sleepShort": "休眠",
+      "restartShort": "重启",
+      "shutdownShort": "关机"
     },
     "iconEditor": {
       "title": "修器徽",
@@ -235,6 +306,28 @@
       "openedOnComputer": "已于「{{name}}」启远程连接之规制。",
       "openFailed": "未能遥启规制，请于电脑自入「规制 → 远程连接」。",
       "dismiss": "闭此示"
+    },
+    "control": {
+      "beingControlledShort": "正受控",
+      "controlledCount": "{{count}} 端控中",
+      "controlledByPeer": "正为“{{name}}”所控",
+      "viewedByPeer": "正为“{{name}}”所观",
+      "controlledByMultiple": "正有 {{count}} 器相连",
+      "disconnectAll": "断其控制",
+      "disconnectAndLockConfirmAction": "断连并锁屏",
+      "disconnected": "已断“{{name}}”远程桌面连接。",
+      "disconnectedAndLocked": "已断“{{name}}”远程桌面连接并锁屏。",
+      "disconnectFailed": "未能断去“{{name}}”远程桌面连接。",
+      "upgradeRequired": "请更新“{{name}}”之 {{appName}} 以行远程管控。",
+      "lockButton": "远程锁屏",
+      "locked": "已锁“{{name}}”屏幕。",
+      "lockUnsupported": "“{{name}}”尚不支持远程锁屏，请更新其 {{appName}}。",
+      "lockFailed": "未能锁定“{{name}}”屏幕。",
+      "disconnectShort": "断开",
+      "disconnectActionSheetTitle": "欲断「{{name}}」之远控乎？",
+      "disconnectActionSheetDescription": "此举即止今之远控连结，亦可择并锁其屏。",
+      "disconnectOnlyAction": "仅断远控",
+      "lockShort": "锁屏"
     }
   },
   "common": {
@@ -294,9 +387,12 @@
         "never": "未尝上线",
         "unknown": "前次上线之时未明",
         "justNow": "方才上线",
-        "minutesAgo": "{{count}} 分前上线",
-        "hoursAgo": "{{count}} 时前上线",
-        "daysAgo": "{{count}} 日前上线",
+        "minutesAgo_one": "{{count}} 分前上线",
+        "minutesAgo_other": "{{count}} 分前上线",
+        "hoursAgo_one": "{{count}} 时前上线",
+        "hoursAgo_other": "{{count}} 时前上线",
+        "daysAgo_one": "{{count}} 日前上线",
+        "daysAgo_other": "{{count}} 日前上线",
         "onDate": "前次上线 {{date}}"
       }
     },
@@ -703,7 +799,9 @@
         "pendingSync": "待同步",
         "pendingArchiveSync": "俟电脑上线自归档",
         "offlineCompleteRejectedDirty": "「{{title}}」已返待处：worktree 尚有未呈之改，须复核方归档。",
-        "offlineCompleteRejectedNewActivity": "「{{title}}」已返待处：离线期间此差事有新进。",
+        "offlineCompleteRejectedNewActivity": "「{{title}}」有新进，故留之。",
+        "offlineNewActivityCount": "{{count}} 件差事有新进，故留之。",
+        "offlineChangesSkipped": "{{count}} 件差事离线所改未成，宜查收件箱。",
         "offlineCompleteRejectedRunning": "「{{title}}」已返待处：此差事方行。",
         "offlineCompleteRejectedAttached": "「{{title}}」已返待处：此差事方受接管或共治，未自归档。",
         "offlineCompleteRejectedPreflight": "「{{title}}」已返待处：未克核验 worktree，须手核方归档。"
@@ -734,7 +832,9 @@
         "automations": "自动之务",
         "taskCreated": "他差事所立之务",
         "teammates": "同伴之务",
-        "im": "即时通讯之务"
+        "im": "即时通讯之务",
+        "taskSuggestions": "差事之荐",
+        "inboxClearedHint": "收件箱既清之示"
       },
       "taskInfoSection": {
         "identity": "差事之识",
@@ -807,6 +907,7 @@
     },
     "viewAllConversations": "尽览差事 {{count}} 件",
     "viewAllRuns": "尽览所行 {{count}} 次",
+    "viewAllRunsEntry": "尽览所行",
     "preview": {
       "needAttention": "{{count}} 件须留意",
       "waiting": "待理 {{count}} 件",
@@ -944,6 +1045,13 @@
     "child": {
       "openA11y": "启自运所生之差事 {{title}}"
     },
+    "earlierTasks": {
+      "load": "载更早差事",
+      "loading": "方载更早差事…",
+      "retry": "载之未成，点此再试",
+      "update": "欲载更早差事，请更新案头之 Cindy。",
+      "moreOnDevice": "此机尚有更早差事"
+    },
     "viewAllRuns": "尽览所行 {{count}} 次"
   },
   "companions": {
@@ -1059,7 +1167,11 @@
     "mrCount_one": "MR {{count}} 个",
     "prMrCount_one": "PR {{count}} 个",
     "mrCount_other": "MR {{count}} 个",
-    "prMrCount_other": "PR {{count}} 个"
+    "prMrCount_other": "PR {{count}} 个",
+    "pin": "置首",
+    "unpin": "罢置首",
+    "pinned": "已置首",
+    "pinFailed": "同伴置首未能更易"
   },
   "companionProfile": {
     "avatar": "肖像",
@@ -1097,6 +1209,7 @@
     "artifacts": "所成",
     "direct": "同伴往来",
     "settings": "模型与权柄",
+    "confirmToggleOff": "阖",
     "search": "寻讯",
     "models": "模型链",
     "permissions": "所为之权柄",

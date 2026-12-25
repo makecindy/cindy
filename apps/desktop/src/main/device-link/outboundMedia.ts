@@ -14,7 +14,7 @@ export function withPeerAttachmentUpload<T>(upload: PeerUpload, operation: () =>
 }
 
 import { createLogger } from '../logger';
-import { recordMediaUploadDiagnostic } from '../log-upload/diagnosticSink';
+import { recordMediaUploadDiagnostic, type MediaUploadCancelSource } from '../log-upload/diagnosticSink';
 import * as imageCacheStore from '../imageCacheStore.desktop';
 import * as cindyMediaBlobStore from '../cindy-media/blobStore.desktop';
 import { uploadLocalFile, uploadBuffer, removeRemote, mimeOf, type UploadResult } from './mediaTransfer.desktop';
@@ -28,7 +28,11 @@ import { buildLegacyAttachmentOssRef, parseAttachmentOssRef } from '../../shared
 import { readStartReviewRequest } from '../maker-ipc/reviewStartHandler.js';
 import { withPreparedOutboundReview } from '../maker-ipc/reviewOutboundInput.js';
 import { createSourceFileAccessError, isSourceFileAccessError } from './sourceFileError';
-import { readWithSourceFileAccessRecovery, sourceFileAccessTransferOptions, onSourceFileAccessDiscard } from './sourceFileAccessRecovery';
+import {
+  onSourceFileAccessDiscard,
+  readWithSourceFileAccessRecovery,
+  sourceFileAccessTransferOptions,
+} from './sourceFileAccessRecovery';
 
 const log = createLogger('device-link:outboundMedia');
 
@@ -61,6 +65,7 @@ interface AttachmentSource {
 interface BatchUploadContext {
   signal?: AbortSignal;
   onDiscard?: (cleanup: () => void) => void;
+  cancelledBy?: () => MediaUploadCancelSource | undefined;
 }
 
 function buildUploadedAttachmentRef(
@@ -270,6 +275,7 @@ async function uploadAttachmentOnce(
         error,
         mediaType: (src as { type?: unknown }).type === 'image' ? 'image' : 'file',
         sizeBytes: attachmentSizeHint(src),
+        cancelledBy: uploadCancelSource(error, batchContext),
       });
       throw error;
     } finally {
@@ -278,6 +284,28 @@ async function uploadAttachmentOnce(
   })();
   if (key) inFlight?.set(key, work);
   return work;
+}
+
+function uploadCancelSource(
+  error: unknown,
+  batchContext: BatchUploadContext | undefined,
+): MediaUploadCancelSource | undefined {
+  try {
+    const signal = batchContext?.signal ?? sourceFileAccessTransferOptions().signal;
+    if (!signal?.aborted || !isSignalCancellation(error, signal.reason, 0)) return undefined;
+    return batchContext ? batchContext.cancelledBy?.() : 'sender';
+  } catch {
+    return undefined;
+  }
+}
+
+function isSignalCancellation(error: unknown, reason: unknown, depth: number): boolean {
+  if (depth > 3 || error === null || (typeof error !== 'object' && typeof error !== 'function')) return false;
+  if (error === reason) return true;
+  const candidate = error as { message?: unknown; cause?: unknown };
+  if (typeof candidate.message === 'string'
+    && candidate.message.replace(/^\[[A-Z0-9_]+\]\s+/, '').trim() === 'UPLOAD_CANCELLED') return true;
+  return isSignalCancellation(candidate.cause, reason, depth + 1);
 }
 
 function attachmentSizeHint(src: AttachmentSource): number | undefined {
@@ -361,7 +389,11 @@ async function runAttachmentBatch<T>(
 
   const parentSignal = sourceFileAccessTransferOptions().signal;
   const batchController = new AbortController();
-  const onParentAbort = () => batchController.abort(parentSignal?.reason);
+  let abortSource: MediaUploadCancelSource | 'probe' | undefined;
+  const onParentAbort = () => {
+    abortSource ??= 'sender';
+    batchController.abort(parentSignal?.reason);
+  };
   if (parentSignal?.aborted) onParentAbort();
   else parentSignal?.addEventListener('abort', onParentAbort, { once: true });
 
@@ -369,6 +401,7 @@ async function runAttachmentBatch<T>(
   const batchContext: BatchUploadContext = {
     signal: batchController.signal,
     onDiscard: (cleanup) => { batchDiscards.push(cleanup); },
+    cancelledBy: () => (abortSource === 'probe' ? undefined : abortSource),
   };
   const inFlight = new Map<string, Promise<string>>();
 
@@ -414,6 +447,7 @@ async function runAttachmentBatch<T>(
               if (!hasFailed) {
                 hasFailed = true;
                 firstError = error;
+                abortSource ??= 'sibling_failure';
                 batchController.abort();
               }
             })
@@ -444,7 +478,10 @@ async function runAttachmentBatch<T>(
           }
           pump();
         }, (error) => {
-          if (!batchController.signal.aborted) batchController.abort(error);
+          if (!batchController.signal.aborted) {
+            abortSource ??= 'probe';
+            batchController.abort(error);
+          }
         });
       }
       pump();

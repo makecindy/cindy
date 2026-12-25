@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Effort } from '../../types/common.js';
 import { NotSupportedError, type Capabilities } from '../../types/capabilities.js';
 import {
   AgentStartupCleanupPendingError,
@@ -38,6 +39,7 @@ import { buildReviewReadGrants, type ReviewReadGrant } from '../shared/review-re
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import {
   AcpAccountError,
+  AcpActionRequiredError,
   AcpAuthRequiredError,
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
@@ -125,7 +127,8 @@ export interface AcpEndpointConnectOptions {
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
   accountDir?: string;
-  hostModelRoute?: { providerId: string; model?: string };
+  workingDir?: string;
+  hostModelRoute?: { providerId: string; model?: string; effort?: Effort };
   sessionId?: string;
 }
 
@@ -184,6 +187,7 @@ function trackClose(transport: AcpLineTransport): {
     stopped: () => stopped,
     whenStopped,
     transport: {
+      ...(transport.byokModelEffort ? { byokModelEffort: transport.byokModelEffort } : {}),
       write: (line) => transport.write(line),
       onLine: (listener) => transport.onLine(listener),
       onClose: (listener) => transport.onClose(listener),
@@ -366,6 +370,7 @@ export class AcpAgent extends BaseAgent {
       bridgeDisposed = true;
       disposeExtraBridge(extra);
     };
+    try {
     const initialMcpProviderFingerprints = !hosted && !reviewMode && !application
       ? collectAcpProviderFingerprints(liveVendorOptions)
       : undefined;
@@ -513,12 +518,20 @@ export class AcpAgent extends BaseAgent {
     const libraryRoot = reviewMode || hosted ? undefined : opts[LIBRARY_READ_ROOT];
     const account = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
     const accountDir = account && !account.defaultProfile && account.configDir ? account.configDir : undefined;
+    const localWorkingDir = !hosted && !application && !reviewMode && opts.workingDir && opts.workingDir.trim().length > 0
+      ? opts.workingDir
+      : undefined;
     const connectOptions: AcpEndpointConnectOptions = {
       ...(hosted ? { remoteWorkspace: true } : {}),
       ...(hosted?.guest ? { guestWorkspace: true } : {}),
       ...(application ? { hostToolsOnly: true } : {}),
       ...(accountDir ? { accountDir } : {}),
-      ...(hostProviderId ? { hostModelRoute: { providerId: hostProviderId, ...(opts.model ? { model: opts.model } : {}) } } : {}),
+      ...(localWorkingDir ? { workingDir: localWorkingDir } : {}),
+      ...(hostProviderId ? { hostModelRoute: {
+        providerId: hostProviderId,
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(hostProviderId.startsWith('byok-') && opts.effort ? { effort: opts.effort } : {}),
+      } } : {}),
       ...(!hosted && opts.sessionId ? { sessionId: opts.sessionId } : {}),
     };
     const personalSystemPrompt = reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
@@ -646,7 +659,7 @@ export class AcpAgent extends BaseAgent {
           onEnded: disposeBridge,
         });
       } catch (error) {
-        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError
+        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError || error instanceof AcpActionRequiredError
           || error instanceof AcpNetworkError || error instanceof AcpModelCatalogUnavailableError)) {
           await tracked.transport.close().catch(() => {});
         }
@@ -659,7 +672,6 @@ export class AcpAgent extends BaseAgent {
       }
     };
 
-    try {
       const session = await open();
       if (observeDetails) session.observeReportedModelDetails(observeDetails);
       this.acpDeps.observeResumeSupport?.(harnessKey, session.canResumeAfterClose());

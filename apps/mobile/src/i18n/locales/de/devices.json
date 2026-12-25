@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Jahresrückblick",
+    "poster": "Poster",
+    "share": "Video teilen",
+    "templates": "Vorlagen",
+    "done": "Fertig",
+    "saved": "In Fotos gesichert",
+    "connect": "Computer zum Synchronisieren verbinden",
+    "partial": "Nur teilweise synchronisiert",
+    "retry": "Erneut versuchen",
+    "failed": "Berechtigungen prüfen oder ohne Musik versuchen.",
+    "hint": "Nach oben für Vorlagen, seitlich für Kapitel wischen. Zum Pausieren halten.",
+    "single": "Ausgewählter Computer",
+    "invite": "Dein Jahresrückblick {{year}}",
+    "daysTogether": "{{days}} Tage mit Cindy",
+    "oneDay": "Ein Tag mit Cindy",
+    "save": "Video speichern",
+    "empty": "Keine Nutzung",
+    "watch": "Jahresrückblick {{year}}"
+  },
   "widgetGuideAction": "Widget hinzufügen",
   "widgetGuideIntro": "Widgets sind kleine Karten auf deinem Startbildschirm. So siehst du dein restliches Kontingent und den heutigen Tokenverbrauch, ohne Cindy zu öffnen.",
   "widgetGuideExample": "Ein Cindy-Widget neben App-Symbolen auf dem Startbildschirm.",
@@ -11,6 +31,8 @@
   "widgetGuideDismiss": "Verstanden",
   "usageOther": "Sonstige",
   "usageTitle": "Nutzungsübersicht",
+  "usageAutomatic": "Automatisch",
+  "usageAutomaticAway": "{{name}} ist gerade nicht erreichbar",
   "usageAllComputers": "Alle Computer",
   "usageAllWaitingNotice": "Wartet auf Daten: {{names}}",
   "usageAllOutdatedNotice": "Cindy aktualisieren: {{names}}",
@@ -30,6 +52,7 @@
     "title": "Geräteverwaltung",
     "openDevice": "Details zu {{name}} anzeigen",
     "details": "Gerätedetails",
+    "savedDetails": "Gespeicherte Daten",
     "retry": "Erneut versuchen",
     "unknown": "Nicht verfügbar",
     "notFound": "Dieses Gerät gehört nicht mehr zu deinem Konto.",
@@ -137,10 +160,30 @@
       "recheckA11y": "Erneut nach Updates suchen",
       "checkFailed": "Update-Prüfung fehlgeschlagen.",
       "listBadgeA11y": "Cindy auf {{name}} auf {{version}} aktualisieren",
+      "noAvailableNow": "Im aktuellen Kanal ist kein installierbares Update verfügbar",
+      "verifiedAt": "Geprüft am {{time}}",
+      "checkAgain": "Nach Updates suchen",
+      "unsupported": "Dieser Computer unterstützt keine Remote-Update-Prüfung.",
+      "legacyChannel": "Dieser Computer konnte die neueste Version im aktuellen Kanal nicht prüfen.",
+      "downloadedTitle": "Version {{version}} heruntergeladen",
+      "computerOffline": "Der Computer ist offline. Prüfe erneut, sobald er wieder verbunden ist.",
+      "restartUnverified": "Die Version nach dem Neustart konnte nicht bestätigt werden. Prüfe erneut, sobald der Computer wieder verbunden ist.",
+      "installUnverified": "Die Installation konnte nicht bestätigt werden. Prüfe am Zielcomputer, ob eine Systemabfrage oder manuelle Installation erforderlich ist.",
+      "idleInstall": "Updates bei Inaktivität installieren",
+      "windowStart": "Startzeit",
+      "anyTime": "Jederzeit im Leerlauf",
+      "windowDuration": "Dauer",
+      "windowHours_one": "{{count}} Stunde",
+      "windowHours_other": "{{count}} Stunden",
+      "desktopTimeZone": "Computer-Zeitzone: {{zone}}",
+      "savingPolicy": "Wird gespeichert und auf dem Computer geprüft…",
+      "policyUnverified": "Die gespeicherten Einstellungen konnten nicht bestätigt werden. Prüfe den Computer und versuche es erneut.",
       "confirm": {
         "title": "Cindy auf „{{name}}“ aktualisieren?",
         "description": "Cindy wird von {{from}} auf {{to}} aktualisiert und auf diesem Gerät neu gestartet. Die Fernverbindung wird kurz unterbrochen.",
         "busyWarning": "Auf diesem Gerät laufen Aufgaben oder Hintergrundarbeiten. Geeignete Gesprächsaufgaben werden nach dem Neustart automatisch fortgesetzt, während Hintergrundbefehle und laufende Generierungen beendet werden.",
+        "interruptionHint": "Der Neustart kann laufende Arbeiten unterbrechen. Hintergrundbefehle und laufende Generierungen werden möglicherweise beendet.",
+        "localPermissionHint": "Wenn das System eine Berechtigung anfordert, muss sie am Zielcomputer bestätigt werden.",
         "linuxPermissionHint": "Bei verwalteten Linux-Installationen ist auf dem Zielcomputer ggf. ein Systempasswort erforderlich.",
         "windowsPermissionHint": "Bei Installationen in einem geschützten Ordner ist auf dem Zielcomputer ggf. eine Systemberechtigung erforderlich.",
         "action": "Jetzt aktualisieren"
@@ -165,8 +208,36 @@
         "proxyUpdateRequired": "Aktualisiere Cindy auf einem Online-Computer im selben LAN, um Wake-on-LAN zu nutzen.",
         "rateLimited": "Zu viele Aufweck-Anfragen. Bitte kurz warten und erneut versuchen.",
         "noLanProxy": "Kein Online-Computer mit Cindy im selben LAN kann dieses Gerät derzeit aufwecken.",
-        "failed": "„{{name}}“ konnte nicht aufgeweckt werden."
-      }
+        "failed": "„{{name}}“ konnte nicht aufgeweckt werden.",
+        "sent": "Wake-on-LAN-Paket an „{{name}}“ gesendet. Warte auf Verbindung…",
+        "timeout": "Zeitüberschreitung beim Warten auf „{{name}}“. Das Gerät ist möglicherweise ausgeschaltet, Wake-on-LAN ist deaktiviert oder {{appName}} startet nicht automatisch.",
+        "powerDisabled": "Fernsteuerung der Stromversorgung ist auf „{{name}}“ deaktiviert.",
+        "powerUpdateRequired": "Aktualisiere {{appName}} auf „{{name}}“, um Remote-Ruhezustand, Neustart und Herunterfahren zu verwenden.",
+        "sleepSent": "Ruhezustand-Befehl an „{{name}}“ gesendet.",
+        "sleepFailed": "„{{name}}“ konnte nicht in den Ruhezustand versetzt werden.",
+        "restartSent": "Neustartbefehl an „{{name}}“ gesendet.",
+        "restartFailed": "„{{name}}“ konnte nicht neu gestartet werden.",
+        "shutdownSent": "Befehl zum Herunterfahren an „{{name}}“ gesendet.",
+        "shutdownFailed": "„{{name}}“ konnte nicht heruntergefahren werden."
+      },
+      "powerSectionTitle": "Stromversorgung & Sperren",
+      "sleepButton": "Ruhezustand",
+      "sleepConfirmTitle": "„{{name}}“ in den Ruhezustand versetzen?",
+      "sleepConfirmDescription": "„{{name}}“ wechselt in den Ruhezustand und pausiert aktive Fernverbindungen. Laufende Aufgaben können unterbrochen werden.",
+      "sleepConfirmAction": "In Ruhezustand",
+      "restartButton": "Neu starten",
+      "restartConfirmTitle": "„{{name}}“ neu starten?",
+      "restartConfirmDescription": "„{{name}}“ wird sofort neu gestartet. Aktive Verbindungen und laufende Aufgaben werden unterbrochen.",
+      "restartConfirmAction": "Neu starten",
+      "shutdownButton": "Herunterfahren",
+      "shutdownConfirmTitle": "„{{name}}“ herunterfahren?",
+      "shutdownConfirmDescription": "„{{name}}“ wird sofort ausgeschaltet und ungespeicherte Arbeit kann verloren gehen. Nach vollständigem Herunterfahren (S5) funktioniert Wake-on-LAN nur, wenn es im BIOS/UEFI aktiviert ist.",
+      "shutdownConfirmAction": "Herunterfahren",
+      "powerDisabledHint": "Ruhezustand, Neustart und Ausschalten sind deaktiviert. Aktivieren Sie sie in den Einstellungen „Dieses Gerät“ auf dem Computer.",
+      "powerUpdateHint": "Aktualisieren Sie {{appName}} auf diesem Gerät, um Ruhezustand, Neustart und Ausschalten zu nutzen.",
+      "sleepShort": "Ruhe",
+      "restartShort": "Neustart",
+      "shutdownShort": "Aussch."
     },
     "iconEditor": {
       "title": "Gerätesymbol bearbeiten",
@@ -235,6 +306,28 @@
       "openedOnComputer": "Einstellungen für „Remote-Verbindung“ auf „{{name}}“ geöffnet.",
       "openFailed": "Einstellungen konnten nicht geöffnet werden. Öffne dort Einstellungen → Remote-Verbindung.",
       "dismiss": "Ausblenden"
+    },
+    "control": {
+      "beingControlledShort": "Gesteuert",
+      "controlledCount": "{{count}} aktiv",
+      "controlledByPeer": "Gesteuert von „{{name}}“",
+      "viewedByPeer": "Angesehen von „{{name}}“",
+      "controlledByMultiple": "Von {{count}} Geräten verbunden",
+      "disconnectAll": "Trennen",
+      "disconnectAndLockConfirmAction": "Trennen & sperren",
+      "disconnected": "Remote-Desktop auf „{{name}}“ getrennt.",
+      "disconnectedAndLocked": "Remote-Desktop getrennt und „{{name}}“ gesperrt.",
+      "disconnectFailed": "Remote-Desktop auf „{{name}}“ konnte nicht getrennt werden.",
+      "upgradeRequired": "Aktualisiere {{appName}} auf „{{name}}“, um Remote-Verbindungen zu verwalten.",
+      "lockButton": "Bildschirm sperren",
+      "locked": "Bildschirm von „{{name}}“ gesperrt.",
+      "lockUnsupported": "Fernsperrung wird auf „{{name}}“ nicht unterstützt. Aktualisiere {{appName}} auf diesem Gerät.",
+      "lockFailed": "Bildschirm von „{{name}}“ konnte nicht gesperrt werden.",
+      "disconnectShort": "Trennen",
+      "disconnectActionSheetTitle": "Fernsteuerung auf {{name}} trennen?",
+      "disconnectActionSheetDescription": "Die aktive Remote-Desktop-Verbindung wird sofort beendet. Optional kann der Bildschirm gleichzeitig gesperrt werden.",
+      "disconnectOnlyAction": "Nur trennen",
+      "lockShort": "Sperren"
     }
   },
   "common": {
@@ -294,9 +387,12 @@
         "never": "Noch nie online",
         "unknown": "Letzter Onlinezeitpunkt unbekannt",
         "justNow": "Gerade eben online",
-        "minutesAgo": "Vor {{count}} Minuten online",
-        "hoursAgo": "Vor {{count}} Stunden online",
-        "daysAgo": "Vor {{count}} Tagen online",
+        "minutesAgo_one": "Vor {{count}} Minute online",
+        "minutesAgo_other": "Vor {{count}} Minuten online",
+        "hoursAgo_one": "Vor {{count}} Stunde online",
+        "hoursAgo_other": "Vor {{count}} Stunden online",
+        "daysAgo_one": "Vor {{count}} Tag online",
+        "daysAgo_other": "Vor {{count}} Tagen online",
         "onDate": "Zuletzt online: {{date}}"
       }
     },
@@ -703,7 +799,9 @@
         "pendingSync": "Synchronisierung ausstehend",
         "pendingArchiveSync": "Wird archiviert, sobald der Computer wieder online ist",
         "offlineCompleteRejectedDirty": "„{{title}}“ wurde nach Ausstehend zurückgestellt: nicht übertragene Änderungen im Worktree erfordern eine Bestätigung vor dem Archivieren.",
-        "offlineCompleteRejectedNewActivity": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Während der Offline-Zeit gab es neue Aktivitäten auf dem Computer.",
+        "offlineCompleteRejectedNewActivity": "„{{title}}“ bleibt wegen neuer Aktivitäten offen.",
+        "offlineNewActivityCount": "{{count}} Aufgaben bleiben wegen neuer Aktivitäten offen.",
+        "offlineChangesSkipped": "Änderungen an {{count}} Aufgaben wurden nicht synchronisiert. Prüfe den Posteingang.",
         "offlineCompleteRejectedRunning": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Die Aufgabe wird derzeit ausgeführt.",
         "offlineCompleteRejectedAttached": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Die Aufgabe ist verbunden oder geteilt und wurde nicht automatisch archiviert.",
         "offlineCompleteRejectedPreflight": "„{{title}}“ wurde nach Ausstehend zurückgestellt: Der Worktree-Status konnte vor dem Archivieren nicht geprüft werden."
@@ -734,7 +832,9 @@
         "automations": "Automatisierte Aufgaben",
         "taskCreated": "Von anderen Aufgaben erstellte Aufgaben",
         "teammates": "Aufgaben von Freunden",
-        "im": "IM-Aufgaben"
+        "im": "IM-Aufgaben",
+        "taskSuggestions": "Aufgabenvorschläge",
+        "inboxClearedHint": "Hinweis bei leerem Posteingang"
       },
       "taskInfoSection": {
         "identity": "Aufgabenkennzeichen",
@@ -807,6 +907,7 @@
     },
     "viewAllConversations": "Alle {{count}} Aufgaben anzeigen",
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen",
+    "viewAllRunsEntry": "Alle Ausführungen anzeigen",
     "preview": {
       "needAttention": "{{count}} benötigen Aufmerksamkeit",
       "waiting": "{{count}} warten",
@@ -944,6 +1045,13 @@
     "child": {
       "openA11y": "Automatisierungsaufgabe {{title}} öffnen"
     },
+    "earlierTasks": {
+      "load": "Frühere Aufgaben laden",
+      "loading": "Frühere Aufgaben werden geladen…",
+      "retry": "Aufgaben konnten nicht geladen werden. Zum erneuten Versuch tippen",
+      "update": "Wenn du frühere Aufgaben laden möchtest, aktualisiere Cindy auf deinem Computer.",
+      "moreOnDevice": "Auf diesem Computer gibt es noch frühere Aufgaben"
+    },
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen"
   },
   "companions": {
@@ -1059,7 +1167,11 @@
     "mrCount_one": "{{count}} MR",
     "prMrCount_one": "{{count}} PR",
     "mrCount_other": "{{count}} MRs",
-    "prMrCount_other": "{{count}} PRs"
+    "prMrCount_other": "{{count}} PRs",
+    "pin": "Oben anheften",
+    "unpin": "Lösen",
+    "pinned": "Angeheftet",
+    "pinFailed": "Das Anheften des Freundes konnte nicht geändert werden."
   },
   "companionProfile": {
     "avatar": "Avatar",
@@ -1097,6 +1209,7 @@
     "artifacts": "Artefakte",
     "direct": "Freund-Nachrichten",
     "settings": "Modelle & Berechtigungen",
+    "confirmToggleOff": "Deaktivieren",
     "search": "Nachrichten durchsuchen",
     "models": "Modellkette",
     "permissions": "Aktionsberechtigungen",

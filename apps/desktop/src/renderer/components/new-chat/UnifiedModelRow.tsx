@@ -1,3 +1,6 @@
+import { ByokGroupQuota } from './ByokGroupQuota';
+import type { ComponentProps } from 'react';
+import { UpstreamApplicationGuide, type UpstreamApplication } from './UpstreamApplicationGuide';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { localizedModelName } from '@/lib/modelDisplayNames';
 import { Lock, SlidersHorizontal, Star } from 'lucide-react';
@@ -17,14 +20,13 @@ import type { Effort } from '@/lib/userPreferences.types';
 
 import { PriceFreeBadge, PriceTierMarks, type UnifiedRowPriceDisplay } from './priceTierMarks';
 
-import { RouteSourceMark } from '@/components/icons/RouteSourceMark';
 import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProviders';
 import { ModelSourceDetails } from './ModelSourceDetails';
 import { RowQuickConfigButton } from './EffortQuickMenu';
 import type { EffortScrubOutcome, EffortWriteResult } from './useEffortScrubGesture';
 
 import { agentOptionOf } from './agentOptions';
-import { ModelIconMark } from './ModelSelector';
+import { ModelIconMark, SourceRouteModelMark } from './ModelIconMark';
 import { anchorKey, type BoundPluginDisplayEntry, type UnifiedAnchor, type UnifiedRowConfig } from './unifiedModelSelection';
 
 export type { UnifiedRowPriceDisplay } from './priceTierMarks';
@@ -59,6 +61,7 @@ export function UnifiedModelRow({
   isFavoriteRow,
   justFavorited,
   interactionDisabled,
+  selectionUnavailable = false,
   effortLabelOf,
   compactEffortLabelOf,
   providers,
@@ -70,8 +73,10 @@ export function UnifiedModelRow({
   onStar,
   onRevealForKeyboard,
   priceDisplay,
+  groupQuota,
   configurationEnabled = true,
   customizable = true,
+  upstreamApplication,
   paymentRequired = false,
   paymentRequiredLabel,
   paymentRequiredUnlockLabel,
@@ -98,6 +103,7 @@ export function UnifiedModelRow({
   isFavoriteRow: boolean;
   justFavorited: boolean;
   interactionDisabled: boolean;
+  selectionUnavailable?: boolean;
   effortLabelOf: (agent: AgentKind, effort: Effort) => string;
   compactEffortLabelOf?: (agent: AgentKind, effort: Effort) => string;
   providers: readonly ProviderView[];
@@ -114,8 +120,10 @@ export function UnifiedModelRow({
   onStar?: () => void;
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   priceDisplay?: UnifiedRowPriceDisplay;
+  groupQuota?: Omit<ComponentProps<typeof ByokGroupQuota>, 'providers' | 'rowSource' | 'measurementOnly'> | undefined;
   configurationEnabled?: boolean | 'harness';
   customizable?: boolean;
+  upstreamApplication?: { access: UpstreamApplication; grouped: boolean };
   paymentRequired?: boolean;
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
@@ -127,8 +135,9 @@ export function UnifiedModelRow({
   const description = localizedModelDescription({ id: entry.modelId, group: entry.group }, t);
   const provider = providers.find((item) => item.id === entry.providerId);
   const wireModelId = config?.wireModelId ?? entry.modelId;
-  const showModelId = (!config || isCustomRoutedProvider(provider)) && wireModelId !== displayName;
-  const source = config ? entry.capabilities[config.agent]?.discoveredSource : undefined;
+  const isSourceRoute = isSourceRouteProviderId(entry.providerId);
+  const showModelId = !isSourceRoute && (!config || isCustomRoutedProvider(provider)) && wireModelId !== displayName;
+  const source = !isSourceRoute && config ? entry.capabilities[config.agent]?.discoveredSource : undefined;
   const supplier = modelSupplierLabel(source);
   const duplicateSupplier = hasDuplicateSupplier(provider, supplier);
   const supplierLabel = duplicateSupplier ? `${supplier} (${source!.providerId})` : supplier;
@@ -170,10 +179,11 @@ export function UnifiedModelRow({
         .join(' · ')
     : undefined;
 
+  const lockedFavorite = !!upstreamApplication && isFavoriteRow;
   const rowRootProps = measurementOnly ? {} : {
     role: 'option' as const,
     'aria-selected': selected,
-    'aria-disabled': interactionDisabled ? true : undefined,
+    'aria-disabled': interactionDisabled || selectionUnavailable ? true : undefined,
     'aria-label': paymentRequiredActionLabel,
     'aria-keyshortcuts': paymentRequired || !customizable ? undefined : 'ArrowLeft',
     tabIndex: interactionDisabled ? -1 : tabIndex,
@@ -190,8 +200,11 @@ export function UnifiedModelRow({
     },
     onClick: (event: ReactMouseEvent<HTMLDivElement>) => {
       if (interactionDisabled) return;
-      if (paymentRequired) onPaymentRequired?.();
-      else onSelect(event.currentTarget);
+      if (paymentRequired) {
+        if (!selectionUnavailable || lockedFavorite) onPaymentRequired?.();
+      } else if (!selectionUnavailable) {
+        onSelect(event.currentTarget);
+      }
     },
     onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => {
       if (event.target !== event.currentTarget || interactionDisabled) return;
@@ -210,7 +223,7 @@ export function UnifiedModelRow({
       }
       if (event.key !== 'Enter' && event.key !== ' ') return;
       event.preventDefault();
-      onSelect(event.currentTarget);
+      if (!selectionUnavailable) onSelect(event.currentTarget);
     },
   };
 
@@ -219,7 +232,7 @@ export function UnifiedModelRow({
     <button
       type="button"
       tabIndex={tabIndex}
-      disabled={interactionDisabled || paymentRequired}
+      disabled={interactionDisabled || (paymentRequired && !lockedFavorite)}
       onClick={(event) => {
         event.stopPropagation();
         onStar();
@@ -388,6 +401,30 @@ export function UnifiedModelRow({
     </span>
   );
 
+  if (upstreamApplication) {
+    return (
+      <div
+        {...rowRootProps}
+        data-upstream-application-row
+        className={cn(COMPOSER_MENU_ROW, '[&+[data-unified-anchor]]:mt-1 group/row flex min-w-0 flex-col gap-1 px-3 py-2 text-[var(--text-disabled-tertiary)]',
+          interactionDisabled ? 'cursor-not-allowed' : 'cursor-pointer')}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+            {!measurementOnly && <ModelIconMark icon={entry.icon} providerId={entry.providerId} name={provider?.name}
+              routing={provider?.routing} logoKind={provider?.logoKind === 'openai-spectrum' ? 'openai' : provider?.logoKind}
+              colorClass="text-[var(--text-disabled-tertiary)]" withMargin={false} />}
+          </span>
+          <span title={displayName} className="min-w-0 flex-1 truncate font-medium leading-5 text-[var(--text-secondary)]">{displayName}</span>
+          <Lock size={12} className="shrink-0" aria-hidden />
+          {lockedFavorite && starButton}
+        </div>
+        {!upstreamApplication.grouped && <UpstreamApplicationGuide access={upstreamApplication.access}
+          className="pl-[26px]" disabled={interactionDisabled || measurementOnly} />}
+      </div>
+    );
+  }
+
   return (
     <div
       {...rowRootProps}
@@ -397,24 +434,14 @@ export function UnifiedModelRow({
         'min-w-0',
         selected && 'bg-sidebar-item-hover data-[menu-active]:bg-transparent',
         (interactionDisabled || paymentRequired) && 'cursor-not-allowed opacity-50',
+        selectionUnavailable && 'cursor-not-allowed',
       )}
     >
       <div className="flex min-w-0 items-center gap-2">
         <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
           {!measurementOnly && (
-            isSourceRouteProviderId(entry.providerId) ? (
-              <RouteSourceMark markSize={14} className="text-[var(--text-secondary)]">
-                <ModelIconMark
-                  {...(entry.icon !== undefined ? { icon: entry.icon } : {})}
-                  providerId={entry.providerId}
-                  {...(provider?.name !== undefined ? { name: provider.name } : {})}
-                  {...(provider?.routing !== undefined ? { routing: provider.routing } : {})}
-                  {...(provider?.logoKind !== undefined ? { logoKind: provider.logoKind } : {})}
-                  customIcon={provider?.customIcon}
-                  colorClass="text-current"
-                  withMargin={false}
-                />
-              </RouteSourceMark>
+            isSourceRoute ? (
+              <SourceRouteModelMark modelId={entry.modelId} className="text-[var(--text-secondary)]" />
             ) : (
               <ModelIconMark
                 {...(entry.icon !== undefined ? { icon: entry.icon } : {})}
@@ -435,6 +462,13 @@ export function UnifiedModelRow({
         >
           {displayName}
         </span>
+        {groupQuota && !paymentRequired && !entry.upstreamAccess && !selectionUnavailable
+          && (!interactionDisabled || measurementOnly) && <ByokGroupQuota
+            {...groupQuota}
+            providers={providers}
+            rowSource={{ providerId: entry.providerId, modelId: wireModelId }}
+            measurementOnly={measurementOnly}
+          />}
         {!narrowLayout && price}
         {narrowLayout ? (
           <>

@@ -79,6 +79,52 @@ export function extractRemoteOptionalReadMiss(
   return null;
 }
 
+export function extractRemoteResourceCollectionMiss(
+  err: unknown,
+  channel: string,
+  collectionId: string,
+): string | null {
+  const channelMiss = extractRemoteOptionalReadMiss(err, channel, { allowMissingHandler: true });
+  if (channelMiss) return channelMiss;
+  if (!collectionId) return null;
+  const ipc = extractIpcError(err);
+  let code: string | undefined = ipc?.code;
+  let rawMessage: string | undefined = ipc?.message;
+  if (!code && err instanceof Error) {
+    const match = IPC_ERROR_MESSAGE_RE.exec(err.message);
+    if (match) {
+      code = match[1];
+      rawMessage = match[2];
+    }
+  } else if (
+    !code &&
+    err &&
+    typeof err === 'object' &&
+    'message' in err &&
+    typeof (err as { message?: unknown }).message === 'string'
+  ) {
+    const rawCode = 'code' in err ? (err as { code?: unknown }).code : undefined;
+    if (rawCode === 'NOT_FOUND' || rawCode === 'IPC_ERROR') {
+      code = rawCode;
+      rawMessage = (err as { message: string }).message;
+    }
+  }
+  if (!code || rawMessage === undefined) return null;
+  if (code === 'IPC_ERROR') {
+    const inner = IPC_ERROR_MESSAGE_RE.exec(rawMessage.trim());
+    if (!inner) return null;
+    code = inner[1];
+    rawMessage = inner[2];
+  }
+  if (code !== 'NOT_FOUND') return null;
+  const stripped = IPC_ERROR_MESSAGE_RE.exec(rawMessage);
+  const message = (stripped && stripped[1] === 'NOT_FOUND' ? stripped[2] : rawMessage).trim();
+  if (message === `remote resource collection '${collectionId}' does not exist`) {
+    return `[NOT_FOUND] ${message}`;
+  }
+  return null;
+}
+
 const HOST_PROFILE_IN_USE_RE = /^(?:\[PRECONDITION_FAILED\]\s*)?HOST_PROFILE_IN_USE_BY_DESKTOP(_AT_START)?(?::|$)/;
 
 export function hostProfileHoldI18nKey(err: unknown, use: 'send' | 'other' = 'other'): string | null {

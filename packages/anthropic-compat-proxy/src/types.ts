@@ -38,7 +38,7 @@ export interface RequestSizeController {
     route: ImageRouteInfo;
     signal: AbortSignal;
     reason?: string;
-    context?: RequestTransformCtx;
+    context?: RequestTransformCtx & { propagateControlErrors?: boolean };
     singleImageMaxBytes?: number;
     triggerBytes?: number;
     targetBytes?: number;
@@ -161,7 +161,9 @@ export interface ProxyOptions {
     ctx?: RequestTransformCtx,
   ) => RoutingDecision | null;
   responseObserver?: ResponseObserver;
+  localResponseObserver?: ResponseObserver;
   transformResponse?: ResponseTransform;
+  rewriteErrorResponse?: (ctx: ResponseObserverCtx) => ((body: Buffer) => Buffer | null) | null;
   logger?: ProxyLogger;
   recoveryRules?: RecoveryRule[];
   host?: string;

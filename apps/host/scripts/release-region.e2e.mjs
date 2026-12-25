@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -49,6 +50,10 @@ async function checkRelease(region, release) {
     assert.equal(JSON.parse(fs.readFileSync(path.join(release, 'release.json'), 'utf8')).region, region, 'release.json region');
     assert.deepEqual(readWebRegions(path.join(release, 'resources', 'web')), [region], 'packaged renderer region');
 
+    const hostRequire = createRequire(path.join(release, 'bin', 'host.mjs'));
+    assert.ok(fs.existsSync(path.join(release, 'node_modules', 'discord.js', 'package.json')), 'packaged Discord SDK');
+    assert.equal(typeof hostRequire('discord.js').Client, 'function');
+
     const refused = await run(release, ['serve'], { ...env, CINDY_HOST_REGION: other(region) });
     assert.equal(refused.code, 1, `serve with CINDY_HOST_REGION=${other(region)} must fail: ${refused.stderr}`);
     assert.match(refused.stderr, new RegExp(`HOST_REGION_MISMATCH: this Cindy Host release is the ${region} edition`));
@@ -73,8 +78,13 @@ async function checkRelease(region, release) {
     const token = fs.readFileSync(path.join(profile, 'host-api-token'), 'utf8').trim();
     const page = await fetch(readHostEndpoint(profile).baseUrl + '/', { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
     assert.equal(page.status, 200);
-    const boot = /window\.__cindyBoot=(\{.*?\});<\/script>/s.exec(await page.text());
-    assert.ok(boot, 'the web client page carries its boot values');
+    assert.match(page.headers.get('content-security-policy') ?? '', /script-src 'self'/);
+    assert.match(await page.text(), /<script src="\/boot\.js"><\/script>/);
+    const bootScript = await fetch(readHostEndpoint(profile).baseUrl + '/boot.js', { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) });
+    assert.equal(bootScript.status, 200);
+    assert.match(bootScript.headers.get('content-type') ?? '', /javascript/);
+    const boot = /window\.__cindyBoot=(\{.*\});/s.exec(await bootScript.text());
+    assert.ok(boot, 'the boot script carries its boot values');
     assert.equal(JSON.parse(boot[1]).voiceInput.settings.language, VOICE_LANGUAGE[region], 'voice input default language');
     const shim = await fetch(readHostEndpoint(profile).baseUrl + '/shim.js', { signal: AbortSignal.timeout(10_000) });
     assert.equal(shim.status, 200);

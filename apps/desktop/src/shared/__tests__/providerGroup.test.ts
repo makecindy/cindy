@@ -21,6 +21,36 @@ it.each([undefined, {}, { resetAtMs: '5000' }, { resetAtMs: -1 }, { resetAtMs: I
   },
 );
 
+it('retains a valid cooling diagnostic hint on unavailable picks and drops malformed ones', () => {
+  expect(
+    parseProviderGroupRemotePick(
+      { kind: 'unavailable', cooling: { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 } },
+      'anthropic',
+    ),
+  ).toEqual({ kind: 'unavailable', cooling: { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 } });
+  expect(
+    parseProviderGroupRemotePick(
+      {
+        kind: 'unavailable',
+        usageLimit: { resetAtMs: 1_900_000_000_000 },
+        cooling: { model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 },
+      },
+      'anthropic',
+    ),
+  ).toEqual({ kind: 'unavailable', usageLimit: { resetAtMs: 1_900_000_000_000 } });
+  for (const cooling of [
+    undefined,
+    {},
+    { model: '', resetAtMs: 5_000 },
+    { model: 'claude-fable-5-2\ninjected=true', resetAtMs: 5_000 },
+    { model: 'claude-fable-5-2', resetAtMs: -1 },
+    { model: 'claude-fable-5-2', resetAtMs: 1.5 },
+    { model: 'claude-fable-5-2', resetAtMs: '5000' },
+  ]) {
+    expect(parseProviderGroupRemotePick({ kind: 'unavailable', cooling }, 'anthropic')).toEqual({ kind: 'unavailable' });
+  }
+});
+
 describe('group detail diagnostics compatibility', () => {
   it('round-trips a Fast prohibition and retains only a strict pending flag', () => {
     const config = normalizeProviderGroupConfig({ allowFast: false, members: [{ kind: 'local' }] }, 'openai')!;
@@ -319,4 +349,17 @@ describe('normalizeProviderGroupConfig', () => {
     expect(normalizeProviderGroupConfig(null, 'anthropic')).toBeNull();
     expect(normalizeProviderGroupConfig({ members: [{ kind: 'local' }] }, 'bad id')).toBeNull();
   });
+});
+
+it('drops credentials and unrenderable data from remote model cooling hints', () => {
+  const cooling = { model: 'team/model-x:preview', resetAtMs: 1_900_000_000_000 };
+  const kind = 'unavailable';
+  expect(parseProviderGroupRemotePick({ kind, cooling }, 'anthropic')).toEqual({ kind, cooling });
+  for (const hint of [
+    { ...cooling, resetAtMs: Number.MAX_SAFE_INTEGER },
+    ...['api_key=fixture-value', 'Bearer sample', 'demo\u2028alias', 'demo\u202ealias', 'x{{resetAt}}']
+      .map(model => ({ ...cooling, model })),
+  ]) {
+    expect(parseProviderGroupRemotePick({ kind, cooling: hint }, 'anthropic')).toEqual({ kind });
+  }
 });

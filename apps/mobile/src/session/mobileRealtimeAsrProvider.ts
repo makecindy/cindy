@@ -13,7 +13,7 @@ import {
 import type { MobileCindyVoiceAsrConnection } from '@/session/mobileCindyVoiceSession';
 import type { StoredMobileVoiceCredential } from '@/session/mobileVoiceCredentialStore';
 import { redactMobileVoiceCredentialText } from '@/session/mobileVoiceCredentialRedaction';
-import { isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
+import { isMobileVoiceAsrRateLimitOrConcurrencyError, isMobileVoiceRateLimited } from '@/session/mobileVoiceInput';
 import { classifyMobileVoiceFailure, logMobileVoice } from '@/session/mobileVoiceDiagnostics';
 import { gzip, ungzip } from 'pako';
 import { i18n } from '@/i18n';
@@ -29,7 +29,7 @@ type MobileRealtimeAsrProviderOptions = {
   websocketFactory?: WebSocketFactory;
   connectTimeoutMs?: number;
   flushTimeoutMs?: number;
-  connectionProvider?: (provider: string) => Promise<MobileCindyVoiceAsrConnection>;
+  connectionProvider?: (provider: string, signal?: AbortSignal) => Promise<MobileCindyVoiceAsrConnection>;
 };
 
 type WebSocketFactory = new (
@@ -104,9 +104,48 @@ type VolcengineReplayAudioChunk = {
   localTurnId?: number;
 };
 
-type PendingConnect = {
-  reject(error: Error): void;
-};
+class AsrLifetime {
+  private controller = new AbortController();
+  private detachParent?: () => void;
+
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+
+  begin(parent?: AbortSignal): AbortSignal {
+    this.stop();
+    const controller = new AbortController();
+    this.controller = controller;
+    if (parent?.aborted) {
+      controller.abort();
+    } else if (parent) {
+      const onAbort = () => controller.abort();
+      parent.addEventListener('abort', onAbort, { once: true });
+      this.detachParent = () => parent.removeEventListener('abort', onAbort);
+    }
+    return controller.signal;
+  }
+
+  stop(): void {
+    this.detachParent?.();
+    this.detachParent = undefined;
+    this.controller.abort();
+  }
+}
+
+function requestConnection(
+  provider: NonNullable<MobileRealtimeAsrProviderOptions['connectionProvider']>,
+  kind: string,
+  signal: AbortSignal,
+  stoppedMessage: string,
+): Promise<MobileCindyVoiceAsrConnection> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new Error(stoppedMessage));
+    if (signal.aborted) return abort();
+    signal.addEventListener('abort', abort, { once: true });
+    provider(kind, signal).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
 
 export function createMobileAsrProvider(
   credential: StoredMobileVoiceCredential,
@@ -148,7 +187,7 @@ class MobileFallbackAsrProvider implements AsrProvider {
   private active: AsrProvider | null = null;
   private pending: AsrProvider | null = null;
   private activeProvider = '';
-  private stopped = false;
+  private readonly lifetime = new AsrLifetime();
 
   recover?: () => Promise<void>;
   rotateSession?: () => Promise<void>;
@@ -158,15 +197,21 @@ class MobileFallbackAsrProvider implements AsrProvider {
     this.candidates = candidates;
   }
 
-  async start(): Promise<void> {
-    this.stopped = false;
+  async start({ signal: parent }: { signal?: AbortSignal } = {}): Promise<void> {
+    const signal = this.lifetime.begin(parent);
+    this.activeProvider = '';
+    this.active = null;
+    this.recover = undefined;
+    this.rotateSession = undefined;
     let lastError: unknown = null;
     for (const candidate of this.candidates) {
-      if (this.stopped) throw new Error('Mobile ASR fallback provider stopped.');
+      if (signal.aborted) throw new Error('Mobile ASR fallback provider stopped.');
       const provider = candidate.create();
       this.pending = provider;
+      this.activeProvider = candidate.provider;
       let connectedEvent: AsrEvent | null = null;
       provider.onEvent((event) => {
+        if (signal.aborted) return;
         if (this.active === provider) {
           this.callbacks.forEach((callback) => callback(event));
           return;
@@ -176,13 +221,13 @@ class MobileFallbackAsrProvider implements AsrProvider {
         }
       });
       try {
-        await provider.start();
+        await provider.start({ signal });
       } catch (err) {
         if (this.pending === provider) this.pending = null;
         lastError = err;
         await provider.dispose?.().catch(() => undefined);
-        if (this.stopped) throw err;
-        const rateLimited = isMobileVoiceRateLimited(err);
+        if (signal.aborted) throw err;
+        const rateLimited = isMobileVoiceAsrRateLimitOrConcurrencyError(err);
         logMobileVoice('warn', 'asr candidate failed', {
           provider: candidate.provider,
           attempt: this.candidates.indexOf(candidate) + 1,
@@ -194,12 +239,11 @@ class MobileFallbackAsrProvider implements AsrProvider {
         continue;
       }
       if (this.pending === provider) this.pending = null;
-      if (this.stopped) {
+      if (signal.aborted) {
         await provider.stop().catch(() => undefined);
         throw new Error('Mobile ASR fallback provider stopped.');
       }
       this.active = provider;
-      this.activeProvider = candidate.provider;
       logMobileVoice('info', 'asr provider selected', {
         provider: candidate.provider,
         attempt: this.candidates.indexOf(candidate) + 1,
@@ -224,8 +268,12 @@ class MobileFallbackAsrProvider implements AsrProvider {
     await this.active?.flushAudio();
   }
 
+  interrupt(): void {
+    this.active?.interrupt?.();
+  }
+
   async stop(): Promise<void> {
-    this.stopped = true;
+    this.lifetime.stop();
     this.recover = undefined;
     this.rotateSession = undefined;
     const providers = new Set([this.pending, this.active]);
@@ -304,12 +352,12 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
   private partialsByItem = new Map<string, string>();
   private finalsByItem = new Map<string, string>();
   private serverVadFinishRequested = false;
-  private stopped = false;
+  private readonly lifetime = new AsrLifetime();
+  private get stopped(): boolean { return this.lifetime.signal.aborted; }
   private inRecovery = false;
   private recoveryPromise?: Promise<void>;
   private rotationPromise?: Promise<void>;
   private standbySocket: WebSocketLike | null = null;
-  private pendingConnect?: PendingConnect;
 
   constructor(options: MobileRealtimeAsrProviderOptions) {
     this.credential = options.credential;
@@ -328,7 +376,13 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
     this.callback = callback;
   }
 
-  async start(): Promise<void> {
+  get activeProviderKind(): string { return this.credential.asr.provider; }
+
+  interrupt(): void {
+    if (this.recoveryPromise || this.rotationPromise) this.lifetime.stop();
+  }
+
+  async start({ signal: parent }: { signal?: AbortSignal } = {}): Promise<void> {
     if (this.credential.asr.mode !== 'realtime-websocket') {
       throw new Error(i18n.t('composer.voice.realtimeUnsupported', { detail: this.credential.asr.mode }));
     }
@@ -336,7 +390,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
       throw new Error(i18n.t('composer.voice.realtimeAuthUnsupported', { auth: this.credential.asr.auth }));
     }
     this.resetTranscriptState();
-    this.stopped = false;
+    this.lifetime.begin(parent);
 
     await this.connect();
   }
@@ -345,8 +399,9 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
     if (!this.connectionProvider) {
       throw new Error(i18n.t('composer.voice.missingConnectionProvider'));
     }
-    const dynamicConnection = await this.connectionProvider(this.credential.asr.provider);
-    if (this.stopped) throw new Error('Realtime ASR connection stopped.');
+    const signal = this.lifetime.signal;
+    const dynamicConnection = await requestConnection(this.connectionProvider, this.credential.asr.provider, signal, 'Realtime ASR connection stopped.');
+    if (signal.aborted) throw new Error('Realtime ASR connection stopped.');
     const { websocketUrl, authorizationToken, headers } = dynamicConnection;
 
     await new Promise<void>((resolve, reject) => {
@@ -364,15 +419,15 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
       this.lastSessionUpdateIncludedPrompt = false;
       this.promptFallbackAttemptedForConnection = false;
       let settled = false;
-      let pendingConnect: PendingConnect | undefined;
       let pendingConnectError: Error | null = null;
       let pendingConnectErrorTimer: ReturnType<typeof setTimeout> | null = null;
       const timer = setTimeout(() => {
         fail(new Error(`Realtime ASR connection timed out after ${this.connectTimeoutMs}ms`));
       }, this.connectTimeoutMs);
+      const abort = () => fail(new Error('Realtime ASR connection stopped.'));
       const cleanup = (): void => {
+        signal.removeEventListener('abort', abort);
         clearTimeout(timer);
-        if (pendingConnect && this.pendingConnect === pendingConnect) this.pendingConnect = undefined;
         if (pendingConnectErrorTimer) clearTimeout(pendingConnectErrorTimer);
       };
       const fail = (error: Error): void => {
@@ -390,18 +445,17 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
         cleanup();
         resolve();
       };
-      pendingConnect = { reject: fail };
-      this.pendingConnect = pendingConnect;
+      signal.addEventListener('abort', abort, { once: true });
       socket.onopen = () => {
-        if (this.socket !== socket) return;
+        if (signal.aborted || this.socket !== socket) return socket.close();
         this.sendSessionUpdate();
       };
       socket.onmessage = (event) => {
-        if (this.socket !== socket) return;
+        if (signal.aborted || this.socket !== socket) return;
         this.handleMessage(String(event.data), ready, fail);
       };
       socket.onerror = (event) => {
-        if (this.socket !== socket) return;
+        if (signal.aborted || this.socket !== socket) return;
         const { message, specific } = webSocketErrorMessage(event, 'Realtime ASR connection failed.');
         const redacted = this.redactError(message);
         if (!settled) {
@@ -420,7 +474,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
         }
       };
       socket.onclose = (event) => {
-        if (this.socket !== socket) return;
+        if (signal.aborted || this.socket !== socket) return;
         this.sessionReady = false;
         this.resolveFlushWaiters();
         if (!settled) {
@@ -474,24 +528,16 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
   }
 
   async stop(): Promise<void> {
-    this.stopped = true;
+    this.lifetime.stop();
     this.sessionReady = false;
     this.resolveFlushWaiters();
     this.clearUnconfirmedAudio();
     const socket = this.socket;
     const standby = this.standbySocket;
-    this.pendingConnect?.reject(new Error('Realtime ASR connection stopped.'));
     this.socket = null;
     this.standbySocket = null;
     if (socket && socket.readyState !== CLOSED) socket.close();
     if (standby && standby.readyState !== CLOSED) standby.close();
-    const inFlight = this.recoveryPromise ?? this.rotationPromise;
-    if (inFlight) {
-      await Promise.race([
-        inFlight.catch(() => undefined),
-        new Promise<void>((resolve) => setTimeout(resolve, RECOVER_TIMEOUT_MS)),
-      ]);
-    }
     this.callback({ type: 'disconnected', at: Date.now() });
   }
 
@@ -665,15 +711,17 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
   }
 
   private async performRotateSession(): Promise<void> {
-    if (this.inRecovery || this.stopped) return;
+    const signal = this.lifetime.signal;
+    if (this.inRecovery || signal.aborted) return;
     let standby: WebSocketLike;
     try {
       standby = await this.openStandbySocket();
     } catch (error) {
-      if (this.stopped) return;
+      if (signal.aborted) return;
       if (isSessionConcurrencyLimitError(error)) {
         logMobileVoice('info', 'realtime asr rotation hit concurrency limit; falling back to break-before-make');
         await this.performRecover().catch((recoverError: unknown) => {
+          if (signal.aborted) return;
           this.callback({ type: 'disconnected', at: Date.now() });
           throw recoverError;
         });
@@ -681,7 +729,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
       }
       throw error;
     }
-    if (this.stopped) {
+    if (signal.aborted) {
       if (standby.readyState !== CLOSED) standby.close();
       return;
     }
@@ -702,21 +750,21 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
     this.standbySocket = null;
     this.sessionReady = true;
     standby.onmessage = (event) => {
-      if (this.socket !== standby) return;
+      if (signal.aborted || this.socket !== standby) return;
       this.handleMessage(String(event.data));
     };
     standby.onerror = (event) => {
-      if (this.socket !== standby) return;
+      if (signal.aborted || this.socket !== standby) return;
       const { message } = webSocketErrorMessage(event, 'Realtime ASR connection failed.');
       this.sessionReady = false;
       this.resolveFlushWaiters();
       this.callback({ type: 'error', message: this.redactError(message), at: Date.now() });
     };
     standby.onclose = () => {
-      if (this.socket !== standby) return;
+      if (signal.aborted || this.socket !== standby) return;
       this.sessionReady = false;
       this.resolveFlushWaiters();
-      if (!this.stopped) this.callback({ type: 'disconnected', at: Date.now() });
+      if (!signal.aborted) this.callback({ type: 'disconnected', at: Date.now() });
     };
     if (oldSocket && oldSocket.readyState !== CLOSED) oldSocket.close();
 
@@ -739,8 +787,9 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
     if (!this.connectionProvider) {
       throw new Error(i18n.t('composer.voice.missingConnectionProvider'));
     }
-    const dynamicConnection = await this.connectionProvider(this.credential.asr.provider);
-    if (this.stopped) throw new Error('Realtime ASR connection stopped.');
+    const signal = this.lifetime.signal;
+    const dynamicConnection = await requestConnection(this.connectionProvider, this.credential.asr.provider, signal, 'Realtime ASR connection stopped.');
+    if (signal.aborted) throw new Error('Realtime ASR connection stopped.');
     const { websocketUrl, authorizationToken, headers } = dynamicConnection;
     return new Promise<WebSocketLike>((resolve, reject) => {
       const socket = new this.websocketFactory(
@@ -759,9 +808,10 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
       let pendingConnectErrorTimer: ReturnType<typeof setTimeout> | null = null;
       const timer = setTimeout(() => {
         fail(new Error(`Realtime ASR rotation timed out after ${this.connectTimeoutMs}ms`));
-        socket.close();
       }, this.connectTimeoutMs);
+      const abort = () => fail(new Error('Realtime ASR connection stopped.'));
       const cleanup = (): void => {
+        signal.removeEventListener('abort', abort);
         clearTimeout(timer);
         if (pendingConnectErrorTimer) clearTimeout(pendingConnectErrorTimer);
       };
@@ -773,8 +823,10 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
         if (this.standbySocket === socket) this.standbySocket = null;
         reject(error);
       };
+      signal.addEventListener('abort', abort, { once: true });
       socket.onopen = () => {
-        if (this.standbySocket !== socket || settled) return;
+        if (signal.aborted || this.standbySocket !== socket) return socket.close();
+        if (settled) return;
         socket.send(JSON.stringify(buildSessionUpdateMessage(
           this.credential.asr.model,
           this.sourceLanguage,
@@ -783,7 +835,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
         )));
       };
       socket.onmessage = (event) => {
-        if (this.standbySocket !== socket || settled) return;
+        if (signal.aborted || this.standbySocket !== socket || settled) return;
         const parsed = parseJsonObject(String(event.data));
         if (!isRecord(parsed) || typeof parsed.type !== 'string') return;
         if (parsed.type === 'session.updated') {
@@ -795,7 +847,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
         }
       };
       socket.onerror = (event) => {
-        if (this.standbySocket !== socket || settled) return;
+        if (signal.aborted || this.standbySocket !== socket || settled) return;
         const { message, specific } = webSocketErrorMessage(event, 'Realtime ASR rotation failed.');
         pendingConnectError = new Error(this.redactError(message));
         if (specific) {
@@ -807,7 +859,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
         }
       };
       socket.onclose = (event) => {
-        if (this.standbySocket !== socket || settled) return;
+        if (signal.aborted || this.standbySocket !== socket || settled) return;
         fail(new Error(this.redactError(webSocketCloseBeforeReadyMessage(
           event,
           'Realtime ASR rotation closed before ready.',
@@ -818,7 +870,8 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
   }
 
   private async performRecover(): Promise<void> {
-    if (this.inRecovery || this.stopped) return;
+    const signal = this.lifetime.signal;
+    if (this.inRecovery || signal.aborted) return;
     this.inRecovery = true;
     const partialOnlyItemIds = new Set(this.partialsByItem.keys());
     this.itemOrder = this.itemOrder.filter((itemId) => !partialOnlyItemIds.has(itemId) || this.finalsByItem.has(itemId));
@@ -839,7 +892,7 @@ export class MobileRealtimeAsrProvider implements AsrProvider {
 
     try {
       await this.connect();
-      if (this.stopped) return;
+      if (signal.aborted) return;
       let replayMs = 0;
       for (const entry of this.unconfirmedAudio) {
         if (!this.sendRealtimeAudioEntry(entry)) {
@@ -1111,11 +1164,11 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
   private readonly soundActivity: StopSoundActivity;
   private recovered = false;
   private flushResolvers: Array<(reason: VolcengineFlushReason) => void> = [];
-  private stopped = false;
+  private readonly lifetime = new AsrLifetime();
+  private get stopped(): boolean { return this.lifetime.signal.aborted; }
   private recoveryPromise?: Promise<void>;
   private rotationPromise?: Promise<void>;
   private standbySocket: WebSocketLike | null = null;
-  private pendingConnect?: PendingConnect;
 
   constructor(options: MobileRealtimeAsrProviderOptions) {
     this.credential = options.credential;
@@ -1134,12 +1187,19 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     this.callback = callback;
   }
 
-  async start(): Promise<void> {
+  get activeProviderKind(): string { return this.credential.asr.provider; }
+
+  interrupt(): void {
+    if (this.recoveryPromise || this.rotationPromise) this.lifetime.stop();
+  }
+
+  async start({ signal: parent }: { signal?: AbortSignal } = {}): Promise<void> {
     if (this.credential.asr.auth !== 'api-key') {
       throw new Error(i18n.t('composer.voice.volcengineAuthUnsupported', { auth: this.credential.asr.auth }));
     }
     if (!this.credential.asr.resourceId) throw new Error(i18n.t('composer.voice.volcengineMissingResourceId'));
     const resourceId = this.credential.asr.resourceId;
+    this.lifetime.begin(parent);
     this.resetState();
 
     await this.openSocket(resourceId);
@@ -1150,9 +1210,10 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
       throw new Error(i18n.t('composer.voice.missingConnectionProvider'));
     }
     const connectStartedAt = Date.now();
-    const dynamicConnection = await this.connectionProvider(this.credential.asr.provider);
+    const signal = this.lifetime.signal;
+    const dynamicConnection = await requestConnection(this.connectionProvider, this.credential.asr.provider, signal, 'Volcengine SAUC ASR connection stopped.');
     const sessionMs = Date.now() - connectStartedAt;
-    if (this.stopped) throw new Error('Volcengine SAUC ASR connection stopped.');
+    if (signal.aborted) throw new Error('Volcengine SAUC ASR connection stopped.');
     const { websocketUrl, authorizationToken, headers } = dynamicConnection;
     await new Promise<void>((resolve, reject) => {
       const socket = new this.websocketFactory(
@@ -1170,16 +1231,15 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
       socket.binaryType = 'arraybuffer';
       this.socket = socket;
       let settled = false;
-      let pendingConnect: PendingConnect | undefined;
       let pendingConnectError: Error | null = null;
       let pendingConnectErrorTimer: ReturnType<typeof setTimeout> | null = null;
       const timer = setTimeout(() => {
         fail(new Error(`Volcengine SAUC ASR connection timed out after ${this.connectTimeoutMs}ms`));
-        socket.close();
       }, this.connectTimeoutMs);
+      const abort = () => fail(new Error('Volcengine SAUC ASR connection stopped.'));
       const cleanup = (): void => {
+        signal.removeEventListener('abort', abort);
         clearTimeout(timer);
-        if (pendingConnect && this.pendingConnect === pendingConnect) this.pendingConnect = undefined;
         if (pendingConnectErrorTimer) clearTimeout(pendingConnectErrorTimer);
       };
       const fail = (error: Error): void => {
@@ -1187,12 +1247,12 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
         settled = true;
         cleanup();
         this.socket = null;
+        if (socket.readyState !== CLOSED) socket.close();
         reject(error);
       };
-      pendingConnect = { reject: fail };
-      this.pendingConnect = pendingConnect;
+      signal.addEventListener('abort', abort, { once: true });
       socket.onopen = () => {
-        if (this.socket !== socket) return;
+        if (signal.aborted || this.socket !== socket) return socket.close();
         if (settled) return;
         settled = true;
         cleanup();
@@ -1207,11 +1267,11 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
         resolve();
       };
       socket.onmessage = (event) => {
-        if (this.socket !== socket) return;
+        if (signal.aborted || this.socket !== socket) return;
         this.handleMessage(event.data);
       };
       socket.onerror = (event) => {
-        if (this.socket !== socket) return;
+        if (signal.aborted || this.socket !== socket) return;
         const { message, specific } = webSocketErrorMessage(event, 'Volcengine SAUC ASR connection failed.');
         const redacted = this.redactError(message);
         if (!settled) {
@@ -1230,7 +1290,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
         }
       };
       socket.onclose = (event) => {
-        if (this.socket !== socket) return;
+        if (signal.aborted || this.socket !== socket) return;
         this.connected = false;
         this.resolveFlushWaiters('transport_closed');
         logMobileVoice('debug', 'volcengine sauc transport closed', {
@@ -1301,25 +1361,17 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
   }
 
   async stop(): Promise<void> {
-    this.stopped = true;
+    this.lifetime.stop();
     this.connected = false;
     this.resolveFlushWaiters('stopped');
     this.clearUnconfirmedAudio();
     this.sessionTranscriptPrefix = '';
     const socket = this.socket;
     const standby = this.standbySocket;
-    this.pendingConnect?.reject(new Error('Volcengine SAUC ASR connection stopped.'));
     this.socket = null;
     this.standbySocket = null;
     if (socket && socket.readyState !== CLOSED) socket.close();
     if (standby && standby.readyState !== CLOSED) standby.close();
-    const inFlight = this.recoveryPromise ?? this.rotationPromise;
-    if (inFlight) {
-      await Promise.race([
-        inFlight.catch(() => undefined),
-        new Promise<void>((resolve) => setTimeout(resolve, RECOVER_TIMEOUT_MS)),
-      ]);
-    }
     this.callback({ type: 'disconnected', at: Date.now() });
   }
 
@@ -1515,16 +1567,18 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
   }
 
   private async performRotateSession(): Promise<void> {
+    const signal = this.lifetime.signal;
     const resourceId = this.credential.asr.resourceId;
     if (!resourceId) throw new Error(i18n.t('composer.voice.volcengineMissingResourceId'));
     let standby: WebSocketLike;
     try {
       standby = await this.openStandbySocket(resourceId);
     } catch (error) {
-      if (this.stopped) return;
+      if (signal.aborted) return;
       if (isSessionConcurrencyLimitError(error)) {
         logMobileVoice('info', 'volcengine sauc rotation hit concurrency limit; falling back to break-before-make');
         await this.performRecover().catch((recoverError: unknown) => {
+          if (signal.aborted) return;
           this.callback({ type: 'disconnected', at: Date.now() });
           throw recoverError;
         });
@@ -1532,7 +1586,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
       }
       throw error;
     }
-    if (this.stopped) {
+    if (signal.aborted) {
       if (standby.readyState !== CLOSED) standby.close();
       return;
     }
@@ -1549,25 +1603,25 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     this.standbySocket = null;
     this.connected = true;
     standby.onmessage = (event) => {
-      if (this.socket !== standby) return;
+      if (signal.aborted || this.socket !== standby) return;
       this.handleMessage(event.data);
     };
     standby.onerror = (event) => {
-      if (this.socket !== standby) return;
+      if (signal.aborted || this.socket !== standby) return;
       const { message } = webSocketErrorMessage(event, 'Volcengine SAUC ASR connection failed.');
       this.connected = false;
       this.resolveFlushWaiters('transport_error');
       this.callback({ type: 'error', message: this.redactError(message), at: Date.now() });
     };
     standby.onclose = (event) => {
-      if (this.socket !== standby) return;
+      if (signal.aborted || this.socket !== standby) return;
       this.connected = false;
       this.resolveFlushWaiters('transport_closed');
       logMobileVoice('debug', 'volcengine sauc transport closed', {
         code: typeof event.code === 'number' ? event.code : undefined,
         finalRequested: this.finalRequested,
       });
-      if (!this.stopped) this.callback({ type: 'disconnected', at: Date.now() });
+      if (!signal.aborted) this.callback({ type: 'disconnected', at: Date.now() });
     };
     this.sendInitialRequest();
     if (oldSocket && oldSocket.readyState !== CLOSED) oldSocket.close();
@@ -1592,8 +1646,9 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     if (!this.connectionProvider) {
       throw new Error(i18n.t('composer.voice.missingConnectionProvider'));
     }
-    const dynamicConnection = await this.connectionProvider(this.credential.asr.provider);
-    if (this.stopped) throw new Error('Volcengine SAUC ASR connection stopped.');
+    const signal = this.lifetime.signal;
+    const dynamicConnection = await requestConnection(this.connectionProvider, this.credential.asr.provider, signal, 'Volcengine SAUC ASR connection stopped.');
+    if (signal.aborted) throw new Error('Volcengine SAUC ASR connection stopped.');
     const { websocketUrl, authorizationToken, headers } = dynamicConnection;
     return new Promise<WebSocketLike>((resolve, reject) => {
       const socket = new this.websocketFactory(
@@ -1615,9 +1670,10 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
       let pendingConnectErrorTimer: ReturnType<typeof setTimeout> | null = null;
       const timer = setTimeout(() => {
         fail(new Error(`Volcengine SAUC ASR rotation timed out after ${this.connectTimeoutMs}ms`));
-        socket.close();
       }, this.connectTimeoutMs);
+      const abort = () => fail(new Error('Volcengine SAUC ASR connection stopped.'));
       const cleanup = (): void => {
+        signal.removeEventListener('abort', abort);
         clearTimeout(timer);
         if (pendingConnectErrorTimer) clearTimeout(pendingConnectErrorTimer);
       };
@@ -1629,14 +1685,16 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
         if (this.standbySocket === socket) this.standbySocket = null;
         reject(error);
       };
+      signal.addEventListener('abort', abort, { once: true });
       socket.onopen = () => {
-        if (this.standbySocket !== socket || settled) return;
+        if (signal.aborted || this.standbySocket !== socket) return socket.close();
+        if (settled) return;
         settled = true;
         cleanup();
         resolve(socket);
       };
       socket.onerror = (event) => {
-        if (this.standbySocket !== socket || settled) return;
+        if (signal.aborted || this.standbySocket !== socket || settled) return;
         const { message, specific } = webSocketErrorMessage(event, 'Volcengine SAUC ASR rotation failed.');
         pendingConnectError = new Error(this.redactError(message));
         if (specific) {
@@ -1648,7 +1706,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
         }
       };
       socket.onclose = (event) => {
-        if (this.standbySocket !== socket || settled) return;
+        if (signal.aborted || this.standbySocket !== socket || settled) return;
         fail(new Error(this.redactError(webSocketCloseBeforeReadyMessage(
           event,
           'Volcengine SAUC ASR rotation closed before ready.',
@@ -1659,6 +1717,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
   }
 
   private async performRecover(): Promise<void> {
+    const signal = this.lifetime.signal;
     const resourceId = this.credential.asr.resourceId;
     if (!resourceId) throw new Error(i18n.t('composer.voice.volcengineMissingResourceId'));
 
@@ -1677,7 +1736,7 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
     if (socket && socket.readyState === OPEN) socket.close();
 
     await this.openSocket(resourceId);
-    if (this.stopped) return;
+    if (signal.aborted) return;
     const nextSocket = this.currentOpenSocket();
     if (!nextSocket) {
       throw new Error('Volcengine SAUC ASR recover reconnected without an open socket.');
@@ -1719,7 +1778,6 @@ export class MobileVolcengineSaucAsrProvider implements AsrProvider {
   }
 
   private resetState(): void {
-    this.stopped = false;
     this.connected = false;
     this.sequence = 1;
     this.sentAudioMs = 0;

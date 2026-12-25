@@ -31,6 +31,20 @@ describe('isExplicitFailedToolResult', () => {
 });
 
 describe('collectGeneratedFiles', () => {
+  it('leads with explicit originals in delivery order and keeps other downloaded files', () => {
+    const a = { url: 'xdt-file://local/?path=%2Fwork%2Fa.pdf' };
+    const b = { url: 'xdt-file://local/?path=%2Fwork%2Fb.docx' };
+    const c = { url: 'xdt-file://local/?path=%2Fwork%2Fc.zip' };
+    const refs = collectGeneratedFiles([
+      { ...toolUse('mcp:cindy:ghost_call', {}), toolUseId: 'save' },
+      { role: 'tool_result', toolUseId: 'save', content: JSON.stringify({ ok: true, xdt_saved_files: [a, b] }) },
+      { ...toolUse('mcp__cindy__deliver_files', {}), toolUseId: 'send' },
+      { role: 'tool_result', toolUseId: 'send', content: JSON.stringify({ ok: true, xdt_delivered_files: [c, { ...a, title: 'Report' }] }) },
+    ], WORKDIR);
+    expect(refs.map(file => file.name)).toEqual(['c.zip', 'a.pdf', 'b.docx']);
+    expect(refs[1]).toMatchObject({ delivered: true, displayTitle: 'Report' });
+  });
+
   it.each(['Write', 'write'])('retains the generated ACP %s target across repeated compaction', toolName => {
     const path = '/work/report.txt ';
     const input = { file_path: '/work/other.txt', content: 'x'.repeat(10000) };

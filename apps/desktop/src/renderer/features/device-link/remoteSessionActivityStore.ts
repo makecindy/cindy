@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { firstRunningActivityTimes } from '@/state/runningActivityTimes';
 import {
   isSessionRightStatusWaitingOrError,
   reconcileLegacySessionErrorDeadline,
@@ -8,6 +9,7 @@ import {
   type SessionErrorAttentionDeadline,
   type SessionInterruptionState,
 } from '@cindy/maker-shared/session-activity';
+import { parseAutoRunStartedAt } from '@cindy/maker-shared/live-task-priority';
 import {
   createRemoteAttentionSuppression,
   isRemoteActivitySuppressed,
@@ -29,6 +31,7 @@ export interface RemoteSessionActivity {
   errorAttention?: SessionErrorAttentionDeadline;
   completionNotification?: 'pending' | 'teammate' | 'silent';
   turnInboxPolicy?: 'silent' | 'notify';
+  autoRunStartedAtMs?: number;
 }
 
 export function isRemoteSessionActivityActive(
@@ -39,11 +42,16 @@ export function isRemoteSessionActivityActive(
 
 const listeners = new Set<(deviceId?: string, sessionId?: string) => void>();
 const actionableListeners = new Set<() => void>();
+const runningActivityListeners = new Set<() => void>();
 const activityByDevice = new Map<string, Map<string, RemoteSessionActivity>>();
 const liveGenerations = new Map<string, number>();
 let liveGenerationSequence = 0;
 const EMPTY_ACTIONABLE_REMOTE_ACTIVITIES: ReadonlyMap<string, RemoteSessionActivity> = new Map();
 let actionableRemoteActivities: ReadonlyMap<string, RemoteSessionActivity> = EMPTY_ACTIONABLE_REMOTE_ACTIVITIES;
+const EMPTY_REMOTE_RUNNING_ACTIVITY_AT: ReadonlyMap<string, number> = new Map();
+const runningActivityByRow = new Map<string, number>();
+let remoteRunningActivityAt: ReadonlyMap<string, number> = EMPTY_REMOTE_RUNNING_ACTIVITY_AT;
+let remoteFirstRunningActivityAt = EMPTY_REMOTE_RUNNING_ACTIVITY_AT;
 type StoredRemoteAttention = OptimisticRemoteAttentionSuppression & { confirmed: boolean };
 const suppressedByDevice = new Map<string, Map<string, StoredRemoteAttention>>();
 const remoteErrorExpiresAt = new Map<string, { deviceId: string; sessionId: string; expiresAt: number }>();
@@ -145,6 +153,46 @@ function syncActionableRemoteActivities(): boolean {
   return true;
 }
 
+function remoteRunningActivityRowKey(deviceId: string, sessionId: string): string {
+  return `${deviceId}:${sessionId}`;
+}
+
+function syncRemoteRunningActivityAtSnapshot(): void {
+  remoteRunningActivityAt = runningActivityByRow.size === 0
+    ? EMPTY_REMOTE_RUNNING_ACTIVITY_AT
+    : new Map(runningActivityByRow);
+  remoteFirstRunningActivityAt = firstRunningActivityTimes(remoteFirstRunningActivityAt, remoteRunningActivityAt);
+  for (const l of runningActivityListeners) l();
+}
+
+function recordRemoteRunningActivity(deviceId: string, sessionId: string, activityAtMs: number): void {
+  if (!Number.isFinite(activityAtMs) || activityAtMs <= 0) return;
+  const key = remoteRunningActivityRowKey(deviceId, sessionId);
+  const prev = runningActivityByRow.get(key);
+  const next = prev === undefined ? activityAtMs : Math.max(prev, activityAtMs);
+  if (prev === next) return;
+  runningActivityByRow.set(key, next);
+  syncRemoteRunningActivityAtSnapshot();
+}
+
+function deleteRemoteRunningActivityForSession(deviceId: string, sessionId: string): void {
+  if (runningActivityByRow.delete(remoteRunningActivityRowKey(deviceId, sessionId))) {
+    syncRemoteRunningActivityAtSnapshot();
+  }
+}
+
+function deleteRemoteRunningActivityForDevice(deviceId: string): void {
+  const prefix = `${deviceId}:`;
+  let removed = false;
+  for (const key of runningActivityByRow.keys()) {
+    if (key.startsWith(prefix)) {
+      runningActivityByRow.delete(key);
+      removed = true;
+    }
+  }
+  if (removed) syncRemoteRunningActivityAtSnapshot();
+}
+
 function clearSuppressionEntry(deviceId: string, sessionId: string): void {
   const map = suppressedByDevice.get(deviceId);
   if (!map?.delete(sessionId)) return;
@@ -175,6 +223,7 @@ function sameActivity(a: RemoteSessionActivity, b: RemoteSessionActivity): boole
     a.errorAttention === b.errorAttention &&
     a.completionToken === b.completionToken &&
     a.turnInboxPolicy === b.turnInboxPolicy &&
+    a.autoRunStartedAtMs === b.autoRunStartedAtMs &&
     a.phase === b.phase &&
     a.compactDetail === b.compactDetail &&
     a.summaryFormat === b.summaryFormat &&
@@ -355,6 +404,34 @@ export function useActionableRemoteSessionActivities(
   );
 }
 
+function subscribeRemoteRunningActivityAt(listener: () => void): () => void {
+  runningActivityListeners.add(listener);
+  return () => {
+    runningActivityListeners.delete(listener);
+  };
+}
+
+function getEmptyRemoteRunningActivityAt(): ReadonlyMap<string, number> {
+  return EMPTY_REMOTE_RUNNING_ACTIVITY_AT;
+}
+
+export function getRemoteRunningActivityAtByRow(): ReadonlyMap<string, number> {
+  return remoteRunningActivityAt;
+}
+
+function getRemoteFirstRunningActivityAt(): ReadonlyMap<string, number> {
+  return remoteFirstRunningActivityAt;
+}
+
+export function useRemoteRunningActivityAtByRow(enabled = true, basis: 'latest' | 'first' = 'latest'): ReadonlyMap<string, number> {
+  const snapshot = basis === 'first' ? getRemoteFirstRunningActivityAt : getRemoteRunningActivityAtByRow;
+  return useSyncExternalStore(
+    enabled ? subscribeRemoteRunningActivityAt : subscribeNever,
+    enabled ? snapshot : getEmptyRemoteRunningActivityAt,
+    enabled ? snapshot : getEmptyRemoteRunningActivityAt,
+  );
+}
+
 export function useRemoteSessionActivityRevision(scope: 'all' | 'phase' = 'all'): number {
   const snapshot = scope === 'phase' ? getRemoteSessionPhaseRevision : getRemoteSessionActivityRevision;
   return useSyncExternalStore(subscribeRemoteSessionActivity, snapshot, snapshot);
@@ -372,6 +449,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
     : undefined;
   const turnInboxPolicy = p.phase === 'completed' && (p.turnInboxPolicy === 'silent' || p.turnInboxPolicy === 'notify')
     ? p.turnInboxPolicy : undefined;
+  const autoRunStartedAtMs = p.phase === 'running' ? parseAutoRunStartedAt(p.autoRunStartedAtMs) : undefined;
   const keep = p.phase === 'running' || p.phase === 'needs-interaction' || attention || turnInboxPolicy !== undefined;
   if (!keep) {
     removeRemoteSessionActivityEntry(sessionId, deviceId);
@@ -389,6 +467,7 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
     attention,
     ...(errorAttention ? { errorAttention } : {}),
     turnInboxPolicy,
+    ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
     completionNotification: p.completionNotification === 'pending' || p.completionNotification === 'teammate' || p.completionNotification === 'silent' ? p.completionNotification : undefined,
   };
   let activityMap = activityByDevice.get(deviceId);
@@ -412,10 +491,32 @@ export function applyRemoteSessionActivity(deviceId: string, payload: unknown, t
         : sameActivity(current, { ...next, attention: false, completionNotification: current.completionNotification }))) {
     next.attention = false;
   }
-  if (current && sameActivity(current, next)) return;
+  const runningActivityAtMs =
+    next.phase === 'running' &&
+    typeof p.lastActivityAtMs === 'number' &&
+    Number.isFinite(p.lastActivityAtMs) &&
+    p.lastActivityAtMs > 0
+      ? p.lastActivityAtMs
+      : undefined;
+  if (current && sameActivity(current, next)) {
+    if (next.phase === 'running') {
+      if (runningActivityAtMs !== undefined) {
+        recordRemoteRunningActivity(deviceId, sessionId, runningActivityAtMs);
+      } else {
+        deleteRemoteRunningActivityForSession(deviceId, sessionId);
+      }
+    }
+    return;
+  }
   activityMap.set(sessionId, next);
   syncRemoteErrorExpiry(deviceId, sessionId, next);
-  emit(deviceId, sessionId, current?.phase !== next.phase || !isRemoteSessionActivityActive(next));
+  if (next.phase === 'running' && runningActivityAtMs !== undefined) {
+    recordRemoteRunningActivity(deviceId, sessionId, runningActivityAtMs);
+  } else {
+    deleteRemoteRunningActivityForSession(deviceId, sessionId);
+  }
+  emit(deviceId, sessionId, current?.phase !== next.phase
+    || current.autoRunStartedAtMs !== next.autoRunStartedAtMs || !isRemoteSessionActivityActive(next));
 }
 
 export function reconcileRemoteLegacyErrorTurn(
@@ -471,6 +572,7 @@ export function removeRemoteSessionActivityEntry(
   if (!deviceId) return;
   clearSuppressionEntry(deviceId, sessionId);
   syncRemoteErrorExpiry(deviceId, sessionId, undefined);
+  deleteRemoteRunningActivityForSession(deviceId, sessionId);
   const activityMap = activityByDevice.get(deviceId);
   if (!activityMap?.delete(sessionId)) return;
   if (activityMap.size === 0) activityByDevice.delete(deviceId);
@@ -481,11 +583,18 @@ export function removeRemoteSessionActivityForDevice(deviceId: string): void {
   suppressedByDevice.delete(deviceId);
   liveGenerations.delete(deviceId);
   dropRemoteErrorExpiriesForDevice(deviceId);
+  deleteRemoteRunningActivityForDevice(deviceId);
   if (activityByDevice.delete(deviceId)) emit(deviceId);
 }
 
 export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) => boolean): void {
-  if (activityByDevice.size === 0 && suppressedByDevice.size === 0 && liveGenerations.size === 0 && remoteErrorExpiresAt.size === 0) return;
+  if (
+    activityByDevice.size === 0 &&
+    suppressedByDevice.size === 0 &&
+    liveGenerations.size === 0 &&
+    remoteErrorExpiresAt.size === 0 &&
+    runningActivityByRow.size === 0
+  ) return;
   if (matchesDevice) {
     for (const deviceId of new Set([
       ...activityByDevice.keys(),
@@ -501,6 +610,10 @@ export function clearRemoteSessionActivity(matchesDevice?: (deviceId: string) =>
   remoteErrorExpiresAt.clear();
   clearRemoteErrorExpiryTimer();
   activityByDevice.clear();
+  if (runningActivityByRow.size > 0) {
+    runningActivityByRow.clear();
+    syncRemoteRunningActivityAtSnapshot();
+  }
   emit();
 }
 

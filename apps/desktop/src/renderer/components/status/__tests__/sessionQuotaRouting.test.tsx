@@ -321,6 +321,24 @@ describe('sessionQuotaRouting projections', () => {
     }
   });
 
+  it.each(['shared', 'replacement'])('keeps quota attribution for a provider-aware dispatch to %s', toModel => {
+    const from = { agentKind: 'pi', providerId: 'openai', model: 'shared', agentDeviceId: null };
+    const to = { ...from, providerId: 'deepseek', model: toModel };
+    const route = { at: '2026-12-06T03:00:00Z', by: 'fallback' as const, reason: 'quota', from, to };
+    const endpoints = { fromModel: from.model, toModel, fromProviderId: from.providerId, toProviderId: to.providerId };
+    const marker: ChatMessage = {
+      clientId: 'model-change:input', role: 'assistant', content: '', systemCardType: 'agent-switch',
+      createdAt: '2026-12-06T03:01:00Z', systemCardData: { ...endpoints, modelOnly: true, dispatchModelBoundary: true },
+    };
+    const saved: ChatMessage = { ...marker, clientId: 'route', createdAt: route.at,
+      systemCardData: { ...endpoints, attribution: { by: route.by, reason: route.reason, at: route.at } } };
+    const expected = { kind: 'fallback', summary: '配额受限，已从 OpenAI 回退至 DeepSeek' };
+    expect(buildQuotaSwitchNotice({ lastRouteChange: route, messages: [marker], t: mockT })).toMatchObject(expected);
+    expect(buildQuotaSwitchNotice({ messages: [saved, marker], t: mockT })).toMatchObject(expected);
+    expect(buildQuotaSwitchNotice({ lastRouteChange: route, messages: [{ ...marker, clientId: 'manual', systemCardData: { ...endpoints, modelOnly: true } }], t: mockT }))
+      .toMatchObject({ kind: 'manual' });
+  });
+
   it('names a runtime-only device switch with exact device evidence', () => {
     const from = { agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-4-6', agentDeviceId: null };
     const to = { ...from, agentDeviceId: 'destination' };

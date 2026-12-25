@@ -2,20 +2,21 @@ import {
   AcpAgent,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
+  acpProviderIdForHarness,
   isTerminalTurnEvent,
   type AcpAgentDeps,
   type AgentDeps,
   type AgentSessionHandle,
   type AuthAdapter,
-  type Capabilities,
   type Logger,
   type StartSessionOptions,
 } from '@cindy/maker-core';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import {
   observePluginEngineContextWindow,
   observePluginEngineModelDetails,
-  rememberPluginHarnessModels,
+  observePluginHarnessCapabilities,
   rememberPluginHarnessResumeSupport,
 } from './pluginEngineModelCache.js';
 import { createPluginEngineContextWatermarkStore } from './pluginEngineBriefingState.js';
@@ -46,10 +47,6 @@ const pluginEngineAuthAdapter: AuthAdapter = {
   getAuthEnv: async () => ({}),
 };
 
-function rememberCapabilities(key: string, capabilities: Capabilities): void {
-  rememberPluginHarnessModels(key, capabilities.availableModels);
-}
-
 export interface BuildAcpAgentCoreOpts {
   logger: Logger;
   appVersion: string;
@@ -65,7 +62,7 @@ export interface BuildAcpAgentCoreOpts {
   spawnHarness(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
   openHostModelProxy?(
     key: string,
-    route: { providerId: string; model?: string },
+    route: NonNullable<import('@cindy/maker-core').AcpEndpointConnectOptions['hostModelRoute']>,
     sessionId?: string,
   ): Promise<PluginHarnessModelProxyHandle>;
   resolveHarnessDisplayName?(key: string): string | null;
@@ -147,7 +144,8 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
     clientInfo: { name: 'cindy', title: 'Cindy', version: opts.appVersion },
     endpoints: {
-      imagePromptByteLimit: key => key === '_root__cindy-antigravity-acp:agy' ? 16 * 1024 * 1024 : undefined,
+      imagePromptByteLimit: key => isAntigravityProviderId(acpProviderIdForHarness(key))
+        ? 16 * 1024 * 1024 : undefined,
       connect: async (key, options) => {
         let modelProxy: PluginHarnessModelProxyHandle | undefined;
         if (options?.hostModelRoute) {
@@ -178,6 +176,8 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
             ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
             ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
             ...(options?.accountDir ? { accountDir: options.accountDir } : {}),
+            ...(!options?.remoteWorkspace && !options?.guestWorkspace && !options?.hostToolsOnly && options?.workingDir
+              ? { workingDir: options.workingDir } : {}),
             ...(modelProxy ? {
               hostModelProxy: {
                 url: modelProxy.url,
@@ -235,6 +235,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
         });
         return {
           ...transport,
+          ...(activeProxy.byokModelEffort ? { byokModelEffort: activeProxy.byokModelEffort } : {}),
           async close() {
             detachRevoked?.();
             try {
@@ -248,7 +249,6 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
     },
     ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
     contextWatermarkStore: opts.contextWatermarkStore ?? createPluginEngineContextWatermarkStore(),
-    onSessionCapabilities: rememberCapabilities,
     observeResumeSupport: rememberPluginHarnessResumeSupport,
     observeModelDetails: observePluginEngineModelDetails,
     observeContextWindow: observePluginEngineContextWindow,
@@ -276,6 +276,9 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
         return async (options: StartSessionOptions) => {
           const ref = parsePluginEngineProviderId(options.providerId);
           if (!ref) return target.startSession(options);
+          const observeModels = !ref.hostProviderId && !options[NATIVE_SUBSCRIPTION_ACCOUNT]
+            ? observePluginHarnessCapabilities(ref.engineKey)
+            : undefined;
           let handle: AgentSessionHandle | null = null;
           let opening = true;
           let preparingSends = 0;
@@ -296,6 +299,10 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
             notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
           }
           const sessionHandle = handle;
+          if (observeModels) {
+            if (handle.negotiatedCapabilities) observeModels(handle.negotiatedCapabilities);
+            handle.onCapabilitiesChange?.(observeModels);
+          }
           return new Proxy(handle, {
             get(session, sessionProperty) {
               if (sessionProperty === 'send') {

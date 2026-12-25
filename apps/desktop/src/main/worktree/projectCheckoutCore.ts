@@ -1,15 +1,31 @@
+import { ReservationConflictError, WORKTREE_RESERVATION_CONFLICT_MESSAGE } from '@cindy/maker-shared/worktree-paths';
 import { writeProjectDocument } from './projectDocumentCore.js';
 import path from 'node:path';
 import type { CreateSessionOptions } from '@cindy/maker-core';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { invokeProjectQuery } from '../hook-control/projectQueryToolsCore.js';
+import { isSharedGuestTurnActive } from '../maker-host/sharedGuestTurnRegistry.js';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
 import { readProjectSnapshot } from './projectSnapshotCore.js';
 import { getForRead, captureOwnerStamp } from './worktreeStore.js';
 import { checkReservation } from './checkoutReservationCore.js';
 import { createWorktree, restoreReservation } from './WorktreeManager.js';
+import { sanitizeWorktreeErrorSummary } from './errorClassifier.js';
+import type { WorktreeError } from './types.js';
 
-export async function prepareProjectCheckout(id: string, opts: CreateSessionOptions, assertWritable: () => void): Promise<void> {
+const INCOMPLETE_CHECKOUT_NOTICE = '隔离工作区未完整检出，请勿在该目录继续修改代码。';
+
+function formatIncompleteCheckoutError(error: WorktreeError): string {
+  const message = sanitizeWorktreeErrorSummary(error.message ?? '') || '操作失败';
+  const detail = error.rawStderr ? sanitizeWorktreeErrorSummary(error.rawStderr) : '';
+  const hint = error.hint ? sanitizeWorktreeErrorSummary(error.hint) : '';
+  const headline = detail && detail !== message ? `${message}（${detail}）` : message;
+  return `${INCOMPLETE_CHECKOUT_NOTICE}${hint && hint !== detail ? `${headline}；${hint}` : headline}`;
+}
+
+export async function prepareProjectCheckout(
+  id: string, opts: CreateSessionOptions, assertWritable: () => void, onCheckout?: (sessionId: string) => void,
+): Promise<void> {
   if (!opts.workingDir || opts.remoteHostId || !getManagedWorktreeBasePath(path.resolve(opts.workingDir))) return;
   const meta = getForRead(id);
   if (!meta?.pendingCommit) return;
@@ -36,13 +52,19 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
         awaitFullCheckout: true, deferDbSync: true, activateReservation: meta, assertWriteAllowed: guard, signal,
       });
       guard();
+      if (!result.ok && result.error.message === WORKTREE_RESERVATION_CONFLICT_MESSAGE) {
+        throw new ReservationConflictError();
+      }
       if (!result.ok || result.meta.path !== meta.path || result.meta.pendingCommit) {
-        throw new Error(result.ok ? 'Unexpected checkout location' : result.error.message);
+        throw new Error(result.ok ? 'Unexpected checkout location' : formatIncompleteCheckoutError(result.error));
       }
     } catch (error) {
-      await restoreReservation(meta, guard).catch(() => undefined);
+      await restoreReservation(meta, guard).catch(() => {
+        if (error instanceof ReservationConflictError) throw new Error('The project snapshot reservation changed');
+      });
       throw error;
     }
+    onCheckout?.(id);
     signal.throwIfAborted();
   };
   if (opts.agentDeviceId || opts.deviceHosted || opts.botRuntimeProfile || opts.reviewMode || opts.readOnlyTools ||
@@ -55,6 +77,10 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
     requested: false, invoke: invokeProjectQuery,
     snapshot: {
       commit, activate,
+      isOwnerTurn() {
+        guard();
+        return !isSharedGuestTurnActive(id);
+      },
       async document(args, current) {
         guard();
         await checkReservation(meta);

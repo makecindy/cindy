@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Partilhar / Guardar tudo",
+    "showAll": "Ver todos os ficheiros",
     "titleFallback": "Ficheiros remotos",
     "workdirSuffix": " · Diretório de trabalho",
     "footerOnline": "Ligado · Sincronização em tempo real",
@@ -53,9 +55,13 @@
       "today": "Hoje às {{time}}",
       "yesterday": "Ontem às {{time}}",
       "empty": "A pasta está vazia",
-      "summaryMixed": "{{dirs}} pastas, {{files}} ficheiros",
-      "summaryDirs": "{{count}} pastas",
-      "summaryFiles": "{{count}} ficheiros",
+      "summaryMixed": "{{dirs}}, {{files}}",
+      "summaryDirs_one": "{{count}} pasta",
+      "summaryDirs_many": "{{count}} pastas",
+      "summaryDirs_other": "{{count}} pastas",
+      "summaryFiles_one": "{{count}} ficheiro",
+      "summaryFiles_many": "{{count}} ficheiros",
+      "summaryFiles_other": "{{count}} ficheiros",
       "workdir": "Diretório de trabalho"
     },
     "preview": {
@@ -99,6 +105,9 @@
     "downloadFailed": "Não foi possível descarregar",
     "fetchingVideo": "A obter o vídeo do seu computador…",
     "fetchingAudio": "A obter o áudio do seu computador…",
+    "pauseVideo": "Pausar vídeo",
+    "fullscreenVideo": "Ecrã inteiro",
+    "videoControls": "Mostrar ou ocultar controlos de reprodução",
     "videoBuffering": "A carregar…",
     "videoBufferingPercent": "A carregar {{percent}}%",
     "fetchAvFailed": "Falha ao obter: {{detail}}",
@@ -114,6 +123,7 @@
     "readFailed": "Falha na leitura",
     "truncated2mb": "O ficheiro excede 2 MB; são apresentados apenas os primeiros 2 MB",
     "truncatedLines": "São apresentadas apenas as primeiras {{lines}} linhas",
+    "truncatedLongLines": "As linhas longas são apresentadas apenas até {{limit}} carateres",
     "htmlUpdateMobile": "Atualize o Cindy neste telemóvel para pré-visualizar páginas Web. Pode continuar a ver o código-fonte.",
     "htmlUpdateDesktop": "Atualize o Cindy no computador ligado para pré-visualizar esta página Web.",
     "htmlSnapshotTooLarge": "Esta pasta é demasiado grande para pré-visualizar. Mova a página Web e os respetivos recursos para uma pasta mais pequena.",

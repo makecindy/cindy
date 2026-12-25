@@ -4,6 +4,7 @@ import {
   effectiveSourceIdForModel,
   getModel,
   modelSupportsFastMode,
+  providerForSelectionPass,
   providerOffersModel,
   providersForAgent,
   type ProviderView,
@@ -239,7 +240,7 @@ export function recommendedAgentForModel(
   return pickRecommendedAgent(provider, modelId, candidates);
 }
 
-export interface UnifiedAgentCapability extends Pick<CatalogModel, 'displayPricing' | 'currency' | 'costDiscount' | 'thinkingToggle' | 'contextWindowOverride'> {
+export interface UnifiedAgentCapability extends Pick<CatalogModel, 'displayPricing' | 'currency' | 'costDiscount' | 'thinkingToggle' | 'contextWindowOverride' | 'effortsUnknown'> {
   agent: AgentKind;
   wireModelId: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -297,6 +298,7 @@ function capabilityOf(
     nativeApi: comparison.reference,
     outboundApi: protocol?.outbound ?? null,
     efforts: orderEffortsForDisplay(model.efforts),
+    ...(model.effortsUnknown !== undefined ? { effortsUnknown: model.effortsUnknown } : {}),
     ...resolveDefaultEffort(model),
     supportsFastMode: modelSupportsFastMode(provider, model.id, agent),
     supportsUltrafastMode: agent === 'codex' && model.supportsUltrafastMode === true,
@@ -331,6 +333,7 @@ export interface UnifiedModelEntry {
   icon?: string;
   availability?: CatalogModel['availability'];
   upstreamAccess?: CatalogModel['upstreamAccess'];
+  upstreamGuide?: CatalogModel['upstreamGuide'];
   candidates: AgentKind[];
   recommended: AgentKind;
   nativeAgent: AgentKind | null;
@@ -470,11 +473,12 @@ export function unifiedModelEntries(opts: UnifiedModelEntriesOptions): UnifiedMo
     }
   }
 
+  const indexedProviders = providers.map(providerForSelectionPass);
   const out: UnifiedModelEntry[] = [];
   for (const key of order) {
     const draft = drafts.get(key);
     if (!draft) continue;
-    const provider = providers.find((entry) => entry.id === draft.providerId);
+    const provider = indexedProviders.find((entry) => entry.id === draft.providerId);
     if (!provider) continue;
     const candidates: AgentKind[] = [];
     const capabilities: Partial<Record<AgentKind, UnifiedAgentCapability>> = {};
@@ -487,7 +491,7 @@ export function unifiedModelEntries(opts: UnifiedModelEntriesOptions): UnifiedMo
         includePaymentRequired &&
         findCatalogModel(provider, wireId, agent)?.availability === 'requires_payment';
       if (!keptAgent && !paymentRequired) {
-        const sourceId = resolveSourceId(providers, draft.providerId, wireId, agent, scope);
+        const sourceId = resolveSourceId(indexedProviders, draft.providerId, wireId, agent, scope);
         if (sourceId !== draft.providerId) continue;
       }
       const capability = capabilityOf(provider, wireId, agent);
@@ -514,6 +518,7 @@ export function unifiedModelEntries(opts: UnifiedModelEntriesOptions): UnifiedMo
       ...(display?.icon !== undefined ? { icon: display.icon } : {}),
       ...(display?.availability !== undefined ? { availability: display.availability } : {}),
       ...(display?.upstreamAccess !== undefined ? { upstreamAccess: display.upstreamAccess } : {}),
+      ...(display?.upstreamGuide !== undefined ? { upstreamGuide: display.upstreamGuide } : {}),
       candidates,
       recommended,
       nativeAgent: nativeAgentForProviderModel(provider, draft.keyModelId),

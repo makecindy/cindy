@@ -28,6 +28,7 @@ import { getAgentIslandService } from '../agent-island/service.js';
 import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import {
   applyPiImModelSelectionUnderLock,
+  applyScheduledModelSelectionUnderLock,
   acquirePendingAgentSwitchForDirectSend,
   readSessionPermanentModelGroupSelection,
   recoverScheduledBoundModelGroup,
@@ -36,6 +37,7 @@ import {
   recordDispatchedModel,
   broadcastSessionCreated,
   bootstrapScheduledSession,
+  dispatchInterAgentMessage,
   cancelSchedulerAutoResume,
   checkHostOutboundConnectivity,
   enqueueSchedulerPrompt,
@@ -57,7 +59,7 @@ import { withoutScheduleReplyOrigin } from './replyOrigin';
 import { scheduledReplyRequest, shouldSendScheduleOwnerNotification } from './replyOrigin.desktop';
 import { runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { runOutsideTaskActionContext } from '../maker-ipc/taskActionAuthorization.js';
-import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViewsForAdmission, pluginEngineSettingsOf } from '../maker-ipc/pluginEnginesIpc.js';
 import { admitPluginEngineSwitchTarget } from '../maker-ipc/pluginEngineSessionAdmission.js';
 import { readModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { MakerScheduleRunner } from './runner.desktop';
@@ -69,7 +71,7 @@ import { ScriptScheduleRunner } from './script-runner.desktop';
 import { SchedulerScriptCapabilityBroker } from './script-capability-broker.desktop';
 import { DesktopNotifier } from './notifier.desktop';
 import { sendFeishuSessionNotification } from '../im/feishu/notificationOrigin';
-import { wecomGroupNotificationService } from '../wecomGroupNotification';
+import { wecomNotificationPublisher } from '../wecomGroupNotification';
 import { withTeammateHomeGuard } from './teammateHomeGuard.js';
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState } from './ownTeammateProject.js';
 import { readEffectiveBotModelChain } from '../maker-host/bot-model-chain-settings-store.js';
@@ -87,7 +89,9 @@ import { companionHomes } from '../companion-cloud/homes.js';
 import { getScheduleWebhookHost, startScheduleWebhooks, stopScheduleWebhooks } from './webhook/runtime.js';
 
 import { createSchedulerHost, type SchedulerHostStartDeps } from './index.js';
-import { createSleepSchedulerGate } from '../sleepAware.js';
+import { createSleepSchedulerGate, didSystemSuspendSince } from '../sleepAware.js';
+import { forwardOrcaFollowUpEvent } from './orcaFollowUpEvent.desktop.js';
+import type { OnPreRunHookReport } from './pre-run-hook-report.js';
 
 export interface StartSchedulerDeps extends SchedulerHostStartDeps {
   getMainWindow: () => BrowserWindow | null;
@@ -115,6 +119,25 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   modelGroupExists: groupId => hasModelGroup(groupId),
   createStorage: getDb => new DrizzleScheduleStorage(getDb),
   createRunners(deps, storage) {
+    const onPreRunHookReport: OnPreRunHookReport = async (schedule, ctx, report) => {
+      const targetSessionId = schedule.targetSessionId;
+      if (!targetSessionId) return;
+      const readBoundSession = async () => {
+        const current = await storage.get(schedule.id);
+        return current?.targetSessionId === targetSessionId &&
+          current?.preRunHook?.command === schedule.preRunHook?.command
+          ? targetSessionId : undefined;
+      };
+      const fireIsCurrent = () => {
+        try {
+          ctx.assertFireContext?.();
+          return !ctx.signal.aborted && ctx.canDispatch?.() !== false;
+        } catch {
+          return false;
+        }
+      };
+      await forwardOrcaFollowUpEvent(schedule.id, report, readBoundSession, fireIsCurrent, dispatchInterAgentMessage);
+    };
     const notifier = new DesktopNotifier({
       shouldSendFeishuOwnerNotification: shouldSendScheduleOwnerNotification,
       hasUnrecoveredMatchingFailure: (run) => storage.hasUnrecoveredMatchingFailure(run),
@@ -127,7 +150,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       shouldNotifyDesktop: getDesktopNotificationsEnabled,
       isRunAlertShownElsewhere: (run) =>
         getAgentIslandService()?.ownsTaskAlert(run.status === 'failed' ? 'error' : 'done') === true,
-      wecomGroupPublisher: wecomGroupNotificationService,
+      wecomGroupPublisher: { publishMarkdown: text => wecomNotificationPublisher.publishMarkdown(text) },
     });
     const promptRunner = new MakerScheduleRunner({
       replyRequest: scheduledReplyRequest,
@@ -146,6 +169,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
       isPrWebhookHealthy: isSchedulePrWebhookHealthy,
+      onPreRunHookReport,
       beforeDispatchUserTurn: deps.beforeDispatchUserTurn,
       readAutoReviewHistory: async (sessionId) => {
         await drainPersistQueue();
@@ -163,6 +187,8 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         acquirePendingAgentSwitchForDirectSend(
           sessionId, signal, selection, scheduledModelOverride, { scheduled: true, assertModelCurrent },
         ),
+      applyQueuedModelSelection: (sessionId, selection, signal, assertModelCurrent) =>
+        applyScheduledModelSelectionUnderLock(sessionId, selection, signal, assertModelCurrent),
       prepareModelPreferences: prepareScheduledModelPreferencesUnderLock,
       onModelDispatched: recordDispatchedModel,
       applyPiModelSelectionUnderLock: applyPiImModelSelectionUnderLock,
@@ -188,12 +214,13 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       resolveRouteCopyCapabilities,
       resolveDefaultModelRoute: resolveDefaultScheduleRoute,
       admitPluginEngine: async (route) => {
-        const target = { providerId: route.providerId, model: route.model, effort: route.effort };
+        const target = { providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: route.permissionMode };
         const deviceId = route.agentDeviceId?.trim() || null;
         if (deviceId) {
-          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId));
+          return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
-        return admitPluginEngineSwitchTarget(target, listPluginEngineViews(), readModelDisableOverrides());
+        return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
+          route.boundSession ? pluginEngineSettingsOf : undefined);
       },
       schedulerQueue: {
         getLastUserActionAt: getSessionLastUserActionAt,
@@ -222,6 +249,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       diagnosePreRunHookFailure: deps.diagnosePreRunHookFailure,
       resolvePluginSkillProjection: deps.resolvePluginSkillProjection,
       isPrWebhookHealthy: isSchedulePrWebhookHealthy,
+      onPreRunHookReport,
     });
     return { notifier, promptRunner, scriptRunner };
   },
@@ -244,6 +272,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
     probeConnectivity: () => checkHostOutboundConnectivity(),
     log: (message, fields) => sleepAwareLog.info(message, fields),
   }),
+  didSystemSuspendSince: (sinceMs) => didSystemSuspendSince(sinceMs),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
@@ -261,6 +290,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
 export const startScheduler = desktop.startScheduler;
 export const resumeInterruptedScheduleRun = desktop.resumeInterruptedScheduleRun;
 export const getSchedulerIfInitialized = desktop.getSchedulerIfInitialized;
+export const canPrecheckBusyPrWatch = desktop.canPrecheckBusyPrWatch;
 export const getScheduler = desktop.getScheduler;
 export const getScheduleStorage = desktop.getScheduleStorage;
 export const getScheduleStorageIfInitialized = desktop.getScheduleStorageIfInitialized;

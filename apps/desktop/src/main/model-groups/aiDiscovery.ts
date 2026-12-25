@@ -1,5 +1,11 @@
 import { compactModelDisplayName, isModelSelectableForNewRoute, type AgentKind, type ProviderView } from '@cindy/model-providers';
-import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineView } from '../../shared/pluginEngines.js';
+import {
+  PLUGIN_ENGINE_DEFAULT_MODEL,
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginProviderModel,
+  type PluginEngineView,
+} from '../../shared/pluginEngines.js';
 import { isPluginEngineModelRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 
 import {
@@ -75,9 +81,24 @@ export function resolveModelLabel(
     }
   }
   if (candidate.agentKind === 'acp') {
+    const hostProviderId = !candidate.agentDeviceId ? pluginEngineHostProviderIdFromProviderId(candidate.providerId) : null;
+    const key = pluginEngineKeyFromProviderId(candidate.providerId);
     const engine = !candidate.agentDeviceId
-      ? options?.pluginEngines?.find((item) => item.providerId === candidate.providerId)
+      ? options?.pluginEngines?.find((item) => item.providerId === candidate.providerId || (key !== null && item.key === key))
       : undefined;
+    if (hostProviderId && options?.providers?.length) {
+      const provider = options.providers.find((item) => item.id === hostProviderId);
+      const resolved = engine && provider ? resolveHostRoutedPluginProviderModel(engine, provider, candidate.model) : null;
+      if (resolved?.model?.name) {
+        return compactModelDisplayName(resolved.model.name) ?? resolved.model.name;
+      }
+      if (provider) {
+        for (const agent of ['codex', 'pi', 'claude-code'] as const) {
+          const matched = provider.models?.[agent]?.find((item) => item.id === candidate.model);
+          if (matched?.name) return compactModelDisplayName(matched.name) ?? matched.name;
+        }
+      }
+    }
     if (candidate.model && candidate.model !== PLUGIN_ENGINE_DEFAULT_MODEL) {
       const matched = engine?.models.find((m) => m.id === candidate.model);
       const raw = matched?.displayName ?? candidate.model;
@@ -107,9 +128,10 @@ export function isLocalCandidateUsable(
   if (candidate.agentDeviceId) return undefined;
   if (candidate.agentKind === 'acp') {
     if (!options?.pluginEngines) return undefined;
+    if (pluginEngineHostProviderIdFromProviderId(candidate.providerId) && !options?.providers) return undefined;
     return isPluginEngineModelRouteAvailable({
       agentKind: 'acp', providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false,
-    }, options.pluginEngines);
+    }, options.pluginEngines, options.providers);
   }
   if (!options?.providers) return undefined;
   const provider = options.providers.find((item) => item.id === candidate.providerId);
@@ -190,7 +212,7 @@ export function buildAiModelGroupDiscovery(
       continue;
     }
     const sources = route.candidates.filter((candidate) => !candidate.off).length;
-    if (sources <= 0) continue;
+    if (sources <= 0 || route.candidates.every(candidate => candidate.off || isLocalCandidateUsable(candidate, options) === false)) continue;
     mergedProviderRoutes.push({
       id: route.id,
       name: route.name,

@@ -69,6 +69,7 @@ import {
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
 import { startVoiceInputCaptureSession } from './captureSession';
+import { captureEventDiagnostic } from './captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from './pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from './failedAudioReplay';
 import {
@@ -99,7 +100,9 @@ const workletUrl = getVoiceInputWorkletUrl();
 const STOP_WAIT_TIMEOUT_MS = 90_000;
 const START_READY_STOP_TIMEOUT_MS = 10_000;
 const OVERLAY_ERROR_CLOSE_MS = 8_000;
+const OVERLAY_COPIED_CLOSE_MS = 4_500;
 const OVERLAY_RETRY_ERROR_CLOSE_MS = 60_000;
+const LONG_SILENT_RECORDING_THRESHOLD_MS = 3_000;
 
 type StartVoiceInputResult = { ok: true; runId: string } | { ok: false; error: string; authErrorReason?: string };
 type StartReadyState = {
@@ -110,7 +113,16 @@ type StartReadyState = {
 type GlobalOverlayCommand = { type: 'start' | 'submit' | 'cancel' };
 type CloseOverlayOptions = { preservePasteTarget?: boolean };
 type CodexRecoveryPromptAttempt = { attemptId: number; reason: string };
-type PasteErrorCode = 'empty' | 'unavailable' | 'unconfirmed' | 'permission' | 'appNotAllowed' | 'failed' | 'retained';
+type PasteErrorCode =
+  | 'empty'
+  | 'unavailable'
+  | 'unconfirmed'
+  | 'permission'
+  | 'appNotAllowed'
+  | 'copiedToClipboard'
+  | 'clipboardUnconfirmed'
+  | 'failed'
+  | 'retained';
 type PermissionPromptKind = 'microphone' | 'accessibility';
 
 export function isCurrentCodexRecoveryPromptAttempt(
@@ -148,6 +160,8 @@ function normalizePasteErrorCode(errorCode: string | undefined): PasteErrorCode 
     errorCode === 'unconfirmed' ||
     errorCode === 'permission' ||
     errorCode === 'appNotAllowed' ||
+    errorCode === 'copiedToClipboard' ||
+    errorCode === 'clipboardUnconfirmed' ||
     errorCode === 'failed'
   ) {
     return errorCode;
@@ -165,6 +179,10 @@ function getPasteErrorHintKey(errorCode: PasteErrorCode | null): string {
       return 'voiceInputOverlay.pasteErrors.unconfirmed';
     case 'permission':
       return 'voiceInputOverlay.pasteErrors.permission';
+    case 'copiedToClipboard':
+      return 'voiceInputOverlay.pasteErrors.copiedToClipboard';
+    case 'clipboardUnconfirmed':
+      return 'voiceInputOverlay.pasteErrors.clipboardUnconfirmed';
     case 'retained':
       return 'voiceInputOverlay.status.transcriptKept';
     case 'failed':
@@ -270,6 +288,7 @@ export function VoiceInputOverlay() {
   const pendingPasteTextRef = useRef('');
   const historyWriteRef = useRef<Promise<VoiceInputHistoryWriteReceipt | null> | null>(null);
   const sentAudioMsRef = useRef(0);
+  const silentAudioMsRef = useRef(0);
   const hasRecordingContentRef = useRef(false);
   const hasCaptureSoundRef = useRef<(() => boolean) | null>(null);
   const terminalOutcomeRef = useRef<VoiceInputUsageOutcome>('success');
@@ -553,6 +572,9 @@ export function VoiceInputOverlay() {
 
   const appendAudioChunk = useCallback((chunk: PcmChunk) => {
     sentAudioMsRef.current += chunk.trace.durationMs;
+    if (!hasRecordingContentRef.current && !chunk.trace.startCueEchoWindow) {
+      silentAudioMsRef.current += chunk.trace.durationMs;
+    }
     window.electronAPI.voiceInput.appendAudio(chunk);
   }, []);
 
@@ -701,7 +723,7 @@ export function VoiceInputOverlay() {
     }
   }, [settingsRecoveryTab, t]);
 
-  const cancelAndClose = useCallback(async () => {
+  const cancelAndClose = useCallback(async (options?: { notice?: string }) => {
     if (cancelRequestedRef.current) return;
     invalidateCodexRecoveryPrompt();
     cancelRequestedRef.current = true;
@@ -734,6 +756,14 @@ export function VoiceInputOverlay() {
       .catch(() => log.warn('global voice input device shutdown failed'))
       .then(() => restoreSystemAudioForRecording(recordingId));
     commitUsageStats();
+    if (options?.notice) {
+      setError(options.notice);
+      setVoiceState('error');
+      closingRef.current = false;
+      cancelRequestedRef.current = false;
+      scheduleErrorClose();
+      return;
+    }
     setVoiceState('done');
     await closeOverlayAndReset();
   }, [
@@ -741,6 +771,7 @@ export function VoiceInputOverlay() {
     commitUsageStats,
     resolveDoneWaiters,
     restoreSystemAudioForRecording,
+    scheduleErrorClose,
     stopEngine,
     invalidateCodexRecoveryPrompt,
     invalidateStartAttempt,
@@ -883,6 +914,7 @@ export function VoiceInputOverlay() {
     pendingPasteTextRef.current = '';
     historyWriteRef.current = null;
     sentAudioMsRef.current = 0;
+    silentAudioMsRef.current = 0;
     hasRecordingContentRef.current = false;
     hasCaptureSoundRef.current = null;
     terminalOutcomeRef.current = 'success';
@@ -920,7 +952,12 @@ export function VoiceInputOverlay() {
         if (isActiveStartAttempt(attemptId)) void failRecording(message);
       },
       onStateChange: (event, details) => {
-        log.debug('global microphone engine', event, details);
+        const diagnostic = captureEventDiagnostic(event, details);
+        if (diagnostic) {
+          log.warn('global microphone capture failed', diagnostic);
+        } else {
+          log.debug('global microphone engine', event, details);
+        }
       },
       getFallbackMessage: formatMicrophoneFallbackMessage,
       onFallback: setMicrophoneNotice,
@@ -1241,17 +1278,30 @@ export function VoiceInputOverlay() {
   ) => {
     if (pasteAttemptIdRef.current !== pasteAttemptId) return;
     resetOverlayInteraction();
-    log.warn('global paste failed:', message);
+    const normalizedCode = normalizePasteErrorCode(errorCode);
+    if (normalizedCode === 'copiedToClipboard') {
+      log.debug('global voice input copied to clipboard fallback:', message);
+    } else {
+      log.warn('global paste failed:', message);
+    }
     setError(null);
     setHasPasteError(true);
-    setPasteErrorCode(normalizePasteErrorCode(errorCode));
+    setPasteErrorCode(normalizedCode);
     setVoiceState('done');
     closingRef.current = false;
     const showResult = await window.electronAPI.voiceInput.showGlobalOverlay();
+    if (pasteAttemptIdRef.current !== pasteAttemptId) return;
     if (!showResult.ok) {
       log.warn('show global paste failure overlay failed:', showResult.error);
     }
-  }, [resetOverlayInteraction, setVoiceState]);
+    if (normalizedCode === 'copiedToClipboard') {
+      clearErrorCloseTimer();
+      errorCloseTimerRef.current = window.setTimeout(() => {
+        errorCloseTimerRef.current = null;
+        void closeOverlay();
+      }, OVERLAY_COPIED_CLOSE_MS);
+    }
+  }, [clearErrorCloseTimer, closeOverlay, resetOverlayInteraction, setVoiceState]);
 
   const pastePendingTextInBackground = useCallback((
     text: string,
@@ -1310,8 +1360,21 @@ export function VoiceInputOverlay() {
     if (!isCurrentStop()) return;
     void restoreSystemAudioAndMaybePlayEndCue(settings.playInteractionSound);
     if (!hasRecordingContentRef.current && !draftTextRef.current.trim() && !finalTextRef.current.trim()) {
-      log.info('global silent recording ended without ASR finalization');
-      await cancelAndClose();
+      const silentAudioMs = silentAudioMsRef.current;
+      const shouldPromptLongSilence = silentAudioMs >= LONG_SILENT_RECORDING_THRESHOLD_MS;
+      const diagnostic = {
+        stage: 'stop',
+        reason: shouldPromptLongSilence ? 'long_silent_recording' : 'silent_recording',
+        silentAudioMs,
+        promptShown: shouldPromptLongSilence,
+      };
+      if (shouldPromptLongSilence) {
+        log.warn('global voice input stopped after long silence without recognition', diagnostic);
+        await cancelAndClose({ notice: t('voiceInputOverlay.noSoundDetectedCheckMicrophone') });
+      } else {
+        log.info('global silent recording ended without ASR finalization', diagnostic);
+        await cancelAndClose();
+      }
       return;
     }
     setVoiceState('submitting');
@@ -1408,7 +1471,12 @@ export function VoiceInputOverlay() {
     pasteAttemptIdRef.current = pasteAttemptId;
 
     stateRef.current = 'done';
-    const hiddenPromise = closeOverlay({ preservePasteTarget: true });
+    const deferOverlayCloseToMain =
+      window.electronAPI.platform === 'linux' &&
+      !window.electronAPI.voiceInput?.supportsGlobalShortcut;
+    const hiddenPromise = deferOverlayCloseToMain
+      ? Promise.resolve()
+      : closeOverlay({ preservePasteTarget: true });
     pastePendingTextInBackground(text, pasteAttemptId, hiddenPromise, rawTranscriptTextRef.current || undefined);
     window.setTimeout(commitUsageStats, 0);
   }, [
@@ -1424,6 +1492,7 @@ export function VoiceInputOverlay() {
     restoreSystemAudioAndMaybePlayEndCue,
     scheduleErrorClose,
     setVoiceState,
+    t,
     waitForStartReadyWhileStopping,
     waitForDone,
   ]);
@@ -1669,6 +1738,7 @@ export function VoiceInputOverlay() {
     pendingPasteTextRef.current = '';
     historyWriteRef.current = null;
     sentAudioMsRef.current = retained.durationMs;
+    silentAudioMsRef.current = 0;
     hasRecordingContentRef.current = true;
     terminalOutcomeRef.current = 'success';
     runIdRef.current = null;
@@ -1750,7 +1820,12 @@ export function VoiceInputOverlay() {
     const pasteAttemptId = pasteAttemptIdRef.current + 1;
     pasteAttemptIdRef.current = pasteAttemptId;
     stateRef.current = 'done';
-    const hiddenPromise = closeOverlay({ preservePasteTarget: true });
+    const deferOverlayCloseToMain =
+      window.electronAPI.platform === 'linux' &&
+      !window.electronAPI.voiceInput?.supportsGlobalShortcut;
+    const hiddenPromise = deferOverlayCloseToMain
+      ? Promise.resolve()
+      : closeOverlay({ preservePasteTarget: true });
     pastePendingTextInBackground(text, pasteAttemptId, hiddenPromise, rawTranscriptTextRef.current || undefined);
     window.setTimeout(commitUsageStats, 0);
   }, [
@@ -1822,6 +1897,8 @@ export function VoiceInputOverlay() {
   const closeTooltip = t('voiceInputOverlay.closeWithShortcut', { shortcut: 'Esc' });
   const statusLabel = useMemo(() => {
     if (hasPermissionPrompt) return t('voiceInputOverlay.status.permissionRequired');
+    if (pasteErrorCode === 'copiedToClipboard') return t('voiceInputOverlay.status.copiedToClipboard');
+    if (pasteErrorCode === 'clipboardUnconfirmed') return t('voiceInputOverlay.status.clipboardUnconfirmed');
     if (pasteErrorCode === 'retained') return t('voiceInputOverlay.status.transcriptKept');
     if (hasPasteError) return t('voiceInputOverlay.status.inputFailed');
     if (hasBlockingError) return t('voiceInputOverlay.status.error');
@@ -1859,6 +1936,8 @@ export function VoiceInputOverlay() {
         <div className="mb-2 flex items-center gap-2 text-[var(--cmd-palette-item-meta)]">
           {hasBlockingError ? (
             <VoiceInputStatusErrorIcon />
+          ) : pasteErrorCode === 'copiedToClipboard' ? (
+            <Check className="h-4 w-4 text-[var(--cmd-palette-item-text)]" aria-hidden="true" />
           ) : showProcessing ? (
             <Spinner size={16} className="text-[var(--cmd-palette-item-text)]" />
           ) : (

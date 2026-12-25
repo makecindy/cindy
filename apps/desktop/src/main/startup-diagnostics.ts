@@ -26,6 +26,8 @@ const BENIGN_FSYNC_ERROR_CODES = new Set([
   'EPERM',
 ]);
 const TRANSIENT_READ_ERROR_CODES = new Set(['EBUSY', 'EACCES', 'EPERM', 'EAGAIN']);
+const WINDOWS_TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [20, 50, 100];
 
 let _sleepScratch: Int32Array | null = null;
 function defaultSleepSync(ms: number): void {
@@ -215,6 +217,7 @@ export class RunMarkerStore {
   private writeFailureLogged = false;
   private persistSeq = 0;
   private asyncPersistInFlight = false;
+  private asyncPersistRequested = false;
 
   constructor(deps: RunMarkerStoreDeps) {
     this.dir = deps.dir;
@@ -231,6 +234,24 @@ export class RunMarkerStore {
 
   private get markerPath(): string {
     return path.join(this.dir, `run-${this.pid}.json`);
+  }
+
+  private renameMarkerIntoPlace(tmp: string): void {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(tmp, this.markerPath);
+        return;
+      } catch (err) {
+        if (
+          this.platform !== 'win32' ||
+          attempt >= WINDOWS_RENAME_RETRY_DELAYS_MS.length ||
+          !WINDOWS_TRANSIENT_RENAME_ERROR_CODES.has(extractErrnoCode(err))
+        ) {
+          throw err;
+        }
+        this.sleepSync(WINDOWS_RENAME_RETRY_DELAYS_MS[attempt]!);
+      }
+    }
   }
 
   private persist(): void {
@@ -253,7 +274,7 @@ export class RunMarkerStore {
       const handle = fd;
       fd = null;
       fs.closeSync(handle);
-      fs.renameSync(tmp, this.markerPath);
+      this.renameMarkerIntoPlace(tmp);
       tmpCreated = false;
       this.writeFailureLogged = false;
       syncDirBestEffort(this.dir, this.platform);
@@ -279,7 +300,11 @@ export class RunMarkerStore {
   }
 
   private async persistAsync(): Promise<void> {
-    if (!this.current || this.asyncPersistInFlight) return;
+    if (!this.current || this.current.state !== 'running') return;
+    if (this.asyncPersistInFlight) {
+      this.asyncPersistRequested = true;
+      return;
+    }
     const seq = this.persistSeq;
     const payload = JSON.stringify(this.current);
     const tmp = `${this.markerPath}.${this.pid}.async.tmp`;
@@ -304,7 +329,7 @@ export class RunMarkerStore {
         tmpCreated = false;
         return;
       }
-      fs.renameSync(tmp, this.markerPath);
+      this.renameMarkerIntoPlace(tmp);
       tmpCreated = false;
       this.writeFailureLogged = false;
       await syncDirBestEffortAsync(this.dir, this.platform);
@@ -325,6 +350,12 @@ export class RunMarkerStore {
       }
     } finally {
       this.asyncPersistInFlight = false;
+      if (this.asyncPersistRequested && this.current?.state === 'running') {
+        this.asyncPersistRequested = false;
+        await this.persistAsync();
+      } else {
+        this.asyncPersistRequested = false;
+      }
     }
   }
 
@@ -617,6 +648,34 @@ let _store: RunMarkerStore | null = null;
 let _heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 let _previousRunReports: PreviousRunReport[] = [];
 
+export function formatAbnormalExitDiagnosis(
+  marker: RunMarker,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const aliveSec = aliveLowerBoundSec(marker);
+  const beatIntervalSec = marker.heartbeatIntervalMs > 0 ? Math.round(marker.heartbeatIntervalMs / 1000) : null;
+  const evidenceHint =
+    platform === 'win32'
+      ? 'Check the crash dumps listed below, Windows WER (AppHang) records, and ' +
+        'Event Viewer -> Windows Logs -> System for Microsoft-Windows-Resource-Exhaustion-Detector Event 2004 ' +
+        '(system commit/virtual memory exhaustion and top memory consumers); ' +
+        'align timestamps against lastHeartbeatAt and the observed freeze/disappearance time rather than the restart time. ' +
+        'If no matching evidence is found, the exit cause remains unknown.'
+      : 'Check the crash dumps listed below and OS crash/system logs, ' +
+        'aligning timestamps against lastHeartbeatAt and the observed freeze/disappearance time rather than the restart time. ' +
+        'If no matching evidence is found, the exit cause remains unknown.';
+  return (
+    `[exit-diagnosis] previous run exited abnormally with NO exit record: pid=${marker.pid} ` +
+    `v=${marker.version} startedAt=${marker.startedAt} lastHeartbeatAt=${marker.heartbeatAt} ` +
+    `(${aliveSec !== null ? `alive at least ${aliveSec}s` : 'alive duration unknown'}` +
+    `${beatIntervalSec !== null ? `, heartbeat interval ${beatIntervalSec}s` : ''}) — ` +
+    `no graceful shutdown was recorded; ` +
+    `likely native crash, external kill, or main-process hang. ` +
+    `If lastHeartbeatAt is much earlier than the disappearance time, the main event loop was hung. ` +
+    evidenceHint
+  );
+}
+
 function logPreviousRunReports(reports: PreviousRunReport[]): boolean {
   let hadAbnormal = false;
   for (const r of reports) {
@@ -673,18 +732,7 @@ function logPreviousRunReports(reports: PreviousRunReport[]): boolean {
         break;
       case 'abnormal': {
         hadAbnormal = true;
-        const aliveSec = aliveLowerBoundSec(m!);
-        const beatIntervalSec = m!.heartbeatIntervalMs > 0 ? Math.round(m!.heartbeatIntervalMs / 1000) : null;
-        log.error(
-          `[exit-diagnosis] previous run exited abnormally with NO exit record: pid=${m!.pid} ` +
-            `v=${m!.version} startedAt=${m!.startedAt} lastHeartbeatAt=${m!.heartbeatAt} ` +
-            `(${aliveSec !== null ? `alive at least ${aliveSec}s` : 'alive duration unknown'}` +
-            `${beatIntervalSec !== null ? `, heartbeat interval ${beatIntervalSec}s` : ''}) — ` +
-            `no graceful shutdown was recorded; ` +
-            `likely native crash, external kill, or main-process hang. ` +
-            `If lastHeartbeatAt is much earlier than the disappearance time, the main event loop was hung. ` +
-            `Check the crash dumps listed below and Windows WER (AppHang) records.`,
-        );
+        log.error(formatAbnormalExitDiagnosis(m!));
         break;
       }
       case 'still-running':

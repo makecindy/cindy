@@ -132,6 +132,26 @@ it.each(['indexed', 'offline', 'legacy'] as const)('finds archived Worker histor
   if (mode === 'legacy') expect(invokeRemote).toHaveBeenCalledWith('dev-a', 'local-db:sessions:list', expect.any(Array));
 });
 
+it.each(['offline', 'legacy'] as const)('preserves original title offsets in %s search', async mode => {
+  const sessions = [
+    session({ id: 'release', title: '📌 发布 🚀' }),
+    session({ id: 'unrelated', title: '🙂 周报 🪀' }),
+    session({ id: 'city', title: 'İstanbul' }),
+  ];
+  const invokeRemote = vi.fn(async (_device: string, channel: string) => {
+    if (channel === 'local-db:conversations:search') throw new Error('CHANNEL_NOT_ALLOWED');
+    return sessions;
+  });
+  for (const [query, id, indices] of [['🚀', 'release', [6, 7]], ['bul', 'city', [5, 6, 7]]] as const) {
+    const page = await searchConversationsAcrossOrigins({ query }, {
+      origins: [{ kind: 'remote', deviceId: 'dev-a', deviceName: 'Studio', connected: mode === 'legacy', sessionIds: null }],
+      searchLocal: vi.fn(), invokeRemote, listCachedRemoteSessions: () => mode === 'offline' ? sessions : [],
+    });
+    expect(page.results.map(item => [item.session.id, item.titleMatchIndices])).toEqual([[id, indices]]);
+  }
+  expect(invokeRemote).toHaveBeenCalledTimes(mode === 'offline' ? 0 : 4);
+});
+
 it('applies pinned project membership before limiting offline mirror results', async () => {
   const cached = [
     session({ id: 'dialogue', title: 'needle', workspaceKind: 'dialogue' }),
@@ -382,6 +402,41 @@ describe('merge and stamp', () => {
 });
 
 describe('searchCachedSessionsByTitle', () => {
+  it('summarizes only the requested page after ranking and before applying the display order', () => {
+    const projected: string[] = [];
+    const rows = Array.from({ length: 60 }, (_, i) => {
+      const row = session({
+        id: String(i),
+        title: i === 59 ? 'unrelated needle' : 'needle',
+        updatedAt: new Date(Date.UTC(2026, 8, i + 1)).toISOString(),
+      });
+      Object.defineProperty(row, 'tags', { get: () => { projected.push(row.id); return []; } });
+      return row;
+    });
+    const page = searchCachedSessionsByTitle(rows, { query: 'needle', limit: 2, sortBy: 'activityAsc' });
+    expect(page.results.map(item => item.session.id)).toEqual(['57', '58']);
+    expect(page.results[0]?.rankScore).toBeLessThan(page.results[1]!.rankScore);
+    expect(projected.sort()).toEqual(['57', '58']);
+  });
+
+  it('reuses activity dates within a search but refreshes them when the same rows change', () => {
+    const rows = Array.from({ length: 60 }, (_, i) => session({
+      id: String(i),
+      title: 'needle',
+      updatedAt: new Date(Date.UTC(2026, 8, (i * 7) % 60 + 1)).toISOString(),
+    }));
+    const parse = vi.spyOn(Date, 'parse');
+    try {
+      const page = searchCachedSessionsByTitle(rows, { query: '"needle"', limit: 1 });
+      expect(page.results[0]?.session.id).toBe('17');
+      expect(parse.mock.calls.length).toBeLessThanOrEqual(rows.length * 2);
+    } finally {
+      parse.mockRestore();
+    }
+    rows[0]!.userSendAt = '2027-01-01T00:00:00.000Z';
+    expect(searchCachedSessionsByTitle(rows, { query: '"needle"', limit: 1 }).results[0]?.session.id).toBe('0');
+  });
+
   it('excludes both Make sources from cached titles even if explicitly requested', () => {
     const rows = [
       session({ id: 'make', title: 'needle', source: 'cindy-make' }),
@@ -915,4 +970,48 @@ it('keeps archived Orca workers searchable while excluding active Orca workers',
     { filters: { status: 'all' } },
   );
   expect(filteredPage.results.map((item) => item.session.id)).toEqual(['worker-archived', 'lead-1']);
+});
+
+it('checks legacy indexed hits against the exact known device before applying the merged limit', async () => {
+  const bound = session({
+    id: 'same', title: 'Needle Worker', orcaRole: null,
+    orcaRemoteLead: {
+      leadDeviceId: 'lead-device', leadDeviceName: 'Lead', leadSessionId: 'lead',
+      leadTitle: 'Lead task', workerLabel: 'developer',
+    },
+  });
+  const page = await searchConversationsAcrossOrigins({ query: 'needle', limit: 1 }, {
+    origins: ['exec', 'other'].map(deviceId => ({
+      kind: 'remote', deviceId, deviceName: deviceId, connected: true, sessionIds: null,
+    })),
+    searchLocal: async () => emptyConversationSearchResponse('needle'),
+    invokeRemote: async deviceId => response([result('same', deviceId === 'exec' ? 100 : 50)]),
+    listCachedRemoteSessions: () => [],
+    listKnownRemoteSessions: deviceId => deviceId === 'exec' ? [bound] : [],
+  });
+  expect(page.results.map(conversationSearchResultKey)).toEqual(['other:same']);
+});
+
+it('keeps the indexed archived status when a legacy remote result shares cached Worker identity', async () => {
+  const binding = { leadDeviceId: 'lead-device', leadDeviceName: 'Lead', leadSessionId: 'lead',
+    leadTitle: 'Lead task', workerLabel: 'developer' };
+  const worker = session({ id: 'worker', title: 'Needle worker', orcaRole: null, status: 'active', orcaRemoteLead: binding });
+  const search = (includeArchived: boolean, connected: boolean) => searchConversationsAcrossOrigins(
+    { query: 'needle', includeArchived },
+    {
+      origins: [{ kind: 'remote', deviceId: 'exec', deviceName: 'Executor', connected, sessionIds: null }],
+      searchLocal: async () => emptyConversationSearchResponse('needle'),
+      invokeRemote: async () => response([result('worker', 100, { status: 'archived' }), result('ordinary', 50)]),
+      listCachedRemoteSessions: () => [
+        { ...worker, title: 'Needle released', orcaRemoteLead: { ...binding, releasedAt: 1 } },
+        session({ id: 'stale-archive', title: 'Needle archived', status: 'archived' }),
+        session({ id: 'ordinary', title: 'Needle ordinary', status: 'active' }),
+      ],
+      listKnownRemoteSessions: () => [worker],
+    },
+  );
+  expect((await search(true, true)).results.map(item => item.session.status)).toEqual(['archived', 'active']);
+  for (const connected of [true, false]) {
+    expect((await search(false, connected)).results.map(item => item.session.id)).toEqual(['ordinary']);
+  }
 });

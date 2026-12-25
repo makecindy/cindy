@@ -223,6 +223,61 @@ describe('handleSchedulerEvent', () => {
     expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
   });
 
+  it('coalesces changed events during a read into one follow-up after that read', async () => {
+    const oldRead = Promise.withResolvers<Schedule[]>();
+    const freshRead = Promise.withResolvers<Schedule[]>();
+    listMock.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(freshRead.promise);
+    const first = schedulesStore.ensure();
+
+    for (let i = 0; i < 8; i += 1) {
+      handleSchedulerEvent({ type: 'changed', scheduleId: schedule1.id });
+    }
+    const manualRefresh = schedulesStore.forceRefresh();
+    expect(listMock).toHaveBeenCalledTimes(1);
+    oldRead.resolve([schedule1]);
+    await Promise.all([first, manualRefresh]);
+    expect(listMock).toHaveBeenCalledTimes(2);
+
+    freshRead.resolve([schedule2]);
+    await schedulesStore.pendingRefresh();
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
+  });
+
+  it('replays a queued change after the pending read failed', async () => {
+    const oldRead = Promise.withResolvers<Schedule[]>();
+    const freshRead = Promise.withResolvers<Schedule[]>();
+    listMock.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(freshRead.promise);
+    const firstError = expect(schedulesStore.ensure()).rejects.toThrow('initial read failed');
+    handleSchedulerEvent({ type: 'changed', scheduleId: schedule2.id });
+
+    oldRead.reject(new Error('initial read failed'));
+    await firstError;
+    expect(listMock).toHaveBeenCalledTimes(2);
+    expect(schedulesStore.getError()).toBe('initial read failed');
+    freshRead.resolve([schedule2]);
+    await schedulesStore.pendingRefresh();
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
+    expect(schedulesStore.getError()).toBeNull();
+  });
+
+  it('drops an old account’s queued refresh and late list result after logout', async () => {
+    const oldRead = Promise.withResolvers<Schedule[]>();
+    listMock.mockReturnValueOnce(oldRead.promise).mockResolvedValueOnce([schedule2]);
+    const first = schedulesStore.ensure();
+    handleSchedulerEvent({ type: 'changed', scheduleId: schedule1.id });
+
+    handleAuthStateChange({ isAuthenticated: false });
+    handleSchedulerEvent({ type: 'ready' });
+    await schedulesStore.pendingRefresh();
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
+
+    oldRead.resolve([schedule1]);
+    await first;
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
+    expect(schedulesStore.pendingRefresh()).toBeNull();
+    expect(listMock).toHaveBeenCalledTimes(2);
+  });
+
   it('"ready" without prior reset is NO-OP (cold-start path)', async () => {
     await schedulesStore.ensure();
     expect(listMock).toHaveBeenCalledTimes(1);
@@ -309,6 +364,83 @@ describe('handleSchedulerEvent', () => {
     await new Promise((r) => setTimeout(r, 0));
 
     expect(listMock).toHaveBeenCalledTimes(baseline);
+  });
+
+  it('keeps the newest persisted start across a slow refresh and an older deferral', async () => {
+    const row = { ...schedule1, status: 'active' as const, nextFireAt: 90, lastFiredAt: 10 };
+    const slow = Promise.withResolvers<Schedule[]>();
+    listMock.mockResolvedValueOnce([row, schedule2]).mockReturnValueOnce(slow.promise);
+    await schedulesStore.ensure();
+    const refresh = schedulesStore.forceRefresh();
+    const notify = vi.fn();
+    schedulesStore.subscribe(notify);
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'a', lastFiredAt: 20 });
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'b', lastFiredAt: 30 });
+    handleSchedulerEvent({ type: 'deferred', scheduleId: 's1', runId: 'a', revertedFire: { firedAt: 20, lastFiredAt: 10 } });
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'legacy' });
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'bad', lastFiredAt: NaN });
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(schedulesStore.getSnapshot()?.[0]).toEqual({ ...row, lastFiredAt: 30 });
+    expect(schedulesStore.getSnapshot()?.[1]).toBe(schedule2);
+    slow.resolve([{ ...row, name: 'renamed' }, schedule2]);
+    expect(await refresh).toEqual([{ ...row, name: 'renamed', lastFiredAt: 30 }, schedule2]);
+    expect(listMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined, 10])('restores %s after deferral even if a slow list captured the temporary start', async (lastFiredAt) => {
+    listMock.mockResolvedValueOnce([{ ...schedule1, lastFiredAt }]);
+    await schedulesStore.ensure();
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'a', lastFiredAt: 20 });
+    const slow = Promise.withResolvers<Schedule[]>();
+    listMock.mockReturnValueOnce(slow.promise);
+    const refresh = schedulesStore.forceRefresh();
+    handleSchedulerEvent({ type: 'deferred', scheduleId: 's1', runId: 'a', revertedFire: { firedAt: 20, lastFiredAt } });
+    expect(schedulesStore.getSnapshot()?.[0]?.lastFiredAt).toBe(lastFiredAt);
+    slow.resolve([{ ...schedule1, lastFiredAt: 20 }]);
+    await refresh;
+    expect(schedulesStore.getSnapshot()?.[0]?.lastFiredAt).toBe(lastFiredAt);
+    expect(listMock).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([10, 30])('keeps both rollbacks when a slow list returns %i and the queued refresh fails', async (captured) => {
+    const original = { ...schedule1, lastFiredAt: 10 };
+    const slow = Promise.withResolvers<Schedule[]>();
+    const retry = Promise.withResolvers<Schedule[]>();
+    listMock.mockResolvedValueOnce([original]).mockReturnValueOnce(slow.promise).mockReturnValueOnce(retry.promise);
+    await schedulesStore.ensure();
+    const refresh = schedulesStore.forceRefresh();
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'a', lastFiredAt: 20 });
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'b', lastFiredAt: 30 });
+    for (const [runId, firedAt, lastFiredAt] of [['b', 30, 20], ['a', 20, 10]] as const) {
+      handleSchedulerEvent({ type: 'deferred', scheduleId: 's1', runId, revertedFire: { firedAt, lastFiredAt } });
+      handleSchedulerEvent({ type: 'changed', scheduleId: 's1' });
+    }
+    expect(schedulesStore.getSnapshot()).toEqual([original]);
+    slow.resolve([{ ...original, lastFiredAt: captured }]);
+    expect(await refresh).toEqual([original]);
+    expect(listMock).toHaveBeenCalledTimes(3);
+    const failed = expect(schedulesStore.pendingRefresh()).rejects.toThrow('offline');
+    retry.reject(new Error('offline'));
+    await failed;
+    expect(schedulesStore.getSnapshot()).toEqual([original]);
+  });
+
+  it('merges a start during initial load with skip timing and respects a newer list row', async () => {
+    const slow = Promise.withResolvers<Schedule[]>();
+    listMock.mockReturnValueOnce(slow.promise);
+    const initial = schedulesStore.ensure();
+    handleSchedulerEvent({
+      type: 'skipped', scheduleId: 's1', runId: 'skip', sessionId: '',
+      lastFiredAt: 10, lastFinishedAt: 15, nextFireAt: 100,
+    });
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's1', runId: 'a', lastFiredAt: 20 });
+    handleSchedulerEvent({ type: 'fired', scheduleId: 's2', runId: 'b', lastFiredAt: 25 });
+    slow.resolve([schedule1, { ...schedule2, lastFiredAt: 30 }]);
+    expect(await initial).toEqual([
+      { ...schedule1, lastFiredAt: 20, lastFinishedAt: 15, nextFireAt: 100 },
+      { ...schedule2, lastFiredAt: 30 },
+    ]);
+    expect(listMock).toHaveBeenCalledTimes(1);
   });
 
   it('"skipped" patches schedule timestamps in-place without extra list IPC', async () => {

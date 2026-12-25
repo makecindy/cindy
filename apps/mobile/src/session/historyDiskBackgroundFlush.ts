@@ -6,6 +6,8 @@ import { flushParkedHistoryDiskWrites } from './remoteHistoryDiskCache';
 export { registerBackgroundCacheFlusher };
 
 const BACKGROUND_FLUSH_BUDGET_MS = 10_000;
+const BACKGROUND_FLUSH_SAFETY_MARGIN_MS = 1_500;
+const BACKGROUND_FLUSH_MIN_PASS_BUDGET_MS = 250;
 type BackgroundWorkHandle = { budgetMs: number; end(): void };
 export type BeginBackgroundWorkFn = (maxMs: number) => Promise<BackgroundWorkHandle>;
 export type BackgroundFlushTrigger = 'inactive' | 'background' | 'manual';
@@ -22,6 +24,34 @@ async function acquireBackgroundWork(beginWork?: BeginBackgroundWorkFn): Promise
   }
 }
 
+function resolveFlushDeadlineBudgetMs(grantedBudgetMs: number | null): number {
+  const raw = grantedBudgetMs !== null && Number.isFinite(grantedBudgetMs) && grantedBudgetMs > 0
+    ? grantedBudgetMs
+    : BACKGROUND_FLUSH_BUDGET_MS;
+  if (raw <= BACKGROUND_FLUSH_SAFETY_MARGIN_MS * 2) {
+    return Math.max(BACKGROUND_FLUSH_MIN_PASS_BUDGET_MS, Math.floor(raw * 0.85));
+  }
+  return raw - BACKGROUND_FLUSH_SAFETY_MARGIN_MS;
+}
+
+function waitWithinBudget(work: Promise<unknown>, remainingMs: number): Promise<boolean> {
+  if (remainingMs <= 0) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(true);
+    }, remainingMs);
+    void work.finally(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(false);
+    });
+  });
+}
+
 export function flushBackgroundDiskCaches(
   options?: { beginWork?: BeginBackgroundWorkFn; trigger?: BackgroundFlushTrigger },
 ): Promise<void> {
@@ -33,10 +63,17 @@ export function flushBackgroundDiskCaches(
   run = (async () => {
     const startedAt = Date.now();
     const work = await acquireBackgroundWork(options?.beginWork);
+    const deadlineAt = startedAt + resolveFlushDeadlineBudgetMs(work?.budgetMs ?? null);
     let passes = 0;
     let flusherCount = 0;
+    let timedOut = false;
     try {
       do {
+        const remainingMs = deadlineAt - Date.now();
+        if (passes > 0 && remainingMs < BACKGROUND_FLUSH_MIN_PASS_BUDGET_MS) {
+          timedOut = true;
+          break;
+        }
         flushAgain = false;
         passes += 1;
         const flushers = listBackgroundCacheFlushers();
@@ -47,7 +84,8 @@ export function flushBackgroundDiskCaches(
         for (const flush of flushers) {
           tasks.push(Promise.resolve().then(() => flush()));
         }
-        await Promise.allSettled(tasks);
+        timedOut = await waitWithinBudget(Promise.allSettled(tasks), remainingMs);
+        if (timedOut) break;
       } while (flushAgain);
     } finally {
       work?.end();
@@ -58,6 +96,7 @@ export function flushBackgroundDiskCaches(
         grantedBudgetMs: work?.budgetMs ?? null,
         flusherCount,
         passes,
+        ...(timedOut ? { timedOut: true } : {}),
       });
     }
   })();
@@ -66,22 +105,13 @@ export function flushBackgroundDiskCaches(
 }
 
 export function startHistoryDiskBackgroundFlush(options?: { beginWork?: BeginBackgroundWorkFn }): () => void {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pendingTrigger: 'inactive' | 'background' = 'background';
-  const scheduleFlush = (trigger: 'inactive' | 'background') => {
-    pendingTrigger = trigger;
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = undefined;
-      void flushBackgroundDiskCaches({ ...options, trigger: pendingTrigger });
-    }, 0);
-  };
+  let previousState: string | null | undefined = AppState.currentState;
   const subscription = AppState.addEventListener('change', (state) => {
-    if (state === 'inactive' || state === 'background') scheduleFlush(state);
+    const prev = previousState;
+    previousState = state;
+    if (state === 'background' || (state === 'inactive' && prev !== 'background')) {
+      void Promise.resolve().then(() => flushBackgroundDiskCaches({ ...options, trigger: state }));
+    }
   });
-  return () => {
-    if (timer) clearTimeout(timer);
-    timer = undefined;
-    subscription.remove();
-  };
+  return () => subscription.remove();
 }

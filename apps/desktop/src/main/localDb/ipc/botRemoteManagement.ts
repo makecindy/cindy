@@ -1,4 +1,4 @@
-import { fillBotModelGroupRoutes, listBotModelGroupsForRemote, readEffectiveBotModelChain, writeBotModelChainSettings } from '../../maker-host/bot-model-chain-settings-store.js';
+import { fillBotModelGroupRoutes, listBotModelGroupsForRemote, readEffectiveBotModelChain, readEffectiveBotPrimaryRoute, writeBotModelChainSettings } from '../../maker-host/bot-model-chain-settings-store.js';
 import { extractIpcError } from '../../../shared/ipcError.js';
 import { RemoteResourceRegistryError, type RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
 import { botRemoteResourceFromSource } from './botRemoteResourceProjection.js';
@@ -26,6 +26,15 @@ import { createBotRemoteSettingsHost } from './botRemoteSettingsHost.js';
 import { createBotRemoteSettingsOps } from './botRemoteSettingsOps.js';
 import { botLinkedProjectAccess } from '../../maker-ipc/botLinkedProjects.js';
 import { teammateWorkspaceDir } from '../../maker-ipc/botProjectMemory.js';
+import { readBotGroupProjectDir } from '../../maker-ipc/botGroupRemoteResourceProvider.js';
+import { createGroupBotSettingsService } from '../../maker-ipc/groupBotSettingsStore.js';
+import { listVisibleRegisteredProjectPaths, validateGroupProjectDir } from '../../mcp-integrations/projectManagementCore.js';
+import {
+  extractGroupBotProfileFallback,
+  groupBotModelRoute,
+  groupBotModelRouteOverrideOf,
+  type GroupBotSettingsEntry,
+} from '../../../shared/groupBotSettings.js';
 
 async function validateModelChain(chain: BotModelRoute[]) {
   const scope = activeOwnerScopeKey();
@@ -177,6 +186,28 @@ async function settingsVoice() {
   return api!;
 }
 
+const groupBotSettings = createGroupBotSettingsService({
+  getGroupProjectDir: readBotGroupProjectDir,
+  listVisibleProjectPaths: async () => {
+    const listed = await listVisibleRegisteredProjectPaths().catch(() => ({ ok: false as const, paths: [] as string[] }));
+    return listed.ok ? listed.paths : [];
+  },
+  validateProjectDir: validateGroupProjectDir,
+  readBotProfileFallback: async (botId) => {
+    const profile = await readBotSettingsProfile(botId).catch(() => null);
+    const caps = (profile as { capabilities?: unknown } | null)?.capabilities;
+    if (!caps || typeof caps !== 'object' || Array.isArray(caps)) return undefined;
+    const parsed = caps as Record<string, unknown>;
+    const primary = await readEffectiveBotPrimaryRoute(parsed).catch(() => null);
+    return extractGroupBotProfileFallback(primary ? { ...parsed, modelChain: [primary] } : parsed);
+  },
+  readModelGroups: listBotModelGroupsForRemote,
+  fillModelGroupRoute: async (route) => {
+    const [filled] = await fillBotModelGroupRoutes([groupBotModelRoute(route)]);
+    return filled ? groupBotModelRouteOverrideOf(filled) : route;
+  },
+});
+
 const settingsHost = createBotRemoteSettingsHost({
   owner: deps.owner,
   readOfficialTelegram: readOfficialTelegramRemoteStatus,
@@ -247,6 +278,22 @@ const settingsHost = createBotRemoteSettingsHost({
       voices: async selection => (await settingsVoice()).voices(selection),
       preference: async botId => (await settingsVoice()).preference(botId),
       setPreference: async (botId, selection, playback) => (await settingsVoice()).setPreference(botId, selection, playback),
+    },
+    groupSettings: {
+      async list(groupId, assertCurrent) {
+        const all = groupBotSettings.list(groupId);
+        const visible: Record<string, GroupBotSettingsEntry> = {};
+        for (const [botId, entry] of Object.entries(all)) {
+          if ((await readRemoteBotSessionAccess(botId, 'bot')) === 'visible') {
+            visible[botId] = entry;
+          }
+          assertCurrent();
+        }
+        return visible;
+      },
+      get: (groupId, botId, assertCurrent) => groupBotSettings.get(groupId, botId, assertCurrent),
+      set: (groupId, botId, patch, assertCurrent) => groupBotSettings.set(groupId, botId, patch, assertCurrent),
+      resumeGuests: (groupId, botId, assertCurrent) => groupBotSettings.resumeGuests(groupId, botId, assertCurrent),
     },
   }),
 });

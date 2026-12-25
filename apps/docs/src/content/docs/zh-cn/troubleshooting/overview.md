@@ -4,6 +4,14 @@ description: "复制错误代码，检查模型或设备，再收集诊断信息
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/McpServersSection.tsx"
+  - "apps/desktop/src/main/remote-agent/controller/service.ts"
+  - "apps/desktop/src/main/remote-agent/controller/proxyHandle.ts"
+  - "apps/desktop/src/main/remote-agent/controller/startRemote.ts"
+  - "apps/desktop/src/main/maker-ipc/chatServerAgentTools.ts"
+  - "packages/lizi-mcps/src/xdt-helper/groups.ts"
+  - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
+  - "apps/desktop/src/renderer/lib/catalogRecovery.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/renderer/components/settings/AboutSection.tsx"
@@ -14,20 +22,27 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-10
-verifiedRevision: bf953bcb04411d85484e3b80c836e5e89c5e2377
+verified: 2026-12-21
+verifiedRevision: cb7d9ef6e063877622193eb53555601b9301fb4f
 ---
 
 复制报错里的代码，用本站搜索或打开[错误代码速查](/docs/zh-cn/reference/errors/)。速查中的提示与当前仓库桌面版的文案一起更新。
 
+- **任务启动时自定义 MCP 连接失败。** 在桌面设置中打开「外部工具」。遇到 HTTP 401，请检查凭据。如果服务器要求 Bearer 授权，请检查 OAuth 令牌。遇到 HTTP 5xx，请稍后重试。若提示连接失败，请检查网络和服务器地址。初始化成功后提示会消失。
+- **桌面端读不到远程或共享模型**：打开任务输入框旁的模型选择器，选中原来的共享来源。连接恢复后，Cindy 会重新读取未加载成功的模型。暂时无法确认共享授权时，之前的模型名称可能仍然显示。你可以点 **重新读取模型**。如果提示对方电脑离线，请等它上线。如果分享已移除，请换一个可用来源或请对方重新分享。
+- **任务因共享权限变更而中断**。先核对已经生成的文件、提交或发出的消息，避免重复操作。等共享恢复，或在原任务里切换到可用模型，再点错误提示中的 **重试**。
 - **插件引擎启动时提示所选模型不可用**。如果桌面端显示 **换个模型**，点它为当前任务选择可用模型，再点 **重试** 发送队首的原消息。只打开选择器不会发送消息。
-- 当 Codex 显示“本次请求超出可用预算。”时，可以缩短请求或选择预算更充足的模型后重试。
+- 当 Codex 显示“本次请求超出可用预算。”时，可以等额度调整或重置后再试，也可以手动选择还有可用额度的模型连接。
 - **模型返回 400**：先在原任务中记下模型和来源。在模型连接设置核对服务地址、接口协议和模型 ID，然后在新任务里用一条纯文字消息重试。供应商返回的说明可以区分模型不支持某项输入和请求参数错误。
 - **手机找不到电脑**：核对账号和版本，检查电脑是否在线以及是否开启同账号设备控制。[手机连接步骤](/docs/zh-cn/devices/mobile/)
 - **SSH 密钥代理不可用**：打开远端机器的 **管理密钥**，检查所选密钥对应的代理。[SSH 连接步骤](/docs/zh-cn/devices/ssh/)
 - **`LAZY_CREATE_FAILED`**：任务会话启动失败。查看代码后面更具体的报错；如果提示账号额度受限，先检查该账号的可用额度，或选择其他可用连接后重试。手机提示「Pi 恢复任务超时。消息未发送，仍在队列」时，点 **重试发送** 可重试队首的原消息，无需重新输入。
 
 群自带的 Cindy 提示「当前没有可用模型」时，请发起请求的成员打开群设置，确认自己为群助手选择的**执行电脑**。在那台电脑的**新建任务**中选择可用模型或智能路由，然后在新话题里 @ 群助手验证。已有话题可能沿用原任务。若报错的是受邀伙伴，请其所属成员在伙伴设置中检查模型。
+
+让伙伴在群里发消息并 @ 另一位伙伴时，“已发送”只表示群消息已发出。如果回执提示无法确认对方是否开始处理，请先在群里找到原消息，查看回复或失败提示。暂时没有回复时，先别重复发送。
+
+在群里 @ 自己的伙伴后，如果它没能回复，请在运行该伙伴的电脑上点开原消息旁的失败提示。若提示模型不支持所选推理强度，在**伙伴设置**中重新选择模型或推理强度。如果为这个群单独选过模型，请改在**本群运行设置**中调整。保存后，在原话题再次 @ 这位伙伴。
 
 群里点名的伙伴如果达到远程任务上限，点开原消息旁该伙伴的失败提示即可查看原因。请伙伴的所属成员归档暂时不用的远程任务，腾出名额后再点名。
 

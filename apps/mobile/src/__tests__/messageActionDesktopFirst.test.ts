@@ -3,12 +3,15 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
 import { pickLiveWorkPreview, projectWorkTimeline } from '@cindy/maker-shared/work-activity-projection';
 import { formatToolRowText } from '@cindy/maker-shared/message-presentation';
+import { backgroundBashResultIndicatesRunning } from '@cindy/maker-shared/agent-task';
+import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
 import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
@@ -72,19 +75,20 @@ const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
   'button', { 'data-testid': 'process-media', 'data-url': media.url, onClick: onOpen }, 'Open image',
 ));
 const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'WorkGroupCard', 'WorkLineRow', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
-const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard, WorkStepText };', {
+const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkToolActivityRow, WorkGroupCard, WorkStepText };', {
   useState: React.useState, useRef: React.useRef, useEffect: React.useEffect, useLayoutEffect: React.useLayoutEffect, useMemo: React.useMemo,
-  useCallback: React.useCallback, useContext: React.useContext, ProcessDisclosureViewport: React.createContext(null), CompanionChatContext: React.createContext({ active: false }),
+  useCallback: React.useCallback, useContext: React.useContext, TurnTopAnchorReleaseContext: React.createContext(null), CompanionChatContext: React.createContext({ active: false }),
   GeneratedImagesShownOutsideContext: React.createContext(false), generatedImageStepImages,
+  backgroundBashResultIndicatesRunning, parseMessageToolUse,
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
-  readFailedImageDelivery, readToolProcessMedia, readToolProcessText, formatCollabToolResultText,
+  readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia, formatCollabToolResultText,
   buildMediaPayload, buildToolResultPayload, summarizeMessagePayloadPreview,
   TOOL_RESULT_PREVIEW_MAX_CHARS: 520, GeneratedImageRetry: leaf, MediaPreview: mediaPreview,
   ToolActivityRow, View, Text: View, Pressable: View, useTheme: () => ({ colors: lightColors }),
   useThemedStyles: () => ({}), makeStyles: leaf, iconSize, iconStroke,
   ChevronDown: leaf, ChevronRight: leaf, Layers: leaf, ToolRowStatusIcon: leaf,
-  CompactActivityIndicator: leaf, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
+  CompactActivityIndicator: () => React.createElement('progress'), isFirstHistoryDetailLoad, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
   WorkRhythmBar: leaf, WorkOverviewLine: leaf,
   Rail: View, RenderItemView: child, ExpandedWorkThinkingRow: child,
   MessageContentOpenButton: View,
@@ -232,6 +236,21 @@ describe('message detail lifecycle', () => {
     expect(release).toHaveBeenCalledTimes(2);
   });
 
+  it('shows loading only until an expanded group has details, then refreshes them in place', () => {
+    const item = (deferred: object): any => ({ type: 'work_group', key: 'work-refresh', isStreaming: false, durationMs: 0,
+      children: [{ type: 'message', key: 'detail' }],
+      deferred: { owner: 'host', key: 'work-refresh', setVisible: () => undefined, ...deferred } });
+    const h = mount('WorkGroupCard', { item: item({ loading: true, awaitingDetails: true }), actions: {} });
+    try {
+      act(() => h.host.querySelector('button')!.click());
+      expect(h.host.querySelector('progress')).not.toBeNull();
+      h.update({ item: item({ loading: false, awaitingDetails: false }), actions: {} });
+      const settled = h.host.innerHTML;
+      h.update({ item: item({ loading: true, awaitingDetails: false }), actions: {} });
+      expect(h.host.innerHTML).toBe(settled);
+    } finally { h.unmount(); }
+  });
+
   it('reveals generic tool input when structured detail is absent and remembers row folding', () => {
     const props = { actions: {}, contentLayout: {}, row: { label: 'Custom tool', status: 'done', hasError: false },
       tool: { key: 'custom', body: 'original input summary' } };
@@ -246,6 +265,30 @@ describe('message detail lifecycle', () => {
     } finally { h.unmount(); }
     h = mount('ToolActionRow', props);
     try { expect(h.host.textContent).toContain('original input summary'); } finally { h.unmount(); }
+  });
+
+  it.each([
+    ['running', undefined, 'message.renderer.statusRunning'],
+    ['done', 'finished', 'message.renderer.statusCompleted'],
+    ['done', 'exit code: 1', 'message.renderer.statusFailed'],
+  ] as const)('exposes a standalone group tool row status: %s / %s', (status, result, expected) => {
+    const use: RemoteMessage = {
+      id: 'list-use', clientId: 'list-use', role: 'tool_use', sessionId: 'group-task',
+      toolUseId: 'list-tool', content: { toolName: 'Bash', input: { command: 'echo example' } },
+      agentMeta: null, createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const [normalized] = normalizeRemoteMessages(result === undefined ? [use] : [use, {
+      ...use, id: 'list-result', clientId: 'list-result', role: 'tool_result', content: result,
+    }]);
+    const props = { actions: { isSessionStreaming: status === 'running' }, contentLayout: {},
+      activity: { kind: 'tool', key: 'list-use', status, message: { normalized } } };
+    const h = mount('WorkToolActivityRow', props);
+    try {
+      const button = h.host.querySelector<HTMLButtonElement>('[data-testid="message.toolRowToggle"]')!;
+      expect(button.getAttribute('aria-valuetext')).toBe(i18n.t(expected));
+      act(() => button.click());
+      expect(button.getAttribute('aria-valuetext')).toBe(i18n.t(expected));
+    } finally { h.unmount(); }
   });
 
   it('offers the group full-input action only inside the expanded tool row', () => {
@@ -411,4 +454,137 @@ describe('message detail lifecycle', () => {
       expect(u.host.textContent).toContain('搜索 timeout');
     } finally { u.unmount(); }
   });
+});
+
+
+function backgroundBashRows(status?: 'failed' | 'completed' | 'stopped' | 'unknown', options: {
+  background?: boolean; includeReceipt?: boolean; receipt?: string; receiptIsError?: boolean; mcp?: boolean;
+} = {}): RemoteMessage[] {
+  const toolUseId = 'toolu-background';
+  const taskId = 'job-history';
+  const base = { sessionId: 'background-history', toolUseId, createdAt: '2026-12-21T08:00:00.000Z' };
+  const agentMeta = status === undefined ? null : {
+    agentTaskStatus: status,
+    backgroundBashResult: { taskId, ...(status === 'failed' ? { summary: 'exit code 3' } : status === 'completed' ? { summary: 'exit code 0' } : {}) },
+  };
+  const call: RemoteMessage = {
+    ...base, id: 'call', clientId: 'call', role: 'tool_use', agentMeta,
+    content: { toolUseId, toolName: 'Bash', input: { command: 'check-build', run_in_background: options.background ?? true },
+      ...(options.mcp ? { mcpToolName: 'mcp__sample__Bash' } : {}) },
+  };
+  return options.includeReceipt === false ? [call] : [
+    call,
+    { ...base, id: 'receipt', clientId: 'receipt', role: 'tool_result',
+      agentMeta: options.receiptIsError === undefined ? null : { toolResultIsError: options.receiptIsError },
+      content: options.receipt ?? 'Command running in background with ID: job-history.' },
+  ];
+}
+
+function backgroundBashPresentation(rows: RemoteMessage[], withTimeline: boolean) {
+  const [tool] = normalizeRemoteMessages(rows);
+  const activity = projectMobileWorkActivities([{ type: 'tool_group', key: 'background-tools', tools: [tool] }], false).activities[0];
+  if (!activity || activity.kind !== 'tool') throw new Error('Missing background tool display activity');
+  const node = withTimeline ? projectWorkTimeline([activity], false).get(activity.key) : undefined;
+  const props = { actions: {}, contentLayout: buildMessageContentLayout({ screenWidth: 390 }),
+    ...(withTimeline
+      ? { activity, node }
+      : { tool, row: summarizeToolRowPresentation(tool, { wording: mobileToolRowWording }) }) };
+  return { tool, activity, node, props, component: withTimeline ? 'WorkToolActivityRow' : 'ToolActionRow' };
+}
+
+describe('persisted background Bash outcome presentation', () => {
+  it.each([false, true])('displays a separately known background failure without relabeling its successful launch receipt (timeline=%s)', withTimeline => {
+    const rows = backgroundBashRows('failed');
+    const view = backgroundBashPresentation(rows, withTimeline);
+    const noticeText = '后台任务失败';
+    expect(view.tool.agentTaskStatus).toBe('failed');
+    expect(view.tool.toolResultIsError).toBeUndefined();
+    expect(view.tool.toolSettled).toBe(true);
+    expect(view.tool.secondaryBody).toBe('Command running in background with ID: job-history.');
+    expect(view.activity.toolResultIsError).toBeUndefined();
+    if (withTimeline) expect(view.node?.state).toBe('completed');
+    const h = mount(view.component, view.props);
+    try {
+      const toggle = h.host.querySelector<HTMLButtonElement>('[data-testid="message.toolRowToggle"]')!;
+      expect(toggle.getAttribute('aria-valuetext')).toBe(i18n.t('message.renderer.statusCompleted'));
+      expect(h.host.querySelector('[data-testid="message.backgroundBashFailed"]')?.textContent).toBe(noticeText);
+      expect(h.host.textContent).not.toContain('Command running in background with ID: job-history.');
+      expect(h.host.querySelectorAll('button')).toHaveLength(1);
+      act(() => toggle.click());
+      expect(h.host.querySelector('[data-testid="message.backgroundBashFailed"]')?.textContent).toBe(noticeText);
+      expect(h.host.textContent).toContain('Command running in background with ID: job-history.');
+      expect(toggle.getAttribute('aria-valuetext')).toBe(i18n.t('message.renderer.statusCompleted'));
+      expect(rows[1].agentMeta).toBeNull();
+    } finally { h.unmount(); }
+  });
+
+  it.each([
+    ['completed', { status: 'completed' as const, options: {} }],
+    ['stopped', { status: 'stopped' as const, options: {} }],
+    ['launch receipt only', { status: undefined, options: {} }],
+    ['unknown status', { status: 'unknown' as const, options: {} }],
+    ['foreground Bash', { status: 'failed' as const, options: { background: false } }],
+    ['missing receipt', { status: 'failed' as const, options: { includeReceipt: false } }],
+    ['ordinary receipt', { status: 'failed' as const, options: { receipt: 'Process exited with code 0' } }],
+    ['MCP tool', { status: 'failed' as const, options: { mcp: true } }],
+  ])('does not add a background failure notice for %s', (_name, { status, options }) => {
+    const view = backgroundBashPresentation(backgroundBashRows(status, options), false);
+    const h = mount(view.component, view.props);
+    try {
+      expect(h.host.querySelector('[data-testid="message.backgroundBashFailed"]')).toBeNull();
+    } finally { h.unmount(); }
+  });
+
+  it('updates only the background failure notice when a later persisted status arrives with the same launch receipt', async () => {
+    const initial = backgroundBashPresentation(backgroundBashRows(), true);
+    const terminal = backgroundBashPresentation(backgroundBashRows('failed'), true);
+    const h = mount(initial.component, initial.props);
+    try {
+      const toggle = () => h.host.querySelector<HTMLButtonElement>('[data-testid="message.toolRowToggle"]')!;
+      const notice = () => h.host.querySelector('[data-testid="message.backgroundBashFailed"]');
+      act(() => toggle().click());
+      const priorButtons = h.host.querySelectorAll('button').length;
+      expect(notice()).toBeNull();
+      expect(h.host.textContent).toContain('Command running in background with ID: job-history.');
+      h.update(terminal.props);
+      expect(notice()?.textContent).toBe('后台任务失败');
+      expect(h.host.querySelectorAll('button')).toHaveLength(priorButtons);
+      expect(toggle().getAttribute('aria-valuetext')).toBe(i18n.t('message.renderer.statusCompleted'));
+      expect(h.host.textContent).toContain('Command running in background with ID: job-history.');
+      await act(async () => { await i18n.changeLanguage('en'); });
+      expect(notice()?.textContent).toBe('Background command failed');
+      expect(toggle().getAttribute('aria-valuetext')).toBe(i18n.t('message.renderer.statusCompleted'));
+    } finally { h.unmount(); }
+  });
+
+  it.each([
+    ['explicit failure', { receiptIsError: true }],
+    ['existing failure text', { receipt: 'Command running in background with ID: job-history.\n<tool_use_error>Failed</tool_use_error>' }],
+  ])('preserves a failed launch presentation without a separate background-failure notice for %s', (_name, options) => {
+    const view = backgroundBashPresentation(backgroundBashRows('failed', options), true);
+    expect(view.node?.state).toBe('error');
+    const h = mount(view.component, view.props);
+    try {
+      const toggle = h.host.querySelector<HTMLButtonElement>('[data-testid="message.toolRowToggle"]')!;
+      expect(toggle.getAttribute('aria-valuetext')).toBe(i18n.t('message.renderer.statusFailed'));
+      expect(h.host.querySelector('[data-testid="message.backgroundBashFailed"]')).toBeNull();
+      act(() => toggle.click());
+      expect(h.host.textContent).toContain('Command running in background with ID: job-history.');
+      expect(toggle.getAttribute('aria-valuetext')).toBe(i18n.t('message.renderer.statusFailed'));
+    } finally { h.unmount(); }
+  });
+
+  it('keeps an explicitly successful launch receipt successful when the persisted background task later failed', () => {
+    const view = backgroundBashPresentation(backgroundBashRows('failed', { receiptIsError: false }), true);
+    expect(view.tool.toolResultIsError).toBe(false);
+    expect(view.activity.toolResultIsError).toBe(false);
+    expect(view.node?.state).toBe('completed');
+    const h = mount(view.component, view.props);
+    try {
+      const toggle = h.host.querySelector<HTMLButtonElement>('[data-testid="message.toolRowToggle"]')!;
+      expect(toggle.getAttribute('aria-valuetext')).toBe(i18n.t('message.renderer.statusCompleted'));
+      expect(h.host.querySelector('[data-testid="message.backgroundBashFailed"]')?.textContent).toBe('后台任务失败');
+    } finally { h.unmount(); }
+  });
+
 });

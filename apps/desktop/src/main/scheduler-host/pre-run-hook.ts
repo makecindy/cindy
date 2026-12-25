@@ -5,10 +5,11 @@ import { access, readdir, stat } from 'node:fs/promises';
 import { MAX_NEXT_CHECK_AHEAD_MS, type PreRunHookRunResult, type ScheduleWebhookEvent } from '@cindy/maker-scheduler';
 import { capAppend as capAppendBase, killProcessTree } from './proc-util';
 import { parseCindyNodeScriptPath, PRE_RUN_HOOK_SKIP_EXIT_CODE } from './pre-run-hook-protocol.js';
+import { isCwdIndependentPrGateCommand } from './hookCommandCore.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
-import { createSleepTimeoutGate } from '../sleepAware.js';
+import { awakeNow, createSleepTimeoutGate, getPowerSleepTime } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -77,11 +78,11 @@ async function isExecutableFile(file: string): Promise<boolean> {
   }
 }
 
-async function findNodeInDirs(dirs: Iterable<string>): Promise<string | undefined> {
+async function findExecutableInDirs(dirs: Iterable<string>, binary: string): Promise<string | undefined> {
   for (const rawDir of dirs) {
     const directory = rawDir.replace(/^"|"$/g, '');
     if (!directory || !path.isAbsolute(directory)) continue;
-    const file = path.join(directory, NODE_BINARY_NAME);
+    const file = path.join(directory, binary);
     if (await isExecutableFile(file)) return file;
   }
   return undefined;
@@ -92,17 +93,27 @@ function parseSemverTuple(name: string): [number, number, number] {
   return m ? [Number(m[1]) || 0, Number(m[2]) || 0, Number(m[3]) || 0] : [0, 0, 0];
 }
 
-async function defaultFallbackNodeDirs(homeDir = os.homedir()): Promise<string[]> {
+function localAccountHome(envHome: string | undefined): string | undefined {
+  if (envHome && (!path.isAbsolute(envHome) || envHome.includes(path.delimiter))) return undefined;
+  try {
+    const home = os.userInfo().homedir;
+    if (path.isAbsolute(home) && home === path.resolve(home) && home !== '/' && !home.includes(path.delimiter)) return home;
+  } catch {
+  }
+  return undefined;
+}
+
+async function defaultFallbackNodeDirs(homeDir: string | undefined): Promise<string[]> {
   if (process.platform === 'win32') return [];
-  const dirs = [
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
+  const dirs = ['/opt/homebrew/bin', '/usr/local/bin'];
+  if (!homeDir) return dirs;
+  dirs.push(
     path.join(homeDir, '.volta', 'bin'),
     path.join(homeDir, '.fnm', 'current', 'bin'),
     path.join(homeDir, '.asdf', 'shims'),
     path.join(homeDir, '.local', 'share', 'mise', 'shims'),
     path.join(homeDir, '.mise', 'shims'),
-  ];
+  );
   const nvmRoot = path.join(homeDir, '.nvm', 'versions', 'node');
   try {
     const entries = await readdir(nvmRoot);
@@ -125,15 +136,15 @@ export async function legacyNodeExecutable(
 ): Promise<string | undefined> {
   if (!process.versions.electron) return process.execPath;
   const pathVal = env.PATH ?? env.Path ?? '';
-  const fromPath = await findNodeInDirs(pathVal.split(path.delimiter));
+  const fromPath = await findExecutableInDirs(pathVal.split(path.delimiter), NODE_BINARY_NAME);
   if (fromPath) return fromPath;
   const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(env.HOME || os.homedir());
-  return findNodeInDirs(fallbacks);
+  return findExecutableInDirs(fallbacks, NODE_BINARY_NAME);
 }
 
 export async function resolveHookNodeEnv(
   env: NodeJS.ProcessEnv,
-  options?: { legacy?: boolean; webhookHealthy?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
+  options?: { legacy?: boolean; webhookHealthy?: boolean; prGate?: boolean; fallbackDirs?: readonly string[]; skipCache?: boolean },
 ): Promise<{ env: NodeJS.ProcessEnv; executable?: string }> {
   const pathKey = Object.prototype.hasOwnProperty.call(env, 'PATH')
     ? 'PATH'
@@ -153,20 +164,26 @@ export async function resolveHookNodeEnv(
     }
   }
   if (!cachedHit) {
-    fromPath = await findNodeInDirs(pathVal.split(path.delimiter));
+    fromPath = await findExecutableInDirs(pathVal.split(path.delimiter), NODE_BINARY_NAME);
     if (useCache) {
       if (nodePathLookupCache.size > 32) nodePathLookupCache.clear();
       nodePathLookupCache.set(pathVal, { executable: fromPath, checkedAt: now });
     }
   }
+  const prGate = options?.prGate && process.platform !== 'win32';
+  const prHome = prGate ? localAccountHome(env.HOME) : undefined;
+  const localRoot = prHome && path.join(prHome, '.local');
   let executable = fromPath;
   let augmentedPath: string | undefined;
   if (!executable) {
     if (!process.versions.electron && !options?.fallbackDirs) {
       executable = process.execPath;
     } else {
-      const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(env.HOME || os.homedir());
-      executable = await findNodeInDirs(fallbacks);
+      const fallbacks = options?.fallbackDirs ?? await defaultFallbackNodeDirs(prGate ? prHome : env.HOME || os.homedir());
+      executable = await findExecutableInDirs(fallbacks, NODE_BINARY_NAME);
+    }
+    if (!executable && localRoot) {
+      executable = await findExecutableInDirs([path.join(localRoot, 'node', 'bin'), path.join(localRoot, 'bin')], NODE_BINARY_NAME);
     }
     if (executable) {
       const dir = path.dirname(executable);
@@ -175,6 +192,13 @@ export async function resolveHookNodeEnv(
   }
   if (options?.legacy && !executable && !process.versions.electron) {
     executable = process.execPath;
+  }
+  if (localRoot && executable) {
+    const bin = path.join(localRoot, 'bin');
+    const current = augmentedPath ?? pathVal;
+    if (await isExecutableFile(path.join(bin, 'gh')) && !(await findExecutableInDirs(current.split(path.delimiter), 'gh'))) {
+      augmentedPath = current ? `${current}${path.delimiter}${bin}` : bin;
+    }
   }
   const needsCopy = Boolean(augmentedPath || (options?.legacy && executable) || options?.webhookHealthy);
   if (!needsCopy) return { env, executable };
@@ -389,10 +413,10 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   const timeoutMs = resolvePreRunHookTimeoutMs(input.timeoutMs);
   const startedAt = Date.now();
   const enforceSleepTimeout = preRunHookTimeoutGate.isEnforcing();
-  const timeoutNow = enforceSleepTimeout ? preRunHookTimeoutGate.now : Date.now;
-  const timeoutStartedAt = enforceSleepTimeout ? timeoutNow() : startedAt;
+  const suspendedAtStartMs = getPowerSleepTime().suspendedMs;
+  const timeoutStartedAt = startedAt - suspendedAtStartMs;
   const currentRemainingMs = (): number | undefined =>
-    timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (timeoutNow() - timeoutStartedAt));
+    timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (awakeNow() - timeoutStartedAt));
   const abortedResult = (): PreRunHookResult => ({
     status: 'aborted',
     decision: 'block',
@@ -488,6 +512,12 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
 
   return new Promise<PreRunHookResult>((resolve, reject) => {
     let stdout = '';
+    const recheckMarker = `CINDY_RECHECK_PENDING=${input.stdinPayload.runId}`;
+    const byteMarker = Buffer.from(recheckMarker).toString('latin1');
+    let recheckMarkers = 0;
+    let markerEnd = 0;
+    let stdoutBytes = 0;
+    let stdoutLine: string | undefined = '';
     let stderr = '';
     let timedOut = false;
     let aborted = false;
@@ -523,6 +553,11 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
                 : 'failed';
       const now = Date.now();
       const safeStdout = status === 'aborted' ? '' : stdout;
+      if (stdoutLine === byteMarker) {
+        recheckMarkers++;
+        markerEnd = stdoutBytes;
+      }
+      const recheckPending = status === 'passed' && recheckMarkers === 1 && markerEnd <= OUTPUT_CAP;
       const safeStderr = status === 'aborted' ? '' : stderr;
       const safeStdoutTruncated = status === 'aborted' ? false : stdoutTruncated;
       const safeStderrTruncated = status === 'aborted' ? false : stderrTruncated;
@@ -531,13 +566,18 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
       resolve({
         status,
         ...(diagnosis && { prCheckDiagnosis: diagnosis }),
+        ...(recheckPending && { recheckPending: true as const }),
         ...(nextCheckAt !== undefined && { nextCheckAt }),
-        ...((status === 'passed' || status === 'skipped') && !safeStdoutTruncated
-          && safeStdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK') ? { checkSucceeded: true as const } : {}),
+        ...(status === 'passed' || (status === 'skipped' && !safeStdoutTruncated
+          && safeStdout.split(/\r?\n/).includes('CINDY_PRECHECK_OK')) ? { checkSucceeded: true as const } : {}),
         decision: status === 'passed' ? 'run' : status === 'skipped' ? 'skip' : 'block',
         exitCode,
         durationMs: now - startedAt,
-        stdout: safeStdout,
+        stdout: status === 'passed' && recheckMarkers > 0
+          ? safeStdout.split('\n').filter((line, index, lines) => index === lines.length - 1
+              ? safeStdoutTruncated || line !== recheckMarker
+              : line !== recheckMarker && line !== `${recheckMarker}\r`).join('\n')
+          : safeStdout,
         stderr: safeStderr,
         stdoutTruncated: safeStdoutTruncated,
         stderrTruncated: safeStderrTruncated,
@@ -570,7 +610,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
       const remaining = currentRemainingMs();
-      if (enforceSleepTimeout && remaining !== undefined && remaining > 0) {
+      if (remaining !== undefined && remaining > 0
+        && (enforceSleepTimeout || getPowerSleepTime().suspendedMs !== suspendedAtStartMs)) {
         armTimeout(remaining);
         return;
       }
@@ -633,6 +674,20 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         const text = chunk.toString('utf8');
         if (stdout.length + text.length > OUTPUT_CAP) stdoutTruncated = true;
         stdout = capAppendBase(stdout, text, OUTPUT_CAP);
+
+        const lines = chunk.toString('latin1').split('\n');
+        for (const [index, part] of lines.entries()) {
+          stdoutBytes += part.length;
+          stdoutLine = stdoutLine !== undefined && stdoutLine.length + part.length <= byteMarker.length + 1
+            ? stdoutLine + part : undefined;
+          if (index === lines.length - 1) break;
+          stdoutBytes++;
+          if (stdoutLine === byteMarker || stdoutLine === `${byteMarker}\r`) {
+            recheckMarkers++;
+            markerEnd = stdoutBytes;
+          }
+          stdoutLine = '';
+        }
       });
       child.stderr?.on('data', (chunk: Buffer) => {
         const text = chunk.toString('utf8');
@@ -667,7 +722,7 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
 
       try {
         child.stdin?.on('error', () => undefined);
-        child.stdin?.write(JSON.stringify(input.stdinPayload));
+        child.stdin?.write(JSON.stringify({ ...input.stdinPayload, recheckPendingSupported: true }));
         child.stdin?.end();
       } catch {
       }
@@ -710,7 +765,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
     if (nodeScript) {
       start({ env });
     } else {
-      void resolveHookNodeEnv(env, { legacy, webhookHealthy }).then(
+      const prGate = isCwdIndependentPrGateCommand(input.command, env);
+      void resolveHookNodeEnv(env, { legacy, webhookHealthy, prGate }).then(
         start,
         error => settle({ exitCode: null, spawnError: String(error) }),
       );

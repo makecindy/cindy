@@ -100,6 +100,17 @@ describe('agent messages in a collaboration', () => {
     expect(screen.queryByRole('button', { name: 'chat.messageActionBar.fork' })).toBeNull();
   });
 
+  it('renders an untrusted follow-up title as text while preserving the event link', () => {
+    const title = 'fix(desktop): $x$ *star* _under_ `code` [link](https://fixture.invalid) \\(closed\\) <img>';
+    const url = 'https://github.com/example/repo/pull/42';
+    renderRow(report(`PR #42 已合并：${title}\n\n链接：<${url}>`),
+      { kind: 'orca', senderLabel: '系统转发 · QA 的跟进', senderSessionId: 'worker-1', autoBridge: true, followUpEvent: true });
+    const summary = screen.getByText(`PR #42 已合并：${title}`);
+    expect(summary.textContent).toBe(`PR #42 已合并：${title}`);
+    expect(summary.childElementCount).toBe(0);
+    expect(screen.getAllByRole('link').map((link) => link.getAttribute('href'))).toEqual([url]);
+  });
+
   it.each<ChatSessionFileContextValue['origin']>([{ kind: 'local' }, { kind: 'device', deviceId: 'receiver' }])(
     'never loads managed media from a $kind receiver for a merged report',
     async (receiver) => {

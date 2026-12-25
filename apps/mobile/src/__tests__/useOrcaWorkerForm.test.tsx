@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import type { RemoteSession } from '@/session/types';
 import { Alert } from 'react-native';
@@ -25,6 +26,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
 vi.mock('@/session/ContextSheetCollabView', () => ({ canSubmitOrcaWorkerForm: () => true }));
 
 const { orcaLeadModelDefaultFromSession, useOrcaWorkerForm } = await import('@/session/useSessionOrcaCollab');
+const { resetAgentCapabilitiesCache } = await import('@/session/agentCapabilitiesCache');
 const { resetOrcaWorkerCreationPrefsMemory, saveOrcaWorkerCreationPrefs, defaultOrcaWorkerCreationPrefs, readOrcaWorkerCreationPrefs } =
   await import('@/session/orcaWorkerPrefs');
 
@@ -172,6 +174,22 @@ it.each([false, true])('permits remote providers on the selected work computer o
   expect(latest!.form.executionDeviceId).toBe('b');
   if (supported) expect(latest!.form).toMatchObject({ agentDeviceId: 'c', model: { id: 'remote-only', providerId: 'remote-openai', effort: 'high' } });
   else expect(latest!.form.agentDeviceId).toBeUndefined();
+});
+
+it('applies the Lead computer remote default only while creating on another computer', async () => {
+  const lead = { ...fakeMaker(), orca: { ...oldComputer(),
+    listExecutionDevices: async () => ({ devices: [{ deviceId: 'b', supported: true }] }),
+    getCollaborationSettings: async () => ({ remoteWorkerModel: { agent: 'pi', model: 'target-model', effort: 'low' } }),
+  } } as unknown as MobileMakerTransport;
+  const remote = fakeMaker();
+  await act(async () => { root.render(<ExecutionProbe maker={lead} target={() => remote} />); await flush(); });
+  const local = { agent: 'codex' as const, model: { id: 'local-model', effort: 'high', fast: false, providerId: 'work' } };
+  await act(async () => { latest!.patch({ ...local, modelSelectionExplicit: true }); await flush(); });
+  await act(async () => { latest!.patch({ executionDeviceId: 'b' }); await flush(); });
+  expect(latest!.submission).toMatchObject({ executionDeviceId: 'b', agent: 'pi',
+    model: { id: 'target-model', effort: 'low', providerId: null } });
+  await act(async () => { latest!.patch({ executionDeviceId: undefined }); await flush(); });
+  expect(latest!.form).toMatchObject(local);
 });
 
 it('reads selectable devices from the Lead and reads Agent/model capabilities from the chosen device', async () => {
@@ -398,6 +416,7 @@ const workerRow = (id: string) => ({
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   storage.clear();
+  resetAgentCapabilitiesCache();
   resetOrcaWorkerCreationPrefsMemory();
   latest = null;
   root = createRoot(document.createElement('div'));
@@ -1854,4 +1873,47 @@ it('remembers plugin engine (with merged source route) and custom model group on
     resetHostModelGroupsCacheForTests();
     act(() => { setMobileAuthOwner(null); });
   }
+});
+
+it('skips execution-device settings reads for shared-task hosts and lets reopening the form probe and recover after permission restoration', async () => {
+  const listExecutionDevices = vi.fn(async () => ({ devices: [] }));
+  const getCollaborationSettings = vi.fn()
+    .mockRejectedValueOnce(new Error('[DEVICE_LINK_ACCESS_REVOKED] access revoked'))
+    .mockResolvedValueOnce({ remoteWorkerModel: { agent: 'pi', model: 'recovered-model', effort: 'low' } });
+  const maker = {
+    listAvailableAgents: vi.fn(async () => ['codex']),
+    getCapabilities: vi.fn(async () => ({ availableModels: [] })),
+    orca: {
+      listExecutionDevices,
+      getCollaborationSettings,
+      getWorkerRoles: vi.fn(async () => ({ roles: [] })),
+    },
+  } as unknown as MobileMakerTransport;
+
+  function Probe({ active, deviceId, epoch }: { active: boolean; deviceId: string; epoch: number }) {
+    latest = useOrcaWorkerForm({
+      maker,
+      executionDevicesEnabled: true,
+      taskHostDeviceId: deviceId,
+      prefsScope: null,
+      active,
+      connectionEpoch: epoch,
+      setSheetOpen: () => undefined,
+    });
+    return null;
+  }
+
+  const sharedPeer = sharedTaskHostPeer('shared-form', 'host-device');
+  await act(async () => { root.render(<Probe active deviceId={sharedPeer} epoch={1} />); });
+  expect(listExecutionDevices).not.toHaveBeenCalled();
+  expect(getCollaborationSettings).not.toHaveBeenCalled();
+
+  await act(async () => { root.render(<Probe active deviceId="dev-1" epoch={1} />); });
+  expect(listExecutionDevices).toHaveBeenCalledTimes(1);
+  expect(getCollaborationSettings).toHaveBeenCalledTimes(1);
+
+  await act(async () => { root.render(<Probe active={false} deviceId="dev-1" epoch={1} />); });
+  await act(async () => { root.render(<Probe active deviceId="dev-1" epoch={1} />); });
+  expect(listExecutionDevices).toHaveBeenCalledTimes(2);
+  expect(getCollaborationSettings).toHaveBeenCalledTimes(2);
 });

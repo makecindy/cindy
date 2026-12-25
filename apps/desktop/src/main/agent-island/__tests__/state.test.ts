@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { AgentEvent, InteractionRequest } from '@cindy/maker-core';
 import { DEFAULT_TOOL_ROW_WORDING } from '@cindy/maker-shared/message-presentation';
 import { DEFAULT_AGENT_ISLAND_STRINGS } from '../../../shared/agentIsland.js';
+import { SUPPORTED_LOCALES } from '../../../shared/locale.js';
 import { buildMenubarActivities } from '../../menubar/activity.js';
-import { MENUBAR_HARNESS_LOGOS } from '../../menubar/logos.js';
+import { MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../../menubar/logos.js';
 import { createMenubarTranslate } from '../../menubar/strings.js';
 import { createMainI18n } from '../../i18n.js';
 import { toSessionActivity } from '../sessionActivitySnapshot.js';
@@ -200,6 +201,33 @@ describe('menu bar activity rows', () => {
     const identity = { sessionId: 'task', phase: 'running', startedAtMs: 1_000, logoSvg: MENUBAR_HARNESS_LOGOS[agentKind] };
     expect(rows(true)).toMatchObject([{ ...identity, title: `${name} 任务`, preview: '运行中' }]);
     expect(rows(false)).toMatchObject([{ ...identity, title: 'Private title', preview: 'Private request' }]);
+  });
+
+  it.each(SUPPORTED_LOCALES)('labels only marked group cards as group chats in private %s rows', (locale) => {
+    const { rawMainString: raw } = createMainI18n(() => [locale]);
+    const t = createMenubarTranslate(locale, key => raw(key, locale));
+    const label = raw('bots.groupChat.mask.catchup.main', locale)!;
+    const state = createAgentIslandState();
+    syncAgentIslandGroupChat(state, 'group', { groupId: 'group', name: 'Private group', messageId: 'message',
+      mentioned: true, preview: 'Private message', lastMessageAt: 1, members: [] }, [], '@you', 1_000);
+    applyAgentIslandUserPrompt(state, { sessionId: 'unknown', title: 'Private task' }, 'Private request', 1_000);
+    applyAgentIslandUserPrompt(state, { sessionId: 'plugin', title: 'Private plugin', agentKind: 'acp' }, 'Private request', 1_000);
+    const rows = (privacy: boolean) => new Map(buildMenubarActivities(
+      buildAgentIslandTaskOverview(state, 1_001), privacy, t, label,
+    ).map(row => [row.sessionId, row]));
+
+    const hidden = rows(true);
+    expect(label).toBeTruthy();
+    expect(label).not.toContain('bots.');
+    expect(hidden.get('chat-group:group')).toMatchObject({ title: label, logoSvg: MENUBAR_CINDY_LOGO,
+      preview: t('ui.activityCompleted'), companion: false, attention: true });
+    expect(JSON.stringify([...hidden.values()])).not.toMatch(/Private|@you/);
+    expect(hidden.get('unknown')).toMatchObject({ title: t('tasks.private', { harness: 'Claude Code' }),
+      logoSvg: MENUBAR_HARNESS_LOGOS['claude-code'] });
+    expect(hidden.get('plugin')).toMatchObject({ title: t('tasks.private', { harness: t('harness.acp') }),
+      logoSvg: MENUBAR_HARNESS_LOGOS.acp });
+    expect(rows(false).get('chat-group:group')).toMatchObject({ title: 'Private group', preview: 'Private message',
+      logoSvg: MENUBAR_HARNESS_LOGOS['claude-code'] });
   });
 
   it('updates previews without reordering output, but promotes new prompts and waiting tasks', () => {
@@ -3669,5 +3697,96 @@ describe('sidebar-hidden tasks on Agent Island', () => {
     expect(unhide.changed).toBe(true);
     expect(unhide.baselineSessionIds).toContain('remote-auto');
     expect(buildAgentIslandDisplayState(state, 1_900).sessions.map((s) => s.sessionId)).toEqual(['remote-auto']);
+  });
+
+  it('advances lastActivityAt on contentful thinking deltas without churning sub-second or overwriting reviewing phases', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'thinker', agentKind: 'pi' as const };
+    const snapshot = () => buildAllSessionActivitySnapshots(state).find((s) => s.sessionId === 'thinker');
+
+    applyAgentIslandUserPrompt(state, meta, 'Analyze architecture', 1_000);
+    expect(snapshot()?.workingPhase).toBe('thinking');
+    expect(snapshot()?.lastActivityAt).toBe(1_000);
+
+    expect(
+      applyAgentIslandEvent(state, meta, { type: 'thinking', data: { stage: 'delta', text: '   ' } }, 2_500),
+    ).toBe(false);
+    expect(snapshot()?.lastActivityAt).toBe(1_000);
+
+    expect(
+      applyAgentIslandEvent(state, meta, { type: 'thinking', data: { stage: 'delta', text: 'early delta' } }, 1_500),
+    ).toBe(false);
+    expect(snapshot()?.lastActivityAt).toBe(1_000);
+
+    expect(
+      applyAgentIslandEvent(state, meta, { type: 'thinking', data: { stage: 'delta', text: 'step 2' } }, 2_200),
+    ).toBe(true);
+    expect(snapshot()?.workingPhase).toBe('thinking');
+    expect(snapshot()?.lastActivityAt).toBe(2_200);
+
+    applyAgentIslandEvent(
+      state,
+      meta,
+      { type: 'tool_use', data: { toolName: 'bot_memory', toolUseId: 't1', input: { action: 'read', path: 'x' } } },
+      3_000,
+    );
+    applyAgentIslandEvent(state, meta, { type: 'tool_result', data: { toolUseId: 't1' } }, 3_100);
+    expect(snapshot()?.workingPhase).toBe('reviewing-memory');
+    expect(snapshot()?.lastActivityAt).toBe(3_100);
+
+    expect(
+      applyAgentIslandEvent(state, meta, { type: 'thinking', data: { stage: 'delta', text: 'reviewing notes' } }, 4_500),
+    ).toBe(true);
+    expect(snapshot()?.workingPhase).toBe('reviewing-memory');
+    expect(snapshot()?.lastActivityAt).toBe(4_500);
+  });
+});
+
+describe('automatic run start on session activity', () => {
+  const meta = { sessionId: 'followed', title: 'Follow a review', agentKind: 'claude-code' };
+  const scheduler = (runId: string, extra: object = {}): AgentEvent['turnOrigin'] =>
+    ({ kind: 'scheduler', scheduleId: 'watch', runId, ...extra }) as AgentEvent['turnOrigin'];
+  const working = (turnOrigin?: AgentEvent['turnOrigin']): AgentEvent => ({ ...statusEvent(true, 'Working'), turnOrigin });
+  const autoRunStart = (state: ReturnType<typeof createAgentIslandState>) =>
+    toSessionActivity(buildAllSessionActivitySnapshots(state).find((entry) => entry.sessionId === meta.sessionId)!)
+      .autoRunStartedAtMs;
+
+  it('keeps one start time through a run and clears it when the run ends or the user sends', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandEvent(state, meta, working(scheduler('run-1')), 1_000);
+    applyAgentIslandEvent(state, meta, working(scheduler('run-1')), 5_000);
+    expect(autoRunStart(state)).toBe(1_000);
+    applyAgentIslandEvent(state, meta, doneEvent(), 6_000);
+    expect(autoRunStart(state)).toBeUndefined();
+
+    applyAgentIslandEvent(state, meta, working(scheduler('run-2')), 9_000);
+    expect(autoRunStart(state)).toBe(9_000);
+    applyAgentIslandEvent(state, meta, doneEvent(), 10_000);
+    applyAgentIslandUserPrompt(state, meta, 'Any news?', 11_000, { kind: 'user' } as AgentEvent['turnOrigin']);
+    applyAgentIslandEvent(state, meta, working({ kind: 'user' } as AgentEvent['turnOrigin']), 11_100);
+    expect(autoRunStart(state)).toBeUndefined();
+  });
+
+  it('knows the start from the queued prompt before the harness reports running', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandUserPrompt(state, meta, 'Check the review', 2_000, scheduler('run-1'));
+    expect(autoRunStart(state)).toBe(2_000);
+    applyAgentIslandEvent(state, meta, working(scheduler('run-1')), 4_000);
+    expect(autoRunStart(state)).toBe(2_000);
+  });
+
+  it('treats a message that a person sent through a chat app as a user turn', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandEvent(state, meta, working(scheduler('run-1', { scheduleId: 'hook:slack', runId: 'hook:1' })), 1_000);
+    expect(autoRunStart(state)).toBeUndefined();
+  });
+
+  it('does not mark a run that joins background work the user already sees as running', () => {
+    const state = createAgentIslandState();
+    applyAgentIslandEvent(state, meta, working(), 1_000);
+    applyAgentIslandEvent(state, meta, doneEvent(), 2_000);
+    setAgentIslandSessionBackgroundWork(state, meta, true, 2_100);
+    applyAgentIslandEvent(state, meta, working(scheduler('run-1')), 900_000);
+    expect(autoRunStart(state)).toBeUndefined();
   });
 });

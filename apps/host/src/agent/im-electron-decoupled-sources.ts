@@ -1,4 +1,5 @@
 import path from 'node:path';
+import type { createImRegionalNotification } from './wave4/imRegionalNotification.js';
 import type { IMHost } from '@cindy/im';
 import { WecomGroupNotificationCore } from '../../../desktop/src/main/wecomGroupNotificationCore.js';
 import { captureDomesticImOwnership, type DomesticImAuthority, type DomesticImScope, type DomesticRuntimeLease } from '../../../desktop/src/main/im/domesticImOwnershipCore.js';
@@ -7,7 +8,7 @@ import { createDomesticWechatOperations, WechatIM, type WechatIMDeps } from '../
 import { createWechatMediaStaging } from '../../../desktop/src/main/im/wechat/mediaStagingCore.js';
 import { decodeWechatSilkToWav } from '../../../desktop/src/main/im/wechat/silkDecoder.js';
 import { createPersonalReplyTarget, type PersonalReplyTransports, type PersonalReplyPorts } from '../../../desktop/src/main/im/shared/botImPersonalAdoptionCore.js';
-import { clearPersonalChannelChoice, listPersonalChannelsForCompanion, readPersonalChannelChoice, writePersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
+import { clearPersonalChannelChoice, clearPersonalChannelCompanion, listPersonalChannelsForCompanion, readPersonalChannelChoice, writePersonalChannelChoice } from '../../../desktop/src/main/im/shared/personalChannelStore.js';
 import type { PersonalChannelCoreDeps } from '../../../desktop/src/main/im/shared/personalChannelCore.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -50,6 +51,8 @@ function bindAccount(account: ImAccount) {
 export interface HostDomesticSources {
   account: ImAccount;
   authority: DomesticImAuthority;
+  notification?: ReturnType<typeof createImRegionalNotification>;
+  track?<T>(operation: Promise<T>): Promise<T>;
   botFor(channel: Channel, args: readonly unknown[]): string;
   wechat: Omit<WechatIMDeps, 'openAuthorizationUrl'>;
   settings: Omit<Parameters<typeof createDomesticWechatOperations>[1], 'ownerRoot' | 'committed'>;
@@ -80,21 +83,28 @@ export function createHostDomesticSources(input: HostDomesticSources) {
   }, createWechatMediaStaging({
     ownerPath(...parts) { current(); return path.join(ownerRoot, ...parts); },
     blobStore: hostBlobStore,
-    ingestMedia(params) { current(); return hostMediaIngest.ingestMedia(params, db.drizzle); },
+    ingestMedia(params) {
+      current();
+      const task = hostMediaIngest.ingestMedia(params, db.drizzle);
+      return input.track ? input.track(task) : task;
+    },
     decodeSilkToWav(silk, signal) {
       current();
-      return input.decodeSilkToWav
+      const work = input.decodeSilkToWav
         ? input.decodeSilkToWav(silk, signal)
         : decodeWechatSilkToWav(silk, signal, hostRuntimeLayout().wechatSilkWorker);
+      return input.track ? input.track(work) : work;
     },
   }));
-  const notifications = new WecomGroupNotificationCore((url, init, check) => {
+  const regional = input.notification;
+  const notifications = regional ? undefined : new WecomGroupNotificationCore((url, init, check) => {
     if (!check) throw new Error('Missing IM write admission');
     check();
     return input.fetch(url, init, check);
   }, secrets);
 
-  async function invoke(channel: Channel, args: readonly unknown[], opener?: DomesticScreenOpener) {
+  async function invoke(channel: Channel, args: readonly unknown[], opener?: DomesticScreenOpener,
+    request?: { signal: AbortSignal; assertCurrent(): void; assertDeliveryCurrent(): void; operationId?: string }) {
     if (!Object.hasOwn(domesticImChannels, channel) ||
         !(channel.startsWith('wechatBot:') || channel.startsWith('wecomGroupNotification:')))
       throw new Error('Unsupported IM operation');
@@ -102,7 +112,8 @@ export function createHostDomesticSources(input: HostDomesticSources) {
     current();
     const platform = domesticImChannels[channel];
     const bot = input.botFor(channel, args);
-    let original: DomesticRuntimeLease | null = null;
+    request?.assertCurrent();
+    let original: (DomesticRuntimeLease & { assertDeliveryCurrent?(): void }) | null = null;
     const captured = captureDomesticImOwnership({
       owner: () => authority.owner(),
       profileHoldGeneration: () => authority.profileHoldGeneration(),
@@ -115,22 +126,32 @@ export function createHostDomesticSources(input: HostDomesticSources) {
     const deliver = () => {
       current();
       if (!original || captured.signal.aborted) throw new Error('IM lease retired');
-      original.assertCurrent();
-      return original;
+      request?.assertDeliveryCurrent();
+      if (typeof original.assertDeliveryCurrent === 'function') original.assertDeliveryCurrent();
+      else if (original.assertDelivery) original.assertDelivery();
+      else original.assertCurrent();
     };
     const guard = (scope: DomesticImScope): DomesticImScope => ({
       ...scope,
-      assertCurrent() { current(); write(); scope.assertCurrent(); },
+      signal: request ? AbortSignal.any([scope.signal, request.signal]) : scope.signal,
+      assertCurrent() { current(); write(); request?.assertCurrent(); scope.assertCurrent(); },
+      assertDelivery() { deliver(); (scope.assertDelivery ?? scope.assertCurrent).call(scope); },
       forBot(id) { return guard(scope.forBot(id)); },
     });
     const strict = guard(captured);
     strict.assertCurrent();
+    if (regional && channel.startsWith('wecomGroupNotification:')) {
+      const value = await regional.invoke(channel, args, request?.operationId);
+      deliver();
+      return value;
+    }
     const ops = createDomesticWechatOperations(runtime, {
       ...input.settings, ownerRoot: () => ownerRoot, committed: deliver,
     });
+    let unbound = false;
     const result = await runDomesticImOperation({
       ...providers,
-      notifications: {
+      notifications: notifications && {
         getState: () => notifications.getState(),
         saveAndTest: (url, message) => notifications.saveAndTest(url, message, undefined, strict),
         test: message => notifications.test(message, undefined, strict),
@@ -141,9 +162,10 @@ export function createHostDomesticSources(input: HostDomesticSources) {
         state: ops.state,
         authorize: (_, open) => ops.authorize(strict, url => { strict.assertCurrent(); return open(url); }),
         cancel: () => ops.cancel(strict),
-        unbind: () => ops.unbind(strict),
+        async unbind() { await ops.unbind(strict); unbound = true; },
         setCompanion: (id, allow) => ops.setCompanion(id, allow, strict),
         resetWorkingDirectory: () => ops.resetWorkingDirectory(strict),
+        setWorkingDirectory: selected => ops.setWorkingDirectory(selected, strict),
       },
       async clearPersonalChannel(platform, account) {
         try { strict.assertCurrent(); } catch { deliver(); return; }
@@ -151,8 +173,8 @@ export function createHostDomesticSources(input: HostDomesticSources) {
       },
     }, {
       ...strict,
-      assertCurrent: deliver,
-      assertDelivery() { deliver().assertDelivery?.(); },
+      assertCurrent() { if (unbound) deliver(); else strict.assertCurrent(); },
+      assertDelivery: deliver,
     }, channel, args, opener);
     deliver();
     return result;
@@ -178,7 +200,6 @@ export function createHostPersonalSources(input: HostPersonalSources) {
     if (connections.isAppSessionBoundaryPending() || connections.activeOwnerScopeKey() !== ownerKey || !transports.isReady())
       throw new Error('Personal IM runtime changed');
   };
-  const clearChoice = (channel: Parameters<typeof clearPersonalChannelChoice>[0]) => clearPersonalChannelChoice(channel, ownerRoot);
   const switchTarget = createPersonalReplyTarget({ ...connections, secrets: input.secrets }, () => transports);
 
   function personalChannel(): PersonalChannelCoreDeps {
@@ -197,8 +218,9 @@ export function createHostPersonalSources(input: HostPersonalSources) {
         if (channel !== 'wechat') connections.assertWritable(channel);
       },
       readChoice(channel) { current(); return readPersonalChannelChoice(channel, ownerRoot); },
-      writeChoice(channel, patch) { check(); writePersonalChannelChoice(channel, patch, ownerRoot); },
-      clearChoice(channel) { check(); return clearChoice(channel); },
+      writeChoice(channel, patch) { check(); writePersonalChannelChoice(channel, patch, ownerRoot, check); },
+      clearChoice(channel) { check(); return clearPersonalChannelChoice(channel, ownerRoot, check); },
+      clearCompanion(channel, botId) { check(); return clearPersonalChannelCompanion(channel, botId, ownerRoot, check); },
       listChannelsForCompanion(id) { current(); return listPersonalChannelsForCompanion(id, ownerRoot); },
       switchReplyTarget(channel, commit, options) {
         check();

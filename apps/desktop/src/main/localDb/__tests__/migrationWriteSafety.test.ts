@@ -10,7 +10,6 @@ import { runMigrations } from '../migrate';
 import { readSchemaVersion, runMigrationReplay } from '../migrationRunner';
 import { configureMigrationRuntime } from '../migrationRuntime';
 
-const desktopDrizzle = fileURLToPath(new URL('../../../../drizzle/', import.meta.url));
 const writerScript = fileURLToPath(new URL('./fixtures/migrationBusinessWriter.ts', import.meta.url));
 const committed = [{ id: 'a', content: 'first' }, { id: 'b', content: 'second committed' }];
 let root: string;
@@ -22,10 +21,10 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-migration-safety-'));
   migrations = path.join(root, 'drizzle');
   fs.mkdirSync(path.join(migrations, 'scripts'), { recursive: true });
-  const name = '0176_schedule_group_delivery';
-  for (const relative of [name + '.sql', path.join('scripts', name + '.ts')]) {
-    fs.copyFileSync(path.join(desktopDrizzle, relative), path.join(migrations, relative));
-  }
+  fs.writeFileSync(
+    path.join(migrations, '0176_schedule_group_delivery.sql'),
+    "ALTER TABLE schedules ADD COLUMN group_delivery TEXT;\nUPDATE schedules SET group_delivery = 'default' WHERE group_delivery IS NULL;\n",
+  );
   configureMigrationRuntime({ drizzleDir: migrations, isPackaged: true });
   file = path.join(root, 'owner.db');
   db = new Database(file, { timeout: 50 });

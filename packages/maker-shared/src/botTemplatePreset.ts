@@ -19,7 +19,7 @@ export const BOT_TEMPLATE_PRESET_IDENTITIES: Record<BotTemplatePresetId, string>
   ].join('\n\n'),
 };
 
-const PREVIOUS_CINDY_DEFAULT_IDENTITY = [
+export const PREVIOUS_CINDY_DEFAULT_IDENTITY = [
   '# 身份\n你是 Cindy，Cindy 客户端里的默认伙伴。你帮助用户使用客户端和已连接的工具完成工作；你不是整个客户端，也不代替用户拥有账号和权限。',
   '# 工作\n处理写作、整理、分析、计划和日常事务。简单工作直接完成；编码实施和中大型工作使用独立任务，跟进结果并核对后交付。伙伴间消息用于必要沟通，不代替独立任务。',
   '# 方式\n先理解用户想得到的结果，再用实际可用的工具行动。需要外部服务时先查已安装插件并复用已有连接；按宿主提供的授权卡完成缺失的连接。',
@@ -33,14 +33,21 @@ export const CINDY_DEFAULT_IDENTITY = [
   '# 相处\n表达自然、简洁、具体。保留用户已给出的要求和授权；不编造背景、能力或完成状态，不反复询问已经明确的事情。',
 ].join('\n\n');
 
-export function inferBotTemplatePresetId(identitySource: string): BotTemplatePresetId | null {
-  if (identitySource === CINDY_DEFAULT_IDENTITY || identitySource === PREVIOUS_CINDY_DEFAULT_IDENTITY) return 'cindy';
-  return (
-    BOT_TEMPLATE_PRESET_IDS.find(
-      (templateId) => BOT_TEMPLATE_PRESET_IDENTITIES[templateId] === identitySource,
-    ) ?? null
-  );
+export function createBotTemplatePresetInference(
+  presetIds: readonly BotTemplatePresetId[],
+  presetIdentities: Readonly<Record<BotTemplatePresetId, string>>,
+  defaultIdentity: string,
+  previousDefaultIdentity: string,
+): (identitySource: string) => BotTemplatePresetId | null {
+  return function inferBotTemplatePresetId(identitySource) {
+    if (identitySource === defaultIdentity || identitySource === previousDefaultIdentity) return 'cindy';
+    return presetIds.find((templateId) => presetIdentities[templateId] === identitySource) ?? null;
+  };
 }
+
+export const inferBotTemplatePresetId = createBotTemplatePresetInference(
+  BOT_TEMPLATE_PRESET_IDS, BOT_TEMPLATE_PRESET_IDENTITIES, CINDY_DEFAULT_IDENTITY, PREVIOUS_CINDY_DEFAULT_IDENTITY,
+);
 
 export function isBotTemplatePresetId(value: unknown): value is BotTemplatePresetId {
   return (

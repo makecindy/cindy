@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   __resetIncomingShareForTest, consumeIncomingShareBatch, currentIncomingShareBatch,
   discardIncomingShareBatch, hydrateIncomingShareLedger, receiveIncomingShare,
@@ -15,13 +16,18 @@ const native = vi.hoisted(() => ({
   completeDiscardSnapshotAsync: vi.fn(),
   rejectUnreadableSnapshot: vi.fn(),
   getShareContainerUri: vi.fn(),
+  addListener: vi.fn(),
 }));
 const storage = vi.hoisted(() => new Map<string, string>());
+const onStorageWrite = vi.hoisted(() => vi.fn<(value: string) => void>());
 const deletedUris = vi.hoisted(() => [] as string[]);
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: {
     getItem: async (key: string) => storage.get(key) ?? null,
-    setItem: async (key: string, value: string) => { storage.set(key, value); },
+    setItem: async (key: string, value: string) => {
+      storage.set(key, value);
+      onStorageWrite(value);
+    },
   },
 }));
 vi.mock('expo-file-system/legacy', () => ({
@@ -46,8 +52,11 @@ const fs = vi.hoisted(() => {
 });
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => native }));
 vi.mock('expo-file-system', () => ({ Directory: fs.Directory }));
+const debugLog = vi.hoisted(() => vi.fn());
+vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: debugLog }));
 import {
   getShareContainerUri,
+  subscribeIncomingShareUpdates,
   getSharedPayloads,
   getSharedPayloadsAsync,
   getSharedPayloadCreatedAt,
@@ -194,6 +203,85 @@ it.each(['throw', 'false'])('preserves all mixed payloads after acknowledgement 
   expect(restarted.getSharedPayloads()).toHaveLength(1);
 });
 
+it.each<[{ code?: string }, string]>([
+  [{ code: 'EWOULDBLOCK' }, 'INCOMING_SHARE_BUSY'],
+  [{ code: 'EAGAIN' }, 'INCOMING_SHARE_BUSY'],
+  [{ code: 'INCOMING_SHARE_BUSY' }, 'INCOMING_SHARE_BUSY'],
+  [{ code: 'ENOENT' }, 'INCOMING_SHARE_ACK_FAILED'],
+  [{ code: 'EINVAL' }, 'INCOMING_SHARE_ACK_FAILED'],
+  [{ code: 'INCOMING_SHARE_DATA_LOST' }, 'INCOMING_SHARE_DATA_LOST'],
+  [{ code: 'ECANCELED' }, 'INCOMING_SHARE_SYSTEM_CANCELLED'],
+  [{ code: 'INCOMING_SHARE_SYSTEM_CANCELLED' }, 'INCOMING_SHARE_SYSTEM_CANCELLED'],
+  [{ code: 'ERR_UNEXPECTED' }, 'INCOMING_SHARE_ACK_FAILED'],
+  [{}, 'INCOMING_SHARE_ACK_FAILED'],
+])('classifies native acknowledgement failure %j as %s without exposing raw details', async (props, expected) => {
+  const sensitive = 'https://example.invalid/private/share?token=secret';
+  const raw = JSON.stringify([{ type: 'text', value: sensitive }]);
+  native.readSnapshot.mockReturnValue(raw);
+  const payloads = getSharedPayloads();
+  const nativeError = Object.assign(
+    new Error(`failed for ${sensitive} at /private/var/mobile/share.json`),
+    { name: 'IncomingShareBridgeError', ...props },
+  );
+  native.clearSnapshot.mockImplementation(() => { throw nativeError; });
+  let caught: unknown;
+  try { clearSharedPayloads(payloads); } catch (error) { caught = error; }
+  expect(caught).toBeInstanceOf(Error);
+  expect((caught as Error).message).toBe(expected);
+  const loggedCode = typeof props.code === 'string' ? props.code : '';
+  expect(debugLog).toHaveBeenCalledWith(
+    'warn',
+    'files',
+    `Incoming share acknowledgement failed (IncomingShareBridgeError${loggedCode ? `:${loggedCode}` : ''})`,
+  );
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain(sensitive);
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain('/private/var/mobile/share.json');
+
+  debugLog.mockClear();
+  native.readSnapshot.mockReturnValue(raw);
+  const asyncPayloads = getSharedPayloads();
+  native.clearSnapshotAsync.mockRejectedValue(nativeError);
+  await expect(clearSharedPayloadsAsync(asyncPayloads)).rejects.toThrow(expected);
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain(sensitive);
+});
+
+it.each<[{ code: string; message: string }, string]>([
+  [{ code: 'INCOMING_SHARE_BUSY', message: 'Incoming share slot is busy' }, 'INCOMING_SHARE_BUSY'],
+  [{ code: 'INCOMING_SHARE_DATA_LOST', message: 'Incoming share data is missing' }, 'INCOMING_SHARE_DATA_LOST'],
+  [{ code: 'INCOMING_SHARE_SYSTEM_CANCELLED', message: 'Incoming share operation was cancelled' }, 'INCOMING_SHARE_SYSTEM_CANCELLED'],
+])('classifies snapshot reread failure after clear returns false %j as %s', async (props, expected) => {
+  const privateText = 'private share body';
+  const raw = JSON.stringify([{ type: 'text', value: privateText }]);
+  native.readSnapshot.mockReturnValueOnce(raw);
+  const payloads = getSharedPayloads();
+  const rereadError = Object.assign(new Error(props.message), {
+    name: 'IncomingShareError',
+    code: props.code,
+  });
+  native.clearSnapshot.mockReturnValue(false);
+  native.readSnapshot.mockImplementation(() => { throw rereadError; });
+  expect(() => clearSharedPayloads(payloads)).toThrow(expected);
+  expect(debugLog).toHaveBeenCalledWith(
+    'warn',
+    'files',
+    `Incoming share acknowledgement failed (IncomingShareError:${props.code})`,
+  );
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain(privateText);
+
+  debugLog.mockClear();
+  native.readSnapshot.mockReturnValueOnce(raw);
+  const asyncPayloads = getSharedPayloads();
+  native.clearSnapshotAsync.mockResolvedValue(false);
+  native.readSnapshotAsync.mockRejectedValue(rereadError);
+  await expect(clearSharedPayloadsAsync(asyncPayloads)).rejects.toThrow(expected);
+  expect(debugLog).toHaveBeenCalledWith(
+    'warn',
+    'files',
+    `Incoming share async acknowledgement failed (IncomingShareError:${props.code})`,
+  );
+  expect(JSON.stringify(debugLog.mock.calls)).not.toContain(privateText);
+});
+
 it('preserves literal file-URL text without consulting or deleting the filesystem', () => {
   fs.listings.set(root, []);
   native.readSnapshot.mockReturnValue(JSON.stringify([{ type: 'text', value: uri }]));
@@ -273,6 +361,25 @@ it('returns only valid file:// share container URIs from the native module', () 
   expect(getShareContainerUri()).toBeNull();
 });
 
+it('subscribes to native incoming share update events and degrades cleanly when unsupported', () => {
+  const remove = vi.fn();
+  let captured: (() => void) | undefined;
+  native.addListener.mockImplementationOnce((_name: string, listener: () => void) => {
+    captured = listener;
+    return { remove };
+  });
+  const onUpdate = vi.fn();
+  const unsubscribe = subscribeIncomingShareUpdates(onUpdate);
+  expect(native.addListener).toHaveBeenCalledWith('onIncomingShareUpdated', onUpdate);
+  captured?.();
+  expect(onUpdate).toHaveBeenCalledOnce();
+  unsubscribe();
+  expect(remove).toHaveBeenCalledOnce();
+
+  native.addListener.mockImplementationOnce(() => { throw new Error('unsupported'); });
+  expect(() => subscribeIncomingShareUpdates(onUpdate)()).not.toThrow();
+});
+
 it('rejects acknowledgement or discard of a non-empty array with no captured native snapshot', () => {
   const uncaptured = [{ shareType: 'text' as const, value: 'not read from native' }];
   expect(() => clearSharedPayloads(uncaptured)).toThrow('INCOMING_SHARE_ACK_FAILED');
@@ -314,10 +421,17 @@ it('self-heals corrupt snapshots, reads createdAt, and supports async lock-waiti
   expect(native.completeDiscardSnapshotAsync).toHaveBeenCalledExactlyOnceWith(snapshot);
 });
 
+let cancellationAttempt = 0;
 it.each([false, true])('does not replay a cancelled legacy share after a suppressed empty read (file: %s)', async (withFile) => {
   const adapter = await import('@/session/incomingShareNative');
-  const value = 'https://example.invalid/cancelled';
+  const value = `https://example.invalid/cancelled/${++cancellationAttempt}`;
   const raw = JSON.stringify([{ type: 'url', value }, ...(withFile ? [{ type: 'file', value: uri }] : [])]);
+  native.readSnapshot.mockReturnValue(null);
+  adapter.getSharedPayloads();
+  if (withFile) {
+    fs.listings.set(root, [directory]);
+    fs.listings.set(directory.uri, [{ uri, name: 'report.pdf' }]);
+  }
   let slot: string | null = raw;
   native.readSnapshot.mockImplementation(() => slot);
   native.readSnapshotAsync.mockImplementation(async () => slot);
@@ -331,8 +445,17 @@ it.each([false, true])('does not replay a cancelled legacy share after a suppres
   __resetIncomingShareForTest();
   try {
     await receiveIncomingShare(adapter);
-    expect(discardIncomingShareBatch(currentIncomingShareBatch()!.id)).toBe(true);
-    await vi.waitFor(() => expect(JSON.parse([...storage.values()][0] ?? '{}').dismissedLegacy).toHaveLength(1));
+    const batch = currentIncomingShareBatch();
+    expect(batch?.payloads.map((payload) => payload.value)).toEqual(withFile ? [value, uri] : [value]);
+    const id = batch!.id;
+    const ledgerKey = createHash('sha256').update(id).digest('hex');
+    const cancellationPersisted = Promise.withResolvers<Array<[string, number]>>();
+    onStorageWrite.mockImplementation((serialized) => {
+      const { dismissedLegacy } = JSON.parse(serialized) as { dismissedLegacy: Array<[string, number]> };
+      if (dismissedLegacy.some(([key]) => key === ledgerKey)) cancellationPersisted.resolve(dismissedLegacy);
+    });
+    expect(discardIncomingShareBatch(id)).toBe(true);
+    expect(await cancellationPersisted.promise).toHaveLength(1);
     await receiveIncomingShare(adapter);
     expect(currentIncomingShareBatch()).toBeNull();
 
@@ -354,6 +477,7 @@ it.each([false, true])('does not replay a cancelled legacy share after a suppres
     await receiveIncomingShare(restarted);
     expect(currentIncomingShareBatch()?.payloads[0]?.value).toBe(value);
   } finally {
+    onStorageWrite.mockReset();
     __resetIncomingShareForTest();
     authOwnerTesting.reset();
   }

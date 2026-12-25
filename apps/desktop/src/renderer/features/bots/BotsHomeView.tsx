@@ -7,6 +7,7 @@ import { shouldShowOpenPathError } from '../../../shared/openPathResult';
 import { ConnectProviderCard } from '@/components/onboarding/ConnectProviderCard';
 import { useProviderOnboarding } from '@/hooks/useProviderOnboarding';
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { PARTNER_TASK_DONE_VISIT_PARAM } from './companionChatTarget';
 import { MainViewHistoryContext } from '@/contexts/MainViewHistoryContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
 import { BotPortraitPicker } from './BotPortraitPicker';
@@ -16,6 +17,7 @@ import {
   Bot,
   Camera,
   ChevronRight,
+  Copy,
   FolderOpen,
 } from 'lucide-react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
@@ -60,6 +62,8 @@ import {
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt, withoutShadowedBots } from './companionCloudPresentation';
 import { BotHomeComputerSetting } from './BotHomeComputerSetting';
+import { BotConfigSyncDialog, useOnlineControllableComputers } from './BotConfigSyncDialog';
+import type { BotConfigSyncSource } from './botConfigSync';
 import { BotLifecycleSettings } from './BotLifecycleSettings';
 import { BotInvitationWelcome } from './BotInvitationWelcome';
 import { BotModelChainEditor } from './BotModelChainEditor';
@@ -183,6 +187,8 @@ export function BotSettings({
   const target = useBotSettingsTarget();
   const isRemote = target.kind === 'remote';
   const cloud = useCompanionCloud();
+  const controllablePeers = useOnlineControllableComputers(target.deviceId);
+  const [configSyncOpen, setConfigSyncOpen] = useState(false);
   const [name, setName] = useState(bot.name);
   const [description, setDescription] = useState(bot.description);
   const profiles = target.useRoster();
@@ -253,6 +259,7 @@ export function BotSettings({
   const botIdentityRef = useRef(bot.id);
   const reconciledBotRef = useRef(bot);
   const savingProfileRef = useRef(false);
+  const confirmedRemoteAvatarRef = useRef<Pick<BotProfile, 'avatar' | 'avatarColor'> | null>(null);
   const saveOwner = useRef(getDataOwnerGeneration()).current;
   const savedSettingsRef = useRef(
     normalizeBotSettingsPayload(
@@ -274,13 +281,17 @@ export function BotSettings({
       if (!isDataOwnerIdCurrent(saveOwner)) throw new Error('Settings owner changed');
       const operationOwner = getDataOwnerGeneration();
       savingProfileRef.current = true;
+      const avatarBeforeSave = confirmedRemoteAvatarRef.current;
       try {
         await target.profile.update(bot.id, {
           ...botSettingsChanges(savedSettingsRef.current, payload, true, modelSelection),
           ...(modelSelection ? { acceptModelSelection: true } : {}),
         });
         if (!isDataOwnerGenerationCurrent(operationOwner)) throw new Error('Settings owner changed');
-        savedSettingsRef.current = payload;
+        const confirmedAvatar = confirmedRemoteAvatarRef.current;
+        savedSettingsRef.current = confirmedAvatar && confirmedAvatar !== avatarBeforeSave
+          ? { ...payload, ...confirmedAvatar }
+          : payload;
       } finally {
         savingProfileRef.current = false;
       }
@@ -458,17 +469,23 @@ export function BotSettings({
   }
 
   const handleChooseAvatar = async (portrait: string) => {
-    if (avatarInFlight.current) return;
+    if (avatarInFlight.current || !isDataOwnerIdCurrent(saveOwner)) return;
+    const operationOwner = getDataOwnerGeneration();
     avatarInFlight.current = true;
     setAvatarBusy(true);
     setAvatarError(false);
     try {
       await autosave.flush();
-      if (autosave.isDirty()) return;
+      if (!isDataOwnerGenerationCurrent(operationOwner) || autosave.isDirty()) return;
       const next = isLiveBlackCatAvatar(portrait)
         ? await target.profile.update(bot.id, { avatar: LIVE_BLACK_CAT_AVATAR })
         : await target.profile.chooseAvatar(bot.id, portrait.split(',')[1]);
-      if (!next) return;
+      if (!next || !isDataOwnerGenerationCurrent(operationOwner)) return;
+      if (isRemote) {
+        const confirmedAvatar = { avatar: next.avatar, avatarColor: next.avatarColor };
+        confirmedRemoteAvatarRef.current = confirmedAvatar;
+        savedSettingsRef.current = { ...savedSettingsRef.current, ...confirmedAvatar };
+      }
       setAvatar(next.avatar);
       setAvatarColor(next.avatarColor);
     } catch {
@@ -482,6 +499,7 @@ export function BotSettings({
   const avatarPicker = (
     <BotPortraitPicker
       allowLiveAvatar
+      allowAnimatedUpload={!isRemote}
       value={isLiveBlackCatAvatar(avatar) ? LIVE_BLACK_CAT_AVATAR : undefined}
       disabled={avatarBusy}
       onChange={portrait => void handleChooseAvatar(portrait)}
@@ -609,6 +627,42 @@ export function BotSettings({
             ) : (
               <p className="mt-4 truncate text-12 text-[var(--text-tertiary)]">{target.deviceName}</p>
             )}
+            {bot.templateId !== 'cindy' && bot.id !== 'cindy-default' && (isRemote || controllablePeers.length > 0) ? (
+              <div className="mt-3 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
+                <button
+                  type="button"
+                  data-testid="bot-config-sync-row"
+                  onClick={() => setConfigSyncOpen(true)}
+                  className="flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+                >
+                  <Copy size={18} className="shrink-0 text-[var(--text-secondary)]" />
+                  <span className="min-w-0 flex-1">
+                    {t(isRemote ? 'bots.configSync.settingsRemoteRow' : 'bots.configSync.settingsLocalRow')}
+                  </span>
+                  <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" />
+                </button>
+              </div>
+            ) : null}
+            <BotConfigSyncDialog
+              open={configSyncOpen}
+              onOpenChange={setConfigSyncOpen}
+              source={configSyncOpen ? (isRemote
+                ? {
+                    kind: 'remote',
+                    bot: {
+                      id: bot.id,
+                      name: bot.name,
+                      avatar: bot.avatar,
+                      avatarColor: bot.avatarColor,
+                      deviceId: target.deviceId!,
+                      deviceName: target.deviceName ?? '',
+                      online: target.online,
+                      templateId: bot.templateId,
+                    },
+                    cloudSynced: Boolean(cloudCompanionAt(cloud, target.deviceId!, bot.id)),
+                  }
+                : { kind: 'local', bot }) as BotConfigSyncSource : null}
+            />
             <div className="mt-6">
               <BotLifecycleSettings
                 bot={bot}
@@ -876,6 +930,15 @@ export function BotsHomeView() {
   const location = useLocation();
   const locationStateRef = useRef(location.state);
   locationStateRef.current = location.state;
+  const locationSearchRef = useRef(location.search);
+  locationSearchRef.current = location.search;
+  const canonicalTarget = useCallback((id: string, canonicalId: string) => {
+    const route = `/bots/${id}/session/${canonicalId}`;
+    const value = new URLSearchParams(locationSearchRef.current).get(PARTNER_TASK_DONE_VISIT_PARAM);
+    if (value === null) return route;
+    const query = new URLSearchParams({ [PARTNER_TASK_DONE_VISIT_PARAM]: value });
+    return `${route}?${query}`;
+  }, []);
   const navigate = useNavigate();
   const { botId, sessionId } = useParams();
   const [searchParams] = useSearchParams();
@@ -1074,7 +1137,7 @@ export function BotsHomeView() {
             const next = await createCanonicalSession(latestBot());
             if (!cancelled) {
               setIsCreatingSession(false);
-              if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
+              if (next) navigate(canonicalTarget(selectedBot.id, next.id), { replace: true });
             }
             return;
           }
@@ -1084,7 +1147,7 @@ export function BotsHomeView() {
             const next = await createCanonicalSession(latestBot());
             if (!cancelled) {
               setIsCreatingSession(false);
-              if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
+              if (next) navigate(canonicalTarget(selectedBot.id, next.id), { replace: true });
             }
             return;
           }
@@ -1094,7 +1157,7 @@ export function BotsHomeView() {
             updatedAt: Date.parse(session.updatedAt) || Date.now(),
           });
           if (!cancelled && sessionId !== session.id) {
-            navigate(`/bots/${selectedBot.id}/session/${session.id}`, {
+            navigate(canonicalTarget(selectedBot.id, session.id), {
               replace: true,
               ...(locationStateRef.current ? { state: locationStateRef.current } : {}),
             });
@@ -1108,7 +1171,7 @@ export function BotsHomeView() {
           );
           if (!cancelled) {
             setIsCreatingSession(false);
-            if (next) navigate(`/bots/${selectedBot.id}/session/${next.id}`, { replace: true });
+            if (next) navigate(canonicalTarget(selectedBot.id, next.id), { replace: true });
           }
         });
       return () => {
@@ -1124,7 +1187,7 @@ export function BotsHomeView() {
     void createCanonicalSession(latestBot())
       .then((session) => {
         if (cancelled) return;
-        navigate(`/bots/${selectedBot.id}/session/${session.id}`, { replace: true });
+        navigate(canonicalTarget(selectedBot.id, session.id), { replace: true });
       })
       .catch(() => {
         if (cancelled) return;
@@ -1144,6 +1207,7 @@ export function BotsHomeView() {
     };
   }, [
     addRequested,
+    canonicalTarget,
     createCanonicalSession,
     selectedBotId,
     selectedBotStatus,

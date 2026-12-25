@@ -218,7 +218,7 @@ export function listBotImConnectionsForBot(botId: string): BotImConnectionRecord
 
 export async function addBotImConnectionRecord(
   input: { botId: string; channel: BotImChannel; service?: BotImFeishuService },
-  deps: { now?: () => number; id?: () => string } = {},
+  deps: { now?: () => number; id?: () => string; assertWritable?: () => void } = {},
 ): Promise<BotImConnectionRecord> {
   const id = (deps.id ?? (() => randomBytes(6).toString('hex')))();
   if (!isBotImConnectionId(id)) throw new Error(`invalid bot im connection id: ${id}`);
@@ -231,7 +231,7 @@ export async function addBotImConnectionRecord(
   };
   await file.updateAtomic(
     (current) => ({ connections: { ...current.value.connections, [id]: record } }),
-    { preserveDefaults: true },
+    { preserveDefaults: true, assertWritable: deps.assertWritable },
   );
   return { id, ...record };
 }
@@ -275,6 +275,7 @@ export async function claimIMessageGroup(id: string, chat: string, botId: string
 export async function updateBotImConnectionRecord(
   id: string,
   patch: Partial<Pick<BotImConnectionRecord, 'botContextId' | 'groupActivation' | 'discordChannelAccess'>>,
+  assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
   if (!isBotImConnectionId(id)) return null;
   let next: BotImConnectionRecord | null = null;
@@ -286,7 +287,7 @@ export async function updateBotImConnectionRecord(
       next = { id, ...merged };
       return { connections: { ...current.value.connections, [id]: merged } };
     },
-    { preserveDefaults: true },
+    { preserveDefaults: true, assertWritable },
   );
   return next;
 }
@@ -316,11 +317,13 @@ export async function archiveBotImTaskRow(
   sessionId: string,
   reclaimable: readonly BotImTaskArchiveCleanup[] = [],
   activity?: BotImTaskArchiveActivity,
+  assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
   const owner = activeOwnerScopeKey();
   let next: BotImConnectionRecord | null = null;
   await file.updateAtomic((current) => {
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_CHANGED');
+    assertWritable?.();
     const existing = current.value.connections[expected.id];
     if (!existing || existing.botId !== expected.botId || existing.channel !== expected.channel || existing.botContextId !== expected.botContextId) return current.value;
     if (activity && (archivedCutoff(existing, sessionId) !== archivedCutoff(expected, sessionId)
@@ -360,7 +363,7 @@ export async function archiveBotImTaskRow(
     assertArchiveCapacity(connections);
     next = { id: expected.id, ...merged };
     return { connections };
-  }, { preserveDefaults: true });
+  }, { preserveDefaults: true, assertWritable });
   if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('OWNER_CHANGED');
   return next;
 }
@@ -370,6 +373,7 @@ export async function setBotImConnectionGroupActivation(
   chatId: string,
   mode: 'mention' | 'always',
   authorization?: string | null,
+  assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
   const document = await file.updateAtomic(({ value }) => {
     const record = value.connections[id];
@@ -384,17 +388,18 @@ export async function setBotImConnectionGroupActivation(
     if (mode === 'always') next[chatId] = mode;
     else delete next[chatId];
     return { connections: { ...value.connections, [id]: { ...record, groupActivation: next } } };
-  }, { preserveDefaults: true });
+  }, { preserveDefaults: true, assertWritable });
   return document.connections[id] ? { id, ...document.connections[id] } : null;
 }
 
 export async function setBotImConnectionDiscordChannelAccess(
   id: string,
   access: unknown,
+  assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
   const current = readBotImConnection(id);
   if (!current || current.channel !== 'discord') return null;
-  return updateBotImConnectionRecord(id, { discordChannelAccess: normalizeDiscordAccess(access) });
+  return updateBotImConnectionRecord(id, { discordChannelAccess: normalizeDiscordAccess(access) }, assertWritable);
 }
 
 export function personalFeishuReply(): FeishuReplySettings | undefined {
@@ -419,7 +424,7 @@ export async function setBotImConnectionFeishuReplySetting(
   return personal || result.connections[id]?.channel === 'feishu';
 }
 
-export async function removeBotImConnectionRecord(id: string): Promise<BotImConnectionRecord | null> {
+export async function removeBotImConnectionRecord(id: string, assertWritable?: () => void): Promise<BotImConnectionRecord | null> {
   if (!isBotImConnectionId(id)) return null;
   let previous: BotImConnectionRecord | null = null;
   await file.updateAtomic(
@@ -431,7 +436,7 @@ export async function removeBotImConnectionRecord(id: string): Promise<BotImConn
       delete connections[id];
       return { connections };
     },
-    { preserveDefaults: true },
+    { preserveDefaults: true, assertWritable },
   );
   return previous;
 }

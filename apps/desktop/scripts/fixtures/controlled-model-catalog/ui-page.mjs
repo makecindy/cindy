@@ -3,16 +3,20 @@ import assert from 'node:assert/strict';
 export default {
   name: 'controlled-model-catalog', entry: './fixture.tsx',
   viewport: { width: 780, height: 720 },
-  real: 'ModelSelectorContent, useControlledModelLocations, useDeviceProviders, useAgentCapabilities, ScheduleFormDialog, updateScheduleOnDevice, CreateWorkerPopover, useOrcaWorkerSelection, ToastContainer',
+  real: 'ModelSelectorContent, BuddyModelPanel, BotModelChainEditor, useControlledModelLocations, useDeviceProviders, useAgentCapabilities, useRemotePluginEngines, useDevicesPluginEngines, ScheduleFormDialog, updateScheduleOnDevice, CreateWorkerPopover, useOrcaWorkerSelection, ToastContainer',
   notCovered: 'Real device-link transport, main authorization, actual Agent execution and persistence',
   cases: {
     automation: { about: 'Edit a schedule on B with a share only B can access, save and reopen', viewport: { width: 1100, height: 900 } },
+    'automation-plugin-share': { about: 'Edit a schedule on B with a plugin engine share only B received, save, reopen and switch back to B host engine', viewport: { width: 1100, height: 900 } },
+    'buddy-plugin-share': { about: 'Configure a buddy on B with a plugin engine share B received without leaking a broken remote-provider entry', viewport: { width: 960, height: 760 } },
+    'session-plugin-share': { about: 'Main session and new-chat picker on B running on a shared plugin engine shows only the real plugin tab with zero broken remote-provider duplicate', viewport: { width: 780, height: 720 } },
     default: { about: 'A controls B: choose A, B-only share, then B private source' },
     revoked: { about: 'A controls B; B has lost access to A but retains its share' },
     local: { about: 'Local catalog still includes private sources without remote reads' },
     worker: { about: 'Worker uses B-only share; creation returns the actual share ID' },
     'worker-revoked': { about: 'A revokes B after the Worker model was selected' },
     favorites: { about: 'B-only share favorites read and write B without any membership on A' },
+    'shared-catalog-recovery': { about: 'B retains its share while authorization is pending, then restores the open picker on network return' },
     'shared-group-status': { about: 'B-only share shows confirmed availability through B' },
   },
   async check(page, ui) {
@@ -52,6 +56,118 @@ export default {
       await shared.waitFor();
       return;
     }
+    if (ui.case === 'automation-plugin-share') {
+      await page.getByRole('button', { name: /Codex · B Main Model/ }).click();
+      await page.getByRole('button', { name: 'AGY · Lizi AGY', exact: true }).click();
+      const sharedPluginModel = page.getByText('Gemini 4 Neon', { exact: true }).filter({ visible: true }).first();
+      await sharedPluginModel.waitFor();
+      await ui.capture('automation-plugin-share-picker');
+      await sharedPluginModel.click();
+      const save = page.getByRole('button', { name: await ui.t('scheduler.editor.promptDialog.saveAria'), exact: true });
+      await save.click();
+      await page.getByTestId('reopen').click();
+      const saved = await page.evaluate(() => window.catalogAcceptance.selected());
+      assert.equal(saved.agentKind, 'acp');
+      assert.equal(saved.modelAgentKind, 'acp');
+      assert.equal(saved.agentDeviceId, 'share:b-plugin');
+      assert.equal(saved.modelAgentDeviceId, 'share:b-plugin');
+      assert.equal(saved.providerId, 'acp-plugin:agy:engine');
+      assert.equal(saved.model, 'gemini-4-neon');
+      const restored = page.getByRole('button', { name: /AGY · Gemini 4 Neon/ });
+      await restored.waitFor();
+      assert.equal(await restored.locator('[data-remote-source-mark]').count(), 1);
+      await ui.capture('automation-plugin-share-restored');
+      await page.keyboard.press('Escape');
+      await page.getByTestId('reopen').waitFor();
+      await page.evaluate(() => window.catalogAcceptance.pausePluginShare());
+      await page.getByTestId('reopen').click();
+      await save.click();
+      await page.getByText(await ui.t('scheduler.editor.validation.pluginEngineUnavailable'), { exact: true }).waitFor();
+      assert.equal(await page.getByRole('dialog').count(), 1);
+      assert.equal(await page.evaluate(() => window.catalogAcceptance.calls.filter(call => call.channel === 'maker:schedule:update').length), 1);
+      await ui.capture('automation-plugin-share-paused');
+      await page.getByRole('button').filter({ has: page.locator('[data-remote-source-mark]') }).first().click();
+      await page.getByRole('button', { name: 'Host Engine', exact: true }).click();
+      await page.getByText('Host Model', { exact: true }).filter({ visible: true }).first().click();
+      await save.click();
+      await page.getByTestId('reopen').waitFor();
+      const calls = await page.evaluate(() => window.catalogAcceptance.calls);
+      assert.ok(calls.every(call => call.host === 'device-b'));
+      assert.ok(calls.some(call =>
+        call.channel === 'maker:model-catalog:read'
+        && call.args[0]?.op === 'read'
+        && call.args[0]?.agentDeviceId === 'share:b-plugin'
+        && call.args[0]?.channel === 'maker:list-plugin-engines'));
+      const updates = calls.filter(call => call.channel === 'maker:schedule:update');
+      assert.equal(updates.length, 2);
+      assert.equal(updates[1].args[1].agentKind, 'acp');
+      assert.equal(updates[1].args[1].modelAgentKind, 'acp');
+      assert.equal(updates[1].args[1].agentDeviceId, null);
+      assert.equal(updates[1].args[1].modelAgentDeviceId, '');
+      assert.equal(updates[1].args[1].providerId, 'acp-plugin:host:engine');
+      assert.equal(updates[1].args[1].model, 'host-model');
+      await page.getByTestId('reopen').click();
+      const hostRestored = page.getByRole('button', { name: /Host Engine · Host Model/ });
+      await hostRestored.waitFor();
+      assert.equal(await hostRestored.locator('[data-remote-source-mark]').count(), 0);
+      await ui.capture('automation-plugin-host-restored');
+      return;
+    }
+    if (ui.case === 'buddy-plugin-share') {
+      const panel = page.getByTestId('remote-buddy-plugin-share');
+      const buddyEditor = panel.getByTestId('bot-model-chain-editor').filter({ hasText: 'Cindy-Dev' });
+      const trigger = buddyEditor.locator('button[aria-haspopup="listbox"]');
+      await trigger.getByText('B Main Model', { exact: true }).waitFor();
+      await trigger.click();
+      const pluginTab = page.locator('[data-rail-item="plugin-engine:share:b-plugin:acp-plugin:agy:engine"]');
+      await pluginTab.waitFor();
+      const railKeys = await page.locator('[data-rail-item]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-rail-item')));
+      assert.equal(railKeys.some(key => key?.startsWith('remote:share:b-plugin:')), false);
+      assert.equal(railKeys.includes('remote:share:b-only:shared'), true);
+      await pluginTab.click();
+      const neon = page.getByText('Gemini 4 Neon', { exact: true }).filter({ visible: true }).first();
+      await neon.waitFor();
+      assert.equal(await page.getByText(await ui.t('newChat.modelSelector.remoteEmpty')).count(), 0);
+      await ui.capture('buddy-plugin-share-picker');
+      await neon.click();
+      await trigger.getByText('Gemini 4 Neon', { exact: true }).waitFor();
+      assert.equal(await trigger.locator('[data-remote-source-mark]').count(), 1);
+      const saved = await page.evaluate(() => window.catalogAcceptance.selected());
+      assert.equal(saved[0].harness, 'acp');
+      assert.equal(saved[0].agentDeviceId, 'share:b-plugin');
+      assert.equal(saved[0].providerId, 'acp-plugin:agy:engine');
+      assert.equal(saved[0].model, 'gemini-4-neon');
+      const providerListCallsForPluginShare = await page.evaluate(() =>
+        window.catalogAcceptance.calls.filter(call =>
+          call.channel === 'maker:model-catalog:read'
+          && call.args?.[0]?.op === 'read'
+          && call.args?.[0]?.agentDeviceId === 'share:b-plugin'
+          && call.args?.[0]?.channel === 'maker:provider:list').length);
+      assert.equal(providerListCallsForPluginShare, 0);
+      await ui.capture('buddy-plugin-share-selected');
+      return;
+    }
+    if (ui.case === 'session-plugin-share') {
+      const pluginTab = page.locator('[data-rail-item="plugin-engine:share:b-plugin:acp-plugin:agy:engine"]');
+      await pluginTab.waitFor();
+      await page.locator('[data-rail-item="remote:share:b-only:shared"]').waitFor();
+      const railKeys = await page.locator('[data-rail-item]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-rail-item')));
+      assert.equal(railKeys.some(key => key?.startsWith('remote:share:b-plugin:')), false);
+      assert.equal(railKeys.filter(key => key?.includes('share:b-plugin')).length, 1);
+      assert.equal(await page.getByText(await ui.t('newChat.modelSelector.remoteEmpty')).count(), 0);
+      await pluginTab.click();
+      const neon = page.getByText('Gemini 4 Neon', { exact: true }).filter({ visible: true }).first();
+      await neon.waitFor();
+      const providerListCallsForPluginShare = await page.evaluate(() =>
+        window.catalogAcceptance.calls.filter(call =>
+          call.channel === 'maker:model-catalog:read'
+          && call.args?.[0]?.op === 'read'
+          && call.args?.[0]?.agentDeviceId === 'share:b-plugin'
+          && call.args?.[0]?.channel === 'maker:provider:list').length);
+      assert.equal(providerListCallsForPluginShare, 0);
+      await ui.capture('session-plugin-share-picker');
+      return;
+    }
     if (ui.case === 'worker-revoked') {
       await page.getByText('A Open Model', { exact: true }).first().waitFor();
       await page.getByRole('button', { name: await ui.t('orca.createWorker.submit'), exact: true }).click();
@@ -89,6 +205,23 @@ export default {
       assert.equal(await list.getByText('B Main Model', { exact: true }).count(), 0);
       assert.deepEqual(await page.evaluate(() => window.catalogAcceptance.calls), []);
       await ui.capture('local-private-models');
+      return;
+    }
+    if (ui.case === 'shared-catalog-recovery') {
+      await page.getByRole('button', { name: 'Shared · B-only share', exact: true }).click();
+      const notice = page.getByRole('alert');
+      await notice.waitFor();
+      await ui.capture('pending-authorization');
+      const authorizationText = await notice.innerText();
+      await page.evaluate(() => {
+        window.dispatchEvent(new Event('fixture:authorized'));
+        window.dispatchEvent(new Event('online'));
+      });
+      assert.ok(authorizationText.includes(await ui.t('chat.remoteError.MODEL_CATALOG_UNCONFIRMED')));
+      await list.getByText('Shared Model', { exact: true }).waitFor();
+      assert.equal(await notice.count(), 0);
+      assert.equal(await page.evaluate(() => window.catalogAcceptance.selected() == null), true);
+      await ui.capture('recovered-share');
       return;
     }
     if (ui.case === 'shared-group-status') {

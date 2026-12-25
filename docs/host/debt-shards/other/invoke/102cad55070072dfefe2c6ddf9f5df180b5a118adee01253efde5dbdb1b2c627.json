@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "wechatBot:set-working-directory",
+  "row": "| `wechatBot:set-working-directory` | invoke | contract | — | 0 | `bootstrap-electron.ts` |",
+  "retiredDebt": false
+}

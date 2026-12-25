@@ -12,9 +12,81 @@ import {
 } from '../DbTransport.js';
 import { runAsBackgroundDbRpc } from '../rpcAdmission.js';
 import { sampleWorkerMemory } from '../../../process-monitor/worker-memory.js';
-import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
+import {
+  sanitizeSqlFingerprint,
+  summarizeDbRpcTarget,
+  WorkerThreadTransport,
+} from '../WorkerThreadTransport.js';
 
 describe('WorkerThreadTransport', () => {
+  it.each(['file', 'inline'])('reconciles send-time bot permissions through the %s worker', async (worker) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-permission-'));
+    let transport: WorkerThreadTransport | undefined;
+    try {
+      const db = new WorkerThreadTransport({
+        ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+      });
+      transport = db;
+      const reconcile = (sessionId: string) => db.send('tx', { name: 'bots.reconcileLanePermission', args: { sessionId } });
+      const pluginHash = 'a'.repeat(64);
+      for (const sql of [
+        `CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, permission_mode TEXT, updated_at INTEGER, scheduled_model_baseline TEXT)`,
+        `CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, current_version INTEGER)`,
+        `CREATE TABLE bot_profile_versions (bot_id TEXT, version INTEGER, capabilities_json TEXT)`,
+        `CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER)`,
+        `INSERT INTO sessions VALUES
+          ('ordinary', 'desktop', 'active', 'ask', 0, NULL),
+          ('main', 'bot', 'active', 'bypassPermissions', 0, '{"scopeId":"s","agentKind":"claude-code","model":"m","providerId":null,"effort":null,"fastMode":false,"permissionMode":"ask"}'),
+          ('group', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('group-mask-ro', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('group-mask-auto', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('group-mask-full', 'bot', 'active', 'ask', 0, NULL),
+          ('plugin-guest', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('plugin-owner-auto', 'bot', 'active', 'bypassPermissions', 0, NULL),
+          ('plugin-owner-full', 'bot', 'active', 'ask', 0, NULL)`,
+        `INSERT INTO bot_profiles VALUES ('b', 'active', 1)`,
+        `INSERT INTO bot_profile_versions VALUES ('b', 1, '{"permissions":"ask"}')`,
+        `INSERT INTO bot_session_links VALUES
+          ('main', 'b', 'canonical', NULL, NULL),
+          ('group', 'b', 'group', 'group:g:access:tools:1:policy:ro', NULL),
+          ('group-mask-ro', 'b', 'group', 'group:g:access:tools:1:mask:owner1:policy:ro', NULL),
+          ('group-mask-auto', 'b', 'group', 'group:g:access:tools:2:mask:owner1:policy:auto:talk:m1', NULL),
+          ('group-mask-full', 'b', 'group', 'group:g:access:tools:2:mask:owner1:policy:full:personal-digest', NULL),
+          ('plugin-guest', 'b', 'channel', 'im:plugin:0123456789ab:guest:${pluginHash}', NULL),
+          ('plugin-owner-auto', 'b', 'channel', 'im:plugin:0123456789ab:owner:${pluginHash}:auto', NULL),
+          ('plugin-owner-full', 'b', 'channel', 'im:plugin:0123456789ab:owner:${pluginHash}', NULL)`,
+      ]) await db.send('exec', { sql });
+      await expect(reconcile('ordinary')).resolves.toEqual({ mode: null, changed: false });
+      await expect(reconcile('group')).resolves.toEqual({ mode: 'ask', changed: true, canonicalSessionId: 'main' });
+      await expect(reconcile('group')).resolves.toEqual({ mode: 'ask', changed: false });
+      await expect(reconcile('group-mask-ro')).resolves.toEqual({ mode: 'ask', changed: false });
+      await expect(reconcile('group-mask-auto')).resolves.toEqual({ mode: 'auto', changed: false });
+      await expect(reconcile('group-mask-full')).resolves.toEqual({ mode: 'bypassPermissions', changed: false });
+      await expect(reconcile('plugin-guest')).resolves.toEqual({ mode: 'ask', changed: false });
+      await expect(reconcile('plugin-owner-auto')).resolves.toEqual({ mode: 'auto', changed: false });
+      await expect(reconcile('plugin-owner-full')).resolves.toEqual({ mode: 'bypassPermissions', changed: false });
+      await expect(db.send('query', {
+        sql: `SELECT id, permission_mode, json_extract(scheduled_model_baseline, '$.permissionMode') AS baseline FROM sessions ORDER BY id`,
+      })).resolves.toEqual([
+        { id: 'group', permission_mode: 'ask', baseline: null },
+        { id: 'group-mask-auto', permission_mode: 'auto', baseline: null },
+        { id: 'group-mask-full', permission_mode: 'bypassPermissions', baseline: null },
+        { id: 'group-mask-ro', permission_mode: 'ask', baseline: null },
+        { id: 'main', permission_mode: 'bypassPermissions', baseline: 'bypassPermissions' },
+        { id: 'ordinary', permission_mode: 'ask', baseline: null },
+        { id: 'plugin-guest', permission_mode: 'ask', baseline: null },
+        { id: 'plugin-owner-auto', permission_mode: 'auto', baseline: null },
+        { id: 'plugin-owner-full', permission_mode: 'bypassPermissions', baseline: null },
+      ]);
+      await db.send('exec', { sql: "UPDATE bot_profile_versions SET capabilities_json = 'invalid'" });
+      await expect(reconcile('group')).rejects.toThrow('Bot profile capabilities are unreadable');
+    } finally {
+      await transport?.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['file', 'inline'])('reads worktree references alongside empty placeholders through the %s worker', async (worker) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-refs-'));
     const drizzleDir = path.join(dir, 'drizzle');
@@ -62,6 +134,45 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
+  it.each(['file', 'inline'])('reads a lease-shaped account database and skips a verified lease through the %s worker', async (worker) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-lease-'));
+    const drizzleDir = path.join(dir, 'drizzle');
+    const dbPath = path.join(dir, 'xdt-inline.db');
+    let transport: WorkerThreadTransport | undefined;
+    try {
+      fs.mkdirSync(drizzleDir);
+      fs.writeFileSync(path.join(drizzleDir, '0000_init.sql'), 'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);', 'utf8');
+      createMigratedSmokeDb(dbPath);
+      const Database = (await import('better-sqlite3')).default;
+      const db = new Database(dbPath);
+      db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, working_dir TEXT, worktree_path TEXT, source TEXT, remote_host_id TEXT)');
+      db.close();
+      const peer = new Database(path.join(dir, 'cindy-host-runtime-inactive-fixture.lock.db'));
+      try {
+        peer.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, working_dir TEXT, worktree_path TEXT, source TEXT, remote_host_id TEXT)');
+        peer.prepare('INSERT INTO sessions (id, status, working_dir, worktree_path, source, remote_host_id) VALUES (?, ?, ?, ?, ?, NULL)')
+          .run('peer-task', 'archived', '/peer/repo/.cindy-worktrees/two', '/peer/repo/.cindy-worktrees/two', 'desktop');
+      } finally { peer.close(); }
+      const lease = new Database(path.join(dir, 'cindy-host-service.lock.db'));
+      try { lease.exec('CREATE TABLE ownership_lock (id INTEGER PRIMARY KEY NOT NULL)'); } finally { lease.close(); }
+      transport = new WorkerThreadTransport({
+        ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+        dbPath,
+        drizzleDir,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+      });
+      const rows = await transport.send('worktreeReferences') as Array<{ id: string }>;
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toEqual({
+        id: 'peer-task', status: 'archived', source: 'desktop',
+        workingDir: '/peer/repo/.cindy-worktrees/two', worktreePath: '/peer/repo/.cindy-worktrees/two', currentDatabase: false,
+      });
+    } finally {
+      if (transport) await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(['file', 'inline'])('commits an admitted history-writer rewind through the %s worker', async (worker) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-rewind-'));
     const transport = new WorkerThreadTransport({
@@ -82,6 +193,46 @@ describe('WorkerThreadTransport', () => {
       await expect(transport.send('tx', call, undefined, () => {})).resolves.toEqual(['q', 'a']);
       await expect(transport.send('query', { sql: 'SELECT id FROM messages WHERE rewind_at = 10 ORDER BY id' }))
         .resolves.toEqual([{ id: 'a' }, { id: 'q' }]);
+    } finally {
+      await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['file', 'start'], ['file', 'commit'], ['file', 'never'],
+    ['inline', 'start'], ['inline', 'commit'], ['inline', 'never'],
+  ] as const)('rechecks an agent switch admission inside the %s worker transaction (refused at %s)', async (worker, refusedAt) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-agent-switch-'));
+    const transport = new WorkerThreadTransport({
+      ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+      betterSqliteModulePath: require.resolve('better-sqlite3'),
+    });
+    try {
+      await transport.send('exec', { sql: 'CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_device_id TEXT, list_message_count INTEGER NOT NULL DEFAULT 0)' });
+      await transport.send('exec', { sql: `CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER NOT NULL)` });
+      await transport.send('exec', { sql: "INSERT INTO sessions (id, agent_device_id, list_message_count) VALUES ('s', 'old-pc', 2)" });
+      const call = { name: 'session.agentSwitchWithBoundary', args: {
+        sessionId: 's',
+        row: { sql: 'update "sessions" set "agent_device_id" = ? where "sessions"."id" = ?', params: ['mini', 's'] },
+        boundary: { id: 'b', clientId: 'agent-switch:b', content: '{"handoff":"SUMMARY"}', createdAt: 900 },
+      } };
+      const refusal = new Error('owner changed after the agent switch was sent');
+      const phases = ['send', 'start', 'commit'];
+      let checks = 0;
+      const result = await transport.send('tx', call, undefined, () => {
+        const phase = phases[checks++];
+        if (phase === refusedAt) throw refusal;
+      }).then(() => 'committed', (error: Error) => error.message);
+      const session = await transport.send('query', { sql: 'SELECT agent_device_id, list_message_count FROM sessions' });
+      const boundaries = await transport.send('query', { sql: "SELECT id FROM messages WHERE role = 'agent_switch'" });
+      expect({ result, checks, session, boundaries }).toEqual(refusedAt === 'never'
+        ? { result: 'committed', checks: 3, session: [{ agent_device_id: 'mini', list_message_count: 3 }], boundaries: [{ id: 'b' }] }
+        : {
+          result: expect.stringContaining('Member transaction expired'), checks: phases.indexOf(refusedAt) + 1,
+          session: [{ agent_device_id: 'old-pc', list_message_count: 2 }], boundaries: [],
+        });
     } finally {
       await transport.close();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -225,6 +376,28 @@ describe('WorkerThreadTransport', () => {
       expect({ error, rows }).toEqual({ error: revoked, rows: [] });
     } finally {
       await transport.close();
+    }
+  });
+
+  it.each(['file', 'inline'])('blocks queued and posted work on external corruption in the %s worker', async worker => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-db-corruption-'));
+    const transport = new WorkerThreadTransport({
+      ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(dir) }),
+      betterSqliteModulePath: require.resolve('better-sqlite3'),
+      maxInFlightRpcs: 1,
+    });
+    try {
+      const posted = transport.send('exec', { sql: 'CREATE TABLE must_not_run (id INTEGER)' });
+      const queued = transport.send('query', { sql: 'SELECT 1' });
+      const results = Promise.allSettled([posted, queued]);
+      transport.recordCorruption({ code: 'SQLITE_CORRUPT', message: 'external scan' });
+      for (const result of await results) {
+        expect(result).toMatchObject({ status: 'rejected', reason: { code: DB_TRANSPORT_NOT_SENT } });
+      }
+      await expect(transport.send('query', { sql: 'SELECT 1' })).rejects.toMatchObject({ code: DB_TRANSPORT_NOT_SENT });
+    } finally {
+      await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -835,6 +1008,137 @@ describe('WorkerThreadTransport', () => {
       );
     } finally {
       if (transport) await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sanitizes SQL fingerprints and transaction names for slow and timeout diagnostics', () => {
+    expect(
+      sanitizeSqlFingerprint(
+        `/* block */ SELECT m.id FROM messages m -- line\nWHERE m.session_id IN (?, ?, ?, ?, ?) AND m.role = 'user''s' AND m.content != X'DEADBEEF' AND m.created_at > 12345`,
+      ),
+    ).toBe('SELECT m.id FROM messages m WHERE m.session_id IN (?, ...) AND m.role = ? AND m.content != ? AND m.created_at > ?');
+
+    expect(sanitizeSqlFingerprint(`SELECT id FROM messages WHERE content = 'unterminated secret`)).toBe(
+      'SELECT id FROM messages WHERE content = ?',
+    );
+
+    expect(sanitizeSqlFingerprint(`SELECT '/*' /* comment */, 'private-token'`)).toBe('SELECT ? , ?');
+    expect(sanitizeSqlFingerprint(`SELECT '--' AS a, 'private-token' FROM t -- trailing 'secret'`)).toBe(
+      'SELECT ? AS a, ? FROM t',
+    );
+    expect(sanitizeSqlFingerprint(`SELECT 'a' /* 'private-token' */ , "col--x" FROM t WHERE n = 1.5`)).toBe(
+      'SELECT ? , "col--x" FROM t WHERE n = ?',
+    );
+
+    expect(sanitizeSqlFingerprint('SELECT 0x123456789ABCDEF, 123456789e0, 1.5E+3, .25, 1_000, 5. FROM t1 WHERE col_2 = 0Xff')).toBe(
+      'SELECT ?, ... FROM t1 WHERE col_2 = ?',
+    );
+    expect(sanitizeSqlFingerprint('SELECT t.col1, a.b2 FROM t WHERE x BETWEEN -1e-5 AND +.5')).toBe(
+      'SELECT t.col1, a.b2 FROM t WHERE x BETWEEN -? AND +?',
+    );
+
+    const longSql = `SELECT ${Array.from({ length: 40 }, (_, i) => `column_name_${i}`).join(', ')} FROM messages`;
+    const fingerprint = sanitizeSqlFingerprint(longSql)!;
+    expect(fingerprint.length).toBeLessThanOrEqual(240);
+    expect(fingerprint.endsWith('...')).toBe(true);
+
+    expect(
+      summarizeDbRpcTarget('rawAll', {
+        sql: "SELECT id FROM messages WHERE role = 'assistant' AND session_id = ?",
+        params: ['secret-session-token'],
+      }),
+    ).toBe('SELECT id FROM messages WHERE role = ? AND session_id = ?');
+    expect(summarizeDbRpcTarget('tx', { name: 'sessions.setTerminalStatus', args: { sessionId: 's1' } })).toBe(
+      'sessions.setTerminalStatus',
+    );
+    expect(summarizeDbRpcTarget('tx', { name: 'invalid tx name with spaces' })).toBeUndefined();
+    expect(summarizeDbRpcTarget('worktreeReferences', {})).toBeUndefined();
+  });
+
+  it('logs warn-level sanitized SQL target and headOfLine when an RPC times out behind an earlier blocking query', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-diag-'));
+    const workerScriptPath = path.join(dir, 'slow-worker.cjs');
+    fs.writeFileSync(
+      workerScriptPath,
+      [
+        "const { parentPort } = require('node:worker_threads');",
+        "parentPort.on('message', (req) => {",
+        "  if (req.op === 'closeDb') { parentPort.postMessage({ id: req.id, ok: true, result: null }); return; }",
+        '  const startedAt = performance.timeOrigin + performance.now();',
+        '  const timer = setTimeout(() => {',
+        '    const finishedAt = performance.timeOrigin + performance.now();',
+        '    parentPort.postMessage({ id: req.id, ok: true, result: [{ ok: 1 }], timing: { startedAt, finishedAt } });',
+        '  }, 220);',
+        '  timer.unref?.();',
+        '});',
+      ].join('\n'),
+      'utf-8',
+    );
+    const transport = new WorkerThreadTransport({
+      workerScriptPath,
+      maxInFlightRpcs: 4,
+      maxQueuedRpcs: 4,
+      rpcTimeoutMs: 100,
+    });
+    const events: LogEvent[] = [];
+    transport.on('log', (event) => {
+      if (event.scope === 'db-rpc') events.push(event);
+    });
+    try {
+      const blocker = transport.send('query', {
+        sql: "SELECT id FROM messages WHERE content = 'blocker-secret' AND session_id = ?",
+        params: ['secret-blocker'],
+      });
+      const victim = transport.send('query', {
+        sql: "SELECT 1 AS ok WHERE 'private-value' != ?",
+        params: ['secret-param'],
+      });
+      const [blockerResult, victimResult] = await Promise.allSettled([blocker, victim]);
+      expect(blockerResult.status).toBe('rejected');
+      expect(victimResult.status).toBe('rejected');
+
+      const blockerId = Number(((blockerResult as PromiseRejectedResult).reason as Error).message.match(/id=(\d+)/)?.[1]);
+      const victimId = Number(((victimResult as PromiseRejectedResult).reason as Error).message.match(/id=(\d+)/)?.[1]);
+
+      const victimTimeout = events.find(
+        (event) => (event.payload as { event?: string; id?: number }).event === 'rpc.timeout'
+          && (event.payload as { id?: number }).id === victimId,
+      );
+      expect(victimTimeout?.level).toBe('warn');
+      expect(victimTimeout?.payload).toMatchObject({
+        event: 'rpc.timeout',
+        id: victimId,
+        op: 'query',
+        target: 'SELECT ? AS ok WHERE ? != ?',
+        headOfLine: expect.objectContaining({
+          id: blockerId,
+          op: 'query',
+          target: 'SELECT id FROM messages WHERE content = ? AND session_id = ?',
+          alreadyTimedOut: true,
+        }),
+      });
+      expect(JSON.stringify(victimTimeout?.payload)).not.toContain('private-value');
+      expect(JSON.stringify(victimTimeout?.payload)).not.toContain('secret-param');
+      expect(JSON.stringify(victimTimeout?.payload)).not.toContain('blocker-secret');
+      expect(JSON.stringify(victimTimeout?.payload)).not.toContain('secret-blocker');
+
+      await vi.waitFor(() => {
+        const victimLate = events.find(
+          (event) => (event.payload as { event?: string; id?: number }).event === 'rpc.lateReply'
+            && (event.payload as { id?: number }).id === victimId,
+        );
+        expect(victimLate?.level).toBe('warn');
+        expect(victimLate?.payload).toMatchObject({
+          event: 'rpc.lateReply',
+          id: victimId,
+          op: 'query',
+          target: 'SELECT ? AS ok WHERE ? != ?',
+          ok: true,
+        });
+      });
+    } finally {
+      await transport.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });

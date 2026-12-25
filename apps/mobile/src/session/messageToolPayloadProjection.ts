@@ -2,6 +2,7 @@ import { isAgentTaskToolName } from '@cindy/maker-shared/agent-task';
 import {
   isAgentPlanToolName,
 } from '@cindy/maker-shared/message-render';
+import { resolveHistoryToolName } from '@cindy/maker-shared/message-window';
 import { compactMobileToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageToolUse, projectAcpLocations } from '@cindy/maker-shared/message-normalize';
 import {
@@ -15,7 +16,7 @@ export const MOBILE_TOOL_INPUT_PROJECTION_THRESHOLD_BYTES = 32 * 1024;
 
 const TOOL_SUMMARY_MAX_CHARS = 480;
 
-const evaluatedSettledToolInputs = new WeakSet<RemoteMessage>();
+const unprojectedSettledToolInputs = new WeakSet<RemoteMessage>();
 
 export interface MobileToolInputProjection {
   projected: true;
@@ -60,11 +61,11 @@ export function projectLargeSettledToolInputs(
       !tool.toolUseId
       || !settledToolUseIds.has(tool.toolUseId)
     ) return message;
-    if (evaluatedSettledToolInputs.has(message)) return message;
-    evaluatedSettledToolInputs.add(message);
-    if (!toolInputCanBeProjected(tool.toolName, tool.input)) return message;
-
-    if (!toolInputExceedsProjectionThreshold(tool.input)) return message;
+    if (unprojectedSettledToolInputs.has(message)) return message;
+    if (!toolInputCanBeProjected(tool.toolName, tool.input, tool.mcpToolName) || !toolInputExceedsProjectionThreshold(tool.input)) {
+      unprojectedSettledToolInputs.add(message);
+      return message;
+    }
 
     const summary = limitText(
       formatPayloadToolUseSummary(tool.toolName, tool.input),
@@ -126,11 +127,12 @@ export async function fetchMobileToolInputDetail(
   return detail;
 }
 
-function toolInputCanBeProjected(toolName: string, input: unknown): boolean {
+function toolInputCanBeProjected(toolName: string, input: unknown, mcpToolName?: string): boolean {
   if (!toolName) return false;
   if (toolName === 'AskUserQuestion' || toolName === 'ExitPlanMode') return false;
   if (isAgentTaskToolName(toolName) || isAgentPlanToolName(toolName)) return false;
-  if (classifyOrcaDispatchTool(toolName) !== null) return false;
+  if (classifyOrcaDispatchTool(resolveHistoryToolName(toolName, input)) !== null) return false;
+  if (mcpToolName && classifyOrcaDispatchTool(resolveHistoryToolName(mcpToolName, input)) !== null) return false;
   return buildPayloadToolDiff(toolName, input) === undefined;
 }
 
