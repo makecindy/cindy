@@ -175,6 +175,24 @@ describe('Token Rhythm discovery reads', () => {
   });
 });
 
+describe('TrustedRouter discovery reads', () => {
+  it('fetches the shared model list once for Codex and Pi', async () => {
+    const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'trustedrouter')!;
+    const agents = ['claude-code', 'codex', 'pi'] as const;
+    const transport = vi.fn<typeof fetch>(async () => fakeResponse(200, JSON.stringify({ object: 'list', data: [
+      { id: 'anthropic/claude-sonnet-5.5', name: 'Claude Sonnet 5.5' },
+      { id: 'deepseek/deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
+    ] })));
+    const results = await Promise.all(agents.map(agent =>
+      fetchProviderModels(spec({ ...preset.runtimes[agent], agent }), transport)));
+    expect(new Set(transport.mock.calls.map(([url]) => url))).toEqual(new Set(['https://api.trustedrouter.com/v1/models']));
+    expect(transport).toHaveBeenCalledTimes(2);
+    for (const result of results) {
+      expect(result.models?.map(m => m.id)).toEqual(['anthropic/claude-sonnet-5.5', 'deepseek/deepseek-v4-flash']);
+    }
+  });
+});
+
 describe('import discovery limits', () => {
   it('coalesces concurrent Hinoki reads without sharing agent provenance', async () => {
     const agents = ['claude-code', 'codex', 'pi'] as const;
