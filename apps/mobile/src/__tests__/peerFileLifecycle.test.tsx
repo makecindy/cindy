@@ -10,6 +10,7 @@ import { createDirectRuntimeBridge, parseFilePeerRequest, parsePeerAttachmentRef
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
 import { installMobileAgentNetMedia } from "@/device-link/agentNetMediaRegistry";
 import { installPeerStreamTransport, PEER_FILE_DISK_RESERVE_BYTES, resetMobilePeer } from "@/device-link/peerFileRegistry";
+import { revokedDevicesStore } from "@/device-link/revokedDevicesStore";
 import { setActiveSelfHostedRelay } from "@/device-link/selfHostedRelayRouting";
 import { parseAttachmentOssRef } from "@/session/attachmentOssRef";
 import { uploadMobileAttachmentFromFile } from "@/session/mobileAttachmentUpload";
@@ -20,6 +21,9 @@ const state = vi.hoisted(() => ({
   diskSpace: 10 * 1024 ** 3,
   sessionBound: true,
   accountGeneration: 1,
+  isAuthenticated: true,
+  realm: "global",
+  userCloseEpoch: 0,
   status: "online",
   connectionEpoch: 1,
   mounted: false,
@@ -174,7 +178,7 @@ vi.mock("@/device-link/peerFileCache", () => ({
 }));
 vi.mock("@/auth/AuthContext", () => ({
   useAuth: () => ({
-    isAuthenticated: true,
+    isAuthenticated: state.isAuthenticated,
     user: { id: "a" },
     accountGeneration: state.accountGeneration,
   }),
@@ -185,12 +189,13 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
     status: state.status,
     invoke: state.rpc,
     openLink: state.open,
+    getUserCloseEpoch: (deviceId: string) => deviceId === "device" ? state.userCloseEpoch : 0,
   }),
 }));
 vi.mock("@/config/env", () => ({
   DEVICE_LINK_API_BASE_URL: "https://example.test",
   getOfficialDeviceLinkApiBaseUrl: () => "https://example.test",
-  getActiveMobileSessionRealm: () => "global",
+  getActiveMobileSessionRealm: () => state.realm,
   setDeviceLinkApiBaseOverride: () => {},
 }));
 vi.mock("@cindy/device-link", async (original) => ({
@@ -248,6 +253,9 @@ beforeEach(() => {
   state.diskSpace = 10 * 1024 ** 3;
   state.sessionBound = true;
   state.accountGeneration = 1;
+  state.isAuthenticated = true;
+  state.realm = "global";
+  state.userCloseEpoch = 0;
   state.status = "online";
   state.connectionEpoch = 1;
   state.mounted = false;
@@ -2055,5 +2063,229 @@ it.each(["stream", "webrtc"] as const)(
       offStream?.();
       setActiveSelfHostedRelay(null);
     }
+  },
+);
+
+type FinishTransport = "stream" | "webrtc";
+
+async function runFinishUpload(
+  transport: FinishTransport,
+  onFinish: () => void,
+  options?: { isActive?: () => boolean; direct?: boolean },
+) {
+  setMobileAuthOwner("alice");
+  setActiveSelfHostedRelay(null);
+  const offStream = transport === "stream"
+    ? installPeerStreamTransport(
+        (device) => device === "device",
+        () => "direct",
+      )
+    : undefined;
+  const failure = Object.assign(new Error("AGENT_NET_NETWORK_ERROR"), {
+    status: 0,
+    code: "AGENT_NET_NETWORK_ERROR",
+  });
+  const cloudUpload = vi.fn(async () => { throw failure; });
+  const offMedia = transport === "stream"
+    ? installMobileAgentNetMedia({
+        available: (device) => device === "device",
+        requiresEncryption: () => true,
+        upload: cloudUpload,
+      })
+    : undefined;
+  const legacy = vi.fn();
+  state.uploadBytes = new Uint8Array([0x78, 0x78, 0x78, 0x78]);
+  const ticket = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const ops: string[] = [];
+  const cancelled: string[] = [];
+  let finishAccepted = false;
+  const handleRequest = (req: any) => {
+    if (!req) return { ok: true };
+    ops.push(req.op);
+    if (req.op === "begin") return { ticket };
+    if (req.op === "write") return { ok: true };
+    if (req.op === "finish") {
+      finishAccepted = true;
+      void Promise.resolve().then(onFinish);
+      return { ok: true };
+    }
+    if (req.op === "cancel") {
+      cancelled.push(req.ticket);
+      return { ok: true };
+    }
+    return { ok: true };
+  };
+  if (transport === "stream") {
+    state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.action === "caps") {
+        return {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          streamAttachments: true,
+          streamTransport: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        };
+      }
+      if (request.action === "stream-open") {
+        return { connection: "dddddddd-1111-4111-8111-111111111111" };
+      }
+      if (request.action === "stream-rpc") {
+        const parsed = JSON.parse(request.payload);
+        return JSON.stringify({
+          ok: true,
+          result: handleRequest(parsed.args?.[0]?.request),
+        });
+      }
+      return { ok: true };
+    });
+  } else {
+    state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+      if (request.action === "caps") {
+        return {
+          version: 1,
+          streaming: true,
+          attachments: true,
+          idleMs: 300_000,
+          sessionBound: true,
+        };
+      }
+      if (request.action === "offer") {
+        return { connection: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", sdp: "v=0" };
+      }
+      if (request.action === "close") return { ok: true };
+      return { ok: true };
+    });
+    state.invokeHandler = (rpc) => handleRequest(rpc.args?.[0]?.request);
+  }
+  try {
+    const pending = options?.direct
+      ? state.upload(
+          "device",
+          "file:///cache/report.pdf",
+          { size: 4, sha256: "a".repeat(64), mimeType: "application/pdf", originalName: "report.pdf" },
+          undefined,
+          undefined,
+          transport === "stream" ? { requireDirectStream: true } : undefined,
+        )
+      : uploadMobileAttachmentFromFile(
+          { name: "report.pdf", size: 4, mimeType: "application/pdf" },
+          "file:///cache/report.pdf",
+          {
+            deviceId: "device",
+            token: "unit-unused-token",
+            ...(options?.isActive ? { isActive: options.isActive } : {}),
+            deps: {
+              apiFetch: legacy,
+              readFileChunk: async (_uri: string, _position: number, length: number) =>
+                Buffer.alloc(length, 0x78).toString("base64"),
+            },
+          },
+        );
+    const settled = await pending.then(
+      (attachment: any) => ({ ok: true as const, attachment }),
+      (error: Error) => ({ ok: false as const, error }),
+    );
+    return { settled, finishAccepted, ops, cancelled, cloudUpload, legacy };
+  } finally {
+    state.invokeHandler = null;
+    revokedDevicesStore.clearRevoked("device");
+    offMedia?.();
+    offStream?.();
+    setActiveSelfHostedRelay(null);
+    setMobileAuthOwner("alice");
+  }
+}
+
+function mutateAfterFinish(scenario: string, setInactive: () => void) {
+  if (scenario === "account-switch") {
+    state.accountGeneration += 1;
+    act(() => root.render(createElement(PeerFileTransport)));
+  } else if (scenario === "logout") {
+    state.isAuthenticated = false;
+    act(() => root.render(createElement(PeerFileTransport)));
+  } else if (scenario === "realm-switch") {
+    state.realm = "cn";
+    act(() => root.render(createElement(PeerFileTransport)));
+  } else if (scenario === "owner-switch") {
+    setMobileAuthOwner("bob");
+  } else if (scenario === "relay-switch") {
+    setActiveSelfHostedRelay({
+      relayId: "relay-switched",
+      name: "Relay Switched",
+      baseUrl: "https://relay-switched.example",
+      credential: null,
+      signing: null,
+    });
+  } else if (scenario === "inactive") {
+    setInactive();
+  } else if (scenario === "revoked") {
+    revokedDevicesStore.markRevoked("device");
+    resetMobilePeer("device");
+  } else {
+    state.userCloseEpoch += 1;
+    resetMobilePeer("device");
+  }
+}
+
+const finishRejectionCases = (
+  [
+    ["account-switch", "FILE_PEER_CANCELLED"],
+    ["logout", "FILE_PEER_CANCELLED"],
+    ["realm-switch", "FILE_PEER_CANCELLED"],
+    ["owner-switch", "AGENT_NET_OWNER_CHANGED"],
+    ["relay-switch", "AGENT_NET_OWNER_CHANGED"],
+    ["inactive", "AGENT_NET_OWNER_CHANGED"],
+    ["revoked", "FILE_PEER_CANCELLED"],
+    ["user-close", "FILE_PEER_CANCELLED"],
+  ] as const
+).flatMap(([scenario, expectedError]) =>
+  (["stream", "webrtc"] as const).map((transport) => [transport, scenario, expectedError] as const),
+);
+
+it.each(finishRejectionCases)(
+  "rejects a finished peer attachment on %s after %s (%s)",
+  async (transport, scenario, expectedError) => {
+    let active = true;
+    const outcome = await runFinishUpload(
+      transport,
+      () => mutateAfterFinish(scenario, () => { active = false; }),
+      { isActive: () => active },
+    );
+    expect(outcome.finishAccepted).toBe(true);
+    expect(outcome.settled.ok).toBe(false);
+    if (!outcome.settled.ok) expect(outcome.settled.error.message).toBe(expectedError);
+    expect(outcome.cancelled).toEqual([]);
+    expect(outcome.cloudUpload).not.toHaveBeenCalled();
+    expect(outcome.legacy).not.toHaveBeenCalled();
+  },
+);
+
+const directRejectionCases = (
+  [
+    ["account-switch", "FILE_PEER_CANCELLED"],
+    ["owner-switch", "FILE_PEER_CANCELLED"],
+    ["relay-switch", "FILE_PEER_CANCELLED"],
+    ["revoked", "FILE_PEER_CANCELLED"],
+    ["user-close", "FILE_PEER_CANCELLED"],
+  ] as const
+).flatMap(([scenario, expectedError]) =>
+  (["stream", "webrtc"] as const).map((transport) => [transport, scenario, expectedError] as const),
+);
+
+it.each(directRejectionCases)(
+  "enforces the transport account and device boundary after finish on %s without caller options (%s)",
+  async (transport, scenario, expectedError) => {
+    const outcome = await runFinishUpload(
+      transport,
+      () => mutateAfterFinish(scenario, () => {}),
+      { direct: true },
+    );
+    expect(outcome.finishAccepted).toBe(true);
+    expect(outcome.settled.ok).toBe(false);
+    if (!outcome.settled.ok) expect(outcome.settled.error.message).toBe(expectedError);
+    expect(outcome.cancelled).toEqual([]);
+    expect(outcome.legacy).not.toHaveBeenCalled();
   },
 );
