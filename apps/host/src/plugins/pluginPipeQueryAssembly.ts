@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { and, asc, desc, eq, getTableColumns, gt, isNull, ne, or, sql } from 'drizzle-orm';
 import type { Session } from '@cindy/maker-core';
+import { effectiveSourceIdForModel } from '@cindy/model-providers';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import type { GhostPipeCompanionsChanged, InstalledGhost } from '../../../desktop/src/shared/ghost.js';
@@ -44,6 +45,7 @@ import { botProfiles, botSessionLinks, pluginTaskRequests, sessions } from '../.
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { createBotReadStateLedger } from '../../../desktop/src/main/maker-ipc/botReadStateStoreCore.js';
 import { createCompanionLiveLocalCore } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
+import { readCompanionModel } from '../../../desktop/src/main/maker-ipc/pluginCompanionModel.js';
 import { listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
@@ -537,6 +539,27 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       },
     },
     companions: {
+      async model(companionId, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        return await readCompanionModel(companionId, check, {
+          async localIdentity(id, guard) {
+            const sources = await readLocalBotSources(guard);
+            const local = sources.find(source => source.id === id && companionHomes.isHomeHere(source.id));
+            if (!local?.canonicalSessionId) throw coded('TARGET_UNAVAILABLE');
+            return { id: local.canonicalSessionId };
+          },
+          async read(sessionId) {
+            const control = deps.taskControls?.()?.runtime;
+            if (!control) return null;
+            const snapshot = await control.readRuntimeProfiles(sessionId);
+            return snapshot?.effective ?? null;
+          },
+          async resolve(agentKind, model) {
+            const views = await deps.modelRouteSources().localViews();
+            return effectiveSourceIdForModel(views, null, model, agentKind);
+          },
+        });
+      },
       async list(assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
         const local = await makeCompanionCore(check).localView(check);

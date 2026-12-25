@@ -705,6 +705,18 @@ test('companions-request serves local directory, avatar, reply, history, watch/u
   assert.equal(roAnswer.ok, false);
   assert.equal(roAnswer.error.code, 'PERMISSION_DENIED');
 
+  const roModel = await roPage.send('send', {
+    type: 'companions-request', kind: 'model', companionId: 'bot-alpha',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(roModel.ok, false);
+  assert.equal(roModel.error.code, 'PERMISSION_DENIED');
+
+  const fullModel = await fullPage.send('send', {
+    type: 'companions-request', kind: 'model', companionId: 'bot-alpha',
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(fullModel.ok, false);
+  assert.equal(fullModel.error.code, 'HOST_NOT_READY');
+
   const fullAnswer = await fullPage.send('send', {
     type: 'companions-request', kind: 'answer', companionId: 'bot-alpha', interactionRef: 'ref-1',
     answer: { kind: 'permission', decision: 'allow' },

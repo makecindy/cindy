@@ -22,7 +22,7 @@ import type {
   PluginTargetRequest,
   PluginTargetView,
 } from '../../../desktop/src/shared/pluginTargets.js';
-import type { PluginPageTaskView, PluginTaskRequest, PluginTaskResult, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
+import type { PluginPageTaskView, PluginTaskRequest, PluginTaskResult, PluginTaskRoute, PluginTaskRun, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import { getGhostControlPointInfo } from '../../../desktop/src/main/cindy-brain/ghostRuntimeQueriesCore.js';
 import {
   orgImProviderOf,
@@ -83,6 +83,7 @@ export interface HostPluginPipeObservePorts {
 }
 
 export interface HostPluginPipeCompanionsPorts {
+  model?(companionId: string, assertAuthorized: () => void): Promise<PluginTaskRoute>;
   list(assertAuthorized: () => void): Promise<PluginCompanion[]>;
   avatar(companionId: string, assertAuthorized: () => void): Promise<PluginCompanionAvatar>;
   reply(companionId: string, assertAuthorized: () => void): Promise<PluginCompanionReply | null>;
@@ -383,16 +384,17 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     }
     const request = payload as { kind?: unknown } | null;
     const answering = request?.kind === 'answer';
-    if (answering && ports.getGhost(id)?.manifest.agent?.targets !== true) {
+    const needsTargets = answering || request?.kind === 'model';
+    if (needsTargets && ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
     const unsupported = request?.kind === 'open' || answering;
-    if (!unsupported && !await consented(id, ctx, answering ? ['companions', 'tasks', 'targets'] : ['companions'])) {
+    if (!unsupported && !await consented(id, ctx, needsTargets ? ['companions', 'tasks', 'targets'] : ['companions'])) {
       return structuredFailure('PERMISSION_DENIED');
     }
     const revision = companionRevisionOf(id);
-    const targetRevision = answering ? targetRevisionOf(id) : null;
-    if (!revision || (answering && !targetRevision)) {
+    const targetRevision = needsTargets ? targetRevisionOf(id) : null;
+    if (!revision || (needsTargets && !targetRevision)) {
       return structuredFailure('PERMISSION_DENIED');
     }
     const assertAuthorized = () => {
@@ -402,7 +404,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         || !ctx.isLive()
         || !ctx.isDbOwnerCurrent()
         || companionRevisionOf(id) !== revision
-        || (answering && (!targetRevision || targetRevisionOf(id) !== targetRevision))
+        || (needsTargets && (!targetRevision || targetRevisionOf(id) !== targetRevision))
       ) {
         throw codedError('PERMISSION_DENIED');
       }
@@ -412,6 +414,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
     const adapter: PluginCompanionAdapter = {
+      ...(ports.companions.model ? { model: (companionId, guard) => ports.companions.model!(companionId, guard) } : {}),
       list: guard => ports.companions.list(guard),
       avatar: (companionId, guard) => ports.companions.avatar(companionId, guard),
       reply: (companionId, guard) => ports.companions.reply(companionId, guard),

@@ -661,7 +661,7 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
   - `interactions` 是伙伴正在等用户处理的请求 `[{ref, kind, title}]`。`kind` 为 `question`（提问）、`permission`（工具确认）、`plan`（计划审阅）或 `other`（Cindy 自己的确认，如安装插件、更新、任务操作、代输入，只能用 `open` 去 Cindy 里处理）。`title` 为问题或待确认的工具名，其他为 null；名单里不含工具输入、计划正文，用户在宿主步骤里输入的值任何时候都不给插件。`ref` 不透明，只能传回 `interaction` / `answer` / `open`。伙伴的主对话和它委派的任务同时等用户时，两边的请求都在这里。
   - `lastReplyAt` 是最新一条完成回复的持久化时间。一轮工作结束（`phase` 由 `running` 变为 `completed` 或 `lastReplyAt` 变化）时读一次 `reply`，即可拿到这一轮的最后一条消息。
   - 可选的 `unread` 是当前桌面侧栏的伙伴未读标记。读取快照只返回布尔值。旧客户端或状态不可用时该字段缺省。状态灯可优先显示运行状态，闲时用 `unread === true` 点亮绿灯。
-- `model({companionId})`：桌面端只读返回可见本机伙伴当前生效的 `{route}`（agentKind、providerId、model、effort、fastMode、可选 agentDeviceId），需要 companions、tasks、targets 授权。本机内置模型缺省来源按宿主目录解析，无法确定来源或伙伴会话已变更时返回 TARGET_UNAVAILABLE。不会启动任务或更改模型。
+- `model({companionId})`：桌面端与独立 Node Host 共享只读返回可见本机伙伴主会话当前已生效的 `{route}`（`agentKind`、`providerId`、`model`、`effort`、`fastMode`、可选 `agentDeviceId`），需要 companions、tasks、targets 三项授权。本机内置模型缺省来源按宿主目录解析；远程来源（`agentDeviceId`）带显式 `providerId` 时原样返回，远程来源或 `acp` 缺失 `providerId` 时不猜本机来源并返回 `TARGET_UNAVAILABLE`；返回值不包含 `modelGroup`。当主会话存在待切换模型（`pendingMutation`）时，仍返回当前已生效路由，不返回待生效路由。无法确定来源或伙伴会话已变更时返回 `TARGET_UNAVAILABLE`。不会启动任务或更改模型。
 - `avatar({companionId})`：返回 `{src, fallback}`。`src` 为 `data:image/jpeg` 头像或 null（伙伴用表情做头像时）；`fallback` 是可直接画的单个字形。
 - `reply({companionId})`：返回 `{reply:null | {text, createdAt, truncated}}`：伙伴主对话里最新一条可见回复的文字（其他电脑上的伙伴从它的主力电脑读取），最多 8000 字，超出时 `truncated=true`；不含更早的消息、附件、私密内容或子 Agent 输出。回复可能含个人或工作信息，插件不得外传或长期保存。
 - `history({companionId, limit?})`：返回 `{history:null | {messages, more}}`：伙伴主对话里最近的 `limit` 条消息（默认 20，最多 50），从旧到新，每条 `{role:'user'|'assistant', text, createdAt, truncated}`，单条最多 2000 字。
