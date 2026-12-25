@@ -3,7 +3,7 @@ import { engineMcpAuthTextKey, parseEngineMcpAuthNotices, type EngineMcpAuthNoti
 
 const notice: EngineMcpAuthNotice = {
   id: '0123456789abcdef0123456789abcdef', service: 'docs', engine: 'codex', reason: 'expired',
-  state: 'needs-login', action: 'login', computer: null, loginFailed: false, sessionIds: ['one'],
+  state: 'needs-login', action: 'login', computer: null, overSsh: false, loginFailed: false, sessionIds: ['one'],
 };
 
 describe('engine MCP authorization wire notices', () => {

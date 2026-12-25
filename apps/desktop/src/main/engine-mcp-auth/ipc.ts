@@ -8,6 +8,12 @@ import {
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
+import {
+  deviceAccessGeneration,
+  isControllerAccessAllowed,
+  remoteControlAccessGeneration,
+} from '../device-link/remoteControlAccess.js';
+import { readDeviceLinkSettings } from '../device-link/settings-store.desktop.js';
 import { getSshHostDisplayName } from '../remote-ssh/ssh-host-prefs-store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
@@ -33,6 +39,19 @@ export function getEngineMcpAuth(): EngineMcpAuthService {
   });
 }
 
+function captureCallerAccess(): (() => void) | undefined {
+  const peer = getDeviceLinkInvokeContext()?.controllerDeviceId;
+  if (!peer) return undefined;
+  const control = remoteControlAccessGeneration();
+  const device = deviceAccessGeneration(peer);
+  return () => {
+    if (!readDeviceLinkSettings().remoteControlEnabled || !isControllerAccessAllowed(peer)
+      || control !== remoteControlAccessGeneration() || device !== deviceAccessGeneration(peer)) {
+      throwIpcError('PERMISSION_DENIED', 'Remote control authorization changed');
+    }
+  };
+}
+
 export function registerEngineMcpAuthIpc(): void {
   const handle = (channel: string, run: (...args: unknown[]) => unknown) => {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
@@ -45,6 +64,6 @@ export function registerEngineMcpAuthIpc(): void {
     });
   };
   handle(ENGINE_MCP_AUTH_LIST_CHANNEL, () => getEngineMcpAuth().handleList());
-  handle(ENGINE_MCP_AUTH_LOGIN_CHANNEL, input => getEngineMcpAuth().handleLogin(input));
+  handle(ENGINE_MCP_AUTH_LOGIN_CHANNEL, input => getEngineMcpAuth().handleLogin(input, captureCallerAccess()));
   handle(ENGINE_MCP_AUTH_DISMISS_CHANNEL, input => getEngineMcpAuth().handleDismiss(input));
 }

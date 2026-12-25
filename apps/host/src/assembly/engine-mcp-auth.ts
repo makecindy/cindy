@@ -27,7 +27,7 @@ export const engineMcpAuthFamily = {
       result: { notices: 'required' } satisfies ResultFields<{ notices: EngineMcpAuthNotice[] }>,
       'result.notices[]': {
         id: 'required', service: 'required', engine: 'required', reason: 'required', state: 'required',
-        action: 'required', computer: 'required', loginFailed: 'required', sessionIds: 'required',
+        action: 'required', computer: 'required', overSsh: 'required', loginFailed: 'required', sessionIds: 'required',
       } satisfies ResultFields<EngineMcpAuthNotice>,
     },
     [ENGINE_MCP_AUTH_LOGIN_CHANNEL]: {

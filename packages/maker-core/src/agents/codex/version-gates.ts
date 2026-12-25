@@ -47,3 +47,7 @@ export function supportsCodexLocalAudioInput(userAgent: string | undefined): boo
 export function supportsCodexPersistentEffort(userAgent: string | undefined): boolean {
   return codexUserAgentAtLeast(userAgent, [0, 177, 0]);
 }
+
+export function supportsCodexMcpLoginId(userAgent: string | undefined): boolean {
+  return codexUserAgentAtLeast(userAgent, [0, 161, 0]);
+}

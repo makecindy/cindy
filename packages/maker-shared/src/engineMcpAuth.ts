@@ -14,6 +14,7 @@ export interface EngineMcpAuthNotice {
   state: EngineMcpAuthState;
   action: EngineMcpAuthAction;
   computer: string | null;
+  overSsh: boolean;
   loginFailed: boolean;
   sessionIds: string[];
 }
@@ -41,6 +42,7 @@ function parseNotice(raw: unknown): EngineMcpAuthNotice | null {
     state: value.state as EngineMcpAuthState,
     action: value.action as EngineMcpAuthAction,
     computer: typeof value.computer === 'string' && value.computer ? value.computer : null,
+    overSsh: value.overSsh === true,
     loginFailed: value.loginFailed === true,
     sessionIds: value.sessionIds.filter((id): id is string => typeof id === 'string'),
   };

@@ -1323,6 +1323,7 @@
     "waitingOn": "請到「{{computer}}」的瀏覽器中完成登入，完成後這則提示會自動消失。",
     "reopenOn": "「{{computer}}」上先前開啟的任務還連不上這個服務，新開一個任務就能使用。",
     "startTaskOn": "任務執行時才能登入。請先傳送一則訊息給「{{computer}}」上的任務。",
+    "otherComputer": "請在執行任務的電腦上為 {{engine}} 登入這個服務，然後新開任務。",
     "otherComputerOn": "請在「{{computer}}」上為 {{engine}} 登入這個服務，然後新開任務。",
     "requestFailed": "無法開始登入，請稍後再試。",
     "button": "登入",

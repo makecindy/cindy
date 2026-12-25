@@ -27,7 +27,7 @@ vi.mock('@/components/ErrorNotice', () => ({
 const ID = '0123456789abcdef0123456789abcdef';
 const notice = {
   id: ID, service: 'docs', engine: 'codex', reason: 'expired', state: 'needs-login', action: 'login',
-  computer: null, loginFailed: false, sessionIds: ['task'],
+  computer: null, overSsh: false, loginFailed: false, sessionIds: ['task'],
 };
 let notices: unknown[] = [];
 const text = (key: string, params: Record<string, unknown> = {}) =>
@@ -92,6 +92,12 @@ it.each([
   show();
   expect(await screen.findByText(text(key, { computer }))).toBeTruthy();
   expect(screen.queryByRole('button', { name: text('button') })).toBeNull();
+});
+
+it('does not name the connecting computer as the one that runs an SSH task', async () => {
+  notices = [{ ...notice, action: 'other-computer', overSsh: true }];
+  show();
+  expect((await screen.findByText(text('otherComputer'))).textContent).not.toContain('Studio');
 });
 
 it('tells the user to open a new task after login and counts further services', async () => {

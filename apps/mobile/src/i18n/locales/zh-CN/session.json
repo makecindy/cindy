@@ -1323,6 +1323,7 @@
     "waitingOn": "请到「{{computer}}」的浏览器里完成登录，完成后这条提示会自动消失。",
     "reopenOn": "「{{computer}}」上之前打开的任务还连不上这个服务，新开一个任务就能用。",
     "startTaskOn": "任务运行时才能登录。请先给「{{computer}}」上的任务发一条消息。",
+    "otherComputer": "请在运行任务的电脑上为 {{engine}} 登录这个服务，然后新开任务。",
     "otherComputerOn": "请在「{{computer}}」上为 {{engine}} 登录这个服务，然后新开任务。",
     "requestFailed": "没能开始登录，请稍后再试。",
     "button": "登录",

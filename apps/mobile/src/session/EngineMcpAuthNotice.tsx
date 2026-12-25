@@ -87,11 +87,11 @@ export function EngineMcpAuthNotice({ deviceId, deviceName, sessionId, online }:
   if (!online || !notice) return null;
   const title = notice.state === 'reopen-task' ? 'reopenTitle'
     : notice.reason === 'expired' ? 'expiredTitle' : 'requiredTitle';
+  const computer = notice.computer ?? (notice.overSsh ? null : deviceName);
+  const text = requestFailed && notice.state === 'needs-login' ? 'requestFailed'
+    : computer === null ? 'otherComputer' : `${engineMcpAuthTextKey(notice)}On`;
   const description = [
-    t(`session.engineMcpAuth.${requestFailed && notice.state === 'needs-login' ? 'requestFailed' : `${engineMcpAuthTextKey(notice)}On`}`, {
-      engine: ENGINE_NAMES[notice.engine],
-      computer: notice.computer ?? deviceName,
-    }),
+    t(`session.engineMcpAuth.${text}`, { engine: ENGINE_NAMES[notice.engine], computer }),
     ...(notices.length > 1 ? [t('session.engineMcpAuth.more', { count: notices.length - 1 })] : []),
   ].join('\n');
 

@@ -1339,6 +1339,7 @@
     "waitingOn": "Conclua o início de sessão no navegador de “{{computer}}”. Depois, este aviso desaparece.",
     "reopenOn": "As tarefas que já estavam abertas em “{{computer}}” ainda não acedem a este serviço. Funciona numa nova tarefa.",
     "startTaskOn": "Só pode entrar no serviço enquanto uma tarefa está em execução. Envie primeiro uma mensagem à tarefa em “{{computer}}”.",
+    "otherComputer": "Entre neste serviço para o {{engine}} no computador que executa a tarefa e crie uma nova tarefa.",
     "otherComputerOn": "Entre neste serviço para o {{engine}} em “{{computer}}” e crie uma nova tarefa.",
     "requestFailed": "Não foi possível começar o início de sessão. Tente mais tarde.",
     "button": "Iniciar sessão",

@@ -1877,7 +1877,8 @@ async function visualMockInvoke<T = unknown>(
         reason: 'expired',
         state: mockEngineMcpAuthWaiting ? 'waiting' : 'needs-login',
         action: mockEngineMcpAuthWaiting ? 'none' : 'login',
-        computer: null,
+        computer: '示例电脑',
+        overSsh: false,
         loginFailed: false,
         sessionIds: ['ui-mock-showcase-review-zh', 'ui-mock-showcase-review-en'],
       }] } as T;

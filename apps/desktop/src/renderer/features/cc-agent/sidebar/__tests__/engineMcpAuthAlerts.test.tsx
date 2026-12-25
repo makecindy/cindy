@@ -27,7 +27,7 @@ import { useEnvironmentHealthAlerts } from '../useEnvironmentHealthAlerts';
 const ID = '0123456789abcdef0123456789abcdef';
 const base: EngineMcpAuthNotice = {
   id: ID, service: 'docs', engine: 'codex', reason: 'expired', state: 'needs-login', action: 'login',
-  computer: null, loginFailed: false, sessionIds: ['task'],
+  computer: null, overSsh: false, loginFailed: false, sessionIds: ['task'],
 };
 const remoteTask = { id: 'remote', status: 'active', deviceLinkDeviceId: 'studio', deviceLinkDeviceName: 'Studio' } as Session;
 let local: EngineMcpAuthNotice[];
@@ -109,4 +109,11 @@ it('shows no button when login has to happen elsewhere, and nothing for an older
   expect(await screen.findByText('otherComputerOn@Build box')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'engineMcpLogin' })).toBeNull();
   expect(screen.getAllByText('expiredTitle:docs')).toHaveLength(1);
+});
+
+it('does not name the connecting computer as the one that runs an SSH task', async () => {
+  remote = [{ ...base, action: 'other-computer', overSsh: true }];
+  render(<Harness sessions={[remoteTask]} />);
+  expect(await screen.findByText('otherComputer')).toBeTruthy();
+  expect(screen.queryByText(/Studio/)).toBeNull();
 });

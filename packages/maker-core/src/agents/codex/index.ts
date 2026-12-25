@@ -190,6 +190,7 @@ import {
   supportsCodexNativeTurnFork,
   supportsCodexLocalAudioInput,
   supportsCodexPersistentEffort,
+  supportsCodexMcpLoginId,
 } from './version-gates.js';
 import {
   emptyUserInputResponse,
@@ -12409,7 +12410,7 @@ assertRouteCurrent();
           );
           return describeMcpAuthConnection(asRecord(asRecord(response.config).mcp_servers)[name], sessionCodexHome);
         },
-        ...(opts.remoteHostId ? {} : {
+        ...(opts.remoteHostId || !supportsCodexMcpLoginId(initResp.userAgent) ? {} : {
           startLogin: (name: string, signal: AbortSignal) =>
             host.startMcpLogin(threadId, name, MCP_AUTH_LOGIN_TIMEOUT_MS, signal),
         }),

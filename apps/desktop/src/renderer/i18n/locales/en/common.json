@@ -22244,7 +22244,7 @@
           "engineMcpAuth": {
             "expiredTitle": "{{service}} needs you to sign in again",
             "requiredTitle": "{{service}} needs you to sign in",
-            "reopenTitle": "{{service}} is signed in",
+            "reopenTitle": "You're signed in to {{service}}",
             "login": "{{engine}} can't use this service until you sign in from your browser.",
             "loginOn": "The sign-in page opens on “{{computer}}”. Finish signing in on that computer.",
             "loginFailed": "The last sign-in wasn't completed. You can try again.",

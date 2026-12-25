@@ -1323,6 +1323,7 @@
     "waitingOn": "Schließe die Anmeldung im Browser auf „{{computer}}“ ab. Danach verschwindet dieser Hinweis.",
     "reopenOn": "Bereits geöffnete Aufgaben auf „{{computer}}“ erreichen diesen Dienst noch nicht. In einer neuen Aufgabe funktioniert er.",
     "startTaskOn": "Die Anmeldung ist nur möglich, während eine Aufgabe läuft. Sende zuerst eine Nachricht an die Aufgabe auf „{{computer}}“.",
+    "otherComputer": "Melde dich auf dem Computer, der die Aufgabe ausführt, für {{engine}} bei diesem Dienst an und starte dann eine neue Aufgabe.",
     "otherComputerOn": "Melde dich auf „{{computer}}“ für {{engine}} bei diesem Dienst an und starte dann eine neue Aufgabe.",
     "requestFailed": "Die Anmeldung konnte nicht gestartet werden. Versuche es später erneut.",
     "button": "Anmelden",

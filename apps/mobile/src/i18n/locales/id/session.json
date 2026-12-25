@@ -1323,6 +1323,7 @@
     "waitingOn": "Selesaikan login di browser pada “{{computer}}”. Setelah itu pemberitahuan ini akan hilang.",
     "reopenOn": "Tugas yang sudah terbuka di “{{computer}}” belum bisa mengakses layanan ini. Buat tugas baru untuk memakainya.",
     "startTaskOn": "Login hanya bisa dilakukan saat tugas berjalan. Kirim pesan dulu ke tugas di “{{computer}}”.",
+    "otherComputer": "Login ke layanan ini untuk {{engine}} di komputer yang menjalankan tugas, lalu buat tugas baru.",
     "otherComputerOn": "Login ke layanan ini untuk {{engine}} di “{{computer}}”, lalu buat tugas baru.",
     "requestFailed": "Login tidak bisa dimulai. Coba lagi nanti.",
     "button": "Login",

@@ -215,7 +215,7 @@ function singleAutomationDescription(
 const ENGINE_NAMES = { codex: 'Codex', 'claude-code': 'Claude Code' } as const;
 
 export function engineMcpAuthAlert({ deviceId, deviceName, notice }: EngineMcpAuthSourceNotice): EnvironmentHealthAlert {
-  const computer = notice.computer ?? deviceName;
+  const computer = notice.computer ?? (notice.overSsh ? null : deviceName);
   const text = engineMcpAuthTextKey(notice);
   const fingerprint = `engine-mcp-auth:${deviceId ?? 'local'}:${notice.id}`;
   const base = 'ccAgent.sidebar.inbox.health.engineMcpAuth';

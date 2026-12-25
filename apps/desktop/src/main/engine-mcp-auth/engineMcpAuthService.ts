@@ -77,10 +77,21 @@ export function createEngineMcpAuthService(ports: EngineMcpAuthServicePorts) {
   return {
     openRuntime: auth.openRuntime,
     handleList: () => ({ notices: auth.list() }),
-    async handleLogin(input: unknown) {
+    async handleLogin(input: unknown, assertAccess?: () => void) {
       const { id, sessionId } = parseRequest(input);
-      ports.assertWritable?.();
-      return auth.login(id, sessionId);
+      const assertAllowed = () => {
+        ports.assertWritable?.();
+        assertAccess?.();
+      };
+      assertAllowed();
+      return auth.login(id, sessionId, () => {
+        try {
+          assertAllowed();
+          return true;
+        } catch {
+          return false;
+        }
+      });
     },
     async handleDismiss(input: unknown) {
       const { id } = parseRequest(input);

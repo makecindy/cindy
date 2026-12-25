@@ -442,6 +442,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 - 同账号 Device Link 新增三个调用通道和一个推送通道，追加进白名单。`list` 无参数，返回 `{ notices }`；`login` 收 `{ id, sessionId? }`，返回 `{ status }`；`dismiss` 收 `{ id }`，返回 `{ dismissed }`。`changed` 载荷为 `{}`，归属 `sessions` 主题，收到后重新读取 `list`。共享任务访客与跨账号 scoped peer 一律拒绝，Host 数据目录被桌面占用时拒绝 `login` 与 `dismiss`。
 - 状态只在运行任务的电脑上保存，桌面与手机都读同一份 `list`。`id` 是不可逆摘要，回包不含服务地址、配置路径、工作目录、登录地址或令牌。登录页只在运行任务的电脑上打开，登录地址不发给控制端。
+- `computer` 为空且 `overSsh` 为 true 时，控制端不得用被控端名称代替运行任务的电脑名称。
+- `login` 在打开浏览器前一刻重新检查账号、远程控制开关、该设备的授权和 Host 写入权限，任一项变化就不打开浏览器并结束这次登录；链路断开重连不影响。登录地址只接受不含用户名、密码和片段的 https 外部地址；服务本身在本机（`localhost`、`127.0.0.1`、`[::1]`）且登录地址与它同源时，也接受 http。
+- Codex 低于 0.161.0 时登录结果没有 `loginId`，`action` 返回 `other-computer`，不提供登录按钮。
 - 新控制端连接旧被控端时，`list` 返回 `CHANNEL_NOT_ALLOWED`，控制端不显示提示。旧控制端不调用新通道，并忽略未知推送。控制端用 `parseEngineMcpAuthNotices` 逐条校验，遇到不认识的状态、动作或引擎时跳过该条，不显示空提示。
 - 不改 relay 帧、服务端或数据库。
 

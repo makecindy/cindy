@@ -24,7 +24,7 @@ async function until(condition: () => boolean) {
   }
 }
 
-test('a phone sees, starts, and dismisses the same service notice as the computer', async input => {
+async function connectPhone(input: Parameters<typeof lifoCleanup>[0]) {
   const t = lifoCleanup(input);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-mcp-auth-'));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -77,6 +77,11 @@ test('a phone sees, starts, and dismisses the same service notice as the compute
   assert.equal((await invoke(DL_SUBSCRIBE_CHANNEL, { topics: ['sessions'] })).ok, true);
   const list = async () => ((await invoke('engine-mcp-auth:list')).result as { notices: { id: string; action: string; state: string }[] }).notices;
 
+  return { profile, service, relay, host, phone, invoke, list, pushes, opened, setHold: (next: string | null) => { hold = next; } };
+}
+
+test('a phone sees, starts, and dismisses the same service notice as the computer', async input => {
+  const { profile, service, invoke, list, pushes, opened, setHold } = await connectPhone(input);
   const runtime = service.openRuntime({
     sessionId: 'task', engine: 'codex', workingDir: profile, processKey: {},
     resolveConnection: async () => ({ configHome: null, url: 'https://service.example/mcp', isolated: false }),
@@ -89,10 +94,10 @@ test('a phone sees, starts, and dismisses the same service notice as the compute
   assert.equal(notice!.action, 'login');
   assert.doesNotMatch(JSON.stringify(notice), /service\.example/);
 
-  hold = 'HOST_PROFILE_IN_USE_BY_DESKTOP: synthetic';
+  setHold('HOST_PROFILE_IN_USE_BY_DESKTOP: synthetic');
   assert.equal((await invoke('engine-mcp-auth:login', { id: notice!.id })).ok, false);
   assert.deepEqual(opened, []);
-  hold = null;
+  setHold(null);
   assert.deepEqual((await invoke('engine-mcp-auth:login', { id: notice!.id })).result, { status: 'opened' });
   assert.deepEqual(opened, ['https://login.example/authorize']);
   assert.equal((await list())[0]!.state, 'waiting');
@@ -101,3 +106,37 @@ test('a phone sees, starts, and dismisses the same service notice as the compute
   assert.deepEqual(await list(), []);
   assert.deepEqual(service.handleList(), { notices: [] });
 });
+
+type Connected = Awaited<ReturnType<typeof connectPhone>>;
+const changes: [string, (connected: Connected) => Promise<unknown> | void, boolean][] = [
+  ['the phone was removed', ({ host }) => host.revoke('phone'), false],
+  ['remote control was turned off', ({ host }) => host.setEnabled(false), false],
+  ['the desktop app took over the data', ({ setHold }) => setHold('HOST_PROFILE_IN_USE_BY_DESKTOP: synthetic'), false],
+  ['the phone lost its connection and came back', async ({ relay, phone }) => {
+    relay.sockets.get('phone')!.terminate();
+    await until(() => phone.getStatus() !== 'online');
+    await until(() => phone.getStatus() === 'online');
+    await phone.openLink('host', { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: 'test', capabilities: [] });
+  }, true],
+];
+for (const [label, change, opens] of changes) {
+  test(`login ${opens ? 'still opens' : 'does not open'} the browser when ${label} before the address arrived`, async input => {
+    const connected = await connectPhone(input);
+    const { profile, service, invoke, opened } = connected;
+    let answer: ((login: { authorizationUrl: string; completed: Promise<boolean> }) => void) | undefined;
+    service.openRuntime({
+      sessionId: 'task', engine: 'codex', workingDir: profile, processKey: {},
+      resolveConnection: async () => ({ configHome: null, url: 'https://service.example/mcp', isolated: false }),
+      startLogin: () => new Promise(resolve => { answer = resolve; }),
+    }).report('docs', 'expired');
+    await until(() => service.handleList().notices.length === 1);
+    const pending = invoke('engine-mcp-auth:login', { id: service.handleList().notices[0]!.id }).catch(() => null);
+    await until(() => answer !== undefined);
+    await change(connected);
+    answer!({ authorizationUrl: 'https://login.example/authorize', completed: new Promise(() => {}) });
+    await until(() => opened.length > 0 || service.handleList().notices[0]!.loginFailed);
+    assert.deepEqual(opened, opens ? ['https://login.example/authorize'] : []);
+    assert.equal(service.handleList().notices[0]!.state, opens ? 'waiting' : 'needs-login');
+    void pending;
+  });
+}

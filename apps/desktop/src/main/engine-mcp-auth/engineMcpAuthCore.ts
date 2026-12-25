@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { MCP_AUTH_LOGIN_TIMEOUT_MS } from '@cindy/maker-core';
 import type {
   McpAuthConnection,
   McpAuthLogin,
@@ -16,6 +17,7 @@ const MAX_SESSIONS_PER_NOTICE = 64;
 const MAX_SERVICE_NAME = 80;
 const REOPEN_SUFFIX = ':reopen';
 const LOGIN_START_TIMEOUT_MS = 30_000;
+const LOGIN_COMPLETE_TIMEOUT_MS = MCP_AUTH_LOGIN_TIMEOUT_MS + 30_000;
 
 export type DismissedMcpAuth = Readonly<Record<string, string>>;
 
@@ -33,6 +35,8 @@ export interface EngineMcpAuthPorts {
 interface Mark {
   identity: string;
   serviceKey: string;
+  configKey: string | null;
+  localOrigin: string | null;
   serverName: string;
   reason: 'expired' | 'required';
   state: 'needs-login' | 'reopen-task';
@@ -49,6 +53,13 @@ interface Runtime {
 
 interface Attempt {
   controller: AbortController;
+  runtime: Runtime;
+}
+
+interface ResolvedService {
+  identity: string;
+  configKey: string | null;
+  localOrigin: string | null;
 }
 
 const digest = (...parts: string[]) =>
@@ -58,13 +69,24 @@ function displayName(name: string): string {
   return name.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, MAX_SERVICE_NAME) || 'MCP';
 }
 
-function browserUrl(raw: string): string | null {
-  try {
-    const url = new URL(raw);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
-  } catch {
-    return null;
-  }
+function localServiceOrigin(raw: string | null | undefined): string | null {
+  if (!raw || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) ? url.origin : null;
+}
+
+function isThisComputer(hostname: string): boolean {
+  const host = hostname.replace(/\.$/, '');
+  return host === 'localhost' || host.endsWith('.localhost') || host === '0.0.0.0' || /^127\./.test(host)
+    || host === '[::]' || host === '[::1]' || /^\[::ffff:(?:7f[0-9a-f]{2}:|0:0\])/.test(host);
+}
+
+function browserUrl(raw: string, localOrigin: string | null): string | null {
+  if (!URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.username || url.password || url.hash) return null;
+  if (localOrigin !== null && url.origin === localOrigin) return url.href;
+  return url.protocol === 'https:' && !isThisComputer(url.hostname) ? url.href : null;
 }
 
 export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
@@ -105,11 +127,33 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
       connection?.url ?? '', !connection || connection.isolated ? workingDir : '');
   };
 
-  const resolveIdentity = async (runtime: Runtime, serverName: string): Promise<string> =>
-    identify(runtime, serverName, await runtime.context.resolveConnection(serverName).catch(() => {
+  const serviceKeyOf = ({ context }: Runtime, serverName: string) =>
+    digest(context.engine, context.remoteHostId ?? '', serverName);
+
+  const resolveService = async (runtime: Runtime, serverName: string): Promise<ResolvedService> => {
+    const connection = await runtime.context.resolveConnection(serverName).catch(() => {
       ports.warn('resolve-connection');
       return null;
-    }));
+    });
+    return {
+      identity: identify(runtime, serverName, connection),
+      configKey: connection
+        ? digest(serviceKeyOf(runtime, serverName), connection.configHome ?? '', runtime.context.workingDir) : null,
+      localOrigin: localServiceOrigin(connection?.url),
+    };
+  };
+
+  const dropOutdated = ({ identity, configKey }: ResolvedService, recovered: boolean): boolean => {
+    let changed = false;
+    for (const runtime of runtimes.values()) {
+      if (runtime.live) continue;
+      for (const [name, mark] of [...runtime.marks]) {
+        const outdated = mark.identity === identity ? recovered : configKey !== null && mark.configKey === configKey;
+        if (outdated) changed = !!removeMark(runtime, name) || changed;
+      }
+    }
+    return changed;
+  };
 
   const confirmLogin = (identity: string, source: Runtime) => {
     settleIdentity(identity);
@@ -130,7 +174,7 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
   const observeReady = async (runtime: Runtime, serverName: string, revision: number): Promise<void> => {
     const mark = runtime.marks.get(serverName);
     if (mark) {
-      if (attempts.has(mark.identity)) {
+      if (attempts.get(mark.identity)?.runtime === runtime) {
         confirmLogin(mark.identity, runtime);
         return;
       }
@@ -139,22 +183,15 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
       ports.publish();
       return;
     }
-    const serviceKey = digest(runtime.context.engine, runtime.context.remoteHostId ?? '', serverName);
+    const serviceKey = serviceKeyOf(runtime, serverName);
     const mayMatch = Object.values(ports.readDismissed()).includes(serviceKey)
       || [...runtimes.values()].some(item => !item.live
         && [...item.marks.values()].some(candidate => candidate.serviceKey === serviceKey));
     if (!mayMatch) return;
-    const identity = await resolveIdentity(runtime, serverName);
+    const service = await resolveService(runtime, serverName);
     if (!isCurrent(runtime) || runtime.revisions.get(serverName) !== revision) return;
-    forgetDismissal(identity);
-    let changed = false;
-    for (const item of runtimes.values()) {
-      if (item.live) continue;
-      for (const [name, candidate] of [...item.marks]) {
-        if (candidate.identity === identity) changed = !!removeMark(item, name) || changed;
-      }
-    }
-    if (changed) ports.publish();
+    forgetDismissal(service.identity);
+    if (dropOutdated(service, true)) ports.publish();
   };
 
   const observeLapse = async (
@@ -162,16 +199,20 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
   ): Promise<void> => {
     const existing = runtime.marks.get(serverName);
     if (existing && (existing.state === 'needs-login' || reason === 'required')) return;
-    const identity = existing?.identity ?? await resolveIdentity(runtime, serverName);
+    const service: ResolvedService = existing ?? await resolveService(runtime, serverName);
     if (!isCurrent(runtime) || runtime.revisions.get(serverName) !== revision) return;
+    const { identity, configKey, localOrigin } = service;
     runtime.marks.set(serverName, {
       identity,
-      serviceKey: digest(runtime.context.engine, runtime.context.remoteHostId ?? '', serverName),
+      serviceKey: serviceKeyOf(runtime, serverName),
+      configKey,
+      localOrigin,
       serverName,
       reason,
       state: 'needs-login',
       dismissed: identity in ports.readDismissed(),
     });
+    dropOutdated(service, false);
     ports.publish();
   };
 
@@ -217,6 +258,10 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
       .sort((left, right) => Number(right.context.sessionId === preferredSessionId)
         - Number(left.context.sessionId === preferredSessionId));
 
+  const cannotSignIn = (identity: string) =>
+    [...runtimes.values()].some(runtime => !runtime.context.startLogin && isCurrent(runtime)
+      && [...runtime.marks.values()].some(mark => mark.identity === identity));
+
   const list = (): EngineMcpAuthNotice[] => {
     const notices = new Map<string, EngineMcpAuthNotice>();
     for (const runtime of [...runtimes.values()].reverse()) {
@@ -234,7 +279,8 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
         const waiting = !reopen && attempts.has(mark.identity);
         const action: EngineMcpAuthAction = reopen || waiting ? 'none'
           : remoteHostId || !ports.canOpenBrowser() ? 'other-computer'
-            : candidates(mark.identity).length > 0 ? 'login' : 'start-task';
+            : candidates(mark.identity).length > 0 ? 'login'
+              : cannotSignIn(mark.identity) ? 'other-computer' : 'start-task';
         notices.set(id, {
           id,
           service: displayName(mark.serverName),
@@ -243,6 +289,7 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
           state: reopen ? 'reopen-task' : waiting ? 'waiting' : 'needs-login',
           action,
           computer: remoteHostId ? ports.sshHostName(remoteHostId) : null,
+          overSsh: !!remoteHostId,
           loginFailed: !reopen && failedLogins.has(mark.identity),
           sessionIds: [sessionId],
         });
@@ -251,14 +298,16 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
     return [...notices.values()];
   };
 
-  const login = async (id: string, preferredSessionId?: string): Promise<{ status: EngineMcpAuthLoginStatus }> => {
+  const login = async (
+    id: string, preferredSessionId?: string, isAllowed: () => boolean = () => true,
+  ): Promise<{ status: EngineMcpAuthLoginStatus }> => {
     if (attempts.has(id)) return { status: 'waiting' };
     if (!ports.canOpenBrowser()) return { status: 'open-failed' };
     const runtime = candidates(id, preferredSessionId)[0];
     const mark = runtime && [...runtime.marks.values()].find(item => item.identity === id);
     if (!runtime || !mark) return { status: hasMark(id) ? 'task-not-running' : 'unavailable' };
     const scope = ports.captureScope();
-    const attempt: Attempt = { controller: new AbortController() };
+    const attempt: Attempt = { controller: new AbortController(), runtime };
     const active = () => attempts.get(id) === attempt && scope.isCurrent() && isCurrent(runtime);
     const fail = (status: EngineMcpAuthLoginStatus, operation: string) => {
       if (attempts.get(id) !== attempt) return { status: hasMark(id) ? status : 'unavailable' as const };
@@ -287,8 +336,11 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
     } finally {
       clearTimeout(timer);
     }
-    const url = browserUrl(started.authorizationUrl);
-    if (!url || !active()) return fail('unavailable', 'login-start');
+    const url = browserUrl(started.authorizationUrl, mark.localOrigin);
+    if (!url || !active() || !isAllowed()) return fail('unavailable', 'login-start');
+    const expiry = setTimeout(() => { fail('unavailable', 'login-complete'); }, LOGIN_COMPLETE_TIMEOUT_MS);
+    expiry.unref?.();
+    attempt.controller.signal.addEventListener('abort', () => clearTimeout(expiry), { once: true });
     try {
       await ports.openExternal(url);
     } catch {

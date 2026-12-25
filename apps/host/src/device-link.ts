@@ -1074,15 +1074,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if (!source || source.sharedTask || isScopedPeer(source.controllerDeviceId)) {
         throwIpcError('PERMISSION_DENIED', 'Same-account device required');
       }
+      return source.controllerDeviceId;
     };
     registry.register('engine-mcp-auth:list', () => {
       requireSameAccount();
       return engineMcpAuth.handleList();
     });
     registry.register('engine-mcp-auth:login', async ([input]) => {
-      requireSameAccount();
-      refuseWhileHeld();
-      return engineMcpAuth.handleLogin(input);
+      return engineMcpAuth.handleLogin(input, captureControllerAccess(requireSameAccount(), true));
     });
     registry.register('engine-mcp-auth:dismiss', async ([input]) => {
       requireSameAccount();

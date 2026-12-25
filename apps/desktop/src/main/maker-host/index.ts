@@ -1425,8 +1425,8 @@ export function getMaker(): Maker {
       readDisabledSkillPaths: readRuntimeDisabledSkillPaths,
     });
     const claudeAgent = new ClaudeCodeAgent({
-      openMcpAuthRuntime: context => getEngineMcpAuth().openRuntime(context),
       resolveLocalMcpDuplicateChoices,
+      openMcpAuthRuntime: context => getEngineMcpAuth().openRuntime(context),
       toolLifecycleControl: ghostToolLifecycleControl,
       nativeRecoveryObserver: ghostNativeRecoveryObserver,
       resolveSessionEnvironment: resolveCompanionRuntimeEnvironment,

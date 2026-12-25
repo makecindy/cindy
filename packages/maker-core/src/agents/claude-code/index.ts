@@ -109,6 +109,7 @@ import {
   findClaudeMcpCapabilityRoute,
   isCapabilityRouteInvocationAllowed,
   withoutUserMcpRoutes,
+  claudeMcpToolPrefix,
 } from '../../types/capability-routing.js';
 import { createAsyncQueue, type AsyncQueue } from '../shared/async-queue.js';
 import { AutoCompactController, isDeterministicHostCompactFailure } from '../shared/auto-compact-controller.js';
@@ -752,6 +753,7 @@ function userMessageTextForCapabilityRouting(content: UserMessage['content']): s
 }
 
 const MCP_AUTH_LOGIN_POLL_MS = 2_000;
+const MCP_AUTH_STATUS_TIMEOUT_MS = 10_000;
 
 function isUserSettingsMcpScope(scope: unknown): boolean {
   return scope === 'user' || scope === 'project' || scope === 'local';
@@ -1789,6 +1791,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     let mcpAuthUnsettled = false;
     let mcpAuthReading = false;
     const mcpAuthConnections = new Map<string, McpAuthConnection>();
+    const mcpAuthToolCalls = new Set<string>();
     const observesMcpAuth = !!opts.sessionId && !hardReadOnly && !hosted && !opts[LOCAL_AGENT_CLIENT]
       && !isolatedBotProfile(opts.botRuntimeProfile);
     const reportMcpAuth = (name: string, state: 'ready' | 'required'): void => {
@@ -1821,11 +1824,40 @@ export class ClaudeCodeAgent extends BaseAgent {
         reportMcpAuth(server.name, server.status === 'connected' ? 'ready' : 'required');
       }
     };
+    const readMcpAuthStatuses = async (currentQ: Query) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          currentQ.mcpServerStatus(),
+          new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error('MCP status query timed out')), MCP_AUTH_STATUS_TIMEOUT_MS);
+            timer.unref?.();
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const noteMcpAuthToolFailure = (message: unknown): void => {
+      if (mcpAuthConnections.size === 0) return;
+      const { type, message: body } = message as { type?: unknown; message?: { content?: unknown } };
+      if ((type !== 'assistant' && type !== 'user') || !Array.isArray(body?.content)) return;
+      for (const block of body.content as Record<string, unknown>[]) {
+        if (type === 'assistant' && block?.type === 'tool_use' && typeof block.id === 'string' && typeof block.name === 'string') {
+          const toolName = block.name;
+          if ([...mcpAuthConnections.keys()].some(name => toolName.startsWith(claudeMcpToolPrefix(name)))) {
+            mcpAuthToolCalls.add(block.id);
+          }
+        } else if (type === 'user' && block?.type === 'tool_result' && typeof block.tool_use_id === 'string') {
+          if (mcpAuthToolCalls.delete(block.tool_use_id) && block.is_error === true) mcpAuthUnsettled = true;
+        }
+      }
+    };
     const recheckMcpAuth = async (currentQ: Query): Promise<void> => {
       if (!mcpAuthUnsettled || mcpAuthReading || closed || currentQ !== q) return;
       mcpAuthReading = true;
       try {
-        const statuses = await currentQ.mcpServerStatus();
+        const statuses = await readMcpAuthStatuses(currentQ);
         if (currentQ === q && !closed) observeMcpAuth(statuses);
       } catch {
         log.debug('MCP authorization recheck failed');
@@ -1844,7 +1876,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         while (Date.now() < deadline) {
           await new Promise<void>(resolve => { setTimeout(resolve, MCP_AUTH_LOGIN_POLL_MS).unref?.(); });
           if (signal.aborted || closed || currentQ !== q) return false;
-          const statuses = await currentQ.mcpServerStatus().catch(() => {
+          const statuses = await readMcpAuthStatuses(currentQ).catch(() => {
             log.debug('MCP login status check failed');
             return [];
           });
@@ -5621,6 +5653,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               };
             }
             if (isTopLevelProviderActivity && rawType === 'result') requestingSteers = null;
+            noteMcpAuthToolFailure(rawMsg);
             if (rawType === 'result') void recheckMcpAuth(currentQ);
             if (
               isTopLevelProviderActivity &&

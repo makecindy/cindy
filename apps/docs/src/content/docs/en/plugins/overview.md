@@ -26,7 +26,11 @@ If the capability does not appear, check the extension type, current project, en
 
 On the computer that runs the tools, open **Settings → External tools**. Add or edit an HTTP or SSE service. Leave the token and headers blank and choose **Save and sign in with OAuth**. Complete authorization in your browser. The service must advertise OAuth resource metadata and support dynamic client registration. If access is revoked, repeat these steps.
 
-When Codex or Claude Code reports that a service you connected needs you to sign in, a notice appears in the desktop sidebar and in the affected session on your phone. Choose **Sign in**, then finish in the browser on the computer that runs the session. If the notice asks you to start a new session, start one to use the service.
+## Sign in to an MCP service configured in Codex or Claude Code
+
+This applies to services you added directly to the configuration of Codex or Claude Code. Services you added in Cindy settings don't show this notice. To sign in to those again, go to **Settings → External tools**.
+
+When Codex or Claude Code reports that one of these services needs you to sign in, a notice appears in the desktop sidebar and in the affected session on your phone. Choose **Sign in**, then finish in the browser on the computer that runs the session. If the notice asks you to start a new session, start one to use the service. If there is no **Sign in** button, follow the instructions in the notice.
 
 ## Import email addresses for an organization plugin
 

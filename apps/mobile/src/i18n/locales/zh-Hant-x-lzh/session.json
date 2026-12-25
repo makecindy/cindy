@@ -1323,6 +1323,7 @@
     "waitingOn": "請就「{{computer}}」之瀏覽器畢其登入，既畢，此告自隱。",
     "reopenOn": "「{{computer}}」上先啟之差事猶未能連此服務，新啟一差事即可用。",
     "startTaskOn": "差事行時方可登入。請先向「{{computer}}」之差事發一言。",
+    "otherComputer": "請於行差事之機為 {{engine}} 登入此服務，而後新啟差事。",
     "otherComputerOn": "請於「{{computer}}」為 {{engine}} 登入此服務，而後新啟差事。",
     "requestFailed": "登入未能始，請稍後再試。",
     "button": "登入",

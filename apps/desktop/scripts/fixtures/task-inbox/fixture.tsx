@@ -387,7 +387,7 @@ function PinnedInboxSpecimen() {
 }
 const serviceNotice = (id: string, patch: Partial<EngineMcpAuthNotice>): EngineMcpAuthNotice => ({
   id: id.repeat(32), service: '', engine: 'codex', reason: 'expired', state: 'needs-login', action: 'login',
-  computer: null, loginFailed: false, sessionIds: [], ...patch,
+  computer: null, overSsh: false, loginFailed: false, sessionIds: [], ...patch,
 });
 function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'worktree-missing' | 'worktree-locked' | 'automation-quota' | 'service-login' }) {
   const { i18n } = useTranslation();
@@ -434,7 +434,7 @@ function HealthSpecimen({ mode }: { mode: 'single' | 'multi' | 'worktree' | 'wor
         engineMcpAuth: [
           { deviceId: null, deviceName: null, notice: serviceNotice('a', { service: 'design-docs' }) },
           { deviceId: 'studio', deviceName: 'Mac Studio', notice: serviceNotice('b', { service: 'issue-tracker', state: 'reopen-task', action: 'none' }) },
-          { deviceId: null, deviceName: null, notice: serviceNotice('c', { service: 'wiki', engine: 'claude-code', reason: 'required', action: 'other-computer', computer: 'build-server' }) },
+          { deviceId: null, deviceName: null, notice: serviceNotice('c', { service: 'wiki', engine: 'claude-code', reason: 'required', action: 'other-computer', computer: 'build-server', overSsh: true }) },
         ],
       })
     : mode === 'worktree' || mode === 'worktree-missing' || mode === 'worktree-locked'

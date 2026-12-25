@@ -1339,6 +1339,7 @@
     "waitingOn": "Terminez la connexion dans le navigateur de « {{computer}} ». Cet avis disparaîtra ensuite.",
     "reopenOn": "Les tâches déjà ouvertes sur « {{computer}} » n'accèdent pas encore à ce service. Il fonctionne dans une nouvelle tâche.",
     "startTaskOn": "La connexion n'est possible que pendant l'exécution d'une tâche. Envoyez d'abord un message à la tâche sur « {{computer}} ».",
+    "otherComputer": "Connectez-vous à ce service pour {{engine}} sur l'ordinateur qui exécute la tâche, puis créez une nouvelle tâche.",
     "otherComputerOn": "Connectez-vous à ce service pour {{engine}} sur « {{computer}} », puis créez une nouvelle tâche.",
     "requestFailed": "Impossible de lancer la connexion. Réessayez plus tard.",
     "button": "Se connecter",

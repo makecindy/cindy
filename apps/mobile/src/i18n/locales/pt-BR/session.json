@@ -1339,6 +1339,7 @@
     "waitingOn": "Conclua o login no navegador de “{{computer}}”. Depois disso, este aviso desaparece.",
     "reopenOn": "As tarefas que já estavam abertas em “{{computer}}” ainda não acessam este serviço. Ele funciona em uma nova tarefa.",
     "startTaskOn": "Só é possível entrar enquanto uma tarefa está em execução. Antes, envie uma mensagem para a tarefa em “{{computer}}”.",
+    "otherComputer": "Entre neste serviço para o {{engine}} no computador que executa a tarefa e depois crie uma nova tarefa.",
     "otherComputerOn": "Entre neste serviço para o {{engine}} em “{{computer}}” e depois crie uma nova tarefa.",
     "requestFailed": "Não foi possível iniciar o login. Tente mais tarde.",
     "button": "Entrar",

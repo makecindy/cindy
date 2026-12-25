@@ -31,19 +31,29 @@ afterEach(async () => {
 
 async function start(initial: ReturnType<typeof server>[]) {
   let statuses = initial;
+  let stuck = false;
   let release!: () => void;
   let crash!: (error: Error) => void;
   const done = new Promise<void>((resolve, reject) => { release = resolve; crash = reject; });
+  void done.catch(() => {});
+  const messages: unknown[] = [];
+  let wake = () => {};
+  const readStatus = vi.fn(async () => stuck ? await new Promise<typeof statuses>(() => {}) : statuses);
   const mcpAuthenticate = vi.fn(async (_name: string) => ({ authUrl: 'https://login.example/authorize' }));
   query.mockReturnValue({
     setMcpServers: vi.fn(async () => ({ added: [], removed: [], errors: {} })),
-    mcpServerStatus: vi.fn(async () => statuses),
+    mcpServerStatus: readStatus,
     mcpAuthenticate,
     interrupt: vi.fn(async () => {}),
     close: vi.fn(() => { release(); }),
     async *[Symbol.asyncIterator]() {
       yield { type: 'system', subtype: 'init', session_id: 'native', mcp_servers: [] };
-      await done;
+      let open = true;
+      const ended = done.then(() => { open = false; });
+      while (open) {
+        while (messages.length > 0) yield messages.shift();
+        await Promise.race([ended, new Promise<void>(resolve => { wake = resolve; })]);
+      }
     },
   });
   const report = vi.fn();
@@ -58,8 +68,24 @@ async function start(initial: ReturnType<typeof server>[]) {
   };
   handle = await new ClaudeCodeAgent(deps).startSession({ sessionId: 'task', workingDir, model: 'claude-sonnet-4-6' });
   void (async () => { for await (const _event of handle!.events()) void _event; })().catch(() => {});
-  return { report, close, crash, openMcpAuthRuntime, mcpAuthenticate, setStatuses: (next: typeof statuses) => { statuses = next; } };
+  return {
+    report, close, crash, openMcpAuthRuntime, mcpAuthenticate, readStatus,
+    setStatuses: (next: typeof statuses) => { statuses = next; },
+    setStuck: (next: boolean) => { stuck = next; },
+    push: (...next: unknown[]) => { messages.push(...next); wake(); },
+  };
 }
+
+const turnEnd = { type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 'native', usage: {} };
+const settle = async () => {
+  for (let i = 0; i < 5; i += 1) await new Promise<void>(resolve => { setImmediate(resolve); });
+};
+const toolCall = (id: string, name: string, isError: boolean) => [
+  { type: 'assistant', session_id: 'native', parent_tool_use_id: null,
+    message: { id: `m-${id}`, role: 'assistant', content: [{ type: 'tool_use', id, name, input: {} }] } },
+  { type: 'user', session_id: 'native', parent_tool_use_id: null,
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: 'done' }] } },
+];
 
 it('reports only servers from the user settings that need login or are connected', async () => {
   const { report, close, openMcpAuthRuntime } = await start([
@@ -104,4 +130,63 @@ it('returns the login address and finishes only once the service is connected', 
   controller.abort();
   await vi.advanceTimersByTimeAsync(2_000);
   await expect(cancelled.completed).resolves.toBe(false);
+});
+
+it('ends the wait for a login when the status query never answers', async () => {
+  const { report, openMcpAuthRuntime, setStuck } = await start([server('docs', 'needs-auth')]);
+  await vi.waitFor(() => expect(report).toHaveBeenCalled());
+  const { startLogin } = openMcpAuthRuntime.mock.calls[0]![0];
+  vi.useFakeTimers();
+  setStuck(true);
+  const login = await startLogin!('docs', new AbortController().signal);
+  let result: boolean | undefined;
+  void login.completed.then(value => { result = value; });
+  await vi.advanceTimersByTimeAsync(5 * 60_000 + 30_000);
+  expect(result).toBe(false);
+});
+
+it('checks again after a later turn when one status query never answered', async () => {
+  const { report, setStuck, setStatuses, push, readStatus } = await start([server('docs', 'needs-auth')]);
+  await vi.waitFor(() => expect(report).toHaveBeenCalled());
+  vi.useFakeTimers();
+  setStuck(true);
+  const before = readStatus.mock.calls.length;
+  push(turnEnd);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readStatus).toHaveBeenCalledTimes(before + 1);
+  setStuck(false);
+  setStatuses([server('docs', 'connected')]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  push(turnEnd);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(report).toHaveBeenLastCalledWith('docs', 'ready');
+});
+
+it('notices a login that expired in the middle of a task once a call to that service fails', async () => {
+  const { report, setStatuses, push, readStatus } = await start([server('my docs', 'connected'), server('wiki', 'connected')]);
+  await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(2));
+  setStatuses([server('my docs', 'needs-auth'), server('wiki', 'connected')]);
+  const before = readStatus.mock.calls.length;
+  push(turnEnd, ...toolCall('a', 'mcp__my_docs__search', false), turnEnd,
+    ...toolCall('b', 'Bash', true), ...toolCall('c', 'mcp__cindy_helper__search', true), turnEnd);
+  await settle();
+  expect(readStatus).toHaveBeenCalledTimes(before);
+  push(...toolCall('d', 'mcp__my_docs__search', true));
+  await settle();
+  expect(readStatus).toHaveBeenCalledTimes(before);
+  push(turnEnd);
+  await vi.waitFor(() => expect(report).toHaveBeenCalledWith('my docs', 'required'));
+  expect(readStatus).toHaveBeenCalledTimes(before + 1);
+});
+
+it('stays quiet when a failed call was not about login', async () => {
+  const { report, push, readStatus } = await start([server('docs', 'connected')]);
+  await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+  const before = readStatus.mock.calls.length;
+  push(...toolCall('a', 'mcp__docs__search', true), turnEnd);
+  await vi.waitFor(() => expect(readStatus).toHaveBeenCalledTimes(before + 1));
+  push(turnEnd);
+  await settle();
+  expect(readStatus).toHaveBeenCalledTimes(before + 1);
+  expect(report.mock.calls.every(([, state]) => state === 'ready')).toBe(true);
 });

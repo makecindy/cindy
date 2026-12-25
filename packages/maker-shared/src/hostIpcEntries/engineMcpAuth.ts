@@ -14,6 +14,7 @@ const notice: HostIpcSchema = {
     state: choice('needs-login', 'waiting', 'reopen-task'),
     action: choice('login', 'start-task', 'other-computer', 'none'),
     computer: { type: 'string', nullable: true },
+    overSsh: { type: 'boolean' },
     loginFailed: { type: 'boolean' },
     sessionIds: { type: 'array', items: text },
   },
