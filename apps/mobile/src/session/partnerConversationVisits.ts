@@ -84,7 +84,21 @@ export function usePartnerConversationVisitAcknowledgements(input: {
   }, [onResume]);
   useEffect(() => {
     if (!summaries || !userId) return;
-    if (isActive() && pendingVisits.size > 0 && remoteSessionStore.flushHomeList?.()) {
+    const hasSettleablePendingVisit = () => {
+      for (const row of rows) {
+        if (row.item.ref.kind !== 'bot') continue;
+        const key = visitKey(userId, row.host.deviceId, row.item.ref.id);
+        const pending = pendingVisits.get(key);
+        if (!pending || !pending.isCurrent()) continue;
+        const elapsed = Date.now() - pending.leftAtMs;
+        if (elapsed < 0 || elapsed > PARTNER_PENDING_VISIT_TTL_MS) continue;
+        const summary = summaries.get(keyForRow(row));
+        if (!summary && !remoteSessionStore.hasLoadedDeviceSessions?.(row.host.deviceId)) continue;
+        return true;
+      }
+      return false;
+    };
+    if (isActive() && hasSettleablePendingVisit() && remoteSessionStore.flushHomeList?.()) {
       setSettleTick(value => value + 1);
       return;
     }

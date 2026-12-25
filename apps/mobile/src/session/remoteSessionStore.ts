@@ -4300,6 +4300,13 @@ export const remoteSessionStore = {
   },
 
   flushHomeList(): boolean {
+    if (runningActivityEmitTimer !== null
+      || terminalActivityEmitTimer !== null
+      || sessionPatchEmitTimer !== null) {
+      const publishedStatusVersionBefore = publishedHomeStatusVersion;
+      emitNow();
+      if (publishedHomeStatusVersion !== publishedStatusVersionBefore) return true;
+    }
     if (homeListPublishTimer === null) return false;
     publishHomeList();
     return true;
