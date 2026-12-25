@@ -777,40 +777,48 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
 test('receivedPollTimers counts only guest poll timers while owned lifecycle prepareSnapshot holds a transient 60s timer after hold release', async t => {
   let writerGate: PromiseWithResolvers<void> | null = null;
   let writerDone: PromiseWithResolvers<void> | null = null;
+  const releaseWriterGate = () => {
+    const gate = writerGate;
+    writerGate = null;
+    gate?.resolve();
+  };
   const f = setupJoint(t, {
     startReceived: true,
     waitBeforeWriter: () => writerGate?.promise ?? Promise.resolve(),
     onWriterDone: () => { writerDone?.resolve(); },
   });
-  f.server.reply({ rows: ['s1'] });
-  await f.lifecycle.start();
-  const view = f.openGroupRead(true);
-  await settle();
-  assert.equal(f.receivedCalls(), 1);
-  assert.equal(f.receivedPollTimers().length, 1);
-  assert.equal(f.ownedLifecycleTimers().length, 0);
+  try {
+    f.server.reply({ rows: ['s1'] });
+    await f.lifecycle.start();
+    const view = f.openGroupRead(true);
+    await settle();
+    assert.equal(f.receivedCalls(), 1);
+    assert.equal(f.receivedPollTimers().length, 1);
+    assert.equal(f.ownedLifecycleTimers().length, 0);
 
-  f.state.held = true;
-  f.state.hold++;
-  f.emitBoundary();
-  await settle();
-  assert.equal(f.receivedPollTimers().length, 0);
+    f.state.held = true;
+    f.state.hold++;
+    f.emitBoundary();
+    await settle();
+    assert.equal(f.receivedPollTimers().length, 0);
 
-  writerGate = Promise.withResolvers<void>();
-  writerDone = Promise.withResolvers<void>();
-  f.server.reply({ rows: ['s1', 's2'] });
-  f.state.held = false;
-  f.emitBoundary();
-  await settle();
-  assert.equal(f.receivedCalls(), 2);
-  assert.equal(f.ownedLifecycleTimers().length, 1, 'owned lifecycle transiently holds its own 60s timer while prepareSnapshot is in flight');
-  assert.equal(f.receivedPollTimers().length, 1, 'guest received-share poll timer count excludes owned lifecycle 60s timer');
+    writerGate = Promise.withResolvers<void>();
+    writerDone = Promise.withResolvers<void>();
+    f.server.reply({ rows: ['s1', 's2'] });
+    f.state.held = false;
+    f.emitBoundary();
+    await settle();
+    assert.equal(f.receivedCalls(), 2);
+    assert.equal(f.ownedLifecycleTimers().length, 1, 'owned lifecycle transiently holds its own 60s timer while prepareSnapshot is in flight');
+    assert.equal(f.receivedPollTimers().length, 1, 'guest received-share poll timer count excludes owned lifecycle 60s timer');
 
-  writerGate.resolve();
-  writerGate = null;
-  await writerDone.promise;
-  await settle();
-  assert.equal(f.ownedLifecycleTimers().length, 0);
-  assert.equal(f.receivedPollTimers().length, 1);
-  assert.deepEqual(view.ports.receivedShares()!.list().map(row => row.shareId).sort(), ['s1', 's2']);
+    releaseWriterGate();
+    await writerDone.promise;
+    await settle();
+    assert.equal(f.ownedLifecycleTimers().length, 0);
+    assert.equal(f.receivedPollTimers().length, 1);
+    assert.deepEqual(view.ports.receivedShares()!.list().map(row => row.shareId).sort(), ['s1', 's2']);
+  } finally {
+    releaseWriterGate();
+  }
 });
