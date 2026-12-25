@@ -444,6 +444,8 @@ export class RemoteDesktopController {
   private deferredStopLockScreen = false;
   private deferredStopPromise: Promise<void> | null = null;
   private readonly deferredLeaseStops = new Set<string>();
+  private readonly deferredLeaseControl = new Map<string, boolean>();
+  private deferredSafetyRestored = false;
   private startingPeer: string | null = null;
   private clipboardPending = false;
   private syncGeneration = 0;
@@ -464,6 +466,13 @@ export class RemoteDesktopController {
     }
     this.syncGeneration++;
     this.deps.stopClipboardVersion?.();
+  }
+  private deferLeaseStop(active: ActiveLease): void {
+    if (!this.hasActiveLease(active) || this.deferredLeaseStops.has(active.lease)) return;
+    if (this.deferredLeaseStops.size === 0) this.deferredSafetyRestored = false;
+    this.deferredLeaseStops.add(active.lease);
+    this.deferredLeaseControl.set(active.lease, active.controlling);
+    void this.revokeControl(true, true, active);
   }
   private async clearSafety(preservePrivacy = false): Promise<void> {
     if (!preservePrivacy) {
@@ -876,10 +885,7 @@ export class RemoteDesktopController {
       const waiting = this.stopping;
       if (!waiting) return Promise.resolve();
       if (this.stoppingReason !== 'remote-force-stop') return waiting;
-      if (this.hasActiveLease(active) && !this.deferredLeaseStops.has(active.lease)) {
-        this.deferredLeaseStops.add(active.lease);
-        void this.revokeControl(true, true, active);
-      }
+      this.deferLeaseStop(active);
       return waiting
         .catch(() => {})
         .then(() => {
@@ -909,7 +915,11 @@ export class RemoteDesktopController {
       } catch {
       }
     }
-    const wasControlling = active.controlling;
+    const deferredControl = this.deferredLeaseControl.get(active.lease);
+    const wasControlling = active.controlling || deferredControl === true;
+    const wasDeferredStop = deferredControl !== undefined;
+    this.deferredLeaseControl.delete(active.lease);
+    const otherDeferredLease = this.deferredLeaseControl.size > 0;
     this.lastEnded = { peer: active.peer, lease: active.lease };
     active.controlling = false;
     active.controlGeneration++;
@@ -930,7 +940,12 @@ export class RemoteDesktopController {
         this.clipboardTransfer.reset();
         this.deps.files?.reset();
         this.deps.stopInput();
-        if (wasControlling || recoveryCancelled) {
+        if (
+          (wasControlling || recoveryCancelled)
+          && !otherDeferredLease
+          && (!wasDeferredStop || !this.deferredSafetyRestored)
+        ) {
+          if (wasDeferredStop) this.deferredSafetyRestored = true;
           this.controlRevocation++;
           this.controlGeneration++;
           restoring = this.clearSafety(this.privacyActive).catch((error) => {
@@ -983,6 +998,9 @@ export class RemoteDesktopController {
     }
     if (this.stopping) {
       if (this.stoppingReason !== 'remote-force-stop') return this.stopping;
+      if (!FORCED_REVOCATION_REASONS.has(reason)) {
+        for (const item of this.leases.values()) this.deferLeaseStop(item);
+      }
       const currentPriority = this.deferredStopReason === 'privacy-exit'
         ? 3
         : this.deferredStopReason
@@ -1132,6 +1150,8 @@ export class RemoteDesktopController {
     }
     this.settleInputRecovery('cancelled');
     this.deferredLeaseStops.clear();
+    this.deferredLeaseControl.clear();
+    this.deferredSafetyRestored = false;
     this.leases.clear();
     let restoring: Promise<void>;
     try {

@@ -3788,6 +3788,34 @@ describe('multi-display concurrent leases', () => {
     },
   );
 
+  it.each(['stopDisplay', 'stopLeaseById'] as const)(
+    'revokes a single lease immediately when %s runs during remote forceStop lock',
+    async (operation) => {
+      const h = multiHarness([twoDisplays[0]]);
+      const lease = (await h.controller.request('viewer', {
+        op: 'start', displayId: '1', multiDisplay: true, control: true,
+      })) as RemoteDesktopLease;
+      let entered!: () => void;
+      let rejectLock!: (error: Error) => void;
+      const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+      h.deps.lockScreen = vi.fn(async () => {
+        entered();
+        return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+      });
+      const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+      await enteredPromise;
+      h.deps.changed = vi.fn(() => { void h.controller.state; });
+      if (operation === 'stopDisplay') h.controller.stopDisplay('1', 'display-changed');
+      else h.controller.stopLeaseById(lease.lease, 'capture-exited');
+      expect(h.controller.hasLease(lease.lease)).toBe(false);
+      expect(() => h.controller.input(lease.lease, 1, [{ kind: 'key', key: 'KeyA', down: true }])).toThrow();
+      expect(h.deps.input).not.toHaveBeenCalled();
+      rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+      await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+      expect(h.controller.activeLeases).toEqual([]);
+    },
+  );
+
   it('restores host mute and non-protected privacy screen when the last controlling lease stops while a view-only lease survives', async () => {
     const h = multiHarness(twoDisplays);
     const stopHostMute = vi.fn(async () => {});
@@ -3827,6 +3855,77 @@ describe('multi-display concurrent leases', () => {
 
     expect(h.controller.hasLease(controllingLease.lease)).toBe(false);
     expect(h.controller.hasLease(viewOnlyLease.lease)).toBe(true);
+    expect(stopHostMute).toHaveBeenCalledTimes(1);
+    expect(stopPrivacyScreen).toHaveBeenCalledTimes(1);
+    expect(stopWindowActions).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores safety after a controlling lease is deferred during remote forceStop lock', async () => {
+    const h = multiHarness(twoDisplays);
+    const stopHostMute = vi.fn(async () => {});
+    const stopPrivacyScreen = vi.fn();
+    const stopWindowActions = vi.fn(async () => {});
+    h.deps.hostMute = vi.fn(async () => {});
+    h.deps.stopHostMute = stopHostMute;
+    h.deps.privacyScreen = vi.fn(async () => {});
+    h.deps.stopPrivacyScreen = stopPrivacyScreen;
+    h.deps.stopWindowActions = stopWindowActions;
+    const controllingLease = (await h.controller.request('viewer', {
+      op: 'start', displayId: '1', multiDisplay: true, control: true,
+    })) as RemoteDesktopLease;
+    const viewOnlyLease = (await h.controller.request('viewer', {
+      op: 'start', displayId: '2', multiDisplay: true, control: false,
+    })) as RemoteDesktopLease;
+    await h.controller.request('viewer', { op: 'hostMute', lease: controllingLease.lease, enabled: true });
+    await h.controller.request('viewer', { op: 'privacyScreen', lease: controllingLease.lease, enabled: true });
+    let entered!: () => void;
+    let rejectLock!: (error: Error) => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+    });
+    const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    await enteredPromise;
+    h.controller.stopDisplay('1', 'display-changed');
+    rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    expect(h.controller.hasLease(controllingLease.lease)).toBe(false);
+    expect(h.controller.hasLease(viewOnlyLease.lease)).toBe(true);
+    expect(stopHostMute).toHaveBeenCalledTimes(1);
+    expect(stopPrivacyScreen).toHaveBeenCalledTimes(1);
+    expect(stopWindowActions).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores deferred safety once when multiple controlling leases stop together', async () => {
+    const h = multiHarness(twoDisplays);
+    const stopHostMute = vi.fn(async () => {});
+    const stopPrivacyScreen = vi.fn();
+    const stopWindowActions = vi.fn(async () => {});
+    h.deps.hostMute = vi.fn(async () => {});
+    h.deps.stopHostMute = stopHostMute;
+    h.deps.privacyScreen = vi.fn(async () => {});
+    h.deps.stopPrivacyScreen = stopPrivacyScreen;
+    h.deps.stopWindowActions = stopWindowActions;
+    const leases = (await Promise.all([
+      h.controller.request('viewer', { op: 'start', displayId: '1', multiDisplay: true, control: true }),
+      h.controller.request('viewer', { op: 'start', displayId: '2', multiDisplay: true, control: true }),
+    ])) as [RemoteDesktopLease, RemoteDesktopLease];
+    await h.controller.request('viewer', { op: 'hostMute', lease: leases[0].lease, enabled: true });
+    await h.controller.request('viewer', { op: 'privacyScreen', lease: leases[0].lease, enabled: true });
+    let entered!: () => void;
+    let rejectLock!: (error: Error) => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+    });
+    const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    await enteredPromise;
+    h.controller.stopLeaseById(leases[0].lease, 'display-changed');
+    h.controller.stopLeaseById(leases[1].lease, 'display-changed');
+    rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
     expect(stopHostMute).toHaveBeenCalledTimes(1);
     expect(stopPrivacyScreen).toHaveBeenCalledTimes(1);
     expect(stopWindowActions).toHaveBeenCalledTimes(1);
