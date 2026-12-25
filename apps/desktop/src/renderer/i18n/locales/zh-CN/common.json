@@ -22969,7 +22969,21 @@
         "noWorkingDir": "未设置工作目录的自动化无法提升为项目自动化",
         "pluginEngine": "插件引擎只在这台电脑上可用，不能提升为项目自动化",
         "script": "项目自动化不支持「仅运行脚本」模式",
-        "success": "已提升为项目自动化"
+        "success": "已提升为项目自动化",
+        "confirmDropTitle": "部分设置不会保留，仍要提升？",
+        "confirmDropDescription": "项目自动化暂不支持以下设置，继续提升将移除这些设置并删除原个人自动化：{{items}}",
+        "confirmDropAction": "仍要提升",
+        "unsupportedSeparator": "、",
+        "unsupported": {
+          "prTrigger": "PR / MR 触发",
+          "webhookTrigger": "Webhook 触发",
+          "pluginEventTrigger": "插件事件触发",
+          "preRunPlugin": "前置检查插件",
+          "groupDelivery": "群聊投递",
+          "targetSession": "任务绑定（以后改在新任务中以完全访问运行）",
+          "primaryHost": "指定运行电脑",
+          "jobType": "专用任务配置"
+        }
       },
       "editProject": {
         "menu": "编辑配置"
@@ -22986,6 +23000,10 @@
         "confirm": "移除",
         "demote": "移除并保留个人副本",
         "demoteSuccess": "已从项目移除，并保留为个人自动化"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "无法保持新自动化为暂停状态，已撤回本次转换：{{error}}",
+        "incompleteConversion": "新自动化已建好，但转换没有全部完成，两份可能都还在，请检查列表，避免重复运行：{{error}}"
       },
       "resizeAria": "调整自动化列表宽度",
       "deviceOfflineCached": "{{device}} 当前离线 · 仅查看已缓存任务",

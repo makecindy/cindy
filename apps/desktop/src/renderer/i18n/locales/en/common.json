@@ -23109,7 +23109,21 @@
         "noWorkingDir": "Can’t promote an automation without a working directory",
         "pluginEngine": "Plugin engines only run on this computer, so this automation can’t become a project automation",
         "script": "Project automations don’t support “Script only” mode",
-        "success": "Promoted to project automation"
+        "success": "Promoted to project automation",
+        "confirmDropTitle": "Some settings won’t carry over. Promote anyway?",
+        "confirmDropDescription": "Project automations don’t support the following settings. Continuing will drop them and delete the original personal automation: {{items}}",
+        "confirmDropAction": "Promote anyway",
+        "unsupportedSeparator": ", ",
+        "unsupported": {
+          "prTrigger": "PR / MR trigger",
+          "webhookTrigger": "Webhook trigger",
+          "pluginEventTrigger": "Plugin event trigger",
+          "preRunPlugin": "Pre-run plugin",
+          "groupDelivery": "Group delivery",
+          "targetSession": "Bound session (future runs use a new session with full access)",
+          "primaryHost": "Dedicated computer binding",
+          "jobType": "Specialized job config"
+        }
       },
       "editProject": {
         "menu": "Edit config"
@@ -23126,6 +23140,10 @@
         "confirm": "Remove",
         "demote": "Remove and keep personal copy",
         "demoteSuccess": "Removed from project, kept as personal"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "Couldn’t keep the new automation paused, so the conversion was rolled back: {{error}}",
+        "incompleteConversion": "The new automation was created, but the conversion didn’t finish. Both copies may still exist—check the list to avoid duplicate runs: {{error}}"
       },
       "resizeAria": "Resize task list pane",
       "deviceOfflineCached": "{{device}} is offline · showing cached automations (read-only)",

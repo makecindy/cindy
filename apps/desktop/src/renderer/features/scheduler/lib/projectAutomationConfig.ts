@@ -1,8 +1,12 @@
-import type { Schedule } from '@cindy/maker-scheduler';
+import type { CreateScheduleInput, Schedule } from '@cindy/maker-scheduler';
 import { parseScheduleDeadline } from '@cindy/maker-shared/schedule-form';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 
-import { buildPreRunHook, scheduleAgentKindForForm } from './scheduleFormLogic';
+import {
+  buildPreRunHook,
+  scheduleAgentKindForForm,
+  scheduleToUserCreateInput,
+} from './scheduleFormLogic';
 import type { ScheduleFormState } from '../hooks/useScheduleForm';
 import { stripTrailingPathSeparators } from '../../../../shared/pathText';
 import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../../shared/projectAutomationPaths';
@@ -45,10 +49,58 @@ export function projectAutomationConfigPath(workingDir: string): string {
   return [trimmed, ...PROJECT_AUTOMATION_REL_SEGMENTS].join(sep);
 }
 
+export type PromoteUnsupportedFeature =
+  | 'prTrigger'
+  | 'webhookTrigger'
+  | 'pluginEventTrigger'
+  | 'preRunPlugin'
+  | 'groupDelivery'
+  | 'targetSession'
+  | 'primaryHost'
+  | 'jobType';
+
+export function getPromoteUnsupportedFeatures(schedule: Schedule): PromoteUnsupportedFeature[] {
+  const unsupported: PromoteUnsupportedFeature[] = [];
+  if (schedule.prTrigger) unsupported.push('prTrigger');
+  if (schedule.webhookTrigger) {
+    unsupported.push(
+      schedule.webhookTrigger.source?.preset === 'plugin' ? 'pluginEventTrigger' : 'webhookTrigger',
+    );
+  }
+  if (schedule.preRunPlugin) unsupported.push('preRunPlugin');
+  if (schedule.groupDelivery) unsupported.push('groupDelivery');
+  if (schedule.targetSessionId) unsupported.push('targetSession');
+  if (schedule.primaryHostKey) unsupported.push('primaryHost');
+  if ((schedule.jobType && schedule.jobType !== 'prompt') || schedule.jobConfig) {
+    unsupported.push('jobType');
+  }
+  return unsupported;
+}
+
 export function scheduleToProjectConfig(
   schedule: Schedule,
   id = schedule.projectConfigId ?? generateProjectScheduleId(),
 ): ProjectScheduleConfig {
+  const rawProviderId = schedule.providerId || undefined;
+  const model = schedule.model?.trim() ? schedule.model : undefined;
+  const hasValidAcpProvider =
+    typeof rawProviderId === 'string' &&
+    rawProviderId.startsWith('acp-plugin:') &&
+    rawProviderId.length > 'acp-plugin:'.length;
+  const canKeepAcp =
+    hasValidAcpProvider && schedule.modelAgentKind === 'acp' && Boolean(model);
+  const modelAgentKind = canKeepAcp
+    ? 'acp'
+    : schedule.modelAgentKind === 'acp'
+      ? undefined
+      : schedule.modelAgentKind;
+  const agentKind = canKeepAcp
+    ? 'acp'
+    : schedule.agentKind === 'acp'
+      ? modelAgentKind
+      : schedule.agentKind;
+  const dropAcpRoute = !canKeepAcp && (schedule.modelAgentKind === 'acp' || hasValidAcpProvider);
+  const providerId = !canKeepAcp && hasValidAcpProvider ? undefined : rawProviderId;
   return {
     id,
     name: schedule.name,
@@ -59,12 +111,12 @@ export function scheduleToProjectConfig(
     manual: schedule.manual,
     intervalMs: schedule.intervalMs,
     expireAt: schedule.expireAt,
-    agentKind: schedule.agentKind,
-    modelAgentKind: schedule.modelAgentKind,
-    modelAgentDeviceId: schedule.modelAgentDeviceId,
-    model: schedule.model,
-    providerId: schedule.providerId || undefined,
-    agentDeviceId: schedule.agentDeviceId,
+    agentKind,
+    modelAgentKind,
+    modelAgentDeviceId: dropAcpRoute ? undefined : schedule.modelAgentDeviceId,
+    model,
+    providerId,
+    agentDeviceId: dropAcpRoute ? undefined : schedule.agentDeviceId,
     effort: schedule.effort,
     modelGroup: schedule.modelGroup,
     fastMode: schedule.fastMode,
@@ -116,4 +168,132 @@ export function formToProjectConfig(
       wecomGroup: form.notifyWecomGroup === true,
     },
   };
+}
+
+export type ScheduleConversionErrorCode = 'PAUSE_FAILED_ROLLED_BACK' | 'INCOMPLETE_CONVERSION';
+
+export class ScheduleConversionError extends Error {
+  readonly code: ScheduleConversionErrorCode;
+  readonly causeMessage: string;
+
+  constructor(code: ScheduleConversionErrorCode, causeMessage: string) {
+    super(causeMessage);
+    this.name = 'ScheduleConversionError';
+    this.code = code;
+    this.causeMessage = causeMessage;
+  }
+}
+
+export interface PromoteScheduleDeps {
+  generateId?: () => string;
+  upsertProjectAutomation: (params: {
+    workingDir: string;
+    config: ProjectScheduleConfig;
+  }) => Promise<unknown>;
+  removeProjectAutomation: (params: { workingDir: string; id: string }) => Promise<unknown>;
+  listSchedules: () => Promise<Schedule[]>;
+  pauseSchedule: (scheduleId: string) => Promise<unknown>;
+  deleteSchedule: (scheduleId: string) => Promise<unknown>;
+}
+
+export interface DemoteScheduleDeps {
+  createSchedule: (input: CreateScheduleInput) => Promise<Schedule>;
+  pauseSchedule: (scheduleId: string) => Promise<unknown>;
+  deleteSchedule: (scheduleId: string) => Promise<unknown>;
+  removeProjectAutomation: (params: { workingDir: string; id: string }) => Promise<unknown>;
+}
+
+function conversionErrorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+async function pauseNewScheduleOrRollback(
+  pauseNew: () => Promise<unknown>,
+  rollbackNew: () => Promise<unknown>,
+): Promise<void> {
+  try {
+    await pauseNew();
+  } catch (pauseErr) {
+    const msg = conversionErrorMessage(pauseErr);
+    try {
+      await rollbackNew();
+    } catch {
+      throw new ScheduleConversionError('INCOMPLETE_CONVERSION', msg);
+    }
+    throw new ScheduleConversionError('PAUSE_FAILED_ROLLED_BACK', msg);
+  }
+}
+
+export async function promoteScheduleToProject(
+  schedule: Schedule,
+  deps: PromoteScheduleDeps,
+): Promise<string> {
+  const workingDir = schedule.workingDir;
+  if (!workingDir) throw new Error('Working directory is required to promote a schedule');
+
+  const configId = (deps.generateId ?? generateProjectScheduleId)();
+  await deps.upsertProjectAutomation({
+    workingDir,
+    config: scheduleToProjectConfig(schedule, configId),
+  });
+
+  if (schedule.status !== 'active') {
+    await pauseNewScheduleOrRollback(
+      async () => {
+        const list = await deps.listSchedules();
+        const created = list.find(
+          (entry) => entry.source === 'project' && entry.projectConfigId === configId,
+        );
+        if (!created) {
+          throw new Error('Created project automation could not be found to preserve inactive state');
+        }
+        if (created.status === 'active') {
+          await deps.pauseSchedule(created.id);
+        }
+      },
+      () => deps.removeProjectAutomation({ workingDir, id: configId }),
+    );
+  }
+
+  try {
+    await deps.deleteSchedule(schedule.id);
+  } catch (deleteErr) {
+    throw new ScheduleConversionError('INCOMPLETE_CONVERSION', conversionErrorMessage(deleteErr));
+  }
+
+  return configId;
+}
+
+export async function demoteProjectScheduleToUser(
+  schedule: Schedule,
+  deps: DemoteScheduleDeps,
+): Promise<Schedule> {
+  const workingDir = schedule.workingDir;
+  const projectConfigId = schedule.projectConfigId;
+  if (!workingDir || !projectConfigId) {
+    throw new Error('Project working directory and config id are required to demote a schedule');
+  }
+
+  const input = scheduleToUserCreateInput(
+    schedule,
+    schedule.persistentSession && schedule.targetSessionId
+      ? { agentKind: schedule.agentKind, targetSessionId: schedule.targetSessionId }
+      : {},
+  );
+  const created = await deps.createSchedule(input);
+
+  if (schedule.status !== 'active' && created.status === 'active') {
+    await pauseNewScheduleOrRollback(
+      () => deps.pauseSchedule(created.id),
+      () => deps.deleteSchedule(created.id),
+    );
+  }
+
+  try {
+    await deps.removeProjectAutomation({ workingDir, id: projectConfigId });
+  } catch (removeErr) {
+    throw new ScheduleConversionError('INCOMPLETE_CONVERSION', conversionErrorMessage(removeErr));
+  }
+
+  return created;
 }

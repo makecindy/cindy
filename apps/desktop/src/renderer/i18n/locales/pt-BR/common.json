@@ -23379,7 +23379,21 @@
         "noWorkingDir": "Não é possível promover um agendamento sem diretório de trabalho",
         "pluginEngine": "Mecanismos de plugin só funcionam neste computador; não é possível promover este agendamento a automação do projeto",
         "script": "As automações de projeto não oferecem suporte ao modo “Somente script”",
-        "success": "Promovido a automação de projeto"
+        "success": "Promovido a automação de projeto",
+        "confirmDropTitle": "Algumas configurações não serão mantidas. Promover mesmo assim?",
+        "confirmDropDescription": "Automações de projeto não oferecem suporte às configurações a seguir. Continuar irá descartá-las e excluir a automação pessoal original: {{items}}",
+        "confirmDropAction": "Promover mesmo assim",
+        "unsupportedSeparator": ", ",
+        "unsupported": {
+          "prTrigger": "Gatilho de PR / MR",
+          "webhookTrigger": "Gatilho de Webhook",
+          "pluginEventTrigger": "Gatilho de evento de plugin",
+          "preRunPlugin": "Plugin de pré-execução",
+          "groupDelivery": "Envio para grupo",
+          "targetSession": "Tarefa vinculada (passará a ser executada em uma nova tarefa com acesso total)",
+          "primaryHost": "Vínculo de computador dedicado",
+          "jobType": "Configuração de tarefa especializada"
+        }
       },
       "editProject": {
         "menu": "Editar configuração"
@@ -23396,6 +23410,10 @@
         "confirm": "Remover",
         "demote": "Remover e manter cópia pessoal",
         "demoteSuccess": "Removido do projeto e mantido como pessoal"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "Não foi possível manter a nova automação pausada; a conversão foi desfeita: {{error}}",
+        "incompleteConversion": "A nova automação foi criada, mas a conversão não foi concluída. As duas cópias podem continuar na lista; confira para evitar execuções duplicadas: {{error}}"
       },
       "resizeAria": "Redimensionar painel da lista de tarefas",
       "deviceOfflineCached": "{{device}} offline · exibindo cache (somente leitura)",

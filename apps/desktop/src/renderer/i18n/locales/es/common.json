@@ -23379,7 +23379,21 @@
         "noWorkingDir": "No se puede convertir una programación sin directorio de trabajo",
         "pluginEngine": "Los motores de complemento solo funcionan en este equipo; esta programación no se puede convertir en automatización del proyecto",
         "script": "Las automatizaciones del proyecto no admiten el modo «Solo script»",
-        "success": "Se convirtió en automatización del proyecto"
+        "success": "Se convirtió en automatización del proyecto",
+        "confirmDropTitle": "Algunas opciones no se conservarán. ¿Promover de todos modos?",
+        "confirmDropDescription": "Las automatizaciones de proyecto no admiten las siguientes opciones. Si continúas, se descartarán y se eliminará la automatización personal original: {{items}}",
+        "confirmDropAction": "Promover de todos modos",
+        "unsupportedSeparator": ", ",
+        "unsupported": {
+          "prTrigger": "Disparador de PR / MR",
+          "webhookTrigger": "Disparador de Webhook",
+          "pluginEventTrigger": "Disparador de evento de complemento",
+          "preRunPlugin": "Complemento previo a la ejecución",
+          "groupDelivery": "Envío a grupo",
+          "targetSession": "Tarea vinculada (se ejecutará en una tarea nueva con acceso completo)",
+          "primaryHost": "Equipo dedicado vinculado",
+          "jobType": "Configuración de tarea especializada"
+        }
       },
       "editProject": {
         "menu": "Editar configuración"
@@ -23396,6 +23410,10 @@
         "confirm": "Quitar",
         "demote": "Quitar y conservar una copia personal",
         "demoteSuccess": "Se quitó del proyecto y se conservó como personal"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "No se pudo mantener en pausa la nueva automatización; se revirtió la conversión: {{error}}",
+        "incompleteConversion": "Se creó la nueva automatización, pero la conversión no se completó. Es posible que ambas sigan en la lista; revísala para evitar ejecuciones duplicadas: {{error}}"
       },
       "resizeAria": "Cambiar el tamaño del panel de lista de tareas",
       "deviceOfflineCached": "{{device}} sin conexión · mostrando caché (solo lectura)",

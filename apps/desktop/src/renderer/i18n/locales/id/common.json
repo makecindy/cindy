@@ -23073,7 +23073,21 @@
         "noWorkingDir": "Otomasi tanpa direktori kerja tidak bisa dijadikan otomasi proyek",
         "pluginEngine": "Mesin plugin hanya berjalan di komputer ini, jadi otomatisasi ini tidak bisa menjadi otomatisasi proyek",
         "script": "Otomasi proyek tidak mendukung mode “Hanya skrip”",
-        "success": "Dijadikan otomasi proyek"
+        "success": "Dijadikan otomasi proyek",
+        "confirmDropTitle": "Beberapa pengaturan tidak akan terbawa. Tetap promosikan?",
+        "confirmDropDescription": "Otomatisasi proyek tidak mendukung pengaturan berikut. Melanjutkan akan membuang pengaturan tersebut dan menghapus otomatisasi pribadi aslinya: {{items}}",
+        "confirmDropAction": "Tetap promosikan",
+        "unsupportedSeparator": ", ",
+        "unsupported": {
+          "prTrigger": "Pemicu PR / MR",
+          "webhookTrigger": "Pemicu Webhook",
+          "pluginEventTrigger": "Pemicu acara plugin",
+          "preRunPlugin": "Plugin prajalankan",
+          "groupDelivery": "Pengiriman ke grup",
+          "targetSession": "Tugas terikat (selanjutnya berjalan di tugas baru dengan akses penuh)",
+          "primaryHost": "Pengikatan komputer khusus",
+          "jobType": "Konfigurasi tugas khusus"
+        }
       },
       "editProject": {
         "menu": "Ubah konfigurasi"
@@ -23090,6 +23104,10 @@
         "confirm": "Hapus",
         "demote": "Hapus dan simpan salinan pribadi",
         "demoteSuccess": "Dihapus dari proyek, disimpan sebagai otomasi pribadi"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "Otomasi baru tidak dapat dipertahankan dalam status jeda, sehingga konversi dibatalkan: {{error}}",
+        "incompleteConversion": "Otomasi baru sudah dibuat, tetapi konversi belum selesai sepenuhnya. Kedua salinan mungkin masih ada; periksa daftar untuk menghindari eksekusi ganda: {{error}}"
       },
       "resizeAria": "Ubah lebar daftar otomasi",
       "deviceOfflineCached": "{{device}} luring · menampilkan cache (hanya baca)",

@@ -22969,7 +22969,21 @@
         "noWorkingDir": "沒有工作目錄的自動化無法提升",
         "pluginEngine": "插件引擎只在這台電腦上可用，無法提升為專案自動化",
         "script": "專案自動化不支援「僅執行指令碼」模式",
-        "success": "已提升為專案自動化"
+        "success": "已提升為專案自動化",
+        "confirmDropTitle": "部分設定不會保留，仍要提升？",
+        "confirmDropDescription": "專案自動化暫不支援以下設定，繼續提升將移除這些設定並刪除原個人自動化：{{items}}",
+        "confirmDropAction": "仍要提升",
+        "unsupportedSeparator": "、",
+        "unsupported": {
+          "prTrigger": "PR / MR 觸發",
+          "webhookTrigger": "Webhook 觸發",
+          "pluginEventTrigger": "插件事件觸發",
+          "preRunPlugin": "前置檢查插件",
+          "groupDelivery": "群組投遞",
+          "targetSession": "任務綁定（之後改在新任務中以完全訪問執行）",
+          "primaryHost": "指定執行電腦",
+          "jobType": "專用任務設定"
+        }
       },
       "editProject": {
         "menu": "編輯設定"
@@ -22986,6 +23000,10 @@
         "confirm": "移除",
         "demote": "移除並保留個人副本",
         "demoteSuccess": "已從專案移除，並保留為個人自動化"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "無法維持新自動化為暫停狀態，已撤回本次轉換：{{error}}",
+        "incompleteConversion": "新自動化已建立，但轉換尚未全部完成，兩份可能都還在，請檢查清單以避免重複執行：{{error}}"
       },
       "resizeAria": "調整任務列表寬度",
       "deviceOfflineCached": "{{device}} 目前離線 · 僅檢視快取任務",

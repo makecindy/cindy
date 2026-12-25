@@ -23379,7 +23379,21 @@
         "noWorkingDir": "Não é possível promover um agendamento sem diretório de trabalho",
         "pluginEngine": "Os motores de plugin só funcionam neste computador; não é possível promover este agendamento a automação do projeto",
         "script": "As automatizações de projeto não suportam o modo «Apenas script»",
-        "success": "Promovido a automatização de projeto"
+        "success": "Promovido a automatização de projeto",
+        "confirmDropTitle": "Algumas definições não serão mantidas. Promover mesmo assim?",
+        "confirmDropDescription": "As automatizações de projeto não suportam as definições seguintes. Continuar irá descartá-las e eliminar a automatização pessoal original: {{items}}",
+        "confirmDropAction": "Promover mesmo assim",
+        "unsupportedSeparator": ", ",
+        "unsupported": {
+          "prTrigger": "Disparador de PR / MR",
+          "webhookTrigger": "Disparador de Webhook",
+          "pluginEventTrigger": "Disparador de evento de plugin",
+          "preRunPlugin": "Plugin de pré-execução",
+          "groupDelivery": "Envio para grupo",
+          "targetSession": "Tarefa associada (passará a ser executada numa nova tarefa com acesso total)",
+          "primaryHost": "Associação a computador dedicado",
+          "jobType": "Configuração de tarefa especializada"
+        }
       },
       "editProject": {
         "menu": "Editar configuração"
@@ -23396,6 +23410,10 @@
         "confirm": "Remover",
         "demote": "Remover e manter cópia pessoal",
         "demoteSuccess": "Removido do projeto e mantido como pessoal"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "Não foi possível manter a nova automatização em pausa; a conversão foi revertida: {{error}}",
+        "incompleteConversion": "A nova automatização foi criada, mas a conversão não foi concluída. Ambas as cópias podem continuar na lista; verifique para evitar execuções duplicadas: {{error}}"
       },
       "resizeAria": "Redimensionar painel da lista de tarefas",
       "deviceOfflineCached": "{{device}} offline · a mostrar cache (só leitura)",

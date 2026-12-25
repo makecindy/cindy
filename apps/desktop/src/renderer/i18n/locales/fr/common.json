@@ -23379,7 +23379,21 @@
         "noWorkingDir": "Impossible de convertir une planification sans répertoire de travail",
         "pluginEngine": "Les moteurs de plugin ne fonctionnent que sur cet ordinateur : impossible de convertir cette planification en automatisation de projet",
         "script": "Les automatisations de projet ne prennent pas en charge le mode « Script uniquement »",
-        "success": "Convertie en automatisation de projet"
+        "success": "Convertie en automatisation de projet",
+        "confirmDropTitle": "Certains réglages ne seront pas conservés. Promouvoir quand même ?",
+        "confirmDropDescription": "Les automatisations de projet ne prennent pas en charge les réglages suivants. Continuer les supprimera et effacera l’automatisation personnelle d’origine : {{items}}",
+        "confirmDropAction": "Promouvoir quand même",
+        "unsupportedSeparator": ", ",
+        "unsupported": {
+          "prTrigger": "Déclencheur PR / MR",
+          "webhookTrigger": "Déclencheur Webhook",
+          "pluginEventTrigger": "Déclencheur d’événement de plugin",
+          "preRunPlugin": "Plugin préalable",
+          "groupDelivery": "Envoi au groupe",
+          "targetSession": "Tâche liée (s’exécutera dans une nouvelle tâche avec accès complet)",
+          "primaryHost": "Ordinateur dédié lié",
+          "jobType": "Configuration de tâche spécialisée"
+        }
       },
       "editProject": {
         "menu": "Modifier la configuration"
@@ -23396,6 +23410,10 @@
         "confirm": "Retirer",
         "demote": "Retirer et conserver une copie personnelle",
         "demoteSuccess": "Retirée du projet, conservée en version personnelle"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "Impossible de garder la nouvelle automatisation en pause ; la conversion a été annulée : {{error}}",
+        "incompleteConversion": "La nouvelle automatisation a été créée, mais la conversion ne s’est pas terminée. Les deux copies existent peut-être encore : vérifiez la liste pour éviter les exécutions en double : {{error}}"
       },
       "resizeAria": "Redimensionner le volet de la liste des tâches",
       "deviceOfflineCached": "{{device}} hors ligne · affichage du cache (lecture seule)",

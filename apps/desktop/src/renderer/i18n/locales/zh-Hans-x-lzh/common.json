@@ -22969,7 +22969,21 @@
         "noWorkingDir": "无 workingDir 之差事，不可升",
         "pluginEngine": "法器引擎唯行于此机，不可升为项目之差事",
         "script": "案之自运，不可用「唯行脚本」之法",
-        "success": "已升为案之自运"
+        "success": "已升为案之自运",
+        "confirmDropTitle": "数项设定难随行，仍欲升格乎？",
+        "confirmDropDescription": "项目自动化尚未兼容下列设定，若续行升格，将舍去之并删去原个人自动化：{{items}}",
+        "confirmDropAction": "仍要升格",
+        "unsupportedSeparator": "、",
+        "unsupported": {
+          "prTrigger": "PR / MR 触发",
+          "webhookTrigger": "Webhook 触发",
+          "pluginEventTrigger": "法器事件触发",
+          "preRunPlugin": "前置查验法器",
+          "groupDelivery": "群议投递",
+          "targetSession": "差事系属（此后改于新差事中，以完全访问运行）",
+          "primaryHost": "指定运行机具",
+          "jobType": "专司任务配置"
+        }
       },
       "editProject": {
         "menu": "修设置"
@@ -22986,6 +23000,10 @@
         "confirm": "去",
         "demote": "去而留私本",
         "demoteSuccess": "已去案之自运，留为私差"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "新自动化未能维持暂停，已撤回此番转换：{{error}}",
+        "incompleteConversion": "新自动化已成，然转换未尽，两份或尚并存，请检视清册以免重复运行：{{error}}"
       },
       "resizeAria": "调差事录之宽",
       "deviceOfflineCached": "{{device}} 今方离席 · 仅览旧录",

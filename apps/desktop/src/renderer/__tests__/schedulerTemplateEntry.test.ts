@@ -24,6 +24,17 @@ const toastMocks = vi.hoisted(() => ({
   error: vi.fn(),
   info: vi.fn(),
 }));
+const confirmMocks = vi.hoisted(() => ({
+  confirm: vi.fn<(options?: { title?: string; description?: string }) => Promise<boolean>>(
+    async () => true,
+  ),
+  confirmThree: vi.fn<() => Promise<'confirm' | 'tertiary' | 'cancel'>>(
+    async () => 'cancel',
+  ),
+}));
+const localSchedulesFixture = vi.hoisted(() => ({
+  schedules: [] as Schedule[],
+}));
 vi.mock('@/lib/toast', () => ({ toast: toastMocks }));
 const localStorageData = new Map<string, string>();
 const routerMocks = vi.hoisted(() => ({
@@ -55,8 +66,11 @@ vi.mock('react-i18next', () => ({
     init: vi.fn(),
   },
   useTranslation: () => ({
-    t: (key: string, values?: Record<string, unknown>) =>
-      values?.count != null ? `${key}:${String(values.count)}` : key,
+    t: (key: string, values?: Record<string, unknown>) => {
+      if (values?.items != null) return `${key}:${String(values.items)}`;
+      if (values?.count != null) return `${key}:${String(values.count)}`;
+      return key;
+    },
     i18n: { language: 'en', getResource: () => undefined },
   }),
 }));
@@ -101,8 +115,8 @@ vi.mock('@/hooks/useModelRouteDevices', () => ({
 
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({
-    confirm: vi.fn(async () => true),
-    confirmThree: vi.fn(async () => 'cancel'),
+    confirm: confirmMocks.confirm,
+    confirmThree: confirmMocks.confirmThree,
   }),
 }));
 
@@ -116,7 +130,7 @@ vi.mock('@/components/ui/tooltip', async () => {
 
 vi.mock('@/features/scheduler/hooks/useSchedules', () => ({
   useSchedules: () => ({
-    schedules: [],
+    schedules: localSchedulesFixture.schedules,
     runningById: {},
     loading: false,
     error: null,
@@ -222,6 +236,15 @@ beforeEach(() => {
   modelFixtures.providers = [DEFAULT_CLAUDE_PROVIDER];
   modelFixtures.loading = false;
   modelFixtures.sessionReferences.clear();
+  localSchedulesFixture.schedules = [];
+  confirmMocks.confirm.mockReset();
+  confirmMocks.confirm.mockResolvedValue(true);
+  confirmMocks.confirmThree.mockReset();
+  confirmMocks.confirmThree.mockResolvedValue('cancel');
+  toastMocks.success.mockClear();
+  toastMocks.warning.mockClear();
+  toastMocks.error.mockClear();
+  toastMocks.info.mockClear();
   createSchedule.mockImplementation(async (input) => ({ id: 'created-schedule', ...input }));
   routerMocks.location.pathname = '/cc-agent/scheduled';
   routerMocks.location.search = '';
@@ -463,6 +486,243 @@ it('keeps a remote schedule when promotion loads its script execution mode', asy
   expect.soft(channels).not.toContain('maker:project-automation:upsert-schedule');
   expect.soft(channels).not.toContain('maker:schedule:delete');
   expect(toastMocks.warning).toHaveBeenCalledWith('scheduler.list.promote.script');
+});
+
+describe('schedule conversion between personal and project automation', () => {
+  const dummySelected: Schedule = {
+    id: 'selected-anchor',
+    name: 'Selected Anchor',
+    prompt: 'Anchor',
+    source: 'user',
+    kind: 'cron',
+    cronExpr: '0 8 * * *',
+    timezone: 'Asia/Shanghai',
+    recurring: true,
+    manual: false,
+    agentKind: 'claude-code',
+    workspaceKind: 'project',
+    workingDir: '/repo',
+    useWorktree: false,
+    notify: { desktop: false, feishu: false },
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 1,
+  };
+
+  it('asks for confirmation before promoting a personal schedule with unsupported features and aborts on cancel', async ({ onTestFinished }) => {
+    vi.stubGlobal('CSS', { escape: String });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const personal: Schedule = {
+      id: 'personal-rich',
+      name: 'Rich Personal Task',
+      prompt: 'Monitor PR and notify group',
+      source: 'user',
+      kind: 'cron',
+      cronExpr: '*/15 * * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir: '/repo',
+      useWorktree: false,
+      persistentSession: false,
+      targetSessionId: 'bound-sess-1',
+      prTrigger: { url: 'https://github.com/org/repo/pull/1', change: 'any' },
+      preRunPlugin: { pluginId: 'local/check-plugin', onFailure: 'skip' },
+      groupDelivery: { groupId: '11111111-1111-4111-8111-111111111111', sender: 'assistant' },
+      notify: { desktop: true, feishu: false },
+      status: 'paused',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    localSchedulesFixture.schedules = [dummySelected, personal];
+    routerMocks.location.search = `?focus=${dummySelected.id}`;
+    const upsertSchedule = vi.fn(async () => ({ workingDir: '/repo', inserted: 1, updated: 0, deleted: 0, skipped: null }));
+    const deleteSchedule = vi.fn(async () => undefined);
+    const pauseSchedule = vi.fn(async () => ({ ...personal, status: 'paused' }));
+    const listSchedules = vi.fn(async () => [dummySelected, personal]);
+    Object.assign(window.electronAPI, {
+      gitContext: {
+        onGithubConnected: vi.fn(() => vi.fn()),
+        getGithubStatus: vi.fn(async () => ({ connected: false })),
+      },
+      maker: {
+        ...window.electronAPI.maker,
+        schedule: {
+          ...window.electronAPI.maker.schedule,
+          list: listSchedules,
+          delete: deleteSchedule,
+          pause: pauseSchedule,
+        },
+        projectAutomation: {
+          upsertSchedule,
+          removeSchedule: vi.fn(),
+        },
+      },
+      localDb: { projectAliases: { list: async () => [], onChanged: () => vi.fn() } },
+    });
+    confirmMocks.confirm.mockResolvedValueOnce(false);
+    render(createElement(SchedulerPage));
+
+    fireEvent.contextMenu(await screen.findByText(personal.name));
+    const promote = await screen.findByRole('menuitem', { name: 'scheduler.list.promote.menu' });
+    await act(async () => { fireEvent.click(promote); });
+
+    expect(confirmMocks.confirm).toHaveBeenCalledTimes(1);
+    const confirmArgs = confirmMocks.confirm.mock.calls[0]?.[0];
+    expect(confirmArgs?.description).toContain('scheduler.list.promote.unsupported.prTrigger');
+    expect(confirmArgs?.description).toContain('scheduler.list.promote.unsupported.preRunPlugin');
+    expect(confirmArgs?.description).toContain('scheduler.list.promote.unsupported.groupDelivery');
+    expect(confirmArgs?.description).toContain('scheduler.list.promote.unsupported.targetSession');
+    expect(upsertSchedule).not.toHaveBeenCalled();
+    expect(deleteSchedule).not.toHaveBeenCalled();
+  });
+
+  it('preserves paused state when promoting a personal schedule and keeps the new copy if deleting the original fails', async ({ onTestFinished }) => {
+    vi.stubGlobal('CSS', { escape: String });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const personal: Schedule = {
+      id: 'personal-paused',
+      name: 'Paused Personal Task',
+      prompt: 'Check build',
+      source: 'user',
+      kind: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      agentKind: 'claude-code',
+      workspaceKind: 'project',
+      workingDir: '/repo',
+      useWorktree: false,
+      persistentSession: false,
+      silentWhenIdle: true,
+      preRunHook: { command: 'node gate.mjs', timeoutMs: 10_000 },
+      notify: { desktop: true, feishu: false },
+      status: 'paused',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    localSchedulesFixture.schedules = [dummySelected, personal];
+    routerMocks.location.search = `?focus=${dummySelected.id}`;
+    let createdConfigId = '';
+    const upsertSchedule = vi.fn(async (params: { workingDir: string; config: { id: string } }) => {
+      createdConfigId = params.config.id;
+      return { workingDir: params.workingDir, inserted: 1, updated: 0, deleted: 0, skipped: null };
+    });
+    const removeSchedule = vi.fn(async () => ({ workingDir: '/repo', inserted: 0, updated: 0, deleted: 1, skipped: null }));
+    const deleteSchedule = vi.fn(async () => undefined);
+    const pauseSchedule = vi.fn(async (id: string) => ({ ...personal, id, status: 'paused' }));
+    const listSchedules = vi.fn(async () => [
+      dummySelected,
+      personal,
+      ...(createdConfigId
+        ? [{ ...personal, id: 'proj-created-1', source: 'project' as const, projectConfigId: createdConfigId, status: 'active' as const }]
+        : []),
+    ]);
+    Object.assign(window.electronAPI, {
+      maker: {
+        ...window.electronAPI.maker,
+        schedule: {
+          ...window.electronAPI.maker.schedule,
+          list: listSchedules,
+          delete: deleteSchedule,
+          pause: pauseSchedule,
+        },
+        projectAutomation: {
+          upsertSchedule,
+          removeSchedule,
+        },
+      },
+      localDb: { projectAliases: { list: async () => [], onChanged: () => vi.fn() } },
+    });
+    render(createElement(SchedulerPage));
+
+    fireEvent.contextMenu(await screen.findByText(personal.name));
+    await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'scheduler.list.promote.menu' })); });
+
+    expect(confirmMocks.confirm).not.toHaveBeenCalled();
+    expect(upsertSchedule).toHaveBeenCalledTimes(1);
+    expect(pauseSchedule).toHaveBeenCalledWith('proj-created-1');
+    expect(deleteSchedule).toHaveBeenCalledWith(personal.id);
+    expect(pauseSchedule.mock.invocationCallOrder[0]).toBeLessThan(deleteSchedule.mock.invocationCallOrder[0]);
+
+    cleanup();
+    deleteSchedule.mockRejectedValueOnce(new Error('DELETE_FAILED'));
+    render(createElement(SchedulerPage));
+    fireEvent.contextMenu(await screen.findByText(personal.name));
+    await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'scheduler.list.promote.menu' })); });
+
+    expect(removeSchedule).not.toHaveBeenCalled();
+    expect(toastMocks.error).toHaveBeenCalledWith('scheduler.list.convert.incompleteConversion');
+  });
+
+  it('preserves preRunHook, silentWhenIdle, persistent session binding, and paused state when demoting a project schedule', async ({ onTestFinished }) => {
+    vi.stubGlobal('CSS', { escape: String });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const projectSchedule: Schedule = {
+      id: 'proj-1',
+      name: 'Project Nightly',
+      prompt: 'Run audit',
+      source: 'project',
+      projectConfigId: 'auto-nightly',
+      kind: 'cron',
+      cronExpr: '0 2 * * *',
+      timezone: 'Asia/Shanghai',
+      recurring: true,
+      manual: false,
+      agentKind: 'codex',
+      workspaceKind: 'project',
+      workingDir: '/repo',
+      useWorktree: false,
+      persistentSession: true,
+      targetSessionId: 'sess-proj-1',
+      silentWhenIdle: true,
+      preRunHook: { command: 'node scripts/precheck.mjs', timeoutMs: 15_000 },
+      notify: { desktop: true, feishu: true, wecomGroup: false },
+      status: 'paused',
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    localSchedulesFixture.schedules = [dummySelected, projectSchedule];
+    routerMocks.location.search = `?focus=${dummySelected.id}`;
+    const pauseSchedule = vi.fn(async (id: string) => ({ ...projectSchedule, id, status: 'paused' }));
+    const deleteSchedule = vi.fn(async () => undefined);
+    const removeSchedule = vi.fn(async () => ({ workingDir: '/repo', inserted: 0, updated: 0, deleted: 1, skipped: null }));
+    Object.assign(window.electronAPI, {
+      maker: {
+        ...window.electronAPI.maker,
+        schedule: {
+          ...window.electronAPI.maker.schedule,
+          create: createSchedule,
+          delete: deleteSchedule,
+          pause: pauseSchedule,
+        },
+        projectAutomation: {
+          upsertSchedule: vi.fn(),
+          removeSchedule,
+        },
+      },
+      localDb: { projectAliases: { list: async () => [], onChanged: () => vi.fn() } },
+    });
+    createSchedule.mockResolvedValueOnce({ ...projectSchedule, id: 'created-schedule', status: 'active' });
+    confirmMocks.confirmThree.mockResolvedValueOnce('tertiary');
+    render(createElement(SchedulerPage));
+
+    fireEvent.contextMenu(await screen.findByText(projectSchedule.name));
+    await act(async () => { fireEvent.click(await screen.findByRole('menuitem', { name: 'scheduler.list.removeProject.menu' })); });
+
+    expect(createSchedule).toHaveBeenCalledWith(expect.objectContaining({
+      silentWhenIdle: true,
+      preRunHook: { command: 'node scripts/precheck.mjs', timeoutMs: 15_000 },
+      persistentSession: true,
+      targetSessionId: 'sess-proj-1',
+    }));
+    expect(pauseSchedule).toHaveBeenCalledWith('created-schedule');
+    expect(removeSchedule).toHaveBeenCalledWith({ workingDir: '/repo', id: 'auto-nightly' });
+    expect(pauseSchedule.mock.invocationCallOrder[0]).toBeLessThan(removeSchedule.mock.invocationCallOrder[0]);
+  });
 });
 
 describe('editing legacy bound automations', () => {

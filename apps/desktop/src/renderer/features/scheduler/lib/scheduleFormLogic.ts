@@ -839,6 +839,10 @@ export function scheduleToUserCreateInput(
     workingDir: schedule.workingDir,
     useWorktree: schedule.useWorktree,
     persistentSession: schedule.persistentSession,
+    silentWhenIdle: schedule.silentWhenIdle,
+    preRunHook: schedule.preRunHook?.command
+      ? { command: schedule.preRunHook.command, timeoutMs: schedule.preRunHook.timeoutMs }
+      : undefined,
     notify: schedule.notify,
     ...overrides,
   };

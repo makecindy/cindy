@@ -22969,7 +22969,21 @@
         "noWorkingDir": "作業ディレクトリのないスケジュールは昇格できません",
         "pluginEngine": "プラグインエンジンはこのコンピューターでのみ動作するため、プロジェクトの自動化に昇格できません",
         "script": "プロジェクト自動化は「スクリプトのみ」モードに対応していません",
-        "success": "プロジェクト自動化に昇格しました"
+        "success": "プロジェクト自動化に昇格しました",
+        "confirmDropTitle": "一部の設定は引き継がれません。続行しますか？",
+        "confirmDropDescription": "プロジェクト自動化は次の設定に対応していません。続行するとこれらの設定は削除され、元の個人自動化も削除されます：{{items}}",
+        "confirmDropAction": "このまま昇格",
+        "unsupportedSeparator": "、",
+        "unsupported": {
+          "prTrigger": "PR / MR トリガー",
+          "webhookTrigger": "Webhook トリガー",
+          "pluginEventTrigger": "プラグインイベントトリガー",
+          "preRunPlugin": "事前チェックプラグイン",
+          "groupDelivery": "グループ配信",
+          "targetSession": "タスク紐付け（今後は新しいタスクでフルアクセスで実行されます）",
+          "primaryHost": "専用コンピューター指定",
+          "jobType": "専用タスク設定"
+        }
       },
       "editProject": {
         "menu": "設定を編集"
@@ -22986,6 +23000,10 @@
         "confirm": "削除",
         "demote": "削除して個人用コピーを保持",
         "demoteSuccess": "プロジェクトから削除し、個人用として保持しました"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "新しい自動化を一時停止のままにできなかったため、変換を取り消しました：{{error}}",
+        "incompleteConversion": "新しい自動化を作成しましたが、変換が完了しませんでした。両方が残っている可能性があるため、重複実行を避けるよう一覧を確認してください：{{error}}"
       },
       "resizeAria": "タスクリストの幅を調整",
       "deviceOfflineCached": "{{device}} はオフライン · キャッシュを表示中（閲覧のみ）",

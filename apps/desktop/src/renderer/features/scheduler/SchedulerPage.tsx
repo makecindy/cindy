@@ -66,6 +66,7 @@ import {
   createScheduleOnDevice,
   deleteScheduleOnDevice,
   getScheduleInflightCountOnDevice,
+  listSchedulesOnDevice,
   pauseScheduleOnDevice,
   reconcileProjectAutomationOnDevice,
   removeProjectAutomationOnDevice,
@@ -78,15 +79,24 @@ import {
   type SchedulerDeviceScope,
 } from './lib/schedulerTransport';
 import {
-  generateProjectScheduleId,
+  ScheduleConversionError,
+  demoteProjectScheduleToUser,
+  getPromoteUnsupportedFeatures,
   projectAutomationConfigPath,
-  scheduleToProjectConfig,
+  promoteScheduleToProject,
+  type ScheduleConversionErrorCode,
 } from './lib/projectAutomationConfig';
 import type { ScheduleFormState } from './lib/scheduleFormLogic';
 import {
   buildPluginScheduleFormOverrides,
   readPluginScheduleCreateIntent,
 } from './lib/pluginScheduleCreateIntent';
+
+function conversionErrorKey(code: ScheduleConversionErrorCode): string {
+  return code === 'PAUSE_FAILED_ROLLED_BACK'
+    ? 'scheduler.list.convert.pauseFailedRolledBack'
+    : 'scheduler.list.convert.incompleteConversion';
+}
 
 function sortByStatusThenLastRun(list: ScopedSchedule[]): ScopedSchedule[] {
   return [...list].sort((a, b) => {
@@ -826,18 +836,40 @@ export function SchedulerPage() {
           toast.warning(t('scheduler.list.promote.script'));
           return;
         }
-        await upsertProjectAutomationOnDevice(item.deviceId, {
-          workingDir: s.workingDir,
-          config: scheduleToProjectConfig(full, generateProjectScheduleId()),
+        const unsupported = getPromoteUnsupportedFeatures(full);
+        if (unsupported.length > 0) {
+          const items = unsupported
+            .map((feature) => t(`scheduler.list.promote.unsupported.${feature}`))
+            .join(t('scheduler.list.promote.unsupportedSeparator'));
+          const ok = await confirm({
+            title: t('scheduler.list.promote.confirmDropTitle'),
+            description: t('scheduler.list.promote.confirmDropDescription', { items }),
+            confirmText: t('scheduler.list.promote.confirmDropAction'),
+            cancelText: t('scheduler.confirm.delete.cancel'),
+          });
+          if (!ok) return;
+        }
+        await promoteScheduleToProject(full, {
+          upsertProjectAutomation: (params) => upsertProjectAutomationOnDevice(item.deviceId, params),
+          removeProjectAutomation: (params) => removeProjectAutomationOnDevice(item.deviceId, params),
+          listSchedules: () => listSchedulesOnDevice(item.deviceId, { summaryOnly: true }),
+          pauseSchedule: (scheduleId) => pauseScheduleOnDevice(item.deviceId, scheduleId),
+          deleteSchedule: (scheduleId) => deleteScheduleOnDevice(item.deviceId, scheduleId),
         });
-        await deleteScheduleOnDevice(item.deviceId, s.id);
         void refreshDevice(item.deviceId);
         toast.success(t('scheduler.list.promote.success'));
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : String(e));
+        void refreshDevice(item.deviceId);
+        toast.error(
+          e instanceof ScheduleConversionError
+            ? t(conversionErrorKey(e.code), { error: e.causeMessage })
+            : e instanceof Error
+              ? e.message
+              : String(e),
+        );
       }
     },
-    [hydrateSchedule, refreshDevice, t],
+    [confirm, hydrateSchedule, refreshDevice, t],
   );
 
   const handleCloneToUser = useCallback(
@@ -879,18 +911,31 @@ export function SchedulerPage() {
           const full = item.deviceId && item.summaryOnly
             ? await hydrateSchedule(item.deviceId, s)
             : s;
-          await createScheduleOnDevice(item.deviceId, scheduleToUserCreateInput(full));
+          await demoteProjectScheduleToUser(full, {
+            createSchedule: (input) => createScheduleOnDevice(item.deviceId, input),
+            pauseSchedule: (scheduleId) => pauseScheduleOnDevice(item.deviceId, scheduleId),
+            deleteSchedule: (scheduleId) => deleteScheduleOnDevice(item.deviceId, scheduleId),
+            removeProjectAutomation: (params) =>
+              removeProjectAutomationOnDevice(item.deviceId, params),
+          });
+          void refreshDevice(item.deviceId);
+          toast.success(t('scheduler.list.removeProject.demoteSuccess'));
+          return;
         }
         await removeProjectAutomationOnDevice(item.deviceId, {
           workingDir: s.workingDir,
           id: s.projectConfigId,
         });
         void refreshDevice(item.deviceId);
-        if (result === 'tertiary') {
-          toast.success(t('scheduler.list.removeProject.demoteSuccess'));
-        }
       } catch (e) {
-        toast.error(e instanceof Error ? e.message : String(e));
+        void refreshDevice(item.deviceId);
+        toast.error(
+          e instanceof ScheduleConversionError
+            ? t(conversionErrorKey(e.code), { error: e.causeMessage })
+            : e instanceof Error
+              ? e.message
+              : String(e),
+        );
       }
     },
     [confirmThree, hydrateSchedule, refreshDevice, t],

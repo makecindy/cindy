@@ -23111,7 +23111,21 @@
         "noWorkingDir": "Zeitplan kann ohne Arbeitsverzeichnis nicht zur Projektautomatisierung gemacht werden",
         "pluginEngine": "Plugin-Engines laufen nur auf diesem Computer und können nicht zur Projektautomatisierung gemacht werden",
         "script": "Projektautomatisierungen unterstützen den Modus „Nur Skript“ nicht",
-        "success": "Zur Projektautomatisierung gemacht"
+        "success": "Zur Projektautomatisierung gemacht",
+        "confirmDropTitle": "Einige Einstellungen werden nicht übernommen. Trotzdem umwandeln?",
+        "confirmDropDescription": "Projektautomatisierungen unterstützen die folgenden Einstellungen nicht. Beim Fortfahren werden sie entfernt und die ursprüngliche persönliche Automatisierung gelöscht: {{items}}",
+        "confirmDropAction": "Trotzdem umwandeln",
+        "unsupportedSeparator": ", ",
+        "unsupported": {
+          "prTrigger": "PR-/MR-Auslöser",
+          "webhookTrigger": "Webhook-Auslöser",
+          "pluginEventTrigger": "Plugin-Ereignisauslöser",
+          "preRunPlugin": "Vorab-Plugin",
+          "groupDelivery": "Gruppenzustellung",
+          "targetSession": "Gebundene Aufgabe (läuft künftig in einer neuen Aufgabe mit Vollzugriff)",
+          "primaryHost": "Feste Computerbindung",
+          "jobType": "Spezielle Aufgabenkonfiguration"
+        }
       },
       "editProject": {
         "menu": "Konfiguration bearbeiten"
@@ -23128,6 +23142,10 @@
         "confirm": "Entfernen",
         "demote": "Entfernen und persönliche Kopie behalten",
         "demoteSuccess": "Aus Projekt entfernt, als persönliche Kopie behalten"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "Die neue Automatisierung konnte nicht pausiert bleiben; die Umwandlung wurde rückgängig gemacht: {{error}}",
+        "incompleteConversion": "Die neue Automatisierung wurde erstellt, aber die Umwandlung wurde nicht abgeschlossen. Beide Einträge könnten noch vorhanden sein – Liste prüfen, um doppelte Läufe zu vermeiden: {{error}}"
       },
       "resizeAria": "Größe des Aufgabenlistenbereichs ändern",
       "deviceOfflineCached": "{{device}} ist offline · zwischengespeicherte Ansicht (schreibgeschützt)",

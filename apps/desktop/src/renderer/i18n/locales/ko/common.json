@@ -22969,7 +22969,21 @@
         "noWorkingDir": "작업 디렉터리가 없는 일정은 승격할 수 없습니다",
         "pluginEngine": "플러그인 엔진은 이 컴퓨터에서만 실행되므로 프로젝트 자동화로 승격할 수 없습니다",
         "script": "프로젝트 자동화는 ‘스크립트만 실행’ 모드를 지원하지 않습니다",
-        "success": "프로젝트 자동화로 승격되었습니다"
+        "success": "프로젝트 자동화로 승격되었습니다",
+        "confirmDropTitle": "일부 설정은 유지되지 않습니다. 그래도 승격할까요?",
+        "confirmDropDescription": "프로젝트 자동화는 다음 설정을 지원하지 않습니다. 계속하면 해당 설정이 제거되고 기존 개인 자동화가 삭제됩니다: {{items}}",
+        "confirmDropAction": "그래도 승격",
+        "unsupportedSeparator": ", ",
+        "unsupported": {
+          "prTrigger": "PR / MR 트리거",
+          "webhookTrigger": "Webhook 트리거",
+          "pluginEventTrigger": "플러그인 이벤트 트리거",
+          "preRunPlugin": "사전 검사 플러그인",
+          "groupDelivery": "그룹 전달",
+          "targetSession": "작업 연결(앞으로 새 작업에서 전체 접근으로 실행)",
+          "primaryHost": "전용 컴퓨터 지정",
+          "jobType": "전용 작업 설정"
+        }
       },
       "editProject": {
         "menu": "설정 편집"
@@ -22986,6 +23000,10 @@
         "confirm": "제거",
         "demote": "제거하고 개인 복사본 유지",
         "demoteSuccess": "프로젝트에서 제거하고 개인 자동화로 유지했습니다"
+      },
+      "convert": {
+        "pauseFailedRolledBack": "새 자동화의 일시정지 상태를 유지할 수 없어 변환을 되돌렸습니다: {{error}}",
+        "incompleteConversion": "새 자동화가 생성되었지만 변환이 완전히 끝나지 않았습니다. 두 항목이 모두 남아 있을 수 있으니 중복 실행을 방지하려면 목록을 확인하세요: {{error}}"
       },
       "resizeAria": "작업 목록 너비 조정",
       "deviceOfflineCached": "{{device}} 오프라인 · 캐시된 자동화 보기(읽기 전용)",
