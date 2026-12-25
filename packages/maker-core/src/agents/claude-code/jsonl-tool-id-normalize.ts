@@ -366,18 +366,13 @@ function planToolIdNormalization(
             const stack = openCalls.get(originalId);
             const signature = block.resultSignature;
             let record: AssistantCallRecord | undefined;
+            let matched: OpenToolCall | undefined;
             if (countInLine === sourceCalls.length) {
               record = sourceCalls[ordinal];
-            } else if (signature !== undefined) {
-              record = sourceCalls.find((c) => c.resultSignatures?.has(signature));
-            }
-            let matched: OpenToolCall | undefined;
-            if (record) {
-              const targetId = record.finalId;
               matched = stack?.find(
                 (c) => c.assistantUuid === sourceAssistantUuid
                   && c.batch === sourceBatch
-                  && c.finalId === targetId,
+                  && c.finalId === record?.finalId,
               );
             } else {
               matched = stack?.find(
@@ -386,6 +381,8 @@ function planToolIdNormalization(
               if (matched) {
                 const matchedId = matched.finalId;
                 record = sourceCalls.find((c) => c.finalId === matchedId);
+              } else if (signature !== undefined) {
+                record = sourceCalls.find((c) => c.resultSignatures?.has(signature));
               }
             }
             if (matched && stack) {
