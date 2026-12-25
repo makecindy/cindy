@@ -8,6 +8,7 @@ import {
 } from "./api.js";
 
 const MAX_VOICE_DURATION_MS = 60_000;
+const MAX_FILENAME_CHARS = 120;
 const AMR_HEADER = "#!AMR\n";
 const AMR_FRAME_BYTES = [12, 13, 15, 17, 19, 20, 26, 31, 5, 0, 0, 0, 0, 0, 0, 0];
 
@@ -143,5 +144,8 @@ function safeFilename(name: string): string {
     .map((char) => (char.charCodeAt(0) < 0x20 || '<>:"/\\|?*'.includes(char) ? "_" : char))
     .join("")
     .trim();
-  return Array.from(cleaned || "file").slice(0, 120).join("");
+  const chars = Array.from(cleaned || "file");
+  if (chars.length <= MAX_FILENAME_CHARS) return chars.join("");
+  const extension = /\.[a-z0-9]{1,16}$/i.exec(cleaned)?.[0] ?? "";
+  return chars.slice(0, MAX_FILENAME_CHARS - extension.length).join("") + extension;
 }

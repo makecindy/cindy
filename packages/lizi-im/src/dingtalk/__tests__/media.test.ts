@@ -97,6 +97,17 @@ describe("dingtalk outbound media", () => {
     expect(file.fileType).toBe("txt");
   });
 
+  it("keeps the extension when a long filename is shortened", async () => {
+    const pdf = await readDingTalkOutboundFile(await write(`${"r".repeat(150)}.pdf`, new Uint8Array([1])));
+    expect(pdf).toMatchObject({ filename: `${"r".repeat(116)}.pdf`, fileType: "pdf", kind: "file" });
+
+    const video = await readDingTalkOutboundFile(await write("clip.mp4", mp4Bytes(600, 1_200)), `${"😀".repeat(130)}.mp4`);
+    expect(video).toMatchObject({ filename: `${"😀".repeat(116)}.mp4`, fileType: "mp4", kind: "video" });
+
+    const plain = await readDingTalkOutboundFile(await write("n".repeat(150), new Uint8Array([1])));
+    expect(plain).toMatchObject({ filename: "n".repeat(120), fileType: "file" });
+  });
+
   it.each([
     ["NOT_FOUND", async () => path.join(dir, "missing.txt")],
     ["NOT_FOUND", async () => dir],
