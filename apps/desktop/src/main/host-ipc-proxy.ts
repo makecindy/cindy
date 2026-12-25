@@ -295,6 +295,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   }
 
   type DocumentLease = {
+    readonly id: string;
     wireId: string;
     signal: AbortSignal;
     instance: string;
@@ -310,6 +311,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     bindWindow?: (generation: number) => ReturnType<HostWindowRoles['open']>;
     isCaptureTraffic?: boolean;
     openedTicket?: Promise<string | null>;
+  };
+  type NativeObservationEntry = {
+    opening: Promise<{ epoch: string } | undefined>;
+    stop(): void;
   };
   type PendingCaptureRetire = {
     readonly id: string;
@@ -327,27 +332,117 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const random = randomUUID();
     return `${time.slice(0, 8)}-${time.slice(8)}-7${random.slice(15)}`;
   };
+  const NATIVE_OBSERVATION_RETRY_BASE_MS = 1_000;
+  const NATIVE_OBSERVATION_RETRY_MAX_MS = 30_000;
   const documentLeases = new Map<string, DocumentLease>();
-  const nativeObservations = new Map<string, Promise<{ epoch: string } | undefined>>();
-  function observeNativeSettings(id: string, windowSignal: AbortSignal, stream: ModelPageConnection) {
+  const nativeObservations = new Map<string, NativeObservationEntry>();
+  const nativeObservationDrains = new Map<string, Promise<void>>();
+  const nativeObservationRetry = new Map<string, { failures: number; until: number }>();
+  let nativeObservationUnsupportedInstance: string | null = null;
+  function enqueueObservationDrain(key: string, work: Promise<unknown>) {
+    const previous = nativeObservationDrains.get(key) ?? Promise.resolve();
+    const next = previous.then(() => work.then(() => undefined, () => undefined));
+    nativeObservationDrains.set(key, next);
+    void next.finally(() => {
+      if (nativeObservationDrains.get(key) === next) nativeObservationDrains.delete(key);
+    });
+  }
+  function recordObservationFailure(key: string) {
+    const failures = (nativeObservationRetry.get(key)?.failures ?? 0) + 1;
+    const delay = Math.min(NATIVE_OBSERVATION_RETRY_MAX_MS, NATIVE_OBSERVATION_RETRY_BASE_MS * 2 ** (failures - 1));
+    nativeObservationRetry.set(key, { failures, until: Date.now() + delay });
+  }
+  function stopNativeObservation(key: string) {
+    nativeObservationRetry.delete(key);
+    nativeObservations.get(key)?.stop();
+  }
+  function ensureNativeSettingsObservation(lease: DocumentLease) {
     const source = deps.settingsObservation;
-    const key = id + '\0' + stream.id;
-    const signal = AbortSignal.any([windowSignal, stream.signal]);
-    if (!source || signal.aborted || nativeObservations.has(key)) return;
-    let commits: DesktopControlCommits | null = null;
-    try { commits = source.commits(); } catch {}
-    if (!commits) return;
-    const opening = Promise.resolve().then(() => openSettingsObservation(proxy, commits, { id, signal }, () => {
+    const stream = lease.stream;
+    const binding = lease.binding;
+    if (!source || !stream || !binding || lease.isCaptureTraffic || binding.metadata.windowRole !== 'main') return;
+    if (lease.signal.aborted || stream.signal.aborted || connectedLeases.get(lease.id) !== lease) return;
+    if (lease.instance !== instanceId || deps.modelConnection?.() !== stream || deps.isOwnerBoundaryPending?.()) return;
+    const currentOwner = deps.readOwner();
+    if (!currentOwner.canEnterApp || !matchesHostIpcOwnerStamp(lease.owner, currentOwner)) return;
+    if (nativeObservationUnsupportedInstance === lease.instance) return;
+    const key = lease.id + '\0' + stream.id;
+    if (nativeObservations.has(key)) return;
+    const retry = nativeObservationRetry.get(key);
+    if (retry && Date.now() < retry.until) return;
+    const stopController = new AbortController();
+    const signal = AbortSignal.any([lease.signal, stream.signal, stopController.signal]);
+    const previousDrain = nativeObservationDrains.get(key);
+    let active = false;
+    let stopDrain: Promise<void> | undefined;
+    const removeAbortListener = () => { signal.removeEventListener('abort', onAbort); };
+    const clearEntry = () => {
+      if (nativeObservations.get(key) === entry) nativeObservations.delete(key);
+      removeAbortListener();
+    };
+    const onAbort = () => { clearEntry(); };
+    const entry: NativeObservationEntry = {
+      opening: Promise.resolve(undefined),
+      stop() {
+        clearEntry();
+        if (!stopController.signal.aborted) stopController.abort();
+        enqueueObservationDrain(key, entry.opening.then(() => stopDrain, () => stopDrain));
+      },
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    nativeObservations.set(key, entry);
+    const checkScope = () => {
       signal.throwIfAborted();
-      if (deps.modelConnection?.() !== stream) throw createIpcError('PRECONDITION_FAILED', 'Window connection was replaced');
-      if (deps.isOwnerBoundaryPending?.()) throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
-    })).then(observation => ({ epoch: observation.epoch }), error => {
-      if (nativeObservations.get(key) === opening) nativeObservations.delete(key);
-      deps.log?.('device-link settings observation unavailable', { error: (error as { code?: string })?.code ?? 'UNAVAILABLE' });
+      if (connectedLeases.get(lease.id) !== lease || lease.instance !== instanceId || deps.modelConnection?.() !== stream ||
+          (lease.validUntil !== undefined && Date.now() >= lease.validUntil)) {
+        throw createIpcError('PRECONDITION_FAILED', 'Window connection was replaced');
+      }
+      const owner = deps.readOwner();
+      if (deps.isOwnerBoundaryPending?.() || !owner.canEnterApp || !matchesHostIpcOwnerStamp(lease.owner, owner)) {
+        throw createIpcError('OWNER_CHANGED', 'Window authorization changed');
+      }
+    };
+    entry.opening = (async (): Promise<{ epoch: string } | undefined> => {
+      if (previousDrain) await previousDrain;
+      if (signal.aborted || nativeObservations.get(key) !== entry) return undefined;
+      checkScope();
+      const supported = await proxy.supports(deviceLinkSettingsObservation);
+      if (signal.aborted || nativeObservations.get(key) !== entry) return undefined;
+      if (supported === false) {
+        nativeObservationUnsupportedInstance = lease.instance;
+        clearEntry();
+        return undefined;
+      }
+      if (supported !== true) throw createIpcError('PRECONDITION_FAILED', 'Desktop settings observation unavailable');
+      let commits: DesktopControlCommits | null = null;
+      try { commits = source.commits(); } catch {}
+      if (!commits) {
+        recordObservationFailure(key);
+        clearEntry();
+        return undefined;
+      }
+      const observation = await openSettingsObservation(proxy, commits, { id: lease.id, signal }, checkScope, {
+        onStop(_reason, settled) {
+          stopDrain = settled;
+          enqueueObservationDrain(key, settled);
+          if (active) clearEntry();
+        },
+      });
+      if (stopDrain !== undefined || signal.aborted || nativeObservations.get(key) !== entry) {
+        clearEntry();
+        return undefined;
+      }
+      active = true;
+      nativeObservationRetry.delete(key);
+      return { epoch: observation.epoch };
+    })().catch(error => {
+      clearEntry();
+      if (!signal.aborted && !stopController.signal.aborted) {
+        recordObservationFailure(key);
+        deps.log?.('device-link settings observation unavailable', { error: (error as { code?: string })?.code ?? 'UNAVAILABLE' });
+      }
       return undefined;
     });
-    nativeObservations.set(key, opening);
-    signal.addEventListener('abort', () => { if (nativeObservations.get(key) === opening) nativeObservations.delete(key); }, { once: true });
   }
   const connectedLeases = new Map<string, DocumentLease>();
   const pendingCaptureRetires = new Map<string, PendingCaptureRetire>();
@@ -384,6 +479,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   function advanceConnection() {
     connectionGeneration += 1;
     pendingCaptureRetires.clear();
+    nativeObservationUnsupportedInstance = null;
+    nativeObservationRetry.clear();
+    for (const entry of [...nativeObservations.values()]) entry.stop();
     for (const lease of connectedLeases.values()) {
       lease.binding?.stop();
       lease.binding = undefined;
@@ -398,11 +496,12 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     binding.check();
     return binding;
   }
-  async function acquireDocument(lease: DocumentLease) {
+  async function acquireDocument(lease: DocumentLease, observeSettings = true) {
     const binding = currentBinding(lease);
     lease.kickRenewal?.();
     const ticket = await lease.ready;
     binding?.check();
+    if (observeSettings) ensureNativeSettingsObservation(lease);
     return { wireId: lease.wireId, ticket, binding };
   }
   function control(id: string, instance: string, owner: HostIpcOwnerView, command: Record<string, unknown>, signal = new AbortController().signal, stream?: ModelPageConnection) {
@@ -417,6 +516,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     lease.timer = undefined;
     lease.kickRenewal = undefined;
     leases.delete(id);
+    if (lease.stream) stopNativeObservation(id + '\0' + lease.stream.id);
     lease.binding?.stop();
     lease.regional?.retire();
     if (lease.stream && lease.isCaptureTraffic) {
@@ -442,7 +542,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
+  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, observeSettings = true) {
     callerSignal.throwIfAborted();
     const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
     signal.throwIfAborted();
@@ -454,7 +554,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
     if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
-      return acquireDocument(old);
+      return acquireDocument(old, observeSettings);
     }
     if (old) finishDocument(id, 'release', leases);
     const isSameScope = () => !signal.aborted && instance === instanceId
@@ -488,12 +588,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           return reply.status === 200 && typeof ticket === 'string' ? ticket : null;
         }, () => null)
       : undefined;
-    const lease: DocumentLease = { wireId, signal, instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, isCaptureTraffic, openedTicket, ready: opened.then(reply => {
+    const lease: DocumentLease = { id, wireId, signal, instance, owner, stream, binding, bindWindow: binding ? bindWindow : undefined, isCaptureTraffic, openedTicket, ready: opened.then(reply => {
       assertCurrent();
       const ticket = (reply.body as { result?: unknown } | null)?.result;
       if (reply.status !== 200 || typeof ticket !== 'string') throw createIpcError('PERMISSION_DENIED', 'Host cannot verify the window lifetime');
       lease.ticket = ticket;
-      if (stream && binding && !isCaptureTraffic && binding.metadata.windowRole === 'main') observeNativeSettings(id, signal, stream);
       let validUntil = lease.validUntil = born + DOCUMENT_LIFETIME_MS;
       let renewing = false;
       const stopRenewal = (allowResume: boolean) => {
@@ -547,6 +646,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
               stopRenewal(false);
               return;
             }
+            ensureNativeSettingsObservation(lease);
             lease.timer = setTimeout(() => { void renew(false); }, DOCUMENT_LIFETIME_MS / 3).unref();
             return;
           }
@@ -574,7 +674,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       stream.signal.addEventListener('abort', drop, { once: true, signal });
       void lease.ready.catch(drop);
     }
-    return acquireDocument(lease);
+    return acquireDocument(lease, observeSettings);
   }
 
   function neverOpened(error: unknown): boolean {
@@ -921,7 +1021,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (connected && (!stream || stream.signal.aborted || stream.instance !== instance ||
             deps.modelConnection?.() !== stream || !matchesHostIpcOwnerStamp(stream.owner, owner)))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
-        const document = await openDocument(caller.id, caller.signal, instance, owner, stream);
+        const document = await openDocument(
+          caller.id, caller.signal, instance, owner, stream, false, entry.channel !== deviceLinkSettingsObservation.channel,
+        );
         if (stream && (stream.signal.aborted || deps.modelConnection?.() !== stream))
           throw createIpcError('CONNECTION_CANCELLED', 'Window connection ended');
         caller.signal.throwIfAborted();
@@ -1032,7 +1134,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   });
   const proxy: HostIpcProxy = {
     async nativeSettingsObservation(document) {
-      const pending = [...nativeObservations].filter(([key]) => key.startsWith(document + '\0')).map(([, opening]) => opening);
+      const pending = [...nativeObservations].filter(([key]) => key.startsWith(document + '\0')).map(([, entry]) => entry.opening);
       return pending.length ? pending[pending.length - 1] : undefined;
     },
     captureWindow: deps.windows?.capture,
