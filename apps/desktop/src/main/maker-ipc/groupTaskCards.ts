@@ -9,6 +9,8 @@ import { chatErrorDiagnostic } from './chatServerErrors.js';
 import type { chatServerTaskCards, ChatLiveTaskCardRecord, ChatPendingTaskCardRecord } from './chatServerWorkspaces.js';
 import type { GroupTaskReturnTarget } from './groupTaskReturn.js';
 
+export type GroupTaskInputSender = string | { sessionId: string; messageClientId?: string };
+
 export interface GroupTaskCardsDeps {
   current: () => boolean;
   store: () => Omit<ReturnType<typeof chatServerTaskCards>, 'removeRoom'> & { removeRoom?: (roomId: string) => void };
@@ -21,7 +23,7 @@ export interface GroupTaskCardsDeps {
   readMessage?: (roomId: string, messageId: string) => Promise<{ content: unknown[]; revision?: number; deleted?: boolean; authorId?: string; threadRootId?: string | null } | undefined>;
   refusal: (error: unknown) => { final: boolean; retryAt?: number; gone: boolean };
   readTask?: (taskId: string) => Promise<{ title: string; state?: BotGroupLiveTaskState; prUrl?: string } | null>;
-  inputSender: (sessionId: string, inputClientId: string) => Promise<string | null>;
+  inputSender: (sessionId: string, inputClientId: string) => Promise<GroupTaskInputSender | null>;
   storedReply: (sessionId: string, messageClientId: string) => Promise<string | null>;
   labels: () => BotGroupLiveTaskCardLabels;
   changed: (roomId: string) => void;
@@ -138,6 +140,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
         embedded: true,
         allowsTaskReturn: entry ? entry.allowsTaskReturn !== false && !!entry.target : false,
         ...(entry?.target && entry.allowsTaskReturn === false ? { returnAuthorized: true } : {}),
+        ...(entry?.returnedInputs?.length ? { returnedInputs: entry.returnedInputs.slice(-TURNS_KEPT) } : {}),
         roomId: params.roomId,
         botId: params.botId,
         threadRootId: params.threadRootId,
@@ -186,11 +189,47 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     }
   }
 
+  const parseInputSender = (value: GroupTaskInputSender | null): { sessionId: string; messageClientId?: string } | null => {
+    if (!value) return null;
+    if (typeof value === 'string') return { sessionId: value };
+    return value.sessionId ? value : null;
+  };
+  const appendBounded = (list: readonly string[] | undefined, value: string): string[] =>
+    list?.includes(value) ? [...list] : [...(list ?? []), value].slice(-TURNS_KEPT);
+
+  function noteTaskReturn(taskId: string, openerTaskId: string, inputClientId?: string | null) {
+    if (!deps.current() || !taskId || !openerTaskId || !inputClientId) return;
+    bufferPending(taskId, openerTaskId, waiting => {
+      if (waiting.allowsTaskReturn === false) return;
+      waiting.returnedInputs = appendBounded(waiting.returnedInputs, inputClientId);
+    });
+    const matching = Object.entries(deps.store().read()).filter(([, card]) =>
+      card.taskId === taskId && card.openerTaskId === openerTaskId && mine(card) && card.allowsTaskReturn !== false);
+    for (const [key] of matching) {
+      update(key, card => {
+        const returnedInputs = appendBounded(card.returnedInputs, inputClientId);
+        if (!card.threadRootId || !card.outbox?.length) return { ...card, returnedInputs };
+        const droppedOps = new Set(
+          card.outbox.filter(item => item.kind === 'reply' && item.inputId === inputClientId).map(item => item.op),
+        );
+        if (!droppedOps.size) return { ...card, returnedInputs };
+        const outbox = card.outbox.filter(item => !droppedOps.has(item.op));
+        const mentionCleared = Boolean(card.resultMentionOp && droppedOps.has(card.resultMentionOp));
+        return {
+          ...card,
+          returnedInputs,
+          outbox,
+          ...(mentionCleared ? { resultMentionOp: outbox.find(item => item.kind === 'result')?.op ?? null } : {}),
+        };
+      });
+    }
+  }
+
   async function deliverTurn(keys: string[], terminal: BotGroupLaneTerminal, fromThread: boolean) {
     const text = await replyOf(terminal);
     const inputId = terminal.activeInputClientId;
     const sender = !fromThread && text && inputId
-      ? await Promise.resolve().then(() => deps.inputSender(terminal.sessionId, inputId)).catch(() => null) : null;
+      ? parseInputSender(await Promise.resolve().then(() => deps.inputSender(terminal.sessionId, inputId)).catch(() => null)) : null;
     const line = botGroupLiveTaskReplyLine(text);
     const turn = turnOf(terminal);
     for (const key of keys) update(key, card => {
@@ -198,11 +237,17 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
       const next: ChatLiveTaskCardRecord = { ...card, lastLine: line || undefined };
       if (!turn) return next;
       next.turns = [...(card.turns ?? []), turn].slice(-TURNS_KEPT);
-      if (!fromThread && text) {
+      const returnedInSameThread = Boolean(
+        card.threadRootId
+        && card.allowsTaskReturn !== false
+        && inputId
+        && card.returnedInputs?.includes(inputId),
+      );
+      if (!fromThread && text && !returnedInSameThread) {
         const op = opOf('task-reply', key, turn);
-        if (sender && sender === card.openerTaskId && card.allowsTaskReturn && !resultMentionOf(card))
+        if (sender && sender.sessionId === card.openerTaskId && card.allowsTaskReturn && !resultMentionOf(card))
           next.resultMentionOp = op;
-        next.outbox = [...(card.outbox ?? []), { op, kind: 'reply', text }];
+        next.outbox = [...(card.outbox ?? []), { op, kind: 'reply', text, ...(inputId ? { inputId } : {}) }];
       }
       return next;
     });
@@ -240,10 +285,11 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
     if (!terminal.activeInputClientId) return;
     const forOpener = () => Object.entries(deps.store().read()).filter(([, card]) => card.openerTaskId === terminal.sessionId && mine(card));
     if (!forOpener().length && !Object.values(pendingCards()).some(card => card.openerTaskId === terminal.sessionId)) return;
-    const sender = await deps.inputSender(terminal.sessionId, terminal.activeInputClientId).catch(() => null);
+    const sender = parseInputSender(await deps.inputSender(terminal.sessionId, terminal.activeInputClientId).catch(() => null));
     if (!sender || !deps.current()) return;
-    const answered = forOpener().filter(([, card]) => card.taskId === sender);
-    bufferPending(sender, terminal.sessionId, waiting => {
+    if (sender.messageClientId) noteTaskReturn(sender.sessionId, terminal.sessionId, sender.messageClientId);
+    const answered = forOpener().filter(([, card]) => card.taskId === sender.sessionId);
+    bufferPending(sender.sessionId, terminal.sessionId, waiting => {
       waiting.answers.push({ ...terminal, resultText: terminal.resultText.slice(0, MESSAGE_CHARS) });
       waiting.answers = waiting.answers.slice(-TURNS_KEPT);
     });
@@ -473,7 +519,7 @@ export function createGroupTaskCards(deps: GroupTaskCardsDeps) {
   }
 
   return {
-    attach, pendingCards, trackPending, trackPrivateOpener, cardBlock, noteTurn, sync, update,
+    attach, pendingCards, trackPending, trackPrivateOpener, cardBlock, noteTaskReturn, noteTurn, sync, update,
     hasFollowedCards(): boolean {
       return deps.current() && (Object.values(deps.store().read()).some(card => mine(card) && isRecent(card))
         || Object.values(pendingCards()).some(card => card.reply));

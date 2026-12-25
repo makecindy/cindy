@@ -36,6 +36,7 @@ export function createHostGroupTaskTool(ports: {
   isActiveInputAccountScoped?(sessionId: string): boolean;
   provenance(sessionId: string): Parameters<typeof captureAgentRequest>[2];
   isTaskCardOpener(sessionId: string, targetSessionId: string): boolean;
+  noteTaskReturn(taskId: string, openerTaskId: string, inputClientId?: string | null): void;
   handoff(): ReturnType<typeof createHostSessionHandoff> | null;
   authority: ReturnType<typeof createHostGroupToolAuthority>;
   deviceId(): string | null;
@@ -206,6 +207,9 @@ export function createHostGroupTaskTool(ports: {
             ...(silent === true ? { silent: true } : {}),
           }))
         : privateTopic ? await handoff.sendPrivateTopic(delivery, privateTopic) : await handoff.send(delivery);
+      if (result.ok && returningResult && target) {
+        ports.noteTaskReturn(dispatcherSessionId, target, provenance?.clientId ?? senderMessageClientId ?? null);
+      }
       if (result.ok && !opening && !returningResult && input && target) {
         const [buddyLink] = dbDrizzle
           ? await dbDrizzle

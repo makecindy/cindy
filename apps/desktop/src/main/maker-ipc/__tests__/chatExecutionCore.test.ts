@@ -564,4 +564,148 @@ describe('group task card refresh', () => {
     expect(firstTasks).toEqual(['task-1', 'task-2', 'task-3']);
     releaseFirst();
   });
+
+  it.each([
+    'opener-first',
+    'child-first',
+    'opener-no-reply',
+    'pending-before-attach',
+  ] as const)('avoids posting duplicate child reply into the same topic thread after task return (%s)', async mode => {
+    const task = { taskId: 'child', deviceId: 'desktop', title: 'Fix issue', state: 'running' as const, requesterName: 'Owner', botName: 'Cindy' };
+    const quote = { messageId: '70000000-0000-4000-8000-0000000000aa', authorName: 'Owner', authorKind: 'user' as const,
+      excerpt: 'Follow up requirement', attachmentCount: 0, attachmentName: null, sequence: 5 };
+    const topicRootId = '70000000-0000-4000-8000-000000000009';
+    const messageId = '70000000-0000-4000-8000-000000000010';
+    let stored: Record<string, ChatLiveTaskCardRecord> = mode === 'pending-before-attach' ? {} : {
+      [`${messageId}:child`]: {
+        ...task, messageId, roomId: 'room', botId: 'bot', openerTaskId: 'opener', embedded: true, allowsTaskReturn: true,
+        threadRootId: topicRootId, requesterId: 'human', quote, revision: 1, createdAt: Date.now(),
+      },
+    };
+    const posts: Array<{ operationId: string; mentions: string[]; threadRootId?: string; content: unknown[] }> = [];
+    const journal = taskCardJournal();
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop',
+      post: vi.fn(async (_room, _bot, body) => { posts.push(body); return { id: 'posted' }; }),
+      competingMentionLabels: async () => [],
+      edit: async () => ({ revision: 2 }),
+      readMessage: async () => ({ authorId: 'bot', deleted: false, threadRootId: topicRootId, content: [cards.cardBlock(task)] }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: task.title, state: 'idle' }),
+      inputSender: async (sessionId, inputId) => {
+        if (sessionId === 'opener' && inputId === 'return-input') {
+          return { sessionId: 'child', messageClientId: 'child-input-1' };
+        }
+        return sessionId === 'child' && inputId === 'child-input-1' ? 'opener' : null;
+      },
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    if (mode === 'pending-before-attach') {
+      cards.trackPending('child', 'opener', 'desktop', { roomId: 'room', botId: 'bot', requesterId: 'human' }, {
+        ...task, roomId: 'room', botId: 'bot', requesterId: 'human', threadRootId: topicRootId, executionId: 'exec-1', epoch: 1,
+      });
+    }
+    const childTurn = { sessionId: 'child', activeInputClientId: 'child-input-1', resultMessageClientId: 'child-reply-1', outcome: 'done' as const, resultText: 'Full detailed report' };
+    const openerTurn = { sessionId: 'opener', activeInputClientId: 'return-input', resultMessageClientId: 'opener-reply-1', outcome: 'done' as const,
+      resultText: mode === 'opener-no-reply' ? 'NO_REPLY' : 'Concise summary' };
+
+    if (mode === 'opener-first') {
+      await cards.noteTurn(openerTurn, false);
+      await cards.sync(true);
+      await cards.noteTurn(childTurn, false);
+      await cards.sync(true);
+    } else if (mode === 'child-first') {
+      cards.noteTaskReturn('child', 'opener', 'child-input-1');
+      await cards.noteTurn(childTurn, false);
+      await cards.sync(true);
+      await cards.noteTurn(openerTurn, false);
+      await cards.sync(true);
+    } else if (mode === 'opener-no-reply') {
+      cards.noteTaskReturn('child', 'opener', 'child-input-1');
+      await cards.noteTurn(openerTurn, false);
+      await cards.noteTurn(childTurn, false);
+      await cards.sync(true);
+    } else {
+      cards.noteTaskReturn('child', 'opener', 'child-input-1');
+      await cards.noteTurn(childTurn, false);
+      await cards.noteTurn(openerTurn, false);
+      await cards.attach({
+        messageId, revision: 1, roomId: 'room', botId: 'bot', threadRootId: topicRootId,
+        openerTaskId: 'opener', execution: { executionId: 'exec-1', epoch: 1 }, requesterId: 'human', quote, tasks: [task],
+      });
+      await cards.sync(true);
+    }
+
+    await vi.waitFor(() => expect(stored[`${messageId}:child`]?.outbox ?? []).toEqual([]));
+    if (mode === 'opener-no-reply') {
+      expect(posts).toEqual([]);
+    } else {
+      expect(posts).toEqual([expect.objectContaining({
+        operationId: expect.stringMatching(/^task-result:/),
+        threadRootId: topicRootId,
+        mentions: ['human'],
+        content: [
+          expect.objectContaining({ namespace: 'cindy.quote', data: expect.objectContaining({ messageId: quote.messageId }) }),
+          { type: 'text', text: 'Concise summary' },
+        ],
+      })]);
+    }
+    expect(stored[`${messageId}:child`]?.lastLine).toBe('Full detailed report');
+
+    await cards.noteTurn({ sessionId: 'child', activeInputClientId: 'child-input-2', resultMessageClientId: 'child-reply-2', outcome: 'done', resultText: 'Unrelated follow-up' }, false);
+    await cards.sync(true);
+    await vi.waitFor(() => expect(stored[`${messageId}:child`]?.outbox ?? []).toEqual([]));
+    expect(posts.filter(post => post.operationId.startsWith('task-reply:'))).toEqual([
+      expect.objectContaining({
+        threadRootId: topicRootId,
+        content: [{ type: 'text', text: 'Unrelated follow-up' }],
+      }),
+    ]);
+  });
+
+  it('keeps task-reply in card sub-thread for main-group cards even when the child returned to the opener', async () => {
+    const task = { taskId: 'child', deviceId: 'desktop', title: 'Fix issue', state: 'running' as const, requesterName: 'Owner', botName: 'Cindy' };
+    const messageId = '70000000-0000-4000-8000-000000000030';
+    let stored: Record<string, ChatLiveTaskCardRecord> = {
+      [`${messageId}:child`]: {
+        ...task, messageId, roomId: 'room', botId: 'bot', openerTaskId: 'opener', embedded: true, allowsTaskReturn: true,
+        threadRootId: null, requesterId: 'human', revision: 1, createdAt: Date.now(),
+      },
+    };
+    const posts: Array<{ operationId: string; mentions: string[]; threadRootId?: string; content: unknown[] }> = [];
+    const journal = taskCardJournal();
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop',
+      post: vi.fn(async (_room, _bot, body) => { posts.push(body); return { id: 'posted' }; }),
+      competingMentionLabels: async () => [],
+      edit: async () => ({ revision: 2 }),
+      readMessage: async () => ({ authorId: 'bot', deleted: false, threadRootId: null, content: [cards.cardBlock(task)] }),
+      refusal: () => ({ final: false, gone: false }),
+      readTask: async () => ({ title: task.title, state: 'idle' }),
+      inputSender: async (sessionId, inputId) => sessionId === 'opener' && inputId === 'return-input'
+        ? { sessionId: 'child', messageClientId: 'child-input-1' } : null,
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    cards.noteTaskReturn('child', 'opener', 'child-input-1');
+    await cards.noteTurn({ sessionId: 'opener', activeInputClientId: 'return-input', resultMessageClientId: 'opener-reply-1', outcome: 'done', resultText: 'Main summary' }, false);
+    await cards.noteTurn({ sessionId: 'child', activeInputClientId: 'child-input-1', resultMessageClientId: 'child-reply-1', outcome: 'done', resultText: 'Sub-thread detail' }, false);
+    await cards.sync(true);
+    await vi.waitFor(() => expect(stored[`${messageId}:child`]?.outbox ?? []).toEqual([]));
+    const mainResults = posts.filter(post => post.operationId.startsWith('task-result:'));
+    expect(mainResults).toEqual([
+      expect.objectContaining({ mentions: ['human'], content: [{ type: 'text', text: 'Main summary' }] }),
+    ]);
+    expect(mainResults[0]).not.toHaveProperty('threadRootId');
+    expect(posts.filter(post => post.operationId.startsWith('task-reply:'))).toEqual([
+      expect.objectContaining({ threadRootId: messageId, mentions: [], content: [{ type: 'text', text: 'Sub-thread detail' }] }),
+    ]);
+  });
 });

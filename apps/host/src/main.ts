@@ -1971,6 +1971,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
       isActiveInputAccountScoped: inputQueue.isActiveInputAccountScoped,
       isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
+      noteTaskReturn: (taskId, openerTaskId, inputClientId) => { groupEntry?.noteTaskReturn(taskId, openerTaskId, inputClientId); },
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),

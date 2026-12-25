@@ -271,6 +271,7 @@ export function withChatServer(local: BotGroupChatService, deps: BotGroupChatSer
     editPlanStep: (...args) => service().editPlanStep(...args),
     settleLaneTurn: (...args) => service().settleLaneTurn(...args),
     captureTaskReturn: (...args) => service().captureTaskReturn?.(...args) ?? null,
+    noteTaskReturn: (...args) => { service().noteTaskReturn?.(...args); },
     refreshPendingInteraction: local.refreshPendingInteraction,
     dispose,
   };
@@ -4038,6 +4039,7 @@ function createChatServer(
       },
       members: roomId => api<Member[]>(`/conversations/${roomId}/members`),
     }, taskId, openerTaskId, botId),
+    noteTaskReturn: executionCore.noteTaskReturn,
     setMembers: input => safe(() => cloudRooms.setMembers(input)),
     deleteGroup: groupId => safe(() => cloudRooms.deleteGroup(groupId)),
     continueRound: groupId => safe(() => executionCore.continueRound(groupId)),

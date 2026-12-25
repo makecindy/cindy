@@ -325,7 +325,9 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       if (['complete', 'fail', 'cancel'].includes(body.action)) {
         row.status = body.action === 'complete' ? 'succeeded' : body.action === 'fail' ? 'failed' : 'cancelled';
         if (body.detail) row.failure_code = body.detail.code ?? 'RUNTIME_ERROR';
-        if (body.content) say(actors.find(a => a.id === row.bot_id), '', { conversationId: room.id, origin: 'bot', content: body.content });
+        const origin = roomMessages.find(m => m.id === row.source_message_id);
+        const threadRootId = row.target_thread_root_id ?? origin?.threadRootId ?? null;
+        if (body.content) say(actors.find(a => a.id === row.bot_id), '', { conversationId: room.id, origin: 'bot', ...(threadRootId ? { threadRootId } : {}), content: body.content });
         const plan = plans.find(p => p.id === row.plan_id);
         if (plan) {
           plan.steps[row.plan_step].status = body.action === 'complete' ? 'done' : 'failed';
@@ -443,6 +445,7 @@ async function fixture(t, { legacy = false, recovery, crossDevicePlan = false, s
       handoff: () => handoff, authority: toolAuthority, deviceId: () => hostId,
       activeInput: queue.activeGroupInput, provenance: queue.acceptedInputProvenance,
       isTaskCardOpener: (id, target) => bound?.isTaskCardOpener(id, target) === true,
+      noteTaskReturn: (taskId, openerTaskId, inputClientId) => { bound?.noteTaskReturn(taskId, openerTaskId, inputClientId); },
       readSource: id => database.queryOne('SELECT title, model, agent_kind AS agentKind FROM sessions WHERE id = ?', [id]),
     });
     confirmations = createHostConfirmations({ current: () => true });
@@ -1716,6 +1719,46 @@ for (const silent of [false, true]) {
     assert.equal(f.messages.filter(message => message.content.some(block => block.text === 'The review passed')).length, 1);
     const returns = f.requests.filter(req => /^task-(reply|result):/.test(req.body?.operationId));
     assert.deepEqual(returns.flatMap(req => req.body.mentions), [f.human.id]);
+  });
+}
+
+for (const finishOrder of ['opener-first', 'child-first']) {
+  test(`posts only the opener summary into a topic thread when a background task returns (${finishOrder})`, async t => {
+    const f = await fixture(t);
+    const root = f.say(f.human, 'Topic root');
+    const source = f.say(f.human, 'Cindy, open a background task and report back', { threadRootId: root.id });
+    const row = f.enqueue(source, { bot_id: f.assistantId });
+    await f.advance();
+    const opener = await until(() => f.maker().listActiveSessions().find(routeActor), 'the topic group Cindy opener');
+    const opened = await f.sendToSession(opener.id, { title: 'Fix bug', message: 'Investigate and send the result back to me' });
+    assert.equal(opened.ok, true, JSON.stringify(opened));
+    const child = await until(() => {
+      const live = f.maker().getSession(opened.target_session_id);
+      return live?.sent.length && live;
+    }, 'the background child task');
+    done(opener, 'Started the background fix task');
+    await until(() => row.status === 'succeeded', 'the opener settling its opening turn');
+    const returned = await f.sendToSession(child.id, { target_session_id: opener.id, message: 'Detailed findings and verification table' });
+    assert.equal(returned.ok, true, JSON.stringify(returned));
+    await until(() => opener.sent.length === 2, 'the opener receiving the child report');
+    if (finishOrder === 'opener-first') {
+      done(opener, 'Task completed concise summary');
+      await until(() => f.requests.some(req => req.body?.operationId?.startsWith('task-result:')), 'the opener summary posted to the topic thread');
+      done(child, 'Full detailed report with tables');
+    } else {
+      done(child, 'Full detailed report with tables');
+      await f.advance(5_000);
+      done(opener, 'Task completed concise summary');
+      await until(() => f.requests.some(req => req.body?.operationId?.startsWith('task-result:')), 'the opener summary posted to the topic thread');
+    }
+    await f.advance(15_000);
+    const threadReturns = f.requests.filter(req => /^task-(reply|result):/.test(req.body?.operationId));
+    assert.equal(threadReturns.length, 1, JSON.stringify(threadReturns.map(req => req.body)));
+    assert.match(threadReturns[0].body.operationId, /^task-result:/);
+    assert.equal(threadReturns[0].body.threadRootId, root.id);
+    assert.deepEqual(threadReturns[0].body.mentions, [f.human.id]);
+    assert.equal(threadReturns[0].body.content[0].namespace, 'cindy.quote');
+    assert.equal(threadReturns[0].body.content.at(-1).text, 'Task completed concise summary');
   });
 }
 

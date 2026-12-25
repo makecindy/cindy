@@ -24080,6 +24080,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const dispatcher = fromSessionTool && params.targetSessionId && params.dispatcherSessionId && !isDeviceLinkInvoke()
         ? maker.getSession(params.dispatcherSessionId) : undefined;
       const localSessionTool = dispatcher?.getStatus() === 'active' && !dispatcher.remoteHostId;
+      const dispatcherActiveInputId = localSessionTool && params.dispatcherSessionId
+        ? agentInputCoordinatorHolder?.getActiveInputClientId(params.dispatcherSessionId) ?? null : null;
+      const dispatcherProvenance = dispatcherActiveInputId && params.dispatcherSessionId
+        ? agentInputCoordinatorHolder?.getAcceptedInputProvenance(params.dispatcherSessionId) : null;
+      const dispatcherGroupInputId = dispatcherActiveInputId
+        && dispatcherProvenance?.clientId === dispatcherActiveInputId
+        && dispatcherProvenance.autoResume
+        ? dispatcherProvenance.retrySourceClientId ?? dispatcherActiveInputId : dispatcherActiveInputId;
       const pluginSource = !params.dispatcherSessionId ? hostPluginInputSource() : undefined;
       const openerId = fromSessionTool && !params.targetSessionId && !isDeviceLinkInvoke() ? params.dispatcherSessionId : undefined;
       const opener = openerId ? maker.getSession(openerId) : undefined;
@@ -24144,6 +24152,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         throw error;
       }
       if (followUp && !sent.ok) await withPluginTaskService(service => service.abandonFollowUp(followUp.runId));
+      if (sent.ok && localSessionTool && params.targetSessionId && params.dispatcherSessionId && isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+        botGroupChatServiceHolder?.noteTaskReturn?.(params.dispatcherSessionId, params.targetSessionId, dispatcherGroupInputId);
+      }
       return sent.ok && projectFromWorkingDir ? { ...sent, projectFromWorkingDir: true } : sent;
     },
     enableOrca: enableOrcaInternal,

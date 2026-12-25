@@ -213,6 +213,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     actPlan: (input: unknown, name: string) => action(() => control.actPlan(input, name)),
     settleLaneTurn: executor.core.settleLaneTurn,
     isTaskCardOpener: executor.core.isTaskCardOpener,
+    noteTaskReturn: executor.core.noteTaskReturn,
     assistantSessions: () => local.assistantSessionStore().read(),
     createAssistantSessionIdsLookup,
     assistantSessionIdsForRoom(roomId: string): string[] {

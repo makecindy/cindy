@@ -2,7 +2,7 @@ import { createLocalGroupRoomCommands, failure, readId, readBotIds, parseMention
 import { randomUUID } from 'node:crypto';
 import { BOT_GROUP_BROADCAST_MENTION_LABELS, stripLeadingBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import type { GroupTaskTopic } from './groupTaskNaming.js';
-import { readPersistedReplyText as readGroupReplyText, readPersistedInputSenderTask as readGroupInputSenderTask } from './groupTaskPersistence.js';
+import { readPersistedReplyText as readGroupReplyText, readPersistedInputSender as readGroupInputSender, readPersistedInputSenderTask as readGroupInputSenderTask } from './groupTaskPersistence.js';
 import path from 'node:path';
 
 import { and, asc, desc, eq, gt, inArray, lt, ne } from 'drizzle-orm';
@@ -168,7 +168,7 @@ export interface BotGroupChatServiceDeps {
   validateProjectDir?: (dir: string) => Promise<{ ok: true; dir: string } | { ok: false; message: string; errorCode?: 'PROJECT_NOT_REGISTERED' | 'INVALID_PARAMS' }>;
   readGroupTaskStatus?: (taskId: string, options?: { model?: boolean }) => Promise<{ title: string; state?: 'running' | 'waiting' | 'idle' | 'failed'; prUrl?: string; model?: string } | null>;
   isGroupInputLive?: (sessionId: string, clientId: string) => boolean;
-  readInputSenderTask?: (sessionId: string, inputClientId: string) => Promise<string | null>;
+  readInputSenderTask?: (sessionId: string, inputClientId: string) => Promise<import('./groupTaskCards.js').GroupTaskInputSender | null>;
   findProjectDirsForRepo?: (repository: GroupRepository) => Promise<string[]>;
   repositoriesOfFolder?: (dir: string) => Promise<GroupRepository[]>;
   projectOfWorkDir?: (dir: string) => Promise<string | null>;
@@ -498,6 +498,8 @@ export function buildMemberTurnPrompt(input: {
 
 export const readPersistedReplyText = (sessionId: string, messageClientId: string) =>
   readGroupReplyText(getDbClient(), sessionId, messageClientId);
+export const readPersistedInputSender = (sessionId: string, messageClientId: string) =>
+  readGroupInputSender(getDbClient(), sessionId, messageClientId);
 export const readPersistedInputSenderTask = (sessionId: string, messageClientId: string) =>
   readGroupInputSenderTask(getDbClient(), sessionId, messageClientId);
 
@@ -2137,6 +2139,7 @@ export const createBotGroupChatService = (deps: BotGroupChatServiceDeps) => crea
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
+  noteTaskReturn?(taskId: string, openerTaskId: string, inputClientId?: string | null): void;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

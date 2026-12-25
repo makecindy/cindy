@@ -13,7 +13,7 @@ import { createChatReplyImagePreparer } from '../../../desktop/src/main/maker-ip
 import { prepareChatReplyFiles } from '../../../desktop/src/main/maker-ipc/chatServerReplyFiles.js';
 import { chatServerAssistantSessions, chatServerAutoContinueRooms, chatServerTaskCards, chatServerWorkspaces } from '../../../desktop/src/main/maker-ipc/chatServerWorkspaces.js';
 import { createGroupBotSettingsPort } from '../../../desktop/src/main/maker-ipc/groupBotSettingsStore.js';
-import { readPersistedInputSenderTask, readPersistedReplyText } from '../../../desktop/src/main/maker-ipc/groupTaskPersistence.js';
+import { readPersistedInputSender, readPersistedReplyText } from '../../../desktop/src/main/maker-ipc/groupTaskPersistence.js';
 import { hostBlobStore, hostMediaIngest, hostMediaJournal } from '../media-store.js';
 import { createHostCompanionMedia } from './companion-media.js';
 
@@ -98,7 +98,7 @@ export function createHostGroupExecutionLocal(ports: {
     autoContinueRooms: chatServerAutoContinueRooms(ports.endpoint, ports.actorId, current),
     media: createHostCompanionMedia((...args) => ports.request(...args), current, ports.endpoint),
     storedReply: (sessionId, clientId) => readPersistedReplyText(db(), sessionId, clientId),
-    inputSender: (sessionId, clientId) => readPersistedInputSenderTask(db(), sessionId, clientId),
+    inputSender: (sessionId, clientId) => readPersistedInputSender(db(), sessionId, clientId),
     registerToolAuthority: (...args) => { assertCurrent(); return ports.authority.registerGroupToolAuthority(...args); },
     denyTool: () => ports.authority.deny(),
     groupBotSettings: createGroupBotSettingsPort(() => { assertCurrent(); return ports.userDataDir; }),

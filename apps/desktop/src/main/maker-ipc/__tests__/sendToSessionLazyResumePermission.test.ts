@@ -296,6 +296,7 @@ function botTaskDispatchHarness(
     UI_ACTION_TRIGGER_PREFIX,
     getPluginHostToolCaller: () => undefined,
     getSessionActiveInputClientIds: () => [],
+    agentInputCoordinatorHolder: null,
     withPluginTaskService: asyncNoop,
     activeModelGroupBinding: async () => null,
     recoveryContext,
@@ -1082,6 +1083,7 @@ describe('external handoff to hidden group lanes', () => {
   it('queues a verified card task return through the session tool without inheriting owner claims', async () => {
     const guard = { validate: vi.fn(async () => undefined), assertCurrent: vi.fn() };
     const captureTaskReturn = vi.fn(() => guard);
+    const noteTaskReturn = vi.fn();
     const source = { getStatus: () => 'active', remoteHostId: undefined };
     const links = {};
     let table: unknown;
@@ -1089,7 +1091,8 @@ describe('external handoff to hidden group lanes', () => {
       limit: async () => table === links ? [{ role: 'group', botId: 'companion' }] : [] };
     const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
       getDbClient: () => ({ drizzle: { select: () => dbChain } }), botSessionLinks: links,
-      botGroupChatServiceHolder: { captureTaskReturn },
+      botGroupChatServiceHolder: { captureTaskReturn, noteTaskReturn },
+      agentInputCoordinatorHolder: { getActiveInputClientId: () => 'child-turn', getAcceptedInputProvenance: () => null },
       sessionQueueOriginForDispatcher,
       readSenderIdentity: async () => ({ dispatcherSessionTitle: 'Card task', dispatcherMessageClientId: 'child-turn' }),
       isDeviceLinkInvoke: () => false,
@@ -1102,6 +1105,7 @@ describe('external handoff to hidden group lanes', () => {
     expect(await h.sendToSession({ targetSessionId: 'child', dispatcherSessionId: 'source', message: 'Finished' }, true))
       .toMatchObject({ ok: true, wakeKind: 'queued' });
     expect(captureTaskReturn).toHaveBeenCalledWith('source', 'child', 'companion');
+    expect(noteTaskReturn).toHaveBeenCalledExactlyOnceWith('source', 'child', 'child-turn');
     expect(guard.validate).toHaveBeenCalled();
     expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
       targetSessionId: 'child', authorizationGuard: expect.any(Object),
@@ -1123,9 +1127,11 @@ describe('external handoff to hidden group lanes', () => {
     let table: unknown;
     const dbChain = { from: (value: unknown) => { table = value; return dbChain; }, where: () => dbChain,
       limit: async () => table === links ? [{ role: 'group', botId: 'companion' }] : [] };
+    const noteTaskReturn = vi.fn();
     const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
       getDbClient: () => ({ drizzle: { select: () => dbChain } }), botSessionLinks: links,
-      botGroupChatServiceHolder: { captureTaskReturn: () => mode === 'unrelated' ? null : proof },
+      botGroupChatServiceHolder: { captureTaskReturn: () => mode === 'unrelated' ? null : proof, noteTaskReturn },
+      agentInputCoordinatorHolder: { getActiveInputClientId: () => 'child-turn', getAcceptedInputProvenance: () => null },
       isDeviceLinkInvoke: () => false,
       maker: { getSession: (id: string) => id === 'source' && sourceCurrent ? source : undefined,
         getSessionMeta: async () => ({ id: 'child', agentKind: 'codex' }) },
@@ -1135,6 +1141,7 @@ describe('external handoff to hidden group lanes', () => {
     expect(await h.sendToSession({ targetSessionId: 'child', dispatcherSessionId: 'source', message: 'Finished',
       ...(mode === 'explicit-origin' ? { origin: { kind: 'session', senderSessionId: 'owner' } } : {}) },
       mode === 'not-session-tool' ? undefined : true)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(noteTaskReturn).not.toHaveBeenCalled();
     expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
     expect(h.sentTo).toEqual([]);
     expect(h.bootstrapped).toEqual([]);
