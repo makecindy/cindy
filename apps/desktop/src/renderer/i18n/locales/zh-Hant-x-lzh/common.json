@@ -7615,6 +7615,7 @@
           "NOT_OWNER": "唯部署或開啟此中繼之機，方能理之。",
           "BUSY": "方部署，請稍候。",
           "INVALID_ADDRESS": "請填公網 IP 或網域，勿含 http:// 與連接埠。",
+          "BOOTSTRAP_SAVE_FAILED": "文檔未存，請擇可寫之處再試。",
           "NO_DEPLOYMENT": "尚未部署至伺服器。",
           "OWNER_MISMATCH": "中繼所回之憑證，非分享連結中之分享者所簽發，或已連至他人偽造之中繼，加入已止。",
           "OWNER_UNAVAILABLE": "「{{device}}」無應。請確其開 Cindy 且已連網，或請其分享連結予君。",
@@ -7777,6 +7778,7 @@
           "version": "中繼之版",
           "latest": "已為最新",
           "remove": "除此中繼",
+          "exportBootstrap": "匯出 Agent-Net 初設文檔",
           "protocolsBoth": "兼容 Device Link 與 Agent-Net",
           "protocolsLegacy": "唯容 Device Link",
           "upgradeForSharing": "升級後可分享於他帳號",
@@ -11977,6 +11979,12 @@
       "subtitle": "接君自有之遠端 MCP 伺服器。HTTP / Streamable HTTP 伺服器，Claude 與 Codex 皆可呼叫；SSE 僅支援 Claude。",
       "cancel": "罷",
       "save": "存之",
+      "initialize": {
+        "oauth": "須 Bearer 授權，請核 OAuth 權杖。",
+        "unauthorized": "未獲授權，請核憑證。",
+        "server": "伺服器有誤，稍後再試。",
+        "network": "連線未成，請核網路與網址。"
+      },
       "editAria": "修",
       "deleteAria": "刪",
       "addCustom": {
@@ -19902,6 +19910,7 @@
       "enablePlugin": "啟法器",
       "dismissTitle": "闔往昔未成之示"
     },
+    "worktreeCheckoutPending": "工作區待檢出。及正式檢出，始建所預留之分支 {{branch}}。未檢出時，法器呼叫及外部存取皆受限。此時工具不見，未可據以斷法器之裝設、授權或閘道之常否。",
     "worktreeRestoreBanner": {
       "text": "此差事之 worktree「{{name}}」已被收回（目錄不存）。",
       "textAutoRestoreFailed": "發言之時，worktree「{{name}}」未能自復：{{message}}。",
@@ -25309,6 +25318,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "角色與記號",
         "customRole": "自定",
         "roleName": "自定角色之名",
         "customRoleRequired": "請輸入自定角色之名",

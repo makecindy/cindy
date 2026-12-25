@@ -10401,7 +10401,10 @@ export function registerGhostIpc(
       const response = await getGhostNodeRuntimeBroker().handleRequest(ghostId, {
         type: 'node-request', method, params, ...timing,
       });
-      return response.ok && isDataOwnerBroadcastScopeCurrent(owner) ? response.result : null;
+      if (!isDataOwnerBroadcastScopeCurrent(owner)) return null;
+      if (response.ok) return response.result;
+      if (method === 'accountLogin' && response.errorCode === 'TIMEOUT') return { ok: false, error: 'timeout' };
+      return null;
     },
     accountRoot: pluginEngineAccountRoot,
     usagePersistence: createPluginHarnessUsagePersistence(),

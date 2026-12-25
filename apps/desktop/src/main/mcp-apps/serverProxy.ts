@@ -32,6 +32,7 @@ import type { McpProviderContext } from '@cindy/maker-core';
 import type { McpAppRecord } from '../../shared/mcpApps.js';
 import {
   AppConnection,
+  hasBearerChallenge,
   isSafeReadOnlyMcpMethod,
   mcpAppInitializeDiagnostic,
   type AppServerConfig,
@@ -135,13 +136,16 @@ class AppProxyServer extends McpServer {
   }
 }
 
-export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer'>) {
-const { getMcpAppsHost, readAppServer } = ports;
+export function createAppServerProxyFactory(ports: Pick<ReturnType<typeof import('./runtimeCore.js').createMcpAppsRuntime>, 'getMcpAppsHost' | 'readAppServer' | 'appServerRegistration'> & {
+  reportInitialize?(owner: object, registration: object | undefined, id: string, revision: string, issue?: import('../../shared/customMcp.js').CustomMcpInitializeIssue): void;
+}) {
+const { getMcpAppsHost, readAppServer, appServerRegistration } = ports;
 function createAppServerProxy(
   readConfig: () => AppServerConfig,
   context: McpProviderContext,
 ): McpServer {
   const config = readConfig();
+  const registration = appServerRegistration(config.id);
   const liveRevision = appServerRevision(config);
   const host = getMcpAppsHost();
   const owner = host.captureOwner();
@@ -211,7 +215,20 @@ function createAppServerProxy(
     };
   };
   const server: AppProxyServer = new AppProxyServer(config.id, async () => {
-    const client = await currentClient();
+    const client = await currentClient().catch((error: unknown) => {
+      const data = initializeFailureData(error);
+      if (!config.plugin && data) {
+        assertCurrent();
+        const category = data.category === 'unauthorized' ? (hasBearerChallenge(error) ? 'oauth' : 'unauthorized')
+          : data.category === 'http_server_error' ? 'server'
+          : data.category === 'network_error' ? 'network' : undefined;
+        ports.reportInitialize?.(owner, registration, config.id, liveRevision, category && {
+          category, ...(data.httpStatus !== undefined ? { httpStatus: data.httpStatus } : {}),
+        });
+      }
+      throw error;
+    });
+    if (!config.plugin) ports.reportInitialize?.(owner, registration, config.id, liveRevision);
     return {
       capabilities: client.getServerCapabilities() ?? {},
       instructions: client.getInstructions(),

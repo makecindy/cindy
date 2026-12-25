@@ -7615,6 +7615,7 @@
           "NOT_OWNER": "このリレーを管理できるのは、デプロイまたは開始したコンピュータだけです。",
           "BUSY": "デプロイ中です。しばらくお待ちください。",
           "INVALID_ADDRESS": "グローバル IP またはドメインを、http:// やポートを付けずに入力してください。",
+          "BOOTSTRAP_SAVE_FAILED": "保存できませんでした。書き込み可能な場所を選んでください。",
           "NO_DEPLOYMENT": "まだサーバーにデプロイしていません。",
           "OWNER_MISMATCH": "リレーから返された証明書は、共有リンクの所有者が発行したものではありません。偽のリレーに接続している可能性があるため、参加を中止しました。",
           "OWNER_UNAVAILABLE": "「{{device}}」から応答がありません。そのコンピュータで Cindy が起動していてオンラインか確認するか、共有リンクを送ってもらってください。",
@@ -7777,6 +7778,7 @@
           "version": "リレーのバージョン",
           "latest": "最新",
           "remove": "このリレーを削除",
+          "exportBootstrap": "Agent-Net 初期化ファイルをエクスポート",
           "protocolsBoth": "Device Link と Agent-Net に対応",
           "protocolsLegacy": "Device Link のみ対応",
           "upgradeForSharing": "更新するとほかのアカウントと共有できます",
@@ -11977,6 +11979,12 @@
       "subtitle": "独自のリモート MCP サーバーを接続します。HTTP / Streamable HTTP サーバーは Claude と Codex の両方で利用できます。SSE は Claude 専用です。",
       "cancel": "キャンセル",
       "save": "保存",
+      "initialize": {
+        "oauth": "Bearer 認証が必要です。OAuth トークンを確認してください。",
+        "unauthorized": "認証に失敗しました。認証情報を確認してください。",
+        "server": "サーバーエラーです。後でもう一度お試しください。",
+        "network": "接続できません。ネットワークと URL を確認してください。"
+      },
       "editAria": "編集",
       "deleteAria": "削除",
       "addCustom": {
@@ -19911,6 +19919,7 @@
       "enablePlugin": "プラグインを有効にする",
       "dismissTitle": "過去の失敗通知を閉じる"
     },
+    "worktreeCheckoutPending": "チェックアウト待ちです。予約済みのブランチ {{branch}} は、タスクの作業領域をチェックアウトすると作成されます。それまではプラグインの呼び出しと外部アクセスが制限されます。この状態でツールが表示されなくても、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
     "worktreeRestoreBanner": {
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
@@ -25309,6 +25318,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "ロールと識別子",
         "customRole": "カスタム",
         "roleName": "カスタムロール名",
         "customRoleRequired": "カスタムロール名を入力してください",
