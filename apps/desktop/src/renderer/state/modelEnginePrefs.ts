@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 
+import { isPluginEngineEffort, type PluginEngineEffort } from '../../shared/pluginEngines';
+
 import { isSelectableVendor, type SelectableVendor } from '@/lib/agentVendors';
 
 import { MODEL_PRESET_SLOT_ID } from './providerModelMemory';
@@ -13,7 +15,19 @@ export interface ModelEngineOverride {
   agent: ModelEngine;
 }
 
-type EnginePrefsMap = Record<string, ModelEngineOverride>;
+interface PluginPreference {
+  pluginKey: string;
+  effort?: PluginEngineEffort;
+}
+
+type EnginePreference = ModelEngineOverride | PluginPreference;
+type EnginePrefsMap = Record<string, EnginePreference>;
+
+function sameChoice(a: EnginePreference | undefined, b: EnginePreference): boolean {
+  return !!a && ('agent' in b
+    ? 'agent' in a && a.agent === b.agent
+    : 'pluginKey' in a && a.pluginKey === b.pluginKey && a.effort === b.effort);
+}
 
 let activeDataOwnerId: string | null = null;
 
@@ -38,6 +52,10 @@ function sanitize(raw: unknown): EnginePrefsMap {
   const out: EnginePrefsMap = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!k || !v || typeof v !== 'object') continue;
+    if ('pluginKey' in v && typeof v.pluginKey === 'string' && v.pluginKey.trim()) {
+      out[k] = { pluginKey: v.pluginKey, ...('effort' in v && isPluginEngineEffort(v.effort) ? { effort: v.effort } : {}) };
+      continue;
+    }
     const agent = (v as { agent?: unknown }).agent;
     if (!isSelectableVendor(agent)) continue;
     out[k] = { agent };
@@ -85,17 +103,17 @@ function freshMap(): EnginePrefsMap {
 function sameMap(a: EnginePrefsMap, b: EnginePrefsMap): boolean {
   const aKeys = Object.keys(a);
   const bKeys = Object.keys(b);
-  return aKeys.length === bKeys.length && bKeys.every((k) => a[k]?.agent === b[k]?.agent);
+  return aKeys.length === bKeys.length && bKeys.every((k) => sameChoice(a[k], b[k]!));
 }
 
 type EnginePrefsOp =
-  | { kind: 'set'; key: string; agent: ModelEngine }
+  | { kind: 'set'; key: string; choice: EnginePreference }
   | { kind: 'clear'; key: string };
 
 function applyOp(map: EnginePrefsMap, op: EnginePrefsOp): EnginePrefsMap {
   if (op.kind === 'set') {
-    if (map[op.key]?.agent === op.agent) return map;
-    return { ...map, [op.key]: { agent: op.agent } };
+    if (sameChoice(map[op.key], op.choice)) return map;
+    return { ...map, [op.key]: op.choice };
   }
   if (!(op.key in map)) return map;
   const next = { ...map };
@@ -205,7 +223,19 @@ export function getModelEngineOverride(
   modelId: string,
 ): ModelEngine | undefined {
   if (!isUsableProviderId(providerId) || !modelId) return undefined;
-  return load()[keyOf(providerId, modelId)]?.agent;
+  const choice = load()[keyOf(providerId, modelId)];
+  return choice && 'agent' in choice ? choice.agent : undefined;
+}
+
+export function getModelPluginPreference(providerId: string, modelId: string): PluginPreference | undefined {
+  if (!isUsableProviderId(providerId) || !modelId) return undefined;
+  const choice = load()[keyOf(providerId, modelId)];
+  return choice && 'pluginKey' in choice ? choice : undefined;
+}
+
+export function setModelPluginPreference(providerId: string, modelId: string, pluginKey: string, effort: PluginEngineEffort | null): void {
+  if (!isUsableProviderId(providerId) || !modelId || !pluginKey.trim()) return;
+  commitOp({ kind: 'set', key: keyOf(providerId, modelId), choice: { pluginKey, ...(effort ? { effort } : {}) } });
 }
 
 export function setModelEngineOverride(
@@ -214,7 +244,7 @@ export function setModelEngineOverride(
   agent: ModelEngine,
 ): void {
   if (!isUsableProviderId(providerId) || !modelId || !isSelectableVendor(agent)) return;
-  commitOp({ kind: 'set', key: keyOf(providerId, modelId), agent });
+  commitOp({ kind: 'set', key: keyOf(providerId, modelId), choice: { agent } });
 }
 
 export function clearModelEngineOverride(providerId: string, modelId: string): void {
@@ -230,7 +260,7 @@ export function editModelEngineOverrides(
     (c.agent !== undefined && !isSelectableVendor(c.agent)))) return false;
   const ops: EnginePrefsOp[] = changes.map((change) => change.agent === undefined
     ? { kind: 'clear', key: keyOf(providerId, change.modelId) }
-    : { kind: 'set', key: keyOf(providerId, change.modelId), agent: change.agent });
+    : { kind: 'set', key: keyOf(providerId, change.modelId), choice: { agent: change.agent } });
   const next = ops.reduce(applyOp, freshMap());
   const key = storageKey();
   try { window.localStorage.setItem(key, JSON.stringify(next)); } catch { return false; }
@@ -242,11 +272,11 @@ export function editModelEngineOverrides(
 }
 
 export function hasModelEngineOverride(providerId: string, modelId: string): boolean {
-  return getModelEngineOverride(providerId, modelId) !== undefined;
+  return isUsableProviderId(providerId) && !!modelId && !!load()[keyOf(providerId, modelId)];
 }
 
 export function listModelEngineOverrides(): Record<string, ModelEngine> {
-  return Object.fromEntries(Object.entries(load()).map(([key, value]) => [key, value.agent]));
+  return Object.fromEntries(Object.entries(load()).flatMap(([key, value]) => 'agent' in value ? [[key, value.agent]] : []));
 }
 
 export function hasAnyModelEngineOverride(): boolean {

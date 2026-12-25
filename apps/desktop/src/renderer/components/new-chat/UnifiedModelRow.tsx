@@ -56,6 +56,7 @@ export function UnifiedModelRow({
   anchor,
   config,
   pluginMark,
+  pluginTitle,
   selected,
   active,
   isFavoriteRow,
@@ -98,6 +99,7 @@ export function UnifiedModelRow({
   anchor: UnifiedAnchor;
   config: UnifiedRowConfig | null;
   pluginMark?: ReactNode;
+  pluginTitle?: string;
   selected: boolean;
   active: boolean;
   isFavoriteRow: boolean;
@@ -149,13 +151,13 @@ export function UnifiedModelRow({
         ? supplierLabel + sourceLabel.slice(connectionLabel.length) : sourceLabel
     : sourceLabel;
   const priceSymbol = priceDisplay?.symbol ?? '$';
-  const engineOption = config ? agentOptionOf(config.engine) : null;
+  const engineOption = config && !pluginMark ? agentOptionOf(config.engine) : null;
   const openConfig = (element: HTMLElement, toggle = false) => {
     if (!paymentRequired && customizable) onReveal(anchor, element, toggle);
   };
-  const tripleTitle = config && engineOption ? `${engineOption.label}${
+  const tripleTitle = pluginTitle ?? (config && engineOption ? `${engineOption.label}${
     configurationEnabled === true && config.effort ? ` · ${effortLabelOf(config.agent, config.effort)}` : ''
-  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}` : undefined;
+  }${configurationEnabled === true && config.fast ? ` · ${t(config.fast === 'ultrafast' ? 'newChat.modelSelector.speed.ultrafast' : 'newChat.modelSelector.speed.fast')}` : ''}` : undefined);
   const effortScrubCapable =
     !measurementOnly &&
     customizable &&
