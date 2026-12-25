@@ -8,6 +8,7 @@ import {
 } from '@cindy/device-link';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type {
+  HostCrossRegionCapturePeerOptions,
   HostCrossRegionLiveCore,
   HostCrossRegionLivePeerRequest,
   HostCrossRegionPeerHandle,
@@ -30,11 +31,15 @@ export interface HostCrossRegionInvokeOptions {
   cancelBeforeWrite?: AbortSignal;
   cancelWait?: AbortSignal;
   liveProviderMetadata?: true;
+  expectedHostDeviceId?: string;
+  requireCredential?: boolean;
 }
 
 export interface HostCrossRegionRenewOptions {
   preSend?: () => void;
   signal?: AbortSignal;
+  expectedHostDeviceId?: string;
+  requireCredential?: boolean;
 }
 
 export interface HostCrossRegionAvailabilityOptions {
@@ -55,7 +60,7 @@ export type HostCrossRegionContinuityWrapper = (
 export interface HostCrossRegionInvokeSession {
   hasShare(shareId: string): boolean;
   hasReadyLink(peerKey: string): boolean;
-  capturePeerHandle(peerKey: string): HostCrossRegionPeerHandle;
+  capturePeerHandle(peerKey: string, options?: HostCrossRegionCapturePeerOptions): HostCrossRegionPeerHandle;
   captureAvailabilityContext(shareId: string): {
     signal: AbortSignal;
     assertSession(): void;
@@ -99,7 +104,13 @@ export function createHostCrossRegionInvokePorts(
 
   async function renewCrossRegionProviderShareLink(peerKey: string, options?: HostCrossRegionRenewOptions): Promise<void> {
     const signal = options?.signal;
-    const handle = session.capturePeerHandle(peerKey);
+    const captureOpts = options?.expectedHostDeviceId !== undefined || options?.requireCredential
+      ? {
+          ...(options.expectedHostDeviceId !== undefined ? { expectedHostDeviceId: options.expectedHostDeviceId } : {}),
+          ...(options.requireCredential ? { requireCredential: true } : {}),
+        }
+      : undefined;
+    const handle = captureOpts ? session.capturePeerHandle(peerKey, captureOpts) : session.capturePeerHandle(peerKey);
     const check = options?.preSend || signal
       ? () => {
           signal?.throwIfAborted();
@@ -200,7 +211,13 @@ export function createHostCrossRegionInvokePorts(
     timeoutMs?: number,
     options?: HostCrossRegionInvokeOptions,
   ): Promise<InvokeResultPayload> {
-    const handle = session.capturePeerHandle(peerKey);
+    const captureOpts = options?.expectedHostDeviceId !== undefined || options?.requireCredential
+      ? {
+          ...(options.expectedHostDeviceId !== undefined ? { expectedHostDeviceId: options.expectedHostDeviceId } : {}),
+          ...(options.requireCredential ? { requireCredential: true } : {}),
+        }
+      : undefined;
+    const handle = captureOpts ? session.capturePeerHandle(peerKey, captureOpts) : session.capturePeerHandle(peerKey);
     const preSend = () => {
       handle.assertActive();
       options?.preSend?.();

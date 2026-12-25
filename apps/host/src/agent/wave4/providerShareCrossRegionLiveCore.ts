@@ -130,6 +130,7 @@ export interface HostCrossRegionPeerHandle {
   readonly shareId: string;
   readonly hostDeviceId: string;
   readonly permissionEpoch: number;
+  readonly credentialGeneration: number;
   readonly client: HostCrossRegionLinkClient;
   readonly deviceName: string;
   readonly appVersion: string;
@@ -138,9 +139,25 @@ export interface HostCrossRegionPeerHandle {
   noteOnline(online: boolean): void;
 }
 
+export interface HostCrossRegionCapturePeerOptions {
+  readonly expectedHostDeviceId?: string;
+  readonly requireCredential?: boolean;
+}
+
+export interface HostCrossRegionPeerInspection {
+  readonly peerKey: string;
+  readonly shareId: string;
+  readonly hostDeviceId: string;
+  readonly permissionEpoch: number;
+  readonly credentialGeneration: number;
+  readonly credentialUsable: boolean;
+  readonly client: HostCrossRegionLinkClient;
+}
+
 interface RegionState extends CrossRegionListState {
   apiBase: string;
   credential: string | null;
+  activeSocketCredential: string | null;
   expiresAt: number;
   credentialGeneration: number;
   credentialRevocations: number;
@@ -261,11 +278,20 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
   const shareHostOnline = new WeakMap<ProviderShareReceived, { sequence: number; online: boolean }>();
   const rateLimitCooldowns = new Map<string, RateLimitCooldown>();
   const stateChangeListeners = new Set<() => void>();
+  const peerClosedListeners = new Set<(wirePeer: string | null) => void>();
 
   function notifyStateChanged(): void {
     for (const listener of [...stateChangeListeners]) {
       try { listener(); } catch (error) {
         ports.log?.warn('cross-region state listener failed', { code: safeErrorCode(error) });
+      }
+    }
+  }
+
+  function notifyPeerClosed(wirePeer: string | null): void {
+    for (const listener of [...peerClosedListeners]) {
+      try { listener(wirePeer); } catch (error) {
+        ports.log?.warn('cross-region peer-closed listener failed', { code: safeErrorCode(error) });
       }
     }
   }
@@ -377,9 +403,11 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     for (const cleanup of state.clientCleanups.splice(0)) { try { cleanup(); } catch {} }
     const client = state.client;
     state.client = null;
+    state.activeSocketCredential = null;
     if (client) {
       try { client.stop(); } catch {}
       notifyStateChanged();
+      notifyPeerClosed(null);
     }
   }
 
@@ -394,6 +422,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
       clearRegionTimer(state);
       stopRegionClient(state);
       state.credential = null;
+      state.activeSocketCredential = null;
       state.expiresAt = 0;
       state.credentialGeneration += 1;
       state.credentialRevocations = 0;
@@ -402,6 +431,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     }
     rt.abort.abort();
     notifyStateChanged();
+    notifyPeerClosed(null);
   }
 
   function current(rt: Runtime | null): rt is Runtime {
@@ -482,9 +512,11 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     if (!socketCredential || !current(rt) || rt.regions.get(state.region) !== state || state.client !== client || isClientStopped(client)) return;
     if (state.credential !== socketCredential) return;
     state.credential = null;
+    state.activeSocketCredential = null;
     state.expiresAt = 0;
     state.credentialGeneration += 1;
     notifyStateChanged();
+    notifyPeerClosed(null);
     const sessionInFlight = state.refreshing !== null && !state.readingDirectory && state.refreshingRevision === state.requestRevision;
     if (sessionInFlight) {
       ports.log?.warn('cross-region guest credential revoked', { region: state.region, reason, joinedInFlight: true });
@@ -514,6 +546,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
   function createRegionClient(rt: Runtime, state: RegionState): HostCrossRegionLinkClient {
     const wsUrl = validateWsBase(state.apiBase);
     let client!: HostCrossRegionLinkClient;
+    let activeSocket: WsLike | null = null;
     const baseCreateWebSocket = ports.createWebSocket;
     const createWebSocket: DeviceLinkClientOptions['createWebSocket'] | undefined = baseCreateWebSocket
       ? async (url, headers) => {
@@ -533,6 +566,10 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
           ws.on('open', () => {
             opened = true;
             openedAtMono = clock.mono();
+            if (state.client === client && !isClientStopped(client)) {
+              activeSocket = ws;
+              state.activeSocketCredential = socketCredential;
+            }
           });
           ws.on('error', err => {
             if (handled || opened || !isUpgrade401Error(err)) return;
@@ -540,6 +577,10 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
             handleCredentialRejected(rt, state, client, socketCredential, openedAtMono, 'upgrade_401');
           });
           ws.on('close', code => {
+            if (activeSocket === ws) {
+              activeSocket = null;
+              if (state.client === client) state.activeSocketCredential = null;
+            }
             if (handled || code !== 4401) return;
             handled = true;
             handleCredentialRejected(rt, state, client, socketCredential, openedAtMono, 'ws_4401');
@@ -579,13 +620,22 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
       if (!current(rt)) return;
       try { rt.events.peerRestart?.(event); } catch (error) { ports.log?.warn('cross-region peer restart handler failed', { code: safeErrorCode(error) }); }
     }, activeClient);
-    const offStream = client.onPeerStreamAccepted(peer => peerRestart.onPeerStreamAccepted(peer));
-    const offStatus = client.onStatusChange?.(() => {
-      if (state.client === client) notifyStateChanged();
+    const offStream = client.onPeerStreamAccepted(peer => {
+      peerRestart.onPeerStreamAccepted(peer);
+      if (activeClient()) notifyStateChanged();
+    });
+    const offStatus = client.onStatusChange?.(status => {
+      if (state.client === client) {
+        notifyStateChanged();
+        if (status !== 'online') notifyPeerClosed(null);
+      }
     });
     const offFrame = client.onFrame(frame => {
       if (!activeClient()) return;
-      if (frame.kind === 'link-close') notifyStateChanged();
+      if (frame.kind === 'link-close') {
+        notifyStateChanged();
+        notifyPeerClosed(typeof frame.src === 'string' && frame.src ? frame.src : null);
+      }
       if (peerRestart.onFrame(frame)) return;
       if (frame.kind !== 'push') return;
       if (frame.src) noteHostOnline(rt, state, client, frame.src, true);
@@ -640,7 +690,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
 
   function initialRegionState(region: Region): RegionState {
     return {
-      region, apiBase: '', credential: null, expiresAt: 0, credentialGeneration: 0, credentialRevocations: 0,
+      region, apiBase: '', credential: null, activeSocketCredential: null, expiresAt: 0, credentialGeneration: 0, credentialRevocations: 0,
       credentialRenewNotBeforeMono: 0, directoryReadSupported: false, sessionRenewAt: { wall: 0, mono: 0 },
       readingDirectory: false, shares: [], client: null, clientCleanups: [], refreshing: null, queuedRenewal: null,
       refreshingRevision: 0, timer: null, failures: 0, rateLimitFailures: 0, lastFailureWasNetwork: false, loaded: false,
@@ -742,7 +792,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
         if (!directoryCredential) {
           target.credential = credential;
           target.expiresAt = expiresAt;
-          target.credentialGeneration += 1;
+          if (previousCredential !== credential) target.credentialGeneration += 1;
           target.credentialRenewNotBeforeMono = 0;
           target.directoryReadSupported = value.directoryReadSupported === true;
           target.sessionRenewAt = { wall: requestedWall + sessionRefreshMs, mono: requestedMono + sessionRefreshMs };
@@ -766,8 +816,13 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
         if (shares.length > 0 && credential) {
           if (!target.client) {
             createRegionClient(rt, target);
-          } else if (!directoryCredential && previousCredential !== credential && !isClientStopped(target.client) && target.client.getStatus() !== 'online') {
-            target.client.connectNow?.('credential-renewed', { keepInFlightAttempt: true });
+          } else if (!directoryCredential && previousCredential !== credential && !isClientStopped(target.client)) {
+            if (ports.createWebSocket && target.activeSocketCredential !== null && target.activeSocketCredential !== credential) {
+              stopRegionClient(target);
+              createRegionClient(rt, target);
+            } else if (target.client.getStatus() !== 'online') {
+              target.client.connectNow?.('credential-renewed', { keepInFlightAttempt: true });
+            }
           }
         }
         scheduleRefresh(rt, target);
@@ -793,8 +848,11 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
         } else {
           if (sessionPhase === 'received' && target.credential !== null) {
             target.credential = null;
+            target.activeSocketCredential = null;
             target.expiresAt = 0;
             target.credentialGeneration += 1;
+            notifyStateChanged();
+            notifyPeerClosed(null);
           }
           if (wasConfirmed) emitChanged(rt);
         }
@@ -964,7 +1022,32 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     }
   }
 
-  function capturePeerHandle(peerKey: string): HostCrossRegionPeerHandle {
+  function isCredentialUsable(state: RegionState): boolean {
+    return state.credential !== null
+      && state.expiresAt > clock.wall()
+      && (!ports.createWebSocket || state.activeSocketCredential === state.credential);
+  }
+
+  function inspectExecutorPeer(peerKey: string): HostCrossRegionPeerInspection | null {
+    const rt = liveRuntime();
+    const peer = parseProviderSharePeer(peerKey);
+    const state = rt && peer?.role === 'host' ? stateForShare(rt, peer.shareId) : null;
+    const client = state?.client ?? null;
+    if (!rt || !peer || peer.role !== 'host' || !state || !client || isClientStopped(client)) return null;
+    const share = shareStateForPeer(rt, peer);
+    if (!share || share.status !== 'active') return null;
+    return {
+      peerKey,
+      shareId: peer.shareId,
+      hostDeviceId: share.hostDeviceId,
+      permissionEpoch: shareEpoch(share),
+      credentialGeneration: state.credentialGeneration,
+      credentialUsable: isCredentialUsable(state),
+      client,
+    };
+  }
+
+  function capturePeerHandle(peerKey: string, options?: HostCrossRegionCapturePeerOptions): HostCrossRegionPeerHandle {
     const rt = liveRuntime();
     const peer = parseProviderSharePeer(peerKey);
     const state = rt && peer?.role === 'host' ? stateForShare(rt, peer.shareId) : null;
@@ -973,16 +1056,22 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
       throw new DeviceLinkError('NOT_CONNECTED', 'cross-region provider share is not connected');
     }
     const share = shareStateForPeer(rt, peer);
-    if (!share || share.status !== 'active' || share.hostDeviceId !== peer.deviceId) {
+    const expectedHost = options?.expectedHostDeviceId ?? peer.deviceId;
+    if (!share || share.status !== 'active' || share.hostDeviceId !== expectedHost) {
       throw new DeviceLinkError('ACCESS_REVOKED', 'cross-region provider share is not available');
     }
     const epoch = shareEpoch(share);
+    const credentialGeneration = state.credentialGeneration;
+    const requireCredential = options?.requireCredential === true;
     const assertActive = (): void => {
       if (!current(rt) || stateForShare(rt, peer.shareId) !== state || state.client !== client || isClientStopped(client)) {
         throw new DeviceLinkError('ACCESS_REVOKED', 'cross-region provider share is not available');
       }
+      if (requireCredential && (state.credentialGeneration !== credentialGeneration || !isCredentialUsable(state))) {
+        throw new DeviceLinkError('ACCESS_REVOKED', 'cross-region guest credential changed');
+      }
       const latest = shareStateForPeer(rt, peer);
-      if (!latest || latest.status !== 'active' || latest.hostDeviceId !== peer.deviceId || shareEpoch(latest) !== epoch) {
+      if (!latest || latest.status !== 'active' || latest.hostDeviceId !== expectedHost || shareEpoch(latest) !== epoch) {
         throw new DeviceLinkError('ACCESS_REVOKED', 'cross-region provider share is not available');
       }
       try { ports.assertWritable(); } catch { throw new DeviceLinkError('ACCESS_REVOKED', 'cross-region provider share is not available'); }
@@ -990,7 +1079,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     assertActive();
     const device = ports.device();
     return {
-      peerKey, shareId: peer.shareId, hostDeviceId: peer.deviceId, permissionEpoch: epoch, client,
+      peerKey, shareId: peer.shareId, hostDeviceId: share.hostDeviceId, permissionEpoch: epoch, credentialGeneration, client,
       deviceName: normalizeAgentNetReportedName(device?.name, PROVIDER_SHARE_NEUTRAL_DEVICE_NAME),
       appVersion: ports.appVersion(), onlineWaitMs, assertActive,
       noteOnline: online => noteHostOnline(rt, state, client, peerKey, online, epoch),
@@ -1031,6 +1120,11 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
       stateChangeListeners.add(listener);
       return () => { stateChangeListeners.delete(listener); };
     },
+    onPeerClosed(listener: (wirePeer: string | null) => void): () => void {
+      peerClosedListeners.add(listener);
+      return () => { peerClosedListeners.delete(listener); };
+    },
+    inspectExecutorPeer,
     hasShare: (shareId: string) => stateForShare(liveRuntime(), shareId) !== null,
     hasReadyLink(peerKey: string): boolean {
       const rt = liveRuntime();

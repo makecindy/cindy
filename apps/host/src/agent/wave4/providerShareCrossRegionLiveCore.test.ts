@@ -1133,6 +1133,12 @@ test('live core drops superseded old credential after rejected /session response
   await h.core.refresh('cn');
   assert.ok(h.core.captureAvailabilityContext('s1'), 'transient error without response keeps existing credential');
 
+  const hostPeer = providerShareHostPeer('s1', 'host-s1');
+  const closedPeers: Array<string | null> = [];
+  const offClosed = h.core.onPeerClosed(peer => closedPeers.push(peer));
+  t.after(offClosed);
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, true);
+
   h.queue.push(async () => ({
     shares: [makeShare('s1'), foreignShare],
     credential: BAD_CRED,
@@ -1141,6 +1147,8 @@ test('live core drops superseded old credential after rejected /session response
   }));
   await h.core.refresh('cn');
   assert.equal(h.core.captureAvailabilityContext('s1'), null, 'superseded old credential must not remain usable');
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, false, 'executor peer inspection must drop superseded credential immediately');
+  assert.equal(closedPeers.includes(null), true, 'rejected /session must notify peer-closed listeners to fence in-flight executor calls');
   assert.deepEqual(h.core.guestCrossRegion.received().map(s => s.shareId), ['s1']);
   assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
   assert.equal(h.clients[0]!.stopped, 0);
