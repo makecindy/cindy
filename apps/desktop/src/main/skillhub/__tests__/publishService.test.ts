@@ -594,6 +594,111 @@ describe('SkillPublishService', () => {
     });
   });
 
+  it.each([
+    ['all', 'HTTP_404', 'SERVICE_UNAVAILABLE'],
+    ['departments', 'NOT_FOUND', 'SERVICE_UNAVAILABLE'],
+    ['departments', 'SKILL_NOT_FOUND', 'REQUEST_REJECTED'],
+    ['emails', undefined, undefined],
+    ['emails', 'HTTP_404', 'AUDIENCE_UNSUPPORTED'],
+    ['emails', 'NOT_FOUND', 'AUDIENCE_UNSUPPORTED'],
+    ['emails', 'SKILL_NOT_FOUND', 'REQUEST_REJECTED'],
+    ['emails', 'SKILL_DELETED', 'SKILL_DELETED'],
+  ] as const)('sends one team publication for %s and handles %s', async (kind, failure, expectedCode) => {
+    const { ServerApiError } = await import('../../serverApiClient');
+    serverPolicy.ownerType = 'organization';
+    serverPolicy.allowedVisibilities = ['PUBLIC', 'DEPARTMENT_SCOPED'];
+    const audience = kind === 'all' ? { type: 'all' as const }
+      : kind === 'departments' ? { type: 'matchAny' as const, departmentIds: ['dept'] }
+      : { type: 'matchAny' as const, emails: ['future@example.com'] };
+    const endpoint = kind === 'emails' ? '/api/skills-hub/v3/skills/publish/commit' : '/api/skills-hub/v2/skills/publish/commit';
+    writeApiKeyFile();
+    fs.mkdirSync(path.join(TEST_ROOT, 'skill'), { recursive: true });
+    fs.writeFileSync(
+      path.join(TEST_ROOT, 'skill', 'SKILL.md'),
+      [
+        '---',
+        'name: lark-task',
+        'description: Frontmatter description',
+        '---',
+        '',
+        '# Lark task',
+        '',
+      ].join('\n'),
+    );
+
+    const { serverApiFetch } = await import('../../serverApiClient.desktop');
+    const { computeFolderHash } = await import('../folderHash');
+    const { writeSnapshot } = await import('../snapshot');
+    const { pack } = await import('../zipPacker');
+    const { registryService } = await import('../registry');
+    const { getCurrentUserId } = await import('../../authManager');
+    const { net } = await import('electron');
+    const { SkillPublishService } = await import('../publishService.desktop');
+
+    vi.mocked(computeFolderHash).mockResolvedValue('folder-hash');
+    vi.mocked(writeSnapshot).mockResolvedValue(undefined);
+    vi.mocked(pack).mockResolvedValue({
+      buffer: Buffer.from('zip'),
+      size: 3,
+      sha256: 'zip-sha',
+      manifest: { files: [] },
+    });
+    vi.mocked(getCurrentUserId).mockReturnValue('user-1');
+    vi.mocked(registryService.getInstall).mockResolvedValue(null);
+    vi.mocked(net.fetch).mockResolvedValue({ ok: true, status: 200 } as Response);
+    vi.mocked(serverApiFetch).mockImplementation(
+      async (apiPath: string, opts?: { body?: unknown }) => {
+        if (apiPath === '/api/skills-hub/skills/publish/init') {
+          return {
+            nextVersion: '1.0.0',
+            ossKey: 'skills/lark-task/v1.0.0.zip',
+            uploadUrl: 'https://oss.example.com/skills/lark-task.zip',
+          };
+        }
+        if (apiPath === endpoint) {
+          if (failure) throw new ServerApiError(failure, 404, failure === 'NOT_FOUND' ? '资源不存在' : 'Skill not found');
+          return {
+            slug: 'lark-task',
+            version: (opts?.body as { version: string }).version,
+            status: 'scanning',
+          };
+        }
+        throw new Error(`unexpected api path ${apiPath}`);
+      },
+    );
+
+    const service = createTestPublishService(SkillPublishService);
+    const result = await service.publish(
+      {
+        absolutePath: path.join(TEST_ROOT, 'skill'),
+        name: 'lark-task',
+        isFirstPublish: true,
+        version: '1.0.0',
+        displayName: 'Lark Task',
+        summary: 'Publish summary',
+        visibility: 'DEPARTMENT_SCOPED',
+        audience,
+        tags: ['productivity'],
+      },
+      () => {},
+    );
+
+    expect(result.success).toBe(!failure);
+    if (failure) expect(result).toMatchObject({ errorCode: expectedCode });
+    if (failure === 'SKILL_NOT_FOUND') expect(result.error).toBe('Skill not found');
+    expect(vi.mocked(serverApiFetch).mock.calls.filter(([url]) => url.endsWith('/publish/commit'))).toHaveLength(1);
+    expect(serverApiFetch).toHaveBeenCalledWith(endpoint, {
+      method: 'POST',
+      baseUrl: expect.any(Function),
+      logLabel: '/api/skills-hub',
+      body: expect.objectContaining({
+        visibility: 'shared',
+        ...(kind === 'emails' ? { visibilityAudience: audience }
+          : { audienceMode: kind, visibilityDepartmentIds: kind === 'departments' ? ['dept'] : [] }),
+      }),
+    });
+  });
+
   it('calls writeSnapshot and syncPublishedRegistry immediately after commit succeeds', async () => {
     writeApiKeyFile();
     const skillPath = path.join(TEST_ROOT, 'skill');

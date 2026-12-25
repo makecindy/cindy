@@ -12120,6 +12120,7 @@
           "loading": "Cargando…",
           "loadFailed": "No se pudo cargar",
           "noMembers": "No hay miembros que coincidan",
+          "emailTooLong": "La dirección de correo no puede superar los {{max}} caracteres.",
           "addEmail": "Añadir por correo {{email}}",
           "importEmails": "Importar correos",
           "importHint": "Quienes se unan a la organización más tarde con estas direcciones también verán el complemento.",
@@ -24824,7 +24825,7 @@
       "catalogFilter": {
         "public": "Público",
         "organization": "Organización",
-        "mine": "Administrados"
+        "mine": "Publicados por mí"
       },
       "catalogMore": "Más",
       "loadMore": "Cargar más",
@@ -25035,7 +25036,7 @@
       "sortLatest": "Última actualización",
       "sortCreated": "Última versión",
       "chipAll": "Todo",
-      "chipMine": "Administrados",
+      "chipMine": "Publicados por mí",
       "ownerGroupPersonal": "Personal",
       "noManagePermission": "Eres miembro de este equipo con acceso de solo lectura, por lo que no puedes modificar esta habilidad. Contacta a un administrador del equipo para hacer cambios.",
       "categoryAll": "Todo",
@@ -25106,7 +25107,8 @@
       "invalidVisibility": "Esta organización no admite esa visibilidad. Elige Público",
       "unsupportedCapability": "Esta acción no está disponible mientras estás conectado a este equipo.",
       "resultUnknown": "El resultado no está confirmado. Actualiza para comprobarlo antes de reintentar.",
-      "default": "La operación falló. Inténtalo más tarde"
+      "default": "La operación falló. Inténtalo más tarde",
+      "audienceUnsupported": "Aún no se pueden elegir miembros ni correos. Elige solo departamentos."
     },
     "installPicker": {
       "title": "Elige la ubicación de instalación",
@@ -25336,6 +25338,10 @@
       "REQUEST_REJECTED": {
         "title": "Solicitud de publicación rechazada",
         "message": "Revisa los datos de publicación y vuelve a publicar. Si sigue fallando, contacta a soporte."
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "Miembros y correos aún no disponibles",
+        "message": "El servicio de Skills aún no puede limitar la visibilidad a miembros o correos. Elige solo departamentos o publica más tarde."
       }
     },
     "scanResult": {
@@ -25430,6 +25436,8 @@
       "tierTeamDesc": "Visible para los equipos seleccionados",
       "tierPrivate": "Solo yo",
       "tierPrivateDesc": "Visible solo para ti",
+      "conflict": "Otra persona ha cambiado la visibilidad. Al volver a cargarla se reemplazarán tus cambios sin guardar.",
+      "reload": "Recargar visibilidad",
       "save": "Guardar",
       "saving": "Guardando…",
       "saved": "Configuración de visibilidad guardada",
@@ -25471,6 +25479,13 @@
       "cleanupIncomplete": "La limpieza de desinstalación de “{{name}}” no ha terminado. Reintenta ahora o vuelve a abrir Habilidades más tarde para continuar. La reinstalación está pausada hasta que termine la limpieza.",
       "retryCleanup": "Reintentar limpieza",
       "cleanupComplete": "Limpieza completada"
+    },
+    "publishConfirm": {
+      "title": "Publicar {{name}}",
+      "description": "Elige quién puede ver esta Skill. La subida empieza cuando confirmes.",
+      "org": "Organización",
+      "confirm": "Publicar",
+      "cancel": "Cancelar"
     }
   },
   "makerExperimental": {

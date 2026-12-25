@@ -245,6 +245,7 @@ import { MANAGED_LLAMACPP_PROVIDER_ID, llamaCppModelPreset, llamaCppMaxContextSi
 import { getManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
 import { ensureManagedLlamaCppProvider } from '../local-model-runtime/managedLlamaCppProvider.js';
 import { phoneDiagnosticRequests, type PhoneDiagnosticSnapshot } from '../phone-diagnostics/service.js';
+import { cancelSkillPublishTasks } from '../skillhub/publishConfirm.js';
 import { getPluginPublisherConfirmBridge } from '../plugin-publisher/host.js';
 import {
   CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, CREATE_SESSION_AND_ENQUEUE_CHANNEL, PLUGIN_PUBLISH_CONFIRM_CAPABILITY,
@@ -4666,6 +4667,7 @@ async function withPreSendAutoResumeRebuild<T>(
 
 function resetAutomaticRecoveryForExplicitStop(sessionId: string): void {
   cancelCoveredStartupContinuation(sessionId);
+  cancelSkillPublishTasks(sessionId);
   getPluginPublisherConfirmBridge().cancelSession(sessionId);
   mcpSetupBridge.cleanupForSession(sessionId);
   silentStopAutoResumeGuard.noteSessionReset(sessionId);
@@ -6226,6 +6228,7 @@ function inputHandoffNoteDelivered(sessionId: string): void {
 }
 
 function cleanupPendingInteractionsForSession(sessionId: string, reason: string): void {
+  cancelSkillPublishTasks(sessionId);
   getPluginPublisherConfirmBridge().cancelSession(sessionId);
   mcpSetupBridge.cleanupForSession(sessionId);
   cleanupPendingAgentInteractionsForSession(sessionId, reason);

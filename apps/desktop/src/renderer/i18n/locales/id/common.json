@@ -11995,6 +11995,7 @@
           "loading": "Memuat…",
           "loadFailed": "Gagal memuat",
           "noMembers": "Tidak ada anggota yang cocok",
+          "emailTooLong": "Alamat email tidak boleh melebihi {{max}} karakter.",
           "addEmail": "Tambahkan melalui email {{email}}",
           "importEmails": "Impor email",
           "importHint": "Anggota yang bergabung nanti dengan alamat ini juga akan melihat plugin.",
@@ -24507,7 +24508,7 @@
       "catalogFilter": {
         "public": "Publik",
         "organization": "Organisasi",
-        "mine": "Yang kamu kelola"
+        "mine": "Yang kamu terbitkan"
       },
       "catalogMore": "Lainnya",
       "loadMore": "Muat lebih banyak",
@@ -24714,7 +24715,7 @@
       "sortLatest": "Pembaruan terakhir",
       "sortCreated": "Rilis terbaru",
       "chipAll": "Semua",
-      "chipMine": "Yang kamu kelola",
+      "chipMine": "Yang kamu terbitkan",
       "ownerGroupPersonal": "Pribadi",
       "noManagePermission": "Kamu anggota hanya-baca di tim ini, jadi tidak bisa mengubah Skill ini. Hubungi admin tim jika perlu perubahan.",
       "categoryAll": "Semua",
@@ -24779,7 +24780,8 @@
       "invalidVisibility": "Organisasi ini belum mendukung cakupan visibilitas tersebut. Pilih publikasi publik",
       "unsupportedCapability": "Tindakan ini tidak tersedia saat terhubung ke komputer ini.",
       "resultUnknown": "Hasilnya belum terkonfirmasi. Muat ulang untuk memeriksa sebelum mencoba lagi.",
-      "default": "Tindakan tidak dapat diselesaikan. Coba lagi nanti."
+      "default": "Tindakan tidak dapat diselesaikan. Coba lagi nanti.",
+      "audienceUnsupported": "Anggota dan email belum bisa dipilih. Pilih departemen saja."
     },
     "installPicker": {
       "title": "Pilih lokasi pemasangan",
@@ -25009,6 +25011,10 @@
       "REQUEST_REJECTED": {
         "title": "Permintaan publikasi ditolak",
         "message": "Periksa info publikasi lalu publikasikan lagi; jika terus gagal, hubungi dukungan."
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "Anggota dan email belum tersedia",
+        "message": "Layanan Skill belum bisa membatasi visibilitas ke anggota atau email. Pilih departemen saja, atau terbitkan nanti."
       }
     },
     "scanResult": {
@@ -25101,6 +25107,8 @@
       "tierTeamDesc": "Terlihat oleh tim tertentu",
       "tierPrivate": "Hanya untukmu",
       "tierPrivateDesc": "Hanya terlihat olehmu",
+      "conflict": "Orang lain telah mengubah visibilitas. Memuat ulang akan mengganti perubahan yang belum Anda simpan.",
+      "reload": "Muat ulang visibilitas",
       "save": "Simpan",
       "saving": "Menyimpan…",
       "saved": "Pengaturan visibilitas disimpan",
@@ -25142,6 +25150,13 @@
       "cleanupIncomplete": "Pembersihan pencopotan “{{name}}” belum selesai. Coba lagi, atau buka lagi Pusat Skill nanti untuk melanjutkan. Pemasangan ulang tertahan sampai pembersihan selesai.",
       "retryCleanup": "Coba bersihkan lagi",
       "cleanupComplete": "Pembersihan selesai"
+    },
+    "publishConfirm": {
+      "title": "Terbitkan {{name}}",
+      "description": "Pilih siapa yang dapat melihat Skill ini. Pengunggahan dimulai setelah Anda mengonfirmasi.",
+      "org": "Organisasi",
+      "confirm": "Terbitkan",
+      "cancel": "Batal"
     }
   },
   "makerExperimental": {

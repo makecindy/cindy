@@ -20,7 +20,7 @@ import { computeFolderHash, hashFolderManifest } from '../../../desktop/src/main
 import { registryService } from '../../../desktop/src/main/skillhub/registry/index.js';
 import type { StoredInstall } from '../../../desktop/src/main/skillhub/registry/types.js';
 import {
-  SkillPublishServiceCore, type PublishParams, type PublishProgressEvent,
+  isSkillPublishCommitPath, SkillPublishServiceCore, type PublishParams, type PublishProgressEvent,
   type PublishReceipt, type SkillPublishPorts,
 } from '../../../desktop/src/main/skillhub/publishService.js';
 import type { createOutboundTransport } from '../../../desktop/src/main/maker-host/outbound-fetch.js';
@@ -554,7 +554,7 @@ export function createSkillhubPublication(
           return ownerFetch(ownerCtx)(route, {
             ...options,
             beforeHop: check,
-            beforeDispatch: route === '/api/skills-hub/skills/publish/commit' && options?.method === 'POST' ? markDispatched : check,
+            beforeDispatch: options?.method === 'POST' && isSkillPublishCommitPath(route) ? markDispatched : check,
           });
         },
         checkWrite: check,

@@ -8,6 +8,15 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 企业技能的可见范围
+
+- 组织内首次共享技能、编辑可见范围和对话发布共用范围选择器。仅在对话首次发布给团队时由可信桌面窗口确认范围，取消、账号切换、超时或无法送达时终止发布。个人发布和更新版本沿用原流程。
+- Desktop 和本机 Host 新增 `skillhub:publish:v2`、`skillhub:get-published-visibility:v2` 和 `skillhub:set-published-visibility:v2`。原通道保留签名。需要新范围的请求遇到不支持的 Host 时失败，不重放到旧写入通道。可见范围编辑使用读取时的 `updatedAt` 防止覆盖其他人的修改。
+- 旧版 publish_skill 的 visible_slugs 仅用于首次团队共享，不能与 audience_hint 混用。全部值都能按当前企业的部门 ID 精确匹配时才预选。遇到无法确认的历史团队别名时，确认卡提示重新选择，禁止按名称猜测、只提交匹配部分或自动切为全员。新调用使用 audience_hint，最终只提交用户确认的范围。
+- SkillHub HTTP 接口与本机通道分别版本化。全员及仅部门范围按 `/v2` 的 `audienceMode` 和 `visibilityDepartmentIds` 提交。含成员、邮箱或替换已有成员及邮箱规则时按 `/v3` 提交 `visibilityAudience`。旧服务返回 404 时提示升级或稍后再试，不自动扩大范围。旧部门规则继续回显。
+- 桌面端「我发布的」只过滤 `isCreator: false` 的技能。旧服务端未返回 `isCreator` 时保留原结果，不能用管理权限或展示姓名推断作者。过滤后不足一页时按游标继续读取，遇到空游标或重复游标即停止。该筛选仅作用于列表，管理操作仍由服务端鉴权。
+- 企业技能使用 `publisherName` 和 `authorName` 展示版本发布人和企业名。旧服务端未提供发布人，或两者相同，只显示一次企业名。变更可见范围不会转移作者身份。
+
 ## 远程桌面文件传输
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。

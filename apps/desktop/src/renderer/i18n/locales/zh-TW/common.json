@@ -11948,6 +11948,7 @@
           "loading": "正在載入…",
           "loadFailed": "載入失敗",
           "noMembers": "沒有符合的成員",
+          "emailTooLong": "電子郵件地址不得超過 {{max}} 個字元。",
           "addEmail": "依電子郵件新增 {{email}}",
           "importEmails": "批次匯入電子郵件",
           "importHint": "日後使用這些電子郵件地址加入組織的成員也能看到插件。",
@@ -24406,7 +24407,7 @@
       "catalogFilter": {
         "public": "公開",
         "organization": "組織",
-        "mine": "我的管理"
+        "mine": "我發布的"
       },
       "catalogMore": "更多",
       "loadMore": "載入更多",
@@ -24613,7 +24614,7 @@
       "sortLatest": "最近更新",
       "sortCreated": "最新發布",
       "chipAll": "全部",
-      "chipMine": "我的管理",
+      "chipMine": "我發布的",
       "ownerGroupPersonal": "個人",
       "noManagePermission": "你在該團隊是唯讀成員，無法修改此 Skill。如需變更請聯絡團隊管理員。",
       "categoryAll": "全部",
@@ -24678,7 +24679,8 @@
       "invalidVisibility": "目前組織暫不支援此可見範圍，請選擇公開發布",
       "unsupportedCapability": "連接到這台電腦時暫不支援此操作。",
       "resultUnknown": "操作結果尚未確認，請先重新整理確認後再試一次。",
-      "default": "操作失敗，請稍後重試"
+      "default": "操作失敗，請稍後重試",
+      "audienceUnsupported": "暫不支援按成員或電子郵件設定可見範圍，請先只選部門"
     },
     "installPicker": {
       "title": "選擇安裝位置",
@@ -24908,6 +24910,10 @@
       "REQUEST_REJECTED": {
         "title": "發布請求遭拒",
         "message": "請檢查發布資訊後重新發布；若持續失敗，請聯絡支援團隊"
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "暫不支援指定成員或電子郵件",
+        "message": "技能服務還不能按成員或電子郵件設定可見範圍。請改成只選部門，或稍後再發布。"
       }
     },
     "scanResult": {
@@ -25000,6 +25006,8 @@
       "tierTeamDesc": "指定團隊可見",
       "tierPrivate": "僅自己使用",
       "tierPrivateDesc": "自己可見",
+      "conflict": "其他人已修改可見範圍。載入最新範圍會取代你尚未儲存的變更。",
+      "reload": "載入最新範圍",
       "save": "儲存",
       "saving": "儲存中…",
       "saved": "可見性設定已儲存",
@@ -25041,6 +25049,13 @@
       "cleanupIncomplete": "「{{name}}」的解除安裝清理尚未完成。請重試；重新開啟技能中心後也可繼續。清理完成前無法重新安裝。",
       "retryCleanup": "重試清理",
       "cleanupComplete": "清理完成"
+    },
+    "publishConfirm": {
+      "title": "發布 {{name}}",
+      "description": "選好誰可以看到這個技能，確認後開始上傳。",
+      "org": "組織",
+      "confirm": "發布",
+      "cancel": "取消"
     }
   },
   "makerExperimental": {

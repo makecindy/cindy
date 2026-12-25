@@ -11948,6 +11948,7 @@
           "loading": "載入中…",
           "loadFailed": "載入未成",
           "noMembers": "無相合之人",
+          "emailTooLong": "郵址勿逾 {{max}} 字。",
           "addEmail": "以郵址添 {{email}}",
           "importEmails": "批量匯入郵址",
           "importHint": "後以此郵址入組織者，亦可見法器。",
@@ -24406,7 +24407,7 @@
       "catalogFilter": {
         "public": "公",
         "organization": "組織",
-        "mine": "吾所管"
+        "mine": "吾所發布"
       },
       "catalogMore": "餘者",
       "loadMore": "載更多",
@@ -24613,7 +24614,7 @@
       "sortLatest": "新近更新",
       "sortCreated": "新近發布",
       "chipAll": "全",
-      "chipMine": "吾所管",
+      "chipMine": "吾所發布",
       "ownerGroupPersonal": "一己",
       "noManagePermission": "君於此團隊為唯讀成員，不能改此 Skill。如需變更，請聯絡團隊管理員。",
       "categoryAll": "全",
@@ -24678,7 +24679,8 @@
       "invalidVisibility": "今之組織暫不支此可見之範圍，請擇公開發布",
       "unsupportedCapability": "連此機時暫不支此操作。",
       "resultUnknown": "此操之果尚未可驗，請先刷新覆核，然後再試。",
-      "default": "操作未成，請稍後再試"
+      "default": "操作未成，請稍後再試",
+      "audienceUnsupported": "今未能以人或郵址定可見之域，請先唯擇部"
     },
     "installPicker": {
       "title": "擇安裝之所",
@@ -24908,6 +24910,10 @@
       "REQUEST_REJECTED": {
         "title": "發布之請見拒",
         "message": "請察發布資訊而後重發；若屢敗，請聯絡支援團隊"
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "未能指定人或郵址",
+        "message": "技能之服尚不能以人或郵址定可見之域。請唯擇部，或俟後再發布。"
       }
     },
     "scanResult": {
@@ -25000,6 +25006,8 @@
       "tierTeamDesc": "指定團隊可見",
       "tierPrivate": "唯己用",
       "tierPrivateDesc": "唯己可見",
+      "conflict": "他人已改可見之限。重載則未存之改盡失。",
+      "reload": "重載可見之限",
       "save": "存之",
       "saving": "方存…",
       "saved": "可見之設已存",
@@ -25041,6 +25049,13 @@
       "cleanupIncomplete": "「{{name}}」之卸後清理未竟。請再試；重啟技藝中心後亦可續之。清理未畢之前，不能重裝。",
       "retryCleanup": "再清理",
       "cleanupComplete": "清理已畢"
+    },
+    "publishConfirm": {
+      "title": "發布 {{name}}",
+      "description": "擇定誰可見此技，確認而後上傳。",
+      "org": "組織",
+      "confirm": "發布",
+      "cancel": "罷"
     }
   },
   "makerExperimental": {

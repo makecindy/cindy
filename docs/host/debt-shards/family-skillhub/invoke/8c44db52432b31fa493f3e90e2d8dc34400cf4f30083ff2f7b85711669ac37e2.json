@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "skillhub:publish:v2",
+  "row": "| `skillhub:publish:v2` | invoke | contract | — | 0 | `skillhub/registerIpc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

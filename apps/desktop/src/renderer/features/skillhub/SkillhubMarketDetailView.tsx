@@ -247,7 +247,7 @@ export function SkillhubMarketDetailView({
                       <span className="leading-none">{t('learn.hub.learnButton')}</span>
                     </Button>
                   ) : null}
-                  {primaryAction === 'clone' && onClone && !skill.updateAvailable && !updating ? (
+                  {(primaryAction === 'clone' || primaryAction === 'manage') && onClone && !skill.updateAvailable && !updating ? (
                     <Button
                       variant="cta"
                       onClick={() => onClone(skill)}

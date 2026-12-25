@@ -18,6 +18,7 @@ export function AudienceEditor({
   draft,
   onChange,
   unresolved = [],
+  maxEmailLength,
   api,
   disabled = false,
   hideLegend = false,
@@ -26,6 +27,7 @@ export function AudienceEditor({
 }: {
   draft: AudienceDraft;
   onChange: (draft: AudienceDraft) => void;
+  maxEmailLength?: number;
   unresolved?: readonly PublisherAudienceUnresolved[];
   api: Pick<PluginAuthorRendererApi, 'departments' | 'departmentMembers' | 'searchColleagues'>;
   disabled?: boolean;
@@ -122,6 +124,7 @@ export function AudienceEditor({
       <PluginAudiencePicker
         open={pickerOpen}
         initial={draft}
+        maxEmailLength={maxEmailLength}
         departments={departments}
         departmentsFailed={departmentsFailed}
         onRetryDepartments={loadDepartments}

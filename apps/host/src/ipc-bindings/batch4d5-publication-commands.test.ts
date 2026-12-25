@@ -87,6 +87,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
   let canPublish = true;
   let allowedVisibilities: Array<'PUBLIC' | 'PRIVATE' | 'DEPARTMENT_SCOPED'> = ['PUBLIC', 'PRIVATE', 'DEPARTMENT_SCOPED'];
   const requests: Array<{ method: string; body?: object }> = [];
+  const postPaths: string[] = [];
   const replies: Array<{ status: number; body: { error?: { code: string } } }> = [];
   const assertWritable = () => { if (held) throw holdError('Fixture profile hold'); };
   const hold = (value: boolean) => { held = value; holdGeneration++; };
@@ -125,6 +126,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
     const parts: Buffer[] = [];
     for await (const chunk of req) parts.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(parts).toString());
+    postPaths.push(req.url!);
     requests.push({ method: 'POST', body });
     if (failure === 'drop') return res.destroy();
     if (failure === 'empty') return res.writeHead(200).end();
@@ -199,7 +201,7 @@ async function fixture(context: TestContext, options: { pendingVisibility?: Visi
   const invoke = (channel: string, input: object) => proxy.invoke(findHostIpcEntry(channel)!, [input], document);
   const operate = (channel: Channel) => channel === deleteChannel ? invoke(channel, { name }) : invoke(channel, { name, visibility: 'shared' });
   return {
-    owner, work, mdPath, absolutePath, profile, requests, replies, hold, operate,
+    owner, work, mdPath, absolutePath, profile, requests, postPaths, replies, hold, operate,
     invoke, deleted: () => deleted,
     refresh: () => invoke('skillhub:scan', { projects: [{ projectRoot: project, hash: 'fixture' }] }),
     setVisibility: (next: Visibility, options = {}) => invoke(visibilityChannel, { name, visibility: next, ...options }),
@@ -473,13 +475,34 @@ test('matching public review settles the local catalog after exactly one POST', 
   assert.deepEqual(f.requests, [{ method: 'POST', body: { visibility: 'public' } }]);
 });
 
+test('legacy department slugs cannot be saved as unrestricted team visibility', async t => {
+  const f = await fixture(t);
+  await registry.addInstall(name, f.absolutePath, row);
+  const result = await capture(f.setVisibility('shared', { teamSlug: 'team-one', visibleSlugs: ['dept-one'] }));
+  assert.equal(result.errorCode, 'INVALID_PARAMS');
+  assert.deepEqual(f.requests, []);
+  assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope, undefined);
+});
+
 test('a same-tier visibility action carries the full explicit audience and updates the local catalog', async t => {
   const f = await fixture(t);
   await registry.addInstall(name, f.absolutePath, row);
   assert.equal((await capture(f.setVisibility('shared'))).success, true);
-  const audience = { teamSlug: 'team-one', visibleSlugs: ['dept-one'] };
-  assert.equal((await capture(f.setVisibility('shared', audience))).success, true);
-  assert.deepEqual(f.requests[1], { method: 'POST', body: { visibility: 'shared', ...audience } });
+  const expectedUpdatedAt = '2026-12-01T00:00:00.000Z';
+  const update = (audience: object) => capture(f.invoke('skillhub:set-published-visibility:v2', {
+    name, visibility: 'shared', teamSlug: 'team-one', audience, expectedUpdatedAt,
+  }));
+  const shared = { visibility: 'shared', teamSlug: 'team-one', expectedUpdatedAt };
+  assert.equal((await update({ type: 'matchAny', departmentIds: ['dept-one'] })).success, true);
+  assert.equal(f.postPaths[1], '/api/skills-hub/v2/skills/' + name + '/set-visibility');
+  assert.deepEqual(f.requests[1], { method: 'POST', body: {
+    ...shared, audienceMode: 'departments', visibilityDepartmentIds: ['dept-one'],
+  } });
+  const audience = { type: 'matchAny', membershipIds: ['member-one'], emails: ['future@example.com'] };
+  assert.equal((await update(audience)).success, true);
+  assert.equal(f.postPaths[2], '/api/skills-hub/v3/skills/' + name + '/set-visibility');
+  assert.deepEqual(f.requests[2], { method: 'POST', body: { ...shared, visibilityAudience: audience } });
+  assert.equal(f.requests.length, 3);
   assert.equal((await registry.getInstall(name, f.absolutePath))?.catalogScope, 'team');
   assert.equal(fs.existsSync(f.work), false);
 });

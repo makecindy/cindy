@@ -96,7 +96,8 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     if (route.endsWith('/teams')) return [{ slug: 'team', name: 'Team', type: 'shared' }];
     if (route.endsWith('/scan')) return { status: 'passed', gates: [{ passed: true }] };
     if (route.endsWith('/versions')) return [{ version: '1' }];
-    if (route.endsWith('/visibility')) return { visibleDepts: ['d'], sharedTeams: [{ id: 1, slug: 'team', name: 'Team' }] };
+    if (route.endsWith('/visibility')) return { visibilityAudience: { type: 'matchAny', emails: ['future@example.com'] },
+      updatedAt: 'current', visibleDepts: ['d'], sharedTeams: [{ id: 1, slug: 'team', name: 'Team' }] };
     if (route.endsWith('/files')) return { slug: 'fixture', version: '1', files: [packageFile] };
     if (route.endsWith('/batch-detail')) return { items: [marketItem], availableCount: 1 };
     if (route.endsWith('/file')) return { path: 'SKILL.md', size: 20, language: 'markdown', truncated: false, content: 'fixture' };
@@ -175,6 +176,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   const logs = [];
   const publicationChannels = new Set([
     'skillhub:cancel-publish', 'skillhub:delete-published', 'skillhub:publish',
+    'skillhub:publish:v2', 'skillhub:set-published-visibility:v2',
     'skillhub:set-published-visibility', 'skillhub:start-scan-poll', 'skillhub:stop-scan-poll',
     'skillhub:unpublish-published', 'skillhub:update-published',
   ]);
@@ -232,7 +234,12 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.equal((await call('get-published-files', { name: 'fixture' })).files[0].path, 'SKILL.md');
   assert.equal((await call('read-published-file', { name: 'fixture', path: 'SKILL.md' })).file.content, 'fixture');
   assert.equal((await call('list-published-versions', { name: 'fixture' })).versions[0].version, '1');
-  assert.equal((await call('get-published-visibility', { name: 'fixture' })).sharedTeams[0].slug, 'team');
+  const legacy = await call('get-published-visibility', { name: 'fixture' });
+  assert.equal(legacy.sharedTeams[0].slug, 'team');
+  assert.equal('audience' in legacy, false);
+  const scoped = await call('get-published-visibility:v2', { name: 'fixture' });
+  assert.deepEqual(scoped.audience, { type: 'matchAny', emails: ['future@example.com'] });
+  assert.equal(scoped.updatedAt, 'current');
   assert.equal((await call('get-my-depts')).ids[0], 'd');
   assert.equal((await call('list-user-teams')).teams[0].slug, 'team');
   assert.equal((await call('compare-published', selection)).status, 'different');

@@ -73,6 +73,7 @@ const errorMap: Record<SkillhubPublishErrorCode, PublishErrorSpec> = {
   SERVICE_UNAVAILABLE: { primaryAction: RETRY_ACTION, secondaryAction: CLOSE_ACTION },
   PUBLISH_BUSY: { primaryAction: CLOSE_ACTION },
   REQUEST_REJECTED: { primaryAction: { labelKey: 'editPublication', type: 'republish' }, secondaryAction: CLOSE_ACTION },
+  AUDIENCE_UNSUPPORTED: { primaryAction: { labelKey: 'editPublication', type: 'republish' }, secondaryAction: CLOSE_ACTION },
   INVALID_DEPT: {
     primaryAction: CLOSE_ACTION,
   },

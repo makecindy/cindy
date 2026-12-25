@@ -3,7 +3,11 @@ import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import matter from 'gray-matter';
 import type { LiziMcpSessionContext, SessionPathAuthorization, SessionPathAuthorizationRequest, SkillhubAgentCallback } from '@cindy/mcps';
+import { beginSkillPublishTask, InvalidSkillAudienceHintError } from './publishConfirm';
 import type { SkillhubIdentityPolicy } from '../../shared/skillhubIdentityPolicy';
+import type { SkillPublishConfirmDecision, SkillPublishVisibilityChoice } from '../../shared/skillhubPublishConfirm';
+import type { SkillAudience } from '../../shared/skillhubAudience';
+import type { PublisherAudienceHint } from '../../shared/pluginPublisher';
 import type { SkillhubMarketService } from './marketService';
 import type { SkillPublishServiceCore as SkillPublishService } from './publishService';
 
@@ -14,6 +18,13 @@ export interface SkillhubAgentServices {
   policy: () => SkillhubIdentityPolicy;
   isManagedPath: (absolutePath: string) => boolean;
   errorCode: (error: unknown) => string;
+  confirmTeamPublish: (request: {
+    signal: AbortSignal;
+    name: string;
+    displayName: string | null;
+    audienceHint?: PublisherAudienceHint;
+    legacySlugs?: string[];
+  }) => Promise<SkillPublishConfirmDecision>;
 }
 let services: SkillhubAgentServices | undefined;
 
@@ -22,6 +33,8 @@ export function configureSkillhubAgentServices(next: SkillhubAgentServices): voi
 }
 
 const fail = (errorCode: string, message: string) => ({ ok: false as const, errorCode, message });
+const wireVisibility = (visibility: SkillPublishVisibilityChoice) =>
+  visibility === 'shared' ? 'DEPARTMENT_SCOPED' as const : visibility === 'public' ? 'PUBLIC' as const : 'PRIVATE' as const;
 function isInside(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
@@ -32,7 +45,7 @@ export function createSkillhubAgentTools(deps: {
   authorizePath: (request: SessionPathAuthorizationRequest) => Promise<SessionPathAuthorization>;
   getServices?: () => SkillhubAgentServices | undefined;
 }): SkillhubAgentCallback {
-  return async (request, context) => {
+  return async (request, context, requestSignal) => {
     if (!context.sessionId || context.remoteHostId || !deps.isCurrentSession(context)) {
       return fail('NO_SESSION_CONTEXT', 'A current local Cindy task is required.');
     }
@@ -40,7 +53,8 @@ export function createSkillhubAgentTools(deps: {
     if (!host) return fail('HOST_NOT_READY', 'SkillHub is not ready.');
     const owner = host.ownerScope();
     if (!owner) return fail('UNAUTHORIZED', 'Sign in to Cindy to search SkillHub or publish your Skills.');
-    const isCurrent = () => host.ownerScope() === owner && deps.isCurrentSession(context);
+    let publishTask: ReturnType<typeof beginSkillPublishTask> | undefined;
+    const isCurrent = () => !requestSignal?.aborted && !publishTask?.signal.aborted && host.ownerScope() === owner && deps.isCurrentSession(context);
     const changed = () => fail('CANCELLED', 'The active account or task changed. Check the published version before retrying.');
     try {
       if (request.action === 'search') {
@@ -95,12 +109,22 @@ export function createSkillhubAgentTools(deps: {
       }
 
       const input = request.input;
+      if (requestSignal?.aborted) return changed();
+      const legacySlugs = input.visible_slugs;
+      if (legacySlugs !== undefined && (
+        input.mode !== 'create' || input.visibility !== 'shared' || input.audience_hint !== undefined ||
+        !Array.isArray(legacySlugs) || !legacySlugs.length || legacySlugs.length > 100 ||
+        legacySlugs.some((slug) => typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]{0,127}$/.test(slug))
+      )) {
+        return fail('INVALID_ARGS', 'Use visible_slugs only for existing department IDs on shared creation. For names or emails use audience_hint instead.');
+      }
+      publishTask = beginSkillPublishTask(context.sessionId);
+      const signal = requestSignal ? AbortSignal.any([publishTask.signal, requestSignal]) : publishTask.signal;
       if (!path.isAbsolute(input.path) || input.path.includes('\0')) return fail('INVALID_ARGS', 'path must be an absolute local Skill folder.');
-      const visibility = input.visibility === 'shared' ? 'DEPARTMENT_SCOPED' : input.visibility === 'public' ? 'PUBLIC' : 'PRIVATE';
-      if (input.mode === 'create' && (!input.visibility || !host.policy().allowedVisibilities.includes(visibility))) {
+      if (input.mode === 'create' && (!input.visibility || !host.policy().allowedVisibilities.includes(wireVisibility(input.visibility)))) {
         return fail('INVALID_VISIBILITY', 'Choose a visibility supported by the signed-in identity; list_my_published_skills returns the available choices.');
       }
-      if (input.mode === 'update' && (input.visibility || input.visible_slugs || input.tags)) {
+      if (input.mode === 'update' && (input.visibility || input.audience_hint || input.tags)) {
         return fail('INVALID_ARGS', 'Updates preserve the existing visibility, ownership and tags.');
       }
       const absolutePath = await fs.realpath(input.path);
@@ -152,22 +176,52 @@ export function createSkillhubAgentTools(deps: {
       if (input.mode === 'update' && info?.isCreator !== true) return fail('NOT_AUTHOR', 'Original authorship could not be confirmed. Only the original author can publish a new version of this Skill.');
       if (input.mode === 'update' && info?.canManage !== true) return fail('PERMISSION_DENIED', 'This account does not have management access to the published Skill.');
 
+      const visibility = input.mode === 'create' ? input.visibility : undefined;
+      let audience: SkillAudience | undefined;
+      if (visibility === 'shared') {
+        const chosen = await host.confirmTeamPublish({
+          signal,
+          name: input.name,
+          displayName: input.display_name ?? null,
+          ...(legacySlugs ? { legacySlugs } : {}),
+          ...(input.audience_hint ? { audienceHint: input.audience_hint } : {}),
+        });
+        if (!isAuthorized()) return changed();
+        if (!chosen.confirmed || !chosen.audience) {
+          return fail('CANCELLED', 'The user did not confirm publishing on the confirmation card. Nothing was uploaded; do not retry unless the user asks again.');
+        }
+        audience = chosen.audience;
+      }
+
       const result = await host.publisher.publish({
         absolutePath, name: input.name, isFirstPublish: input.mode === 'create',
         displayName: input.display_name, summary: input.summary,
         description: frontmatter.description.trim(), changelog: input.changelog,
-        ...(input.mode === 'create' ? { visibility, tags: input.tags, visibleSlugs: input.visible_slugs } : {}),
-      }, undefined, { isCurrent: isAuthorized });
+        ...(visibility ? {
+          visibility: wireVisibility(visibility),
+          tags: input.tags,
+          ...(audience ? { audience } : {}),
+        } : {}),
+      }, undefined, { isCurrent: isAuthorized, signal });
       if (result.success && result.result) return {
         ok: true, name: result.result.name, version: result.result.version, status: 'uploaded',
+        ...(visibility ? {
+          visibility,
+          ...(audience ? { audience: audience.type === 'all' ? 'all_members' : 'specified' } : {}),
+        } : {}),
         guidance: 'The version was uploaded. Use get_skill_publish_status to check scan/review status; upload success does not mean public approval.',
       };
       return fail(result.errorCode ?? 'INTERNAL', 'Skill upload did not complete. Check the existing version/status before retrying.');
     } catch (error) {
       if (!isCurrent()) return changed();
+      if (error instanceof InvalidSkillAudienceHintError) {
+        return fail('INVALID_ARGS', 'The proposed audience is invalid. Check department and member IDs and limit each email to 254 characters.');
+      }
       const localCode = (error as NodeJS.ErrnoException)?.code;
       if (localCode === 'ENOENT' || localCode === 'ENOTDIR') return fail('NOT_FOUND', 'The local Skill folder or SKILL.md was not found.');
       return fail(host.errorCode(error), 'Could not complete the SkillHub operation. Check sign-in, access and the published version before retrying.');
+    } finally {
+      publishTask?.release();
     }
   };
 }

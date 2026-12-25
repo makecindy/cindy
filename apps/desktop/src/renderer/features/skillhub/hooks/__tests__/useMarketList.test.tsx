@@ -2,7 +2,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { useMarketList } from '../useMarketList';
+import { MARKET_PAGE_SIZE, useMarketList } from '../useMarketList';
 
 const mocks = vi.hoisted(() => ({ skills: [] as SkillhubSkill[], listMarket: vi.fn(), t: (key: string) => key }));
 vi.mock('../useSkillhub', () => ({ useSkillhub: () => ({ skills: mocks.skills }) }));
@@ -102,4 +102,68 @@ it.each([
   const hook = mount();
   await waitFor(() => expect(hook.result.current.items).toHaveLength(1));
   expect(hook.result.current.items[0]).toMatchObject({ installedLocally: false, updateAvailable: false });
+});
+
+it('lists only my own skills under the managed filter and keeps paging past colleagues', async () => {
+  const colleague = { ...item, name: 'colleague-skill', authorId: 'colleague', isCreator: false };
+  mocks.listMarket
+    .mockReset()
+    .mockResolvedValueOnce({ success: true, items: [colleague, item], nextCursor: '2' })
+    .mockResolvedValueOnce({ success: true, items: [{ ...colleague, name: 'colleague-two' }], nextCursor: '3' })
+    .mockResolvedValueOnce({ success: true, items: [{ ...item, name: 'my-second-skill' }], nextCursor: null });
+  const hook = renderHook(() => useMarketList('mine', { initialScope: 'market' }));
+  await waitFor(() => expect(hook.result.current.loading).toBe(false));
+  expect(hook.result.current.items.map((skill) => skill.name)).toEqual([item.name, 'my-second-skill']);
+  expect(hook.result.current.hasMore).toBe(false);
+  expect(mocks.listMarket).toHaveBeenCalledTimes(3);
+  expect(mocks.listMarket.mock.calls.every(([params]) => params.mine === true)).toBe(true);
+});
+
+it('still shows colleagues\' skills outside the managed filter', async () => {
+  const colleague = { ...item, name: 'colleague-skill', authorId: 'colleague', isMine: false, isCreator: false };
+  mocks.listMarket.mockReset().mockResolvedValue({ success: true, items: [colleague, item], nextCursor: null });
+  const hook = mount();
+  await waitFor(() => expect(hook.result.current.items).toHaveLength(2));
+});
+
+it('stops filling the creator page if the server repeats a cursor', async () => {
+  const colleague = { ...item, name: 'colleague-skill', isCreator: false };
+  mocks.listMarket
+    .mockReset()
+    .mockResolvedValueOnce({ success: true, items: [colleague], nextCursor: '2' })
+    .mockResolvedValueOnce({ success: true, items: [item], nextCursor: '2' })
+    .mockResolvedValue({ success: true, items: [], nextCursor: null });
+  const hook = renderHook(() => useMarketList('mine', { initialScope: 'market' }));
+  await waitFor(() => expect(hook.result.current.loading).toBe(false));
+  expect(hook.result.current.items.map((skill) => skill.name)).toEqual([item.name]);
+  expect(hook.result.current.hasMore).toBe(false);
+  expect(mocks.listMarket).toHaveBeenCalledTimes(2);
+});
+
+it('stops filling a creator page after a filter change and keeps the replacement list', async () => {
+  const first = Promise.withResolvers<typeof page>();
+  const other = { ...item, name: 'new-filter', isCreator: false };
+  mocks.listMarket.mockResolvedValueOnce(first.promise)
+    .mockResolvedValue({ success: true, items: [other], nextCursor: null });
+  const hook = renderHook(() => useMarketList('mine', { initialSearchQuery: 'switch-filter' }));
+  act(() => hook.result.current.setVisibility('all'));
+  await waitFor(() => expect(hook.result.current.items[0]?.name).toBe(other.name));
+  await act(async () => first.resolve(page));
+  expect(mocks.listMarket.mock.calls.map(([params]) => params.mine)).toEqual([true, false]);
+  expect(hook.result.current.items.map(skill => skill.name)).toEqual([other.name]);
+});
+
+it('does not fetch another cursor after unmounting during load more', async () => {
+  const next = Promise.withResolvers<typeof page>();
+  const items = Array.from({ length: MARKET_PAGE_SIZE }, (_, i) => ({ ...item, name: 'owned-' + i }));
+  mocks.listMarket.mockResolvedValueOnce({ ...page, items }).mockResolvedValueOnce(next.promise)
+    .mockResolvedValue({ success: true, items: [], nextCursor: null });
+  const hook = renderHook(() => useMarketList('mine', { initialSearchQuery: 'unmount-more' }));
+  await waitFor(() => expect(hook.result.current.hasMore).toBe(true));
+  let loading!: Promise<void>;
+  act(() => { loading = hook.result.current.loadMore(); });
+  hook.unmount();
+  next.resolve({ ...page, nextCursor: 'unused' });
+  await loading;
+  expect(mocks.listMarket.mock.calls.map(([params]) => params.cursor)).toEqual([undefined, 'next']);
 });

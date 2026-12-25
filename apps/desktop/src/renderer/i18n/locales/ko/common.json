@@ -11948,6 +11948,7 @@
           "loading": "불러오는 중…",
           "loadFailed": "불러오지 못했습니다",
           "noMembers": "일치하는 구성원이 없습니다",
+          "emailTooLong": "이메일 주소는 {{max}}자 이내로 입력하세요.",
           "addEmail": "이메일로 추가 {{email}}",
           "importEmails": "이메일 일괄 가져오기",
           "importHint": "나중에 이 이메일로 조직에 가입하는 멤버에게도 플러그인이 표시됩니다.",
@@ -24406,7 +24407,7 @@
       "catalogFilter": {
         "public": "공개",
         "organization": "조직",
-        "mine": "관리 대상"
+        "mine": "내가 게시한"
       },
       "catalogMore": "더 보기",
       "loadMore": "더 불러오기",
@@ -24613,7 +24614,7 @@
       "sortLatest": "최근 업데이트",
       "sortCreated": "최신 게시",
       "chipAll": "전체",
-      "chipMine": "관리 대상",
+      "chipMine": "내가 게시한",
       "ownerGroupPersonal": "개인",
       "noManagePermission": "이 팀에서는 읽기 전용 멤버여서 이 Skill을 수정할 수 없습니다. 변경이 필요하면 팀 관리자에게 문의하세요.",
       "categoryAll": "전체",
@@ -24678,7 +24679,8 @@
       "invalidVisibility": "이 조직에서는 해당 공개 범위를 지원하지 않습니다. 공개를 선택하세요",
       "unsupportedCapability": "이 컴퓨터에 연결된 동안에는 이 작업을 사용할 수 없습니다.",
       "resultUnknown": "결과가 아직 확인되지 않았습니다. 다시 시도하기 전에 새로 고쳐 확인하세요.",
-      "default": "작업에 실패했습니다. 잠시 후 다시 시도하세요"
+      "default": "작업에 실패했습니다. 잠시 후 다시 시도하세요",
+      "audienceUnsupported": "아직 구성원과 이메일은 선택할 수 없습니다. 부서만 선택하세요."
     },
     "installPicker": {
       "title": "설치 위치 선택",
@@ -24908,6 +24910,10 @@
       "REQUEST_REJECTED": {
         "title": "게시 요청이 거부됨",
         "message": "게시 정보를 확인한 후 다시 게시하세요. 계속 실패하면 지원팀에 문의하세요."
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "구성원 및 이메일은 아직 지원되지 않습니다",
+        "message": "Skill 서비스에서 아직 구성원이나 이메일로 공개 범위를 지정할 수 없습니다. 부서만 선택하거나 나중에 게시하세요."
       }
     },
     "scanResult": {
@@ -25000,6 +25006,8 @@
       "tierTeamDesc": "지정한 팀에 공개",
       "tierPrivate": "나만 사용",
       "tierPrivateDesc": "본인에게만 표시",
+      "conflict": "다른 사용자가 공개 범위를 변경했습니다. 다시 불러오면 저장하지 않은 변경사항이 덮어써집니다.",
+      "reload": "최신 공개 범위 불러오기",
       "save": "저장",
       "saving": "저장 중…",
       "saved": "공개 설정이 저장되었습니다",
@@ -25041,6 +25049,13 @@
       "cleanupIncomplete": "“{{name}}”의 제거 정리가 완료되지 않았습니다. 다시 시도하거나 나중에 스킬을 다시 열어 계속하세요. 정리가 완료될 때까지 재설치할 수 없습니다.",
       "retryCleanup": "정리 다시 시도",
       "cleanupComplete": "정리 완료"
+    },
+    "publishConfirm": {
+      "title": "{{name}} 게시",
+      "description": "이 Skill을 볼 수 있는 사람을 선택하세요. 확인하면 업로드를 시작합니다.",
+      "org": "조직",
+      "confirm": "게시",
+      "cancel": "취소"
     }
   },
   "makerExperimental": {

@@ -49,6 +49,14 @@ describe('SkillHub helper tools', () => {
     expect((await registry.call('publish_skill', { ...publication, sessionId: 'forged' })).isError).toBe(true);
     expect(execute).not.toHaveBeenCalled();
   });
+  it('forwards the call cancellation signal outside the publish payload', async () => {
+    const { registry, context, execute } = fixture();
+    const call = new AbortController();
+    const input = { ...publication, visibility: 'shared' };
+    await registry.call('publish_skill', input, call.signal);
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ action: 'publish', input }, context, call.signal);
+  });
+
   it('unwraps the XML-style {item:[...]} folded slug arrays on publish', async () => {
     const { registry, execute } = fixture();
     const result = await registry.call('publish_skill', {
@@ -69,6 +77,11 @@ describe('SkillHub helper tools', () => {
     { ...publication, mode: 'update', visibility: undefined, tags: ['tag'] },
     { ...publication, team_slug: 'some-team' },
     { ...publication, visibility: 'shared', team_slug: 'some-team' },
+    { ...publication, visibility: 'public', audience_hint: { departments: ['研发部'] } },
+    { ...publication, mode: 'update', visibility: undefined, audience_hint: { members: ['张三'] } },
+    { ...publication, visibility: 'shared', visible_slugs: [] },
+    { ...publication, visibility: 'shared', visible_slugs: ['d1'], audience_hint: { departments: ['engineering'] } },
+    { ...publication, visibility: 'shared', audience_hint: { roles: ['admin'] } },
   ])('rejects invalid publication arguments before calling the host: %j', async (input) => {
     const { registry, execute } = fixture();
     expect((await registry.call('publish_skill', input)).isError).toBe(true);
@@ -87,6 +100,12 @@ describe('SkillHub helper tools', () => {
     const input = { ...publication, visibility: 'shared', visible_slugs: ['engineering'] };
     expect((await registry.call('publish_skill', input)).isError).toBeUndefined();
     expect(execute).toHaveBeenCalledWith({ action: 'publish', input }, context);
+  });
+  it('forwards audience names for a team publication', async () => {
+    const { registry, execute, context } = fixture();
+    const named = { ...publication, visibility: 'shared', audience_hint: { departments: ['研发部'], members: ['张三'], emails: ['a@example.com'] } };
+    expect((await registry.call('publish_skill', named)).isError).toBeUndefined();
+    expect(execute).toHaveBeenLastCalledWith({ action: 'publish', input: named }, context);
   });
   it('forwards update, pagination and exact-version status requests without publication defaults', async () => {
     const { registry, context, execute } = fixture();

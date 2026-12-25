@@ -12011,6 +12011,7 @@
           "loading": "Loading…",
           "loadFailed": "Couldn't load",
           "noMembers": "No matching members",
+          "emailTooLong": "Email addresses can be up to {{max}} characters long.",
           "addEmail": "Add by email {{email}}",
           "importEmails": "Import emails",
           "importHint": "Members who join the organization later with these addresses will also see the plugin.",
@@ -24548,7 +24549,7 @@
       "catalogFilter": {
         "public": "Public",
         "organization": "Organization",
-        "mine": "Managed"
+        "mine": "Published by me"
       },
       "catalogMore": "More",
       "loadMore": "Load more",
@@ -24755,7 +24756,7 @@
       "sortLatest": "Latest update",
       "sortCreated": "Latest release",
       "chipAll": "All",
-      "chipMine": "Managed",
+      "chipMine": "Published by me",
       "ownerGroupPersonal": "Personal",
       "noManagePermission": "You're a read-only member of this team, so you can't modify this skill. Contact a team admin to make changes.",
       "categoryAll": "All",
@@ -24820,7 +24821,8 @@
       "invalidVisibility": "This organization does not support that visibility. Choose Public",
       "unsupportedCapability": "This action is not available while connected to this computer.",
       "resultUnknown": "The result is unconfirmed. Refresh to check again before retrying.",
-      "default": "The action couldn’t be completed."
+      "default": "The action couldn’t be completed.",
+      "audienceUnsupported": "Members and emails can’t be chosen yet. Choose departments only."
     },
     "installPicker": {
       "title": "Choose install location",
@@ -25050,6 +25052,10 @@
       "REQUEST_REJECTED": {
         "title": "Publication Request Rejected",
         "message": "Check the publication details and publish again. If it keeps failing, contact support."
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "Members and emails not available yet",
+        "message": "The Skill service can’t limit visibility to members or emails yet. Choose departments only, or publish later."
       }
     },
     "scanResult": {
@@ -25142,6 +25148,8 @@
       "tierTeamDesc": "Visible to selected teams",
       "tierPrivate": "Only me",
       "tierPrivateDesc": "Visible only to you",
+      "conflict": "Someone else changed who can see this skill. Reloading will replace your unsaved changes.",
+      "reload": "Reload visibility",
       "save": "Save",
       "saving": "Saving…",
       "saved": "Visibility settings saved",
@@ -25183,6 +25191,13 @@
       "cleanupIncomplete": "Uninstall cleanup for “{{name}}” is unfinished. Retry now or reopen Skills later to continue. Reinstallation is paused until cleanup completes.",
       "retryCleanup": "Retry cleanup",
       "cleanupComplete": "Cleanup completed"
+    },
+    "publishConfirm": {
+      "title": "Publish {{name}}",
+      "description": "Choose who can see this Skill. Uploading starts after you confirm.",
+      "org": "Organization",
+      "confirm": "Publish",
+      "cancel": "Cancel"
     }
   },
   "makerExperimental": {

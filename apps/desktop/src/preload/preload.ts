@@ -532,6 +532,7 @@ const fanOutLocalDbGuestAdoptionProgress = createIpcFanOut('local-db:guest-adopt
 const fanOutUpdateStatus = createIpcFanOut('update-status');
 const fanOutHostBotReadStateChanged = createIpcFanOut('local-db:bots:read-state:changed');
 const fanOutSkillhubLocalStateChanged = createIpcFanOut('skillhub:local-state-changed');
+const fanOutSkillhubPublishConfirm = createIpcFanOut('skillhub:publish-confirm');
 const fanOutDatabaseSizeWarningChanged = createIpcFanOut('database-size-warning:changed');
 const fanOutDbSlimmingStartupProgress = createIpcFanOut(
   DB_SLIMMING_STARTUP_PROGRESS_CHANGED_CHANNEL,
@@ -3756,6 +3757,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       previousCatalogScope?: 'market' | 'team';
       teamSlug?: string;
       visibleSlugs?: string[];
+      audience?: import('../shared/skillhubAudience').SkillAudience;
+      expectedUpdatedAt?: string;
+      replaceIdentityAudience?: boolean;
     }): Promise<{
       success: boolean;
       result?: {
@@ -3766,7 +3770,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       };
       error?: string;
       errorCode?: string;
-    }> => ipcRenderer.invoke('skillhub:set-published-visibility', params),
+    }> => params.audience !== undefined
+      ? ipcRenderer.invoke('skillhub:set-published-visibility:v2', params)
+      : ipcRenderer.invoke('skillhub:set-published-visibility', params),
 
     getPublishedVisibility: (
       name: string,
@@ -3774,9 +3780,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       success: boolean;
       sharedTeams?: Array<{ id: number; slug: string; name: string }>;
       visibleDepts?: string[];
+      visibility?: 'private' | 'shared' | 'public';
+      audience?: import('../shared/skillhubAudience').SkillAudience;
+      updatedAt?: string;
       error?: string;
       errorCode?: string;
-    }> => ipcRenderer.invoke('skillhub:get-published-visibility', { name }),
+    }> => ipcRenderer.invoke('skillhub:get-published-visibility:v2', { name }),
 
     listCategories: (params?: {
       scope?: import('../shared/skillhubCatalog').SkillhubCatalogScope;
@@ -3899,6 +3908,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       tags?: string[];
       visibility?: 'PUBLIC' | 'DEPARTMENT_SCOPED' | 'PRIVATE';
       visibleSlugs?: string[];
+      audience?: import('../shared/skillhubAudience').SkillAudience;
       deptTeamSlug?: string;
       teamSlug?: string;
       changelog?: string;
@@ -3907,7 +3917,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       result?: { name: string; version: string };
       error?: string;
       errorCode?: string;
-    }> => ipcRenderer.invoke('skillhub:publish', params),
+    }> => params.audience !== undefined
+      ? ipcRenderer.invoke('skillhub:publish:v2', params)
+      : ipcRenderer.invoke('skillhub:publish', params),
 
     cancelPublish: (): Promise<{ success: boolean }> =>
       ipcRenderer.invoke('skillhub:cancel-publish'),
@@ -3917,6 +3929,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
     startScanPoll: (params: { slug: string; version: string }): Promise<{ success: boolean }> =>
       ipcRenderer.invoke('skillhub:start-scan-poll', params),
+
+    onPublishConfirm: fanOutSkillhubPublishConfirm,
+    resolvePublishConfirm: (
+      requestId: string,
+      answer: { confirmed: boolean; audience?: import('../shared/skillhubAudience').SkillAudience },
+    ): Promise<{ handled: boolean }> =>
+      ipcRenderer.invoke('skillhub:resolve-publish-confirm', { requestId, ...answer }),
 
     onPublishProgress: (cb: (event: unknown) => void): (() => void) => {
       const handler = (_e: Electron.IpcRendererEvent, evt: unknown) => cb(evt);

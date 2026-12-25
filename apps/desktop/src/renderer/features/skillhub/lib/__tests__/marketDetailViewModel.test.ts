@@ -4,6 +4,7 @@ import {
   buildMarketSelectionRows,
   buildPreviewTree,
   filterAvailableMarketItems,
+  filterCreatedMarketItems,
   initialPreviewPath,
   marketCardPrimaryAction,
   previewBodyForFile,
@@ -133,6 +134,16 @@ describe('market cloud detail view model', () => {
       'mine-not-installed',
       'other-new',
     ]);
+  });
+
+  it('keeps only skills I created in the managed list, even for organization admins', () => {
+    const items = [
+      { name: 'mine', isCreator: true },
+      { name: 'colleague', isCreator: false },
+      { name: 'older-server', isCreator: undefined },
+    ];
+
+    expect(filterCreatedMarketItems(items).map((item) => item.name)).toEqual(['mine', 'older-server']);
   });
 
   it('lists multiple registered installs and marks only outdated local versions', () => {

@@ -1,3 +1,4 @@
+import { isDepartmentOnlyAudience, isMissingSkillAudienceRoute, parseSkillAudience, skillAudienceFromServer, skillAudienceRequest, type SkillAudience } from '../../shared/skillhubAudience.js';
 import { ServerApiError, type ApiFetchOptions } from '../serverApiClient';
 import { mapHubSkillInfoToDesktopInfo, type HubSkillInfoForDesktop } from './infoMapping';
 import { buildSkillhubSyncResponse, type SkillhubBatchDetailResponse, type SkillhubSyncRef } from './syncMapping';
@@ -79,6 +80,9 @@ export interface SetPublishedVisibilityParams {
   previousCatalogScope?: SkillhubCatalogScope;
   teamSlug?: string;
   visibleSlugs?: string[];
+  audience?: SkillAudience;
+  expectedUpdatedAt?: string;
+  replaceIdentityAudience?: boolean;
 }
 
 export interface SkillVisibilityUpdateResult {
@@ -252,22 +256,35 @@ export class SkillhubMarketService {
   }
 
   async setPublishedVisibility(
-    { name, visibility, previousCatalogScope, teamSlug, visibleSlugs }: SetPublishedVisibilityParams,
+    { name, visibility, previousCatalogScope, teamSlug, visibleSlugs, audience, expectedUpdatedAt, replaceIdentityAudience }: SetPublishedVisibilityParams,
     { strictCatalogScope = false } = {},
   ) {
     await this.assertWriteAllowed();
     await this.assertVisibilityAllowed(visibility);
+    const parsed = audience === undefined ? undefined : parseSkillAudience(audience);
+    if (parsed === null || (parsed && (visibility !== 'shared' || !expectedUpdatedAt))
+      || (replaceIdentityAudience && !parsed) || visibleSlugs?.length) {
+      throw new ServerApiError('INVALID_PARAMS', 400, 'Invalid Skill audience');
+    }
+    const request = parsed ? skillAudienceRequest(parsed, replaceIdentityAudience) : null;
+    const route = request ? '/' + request.version : '';
     const result = await this.fetch<SkillVisibilityUpdateResult>(
-      `/api/skills-hub/skills/${encodeURIComponent(name)}/set-visibility`,
+      '/api/skills-hub' + route + '/skills/' + encodeURIComponent(name) + '/set-visibility',
       {
         method: 'POST',
         body: {
           visibility,
           ...(teamSlug ? { teamSlug } : {}),
-          ...(visibleSlugs !== undefined ? { visibleSlugs } : {}),
+          ...(request ? { ...request.body, expectedUpdatedAt } : visibleSlugs ? { visibleSlugs } : {}),
         },
       },
-    );
+    ).catch((error: unknown) => {
+      if (parsed && error instanceof ServerApiError && isMissingSkillAudienceRoute(error)) {
+        const code = isDepartmentOnlyAudience(parsed) ? 'HUB_404' : 'AUDIENCE_UNSUPPORTED';
+        throw new ServerApiError(code, 404, 'Skill audience is unavailable');
+      }
+      throw error;
+    });
     const effective = result?.visibility;
     const hasEffectiveVisibility = effective === 'private' || effective === 'shared' || effective === 'public';
     const pending = visibility === 'public' && result?.requestedVisibility === 'public' && result.reviewStatus === 'pending';
@@ -289,11 +306,31 @@ export class SkillhubMarketService {
     const result = await this.fetch<{
       sharedTeams?: Array<{ id: number; slug: string; name: string }>;
       visibleDepts?: string[];
+      audienceMode?: 'all' | 'departments';
+      visibilityAudience?: unknown;
+      visibility?: 'shared' | 'public' | 'private';
+      updatedAt?: string;
     }>(`/api/skills-hub/skills/${encodeURIComponent(name)}/visibility`);
+    const audience = skillAudienceFromServer(result);
+    const { visibility } = result;
+    const invalidTier = visibility !== undefined && visibility !== 'shared' && visibility !== 'private' && visibility !== 'public';
+    const legacyTeams = result.visibilityAudience === undefined && result.audienceMode === undefined
+      && Array.isArray(result.sharedTeams) && result.sharedTeams.length > 0;
+    const hasSelectors = result.visibilityAudience !== undefined || result.audienceMode !== undefined
+      || result.visibleDepts !== undefined || result.sharedTeams !== undefined;
+    if (invalidTier || (!audience && hasSelectors)) {
+      log.warn('getPublishedVisibility', { stage: 'validate-response', code: 'AUDIENCE_UNSUPPORTED' });
+      if (invalidTier || !legacyTeams) {
+        throw new ServerApiError('AUDIENCE_UNSUPPORTED', 409, 'Unsupported Skill audience');
+      }
+    }
     return {
       success: true as const,
       sharedTeams: result.sharedTeams ?? [],
       visibleDepts: result.visibleDepts ?? [],
+      ...(visibility ? { visibility } : {}),
+      ...(audience ? { audience } : {}),
+      ...(typeof result.updatedAt === 'string' ? { updatedAt: result.updatedAt } : {}),
     };
   }
 

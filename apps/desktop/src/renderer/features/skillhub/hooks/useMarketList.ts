@@ -12,7 +12,7 @@ import { i18n } from '@/i18n';
 import { CATEGORY_ALL, type MarketCategory } from '../../../../shared/skillhubCategory';
 import { skillhubCatalogKey, type SkillhubCatalogScope } from '../../../../shared/skillhubCatalog';
 import type { HubPublishedVisibility } from '../lib/marketVisibility';
-import { filterAvailableMarketItems } from '../lib/marketDetailViewModel';
+import { filterAvailableMarketItems, filterCreatedMarketItems } from '../lib/marketDetailViewModel';
 
 import { useSkillhub } from './useSkillhub';
 import { useSkillhubBrowseApi, useSkillhubTarget } from '../SkillhubTargetContext';
@@ -296,6 +296,7 @@ const INITIAL: MarketListState = {
 };
 
 interface FetchMarketPageInput {
+  requestId: number;
   cursor?: string;
   sort: SortBy;
   q: string;
@@ -368,8 +369,13 @@ export function useMarketList(
   const languageKey = i18next.resolvedLanguage ?? i18next.language;
 
   const requestIdRef = useRef(0);
+  const isCurrentRequest = useCallback(
+    (id: number) => id === requestIdRef.current && isDataOwnerGenerationCurrent(owner),
+    [owner],
+  );
 
   const requestMarketPage = useCallback(async (params: FetchMarketPageInput): Promise<MarketPageResult> => {
+    if (!isCurrentRequest(params.requestId)) return { success: false };
     const res = await api.listMarket({
       cursor: params.cursor,
       limit: MARKET_PAGE_SIZE,
@@ -380,7 +386,7 @@ export function useMarketList(
       available: false,
       category: params.category,
     });
-    if (!isDataOwnerGenerationCurrent(owner)) return { success: false };
+    if (!isCurrentRequest(params.requestId)) return { success: false };
     if (!res.success) return { success: false, error: res.error };
     return {
       success: true,
@@ -389,7 +395,7 @@ export function useMarketList(
       ),
       nextCursor: res.nextCursor ?? null,
     };
-  }, [owner, api]);
+  }, [isCurrentRequest, api]);
 
   const collectVisiblePage = useCallback(async (
     params: FetchMarketPageInput & { available: boolean },
@@ -397,25 +403,22 @@ export function useMarketList(
     const collected: MarketSkill[] = [];
     let cursor = params.cursor;
     let nextCursor: string | null = null;
+    const visited = new Set<string>();
 
     do {
-      const res = await requestMarketPage({
-        cursor,
-        sort: params.sort,
-        q: params.q,
-        scope: params.scope,
-        mine: params.mine,
-        category: params.category,
-      });
+      if (cursor) visited.add(cursor);
+      const res = await requestMarketPage({ ...params, cursor });
       if (!res.success) return res;
 
       const pageItems = params.available
         ? filterAvailableMarketItems(res.items ?? [])
-        : (res.items ?? []);
+        : params.mine
+          ? filterCreatedMarketItems(res.items ?? [])
+          : (res.items ?? []);
       collected.push(...pageItems);
-      nextCursor = res.nextCursor ?? null;
+      nextCursor = res.nextCursor && !visited.has(res.nextCursor) ? res.nextCursor : null;
       cursor = nextCursor ?? undefined;
-    } while (params.available && collected.length < MARKET_PAGE_SIZE && nextCursor);
+    } while ((params.available || params.mine) && collected.length < MARKET_PAGE_SIZE && nextCursor);
 
     return {
       success: true as const,
@@ -472,15 +475,8 @@ export function useMarketList(
       });
       const fail = (error: string) => setState((prev) => ({ ...prev, loading: false, loadingMore: false, error }));
       try {
-        const res = await collectVisiblePage({
-          sort: params.sort,
-          q: params.q,
-          scope: params.scope,
-          mine: params.mine,
-          available: params.available,
-          category: params.category,
-        });
-        if (myId !== requestIdRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+        const res = await collectVisiblePage({ ...params, requestId: myId });
+        if (!isCurrentRequest(myId)) return;
         if (!res.success) {
           fail(res.error ?? i18n.t('skillhub.market.installError'));
           return;
@@ -503,11 +499,11 @@ export function useMarketList(
           resolvedMine: params.mine,
         });
       } catch (err) {
-        if (myId !== requestIdRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+        if (!isCurrentRequest(myId)) return;
         fail(err instanceof Error ? err.message : String(err));
       }
     },
-    [collectVisiblePage, owner, target?.deviceId],
+    [collectVisiblePage, isCurrentRequest, owner, target?.deviceId],
   );
 
   const loadMore = useCallback(async () => {
@@ -517,6 +513,7 @@ export function useMarketList(
     setState((prev) => ({ ...prev, loadingMore: true, error: null }));
     try {
       const res = await collectVisiblePage({
+        requestId: myId,
         cursor,
         sort: sortBy,
         q: searchQuery,
@@ -525,7 +522,7 @@ export function useMarketList(
         available: visibility === 'available',
         category: categoryFilter !== CATEGORY_ALL ? categoryFilter : undefined,
       });
-      if (myId !== requestIdRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!isCurrentRequest(myId)) return;
       if (!res.success) {
         setState((prev) => ({ ...prev, loadingMore: false, error: res.error ?? i18n.t('skillhub.market.installError') }));
         return;
@@ -537,10 +534,10 @@ export function useMarketList(
         nextCursor: res.nextCursor ?? null,
       }));
     } catch (err) {
-      if (myId !== requestIdRef.current || !isDataOwnerGenerationCurrent(owner)) return;
+      if (!isCurrentRequest(myId)) return;
       setState((prev) => ({ ...prev, loadingMore: false, error: err instanceof Error ? err.message : String(err) }));
     }
-  }, [state.nextCursor, state.loadingMore, state.loading, sortBy, searchQuery, catalogScope, visibility, categoryFilter, collectVisiblePage, owner]);
+  }, [state.nextCursor, state.loadingMore, state.loading, sortBy, searchQuery, catalogScope, visibility, categoryFilter, collectVisiblePage, isCurrentRequest]);
 
   const [reloadTick, setReloadTick] = useState(0);
   const reload = useCallback(() => setReloadTick((tick) => tick + 1), []);

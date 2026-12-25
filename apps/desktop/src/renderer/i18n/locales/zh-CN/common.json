@@ -11948,6 +11948,7 @@
           "loading": "正在加载…",
           "loadFailed": "加载失败",
           "noMembers": "没有匹配的成员",
+          "emailTooLong": "邮箱地址不能超过 {{max}} 个字符。",
           "addEmail": "按邮箱添加 {{email}}",
           "importEmails": "批量导入邮箱",
           "importHint": "以后用这些邮箱加入组织的成员也能看到插件。",
@@ -24406,7 +24407,7 @@
       "catalogFilter": {
         "public": "公开",
         "organization": "组织",
-        "mine": "我管理的"
+        "mine": "我发布的"
       },
       "catalogMore": "更多",
       "loadMore": "加载更多",
@@ -24613,7 +24614,7 @@
       "sortLatest": "最近更新",
       "sortCreated": "最新发布",
       "chipAll": "全部",
-      "chipMine": "我管理的",
+      "chipMine": "我发布的",
       "ownerGroupPersonal": "个人",
       "noManagePermission": "你在该团队是只读成员，无法修改此 Skill。如需变更请联系团队管理员。",
       "categoryAll": "全部",
@@ -24678,7 +24679,8 @@
       "unsupportedCapability": "连接到这台电脑时暂不支持该操作。",
       "resultUnknown": "操作结果尚未确认，请先刷新确认后再重试。",
       "invalidVisibility": "当前组织暂不支持该可见范围，请选择公开发布",
-      "default": "操作失败，请稍后重试"
+      "default": "操作失败，请稍后重试",
+      "audienceUnsupported": "暂不支持按成员或邮箱设置可见范围，请先只选部门"
     },
     "installPicker": {
       "title": "选择安装位置",
@@ -24908,6 +24910,10 @@
       "REQUEST_REJECTED": {
         "title": "发布请求被拒绝",
         "message": "请检查发布信息后重新发布；持续失败时请联系支持"
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "暂不支持指定成员或邮箱",
+        "message": "技能服务还不能按成员或邮箱设置可见范围。请改成只选部门，或稍后再发布。"
       }
     },
     "scanResult": {
@@ -25000,6 +25006,8 @@
       "tierTeamDesc": "指定团队可见",
       "tierPrivate": "仅自己使用",
       "tierPrivateDesc": "仅自己可见",
+      "conflict": "可见范围已被其他人修改。加载最新范围会替换你未保存的修改。",
+      "reload": "加载最新范围",
       "save": "保存",
       "saving": "保存中…",
       "saved": "可见性设置已保存",
@@ -25041,6 +25049,13 @@
       "cleanupIncomplete": "「{{name}}」的卸载清理尚未完成。请重试；重开技能中心后也可继续。清理完成前无法重新安装。",
       "retryCleanup": "重试清理",
       "cleanupComplete": "清理完成"
+    },
+    "publishConfirm": {
+      "title": "发布 {{name}}",
+      "description": "选好谁可以看到这个技能，确认后开始上传。",
+      "org": "组织",
+      "confirm": "发布",
+      "cancel": "取消"
     }
   },
   "makerExperimental": {

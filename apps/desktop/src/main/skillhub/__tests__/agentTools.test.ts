@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createSkillhubAgentTools, type SkillhubAgentServices } from '../agentTools';
+import { cancelSkillPublishTasks } from '../publishConfirm';
 import { mapHubSkillInfoToDesktopInfo } from '../infoMapping';
 import type { SkillhubAgentRequest } from '@cindy/mcps';
 
@@ -29,18 +30,20 @@ function fixture() {
   const getInfo = vi.fn<SkillhubAgentServices['market']['info']>(async () => ({ success: true, deleted: true }));
   const getScanStatus = vi.fn(async () => ({ success: true as const, status: 'pending' }));
   const publish = vi.fn<SkillhubAgentServices['publisher']['publish']>(async () => ({ success: true, result: { name: 'release-notes', version: '1.0.1' } }));
+  const confirmTeamPublish = vi.fn<SkillhubAgentServices['confirmTeamPublish']>(async () => ({ confirmed: true, audience: { type: 'all' } }));
   const host: SkillhubAgentServices = {
     market: { listMarket, info: getInfo, getScanStatus }, publisher: { publish },
     ownerScope: () => state.owner,
     policy: () => ({ canWrite: true, ownerType: 'personal', allowedVisibilities: ['PUBLIC', 'PRIVATE'], readOnlyReason: null }),
     isManagedPath: vi.fn(() => false),
     errorCode: (error) => (error as { code?: string })?.code ?? 'INTERNAL',
+    confirmTeamPublish,
   };
   const authorizePath = vi.fn(async () => ({ allowed: true as const, isCurrent: () => state.current }));
   const execute = createSkillhubAgentTools({ getServices: () => host, isCurrentSession: () => state.current, authorizePath });
   const context = { agentKind: 'codex', workingDir, sessionId: 'task', sessionInstanceId: 'instance' };
   const request: SkillhubAgentRequest = { action: 'publish', input: { path: skillPath, name: 'release-notes', mode: 'create', visibility: 'private' } };
-  return { state, host, execute, context, request, info, listMarket, getInfo, getScanStatus, publish, authorizePath };
+  return { state, host, execute, context, request, info, listMarket, getInfo, getScanStatus, publish, authorizePath, confirmTeamPublish };
 }
 
 describe('SkillHub agent host adapter', () => {
@@ -84,7 +87,7 @@ describe('SkillHub agent host adapter', () => {
     const f = fixture();
     expect(await f.execute(f.request, f.context)).toMatchObject({ ok: true, name: 'release-notes', version: '1.0.1', status: 'uploaded' });
     expect(f.authorizePath).not.toHaveBeenCalled();
-    expect(f.publish).toHaveBeenCalledWith(expect.objectContaining({ absolutePath: skillPath, name: 'release-notes', isFirstPublish: true, visibility: 'PRIVATE', description: 'Summarize releases' }), undefined, { isCurrent: expect.any(Function) });
+    expect(f.publish).toHaveBeenCalledWith(expect.objectContaining({ absolutePath: skillPath, name: 'release-notes', isFirstPublish: true, visibility: 'PRIVATE', description: 'Summarize releases' }), undefined, { isCurrent: expect.any(Function), signal: expect.any(AbortSignal) });
     expect(f.publish.mock.calls[0]![0]).not.toHaveProperty('version');
   });
   it('updates the original author’s publication and preserves visibility/ownership', async () => {
@@ -115,16 +118,127 @@ describe('SkillHub agent host adapter', () => {
       ok: true, skills: [{ name: 'release-notes', is_creator: false, can_manage: true }],
     });
   });
-  it('keeps organization ownership identity-derived while forwarding only sharing targets', async () => {
+  it('sends legacy targets to the card and publishes only the confirmed selection', async () => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['DEPARTMENT_SCOPED'], readOnlyReason: null });
+    const audience = { type: 'matchAny' as const, departmentIds: ['d-rd'] };
+    f.confirmTeamPublish.mockResolvedValueOnce({ confirmed: true, audience });
+    const request = { action: 'publish' as const, input: {
+      path: skillPath, name: 'release-notes', mode: 'create' as const, visibility: 'shared' as const, visible_slugs: ['engineering'],
+    } };
+    expect(await f.execute(request, f.context)).toMatchObject({ ok: true, audience: 'specified' });
+    expect(f.confirmTeamPublish).toHaveBeenCalledWith(expect.objectContaining({ legacySlugs: ['engineering'] }));
+    expect(f.publish.mock.calls[0][0]).toMatchObject({ audience });
+    expect(f.publish.mock.calls[0][0]).not.toHaveProperty('visibleSlugs');
+    f.confirmTeamPublish.mockResolvedValueOnce({ confirmed: false });
+    expect(await f.execute(request, f.context)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.publish).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    { visible_slugs: [''] },
+    { visible_slugs: Array(101).fill('d-rd') },
+    { visibility: 'public' as const, visible_slugs: ['d-rd'] },
+    { visible_slugs: ['engineering'], audience_hint: { members: ['Taylor'] } },
+    { visible_slugs: [] },
+  ])('rejects an invalid legacy audience before lookup or confirmation for %o', async (selectors) => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['DEPARTMENT_SCOPED'], readOnlyReason: null });
+    expect(await f.execute({ action: 'publish', input: {
+      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared', ...selectors,
+    } }, f.context)).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', message: expect.stringContaining('audience_hint') });
+    expect(f.getInfo).not.toHaveBeenCalled();
+    expect(f.confirmTeamPublish).not.toHaveBeenCalled();
+    expect(f.publish).not.toHaveBeenCalled();
+  });
+  it('publishes a team Skill with the audience the user confirmed on the card', async () => {
     const f = fixture();
     f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['PUBLIC', 'DEPARTMENT_SCOPED'], readOnlyReason: null });
+    f.confirmTeamPublish.mockResolvedValueOnce({ confirmed: true, audience: { type: 'matchAny', departmentIds: ['d-rd'], membershipIds: ['m-1'] } });
     expect(await f.execute({ action: 'publish', input: {
-      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared', visible_slugs: ['engineering'],
-    } }, f.context)).toMatchObject({ ok: true });
+      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared', display_name: 'Release notes',
+      audience_hint: { departments: ['研发部'], members: ['张三'] },
+    } }, f.context)).toMatchObject({ ok: true, visibility: 'shared', audience: 'specified' });
+    expect(f.confirmTeamPublish).toHaveBeenCalledExactlyOnceWith({
+      signal: expect.any(AbortSignal),
+      name: 'release-notes', displayName: 'Release notes', audienceHint: { departments: ['研发部'], members: ['张三'] },
+    });
     const params = f.publish.mock.calls[0]![0];
-    expect(params).toMatchObject({ visibility: 'DEPARTMENT_SCOPED', visibleSlugs: ['engineering'] });
+    expect(params).toMatchObject({ visibility: 'DEPARTMENT_SCOPED', audience: { type: 'matchAny', departmentIds: ['d-rd'], membershipIds: ['m-1'] } });
+    expect(params).not.toHaveProperty('visibleSlugs');
     expect(params).not.toHaveProperty('teamSlug');
     expect(params).not.toHaveProperty('deptTeamSlug');
+  });
+  it('cannot reuse a cancelled card after the same session becomes active again', async () => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['DEPARTMENT_SCOPED'], readOnlyReason: null });
+    const request = { action: 'publish', input: {
+      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared',
+    } } as const;
+    const opened = Promise.withResolvers<void>();
+    const late = Promise.withResolvers<void>();
+    f.confirmTeamPublish.mockImplementationOnce(async () => {
+      opened.resolve();
+      await late.promise;
+      return { confirmed: true, audience: { type: 'all' } };
+    });
+    const result = f.execute(request, f.context);
+    await opened.promise;
+    f.state.current = false;
+    cancelSkillPublishTasks(f.context.sessionId);
+    f.state.current = true;
+    late.resolve();
+    expect(await result).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(await f.execute(request, f.context)).toMatchObject({ ok: true });
+    expect(f.publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a late confirmation after cancelling only the MCP call, keeping the session usable', async () => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['DEPARTMENT_SCOPED'], readOnlyReason: null });
+    const request = { action: 'publish', input: {
+      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared',
+    } } as const;
+    const call = new AbortController();
+    f.confirmTeamPublish.mockImplementationOnce(async () => {
+      call.abort();
+      return { confirmed: true, audience: { type: 'all' } };
+    });
+    expect(await f.execute(request, f.context, call.signal)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.publish).not.toHaveBeenCalled();
+    expect(f.confirmTeamPublish.mock.calls[0][0].signal.aborted).toBe(true);
+    expect(await f.execute(request, f.context, call.signal)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.confirmTeamPublish).toHaveBeenCalledTimes(1);
+    expect(await f.execute(request, f.context)).toMatchObject({ ok: true });
+    expect(f.publish).toHaveBeenCalledTimes(1);
+  });
+
+  it('uploads nothing when the user cancels the team card', async () => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['PUBLIC', 'DEPARTMENT_SCOPED'], readOnlyReason: null });
+    f.confirmTeamPublish.mockResolvedValueOnce({ confirmed: false });
+    expect(await f.execute({ action: 'publish', input: {
+      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared',
+    } }, f.context)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.publish).not.toHaveBeenCalled();
+  });
+  it('does not upload when the account changes while the card is open', async () => {
+    const f = fixture();
+    f.host.policy = () => ({ canWrite: true, ownerType: 'organization', allowedVisibilities: ['PUBLIC', 'DEPARTMENT_SCOPED'], readOnlyReason: null });
+    f.confirmTeamPublish.mockImplementationOnce(async () => { f.state.owner = 'owner-2'; return { confirmed: true, audience: { type: 'all' } }; });
+    expect(await f.execute({ action: 'publish', input: {
+      path: skillPath, name: 'release-notes', mode: 'create', visibility: 'shared',
+    } }, f.context)).toMatchObject({ ok: false, errorCode: 'CANCELLED' });
+    expect(f.publish).not.toHaveBeenCalled();
+  });
+  it('requires the user’s target and asks for no card for public, private or new versions', async () => {
+    const f = fixture();
+    expect(await f.execute({ action: 'publish', input: { path: skillPath, name: 'release-notes', mode: 'create' } }, f.context))
+      .toMatchObject({ ok: false, errorCode: 'INVALID_VISIBILITY' });
+    expect(await f.execute(f.request, f.context)).toMatchObject({ ok: true });
+    f.getInfo.mockResolvedValue({ success: true, info: f.info });
+    await f.execute({ action: 'publish', input: { path: skillPath, name: 'release-notes', mode: 'update' } }, f.context);
+    expect(f.confirmTeamPublish).not.toHaveBeenCalled();
   });
   it('does not create over an existing publication or update a missing one', async () => {
     const f = fixture();

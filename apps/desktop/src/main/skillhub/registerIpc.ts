@@ -19,7 +19,7 @@ import path from 'node:path';
 import type { Maker } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
 import { BrowserWindow, dialog, ipcMain } from 'electron';
-import { getCurrentDataOwnerId } from '../authManager';
+import { getAuthState, getCurrentDataOwnerId } from '../authManager';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState';
 import { ensureReady as ensureLocalDbReady } from '../localDb';
 import {
@@ -44,6 +44,11 @@ import { createDesktopSkillhubMarketService } from './marketService.desktop';
 import type { PublishParams, PublishProgressEvent } from './publishService';
 import { SkillPublishService } from './publishService.desktop';
 import { configureSkillhubAgentServices } from './agentTools';
+import { parseSkillAudience, type SkillAudience } from '../../shared/skillhubAudience';
+import { SKILLHUB_PUBLISH_CONFIRM_CHANNEL } from '../../shared/skillhubPublishConfirm';
+import { matchLegacySkillDepartments, SkillPublishConfirmBridge } from './publishConfirm';
+import { normalizeAudienceHint, resolveAudienceHint } from '../plugin-publisher/audienceContext';
+import { createPluginAuthorApi } from '../plugin-author/host';
 import { currentSkillhubIdentityPolicy } from './identityPolicy';
 import { getAppCapabilities } from '../appCapabilities';
 import { reconcileMineRegistry } from './reconcileMineRegistry';
@@ -326,6 +331,7 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
   if (options.remoteIsRelayOnline) {
     remoteResourceRegistry.register(createRemoteSkillsHost(options, marketService, broadcastLocalChange, refreshCodexProjectSkillCache).provider());
   }
+  const publishConfirmBridge = new SkillPublishConfirmBridge();
   configureSkillhubAgentServices({
     market: marketService,
     publisher: publishService,
@@ -336,6 +342,62 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     isManagedPath: (absolutePath) => isBuiltInSkillPath(absolutePath)
       || isPluginManagedSkillPath(absolutePath, options.getManagedSkillRoots()),
     errorCode: (error) => error instanceof ServerApiError ? error.code : 'INTERNAL',
+    confirmTeamPublish: async ({ name, displayName, audienceHint, legacySlugs, signal }) => {
+      const ownerStamp = getActiveDataOwnerPushStamp();
+      const hint = normalizeAudienceHint(audienceHint);
+      const lookupSignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+      const matched = legacySlugs
+        ? matchLegacySkillDepartments(legacySlugs, await createPluginAuthorApi().departments(lookupSignal))
+        : hint
+          ? await resolveAudienceHint(createPluginAuthorApi(), hint, lookupSignal)
+          : { departmentIds: [], members: [], emails: [], unresolved: [] };
+      const membershipIds = matched.members.map((member) => member.membershipId);
+      const chosen = matched.departmentIds.length + membershipIds.length + matched.emails.length > 0;
+      const initialAudience: SkillAudience = chosen
+        ? {
+          type: 'matchAny',
+          ...(matched.departmentIds.length ? { departmentIds: matched.departmentIds } : {}),
+          ...(membershipIds.length ? { membershipIds } : {}),
+          ...(matched.emails.length ? { emails: matched.emails } : {}),
+        }
+        : { type: 'all' };
+      const active = getActiveDataOwnerPushStamp();
+      if (isAppSessionBoundaryPending() || !ownerStamp.dataOwnerId || active.dataOwnerId !== ownerStamp.dataOwnerId
+        || active.ownerGeneration !== ownerStamp.ownerGeneration) return { confirmed: false };
+      const user = getAuthState().user;
+      return publishConfirmBridge.request({
+        ownerStamp,
+        facts: { name, displayName, orgName: user?.orgName ?? null },
+        initialAudience,
+        members: matched.members,
+        unresolved: matched.unresolved,
+      }, (request) => {
+        let delivered = 0;
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (win.isDestroyed() || !isTrustedAppRendererWindow(win)) continue;
+          try {
+            win.webContents.send(SKILLHUB_PUBLISH_CONFIRM_CHANNEL, request);
+            delivered += 1;
+          } catch { continue; }
+        }
+        return delivered > 0;
+      }, signal);
+    },
+  });
+
+  ipcMain.handle('skillhub:resolve-publish-confirm', (event, raw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (!raw || typeof raw !== 'object') throwIpcError('INVALID_PARAMS', 'Invalid confirmation');
+    const payload = raw as Record<string, unknown>;
+    if (typeof payload.requestId !== 'string' || !payload.requestId || payload.requestId.length > 128) {
+      throwIpcError('INVALID_PARAMS', 'Invalid confirmation');
+    }
+    return {
+      handled: publishConfirmBridge.resolve(payload.requestId, {
+        confirmed: payload.confirmed,
+        audience: payload.audience,
+      }),
+    };
   });
   let usageRefreshBroadcastPromise: Promise<void> | null = null;
   const captureUsageDbSnapshot = (): CurrentDbClientSnapshot => {
@@ -672,31 +734,37 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  ipcMain.handle(
-    'skillhub:set-published-visibility',
-    async (_event, params: Omit<Parameters<SkillhubMarketService['setPublishedVisibility']>[0], 'previousCatalogScope'> & { previousCatalogScope?: unknown }) => {
-      try {
-        const { previousCatalogScope, ...fields } = params;
-        return await marketService.setPublishedVisibility({
-          ...fields,
-          ...(isSkillhubCatalogScope(previousCatalogScope) ? { previousCatalogScope } : {}),
-        });
-      } catch (err) {
-        return skillhubIpcError(err);
-      }
-    },
-  );
+  const setPublishedVisibility = async (_event: Electron.IpcMainInvokeEvent, params: Omit<Parameters<SkillhubMarketService['setPublishedVisibility']>[0], 'previousCatalogScope' | 'audience' | 'expectedUpdatedAt'> & {
+    previousCatalogScope?: unknown;
+    audience?: unknown;
+    expectedUpdatedAt?: unknown;
+  }) => {
+    try {
+      const { previousCatalogScope, audience: rawAudience, expectedUpdatedAt, ...fields } = params;
+      const audience = rawAudience === undefined ? undefined : parseSkillAudience(rawAudience);
+      if (audience && (typeof expectedUpdatedAt !== 'string' || !expectedUpdatedAt)) throw new Error('Missing Skill version');
+      if (audience === null) return skillhubIpcError(new Error('Invalid audience'));
+      return await marketService.setPublishedVisibility({
+        ...fields,
+        ...(isSkillhubCatalogScope(previousCatalogScope) ? { previousCatalogScope } : {}),
+        ...(audience && typeof expectedUpdatedAt === 'string' ? { audience, expectedUpdatedAt } : {}),
+      });
+    } catch (err) {
+      return skillhubIpcError(err);
+    }
+  };
+  ipcMain.handle('skillhub:set-published-visibility', setPublishedVisibility);
+  ipcMain.handle('skillhub:set-published-visibility:v2', setPublishedVisibility);
 
-  ipcMain.handle(
-    'skillhub:get-published-visibility',
-    async (_event, { name }: { name: string }) => {
-      try {
-        return await marketService.getPublishedVisibility(name);
-      } catch (err) {
-        return skillhubIpcError(err);
-      }
-    },
-  );
+  const getPublishedVisibility = async (_event: Electron.IpcMainInvokeEvent, { name }: { name: string }) => {
+    try {
+      return await marketService.getPublishedVisibility(name);
+    } catch (err) {
+      return skillhubIpcError(err);
+    }
+  };
+  ipcMain.handle('skillhub:get-published-visibility', getPublishedVisibility);
+  ipcMain.handle('skillhub:get-published-visibility:v2', getPublishedVisibility);
 
   ipcMain.handle(
     'skillhub:get-my-depts',
@@ -907,31 +975,39 @@ export function registerSkillhubIpc(options: RegisterSkillhubIpcOptions): void {
     },
   );
 
-  ipcMain.handle(
-    'skillhub:publish',
-    async (event, params: PublishParams) => {
-      const grant = await findScannedSkillGrant(event, params.absolutePath);
-      if (!grant) {
-        const message = 'Refresh the Skill list before publishing';
-        return {
-          success: false as const,
-          errorCode: 'INTERNAL' as const,
-          error: message,
-          message,
-        };
+  const publishFromWindow = async (event: Electron.IpcMainInvokeEvent, params: PublishParams) => {
+    const grant = await findScannedSkillGrant(event, params.absolutePath);
+    if (!grant) {
+      const message = 'Refresh the Skill list before publishing';
+      return {
+        success: false as const,
+        errorCode: 'INTERNAL' as const,
+        error: message,
+        message,
+      };
+    }
+    if (grant.builtIn || isBuiltInSkillPath(params.absolutePath)) {
+      const message = 'Cindy built-in Skills cannot be published';
+      return {
+        success: false as const,
+        errorCode: 'INTERNAL' as const,
+        error: message,
+        message,
+      };
+    }
+    let audience: SkillAudience | undefined;
+    if (params.audience !== undefined) {
+      const parsed = parseSkillAudience(params.audience);
+      if (!parsed) {
+        const message = 'Invalid audience';
+        return { success: false as const, errorCode: 'INTERNAL' as const, error: message, message };
       }
-      if (grant.builtIn || isBuiltInSkillPath(params.absolutePath)) {
-        const message = 'Cindy built-in Skills cannot be published';
-        return {
-          success: false as const,
-          errorCode: 'INTERNAL' as const,
-          error: message,
-          message,
-        };
-      }
-      return publishService.publish(params);
-    },
-  );
+      audience = parsed;
+    }
+    return publishService.publish({ ...params, audience });
+  };
+  ipcMain.handle('skillhub:publish', publishFromWindow);
+  ipcMain.handle('skillhub:publish:v2', publishFromWindow);
 
   ipcMain.handle('skillhub:cancel-publish', () => {
     publishService.cancel();

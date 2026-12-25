@@ -121,6 +121,10 @@ export function filterAvailableMarketItems<T extends {
   return items.filter((item) => item.cardState === 'not-installed');
 }
 
+export function filterCreatedMarketItems<T extends { isCreator?: boolean }>(items: T[]): T[] {
+  return items.filter((item) => item.isCreator !== false);
+}
+
 export function buildMarketSelectionRows<TSkill extends {
   kind: string;
   name: string;

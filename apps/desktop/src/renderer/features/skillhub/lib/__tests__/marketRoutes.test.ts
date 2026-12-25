@@ -189,6 +189,10 @@ describe('market management copy and errors', () => {
     expect(appSource.indexOf('<ConfirmDialogProvider>')).toBeLessThan(appSource.indexOf('<AuthProvider>'));
   });
 
+  it.each(['SKILL_NOT_FOUND', 'NOT_FOUND'])('recognizes a missing Skill by code %s', (code) => {
+    expect(marketActionErrorKey('资源不存在', code)).toBe('skillhub.marketErrors.notFound');
+  });
+
   it('hides raw missing Hub management endpoint errors from users', () => {
     expect(marketActionErrorKey(
       'skill hub PATCH /api/s2s/v1/skills/lark-calendar returned 404',

@@ -46,6 +46,7 @@ interface DepartmentPage {
 export function PluginAudiencePicker({
   open,
   initial,
+  maxEmailLength,
   departments,
   departmentsFailed,
   onRetryDepartments,
@@ -55,6 +56,7 @@ export function PluginAudiencePicker({
 }: {
   open: boolean;
   initial: AudienceDraft;
+  maxEmailLength?: number;
   departments: readonly AuthorDepartment[] | null;
   departmentsFailed: boolean;
   onRetryDepartments: () => void;
@@ -263,7 +265,8 @@ export function PluginAudiencePicker({
       );
     }
     const lower = keyword.toLowerCase();
-    const emailCandidate = audienceEmailCandidate(keyword, found, searchFailed);
+    const emailTooLong = maxEmailLength !== undefined && lower.includes('@') && lower.length > maxEmailLength;
+    const emailCandidate = emailTooLong ? null : audienceEmailCandidate(keyword, found, searchFailed);
     const matchedDepartments = (departments ?? []).filter((department) => department.name.toLowerCase().includes(lower));
     return (
       <>
@@ -282,6 +285,11 @@ export function PluginAudiencePicker({
           : found === null ? <p className="px-2 py-2 text-12 text-[var(--text-tertiary)]">{t(`${copy}.loading`)}</p>
           : found.length === 0 ? <p className="px-2 py-2 text-12 text-[var(--text-tertiary)]">{t(`${copy}.noMembers`)}</p>
           : <ul aria-label={t(`${copy}.members`)}>{found.map((member) => memberRow(member, `s:${member.membershipId}`, 0, memberCovered(member)))}</ul>}
+        {emailTooLong ? (
+          <p role="alert" className="px-2 py-2 text-12 text-[var(--error-fg)]">
+            {t(`${copy}.emailTooLong`, { max: maxEmailLength })}
+          </p>
+        ) : null}
         {emailCandidate ? (
           <>
             {groupLabel(t(`${copy}.emails`))}

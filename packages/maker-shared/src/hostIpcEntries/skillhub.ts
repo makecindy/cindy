@@ -71,6 +71,12 @@ const publishedWrite = { name: hubSlug } as const;
 const cloudWriteResult = marketResult({ result: optional(json) });
 const shortText = { type: 'string', maxLength: 4096 } as const;
 const slugs = array(bounded(128), 100);
+const skillAudience = object({
+  type: choice('all', 'matchAny'),
+  departmentIds: optional(array(bounded(191), 500)),
+  membershipIds: optional(array(bounded(128), 500)),
+  emails: optional(array(bounded(254), 500)),
+});
 const publishFields = {
   ...publishedWrite, absolutePath, isFirstPublish: boolean, version: optional(bounded(128)),
   displayName: optional(shortText), summary: optional(shortText), description: optional(shortText),
@@ -95,6 +101,11 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   }) },
   { ...read, channel: 'skillhub:get-published-visibility', params: [object({ name: text, catalogScope: browsePublished.catalogScope })], result: marketResult({
     sharedTeams: optional(array(object({ id: number, slug: text, name: text }))), visibleDepts: optional(array(text)),
+  }) },
+  { ...read, channel: 'skillhub:get-published-visibility:v2', params: [object({ name: text, catalogScope: browsePublished.catalogScope })], result: marketResult({
+    sharedTeams: optional(array(object({ id: number, slug: text, name: text }))), visibleDepts: optional(array(text)),
+    visibility: optional(choice('private', 'shared', 'public')),
+    audience: optional(skillAudience), updatedAt: optional(bounded(64)),
   }) },
   { ...read, channel: 'skillhub:get-scan-status', params: [object({ slug: published.name, version: published.version, catalogScope: published.catalogScope })],
     result: result({ status: text, rejectionReason: optional(nullable(text)), gates: optional(array(json)), scorecard: optional(json) }) },
@@ -130,6 +141,8 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
       description: optional(text), version: optional(text), errorCode: optional(text), message: optional(text) }) },
   { ...write, channel: 'skillhub:publish', timeoutMs: 300_000, params: [object(publishFields)],
     result: marketResult({ result: optional(object({ name: text, version: text })) }) },
+  { ...write, channel: 'skillhub:publish:v2', timeoutMs: 300_000, params: [object({ ...publishFields, audience: skillAudience })],
+    result: marketResult({ result: optional(object({ name: text, version: text })) }) },
   { ...read, channel: 'skillhub:read-published-file', params: [object({ ...browsePublished, path: absolutePath })],
     result: marketResult({ file: optional(object({ ...packageFile, content: text })) }) },
   { ...read, channel: 'skillhub:read-raw', params: [object({ filePath: absolutePath })], result: contents },
@@ -152,6 +165,11 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:set-enabled', access: 'write', params: [object({ ...entity, enabled: boolean })], result: object({ cindyEnabled: boolean }) },
   { ...write, channel: 'skillhub:set-published-visibility', awaitsAcceptedWork: true,
     params: [object({ ...publishedWrite, visibility,
+      previousCatalogScope: optional(json), teamSlug: optional(bounded(128)), visibleSlugs: optional(slugs),
+    })], result: cloudWriteResult },
+  { ...write, channel: 'skillhub:set-published-visibility:v2', awaitsAcceptedWork: true,
+    params: [object({ ...publishedWrite, visibility,
+      audience: skillAudience, expectedUpdatedAt: bounded(64), replaceIdentityAudience: optional(boolean),
       previousCatalogScope: optional(json), teamSlug: optional(bounded(128)), visibleSlugs: optional(slugs),
     })], result: cloudWriteResult },
   { ...write, channel: 'skillhub:start-scan-poll', params: [object({ slug: hubSlug, version: bounded(128) })], result: result({}) },

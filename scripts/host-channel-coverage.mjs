@@ -34,6 +34,10 @@ const DEVICE_LINK_DESKTOP_REASON = '过渡期：设备身份、目录、设置�
 
 export const OWNERSHIP_RULES = [
   ...invokeOwnership,
+  {
+    owner: 'R', reason: '桌面技能发布确认卡将用户选定的范围回传给发起窗口请求的主进程，不执行发布',
+    kind: 'invoke', onlyModule: 'skillhub/registerIpc.ts', channel: /^skillhub:resolve-publish-confirm$/,
+  },
   ...deviceInvokeRules,
   {
     owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',

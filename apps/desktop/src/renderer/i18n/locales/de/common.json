@@ -12012,6 +12012,7 @@
           "loading": "Wird geladen…",
           "loadFailed": "Laden fehlgeschlagen",
           "noMembers": "Keine passenden Mitglieder",
+          "emailTooLong": "Die E-Mail-Adresse darf höchstens {{max}} Zeichen lang sein.",
           "addEmail": "Per E-Mail hinzufügen: {{email}}",
           "importEmails": "E-Mail-Adressen importieren",
           "importHint": "Auch wer der Organisation später mit einer dieser Adressen beitritt, sieht das Plugin.",
@@ -24550,7 +24551,7 @@
       "catalogFilter": {
         "public": "Öffentlich",
         "organization": "Organisation",
-        "mine": "Verwaltet"
+        "mine": "Von mir veröffentlicht"
       },
       "catalogMore": "Mehr",
       "loadMore": "Mehr laden",
@@ -24757,7 +24758,7 @@
       "sortLatest": "Letzte Aktualisierung",
       "sortCreated": "Neueste Version",
       "chipAll": "Alle",
-      "chipMine": "Verwaltet",
+      "chipMine": "Von mir veröffentlicht",
       "ownerGroupPersonal": "Persönlich",
       "noManagePermission": "Du hast in diesem Team nur Leserechte und kannst diesen Skill nicht ändern. Wende dich für Änderungen an einen Team-Admin.",
       "categoryAll": "Alle",
@@ -24822,7 +24823,8 @@
       "invalidVisibility": "Diese Organisation unterstützt diese Sichtbarkeit nicht. Wähle „Öffentlich“",
       "unsupportedCapability": "Diese Aktion ist nicht verfügbar, während du mit diesem Computer verbunden bist.",
       "resultUnknown": "Das Ergebnis ist unbestätigt. Aktualisiere, um es erneut zu prüfen, bevor du es wiederholst.",
-      "default": "Aktion fehlgeschlagen. Bitte versuche es später erneut"
+      "default": "Aktion fehlgeschlagen. Bitte versuche es später erneut",
+      "audienceUnsupported": "Mitglieder und E-Mails können noch nicht gewählt werden. Wähle nur Abteilungen."
     },
     "installPicker": {
       "title": "Installationsort wählen",
@@ -25052,6 +25054,10 @@
       "REQUEST_REJECTED": {
         "title": "Veröffentlichungsanfrage abgelehnt",
         "message": "Prüfe die Veröffentlichungsdetails und veröffentliche erneut. Wende dich an den Support, wenn es weiterhin fehlschlägt."
+      },
+      "AUDIENCE_UNSUPPORTED": {
+        "title": "Mitglieder und E-Mails noch nicht verfügbar",
+        "message": "Der Skill-Dienst kann die Sichtbarkeit noch nicht auf Mitglieder oder E-Mails beschränken. Wähle nur Abteilungen oder veröffentliche später."
       }
     },
     "scanResult": {
@@ -25144,6 +25150,8 @@
       "tierTeamDesc": "Für ausgewählte Teams sichtbar",
       "tierPrivate": "Nur ich",
       "tierPrivateDesc": "Nur für dich sichtbar",
+      "conflict": "Die Sichtbarkeit wurde von einer anderen Person geändert. Beim Neuladen werden deine ungespeicherten Änderungen ersetzt.",
+      "reload": "Sichtbarkeit neu laden",
       "save": "Speichern",
       "saving": "Wird gespeichert…",
       "saved": "Sichtbarkeitseinstellungen gespeichert",
@@ -25185,6 +25193,13 @@
       "cleanupIncomplete": "Die Bereinigung nach der Deinstallation von „{{name}}“ ist noch nicht abgeschlossen. Versuche es jetzt erneut oder öffne Skills später erneut, um fortzufahren. Die Neuinstallation ist pausiert, bis die Bereinigung abgeschlossen ist.",
       "retryCleanup": "Bereinigung wiederholen",
       "cleanupComplete": "Bereinigung abgeschlossen"
+    },
+    "publishConfirm": {
+      "title": "{{name}} veröffentlichen",
+      "description": "Wähle, wer diesen Skill sehen kann. Der Upload beginnt nach deiner Bestätigung.",
+      "org": "Organisation",
+      "confirm": "Veröffentlichen",
+      "cancel": "Abbrechen"
     }
   },
   "makerExperimental": {

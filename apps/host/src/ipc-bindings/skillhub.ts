@@ -69,6 +69,13 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     service.assertCurrent(ctx);
     return access;
   }
+  const setVisibility: HostIpcBinding = ([input], ctx) => {
+    const { previousCatalogScope, ...fields } = input as Parameters<Publication['visibility']>[1];
+    return marketWrite(ctx, () => publishing().visibility(ctx, {
+      ...fields, ...(isSkillhubCatalogScope(previousCatalogScope) && { previousCatalogScope }),
+    }));
+  };
+  const publish: HostIpcBinding = ([input], ctx) => publishing().publish(ctx, input as Parameters<Publication['publish']>[1]);
   return {
     'skillhub:cancel-install': ([input], ctx) => service.installation.cancel(ctx, (input as { name: string }).name),
     'skillhub:import-local': ([input], ctx) => service.installation.importLocal(ctx, input as Parameters<typeof service.installation.importLocal>[1]),
@@ -83,13 +90,10 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     'skillhub:cancel-publish': (_, ctx) => { publishing().cancel(ctx); return { success: true }; },
     'skillhub:delete-published': ([input], ctx) =>
       marketWrite(ctx, () => publishing().remove(ctx, (input as Published).name)),
-    'skillhub:publish': ([input], ctx) => publishing().publish(ctx, input as Parameters<Publication['publish']>[1]),
-    'skillhub:set-published-visibility': ([input], ctx) => {
-      const { previousCatalogScope, ...fields } = input as Parameters<Publication['visibility']>[1];
-      return marketWrite(ctx, () => publishing().visibility(ctx, {
-        ...fields, ...(isSkillhubCatalogScope(previousCatalogScope) && { previousCatalogScope }),
-      }));
-    },
+    'skillhub:publish': publish,
+    'skillhub:publish:v2': publish,
+    'skillhub:set-published-visibility': setVisibility,
+    'skillhub:set-published-visibility:v2': setVisibility,
     'skillhub:start-scan-poll': ([input], ctx) => {
       const { slug, version } = input as { slug: string; version: string };
       publishing().start(ctx, slug, version);
@@ -136,7 +140,11 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
     }),
     'skillhub:get-my-depts': read((_, ctx) => market(ctx).getMyDepts(), err => ({ ...fail(err), ids: [], names: [] })),
     'skillhub:get-published-files': published((input, ctx) => market(ctx).getPublishedFiles(input)),
-    'skillhub:get-published-visibility': published(({ name }, ctx) => market(ctx).getPublishedVisibility(name)),
+    'skillhub:get-published-visibility': published(async ({ name }, ctx) => {
+      const { success, sharedTeams, visibleDepts } = await market(ctx).getPublishedVisibility(name);
+      return { success, sharedTeams, visibleDepts };
+    }),
+    'skillhub:get-published-visibility:v2': published(({ name }, ctx) => market(ctx).getPublishedVisibility(name)),
     'skillhub:get-scan-status': ([input], ctx) => {
       const parsed = reviewReadParams(input, 'slug');
       return read((_: unknown, scope) => market(scope).getScanStatus(parsed),
@@ -190,7 +198,9 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
   'skillhub:cancel-publish': controlFields,
   'skillhub:delete-published': marketWriteFields,
   'skillhub:publish': { ...marketWriteFields, 'result.result': { name: 'required', version: 'required' } },
+  'skillhub:publish:v2': { ...marketWriteFields, 'result.result': { name: 'required', version: 'required' } },
   'skillhub:set-published-visibility': marketWriteFields,
+  'skillhub:set-published-visibility:v2': marketWriteFields,
   'skillhub:start-scan-poll': controlFields,
   'skillhub:stop-scan-poll': controlFields,
   'skillhub:unpublish-published': marketWriteFields,
@@ -212,6 +222,11 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
   },
   'skillhub:get-published-visibility': {
     'result': {'success': 'required', 'error': 'optional', 'errorCode': 'optional', 'sharedTeams': 'optional', 'visibleDepts': 'optional'},
+    'result.sharedTeams[]': {'id': 'required', 'slug': 'required', 'name': 'required'},
+  },
+  'skillhub:get-published-visibility:v2': {
+    'result': {'success': 'required', 'error': 'optional', 'errorCode': 'optional', 'sharedTeams': 'optional', 'visibleDepts': 'optional', 'visibility': 'optional', 'audience': 'optional', 'updatedAt': 'optional'},
+    'result.audience': { 'type': 'required', 'departmentIds': 'optional', 'membershipIds': 'optional', 'emails': 'optional' },
     'result.sharedTeams[]': {'id': 'required', 'slug': 'required', 'name': 'required'},
   },
   'skillhub:get-scan-status': {

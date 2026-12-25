@@ -2,7 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SkillhubMarketService, normalizeSkillhubSlugs, skillhubIpcError, type SkillhubMarketFetcher } from '../marketService';
 import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient';
+import type { SkillAudience } from '../../../shared/skillhubAudience';
 import type { HubSkillInfoForDesktop } from '../infoMapping';
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger', async (original) => {
+  const actual = await original<typeof import('../../logger')>();
+  return { ...actual, createLogger: (scope: string) => ({ ...actual.createLogger(scope), warn }) };
+});
 
 type FetchCall = { path: string; opts?: Omit<ApiFetchOptions, 'baseUrl'> };
 
@@ -313,6 +320,39 @@ describe('SkillhubMarketService', () => {
     await expect(service.info('demo')).resolves.toMatchObject({ success: true, info: { name: 'demo' } });
   });
 
+  it('does not offer a department-only rewrite of an unreadable member rule', async () => {
+    warn.mockClear();
+    const { fetch } = makeFetch([{ visibilityAudience: { type: 'matchAny', roles: ['admin'], emails: ['private@example.com'] }, audienceMode: 'all' }]);
+    await expect(new SkillhubMarketService({ fetch }).getPublishedVisibility('demo'))
+      .rejects.toMatchObject({ code: 'AUDIENCE_UNSUPPORTED' });
+    expect(warn).toHaveBeenCalledExactlyOnceWith('getPublishedVisibility', { stage: 'validate-response', code: 'AUDIENCE_UNSUPPORTED' });
+  });
+
+  it('reads the authoritative visibility together with its audience and revision', async () => {
+    const visibilityAudience = { type: 'matchAny', departmentIds: ['d1'] };
+    const { fetch } = makeFetch([{ visibility: 'shared', visibilityAudience, updatedAt: 'version-2' }]);
+    await expect(new SkillhubMarketService({ fetch }).getPublishedVisibility('demo'))
+      .resolves.toMatchObject({ visibility: 'shared', audience: visibilityAudience, updatedAt: 'version-2' });
+  });
+
+  it('preserves legacy team metadata without inventing an editable audience', async () => {
+    const sharedTeams = [{ id: 1, slug: 'team-a', name: 'Team A' }];
+    const { fetch } = makeFetch([{ visibility: 'shared', sharedTeams, visibleDepts: [], updatedAt: 'latest' }]);
+    const result = await new SkillhubMarketService({ fetch }).getPublishedVisibility('demo');
+    expect(result).toMatchObject({ success: true, sharedTeams, visibleDepts: [] });
+    expect(result).not.toHaveProperty('audience');
+  });
+
+  it('rejects deprecated slugs and stale audience input before the write', async () => {
+    const { fetch, calls } = makeFetch([]);
+    const service = new SkillhubMarketService({ fetch, assertWriteAllowed: vi.fn(), assertVisibilityAllowed: vi.fn() });
+    for (const input of [{ visibleSlugs: ['team-a', 'od-1'] }, { audience: { type: 'all' as const } }]) {
+      await expect(service.setPublishedVisibility({ name: 'demo', visibility: 'shared', ...input }))
+        .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    }
+    expect(calls).toEqual([]);
+  });
+
   it('builds management mutation routes and bodies', async () => {
     const { fetch, calls } = makeFetch([
       { updated: true },
@@ -333,7 +373,7 @@ describe('SkillhubMarketService', () => {
       name: 'demo',
       visibility: 'public',
       teamSlug: 'team-a',
-      visibleSlugs: ['team-a', 'od-1'],
+      visibleSlugs: [],
     });
 
     expect(visibilityResult).toEqual({
@@ -358,10 +398,91 @@ describe('SkillhubMarketService', () => {
         path: '/api/skills-hub/skills/demo/set-visibility',
         opts: {
           method: 'POST',
-          body: { visibility: 'public', teamSlug: 'team-a', visibleSlugs: ['team-a', 'od-1'] },
+          body: { visibility: 'public', teamSlug: 'team-a', visibleSlugs: [] },
         },
       },
     ]);
+  });
+
+  it.each(['departments', undefined])('sends departments on /v2 and members or emails on /v3, with the read version (mode %s)', async (audienceMode) => {
+    const { fetch, calls } = makeFetch([
+      { visibleDepts: ['d-1'], audienceMode, updatedAt: '2026-12-01T00:00:00.000Z', sharedTeams: [] },
+      { slug: 'demo', visibility: 'shared' },
+      { slug: 'demo', visibility: 'shared' },
+      new ServerApiError('HTTP_404', 404, 'Not Found'),
+    ]);
+    const service = new SkillhubMarketService({
+      fetch,
+      assertWriteAllowed: vi.fn(),
+      assertVisibilityAllowed: vi.fn(),
+      updateRegistryCatalogScope: vi.fn(async () => undefined),
+    });
+    const current = await service.getPublishedVisibility('demo');
+    expect(current).toMatchObject({ audience: { type: 'matchAny', departmentIds: ['d-1'] }, updatedAt: '2026-12-01T00:00:00.000Z' });
+    await service.setPublishedVisibility({
+      name: 'demo',
+      visibility: 'shared',
+      audience: { type: 'matchAny', departmentIds: ['d-1', 'd-2'] },
+      expectedUpdatedAt: current.updatedAt,
+    });
+    const members = { type: 'matchAny' as const, departmentIds: ['d-1'], membershipIds: ['m-1'], emails: ['a@example.com'] };
+    await service.setPublishedVisibility({ name: 'demo', visibility: 'shared', audience: members, expectedUpdatedAt: 'v' });
+    expect(calls[2]).toEqual({
+      path: '/api/skills-hub/v3/skills/demo/set-visibility',
+      opts: { method: 'POST', body: { visibility: 'shared', visibilityAudience: members, expectedUpdatedAt: 'v' } },
+    });
+    await expect(service.setPublishedVisibility({ name: 'demo', visibility: 'shared', audience: members, expectedUpdatedAt: 'v' }))
+      .rejects.toMatchObject({ code: 'AUDIENCE_UNSUPPORTED' });
+    expect(calls).toHaveLength(4);
+    expect(calls[1]).toEqual({
+      path: '/api/skills-hub/v2/skills/demo/set-visibility',
+      opts: {
+        method: 'POST',
+        body: {
+          visibility: 'shared',
+          audienceMode: 'departments',
+          visibilityDepartmentIds: ['d-1', 'd-2'],
+          expectedUpdatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      },
+    });
+  });
+
+  it.each([
+    { type: 'matchAny' as const, departmentIds: ['dept'] },
+    { type: 'matchAny' as const, membershipIds: ['member'] },
+  ])('keeps a business 404 on a versioned visibility write for %o', async (audience) => {
+    const error = new ServerApiError('SKILL_NOT_FOUND', 404, 'Skill not found');
+    const { fetch, calls } = makeFetch([error]);
+    const service = new SkillhubMarketService({
+      fetch,
+      assertWriteAllowed: vi.fn(),
+      assertVisibilityAllowed: vi.fn(),
+      updateRegistryCatalogScope: vi.fn(async () => undefined),
+    });
+    await expect(service.setPublishedVisibility({ name: 'demo', visibility: 'shared', audience, expectedUpdatedAt: 'v' }))
+      .rejects.toBe(error);
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each<[SkillAudience, boolean, string, string]>([
+    [{ type: 'all' }, false, 'v2', 'HUB_404'],
+    [{ type: 'matchAny', departmentIds: ['dept'] }, false, 'v2', 'HUB_404'],
+    [{ type: 'all' }, true, 'v3', 'HUB_404'],
+    [{ type: 'matchAny', departmentIds: ['dept'] }, true, 'v3', 'HUB_404'],
+    [{ type: 'matchAny', membershipIds: ['member'] }, false, 'v3', 'AUDIENCE_UNSUPPORTED'],
+  ])('stops on missing visibility route for %o (replace=%s, %s)', async (audience, replaceIdentityAudience, version, code) => {
+    const { fetch, calls } = makeFetch([new ServerApiError('NOT_FOUND', 404, '资源不存在')]);
+    const service = new SkillhubMarketService({
+      fetch,
+      assertWriteAllowed: vi.fn(),
+      assertVisibilityAllowed: vi.fn(),
+      updateRegistryCatalogScope: vi.fn(async () => undefined),
+    });
+    await expect(service.setPublishedVisibility({
+      name: 'demo', visibility: 'shared', audience, expectedUpdatedAt: 'v', replaceIdentityAudience,
+    })).rejects.toMatchObject({ code });
+    expect(calls.map(call => call.path)).toEqual(['/api/skills-hub/' + version + '/skills/demo/set-visibility']);
   });
 
   it('updates installed scope for immediate moves and public-review transitions', async () => {
