@@ -203,3 +203,144 @@ it('keeps a recently opened image while many others are opened, and drops it onc
     vi.useRealTimers();
   }
 });
+
+it('revalidates overwritten PDFs at the same path and refreshes stale fileUrl maxBytes when the file grows', async () => {
+  const uploads = vi.fn();
+  const fileUrlCalls = vi.fn();
+  let currentSize = 100_000;
+  let currentVersion = 'a'.repeat(64);
+  let currentOssKey = 'oss-pdf-v1';
+  disk.files.set('https://oss/oss-pdf-v1', new Uint8Array(100_000).fill(1));
+  disk.files.set('https://oss/oss-pdf-v2', new Uint8Array(100_000).fill(2));
+  disk.files.set('https://oss/oss-pdf-v3', new Uint8Array(177_041).fill(3));
+
+  const invoke = vi.fn(async (_device: string, channel: string, [args]: any[]) => {
+    if (args.op === 'caps') return { fileRead: true };
+    if (args.op === 'fileUrl') {
+      fileUrlCalls();
+      return {
+        ok: true,
+        url: `xdt-file://open?path=${encodeURIComponent('/out/report.pdf')}&baseDir=${encodeURIComponent('/out')}&maxBytes=${currentSize}`,
+      };
+    }
+    if (args.op === 'exportFileStart') {
+      uploads(currentOssKey);
+      return { ok: true, transferId: 't-pdf', size: currentSize };
+    }
+    if (args.op === 'exportFileStatus') {
+      return { ok: true, state: 'done', key: currentOssKey, size: currentSize, mimeType: 'application/pdf' };
+    }
+    if (channel === 'device-link:media:fetch') {
+      const maxBytesParam = new URL(args.url).searchParams.get('maxBytes');
+      if (maxBytesParam && currentSize > Number(maxBytesParam)) {
+        throw new Error(`资源超出取件大小上限(${currentSize} > ${maxBytesParam} 字节)`);
+      }
+      const metadata = { size: currentSize, version: currentVersion, mimeType: 'application/pdf', ossKey: '' };
+      if (args.prepareOnly) return { ...metadata, transferRequired: true };
+      uploads(currentOssKey);
+      return { ...metadata, ossKey: currentOssKey };
+    }
+    return { ok: true };
+  });
+
+  const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as unknown as RemoteInvoke });
+  const readPdf = async () => {
+    const uri = await exportRemoteFileToUrl(
+      {
+        maker,
+        deviceId: 'mac',
+        stream: false,
+        latest: true,
+        openLink: async () => {},
+        presignGet: async (ossKey) => ({ getUrl: `https://oss/${ossKey}`, expiresAt: '2099-01-01T00:00:00Z' }),
+      },
+      '/out',
+      'report.pdf',
+      1,
+    );
+    return disk.files.get(uri);
+  };
+
+  const first = await readPdf();
+  expect(first?.byteLength).toBe(100_000);
+  expect(first?.[0]).toBe(1);
+  expect(uploads).toHaveBeenCalledTimes(1);
+  expect(fileUrlCalls).toHaveBeenCalledTimes(1);
+
+  const unchanged = await readPdf();
+  expect(unchanged?.byteLength).toBe(100_000);
+  expect(unchanged?.[0]).toBe(1);
+  expect(uploads).toHaveBeenCalledTimes(1);
+  expect(fileUrlCalls).toHaveBeenCalledTimes(1);
+
+  currentVersion = 'b'.repeat(64);
+  currentOssKey = 'oss-pdf-v2';
+  const sameSizeOverwrite = await readPdf();
+  expect(sameSizeOverwrite?.byteLength).toBe(100_000);
+  expect(sameSizeOverwrite?.[0]).toBe(2);
+  expect(uploads).toHaveBeenCalledTimes(2);
+  expect(fileUrlCalls).toHaveBeenCalledTimes(1);
+
+  currentSize = 177_041;
+  currentVersion = 'c'.repeat(64);
+  currentOssKey = 'oss-pdf-v3';
+  const largerOverwrite = await readPdf();
+  expect(largerOverwrite?.byteLength).toBe(177_041);
+  expect(largerOverwrite?.[0]).toBe(3);
+  expect(uploads).toHaveBeenCalledTimes(3);
+  expect(fileUrlCalls).toHaveBeenCalledTimes(2);
+
+  const cachedLarger = await readPdf();
+  expect(cachedLarger?.byteLength).toBe(177_041);
+  expect(cachedLarger?.[0]).toBe(3);
+  expect(uploads).toHaveBeenCalledTimes(3);
+  expect(fileUrlCalls).toHaveBeenCalledTimes(2);
+});
+
+it('rethrows oversize without repeating media fetch when refreshed fileUrl is unchanged', async () => {
+  let rejectOversize = false;
+  let mediaFetches = 0;
+  disk.files.set('https://oss/oss-pdf-cap', new Uint8Array(100_000).fill(5));
+  const invoke = vi.fn(async (_device: string, channel: string, [args]: any[]) => {
+    if (args.op === 'caps') return { fileRead: true };
+    if (args.op === 'fileUrl') {
+      return {
+        ok: true,
+        url: `xdt-file://open?path=${encodeURIComponent('/out/capped.pdf')}&baseDir=${encodeURIComponent('/out')}&maxBytes=100000`,
+      };
+    }
+    if (args.op === 'exportFileStart') return { ok: true, transferId: 't-cap', size: 100_000 };
+    if (args.op === 'exportFileStatus') {
+      return { ok: true, state: 'done', key: 'oss-pdf-cap', size: 100_000, mimeType: 'application/pdf' };
+    }
+    if (channel === 'device-link:media:fetch') {
+      mediaFetches += 1;
+      if (rejectOversize) throw new Error('REMOTE_FILE_TOO_LARGE');
+      const metadata = { size: 100_000, version: 'a'.repeat(64), mimeType: 'application/pdf', ossKey: '' };
+      if (args.prepareOnly) return { ...metadata, transferRequired: true };
+      return { ...metadata, ossKey: 'oss-pdf-cap' };
+    }
+    return { ok: true };
+  });
+
+  const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as unknown as RemoteInvoke });
+  const readCapped = () => exportRemoteFileToUrl(
+    {
+      maker,
+      deviceId: 'mac',
+      stream: false,
+      latest: true,
+      openLink: async () => {},
+      presignGet: async (ossKey) => ({ getUrl: `https://oss/${ossKey}`, expiresAt: '2099-01-01T00:00:00Z' }),
+    },
+    '/out',
+    'capped.pdf',
+    1,
+  );
+
+  await readCapped();
+  const callsAfterFirst = mediaFetches;
+  rejectOversize = true;
+  await expect(readCapped()).rejects.toThrow('REMOTE_FILE_TOO_LARGE');
+  expect(mediaFetches).toBe(callsAfterFirst + 1);
+});

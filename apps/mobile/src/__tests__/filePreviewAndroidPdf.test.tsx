@@ -15,10 +15,16 @@ const state = vi.hoisted(() => ({
   sessions: [{ id: 'task', workingDir: '/repo' }],
   listDir: vi.fn(),
   exportFile: vi.fn(),
+  fetchAbsFile: vi.fn(),
   shareTemp: vi.fn(),
   shareAsync: vi.fn(),
   pager: null as any,
-  params: { sessionId: 'task', deviceId: 'device', relPath: 'docs/report.pdf' },
+  params: { sessionId: 'task', deviceId: 'device', relPath: 'docs/report.pdf' } as {
+    sessionId: string;
+    deviceId: string;
+    relPath?: string;
+    absPath?: string;
+  },
 }));
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
@@ -107,7 +113,7 @@ vi.mock("@/session/PdfDocumentPreview", () => ({
     createElement("div", { "data-testid": "pdf.reader", "data-uri": uri }),
 }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
-vi.mock('@/session/remoteAbsFileFetch', () => ({ adaptTextFilePreviewResult: () => null, fetchRemoteAbsFileToUrl: () => Promise.resolve(''), fetchRemoteAbsFileToMedia: () => Promise.resolve({ url: '' }) }));
+vi.mock('@/session/remoteAbsFileFetch', () => ({ adaptTextFilePreviewResult: () => null, fetchRemoteAbsFileToUrl: state.fetchAbsFile, fetchRemoteAbsFileToMedia: () => Promise.resolve({ url: '' }) }));
 vi.mock('@/session/pdfPreviewSource', () => ({
   preparePdfPreviewSource: () => { throw new Error('Android PDF page must not prepare an inline source'); },
 }));
@@ -153,10 +159,11 @@ beforeEach(() => {
   state.canGoBack = true;
   state.back.mockClear();
   state.replace.mockClear();
-  state.params.relPath = 'docs/report.pdf';
+  state.params = { sessionId: 'task', deviceId: 'device', relPath: 'docs/report.pdf' };
   state.sessions = [{ id: 'task', workingDir: '/repo' }];
   state.listDir.mockImplementation(() => new Promise(() => {}));
   state.exportFile.mockReset().mockResolvedValue('https://oss.example.invalid/report.pdf');
+  state.fetchAbsFile.mockReset().mockResolvedValue('https://oss.example.invalid/abs-report.pdf');
   state.shareTemp.mockReset().mockResolvedValue('file:///cache/share/x/report.pdf');
   state.shareAsync.mockReset().mockResolvedValue(undefined);
   host = document.createElement('div');
@@ -316,5 +323,33 @@ describe('Android PDF preview', () => {
       'https://oss.example.invalid/report.pdf', 'application/pdf', 'report.pdf', expect.anything(),
     );
     expect(state.shareAsync).toHaveBeenCalledExactlyOnceWith('file:///cache/share/x/report.pdf', { mimeType: 'application/pdf' });
+  });
+
+  it('requests the latest version when opening a workdir PDF preview', async () => {
+    await act(async () => { root.render(<Screen />); });
+
+    expect(state.exportFile).toHaveBeenCalledOnce();
+    expect(state.exportFile.mock.calls[0]?.[0]).toMatchObject({ stream: false, latest: true });
+  });
+
+  it('requests the latest version when opening an outside-workdir PDF preview', async () => {
+    state.params = { sessionId: 'task', deviceId: 'device', absPath: '/tmp/report.pdf' };
+    await act(async () => { root.render(<Screen />); });
+
+    expect(state.fetchAbsFile).toHaveBeenCalledOnce();
+    expect(state.fetchAbsFile.mock.calls[0]?.[0]).toMatchObject({ stream: false, latest: true });
+    expect(state.fetchAbsFile.mock.calls[0]?.[1]).toBe('/tmp/report.pdf');
+    expect(host.querySelector('[data-testid="pdf.reader"]')?.getAttribute('data-uri')).toBe('https://oss.example.invalid/abs-report.pdf');
+  });
+
+  it('keeps existing cache behavior for 3D models handled by the same preview page', async () => {
+    state.params = { sessionId: 'task', deviceId: 'device', relPath: 'docs/scene.glb' };
+    storeCachedListing(state.scope, '/repo', 'docs', [
+      { name: 'scene.glb', relPath: 'docs/scene.glb', type: 'file', size: 1024, mtimeMs: 9 },
+    ]);
+    await act(async () => { root.render(<Screen />); });
+
+    expect(state.exportFile).toHaveBeenCalledOnce();
+    expect(state.exportFile.mock.calls[0]?.[0]).toMatchObject({ stream: false, latest: false });
   });
 });
