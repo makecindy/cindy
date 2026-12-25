@@ -935,6 +935,31 @@ it('passes the Main-generated source identity only into custom-market confirmati
   expect(market.mock.calls[0]?.[0]).not.toHaveProperty('originSource');
 });
 
+it('keeps legacy message buttons usable but binds new reply access to the confirmed tools and level', async () => {
+  const action = { id: 'notes', title: 'Notes', position: 'message.actions', tool: 'inspect', messageAccess: 'append' as const };
+  const ui = { resources: [{ uri: 'ui://notes', file: 'index.html' }], tools: { inspect: { visibility: ['app' as const] } } };
+  const next: GhostManifest = { ...manifest(['api.weather.test']), tools: [{ name: 'inspect', description: 'Inspect' }],
+    mcpApps: { ui, host: { contributions: [action] } } };
+  const old = { ...installed(next), uiCapabilityApproved: true as const };
+  const entry = (ghost: InstalledGhost) => getApprovedGhostHostUi(ghost)?.contributions?.[0];
+  expect(entry(old)?.tool).toBe('inspect');
+  expect(entry(old)?.messageAccess).toBeUndefined();
+  const prompt = userPrompt(true);
+  const consent = await obtainGhostInstallConsent({ mode: 'prompt', prompt, initiator: 'user', origin: 'local-file' }, old, next, reviewedDigest);
+  expect(prompt).toHaveBeenCalledOnce();
+  const { approvedMessageActions } = verifyGhostPackageApproval(consent, old, next, reviewedDigest);
+  expect(approvedMessageActions).toBeTruthy();
+  const approved = { ...old, approvedMessageActions };
+  expect(entry(approved)?.messageAccess).toBe('append');
+  expect(evaluateGhostInstallConsent(approved, next)).toBeNull();
+  const changed: GhostManifest = { ...next, mcpApps: { ui,
+    host: { contributions: [{ ...action, messageAccess: 'transform' }] } } };
+  expect(entry({ ...approved, manifest: changed })?.messageAccess).toBeUndefined();
+  expect(evaluateGhostInstallConsent(approved, changed)).toMatchObject({ added: [
+    expect.objectContaining({ key: 'ui:host:messageAccess:transform' }),
+  ] });
+});
+
 it('requires explicit approval for composer events even if an old manifest had the same unknown field', async () => {
   const pet = { view: 'buddy', width: 52, height: 48 };
   const next: GhostManifest = { ...manifest(['api.weather.test']), mcpApps: {

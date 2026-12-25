@@ -4,7 +4,7 @@ import {
 } from '@/platform/appForegroundState';
 import {
   AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES, DEFAULT_CLOUDFLARE_STUN_SERVERS, validateAgentNetIceServers,
-  type AgentNetIceServer, type AgentNetRtcRuntime, type AgentNetRtcSessionEvents,
+  type AgentNetIceServer, type AgentNetRtcOfferOptions, type AgentNetRtcRuntime, type AgentNetRtcSessionEvents,
 } from '@cindy/agent-net/portable';
 import { REMOTE_DESKTOP_ICE_CONFIG_PATH, REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS, resolveDesktopIceServers } from '@cindy/device-link';
 import { apiFetchRaw } from '@/api/client';
@@ -51,7 +51,10 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
       case 'route': events.routeChanged?.(event.route); break;
       case 'writable': session.writable = event.ok; events.writable?.(event.ok); break;
       case 'datagram': events.datagram(event.frame); break;
-      case 'closed': sessions.delete(event.id); events.closed('channel-closed'); break;
+      case 'closed':
+        sessions.delete(event.id);
+        events.closed(event.reason === 'network-failed' ? 'network-failed' : 'channel-closed');
+        break;
     }
   });
   const suspend = () => {
@@ -73,7 +76,9 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
       notifyAvailability();
     })
     : () => {};
+  const supportsIceTransportPolicy = typeof native.rtcOfferWithPolicy === 'function';
   return {
+    supportsIceTransportPolicy,
     isAvailable,
     onAvailabilityChanged(cb) {
       availabilityListeners.add(cb);
@@ -125,11 +130,20 @@ export function createMobileAgentNetWebRtc(getAccessToken: () => Promise<string 
         if (!sessions.has(handle)) throw new Error('RTC_SESSION_CLOSED');
       };
       return {
-        async offer(servers) {
+        async offer(servers, offerOptions?: AgentNetRtcOfferOptions) {
           await checkRelay();
           checkSession();
           const ice = validateAgentNetIceServers(servers);
-          const sdp = await native.rtcOffer(handle, ice.length ? ice : DEFAULT_CLOUDFLARE_STUN_SERVERS);
+          const effectiveServers = ice.length ? ice : DEFAULT_CLOUDFLARE_STUN_SERVERS;
+          let sdp: string;
+          if (offerOptions?.iceTransportPolicy === 'relay') {
+            if (typeof native.rtcOfferWithPolicy !== 'function') {
+              throw new Error('RTC_ICE_TRANSPORT_POLICY_UNSUPPORTED');
+            }
+            sdp = await native.rtcOfferWithPolicy(handle, effectiveServers, 'relay');
+          } else {
+            sdp = await native.rtcOffer(handle, effectiveServers);
+          }
           checkSession();
           return sdp;
         },

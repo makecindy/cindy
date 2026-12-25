@@ -408,6 +408,46 @@ it("keeps iPhone actions fixed below the scroll area", async () => {
   expect(buttons(modal.querySelector('[data-testid="ios.scroll"]')!)).not.toContain("interaction.inputHandoff.action.close");
 });
 
+it("keeps the QR preview and its actions in one scroll area in a short iPhone landscape window", async () => {
+  platform = "ios";
+  viewport = { width: 844, height: 390 };
+  const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));
+  await press(container, "interaction.inputHandoff.action.scan");
+  const modal = sheet(container)!;
+  const scroll = modal.querySelector('[data-testid="ios.scroll"]')!;
+  const preview = modal.querySelector<HTMLElement>('[data-testid="interaction.inputHandoff.qr.code"]')!;
+  expect(modal.querySelector('[data-icon="qrcode"]')).toBeNull();
+  expect(preview.style.width).toBe("156px");
+  expect(preview.style.height).toBe("156px");
+  expect(buttons(scroll)).toEqual(expect.arrayContaining([
+    "interaction.inputHandoff.qr.open",
+    "interaction.inputHandoff.qr.share",
+    "interaction.inputHandoff.qr.copyLink",
+    "interaction.inputHandoff.action.close",
+  ]));
+  await press(scroll, "interaction.inputHandoff.action.close");
+  expect(sheet(container)).toBeNull();
+});
+
+it("shrinks the QR preview and scrolls its actions in a short iPhone portrait window", async () => {
+  platform = "ios";
+  viewport = { width: 375, height: 568 };
+  const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));
+  await press(container, "interaction.inputHandoff.action.scan");
+  const modal = sheet(container)!;
+  const scroll = modal.querySelector('[data-testid="ios.scroll"]')!;
+  const preview = modal.querySelector<HTMLElement>('[data-testid="interaction.inputHandoff.qr.code"]')!;
+  expect(preview.style.width).toBe("227px");
+  expect(preview.style.height).toBe("227px");
+  expect(buttons(scroll)).toEqual(expect.arrayContaining([
+    "interaction.inputHandoff.qr.open",
+    "interaction.inputHandoff.qr.share",
+    "interaction.inputHandoff.action.close",
+  ]));
+  await press(scroll, "interaction.inputHandoff.action.close");
+  expect(sheet(container)).toBeNull();
+});
+
 it("retains the Android preview size in a short window", async () => {
   viewport = { width: 375, height: 486 };
   const { container } = mount(step({ controls: [], picture: true, qr: "scan" }));

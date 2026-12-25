@@ -202,6 +202,9 @@ vi.mock('../localDb/sessionActiveTurn', () => ({
   freezeSessionActiveTurnMarkers,
 }));
 
+const handOffCompletedUnread = vi.fn();
+vi.mock('../agent-island/completedUnreadHandoff.js', () => ({ handOffCompletedUnread }));
+
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
@@ -1559,6 +1562,33 @@ describe('binary version checks after an applied update', () => {
     } finally {
       service.stopUpdateService();
       exitSpy.mockRestore();
+    }
+  });
+
+  it.each([false, true])('hands off unread results before destroying windows during forceQuit (handoff throws: %s)', async (throws) => {
+    const service = await freshUpdateService('darwin');
+    const order: string[] = [];
+    ghostNodeBrokerDestroyAll.mockImplementation(() => { order.push('destroyAll'); });
+    handOffCompletedUnread.mockReset().mockImplementation(() => {
+      order.push('handoff');
+      if (throws) throw new Error('disk full');
+    });
+    const destroy = vi.fn(() => { order.push('destroyWindow'); });
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+      order.push('exit');
+      return undefined;
+    }) as never);
+    service.initUpdateService();
+    try {
+      await expect(service.checkForUpdate(updateManifest())).resolves.toBe('ready');
+      browserWindowGetAllWindows.mockReturnValue([{ isDestroyed: () => false, destroy, webContents: { send: vi.fn(), isDestroyed: () => false } }] as never);
+      ipcListeners.get('update-relaunch')?.({}, 'dark');
+      await vi.waitFor(() => { expect(exitSpy).toHaveBeenCalledWith(0); });
+      expect(order).toEqual(['destroyAll', 'handoff', 'destroyWindow', 'exit']);
+    } finally {
+      service.stopUpdateService();
+      exitSpy.mockRestore();
+      browserWindowGetAllWindows.mockReturnValue([]);
     }
   });
 

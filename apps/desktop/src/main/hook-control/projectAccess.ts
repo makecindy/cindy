@@ -39,10 +39,10 @@ export function queryTurn(
   options?: { allowGroupHistory?: boolean; imLazyWorktree?: boolean },
 ) {
   return {
-    note: 'Read the authorized project at ' + JSON.stringify(project) + ' in place. Answer questions with the available read-only tools and remote plugins. ' +
-      'cindy_request_worktree only prepares an isolated Git checkout for code edits, builds, or local tests in this repository; ' +
-      'never call it because a lookup failed, a business tool is missing, or an external action was denied. ' +
-      'When the task truly needs project code changes or a local build/test, call cindy_request_worktree once and end this turn immediately without writing a reply. ' +
+    note: 'Read the authorized project at ' + JSON.stringify(project) + ' in place. Answer questions with the available read-only tools, approved remote plugins, and remote custom MCP servers first. ' +
+      'cindy_request_worktree prepares an isolated Git checkout for project code edits, builds, local tests, or user-requested tasks that require local commands/scripts, local plugins, or local MCP servers unavailable in read-only mode; ' +
+      'never call it merely because an available remote lookup returned empty or an action was denied by the user. ' +
+      'When the task genuinely needs an isolated checkout, call cindy_request_worktree once and end this turn immediately without writing a reply. ' +
       'The host will prepare an isolated checkout and continue the same request.',
     requested: false,
     allowGroupHistory: options?.allowGroupHistory ?? true,
