@@ -22515,6 +22515,7 @@
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已为外部所改，自动保存已暂停。确认后可亲手存之以覆盖。",
         "targetChanged": "档案指向已变更，目前的草稿仍保留在编辑器中。请先复制草稿，再重新开启档案",
+        "notUtf8": "档案并非 UTF-8 编码，保存将损坏原文，故未写入。请只复制新增之文，再用支持原编码的编辑器修改",
         "tableMenu": {
           "addRowAbove": "上增一行",
           "addRowBelow": "下增一行",

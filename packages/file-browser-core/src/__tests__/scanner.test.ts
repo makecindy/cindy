@@ -611,6 +611,43 @@ describe.skipIf(process.platform === 'win32')('file-browser scanner saved file p
   });
 });
 
+describe('writeFile text encoding', () => {
+  const gbkRows = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
+
+  it.each([
+    ['a GBK file', Buffer.concat([Buffer.from('name\n'), gbkRows])],
+    ['GBK bytes after the first 4 KiB', Buffer.concat([Buffer.from('name\n'.repeat(1_000)), gbkRows])],
+  ])('keeps %s unchanged when the decoded text is edited and saved', async (_label, bytes) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    try {
+      await fsWriteFile(path.join(root, 'list.csv'), bytes);
+      const opened = await readFile(root, 'list.csv');
+      const error = await writeFile(root, 'list.csv', opened.content.replace('name', 'title'), opened.resolvedPath)
+        .then(() => null, (reason: unknown) => reason);
+      expect(await fsReadFile(path.join(root, 'list.csv'))).toEqual(bytes);
+      expect(String(error)).toContain('FILE_NOT_UTF8');
+      expect(await fsReaddir(root)).toEqual(['list.csv']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['UTF-8 with a BOM', '\ufeff中文\n'],
+    ['an empty file', ''],
+  ])('still saves %s', async (_label, original) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    try {
+      await fsWriteFile(path.join(root, 'note.txt'), original);
+      const opened = await readFile(root, 'note.txt');
+      await writeFile(root, 'note.txt', `${opened.content}新增\n`, opened.resolvedPath);
+      expect(await fsReadFile(path.join(root, 'note.txt'))).toEqual(Buffer.from(`${original}新增\n`));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('file-browser scanner builtin ignore tiers', () => {
   it('hides a freshly created build/ dir by default, shows it with showIgnoredDirs', async () => {
     const { loadIgnoreMatcher, listDir, __clearCacheForTesting } = await import('../index');
