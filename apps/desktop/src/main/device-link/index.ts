@@ -2028,7 +2028,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   routedClient.onReplaced((_event, onOfficialCrossAccount) => {
     if (!onOfficialCrossAccount || !activeSelfHostedRelay()) identityConflictMonitor?.noteReplaced();
   });
+  compatibilityConnection = () => routedClient.legacyConnection();
   client = routeSessionPeers(routedClient, sessionLinks, log, {
+    legacyForHandoff: compatibilityConnection,
     isHandoffBlocked: (peer) => pendingShareSwitches.has(peer),
     onSessionHandoff: (peer) => {
       linkedShareUpgrade?.noteUpgraded(peer);
@@ -2037,7 +2039,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       }
     },
   });
-  compatibilityConnection = () => routedClient.legacyConnection();
   readPeerBusinessReceivedAgoMs = (deviceId: string): number | null => {
     const candidates = [
       sessionLinks.getPeerLinkSnapshots().find((row) => row.deviceId === deviceId)?.receivedAgoMs ?? null,
