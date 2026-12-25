@@ -1885,6 +1885,19 @@ describe('pi translator', () => {
     });
   });
 
+  it('marks a valid zero from idle manual compaction as authoritative', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    try {
+      ctx.contextTokens = 180_000;
+      translatePiEvent(ev({ type: 'compaction_start', reason: 'manual' }), queue, ctx);
+      translatePiEvent(ev({ type: 'compaction_end', reason: 'manual', result: { estimatedTokensAfter: 0 } }), queue, ctx);
+      expect(events.filter(event => event.type === 'status').at(-1)).toMatchObject({
+        turnScope: 'background', data: { isRunning: false, status: 'Done', contextTokens: 0, contextSnapshotAuthoritative: true },
+      });
+    } finally { disposePiTranslateContext(ctx); }
+  });
+
   it('marks idle manual compaction status as background so it cannot latch a product turn', () => {
     const ctx = createPiTranslateContext(noopLogger);
     ctx.isStreaming = false;

@@ -107,7 +107,9 @@ async function selectPoolModel(
   };
   let active = options.cold ? undefined : live;
   const rehydrate = vi.fn(async () => { active = live; });
-  const prepareModelWindowSwitch = vi.fn(async (): Promise<ModelWindowSwitchPreparationResult> => 'not-needed');
+  const prepareModelWindowSwitch = vi.fn(async (_sessionId: string,
+    _target: Parameters<ReturnType<typeof createContextOverflowRollover>['prepareModelWindowSwitch']>[1],
+  ): Promise<ModelWindowSwitchPreparationResult> => 'not-needed');
   const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
   const budget = createSessionContextBudget({
     resolveContextProviderId: createModelContextProviderResolver({
@@ -617,7 +619,7 @@ describe('Pi account-pool model window selection', () => {
     const getContextUsage = vi.fn(async () => ({ totalTokens: 110_000 }));
     Object.assign(f.live, { getContextUsage });
     await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
-    expect(getContextUsage).toHaveBeenCalledTimes(firstAction === 'hot' ? 1 : 0);
+    expect(getContextUsage).toHaveBeenCalledOnce();
     expect(f.closeSession).not.toHaveBeenCalled();
     expect(f.live.setModel).not.toHaveBeenCalled();
     expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
@@ -661,6 +663,36 @@ describe('Pi account-pool model window selection', () => {
     expect(getContextUsage).toHaveBeenCalledOnce();
     expect(f.live.setModel).not.toHaveBeenCalled();
     expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['hot', 'rebuild'] as const)('prepares a handoff for recovered oversized Pi usage with a %s preview', async action => {
+    limits.target = 32_768;
+    const f = await selectPoolModel(action, 'local', { finalWindow: 32_768 });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, { getContextUsage: vi.fn(async () => {
+      f.live.getUsageSnapshot = () => ({ contextTokens: 180_000, contextWindow: 250_000 });
+      return { totalTokens: 180_000 };
+    }) });
+    const commitRebuild = vi.fn(async () => { Object.assign(f.row, { sdkSessionId: null, contextTokens: 0 }); });
+    const setPendingHandoff = vi.fn();
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => ({ ...f.row, clearedAt: null }),
+      listMessages: async () => [{ role: 'user', content: 'Keep the original task and continue', clientId: 'u1', createdAt: 1, rowid: 1 }],
+      findLatestRebuildMeta: async () => null,
+      getLiveSession: () => f.getSession(), closeSession: f.closeSession,
+      withCloseSuppressed: async (_id, fn) => fn(), commitRebuild, setPendingHandoff,
+      drainPersistQueue: async () => {}, replayUserMessage: vi.fn(async () => ({ accepted: true })), log: f.log,
+    });
+    f.prepareModelWindowSwitch.mockImplementation(rollover.prepareModelWindowSwitch);
+    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledExactlyOnceWith(f.row.id, expect.objectContaining({
+      contextWindow: 32_768, verifiedHandoffWindow: 32_768, recheckTargetPressure: true,
+    }));
+    expect(f.row.model).toBe(target);
+    expect(commitRebuild).toHaveBeenCalledWith(f.row.id, expect.stringContaining('Keep the original task and continue'),
+      expect.objectContaining({ reason: 'model-window-switch' }));
+    expect(setPendingHandoff).toHaveBeenCalledOnce();
+    expect(f.live.setModel).not.toHaveBeenCalled();
   });
 
   it('uses the account-pool row and its override before reporting a rebuild refusal', async () => {

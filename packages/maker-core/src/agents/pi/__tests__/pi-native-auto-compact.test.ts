@@ -26,6 +26,8 @@ const knobs = vi.hoisted(() => ({
   runtimeContextWindow: 200_000,
   contextTokens: null as number | null,
   contextMessages: undefined as unknown,
+  contextTree: undefined as unknown,
+  contextStatsFailure: false,
   targetRuntimeContextWindow: 100_000,
   setModelReportsContextWindow: true,
   verifiedContextWindows: [] as number[],
@@ -73,6 +75,7 @@ vi.mock("../rpc-client.js", () => ({
     }> {
       knobs.rpcCalls.push(cmd);
       if (cmd.type === 'get_messages') return { success: true, data: { messages: knobs.contextMessages } };
+      if (cmd.type === 'get_tree') return { success: true, data: knobs.contextTree };
       if (cmd.type === 'get_commands') return { success: true, data: { commands: [
         { name: 'cindy-native-provider-refresh', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
         { name: 'cindy-runtime-settings-reload', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
@@ -107,6 +110,7 @@ vi.mock("../rpc-client.js", () => ({
         return { success: true, data: { models: Object.entries(config.providers).flatMap(
           ([provider, spec]) => (spec.models ?? []).map(model => ({ provider, id: model.id }))) } };
       }
+      if (cmd.type === 'get_session_stats' && knobs.contextStatsFailure) return { success: false, error: 'stats unavailable' };
       if (cmd.type === "get_session_stats" && knobs.contextTokens !== null) {
         return { success: true, data: { contextUsage: {
           tokens: knobs.contextTokens, contextWindow: knobs.runtimeContextWindow,
@@ -251,6 +255,8 @@ describe("PiAgent native auto-compaction ownership", () => {
     knobs.runtimeContextWindow = 200_000;
     knobs.contextTokens = null;
     knobs.contextMessages = undefined;
+    knobs.contextTree = undefined;
+    knobs.contextStatsFailure = false;
     knobs.targetRuntimeContextWindow = 100_000;
     knobs.setModelReportsContextWindow = true;
     knobs.verifiedContextWindows = [];
@@ -265,6 +271,37 @@ describe("PiAgent native auto-compaction ownership", () => {
     vi.restoreAllMocks();
     rmSync(agentHome, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
+  });
+
+  it('restores native usage before a failed resumed turn and recovers missing live stats', async () => {
+    const resumeFile = path.join(cwd, 'resume.jsonl');
+    writeFileSync(resumeFile, '{}');
+    const failed = { entry: { id: 'failed', parentId: 'valid', type: 'message',
+      message: { role: 'assistant', stopReason: 'error', usage: { input: 0 } } }, children: [] };
+    knobs.contextTree = { leafId: 'failed', tree: [{ entry: { id: 'valid', parentId: null, type: 'message',
+      message: { role: 'assistant', usage: { input: 180_000 } } }, children: [failed] }] };
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'recover-usage', workingDir: cwd, model: 'm', providerId: 'xd', resumeSessionId: resumeFile,
+    });
+    try {
+      expect(handle.getUsageSnapshot().contextTokens).toBe(180_000);
+      knobs.onEvent?.({ type: 'agent_start' });
+      knobs.onEvent?.({ type: 'message_end', message: { role: 'assistant', stopReason: 'error',
+        errorMessage: '410 Gone', content: [], usage: { input: 0, output: 0 } } });
+      knobs.onEvent?.({ type: 'agent_end', messages: [] });
+      expect(handle.getUsageSnapshot().contextTokens).toBe(180_000);
+      expect((await handle.getContextUsage!()).totalTokens).toBe(180_000);
+      expect(handle.getUsageSnapshot().contextTokens).toBe(180_000);
+      knobs.contextStatsFailure = true;
+      expect((await handle.getContextUsage!()).totalTokens).toBe(180_000);
+      knobs.contextStatsFailure = false;
+      knobs.contextTokens = 12_000;
+      expect((await handle.getContextUsage!()).totalTokens).toBe(12_000);
+      expect(handle.getUsageSnapshot().contextTokens).toBe(12_000);
+      knobs.contextTokens = 0;
+      knobs.contextTree = { leafId: 'compact', tree: [{ entry: { id: 'compact', type: 'compaction', parentId: null }, children: [] }] };
+      expect((await handle.getContextUsage!()).totalTokens).toBe(0);
+    } finally { await handle.close(); }
   });
 
   it('keeps the applied small budget until native settings are reloaded', async () => {

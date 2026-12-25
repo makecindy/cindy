@@ -302,6 +302,16 @@ describe('pi session tree adapter', () => {
     expect(piContextTokensFromTree(treeData)).toBe(69);
   });
 
+  it('retains the last positive usage across failed empty responses on the active branch', () => {
+    const usage = { type: 'message', message: { role: 'assistant', usage: { input: 180_000 } } };
+    const failed = { ...emptyFailure, message: { ...emptyFailure.message, usage: { input: 0, cacheRead: 0, cacheWrite: 0 } } };
+    expect(piContextTokensFromTree(retryTree([usage, failed, failed]))).toBe(180_000);
+    expect(piContextTokensFromTree(retryTree([failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' }, failed]))).toBe(0);
+    expect(piContextTokensFromTree(retryTree([usage, { type: 'compaction' },
+      { type: 'message', message: { role: 'assistant', usage: { input: 12_000 } } }, failed]))).toBe(12_000);
+  });
+
   it('drops malformed nodes rather than exposing arbitrary raw entry data', () => {
     expect(normalizePiSessionTree({ tree: [{ entry: { type: 'message' }, children: [] }] })).toEqual({
       roots: [], leafId: null, activePathIds: [],

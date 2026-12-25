@@ -1470,13 +1470,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           );
         }
         let forceMissingCustomConnectionRebuild = false;
+        let recoveredPiUsageRequiresRebuild = false;
         if (zeroUsageWindowUnverified && !rebuildFreshSwitchHandoff) {
           const canProbePiLiveUsage =
             internalOptions.applyingUserSelectionOnSend === true ||
             internalOptions.source === 'fallback' ||
             internalOptions.configStaged === true;
           if (runtimeAgentKind === 'pi' && canProbePiLiveUsage &&
-              (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
+              (piPreview?.action === 'hot' || piPreview?.action === 'refresh' ||
+                (piPreview?.action === 'rebuild' && internalOptions.source === 'user')) &&
               localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
               contextTokensKnown && contextTokens === 0 && liveContextTokens === 0 && verifiedTargetWindow &&
               liveSessionBeforeRouteChange?.getContextUsage) {
@@ -1489,12 +1491,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
             if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage &&
-                Number.isFinite(usage.totalTokens) && usage.totalTokens > 0 &&
-                shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
-              verifiedPiContextTokens = usage.totalTokens;
+                Number.isFinite(usage.totalTokens) && usage.totalTokens > 0) {
+              if (shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
+                verifiedPiContextTokens = usage.totalTokens;
+              } else if (internalOptions.source === 'user' && internalOptions.applyingUserSelectionOnSend === true) {
+                recoveredPiUsageRequiresRebuild = true;
+              }
             }
           }
-          if (verifiedPiContextTokens === undefined) {
+          if (verifiedPiContextTokens === undefined && !recoveredPiUsageRequiresRebuild) {
             if (recoveringMissingCustomConnection && hasVerifiedTargetWindow) {
               forceMissingCustomConnectionRebuild = true;
             } else {
@@ -1510,7 +1515,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (
           !ownerPiFinalWindow &&
-          (rebuildFreshSwitchHandoff || !modelSwitchPlan.skipRebuild || forceMissingCustomConnectionRebuild) &&
+          (rebuildFreshSwitchHandoff || !modelSwitchPlan.skipRebuild || forceMissingCustomConnectionRebuild || recoveredPiUsageRequiresRebuild) &&
           typeof targetContextWindow === 'number' &&
           targetContextWindow > 0
         ) {
@@ -1589,6 +1594,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               contextWindowConfirmationRequired: targetContextWindow,
               contextTokensForConfirmation: confirmationContextTokens,
             };
+          }
+          if (preparation === 'not-needed' && recoveredPiUsageRequiresRebuild) {
+            rejectUnknownUsage('recovered Pi usage requires a model-window handoff before switching');
           }
           if (preparation === 'busy') {
             return deferLockedSelection();

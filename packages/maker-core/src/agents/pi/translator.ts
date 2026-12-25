@@ -1877,7 +1877,10 @@ function translatePiEventInternal(
         ...compactScope,
       });
       if (belongsToCurrentTurn && (background || event.reason === 'manual') && !ctx.isStreaming) {
-        pushStatus(queue, ctx, 'Done', false, compactScope);
+        pushStatus(queue, ctx, 'Done', false, {
+          ...compactScope,
+          ...(hasCurrentSnapshot ? { contextSnapshotAuthoritative: true } : {}),
+        });
       } else if (hasCurrentSnapshot && appendToTurn) {
         pushStatus(queue, ctx, ctx.lastRunningStatus, true, { contextSnapshotAuthoritative: true });
       } else if (appendToTurn) {

@@ -286,14 +286,19 @@ export function piContextTokensFromTree(
   let contextTokens = 0;
   for (const entryId of snapshot.activePathIds) {
     const entry = entries.get(entryId);
+    if (entry?.type === 'compaction' || entry?.type === 'branch_summary') {
+      contextTokens = 0;
+      continue;
+    }
     if (!entry || entry.type !== 'message') continue;
     const message = recordOf(entry.message);
     if (message?.role !== 'assistant') continue;
     const usage = recordOf(message.usage);
     if (!usage) continue;
-    contextTokens = finiteNonNegative(usage.input)
+    const tokens = finiteNonNegative(usage.input)
       + finiteNonNegative(usage.cacheRead)
       + finiteNonNegative(usage.cacheWrite);
+    if (tokens > 0) contextTokens = tokens;
   }
   return contextTokens;
 }
