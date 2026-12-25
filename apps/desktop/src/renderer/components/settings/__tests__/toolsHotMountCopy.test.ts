@@ -126,4 +126,23 @@ describe('Settings Tools and MCP hot-mount copy (#19096)', () => {
     expect(readKey(en, 'settings.mcp.dialog.desc')).toMatch(/supported running sessions/i);
     expect(readKey(en, 'settings.mcp.deleteConfirm.message')).toMatch(/supported running sessions/i);
   });
+
+  it('keeps the classical Chinese Android and direct-control hints in their matching scripts', () => {
+    const zhHansLzh = bundles.get('zh-Hans-x-lzh')!;
+    const zhHantLzh = bundles.get('zh-Hant-x-lzh')!;
+    const keys = [
+      'settings.computerUse.android.toggleHint',
+      'settings.computerUse.directControl.toggleHint',
+    ] as const;
+    const traditionalOnly = /[於機諸開會話設熱閒輪動]/;
+
+    for (const key of keys) {
+      const hansText = readKey(zhHansLzh, key);
+      expect(hansText, `${key} must use Simplified Chinese characters`).not.toMatch(traditionalOnly);
+      expect(hansText).toContain('新开 Agent 会话');
+      expect(hansText).toContain('支持热同步之方行会话');
+      expect(readKey(zhHantLzh, key)).toContain('新開 Agent 會話');
+      expect(readKey(zhHantLzh, key)).toContain('支援熱同步之方行會話');
+    }
+  });
 });

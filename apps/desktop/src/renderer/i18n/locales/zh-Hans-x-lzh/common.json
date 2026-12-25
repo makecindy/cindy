@@ -7188,7 +7188,7 @@
         "description": "令 Agent 藉 ADB 察看并操作已连之 Android 设备",
         "toggleAria": "切换代操 Android",
         "refresh": "再察",
-        "toggleHint": "施於此機諸案。新開 Agent 會話用今之設定，支持熱同步之方行會話俟閒或下一輪自動同步更易。",
+        "toggleHint": "施于此机诸案。新开 Agent 会话用今之设定，支持热同步之方行会话俟闲或下一轮自动同步更易。",
         "status": {
           "checking": "方察 ADB 之状…",
           "disabled": "代操 Android 未启。启之则侦测 ADB 与设备。",
@@ -7326,7 +7326,7 @@
           "windowsHint": "Windows 无须另授系统权限。使用时请令目标应用见于当前活动桌面，Agent 将接管前台操作。",
           "linuxHint": "Linux 无须 macOS 之 TCC 授权；请确保当前桌面会话许可窗口读取与输入自动化。"
         },
-        "toggleHint": "新開 Agent 會話用今之設定，支持熱同步之方行會話俟閒或下一輪自動同步更易；不支持自動更新之會話需新開會話。",
+        "toggleHint": "新开 Agent 会话用今之设定，支持热同步之方行会话俟闲或下一轮自动同步更易；不支持自动更新之会话需新开会话。",
         "noProjectHint": "自案中差事开「规制」，可为该案开关径操此机。",
         "update": {
           "available": "新版 v{{version}} 已出，更新后若系统权限失效，须重新授权。",
