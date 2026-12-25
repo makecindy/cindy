@@ -406,6 +406,34 @@ describe('theme package removal', () => {
   const wireId = (id: string) => `${id}-local`;
   const installedIndex = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, '.packages', 'installed.json'), 'utf8'));
 
+  it('recovers when only the backup install index remains before removing a theme', async () => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+    const packages = path.join(dir, '.packages');
+    const index = path.join(packages, 'installed.json');
+    const backup = path.join(packages, 'installed.json.bak');
+
+    fs.renameSync(index, backup);
+    expect(await removeInstalledTheme(wireId(light.id), dir)).toEqual({
+      success: true, id: wireId(light.id), packageRemoved: false,
+    });
+    expect(installedIndex(dir)).toEqual({
+      formatVersion: 1,
+      themes: [{ id: dark.id, packageSha256: inspected.packageSha256, themePath: 'themes/1.json' }],
+    });
+    expect(fs.existsSync(backup)).toBe(false);
+    expect(loadLocalThemesSync().themes.map(theme => theme.id)).toEqual([wireId(dark.id)]);
+
+    fs.renameSync(index, backup);
+    expect(await removeInstalledTheme(wireId(dark.id), dir)).toEqual({
+      success: true, id: wireId(dark.id), packageRemoved: true,
+    });
+    expect(installedIndex(dir)).toEqual({ formatVersion: 1, themes: [] });
+    expect(fs.existsSync(path.join(packages, inspected.packageSha256))).toBe(false);
+    expect(loadLocalThemesSync().themes).toEqual([]);
+  });
+
   it('removes one theme from a shared package while keeping the other theme and its package files', async () => {
     const dir = getLocalThemesDir();
     const inspected = await packageFile();

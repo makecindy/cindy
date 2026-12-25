@@ -361,7 +361,7 @@ export async function removeInstalledTheme(themeId: string, themesDir: string): 
         if (packageDirectory(root, PACKAGES_DIR) !== packages) throw new CindyFileError('invalid');
       };
       beforeWrite();
-      if (!matches()) {
+      if (!fs.existsSync(index) || !matches()) {
         atomicWriteFileSync(index, content, { beforeWrite, durable: true });
         if (!matches()) throw new CindyFileError('invalid');
       }
