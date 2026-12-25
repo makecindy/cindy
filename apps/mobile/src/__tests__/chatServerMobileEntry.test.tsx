@@ -3238,18 +3238,20 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       await act(async () => { h.foreground.forEach(fn => fn('background')); });
       expect(heldSignal?.aborted).toBe(false);
       expect(h.bgWorkBegin).toHaveBeenCalled();
+      expect(h.bgWorkEnd).toHaveBeenCalled();
 
       await act(async () => {
         releaseMembers?.();
         for (let tick = 0; tick < 20; tick++) await Promise.resolve();
       });
-      expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
-      expect(h.bgWorkEnd).toHaveBeenCalled();
+      expect(mobileDurableOutbox.getSnapshot()).toEqual([
+        expect.objectContaining({ item: expect.objectContaining({ clientId: 'abort-on-bg' }) }),
+      ]);
 
       h.appState = 'active';
       await act(async () => {
         h.foreground.forEach(fn => fn('active'));
-        for (let tick = 0; tick < 12; tick++) await Promise.resolve();
+        for (let tick = 0; tick < 20; tick++) await Promise.resolve();
       });
       expect(mobileDurableOutbox.getSnapshot()).toEqual([]);
     } finally {

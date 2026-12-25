@@ -1338,6 +1338,65 @@ describe('TeammatesSection rows', () => {
     expect(mocks.setBotHidden).toHaveBeenCalledExactlyOnceWith('bot-1', true);
   });
 
+  it('logs fixed menu pointer decision codes without teammate details', async () => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    await renderSidebar();
+    const pointerLogs = () => mocks.logToMain.mock.calls
+      .filter(([, scope]) => scope === 'teammateMenuPointer')
+      .map(([, , message]) => String(message));
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    const open = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    const hide = screen.getByRole('menuitem', { name: 'bots.list.hide' });
+    const primary = { bubbles: true, cancelable: true, button: 0 };
+
+    fireEvent(open, new MouseEvent('pointerdown', primary));
+    fireEvent(hide, new MouseEvent('pointerup', primary));
+    expect(mocks.setBotHidden).not.toHaveBeenCalled();
+    expect(pointerLogs()).toEqual([
+      'Teammate menu pointer outcome {"phase":"menu-pointer","code":"cross-item-release"}',
+    ]);
+    expect(pointerLogs().join(' ')).not.toContain('bot-1');
+    expect(pointerLogs().join(' ')).not.toContain('PR steward');
+
+    fireEvent(hide, new MouseEvent('pointerdown', primary));
+    fireEvent(hide, new MouseEvent('pointerup', primary));
+    fireEvent.click(hide);
+    expect(pointerLogs()).toEqual([
+      'Teammate menu pointer outcome {"phase":"menu-pointer","code":"cross-item-release"}',
+      'Teammate menu pointer outcome {"phase":"menu-pointer","code":"same-item-release"}',
+    ]);
+  });
+
+  it('logs an unmatched opening release without selecting the item under it', async () => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    const hide = await screen.findByRole('menuitem', { name: 'bots.list.hide' });
+
+    fireEvent(hide, new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 2 }));
+    expect(mocks.setBotHidden).not.toHaveBeenCalled();
+    expect(mocks.logToMain.mock.calls
+      .filter(([, scope]) => scope === 'teammateMenuPointer')
+      .map(([, , message]) => String(message))).toEqual([
+      'Teammate menu pointer outcome {"phase":"menu-pointer","code":"no-item-press"}',
+    ]);
+  });
+
+  it('selects Open in New Window by keyboard without a pointer decision log', async () => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    const openWindow = vi.fn(async () => undefined);
+    Object.assign(window.electronAPI, { maker: { openSessionInNewWindow: openWindow } });
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    const open = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    open.focus();
+    fireEvent.keyDown(open, { key: 'Enter' });
+    expect(openWindow).toHaveBeenCalledWith('/bots/bot-1', undefined, undefined);
+    expect(mocks.setBotHidden).not.toHaveBeenCalled();
+    expect(mocks.logToMain.mock.calls
+      .filter(([, scope]) => scope === 'teammateMenuPointer')).toEqual([]);
+  });
+
   it('supports keyboard selection and restores row focus when dismissed', async () => {
     mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
     await renderSidebar();

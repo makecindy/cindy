@@ -374,6 +374,39 @@ describe('side chat task entry', () => {
     expect(sideChatUnavailableKey({ id: 'parent', ...patch } as Session, deviceId)).toBe(expected);
   });
 
+  it.each([{}, { quote: 'selected answer' }, { prompt: 'follow-up' }])(
+    'opens an independent branch from a companion main chat with %o', async options => {
+      mocks.findSession.mockReturnValue({
+        id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+      } as Session);
+      expect(await openSideChatTab('parent', options)).toBe(true);
+      expect(mocks.create).toHaveBeenCalledExactlyOnceWith('parent');
+      const draftKey = getPendingSideChat('tab-0')!.draftKey;
+      if ('prompt' in options) {
+        expect(mocks.save).toHaveBeenCalledWith(draftKey, {
+          text: { type: 'doc', text: options.prompt }, attachments: [],
+        });
+      }
+      if ('quote' in options) {
+        expect(mocks.quote).toHaveBeenCalledWith(draftKey, { text: options.quote });
+      }
+    },
+  );
+
+  it.each(['canonical', 'thread', 'group', undefined])('restores branches only for the companion main chat (%s)', async role => {
+    mocks.findSession.mockReturnValue({
+      id: 'parent', source: 'bot', status: 'active', ...(role && { companion: { id: 'bot', role } }),
+    } as Session);
+    await restoreSideChatTabs('parent');
+    if (role === 'canonical') {
+      expect(mocks.add).toHaveBeenCalledWith('parent', 'side-chat', { sessionId: 'child', deviceId: null }, { activate: false });
+    } else {
+      expect(mocks.list).not.toHaveBeenCalled();
+      expect(await openSideChatTab('parent', { quote: 'selection in a topic' })).toBe(false);
+      expect(mocks.create).not.toHaveBeenCalled();
+    }
+  });
+
   it('recovers remote branches after restart without stealing the active tab', async () => {
     mocks.device = 'execution-host';
     await Promise.all([restoreSideChatTabs('parent'), restoreSideChatTabs('parent')]);
