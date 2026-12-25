@@ -339,7 +339,7 @@ function failProviderArchive(error: unknown, provider: string, deviceName?: stri
     case 'REMOTE_AGENT_PEER_TOO_OLD':
       fail('UNSUPPORTED_CAPABILITY', `请更新${label}上的 Cindy 后重试归档。`);
     case 'REMOTE_AGENT_INVALID':
-      fail('UNSUPPORTED_CAPABILITY', `${label}无法识别或未授权处理此次归档，Worker 已保留。请确认该电脑上的 Cindy 已登录后重试归档。`);
+      fail('UNSUPPORTED_CAPABILITY', `${label}无法识别或未授权处理此次归档，Worker 已保留。若该电脑上的 Cindy 不是最新版本，请更新后重试归档；否则请确认已登录后重试归档。`);
     case 'REMOTE_AGENT_UNAVAILABLE':
       fail('UNSUPPORTED_CAPABILITY', `${label}暂时无法确认此 Worker 的运行状态，Worker 已保留。请确认该电脑上的 Cindy 正在运行后重试归档。`);
     case 'REMOTE_AGENT_WORKER_UNCLOSED':
