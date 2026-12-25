@@ -189,7 +189,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
     restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
-    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
+    hostPluginInputSource: noop, readSenderIdentity: async () => ({}), sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
     buildSessionCreatedBy, serializeSessionCreatedBy,
     withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
     extractPlainText: String, assertReviewExternalInputAllowed: none, syncBotLanePermission: none,

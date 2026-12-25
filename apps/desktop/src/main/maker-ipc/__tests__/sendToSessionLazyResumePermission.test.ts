@@ -364,6 +364,7 @@ function botTaskDispatchHarness(
     sessions: {},
     botSessionLinks: {},
     botProfiles: {},
+    botGroupChatServiceHolder: null,
     isShadowedCompanionSession: () => false,
     isCompanionShadowed: () => false,
     SHADOWED_COMPANION_INPUT_MESSAGE: 'shadowed',
@@ -1919,6 +1920,42 @@ describe('external handoff to hidden group lanes', () => {
       clientId: 'input-handoff-result:request', onAccepted: h.accepted })).toMatchObject({ ok: true });
     expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
     expect(h.accepted).toHaveBeenCalledOnce();
+  });
+});
+
+describe('local group task reuse return hints', () => {
+  it.each([
+    ['an unbound task', false, null, true],
+    ['a task already returned to this opener', true, { roomId: 'room', botId: 'bot', requesterId: 'user' }, true],
+    ['a task already returned to another opener', true, null, false],
+  ] as const)('keeps or suppresses the send_to_session hint for %s', async (_label, authorized, target, keepsHint) => {
+    const enqueue = vi.fn(async (_input: Record<string, unknown>) => undefined);
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      sessionQueueOriginForDispatcher,
+      readSenderIdentity: async () => ({ dispatcherSessionTitle: 'Group B',
+        dispatcherBot: { id: 'bot-b', name: 'Buddy' }, dispatcherRole: 'group' }),
+      botGroupChatServiceHolder: {
+        hasTaskReturnAuthorization: vi.fn(() => authorized),
+        taskReturnTarget: vi.fn(() => target),
+      },
+      enqueueSendToSessionMessage: enqueue,
+    });
+    expect(await h.sendToSessionInternal({ targetSessionId: 'child', dispatcherSessionId: 'group-b',
+      message: 'Follow up', forceQueue: true })).toMatchObject({ ok: true, wakeKind: 'queued' });
+    const origin = (enqueue.mock.calls[0]?.[0] as { origin?: Record<string, unknown> } | undefined)?.origin;
+    expect(origin).toMatchObject({ kind: 'session', senderSessionId: 'group-b', senderBotId: 'bot-b' });
+    expect(origin?.groupTaskReturnUnavailable === true).toBe(!keepsHint);
+    const note = buildWireMessageSourceNote({ origin }, {
+      sendToSession: { agentKind: 'claude-code', supportsRemote: true },
+    });
+    if (keepsHint) {
+      expect(note).toContain('name="send_to_session"');
+      expect(note).toContain('target_session_id="group-b"');
+    } else {
+      expect(note).toContain('把结果留在当前任务里');
+      expect(note).not.toContain('send_to_session');
+      expect(note).not.toContain('target_session_id');
+    }
   });
 });
 
