@@ -1802,6 +1802,16 @@ describe('groupMobileMarkdownSelectableBlocks', () => {
     expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
   });
 
+  it('keeps a short styled Android quote together when it directly borders a code block', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n\`\`\`js\nconst a = 1;\n\`\`\``);
+    expect(groups.map(group => group.type)).toEqual(['text_run', 'single']);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks).toHaveLength(1);
+    expect(first.blocks[0]?.type).toBe('blockquote');
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
   it('keeps a short multi-line styled Android quote in the same selectable container', () => {
     const quotedWords = quoteWords.map(word => `**${word}**`);
     const groups = compactGroups([

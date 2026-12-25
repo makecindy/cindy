@@ -735,7 +735,7 @@ function compactQuotedTextRun(
   options: MobileMarkdownTextRunGroupingOptions | undefined,
   maxUtf16Length: number,
 ): MobileMarkdownBlockGroup | undefined {
-  if (blocks.length < 2 || blocks.length > COMPACT_QUOTED_RUN_MAX_BLOCKS
+  if (blocks.length > COMPACT_QUOTED_RUN_MAX_BLOCKS
     || !blocks.some(block => block.type === 'blockquote')) return;
   const run: MobileMarkdownTextRunBlock[] = [];
   const maxLength = Math.min(maxUtf16Length, COMPACT_QUOTED_RUN_MAX_UTF16_LENGTH);
