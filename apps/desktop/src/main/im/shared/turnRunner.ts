@@ -6960,10 +6960,8 @@ export function createTurnRunner(
       const state = sessionStates.get(sessionId);
       return Boolean(state && (
         state.queue.length > 0 ||
-        state.sendQueue.length > 0 ||
         state.scheduledTranspond !== null ||
         state.pendingTranspondFinals > 0 ||
-        state.dispatchRetryTimer !== null ||
         state.detachDrainPromise !== null
       ));
     },
