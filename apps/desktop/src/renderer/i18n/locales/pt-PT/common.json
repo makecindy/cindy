@@ -18476,11 +18476,14 @@
         "action": "Ver opções de faturação"
       },
       "groupQuota": {
-        "short": "Restam {{amount}}",
+        "dailyExhausted": "Limite diário atingido",
+        "dailyUsed": "Uso de hoje / Limite diário",
+        "dailyShared": "Os modelos do grupo partilham a quota diária",
+        "dailyShort": "Hoje restam {{amount}}",
+        "short": "Este mês restam {{amount}}",
         "exhausted": "Quota mensal esgotada",
         "details": "Detalhes da quota do grupo",
         "remainingAmount": "Restam {{amount}}",
-        "remainingPercent": "Restam {{percent}}",
         "usedTotal": "Utilizado este mês / total",
         "models": "Modelos deste grupo",
         "reset": "É reposta em {{at}}",

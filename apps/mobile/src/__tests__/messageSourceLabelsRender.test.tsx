@@ -48,7 +48,8 @@ vi.mock('expo-modules-core', () => ({
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
 vi.mock('@/session/NativePreviewModal', () => ({ NativePreviewModal: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
-vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: () => null }));
+const subagentSheet = vi.hoisted(() => vi.fn(() => null));
+vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: subagentSheet }));
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 
@@ -91,6 +92,8 @@ vi.mock("react-native", async () => {
         "data-min-height": layoutStyle.minHeight,
         "data-frame-height": layoutStyle.height,
         "data-padding-left": layoutStyle.paddingLeft,
+        "data-margin-horizontal": layoutStyle.marginHorizontal,
+        "data-margin-bottom": layoutStyle.marginBottom,
         "data-padding-horizontal": layoutStyle.paddingHorizontal,
         "data-padding-bottom": layoutStyle.paddingBottom,
         ...(testID === "message.audioAttachmentCard" ? {
@@ -727,9 +730,45 @@ it('rescales native Markdown text in place across body, heading, quote, list and
 });
 
 it.each([
+  [320, 12], [393, 16],
+] as const)('keeps subagent details inset through disclosure and live updates at %d pt', (width, inset) => {
+  const previous = viewportHarness.window;
+  const tool = { ...msg('spawn', { toolUseId: 'spawn', toolName: 'Task', input: { description: 'Audit', prompt: 'Check files' } }, null),
+    role: 'tool_use' as const };
+  const items = (active: boolean) => buildMobileMessageRenderItems([tool], { isSessionStreaming: true },
+    active ? new Map([['spawn', { provider: 'claude-code', taskId: 'child', parentToolUseId: 'spawn',
+      status: 'running', lastToolName: 'Read', lastToolSummary: 'report.md' }]]) : undefined);
+  viewportHarness.window = { ...previous, width };
+  const mounted = mount([], { items: items(false), sessionId: 's', remoteDeviceId: 'owner-device' });
+  const checkButton = () => {
+    const button = mounted.host.querySelector<HTMLElement>('[data-testid="message.subagentDetailOpen"]')!;
+    const wrapper = button.parentElement!;
+    expect(Number(wrapper.dataset.paddingHorizontal) + Number(button.dataset.marginHorizontal ?? 0)).toBe(inset);
+    expect(Number(wrapper.dataset.paddingBottom) + Number(button.dataset.marginBottom ?? 0)).toBe(inset);
+    expect(Number(button.dataset.minHeight)).toBeGreaterThanOrEqual(44);
+  };
+  const toggle = () => act(() => mounted.host.querySelector<HTMLElement>('[data-testid="message.agentTaskToggle"]')!.click());
+  try {
+    checkButton();
+    toggle();
+    expect(mounted.host.textContent).toContain('Check files');
+    checkButton();
+    toggle();
+    expect(mounted.host.textContent).not.toContain('Check files');
+    checkButton();
+    mounted.rerender({ items: items(true) });
+    expect(mounted.host.textContent).toContain('report.md');
+    checkButton();
+  } finally {
+    mounted.unmount();
+    viewportHarness.window = previous;
+  }
+});
+
+it.each([
   ['pi', 'subagent'],
   ['codex', 'collab:spawnAgent'],
-] as const)('offers %s detail only for a same-account remote task', (provider, toolName) => {
+] as const)('offers %s detail only for a same-account remote task', async (provider, toolName) => {
   const tool = { ...msg(provider + '-spawn', { toolUseId: provider + '-spawn', toolName, input: { task: 'Check' } }, null),
     role: 'tool_use' as const };
   const items = buildMobileMessageRenderItems([tool], { isSessionStreaming: true });
@@ -742,7 +781,13 @@ it.each([
     const toggle = host.querySelector<HTMLElement>('[data-testid="message.agentTaskToggle"]');
     expect(toggle).toBeTruthy();
     act(() => toggle?.click());
-    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeTruthy();
+    const details = host.querySelector<HTMLElement>('[data-testid="message.subagentDetailOpen"]');
+    expect(details).toBeTruthy();
+    subagentSheet.mockClear();
+    await act(async () => details?.click());
+    expect(subagentSheet).toHaveBeenCalledWith(expect.objectContaining({
+      visible: true, target: { provider, runIdOrAlias: provider + '-spawn', sessionId: 's', deviceId: 'owner-device' },
+    }), undefined);
     act(() => root.render(<MessageRenderer items={items} sessionId="s"
       remoteDeviceId={sharedTaskGuestPeer('shared-task', 'guest', 'owner-device')} parentIsPi />));
     expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeNull();
