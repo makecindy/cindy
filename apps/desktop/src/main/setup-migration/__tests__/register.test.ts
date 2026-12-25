@@ -462,12 +462,15 @@ function scannedHostSkill({
 
 async function invokeSkillMigration({
   reply, maxVersion, scanHostSkills: providedScan, installHostSkill, setHostSkillEnabled,
+  enabledOnSource = true, expectedScans = 1,
 }: {
   reply?: unknown;
   maxVersion: number;
   scanHostSkills?: ReturnType<typeof vi.fn>;
   installHostSkill?: (name: string, catalogScope: 'market' | 'team' | null) => Promise<{ absolutePath: string }>;
   setHostSkillEnabled?: (absolutePath: string, enabled: boolean) => Promise<void>;
+  enabledOnSource?: boolean;
+  expectedScans?: number;
 }) {
   const scanHostSkills = providedScan ?? vi.fn(async () => reply);
   const { registerSetupMigration } = await import('../register.js');
@@ -478,7 +481,7 @@ async function invokeSkillMigration({
   });
   const values = { workerSoftLimit: 7 };
   const source = snapshot({
-    skills: [{ name: 'notes', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true }],
+    skills: [{ name: 'notes', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: enabledOnSource }],
     settings: [{ id: 'collaboration', values }],
   });
   let softLimit = 5;
@@ -533,7 +536,7 @@ async function invokeSkillMigration({
     expect(settle).toHaveBeenCalledWith(...(fallback ? [false] : [true, true]));
     expect(h.seal).toHaveBeenCalledTimes(fallback ? 0 : 1);
     expect(h.applyWindowRequest).toHaveBeenCalledTimes(fallback ? 1 : 0);
-    expect(scanHostSkills).toHaveBeenCalledTimes(fallback ? 1 : 0);
+    expect(scanHostSkills).toHaveBeenCalledTimes(fallback ? expectedScans : 0);
     expect(applyPatch).toHaveBeenCalledTimes(fallback ? 1 : 0);
     expect(softLimit).toBe(fallback ? 7 : 5);
     expect(h.blocked).not.toHaveBeenCalled();
@@ -606,6 +609,91 @@ describe('setup migration Skill scans', () => {
       .resolves.toEqual(new Map([['notes', { enabled: true }]]));
   });
 
+  it('installs and disables a missing disabled catalog skill through the Host with a fresh scan before set-enabled', async () => {
+    const host = hostSetupSkillHarness();
+    const skills: Array<ReturnType<typeof scannedHostSkill>> = [];
+    let grantedPaths = new Set<string>();
+    const scanHostSkills = vi.fn(async () => {
+      grantedPaths = new Set(skills.map((skill) => skill.absolutePath));
+      return { success: true, skills: skills.map((skill) => ({ ...skill })) };
+    });
+    host.invoke.mockImplementation(async (channel, args, document) => {
+      expect(document).toMatchObject({ id: 'migration-document-setup' });
+      if (channel === 'skillhub:install') {
+        expect(args).toEqual([{ name: 'notes', catalogScope: 'market' }]);
+        skills.push(scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: true }));
+        return { success: true, name: 'notes', version: '1.0.0', absolutePath: '/host/skills/notes' };
+      }
+      if (channel === 'skillhub:set-enabled') {
+        const [payload] = args as [{ absolutePath: string; enabled: boolean }];
+        if (!grantedPaths.has(payload.absolutePath)) {
+          throw Object.assign(new Error('Refresh the Skill list and retry'), { code: 'PRECONDITION_FAILED' });
+        }
+        skills.find((skill) => skill.absolutePath === payload.absolutePath)!.cindyEnabled = payload.enabled;
+        return { cindyEnabled: payload.enabled };
+      }
+      throw new Error(`unexpected Host channel: ${channel}`);
+    });
+    const result = await invokeSkillMigration({
+      maxVersion: 2, enabledOnSource: false, scanHostSkills, expectedScans: 2,
+      installHostSkill: host.ports.installHostSkill, setHostSkillEnabled: host.ports.setHostSkillEnabled,
+    });
+    expect(result.results).toEqual([
+      { key: 'skill:notes', outcome: 'done' },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ]);
+    expect(host.invoke.mock.calls.map(([channel]) => channel)).toEqual(['skillhub:install', 'skillhub:set-enabled']);
+    await expect(deps().apply.findSkill('notes')).resolves.toMatchObject({
+      absolutePath: '/host/skills/notes', enabled: false, version: '1.0.0', catalogScope: 'market',
+    });
+  });
+
+  it.each(['plan expiry', 'writer fence'] as const)(
+    'rechecks the migration writer after refreshing Host skills before calling set-enabled on %s',
+    async (change) => {
+      const host = hostSetupSkillHarness();
+      const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
+      let stale = false;
+      const staleError = () => Object.assign(
+        new Error(change === 'plan expiry' ? 'Migration plan expired' : 'Migration is in progress'),
+        { code: change === 'plan expiry' ? 'SETUP_PLAN_EXPIRED' : 'PRECONDITION_FAILED' },
+      );
+      host.invoke.mockImplementation(async (channel, args) => {
+        if (channel === 'skillhub:set-enabled') {
+          const [payload] = args as [{ absolutePath: string; enabled: boolean }];
+          skills.find((skill) => skill.absolutePath === payload.absolutePath)!.cindyEnabled = payload.enabled;
+          return { cindyEnabled: payload.enabled };
+        }
+        throw new Error(`unexpected Host channel: ${channel}`);
+      });
+      const scanHostSkills = vi.fn(async () => {
+        stale = true;
+        return { success: true, skills };
+      });
+      const setHostSkillEnabled = vi.fn((absolutePath: string, enabled: boolean) =>
+        host.ports.setHostSkillEnabled(absolutePath, enabled));
+      const { registerSetupMigration } = await import('../register.js');
+      registerSetupMigration({
+        hostClient: true, scanHostSkills, setHostSkillEnabled,
+        getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
+        getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      });
+      const writer = {
+        assertCurrent: vi.fn(() => { if (stale && change === 'writer fence') throw staleError(); }),
+        check: vi.fn(async () => { if (stale) throw staleError(); }),
+        publishLocked: vi.fn(),
+        recordWritten: vi.fn(),
+      };
+      await expect(deps().apply.setSkillEnabled('/host/skills/notes', true, writer)).rejects.toMatchObject({
+        code: change === 'plan expiry' ? 'SETUP_PLAN_EXPIRED' : 'PRECONDITION_FAILED',
+      });
+      expect(scanHostSkills).toHaveBeenCalledTimes(1);
+      expect(setHostSkillEnabled).not.toHaveBeenCalled();
+      expect(host.invoke).not.toHaveBeenCalled();
+      expect(skills[0].cindyEnabled).toBe(false);
+    },
+  );
+
   it('switches an existing disabled Host skill to the source state through set-enabled', async () => {
     const host = hostSetupSkillHarness();
     const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
@@ -621,6 +709,7 @@ describe('setup migration Skill scans', () => {
       host.ports.setHostSkillEnabled(absolutePath, enabled));
     const result = await invokeSkillMigration({
       maxVersion: 2, scanHostSkills, setHostSkillEnabled, installHostSkill: host.ports.installHostSkill,
+      expectedScans: 2,
     });
     expect(result.results).toEqual([
       { key: 'skill:notes', outcome: 'done' },
@@ -638,7 +727,7 @@ describe('setup migration Skill scans', () => {
     const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
     host.invoke.mockResolvedValueOnce({ cindyEnabled: false });
     const result = await invokeSkillMigration({
-      maxVersion: 2, scanHostSkills: vi.fn(async () => ({ success: true, skills })),
+      maxVersion: 2, scanHostSkills: vi.fn(async () => ({ success: true, skills })), expectedScans: 2,
       installHostSkill: host.ports.installHostSkill, setHostSkillEnabled: host.ports.setHostSkillEnabled,
     });
     expect(result.results).toEqual([

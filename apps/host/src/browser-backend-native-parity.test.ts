@@ -10,6 +10,7 @@ import {
 import { createBrowserBackendIpcHandlers } from '../../desktop/src/main/mcp-integrations/browser-backend/settings-ipc.ts';
 import { RealProfileError } from '../../desktop/src/main/mcp-integrations/browser-real-profile/types.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
+import { hostFailureIpcError } from '../../desktop/src/shared/ipcError.ts';
 import { createHostWriteAdmission } from './agent/profile-hold.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService, HOST_PATHS_ALLOWED_WHILE_HELD } from './service.mjs';
@@ -469,5 +470,69 @@ test('in-memory Host server enforces native headers, blocks paired web cookies a
   assert.equal(missingRuntime.body.error, 'internal_error');
   assert.equal(missingRuntime.body.message, 'HOST_RUNTIME_NOT_READY');
   assert.equal(calls.length, beforeMissing + 1);
+  server.close();
+});
+
+test('Host HTTP keeps browser login-copy failure codes for the desktop Settings client', async () => {
+  const token = 'synthetic-host-token';
+  const instanceId = 'synthetic-host-instance';
+  const webAuth = createWebAuth();
+  let failure = 'BROWSER_STATUS_UNAVAILABLE' as
+    | 'BROWSER_STATUS_UNAVAILABLE'
+    | 'STOP_FAILED'
+    | 'FOREIGN_AGENT_BROWSER';
+  const handlers = createBrowserBackendIpcHandlers({
+    assertTrusted() {},
+    getState: () => ({
+      active: 'external' as const,
+      systemDefault: 'external' as const,
+      isOverride: false,
+      useRealProfile: false,
+    }),
+    setKind: async () => 'external' as const,
+    setUseRealProfile: async () => {
+      throw new RealProfileError(failure, 'Login copy failed.');
+    },
+    reset: async () => 'external' as const,
+    getHealth: async () => ({
+      active: 'external' as const,
+      status: 'ready' as const,
+      canRecover: true,
+    }),
+    recover: async () => ({
+      ok: true,
+      health: { active: 'external' as const, status: 'ready' as const, canRecover: true },
+    }),
+    probeSourceRead: () => ({ readable: true }),
+    openExtensionStore: async () => ({ ok: true as const }),
+  });
+  const server = createHostServer({
+    token,
+    instanceId,
+    webAuth,
+    probe: () => ({ status: 'ok' }),
+    isOwnerReady: () => true,
+    browserBackend: (handler: keyof typeof handlers, payload: unknown) =>
+      handlers[handler](undefined, payload),
+  });
+  const headers = {
+    authorization: `Bearer ${token}`,
+    'x-cindy-host-instance': instanceId,
+  };
+
+  for (const code of [
+    'BROWSER_STATUS_UNAVAILABLE',
+    'STOP_FAILED',
+    'FOREIGN_AGENT_BROWSER',
+  ] as const) {
+    failure = code;
+    const response = await dispatchSyntheticServerRequest(server, {
+      pathname: '/api/browser-backend/set-use-real-profile',
+      headers,
+      body: { enabled: true },
+    });
+    assert.equal(response.body.error, code);
+    assert.equal(hostFailureIpcError(response.body)?.code, code);
+  }
   server.close();
 });

@@ -557,6 +557,29 @@ export async function restoreMissingManagedWorktreeForSession(sessionId: string,
   return await getManagedWorktreeReadinessForSession(sessionId, expectedWorkingDir) === 'ready';
 }
 
+export async function prepareMissingWorkspaceRestore(sessionId: string): Promise<(() => Promise<boolean>) | null> {
+  const [row] = await getDbClient().drizzle
+    .select({
+      workingDir: sessions.workingDir,
+      worktreePath: sessions.worktreePath,
+      status: sessions.status,
+      remoteHostId: sessions.remoteHostId,
+    })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId));
+  if (!row?.workingDir || row.status !== 'active' || row.remoteHostId) return null;
+  const { workingDir } = row;
+  const worktreePath = findManagedWorktreeRoot(workingDir) ??
+    (row.worktreePath && parseManagedWorktreePath(row.worktreePath) ? row.worktreePath : null);
+  const worktreeKey = pathKey(worktreePath);
+  if (!worktreePath || !worktreeKey) return null;
+  const state = await boundedUnownedWorktreeStatState(
+    worktreePath,
+    `card-workspace-stat:${worktreeSendProbeScope(sessionId, worktreeKey)}`,
+  );
+  return state === 'enoent' ? () => ensureImWorktreeReady(sessionId, workingDir) : null;
+}
+
 export async function ensureImWorktreeReady(sessionId: string, workingDir: string): Promise<boolean> {
   if (!workingDir.trim()) return false;
   if (findManagedWorktreeRoot(workingDir)) {

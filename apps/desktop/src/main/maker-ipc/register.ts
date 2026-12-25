@@ -14990,7 +14990,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     applyModel: async (route) => {
       const thinking = await applyScheduledRuntimeModelSelection(
-        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent,
+        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent, applyOptions,
       );
       if (thinking !== undefined && !maker.getSession(sessionId)) {
         agentSwitchDeps.rememberThinkingIntent?.({ agentKind: 'pi', model: route.model, providerId: route.providerId, thinking });
@@ -23445,7 +23445,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const createOpts = await readSharedTaskTaskCreateOpts(id);
         await beforeMutation();
         if (createOpts.agentKind !== 'claude-code') {
-          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery, undefined, assertCurrent);
+          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery, { retryFailedClose: true }, assertCurrent);
         }
         if (instructions !== undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Claude compact control does not accept custom instructions');
         return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery, ownerConfirmed: false });
