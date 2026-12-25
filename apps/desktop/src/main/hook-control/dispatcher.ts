@@ -121,6 +121,7 @@ export interface HookSessionRunner {
     usable: boolean;
     companionOwned?: boolean;
     requiresProjectAccess?: boolean;
+    directWorkspace?: boolean;
   } | null>;
   run(req: HookRunRequest): Promise<HookRunOutcome>;
   watchContinuation?(req: HookContinuationWatchRequest): () => void;
@@ -161,6 +162,7 @@ export interface HookRunRequest {
   createOnly?: boolean;
   projectAccess?: HookProjectAccess;
   requiresProjectAccess?: boolean;
+  directWorkspace?: boolean;
   worktreeContinuation?: { inputId: string; handoff: string };
   replacementOfSessionId?: string;
   replacementPrompt?: string;
@@ -249,6 +251,7 @@ export interface HookDispatcherDeps {
     },
   ) => Promise<PrepareWorktreeResult>;
   onDemandWorktree?: boolean;
+  isDirectWorkspace?: (alias: string, workingDir: string) => boolean;
   prepareWorktreeTimeoutMs?: number;
   prepareWorktreeAckWaitMs?: number;
   buildContextPrefix?: (payload: TaskDispatchPayload) => Promise<{
@@ -566,6 +569,26 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   function worktreeChainKey(workingDir: string): string {
     const resolved = path.resolve(workingDir);
     return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+  function isDirectConfiguredWorkspace(connectionId: string, root: string, aliasHint?: string): boolean {
+    if (!deps.isDirectWorkspace) return false;
+    const connection = getConnection(connectionId);
+    if (!connection) return false;
+    const targetKey = worktreeChainKey(root);
+    const retiredNames = new Set(connection.retiredWorkspaceNames ?? []);
+    if (aliasHint && !retiredNames.has(aliasHint)) {
+      const configuredRoot = connection.workspaces[aliasHint];
+      if (configuredRoot && worktreeChainKey(configuredRoot) === targetKey) {
+        return deps.isDirectWorkspace(aliasHint, root);
+      }
+    }
+    const matched = Object.entries(connection.workspaces)
+      .filter(([, candidate]) => worktreeChainKey(candidate) === targetKey)
+      .sort(
+        ([leftName], [rightName]) =>
+          Number(retiredNames.has(leftName)) - Number(retiredNames.has(rightName)),
+      )[0];
+    return matched ? deps.isDirectWorkspace(matched[0], root) : false;
   }
   function prepareWorktreeSerial(
     workingDir: string,
@@ -2248,6 +2271,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (!deps.onDemandWorktree || !prepareWorktree || run.companionBotId || run.workspaceKind === 'dialogue') return;
     const { connectionId, externalKey } = run.origin;
     const root = run.workingDir;
+    if (!run.requiresProjectAccess && (run.directWorkspace || isDirectConfiguredWorkspace(connectionId, root, run.workspaceAlias))) return;
     const configured = () => Object.values(getConnection(connectionId)?.workspaces ?? {})
       .some(candidate => worktreeChainKey(candidate) === worktreeChainKey(root));
     if (!configured() || !await isHookGitProject(root)) {
@@ -2524,6 +2548,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             laneKind,
             workingDir: info.workingDir as string,
             ...(info.requiresProjectAccess ? { requiresProjectAccess: true } : {}),
+            ...(info.directWorkspace ? { directWorkspace: true } : {}),
             ...workspaceAliasFor(info.workingDir as string),
             agentKind,
             model,
@@ -2675,6 +2700,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             laneKind,
             workingDir,
             ...(info?.requiresProjectAccess ? { requiresProjectAccess: true } : {}),
+            ...(info?.directWorkspace ? { directWorkspace: true } : {}),
             ...workspaceAliasFor(workingDir),
             agentKind,
             model,
@@ -2719,10 +2745,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
     let cleanupWorktree: (() => Promise<void>) | undefined;
     let pendingWorktree: PendingTask['pendingWorktree'];
-    const deferCheckout = Boolean(deps.onDemandWorktree && prepareWorktree && dir && !isChat && await isHookGitProject(dir));
+    const directWorkspace = Boolean(dir && !isChat && isDirectConfiguredWorkspace(connectionId, dir, effectiveWorkspace ?? undefined));
+    const deferCheckout = Boolean(!directWorkspace && deps.onDemandWorktree && prepareWorktree && dir && !isChat && await isHookGitProject(dir));
     if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
     if (signal?.aborted) return { cancelled: true };
-    if (prepareWorktree && !isChat && dir !== undefined && !deferCheckout) {
+    if (prepareWorktree && !isChat && dir !== undefined && !deferCheckout && !directWorkspace) {
       const ackWaitMs = deps.prepareWorktreeAckWaitMs ?? DEFAULT_PREPARE_WORKTREE_ACK_WAIT_MS;
       const canDefer = allowDeferredWorktree && ackWaitMs > 0 && Number.isFinite(ackWaitMs);
       if (canDefer) {

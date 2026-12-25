@@ -658,6 +658,12 @@ export function createInputQueue(deps) {
     });
     const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
       && !states.get(id)?.removalHolds && !deps.isLearnRevisionIsolated?.(id) && deps.mayStartCompanionDispatch?.(id) !== false;
+    const assertQueuedDispatchAllowed = id => {
+      assertCurrent();
+      refuseWhileHeld();
+      if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+      if (!mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
+    };
     const remoteStartupRecovery = deps.supportsScheduledDeviceAgent === true
       ? {
           isEligible: async (id, signal) => {
@@ -700,6 +706,7 @@ export function createInputQueue(deps) {
           resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
       },
       mayStartQueuedDispatch,
+      assertQueuedDispatchAllowed,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish,
       publishAuthStateChanged: payload => {

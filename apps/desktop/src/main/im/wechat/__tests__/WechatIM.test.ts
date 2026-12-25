@@ -1,3 +1,4 @@
+import { AsyncResource } from 'node:async_hooks';
 import { getEventListeners } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,8 @@ import {
   beginInteractionRoute, installDesktopInteractionHandler, requestHostInteraction,
 } from '../../../maker-ipc/interactionRouter';
 import type { SharedPermission } from '../../../maker-ipc/sharedPermission';
+import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../../device-link/invoke-context.js';
+import { admitTaskAction, assertTaskActionCurrent, hasTaskActionAuthorization, TaskActionAuthorizationError } from '../../../maker-ipc/taskActionAuthorization.js';
 import { setMainLocale } from '../../../i18n.desktop';
 import { encryptWechatContextToken } from '../contextCrypto';
 import { deps, host, fakeDb, blockingLiveTransport, restoredConnection } from './wechatFixtures';
@@ -1325,6 +1328,46 @@ describe('WechatIM host boundary', () => {
     }));
     expect(update).toHaveBeenCalledOnce();
     expect(transport.notifyStart).not.toHaveBeenCalled();
+  });
+
+  it('starts the personal WeChat epoch loops outside task action and device-link contexts on companion binding changes', async () => {
+    const { im, transport } = restoredConnection(() => 0);
+    const resources: AsyncResource[] = [];
+    vi.mocked(transport.poll).mockImplementation((_cursor, signal) => {
+      resources.push(new AsyncResource('synthetic-wechat-poll'));
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+      });
+    });
+    let current = true;
+    const assertCurrentSync = () => { if (!current) throw new TaskActionAuthorizationError(); };
+    const call = {
+      sessionId: 'setup', server: 'cindy_helper' as const, tool: 'manage_teammate_channels',
+      args: { teammate_id: 'companion', operation: { action: 'set_wechat_companion', assigned: true } },
+    };
+    const decision = await admitTaskAction(call, {
+      key: 'switch', ownerInput: true, delegated: true,
+      assertCurrent: async () => assertCurrentSync(), assertCurrentSync,
+    });
+    if (!decision.ok || !decision.run) throw new Error('expected guarded switch');
+    await im.init();
+    const before = resources.length;
+    expect(before).toBeGreaterThan(0);
+    try {
+      await runDeviceLinkInvokeContext({ controllerDeviceId: 'test', channel: 'switch' }, () => decision.run!(async () => {
+        await im.updateCompanionBinding(() => {});
+      }));
+      expect(resources.length).toBeGreaterThan(before);
+      current = false;
+      for (const resource of resources.slice(before)) {
+        expect(resource.runInAsyncScope(() => getDeviceLinkInvokeContext())).toBeNull();
+        await expect(resource.runInAsyncScope(() => assertTaskActionCurrent())).resolves.toBeUndefined();
+        expect(resource.runInAsyncScope(() => hasTaskActionAuthorization('setup'))).toBe(false);
+      }
+    } finally {
+      for (const resource of resources) resource.emitDestroy();
+      await im.dispose();
+    }
   });
 
   it('uses an existing session before preparing defaults for a new WeChat session', async () => {

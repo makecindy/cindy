@@ -1,4 +1,6 @@
 import { mp4Metadata, readMovieMetadata } from '@cindy/im/media';
+import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
 import type { DomesticWechatPorts } from '../domesticImOperationsCore.js';
 import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding, writeWechatWorkingDir } from './channelSettings.js';
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
@@ -1065,7 +1067,18 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     return store.unbindCleanup(bindingEpoch);
   }
 
-  async #startEpoch(
+  #startEpoch(
+    binding: WechatActiveBinding,
+    credentials: StoredWechatCredentials,
+    compatibilityRevision: number,
+    scope?: DomesticImScope,
+  ): Promise<void> {
+    return runOutsideTaskActionContext(() =>
+      runOutsideDeviceLinkInvokeContext(() =>
+        this.#startEpochRuntime(binding, credentials, compatibilityRevision, scope)));
+  }
+
+  async #startEpochRuntime(
     binding: WechatActiveBinding,
     credentials: StoredWechatCredentials,
     compatibilityRevision: number,

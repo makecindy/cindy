@@ -760,6 +760,7 @@ import {
 } from '@cindy/maker-core/pi-subagent-runs';
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
+import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
 import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
 import { createEventLoopLagMonitor } from './diagnostics/eventLoopLagMonitorCore';
 import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
@@ -12490,6 +12491,7 @@ async function initializeReadyDesktop(): Promise<void> {
   }
 }
 
+onQuit('completed-unread-handoff', handOffCompletedUnread, 'sync');
 onQuit(
   'plugin-market-periodic-sync',
   () => {

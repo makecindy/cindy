@@ -963,7 +963,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           servers: new Map([[client.mcpName ?? 'client', { url: client.url, headers: { authorization: `Bearer ${client.token}` } }]]),
           dispose() {},
         };
-        const extra = await deps.prepareMcpBridge(deps.mcpProviders(), deps.logger, {
+        const providers = deps.mcpProviders();
+        const extra = await deps.prepareMcpBridge(providers, deps.logger, {
           agentKind: kind,
           sessionId: startOpts.sessionId,
           ...(startOpts.sessionInstanceId ? { sessionInstanceId: startOpts.sessionInstanceId } : {}),
@@ -976,8 +977,14 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           mcpCallerAttested: true,
           ...(input.agentKind === 'acp' ? { recordMcpToolResults: true } : {}),
         });
+        const customMcpServerNames = new Set(
+          providers
+            .filter(p => p.remoteCustomMcp === true && !['cindy', 'cindy_memory', 'cindy_group_history', 'cindy_project'].includes(p.name))
+            .map(p => p.name),
+        );
         return {
           servers: mcpTargets(extra),
+          ...(customMcpServerNames.size ? { customMcpServerNames } : {}),
           dispose: () => extra?.disposeSessionCtx?.(),
           closeSessionInstance: () => extra?.closeSessionInstance?.(),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: extra.takeMcpToolResult } : {}),
