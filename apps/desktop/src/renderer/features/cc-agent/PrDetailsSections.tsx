@@ -15,7 +15,9 @@ import { useTranslation } from 'react-i18next';
 import {
   prApprovalState,
   prCheckElapsedMs,
+  prCheckNotPassed,
   prCommentSummary,
+  prDetailCheckCounts,
   type PrApprovalState,
   type PrCheckItem,
   type PrCheckState,
@@ -80,7 +82,7 @@ function CheckRow({ check, now }: { check: PrCheckItem; now: number }) {
   const Icon = CHECK_ICON[check.state];
   const label = t(CHECK_LABEL_KEY[check.state]);
   const elapsed = prCheckElapsedMs(check, now);
-  const notPassed = check.state === 'failed' || check.state === 'cancelled' || check.state === 'timedOut';
+  const notPassed = prCheckNotPassed(check.state);
   const body = (
     <>
       <Icon
@@ -182,6 +184,7 @@ export function PrDetailsSections({
   const { t } = useTranslation();
   const checks = status.checks ?? null;
   const rows = details?.checks ?? null;
+  const counts = github ? prDetailCheckCounts(details, checks) : checks;
   const now = useNow(rows?.some((check) => check.state === 'running') === true);
   const { total, unresolved } = prCommentSummary(status);
   const hasUnresolved = unresolved !== null && unresolved > 0;
@@ -207,10 +210,10 @@ export function PrDetailsSections({
           <div className="flex items-center justify-between gap-3">
             <span className="text-[var(--text-primary)]">{t('ccAgent.gitContext.pr.checks')}</span>
             <span className="tabular-nums text-[var(--text-secondary)]">
-              {github && !!rows?.length && !!checks?.failed && (
-                <>{checks.failed} {t('ccAgent.gitContext.pr.notPassed')} · </>
+              {github && !!rows?.length && !!counts?.failed && (
+                <>{counts.failed} {t('ccAgent.gitContext.pr.notPassed')} · </>
               )}
-              {t('ccAgent.gitContext.pr.checksTotal', { count: checks?.total ?? rows?.length })}
+              {t('ccAgent.gitContext.pr.checksTotal', { count: counts?.total ?? rows?.length })}
             </span>
           </div>
           {rows && rows.length > 0 ? (

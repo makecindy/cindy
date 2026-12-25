@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { useRef, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { prCheckRerunFixture } from '@cindy/maker-shared/fixtures';
 
 import { Tooltip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
@@ -374,6 +375,7 @@ describe('GitContextBadge', () => {
     const dialog = screen.getByRole('dialog');
     expect([...dialog.querySelectorAll('[data-check-state]')].map(el => el.getAttribute('data-check-state'))).toEqual(['failed', 'passed']);
     expect(dialog.textContent).toContain('ccAgent.gitContext.pr.checksTotal {"count":7}');
+    expect(dialog.textContent).toContain('2 ccAgent.gitContext.pr.notPassed');
     expect(dialog.querySelector('[data-pr-comments]')?.textContent).toContain('13 · ');
     expect(dialog.querySelector('[data-reviewer-verdict]')?.textContent).toBe('alex');
     fireEvent.click(screen.getByRole('link', { name: /lint/ }));
@@ -406,6 +408,24 @@ describe('GitContextBadge', () => {
     }
     fireEvent.click(screen.getByRole('link', { name: /Host/ }));
     expect(openExternal).toHaveBeenCalledWith(url);
+  });
+
+  it.each([[101, 100], [1, 1]] as const)('counts effective checks after a same-head rerun with %i raw rows', async (total, effective) => {
+    const { context, triggers } = renderHeader();
+    const status = context.prStatuses.get('github:github.com/octo/repo#7');
+    if (!status?.ok) throw new Error('missing fixture');
+    const { headSha, page } = prCheckRerunFixture(total);
+    Object.assign(status, { headSha, checks: { total, failed: 1, passed: total - 1, pending: 0, skipped: 0 } });
+    Object.assign(window.electronAPI.gitContext, {
+      readGithub: async (_method: string, args: Parameters<typeof page>[0]) => page(args),
+    });
+    pointer(triggers[0], 'over');
+    advance(300);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.querySelectorAll('[data-check-state="passed"]')).toHaveLength(effective);
+    expect(dialog.textContent).toContain('ccAgent.gitContext.pr.checksTotal {"count":' + effective + '}');
+    expect(dialog.textContent).not.toContain('ccAgent.gitContext.pr.notPassed');
   });
 
   it('keeps the aggregate count without inventing failures when checks are inaccessible', async () => {
