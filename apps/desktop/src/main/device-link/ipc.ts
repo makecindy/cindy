@@ -2470,6 +2470,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     assertTrustedAppRendererEvent(event);
     return desktopCloudComputerClient.list();
   });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RESTORED_MODEL, async (event, previous: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.restoredModel(previous);
+  });
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, async (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
     return desktopCloudComputerClient.power(payload);

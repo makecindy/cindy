@@ -132,7 +132,7 @@ export interface ExecutorToolDefinition {
 const WORKTREE_ACCESS_CC_TOOLS = new Set<ExecutorCcToolName>(['Bash', 'Read', 'Write', 'Edit', 'NotebookEdit']);
 const READONLY_DENIED_CC_TOOLS = new Set<string>(['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'NotebookEdit']);
 const READONLY_DENIED_REASON = 'This is a read-only project query on this computer: this tool is not available. '
-  + 'Use Read, Glob, Grep or ReadDir for project questions, or call cindy_request_worktree only if the task needs an isolated checkout for edits, builds or local tests.';
+  + 'Use Read, Glob, Grep or ReadDir for project questions, or call cindy_request_worktree if the task needs an isolated checkout for edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers.';
 
 export class RemoteExecutor {
   readonly workspace: ExecutorWorkspace;
@@ -815,7 +815,7 @@ export function executorReadOnlyToolDefinitions(withWorktreeRequest: boolean): E
     },
     ...(withWorktreeRequest ? [{
       name: 'cindy_request_worktree',
-      description: 'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
+      description: 'Request an isolated Git checkout when the user task requires code edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers in the current repository (never to bypass a user denial or retry an empty remote lookup), then end this turn immediately without writing a reply.',
       inputSchema: {
         type: 'object',
         properties: {},

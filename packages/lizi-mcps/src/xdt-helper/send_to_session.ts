@@ -443,7 +443,9 @@ export function registerSendToSessionTool(
     description: describeSendToSession(!!deps.sendToRemoteSession, !!deps.sendToSharedTask),
     inputShape: {
       device: z.string().trim().min(1).max(128).optional().describe(
-        '仅 create：任务、目录和文件所在电脑，取 list_machines 的 machines.computers[].deviceId；省略或 local 为当前宿主。远程项目/目录按目标电脑解析；未选项目不继承本机路径，未选模型用目标默认。已有任务使用 target_session_id，不同时传 device。',
+        !deps.sendToRemoteSession
+          ? '仅 create：省略或传 local，在当前宿主新建。当前宿主尚不支持作为发起端在其它电脑上新建任务。已有任务使用 target_session_id，不同时传 device。'
+          : '仅 create：任务、目录和文件所在电脑，取 list_machines 的 machines.computers[].deviceId；省略或 local 为当前宿主。远程项目/目录按目标电脑解析；未选项目不继承本机路径，未选模型用目标默认。已有任务使用 target_session_id，不同时传 device。',
       ),
       provider_id: z.string().trim().min(1).optional().describe(
         '仅 create 模式可选：内置引擎用于本机新建任务，从 list_available_models 对应模型的 providers 选取本机连接 ID；插件引擎(agent_kind="acp")必传(来源本身已是插件引擎且未换引擎时可省)，取 list_available_models 的 plugin_engines[].provider_id(形如 acp-plugin:…)，支持本机、远程任务电脑(device)及远程/分享供应商(provider_device_id)。省略沿用原选路；jump 忽略。',

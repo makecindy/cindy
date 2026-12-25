@@ -75,6 +75,7 @@ import { isProjectKeyMutedSync } from '../../../desktop/src/main/projectNotifica
 const settlementLog = createLogger('host-turn-settlement');
 const attachmentLog = createLogger('host-attachments');
 const log = createLogger('host-auto-resume');
+const profileHoldLog = createLogger('host-profile-hold');
 
 export function storedSessionOptions(stored) {
   return { agentKind: makerKind(stored.agentKind), model: stored.model || '',
@@ -547,6 +548,7 @@ export function createInputQueue(deps) {
       pendingSessionRuntimeFallbackRebuilds: deps.pendingSessionRuntimeFallbackRebuilds,
       rearmScheduledModelPreparation: (id, item) => scheduleBridge.rearmModelPreparation(id, item),
       readModelGroupInputMode: deps.readModelGroupAutoSwitchMode ? (createOpts => modelGroupInputs.get(createOpts)) : undefined,
+      isCurrent: () => !closing && (owner === undefined || isCurrent()),
       isProfileHeld: () => profileHold !== null,
       log,
     });
@@ -604,7 +606,7 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: async (id, _retry, freshInputClientId, userInitiatedRecovery) => {
+      prepareUnhealthySession: async (id, _retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery) => {
         assertCurrent();
         const refresh = companionResourceRefreshes.get(id);
         if (refresh) {
@@ -613,7 +615,7 @@ export function createInputQueue(deps) {
           assertCurrent();
           if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
         }
-        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery);
+        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery, undefined, acpMediaRecovery);
         assertCurrent();
         return rebuilt;
       },
@@ -652,6 +654,12 @@ export function createInputQueue(deps) {
     });
     const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
       && !states.get(id)?.removalHolds && !deps.isLearnRevisionIsolated?.(id) && deps.mayStartCompanionDispatch?.(id) !== false;
+    const assertQueuedDispatchAllowed = id => {
+      assertCurrent();
+      refuseWhileHeld();
+      if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+      if (!mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
+    };
     const remoteStartupRecovery = deps.supportsScheduledDeviceAgent === true
       ? {
           isEligible: async (id, signal) => {
@@ -663,7 +671,7 @@ export function createInputQueue(deps) {
             if (signal.aborted || closing || ownerStopping || profileHold || !isCurrent()) return false;
             const liveState = states.get(id);
             if (liveState?.closed || liveState?.deleted) return false;
-            return Boolean(row && row.status !== 'archived' && isScheduledDeviceAgentTask(row));
+            return Boolean(row && row.status !== 'archived' && (isScheduledDeviceAgentTask(row) || deps.groupDeviceMember?.(id, row) === true));
           },
           ...(deps.remoteStartupRecoveryDelayMs ? { delayMs: deps.remoteStartupRecoveryDelayMs } : {}),
           ...(deps.remoteStartupRecoverySetTimer ? { setTimer: deps.remoteStartupRecoverySetTimer } : {}),
@@ -694,6 +702,7 @@ export function createInputQueue(deps) {
           resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
       },
       mayStartQueuedDispatch,
+      assertQueuedDispatchAllowed,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish,
       publishAuthStateChanged: payload => {
@@ -1886,10 +1895,12 @@ export function createInputQueue(deps) {
           const restore = ordinaryInput && stored.status === 'archived';
           if (restore) {
             if (!routeSignal) return NEEDS_ARCHIVE_RESTORE_LOCK;
-            const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
+            const group = deps.providerGroupSend?.claim(id, stored) ?? null;
+            const scheduledDeviceAgent = (deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored))
+              || deps.groupDeviceMember?.(id, stored) === true;
             assertHostTaskExecutionSupported(stored, Boolean(deps.getOrca?.()), false, scheduledDeviceAgent);
             await deps.getOrca?.()?.assertLocalExecution(id, stored);
-            if (!scheduledDeviceAgent) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
+            if (!scheduledDeviceAgent && !group) deps.assertProviderExecutionSupported?.(id, stored.providerId, stored.sdkSessionId);
           }
           assertHostProductTaskSupported(stored.source);
           await awaitPreviousWriterSnapshot(id, state, admission, check);
@@ -2294,7 +2305,7 @@ export function createInputQueue(deps) {
             caller?.assertInputDeliveryAccess?.();
             assertExpectedClearBoundary(id, expected);
             assertHostTaskExecutionSupported(row, Boolean(deps.getOrca?.()), row.companionReady === true,
-              deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(row));
+              (deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(row)) || deps.groupDeviceMember?.(id, row) === true);
             if (row.companionReady && deps.mayStartCompanionDispatch?.(id) === false)
               throwIpcError('PRECONDITION_FAILED', 'Companion changed computers');
             const result = await coordinator.mutateUnsentInput(id, mutation);
@@ -2824,6 +2835,7 @@ export function createInputQueue(deps) {
         panelLockHolders.dispose();
         const retry = closing ? canRetryPersistence : undefined;
         closing = true;
+        autoResume.disposeOwnedSchedulerRuns();
         turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
         idleRelease?.stop();
@@ -2937,6 +2949,10 @@ export function createInputQueue(deps) {
   let profileHoldGeneration = 0;
   api.holdForDesktop = message => {
     const first = profileHold === null;
+    if (first) {
+      try { deps.beforeProfileHold?.(); }
+      catch (error) { profileHoldLog.warn('preparing for the profile hold failed', { error: errorText(error) }); }
+    }
     profileHold = { reason: message };
     deps.maintenance?.invalidate();
     if (first) {
@@ -2967,14 +2983,20 @@ export function createInputQueue(deps) {
     profileHold = null;
     runtime = createRuntime();
     if (ownerStopping) runtime.beginStop();
-    if (profileHold === null) {
+    if (profileHold === null && !ownerStopping) {
       runtime.startIdleRelease();
+      if (deps.afterProfileReopen) {
+        try { await deps.afterProfileReopen(); }
+        catch (error) { profileHoldLog.warn('restoring after the profile hold failed', { error: errorText(error) }); }
+      }
+    }
+    if (profileHold === null && !ownerStopping) {
       for (const id of deps.deferredTurnSettlements?.() ?? []) {
         try { await runtime.settleAndWake(id); }
         catch (error) { settlementLog.warn('task settlement failed after profile release', { id, error: errorText(error) }); }
       }
     }
-    return profileHold === null;
+    return profileHold === null && !ownerStopping;
   }
   api.releaseDesktopHold = () => {
     if (profileHold === null) return Promise.resolve(true);
