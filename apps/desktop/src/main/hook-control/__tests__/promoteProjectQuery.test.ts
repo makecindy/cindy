@@ -232,8 +232,62 @@ describe('regular task input after an IM project query', () => {
   it('does not interrupt a busy IM query', async () => {
     const h = fixture();
     h.close.mockImplementation(async () => 'busy');
-    await expect(h.run()).rejects.toThrow('busy');
+    await expect(h.run()).rejects.toMatchObject({ message: 'The project query is busy', code: 'SESSION_RUNNING' });
     expect(prepare).not.toHaveBeenCalled();
+  });
+
+  it('closes an idle live session when Windows backslash workDir differs from SQLite forward slashes', async () => {
+    const winScratch = 'C:\\scratch\\2026-12-12\\a';
+    const storedScratch = 'C:/scratch/2026-12-12/a';
+    sqlite.prepare('UPDATE sessions SET working_dir = ?').run(storedScratch);
+    let session: { workDir: string; imProjectQuery: { requested: boolean } } | undefined = {
+      workDir: winScratch,
+      imProjectQuery: { requested: false },
+    };
+    const close = vi.fn(async () => {
+      session = undefined;
+      return 'closed';
+    });
+    const pending = { readGeneration: () => 1, set: vi.fn() };
+    const activated = vi.fn();
+    const discard = vi.fn(async () => undefined);
+    const result = await promoteProjectQuery('a', new AbortController().signal, {
+      maker: { getSession: () => session, closeSessionIfCurrent: close } as never,
+      requestedDir: winScratch,
+      pending,
+      discard,
+      activated,
+      worktree: () => ({} as never),
+    });
+    expect(result).toBe(to);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(activated).toHaveBeenCalledWith({ workingDir: to, worktreePath: to, sdkSessionId: null });
+    expect(read()).toMatchObject({ working_dir: to, project_dir: '/project', worktree_path: to, sdk_session_id: null });
+  });
+
+  it('continues promoting if the live query closed concurrently before closeSessionIfCurrent returned', async () => {
+    let session: { workDir: string; imProjectQuery: { requested: boolean } } | undefined = {
+      workDir: from,
+      imProjectQuery: { requested: false },
+    };
+    const close = vi.fn(async () => {
+      session = undefined;
+      return undefined;
+    });
+    const pending = { readGeneration: () => 1, set: vi.fn() };
+    const activated = vi.fn();
+    const discard = vi.fn(async () => undefined);
+    const result = await promoteProjectQuery('a', new AbortController().signal, {
+      maker: { getSession: () => session, closeSessionIfCurrent: close } as never,
+      requestedDir: from,
+      pending,
+      discard,
+      activated,
+      worktree: () => ({} as never),
+    });
+    expect(result).toBe(to);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(activated).toHaveBeenCalledTimes(1);
   });
 
   it.each(['claimed', 'reopened'])('preserves the checkout when %s during cleanup', async reason => {

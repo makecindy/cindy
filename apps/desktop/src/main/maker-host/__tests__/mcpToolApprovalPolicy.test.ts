@@ -278,6 +278,7 @@ describe('desktop Claude read-only allowlist', () => {
       'mcp__cindy_feishu_bot__get_message',
       'mcp__cindy_group_history__search',
       'mcp__cindy_group_history__get_images',
+      'mcp__cindy_group_history__get_files',
       'mcp__cindy__list_tools',
       'mcp__cindy_orca__list_tools',
     ]);
@@ -536,8 +537,8 @@ describe('desktop MCP approval policy', () => {
     expect(getDesktopMcpToolApprovalPolicy({ serverName: 'cindy_docs' })).toBe('prompt');
   });
 
-  it('auto-approves only the two read-only group history tools', () => {
-    for (const toolName of ['search', 'get_images']) {
+  it('auto-approves only the read-only group history tools', () => {
+    for (const toolName of ['search', 'get_images', 'get_files']) {
       expect(
         getDesktopMcpToolApprovalPolicy({
           serverName: 'cindy_group_history',
