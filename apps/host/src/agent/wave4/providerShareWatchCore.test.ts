@@ -283,6 +283,69 @@ test('unwatch drops matching watched requests, discards in-flight reads, stops p
   h.state.generation = 'share-runtime:3';
   h.fireScope();
   assert.equal(h.watch.watchingCount(), 1, 'registering LINK_2 on desk-1 does not resurrect previously cancelled LINK_1');
+
+  let link2Snapshots: ProviderShareWatchedSnapshot[] = [
+    snap('s-1', 'anthropic', [reqItem('w-cancelled-link1', LINK_1)]),
+    snap('s-2', 'openai', [reqItem('w-active-link2', LINK_2)]),
+  ];
+  h.watch.register({
+    hostDeviceId: 'desk-1',
+    providerId: 'openai',
+    linkId: LINK_2,
+    until,
+    readShares: async () => link2Snapshots,
+  });
+  await h.watch.refresh('selective-unwatch-filter');
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-active-link2', hostDeviceId: 'desk-1', owner: OWNER_A, noticeKind: 'watched-request' },
+  ], 'unwatched LINK_1 request is filtered out even when desk-1 still has active LINK_2 and persisted windows still contain LINK_1');
+  assert.deepEqual(h.events.watchedRequests().map(item => item.request.requestId), ['w-active-link2']);
+  link2Snapshots = [];
+});
+
+test('synchronous throw or immediate expiry before await never triggers TDZ or poisons inFlight', async () => {
+  const h = harness();
+  let syncThrowCount = 0;
+  let shouldThrowSync = true;
+  const until = BASE_NOW + 60_000;
+  h.state.windows = {
+    quietUntil: {},
+    watches: [
+      { hostDeviceId: 'desk-sync', providerId: 'anthropic', linkId: LINK_1, until },
+      { hostDeviceId: 'desk-ok', providerId: 'openai', linkId: LINK_2, until },
+    ],
+  };
+  h.watch.register({
+    hostDeviceId: 'desk-sync',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: () => {
+      syncThrowCount++;
+      if (shouldThrowSync) throw new Error('synchronous reader boom');
+      return Promise.resolve([snap('s-1', 'anthropic', [reqItem('w-recovered', LINK_1)])]);
+    },
+  });
+  h.watch.register({
+    hostDeviceId: 'desk-ok',
+    providerId: 'openai',
+    linkId: LINK_2,
+    until,
+    readShares: async () => [snap('s-2', 'openai', [reqItem('w-sibling-ok', LINK_2)])],
+  });
+
+  await h.watch.refresh('first-sync-throw');
+  assert.equal(syncThrowCount, 1);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-sibling-ok', hostDeviceId: 'desk-ok', owner: OWNER_A, noticeKind: 'watched-request' },
+  ], 'synchronous throw in one device reader does not reject refresh or block sibling device');
+
+  shouldThrowSync = false;
+  await h.watch.refresh('second-after-sync-throw');
+  assert.equal(syncThrowCount, 2, 'inFlight is not poisoned after synchronous throw');
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-recovered', hostDeviceId: 'desk-sync', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
 });
 
 test('cold-start hydrates active persisted watches from approval windows without extra storage', async () => {

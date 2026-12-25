@@ -326,9 +326,40 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     return true;
   }
 
+  function filterAllowedSnapshots(
+    hostDeviceId: string,
+    snapshots: ProviderShareWatchedSnapshot[],
+    nowMs: number,
+  ): ProviderShareWatchedSnapshot[] {
+    const trackedIds = new Set(
+      safeWatchedRequests()
+        .filter(item => item.hostDeviceId === hostDeviceId)
+        .map(item => item.request.requestId),
+    );
+    return snapshots.map(snapshot => ({
+      ...snapshot,
+      requests: snapshot.requests.filter(req => {
+        if (trackedIds.has(req.requestId)) return true;
+        for (const entry of watches.values()) {
+          if (
+            entry.hostDeviceId === hostDeviceId
+            && entry.providerId === snapshot.providerId
+            && entry.linkId === req.linkId
+            && entry.until > nowMs
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }),
+    }));
+  }
+
   function forget(requestId: string): void {
     if (stopped || !validId(requestId)) return;
+    const prevOwner = activeOwner;
     syncScope();
+    if (!activeOwner || (prevOwner !== null && activeOwner !== prevOwner)) return;
     try {
       sources.events.forgetWatched(requestId);
     } catch {}
@@ -337,7 +368,9 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
 
   function unwatch(target: ShareWatchTarget): void {
     if (stopped || !validId(target?.hostDeviceId)) return;
+    const prevOwner = activeOwner;
     syncScope();
+    if (!activeOwner || (prevOwner !== null && activeOwner !== prevOwner)) return;
     for (const [key, entry] of watches) {
       if (matchesTarget(entry, target)) {
         cancelledUntil.set(key, Math.max(cancelledUntil.get(key) ?? 0, entry.until));
@@ -427,7 +460,9 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
         && sources.online()
         && hasActiveOrPending(hostDeviceId);
 
-      const work = (async () => {
+      let work: Promise<void> | undefined;
+      let settled = false;
+      work = (async () => {
         try {
           if (!stillCurrent()) return;
           assertPeer?.();
@@ -439,20 +474,24 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
             warn('provider share watched snapshot invalid', { reason, hostDeviceId });
             return;
           }
-          observe(hostDeviceId, snapshots);
+          const filtered = filterAllowedSnapshots(hostDeviceId, snapshots, now());
+          observe(hostDeviceId, filtered);
           pruneExpired(now());
         } catch {
           if (!stopped && epoch === readEpoch && ownerKey(sources.ownerStamp()) === readOwner) {
             warn('provider share watched snapshot refresh failed', { reason, hostDeviceId });
           }
         } finally {
-          if (inFlight.get(hostDeviceId)?.promise === work) {
+          settled = true;
+          if (work && inFlight.get(hostDeviceId)?.promise === work) {
             inFlight.delete(hostDeviceId);
           }
         }
       })();
 
-      inFlight.set(hostDeviceId, { epoch: readEpoch, hostVersion: currentHostVer, promise: work });
+      if (!settled) {
+        inFlight.set(hostDeviceId, { epoch: readEpoch, hostVersion: currentHostVer, promise: work });
+      }
       tasks.push(work);
     }
 

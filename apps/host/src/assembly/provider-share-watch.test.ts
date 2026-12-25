@@ -474,7 +474,7 @@ test('two-port integration: reconnect recovers persisted watch, revocation and h
     if (req.action === 'manage-share' && req.command.action === 'owned') {
       await ownedHook?.();
       if (deviceId === 'desk-1' && failDesk1) {
-        return { ok: false, error: { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'desk-1 offline' } };
+        return { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_AGENT_UNAVAILABLE] desk-1 offline' } };
       }
       const shares = deviceId === 'desk-1' ? desk1Shares : desk2Shares;
       return { ok: true, result: { result: { ready: true, shares }, respondedAt: f.state.clock } };
