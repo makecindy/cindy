@@ -84,6 +84,10 @@ export function usePartnerConversationVisitAcknowledgements(input: {
   }, [onResume]);
   useEffect(() => {
     if (!summaries || !userId) return;
+    if (isActive() && pendingVisits.size > 0 && remoteSessionStore.flushHomeList?.()) {
+      setSettleTick(value => value + 1);
+      return;
+    }
     for (const row of rows) {
       if (row.item.ref.kind !== 'bot') continue;
       const partnerKey = keyForRow(row);
