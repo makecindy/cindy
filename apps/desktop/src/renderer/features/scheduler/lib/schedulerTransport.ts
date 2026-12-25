@@ -83,12 +83,83 @@ export function createScheduleOnDevice(
   deviceId: string | null | undefined,
   input: CreateScheduleInput,
 ): Promise<Schedule> {
-  return routeDeviceCall(
+  return withRemoteDesktopNotificationSupport(deviceId, input, (next) => routeDeviceCall(
     deviceId,
-    () => window.electronAPI.maker.schedule.create(input) as Promise<Schedule>,
+    () => window.electronAPI.maker.schedule.create(next) as Promise<Schedule>,
     'maker:schedule:create',
-    [input],
-  );
+    [next],
+  ));
+}
+
+const DESKTOP_NOTIFICATION_PROBE_BUDGET_MS = 5_000;
+const DESKTOP_NOTIFICATION_PROBE_TIMEOUT_MS = 4_000;
+type BuiltinScheduleAgent = 'claude-code' | 'codex' | 'pi';
+
+function builtinScheduleAgent(kind: unknown): BuiltinScheduleAgent | null {
+  if (kind === 'claude-code' || kind === 'cc') return 'claude-code';
+  if (kind === 'codex' || kind === 'pi') return kind;
+  return null;
+}
+
+function isUnregisteredAgentError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /Agent '[^']+' is not registered/i.test(message);
+}
+
+async function probeRemoteDesktopNotificationSupport(
+  deviceId: string,
+  preferredAgent: BuiltinScheduleAgent | null,
+): Promise<boolean | undefined> {
+  const invoke = window.electronAPI?.deviceLink?.invoke;
+  if (!invoke) return undefined;
+  const builtins: readonly BuiltinScheduleAgent[] = ['claude-code', 'codex', 'pi'];
+  const candidates = preferredAgent
+    ? [preferredAgent, ...builtins.filter((kind) => kind !== preferredAgent)]
+    : [...builtins];
+  const deadline = Date.now() + DESKTOP_NOTIFICATION_PROBE_BUDGET_MS;
+  for (const agentKind of candidates) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let expired = false;
+    try {
+      const result = await Promise.race([
+        invoke(deviceId, 'maker:get-capabilities', [agentKind]),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => {
+            expired = true;
+            resolve(undefined);
+          }, Math.min(DESKTOP_NOTIFICATION_PROBE_TIMEOUT_MS, remainingMs));
+        }),
+      ]);
+      if (expired) return undefined;
+      const supported = result && typeof result === 'object'
+        ? (result as { supportsScheduleDesktopNotification?: unknown }).supportsScheduleDesktopNotification
+        : undefined;
+      return typeof supported === 'boolean' ? supported : undefined;
+    } catch (error) {
+      if (isUnregisteredAgentError(error)) continue;
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return undefined;
+}
+
+function withRemoteDesktopNotificationSupport(
+  deviceId: string | null | undefined,
+  input: CreateScheduleInput,
+  submit: (input: CreateScheduleInput) => Promise<Schedule>,
+): Promise<Schedule> {
+  if (!deviceId || !input.notify?.desktop) return submit(input);
+  const preferred = builtinScheduleAgent(input.modelAgentKind ?? input.agentKind);
+  return probeRemoteDesktopNotificationSupport(deviceId, preferred).then((supported) => {
+    const next = supported === false
+      ? { ...input, notify: { ...input.notify, desktop: false } }
+      : input;
+    return submit(next);
+  });
 }
 
 const REMOTE_CLEARABLE_KEYS = [

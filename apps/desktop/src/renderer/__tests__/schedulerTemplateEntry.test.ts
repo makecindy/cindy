@@ -181,6 +181,25 @@ vi.mock('@/hooks/useProviders', () => ({
   useProviders: () => ({ providers: modelFixtures.providers, loading: modelFixtures.loading }),
 }));
 
+vi.mock('@/hooks/useDeviceProviders', () => ({
+  useDeviceProviders: () => ({
+    providers: [{
+      id: 'xd', name: 'Cindy', source: 'builtin', connected: true, agents: ['claude-code'],
+      auth: { method: 'oauth' }, access: { kind: 'managed' },
+      routing: { 'claude-code': {} },
+      models: {
+        'claude-code': [{
+          id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', contextWindow: 200_000,
+          efforts: ['medium', 'high'], defaultEffort: 'medium', supportsFastMode: false, status: 'active',
+        }],
+      },
+    }],
+    loading: false,
+    unsupported: false,
+    error: null,
+  }),
+}));
+
 vi.mock('@/state/newMakerDraft', () => ({
   getPersistedVendorModel: () => '',
   getDraft: () => ({ lastByVendor: {}, modelChosenByVendor: {} }),
@@ -463,6 +482,60 @@ it('keeps a remote schedule when promotion loads its script execution mode', asy
   expect.soft(channels).not.toContain('maker:project-automation:upsert-schedule');
   expect.soft(channels).not.toContain('maker:schedule:delete');
   expect(toastMocks.warning).toHaveBeenCalledWith('scheduler.list.promote.script');
+});
+
+it('creates an automation on a selected standalone Host without requesting desktop notifications', async ({ onTestFinished }) => {
+  const deviceId = 'host-peer';
+  const devices = vi.spyOn(deviceDirectory, 'useDeviceLinkDeviceList').mockReturnValue([{
+    deviceId, name: 'Standalone Host', platform: 'linux', appVersion: null, lastSeenAt: null,
+    online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false,
+  }]);
+  onTestFinished(() => devices.mockRestore());
+  const created: Array<Record<string, unknown>> = [];
+  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === 'maker:schedule:list') return [];
+    if (channel === 'maker:get-capabilities') return { supportsScheduleDesktopNotification: false };
+    if (channel === 'maker:schedule:create') {
+      const input = args[0] as { notify?: { desktop?: boolean } };
+      if (input.notify?.desktop) {
+        throw new Error('[INVALID_PARAMS] This Host does not yet support desktop notifications in scheduled tasks.');
+      }
+      created.push(input as Record<string, unknown>);
+      return { id: 'host-created', ...(input as object) };
+    }
+    return null;
+  });
+  Object.assign(window.electronAPI, {
+    deviceLink: { invoke },
+    localDb: { projectAliases: { list: async () => [], onChanged: () => vi.fn() } },
+  });
+  modelFixtures.providers = [];
+  localStorageData.set('xdt:scheduleFormPrefs:v1', JSON.stringify({
+    agentKind: 'claude-code',
+    workspaceKind: 'dialogue',
+    workingDir: '',
+    useWorktree: false,
+    lastByAgent: { 'claude-code': { model: '', providerId: '', effort: '', fastMode: false } },
+  }));
+  routerMocks.location.search = `?device=${deviceId}`;
+  render(createElement(SchedulerPage));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:schedule:list', [null, { summaryOnly: true }]));
+
+  const createButtons = await screen.findAllByRole('button', { name: 'scheduler.button.newAutomation' });
+  await act(async () => { fireEvent.click(createButtons[0]!); });
+  await waitFor(() => expect(screen.getByRole('dialog')).toBeTruthy());
+  fireEvent.change(screen.getByPlaceholderText('scheduler.editor.promptDialog.namePlaceholder'), {
+    target: { value: 'Host job' },
+  });
+  fireEvent.change(screen.getByLabelText('scheduler.editor.fields.prompt'), {
+    target: { value: 'Run check' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+
+  await waitFor(() => expect(created).toHaveLength(1));
+  expect(created[0]).toMatchObject({ name: 'Host job', notify: { desktop: false } });
+  expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:get-capabilities', ['claude-code']);
+  expect(createSchedule).not.toHaveBeenCalled();
 });
 
 describe('editing legacy bound automations', () => {

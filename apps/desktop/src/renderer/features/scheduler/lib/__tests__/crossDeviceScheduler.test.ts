@@ -312,6 +312,38 @@ describe('schedulerTransport', () => {
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:delete', ['rs2']);
     expect(invoke).toHaveBeenCalledWith('dev-a', 'maker:schedule:list-runs', ['rs2', 30]);
   });
+
+  it('turns off requested desktop notifications only when a remote computer does not support them', async () => {
+    invoke
+      .mockRejectedValueOnce(new Error("Agent 'claude-code' is not registered"))
+      .mockResolvedValueOnce({ supportsScheduleDesktopNotification: false })
+      .mockResolvedValueOnce({ id: 'created-host' });
+    await expect(createScheduleOnDevice('host-1', {
+      name: 'Host job', agentKind: 'claude-code', notify: { desktop: true, feishu: false },
+    } as never)).resolves.toEqual({ id: 'created-host' });
+    expect(invoke.mock.calls[1]).toEqual(['host-1', 'maker:get-capabilities', ['codex']]);
+    expect(invoke.mock.calls[2]).toEqual(['host-1', 'maker:schedule:create', [
+      expect.objectContaining({ notify: { desktop: false, feishu: false } }),
+    ]]);
+
+    invoke.mockReset();
+    invoke
+      .mockResolvedValueOnce({ supportsScheduleDesktopNotification: true })
+      .mockResolvedValueOnce({ id: 'created-desktop' });
+    await createScheduleOnDevice('desktop-1', {
+      name: 'Desktop job', agentKind: 'codex', notify: { desktop: true, feishu: false },
+    } as never);
+    expect(invoke.mock.calls[1][2][0]).toMatchObject({ notify: { desktop: true } });
+
+    invoke.mockReset();
+    invoke
+      .mockRejectedValueOnce(new Error('capabilities probe failed'))
+      .mockResolvedValueOnce({ id: 'created-legacy' });
+    await expect(createScheduleOnDevice('legacy-1', {
+      name: 'Legacy job', agentKind: 'pi', notify: { desktop: true, feishu: false },
+    } as never)).resolves.toEqual({ id: 'created-legacy' });
+    expect(invoke.mock.calls[1][2][0]).toMatchObject({ notify: { desktop: true } });
+  });
 });
 
 describe('sanitizeDuplicateFormValues', () => {

@@ -130,7 +130,7 @@ vi.mock('../ScheduleChips', async (importOriginal) => ({
 }));
 
 import { ScheduleFormDialog } from '../ScheduleFormDialog';
-import { updateScheduleOnDevice } from '../../lib/schedulerTransport';
+import { createScheduleOnDevice, updateScheduleOnDevice } from '../../lib/schedulerTransport';
 
 function schedule(patch: Partial<Schedule> = {}): Schedule {
   return { id: 'schedule', name: 'Test', prompt: 'Check work', agentKind: 'codex',
@@ -161,6 +161,32 @@ it('keeps localized switch guidance and redacted diagnostics after a rejected sa
   await waitFor(() => expect(h.onSubmit).toHaveBeenCalledTimes(2));
   expect(screen.queryByText('chat.remoteError.SSH_HARNESS_SWITCH_UNSUPPORTED')).toBeNull();
 });
+it('creates an automation on a standalone Host without asking for desktop notifications', async () => {
+  const host = 'automation-host';
+  const created: Array<Record<string, unknown>> = [];
+  const invoke = vi.fn(async (_deviceId: string, channel: string, args: unknown[]) => {
+    if (channel === 'maker:get-capabilities') return { supportsScheduleDesktopNotification: false };
+    if (channel === 'maker:schedule:create') {
+      const input = args[0] as { notify?: { desktop?: boolean } };
+      if (input.notify?.desktop) {
+        throw new Error('[INVALID_PARAMS] This Host does not yet support desktop notifications in scheduled tasks.');
+      }
+      created.push(input as Record<string, unknown>);
+      return { id: 'host-created', ...(input as object) };
+    }
+    return null;
+  });
+  Object.assign(window.electronAPI, { deviceLink: { invoke } });
+  render(<ScheduleFormDialog open initial={null} targetDeviceId={host}
+    initialValues={{ name: 'Host job', prompt: 'Run check' }}
+    onOpenChange={() => {}} onSubmit={(input, _edit, device) =>
+      createScheduleOnDevice(device ?? null, input as never).then(() => undefined)} />);
+  fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
+  await waitFor(() => expect(created).toHaveLength(1));
+  expect(created[0]).toMatchObject({ notify: { desktop: false } });
+  expect(invoke).toHaveBeenCalledWith(host, 'maker:get-capabilities', [expect.any(String)]);
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   state.references.clear();
