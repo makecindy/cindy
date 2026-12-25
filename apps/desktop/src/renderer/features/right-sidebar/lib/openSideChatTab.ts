@@ -214,20 +214,25 @@ export type SideChatUnavailableKey =
   | 'chat.sideChat.archivedTask'
   | 'chat.sideChat.failed';
 
+type SideChatSource = Partial<Pick<Session, 'source' | 'status' | 'companion' | 'deviceLinkDeviceId'>>;
+
 export function sideChatUnavailableKey(
-  session: Session | null | undefined,
+  session: SideChatSource | null | undefined,
   deviceId?: string | null,
 ): SideChatUnavailableKey | null {
   if (isSharedTaskPeer(deviceId ?? '') || isSharedTaskPeer(session?.deviceLinkDeviceId ?? '')) {
     return 'chat.sideChat.sharedTaskUnavailable';
   }
   if (!session) return 'chat.sideChat.failed';
-  if (['side-chat', 'bot', 'review'].includes(session.source ?? '')) return 'chat.sideChat.mainTaskOnly';
+  if (session.source === 'side-chat' || session.source === 'review'
+    || (session.source === 'bot' && (session.companion?.role !== 'canonical' || session.companion.channel))) {
+    return 'chat.sideChat.mainTaskOnly';
+  }
   if (session.status === 'archived') return 'chat.sideChat.archivedTask';
   return session.status === 'active' ? null : 'chat.sideChat.failed';
 }
 
-export function canOpenSideChat(session: Session | null | undefined): boolean {
+export function canOpenSideChat(session: SideChatSource | null | undefined): boolean {
   return sideChatUnavailableKey(session) === null;
 }
 
@@ -250,6 +255,8 @@ export function restoreSideChatTabs(sessionId: string, isActive: () => boolean =
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;
     await ensureHydrated(sessionId);
     if (!valid()) return;
+    const parent = resolveLocalParentSession(sessionId, deviceId);
+    if (sideChatUnavailableKey(parent, deviceId) === 'chat.sideChat.mainTaskOnly') return;
     const previousTabs = getBucket(sessionId).tabs.filter(tab => tab.kind === 'side-chat');
     const children = await makerApiForSticky(sessionId).listSideChats(sessionId);
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;
