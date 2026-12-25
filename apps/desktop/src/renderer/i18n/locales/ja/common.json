@@ -8942,7 +8942,7 @@
           "reasonExpired": "クラウドホストの利用期間が終了しています。延長すると更新できます。",
           "reasonReleaseUnavailable": "新しいバージョンを現在取得できません。しばらくしてから再試行してください。",
           "reasonUnsupported": "このクラウドホストはここではまだ更新できません。",
-          "reasonHostOutdated": "このクラウドホストの Cindy バックグラウンドサービスは古いため、オンラインで更新できません。Web コンソールで一度システムを再インストールすると、オンライン更新できるようになります。再インストールするとシステムディスクの環境とファイルは初期化されます。",
+          "reasonHostOutdated": "このクラウドホストの Cindy バックグラウンドサービスは古いため、オンライン更新にはシステムの再インストールが必要です。システムディスクが消去されるので、Web コンソールで復元範囲を確認し、重要なデータを事前にバックアップしてください。",
           "outcomeUpdated": "{{version}} に更新しました。",
           "outcomeAlreadyCurrent": "すでに最新です。",
           "outcomeBusy": "実行中のタスクがあったため、更新しませんでした。",
@@ -12918,10 +12918,10 @@
       "sessionValueLabel": "このタスクの価値 {{cost}}",
       "planCreditsLine": "{{plan}} · 残り {{credits}} credits",
       "planLine": "プラン {{plan}}",
-      "creditsLine": "残り {{credits}} credits",
-      "balanceAvailable": "残高あり",
-      "balanceDepleted": "残高なし",
-      "balanceUnlimited": "残高無制限",
+      "creditsLine": "追加クレジット残高 {{credits}}",
+      "balanceAvailable": "追加クレジットあり",
+      "balanceDepleted": "利用可能な追加クレジットなし",
+      "balanceUnlimited": "追加クレジット無制限",
       "resetCreditsAvailableLine": "利用可能なリセット: {{count}}回",
       "resetCreditEarliestExpiryLine": "最も早い有効期限: {{at}}",
       "windowLine": "{{label}} 残り {{remaining}} (使用済み {{used}})",
@@ -18218,11 +18218,14 @@
         "action": "支払い方法を見る"
       },
       "groupQuota": {
-        "short": "残り {{amount}}",
+        "dailyExhausted": "本日の上限に到達",
+        "dailyUsed": "本日の使用量 / 1日の上限",
+        "dailyShared": "グループ内のモデルで1日の利用枠を共有します",
+        "dailyShort": "本日残り {{amount}}",
+        "short": "今月残り {{amount}}",
         "exhausted": "今月のクォータを使い切りました",
         "details": "グループのクォータの詳細",
         "remainingAmount": "残り {{amount}}",
-        "remainingPercent": "今月は残り {{percent}}",
         "usedTotal": "今月の使用分 / 総額",
         "models": "グループ内のモデル",
         "reset": "リセット：{{at}}",
@@ -28613,6 +28616,10 @@
       "title": "Cindy のウィンドウプロセスが外部から終了されました",
       "description": "別のプログラムまたはシステムによってウィンドウプロセスが強制終了され、Cindy が閉じました。原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。"
     },
+    "rendererCrashed": {
+      "title": "Cindy の UI プロセスがクラッシュしました",
+      "description": "メインウィンドウの UI プロセスがクラッシュし、Cindy が閉じました。原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。"
+    },
     "diagnose": "問題を診断",
     "later": "今はしない",
     "logExcerpt": "関連ログ（抜粋、不完全な場合があります）",
@@ -29282,7 +29289,8 @@
     "saveFailed": "設定を保存できませんでした。もう一度操作してください。",
     "archivedNotice": "未使用のタスクを自動アーカイブしました：{{count}}",
     "undo": "取り消す",
-    "undoFailed": "取り消せませんでした。アーカイブ済みのタスクから復元してください。"
+    "undoFailed": "取り消せませんでした。アーカイブ済みのタスクから復元してください。",
+    "undoPartial": "{{total}}件中{{restored}}件のタスクを復元しました。残りはアーカイブ済みのタスクで確認してください。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29476,7 +29484,7 @@
       "rebootTitle": "「{{name}}」を再起動しますか？",
       "rebootDescription": "再起動すると実行中のタスクとリモート接続が一時的に中断されます。起動後、自動でオンラインに復帰します。",
       "reinstallTitle": "「{{name}}」の OS を再インストールしますか？",
-      "reinstallDescription": "システムディスクの環境とファイルは初期化されます。続行すると Web コンソールで最終確認できます。",
+      "reinstallDescription": "再インストールするとシステムディスクは消去されます。データを保持する場合も、ホームディレクトリ外のファイルと Docker ボリュームは復元されません。重要なデータをバックアップしてから、Web コンソールで再インストールを確定してください。",
       "reinstallAction": "コンソールで再インストール"
     },
     "reconnect": {
