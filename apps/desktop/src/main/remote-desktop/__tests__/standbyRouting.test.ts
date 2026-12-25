@@ -1224,6 +1224,129 @@ describe('multi-display standby routing', () => {
     })).resolves.toMatchObject({ controlling: true });
   });
 
+  it.each([
+    { name: 'locked', lockScreen: true, expectedStopped: 1 },
+    { name: 'unlocked', lockScreen: false, expectedStopped: 0 },
+  ])('does not stop a daemon lease created during an in-flight embedded start ($name)', async ({
+    lockScreen,
+    expectedStopped,
+  }) => {
+    const h = createStandbyHarness({ platform: 'darwin', daemonActive: null });
+    const daemon = createEmbeddedHarness({ platform: 'darwin' });
+    h.requestDesktop.mockImplementation(async (requestPeer, request) => {
+      const body = request as { op?: string };
+      if (body.op === 'lockScreen') return { locked: true };
+      return daemon.controller.request(requestPeer, request);
+    });
+
+    const entered = h.embedded.holdNextLiveOpen();
+    const liveStart = h.route('screen-peer', {
+      op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' },
+    }, 'relay');
+    await entered;
+
+    let releaseStatus!: (status: { activeRemoteDesktop: null }) => void;
+    const statusEntered = new Promise<void>((resolve) => {
+      h.fetchStatus.mockImplementationOnce(() => new Promise((resolveStatus) => {
+        releaseStatus = resolveStatus;
+        resolve();
+      }));
+    });
+    const forceStop = h.route('admin', {
+      op: 'forceStop', ...(lockScreen ? { lockScreen: true } : {}),
+    }, 'relay');
+    await statusEntered;
+
+    h.embedded.releaseLiveOpen();
+    if (lockScreen) {
+      await expect(liveStart).resolves.toMatchObject({ lease: expect.any(String) });
+    } else {
+      await expect(liveStart).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    }
+    const daemonLease = await daemon.controller.request('daemon-peer', {
+      op: 'start', displayId: '1', control: true,
+    }) as { lease: string };
+    releaseStatus({ activeRemoteDesktop: null });
+
+    await expect(forceStop).resolves.toEqual({
+      stopped: expectedStopped,
+      ...(lockScreen ? { locked: true } : {}),
+    });
+    await expect(daemon.controller.request('daemon-peer', {
+      op: 'heartbeat', lease: daemonLease.lease,
+    })).resolves.toMatchObject({ controlling: true });
+  });
+
+  it.each([
+    { name: 'global', request: { op: 'forceStop', lockScreen: true } },
+    { name: 'targeted', request: { op: 'forceStop', peerDeviceId: 'daemon-peer', lockScreen: true } },
+  ])('does not count an already-ended in-flight daemon lease twice ($name)', async ({ request }) => {
+    const h = createStandbyHarness({ platform: 'darwin', daemonActive: null });
+    const daemon = createEmbeddedHarness({ platform: 'darwin' });
+    let releaseStart!: () => void;
+    let endStops = false;
+    h.requestDesktop.mockImplementation(async (requestPeer, value) => {
+      const body = value as { op?: string };
+      if (body.op === 'start') {
+        await new Promise<void>((resolve) => { releaseStart = resolve; });
+      }
+      if (body.op === 'stop' && endStops) throw new Error('DESKTOP_LEASE_EXPIRED');
+      return daemon.controller.request(requestPeer, value);
+    });
+
+    const starting = h.route('daemon-peer', { op: 'start', displayId: '1' }, 'relay');
+    await vi.waitFor(() => expect(releaseStart).toBeDefined());
+    let releaseStatus!: (status: { activeRemoteDesktop: null }) => void;
+    const statusEntered = new Promise<void>((resolve) => {
+      h.fetchStatus.mockImplementationOnce(() => new Promise((resolveStatus) => {
+        releaseStatus = resolveStatus;
+        resolve();
+      }));
+    });
+    const forceStop = h.route('admin', request, 'relay');
+    await statusEntered;
+
+    releaseStart();
+    const started = await starting as { lease: string };
+    await daemon.controller.request('daemon-peer', { op: 'stop', lease: started.lease });
+    endStops = true;
+    releaseStatus({ activeRemoteDesktop: null });
+
+    await expect(forceStop).resolves.toEqual({ stopped: 0, locked: true });
+  });
+
+  it('does not count an already-ended in-flight embedded lease twice', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', daemonActive: null });
+    const daemon = createEmbeddedHarness({ platform: 'darwin' });
+    h.requestDesktop.mockImplementation(async (requestPeer, request) => {
+      if ((request as { op?: string }).op === 'lockScreen') return { locked: true };
+      return daemon.controller.request(requestPeer, request);
+    });
+    const entered = h.embedded.holdNextLiveOpen();
+    const starting = h.route('screen-peer', {
+      op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' },
+    }, 'relay');
+    await entered;
+    let releaseStatus!: (status: { activeRemoteDesktop: null }) => void;
+    const statusEntered = new Promise<void>((resolve) => {
+      h.fetchStatus.mockImplementationOnce(() => new Promise((resolveStatus) => {
+        releaseStatus = resolveStatus;
+        resolve();
+      }));
+    });
+    const forceStop = h.route('admin', { op: 'forceStop', lockScreen: true }, 'relay');
+    await statusEntered;
+    h.embedded.releaseLiveOpen();
+    await expect(starting).resolves.toMatchObject({ lease: expect.any(String) });
+    h.requestEmbedded.mockImplementation(async (requestPeer, request) => {
+      if ((request as { op?: string }).op === 'stop') throw new Error('DESKTOP_LEASE_EXPIRED');
+      return h.embedded.controller.request(requestPeer, request, 'relay');
+    });
+    releaseStatus({ activeRemoteDesktop: null });
+
+    await expect(forceStop).resolves.toEqual({ stopped: 0, locked: true });
+  });
+
   it('propagates daemon auth/disabled errors on sessions and forceStop instead of falling back as victim peer', async () => {
     const h = createStandbyHarness({ platform: 'darwin' });
     await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
@@ -1492,14 +1615,10 @@ describe('multi-display standby routing', () => {
       await firstEntered;
 
       let releaseLock!: () => void;
-      h.requestDesktop.mockImplementationOnce(async (_peer: string, request: unknown) => {
-        const payload = request as { op?: string; lockScreen?: boolean };
-        if (payload.op === 'forceStop' && payload.lockScreen === true) {
-          return new Promise<unknown>((resolve) => {
-            releaseLock = () => resolve({ stopped: 1, locked: true });
-          });
-        }
-        return { ok: true };
+      h.embedded.lockScreen.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => {
+          releaseLock = resolve;
+        });
       });
       const forceStop = h.route('admin', { op: 'forceStop', lockScreen: true }, 'relay');
       await vi.waitFor(() => expect(releaseLock).toBeDefined());

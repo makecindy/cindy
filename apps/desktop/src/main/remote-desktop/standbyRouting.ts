@@ -544,7 +544,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       try {
         await deps.requestEmbedded(token.peer, { op: 'stop', lease }, 'relay');
       } catch (error) {
-        if (!isEndedLeaseError(error)) throw error;
+        if (isEndedLeaseError(error)) return false;
+        throw error;
       }
       rememberBounded(displacedPeers, token.peer);
       return true;
@@ -554,7 +555,8 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     try {
       await service.requestDesktop(token.peer, { op: 'stop', lease });
     } catch (error) {
-      if (!isEndedLeaseError(error)) throw error;
+      if (isEndedLeaseError(error)) return false;
+      throw error;
     }
     rememberBounded(displacedDaemonLeases, lease);
     markDaemonLeaseInactive(lease);
@@ -672,7 +674,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       const embeddedTargetLeases = embeddedBeforeLeases.filter(
         (item) => !targetPeer || item.peer === targetPeer,
       );
-      const daemonSnapshotConfirmedIdle = daemonSnapshotKnown && !daemonBefore && forceStopStarts.size === 0;
+      const daemonSnapshotConfirmedIdle = daemonSnapshotKnown && !daemonBefore;
       const embeddedTargeted = embeddedBeforeLeases.length > 0
         ? embeddedTargetLeases.length > 0
         : Boolean(embeddedBeforePeer && (!targetPeer || embeddedBeforePeer === targetPeer));
