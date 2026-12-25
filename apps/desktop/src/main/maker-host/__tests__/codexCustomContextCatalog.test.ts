@@ -4,6 +4,7 @@ import path from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import nativeFallbackPrompt from '../codex-native-fallback-prompt.md?raw';
+import { readCodexContextWindowInfo } from '../codex-context-window.js';
 
 import {
   extractBundledCodexModelCatalog,
@@ -103,6 +104,10 @@ it('distinguishes a missing catalog setting from failed catalog preparation', as
 });
 
 describe('Codex custom context model catalog', () => {
+  it('advertises Code Mode support on fallback descriptors', () => {
+    expect(nativeCodexFallbackModel('glm-5.3')).toMatchObject({ tool_mode: 'code_mode_only' });
+  });
+
   it.each(['\n', '\r\n'] as const)('declares freeform apply_patch only for normal custom-context fallback descriptors (%j)', async lineEnding => {
     const known = { slug: 'known-model', base_instructions: 'Use the declared native tools.',
       apply_patch_tool_type: 'freeform', context_window: 272_000 };
@@ -122,11 +127,35 @@ describe('Codex custom context model catalog', () => {
     const generated = JSON.parse(await fs.readFile(guest.catalogPath, 'utf8')).models[0];
     expect(custom.models[1].base_instructions).toBe(generated.base_instructions);
     expect(generated).not.toHaveProperty('apply_patch_tool_type');
-    expect(generated).toMatchObject({ shell_type: 'unified_exec', experimental_supported_tools: [] });
+    expect(generated).toMatchObject({ shell_type: 'unified_exec', tool_mode: 'code_mode_only', experimental_supported_tools: [] });
     expect(generated.base_instructions).toContain('Follow the current tool declarations');
     expect(generated.base_instructions).toContain('only when declared there');
     expect(generated.base_instructions).toContain('shell command `apply_patch`');
     expect(generated.base_instructions).not.toContain('Use the `apply_patch` tool to edit files (NEVER');
+  });
+
+  it.each([
+    [70, 190_400, 190_400],
+    [90, 244_800, 244_800],
+    [91, 247_520, 244_800],
+    [95, 258_400, 244_800],
+    [null, 244_800, 244_800],
+  ] as const)('preserves the requested ratio %s and reports the Codex ceiling in preview and runtime', async (pct, requested, effective) => {
+    const modelId = 'gpt-a';
+    const { root, binaryPath } = await createFixtureBinary({ models: [
+      { slug: modelId, context_window: 272_000, effective_context_window_percent: 95 },
+    ] });
+    const result = await prepareCodexCustomContextCatalog({
+      binaryPath, codexHome: root, modelId, contextWindow: 272_000,
+      resolveCompactionPct: () => pct,
+    });
+    const catalog = JSON.parse(await fs.readFile(result.catalogPath, 'utf8'));
+    expect(catalog.models[0].auto_compact_token_limit).toBe(requested);
+    const options = { codexHome: root, modelId, config: { model_catalog_json: result.catalogPath } };
+    await expect(readCodexContextWindowInfo({ ...options, compactionPctOverride: pct }))
+      .resolves.toMatchObject({ source: 'config', autoCompactTokenLimit: effective });
+    await expect(readCodexContextWindowInfo({ ...options, reportedUsableWindow: 258_400 }))
+      .resolves.toMatchObject({ source: 'runtime', autoCompactTokenLimit: effective });
   });
 
   it('writes separate compaction thresholds per model and keeps the legacy ratio for unedited models', async () => {

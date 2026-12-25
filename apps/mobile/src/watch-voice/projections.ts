@@ -322,7 +322,7 @@ export function buildWatchApprovalsAndSessions(input: {
   };
 }
 
-function extractMessageText(message: RemoteMessage): string {
+export function extractMessageText(message: RemoteMessage): string {
   const raw = message.content;
   if (typeof raw === 'string') return raw.trim();
   if (raw && typeof raw === 'object') {

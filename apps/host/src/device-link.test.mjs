@@ -43,6 +43,7 @@ import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sh
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { hasAgentNetRuntimeAssets } from './runtime-layout.mjs';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.ts';
+import { getRemoteControlAccountForSession } from '../../desktop/src/main/device-link/settings-store.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.ts';
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
@@ -2056,6 +2057,7 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
   const branchEvents = [];
   const remoteBranchPushes = [];
   let branchFenceSeen = false;
+  let branchPluginFenceSeen = false;
   const offBranchHub = hub.subscribe(event => {
     if (event?.type === 'new_maker_worktree_branch_changed') branchEvents.push(event);
   });
@@ -2066,6 +2068,10 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'local-db:session:error-persisted'
       && frame.payload?.payload?.persistId === 'branch-owner-fence') {
       branchFenceSeen = true;
+    }
+    if (frame.kind === 'push' && frame.src === 'host' && frame.payload?.channel === 'local-db:session:error-persisted'
+      && frame.payload?.payload?.persistId === 'branch-plugin-owner-fence') {
+      branchPluginFenceSeen = true;
     }
   });
   let branch;
@@ -2088,6 +2094,23 @@ test('headless dispatcher serves multiple clients and enforces owner and per-dev
     hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'branch-owner-fence' });
     await waitFor(() => branchFenceSeen);
     assert.deepEqual(remoteBranchPushes, [branch.result]);
+    const localRelease = { baseRepo: '/project', sourceBranch: 'release/v2', revision: 2 };
+    const localMain = { baseRepo: '/project', sourceBranch: 'main', revision: 3 };
+    const staleBranchOwner = { ...expectedBranchOwner, ownerGeneration: expectedBranchOwner.ownerGeneration + 99 };
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/project', sourceBranch: 'missing-stamp-branch', revision: 97 } });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/project', sourceBranch: 'stale-owner-branch', revision: 98 }, ownerStamp: staleBranchOwner });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: localRelease, ownerStamp: expectedBranchOwner });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: { baseRepo: '/project', sourceBranch: 'other-account-branch', revision: 99 },
+      ownerStamp: { dataOwnerId: 'another-account', ownerGeneration: expectedBranchOwner.ownerGeneration } });
+    hub.publish({ type: 'plugin_push', channel: 'maker:new-maker-worktree-branch:changed',
+      payload: localMain, ownerStamp: expectedBranchOwner });
+    hub.publish({ type: 'error_persisted', sessionId: 'task', persistId: 'branch-plugin-owner-fence' });
+    await waitFor(() => branchPluginFenceSeen);
+    assert.deepEqual(remoteBranchPushes, [branch.result, localRelease, localMain]);
   } finally {
     offBranchHub();
     offRemoteBranch();
@@ -3849,7 +3872,7 @@ const PINNED_DISPATCH_PORTS = {
     'delegatedProviderShareLeases', 'invalidateProviderShareDelegation',
     'remoteDesktop', 'requestRemoteDesktop', 'requestAiVirtualDisplay', 'remoteCredentialHost', 'fetchLocalMediaToOss', 'transcribeRemoteVoiceInput',
     'adviseAndRecordVoiceInputDictionaryLearning',
-    'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal'],
+    'buildMobileDictionarySnapshot', 'mutateMobileDictionary', 'remoteVoiceCall', 'remoteTerminal', 'sharedGuestPluginEngineDisplay'],
 };
 
 test('every port the Host passes the inbound dispatch has the class pinned here', () => {
@@ -4469,6 +4492,58 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'needs-interaction' && p.payload?.interactionKind === 'permission'));
 
   hub.publish({ type: 'interaction_dismissed', sessionId: 'task-1', requestId: 'perm-1', reason: 'resolved' });
+  const beforeWithdrawn = c1Pushes.length;
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-1',
+    reason: 'question_withdrawn',
+    resolvedAs: 'deny',
+    withdrawalReason: '已从日志确认',
+    decision: { kind: 'ask_user_question', answers: { q1: 'private-draft' } },
+  });
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-empty',
+    reason: 'question_withdrawn',
+    withdrawalReason: '',
+  });
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-nonstring',
+    reason: 'question_withdrawn',
+    withdrawalReason: 123,
+  });
+  await waitFor(() => c1Pushes.slice(beforeWithdrawn).some(
+    p => p.ch === 'maker:interaction-dismissed' && p.payload?.requestId === 'ask-withdrawn-nonstring',
+  ));
+  assert.deepEqual(
+    c1Pushes.slice(beforeWithdrawn)
+      .filter(p => p.ch === 'maker:interaction-dismissed' && p.payload?.requestId?.startsWith('ask-withdrawn-'))
+      .map(p => p.payload),
+    [
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-1',
+        reason: 'question_withdrawn',
+        resolvedAs: 'deny',
+        withdrawalReason: '已从日志确认',
+      },
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-empty',
+        reason: 'question_withdrawn',
+        withdrawalReason: '',
+      },
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-nonstring',
+        reason: 'question_withdrawn',
+      },
+    ],
+  );
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'completed' && p.payload?.attention === true));
 
@@ -4515,7 +4590,12 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
 
   await waitFor(() => !attached.at(-1).some(item => item.sessionId === 'task-1' && item.attention));
 
-  hub.publish({ sessionId: 'task-1', event: { type: 'status', data: { isRunning: true } } });
+  hub.publish({ sessionId: 'task-1', event: { type: 'status', data: { isRunning: true },
+    turnOrigin: { kind: 'scheduler', scheduleId: 'watch', runId: 'run-1' } } });
+  const activeRun = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
+  const runRow = activeRun.result.sessions.find(s => s.sessionId === 'task-1');
+  assert.equal(runRow?.activityPhase, 'running');
+  assert.ok(runRow?.activityAutoRunStartedAtMs > 0);
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => attached.at(-1)?.some(item => item.sessionId === 'task-1' && item.attention));
   const clearResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/notifications/clear-session-attention`, {
@@ -5004,6 +5084,45 @@ test('Host syncs online peer WOL profile on connect and persists it to profileDi
   await host.stop();
 });
 
+test('Host applies the signed-in account remote control setting before connecting', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-control-account-'));
+  const file = path.join(profile, 'device-link-settings.json');
+  configureAppDataDir(profile);
+  fs.writeFileSync(file, JSON.stringify({ remoteControlEnabled: true }));
+  let host;
+  const connections = [];
+  t.after(async () => {
+    await host?.stop();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+
+  const switchAccount = async id => {
+    await host?.stop();
+    configureHostOwner({ userDataDir: profile, ownerId: id });
+    host = createHostDeviceLink({
+      profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+      getWsUrl: () => 'ws://unused.invalid', canRegister: () => true,
+      getToken: async () => { connections.push(id); return null; },
+      getRemoteControlAccount: getRemoteControlAccountForSession,
+      invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
+    });
+    assert.equal(host.state().enabled, false);
+  };
+
+  await switchAccount('account-a');
+  await waitFor(() => host.state().enabled);
+  await host.setEnabled(false);
+  await switchAccount('account-b');
+  await waitFor(() => host.state().enabled && connections.includes('account-b'));
+  await host.setEnabled(true);
+  const before = connections.filter(id => id === 'account-a').length;
+  await switchAccount('account-a');
+  await waitFor(() => JSON.parse(fs.readFileSync(file, 'utf8')).remoteControlEnabled === false);
+  assert.equal(host.state().enabled, false);
+  assert.equal(connections.filter(id => id === 'account-a').length, before);
+});
+
 test('Host scopes trusted WOL proxy grants by ownerId so switching accounts denies same proxy deviceId', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-wol-account-scope-'));
   configureAppDataDir(profile);
@@ -5220,6 +5339,85 @@ test('Host onPresenceChanged purges WOL profile on authenticated online-disabled
   assert.ok(!afterPresence.includes('peer-disabled'), 'expected peer-disabled WOL profile to be purged immediately on online-disabled presence');
   assert.ok(afterPresence.includes('peer-normal'), 'expected peer-normal WOL profile to be retained on normal offline presence');
   await host.stop();
+});
+
+test('Host same-account presence announces a computer coming online once per offline-to-online change, ignores scoped, own and revoked devices, and closes with the owner', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-same-account-presence-'));
+  configureAppDataDir(profile);
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-same-account-presence-owner' });
+  let hostSocket = null;
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  let host;
+  t.after(async () => {
+    await host?.stop().catch(() => {});
+    wss.close();
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+  wss.on('connection', (socket, req) => {
+    const id = req.headers.authorization?.replace('Bearer synthetic-', '');
+    hostSocket = socket;
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.kind === 'hello') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'hello-ack', payload: {
+          serverProtocolVersion: PROTOCOL_VERSION, deviceId: id, userId: 'synthetic-same-user', capabilities: [],
+        } }));
+      } else if (frame.kind === 'ping') {
+        socket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'pong' }));
+      }
+    });
+  });
+  await once(wss, 'listening');
+  const url = `ws://127.0.0.1:${wss.address().port}`;
+  host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test', sessionInTurn: () => false,
+    getWsUrl: () => url, getToken: async () => 'synthetic-host', canRegister: () => true,
+    invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
+    createRuntimeSession: async () => { throw new Error('unused'); }, closeRuntimeSession: async () => {},
+  });
+  await host.setEnabled(true);
+  await waitFor(() => host.state().status === 'online' && hostSocket !== null);
+  await host.revoke('peer-revoked');
+  const presence = host.sameAccountPresence();
+  assert.ok(presence, 'the current owner exposes same-account presence');
+  const seen = [];
+  const off = presence.onPeerOnline(id => seen.push(id));
+  const send = payload => hostSocket.send(JSON.stringify({ v: PROTOCOL_VERSION, kind: 'presence-changed', payload }));
+  const scoped = providerShareHostPeer('share-presence', 'peer-share');
+  send({ deviceId: 'peer-a', online: true, platform: 'darwin', remoteControlEnabled: true });
+  send({ deviceId: 'peer-a', online: true, platform: 'darwin', remoteControlEnabled: true, busy: true });
+  send({ deviceId: scoped, online: true, platform: 'darwin', remoteControlEnabled: true });
+  send({ deviceId: 'host', online: true, platform: 'linux', remoteControlEnabled: true });
+  send({ deviceId: 'peer-revoked', online: true, platform: 'darwin', remoteControlEnabled: true });
+  send({ deviceId: 'peer-z', online: true, platform: 'win32', remoteControlEnabled: false });
+  await waitFor(() => seen.includes('peer-z'));
+  assert.deepEqual(seen, ['peer-a', 'peer-z'], 'one announcement per change, only for same-account computers that are not revoked');
+  assert.equal(presence.isOnline('peer-a'), true);
+  assert.equal(presence.isOnline(scoped), false, 'a provider-share peer of another account never counts');
+  assert.equal(presence.isOnline('host'), false, 'the Host itself never counts');
+  send({ deviceId: 'peer-a', online: false, platform: 'darwin' });
+  send({ deviceId: 'peer-y', online: true, platform: 'darwin', remoteControlEnabled: true });
+  await waitFor(() => seen.includes('peer-y'));
+  assert.equal(presence.isOnline('peer-a'), false, 'an offline computer is no longer reachable');
+  send({ deviceId: 'peer-a', online: true, platform: 'darwin', remoteControlEnabled: true });
+  await waitFor(() => seen.length === 4);
+  assert.deepEqual(seen, ['peer-a', 'peer-z', 'peer-y', 'peer-a'], 'coming back online after going offline is announced again');
+  off();
+  send({ deviceId: 'peer-a', online: false, platform: 'darwin' });
+  send({ deviceId: 'peer-a', online: true, platform: 'darwin', remoteControlEnabled: true });
+  const after = [];
+  presence.onPeerOnline(id => after.push(id));
+  send({ deviceId: 'peer-x', online: true, platform: 'darwin', remoteControlEnabled: true });
+  await waitFor(() => after.includes('peer-x'));
+  assert.equal(seen.length, 4, 'an unsubscribed listener hears nothing more');
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-same-account-presence-other-owner' });
+  assert.equal(host.sameAccountPresence(), null, 'another owner gets no presence from this link');
+  assert.equal(presence.isOnline('peer-x'), false, 'and the old presence reads nothing');
+  await host.stop();
+  configureHostOwner({ userDataDir: profile, ownerId: 'test-same-account-presence-owner' });
+  assert.equal(host.sameAccountPresence(), null, 'a stopped link exposes no presence even under its own owner again');
+  assert.equal(presence.isOnline('peer-x'), false);
 });
 
 test('Host preserves cached WOL profiles when listAccountDeviceViews returns a partial directory', async t => {

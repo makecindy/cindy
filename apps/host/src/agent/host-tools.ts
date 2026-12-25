@@ -1,3 +1,4 @@
+import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
 import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
 import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
 import {
@@ -33,7 +34,6 @@ import { readCurrentSessionProject, renameProject, removeProject } from '../../.
 import { scheduleRefusalLabel } from '../../../desktop/src/main/mcp-integrations/scheduleRefusalLabelsCore.js';
 import { updateProjectInfo } from '../../../desktop/src/main/projectInfoCore.js';
 import { resolveHelperSurface } from '../../../desktop/src/main/mcp-integrations/helperSurface.js';
-import { DeviceLinkError } from '@cindy/device-link';
 import type { ChatHistoryReaderDeps } from '../../../desktop/src/main/mcp-integrations/remoteChatHistory.js';
 import { getCurrentDbClientSnapshot, tryGetDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { HostTerminalService } from '../../../desktop/src/main/terminal/hostTerminalService.js';
@@ -78,6 +78,7 @@ interface Options {
   isSessionCallerBlocked?: (sessionId: string) => boolean;
   companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
+  providerSettings?: HostProviderSettingsCommands;
   taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
@@ -198,11 +199,12 @@ export function createHostToolService(options: Options) {
     beginProjectImportWait: id => options.getSession(id)?.beginProjectImportWait(),
     deviceId: () => options.deviceId?.() ?? 'local',
     withAccountDataAccess,
-    invokeRemote: async (device, channel, args, request) => {
-      request?.preSend?.();
-      if (!options.invokeRemote) throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable');
-      return options.invokeRemote(device, channel, args);
-    },
+    ...(options.invokeRemote ? {
+      invokeRemote: async (device, channel, args, request) => {
+        request?.preSend?.();
+        return options.invokeRemote!(device, channel, args);
+      },
+    } : {}),
     local: {
       createProject: async input => {
         const result = await createProject(input);
@@ -288,6 +290,7 @@ export function createHostToolService(options: Options) {
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
     xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.providerSettings ? { providerSettings: createHostProviderSettings(options.providerSettings, options, withAccountDataAccess) } : {}),
       ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
         () => options.taskModels!(params)) } : {}),
       ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
@@ -326,6 +329,7 @@ export function createHostToolService(options: Options) {
         pluginCall: getPluginHostToolCaller,
         getGhost: options.getGhost,
         supportsPluginServer,
+        crossDeviceAvailable: false,
         listDevices: async (context) => {
           const assertNotBlocked = () => {
             if (
@@ -370,7 +374,7 @@ export function createHostToolService(options: Options) {
       },
       history: createHistoryToolCallbacks({
         authorizeCall,
-        invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }),
+        invokeRemote: options.invokeRemote,
         ...(options.companionHistory ? {
           companionCloud: {
             ...options.companionHistory,

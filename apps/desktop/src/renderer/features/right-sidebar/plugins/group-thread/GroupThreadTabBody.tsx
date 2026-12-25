@@ -332,9 +332,9 @@ export function GroupThreadTabBody({
   const focus = useMemo(
     () =>
       state.focusMessageId && state.focusNonce
-        ? { messageId: state.focusMessageId, nonce: state.focusNonce, personalMention: state.focusMentionNonce === state.focusNonce, readingIntent: state.focusReadingIntent }
+        ? { messageId: state.focusMessageId, nonce: state.focusNonce, personalMention: state.focusMentionNonce === state.focusNonce }
         : null,
-    [state.focusMessageId, state.focusNonce, state.focusMentionNonce, state.focusReadingIntent],
+    [state.focusMessageId, state.focusNonce, state.focusMentionNonce],
   );
 
   if (!groupId || !state.rootId) {
@@ -371,6 +371,7 @@ export function GroupThreadTabBody({
           key={`${group.id}:${state.rootId}:${ownerKey}`}
           embedded
           visible={visible}
+          sidebarSessionId={isSidebarTabWindow() ? undefined : ctx.sessionId}
           timelineDay={timelineDay}
           group={group}
           rootId={state.rootId}

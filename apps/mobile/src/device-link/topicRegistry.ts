@@ -9,9 +9,11 @@ export interface RehydratePlan {
 
 export type RemoteTopicAckMap = Map<string, Set<Topic>>;
 
+export type SubscriptionOptions = { backgroundSessions?: boolean };
+
 export class DeviceLinkTopicRegistry {
   private readonly openLinks = new Set<string>();
-  private readonly topicOwners = new Map<string, Map<Topic, Set<string>>>();
+  private readonly topicOwners = new Map<string, Map<Topic, Map<string, boolean>>>();
 
   trackOpenLink(deviceId: string): void {
     if (deviceId) this.openLinks.add(deviceId);
@@ -21,13 +23,13 @@ export class DeviceLinkTopicRegistry {
     this.openLinks.delete(deviceId);
   }
 
-  trackSubscribe(owner: string, deviceId: string, topics: readonly string[]): void {
+  trackSubscribe(owner: string, deviceId: string, topics: readonly string[], options?: SubscriptionOptions): void {
     const clean = normalizeDeviceLinkTopics(topics);
     if (!owner || !deviceId || clean.length === 0) return;
-    const byTopic = this.topicOwners.get(deviceId) ?? new Map<Topic, Set<string>>();
+    const byTopic = this.topicOwners.get(deviceId) ?? new Map<Topic, Map<string, boolean>>();
     for (const topic of clean) {
-      const owners = byTopic.get(topic) ?? new Set<string>();
-      owners.add(owner);
+      const owners = byTopic.get(topic) ?? new Map<string, boolean>();
+      owners.set(owner, topic === 'sessions' && options?.backgroundSessions === true);
       byTopic.set(topic, owners);
     }
     this.topicOwners.set(deviceId, byTopic);
@@ -48,6 +50,17 @@ export class DeviceLinkTopicRegistry {
     }
     if (byTopic.size === 0) this.topicOwners.delete(deviceId);
     return released;
+  }
+
+  allowsBackgroundSubscription(deviceId: string, topics: readonly Topic[]): boolean {
+    if (topics.length !== 1 || topics[0] !== 'sessions') return false;
+    const owners = this.topicOwners.get(deviceId)?.get('sessions');
+    return owners !== undefined && [...owners.values()].some(Boolean);
+  }
+
+  backgroundSessionDevices(targetDeviceId?: string): string[] {
+    const candidates = targetDeviceId ? [targetDeviceId] : [...this.topicOwners.keys()];
+    return candidates.filter(id => this.allowsBackgroundSubscription(id, ['sessions']));
   }
 
   snapshot(): RehydratePlan[] {

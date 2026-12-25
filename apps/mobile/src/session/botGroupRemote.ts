@@ -35,8 +35,10 @@ import {
 import { formatRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { isPayloadDesktopLocalMediaUrl } from '@cindy/maker-shared/payload-summary';
 import { chatGroupMembership } from '@cindy/maker-shared/botGroupPresentation';
+import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 
 export const BOT_GROUP_TEAMMATES_COLLECTION_ID = 'teammates';
+export const BOT_GROUP_AVATAR_MEMBERS = 5;
 export const BOT_GROUP_CLIENT_PRIMITIVES: readonly string[] = [BOT_GROUP_CHAT_PRIMITIVE, BOT_GROUP_READ_ONLY_PRIMITIVE, BOT_GROUP_EXECUTION_PRIMITIVE];
 
 export function botGroupResourceRef(groupId: string): RemoteResourceRef {
@@ -65,16 +67,31 @@ export interface BotGroupMemberLink {
   label: string;
 }
 
-export function botGroupMemberLinks(item: Pick<RemoteCollectionItem, 'links'>, locale: string): BotGroupMemberLink[] {
-  const seen = new Set<string>();
-  return item.links.flatMap((link) => {
-    const target = link.target;
-    if (link.rel !== BOT_GROUP_MEMBER_LINK_REL || target.kind !== 'resource') return [];
-    if (target.ref.collectionId !== BOT_GROUP_TEAMMATES_COLLECTION_ID || target.ref.kind !== 'bot') return [];
-    if (seen.has(target.ref.id)) return [];
-    seen.add(target.ref.id);
-    return [{ botId: target.ref.id, label: link.label ? resolveRemoteText(link.label, locale) : '' }];
-  });
+export function botGroupMemberLinks(
+  item: Pick<RemoteCollectionItem, 'links'>,
+  locale: string,
+  limit = Number.POSITIVE_INFINITY,
+): BotGroupMemberLink[] {
+  const members = new Map<string, BotGroupMemberLink>();
+  for (const { rel, target, label } of item.links) {
+    if (members.size >= limit) break;
+    if (rel !== BOT_GROUP_MEMBER_LINK_REL || target.kind !== 'resource') continue;
+    if (target.ref.collectionId !== BOT_GROUP_TEAMMATES_COLLECTION_ID || target.ref.kind !== 'bot') continue;
+    if (members.has(target.ref.id)) continue;
+    members.set(target.ref.id, { botId: target.ref.id, label: label ? resolveRemoteText(label, locale) : '' });
+  }
+  return [...members.values()];
+}
+
+type BotGroupAvatarRow = Pick<HostedRemoteCollectionItem, 'item' | 'groupMembers'>;
+
+export function botGroupAvatarMembers<Identity>(
+  row: BotGroupAvatarRow,
+  locale: string,
+  identityFor: (botId: string, name: string, member?: NonNullable<BotGroupAvatarRow['groupMembers']>[number]) => Identity,
+): Identity[] {
+  return botGroupMemberLinks(row.item, locale, BOT_GROUP_AVATAR_MEMBERS).map(({ botId, label }) =>
+    identityFor(botId, label, row.groupMembers?.find(member => member.botId === botId)));
 }
 
 export function orderedBotGroups<T extends { host: { deviceId: string }; item: RemoteCollectionItem }>(
@@ -159,6 +176,8 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
   if (!record || !botId || name === null) return null;
   const actorKind = record.actorKind ?? defaultActorKind;
   const avatarUrl = parseAvatarUrl(record.avatarUrl);
+  const guestAccess = actorKind === 'bot' && (record.guestAccess === 'none' || record.guestAccess === 'chat' || record.guestAccess === 'tools')
+    ? record.guestAccess : null;
   return {
     botId,
     name,
@@ -173,6 +192,7 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
     ...(id(record.actorId) ? { actorId: id(record.actorId)! } : {}),
     ...(actorKind === 'human' || actorKind === 'bot' || actorKind === 'integration' ? { actorKind } : {}),
     ...(typeof record.isOwned === 'boolean' ? { isOwned: record.isOwned } : {}),
+    ...(guestAccess ? { guestAccess } : {}),
     ...(record.assistant === true ? { assistant: true } : {}),
     ...(id(record.homeDeviceId) ? { homeDeviceId: id(record.homeDeviceId)! } : {}),
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
