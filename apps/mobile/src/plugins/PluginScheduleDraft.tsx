@@ -199,8 +199,7 @@ export function PluginScheduleDraft({
   );
   const onPluginEnginesOpen = useCallback(() => {
     pluginEngines.refresh();
-    if (remoteSupported) remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh, remoteSupported]);
+  }, [pluginEngines.refresh]);
   useEffect(
     () => () => {
       alive.current = false;

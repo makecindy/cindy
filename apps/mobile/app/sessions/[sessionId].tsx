@@ -11308,7 +11308,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     currentPluginEngineIsRemote, pluginEngineTask, requestPostSettleModelSync, runControlAction, sessionAgentSwitchSupported, sessionId, showTransientNotice, t]);
   const refreshSessionPluginEngines = useStableCallback(() => {
     pluginEngines.refresh();
-    remotePluginEngines.refresh();
   });
   const composerPluginEngineOptions = useMemo(() => {
     if (!pluginEngineSwitchEligible && !pluginEngineTask) return undefined;

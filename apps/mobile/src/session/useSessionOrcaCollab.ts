@@ -1503,8 +1503,7 @@ export function useOrcaWorkerForm(params: {
   }, [sshRemote]);
   const refreshPluginEngines = useCallback(() => {
     localPluginEngines.refresh();
-    remotePluginEngines.refresh();
-  }, [localPluginEngines.refresh, remotePluginEngines.refresh]);
+  }, [localPluginEngines.refresh]);
   const pickerPluginEngines = useMemo(() => (
     pluginEnginesAllowed && engines.length > 0
       ? {

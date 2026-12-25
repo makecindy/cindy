@@ -129,6 +129,10 @@ describe('AutomationModelPickerSheet remote plugin engine rediscovery', () => {
       const payload = call[2] as Array<{ op?: string }> | undefined;
       return payload?.[0]?.op === 'locations';
     }).length;
+    const readOps = () => h.invoke.mock.calls.map((call) => {
+      const payload = call[2] as Array<{ op?: string }> | undefined;
+      return payload?.[0]?.op;
+    });
     try {
       await render(true);
       await flush();
@@ -139,7 +143,8 @@ describe('AutomationModelPickerSheet remote plugin engine rediscovery', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       await render(true);
       await flush();
-      expect(locationReads()).toBeGreaterThanOrEqual(2);
+      expect(locationReads()).toBe(2);
+      expect(readOps()).toEqual(['locations', 'locations', 'read']);
       expect(h.picker.unified.pluginEngines?.engines.flatMap((engine: any) =>
         engine.models.map((model: any) => model.id))).toContain('remote-model');
     } finally {

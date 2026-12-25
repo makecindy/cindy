@@ -191,8 +191,7 @@ export function AutomationModelPickerSheet({
   );
   const onPluginEnginesOpen = useCallback(() => {
     pluginEngines.refresh();
-    if (remoteSupported) remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh, remoteSupported]);
+  }, [pluginEngines.refresh]);
 
   const hostModelGroupsPayload = useHostModelGroupsPayload(
     deviceId,
