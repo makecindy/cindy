@@ -1050,6 +1050,13 @@
     "child": {
       "openA11y": "Automatisierungsaufgabe {{title}} öffnen"
     },
+    "earlierTasks": {
+      "load": "Frühere Aufgaben laden",
+      "loading": "Frühere Aufgaben werden geladen…",
+      "retry": "Aufgaben konnten nicht geladen werden. Zum erneuten Versuch tippen",
+      "update": "Wenn du frühere Aufgaben laden möchtest, aktualisiere Cindy auf deinem Computer.",
+      "moreOnDevice": "Auf diesem Computer gibt es noch frühere Aufgaben"
+    },
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen"
   },
   "companions": {

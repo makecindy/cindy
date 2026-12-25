@@ -4,8 +4,6 @@ import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { queueDispatchRow } from '../../../shared/agentInputQueue';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
-import { WinterSnow } from '@/components/xmas/WinterDecor';
-import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
 import { useProjectInfo } from './hooks/useProjectInfo';
@@ -213,6 +211,7 @@ import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useClaudeSessionOwnerRecovery } from './hooks/useClaudeSessionOwnerRecovery';
+import { useSessionDwellPrewarm } from './hooks/useSessionDwellPrewarm';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
@@ -286,6 +285,7 @@ import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/c
 import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
+import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
@@ -364,6 +364,7 @@ import { REMOTE_LOADING_DELAY_MS, useRemoteSessionLoading } from '@/features/cc-
 import { RemoteSessionBanner } from './RemoteSessionBanner';
 import { AuxiliaryModelHealthBanner } from './AuxiliaryModelHealthBanner';
 import { WorkingDirectoryTip } from './WorkingDirectoryTip';
+import { TaskEditorButton } from './TaskEditorButton';
 import { useRemoteSessionExit } from './hooks/useRemoteSessionExit';
 import { useClearSessionRouteIntent, useDeletedSessionExit } from './lib/sessionRemovalNavigation';
 import { RemoteSessionLoading } from './RemoteSessionLoading';
@@ -597,6 +598,7 @@ import {
   makerApiFor,
   makerApiForDevice,
   orcaWorkflowsFor,
+  prewarmSessionOnDevice,
 } from '@/lib/makerTransport';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { useTaskBotMentions } from './hooks/useTaskBotMentions';
@@ -1121,7 +1123,6 @@ function CCAgentSessionContent({
   const onSessionNavigate = onSessionNavigateProp ?? inheritedSessionNavigate ?? undefined;
   const { t, i18n } = useTranslation();
   const uiLocale = i18n.resolvedLanguage ?? i18n.language;
-  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
   const hasPluginStatusbar = usePluginUiHas('statusbar');
   const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
@@ -4530,7 +4531,7 @@ function CCAgentSessionContent({
     };
     try {
       const result = remoteDeviceId
-        ? await window.electronAPI.deviceLink.invoke(remoteDeviceId, 'maker:session:prewarm', [sessionId, request])
+        ? await prewarmSessionOnDevice(remoteDeviceId, sessionId, request)
         : await window.electronAPI.maker.prewarmSession?.(sessionId, request);
       const receipt = result as { piRuntimePrepared?: true; pendingRouteApplied?: true } | undefined;
       if (!receipt?.piRuntimePrepared || (pendingPiRoute && !receipt.pendingRouteApplied)) throw new Error(t('richAnswer.sendFailed'));
@@ -5120,6 +5121,18 @@ function CCAgentSessionContent({
   const deferredCreationSendRef = useRef<DeferredCreationSend | null>(null);
   const deferredCreationSendDispatchingRef = useRef(false);
   const typedWhileAwaitingCreationRef = useRef(false);
+
+  useSessionDwellPrewarm({
+    sessionId: confirmedSessionId,
+    session,
+    remoteDeviceId,
+    viewVisible,
+    paneFocused,
+    readOnly,
+    cindyMakeInputLocked,
+    worktreePreparing,
+    awaitingCreation,
+  });
 
   const handleComposerTyping = useCallback(() => {
     if (readOnly || cindyMakeInputLocked || worktreePreparing) return;
@@ -7421,7 +7434,7 @@ function CCAgentSessionContent({
         setWorkdir={setRightSidebarWorkdir}
       />
       <section
-        className={cn(christmasActive && 'winter-panel', 'relative flex h-full w-full flex-col bg-content-area')}
+        className="relative flex h-full w-full flex-col bg-content-area"
         data-pet-bounds=""
         data-plugin-ui-task={!session?.remoteHostId && !session?.deviceLinkDeviceId ? sessionId : undefined}
         aria-label={t('ccAgent.layout.chatDropAreaAria')}
@@ -7489,7 +7502,6 @@ function CCAgentSessionContent({
           }
         }}
       >
-        {ownsRoute && christmasActive && <WinterSnow />}
         {ownsRoute && session ? (
           botChatIdentity ? (
             <BotSessionContentHeaderRegistration bot={botChatIdentity} />
@@ -7694,6 +7706,10 @@ function CCAgentSessionContent({
 
             {viewVisible && session && !readOnlyProp && (
               <TaskMoveBanner session={session} style={{ width: inputWidth }} />
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
             )}
 
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
@@ -8208,6 +8224,13 @@ function CCAgentSessionContent({
                             </button>
                           )}
                         </WorkingDirectoryTip>
+                      )}
+                      {!awaitingCreation && !worktreePreparing && !(session?.worktreePath && !liveWorktree) && (
+                        <TaskEditorButton
+                          ownerId={dataOwnerId}
+                          directory={composerDir}
+                          remote={isRemoteWorktreeSession || Boolean(remoteDeviceId)}
+                        />
                       )}
                       {worktreeStorageBaseRepo && (
                         <WorktreeStorageChip

@@ -271,7 +271,7 @@ import { resetAll as resetSubscriptionRefs, snapshotSubscriptions } from './subs
 import { getControllersForTopic } from './subscriptions';
 import { getKnownControllerIds } from './subscriptions';
 import { createDesktopSharedTaskWiring, startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, requestSharedTaskAuthoritySync } from './sharedTaskRuntime.js';
-import { startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
+import { isLegacyProviderShareActive, startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
 import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHostPeer, shortDeviceRef } from '@cindy/device-link';
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
@@ -2629,6 +2629,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       stopSharingPolicy?.();
       stopSharingPolicy = installAgentNetSharingPolicy(async request => {
         if (!arbiter?.isOwner() || linkTornDown) return false;
+        if (request.kind === 'provider-share' && !isLegacyProviderShareActive()) return false;
         const linked = linkedProviderShareAdmission(request);
         if (linked === false) return false;
         if (linked === null && !agentNetSharingRoute(request.kind, request.resourceId)) return false;
@@ -2639,7 +2640,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         return authorizeSharedTaskTransportRequest(request);
       }, () => {
         if (client !== primaryFacade || !arbiter?.isOwner()) return;
-        const refreshShares = takePendingAgentNetProviderShareDiscovery();
+        const refreshShares = isLegacyProviderShareActive() && takePendingAgentNetProviderShareDiscovery();
         bindAgentNetSharing(routedClient, connectionOptions);
         requestSharedTaskAuthoritySync();
         if (refreshShares) void refreshReceivedSharesAfterCurrent('agent-net-ready');
@@ -4267,6 +4268,7 @@ export async function remoteUnsubscribe(
 ): Promise<InvokeResultPayload> {
   topics = sharedTaskTopics(deviceId, topics);
   assertNotStandby();
+  if (!isScopedPeer(deviceId) && revokedByRemote.has(deviceId)) return { ok: true, result: null };
   if (isDelegatedToLiveDaemon()) {
     return invokeOutboundViaRemoteDaemon(deviceId, {
       channel: DL_UNSUBSCRIBE_CHANNEL,

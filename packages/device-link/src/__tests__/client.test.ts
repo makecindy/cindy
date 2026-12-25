@@ -556,6 +556,62 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it('reports admission even when the push completes below the request sampling threshold', async () => {
+    vi.useFakeTimers();
+    const info = vi.fn();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, requestTimeoutMs: 10_000 },
+      logger: { info, warn: vi.fn(), debug: vi.fn(), error: vi.fn() } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      const timings = vi.fn(() => { throw new TypeError('diagnostic unavailable'); });
+      const replies = Array.from({ length: 12 }, () => h.client.invoke('dev-b', {
+        channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'reply', payload: { json: { type: 'http' } } }],
+      }));
+      const push = h.client.invoke('dev-b', {
+        channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'push', frames: [{ data: 'PRIVATE' }] }],
+      }, 10_000, { onRequestTiming: timings });
+      const sent = () => h.current().sent.filter(frame => frame.kind === 'invoke');
+      const respond = (frame: Envelope) => h.current().push({ v: 1, kind: 'invoke-result',
+        id: frame.id, src: 'dev-b', payload: { ok: true, result: 'PRIVATE' } });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(sent()).toHaveLength(12);
+      sent().forEach(respond);
+      await Promise.all(replies);
+      await vi.advanceTimersByTimeAsync(580);
+      expect(sent()).toHaveLength(13);
+      respond(sent()[12]);
+      await expect(push).resolves.toEqual({ ok: true, result: 'PRIVATE' });
+      expect(timings.mock.calls).toEqual([[{ outcome: 'ok', admissionMs: 1500, elapsedMs: 580,
+        firstWriteWaitMs: 0, afterFirstWriteMs: 580, firstWriteToAckMs: null, lastWritePath: null, writes: null }]]);
+      expect(info).toHaveBeenCalledWith(expect.stringContaining('"outcome":"timing-observer-failed","reason":"type-error"'));
+      expect(JSON.stringify(info.mock.calls)).not.toMatch(/diagnostic unavailable|PRIVATE/);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('separates a reliable push transport acknowledgement from the missing invoke result', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 60_000 } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      const linked = establishInboundReliableLink(h, 'peer-stream');
+      await vi.advanceTimersByTimeAsync(0); await linked;
+      const timing = vi.fn();
+      const request = h.client.invoke('dev-b', { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'push' }] },
+        3000, { onRequestTiming: timing });
+      const rejected = expect(request).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      await vi.advanceTimersByTimeAsync(350);
+      const sent = h.current().sent.find(frame => frame.kind === 'invoke')!;
+      const { streamId, seq } = parseTransportPayload(sent.payload)!.meta;
+      h.current().push({ v: 1, kind: 'push', src: 'dev-b', payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId, ackSeq: seq },
+      } });
+      await vi.advanceTimersByTimeAsync(2650);
+      await rejected;
+      expect(timing.mock.calls).toEqual([[{ outcome: 'timeout', admissionMs: 0, elapsedMs: 3000,
+        firstWriteWaitMs: 0, afterFirstWriteMs: 3000, firstWriteToAckMs: 350, lastWritePath: 'relay', writes: 1 }]]);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('records split request timings and reply bytes at INFO without payloads', async () => {
     vi.useFakeTimers();
     const info = vi.fn();
@@ -14402,7 +14458,9 @@ describe('host-triggered recovery of previously reliable links', () => {
       let earlyDone = false;
       let sessionsDone = false;
       let healthyDone = false;
-      const earlyInvoke = mac.invoke('host', { channel: 'maker:provider:list', args: [] }, 12_000, { background: true })
+      const replayTiming = vi.fn();
+      const earlyInvoke = mac.invoke('host', { channel: 'maker:provider:list', args: [] }, 12_000,
+        { background: true, onRequestTiming: replayTiming })
         .finally(() => { earlyDone = true; });
       await pump();
 
@@ -14424,6 +14482,9 @@ describe('host-triggered recovery of previously reliable links', () => {
         healthyDone: true,
       });
       await expect(earlyInvoke).resolves.toEqual({ ok: true, result: 'ok' });
+      expect(replayTiming).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        outcome: 'ok', writes: 2, lastWritePath: 'relay', firstWriteToAckMs: null,
+      }));
       await expect(sessionsList).resolves.toEqual({ ok: true, result: 'ok' });
       await expect(healthyRead).resolves.toEqual({ ok: true, result: 'ok' });
       expect(mac.getReliableSendQueueDepth('host')).toBe(0);
@@ -17050,6 +17111,49 @@ it('keeps history validators across twelve uncached MCP opens and polls while re
 });
 
 describe('listing read coalescing and stale read invoke-result retirement', () => {
+  it('retires queued remote resource listings at the negotiated deadline on reconnect', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 10_000 } });
+    let now = 1_000;
+    vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => now);
+    const open = async (stream: string) => {
+      const linked = establishInboundReliableLink(h, stream, 1, 'phone', [
+        DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_READ_DEADLINE_V1,
+      ]);
+      await vi.advanceTimersByTimeAsync(1);
+      await linked;
+    };
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(1);
+      const ws = h.current();
+      ws.ack();
+      await open('resources');
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        const [frame] = encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke', id: 'resources-' + i, dst: 'self',
+          payload: { channel: 'maker:remote-resources:list', args: [] } }, 'resources', i + 1, 1, 4_000);
+        ws.push({ ...frame!, src: 'phone' });
+      }
+      await vi.advanceTimersByTimeAsync(1);
+      for (let i = 0; i < MAX_TRANSPORT_PENDING_MESSAGES; i++) {
+        h.client.sendInvokeResult('phone', 'resources-' + i, { ok: true, result: [] });
+      }
+      now += 3_999;
+      expect(h.client.getReliableSendQueueDepth('phone')).toBe(MAX_TRANSPORT_PENDING_MESSAGES);
+      expect(() => h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 })).toThrow(/buffer is full/);
+      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(true);
+      now += 2;
+      const before = ws.sent.length;
+      await open('replacement');
+      expect(h.client.hasPendingInvokeResult('phone', 'resources-0')).toBe(false);
+      h.client.sendInvokeResult('phone', 'live', { ok: true, result: 1 });
+      expect(ws.sent.slice(before).filter(env => env.kind === 'invoke-result').map(env => env.id)).toEqual(['live']);
+    } finally {
+      h.client.stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('reports pre-write backpressure after one admission attempt', async () => {
     const coalescer = new RemoteListingReadCoalescer(() => 0);
     const failure = new DeviceLinkError('BACKPRESSURE', 'queue full');

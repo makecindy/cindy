@@ -1058,6 +1058,13 @@
     "child": {
       "openA11y": "Abrir tarefa de automação {{title}}"
     },
+    "earlierTasks": {
+      "load": "Carregar tarefas anteriores",
+      "loading": "Carregando tarefas anteriores…",
+      "retry": "Não foi possível carregar as tarefas. Toque para tentar novamente",
+      "update": "Se precisar carregar tarefas anteriores, atualize o Cindy no computador.",
+      "moreOnDevice": "Há tarefas anteriores neste computador"
+    },
     "viewAllRuns": "Ver todas as {{count}} execuções"
   },
   "companions": {

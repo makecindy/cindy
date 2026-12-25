@@ -14,6 +14,7 @@ import {
   CircleAlert,
   CircleCheck,
   Cloud,
+  Download,
   Info,
   Link2,
   Monitor,
@@ -1751,6 +1752,12 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
         switchAction={deployment.active ? null : switchAction(deployment.name, () => void switchToDeployment(deployment))}
         actions={[
           inUse && complete ? shareAction : null,
+          complete ? (
+            <IconAction key="export" label={t(`${MANAGE}.exportBootstrap`)} disabled={busy}
+              onClick={() => void controller.run({ type: 'export-agent-net-bootstrap', relayId: deployment.relayId })}>
+              <Download aria-hidden size={14} />
+            </IconAction>
+          ) : null,
           <IconAction key="rename" label={t(`${ROUTE}.rename`)} disabled={busy} onClick={() => openRename(deployment)}>
             <Pencil aria-hidden size={14} />
           </IconAction>,

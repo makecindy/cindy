@@ -450,6 +450,15 @@ it('keeps the V1 credential, stores private keys only through the existing vault
   state.enabled = false; expect(agentNetAllowsLegacy()).toBe(true);
   state.onlyEncrypted = false;
 });
+it('reuses the original owner certificate and rejects a different relay without changing the vault', () => {
+  const root = generateKeyPairSync('ed25519').privateKey;
+  state.secrets = { credential: 'unit-test-only', seed: root.export({ format: 'jwk' }).d! };
+  const first = ensureOwnerAgentNetBootstrap(relayId, 'Selected');
+  state.writes = [];
+  expect(ensureOwnerAgentNetBootstrap(relayId, 'Selected')).toEqual(first);
+  expect(() => ensureOwnerAgentNetBootstrap('another-relay', 'Other')).toThrow('AGENT_NET_IDENTITY_MISMATCH');
+  expect(state.writes).toHaveLength(0);
+});
 it('rejects account-boundary changes and corrupted keys without replacing existing identity', () => {
   const root = generateKeyPairSync('ed25519').privateKey;
   state.secrets = { credential: 'unit-test-not-a-real-credential', seed: root.export({ format: 'jwk' }).d! };

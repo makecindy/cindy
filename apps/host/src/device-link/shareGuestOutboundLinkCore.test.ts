@@ -1,0 +1,279 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { providerShareGuestPeer, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
+import {
+  createShareGuestOutboundLink, type ShareGuestOutboundInvokeOptions, type ShareGuestOutboundLinkPorts,
+  type ShareGuestOutboundSendOptions,
+} from './shareGuestOutboundLinkCore.ts';
+
+const PEER = providerShareHostPeer('share-1', 'owner-pc');
+
+function fixture(overrides: Partial<ShareGuestOutboundLinkPorts> = {}) {
+  const state = {
+    current: true, owner: 'owner-a', hold: 0 as number | undefined, held: false, host: 'owner-pc' as string | null,
+    ready: true, recovery: false, explicitlyClosed: false, connection: {} as object, epoch: 1, linkGen: 1, closeEpoch: 0,
+    revoked: false, opens: [] as string[],
+    preSendCalls: 3,
+    writes: [] as unknown[][],
+    pending: [] as Array<{ resolve(reply: InvokeResultPayload): void; reject(error: unknown): void; options: ShareGuestOutboundInvokeOptions }>,
+    autoReply: true as boolean,
+  };
+  const listeners = {
+    access: new Set<(scope: 'all' | { deviceId: string }) => void>(),
+    closed: new Set<(peer: string) => void>(),
+    lost: new Set<(peer: string | null) => void>(),
+    stop: new Set<() => void>(),
+  };
+  const add = <T>(set: Set<T>, listener: T) => { set.add(listener); return () => { set.delete(listener); }; };
+  const ports: ShareGuestOutboundLinkPorts = {
+    current: () => state.current,
+    canRegister: () => true,
+    ownerScopeKey: () => state.owner,
+    profileHoldGeneration: () => state.hold,
+    assertWritable: () => { if (state.held) throw new Error('[PROFILE_HOLD] held'); },
+    receivedShareHost: shareId => (shareId === 'share-1' ? state.host : null),
+    isLinkReady: () => state.ready,
+    needsLinkRecovery: () => state.recovery,
+    isOutboundExplicitlyClosed: () => state.explicitlyClosed,
+    connectionIdentity: () => ({ connection: state.connection, connectionEpoch: state.epoch, peerLinkGeneration: state.linkGen, closeEpoch: state.closeEpoch }),
+    captureShareRevocation: () => ({ stamp: 's', assertCurrent: () => { if (state.revoked) throw new Error('[PERMISSION_DENIED] revoked'); } }),
+    openLink: async (peer, preSend) => { state.opens.push(peer); preSend(); state.ready = true; },
+    invoke: async (_peer, args, options) => {
+      options.cancelBeforeWrite.throwIfAborted();
+      for (let i = 0; i < state.preSendCalls; i++) options.preSend();
+      options.beforeDispatch();
+      state.writes.push(args);
+      options.onRequestWritten();
+      if (state.autoReply) return { ok: true, result: { echo: (args[0] as { op: string }).op } };
+      return new Promise<InvokeResultPayload>((resolve, reject) => { state.pending.push({ resolve, reject, options }); });
+    },
+    onAccessChanged: listener => add(listeners.access, listener as never),
+    onSharePeerClosed: listener => add(listeners.closed, listener),
+    onLinkLost: listener => add(listeners.lost, listener),
+    registerStop: listener => add(listeners.stop, listener),
+    ...overrides,
+  };
+  const link = createShareGuestOutboundLink(ports);
+  const calls = { beforeDispatch: 0, preSend: 0, written: 0, order: [] as string[] };
+  const guards = (extra: Partial<ShareGuestOutboundSendOptions> = {}): ShareGuestOutboundSendOptions => ({
+    beforeDispatch() { calls.beforeDispatch++; calls.order.push('beforeDispatch'); },
+    preSend() { calls.preSend++; calls.order.push('preSend'); },
+    cancelBeforeWrite: new AbortController().signal,
+    onRequestWritten() { calls.written++; calls.order.push('written'); },
+    ...extra,
+  });
+  return { state, listeners, link, calls, guards };
+}
+
+const open = [{ op: 'open', runId: 'run-1', agentKind: 'claude-code', payload: {} }];
+const poll = [{ op: 'poll', runs: [{ runId: 'run-1', cursor: 0 }], waitMs: 0, maxBytes: 1 }];
+const call = [{ op: 'call', runId: 'run-1', callId: 'c-1', method: 'send', payload: {} }];
+
+test('accepts only the current received share owner on the remote conversation run requests', async () => {
+  const f = fixture();
+  for (const [peer, args] of [
+    ['owner-pc', open],
+    [providerShareGuestPeer('share-1', 'member-1', 'owner-pc'), open],
+    [providerShareHostPeer('share-2', 'owner-pc'), open],
+    [providerShareHostPeer('share-1', 'other-pc'), open],
+    [PEER, [{ op: 'caps' }]],
+    [PEER, [{ op: 'upload', runId: 'run-1' }]],
+    [PEER, [{ op: 'fork', runId: 'run-1' }]],
+    [PEER, [{ op: 'call', callId: 'c' }]],
+    [PEER, [{ op: 'poll' }]],
+    [PEER, [open[0], open[0]]],
+    [PEER, ['open']],
+  ] as Array<[string, unknown[]]>) {
+    await assert.rejects(f.link.send(peer, args, f.guards()), /PERMISSION_DENIED/);
+  }
+  f.state.host = null;
+  await assert.rejects(f.link.send(PEER, open, f.guards()), /PERMISSION_DENIED/);
+  assert.equal(f.state.writes.length, 0);
+  assert.equal(f.calls.preSend + f.calls.beforeDispatch, 0);
+  for (const args of [open, poll, call, [{ op: 'push', runId: 'run-1' }], [{ op: 'reply', runId: 'run-1' }], [{ op: 'close', runId: 'run-1' }]]) {
+    f.state.host = 'owner-pc';
+    assert.equal((await f.link.send(PEER, args, f.guards())).ok, true);
+  }
+  assert.equal(f.state.writes.length, 6);
+});
+
+test('hands every pre-write recheck to the caller preSend, one beforeDispatch per request, all before the write', async () => {
+  const f = fixture();
+  const reply = await f.link.send(PEER, call, f.guards());
+  assert.deepEqual(reply, { ok: true, result: { echo: 'call' } });
+  assert.deepEqual(f.calls.order, ['beforeDispatch', 'preSend', 'preSend', 'preSend', 'written']);
+  f.state.autoReply = false;
+  const pending = f.link.send(PEER, call, f.guards());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.throws(() => f.state.pending[0]!.options.preSend(), /already written/);
+  f.state.pending[0]!.resolve({ ok: true, result: 'second' });
+  assert.deepEqual(await pending, { ok: true, result: 'second' });
+  assert.equal(f.calls.preSend, 6);
+  assert.equal(f.calls.beforeDispatch, 2);
+  assert.equal(f.calls.written, 2);
+});
+
+test('a caller preSend that passes once and refuses on a later pre-write recheck stops the write', async () => {
+  const f = fixture();
+  let calls = 0;
+  let authorized = true;
+  const guards = f.guards({ preSend() { calls++; if (!authorized) throw new Error('[PERMISSION_DENIED] caller access changed'); authorized = false; } });
+  await assert.rejects(f.link.send(PEER, call, guards), /caller access changed/);
+  assert.equal(calls, 2);
+  assert.equal(f.state.writes.length, 0);
+  assert.equal(f.calls.written, 0);
+});
+
+test('a refused caller preSend is never retried on a later client recheck and nothing is written', async () => {
+  const f = fixture();
+  let calls = 0;
+  await assert.rejects(f.link.send(PEER, call, f.guards({ preSend() { calls++; throw new Error('[REPLAY] refused'); } })), /REPLAY/);
+  assert.equal(calls, 1);
+  assert.equal(f.state.writes.length, 0);
+  const retried = fixture({
+    invoke: async (_peer, args, options) => {
+      try { options.preSend(); } catch { }
+      options.preSend();
+      retried.state.writes.push(args);
+      options.onRequestWritten();
+      return { ok: true, result: null };
+    },
+  });
+  let retriedCalls = 0;
+  await assert.rejects(retried.link.send(PEER, call, retried.guards({ preSend() { retriedCalls++; throw new Error('[REPLAY] refused'); } })), /REPLAY/);
+  assert.equal(retriedCalls, 1);
+  assert.equal(retried.state.writes.length, 0, 'a client that swallows the refusal and checks again is still refused');
+});
+
+test('only an open may establish the link; other requests on a missing or recovering link are refused unwritten', async () => {
+  const f = fixture();
+  f.state.ready = false;
+  for (const args of [call, poll]) await assert.rejects(f.link.send(PEER, args, f.guards()), /link is not open/);
+  assert.deepEqual(f.state.opens, []);
+  assert.equal((await f.link.send(PEER, open, f.guards())).ok, true);
+  assert.deepEqual(f.state.opens, [PEER]);
+  f.state.recovery = true;
+  await assert.rejects(f.link.send(PEER, call, f.guards()), /link is not open/);
+  assert.deepEqual(f.state.opens, [PEER]);
+  assert.equal(f.state.writes.length, 1);
+});
+
+test('every pre-write check covers share, owner device, hold, revocation, close epoch and connection identity', async () => {
+  const changes: Array<[string, (s: ReturnType<typeof fixture>['state']) => void]> = [
+    ['account', s => { s.owner = 'owner-b'; }],
+    ['link closed', s => { s.current = false; }],
+    ['hold generation', s => { s.hold = 1; }],
+    ['hold', s => { s.held = true; }],
+    ['share host', s => { s.host = 'other-pc'; }],
+    ['revocation', s => { s.revoked = true; }],
+    ['close epoch', s => { s.closeEpoch = 1; }],
+    ['connection', s => { s.connection = {}; }],
+    ['connection epoch', s => { s.epoch = 2; }],
+    ['link generation', s => { s.linkGen = 2; }],
+    ['recovery', s => { s.recovery = true; }],
+    ['explicit close', s => { s.explicitlyClosed = true; }],
+  ];
+  for (const [label, change] of changes) {
+    const f = fixture();
+    let first = true;
+    await assert.rejects(f.link.send(PEER, call, f.guards({
+      beforeDispatch() { if (first) { first = false; change(f.state); } },
+    })), /PERMISSION_DENIED|PROFILE_HOLD|PRECONDITION/, label);
+    assert.equal(f.state.writes.length, 0, label);
+    assert.equal(f.calls.written, 0, label);
+  }
+});
+
+test('a reply is rechecked: any change while waiting rejects and the late reply is dropped', async () => {
+  const changes: Array<[string, (f: ReturnType<typeof fixture>) => void]> = [
+    ['share peer closed', f => { for (const l of f.listeners.closed) l(PEER); }],
+    ['access revoked', f => { for (const l of f.listeners.access) l({ deviceId: 'owner-pc' }); }],
+    ['all access revoked', f => { for (const l of f.listeners.access) l('all'); }],
+    ['relay offline', f => { for (const l of f.listeners.lost) l(null); }],
+    ['route offline', f => { for (const l of f.listeners.lost) l(PEER); }],
+    ['device link stopped', f => { for (const l of f.listeners.stop) l(); }],
+    ['reconnected', f => { f.state.epoch = 9; }],
+    ['hold', f => { f.state.hold = 3; }],
+    ['account', f => { f.state.owner = 'owner-c'; }],
+    ['revoked', f => { f.state.revoked = true; }],
+  ];
+  for (const [label, change] of changes) {
+    const f = fixture();
+    f.state.autoReply = false;
+    const pending = f.link.send(PEER, call, f.guards());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state.writes.length, 1, label);
+    change(f);
+    f.state.pending[0]!.resolve({ ok: true, result: 'late' });
+    await assert.rejects(pending, /PERMISSION_DENIED|PROFILE_HOLD/, label);
+  }
+  const f = fixture();
+  f.state.autoReply = false;
+  const pending = f.link.send(PEER, call, f.guards());
+  await new Promise(resolve => setImmediate(resolve));
+  for (const l of f.listeners.closed) l(providerShareHostPeer('share-9', 'owner-pc'));
+  for (const l of f.listeners.access) l({ deviceId: 'someone-else' });
+  for (const l of f.listeners.lost) l('someone-else');
+  f.state.pending[0]!.resolve({ ok: false, error: { code: 'IPC_ERROR', message: 'owner refused' } });
+  assert.deepEqual(await pending, { ok: false, error: { code: 'IPC_ERROR', message: 'owner refused' } });
+});
+
+test('subscriptions are released after each request', async () => {
+  const f = fixture();
+  await f.link.send(PEER, call, f.guards());
+  await assert.rejects(f.link.send('owner-pc', call, f.guards()));
+  f.state.revoked = true;
+  await assert.rejects(f.link.send(PEER, call, f.guards()));
+  for (const set of Object.values(f.listeners)) assert.equal(set.size, 0);
+});
+
+test('the caller cancel signal stops an unwritten request', async () => {
+  const f = fixture();
+  const cancel = new AbortController();
+  cancel.abort(new DOMException('stopped', 'AbortError'));
+  await assert.rejects(f.link.send(PEER, call, f.guards({ cancelBeforeWrite: cancel.signal })), /stopped/);
+  assert.equal(f.state.writes.length, 0);
+  assert.equal(f.calls.preSend, 0);
+});
+
+test('connection stamps follow the live share link identity and changes fan out to subscribers', () => {
+  const f = fixture();
+  const first = f.link.connectionStamp(PEER);
+  assert.ok(first);
+  assert.equal(f.link.connectionStamp(PEER), first);
+  for (const [label, change, undo] of [
+    ['close epoch', () => { f.state.closeEpoch = 1; }, () => { f.state.closeEpoch = 0; }],
+    ['connection', () => { f.state.connection = {}; }, null],
+    ['epoch', () => { f.state.epoch = 5; }, null],
+    ['hold generation', () => { f.state.hold = 7; }, null],
+    ['account', () => { f.state.owner = 'owner-z'; }, null],
+  ] as Array<[string, () => void, (() => void) | null]>) {
+    const before = f.link.connectionStamp(PEER);
+    change();
+    assert.notEqual(f.link.connectionStamp(PEER), before, label);
+    undo?.();
+  }
+  for (const [change, undo] of [
+    [() => { f.state.ready = false; }, () => { f.state.ready = true; }],
+    [() => { f.state.recovery = true; }, () => { f.state.recovery = false; }],
+    [() => { f.state.explicitlyClosed = true; }, () => { f.state.explicitlyClosed = false; }],
+    [() => { f.state.host = 'other-pc'; }, () => { f.state.host = 'owner-pc'; }],
+    [() => { f.state.current = false; }, () => { f.state.current = true; }],
+    [() => { f.state.held = true; }, () => { f.state.held = false; }],
+  ] as Array<[() => void, () => void]>) {
+    change();
+    assert.equal(f.link.connectionStamp(PEER), null);
+    undo();
+  }
+  assert.equal(f.link.connectionStamp('owner-pc'), null);
+  assert.equal(f.link.connectionStamp(providerShareGuestPeer('share-1', 'member-1', 'owner-pc')), null);
+  let fired = 0;
+  const offs = f.link.changes.map(subscribe => subscribe(() => { fired++; }));
+  for (const l of f.listeners.closed) l(PEER);
+  for (const l of f.listeners.access) l('all');
+  for (const l of f.listeners.lost) l(null);
+  for (const l of f.listeners.stop) l();
+  assert.equal(fired, 4);
+  for (const off of offs) off();
+  for (const set of Object.values(f.listeners)) assert.equal(set.size, 0);
+});

@@ -92,7 +92,7 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
+import { clearOrcaMcpHydrated, isOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
@@ -107,6 +107,7 @@ import { observeOfficialFeishuReply } from '../../hook-control/taskCards';
 import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
+import * as sendToSessionLock from '../sendToSessionLock.js';
 import {
   attachSessionReferenceReadNoteToWireMessage,
   createMakerSendTransaction,
@@ -6759,6 +6760,136 @@ describe('maker SEND transaction', () => {
     }
   });
 
+  it('keeps a live ACP Lead that already mounted Orca tools across Worker report auto-bridge', async () => {
+    const id = 'acp-mounted-lead';
+    const workDir = path.join(os.tmpdir(), 'acp-mounted-lead-fixture');
+    const nativeId = 'native-history-id';
+    const history: unknown[] = [];
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let live: MakerSendTransactionSession | undefined;
+    let closed = 0;
+    let rebuilt = 0;
+    const handoff = createAcpLeadBriefingHandoff({
+      currentOwner: () => 'owner', readActiveTeamId: async () => 'team', readRole: async () => 'lead',
+    });
+    let onLine: ((line: string) => void) | undefined;
+    const transport: AcpLineTransport = {
+      write(line) {
+        const request = JSON.parse(line) as { id?: number; method: string; params: Record<string, unknown> };
+        calls.push(request);
+        const reply = (result: object) => queueMicrotask(() => onLine?.(JSON.stringify({ jsonrpc: '2.0', id: request.id, result })));
+        const { method, params } = request;
+        if (method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } } });
+        if (method === 'session/new') reply({ sessionId: nativeId });
+        if (method === 'session/resume') reply({});
+        if (method === 'session/prompt') {
+          history.push(params.prompt);
+          reply({ stopReason: 'end_turn' });
+        }
+      },
+      onLine(listener) { onLine = listener; return () => { onLine = undefined; }; },
+      onClose: () => () => {},
+      close: async () => {},
+    };
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: createConsoleLogger('acp-test'), clientInfo: { name: 'test', version: '1' },
+      endpoints: { connect: async () => transport },
+      preparePiExtraSpawnConfig: async () => ({
+        mcpBridge: { token: 'fixture', servers: [{ name: 'cindy_orca', url: 'http://127.0.0.1:1/mcp/cindy_orca' }] },
+      }),
+    });
+    const opts = { id, agentKind: 'acp' as const, workDir, workingDir: workDir, model: '', providerId: 'acp-plugin:example:example' };
+    let handle = await engine.startSession(opts);
+    const liveAdapter = () => createSession({
+      id, workDir, agentKind: 'acp',
+      isTurnRunning: () => handle.isTurnRunning?.() ?? false,
+      hasAcceptedMcpServer: name => handle.hasAcceptedMcpServer?.(name) ?? false,
+      send: async (message, sendOpts) => {
+        await sendOpts?.onAccepted?.();
+        await handle.send(typeof message === 'string' ? ordinaryUserMessage(message) : message, sendOpts);
+        return { accepted: true };
+      },
+    });
+    try {
+      live = liveAdapter();
+      await handle.send(ordinaryUserMessage('original native transcript'));
+      await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+      expect(handle.hasAcceptedMcpServer?.('cindy_orca')).toBe(true);
+      const vendorOptions = { orcaRole: 'lead', orcaWorkflowId: 'team', orcaLeadSessionId: id };
+      const briefing = renderOrcaRoleInstructions({ ...opts, vendorOptions })!;
+      const clearHydrated = vi.fn(() => clearOrcaMcpHydrated(id));
+      await applyLeadVendorOptions(handoff, { leadSessionId: id, teamId: 'team', newTeam: true }, {
+        agentKind: 'acp', workDir,
+        hasAcceptedMcpServer: name => live?.hasAcceptedMcpServer?.(name),
+        setVendorOptions: patch => handle.setVendorOptions!(patch),
+      }, clearHydrated);
+      const warn = vi.fn();
+      const { deps } = createDeps({
+        getSession: () => live,
+        closeSession: vi.fn(async () => { closed += 1; await handle.close(); live = undefined; }),
+        isOrcaMcpHydrated,
+        synthesizeOrcaVendorOptionsFromDb: async (_id, next) => { next.orcaRole = 'lead'; next.vendorOptions = vendorOptions; return true; },
+        reconcileCreateOptsWithDb: createSessionOptionsReconciler({
+          log: { warn }, readSession: async () => ({ ...opts, sdkSessionId: nativeId, permissionMode: 'ask' }),
+        }),
+        bootstrapSession: vi.fn(async next => {
+          rebuilt += 1;
+          await prepareAcpRoleBriefingForStart(next, handoff);
+          handle = await engine.startSession(next);
+          live = liveAdapter();
+          return { session: live, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+        }),
+      });
+      const tx = createMakerSendTransaction(deps);
+      const report = { source: 'worker' as const, rawContent: 'finished', workerId: 'worker-1', reportClientId: 'report-1', autoBridge: true as const };
+      const createDbMessage = vi.fn(async () => {});
+      const buildCreateOptsForQueuedSession = async () => ({
+        agentKind: 'claude-code' as const, workingDir: workDir, model: opts.model, orcaRole: 'lead' as const,
+      });
+      const dispatcher = createOrcaInterAgentDispatcher({
+        createId: () => 'generated-id',
+        getSessionMeta: async () => opts,
+        getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
+        getLiveSession: () => live,
+        shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+        buildCreateOptsForQueuedSession,
+        hydrateOrcaSessionIfNeeded: async sessionId => {
+          await tx.hydrateActiveOrcaSession(sessionId, await buildCreateOptsForQueuedSession());
+        },
+        enqueueQueuedMessage: () => { throw new Error('unexpected queue'); },
+        reserveNextQueuedMessage: async () => false,
+        sendToSessionInternal: async () => { throw new Error('unexpected cold send'); },
+        createDbMessage, planOrcaRosterNote: async () => null,
+        beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
+        resolveWorkerSenderLabel: async (_workerId, fallback) => fallback,
+        isSessionRunningError: () => false,
+      });
+      await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        ...report, targetSessionId: id, senderLabel: 'Worker', meta: { source: 'orca', context: 'report' },
+      })).resolves.toMatchObject({ ok: true, mode: 'dispatched', agentKind: 'acp' });
+      expect(warn).not.toHaveBeenCalled();
+      expect(clearHydrated).not.toHaveBeenCalled();
+      expect(closed).toBe(0);
+      expect(rebuilt).toBe(0);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
+      expect(calls.filter(call => call.method === 'session/resume')).toEqual([]);
+      expect(history).toHaveLength(2);
+      expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
+      expect(history[1]).toEqual([
+        { type: 'text', text: briefing },
+        { type: 'text', text: formatOrcaAgentText({ ...report, reportId: report.reportClientId }) },
+      ]);
+      await live!.send(ordinaryUserMessage('next'));
+      expect(history[2]).toEqual([{ type: 'text', text: 'next' }]);
+    } finally {
+      await handle.close();
+      clearOrcaMcpHydrated(id);
+    }
+  });
+
   it('leaves a live ACP Lead alone if a turn starts before direct hydration', async () => {
     const session = createSession({ agentKind: 'acp', isTurnRunning: () => true });
     const { deps } = createDeps({
@@ -9493,7 +9624,10 @@ describe('session-agent-switch handoff injection', () => {
       apply: vi.fn(async () => { throw new Error('must not change companion defaults'); }),
       applied: { get: async (id: string) => saved.get(id), set: async (id: string, key: string) => { saved.set(id, key); } } };
     const reconcile = createBotModelRouteReconciler(botDeps);
-    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } };
+    const db = { drizzle: { select: () => ({ from: () => ({ where: () => ({
+      limit: async () => [row],
+      orderBy: () => ({ limit: async () => [] }),
+    }) }) }) } };
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const selector = createHandleSetModel(() => ({
       maker: { getSession: () => runtime, listActiveSessions: () => [], getSessionMeta: async () => row, closeSession: vi.fn() },
@@ -10905,5 +11039,72 @@ describe('Orca roster notes at new turn dispatch', () => {
     expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
       onlyIfTrailingRefusal: true,
     });
+  });
+});
+
+describe('sendToAgentAccepted lock stage reporting', () => {
+  it('advances the lock stage from remote preparation through sending a lazily created session', async () => {
+    const stages: string[] = [];
+    const stageSpy = vi.spyOn(sendToSessionLock, 'setSendToSessionLockStage').mockImplementation((_sid, stage) => {
+      stages.push(stage);
+    });
+    try {
+      const { deps } = createDeps();
+      let remoteStageAtCall: string | undefined;
+      let workdirStageAtCall: string | undefined;
+      let reconcileStageAtCall: string | undefined;
+      let bootstrapStageAtCall: string | undefined;
+      let sendStageAtCall: string | undefined;
+      let lazyLogSeenBeforeBootstrap = false;
+      const lazySession = createSession({
+        send: vi.fn(async () => {
+          expect(sendToSessionLock.isSendToSessionLockHeldByCurrentCall('session-1')).toBe(true);
+          sendStageAtCall = stages.at(-1);
+          return { accepted: true } satisfies SessionSendResult;
+        }),
+      });
+      deps.getSession = vi.fn(() => undefined);
+      deps.ensureRemoteReadyForSessionStart = vi.fn(async () => {
+        remoteStageAtCall = stages.at(-1);
+      });
+      deps.checkWorkDirExists = vi.fn(async () => {
+        workdirStageAtCall = stages.at(-1);
+        return true;
+      });
+      deps.reconcileCreateOptsWithDb = vi.fn(async () => {
+        reconcileStageAtCall = stages.at(-1);
+      });
+      const origInfo = deps.log.info;
+      deps.log.info = vi.fn((message: string, meta?: Record<string, unknown>) => {
+        if (message === 'send: lazy create-session') lazyLogSeenBeforeBootstrap = true;
+        origInfo(message, meta);
+      });
+      deps.bootstrapSession = vi.fn(async () => {
+        expect(lazyLogSeenBeforeBootstrap).toBe(false);
+        bootstrapStageAtCall = stages.at(-1);
+        return {
+          session: lazySession,
+          didCreateSessionRow: true,
+          didInjectOrcaInstructions: false,
+          didInjectProjectContext: false,
+        };
+      });
+
+      const transaction = createMakerSendTransaction(deps);
+      await sendToSessionLock.withSendToSessionLock('session-1', () =>
+        transaction.sendToAgentAccepted('session-1', 'hello', {
+          agentKind: 'codex',
+          workingDir: '/tmp/work',
+        }),
+      );
+
+      expect(remoteStageAtCall).toBe('ensure-remote-ready');
+      expect(workdirStageAtCall).toBe('lazy-create-workdir-probe');
+      expect(reconcileStageAtCall).toBe('reconcile-create-opts');
+      expect(bootstrapStageAtCall).toBe('lazy-create-bootstrap-session');
+      expect(sendStageAtCall).toBe('send-to-provider');
+    } finally {
+      stageSpy.mockRestore();
+    }
   });
 });
