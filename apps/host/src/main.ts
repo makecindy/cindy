@@ -341,7 +341,6 @@ import { createHostMemoryStatusReader } from './ipc-bindings/maker-memory.js';
 import { readPluginEnginePoolSnapshot, readPluginEngineSessionAccountSnapshot } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { readHostSessionContextWindowRoute } from './ipc-bindings/maker-context-window.js';
 import { readHostRemoteContextWindowCatalog } from './assembly/wiring/provider-directory.js';
-import { resolveModelCompactionPct } from '../../desktop/src/main/maker-host/model-context-limit-store.js';
 import { createHostBotGroupOutboxRuntime } from './ipc-bindings/maker-bot-group-outbox-runtime.js';
 import { hostBlobStore } from './media-store.js';
 import { readHostModelVisibility } from './ipc-bindings/model-visibility.js';
@@ -3598,12 +3597,7 @@ const hostSessionControl = createHostSessionControl({
       },
     );
     if (!route) return null;
-    return {
-      ...route,
-      compactionPercent: route.settledElsewhere
-        ? null
-        : resolveModelCompactionPct(getActiveCatalog(), route.agent, route.providerId, route.modelId),
-    };
+    return route;
   },
   commitSessionContextWindowBudget: async ({ sessionId, budget, beforeMutation }) => {
     await runtimeSelection.assertReviewSettingsUnlocked(sessionId);
