@@ -232,7 +232,9 @@
     "connectMessage": "許「{{app}}」用 Cindy 乎？",
     "connectDetail": "此應用程式可覽模型與供方之目錄、自立執行並供工具。原生執行可依今系統使用者之權柄讀寫檔案、執行命令；工作目錄不限其存取之範圍。供方憑證留於 Cindy。可於 規制 → 遠端連線 → 此機應用程式之連線 中逐一撤其連線。",
     "cancel": "罷",
-    "allow": "許連",
+    "allowAlways": "永許",
+    "allowOnce": "暫許一次",
+    "deny": "卻之",
     "revokeMessage": "撤所有此機應用程式之連線乎？",
     "revokeDetail": "此機應用程式之連線將盡失效，方行之接入差事將止。需時可再請連線。",
     "clientIdentity": "應用程式自報編號：{{id}}\n版本：{{version}}\n名與編號皆申請方自供，非 Cindy 已驗其發行者。",
@@ -13759,6 +13761,22 @@
         "disabledWriteGate": "當前之態不許提交或推送。",
         "disabledWriteGateWithReasons": "此時暫不能提交或推送：{{reasons}}。"
       },
+      "localMerge": {
+        "target": "合併到本機分支",
+        "preview": "預覽合併",
+        "confirm": "確認快轉",
+        "summary": "{{commits}} 個提交 · {{files}} 個檔案",
+        "excluded": "未提交的變更不會合併。",
+        "merged": "已在本機合併，未推送到遠端，已保留 worktree。",
+        "stale": "狀態已變更，請重新預覽。",
+        "blocked": "請檢查分支和讀寫權限後重新預覽。",
+        "dirty": "請先處理目標工作區的變更，再重新預覽。",
+        "operation": "請先結束進行中的 Git 操作，再重新預覽。",
+        "diverged": "分支已分岔，未偵測到衝突。請手動變基或合併。",
+        "conflict": "請先手動解決以下衝突再重試。",
+        "current": "沒有新提交需要合併。",
+        "running": "請等待任務結束。"
+      },
       "push": {
         "submit": "推送",
         "ready_one": "將推送 {{count}} 個本地提交。",
@@ -17375,7 +17393,10 @@
           "dirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將其目錄增為一案，再遣一次。",
           "worktreeRetry": "獨立 worktree 未備，項目未改。可重發再試。",
           "preparingWorktree": "方備 worktree…",
-          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 之模型今不可用，此訊未行。請於 {{appName}} 之「規制 → 模型供方 → 智慧路由」為其另擇一模型，再遣一次。",
+          "companionNoModel": "{{name}} 尚無可用之模型，此訊未行。請於 {{appName}} 之「規制 → 模型供方 → 智慧路由」為其擇一模型，再遣一次。",
+          "companionUnavailable": "司答之同伴今不可用，此訊未行。請於 {{appName}} 之「規制 → IM 機器人」重擇「得訊之後」所付，再遣一次。"
         }
       },
       "wecom": {
@@ -22391,6 +22412,9 @@
           "reviewRequired": "待審"
         },
         "checksTotal": "凡 {{count}} 項",
+        "cancelled": "已撤",
+        "timedOut": "逾時",
+        "notPassed": "未過",
         "failed": "未成",
         "passed": "已過",
         "pending": "方行",
@@ -24754,6 +24778,7 @@
       "visibilityPublicTitle": "公",
       "visibilityPublicDesc": "凡使用者皆可見 · 預設",
       "versionLabel": "版號",
+      "numericVersionHint": "SKILL.md 版本號為數字，末尾零或失。發布前請核正版本號；於 SKILL.md 中為版本號加引號可保留原值。",
       "versionFormatHint": "格式：x.y.z (如 1.0.1)",
       "categoryLabel": "標籤",
       "categoryPlaceholder": "請擇標籤（可略）",

@@ -232,7 +232,9 @@
     "connectMessage": "Permitir que “{{app}}” use o Cindy?",
     "connectDetail": "Este aplicativo pode listar modelos e provedores, criar suas próprias execuções e fornecer ferramentas. A execução nativa pode ler e gravar arquivos e executar comandos com as permissões do seu usuário do sistema; o diretório de trabalho não restringe o acesso. As credenciais dos provedores permanecem no Cindy. Revogue conexões individuais em Configurações → Conexões remotas → Conexões de aplicativos locais.",
     "cancel": "Cancelar",
-    "allow": "Permitir conexão",
+    "allowAlways": "Permitir sempre",
+    "allowOnce": "Permitir uma vez",
+    "deny": "Recusar",
     "revokeMessage": "Revogar todas as conexões de aplicativos locais?",
     "revokeDetail": "Todas as conexões de aplicativos locais deixarão de funcionar e suas tarefas em execução serão interrompidas. Os aplicativos podem solicitar uma nova conexão quando necessário.",
     "clientIdentity": "ID informado pelo aplicativo: {{id}}\nVersão: {{version}}\nO aplicativo solicitante fornece seu nome e ID; o Cindy não verificou seu desenvolvedor.",
@@ -13933,6 +13935,22 @@
         "disabledWriteGate": "O estado atual não permite fazer commit ou enviar.",
         "disabledWriteGateWithReasons": "Fazer commit ou enviar está temporariamente indisponível: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Mesclar na branch local",
+        "preview": "Prévia",
+        "confirm": "Confirmar avanço rápido",
+        "summary": "Commits: {{commits}} · Arquivos: {{files}}",
+        "excluded": "Alterações sem commit serão excluídas da mesclagem.",
+        "merged": "Mesclagem local concluída. Nenhum push. Árvore de trabalho mantida.",
+        "stale": "O estado mudou. Atualize a prévia.",
+        "blocked": "Verifique a branch e as permissões e atualize a prévia.",
+        "dirty": "Limpe a árvore de destino e atualize a prévia.",
+        "operation": "Conclua a operação Git e atualize a prévia.",
+        "diverged": "As branches divergiram sem conflitos. Faça rebase ou mescle manualmente.",
+        "conflict": "Resolva estes conflitos manualmente antes de tentar novamente.",
+        "current": "Nenhum commit novo.",
+        "running": "Aguarde o fim da tarefa."
+      },
       "push": {
         "submit": "Enviar",
         "ready_one": "Enviar {{count}} commit local.",
@@ -17636,7 +17654,10 @@
           "dirUnmapped": "O diretório desta tarefa não pertence mais a nenhum projeto, então esta mensagem não foi executada. Adicione o diretório como projeto na barra lateral e depois envie-a novamente.",
           "worktreeRetry": "Não foi possível preparar um espaço de trabalho isolado. O projeto permanece intacto. Reenvie a solicitação para tentar novamente.",
           "preparingWorktree": "Preparando Worktree…",
-          "preparingWorktreeProgress": "Preparando Worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Preparando Worktree ({{percent}}%)…",
+          "companionModelUnavailable": "O modelo de {{name}} está indisponível no momento, então esta mensagem não foi processada. No {{appName}}, vá em Configurações → Provedores → Roteamento inteligente, escolha outro modelo e envie a mensagem novamente.",
+          "companionNoModel": "{{name}} ainda não tem um modelo disponível, então esta mensagem não foi processada. No {{appName}}, vá em Configurações → Provedores → Roteamento inteligente, escolha um modelo e envie a mensagem novamente.",
+          "companionUnavailable": "O amigo definido para responder está indisponível no momento, então esta mensagem não foi processada. No {{appName}}, vá em Configurações → Bots de mensagens, escolha novamente em “Ao receber mensagens” e envie a mensagem novamente."
         }
       },
       "wecom": {
@@ -22798,6 +22819,9 @@
           "reviewRequired": "Revisão necessária"
         },
         "checksTotal": "{{count}} no total",
+        "cancelled": "Cancelado",
+        "timedOut": "Tempo esgotado",
+        "notPassed": "Sem aprovação",
         "failed": "Falhas",
         "passed": "Aprovadas",
         "pending": "Pendentes",
@@ -25182,6 +25206,7 @@
       "visibilityPublicTitle": "Público",
       "visibilityPublicDesc": "Visível para todos os usuários · Padrão",
       "versionLabel": "Versão",
+      "numericVersionHint": "A versão em SKILL.md é um número, então zeros finais podem ser perdidos. Confira e corrija a versão antes de publicar; use aspas em SKILL.md para preservá-la.",
       "versionFormatHint": "Formato: x.y.z (ex.: 1.0.1)",
       "categoryLabel": "Etiquetas",
       "categoryPlaceholder": "Selecione etiquetas (opcional)",

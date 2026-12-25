@@ -40,7 +40,7 @@ import { deliverHostDeviceLinkPush, isHostDeviceLinkPush } from './hostDeviceLin
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
 import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
-import { hostLocalAgentControl, superviseLocalAgentWindow } from './local-agent/attached.js';
+import { hostLocalAgentControl, hostLocalAgentControls, superviseLocalAgentWindow } from './local-agent/attached.js';
 import { configureHostRosterNotifications } from './cindy-brain/hostRosterNotifications.js';
 import { createHostRosterSync } from './host-roster-sync.js';
 import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
@@ -2441,11 +2441,12 @@ function installHostClientMode(): boolean {
     },
   });
   const localAgentControl = hostLocalAgentControl(HOST_IPC_ENTRIES);
+  const localAgentControls = hostLocalAgentControls(HOST_IPC_ENTRIES);
   const relayHostControls = selfHostedRelayHostControls(HOST_IPC_ENTRIES);
   const routed = registerHostIpcProxies({
     vault: () => vaultWindow,
     ipcMain,
-    nativeControls: [localAgentControl, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
+    nativeControls: [...localAgentControls, ...relayHostControls, ...HOST_IPC_ENTRIES.filter(entry => entry.channel.startsWith('device-terminal:'))],
     aliases: [HOST_PLUGIN_UI_ALIAS],
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
@@ -11472,6 +11473,7 @@ async function initializeReadyDesktop(): Promise<void> {
     subscribe: (event, listener) => onPowerMonitorEvent(event, listener),
     now: Date.now,
     getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
+    isScreenLocked: () => powerMonitor.getSystemIdleState(1) === 'locked',
     startSampling(listener, intervalMs) {
       const timer = setInterval(listener, intervalMs);
       timer.unref();

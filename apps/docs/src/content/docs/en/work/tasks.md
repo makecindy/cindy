@@ -168,6 +168,12 @@ On desktop, the task list shows **Unmerged** next to the time when a local task 
 
 Cindy only compares Git records already on this computer and never goes online for this check. After your changes are merged on a site such as GitHub, fetch the latest code in the project and the label goes away shortly after. Squash merges are recognized. When Cindy cannot tell, it shows no label.
 
+## Merge task commits locally
+
+In desktop branch review for a local worktree task, select a local target independently of the comparison branch. Preview the commit and file counts, then confirm the fast-forward. Uncommitted edits stay in the task. Nothing is pushed and the worktree is retained.
+
+If the target has pending edits or a Git operation in progress, handle those first and preview again. Diverged branches require a manual merge or rebase.
+
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.

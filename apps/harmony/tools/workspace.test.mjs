@@ -5661,6 +5661,99 @@ test('group history failures use the selected language, including after a langua
   assert.notEqual(catalogs.en_US.feedback_room_actor_invalid,catalogs.base.feedback_room_actor_invalid);
 });
 
+test('an open computer group shows new replies from its own change notices without losing the last one', async t => {
+  const rows = ['question'];
+  const reads = [];
+  let socket, held, failing = false, lists = 0;
+  const receive = (kind, payload, src, id) => socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+  const changed = id => receive('push', { channel: 'maker:remote-resources:changed', payload: { collectionId: 'bot-groups',
+    ...(id ? { resourceRefs: [{ collectionId: 'bot-groups', kind: 'bot-group', id }] } : {}) } }, 'mac');
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices', relayUrl: 'ws://fixture.invalid',
+    request: async url => url === '/devices'
+      ? { devices: [{ deviceId: 'mac', name: 'Mac', online: true, platform: 'darwin', remoteControlEnabled: true }] } : [],
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(async () => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel, args: [request] } = frame.payload;
+          let result = [];
+          if (channel === 'maker:remote-resources:manifest') result = { collections: [{ id: 'bot-groups', resourceKind: 'bot-group' }] };
+          if (channel === 'maker:remote-resources:list') {
+            const groups = request.collectionId === 'bot-groups';
+            if (groups) lists++;
+            result = { items: (groups ? ['room', 'other'] : []).map(id => ({ ref: { collectionId: 'bot-groups', kind: 'bot-group', id },
+              display: { title: id, timestamp: 1, lastReadAt: 1 } })) };
+          }
+          if (channel === 'maker:remote-resources:get') {
+            const { id } = request.ref;
+            reads.push(id);
+            const messages = rows.map((content, i) => ({ id: 'm' + i, sequence: i + 1, kind: 'message', authorKind: 'bot',
+              authorName: 'Bot', content, createdAt: i + 1 }));
+            await held?.promise;
+            if (failing) return reply('invoke-result', { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'test timeout' } });
+            result = { ref: request.ref, blocks: [{ primitive: 'bot-group-chat', data: { id, name: id, members: [], messages } }] };
+          }
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#open-group-changes');
+  const app = new Workspace(() => {}, true);
+  app.cache = { read: async () => undefined, write: async () => {}, forget: async () => {} };
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+  const open = id => app.openCompanion(app.state.companions.find(row => row.id === id).key);
+  const shown = () => app.state.cloudMessages.map(row => row.title);
+  const listed = async change => { const before = lists; change(); await until(() => lists > before); };
+  await until(() => app.state.companions?.length === 2);
+  await open('room');
+  assert.deepEqual(shown(), ['question']);
+
+  await listed(() => changed('other'));
+  assert.deepEqual(reads, ['room']);
+
+  held = Promise.withResolvers();
+  rows.push('reply');
+  await listed(() => { changed('room'); changed('other'); changed('room'); });
+  await until(() => reads.length === 2);
+  assert.equal(app.state.cloudLoading, false);
+  rows.push('last');
+  await listed(() => changed('room'));
+  held.resolve();
+  await until(() => shown().includes('last'));
+  assert.deepEqual(shown(), ['question', 'reply', 'last']);
+  assert.deepEqual(reads, ['room', 'room', 'room']);
+
+  failing = true;
+  changed();
+  await until(() => app.state.cloudError);
+  assert.deepEqual(shown(), ['question', 'reply', 'last']);
+  assert.equal(reads.length, 4);
+  failing = false;
+
+  changed('room');
+  await listed(() => { void open('other'); });
+  await until(() => shown().length === 3);
+  assert.deepEqual(reads.slice(4), ['other']);
+  app.background();
+  await listed(() => changed('other'));
+  assert.equal(reads.length, 5);
+});
+
 test('home drawer reads one usage snapshot, tracks real plugin badges and isolates accounts', async t => {
   globalThis.harmonyPorts = { saveSession: async () => {} };
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -6723,16 +6816,18 @@ test('taskPlugins reads effectiveEnabled with enabled fallback and pluginDetail 
   );
 
   const view = app.management.open('plugins', host);
-  view.plugins = { detail: async () => ({}) };
+  view.plugins = { detail: async (id) => (id === 'market-tools' ? { manifest: { tools: [{ name: 'search_issues' }, 'create_pr'] } } : {}) };
   view.snapshot = {
     ghosts: [{
       instanceKey: 'legacy-plugin', enabled: true, builtin: false,
       manifest: { id: 'legacy-plugin', name: 'Legacy', version: '1.0.0', permissions: ['network'], tools: [] },
     }],
-    market: { items: [] },
+    market: { items: [{ pluginId: 'market-tools' }, { pluginId: 'market-empty' }] },
   };
   const detail = await view.pluginDetail('installed:legacy-plugin');
   assert.deepEqual(detail.permissions, ['network']);
+  assert.deepEqual((await view.pluginDetail('market:market-tools')).tools, ['search_issues', 'create_pr']);
+  assert.deepEqual((await view.pluginDetail('market:market-empty')).tools, []);
   view.close();
 });
 
@@ -7145,6 +7240,95 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   assert.deepEqual(ids('inbox-working'), ['bound-handled', 'orca-lead']);
   assert.deepEqual(ids('inbox-snoozed'), []);
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
+});
+
+test('an open group survives its computer reconnecting and leaves only when a fresh list drops it', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#group-reconnect');
+  const app = new Workspace(() => {}, true);
+  app.locale = 'en';
+  app.cache = { read: async () => undefined, write: async () => {}, forget: async () => {} };
+  app.directoryReady = true;
+  let listGroups = async () => ['kept', 'removed'];
+  let listBuddies = async () => ['buddy'];
+  let content = 'history';
+  const start = owner => {
+    app.session = { id: owner };
+    app.client = { openLink: async () => ({}), closeLink() {}, stop() {}, invoke: async (host, { channel, args: [request] }) => {
+      let result = [];
+      if (channel === 'maker:remote-resources:manifest') result = { collections: [{ id: 'bot-groups', resourceKind: 'bot-group' }] };
+      if (channel === 'maker:remote-resources:list') {
+        const group = request.collectionId === 'bot-groups';
+        const ids = host === 'mac' ? await (group ? listGroups() : listBuddies()) : [];
+        if (!ids) return { ok: false, error: { code: 'TIMEOUT' } };
+        result = { items: ids.map(id => ({ ref: { collectionId: request.collectionId, kind: group ? 'bot-group' : 'bot', id }, display: { title: id, lastReadAt: 1 } })) };
+      }
+      if (channel === 'maker:remote-resources:get') result = { ref: request.ref, blocks: [{ primitive: 'bot-group-chat', data: { id: request.ref.id,
+        name: request.ref.id, members: [], messages: [{ id: 'm', sequence: 1, kind: 'message', authorKind: 'bot', content, createdAt: 1 }] } }] };
+      return { ok: true, result };
+    } };
+    app.companions = new Companions(app);
+    app.companions.refresh = async () => {};
+    app.show({ relay: 'online', devices: [{ id: 'mac' }, { id: 'pc' }] });
+    return app.home.sync();
+  };
+  const groups = () => app.state.companions.filter(row => row.group).map(row => row.id);
+  const buddies = () => app.state.companions.filter(row => !row.group).map(row => row.id);
+  const settled = () => until(() => { const peer = app.home.peers.get('mac'); return peer?.groups && !peer.groups.flight && !peer.bots.flight; });
+  const hold = () => {
+    const waiting = Promise.withResolvers();
+    listGroups = () => waiting.promise;
+    return waiting.resolve;
+  };
+  const pending = () => until(() => { const peer = app.home.peers.get('mac'); return peer?.groups?.flight && !peer.bots.flight; });
+  const shown = () => [app.state.cloudCompanion?.id, app.state.cloudMessages.map(row => row.title), groups()];
+  await start('owner');
+  await settled();
+  await app.openCompanion(app.state.companions.find(row => row.id === 'removed').key);
+  const before = ['removed', ['history'], ['kept', 'removed']];
+  assert.deepEqual(shown(), before);
+
+  let answer = hold();
+  app.setHomeScope('pc');
+  app.setHomeScope('mac');
+  await pending();
+  assert.deepEqual(shown(), before);
+  content = 'sent while away';
+  before[1] = [content];
+  answer(['kept', 'removed']);
+  await settled();
+  await until(() => app.state.cloudMessages[0]?.title === content);
+  assert.deepEqual(shown(), before);
+
+  answer = hold();
+  listBuddies = async () => undefined;
+  app.peerClosed('mac', 'transport-timeout');
+  app.home.sync();
+  await pending();
+  assert.deepEqual(shown(), before);
+  assert.deepEqual(buddies(), ['buddy']);
+  answer();
+  await settled();
+  assert.deepEqual(shown(), before);
+  assert.equal(app.state.companionError, true);
+
+  listGroups = async () => ['kept'];
+  listBuddies = async () => ['new buddy'];
+  await app.refreshCompanions();
+  assert.deepEqual(buddies(), ['new buddy']);
+  assert.deepEqual(shown(), [undefined, [], ['kept']]);
+  assert.equal(app.state.companionError, false);
+
+  await app.clearAccount(true);
+  answer = hold();
+  listBuddies = async () => undefined;
+  start('other');
+  await pending();
+  assert.deepEqual(groups(), []);
+  assert.deepEqual(buddies(), []);
+  answer([]);
+  await settled();
 });
 
 test('home devices sort online alphabetically with ordinal duplicate names and keep buddies account-wide across scopes', async t => {

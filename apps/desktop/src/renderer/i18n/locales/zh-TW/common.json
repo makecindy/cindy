@@ -232,7 +232,9 @@
     "connectMessage": "允許「{{app}}」使用 Cindy？",
     "connectDetail": "此應用程式可以查看模型與供應商目錄、建立自己的執行並提供工具。原生執行可以依目前系統使用者的權限讀寫檔案、執行命令；工作目錄不限制存取範圍。供應商憑證保留在 Cindy。可在設定 → 遠端連線 → 本機應用程式連線中個別撤銷連線。",
     "cancel": "取消",
-    "allow": "允許連線",
+    "allowAlways": "永久授權",
+    "allowOnce": "單次授權",
+    "deny": "拒絕授權",
     "revokeMessage": "撤銷所有本機應用程式連線？",
     "revokeDetail": "所有本機應用程式連線將失效，正在執行的接入任務會停止。需要時可重新申請連線。",
     "clientIdentity": "應用程式自報編號：{{id}}\n版本：{{version}}\n名稱與編號由申請方提供，不代表 Cindy 已驗證其發行者。",
@@ -13759,6 +13761,22 @@
         "disabledWriteGate": "當前狀態不允許提交或推送。",
         "disabledWriteGateWithReasons": "當前暫不能提交或推送：{{reasons}}。"
       },
+      "localMerge": {
+        "target": "合併到本機分支",
+        "preview": "預覽合併",
+        "confirm": "確認快轉",
+        "summary": "{{commits}} 個提交 · {{files}} 個檔案",
+        "excluded": "未提交的變更不會合併。",
+        "merged": "已在本機合併，未推送到遠端，已保留 worktree。",
+        "stale": "狀態已變更，請重新預覽。",
+        "blocked": "請檢查分支和讀寫權限後重新預覽。",
+        "dirty": "請先處理目標工作區的變更，再重新預覽。",
+        "operation": "請先結束進行中的 Git 操作，再重新預覽。",
+        "diverged": "分支已分岔，未偵測到衝突。請手動變基或合併。",
+        "conflict": "請先手動解決以下衝突再重試。",
+        "current": "沒有新提交需要合併。",
+        "running": "請等待任務結束。"
+      },
       "push": {
         "submit": "推送",
         "ready_one": "將推送 {{count}} 個本地提交。",
@@ -17375,7 +17393,10 @@
           "dirUnmapped": "這個任務所在的目錄已不屬於任何專案，本則訊息沒有執行。在側邊欄把它所在的目錄新增為專案後再傳一次。",
           "worktreeRetry": "無法準備獨立 worktree，專案未修改。可重新傳送請求再試。",
           "preparingWorktree": "正在準備 worktree…",
-          "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 的模型目前無法使用，這則訊息沒有處理。請在 {{appName}} 的「設定 → 模型供應商 → 智慧路由」裡幫它換一個模型，再傳一次。",
+          "companionNoModel": "{{name}} 還沒有可用的模型，這則訊息沒有處理。請在 {{appName}} 的「設定 → 模型供應商 → 智慧路由」裡幫它選一個模型，再傳一次。",
+          "companionUnavailable": "負責回覆的夥伴目前無法使用，這則訊息沒有處理。請在 {{appName}} 的「設定 → IM 機器人」裡重新選擇「收到訊息後」交給誰，再傳一次。"
         }
       },
       "wecom": {
@@ -22391,6 +22412,9 @@
           "reviewRequired": "等待審核"
         },
         "checksTotal": "共 {{count}} 項",
+        "cancelled": "已取消",
+        "timedOut": "逾時",
+        "notPassed": "未通過",
         "failed": "失敗",
         "passed": "通過",
         "pending": "進行中",
@@ -24754,6 +24778,7 @@
       "visibilityPublicTitle": "公開",
       "visibilityPublicDesc": "所有使用者可見 · 預設",
       "versionLabel": "版本號",
+      "numericVersionHint": "SKILL.md 中的版本號是數字，末尾的零可能遺失。發布前請核對並修正版本號；在 SKILL.md 中為版本號加上引號可保留原值。",
       "versionFormatHint": "格式：x.y.z (例如 1.0.1)",
       "categoryLabel": "標籤",
       "categoryPlaceholder": "請選擇標籤（可選）",

@@ -1132,8 +1132,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('local-agent:confirmation:dismissed', receive);
       return () => ipcRenderer.removeListener('local-agent:confirmation:dismissed', receive);
     },
-    answerConfirmation: (requestId: string, confirmed: boolean): Promise<boolean> =>
-      ipcRenderer.invoke('local-agent:confirmation:answer', requestId, confirmed),
+    answerConfirmation: (
+      requestId: string,
+      answer: import('../shared/localAgent').LocalAgentConfirmationAnswer,
+    ): Promise<boolean> =>
+      ipcRenderer.invoke('local-agent:confirmation:answer', requestId, answer),
     notifyConfirmationReady: (ready: boolean): void => {
       ipcRenderer.send('local-agent:confirmation:ready', ready);
     },
@@ -5976,6 +5979,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:discard-all', params),
     commit: (params: ReviewCommitRequest): Promise<ReviewCommitResult> =>
       ipcRenderer.invoke('git-review:commit', params),
+    previewLocalMerge: (params: import('../shared/gitReviewWire').LocalMergeRequest): Promise<import('../shared/gitReviewWire').LocalMergeResult> =>
+      ipcRenderer.invoke('git-review:preview-local-merge', params),
+    localMerge: (params: import('../shared/gitReviewWire').LocalMergeRequest & { lease: string }): Promise<import('../shared/gitReviewWire').LocalMergeResult> =>
+      ipcRenderer.invoke('git-review:local-merge', params),
     push: (params: {
       sessionId: string;
       confirmForce?: ReviewPushConfirmForce;

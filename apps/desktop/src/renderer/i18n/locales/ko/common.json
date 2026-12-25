@@ -232,7 +232,9 @@
     "connectMessage": "“{{app}}”의 Cindy 사용을 허용할까요?",
     "connectDetail": "이 앱은 모델과 제공자 목록을 확인하고 자체 실행을 만들며 도구를 제공할 수 있습니다. 네이티브 실행은 현재 시스템 사용자 권한으로 파일을 읽고 쓰거나 명령을 실행할 수 있으며, 작업 디렉터리가 접근 범위를 제한하지 않습니다. 제공자 인증 정보는 Cindy가 보관합니다. 설정 → 원격 연결 → 로컬 앱 연결에서 개별 연결을 해제할 수 있습니다.",
     "cancel": "취소",
-    "allow": "연결 허용",
+    "allowAlways": "항상 허용",
+    "allowOnce": "한 번만 허용",
+    "deny": "거부",
     "revokeMessage": "모든 로컬 앱 연결을 해제할까요?",
     "revokeDetail": "모든 로컬 앱 연결이 무효화되고 실행 중인 작업이 중지됩니다. 필요하면 다시 연결할 수 있습니다.",
     "clientIdentity": "앱이 제공한 ID: {{id}}\n버전: {{version}}\n이름과 ID는 요청 앱이 제공하며, Cindy가 게시자를 확인했다는 의미가 아닙니다.",
@@ -13759,6 +13761,22 @@
         "disabledWriteGate": "현재 상태에서는 커밋하거나 푸시할 수 없습니다.",
         "disabledWriteGateWithReasons": "현재 커밋하거나 푸시할 수 없습니다: {{reasons}}."
       },
+      "localMerge": {
+        "target": "로컬 브랜치에 병합",
+        "preview": "병합 미리 보기",
+        "confirm": "빨리 감기 확인",
+        "summary": "커밋 {{commits}}개 · 파일 {{files}}개",
+        "excluded": "커밋하지 않은 변경 사항은 제외됩니다.",
+        "merged": "로컬 병합 완료. 푸시하지 않았으며 작업 트리를 유지했습니다.",
+        "stale": "상태가 변경되었습니다. 다시 미리 보세요.",
+        "blocked": "브랜치와 권한을 확인하고 다시 미리 보세요.",
+        "dirty": "대상 작업 트리를 정리하고 다시 미리 보세요.",
+        "operation": "Git 작업을 마치고 다시 미리 보세요.",
+        "diverged": "충돌 없이 분기되었습니다. 수동으로 리베이스하거나 병합하세요.",
+        "conflict": "다음 충돌을 수동으로 해결한 후 다시 시도하세요.",
+        "current": "새 커밋이 없습니다.",
+        "running": "작업이 끝날 때까지 기다리세요."
+      },
       "push": {
         "submit": "푸시",
         "ready_one": "로컬 커밋 {{count}}개를 푸시합니다.",
@@ -17375,7 +17393,10 @@
           "dirUnmapped": "이 작업의 디렉터리가 더 이상 어떤 프로젝트에도 속하지 않아 이 메시지는 실행되지 않았습니다. 사이드바에서 해당 디렉터리를 프로젝트로 추가한 뒤 다시 보내세요.",
           "worktreeRetry": "독립 작업 공간을 준비하지 못했습니다. 프로젝트는 변경되지 않았습니다. 다시 시도하려면 요청을 다시 보내세요.",
           "preparingWorktree": "worktree 준비 중…",
-          "preparingWorktreeProgress": "worktree 준비 중({{percent}}%)…"
+          "preparingWorktreeProgress": "worktree 준비 중({{percent}}%)…",
+          "companionModelUnavailable": "{{name}}의 모델을 지금 사용할 수 없어 이 메시지는 처리되지 않았습니다. {{appName}}의 「설정 → 제공자 → 스마트 라우팅」에서 다른 모델을 선택한 뒤 다시 보내세요.",
+          "companionNoModel": "{{name}}에게 아직 사용할 수 있는 모델이 없어 이 메시지는 처리되지 않았습니다. {{appName}}의 「설정 → 제공자 → 스마트 라우팅」에서 모델을 선택한 뒤 다시 보내세요.",
+          "companionUnavailable": "답장을 맡은 동반자를 지금 사용할 수 없어 이 메시지는 처리되지 않았습니다. {{appName}}의 「설정 → IM 봇」에서 「메시지를 받으면」을 다시 선택한 뒤 다시 보내세요."
         }
       },
       "wecom": {
@@ -22391,6 +22412,9 @@
           "reviewRequired": "검토 필요"
         },
         "checksTotal": "총 {{count}}개",
+        "cancelled": "취소됨",
+        "timedOut": "시간 초과",
+        "notPassed": "미통과",
         "failed": "실패",
         "passed": "통과",
         "pending": "진행 중",
@@ -24754,6 +24778,7 @@
       "visibilityPublicTitle": "공개",
       "visibilityPublicDesc": "모든 사용자에게 공개 · 기본값",
       "versionLabel": "버전",
+      "numericVersionHint": "SKILL.md의 버전이 숫자이므로 끝의 0이 사라질 수 있습니다. 게시 전에 버전을 확인하고 수정하세요. SKILL.md에서 따옴표로 감싸면 원래 값이 유지됩니다.",
       "versionFormatHint": "형식: x.y.z (예: 1.0.1)",
       "categoryLabel": "태그",
       "categoryPlaceholder": "태그 선택 (선택 사항)",

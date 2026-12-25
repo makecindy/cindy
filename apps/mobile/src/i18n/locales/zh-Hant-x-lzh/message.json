@@ -434,6 +434,7 @@
     "attachmentMessage": "附件之訊",
     "steeringLabel": "方插言：{{text}}",
     "queuedMessageLabel": "排隊之訊 {{index}}：{{text}}",
+    "letterSending": "方遣…",
     "editingInComposer": "方於下方輸入框修之…",
     "cancel": "罷",
     "edit": "修",

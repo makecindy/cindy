@@ -207,7 +207,7 @@ describe('mobileVoiceController', () => {
     async (ending) => {
       const active = new Set<string>();
       keepAwakeNative.activate.mockImplementation(async (tag) => { active.add(tag); });
-      keepAwakeNative.deactivate.mockImplementation(async (tag) => { active.delete(tag); });
+      keepAwakeNative.deactivate.mockClear().mockImplementation(async (tag) => { active.delete(tag); });
       let failCapture!: (error: Error) => void;
       const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
       vi.mocked(startMobileRealtimeAudio).mockImplementationOnce(async ({ onError }) => {
@@ -228,7 +228,45 @@ describe('mobileVoiceController', () => {
         if (ending === 'capture failure') failCapture(new Error('route lost'));
         else await session[ending]();
       }
-      await vi.waitFor(() => expect(active.size).toBe(0));
+      await vi.waitFor(() => expect(keepAwakeNative.deactivate).toHaveBeenCalledOnce());
+      expect(active.size).toBe(0);
+    },
+  );
+
+  it.each(['resolves', 'rejects'] as const)(
+    'releases the cancelled recording keep-awake tag before native startup %s',
+    async (outcome) => {
+      const { startMobileRealtimeAudio } = await import('@/session/mobileRealtimeAudio');
+      const opening = Promise.withResolvers<() => Promise<void>>();
+      const stopLateCapture = vi.fn(async () => undefined);
+      vi.mocked(startMobileRealtimeAudio).mockReturnValueOnce(opening.promise);
+      keepAwakeNative.activate.mockClear();
+      keepAwakeNative.deactivate.mockClear();
+      const createSession = () => createMobileVoiceControllerSession({
+        credential: credential(), asr: new FinalOnlyAsrProvider(), refiner: null,
+        initialDraft: 'existing draft', onDraftChanged: vi.fn(),
+      });
+      const first = createSession();
+      const starting = first.start();
+      await vi.waitFor(() => expect(keepAwakeNative.activate).toHaveBeenCalledOnce());
+      const firstTag = keepAwakeNative.activate.mock.calls[0][0];
+      await first.cancel();
+      expect(first.currentDraft()).toBe('existing draft');
+      await vi.waitFor(() => expect(keepAwakeNative.deactivate.mock.calls).toEqual([[firstTag]]));
+
+      vi.mocked(startMobileRealtimeAudio).mockResolvedValueOnce(async () => undefined);
+      const next = createSession();
+      await next.start();
+      await vi.waitFor(() => expect(keepAwakeNative.activate).toHaveBeenCalledTimes(2));
+      const nextTag = keepAwakeNative.activate.mock.calls[1][0];
+      expect(nextTag).not.toBe(firstTag);
+      if (outcome === 'resolves') opening.resolve(stopLateCapture);
+      else opening.reject(new Error('microphone busy'));
+      await starting;
+      expect(stopLateCapture).toHaveBeenCalledTimes(outcome === 'resolves' ? 1 : 0);
+      expect(keepAwakeNative.deactivate.mock.calls).toEqual([[firstTag]]);
+      await next.stop();
+      await vi.waitFor(() => expect(keepAwakeNative.deactivate.mock.calls).toEqual([[firstTag], [nextTag]]));
     },
   );
 
