@@ -26,6 +26,7 @@ import {
   type SessionActivityTransition,
 } from '@cindy/maker-shared/session-activity';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { isRealAutomationOrigin } from '@cindy/maker-shared/message-source';
 import {
   isProductTurnCompletionTailEvent,
   isTurnContinuationBoundaryEvent,
@@ -169,6 +170,7 @@ import {
   getNextAgentIslandTimerAt,
   hasAgentIslandSessionAttention,
   hydrateAgentIslandManualUnread,
+  isAgentIslandManualUnread,
   isAgentIslandDeviceSession,
   isAgentIslandPendingFocusAck,
   isAgentIslandSessionDisplaySuppressed,
@@ -246,6 +248,8 @@ import {
   writeManualUnreadStore,
   type PersistedManualUnreadEntry,
 } from './manualUnreadStore.js';
+import { registerCompletedUnreadHandoff, takeCompletedUnreadHandoff, writeCompletedUnreadHandoff } from './completedUnreadHandoff.js';
+import { dbToMakerEngineKind, isDbEngineKind } from '../../shared/agentKindConversion.js';
 import type { MarkSessionUnreadResult } from '../../shared/sessionAttention.js';
 
 const log = createLogger('agent-island');
@@ -270,6 +274,7 @@ interface AgentIslandSessionMeta {
 
 interface AgentIslandCachedMetadata {
   title: string | null;
+  agentKind?: string;
   workingDir: string | null;
   projectDir?: string | null;
   workspaceKind: string | null;
@@ -479,6 +484,8 @@ export class AgentIslandService {
   private readonly manualUnreadOpSeqBySession = new Map<string, number>();
   private readonly manualUnreadEntries = new Map<string, PersistedManualUnreadEntry>();
   private hydratedManualUnreadScopeKey: string | null = null;
+  private readonly handedOffUnreadIds = new Set<string>();
+  private unreadHandoffWritten = false;
   private readonly sessionHadAttentionAtRunStart = new Map<string, boolean>();
   private islandEntryAlert: {
     sessionId: string;
@@ -524,6 +531,7 @@ export class AgentIslandService {
       this.publish();
     });
     setAgentIslandToolWording(this.state, createLocalizedToolRowWording());
+    registerCompletedUnreadHandoff(() => this.handOffCompletedUnread());
     this.getLocalizedStrings(true);
     this.layoutPreferencesByDisplayId = readAgentIslandLayoutPreferences();
     this.detachedLayoutPreferences = readAgentIslandDetachedLayoutPreferences();
@@ -704,6 +712,7 @@ export class AgentIslandService {
     screen.on('display-removed', refreshDisplays);
 
     ipcMain.handle(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL, (event, sessionId: unknown) => {
+      this.ensureManualUnreadHydrated();
       const sourceWindow = BrowserWindow.fromWebContents(event.sender);
       if (!sourceWindow || sourceWindow.isDestroyed()) {
         return { ok: true };
@@ -1317,6 +1326,7 @@ export class AgentIslandService {
       return;
     }
     const nextSession = this.state.sessions.get(hydrated.sessionId);
+    if (nextSession?.running && !isRealAutomationOrigin(event.turnOrigin)) this.dropHandedOffUnread(hydrated.sessionId);
     if (
       nextSession?.running ||
       nextSession?.phase === 'error' ||
@@ -1432,6 +1442,7 @@ export class AgentIslandService {
       hasAgentIslandSessionAttention(this.state, hydrated.sessionId),
     );
     const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt, debugMeta.origin);
+    if (changed && !isRealAutomationOrigin(debugMeta.origin)) this.dropHandedOffUnread(hydrated.sessionId);
     if (!changed) {
       if (rollbackKey) this.userPromptRollbackTokens.delete(rollbackKey);
       if (wasStopped) {
@@ -1804,6 +1815,7 @@ export class AgentIslandService {
     this.unreadAttentionGenerationBySession.delete(sessionId);
     this.sessionActivityRelay.ensureSessionTerminalClear(sessionId);
     if (ack === 'cleared') { retireReadMobileNotifications(sessionId); this.publish(); }
+    if (this.unreadHandoffWritten) this.handOffCompletedUnread();
     log.debug(`session read ack: session=${sessionId} source=${source} state=${ack}`);
     return {
       cleared: true,
@@ -1839,6 +1851,38 @@ export class AgentIslandService {
       this.manualUnreadEntries.set(sessionId, entry);
     }
     hydrateAgentIslandManualUnread(this.state, this.manualUnreadEntries.entries(), now);
+    this.handedOffUnreadIds.clear();
+    for (const { sessionId, completionToken, completedAt } of takeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, now)) {
+      if (this.archivedSessionIds.has(sessionId) || this.state.sessions.has(sessionId) || this.state.remoteUnreadTerminals.has(sessionId)) continue;
+      this.state.remoteUnreadTerminals.set(sessionId, { sessionId, phase: 'completed', lastActivityAt: completedAt, completionToken, completionNotification: 'silent' });
+      this.handedOffUnreadIds.add(sessionId);
+    }
+  }
+
+  handOffCompletedUnread(): void {
+    const scope = this.resolveManualUnreadStorageScope();
+    if (!scope) return;
+    try {
+      const entries = this.getLocalTaskOverview().flatMap((row) => row.phase === 'completed' && row.attention && row.completionToken
+        && !isAgentIslandManualUnread(this.state, row.sessionId)
+        ? [{ sessionId: row.sessionId, completionToken: row.completionToken,
+          completedAt: this.state.sessions.get(row.sessionId)?.completedAt ?? row.lastActivityAt }]
+        : []);
+      const written = new Set(entries.map((entry) => entry.sessionId));
+      for (const sessionId of this.handedOffUnreadIds) {
+        const unread = this.state.remoteUnreadTerminals.get(sessionId);
+        if (written.has(sessionId) || this.archivedSessionIds.has(sessionId) || unread?.phase !== 'completed' || !unread.completionToken) continue;
+        entries.push({ sessionId, completionToken: unread.completionToken, completedAt: unread.lastActivityAt });
+      }
+      writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries);
+      this.unreadHandoffWritten = true;
+    } catch (err) {
+      log.warn('completed unread handoff failed', { error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  private dropHandedOffUnread(sessionId: string): void {
+    if (this.handedOffUnreadIds.delete(sessionId)) this.state.remoteUnreadTerminals.delete(sessionId);
   }
 
   private persistManualUnreadStore(): void {
@@ -2092,6 +2136,7 @@ export class AgentIslandService {
           projectDir: row?.projectDir ?? null,
           workspaceKind: row?.workspaceKind ?? null,
           source: row?.source ?? null,
+          ...(isDbEngineKind(row?.agentKind) ? { agentKind: dbToMakerEngineKind(row.agentKind) } : {}),
           companion,
         });
       })
@@ -2302,14 +2347,17 @@ export class AgentIslandService {
     return count;
   }
 
-  private startupInterrupted: { scope: string; epoch: number | undefined; tasks: readonly StartupInterruptedTask[] } | undefined;
+  private startupInterrupted: {
+    scope: string; epoch: number | undefined;
+    tasks: readonly StartupInterruptedTask[]; awaitingAnswer: readonly StartupInterruptedTask[];
+  } | undefined;
 
-  setStartupInterruptedTasks(tasks: readonly StartupInterruptedTask[]): void {
+  setStartupInterruptedTasks(tasks: readonly StartupInterruptedTask[], awaitingAnswer: readonly StartupInterruptedTask[] = []): void {
     const scope = activeOwnerScopeKey();
     const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
     if (this.startupInterrupted?.scope === scope && this.startupInterrupted.epoch === epoch
-      && JSON.stringify(this.startupInterrupted.tasks) === JSON.stringify(tasks)) return;
-    this.startupInterrupted = { scope, epoch, tasks };
+      && JSON.stringify([this.startupInterrupted.tasks, this.startupInterrupted.awaitingAnswer]) === JSON.stringify([tasks, awaitingAnswer])) return;
+    this.startupInterrupted = { scope, epoch, tasks, awaitingAnswer };
     this.notifyTaskOverview();
   }
 
@@ -2317,9 +2365,11 @@ export class AgentIslandService {
   private foregroundRevision = 0;
 
   getForegroundTaskActivity() {
-    const interrupted = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
-      && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted.tasks : undefined;
-    const summary = projectHostTaskActivity(this.getLocalTaskOverview(), { includeCompanion: true, interrupted });
+    const startup = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
+      && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted : undefined;
+    const summary = projectHostTaskActivity(this.getLocalTaskOverview(), {
+      includeCompanion: true, interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer,
+    });
     const key = JSON.stringify(summary);
     if (key !== this.foregroundSummaryKey) {
       this.foregroundSummaryKey = key;
@@ -2341,7 +2391,7 @@ export class AgentIslandService {
       const meta = this.metadataCache.get(row.sessionId);
       if (meta?.companion === undefined) this.ensureMetadata(row.sessionId);
       return meta?.companion !== undefined && !meta.companion?.groupId && meta.source !== 'plugin-page'
-        ? [{ ...row, title: meta.title ?? '' }] : [];
+        ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
     this.refreshInboxFacts(rows, now);
@@ -2405,7 +2455,7 @@ export class AgentIslandService {
     const hadCachedOrLoading = Boolean(cached) || this.inboxFactsLoading.delete(sessionId);
     if (policyChanged) {
       this.publish();
-    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length) {
+    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length || this.startupInterrupted?.awaitingAnswer.length) {
       this.notifyTaskOverview();
     }
   }
@@ -2434,7 +2484,20 @@ export class AgentIslandService {
   }
 
   getTaskOverview(): AgentIslandSessionSnapshot[] {
-    return buildAgentIslandTaskOverview(this.state, Date.now(), this.companionChatProjections());
+    return buildAgentIslandTaskOverview(this.state, Date.now(), this.companionChatProjections(), this.listRestoredUnreadRows());
+  }
+
+  listRestoredUnreadRows(): AgentIslandSessionSnapshot[] {
+    return this.getLocalTaskOverview()
+      .filter((row) => !this.state.sessions.has(row.sessionId) && this.state.remoteUnreadTerminals.has(row.sessionId));
+  }
+
+  listRestoredActiveSessions(): Array<{ sessionId: string } & Record<string, unknown>> {
+    return this.listRestoredUnreadRows().map((row) => ({
+      sessionId: row.sessionId, agentKind: row.agentKind, workDir: '', capabilities: undefined, isTurnRunning: false,
+      activityPhase: row.phase, activityAttention: true, activityStartedAtMs: row.startedAt, activityLastActivityAtMs: row.lastActivityAt,
+      ...(row.completionToken ? { activityCompletionToken: row.completionToken } : {}),
+    }));
   }
 
   subscribeTaskOverview(listener: () => void): () => void {

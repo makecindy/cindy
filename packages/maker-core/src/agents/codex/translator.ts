@@ -15,7 +15,7 @@ import {
   stripInternalWebCitations,
 } from '@cindy/maker-shared/internal-citation';
 import { formatWaitDuration } from '@cindy/maker-shared/tool-use-descriptor';
-import { unwrapCindyCallTool } from './cindy-call-tool.js';
+import { unwrapProgressiveCallTool } from './cindy-call-tool.js';
 
 import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { sampleGenerationDuration } from '../shared/live-generation-snapshot.js';
@@ -836,11 +836,7 @@ function hasExplicitModelAccessDenial(text: string): boolean {
   }
 }
 
-function isExplicitCodexModelAccessDenied(
-  error: CodexErrorInput | null | undefined,
-  status: number | undefined,
-): boolean {
-  if (status !== 403) return false;
+function isExplicitCodexModelAccessDenied(error: CodexErrorInput | null | undefined): boolean {
   const message = typeof error?.message === 'string' ? error.message.slice(0, 8192) : '';
   const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails.slice(0, 8192) : '';
   return hasExplicitModelAccessDenial(message) || hasExplicitModelAccessDenial(details);
@@ -879,7 +875,7 @@ export function classifyCodexError(
       ? undefined : codexModelUnavailableHttpStatus(error);
     const message = previousCompactionModelRejection
       ? '[CONTEXT_COMPACTION_MODEL_UNAVAILABLE] Context compaction failed during the switch because this connection cannot use the previous model.'
-      : isExplicitCodexModelAccessDenied(error, errorStatus)
+      : isExplicitCodexModelAccessDenied(error)
         ? CODEX_MODEL_ACCESS_DENIED_MESSAGE
         : CODEX_MODEL_UNAVAILABLE_MESSAGE;
     return {
@@ -1877,8 +1873,8 @@ function handleMcpToolCall(
   queue: AsyncQueue<AgentEvent>,
   ctx: CodexTranslateContext,
 ): void {
-  const unwrapped = unwrapCindyCallTool(item.server, item.tool, item.arguments);
-  const toolName = unwrapped ? `mcp:cindy:${unwrapped.name}` : `mcp:${item.server}:${item.tool}`;
+  const unwrapped = unwrapProgressiveCallTool(item.server, item.tool, item.arguments);
+  const toolName = unwrapped ? `mcp:${unwrapped.server}:${unwrapped.name}` : `mcp:${item.server}:${item.tool}`;
   const input = unwrapped?.args ?? (item.arguments as Record<string, unknown>) ?? {};
 
   if (phase === 'started') {
