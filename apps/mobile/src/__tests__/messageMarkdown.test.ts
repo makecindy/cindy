@@ -611,6 +611,26 @@ describe('messageMarkdown', () => {
     ]);
   });
 
+  it('preserves balanced parentheses in markdown link destinations', () => {
+    expect(parseMobileMarkdownInlines(
+      '见 [Python](https://en.wikipedia.org/wiki/Python_(programming_language)) 词条，另见 [Foo](https://example.com/a_(b)/c_(d)).',
+    )).toEqual([
+      { type: 'text', text: '见 ' },
+      {
+        type: 'link',
+        text: 'Python',
+        url: 'https://en.wikipedia.org/wiki/Python_(programming_language)',
+      },
+      { type: 'text', text: ' 词条，另见 ' },
+      {
+        type: 'link',
+        text: 'Foo',
+        url: 'https://example.com/a_(b)/c_(d)',
+      },
+      { type: 'text', text: '.' },
+    ]);
+  });
+
   it('parses common inline formatting tokens', () => {
     expect(parseMobileMarkdownInlines(
       'Use **bold**, *em*, `code`, ~~gone~~, [docs](https://example.com/docs).',
