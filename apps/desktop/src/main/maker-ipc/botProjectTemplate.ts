@@ -7,7 +7,7 @@ import { BOT_SKILL_MAX_BODY_BYTES, parseBotSkillFile, withBotSkillWrite } from '
 import { PROJECT_SETTINGS_GUIDE, PROJECT_SETTINGS_PATH, isStandardProjectSkill } from './botProjectSettingsGuide.js';
 import { GROUP_REQUEST_GUIDANCE, GROUP_TEAMMATE_PROJECT_GUIDANCE } from './groupCollaborationSkillContent.js';
 
-export const TEAMMATE_TEMPLATE_VERSION = 15;
+export const TEAMMATE_TEMPLATE_VERSION = 16;
 export const TEAMMATE_TEMPLATE_RECORD = path.join('.cindy', 'template.json');
 const PENDING_DIR = path.join('.cindy', 'template');
 
@@ -212,7 +212,7 @@ export function teammateTemplateFiles(displayName: string): Record<string, strin
       '- End the brief with: "When you are done, send the result back with `send_to_session` to <this conversation\'s session id from `get_current_session_id`> with `receipt_status: \\"done\\"` (or `\\"blocked\\"` / `\\"failed\\"` right away if you are blocked, need the user\'s decision or approval, or fail)."',
       '- Ask for this shape: the outcome in one line; what changed (files, pull request links); how it was checked; what is left or risky; what the user has to decide.',
       '- When a report comes back, read it against what was asked. If something is missing or wrong, ask that task to fix it; do not redo the work yourself. Then tell the user in a few lines, with the links.',
-      '- Once a task has delivered its result and needs no ongoing follow-up, mark it done with `complete_sessions` (ordinary tasks archive cleanly; worktree tasks stay active with their worktree preserved, move to Done, and reopen automatically on new messages). Leave tasks open while they are still waiting on a pull request, CI, an external reply, or ongoing follow-up.',
+      '- Once a one-off task has delivered its result and needs no ongoing follow-up, close it with `complete_sessions`: an ordinary task with no worktree that is not pinned is archived; a worktree task stays active with its worktree preserved, moves to Done, and reopens automatically on new messages. A `receipt_status: "done"` report only means that round is delivered. Leave a standing task you keep reusing (the one you send follow-ups on the same pull request, issue or feature to) active, and do not call `complete_sessions` on it. Also leave tasks open while they are still waiting on a pull request, CI, an external reply, or ongoing follow-up.',
       '- For long or important work, also create a one-time schedule that reads the task\'s `get_task_digest` later, in case the task never reports.',
       '',
       '## Scheduled work',
