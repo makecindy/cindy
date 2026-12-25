@@ -654,20 +654,23 @@ export class GhostOauthAccountManager {
     };
   }
 
-  private readRefreshClientConfig(instanceKey: string,
+  private readRefreshClientConfig(
+    instanceKey: string,
     secretKey: string,
     decl: GhostOauthDecl,
-    accountId: string,
   ): { ok: true; config: GhostOauthClientConfig | null } | { ok: false } {
+    const { vault } = this.deps;
+    let code = 'CLIENT_ID_UNREADABLE';
     try {
-      const read = this.deps.vault.readStrict ?? this.deps.vault.read;
-      return { ok: true, config: this.readClientConfig(instanceKey, secretKey, decl, undefined, read) };
+      const config = this.readClientConfig(instanceKey, secretKey, decl, undefined, (instance, key) => {
+        if (key === clientSecretKey(secretKey)) code = 'CLIENT_SECRET_UNREADABLE';
+        return vault.readStrict ? vault.readStrict(instance, key) : vault.read(instance, key);
+      });
+      return { ok: true, config };
     } catch {
       this.deps.logger?.warn('ghost oauth 续期读取客户端配置失败,保留账号状态,等下次调用续期', {
-        ghostId: instanceKey,
-        secretKey,
-        accountId,
         stage: 'client-config-read',
+        code,
       });
       return { ok: false };
     }
@@ -1224,18 +1227,26 @@ export class GhostOauthAccountManager {
     cacheKey: string,
     generation: number,
   ): Promise<GhostOauthAccessTokenResult> {
-    const initial = this.readRefreshClientConfig(instanceKey, secretKey, decl, accountId);
+    const initial = this.readRefreshClientConfig(instanceKey, secretKey, decl);
     if (!initial.ok) return { ok: false, error: 'REFRESH_FAILED' };
     const config = initial.config;
     if (!config) return { ok: false, error: 'NO_CLIENT_CONFIG' };
     const clientUnchanged = (): boolean => {
-      const current = this.readRefreshClientConfig(instanceKey, secretKey, decl, accountId);
+      const current = this.readRefreshClientConfig(instanceKey, secretKey, decl);
       return current.ok && current.config !== null && sameOauthClient(current.config, config);
     };
     let refreshToken = this.deps.vault.read(instanceKey, refreshTokenKey(secretKey, accountId));
     if (!clientUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
     if (!refreshToken) {
-      const replaced = await this.expireUnlessReplaced(instanceKey, secretKey, decl, accountId, generation, null);
+      const replaced = await this.expireUnlessReplaced(
+        instanceKey,
+        secretKey,
+        decl,
+        accountId,
+        generation,
+        null,
+        clientUnchanged,
+      );
       if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
       return { ok: false, error: 'AUTH_EXPIRED' };
     }
@@ -1245,7 +1256,13 @@ export class GhostOauthAccountManager {
       if (attempt > 0 && this.deps.isConnectTargetCurrent?.(instanceKey, secretKey, decl) === false) {
         return { ok: false, error: 'AUTH_EXPIRED' };
       }
-      if (attempt > 0 && !clientUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
+      if (attempt > 0) {
+        if (!clientUnchanged()) return { ok: false, error: 'REFRESH_FAILED' };
+        this.deps.logger?.info(
+          'ghost oauth invalid_grant 后检测到 refresh token 已被其它实例轮换,用新令牌重试',
+          { ghostId: instanceKey, secretKey, accountId },
+        );
+      }
       const result = await refreshGhostOauthToken({
         config,
         refreshToken,
@@ -1312,10 +1329,6 @@ export class GhostOauthAccountManager {
           generation,
         );
         if (rotated !== null) {
-          this.deps.logger?.info(
-            'ghost oauth invalid_grant 后检测到 refresh token 已被其它实例轮换,用新令牌重试',
-            { ghostId: instanceKey, secretKey, accountId },
-          );
           refreshToken = rotated;
           continue;
         }
@@ -1328,6 +1341,7 @@ export class GhostOauthAccountManager {
         accountId,
         generation,
         refreshToken,
+        clientUnchanged,
       );
       if (replaced) return { ok: false, error: 'REFRESH_FAILED' };
       return { ok: false, error: 'AUTH_EXPIRED', detail: result.detail };
@@ -1340,6 +1354,7 @@ export class GhostOauthAccountManager {
     accountId: string,
     generation: number,
     rejectedRefreshToken: string | null,
+    clientUnchanged: () => boolean,
   ): Promise<boolean> {
     return this.withMutationLock(instanceKey, () => {
       if (this.ghostGeneration(instanceKey) !== generation) return false;
@@ -1353,6 +1368,7 @@ export class GhostOauthAccountManager {
         );
         return true;
       }
+      if (!clientUnchanged()) return true;
       this.markExpired(instanceKey, secretKey, accountId);
       if (rejectedRefreshToken !== null) {
         if (current === rejectedRefreshToken) this.deps.vault.remove(instanceKey, key);

@@ -2497,8 +2497,11 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
       expect(sent).toEqual([]);
       expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-old');
       expect(onAccountStatusChanged).not.toHaveBeenCalled();
-      expect(logger.warn).toHaveBeenCalledTimes(1);
-      expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/csec|rt-old|a@b\.com/);
+      expect(logger.warn.mock.calls).toEqual([[expect.any(String), {
+        stage: 'client-config-read',
+        code: failingKey.endsWith('-secret') ? 'CLIENT_SECRET_UNREADABLE' : 'CLIENT_ID_UNREADABLE',
+      }]]);
+      expect(logger.warn.mock.calls[0]?.[0]).not.toMatch(/csec|rt-old|a@b\.com/);
       readFailures.clear();
       await expect(next()).resolves.toMatchObject({ ok: true, accessToken: 'at-next' });
     },
@@ -2525,6 +2528,48 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
     expect(setup.mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
     setup.readFailures.clear();
     await expect(setup.next()).resolves.toMatchObject({ ok: true, accessToken: 'at-next' });
+  });
+
+  it.each([
+    ['更换客户端但重连尚未完成', (setup: ReturnType<typeof clientChangeSetup>) => {
+      setup.mgr.setClientConfig(GHOST, KEY, 'cid-new', 'csec-new');
+    }],
+    ['客户端配置读取失败', (setup: ReturnType<typeof clientChangeSetup>) => {
+      setup.readFailures.add(`${KEY}-client-id`);
+    }],
+  ] as const)('复读等待期间%s → 不标过期;恢复稳定后仍被拒才标过期', async (_name, change) => {
+    const setup = clientChangeSetup({ onSleep: () => { if (setup.sent.length === 1) change(setup); } });
+    await expect(setup.mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toEqual({
+      ok: false,
+      error: 'REFRESH_FAILED',
+    });
+    expect(setup.sent).toEqual(['cid:csec:rt-old']);
+    expect(setup.vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-old');
+    expect(setup.mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(setup.onAccountStatusChanged).not.toHaveBeenCalled();
+    setup.readFailures.clear();
+    await expect(setup.next()).resolves.toMatchObject({ ok: false, error: 'AUTH_EXPIRED' });
+    expect(setup.sent).toHaveLength(2);
+    expect(setup.mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('expired');
+    expect(setup.vault.read(GHOST, `${KEY}-rt-acc-1`)).toBeNull();
+  });
+
+  it('vault 没有 readStrict 且读取依赖实例状态 → 仍可续期', async () => {
+    class InstanceVault implements GhostOauthVault {
+      private readonly inner = seededVault('rt-old');
+      read(ghostId: string, key: string) { return this.inner.read(ghostId, key); }
+      store(ghostId: string, key: string, value: string) { return this.inner.store(ghostId, key, value); }
+      remove(ghostId: string, key: string) { this.inner.remove(ghostId, key); }
+    }
+    const mgr = new GhostOauthAccountManager({
+      vault: new InstanceVault(),
+      fetchImpl: (async () => jsonResponse({ access_token: 'at-next', expires_in: 3600 })) as typeof fetch,
+      openExternal: vi.fn(),
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toMatchObject({
+      ok: true,
+      accessToken: 'at-next',
+    });
   });
 
   it('客户端配置与 RT 同时缺失 → NO_CLIENT_CONFIG,不改账号', async () => {
