@@ -183,6 +183,7 @@ import {
   type AwayGuardAppearance,
 } from '../../../shared/awayGuard';
 import { resolveAwayGuardCover } from '../../awayGuardImage';
+import { setSharpForTest } from '../../utils/lazySharp';
 import {
   coverRemoteDesktopExit,
   isAwayCoverUp,
@@ -1635,6 +1636,12 @@ it('renders a custom cover image as the only full-screen content with zero-scrip
 });
 
 it('lets the user pick a custom cover image, shows it on every display for preview and idle covers, and keeps the lock-failure hint', async () => {
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' },
+    getSystemVersion: { value: () => '15.0' },
+    execPath: { value: '/Applications/Cindy.app/Contents/MacOS/Cindy' },
+  }));
+  setSharpForTest(sharp);
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-away-cover-'));
   const source = path.join(userDataDir, 'source.png');
   await sharp({ create: { width: 64, height: 36, channels: 3, background: { r: 210, g: 70, b: 40 } } })
@@ -1739,12 +1746,19 @@ it('lets the user pick a custom cover image, shows it on every display for previ
     screen.removeAllListeners();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    setSharpForTest(null);
     fs.rmSync(userDataDir, { recursive: true, force: true });
     state.userDataDir = '';
   }
 });
 
 it('falls back to the default screen when the chosen custom image is missing or damaged and removes it on clear', async () => {
+  vi.stubGlobal('process', Object.create(process, {
+    platform: { value: 'darwin' },
+    getSystemVersion: { value: () => '15.0' },
+    execPath: { value: '/Applications/Cindy.app/Contents/MacOS/Cindy' },
+  }));
+  setSharpForTest(sharp);
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-away-cover-'));
   const source = path.join(userDataDir, 'source.png');
   await sharp({ create: { width: 32, height: 32, channels: 3, background: { r: 10, g: 200, b: 90 } } })
@@ -1855,6 +1869,7 @@ it('falls back to the default screen when the chosen custom image is missing or 
     screen.removeAllListeners();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    setSharpForTest(null);
     fs.rmSync(userDataDir, { recursive: true, force: true });
     state.userDataDir = '';
   }
