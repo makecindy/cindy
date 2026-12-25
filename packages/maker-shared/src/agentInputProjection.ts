@@ -250,13 +250,20 @@ export interface BoundedAgentReferenceText {
   truncated: boolean;
 }
 
+function replaceLoneSurrogates(text: string): string {
+  return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\ufffd');
+}
+
 export function boundAgentReferenceText(
   value: string,
   cap = AGENT_MESSAGE_REFERENCE_MAX_CHARS,
 ): BoundedAgentReferenceText {
   const text = value.trim();
-  if (text.length <= cap) return { text, truncated: false };
-  return { text: text.slice(0, cap), truncated: true };
+  if (text.length <= cap) return { text: replaceLoneSurrogates(text), truncated: false };
+  let end = cap;
+  const last = text.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return { text: replaceLoneSurrogates(text.slice(0, end)), truncated: true };
 }
 
 export function agentInputMessageReferenceKey(sessionId: string, messageClientId: string): string {
