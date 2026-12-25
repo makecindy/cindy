@@ -570,6 +570,7 @@ describe('helpers', () => {
   it('truncates display text with ellipsis', () => {
     expect(truncateToolText('short', 10)).toBe('short');
     expect(truncateToolText('a'.repeat(12), 10)).toBe(`${'a'.repeat(7)}...`);
+    expect(truncateToolText('aaaa😀xyz', 8)).toBe('aaaa...');
   });
 });
 

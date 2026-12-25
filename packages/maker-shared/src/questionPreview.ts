@@ -122,13 +122,19 @@ export function isOwnQuestion(source: {
 
 export const NAV_RAIL_PROMPT_MAX_CHARS = 160;
 
+function truncatePreview(text: string): string {
+  if (text.length <= NAV_RAIL_PROMPT_MAX_CHARS) return text;
+  const preview = text.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+  const lastCodeUnit = preview.charCodeAt(preview.length - 1);
+  return lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff ? preview.slice(0, -1) : preview;
+}
+
 export function answeredQuestionPreview(classification: AskUserCardClassification, imageCount: number) {
   if (classification.withdrawalReason || (!classification.answeredCount && !imageCount)) return null;
-  const preview = classification.items
+  const preview = truncatePreview(classification.items
     .filter((item) => item.status === 'answered')
     .map((item) => item.answerItems.map((answer) => answer.trim()).join(', '))
-    .join(' · ')
-    .slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+    .join(' · '));
   const isOwn = !classification.answeredBy || classification.answeredBy.kind === 'owner';
   return {
     preview,
@@ -138,14 +144,16 @@ export function answeredQuestionPreview(classification: AskUserCardClassificatio
   };
 }
 
-const previewWord = new RegExp(`\\S{1,${NAV_RAIL_PROMPT_MAX_CHARS}}`, 'g');
+const previewWord = new RegExp(`\\S{1,${NAV_RAIL_PROMPT_MAX_CHARS}}`, 'gu');
 
-function appendPreviewWords(preview: string, line: string): string {
+function appendPreviewWords(preview: string, line: string): { text: string; full: boolean } {
   for (const [word] of line.matchAll(previewWord)) {
     preview += (preview ? ' ' : '') + word;
-    if (preview.length >= NAV_RAIL_PROMPT_MAX_CHARS) return preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+    if (preview.length >= NAV_RAIL_PROMPT_MAX_CHARS) {
+      return { text: truncatePreview(preview), full: true };
+    }
   }
-  return preview;
+  return { text: preview, full: false };
 }
 
 export function promptPreviewLine(visibleText: string, isOwn = false): string {
@@ -162,9 +170,10 @@ export function promptPreviewLine(visibleText: string, isOwn = false): string {
       continue;
     }
     if (!isOwn) return line;
-    preview = appendPreviewWords(preview, line);
-    if (preview.length === NAV_RAIL_PROMPT_MAX_CHARS) return preview;
+    const result = appendPreviewWords(preview, line);
+    preview = result.text;
+    if (result.full) return preview;
   }
   if (preview || !firstQuote) return preview;
-  return isOwn ? appendPreviewWords('', firstQuote) : firstQuote;
+  return isOwn ? appendPreviewWords('', firstQuote).text : firstQuote;
 }

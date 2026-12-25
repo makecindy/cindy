@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { formatQuotesForSend } from '../chatQuotes';
-import { NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine } from '../questionPreview';
+import { classifyAskUserCard } from '../interaction';
+import {
+  answeredQuestionPreview,
+  NAV_RAIL_PROMPT_MAX_CHARS,
+  parseOrcaCommunicationContent,
+  promptPreviewLine,
+} from '../questionPreview';
 
 describe('promptPreviewLine', () => {
   it('takes the same preview from long single-line and multiline questions', () => {
@@ -16,6 +22,11 @@ describe('promptPreviewLine', () => {
     expect(promptPreviewLine(prefix + '\n> quote\n  next', true)).toBe(prefix + ' ');
   });
 
+  it('does not split a surrogate pair or continue onto another line after truncation', () => {
+    const prefix = 'x'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 1);
+    expect(promptPreviewLine(`${prefix}😀\nnext`, true)).toBe(prefix);
+  });
+
   it('skips quoted lines and preserves internal whitespace for other senders', () => {
     const text = '\n  > quote\r\n  第一问\t  你好 \r\n > another\n第二问';
     expect(promptPreviewLine(text)).toBe('第一问\t  你好');
@@ -27,6 +38,18 @@ describe('promptPreviewLine', () => {
     expect(promptPreviewLine(text)).toBe('a   b');
     expect(promptPreviewLine(text, true)).toBe('a b');
     expect(promptPreviewLine('>\n> later', true)).toBe('');
+  });
+});
+
+describe('answeredQuestionPreview', () => {
+  it('does not split a surrogate pair at the UTF-16 limit', () => {
+    const classification = classifyAskUserCard({
+      status: 'answered',
+      questions: [{ id: 'answer', question: 'Answer?' }],
+      answers: { answer: 'x'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 1) + '😀' },
+    });
+    expect(answeredQuestionPreview(classification, 0)?.preview)
+      .toBe('x'.repeat(NAV_RAIL_PROMPT_MAX_CHARS - 1));
   });
 });
 
