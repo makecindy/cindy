@@ -72,6 +72,23 @@ interface Options { hooks?: boolean; readGate?: Promise<void>; throwBeforeHold?:
 
 async function build(t: TestContext, options: Options = {}) {
   const { root, close: closeDatabase } = await ownerDatabase();
+  const extraCleanups: Array<() => unknown | Promise<unknown>> = [];
+  const onCleanup = (fn: () => unknown | Promise<unknown>) => { extraCleanups.push(fn); };
+  let supply: ReturnType<typeof createHostGroupRecoverySupply> | undefined;
+  let realStore: ReturnType<typeof createUsageLimitRecoveryStore> | undefined;
+  let queue: ReturnType<typeof createInputQueue> | undefined;
+  t.after(async () => {
+    try {
+      for (const fn of [...extraCleanups].reverse()) {
+        try { await fn(); } catch {}
+      }
+    } finally {
+      try { supply?.dispose(); } catch {}
+      try { await realStore?.flush(); } catch {}
+      try { await queue?.dispose(); } catch {}
+      await closeDatabase();
+    }
+  });
   const clock = { now: Date.now() };
   const timers: Array<{ fn: () => void; cleared: boolean }> = [];
   const persisted: Array<{ sessionId: string; row: unknown }> = [];
@@ -79,12 +96,12 @@ async function build(t: TestContext, options: Options = {}) {
   const calls = { beforeHold: 0, afterReopen: 0, reopenReads: 0 };
   const quiet = { info() {}, warn() {} };
   const guard = new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: { debug() {}, warn() {} } } as never);
-  const realStore = createUsageLimitRecoveryStore({ filePath: () => path.join(root, 'waits.json'), scopeKey: activeOwnerScopeKey, log: quiet });
-  let queue!: ReturnType<typeof createInputQueue>;
-  const coordinator = () => queue.orcaCoordinator() as AgentInputCoordinator;
-  const supply = createHostGroupRecoverySupply({
+  const createdStore = createUsageLimitRecoveryStore({ filePath: () => path.join(root, 'waits.json'), scopeKey: activeOwnerScopeKey, log: quiet });
+  realStore = createdStore;
+  const coordinator = () => queue!.orcaCoordinator() as AgentInputCoordinator;
+  const createdSupply = createHostGroupRecoverySupply({
     coordinator,
-    inputQueue: { profileHoldGeneration: () => queue.profileHoldGeneration() },
+    inputQueue: { profileHoldGeneration: () => queue!.profileHoldGeneration() },
     usage: {
       now: () => clock.now, random: () => 0,
       setTimer: fn => { const timer = { fn, cleared: false }; timers.push(timer); return timer; },
@@ -96,7 +113,7 @@ async function build(t: TestContext, options: Options = {}) {
         return ROW;
       },
       isScheduleOriginCurrent: async () => true,
-      store: realStore, settleTerminalChildTaskFailure() {}, network: null, log: quiet,
+      store: createdStore, settleTerminalChildTaskFailure() {}, network: null, log: quiet,
     },
     scheduler: { clearNetworkWait() {}, teardown() {}, failureDetail: message => message, log: quiet },
     held: {
@@ -107,7 +124,8 @@ async function build(t: TestContext, options: Options = {}) {
     },
     evidence: { getSession: () => undefined, isLocalAccountPoolTurn: () => false, hasLocalAccountGroupBinding: () => false, isTerminalError: () => true },
   });
-  queue = createInputQueue({
+  supply = createdSupply;
+  const createdQueue = createInputQueue({
     getMaker: () => null,
     hub: { publish() {} },
     deferredTurnSettlements: () => { order.push('settlements'); return []; },
@@ -115,25 +133,17 @@ async function build(t: TestContext, options: Options = {}) {
       beforeProfileHold: () => {
         calls.beforeHold++;
         if (options.throwBeforeHold) throw new Error('suspend failed');
-        supply.suspend();
+        createdSupply.suspend();
       },
       afterProfileReopen: async () => {
         calls.afterReopen++;
         if (options.throwAfterReopen) throw new Error('restore failed');
-        await supply.usageWait.restoreAll();
+        await createdSupply.usageWait.restoreAll();
         order.push('restored');
       },
     }),
   });
-  const extraCleanups: Array<() => unknown | Promise<unknown>> = [];
-  const onCleanup = (fn: () => unknown | Promise<unknown>) => { extraCleanups.push(fn); };
-  t.after(async () => {
-    for (const fn of [...extraCleanups].reverse()) await fn();
-    supply.dispose();
-    await realStore.flush();
-    await queue.dispose();
-    await closeDatabase();
-  });
+  queue = createdQueue;
   const continued: Array<{ coordinator: AgentInputCoordinator; sessionId: string }> = [];
   const watch = () => {
     const current = coordinator();
@@ -148,10 +158,10 @@ async function build(t: TestContext, options: Options = {}) {
     clock.now += 20_000;
     for (const timer of [...timers]) if (!timer.cleared) timer.fn();
     await flush();
-    await realStore.flush();
+    await createdStore.flush();
     await flush();
   };
-  return { root, queue, supply, coordinator, timers, persisted, calls, order, store: realStore, clock, guard, continued, watch, fire, onCleanup };
+  return { root, queue: createdQueue, supply: createdSupply, coordinator, timers, persisted, calls, order, store: createdStore, clock, guard, continued, watch, fire, onCleanup };
 }
 type H = Awaited<ReturnType<typeof build>>;
 

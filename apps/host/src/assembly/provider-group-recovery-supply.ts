@@ -44,7 +44,13 @@ export function createHostGroupRecoverySupply<Row, T extends Terminal, S extends
   });
   const evidence = createHostTurnEvidence<S>(sources.evidence);
 
-  const suspend = () => { held.settleAll(); usageWait.suspend(); };
+  const suspend = () => {
+    try {
+      held.settleAll();
+    } finally {
+      usageWait.suspend();
+    }
+  };
   return {
     usageWait,
     scheduler,
@@ -66,6 +72,16 @@ export function createHostGroupRecoverySupply<Row, T extends Terminal, S extends
       providerGroupService: sources.providerGroupService,
     } satisfies HostAutoResumeRecoveryPorts,
     suspend,
-    dispose() { held.settleAll(); usageWait.dispose(); scheduler.dispose(); },
+    dispose() {
+      try {
+        held.settleAll();
+      } finally {
+        try {
+          usageWait.dispose();
+        } finally {
+          scheduler.dispose();
+        }
+      }
+    },
   };
 }

@@ -26,14 +26,14 @@ const item = (): AgentInputQueuedMessage => ({
   createOpts: { agentKind: 'codex', workingDir: '/p', model: 'fixture' },
 }) as AgentInputQueuedMessage;
 
-async function build(t: TestContext, options: { resetAt?: number | null; scheduler?: boolean; gateFirstRead?: boolean } = {}) {
+async function build(t: TestContext, options: { resetAt?: number | null; scheduler?: boolean; gateFirstRead?: boolean; throwPersist?: boolean } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'group-supply-'));
   let supply: ReturnType<typeof createHostGroupRecoverySupply> | undefined;
   let group: ReturnType<typeof createHostGroupTurnRecoveryAssembly> | undefined;
   let realStore: ReturnType<typeof createUsageLimitRecoveryStore> | undefined;
   t.after(async () => {
-    supply?.dispose();
-    group?.dispose();
+    try { supply?.dispose(); } catch {}
+    try { group?.dispose(); } catch {}
     await realStore?.flush();
     rmSync(dir, { recursive: true, force: true });
   });
@@ -70,7 +70,9 @@ async function build(t: TestContext, options: { resetAt?: number | null; schedul
     },
     scheduler: { clearNetworkWait() {}, teardown() {}, failureDetail: message => message, log: quiet },
     held: {
-      capture: () => null, persist() {}, surface() {}, settleFailure() {}, deliverTerminal() {},
+      capture: options.throwPersist ? (sessionId, data) => ({ sessionId, data }) : () => null,
+      persist() { if (options.throwPersist) throw new Error('persist boom'); },
+      surface() {}, settleFailure() {}, deliverTerminal() {},
       bookkeeping: { stashSuppressedError() {}, stashOrcaSuppressedTerminal() {}, stashBotGroupSuppressedTerminal() {} },
       noteUserAction() {}, log: quiet,
     },
@@ -184,4 +186,18 @@ test('a save still running from before a hold never lands on the same token of t
   await flush();
   assert.equal(h.saves.length, 1);
   assert.deepEqual(h.store.readAll().map(record => record.id), [fresh.id]);
+});
+
+test('suspend and dispose still stop usage timers and scheduler entries even when held settlement throws', async (t) => {
+  const h = await build(t, { throwPersist: true });
+  await failTurn(h);
+  await until(() => h.timers.length > 0 && h.store.readAll().length > 0, 'armed and saved');
+  h.supply.held.errors.stash(SESSION, 1, { message: MESSAGE });
+  assert.throws(() => h.supply.suspend(), /persist boom/);
+  assert.equal(h.timers[0]!.cleared, true);
+
+  h.supply.held.errors.stash(SESSION, 2, { message: MESSAGE });
+  h.supply.scheduler.openUsageLimit(SESSION, 'run-throw', 2, MESSAGE);
+  assert.throws(() => h.supply.dispose(), /persist boom/);
+  assert.equal(h.supply.scheduler.get(SESSION), undefined);
 });

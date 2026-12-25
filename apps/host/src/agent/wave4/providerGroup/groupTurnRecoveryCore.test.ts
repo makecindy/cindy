@@ -585,3 +585,94 @@ test('an old executor that fails after a hold neither returns budget nor falls b
   assert.deepEqual(h.calls.waits, []);
   assert.deepEqual(h.calls.releases, []);
 });
+
+test('cancelContinue stays fenced after dispose, after a newer run completes, or while a newer run has not rearmed that token', async () => {
+  const afterDispose = await harness();
+  await failTurn(afterDispose);
+  const lease1 = afterDispose.recovery.lease.leaseRecovery(SESSION, token(afterDispose))!;
+  const rearmed1 = afterDispose.recovery.lease.rearmContinue(SESSION, lease1, null)!;
+  afterDispose.recovery.dispose();
+  afterDispose.recovery.lease.cancelContinue(SESSION, rearmed1);
+  assert.deepEqual(afterDispose.calls.cancels, []);
+
+  const afterNewRun = await harness();
+  await failTurn(afterNewRun);
+  const leaseOld = afterNewRun.recovery.lease.leaseRecovery(SESSION, token(afterNewRun))!;
+  const oldRearmed = afterNewRun.recovery.lease.rearmContinue(SESSION, leaseOld, null)!;
+  afterNewRun.bumpGeneration();
+  afterNewRun.rebuild();
+  await failTurn(afterNewRun);
+  const activeGen2 = afterNewRun.calls.executor[1]!;
+  afterNewRun.recovery.lease.cancelContinue(SESSION, oldRearmed);
+  assert.deepEqual(afterNewRun.calls.cancels, []);
+  activeGen2.done.resolve();
+  await flush();
+  afterNewRun.setRetry(false);
+  await failTurn(afterNewRun);
+  const gen2WaitToken = afterNewRun.calls.usage.at(-1)!.token;
+  afterNewRun.recovery.lease.cancelContinue(SESSION, gen2WaitToken);
+  assert.deepEqual(afterNewRun.calls.cancels, []);
+  assert.ok(afterNewRun.coordinator.leaseUsageLimitRecovery(SESSION, gen2WaitToken));
+});
+
+test('a superseded or disposed run never fires its old timer, releases the new hold, discards held state, or frees budget', async () => {
+  const superseded = await harness({ realHeld: true });
+  await failTurn(superseded);
+  const oldTimer = superseded.calls.timers[0]!;
+  const oldExec = superseded.calls.executor[0]!;
+  superseded.recovery.onUsageLimitedTurnError(SESSION, signals, queued(), token(superseded));
+  assert.equal(oldTimer.cleared, true);
+  oldTimer.fn();
+  oldExec.hooks.beforeFallback?.();
+  oldExec.hooks.resumed?.();
+  oldExec.done.reject(new Error('superseded failure'));
+  await flush();
+  assert.deepEqual(superseded.calls.releases, []);
+  assert.deepEqual(superseded.calls.discards, []);
+  assert.equal(superseded.calls.budgetReleases, 0);
+  assert.equal(superseded.coordinator.getProviderGroupSwitchHoldId(SESSION), 1);
+
+  const disposed = await harness({ realHeld: true, registry: true });
+  const failures: string[] = [];
+  disposed.registry!.onAutoResumeFailed(SESSION, 'run', () => { failures.push('failed'); });
+  disposed.recovery.onUsageLimitedTurnError(SESSION, signals, schedulerItem(), 7);
+  const exec = first(disposed);
+  disposed.recovery.dispose();
+  exec.hooks.beforeFallback?.();
+  exec.hooks.resumed?.();
+  exec.done.reject(new Error('after dispose'));
+  await flush();
+  assert.deepEqual(disposed.calls.releases, []);
+  assert.deepEqual(disposed.calls.discards, []);
+  assert.equal(disposed.calls.budgetReleases, 0);
+  assert.deepEqual(failures, []);
+});
+
+test('early exits settle providerGroupOnly scheduler pending runs and release hold budgets, and hold-free runs honor continuing and resumed', async () => {
+  const groupOnly = await harness({ registry: true, canRetry: false });
+  const failures: string[] = [];
+  groupOnly.registry!.onAutoResumeFailed(SESSION, 'run', () => { failures.push('failed'); });
+  groupOnly.recovery.onUsageLimitedTurnError(SESSION, signals, schedulerItem(), 7, true);
+  await flush();
+  assert.equal(groupOnly.calls.budgetReleases, 1);
+  assert.deepEqual(failures, ['failed']);
+  assert.equal(groupOnly.registry!.get(SESSION), undefined);
+
+  const exhausted = await harness({ realHeld: true, exhausted: true });
+  await failTurn(exhausted);
+  await flush();
+  assert.deepEqual(exhausted.calls.releases, [1]);
+  assert.equal(exhausted.calls.budgetReleases, 1);
+  assert.equal(exhausted.calls.waits.length, 1);
+
+  const holdFree = await harness({ registry: true, claim: true });
+  holdFree.recovery.onUsageLimitedTurnError(SESSION, signals, schedulerItem(), 7);
+  const exec = first(holdFree);
+  assert.equal(typeof exec.hooks.continuing, 'function');
+  assert.equal(typeof exec.hooks.resumed, 'function');
+  exec.hooks.continuing?.();
+  exec.done.reject(new Error('post-continue failure'));
+  await flush();
+  assert.equal(holdFree.calls.budgetReleases, 0);
+  assert.deepEqual(holdFree.calls.waits, []);
+});
