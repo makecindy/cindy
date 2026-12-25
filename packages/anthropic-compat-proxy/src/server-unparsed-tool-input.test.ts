@@ -157,6 +157,35 @@ describe('SSE unparsed tool input sanitization', () => {
     expect(responseText).toBe(original);
   });
 
+  it('ignores comment heartbeats within a complete tool call across chunk boundaries', async () => {
+    const events = completeToolEvents({ command: 'echo ok' });
+    const comment = ': keepalive\r\n: second heartbeat\r\n\r\n';
+    const original = sse(events.slice(0, 2)) + comment + sse(events.slice(2));
+    const { responseText } = await startStreamingScenario(
+      Array.from(Buffer.from(original), (byte) => Buffer.from([byte])),
+    );
+    expect(responseText).toContain(comment);
+    expect(responseText.replace(comment, '')).toBe(sse(events));
+    expect(responseText).not.toContain('event: error');
+  });
+
+  it('still rejects an incomplete tool call after a comment heartbeat', async () => {
+    const events = unparsedToolEvents();
+    const original = sse(events.slice(0, 2)) + ': keepalive\n\n' + sse(events.slice(2));
+    const { responseText } = await startStreamingScenario([Buffer.from(original)]);
+    expect(responseText).toContain('event: error');
+    expect(responseText).not.toContain('toolu_bad');
+    expect(responseText).not.toContain('input_json_delta');
+  });
+
+  it('still rejects malformed data mixed with a comment during a tool call', async () => {
+    const events = completeToolEvents({ command: 'echo ok' });
+    const original = sse(events.slice(0, 2)) + ': keepalive\ndata: invalid\n\n' + sse(events.slice(2));
+    const { responseText } = await startStreamingScenario([Buffer.from(original)]);
+    expect(responseText).toContain('event: error');
+    expect(responseText).not.toContain('toolu_ok');
+  });
+
   it('passes syntactically valid tool input with schema errors through for normal validation', async () => {
     const original = sse(completeToolEvents({ command: 123 }));
     const { responseText } = await startStreamingScenario([Buffer.from(original)]);

@@ -55,6 +55,12 @@ function parseEventData(raw: Buffer): Record<string, unknown> | null {
   }
 }
 
+function isCommentOnlyEvent(raw: Buffer): boolean {
+  const lines = raw.toString('utf8').split(/\r\n|\r|\n/);
+  return lines.some((line) => line.startsWith(':'))
+    && lines.every((line) => line === '' || line.startsWith(':'));
+}
+
 function isToolUseStart(event: Record<string, unknown> | null): event is Record<string, unknown> & { index: number } {
   if (!event || event.type !== 'content_block_start' || typeof event.index !== 'number') return false;
   return isRecord(event.content_block) && event.content_block.type === 'tool_use';
@@ -132,6 +138,11 @@ class UnparsedToolInputStreamSanitizer extends Transform {
         });
         return;
       }
+      this.push(raw);
+      return;
+    }
+
+    if (isCommentOnlyEvent(raw)) {
       this.push(raw);
       return;
     }
