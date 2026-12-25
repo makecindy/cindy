@@ -116,10 +116,6 @@ export class CardActionPendingTracker {
     return false;
   }
 
-  /**
-   * While the host restores the task workspace for a click, the plugin has not seen it yet:
-   * card updates must not unlock the button, and the longer accepted deadline applies.
-   */
   holdForRestore(ghostId: string, clickId: string): boolean {
     for (const [callId, entry] of this.byCall) {
       if (entry.record.clickId !== clickId) continue;
