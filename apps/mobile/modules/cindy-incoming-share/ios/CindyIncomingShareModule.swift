@@ -283,7 +283,7 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
           let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
       NSLog("[CindyShare] open file failed (missing_app_group)")
       Self.openFileQueue.async {
-        IncomingShareOpenFileIntake.report(.failed("missing_app_group"), source: url, to: .shared) {
+        IncomingShareOpenFileIntake.report(.failed("missing_app_group"), to: .shared) {
           CindyIncomingShareUpdateBridge.shared.notifyUpdated()
         }
       }
@@ -328,7 +328,7 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
         NSLog("[CindyShare] open file failed (%@)", reason)
       }
       IncomingShareOpenFileIntake.report(
-        outcome, source: url, backgroundTimeExpired: lifetime.didBackgroundTimeEnd(), to: .shared
+        outcome, backgroundTimeExpired: lifetime.didBackgroundTimeEnd(), to: .shared
       ) {
         CindyIncomingShareUpdateBridge.shared.notifyUpdated()
       }
