@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   Maker,
+  Session,
   type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
@@ -666,4 +667,58 @@ it('rechecks native continuation retention immediately before closing after pref
     closeIfIdle: async () => { closed = true; return true; }, bootstrap: async () => 'replacement',
   })).resolves.toBe('replacement');
   expect(closed).toBe(true);
+});
+
+
+describe('stale idle turn reconciliation', () => {
+  it('admits a pending capability refresh after an idle turn boundary is reconciled without a terminal event', async () => {
+    let running = false;
+    let closed = false;
+    let wake: (() => void) | undefined;
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const session = new Session({
+      id: 'stale-idle-bot',
+      workDir: process.cwd(),
+      agentKind: 'claude-code',
+      capabilities: {} as never,
+      handle: {
+        agentKind: 'claude-code',
+        async send() { running = true; },
+        isTurnRunning: () => running,
+        setInteractionResolver() {},
+        close: async () => { closed = true; wake?.(); },
+        abort: async () => {},
+        async *events() { while (!closed) await new Promise<void>(resolve => { wake = resolve; }); },
+      } as unknown as AgentSessionHandle,
+      logger,
+      turnStallMs: 0,
+    });
+    try {
+      await session.send('interrupted before terminal');
+      running = false;
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.getTurnControlSnapshot().active).toBe(true);
+      const refresh = vi.fn(async () => 'refreshed' as const);
+      const coordinator = createBotCompactRuntimeRefreshCoordinator({
+        hasPendingInteraction: () => false,
+        refresh,
+      });
+      coordinator.noteBoundary(session);
+      const deps = {
+        coordinator,
+        readSession: async () => ({ role: 'canonical', source: 'bot', status: 'active', workingDir: '/virtual/bot' }),
+        preflight: async () => true,
+      };
+      await expect(prepareBotCapabilityEpochBeforeSend(session, deps)).resolves.toBe('deferred');
+      expect(refresh).not.toHaveBeenCalled();
+
+      session.reconcileStaleIdleTurnBoundary();
+
+      await expect(prepareBotCapabilityEpochBeforeSend(session, deps)).resolves.toBe('refreshed');
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(session.getTurnControlSnapshot().active).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
 });
