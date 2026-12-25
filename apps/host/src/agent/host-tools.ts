@@ -311,8 +311,9 @@ export function createHostToolService(options: Options) {
             ),
           }
         : {}),
-      ...(options.sessionControl ? { sessionControl: options.sessionControl,
+      ...(options.sessionControl ? { sessionControl: { ...options.sessionControl, crossDeviceAvailable: false },
         sessionQueue: {
+          crossDeviceAvailable: false,
           listSessionQueue: (id: string) => options.sessionControl!.listSessionQueue(id),
           listSessionQueuedCounts: async (ids: string[]) => {
             const counts: Record<string, number> = {};

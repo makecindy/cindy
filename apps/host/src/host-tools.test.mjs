@@ -7,7 +7,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { sessions, botSessionLinks, botProfiles, projectAliases, recentWorkdirs } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, botSessionLinks, botProfiles, projectAliases, recentWorkdirs, orcaWorkers, orcaTeams, botDelegations, messages } from '../../desktop/src/main/localDb/schema.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { getActiveDataOwnerPushStamp, commitVolatileAppSession, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
 import { writeProjectsRootDirectory } from '../../desktop/src/main/projects-root-settings.ts';
@@ -18,6 +18,7 @@ import { createHostConfirmations } from './host-confirmations.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 import { createHostToolService } from './agent/host-tools.ts';
 import { createHostDiagnosticsCallbacks } from './agent/host-diagnostics.ts';
+import { createHostSessionControl } from './agent/session-control.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -956,6 +957,117 @@ test('Node Host missing cross-device dependencies return initiator diagnostics, 
     'get_project_info', 'get_project_icon', 'update_project_info', 'get_plugin_runtime_status', 'read_host_logs', 'host_devices']);
   await describeTools(schedulerProvider, ['schedule_list', 'schedule_get', 'schedule_list_runs', 'schedule_create',
     'schedule_update', 'schedule_pause', 'schedule_resume', 'schedule_run_now', 'schedule_delete']);
+});
+
+test('Node Host session control and queue tools report the unwired initiator for other computers', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-session-control-'));
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles, orcaWorkers, orcaTeams, botDelegations, messages]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(col => `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
+  }
+  const now = Date.now();
+  sqlite.prepare(
+    'INSERT INTO sessions (id, title, agent_kind, model, working_dir, created_at, updated_at, status, source, created_by_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run('s0', 's0', 'codex', 'm', profile, now, now, 'active', 'desktop', null);
+  configureHostOwner({ userDataDir: profile, ownerId: 'session-control-owner' });
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'session-control-owner');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const route = { agentKind: 'codex', model: 'm', providerId: null, agentDeviceId: null, effort: null, fastMode: false };
+  const control = createHostSessionControl({
+    input: {
+      profileHoldReason: () => null,
+      profileHoldGeneration: () => 0,
+      assertOrcaDispatchAllowed: () => {},
+      orcaCoordinator: () => ({ getVisibleQueueBlock: () => undefined }),
+      sessionControlCommand: async (_id, operation) => operation({}),
+      compactControl: async () => ({ noop: false }),
+    },
+    runtime: {
+      readSessionRuntimeProfiles: async id => id === 's0'
+        ? { baseline: route, effective: route, control: { generation: 0, lastRouteChange: null }, pendingMutation: null }
+        : null,
+      pendingSwitches: new Map(),
+      readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+      commitSessionPermissionModeForControl: async () => {},
+      setSessionRuntimeForControl: async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'unused' }),
+    },
+    getMaker: () => ({
+      getSessionMeta: async id => id === 's0' ? { id: 's0', agentKind: 'codex', model: 'm', effort: null, permissionMode: 'ask', workingDir: profile, remoteHostId: null, status: 'active', source: 'desktop' } : null,
+      getSession: () => null,
+    }),
+    getLiveActivity: () => null,
+    isSelfDeviceId: id => id === 'host-dev-1',
+    getKnownDeviceName: () => null,
+    readProviderGroupBinding: () => null,
+    readSessionContextWindow: async () => null,
+    commitSessionContextWindowBudget: async () => {},
+    detachSessionModelGroup: async () => false,
+    assertLocalOrcaExecution: async () => {},
+  });
+  const service = createHostToolService({
+    profileDir: profile,
+    ownerId: 'session-control-owner',
+    owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true,
+    deviceId: () => 'host-dev-1',
+    getGhost: () => null,
+    getSession: () => undefined,
+    confirmations,
+    sessionControl: control,
+    taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
+    t: key => key,
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const agent = helper.toHostTools({ agentKind: 'codex', workingDir: profile, sessionId: 's0' });
+  t.after(async () => {
+    await agent.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const body = result => JSON.parse(result.content[0].text);
+  const remoteCalls = [
+    ['control_session', { session_id: 'peer::task', action: 'pause' }],
+    ['update_session_queued_message', { session_id: 'peer::task', queued_message_id: 'q1', message: 'hi' }],
+    ['cancel_session_queued_message', { session_id: 'peer::task', queued_message_id: 'q1' }],
+    ['steer_session_queued_message', { session_id: 'peer::task', queued_message_id: 'q1' }],
+    ['move_session_queued_message', { session_id: 'peer::task', queued_message_id: 'q1', position: 0 }],
+    ['hold_session_queued_message', { session_id: 'peer::task', queued_message_id: 'q1' }],
+    ['release_session_queue_hold', { session_id: 'peer::task' }],
+    ['steer_session', { session_id: 'peer::task', message: 'hi' }],
+    ['stop_session_turn', { session_id: 'peer::task' }],
+    ['get_session_runtime', { session_id: 'peer::task' }],
+    ['set_session_runtime', { session_id: 'peer::task', model: 'next', expected_generation: 0 }],
+    ['get_session_context_window', { session_id: 'peer::task' }],
+    ['set_session_context_window', { session_id: 'peer::task', window: 'default' }],
+    ['list_session_queue', { session_id: 'peer::task' }],
+  ];
+  for (const [tool, args] of remoteCalls) {
+    const result = body(await agent.call(tool, args));
+    assert.equal(result.ok, false, tool);
+    assert.equal(result.errorCode, 'REMOTE_UNSUPPORTED', tool);
+    assert.match(result.data.hint, /当前宿主尚不支持作为发起端.*重连或升级目标电脑均无效/, tool);
+  }
+  const local = body(await agent.call('get_session_runtime', { session_id: 's0' }));
+  assert.equal(local.ok, true, JSON.stringify(local));
+
+  const server = helper.toClaudeSdkConfig({ agentKind: 'claude-code', workingDir: profile, sessionId: 's0' }).instance;
+  const client = new Client({ name: 'host-tools-test', version: '0.0.0' });
+  const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+  try {
+    await Promise.all([client.connect(clientTx), server.connect(serverTx)]);
+    for (const [name] of remoteCalls) {
+      const { tool } = body(await client.callTool({ name: 'list_tools', arguments: { name } }));
+      const text = `${tool.description} ${tool.inputSchema.properties.session_id?.description ?? ''}`;
+      assert.match(text, /当前宿主尚不支持/, name);
+      assert.doesNotMatch(text, /deviceId::sessionId|同账号已授权电脑|支持本机及跨电脑/, name);
+    }
+  } finally {
+    await Promise.all([client.close(), server.close()]);
+  }
 });
 
 test('Node Host host_devices enforces session isolation, restricted surface, and stale owner denial', async () => {
