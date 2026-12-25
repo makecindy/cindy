@@ -12992,6 +12992,47 @@ describe('pooled Claude shared quota throttling and live-window retention', () =
     }
   });
 
+  it('still fetches fresh Claude usage during post-login verification in the wake window', async () => {
+    const now = 1_900_000_000_000;
+    const listeners = new Map<string, Set<() => void>>();
+    const emit = (event: 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen') => {
+      for (const listener of listeners.get(event) ?? []) listener();
+    };
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const stopSleepAware = installSleepAware({
+      platform: 'darwin',
+      subscribe: (event, listener) => {
+        const set = listeners.get(event) ?? new Set<() => void>();
+        set.add(listener);
+        listeners.set(event, set);
+        return () => { set.delete(listener); };
+      },
+      now: () => now,
+      getSystemIdleTime: () => 0,
+      startSampling: () => () => {},
+      log: () => {},
+    });
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('second')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'wake@example.test', plan: 'max' });
+      h.usage.mockResolvedValue(claudeQuota(now, 42));
+      emit('suspend');
+      emit('resume');
+
+      const view = await runSubscriptionAccountCommand({
+        action: 'login',
+        providerId: 'anthropic',
+        accountId: 'second',
+        loginKey: 'wake-login',
+      });
+      expect(h.usage).toHaveBeenCalledTimes(1);
+      expect(view.accounts[0].usage?.claude?.fiveHour?.utilization).toBe(42);
+    } finally {
+      stopSleepAware();
+      clock.mockRestore();
+    }
+  });
+
   it('preserves background Claude policy when a due reset waits on an in-flight read', async () => {
     const now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);

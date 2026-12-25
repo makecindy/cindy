@@ -4859,7 +4859,7 @@ export async function runSubscriptionAccountCommand(
       if (provider === 'anthropic') state.claudeUsageThrottle.delete(keyOf(provider, accountId));
       previousInvalidation = state.invalidated.get(keyOf(provider, accountId));
       state.invalidated.delete(keyOf(provider, accountId));
-      const verified = await snapshot(state, provider, accountId, true);
+      const verified = await snapshot(state, provider, accountId, true, true);
       assertOwner(state);
       if (abort.signal.aborted) throw new Error('login_cancelled');
       if (verified.unavailable)
@@ -4943,6 +4943,7 @@ async function changeLongLivedToken(
     await state.flights.get(key)?.promise.catch(() => {});
     assertOwner(state);
     state.cache.delete(key);
+    if (provider === 'anthropic') state.claudeUsageThrottle.delete(key);
     state.claudeModels.delete(accountId);
   };
   if (command.action === 'token-remove') {
@@ -4951,7 +4952,7 @@ async function changeLongLivedToken(
     assertOwner(state);
     bumpTokenEpoch();
     await reread();
-    await snapshot(state, provider, accountId, true);
+    await snapshot(state, provider, accountId, true, true);
     return;
   }
   if (process.platform === 'win32' && accountId === 'default') throw new Error('token_unsupported');
