@@ -3,7 +3,7 @@ import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
 import type { ReactElement, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, View, type AccessibilityActionEvent, type AccessibilityActionInfo } from 'react-native';
-import { Pin } from 'lucide-react-native';
+import { BellOff, Pin } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -38,7 +38,7 @@ export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind
 
 export function CompanionListRow({
   avatar, title, titleBadge, pinned = false, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
-  unread = false, unreadCount, mentioned = false, unreadLabel, active, disabled = false, last = false, accessibilityLabel,
+  unread = false, unreadCount, mentioned = false, mutedLabel, unreadLabel, active, disabled = false, last = false, accessibilityLabel,
   accessibilityActions, onAccessibilityAction, onPress, onLongPress, testID,
 }: {
   avatar: ReactNode;
@@ -55,6 +55,7 @@ export function CompanionListRow({
   unread?: boolean;
   unreadCount?: number;
   mentioned?: boolean;
+  mutedLabel?: string;
   unreadLabel?: string;
   active?: boolean;
   disabled?: boolean;
@@ -98,6 +99,7 @@ export function CompanionListRow({
             {preview}
           </Text>
           : <View style={styles.previewSlot}>{preview}</View>}
+        {mutedLabel ? <BellOff size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} accessibilityLabel={mutedLabel} testID="companion.row.muted" /> : null}
         {unread ? unreadCount !== undefined
           ? <Text style={[styles.unreadCount, mentioned && styles.unreadCountMentioned]} accessibilityLabel={unreadLabel} testID="companion.row.unread">
             {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
