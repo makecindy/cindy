@@ -411,6 +411,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   } else if (!chat.online) {
     offlineFallbackScopeRef.current = readingVisitScope;
   }
+  if (chat.verified === false || !chat.online) sendStayAtLatestRef.current = null;
   const reading = useMemo(() => {
     const win = new BotGroupUnreadWindow();
     if (stayAtLatestScopeRef.current === readingVisitScope
@@ -1476,7 +1477,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       reading.showLatest();
     } else if (mainGroupTimeline && chat.server) {
       if (offlineFallbackLatched) stayAtLatestScopeRef.current = readingVisitScope;
-      else sendStayAtLatestRef.current = { scope: readingVisitScope, revision: latestGroup?.historyRevision };
+      else if (foreground && focused && AppState.currentState === 'active' && chat.online && chat.verified !== false) {
+        sendStayAtLatestRef.current = { scope: readingVisitScope, revision: latestGroup?.historyRevision };
+      }
     }
     if (beforeVerification) stickToBottom.current = true;
   };
@@ -1554,6 +1557,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     Object.assign(viewport.current, { measuredGroup: group, contentHeight: contentSize.height,
       offsetY: contentOffset.y, viewportHeight: layoutMeasurement.height });
     const atBottom = !separate && distance < STICK_TO_BOTTOM_PX;
+    if (!atBottom && processUserScrolling.current) sendStayAtLatestRef.current = null;
     if (atBottom) jumpingToBottom.current = false;
     if (stickToBottom.current) mentionPositionLocked.current = false;
     if ((tailFrame.current === null || processUserScrolling.current) && !visit.awaitingEntryLayout && !locatingMention.current && !mentionPositionLocked.current) stickToBottom.current = !processViewport.inspecting.current && (jumpingToBottom.current || atBottom);
