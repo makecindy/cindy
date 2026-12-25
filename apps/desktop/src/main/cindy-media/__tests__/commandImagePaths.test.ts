@@ -51,6 +51,12 @@ describe('image paths named by a command step', () => {
     expect(pathsFor('pnpm test', 'all good')).toEqual([]);
   });
 
+  it('recognizes an ACP command by its execute kind or fallback name', () => {
+    expect(readCommandImageScope('Run npm test', { command: 'shoot /tmp/a.png' }, 'execute')?.paths).toEqual(['/tmp/a.png']);
+    expect(readCommandImageScope('execute', { command: 'shoot /tmp/a.png' })?.paths).toEqual(['/tmp/a.png']);
+    expect(readCommandImageScope('Run npm test', { command: 'shoot /tmp/a.png' }, 'read')).toBeUndefined();
+  });
+
   it('stays bounded on huge output', () => {
     const output = Array.from({ length: 20_000 }, (_, index) => `/tmp/frame-${index}.png "`).join('\n');
     const started = performance.now();

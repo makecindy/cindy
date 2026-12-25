@@ -112,8 +112,11 @@ function imagePathsIn(text: string, variables: ReadonlyMap<string, string>, allo
   return [...found];
 }
 
-export function readCommandImageScope(toolName: string, input: unknown): CommandImageScope | undefined {
-  if (!COMMAND_TOOL_NAMES.has(toolName.toLowerCase()) || !input || typeof input !== 'object') return undefined;
+export function readCommandImageScope(toolName: string, input: unknown, acpKind?: string): CommandImageScope | undefined {
+  const lowerToolName = toolName.toLowerCase();
+  const commandTool = COMMAND_TOOL_NAMES.has(lowerToolName) || lowerToolName === 'execute'
+    || acpKind?.toLowerCase() === 'execute';
+  if (!commandTool || !input || typeof input !== 'object') return undefined;
   const { command, cmd, cwd, run_in_background: background } = input as Record<string, unknown>;
   if (background === true) return undefined;
   const raw = command ?? cmd;

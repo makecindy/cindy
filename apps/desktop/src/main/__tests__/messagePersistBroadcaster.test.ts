@@ -5720,6 +5720,35 @@ it.each(['preserved from the turn', 'started in the background'] as const)('repo
   }
 });
 
+it.each(['direct', 'patched from the turn', 'patched in the background'] as const)('reports command images for an ACP command whose title is not a shell tool name (%s)', (origin) => {
+  const id = `acp-titled-${origin}`;
+  const start = (scope: 'turn' | 'background', input: unknown, patch = false) => onToolUseEvent(
+    SESSION,
+    { toolUseId: id, toolName: 'Run npm test', input, acpKind: 'execute', ...(patch ? { acpInputPatch: true } : {}) },
+    null, scope, undefined, undefined, true,
+  );
+  noteSessionAgentKind(SESSION, 'acp');
+  try {
+    let scope: 'turn' | 'background' = 'turn';
+    if (origin === 'direct') {
+      start('turn', { command: 'shoot /tmp/a.png' });
+    } else if (origin === 'patched in the background') {
+      scope = 'background';
+      start('background', {});
+      start('background', { command: 'shoot /tmp/a.png' }, true);
+    } else {
+      start('turn', {});
+      preserveTurnPersistStateForBackground(SESSION);
+      start('turn', { command: 'shoot /tmp/a.png' }, true);
+      scope = 'background';
+    }
+    const result = onToolResultFullEvent(SESSION, { toolUseId: id, fullText: 'saved' }, null, scope);
+    expect(result?.commandImages?.paths).toEqual(['/tmp/a.png']);
+  } finally {
+    noteSessionAgentKind(SESSION, 'cc');
+  }
+});
+
 it.each([[null, true], ['ssh-host', false]] as const)('attaches new command images to their step for local files only (SSH host: %s)', async (remoteHostId, attached) => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');
