@@ -9,7 +9,12 @@ declare module './family-ports.js' {
 export const sessionTaskSummaryFamily = {
   ports: { sessionTaskSummary: 'lazy' },
   family: 'session-task-summary',
-  resultFields: {},
+  resultFields: {
+    'maker:session-recap': {
+      result: { recap: 'required' },
+      'result.recap': { revision: 'required', text: 'required' },
+    },
+  },
   bind: ctx => sessionTaskSummaryIpcBindings(ctx.sessionTaskSummary),
   replyChannels: ['local-db:sessions:set-pinned-card-summaries', 'maker:session-recap'],
   replyScope: () => captureReplyIdentity(),
