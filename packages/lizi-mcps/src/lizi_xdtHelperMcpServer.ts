@@ -1,3 +1,6 @@
+import {
+  isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_HINT, ORCA_WORKER_USER_QUESTION_NOT_ALLOWED,
+} from '@cindy/maker-shared/session-identity';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import { taskModelOptions } from './xdt-helper/taskModelOptions.js';
@@ -1254,7 +1257,15 @@ export function createXdtHelperMcpServer(
   const shared = getSharedXdtHelperBundle(deps, Boolean(sessionCtx.remoteHostId));
   const { registry, allowedSurface, discoverySurface, call } = shared.core;
   const scopedCall: HostToolRuntime['call'] = (name, args, signal) =>
-    runWithXdtHelperSessionContext(sessionCtx, () => call(name, args, signal));
+    runWithXdtHelperSessionContext(sessionCtx, async () => {
+      if (shared.questionDefinitions.some(tool => tool.name === name)) {
+        const context = resolveLiziMcpSessionContext(sessionCtx);
+        if (context.sessionId && context.sessionInstanceId && isOrcaWorkerVendorOptions(context.vendorOptions)) {
+          return errorPayload(ORCA_WORKER_USER_QUESTION_NOT_ALLOWED, ORCA_WORKER_USER_QUESTION_HINT);
+        }
+      }
+      return call(name, args, signal);
+    });
   const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
   const sendToSession = shared.sendToSession;
   registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope, helperLocalOnlyNotes(deps));
@@ -1300,6 +1311,7 @@ export function createXdtHelperMcpServer(
     const allowed = pi ? undefined : await allowedSurface();
     const context = resolveLiziMcpSessionContext(sessionCtx);
     if (allowed?.categories && !allowed.categories.has('cindy')) return [];
+    if (context.agentKind === 'claude-code' && isOrcaWorkerVendorOptions(context.vendorOptions)) return [];
     return shared.questionDefinitions.flatMap((definition) => {
       const { name } = definition;
       if (!pi && (name === 'ask_user_question_async' ? !supportsAsyncQuestionTool(context)

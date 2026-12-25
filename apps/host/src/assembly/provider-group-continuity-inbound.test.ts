@@ -94,7 +94,7 @@ function world(options: { deps?: Partial<HostProviderGroupContinuityInboundDeps>
     readGroup: group => group === 'team' ? GROUP : null,
     scope: () => scope,
     now: () => 0,
-    replaceReportedUsage() {},
+    acceptReportedUsage: async () => true,
     sessionGroup: async () => ({}) as never,
     management: { read: async () => null, write: async () => null },
     bindFastPolicy: async () => {},
@@ -214,15 +214,19 @@ test('stays dormant: nothing in production loads the adapter, the cores have no 
   walk(hostSrc);
   const rel = (file: string) => path.relative(hostSrc, file).split(path.sep).join('/');
   const users = (pattern: RegExp) => sources.filter(file => pattern.test(fs.readFileSync(file, 'utf8'))).map(rel).sort();
-  assert.deepEqual(users(/provider-group-continuity-inbound\.js/), []);
+  assert.deepEqual(users(/provider-group-continuity-ports\.js/), []);
+  assert.deepEqual(users(/provider-group-continuity-inbound\.js/), ['assembly/provider-group-continuity-ports.ts']);
+  assert.deepEqual(users(/continuityPortsCore\.js/), ['assembly/provider-group-continuity-ports.ts']);
   assert.deepEqual(users(/continuityExecutorGateCore\.js/), ['assembly/provider-group-continuity-inbound.ts']);
   assert.deepEqual(users(/continuityGrantCore\.js/), [
     'agent/wave4/providerGroup/continuityExecutorGateCore.ts', 'agent/wave4/providerGroup/inboundCore.ts', 'assembly/provider-group-continuity-inbound.ts',
+    'assembly/provider-group-continuity-ports.ts',
   ]);
   for (const file of ['agent/wave4/providerGroup/inboundCore.ts', 'agent/wave4/providerGroup/continuityExecutorGateCore.ts']) {
     assert.match(fs.readFileSync(path.join(hostSrc, file), 'utf8'), /import type \{[^}]*\} from '\.\/continuityGrantCore\.js'/, file);
   }
-  for (const file of ['agent/wave4/providerGroup/continuityGrantCore.ts', 'agent/wave4/providerGroup/continuityExecutorGateCore.ts', 'assembly/provider-group-continuity-inbound.ts']) {
+  for (const file of ['agent/wave4/providerGroup/continuityGrantCore.ts', 'agent/wave4/providerGroup/continuityExecutorGateCore.ts', 'assembly/provider-group-continuity-inbound.ts',
+    'agent/wave4/providerGroup/continuityPortsCore.ts', 'assembly/provider-group-continuity-ports.ts']) {
     const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
     assert.doesNotMatch(text, /setTimeout\(|setInterval\(|ipcMain|from 'electron'|HOST_IPC_ENTRIES|setProviderGroupRemoteHandler\(/, file);
   }
@@ -234,7 +238,7 @@ test('stays dormant: nothing in production loads the adapter, the cores have no 
     scope: () => ({
       router: { async pick() { return { kind: 'member', member: DEVICE, label: 'Executor' }; } }, externalLoad: { recordPick() {} }, isCurrent: () => true,
     }) as unknown as ProviderGroupOwnerScope,
-    replaceReportedUsage() {}, sessionGroup: async () => ({}) as never, bindFastPolicy: async () => {},
+    acceptReportedUsage: async () => true, sessionGroup: async () => ({}) as never, bindFastPolicy: async () => {},
     writes: { captureLinked: () => async () => ({}) as never }, accounts: { executeLinked: async () => ({ ok: true }) as never },
     reads: {} as HostProviderGroupInboundDeps['reads'],
   });

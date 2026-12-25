@@ -1,6 +1,9 @@
 import '../boot-settings.ts';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { getEventListeners } from 'node:events';
 import test, { type TestContext } from 'node:test';
 
@@ -9,7 +12,8 @@ import { DeviceLinkRevocationError, shareHostRevocationTarget } from '@cindy/mak
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
-import { createDesktopDeviceLinkSettingsStore, observeDesktopControlSettings } from '../../../desktop/src/main/device-link/settings-store.js';
+import { DEVICE_LINK_SETTINGS_FILE } from '../../../desktop/src/main/device-link/newProfileDefaults.js';
+import { createDesktopDeviceLinkSettingsStore, getRemoteControlAccountForSession, observeDesktopControlSettings } from '../../../desktop/src/main/device-link/settings-store.js';
 import {
   deviceLinkSettingsObservation, openSettingsObservation, type DesktopControlCommits,
 } from '../../../desktop/src/main/device-link/settingsObservationClientCore.js';
@@ -286,4 +290,33 @@ test('closing the observation and the link leaves no Desktop subscription or doc
   assert.equal(getEventListeners(win.signal, 'abort').length, idle);
   assert.equal(f.host().observation.current(), undefined);
   assert.ok(stopped, 'the observation outlives link.stop() until its Desktop document closes it');
+});
+
+test('inspectByVersion does not reuse another account remoteControlEnabled for the same file version', () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-obs-account-'));
+  try {
+    const hash = (id: string) => createHash('sha256').update(id).digest('hex').slice(0, 24);
+    fs.writeFileSync(path.join(profile, DEVICE_LINK_SETTINGS_FILE), JSON.stringify({
+      remoteControlEnabled: true,
+      remoteControlAccounts: { legacyDefault: true, active: hash('owner-b'), choices: { [hash('owner-a')]: false } },
+    }));
+    const store = createDesktopDeviceLinkSettingsStore({
+      getUserDataDir: () => profile,
+      getRemoteControlAccount: getRemoteControlAccountForSession,
+      ...createAvailabilityPolicy(async () => {}),
+      preserveUnreadable: true,
+    });
+    const host = createHostSettingsObservation({ instanceId: HOST, profileDir: profile, holdGeneration: () => 0, held: () => false });
+    const attached = host.attach(store);
+    commitVolatileAppSession('cloud', 'owner-b', true);
+    const forB = attached.store.inspectDeviceLinkSettings();
+    assert.equal(forB.status, 'ready');
+    assert.equal(forB.value.remoteControlEnabled, true);
+    commitVolatileAppSession('cloud', 'owner-a', true);
+    const forA = attached.store.inspectDeviceLinkSettings();
+    assert.equal(forA.status, 'ready');
+    assert.equal(forA.value.remoteControlEnabled, false);
+  } finally {
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
 });

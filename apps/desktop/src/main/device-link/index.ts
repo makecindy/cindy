@@ -136,7 +136,7 @@ import { ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlo
 import { sanitizeSourceName, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import * as authManager from '../authManager';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionStable } from '../appSessionState.js';
 import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
 setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
@@ -162,6 +162,7 @@ import {
   shouldAbortTransportTimeoutReopen,
 } from './transportTimeoutReopen';
 import {
+  activateRemoteControlAccount,
   forgetLastKnownDeviceName,
   normalizeCachedDeviceName,
   onDeviceLinkSettingChanged,
@@ -774,8 +775,8 @@ const mayConnect = () => sharedWiring?.allowed() ?? !isHostClientMode();
 export { retireDeviceLinkForSharedTasks, captureDesktopSharedTaskCommand } from './sharedTaskRuntime.js';
 
 let arbiter: DeviceLinkOwnershipArbiter | null = null;
-let observedAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
 let authRealmReconnectGeneration = 0;
+let unsubscribeStableSession: (() => void) | null = null;
 let unsubscribeAuthState: (() => void) | null = null;
 let unsubscribeAccessTokenRefresh: (() => void) | null = null;
 let ownershipFileLock: { lockPath: string; lock: OwnershipLock } | null = null;
@@ -2740,24 +2741,24 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     stopped: () => linkTornDown && !daemonEdgeState?.connected,
   });
   bindSharedTaskCommands(sharedWiring.run, () => sharedWiring?.allowed() === true && isDeviceLinkStandby());
-  if (sharedWiring.allowed()) {
-    observedAuthRealm = authManager.getActiveAuthRealm();
+  if (sharedWiring.allowed() || isHostClientMode()) {
+    unsubscribeStableSession = onAppSessionStable(() => syncWithAuthState(authManager.getAuthState().isAuthenticated));
+    unsubscribeAuthState = authManager.onAuthStateChange((state) => syncWithAuthState(state.isAuthenticated));
     syncWithAuthState(authManager.getAuthState().isAuthenticated);
-    unsubscribeAuthState = authManager.onAuthStateChange((state) => {
-      const nextRealm = authManager.getActiveAuthRealm();
-      const realmChanged = observedAuthRealm !== null && observedAuthRealm !== nextRealm;
-      observedAuthRealm = nextRealm;
-      syncWithAuthState(state.isAuthenticated, realmChanged);
-    });
+  }
+  if (sharedWiring.allowed()) {
     unsubscribeAccessTokenRefresh = authManager.onAccessTokenRefreshed(reconnectAfterAccessTokenRefresh);
   }
   onQuit('device-link', () => {
     authRealmReconnectGeneration += 1;
+    unsubscribeStableSession?.();
+    unsubscribeStableSession = null;
     unsubscribeAuthState?.();
     unsubscribeAuthState = null;
     unsubscribeAccessTokenRefresh?.();
     unsubscribeAccessTokenRefresh = null;
-    observedAuthRealm = null;
+    authSettingsGeneration += 1;
+    appliedAuthOwner = null;
     if (busyTimer) {
       clearInterval(busyTimer);
       busyTimer = null;
@@ -2795,53 +2796,62 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   log.info(`device-link service initialized → ${wsUrl()}`);
 }
 
-function syncWithAuthState(isAuthenticated: boolean, realmChanged = false): void {
-  if (!mayConnect()) return;
-  if (!isAuthenticated) {
-    void revokeRemoteDaemonEdge('logout');
-  } else if (delegatedToDaemon) {
-    if (realmChanged) {
-      void revokeRemoteDaemonEdge('account-switch').finally(() => {
-        if (delegatedToDaemon && authManager.getAuthState().isAuthenticated) {
-          void syncDesktopEdgeConfigToDaemon();
+let authSettingsGeneration = 0;
+let appliedAuthOwner: string | null = null;
+function syncWithAuthState(isAuthenticated: boolean): void {
+  const generation = ++authSettingsGeneration;
+  if (isHostClientMode()) {
+    if (isAuthenticated && !isAppSessionBoundaryPending()) {
+      void activateRemoteControlAccount(() => {
+        if (!client || !isHostClientMode() || !authManager.getAuthState().isAuthenticated) {
+          throw new Error('Desktop settings publication was superseded');
         }
-      });
-    } else {
-      void syncDesktopEdgeConfigToDaemon();
+      }).catch(() => { log.warn('Could not publish remote control settings for the active account'); });
     }
     return;
   }
-  if (!client || !arbiter) return;
-  if (isAuthenticated) {
-    if (realmChanged) {
-      restartDeviceLinkForAuthRealmChange();
-      return;
-    }
-    sharedWiring?.start();
-  } else {
+  if (!mayConnect()) return;
+  if (!isAuthenticated) {
+    appliedAuthOwner = null;
     authRealmReconnectGeneration += 1;
-    stopArbitrationAndTeardown();
+    void revokeRemoteDaemonEdge('logout');
+    void stopArbitrationAndTeardown();
     void sshAccessTarget?.signedOut();
+    return;
   }
+  if (isAppSessionBoundaryPending()) return;
+  const owner = activeOwnerScopeKey();
+  const targetRealm = authManager.getActiveAuthRealm();
+  const account = JSON.stringify([targetRealm, owner]);
+  if (appliedAuthOwner !== null && appliedAuthOwner !== account) {
+    restartDeviceLinkForAuthRealmChange();
+    return;
+  }
+
+  void activateRemoteControlAccount()
+    .catch(() => { log.warn('Could not publish remote control settings for the active account'); })
+    .then(() => {
+      if (generation !== authSettingsGeneration || !client || isAppSessionBoundaryPending() ||
+          owner !== activeOwnerScopeKey() || authManager.getActiveAuthRealm() !== targetRealm ||
+          !authManager.getAuthState().isAuthenticated) return;
+      appliedAuthOwner = account;
+      if (delegatedToDaemon) void syncDesktopEdgeConfigToDaemon();
+      else sharedWiring?.start();
+      pollExternalSettingsChange(undefined, true);
+      syncSettingsToRemoteDaemon();
+    })
+    .catch(() => { log.warn('Could not synchronize device link after account change'); });
 }
 
 function restartDeviceLinkForAuthRealmChange(): void {
-  const generation = ++authRealmReconnectGeneration;
-  const targetRealm = authManager.getActiveAuthRealm();
-  void stopArbitrationAndTeardown()
-    .catch((error) => {
-      log.warn('device-link ownership release during auth realm switch failed', error);
-    })
-    .then(() => {
-      if (
-        generation !== authRealmReconnectGeneration ||
-        !authManager.getAuthState().isAuthenticated ||
-        authManager.getActiveAuthRealm() !== targetRealm
-      ) {
-        return;
-      }
-      sharedWiring?.start();
-    });
+  const generation = authSettingsGeneration;
+  authRealmReconnectGeneration += 1;
+  const released = delegatedToDaemon ? revokeRemoteDaemonEdge('account-switch') : stopArbitrationAndTeardown();
+  void released.then(() => {
+    if (generation !== authSettingsGeneration) return;
+    appliedAuthOwner = null;
+    syncWithAuthState(authManager.getAuthState().isAuthenticated);
+  }).catch(() => { log.warn('Could not release device-link ownership during account switch'); });
 }
 
 export function restartDeviceLinkForRelayChange(): void {
@@ -2861,7 +2871,7 @@ export function restartDeviceLinkForRelayChange(): void {
     })
     .then(() => {
       if (generation !== authRealmReconnectGeneration || !authManager.getAuthState().isAuthenticated) return;
-      sharedWiring?.start();
+      syncWithAuthState(true);
     });
 }
 

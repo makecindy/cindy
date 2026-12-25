@@ -788,6 +788,8 @@ function JoinRequestsPage({ groupId, k, disabled, load, decide }: {
   const [requests, setRequests] = useState<ChatJoinRequestItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorValue, setErrorValue] = useState<unknown>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [decidingId, setDecidingId] = useState<string | null>(null);
   const mounted = useRef(true);
   const loadRef = useRef(load);
@@ -795,13 +797,14 @@ function JoinRequestsPage({ groupId, k, disabled, load, decide }: {
   useEffect(() => {
     mounted.current = true;
     setLoading(true);
+    setLoadFailed(false);
     setErrorValue(null);
     void loadRef.current().then(
       items => { if (mounted.current) { setRequests(items); setLoading(false); } },
-      err => { if (mounted.current) { setErrorValue(err); setLoading(false); } },
+      err => { if (mounted.current) { setErrorValue(err); setLoadFailed(true); setLoading(false); } },
     );
     return () => { mounted.current = false; };
-  }, [groupId]);
+  }, [groupId, attempt]);
 
   const handle = async (request: ChatJoinRequestItem, decision: ChatJoinRequestDecision) => {
     if (decidingId || disabled) return;
@@ -822,9 +825,15 @@ function JoinRequestsPage({ groupId, k, disabled, load, decide }: {
     }
   };
 
-  const error = errorValue ? botGroupActionErrorText(t, errorValue, 'groupChat.groupSettings.saveFailed') : '';
+  const error = errorValue ? botGroupActionErrorText(t, errorValue, loadFailed ? 'groupChat.server.loadFailed' : 'groupChat.groupSettings.saveFailed') : '';
 
   if (loading) return <ActivityIndicator size="small" color={colors.textSecondary} style={styles.spinner} testID="botGroup.joinRequests.loading" />;
+  if (loadFailed) return <View style={styles.status}>
+    <Text accessibilityRole="alert" style={[styles.error, styles.flex]}>{error}</Text>
+    <Pressable accessibilityRole="button" onPress={() => setAttempt(value => value + 1)} style={styles.retry} testID="botGroup.joinRequests.retry">
+      <Text style={styles.retryText}>{t('groupChat.settings.retry')}</Text>
+    </Pressable>
+  </View>;
   return <>
     {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
     {requests.length === 0
@@ -987,7 +996,7 @@ function InviteBotsPage({ k, group, host, direct, visible, online, busy, avatar,
   k: Translate; group: BotGroupRemoteChatData; host: RemoteResourceHostTarget; direct: boolean; visible: boolean; online: boolean; busy: boolean;
   avatar(identity: BotGroupIdentity): ReactNode; add(id: string, name: string): void;
 }) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
@@ -1007,13 +1016,24 @@ function InviteBotsPage({ k, group, host, direct, visible, online, busy, avatar,
   const needle = query.trim().toLocaleLowerCase();
   const shown = needle ? addable.filter(row => row.name.toLocaleLowerCase().includes(needle)) : addable;
   const loading = cloud.loading || (!direct && computer.loading);
-  const failed = cloud.failed || (!direct && computer.failed);
+  const failed = cloud.failed || (!direct && computer.readFailed);
+  const [retryRequested, setRetryRequested] = useState(false);
+  useEffect(() => { if (!loading) setRetryRequested(false); }, [loading]);
+  const retrying = retryRequested && loading;
+  const retry = () => {
+    setRetryRequested(true);
+    if (cloud.failed) cloud.retry();
+    if (!direct && computer.readFailed) computer.retry();
+  };
   return <>
     <TextInput value={query} onChangeText={setQuery} accessibilityLabel={k('searchTeammates')} placeholder={k('searchTeammates')}
       placeholderTextColor={colors.textPlaceholder} autoCorrect={false} returnKeyType="search" style={styles.search} testID="botGroup.settings.inviteSearch" />
-    {loading && !addable.length ? <ActivityIndicator color={colors.textSecondary} style={styles.spinner} /> : null}
-    {!loading && !shown.length ? <Text style={styles.empty}>{failed ? k('saveFailed')
-      : needle && addable.length ? k('inviteBotsNoMatch', { query: query.trim() }) : rows.length ? k('inviteBotsAllIn') : k('noTeammates')}</Text> : null}
+    {retrying || (failed && (!loading || rows.length > 0)) ? <View style={styles.status} accessibilityLiveRegion="polite">
+      <Text style={[styles.statusText, styles.flex]}>{t(rows.length ? 'session.recovery.partial' : 'session.recovery.listFailed')}</Text>
+      {retrying ? <ActivityIndicator size="small" color={colors.textSecondary} /> : <Pressable accessibilityRole="button" onPress={retry} style={styles.retry} testID="botGroup.settings.inviteRetry">
+        <Text style={styles.retryText}>{t('groupChat.settings.retry')}</Text></Pressable>}
+    </View> : loading && !addable.length ? <ActivityIndicator color={colors.textSecondary} style={styles.spinner} /> : null}
+    {!loading && !failed && !shown.length ? <Text style={styles.empty}>{needle && addable.length ? k('inviteBotsNoMatch', { query: query.trim() }) : rows.length ? k('inviteBotsAllIn') : k('noTeammates')}</Text> : null}
     {shown.length ? <View style={styles.card} testID="botGroup.settings.inviteBots">
       {shown.map((row, index) => <Pressable key={row.id} accessibilityRole="button" accessibilityLabel={row.name} disabled={!online || busy}
         onPress={() => add(row.id, row.name)} style={({ pressed }) => [styles.memberRow, pressed && mobileInteractionStyles.pressed]}
