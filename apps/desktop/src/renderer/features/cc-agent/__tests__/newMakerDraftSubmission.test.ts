@@ -98,6 +98,7 @@ import { resolveDraftWorktreeBeforeSend, type WorktreeDetectView } from '../draf
 import { alternateDraftModelFor, applyAlternateDraftModel, setAlternateDraftModel, type AlternateDraftModel } from '../alternateDraftModel';
 import { isExcludedDraftFallback, modelGroupOwnerDevice } from '../../model-groups/draftModelGroupRouting';
 import { attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, isLocalCustomModelGroupSelection, resolveDraftPluginSourceRoute } from '../../model-groups/sourceRouteProviders';
+import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
 
 vi.mock('@/lib/makerTransport', () => ({ makerApiFor: vi.fn() }));
 const remoteProjectsStore = vi.hoisted(() => ({
@@ -7828,5 +7829,82 @@ describe('custom smart route picked with a built-in model', () => {
     });
     expect({ toast: result.toastError.mock.calls, errors: result.errors.map(String) }).toEqual({ toast: [], errors: [] });
     expect(result.ipcCreate).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'independent' }));
+  });
+});
+
+describe('the Lead default handed to a new-task team before the first send', () => {
+  const names = ['restrictedDraftPluginEngine', 'sourcePinnedForRouting', 'sourceRoutesImplicit', 'unresolvedDraftPluginEngine',
+    'activeModelGroup', 'implicitDraftSourceRoute', 'effectiveDisplayModelGroup', 'workerLeadVendor', 'workerLead'];
+  const found = new Map<string, string>();
+  const collect = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && names.includes(node.name.text) && node.initializer) {
+      const memo = ts.isCallExpression(node.initializer) && node.initializer.expression.getText(source) === 'useMemo';
+      found.set(node.name.text, memo
+        ? `(${(node.initializer as ts.CallExpression).arguments[0]!.getText(source)})()` : node.initializer.getText(source));
+    }
+    ts.forEachChild(node, collect);
+  };
+  collect(source);
+  const leadCode = ts.transpileModule(`${names.map((name) => `const ${name} = ${found.get(name)};`).join('\n')}
+    ({ effectiveDisplayModelGroup, workerLead });`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+
+  const engine = syntheticPluginEngine.engine;
+  const merged = { type: 'route' as const, id: 'src:merged-anthropic' };
+  const pluginMerged = { type: 'route' as const, id: 'src:merged-agy' };
+  const custom = { type: 'route' as const, id: 'custom:fast' };
+  const config: ModelGroupsConfig = { routes: [
+    { id: merged.id, name: 'Anthropic', strategy: 'order', parent: { id: 'merged-anthropic', name: 'Anthropic' }, candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' },
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5', agentDeviceId: 'device-studio' }] },
+    { id: pluginMerged.id, name: 'Antigravity', strategy: 'order', parent: { id: 'merged-agy', name: 'Antigravity' }, candidates: [
+      { agentKind: 'acp', providerId: engine.providerId, model: syntheticPluginEngine.modelId }] },
+    { id: custom.id, name: 'Fast', strategy: 'order', candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' }] },
+  ] };
+  const lead = (options: {
+    providerId?: string; modelGroup?: { type: 'route'; id: string; deviceId?: string } | null; sourcePinned?: boolean;
+    remoteHostId?: string | null; modelGroupsAllowed?: boolean; plugin?: { deviceId?: string }; agentDeviceId?: string | null;
+  } = {}) => {
+    const modelGroup = options.modelGroup ?? null;
+    const pluginEngine = options.plugin ? { ...syntheticPluginEngine, engine: { ...engine, ...options.plugin } } : null;
+    const draft = { vendor: 'claude-code', deviceLinkDeviceId: null, remoteHostId: options.remoteHostId ?? null, remoteModelChoice: undefined,
+      modelGroup, pluginEngine: pluginEngine && { providerId: engine.providerId, modelId: pluginEngine.modelId },
+      pluginEngineSourcePinned: options.plugin ? options.sourcePinned ?? false : undefined, sourcePinned: options.sourcePinned ?? false };
+    const deviceConfig: ModelGroupsConfig = { routes: config.routes.slice(0, 1) };
+    return runInNewContext(leadCode, {
+      draft, activePluginEngine: pluginEngine, restrictedPluginEngine, pluginEngineChoices: [engine],
+      controlledPluginEnginesAllowed: false, pluginEnginesAllowed: true, dlPluginEngine: null, rememberedPluginEngineDeviceId: undefined,
+      activeDraftModelGroupSelection: modelGroup, isDraftSourcePinned: draftStore.isDraftSourcePinned,
+      modelGroupsAllowed: options.modelGroupsAllowed ?? true, modelGroupsConfig: config, isDeviceLinkDraft: false,
+      devicesModelGroups: new Map([['device-studio', { config: deviceConfig, unsupported: false }]]),
+      effectiveRemoteHostId: options.remoteHostId ?? null, effectiveAgentDeviceId: options.agentDeviceId ?? null, activePluginModel: null,
+      attachedSourceRouteForPluginEngine, implicitSourceRouteSelection, isLocalCustomModelGroupSelection, findModelGroupRoute,
+      chatInitialProviderId: options.providerId ?? 'anthropic', draftInitialModel: 'claude-opus-5-5', draftInitialEffort: 'high',
+      effectiveFastMode: false, normalizeDbAgentKind, leadDefaultFromDraft,
+    }) as { effectiveDisplayModelGroup: { id: string } | null; workerLead: ReturnType<typeof leadDefaultFromDraft> };
+  };
+
+  it.each([
+    { name: 'an explicitly picked merged route', options: { modelGroup: merged }, route: merged.id },
+    { name: 'an explicitly picked custom route', options: { modelGroup: custom }, route: custom.id },
+    { name: 'a source inside a merged route', options: {}, route: merged.id },
+    { name: 'a source on another computer inside a merged route', options: { agentDeviceId: 'device-studio' }, route: merged.id },
+    { name: 'a plugin engine inside a merged route', options: { plugin: {} }, route: pluginMerged.id },
+  ])('hands the route the first send binds for $name to the team Lead and its members', ({ options, route }) => {
+    const { effectiveDisplayModelGroup, workerLead } = lead(options);
+    expect(effectiveDisplayModelGroup?.id).toBe(route);
+    expect(workerLead.model?.modelGroup).toBe(route);
+  });
+
+  it.each([
+    { name: 'a source outside every merged route', options: { providerId: 'openai' } },
+    { name: 'a source the user pinned', options: { sourcePinned: true } },
+    { name: 'a plugin engine source the user pinned', options: { plugin: {}, sourcePinned: true } },
+    { name: 'a plugin engine on another computer outside the merged route', options: { plugin: { deviceId: 'device-studio' } } },
+    { name: 'a task on an SSH host', options: { remoteHostId: 'ssh-host' } },
+    { name: 'a host without model groups', options: { modelGroupsAllowed: false } },
+    { name: 'a route picked on another computer', options: { modelGroup: { ...merged, deviceId: 'device-studio' } } },
+  ])('keeps the team Lead on its single source for $name', ({ options }) => {
+    expect(lead(options).workerLead.model).not.toHaveProperty('modelGroup');
   });
 });
