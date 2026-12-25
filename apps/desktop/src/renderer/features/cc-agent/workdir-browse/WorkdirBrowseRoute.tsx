@@ -282,6 +282,11 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         return;
       }
 
+      if (closingId === sessionId) {
+        const neighbor = sessionsHook.sessions.find((s) => s.id === neighborId);
+        if (neighbor?.workingDir !== browsableWorkdir && !(await confirmSwitchAway(selectedPath, null))) return;
+      }
+
       const boundSchedules =
         (await loadActiveBoundSchedules([
           { id: closingId, deviceLinkDeviceId: closing?.deviceLinkDeviceId, orcaRole: closing?.orcaRole },
@@ -339,7 +344,7 @@ function WorkdirBrowseContent({ requestedDeviceId }: { requestedDeviceId: string
         }
       }
     },
-    [confirmTaskArchive, navigate, searchParams, sessionId, sessionsHook, t],
+    [browsableWorkdir, confirmSwitchAway, confirmTaskArchive, navigate, searchParams, selectedPath, sessionId, sessionsHook, t],
   );
 
   const handleRenameSession = useCallback(

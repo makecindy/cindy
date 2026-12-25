@@ -12,6 +12,7 @@ import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveSchedu
 
 const state = vi.hoisted(() => ({
   onClose: null as null | ((id: string, neighbor: string | null) => Promise<void>),
+  confirmSwitchAway: vi.fn(async () => true),
   onCreateNew: null as null | ((agentKind: 'cc') => Promise<void>),
   tabSessions: [] as Session[],
   createSession: vi.fn(),
@@ -43,7 +44,7 @@ vi.mock('@/components/interaction-portal', () => ({ InteractionPromptSlot: () =>
 vi.mock('../hooks/useFileContent', () => ({ useFileContent: () => ({ content: null, setLocal: vi.fn() }) }));
 vi.mock('../hooks/useChatRailResize', () => ({ useChatRailResize: () => ({ width: 400 }) }));
 vi.mock('../hooks/useChatRailCollapsed', () => ({ useChatRailCollapsed: () => ({ collapsed: false }) }));
-vi.mock('../hooks/useConfirmSwitchAwayIfDirty', () => ({ useConfirmSwitchAwayIfDirty: () => vi.fn() }));
+vi.mock('../hooks/useConfirmSwitchAwayIfDirty', () => ({ useConfirmSwitchAwayIfDirty: () => state.confirmSwitchAway }));
 vi.mock('../FileBodyView', () => ({ FileBodyView: () => null }));
 vi.mock('../FileTabsBar', () => ({ FileTabsBar: () => null }));
 vi.mock('../SessionTabsBar', () => ({ SessionTabsBar: ({ sessions, onClose, onCreateNew }: {
@@ -98,6 +99,29 @@ it.each(['unchanged', 'changed', 'returned'] as const)(
   },
 );
 describe('file-view session tab archive', () => {
+  it('keeps the task when unsaved edits block moving to a neighbor in another folder', async () => {
+    const [current] = state.sessions;
+    state.sessions = [
+      current!,
+      { ...current!, id: 'same-folder' },
+      { ...current!, id: 'worktree', workingDir: `${current!.workingDir}-worktree`, projectDir: current!.workingDir },
+    ];
+    state.confirmSwitchAway.mockResolvedValue(false);
+    try {
+      render(<WorkdirBrowseRoute />);
+      await act(async () => { await state.onClose!('file-task', 'worktree'); });
+      expect(state.confirmSwitchAway).toHaveBeenCalledOnce();
+      expect(state.setStatus).not.toHaveBeenCalled();
+      expect(state.navigate).not.toHaveBeenCalled();
+
+      await act(async () => { await state.onClose!('file-task', 'same-folder'); });
+      expect(state.confirmSwitchAway).toHaveBeenCalledOnce();
+      expect(state.setStatus).toHaveBeenCalledWith('file-task', 'archived');
+    } finally {
+      state.confirmSwitchAway.mockReset().mockResolvedValue(true);
+    }
+  });
+
   it('stops a linked automation before closing its tab and deletes it only after archiving', async () => {
     const linked = { id: 'daily', name: 'Daily', deviceId: null, targetSessionId: 'file-task', deletable: true };
     const active = { ...linked, source: 'user', status: 'active', createdAt: 10, updatedAt: 10 };
