@@ -14540,7 +14540,9 @@
       "openFailed": "No se pudo abrir el archivo",
       "offlineCount_many": "{{count}} sin conexión",
       "doneCount_many": "{{count}} completados",
-      "tabTitle": "Resumen"
+      "tabTitle": "Resumen",
+      "pluginTabLocalOnly": "Esta pestaña de complemento solo está disponible para compañeros locales. Ábrela en {{device}}.",
+      "pluginTabHostFallback": "el equipo anfitrión"
     },
     "remoteSettings": {
       "empty": "Nada aquí todavía.",

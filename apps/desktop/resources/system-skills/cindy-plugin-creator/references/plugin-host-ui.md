@@ -217,6 +217,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `composer.completion` | 输入 `/` 或 `@` 后的文本补全提供者 |
 | `composer.attachment` | 用户新添加附件的处理提供者 |
 | `sidebar.section` | 侧栏中的折叠插件交互视图分区 |
+| `companion.tab` | 本机伙伴「近况」面板的子标签入口 |
 | `window.titlebar` | 窗口标题区的原生图标按钮 |
 
 `statusbar` 等原生控件位置支持 `button`、`select` 和 `status`。需要点击打开页面或调用工具时，
@@ -263,6 +264,11 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 通过 `cindy.ui.updateContribution` 更新的标题也遵循此声明。悬停提示仍显示插件名及适用的安装来源提示。
 任务 view 只绑定实际本机任务，全局 view 不借用当前任务。分区沿原页面的主题、CSP 和小状态显隐，
 不接管内置任务列表与布局树，也不支持 `presentation:"popover"`。
+
+`companion.tab` 必须引用具名 view，仅支持按钮形态（`kind` 缺省或为 `"button"`），不支持 `presentation`。
+标签显示在本机伙伴「近况」面板的单行横向滚动标签栏中，单插件最多展示前 6 项，沿用 `mcpApps.host` 的逐项审批（升级新增或变更条目须重新批准）。
+`context` 对象受 `capabilities: ["context"]` 控制，且仅在已获伙伴权限（`companionsCapabilityApproved`）时传递 `companion` 标识；
+远程伙伴隐藏本机插件标签，若当前选中了 `plugin:` 子标签则显示明确不可用提示并指明对应电脑，不留空白页。
 
 ### 输入补全
 

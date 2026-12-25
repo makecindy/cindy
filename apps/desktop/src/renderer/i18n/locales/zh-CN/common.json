@@ -14342,7 +14342,9 @@
       "outputs": "输出内容",
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "没能打开文件",
-      "tabTitle": "近况"
+      "tabTitle": "近况",
+      "pluginTabLocalOnly": "此插件子标签仅在本机伙伴可用。请在 {{device}} 上打开查看。",
+      "pluginTabHostFallback": "该伙伴所在的电脑"
     },
     "remoteSettings": {
       "empty": "暂无内容",

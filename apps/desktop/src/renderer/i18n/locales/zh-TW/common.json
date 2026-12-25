@@ -14342,7 +14342,9 @@
       "outputs": "輸出內容",
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "無法開啟檔案",
-      "tabTitle": "近況"
+      "tabTitle": "近況",
+      "pluginTabLocalOnly": "此外掛程式子分頁僅在本機夥伴可用。請在 {{device}} 上開啟檢視。",
+      "pluginTabHostFallback": "該夥伴所在的電腦"
     },
     "remoteSettings": {
       "empty": "暫無內容",

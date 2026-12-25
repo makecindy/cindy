@@ -14342,7 +14342,9 @@
       "outputs": "成果物",
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "ファイルを開けませんでした",
-      "tabTitle": "近況"
+      "tabTitle": "近況",
+      "pluginTabLocalOnly": "このプラグインタブはローカルのパートナーでのみ利用できます。{{device}} で開いてください。",
+      "pluginTabHostFallback": "ホストコンピューター"
     },
     "remoteSettings": {
       "empty": "まだ項目がありません。",

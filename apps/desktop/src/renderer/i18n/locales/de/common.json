@@ -14413,7 +14413,9 @@
       "outputs": "Ergebnisse",
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Datei konnte nicht geöffnet werden",
-      "tabTitle": "Überblick"
+      "tabTitle": "Überblick",
+      "pluginTabLocalOnly": "Dieser Plugin-Tab ist nur für lokale Begleiter verfügbar. Öffne ihn auf {{device}}.",
+      "pluginTabHostFallback": "dem Host-Computer"
     },
     "remoteSettings": {
       "empty": "Hier ist noch nichts.",

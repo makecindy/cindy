@@ -14540,7 +14540,9 @@
       "openFailed": "Impossible d'ouvrir le fichier",
       "offlineCount_many": "{{count}} hors ligne",
       "doneCount_many": "{{count}} terminées",
-      "tabTitle": "Aperçu"
+      "tabTitle": "Aperçu",
+      "pluginTabLocalOnly": "Cet onglet de plug-in est uniquement disponible pour les compagnons locaux. Ouvrez-le sur {{device}}.",
+      "pluginTabHostFallback": "l’ordinateur hôte"
     },
     "remoteSettings": {
       "empty": "Rien pour l'instant.",

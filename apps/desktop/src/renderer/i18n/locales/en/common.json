@@ -14412,7 +14412,9 @@
       "outputs": "Outputs",
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Couldn't open the file",
-      "tabTitle": "Glance"
+      "tabTitle": "Glance",
+      "pluginTabLocalOnly": "This plugin tab is only available for local companions. Open it on {{device}}.",
+      "pluginTabHostFallback": "the host computer"
     },
     "remoteSettings": {
       "empty": "Nothing here yet.",

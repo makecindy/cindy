@@ -14540,7 +14540,9 @@
       "openFailed": "Não foi possível abrir o ficheiro",
       "offlineCount_many": "{{count}} offline",
       "doneCount_many": "{{count}} concluídos",
-      "tabTitle": "Resumo"
+      "tabTitle": "Resumo",
+      "pluginTabLocalOnly": "Este separador de plugin só está disponível para parceiros locais. Abra-o em {{device}}.",
+      "pluginTabHostFallback": "o computador anfitrião"
     },
     "remoteSettings": {
       "empty": "Ainda não há nada aqui.",

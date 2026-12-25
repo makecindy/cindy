@@ -14342,7 +14342,9 @@
       "outputs": "所出",
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "不能啟卷",
-      "tabTitle": "近況"
+      "tabTitle": "近況",
+      "pluginTabLocalOnly": "此外掛子頁僅於本機夥伴可用。請於 {{device}} 開啟察看。",
+      "pluginTabHostFallback": "該夥伴所在之電腦"
     },
     "remoteSettings": {
       "empty": "空空如也",

@@ -73,7 +73,11 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
     t: (key: string, options?: string | Record<string, unknown>) =>
-      typeof options === 'object' && 'count' in options ? `${key}:${String(options.count)}` : key,
+      typeof options === 'object' && 'count' in options
+        ? `${key}:${String(options.count)}`
+        : typeof options === 'object' && 'device' in options
+          ? `${key}:${String(options.device)}`
+          : key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
   }),
 }));
@@ -1655,7 +1659,8 @@ describe('BotGlanceTabBody Level-1 and Level-2', () => {
       view.rerender(panel('two', 'session2', 'remote', 'Studio Mac'));
       expect(screen.queryByTestId('extension-view')).toBeNull();
       expect(screen.queryByTestId('bot-glance-subtab-plugin:test-ext:a')).toBeNull();
-      expect(screen.getByTestId('companion-plugin-tab-unavailable').textContent).toContain('Studio Mac');
+      expect(screen.getByTestId('companion-plugin-tab-unavailable').textContent)
+        .toBe('bots.glance.pluginTabLocalOnly:Studio Mac');
       view.rerender(panel('two', 'session2'));
       expect(screen.getByTestId('extension-view')).toBeTruthy();
       installed.mockReturnValue([{ ...ghost, enabled: false }] as unknown as ReturnType<typeof roster.useInstalledGhosts>);

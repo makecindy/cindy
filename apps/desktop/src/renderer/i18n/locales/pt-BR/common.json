@@ -14540,7 +14540,9 @@
       "openFailed": "Não foi possível abrir o arquivo",
       "offlineCount_many": "{{count}} offline",
       "doneCount_many": "{{count}} concluídas",
-      "tabTitle": "Resumo"
+      "tabTitle": "Resumo",
+      "pluginTabLocalOnly": "Esta aba de plugin está disponível apenas para parceiros locais. Abra-a em {{device}}.",
+      "pluginTabHostFallback": "o computador host"
     },
     "remoteSettings": {
       "empty": "Nada aqui ainda.",

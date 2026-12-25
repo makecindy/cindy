@@ -50,18 +50,14 @@ function CompanionTabBody({
 }
 
 function RemoteCompanionTabUnavailable({ deviceName }: { deviceName?: string }) {
-  const { i18n } = useTranslation();
-  const isZh = (i18n?.language ?? 'en').startsWith('zh');
-  const target = deviceName?.trim() || (isZh ? '该伙伴所在的电脑' : 'the host computer');
-  const message = isZh
-    ? `此插件子标签仅在本机伙伴可用。请在 ${target} 上打开查看。`
-    : `This plugin tab is only available for local companions. Open it on ${target}.`;
+  const { t } = useTranslation();
+  const target = deviceName?.trim() || t('bots.glance.pluginTabHostFallback');
   return (
     <div
       data-testid="companion-plugin-tab-unavailable"
       className="flex flex-1 items-center justify-center p-4 text-center text-12 text-[var(--text-secondary)]"
     >
-      {message}
+      {t('bots.glance.pluginTabLocalOnly', { device: target })}
     </div>
   );
 }

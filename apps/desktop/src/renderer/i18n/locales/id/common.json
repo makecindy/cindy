@@ -14395,7 +14395,9 @@
       "outputs": "Output",
       "outputMeta": "{{time}} · {{task}}",
       "openFailed": "Berkas tidak dapat dibuka",
-      "tabTitle": "Ringkasan"
+      "tabTitle": "Ringkasan",
+      "pluginTabLocalOnly": "Tab plugin ini hanya tersedia untuk pendamping lokal. Buka di {{device}}.",
+      "pluginTabHostFallback": "komputer host"
     },
     "remoteSettings": {
       "empty": "Belum ada apa pun di sini.",
