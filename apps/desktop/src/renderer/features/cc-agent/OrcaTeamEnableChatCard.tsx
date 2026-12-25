@@ -1,4 +1,4 @@
-import { createContext, useContext, useSyncExternalStore } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { Bot, Check, SquareTerminal, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { workerDeviceName } from './workerArchive';
@@ -8,9 +8,11 @@ import { Spinner } from '@/components/ui/spinner';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { cn } from '@/lib/utils';
 import { getWorkerCreationErrorMessage, remoteWorkerProjectFailure } from './collaborationErrors';
-import { OrcaTeamEngineMark } from './OrcaTeamEngineMark';
+import { orcaTeamEngineName } from './OrcaTeamEngineMark';
+import { WorkerModelSourceMark } from './WorkerModelSourceMark';
 import type { OrcaQueuedMemberProgress } from './orcaMemberCreationQueue';
-import { getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
+import { createdTeamWorkerIds, getTeamEnableDisplay, orcaTeamEnableRuns, type TeamEnableMember, type TeamEnableRun } from './orcaTeamEnableRun';
+import { useLeadTeamEditor } from './orcaLeadTeamEditor';
 import { useWorkerProjection } from './hooks/workerProjectionStore';
 import { isOrcaTeamModeEnabled } from './orcaTeamMode';
 
@@ -91,6 +93,26 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
   const leadComputerName = leadComputer && !leadComputer.nameIsFallback ? leadComputer.name : undefined;
   const leadRunsHere = leadComputer?.isCurrent ?? !run.leadDeviceId;
   const defaultDevice = workerDeviceName(t, leadRunsHere ? undefined : { deviceName: leadComputerName }, 'orca.teamChatCard.taskComputer');
+  const editTeam = useLeadTeamEditor(viewId !== null ? snapshot.leadSessionId : undefined, run.leadDeviceId ?? null);
+  const opensTeamEditor = editTeam !== undefined && orcaTeamEnableRuns.isCleanlyFinished(run);
+  const openingTeam = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const viewTeam = () => {
+    if (viewId === null || openingTeam.current) return;
+    if (!opensTeamEditor || !editTeam) {
+      orcaTeamEnableRuns.view(run, viewId);
+      return;
+    }
+    openingTeam.current = true;
+    orcaTeamEnableRuns.background(viewId);
+    void editTeam('team', undefined, run.appendTeam?.id, createdTeamWorkerIds(run)).then(opened => {
+      if (!opened && mounted.current) orcaTeamEnableRuns.view(run, viewId);
+    }).catch(() => undefined).finally(() => { openingTeam.current = false; });
+  };
 
   return (
     <section className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3" aria-label={title}>
@@ -107,7 +129,7 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
           </span>
         </div>
         {(viewId !== null || canRetry) && <div className="ml-auto flex max-w-full shrink-0 gap-2 overflow-x-auto">
-          {viewId !== null && <Button size="sm" variant="secondary" compact className="focus-visible:ring-inset" onClick={() => orcaTeamEnableRuns.view(run, viewId)}>
+          {viewId !== null && <Button size="sm" variant="secondary" compact className="focus-visible:ring-inset" onClick={viewTeam}>
             {t('orca.teamChatCard.viewTeam')}
           </Button>}
           {canRetry && <Button size="sm" variant="cta" palette="confirmation" compact className="focus-visible:ring-inset" onClick={() => {
@@ -144,7 +166,12 @@ function TeamCreationCard({ run }: { run: TeamEnableRun }) {
                     <span aria-hidden>·</span>
                     {followsCompanion ? <span>{t('orca.teamChatCard.companionModel')}</span> : (
                       <>
-                        <OrcaTeamEngineMark kind={customConnection ? 'acp' : form.agent} name={customConnection ? member.modelLabel : pluginEngineName} />
+                        <WorkerModelSourceMark
+                          label={orcaTeamEngineName(customConnection ? 'acp' : form.agent, t('newChat.pluginEngines.genericName'),
+                            customConnection ? member.modelLabel : pluginEngineName)}
+                          agent={customConnection ? 'acp' : form.agent} providerId={form.providerId} modelId={form.model}
+                          agentDeviceId={form.agentDeviceId} taskDeviceId={form.executionDeviceId ?? run.leadDeviceId}
+                          routed={!!form.modelGroup} remote={!!form.agentDeviceId || !!form.executionDeviceId} />
                         {model && <span>{model}{effort && ` · ${t(`effortLevels.${effort}`, { defaultValue: effort })}`}</span>}
                       </>
                     )}

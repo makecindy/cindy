@@ -60,6 +60,10 @@ const log = createLogger('remote-desktop:input');
 const NATIVE_INPUT_RETRY_WINDOW_MS = 1_000;
 const inputBinaryName = () =>
   process.platform === 'darwin' ? 'cindy-macos-desktop-input' : 'cindy-windows-desktop-input.exe';
+function helperErrorCode(line: string): string | undefined {
+  const match = /^error ([a-z_]{1,32}) (\d{1,10})$/.exec(line.trim());
+  return match ? `${match[1]}/${match[2]}` : undefined;
+}
 let build: Promise<string> | null = null;
 async function resolveBinary(): Promise<string> {
   if (process.platform === 'linux') return resolveLinuxInputBinary();
@@ -203,6 +207,7 @@ async function probeDesktopLockState(): Promise<DesktopLockState> {
     const { stdout } = await exec(await resolveBinary(), ['--lock-state'], {
       timeout: 5000,
       maxBuffer: 1024,
+      windowsHide: true,
     });
     const value = stdout.trim();
     return value === 'locked' || value === 'unlocked' ? value : 'unavailable';
@@ -611,11 +616,16 @@ export class DesktopInputHost {
               }
             }
             if (failure) {
-              if ((await readLockState()) !== 'unlocked') {
-                log.warn('Windows lock-screen input needs the system service', failure);
-                throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+              const lockState = await readLockState();
+              if (lockState !== 'unlocked') {
+                log.warn('Windows lock-screen input needs the system service', {
+                  path: 'service',
+                  lockState,
+                  failure,
+                });
+                throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
               }
-              log.warn('Windows system input service unavailable', failure);
+              log.warn('Windows system input service unavailable', { path: 'service', lockState, failure });
             }
           }
           const binary = await this.runtime.resolveBinary();
@@ -643,30 +653,61 @@ export class DesktopInputHost {
             if (this.child === child) this.onFailure();
           });
           await new Promise<void>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8_000);
+            let timer: ReturnType<typeof setTimeout> | undefined;
             let text = '';
+            let firstLine: string | undefined;
+            let settled = false;
+            let classifying = false;
             const finish = (error?: Error) => {
-              clearTimeout(timer);
+              if (settled) return;
+              settled = true;
+              if (timer) clearTimeout(timer);
               child.stdout.off('data', receive);
               if (error) reject(error);
               else resolve();
             };
+            const fail = (fallback: string) => {
+              if (settled || classifying) return;
+              if (platform !== 'win32') {
+                finish(new Error(fallback));
+                return;
+              }
+              classifying = true;
+              const fallbackError = new Error(fallback);
+              const classify = async () => {
+                const lockState = await (this.runtime.readLockState ?? readDesktopLockState)().catch(
+                  () => 'unavailable' as DesktopLockState,
+                );
+                log.warn('Windows input helper failed to start', {
+                  path: 'helper',
+                  lockState,
+                  code: firstLine === undefined ? undefined : helperErrorCode(firstLine),
+                  exitCode: child.exitCode,
+                });
+                return lockState === 'locked'
+                  ? new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED')
+                  : fallbackError;
+              };
+              void classify()
+                .catch(() => fallbackError)
+                .then((error) => finish(error));
+            };
             const receive = (data: Buffer) => {
               text += data.toString();
-              if (text.includes('\n'))
-                finish(
-                  text.startsWith('ready')
-                    ? undefined
-                    : new Error(
-                        platform === 'win32'
-                          ? 'DESKTOP_INPUT_UNAVAILABLE'
-                          : 'DESKTOP_ACCESSIBILITY_REQUIRED',
-                      ),
+              if (!text.includes('\n')) return;
+              if (firstLine === undefined) firstLine = text.slice(0, text.indexOf('\n')).trim();
+              if (text.startsWith('ready')) finish();
+              else
+                fail(
+                  platform === 'win32'
+                    ? 'DESKTOP_INPUT_UNAVAILABLE'
+                    : 'DESKTOP_ACCESSIBILITY_REQUIRED',
                 );
             };
+            timer = setTimeout(() => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')), 8_000);
             child.stdout.on('data', receive);
-            child.once('error', () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')));
-            child.once('exit', () => finish(new Error('DESKTOP_INPUT_UNAVAILABLE')));
+            child.once('error', () => fail('DESKTOP_INPUT_UNAVAILABLE'));
+            child.once('exit', () => fail('DESKTOP_INPUT_UNAVAILABLE'));
           });
           if (
             startToken.cancelled ||

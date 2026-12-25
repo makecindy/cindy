@@ -12,6 +12,8 @@ export default {
   cases: {
     'group-quote': { about: 'Quote a consecutive reply and redirect it to another member' },
     'group-quote-topic': { about: 'Quote a consecutive reply in topic mode' },
+    'group-quote-selected-text': { about: 'Selected topic text goes into the topic composer and is sent as a topic reply' },
+    'group-topic-rename': { about: 'Topic detail more menu opens RenameTopicDialog, rejects blank input, and updates topic title while preserving body and replies' },
     'group-actions': { about: 'Bare topic rows keep message menus reachable for every author' },
     'group-member-mention': { about: 'Left-click avatar/name directly mentions; right-click opens member menu without hover card' },
     group: { about: 'Group topic with a long source message and working follow switch, with and without wallpaper' },
@@ -49,6 +51,54 @@ export default {
       return;
     }
     const panel = page.locator('aside');
+    if (ui.case === 'group-topic-rename') {
+      await panel.getByText('临时合同名').first().waitFor();
+      await panel.getByText('请法务同事核对付款条款与违约责任，确认后定稿。', { exact: true }).waitFor();
+      await panel.getByText('已核对第 4 条付款节点，建议把验收期改为 15 个工作日。', { exact: true }).waitFor();
+      await panel.getByTestId('bot-group-thread-more-menu').click();
+      await page.getByTestId('bot-group-thread-rename-item').waitFor();
+      await ui.capture('more-menu');
+      await page.getByTestId('bot-group-thread-rename-item').click();
+      const dialog = page.getByTestId('bot-group-rename-topic-dialog');
+      await dialog.waitFor();
+      const input = page.getByTestId('bot-group-rename-topic-input');
+      const save = page.getByTestId('bot-group-rename-topic-save');
+      assert.equal(await input.inputValue(), '临时合同名');
+      assert.equal(await save.isDisabled(), true);
+      await input.fill('   ');
+      assert.equal(await save.isDisabled(), true);
+      await dialog.getByText(await ui.t('bots.groupChat.timeline.renameTopicEmpty'), { exact: true }).waitFor();
+      await ui.capture('dialog-empty-error');
+      await input.fill('2026-Q4 华东区正式采购合同');
+      assert.equal(await save.isDisabled(), false);
+      await ui.capture('dialog-ready');
+      await save.click();
+      await dialog.waitFor({ state: 'detached' });
+      await panel.getByText('2026-Q4 华东区正式采购合同').first().waitFor();
+      await panel.getByText('请法务同事核对付款条款与违约责任，确认后定稿。', { exact: true }).waitFor();
+      await panel.getByText('已核对第 4 条付款节点，建议把验收期改为 15 个工作日。', { exact: true }).waitFor();
+      await ui.capture('renamed');
+      return;
+    }
+    if (ui.case === 'group-quote-selected-text') {
+      const text = panel.locator('[data-bot-group-message-id="second"]').getByText('手机版也已准备好，周五开放试用。');
+      const box = await text.boundingBox();
+      await page.mouse.move(box.x + 1, box.y + box.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width - 1, box.y + box.height / 2, { steps: 12 });
+      await page.mouse.up();
+      await page.getByRole('button', { name: await ui.t('chat.quote.addToChat'), exact: true }).click();
+      const chip = panel.getByTestId('bot-group-selection-quote-chip');
+      await chip.waitFor();
+      await panel.locator('textarea').fill('那就周五');
+      await ui.capture('topic-fragment');
+      await panel.getByRole('button', { name: await ui.t('bots.groupChat.server.sendReply'), exact: true }).click();
+      await chip.waitFor({ state: 'detached' });
+      const [sent] = await page.evaluate(() => window.__threadSends);
+      assert.equal(sent.rootId, 'root');
+      assert.equal(sent.text.replaceAll('\uFEFF', ''), '> Aster: 手机版也已准备好，周五开放试用。\n\n那就周五');
+      return;
+    }
     if (ui.case.startsWith('group-quote')) {
       const quote = async id => {
         const row = panel.locator(`[data-bot-group-message-id="${id}"]`);

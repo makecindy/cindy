@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { AppState } from 'react-native';
 import { useFocusEffect, useIsFocused } from 'expo-router';
 import type { RemoteActionInvokeResponse } from '@cindy/device-link';
-import type { BotGroupAttachment, BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
+import { normalizeBotGroupTopicTitle, resolveBotGroupSlowmodeScope, type BotGroupAttachment, type BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
 import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -18,7 +18,7 @@ import {
 import { cancelNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { DurableOutboxRecord, DurableUpload } from '@/session/durableOutbox';
-import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
+import { enqueueChatMessage, enqueueChatShare, pendingChatProjection, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
 import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, type ChatRosterRow, readCachedChatRoster } from '@/device-link/remoteResourceCache';
@@ -573,6 +573,7 @@ export function useChatServerRoster(enabled: boolean) {
           && projected.chatUnread?.mentioned === row.chatUnread?.mentioned
           && projected.chatUnread?.threadCount === row.chatUnread?.threadCount
           && projected.chatUnread?.threadMentioned === row.chatUnread?.threadMentioned
+          && projected.notificationMode === row.notificationMode
         ) {
           return row;
         }
@@ -1314,23 +1315,32 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }));
     });
   }, [api, enabled, groupId, identity, threadRootId, valid, view]);
-  const unresolvedReceipts = pending.filter(row => {
-    if (!row.chat?.messageId) return false;
-    const currentEntry = page.current?.identity === identity ? page.current : null;
-    if (!currentEntry) return true;
-    if (!currentEntry.page.messages.some(message => message.id === row.chat!.messageId)) return true;
-    if (row.chat.shareToMain?.state === 'sent') {
-      return !chatThreadMetadata(currentEntry.page, currentEntry.self).shares[row.chat.messageId]?.bySelf;
-    }
-    return false;
-  }).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
   const previousUnresolvedReceipts = useRef('');
   useEffect(() => {
-    if (unresolvedReceipts && unresolvedReceipts !== previousUnresolvedReceipts.current) {
-      void request({ reason: 'changed' });
+    let cancelled = false;
+    const generation = accessGeneration.current;
+    const reconcile = () => {
+      if (cancelled || !valid() || generation !== accessGeneration.current) return;
+      const currentEntry = page.current?.identity === identity ? page.current : null;
+      const unresolved = pending.filter(row => {
+        const id = row.chat?.messageId;
+        if (!id) return false;
+        if (!currentEntry || !currentEntry.page.messages.some(message => message.id === id)) return true;
+        return row.chat?.shareToMain?.state === 'sent'
+          && !chatThreadMetadata(currentEntry.page, currentEntry.self).shares[id]?.bySelf;
+      }).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
+      if (unresolved && unresolved !== previousUnresolvedReceipts.current) void request({ reason: 'changed' });
+      previousUnresolvedReceipts.current = unresolved;
+    };
+    const projections: Promise<void>[] = [];
+    for (const row of pending) {
+      const projection = row.chat?.messageId && pendingChatProjection(row);
+      if (projection) projections.push(projection);
     }
-    previousUnresolvedReceipts.current = unresolvedReceipts;
-  }, [unresolvedReceipts, request]);
+    if (projections.length) void Promise.all(projections).then(reconcile);
+    else reconcile();
+    return () => { cancelled = true; };
+  }, [pending, state.value, identity, valid, request]);
   const pendingAction = useCallback(async (clientId: string, action: 'retry' | 'cancel' | 'dismiss-share') => {
     const row = pending.find(row => row.item.clientId === clientId);
     if (!row || !valid()) return;
@@ -1392,14 +1402,16 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       throw error;
     }
   }, [api, groupId, identity, valid, view, loseAccess, request]);
-  const loadOlder = useCallback(() => {
+  const loadOlder = useCallback((options?: { commit?: () => boolean; stale?: () => void }) => {
     const previous = page.current;
     if (!previous || previous.identity !== identity || olderPending.current) return Promise.resolve();
     setState(old => ({ ...old, loadingOlder: true }));
     olderPending.current = (async () => {
       try {
         const next = await api.client.older(groupId, previous.page);
-        if (!valid() || page.current !== previous) return;
+        if (!valid()) return;
+        if (page.current !== previous) { options?.stale?.(); return; }
+        if (options?.commit?.() === false) return;
         page.current = { ...previous, page: next };
         void cacheChatMessages(groupId, { version: 1, page: next, self: previous.self, actors: previous.actors }, true);
         setState(old => ({ ...old, value: { kind: 'ready', group: view(next, previous.self, previous.actors) }, online: true, loadingOlder: false }));
@@ -1519,6 +1531,28 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       } finally { if (valid()) reload(); }
       return { effects: [] };
     }
+    if (action === 'renameTopic') {
+      if (!enabled || !focused || !valid()) throw new Error('OWNER_CHANGED');
+      const messageId = typeof input?.messageId === 'string' ? input.messageId : '';
+      const rawTitle = typeof input?.title === 'string' ? input.title : '';
+      const title = normalizeBotGroupTopicTitle(rawTitle);
+      if (!messageId) throw new Error('INVALID_PARAMS');
+      if (!title) throw new Error('TOPIC_TITLE_REQUIRED');
+      const latest = page.current;
+      const targetMessage = latest && latest.identity === identity
+        ? latest.page.messages.find(message => message.id === messageId)
+          ?? latest.page.snapshot.messages.find(message => message.id === messageId)
+        : undefined;
+      const isSelfAuthor = Boolean(targetMessage && latest && targetMessage.authorId === latest.self);
+      const manager = !isSelfAuthor && latest && latest.identity === identity
+        ? chatGroupManager(latest.page.snapshot, latest.self)
+        : undefined;
+      const operationId = (await import('expo-crypto')).randomUUID();
+      try {
+        await api.client.manageGroup(groupId, manager?.id, { type: 'renameTopic', messageId, title }, operationId);
+      } finally { if (valid()) reload(); }
+      return { effects: [] };
+    }
     if (action !== 'send' || !input || input.division) throw new Error('UNSUPPORTED_CHAT_ACTION');
     const latest = page.current;
     if (!latest || latest.identity !== identity) throw new Error('CHAT_READ_FAILED');
@@ -1526,7 +1560,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!valid() || owner.accountId !== api.userId || mobileDurableOutbox.getAccountId() !== owner.accountKey) throw new Error('OWNER_CHANGED');
     const mentions = input.mentions as import('@cindy/maker-shared/botGroupChat').BotGroupMention;
     const topicMode = latest.page.snapshot.room.chat_mode === 'topic';
-    const inferAuthor = !input.quote && !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
+    const slowmodeScope = resolveBotGroupSlowmodeScope({ chatMode: latest.page.snapshot.room.chat_mode, threadRootId });
+    const inferAuthor = !input.quote && input.skipRootAuthorInference !== true && !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
     const root = inferAuthor ? latest.page.messages.find(message => message.id === threadRootId) : undefined;
     const recipients = [...mentions.botIds];
     if (root && latest.page.snapshot.members.some(member => member.id === root.authorId && member.kind === 'bot' && member.state === 'joined')) recipients.push(root.authorId);
@@ -1599,6 +1634,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
               };
             }),
           },
+          slowmodeScope,
         );
       } catch (error) {
         if (uploads.length > 0) {
@@ -1615,6 +1651,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         latest.page.messages.length,
         input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
         afterSeq,
+        undefined,
+        slowmodeScope,
       );
     }
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OWNER_CHANGED');

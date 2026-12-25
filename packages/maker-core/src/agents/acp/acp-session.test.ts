@@ -352,6 +352,114 @@ describe('openAcpSession handshake', () => {
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
   });
 
+  it('only returns replies from the current run of an announced child', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const announce = (state: string, stopReason?: string) =>
+      agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', state: { state, stopReason } });
+    const chunk = (text: string, messageId?: string) =>
+      agent.update({ sessionUpdate: 'agent_message_chunk', messageId, content: { type: 'text', text } }, 'child');
+    announce('running');
+    chunk('first');
+    announce('idle', 'end_turn');
+    announce('running');
+    announce('idle', 'end_turn');
+    announce('requires_action');
+    chunk('second ', 'answer');
+    announce('running');
+    announce('running');
+    chunk('reply', 'answer');
+    announce('idle', 'cancelled');
+    announce('requires_action');
+    chunk('   ');
+    for (const senderSessionId of ['peer', 'sess-1']) {
+      agent.update({ sessionUpdate: 'session_message', senderSessionId, messageId: senderSessionId,
+        content: [{ type: 'text', text: 'not a reply' }] }, 'child');
+    }
+    announce('idle', 'error');
+    await session.close();
+    await ended;
+
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const terminal = updates.filter(update => update.status !== 'running');
+    expect(terminal.map(update => [update.status, update.summary])).toEqual([
+      ['completed', 'first'], ['completed', ''], ['stopped', 'second reply'], ['failed', ''],
+    ]);
+    const results = events.filter(event => event.type === 'tool_result_full').map(event => event.data as AcpRecord);
+    expect(results.map(result => [result.fullText, result.isError])).toEqual([
+      ['first', false],
+      ['', false], ['', false],
+      ['', false], ['second reply', false],
+      ['', false], ['', true],
+    ]);
+    expect(new Set(results.map(result => result.toolUseId))).toEqual(new Set([terminal[0]!.taskId]));
+  });
+
+  it('carries the last subagent reply into the terminal update and tool result, bounded and with late descriptions', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const chunk = (text: string, sessionId: string, kind = 'agent_message_chunk') =>
+      agent.update({ sessionUpdate: kind, content: { type: 'text', text } }, sessionId);
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', title: 'Counter' });
+    chunk('intermediate draft', 'child');
+    agent.update({ sessionUpdate: 'session_message', messageId: 'peer-1',
+      content: [{ type: 'text', text: 'Peer note after the draft' }] }, 'child');
+    agent.update({ sessionUpdate: 'session_message', messageId: 'final-1', senderSessionId: 'child',
+      content: [{ type: 'text', text: `Final answer ${'x'.repeat(9000)}` }] }, 'child');
+    chunk('   ', 'child');
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', description: 'Count the rows' });
+    agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child', state: { state: 'idle', stopReason: 'end_turn' } });
+    await session.close();
+    await ended;
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const terminal = updates.at(-1)!;
+    expect(terminal).toMatchObject({
+      provider: 'acp', status: 'completed', title: 'Counter', description: 'Count the rows',
+    });
+    expect(typeof terminal.summary).toBe('string');
+    expect((terminal.summary as string).startsWith('Final answer ')).toBe(true);
+    expect((terminal.summary as string).length).toBe(8192);
+    expect((terminal.summary as string).endsWith('…')).toBe(true);
+    const full = events.filter(event => event.type === 'tool_result_full').map(event => event.data as AcpRecord);
+    expect(full).toEqual([{ toolUseId: expect.any(String), fullText: terminal.summary, isError: false }]);
+    const toolUses = events.filter(event => event.type === 'tool_use').map(event => event.data as AcpRecord);
+    expect(toolUses[0]).toMatchObject({ toolName: 'acp:subagent', input: { name: 'Counter' } });
+    expect(toolUses.at(-1)).toMatchObject({
+      toolUseId: toolUses[0]!.toolUseId,
+      toolName: 'acp:subagent',
+      acpInputPatch: true,
+      input: { name: 'Counter', description: 'Count the rows' },
+    });
+  });
+
+  it('clears the previous result when a child resumes and uses only replies from the new run', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const state = (value: string) => agent.update({ sessionUpdate: 'subagent_update', sessionId: 'child',
+      state: value === 'idle' ? { state: value, stopReason: 'end_turn' } : { state: value } });
+    const reply = (text: string) => agent.update({ sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text } }, 'child');
+    state('running');
+    reply('first answer');
+    state('idle');
+    state('running');
+    agent.update({ sessionUpdate: 'tool_call', toolCallId: 'second-tool', title: 'Work', status: 'in_progress' }, 'child');
+    state('idle');
+    state('running');
+    reply('new answer');
+    state('running');
+    state('idle');
+    await session.close();
+    await ended;
+    const results = events.filter(event => event.type === 'tool_result_full').map(event => (event.data as AcpRecord).fullText);
+    expect(results).toEqual(['first answer', '', '', '', 'new answer']);
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    expect(updates.filter(update => update.status === 'completed').map(update => update.summary))
+      .toEqual(['first answer', '', 'new answer']);
+    const entries = updates.flatMap(update => Array.isArray(update.subagentTranscript) ? update.subagentTranscript : []);
+    expect(entries.filter(entry => entry.role === 'subagent').map(entry => entry.content)).toEqual(['first answer', 'new answer']);
+  });
+
   it.each([
     ['local', ''],
     ['remote', ''],
@@ -577,6 +685,49 @@ describe('openAcpSession handshake', () => {
     expect(failure).toBeInstanceOf(AcpAccountError);
     expect((failure as AcpAccountError).message).toMatch(/^\[SUBSCRIPTION_ACCOUNT_LIMITED\]/);
     expect((failure as AcpAccountError).signals).toEqual({ usageLimit: true, usageResetAt: 1_900_000_000_000 });
+  });
+
+  it('keeps the failing model in a classified resume error and prompt turn signals', async () => {
+    const oldModel = 'claude-opus-5-5';
+    const resumeAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: {
+        'session/resume': () => {
+          throw Object.assign(new Error('quota'), {
+            code: -32603,
+            data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000, model: oldModel } } },
+          });
+        },
+      },
+    });
+    const failure = await openAcpSession({
+      transport: resumeAgent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' },
+      resumeSessionId: 'old-1', model: 'gemini-4-neon',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpAccountError);
+    expect((failure as AcpAccountError).classified).toEqual({
+      kind: 'usage-limit', resetsAt: 1_900_000_000_000, model: oldModel,
+    });
+    expect((failure as AcpAccountError).signals).toEqual({
+      usageLimit: true, usageResetAt: 1_900_000_000_000, model: oldModel,
+    });
+
+    const promptAgent = createFakeAgent();
+    const { session, events } = await open(promptAgent);
+    try {
+      await session.send({ type: 'user', content: 'go' });
+      await vi.waitFor(() => expect(promptAgent.prompts).toHaveLength(1));
+      promptAgent.prompts[0]!.settle.reject(Object.assign(new Error('quota'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000, model: oldModel } } },
+      }));
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+      expect(events.at(-1)?.data).toMatchObject({
+        reason: 'acp-usage-limit', usageLimit: true, usageResetAt: 1_900_000_000_000, model: oldModel,
+      });
+    } finally {
+      await session.close();
+    }
   });
 
   it.each([
@@ -1632,7 +1783,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
         usageModel: '',
         usageParts: [{ usageModel: '', usage: { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 } }],
       } },
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
+      { type: 'compact_boundary', turnScope: 'background', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual', preTokens: 120_000, ...(after ? { postTokens: after } : {}) } },
       { type: 'status', turnScope: 'background', data: { status: 'Done', isRunning: false, contextTokens: context, contextWindow: 1_000_000 } },
     ]);
     expect(session.getUsageSnapshot().contextTokens).toBe(context);
@@ -1702,7 +1853,7 @@ describe('AcpSession native compaction (the agent\'s own /compact)', () => {
       await vi.waitFor(() => expect(events.map((event) => event.type)).toEqual(['status', 'compact_boundary', 'status']));
       expect(events.map((event) => event.data)).toEqual([
         { status: 'Compacting context…', isRunning: true, manualCompact: true },
-        { trigger: 'manual' },
+        { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'manual' },
         { status: 'Done', isRunning: false },
       ]);
     } finally {
@@ -1878,7 +2029,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     agent.update(reading(45_177));
     await vi.waitFor(() => expect(events.findIndex((event) => event.type === 'compact_boundary')).toBeGreaterThan(0));
     const at = events.findIndex((event) => event.type === 'compact_boundary');
-    expect(events[at]).toEqual({ type: 'compact_boundary', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
+    expect(events[at]).toEqual({ type: 'compact_boundary', data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } });
     expect(events[at - 1]).toMatchObject({ type: 'text', data: { text: 'Reading the remaining files.', isFinal: true } });
     await vi.waitFor(() => expect(events[at + 1]).toMatchObject({ type: 'status', data: { isRunning: true, contextTokens: 45_177 } }));
     expect(session.isTurnRunning()).toBe(true);
@@ -1893,14 +2044,21 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     await session.close();
     await ended;
-    expect(boundaries(events)).toEqual([
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
-      { turnScope: undefined, data: { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
+    const emittedBoundaries = boundaries(events);
+    expect(emittedBoundaries).toEqual([
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      { turnScope: undefined, data: { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 } },
     ]);
+    expect((emittedBoundaries[0]!.data as AcpRecord).boundaryId).not.toBe((emittedBoundaries[1]!.data as AcpRecord).boundaryId);
     expect(events.filter((event) => event.type === 'done')).toHaveLength(1);
   });
 
-  it('shows a compaction reported between turns as background, with no turn or work around it', async () => {
+  it.each([
+    { used: 45_177, size: AGY_WINDOW, valid: true },
+    { used: 45_177, size: 524_288, valid: true },
+    { used: 45_177, size: 0, valid: false },
+    { used: 45_177.5, size: AGY_WINDOW, valid: false },
+  ])('reports a single background divider between turns for $used / $size', async ({ used, size, valid }) => {
     const agent = createFakeAgent();
     const { session, events, ended } = await open(agent);
     await session.send({ type: 'user', content: 'summarize the logs' });
@@ -1909,14 +2067,25 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
     const mark = events.length;
-    agent.update(reading(45_177));
+    agent.update(reading(used, { size }));
+    agent.update({ sessionUpdate: 'context_compacted' });
     await vi.waitFor(() => expect(events.length).toBeGreaterThan(mark));
     expect(session.isTurnRunning()).toBe(false);
     expect(session.hasActiveBackgroundWork()).toBe(false);
+    if (valid) {
+      await expect(session.getContextUsage()).resolves.toMatchObject({ totalTokens: used, maxTokens: size });
+    }
     await session.close();
     await ended;
     expect(events.slice(mark)).toEqual([
-      { type: 'compact_boundary', turnScope: 'background', data: { trigger: 'auto', preTokens: 486_723, postTokens: 45_177 } },
+      {
+        type: 'compact_boundary', turnScope: 'background',
+        data: {
+          boundaryId: expect.stringMatching(/^acp-compact:/),
+          trigger: 'auto', preTokens: 486_723, postTokens: 45_177,
+          ...(valid && { contextWindow: size }),
+        },
+      },
     ]);
   });
 
@@ -1940,9 +2109,9 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723 },
-      { trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
-      { trigger: 'auto' },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 120_000, postTokens: 18_000 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto' },
     ]);
   });
 
@@ -1967,8 +2136,8 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await session.close();
     await ended;
     expect(boundaries(events).map(({ data }) => data)).toEqual([
-      { trigger: 'auto', preTokens: 486_723, ...first },
-      { trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 486_723, ...first },
+      { boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 },
     ]);
   });
 
@@ -2023,7 +2192,7 @@ describe('AcpSession automatic compaction divider (the agent compacts on its own
     await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
     await session.close();
     await ended;
-    expect(boundaries(events).map(({ data }) => data)).toEqual([{ trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
+    expect(boundaries(events).map(({ data }) => data)).toEqual([{ boundaryId: expect.stringMatching(/^acp-compact:/), trigger: 'auto', preTokens: 499_066, postTokens: 33_244 }]);
   });
 
   it('does not show a drop seen only on resuming, yet still restores the briefing', async () => {
@@ -2125,6 +2294,25 @@ describe('AcpSession permissions', () => {
     expect(answer).toEqual({ outcome: { outcome: 'selected', optionId } });
     expect(seen).toHaveLength(asked ? 1 : 0);
     if (asked) expect(seen[0]).toMatchObject({ kind: 'permission', toolUseId: 't9', toolName: 'Run npm test', input: { command: 'npm test' } });
+  });
+
+  it.each(['ask', 'bypassPermissions'] as const)('refuses shell-synthesized desktop input in %s mode without asking', async (permissionMode) => {
+    const agent = createFakeAgent();
+    const { session } = await open(agent, { permissionMode });
+    const seen: InteractionRequest[] = [];
+    session.setInteractionResolver(async (request) => {
+      seen.push(request);
+      return { kind: 'permission', behavior: 'allow' } as InteractionDecision;
+    });
+    await session.send({ type: 'user', content: 'go' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const run = (script: string) => agent.requestPermission({
+      toolCall: { toolCallId: script, title: 'Run', kind: 'execute', rawInput: { command: `osascript -e 'tell application "System Events" to ${script}'` } },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(await run('keystroke "v" using command down')).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+    expect(seen).toEqual([]);
+    expect(await run('get name of first process whose frontmost is true')).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
   });
 
   it('rejects when no one can answer (no resolver attached)', async () => {
@@ -2540,6 +2728,75 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  it('reports the measured overflow input and limit instead of the last plugin reading', async () => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'read the PDFs' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({ sessionUpdate: 'usage_update', used: 910_000, size: 1_048_576 });
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(inputOverflow), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      reason: 'context-overflow',
+      contextSnapshot: { contextTokens: 1_110_505, contextWindow: 1_048_576 },
+    });
+    await expect(session.getContextUsage()).resolves.toMatchObject({
+      totalTokens: 1_110_505, maxTokens: 1_048_576,
+    });
+    await session.close();
+  });
+
+  it.each([
+    [inputOverflow, { contextTokens: 1_110_505, contextWindow: 1_048_576 }],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', { contextTokens: 1_048_576, contextWindow: 1_048_576 }],
+  ])('records the overflow context reading on the terminal error: %s', async (message, contextSnapshot) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true, reason: 'context-overflow', contextSnapshot,
+    });
+    await expect(session.getContextUsage()).resolves.toMatchObject({
+      totalTokens: contextSnapshot.contextTokens, maxTokens: contextSnapshot.contextWindow,
+    });
+    await session.close();
+  });
+
+  const unreadableMedia = 'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+
+  it.each([
+    [unreadableMedia, 400],
+    [`agent executor error: generating and executing: ${unreadableMedia}`, 400],
+    [`User quoted: "${unreadableMedia}"`, undefined],
+    [`${unreadableMedia} was quoted by the user`, undefined],
+    [unreadableMedia.replace('400', '500'), undefined],
+    [unreadableMedia.replace('400', '429'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT', 'INTERNAL'), undefined],
+    [unreadableMedia.replace('INVALID_ARGUMENT (code 400): ', ''), undefined],
+    ['INVALID_ARGUMENT (code 400): Unable to process input: the request is malformed.', undefined],
+    ['INVALID_ARGUMENT (code 400): Request contains an invalid argument.', undefined],
+  ] as const)('reports status 400 only for an unreadable media rejection: %s', async (message, errorStatus) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'continue' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+    const data = events.at(-1)?.data as Record<string, unknown>;
+    expect(data).toMatchObject({
+      isTerminal: true,
+      reason: 'acp-request-failed',
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(data.errorStatus).toBe(errorStatus);
+    expect(data.unreadableMedia).toBe(errorStatus === 400 ? true : undefined);
+    expect(agent.prompts).toHaveLength(1);
+    await session.close();
+  });
+
   it('keeps a prompt over the inline media budget out of account cooldown even on a text-only turn', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -2898,6 +3155,305 @@ describe('AcpSession model and effort', () => {
     const agent = createFakeAgent({ agentCapabilities: caps, configOptions: [], ...(handlers ? { handlers } : {}) });
     const { session } = await open(agent, openOpts);
     expect(session.model).toBe('');
+    await session.close();
+  });
+
+  const makeEffortConfigOptions = (model: string, effort: string, effortValues = ['low', 'medium', 'high']) => [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: model,
+      options: [{
+        group: 'deepseek',
+        name: 'DeepSeek',
+        options: [
+          { value: 'v4-pro', name: 'V4 Pro' },
+          { value: 'v4-flash', name: 'V4 Flash' },
+        ],
+      }],
+    },
+    {
+      id: 'reasoning_effort',
+      name: 'Reasoning',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: effort,
+      options: effortValues.map((value) => ({ value, name: value })),
+    },
+  ];
+
+  const createStatefulEffortAgent = (defaults: Record<string, string> = { 'v4-flash': 'high', 'v4-pro': 'medium' }) => {
+    let activeModel = 'v4-flash';
+    let activeEffort = defaults[activeModel] ?? 'high';
+    let effortMutated = false;
+    return createFakeAgent({
+      agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      configOptions: makeEffortConfigOptions(activeModel, activeEffort),
+      handlers: {
+        'session/new': () => {
+          activeModel = 'v4-flash';
+          activeEffort = defaults[activeModel] ?? 'high';
+          effortMutated = false;
+          return { sessionId: 'sess-1', configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+        'session/resume': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model' && typeof value === 'string') {
+            activeModel = value;
+            if (!effortMutated) activeEffort = defaults[activeModel] ?? activeEffort;
+          } else if (configId === 'reasoning_effort' && typeof value === 'string') {
+            activeEffort = value;
+            effortMutated = true;
+          }
+          return { configOptions: makeEffortConfigOptions(activeModel, activeEffort) };
+        },
+      },
+    });
+  };
+
+  it('marks an omitted model catalog as unreliable instead of an explicit empty catalog', async () => {
+    const resumeAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const { session: resumed } = await open(resumeAgent, { resumeSessionId: 'old-omitted-catalog' });
+    const updates: Array<{ omitted: boolean; models: number }> = [];
+    resumed.onCapabilitiesChange((caps) => updates.push({
+      omitted: caps.availableModelsOmitted === true,
+      models: caps.availableModels.length,
+    }));
+    expect(resumed.capabilities.availableModels).toEqual([]);
+    expect(resumed.capabilities.availableModelsOmitted).toBe(true);
+    resumeAgent.update({ sessionUpdate: 'config_option_update', configOptions: makeEffortConfigOptions('v4-flash', 'high') }, 'old-omitted-catalog');
+    await vi.waitFor(() => expect(resumed.capabilities.availableModelsOmitted).toBeUndefined());
+    expect(resumed.capabilities.availableModels.map((model) => model.id)).toEqual(['v4-pro', 'v4-flash']);
+    await resumed.close();
+
+    const emptyAgent = createFakeAgent({
+      configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'v4-flash', options: [] }],
+    });
+    const { session: empty } = await open(emptyAgent);
+    expect(empty.capabilities.availableModels).toEqual([]);
+    expect(empty.capabilities.availableModelsOmitted).toBeUndefined();
+    await empty.close();
+  });
+
+  it('keeps unmodified model defaultEffort after setEffort and marks models switched post-override as defaultEffortUnknown', async () => {
+    const agent = createStatefulEffortAgent();
+    const { session } = await open(agent);
+    const updates: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    session.onCapabilitiesChange((caps) => {
+      updates.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+        id,
+        defaultEffort,
+        ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+      })));
+    });
+
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+
+    await session.setEffort('low');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    expect(updates.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+
+    await session.setModel('v4-pro');
+    expect(session.getEffort()).toBe('low');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+
+    await session.setModel('v4-flash');
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'high',
+    });
+    expect(session.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await session.close();
+  });
+
+  it('preserves unmodified model defaultEffort across applyInitialSelection effort overrides and AcpAgent startup', async () => {
+    const sameModelAgent = createStatefulEffortAgent();
+    const { session: sameModelSession } = await open(sameModelAgent, { model: 'v4-flash', effort: 'low' });
+    expect(sameModelSession.getEffort()).toBe('low');
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    expect(sameModelSession.capabilities.availableModels.find((m) => m.id === 'v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    await sameModelSession.close();
+
+    const switchedModelAgent = createStatefulEffortAgent({ 'v4-flash': 'high', 'v4-pro': 'medium' });
+    const { session: switchedSession } = await open(switchedModelAgent, { model: 'v4-pro', effort: 'low' });
+    expect(switchedSession.model).toBe('v4-pro');
+    expect(switchedSession.getEffort()).toBe('low');
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      defaultEffort: 'medium',
+    });
+    expect(switchedSession.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await switchedSession.close();
+
+    const bufferedAgent = createStatefulEffortAgent();
+    const published: Array<Array<{ id: string; defaultEffort: string | null; defaultEffortUnknown?: boolean }>> = [];
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: silentLogger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      onSessionCapabilities: (_harnessKey, caps) => {
+        published.push(caps.availableModels.map(({ id, defaultEffort, defaultEffortUnknown }) => ({
+          id,
+          defaultEffort,
+          ...(defaultEffortUnknown ? { defaultEffortUnknown } : {}),
+        })));
+      },
+      endpoints: { connect: async () => bufferedAgent.transport },
+    });
+    const handle = await engine.startSession({
+      workingDir: '/repo',
+      model: 'v4-flash',
+      effort: 'low',
+      providerId: 'acp-plugin:dsh:dsh',
+    });
+    expect(handle.getEffort?.()).toBe('low');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.setEffort?.('medium');
+    expect(handle.getEffort?.()).toBe('medium');
+    expect(published.at(-1)?.find((m) => m.id === 'v4-flash')).toEqual({ id: 'v4-flash', defaultEffort: 'high' });
+    await handle.close();
+  });
+
+  it('marks defaultEffortUnknown on resumed sessions, no-configOptions model switches, and post-in-band effort updates', async () => {
+    const resumeAgent = createStatefulEffortAgent();
+    const { session: resumed } = await open(resumeAgent, { resumeSessionId: 'old-resume-1' });
+    expect(resumed.getEffort()).toBe('low');
+    expect(resumed.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await resumed.close();
+
+    const loadAgent = createFakeAgent({
+      agentCapabilities: { loadSession: true },
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/load': () => ({ configOptions: makeEffortConfigOptions('v4-flash', 'low') }),
+      },
+    });
+    const { session: loaded } = await open(loadAgent, { resumeSessionId: 'old-load-1' });
+    expect(loaded.getEffort()).toBe('low');
+    expect(loaded.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await loaded.close();
+
+    const sparseAgent = createFakeAgent({
+      configOptions: makeEffortConfigOptions('v4-flash', 'high'),
+      handlers: {
+        'session/set_config_option': () => ({}),
+      },
+    });
+    const { session: sparse } = await open(sparseAgent);
+    await sparse.setModel('v4-pro');
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    sparseAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-pro', 'medium'),
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: 'medium',
+    });
+    expect(sparse.capabilities.availableModels.find((m) => m.id === 'v4-pro')?.defaultEffortUnknown).toBeUndefined();
+    await sparse.close();
+
+    const inBandAgent = createStatefulEffortAgent();
+    const { session: inBand } = await open(inBandAgent);
+    inBandAgent.update({
+      sessionUpdate: 'config_option_update',
+      configOptions: makeEffortConfigOptions('v4-flash', 'low'),
+    });
+    expect(inBand.getEffort()).toBe('low');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-flash')).toMatchObject({
+      defaultEffort: 'high',
+    });
+    await inBand.setModel('v4-pro');
+    expect(inBand.capabilities.availableModels.find((m) => m.id === 'v4-pro')).toMatchObject({
+      efforts: ['low', 'medium', 'high'],
+      defaultEffort: null,
+      defaultEffortUnknown: true,
+    });
+    await inBand.close();
+  });
+
+  it.each(['new', 'resumed'] as const)('does not adopt a session effort carried across a model switch as the next model default on a %s session', async (start) => {
+    const sessionLevelOptions = (model: string, effort: string) => [
+      {
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: model,
+        options: [{ value: 'v4-flash', name: 'V4 Flash' }, { value: 'v4-pro', name: 'V4 Pro' }],
+      },
+      {
+        id: 'reasoning_effort', name: 'Reasoning', category: 'thought_level', type: 'select', currentValue: effort,
+        options: ['low', 'medium', 'high'].map((value) => ({ value, name: value })),
+      },
+    ];
+    let state = { model: 'v4-flash', effort: start === 'new' ? 'high' : 'medium' };
+    const reply = () => ({ configOptions: sessionLevelOptions(state.model, state.effort) });
+    const agent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      configOptions: sessionLevelOptions('v4-flash', 'high'),
+      handlers: {
+        'session/new': () => ({ sessionId: 'sess-1', ...reply() }),
+        'session/resume': () => reply(),
+        'session/set_config_option': ({ configId, value }) => {
+          if (configId === 'model') state = { ...state, model: String(value) };
+          if (configId === 'reasoning_effort') state = { ...state, effort: String(value) };
+          return reply();
+        },
+      },
+    });
+    const { session } = await open(agent, start === 'resumed' ? { resumeSessionId: 'old-1' } : {});
+    const modelEntry = (id: string) => session.capabilities.availableModels.find((model) => model.id === id);
+    const carried = session.getEffort();
+    expect(carried).toBe(start === 'new' ? 'high' : 'medium');
+
+    await session.setModel('v4-pro', { effort: carried! });
+    expect(session.model).toBe('v4-pro');
+    expect(session.getEffort()).toBe(carried);
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    agent.update({ sessionUpdate: 'config_option_update', ...reply() });
+    expect(modelEntry('v4-pro')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+
+    await session.setEffort('low');
+    await session.setModel('v4-flash', { effort: 'low' });
+    expect(session.model).toBe('v4-flash');
+    expect(session.getEffort()).toBe('low');
+    if (start === 'new') {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: 'high' });
+      expect(modelEntry('v4-flash')?.defaultEffortUnknown).toBeUndefined();
+    } else {
+      expect(modelEntry('v4-flash')).toMatchObject({ defaultEffort: null, defaultEffortUnknown: true });
+    }
     await session.close();
   });
 });
@@ -4264,6 +4820,76 @@ describe('AcpAgent (the acp engine)', () => {
     expect(capped).toContain('- pr: PR workflow');
     expect(capped).not.toContain('- aaa-skill-124:');
 
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await handle.close();
+  });
+
+  it('orders Skill briefing as managed > repo > user, normalizes duplicate paths, and emits a budgeted truncation notice', async () => {
+    const clean = formatPluginEngineSkillList([
+      { name: 'aaa-global', description: 'Global skill', path: '/home/.agents/skills/aaa-global/SKILL.md', scope: 'user' },
+      { name: 'zzz-project', description: 'Project skill', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' },
+      { name: 'zzz-project-dup', description: 'Duplicate slash variant', path: '/repo/.agents/skills/./zzz-project//skill.md', scope: 'user' },
+      { name: 'zzz-managed', description: 'Managed skill', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user', managed: true },
+      { name: 'win-dup-user', description: 'Windows user copy', path: 'c:/skills/win-one/skill.md', scope: 'user' },
+      { name: 'win-dup-repo', description: 'Windows repo copy', path: 'C:\\skills\\win-one\\SKILL.md', scope: 'repo' },
+    ]);
+    expect(clean.indexOf('- zzz-managed: ')).toBeGreaterThan(-1);
+    expect(clean.indexOf('- win-dup-repo: ')).toBeGreaterThan(clean.indexOf('- zzz-managed: '));
+    expect(clean.indexOf('- zzz-project: ')).toBeGreaterThan(clean.indexOf('- win-dup-repo: '));
+    expect(clean.indexOf('- aaa-global: ')).toBeGreaterThan(clean.indexOf('- zzz-project: '));
+    expect(clean).not.toContain('- zzz-project-dup:');
+    expect(clean).not.toContain('- win-dup-user:');
+    expect(clean).not.toContain('omitted due to list limit');
+
+    const itemOverflow = [
+      ...Array.from({ length: 124 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(3, '0')}`,
+        description: 'Global entry',
+        path: `/home/.agents/skills/g-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-repo-dup', description: 'Duplicate repo path', path: '/repo/.agents/skills/zzz-repo/skill.md', scope: 'user' as const },
+      { name: 'zzz-repo', description: 'Current project workflow', path: '/repo/.agents/skills/zzz-repo/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const itemCapped = formatPluginEngineSkillList(itemOverflow);
+    expect(itemCapped.length).toBeLessThanOrEqual(24_000);
+    expect(itemCapped.indexOf('- zzz-managed: ')).toBeLessThan(itemCapped.indexOf('- zzz-repo: '));
+    expect(itemCapped.indexOf('- zzz-repo: ')).toBeLessThan(itemCapped.indexOf('- aaa-global-000: '));
+    expect(itemCapped).not.toContain('- zzz-repo-dup:');
+    expect(itemCapped).not.toContain('- aaa-global-123:');
+    expect(itemCapped).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>');
+
+    const budgetOverflow = [
+      ...Array.from({ length: 60 }, (_, i) => ({
+        name: `aaa-global-${String(i).padStart(2, '0')}`,
+        description: 'G'.repeat(550),
+        path: `/home/.agents/skills/bg-${i}/SKILL.md`,
+        scope: 'user' as const,
+      })),
+      { name: 'zzz-project', description: 'Project-specific build instructions.', path: '/repo/.agents/skills/zzz-project/SKILL.md', scope: 'repo' as const },
+      { name: 'zzz-managed', description: 'Managed workflow.', path: '/cindy/skills/zzz-managed/SKILL.md', scope: 'user' as const, managed: true },
+    ];
+    const budgeted = formatPluginEngineSkillList(budgetOverflow);
+    expect(budgeted.length).toBeLessThanOrEqual(24_000);
+    expect(budgeted.indexOf('- zzz-managed: ')).toBeLessThan(budgeted.indexOf('- zzz-project: '));
+    expect(budgeted.indexOf('- zzz-project: ')).toBeLessThan(budgeted.indexOf('- aaa-global-00: '));
+    expect(budgeted).toContain('- zzz-project: Project-specific build instructions.');
+    expect(budgeted).not.toContain('- aaa-global-59:');
+    const shownCount = budgeted.split('\n').filter((line) => line.startsWith('- ')).length;
+    const expectedOmitted = 62 - shownCount;
+    expect(expectedOmitted).toBeGreaterThan(0);
+    expect(budgeted).toContain(`... (${expectedOmitted} more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)\n</cindy-skills>`);
+
+    const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+    const handle = await briefingEngine(
+      agent,
+      vi.fn(() => ''),
+      vi.fn(async () => itemOverflow),
+    ).startSession({ workingDir: '/repo', model: '', providerId: 'acp-plugin:agy:agy' });
+    const [briefing] = await firstPrompt(agent, handle);
+    expect(briefing!.text).toContain('- zzz-repo: Current project workflow');
+    expect(briefing!.text).toContain('... (6 more Skills omitted due to list limit; Cindy-managed and current-project Skills are shown first.)');
     agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
     await handle.close();
   });
@@ -6163,6 +6789,149 @@ describe('AcpSession turnChangeCapture', () => {
     await ended;
   });
 
+  it('captures a diff target introduced by the completing update', async () => {
+    const recordKnownFilePreimage = vi.fn(async () => {});
+    const noteOpaqueWrite = vi.fn();
+
+    const agent = createFakeAgent();
+    const { session, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      captureSessionId: 'biz-session-diff-complete',
+      turnChangeCapture: { beforeKnownFileWrite: vi.fn(async () => {}), recordKnownFilePreimage, noteOpaqueWrite },
+    });
+
+    session.send({ type: 'user', content: 'create a file' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-complete-diff',
+      title: 'Edit',
+      kind: 'edit',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-complete-diff',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/complete.ts', oldText: null, newText: 'export const x = 1;\n' }],
+    });
+    await vi.waitFor(() => expect(recordKnownFilePreimage).toHaveBeenCalledWith({
+      sessionId: 'biz-session-diff-complete',
+      provider: 'acp',
+      cwd: '/work/project',
+      targetPath: 'src/complete.ts',
+      beforeExists: false,
+      beforeText: '',
+    }));
+    expect(noteOpaqueWrite).not.toHaveBeenCalled();
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+    await ended;
+  });
+
+  it('keeps a between-turn diff target for a later content-less update in the next turn', async () => {
+    const recordKnownFilePreimage = vi.fn(async () => {});
+    const noteOpaqueWrite = vi.fn();
+
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      captureSessionId: 'biz-session-between-turn',
+      turnChangeCapture: { beforeKnownFileWrite: vi.fn(async () => {}), recordKnownFilePreimage, noteOpaqueWrite },
+    });
+
+    session.send({ type: 'user', content: 'round 1' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-between-turn',
+      title: 'Edit',
+      kind: 'edit',
+      status: 'in_progress',
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    noteOpaqueWrite.mockClear();
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-between-turn',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/between.ts', oldText: null, newText: 'export const between = true;\n' }],
+    });
+    session.send({ type: 'user', content: 'round 2' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-between-turn',
+      title: 'Edit (late)',
+    });
+    await vi.waitFor(() => expect(recordKnownFilePreimage).toHaveBeenCalledWith({
+      sessionId: 'biz-session-between-turn',
+      provider: 'acp',
+      cwd: '/work/project',
+      targetPath: 'src/between.ts',
+      beforeExists: false,
+      beforeText: '',
+    }));
+    expect(noteOpaqueWrite).not.toHaveBeenCalled();
+
+    agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+    await ended;
+  });
+
+  it('calls beforeKnownFileWrite for a late permission request after an edit completed with diff', async () => {
+    const beforeKnownFileWrite = vi.fn(async () => {});
+    const recordKnownFilePreimage = vi.fn(async () => {});
+    const noteOpaqueWrite = vi.fn();
+
+    const agent = createFakeAgent();
+    const { session, ended } = await open(agent, {
+      captureSessionId: 'biz-session-late-permission',
+      turnChangeCapture: { beforeKnownFileWrite, recordKnownFilePreimage, noteOpaqueWrite },
+    });
+    session.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'allow' }));
+
+    await session.send({ type: 'user', content: 'edit file' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'tc-late-permission',
+      title: 'Edit',
+      kind: 'edit',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc-late-permission',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/late-permission.ts', oldText: 'v1\n', newText: 'v2\n' }],
+    });
+
+    const reply = await agent.requestPermission({
+      toolCall: {
+        toolCallId: 'tc-late-permission',
+        title: 'Edit',
+        kind: 'edit',
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(reply).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    expect(beforeKnownFileWrite).toHaveBeenCalledWith({
+      sessionId: 'biz-session-late-permission',
+      provider: 'acp',
+      cwd: '/work/project',
+      targetPath: 'src/late-permission.ts',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await session.close();
+    await ended;
+  });
+
   it.each([
     { firstOldText: null, fullyCaptured: true },
     { firstOldText: 'line 100\n', fullyCaptured: false },
@@ -6378,6 +7147,28 @@ describe('AcpSession turnChangeCapture', () => {
 });
 
 describe('AcpSession form elicitation, plans, additionalDirectories, planMode and context usage', () => {
+  it('declines a Worker form before touching the resolver, then accepts after release', async () => {
+    const agent = createFakeAgent();
+    let worker = true;
+    const { session } = await open(agent, { isOrcaWorker: () => worker,
+      onVendorOptionsChange: patch => { worker = patch.orcaRemoteWorker === true; } });
+    const resolve = vi.fn(async () => ({ kind: 'ask_user_question' as const, answers: { scope: 'Build' } }));
+    session.setInteractionResolver(resolve);
+    try {
+      await session.send({ type: 'user', content: 'Review' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const form = { mode: 'form', message: 'Which scope?', requestedSchema: { type: 'object',
+        properties: { scope: { type: 'string', title: 'Which scope?' } } } };
+      expect(await agent.requestElicitation(form)).toMatchObject({ result: { action: 'decline' } });
+      expect(resolve).not.toHaveBeenCalled();
+      await session.setVendorOptions({ orcaRemoteWorker: false });
+      expect(await agent.requestElicitation(form)).toMatchObject({ result: { action: 'accept', content: { scope: 'Build' } } });
+      expect(resolve).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+    }
+  });
+
   it('translates ACP form elicitation (single, multi-select, write-in) into ask_user_question cards', async () => {
     const agent = createFakeAgent();
     const { session } = await open(agent);
@@ -8028,9 +8819,16 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expect(events.filter(e => e.type === 'error' && String((e.data as AcpRecord).message)
         .includes('[MCP_APPROVAL_AUTO_BLOCKED]'))).toHaveLength(1);
       const expectedText = userStopped ? '' : answer || expect.stringContaining('Cindy Auto-review');
-      expect.soft(events.at(-1)?.data).toMatchObject({
+      const unrecoveredAutoBlock = !userStopped && !(answer && !beforePermission);
+      const doneData = events.at(-1)?.data as AcpRecord;
+      expect.soft(doneData).toMatchObject({
         status: stopReason === 'cancelled' ? 'cancelled' : 'completed', stopReason, result: expectedText,
+        ...(unrecoveredAutoBlock ? { is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED' } : {}),
       });
+      if (!unrecoveredAutoBlock) {
+        expect.soft(doneData.is_error).toBeUndefined();
+        expect.soft(doneData.reason).toBeUndefined();
+      }
       expect.soft(events.filter(e => e.type === 'text' && (e.data as AcpRecord).isFinal).map(e => (e.data as AcpRecord).text))
         .toEqual(userStopped ? [] : [expectedText]);
     } finally {
@@ -8469,6 +9267,34 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     expect((agent.prompts[2]!.params.prompt as Array<{ text: string }>)[0]!.text).not.toContain('INITIAL_WORKER_CONTRACT');
     agent.prompts[2]!.settle.resolve({ stopReason: 'end_turn' });
     await session.close();
+  });
+
+  it('withdraws a resumed remote Worker briefing after compaction and release', async () => {
+    const agent = createFakeAgent({ agentCapabilities: { loadSession: true }, handlers: { 'session/load': () => ({}) } });
+    let worker = true;
+    const { session } = await open(agent, {
+      resumeSessionId: 'old-worker',
+      initialRemoteWorkerBriefing: 'REMOTE_WORKER_QUESTION_RULE',
+      getPersistentRoleBriefing: () => 'REMOTE_WORKER_QUESTION_RULE',
+      refreshDurableBriefing: async () => ({ text: 'DURABLE_MEMORY' }),
+      isOrcaWorker: () => worker,
+      onVendorOptionsChange: patch => { worker = patch.orcaRemoteWorker === true; },
+    });
+    try {
+      await session.send({ type: 'user', content: 'Continue as a Worker' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      expect(JSON.stringify(agent.prompts[0]!.params.prompt)).toContain('REMOTE_WORKER_QUESTION_RULE');
+      agent.update({ sessionUpdate: 'context_compacted' }, 'old-worker');
+      await session.setVendorOptions({ orcaRemoteWorker: false });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await session.send({ type: 'user', content: 'Continue after release' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const prompt = JSON.stringify(agent.prompts[1]!.params.prompt);
+      expect(prompt).toContain('Your Orca Worker assignment has ended.');
+      expect(prompt).toContain('DURABLE_MEMORY');
+      expect(prompt).not.toContain('REMOTE_WORKER_QUESTION_RULE');
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally { await session.close(); }
   });
 
   function makeWatermarkStore() {

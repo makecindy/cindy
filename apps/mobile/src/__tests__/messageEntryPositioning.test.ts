@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { MOBILE_FOCUS_SETTLE_MAX_MS } from '@/session/messageHistoryAnchor';
 import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 import {
   computeMobileFocusViewportOffset,
@@ -33,7 +34,7 @@ const ref = <T>(current: T) => ({ current });
 function fixture(focused: string | null = null, saved?: object) {
   const state = { revealed: false, away: false };
   const bindings: Record<string, any> = {
-    historyPositioning: true, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
+    historyPositioning: true, companion: false, initialAnchorDoneRef: ref(false), initialRevealGenerationRef: ref(0),
     initialRevealAnimationRef: ref(null), initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: (value: boolean) => { state.revealed = value; },
     setIsAwayFromBottom: (value: boolean) => { state.away = value; },
@@ -48,7 +49,7 @@ function fixture(focused: string | null = null, saved?: object) {
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false), historyTouchStartYRef: ref(null),
     scrollMetricsRef: ref({ contentHeight: 0, offsetY: 0, viewportHeight: 0 }),
     topOverlayHeightRef: ref(0), bottomOverlayHeightRef: ref(0),
-    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll,
+    computeMobileFocusViewportOffset, shouldAnimateMobileFocusScroll, MOBILE_FOCUS_SETTLE_MAX_MS,
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => null),
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     mobileMessageHistoryAnchorIdentity: undefined,
@@ -60,6 +61,7 @@ function fixture(focused: string | null = null, saved?: object) {
     shouldRestoreMobileReadingPosition, canUseReadingTail: () => true, readingTailRef: ref({ clientId: 'latest' }),
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     lastAppliedFocusKeyRef: ref(null), userScrollForOlderRef: ref(false), lastAutoLoadEarlierKeyRef: ref(null),
+    lastLoadNewerKeyRef: ref(null),
     focusRunKey: focused ? `request:${focused}` : null, focusedItemKey: focused,
   };
   bindings.listDataRef = ref(bindings.listData);
@@ -116,6 +118,18 @@ describe('message entry lifecycle', () => {
     h.layout();
     expect(h.state.revealed).toBe(true);
     expect(h.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
+  });
+  it('shows a just-sent first message immediately but still covers a task that has history', () => {
+    const sent = { key: 'sent', type: 'pending_send' };
+    const fresh = fixture();
+    fresh.bindings.listData = [sent];
+    fresh.layout();
+    expect(fresh.state.revealed).toBe(true);
+    expect(fresh.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
+    const withHistory = fixture();
+    withHistory.bindings.listData = [{ key: 'older', type: 'message' }, sent];
+    withHistory.layout();
+    expect(withHistory.state.revealed).toBe(false);
   });
   it.each([true, false])('ignores an old native animation after changing histories (finished=%s)', (finished) => {
     const h = fixture();
@@ -203,12 +217,20 @@ it('reconciles late attachment, composer and keyboard measurements through the p
         layoutSettleAt: 0, animatedScrollUntil: 0 }),
       seekEnd: vi.fn(), correctOffset: correct,
     });
-    const bindings = {
-      scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
-      focusedItemKeyRef: ref<string | null>(null),
+    const disclosure = {
+      nearBottomRef: nearBottom,
+      previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
       disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureViewportRef: ref(null),
+    };
+    const bindings = {
+      ...disclosure,
+      releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', disclosure),
+      scrollMetricsRef: metrics, readingOlderRef: readingOlder,
+      focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),
-      disclosureViewportRef: ref(null), listRef: ref(null),
+      loadNewerNearEnd: vi.fn(), requestLoadNewer: vi.fn(), loadingNewerRef: { current: false }, lastLoadNewerKeyRef: { current: null }, detachedReadingRef: { current: false }, detachedReading: false, previousWindowDetachedRef: { current: false },
+      listRef: ref(null),
       processViewport: { inspecting: ref(false) },
       clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
       scrollToOffsetProgrammatically: (offset: number) => correct(offset),
@@ -218,9 +240,11 @@ it('reconciles late attachment, composer and keyboard measurements through the p
       isDraggingRef: ref(false),
       pendingViewportExpandPreviousHeightRef: ref(0),
       historyPrependTransactionRef: ref(null),
+      historyPrependNativeMvcpDisabledRef: ref(false),
       acknowledgeCompanionReadRef: ref(vi.fn()),
       messageListVisibility: { viewportChanged() {} },
       reconcileReopeningAnchor: vi.fn(), markMobileMvcpSettle: vi.fn(),
+      noteAndroidNativeMvcpActivity: vi.fn(),
       refreshReadingPositionAfterResize: vi.fn(),
       getTailFollower: () => follower, runStickToLatestVerify: () => follower.reconcile(),
     };
@@ -321,4 +345,92 @@ it('re-enables automatic ownership before checking turn-top anchor when a stale 
   expect(holdCheckTurnTopAnchor).toHaveBeenCalledExactlyOnceWith(1800);
   expect(holdNearBottomRef.current).toBe(false);
   expect(scrollToBottom).not.toHaveBeenCalled();
+});
+
+describe('leaving a task after its older reading place was superseded', () => {
+  function visitTask(store: { value?: any }, options: {
+    tail: string; precedingTail?: string; turnTop?: boolean; missingRow?: boolean; tapBeforeSync?: boolean;
+  }) {
+    const h = fixture();
+    let fresh = false;
+    const tail = { clientId: options.tail, ...(options.precedingTail ? { precedingClientId: options.precedingTail } : {}) };
+    Object.assign(h.bindings, {
+      historyActive: true, bookmarkHydrating: false, WAITING_FOR_ENTRY_BOOKMARK: Symbol('waiting'),
+      readingPosition: { isHydrating: () => false, read: () => store.value, write: (next: object) => { store.value = next; } },
+      canUseReadingTail: () => fresh, readingTailRef: ref(tail), readingTail: tail,
+      readingPositionActiveRef: ref(() => true), readingVisitRef: ref(null), companionEntryReleasedRef: ref(false),
+      checkTurnTopAnchorRef: ref(() => {
+        if (!options.turnTop || !fresh) return 'follow-bottom';
+        h.bindings.nearBottomRef.current = false;
+        h.bindings.anchoredTurnTopKeyRef.current = 'latest';
+        return 'anchor-reply-top';
+      }),
+      scrollToBottom: vi.fn(() => {
+        h.bindings.nearBottomRef.current = true;
+        store.value = { anchor: null, atEnd: true };
+      }),
+    });
+    if (options.missingRow) h.bindings.listData = h.bindings.listDataRef.current = [{ key: 'latest' }];
+    h.bindings.seekReadingBookmark = callback('if (!saved?.anchor || !shouldRestoreMobileReadingPosition', h.bindings);
+    const commit = () => {
+      h.layout();
+      callback('if (entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK) {', h.bindings)();
+      callback('visit.bookmark = bookmark', h.bindings)();
+    };
+    const leave = callback('const visit: NonNullable<typeof readingVisitRef.current>', h.bindings)();
+    commit();
+    const openedAtOlder = h.bindings.listRef.current.scrollToIndex.mock.calls
+      .some(([target]: [{ index: number }]) => h.bindings.listData[target.index].key === 'older');
+    if (options.tapBeforeSync) callback('entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK && !readingPosition?.isHydrating()', h.bindings)();
+    fresh = true;
+    commit();
+    leave();
+    return { openedAtOlder };
+  }
+  const olderPlace = () => ({
+    atEnd: false, anchor: { key: 'older', viewportOffset: 24 }, readingTail: { clientId: 'old-tail' },
+  });
+
+  it.each([true, false])('reopens at the latest reply (long reply shown from its top=%s)', (turnTop) => {
+    const store = { value: olderPlace() };
+    visitTask(store, { tail: 'new-reply', turnTop });
+    expect(visitTask(store, { tail: 'new-reply', turnTop }).openedAtOlder).toBe(false);
+  });
+
+  it('reopens at the latest reply when the older row never loaded and the reader only tapped', () => {
+    const store = { value: olderPlace() };
+    visitTask(store, { tail: 'new-reply', missingRow: true, tapBeforeSync: true });
+    expect(visitTask(store, { tail: 'new-reply' }).openedAtOlder).toBe(false);
+  });
+
+  it('keeps a saved place that is still loading when the reader touches the list early', () => {
+    const write = vi.fn();
+    const entryBookmarkRef = ref<unknown>(undefined);
+    const WAITING_FOR_ENTRY_BOOKMARK = Symbol('waiting');
+    entryBookmarkRef.current = WAITING_FOR_ENTRY_BOOKMARK;
+    const take = callback('entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK && !readingPosition?.isHydrating()', {
+      entryBookmarkRef, companionEntryReleasedRef: ref(false), reopeningAnchorRef: ref(null), WAITING_FOR_ENTRY_BOOKMARK,
+      readingPosition: { isHydrating: () => true, write },
+    });
+    take();
+    expect(write).not.toHaveBeenCalled();
+    expect(entryBookmarkRef.current).toBeNull();
+  });
+
+  it('opens straight at the latest reply when the cached history already has one after the saved place', () => {
+    const store: { value?: any } = { value: olderPlace() };
+    expect(visitTask(store, { tail: 'new-reply', precedingTail: 'old-tail' }).openedAtOlder).toBe(false);
+    expect(store.value).toEqual({ anchor: null, atEnd: true });
+  });
+
+  it('keeps the saved place when the cached history is older than it', () => {
+    const store = { value: { ...olderPlace(), readingTail: { clientId: 'new-reply', precedingClientId: 'old-tail' } } };
+    expect(visitTask(store, { tail: 'old-tail' }).openedAtOlder).toBe(true);
+  });
+
+  it('still returns to a deliberate place while nothing new has arrived', () => {
+    const store = { value: olderPlace() };
+    visitTask(store, { tail: 'old-tail', turnTop: true });
+    expect(visitTask(store, { tail: 'old-tail', turnTop: true }).openedAtOlder).toBe(true);
+  });
 });

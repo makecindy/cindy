@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { pluginTargetWorktreeStatus, type PluginTargetWorktreeStatus } from '../../shared/pluginTargets.js';
 import type {
   PluginTargetCandidate,
   PluginTargetDelivery,
@@ -12,6 +13,7 @@ import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { validPluginMessageContext } from '../../shared/pluginMessage.js';
 import { getActiveDataOwnerPushStamp, activeOwnerScopeKey } from '../appSessionState.js';
 import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachments.js';
+import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 
 export interface PluginTargetTerminal {
   instanceId: string;
@@ -19,7 +21,7 @@ export interface PluginTargetTerminal {
   outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted';
   outputMessageId?: string;
 }
-export interface PluginTargetReceipt {
+export interface PluginTargetReceipt extends PluginTargetWorktreeStatus {
   terminal?: PluginTargetTerminal;
   id: string;
   pluginId: string;
@@ -38,7 +40,11 @@ export interface PluginTargetStore {
   getById(id: string): Promise<PluginTargetReceipt | undefined>;
   reserve(receipt: PluginTargetReceipt): Promise<boolean>;
   cancel(pluginId: string, requestKey: string): Promise<PluginTargetReceipt>;
-  accept(id: string, delivery: PluginTargetDelivery): Promise<void>;
+  accept(
+    id: string,
+    delivery: PluginTargetDelivery,
+    worktreeBaseStaleReason?: PluginTargetWorktreeStatus['worktreeBaseStaleReason'],
+  ): Promise<void>;
 }
 export interface PluginTargetAdapter {
   store(): PluginTargetStore;
@@ -58,7 +64,8 @@ export interface PluginTargetAdapter {
     guard: () => void,
     autoTitle?: boolean,
     permissionMode?: PluginTaskPermissionMode,
-  ): Promise<void>;
+    worktree?: { useWorktree: true; baseRef?: string },
+  ): Promise<void | { staleBaseReason: string }>;
   session(kind: 'task' | 'bot', id: string): Promise<string>;
   send(
     pluginId: string,
@@ -168,6 +175,7 @@ export class PluginTargetSlot {
       authorized();
       return { found: true, executionId: receipt.id, requestKey: receipt.requestKey,
         target: receipt.target, taskId: receipt.taskId, status: receipt.status,
+        ...pluginTargetWorktreeStatus(receipt.worktreeBaseStaleReason),
         delivery: receipt.delivery, settled, ...(receipt.terminal ? { result: receipt.terminal } : {}) };
     }
     if (request.kind === 'cancel') {
@@ -195,9 +203,17 @@ export class PluginTargetSlot {
         (request.target.kind !== 'project' || !isPluginTaskPermissionMode(request.permissionMode))) ||
       (request.delivery !== undefined && !['queue', 'steer'].includes(request.delivery)) ||
       (request.invocationId !== undefined && !keyString(request.invocationId)) ||
-      (request.title !== undefined && (typeof request.title !== 'string' || request.title.length > 200))
+      (request.title !== undefined && (typeof request.title !== 'string' || request.title.length > 200)) ||
+      (request.useWorktree !== undefined && typeof request.useWorktree !== 'boolean') ||
+      (request.baseRef !== undefined && typeof request.baseRef !== 'string') ||
+      (request.target.kind !== 'project' && (request.useWorktree === true || request.baseRef !== undefined))
     ) return fail('INVALID_PARAMS');
     const target = request.target;
+    const baseRefCheck = checkWorktreeBaseRefArg(request.baseRef, request.useWorktree);
+    if (!baseRefCheck.ok) return fail('INVALID_PARAMS');
+    const useWorktree = request.useWorktree === true;
+    const baseRef = baseRefCheck.value;
+    const worktree = useWorktree ? { useWorktree: true as const, ...(baseRef !== undefined ? { baseRef } : {}) } : undefined;
     const delivery = request.delivery ?? 'queue';
     const delegation = request.delegation;
     if (delegation !== undefined) {
@@ -237,7 +253,8 @@ export class PluginTargetSlot {
         ...(request.context ? [{ context: request.context }] : []),
         ...(delegation ? [{ delegation: { task: delegationTask } }] : []),
         ...(request.autoTitle ? [{ autoTitle: true }] : []),
-        ...(request.permissionMode !== undefined ? [{ permissionMode: request.permissionMode }] : [])];
+        ...(request.permissionMode !== undefined ? [{ permissionMode: request.permissionMode }] : []),
+        ...(useWorktree ? [{ useWorktree: true }, ...(baseRef !== undefined ? [{ baseRef }] : [])] : [])];
       const fingerprint = (identity: unknown[]) => createHash('sha256')
         .update(JSON.stringify(request.invocationId === undefined ? identity : [...identity, request.invocationId]))
         .digest('hex');
@@ -263,6 +280,7 @@ export class PluginTargetSlot {
         if (previous.hash !== hash && previous.hash !== legacyHash) return fail('REQUEST_KEY_CONFLICT');
         if (previous.status === 'accepted')
           return { taskId: previous.taskId, accepted: true, delivery: previous.delivery,
+            ...pluginTargetWorktreeStatus(previous.worktreeBaseStaleReason),
             ...(previous.delegation ? { executionId: previous.id, requestKey: previous.requestKey, target: previous.target } : {}) };
         return fail('DELIVERY_UNCERTAIN');
       };
@@ -293,11 +311,16 @@ export class PluginTargetSlot {
           await this.assertQueuedDelivery(taskId, receipt.id);
           guard();
         };
+        let worktreeStatus: PluginTargetWorktreeStatus = {};
         if (target.kind === 'project') {
           await this.assertTargetReceipt(taskId, receipt.id, 'create');
           guard();
           const title = request.autoTitle ? DEFAULT_DRAFT_SESSION_TITLE : request.title || candidate.label;
-          if (request.permissionMode !== undefined)
+          if (worktree) {
+            const created = await adapter.create(pluginId, target.id, taskId, title, route, guard,
+              request.autoTitle || undefined, request.permissionMode, worktree);
+            worktreeStatus = pluginTargetWorktreeStatus(created?.staleBaseReason);
+          } else if (request.permissionMode !== undefined)
             await adapter.create(pluginId, target.id, taskId, title, route, guard, request.autoTitle || undefined, request.permissionMode);
           else if (request.autoTitle) await adapter.create(pluginId, target.id, taskId, title, route, guard, true);
           else await adapter.create(pluginId, target.id, taskId, title, route, guard);
@@ -311,7 +334,7 @@ export class PluginTargetSlot {
         if (receipt.invocationId) {
           try { adapter.acceptInvocation?.(pluginId, receipt.invocationId); } catch { }
         }
-        await store.accept(receipt.id, actualDelivery);
+        await store.accept(receipt.id, actualDelivery, worktreeStatus.worktreeBaseStaleReason);
         authorized();
         const current = await store.getById(receipt.id);
         authorized();
@@ -323,7 +346,7 @@ export class PluginTargetSlot {
           try { adapter.scheduleAutoTitle?.(pluginId, taskId, request.text, request.text); }
           catch { }
         }
-        return { taskId, accepted: true, delivery: actualDelivery,
+        return { taskId, accepted: true, delivery: actualDelivery, ...worktreeStatus,
           ...(receipt.delegation ? { executionId: receipt.id, requestKey: receipt.requestKey, target: receipt.target } : {}) };
       };
       operation.result = deliver().finally(() => this.inFlight.delete(runtimeKey));

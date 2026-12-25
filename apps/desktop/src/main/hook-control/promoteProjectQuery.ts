@@ -3,6 +3,7 @@ import path from 'node:path';
 import { and, eq, sql } from 'drizzle-orm';
 import type { Maker } from '@cindy/maker-core';
 import { getManagedWorktreeBasePath } from '../../shared/managedWorktreePaths.js';
+import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions } from '../localDb/schema.js';
@@ -37,8 +38,11 @@ export async function promoteProjectQuery(
   const live = ports.maker.getSession(id);
   if (live?.workDir && getManagedWorktreeBasePath(live.workDir.replaceAll('\\', '/'))) return;
   const requestedDir = ports.requestedDir || live?.workDir;
-  const scratch = (dir: string | undefined) => !!dir && path.basename(dir) === id
-    && /^\d{4}-\d{2}-\d{2}$/.test(path.basename(path.dirname(dir)));
+  const scratch = (dir: string | undefined) => {
+    const normalized = normalizeWorkingDirForStorage(dir);
+    return !!normalized && path.posix.basename(normalized) === id
+      && /^\d{4}-\d{2}-\d{2}$/.test(path.posix.basename(path.posix.dirname(normalized)));
+  };
   if (!live?.imProjectQuery && requestedDir && !scratch(requestedDir) && !scratch(live?.workDir)) return;
   const owner = getCurrentDbClientSnapshot();
   if (!owner) {
@@ -64,15 +68,15 @@ export async function promoteProjectQuery(
   const root = queryRoot(id, original ?? null);
   if (!root) {
     if (live?.imProjectQuery) throw new Error('The project query binding changed');
-    if (original?.worktreePath && original.workingDir === original.worktreePath
-      && scratch(requestedDir) && requestedDir !== original.workingDir
+    if (original?.worktreePath && workingDirEquals(original.workingDir, original.worktreePath)
+      && scratch(requestedDir) && !workingDirEquals(requestedDir, original.workingDir)
       && isInboxImSource(original)) {
-      const base = getManagedWorktreeBasePath(original.workingDir.replaceAll('\\', '/'));
+      const base = getManagedWorktreeBasePath(original.workingDir!.replaceAll('\\', '/'));
       if (!base) return;
-      if (!original.projectDir || path.resolve(base) !== path.resolve(original.projectDir)
+      if (!original.projectDir || !workingDirEquals(path.resolve(base), path.resolve(original.projectDir))
         || original.status !== 'active' || original.remoteHostId || original.orcaRole || original.orcaRemoteLead
         || !hasInboxBinding(id, original)) throw new Error('Project authorization changed');
-      return original.workingDir;
+      return original.workingDir!;
     }
     return;
   }
@@ -93,9 +97,14 @@ export async function promoteProjectQuery(
     check();
     if (!row.workingDir) throw new Error('The project query binding changed');
     const current = ports.maker.getSession(id);
-    if (current && (current.workDir !== row.workingDir ||
-      await ports.maker.closeSessionIfCurrent(current, 'runtime-refresh', { onlyIfIdle: true }) !== 'closed')) {
-      throw new Error('The project query is busy');
+    if (current) {
+      if (!workingDirEquals(current.workDir, row.workingDir)) {
+        throw new Error('The project query is busy');
+      }
+      const closed = await ports.maker.closeSessionIfCurrent(current, 'runtime-refresh', { onlyIfIdle: true });
+      if (closed !== 'closed' && ports.maker.getSession(id)) {
+        throw Object.assign(new Error('The project query is busy'), { code: 'SESSION_RUNNING' });
+      }
     }
     check();
     const generation = ports.pending.readGeneration(id);
@@ -108,8 +117,11 @@ export async function promoteProjectQuery(
     };
     const worktree = ports.worktree(assertAuthorized);
     const verifyRepo = async (baseRepo: string) => {
-      if (!path.isAbsolute(root) || !path.isAbsolute(baseRepo) || path.resolve(baseRepo) !== path.resolve(root)
-        || await realpath(root) !== path.resolve(root) || await realpath(baseRepo) !== path.resolve(root)) {
+      const resolvedRoot = path.resolve(root);
+      if (!path.isAbsolute(root) || !path.isAbsolute(baseRepo)
+        || !workingDirEquals(path.resolve(baseRepo), resolvedRoot)
+        || !workingDirEquals(await realpath(root), resolvedRoot)
+        || !workingDirEquals(await realpath(baseRepo), resolvedRoot)) {
         throw new Error('The repository root does not match the authorized project');
       }
       await authorized();
@@ -131,10 +143,12 @@ export async function promoteProjectQuery(
     }, undefined, root, { signal });
     if (!prepared.ok) throw new Error(prepared.message);
     const destination = prepared.meta.path;
+    const storedDestination = normalizeWorkingDirForStorage(destination) ?? destination;
     const managed = getManagedWorktreeBasePath(path.resolve(destination).replace(/\\/g, '/'));
     try {
-      if (prepared.sessionId !== id || !managed || path.resolve(managed) !== path.resolve(root)
-        || path.resolve(destination) === path.resolve(root)) {
+      if (prepared.sessionId !== id || !managed
+        || !workingDirEquals(path.resolve(managed), path.resolve(root))
+        || workingDirEquals(path.resolve(destination), path.resolve(root))) {
         throw new Error('Unable to isolate the project checkout');
       }
       const assertReady = () => {
@@ -142,26 +156,27 @@ export async function promoteProjectQuery(
         if (ports.maker.getSession(id)) throw new Error('The project query restarted during checkout');
       };
       const sameRoute = and(...routeKeys.map(key => sql`${routeColumns[key]} is ${original[key]}`));
-      await bindHookWorktree(id, row.workingDir, root, destination, assertReady, { authorize: authorized, sameRoute });
+      await bindHookWorktree(id, row.workingDir, root, storedDestination, assertReady, { authorize: authorized, sameRoute });
     } catch (error) {
       const canRemove = async () => {
         checkOwner();
         const current = await read();
         checkOwner();
         return ![current?.worktreePath, current?.workingDir, ports.maker.getSession(id)?.workDir]
-          .some(dir => dir && path.relative(dir, destination) === '');
+          .some(dir => dir && workingDirEquals(path.resolve(dir), path.resolve(destination)));
       };
       if (owner === getCurrentDbClientSnapshot() && prepared.sessionId === id && managed
-        && path.resolve(managed) === path.resolve(root) && path.resolve(destination) !== path.resolve(root)) {
+        && workingDirEquals(path.resolve(managed), path.resolve(root))
+        && !workingDirEquals(path.resolve(destination), path.resolve(root))) {
         await ports.discard(destination, { canRemove, assertWriteAllowed: checkOwner }).catch(() => undefined);
       }
       throw error;
     }
     if (owner !== getCurrentDbClientSnapshot()) throw new Error('Project account changed');
     if (handoff) ports.pending.set(id, handoff, generation);
-    ports.activated({ workingDir: destination, worktreePath: destination, sdkSessionId: null });
+    ports.activated({ workingDir: storedDestination, worktreePath: storedDestination, sdkSessionId: null });
     check();
-    return destination;
+    return storedDestination;
   };
   return ports.routeHeld ? promote() : withSessionRouteLock(id, promote, signal);
 }

@@ -128,7 +128,7 @@ describe('maker Orca role marking IPC boundary', () => {
     if (!source) throw new Error('Orca role marking boundary missing');
     const createRoleDb = (sessionId: string) => {
       const db = new Database(':memory:');
-      db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, source TEXT NOT NULL, orca_role TEXT);');
+      db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, source TEXT NOT NULL, orca_role TEXT, orca_remote_lead TEXT, hidden_at INTEGER, notifications_muted INTEGER);');
       db.prepare("INSERT INTO sessions(id, status, source, orca_role) VALUES (?, 'active', 'manual', NULL)").run(sessionId);
       return { db, client: createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) }) };
     };
@@ -402,7 +402,7 @@ describe('maker Orca role marking IPC boundary', () => {
       makerHostSource.indexOf('getCodexHistoryHasProductPrompt:'),
     );
 
-    expect(successHookSource).toContain("if (createOpts.orcaRole === 'worker') {");
+    expect(successHookSource).toContain("createOpts.orcaRole === 'worker' || createOpts.vendorOptions?.orcaRemoteWorker === true");
     expect(successHookSource).toContain('markKnownOrcaWorkerSession(sessionId);');
   });
 

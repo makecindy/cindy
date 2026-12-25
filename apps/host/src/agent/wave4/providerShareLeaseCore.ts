@@ -480,8 +480,39 @@ export function createShareLeaseCore(scope: ShareLeaseScope, live: () => ShareLe
       ensure(task(peer, session) === row);
     },
   };
+  function locallyProven(peer: string): boolean {
+    if (!alive()) return false;
+    const guest = parseProviderSharePeer(peer);
+    if (guest?.role !== 'guest' || guest.deviceId === device) return false;
+    if (blocked.get(peer)?.active || scope.fence(peer) !== 'none') return false;
+    prune();
+    let nativeProof: Approval | null | undefined;
+    let linkedProof: Approval | null | undefined;
+    const subject = input(peer);
+    const proofFor = (linked?: true) => (linked
+      ? (linkedProof === undefined ? (linkedProof = scope.proof(subject, undefined, true)) : linkedProof)
+      : (nativeProof === undefined ? (nativeProof = scope.proof(subject, undefined, false)) : nativeProof));
+    const wall = clock.wall();
+    for (const row of leases.values()) {
+      if (row.peer !== peer || row.availability || !allowed(row)) continue;
+      if (row.source && anchor(peer, row.source.sessionId)?.standby?.token !== row.source.token) continue;
+      const proof = proofFor(row.linkedShareAgentNet);
+      if (
+        proof?.active === true
+        && proof.ownerDeviceId === row.ownerDeviceId
+        && !!proof.generation
+        && proof.expiresAt > wall
+        && !!proof.proofId
+        && (!row.standby || row.standby.proofId === proof.proofId)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   return {
-    delegation, captureReceipt, guestAccess, denial,
+    delegation, captureReceipt, guestAccess, denial, locallyProven,
     taskAccess: (peer: string, session: string) => task(peer, session)?.access ?? null,
     modelAllowed: (peer: string, model: string, session: string) => !!model && task(peer, session)?.model === model,
     ownerDevice: (peer: string, session: string) => task(peer, session)?.ownerDeviceId ?? null,
@@ -491,8 +522,30 @@ export function createShareLeaseCore(scope: ShareLeaseScope, live: () => ShareLe
     },
     leases() {
       prune();
-      return [...leases.values()].map(row => ({ ...identity(row), nonce: row.nonce,
-        availability: row.availability, linkedShareAgentNet: row.linkedShareAgentNet, standbyOnly: !!row.standby?.only }));
+      return [...leases.values()].map(row => Object.freeze({
+        ...identity(row),
+        nonce: row.nonce,
+        access: Object.freeze({
+          shareId: row.access.shareId,
+          memberId: row.access.memberId,
+          providerId: row.access.providerId,
+        }),
+        model: row.model,
+        wallUntil: row.wallUntil,
+        monoUntil: row.monoUntil,
+        availability: row.availability,
+        linkedShareAgentNet: row.linkedShareAgentNet,
+        standbyOnly: !!row.standby?.only,
+        ...(row.standby
+          ? {
+            standby: Object.freeze({
+              only: !!row.standby.only,
+              limit: row.standby.limit,
+              agentKind: row.standby.agentKind,
+            }),
+          }
+          : {}),
+      }));
     },
     invalidate(peer: string, session: string, nonce: string, guard: Guard) {
       check(guard);

@@ -1,7 +1,7 @@
 import { appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin, textComposerDocument, buildQueueRowPresentation, queueItemVisibleText, detectComposerTrigger, detectComposerPluginTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources,
   insertSlashCommand, insertAtResource, composerSlashInvocationName, filterMobileDesktopCommands, parseMobileDesktopCommand,
   buildLearnStartRequest, parseGoalCommand, prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer, composerDocumentFromSerializedMessage, composerDocumentProjectedText,
-  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange } from './protocol.generated';
+  reconcileComposerProjectedText, serializeComposerDocument, expandGhostCommand, parseGhostCommandWord, requiresAgentErrorConfigurationChange, dbToMakerAgentKind } from './protocol.generated';
 import { feedbackError } from './interfaceFeedback';
 
 const unavailable = () => feedbackError('action_unavailable');
@@ -77,7 +77,7 @@ export class TaskInputActions {
     }
     if (trigger.kind === 'at') {
       if (!dir) return [];
-      const scan = query => this.call('maker:scan-at-resources',[agent,{workingDir:dir,cap:2000,...(query ? {query} : {})}]);
+      const scan = query => this.call('maker:scan-at-resources',[dbToMakerAgentKind(agent),{workingDir:dir,cap:2000,...(query ? {query} : {})}]);
       let data = await read('at',() => scan(''));
       if (data?.truncated && trigger.query.trim()) data = await read('@'+trigger.query,() => scan(trigger.query));
       if (!Array.isArray(data?.items) || data.success === false) throw unavailable();
@@ -85,9 +85,9 @@ export class TaskInputActions {
     }
     const commands = await read('slash',async () => {
       const [builtin,skills,desktop] = await Promise.all([
-        this.call('maker:list-agent-commands',[agent,{sessionId:this.task}]),this.call('maker:list-agent-skills',[agent,{workingDir:dir,sessionId:this.task,forceReload:false}]),
+        agent === 'acp' ? Promise.resolve(undefined) : this.call('maker:list-agent-commands',[agent,{sessionId:this.task}]),this.call('maker:list-agent-skills',[agent,{workingDir:dir,sessionId:this.task,forceReload:false}]),
         this.call('maker:list-desktop-commands',[]).catch(() => undefined)]);
-      if (builtin?.success === false && skills?.success === false) throw unavailable();
+      if ((agent === 'acp' || builtin?.success === false) && skills?.success === false) throw unavailable();
       return mergeSlashCommands(list(builtin?.commands),list(skills?.skills),filterMobileDesktopCommands(list(desktop?.commands)));
     });
     this.ws.slashCommands = commands;

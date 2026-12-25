@@ -123,6 +123,7 @@ async function fixture(t: TestContext, legacy = false) {
   cleanup.push(() => slot.disposeAll());
   const events: string[] = [], grants: Array<string | null> = [], errors: unknown[] = [];
   const gate = new PluginRetirement({
+    log: { warn() {} },
     identity: () => ({ owner: 'A', revision: 'r1' }), invalidate: key => events.push('invalidate:' + key),
     async revoke(key) { events.push('stop:' + key); await slot.disposeGhost(key); },
   });
