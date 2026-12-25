@@ -1,5 +1,6 @@
 import type { RequestTransform, ResponseObserver } from '@cindy/anthropic-compat-proxy';
 import type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage } from '@cindy/maker-core';
+import { CLAUDE_SUBAGENT_PROMPT_ESTIMATE, type ClaudeSubagentPromptEstimate } from '@cindy/maker-core/tool-lifecycle';
 import { Buffer } from 'node:buffer';
 
 import {
@@ -127,13 +128,12 @@ function resolveBillingUsage(
 ): BillingUsage {
   const resolved: BillingUsage = { ...total, ...confirmedPrompt };
   if (
-    confirmedPrompt.cacheCreate1hTokens === undefined &&
-    confirmedPrompt.cache_creation_input_tokens !== undefined &&
-    resolved.cacheCreate1hTokens !== undefined
+    resolved.cacheCreate1hTokens !== undefined &&
+    resolved.cache_creation_input_tokens !== undefined
   ) {
     resolved.cacheCreate1hTokens = Math.min(
       resolved.cacheCreate1hTokens,
-      confirmedPrompt.cache_creation_input_tokens,
+      resolved.cache_creation_input_tokens,
     );
   }
   return resolved;
@@ -144,15 +144,32 @@ interface BillingReservation {
   segments: BillingReceipt[];
   requestedFast: boolean;
   reservedAt: number;
+  requestedAt: number;
   parentToolUseId?: string;
+}
+
+function readPromptEstimate(start: unknown, confirmed: ConfirmedPromptUsage): ClaudeSubagentPromptEstimate | undefined {
+  if (!isPlainObject(start)) return;
+  const inputTokens = start.input_tokens;
+  const cacheReadTokens = start.cache_read_input_tokens;
+  const cacheCreateTokens = start.cache_creation_input_tokens;
+  if (!validCount(inputTokens) || !validCount(cacheReadTokens) || !validCount(cacheCreateTokens)) return;
+  if (confirmed.input_tokens === undefined || confirmed.cache_read_input_tokens === undefined ||
+      confirmed.cache_creation_input_tokens === undefined) return;
+  if (inputTokens <= confirmed.input_tokens && cacheReadTokens <= confirmed.cache_read_input_tokens &&
+      cacheCreateTokens <= confirmed.cache_creation_input_tokens) return;
+  const cacheCreate1hTokens = isPlainObject(start.cache_creation) ? start.cache_creation.ephemeral_1h_input_tokens ?? 0 : 0;
+  if (!validCount(cacheCreate1hTokens) || cacheCreate1hTokens > cacheCreateTokens) return;
+  return { inputTokens, cacheReadTokens, cacheCreateTokens, cacheCreate1hTokens };
 }
 
 function recordBillingSegment(
   reservation: BillingReservation,
   message: Record<string, unknown> | null,
   usage: BillingUsage,
+  confirmedPrompt: ConfirmedPromptUsage,
 ): void {
-  const { segments, reservedAt, parentToolUseId, requestedFast } = reservation;
+  const { segments, reservedAt, requestedAt, parentToolUseId, requestedFast } = reservation;
   if (!message || typeof message.id !== 'string' || !message.id ||
       typeof message.model !== 'string' || !message.model.trim() ||
       usage.input_tokens === undefined || usage.output_tokens === undefined) return;
@@ -165,8 +182,10 @@ function recordBillingSegment(
   if (cache1h > cacheCreate) return;
   const id = message.id;
   if (segments.length >= MAX_SEGMENTS_PER_TASK) return;
+  const estimate = readPromptEstimate(message.usage, confirmedPrompt);
   segments.push({
-    reservedAt, parentToolUseId, id, model: message.model, modelConfirmed: true,
+    ...(estimate ? { [CLAUDE_SUBAGENT_PROMPT_ESTIMATE]: estimate } : {}),
+    reservedAt, requestedAt, parentToolUseId, id, model: message.model, modelConfirmed: true,
     complete: usage.cache_read_input_tokens !== undefined && usage.cache_creation_input_tokens !== undefined,
     priceVariant: speed === 'fast' || tier === 'priority' ? 'priority' : tier === 'batch' ? 'batch' : 'standard',
     inputTokens: usage.input_tokens, outputTokens: usage.output_tokens,
@@ -185,6 +204,7 @@ export class ClaudeSubagentUsageBridge {
   private readonly segmentsByOwner = new Map<string, {
     taskId: string;
     registered: boolean;
+    requestCount: number;
     lastRequestAt: number;
     segments: BillingReceipt[];
   }>();
@@ -257,7 +277,10 @@ export class ClaudeSubagentUsageBridge {
     if (sdkSessionId && agentId) {
       const owner = JSON.stringify([sdkSessionId, agentId]);
       const current = this.segmentsByOwner.get(owner);
-      if (current) current.lastRequestAt = Date.now();
+      if (current) {
+        current.lastRequestAt = Date.now();
+        current.requestCount += 1;
+      }
       segments = current?.segments;
       if (!segments) {
         if (this.segmentsByOwner.size >= MAX_TRACKED_TASKS) {
@@ -273,17 +296,25 @@ export class ClaudeSubagentUsageBridge {
         }
         if (this.segmentsByOwner.size < MAX_TRACKED_TASKS) {
           segments = [];
-          this.segmentsByOwner.set(owner, { taskId, segments, registered: Boolean(selected), lastRequestAt: Date.now() });
+          this.segmentsByOwner.set(owner, {
+            taskId, segments, registered: Boolean(selected), requestCount: 1, lastRequestAt: Date.now(),
+          });
         }
       }
     }
     this.reservations.set(reqId, {
       taskId,
       billing: segments && (body.speed == null || body.speed === 'standard' || body.speed === 'fast')
-        ? { segments, requestedFast: body.speed === 'fast', reservedAt: performance.now(), parentToolUseId: selected?.parentToolUseId }
+        ? { segments, requestedFast: body.speed === 'fast', reservedAt: performance.now(), requestedAt: Date.now(), parentToolUseId: selected?.parentToolUseId }
         : undefined,
     });
     return taskId;
+  }
+
+  markDispatched(reqId: number, dispatchedAt: number = Date.now()): void {
+    const billing = this.reservations.get(reqId)?.billing;
+    if (!billing || !Number.isFinite(dispatchedAt) || dispatchedAt <= 0) return;
+    billing.requestedAt = dispatchedAt;
   }
 
   billingForRequest(reqId: number) {
@@ -327,9 +358,12 @@ export class ClaudeSubagentUsageBridge {
     const totalTokens = task ? task.latestInputTokens + task.cumulativeOutputTokens : 0;
     if (sdkSessionId) {
       const owner = JSON.stringify([sdkSessionId, taskId]);
-      const segments = this.segmentsByOwner.get(owner)?.segments;
+      const entry = this.segmentsByOwner.get(owner);
       this.segmentsByOwner.delete(owner);
-      if (segments?.length) return { totalTokens, billing: { sdkSessionId, segments: segments.slice() } };
+      if (entry?.segments.length) {
+        const { requestCount, segments } = entry;
+        return { totalTokens, billing: { sdkSessionId, requestCount, segments: segments.slice() } };
+      }
     }
     return totalTokens > 0 ? { totalTokens } : undefined;
   }
@@ -499,7 +533,7 @@ export function createClaudeSubagentUsageResponseObserver(
       }
       commitCardUsage();
       if (billing && (isJson || cycleStopped) && sawInputStart && sawOutputUpdate && !responseError) {
-        recordBillingSegment(billing, message, resolveBillingUsage(billingUsage, confirmedPrompt));
+        recordBillingSegment(billing, message, resolveBillingUsage(billingUsage, confirmedPrompt), confirmedPrompt);
       }
       done = true;
       bridge.releaseActiveTask(taskId);

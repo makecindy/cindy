@@ -13,7 +13,7 @@ import { useBotDmThreadForMessage } from '@/features/bots/botDmThreadsContext';
 import { botTaskResultKey, type BotCollaborationMeta } from '@cindy/maker-shared/botCollaboration';
 
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from './ChatBubble';
-import { memo, useCallback, useMemo, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -22,7 +22,8 @@ import { ModelMismatchNotice } from './ModelMismatchNotice';
 import type { ModelMismatchInfo } from '../../../shared/modelMismatch';
 import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
 import { getGhostCardEntry, subscribeGhostCards } from '@/cindy-brain/ghostCardStore';
-import { GhostToolCard } from './GhostToolCard';
+import { CARD_EXPAND_TOGGLE_EVENT, GhostToolCard } from './GhostToolCard';
+import { visibleReadingBlock } from './pluginMessageDocument';
 import type { KnownLocalFileRef } from '@/lib/localPathResolver';
 import type { AgentKind as RendererAgentKind } from '@/lib/ccAgent.types';
 import type { TurnUsageDetails } from '../../../shared/turnUsageDetails';
@@ -34,7 +35,8 @@ import { originDeviceId } from '@/lib/sessionFileOrigin';
 import { buildSessionMessageDeepLink } from '@/lib/deepLink';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { insertSessionLinkIntoComposer } from '@/lib/composerActionsBus';
-import { MarkdownRenderer } from './MarkdownRenderer';
+import { MarkdownRenderer, readMessageBlocks } from './MarkdownRenderer';
+import { MessageActionContext, PluginMessageBody, PluginMessageSurface } from '@/cindy-brain/PluginMessageSurface';
 import { handleAssistantCopy } from '@/lib/assistantSelectionCopy';
 import { MessageActionBar } from './MessageActionBar';
 import { PluginUiSlot, renderPluginUiBody, type PluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
@@ -248,6 +250,14 @@ export const AssistantMessage = memo(function AssistantMessage({
   }, [botQuote, content, currentSessionId, messageClientId, messageDeepLink]);
 
   const displayContent = assistantDisplayContent(content, botStarterOptions);
+  const messageBody = useRef<HTMLDivElement>(null);
+  const allowMessageAction = pluginUi.messageAccess && !isStreaming && showActionBar && !ghostRenderCard &&
+    !isRemote && !sharedGuest && !remoteDeviceId && !ghostReplyPending;
+  const surface = useMemo(() => allowMessageAction && currentSessionId && messageClientId
+    ? new PluginMessageSurface(currentSessionId, messageClientId, displayContent,
+      () => readMessageBlocks(displayContent, allowPrivilegedLinks), !hasRichAnswer(content),
+      () => visibleReadingBlock(messageBody.current)?.dispatchEvent(new CustomEvent(CARD_EXPAND_TOGGLE_EVENT, { bubbles: true })))
+    : null, [allowMessageAction, currentSessionId, messageClientId, displayContent, allowPrivilegedLinks, content]);
   const streamFadeKey = messageClientId
     ? `${currentSessionId ?? ''}\u0000${messageClientId}`
     : undefined;
@@ -272,6 +282,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         : undefined}
       companionFooter={botBubble}
       replyAction={dmThread && botBubble ? {
+        inline: true,
         onClick: dmThread.open,
         label: dmThread.thread
           ? t('bots.groupChat.server.openTopic', { count: dmThread.thread.replyCount })
@@ -292,7 +303,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   ) : null;
 
   return (
-    <div
+    <MessageActionContext.Provider value={surface}><div
       data-selection-quote-scope=""
       className={cn('flex w-full flex-col items-start gap-1.5', 'group/message', botBubble && 'chat-bubble-layout')}
       onCopy={handleAssistantCopy}
@@ -308,7 +319,8 @@ export const AssistantMessage = memo(function AssistantMessage({
           <BotChatReplyTarget message={{ clientId: messageClientId, replyToClientId }} context={botQuote} />
         ) : null}
         {failedSamplingAttempt && <FailedSamplingNotice />}
-        <div data-selection-quote-body="" className="contents">
+        <div data-selection-quote-body="" className="contents" ref={messageBody}>
+          <PluginMessageBody surface={surface}>
           {renderPluginUiBody(pluginUi.messageBody ? { position: 'message.body', role: 'assistant', sessionId: currentSessionId, clientId: messageClientId,
             disabled: !!ghostRenderCard || !!remoteHostId,
             context: () => ({ message: { clientId: messageClientId, role: 'assistant', content, isStreaming } }) } : undefined,
@@ -348,6 +360,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               allowPrivilegedLinks={allowPrivilegedLinks}
             />
           ))}
+          </PluginMessageBody>
         </div>
         {pluginUi.turnFooter && !isStreaming && showActionBar && <PluginUiSlot position="turn.footer" sessionId={currentSessionId} clientId={messageClientId} role="assistant" />}
         {ghostRenderCard && (
@@ -405,7 +418,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         </div>
       ) : null}
       {!botBubble && actionBar}
-    </div>
+    </div></MessageActionContext.Provider>
   );
 });
 import { isSharedTaskPeer } from '@cindy/device-link';

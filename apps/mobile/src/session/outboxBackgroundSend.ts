@@ -42,9 +42,11 @@ export function beginOutboxBackgroundSend(record: OutboxSendIdentity, hold: () =
   void requestWork(OUTBOX_BACKGROUND_SEND_BUDGET_MS).then(work => {
     if (pending.get(key) !== entry) return work.end();
     grant = work;
-    if (work.budgetMs > 0) entry.until = Math.min(until, Date.now() + work.budgetMs);
+    entry.until = Math.min(until, Date.now() + Math.max(0, work.budgetMs));
     clearTimeout(timer);
-    timer = setTimeout(end, Math.max(0, entry.until - Date.now()));
+    const remaining = entry.until - Date.now();
+    if (remaining <= 0) end();
+    else timer = setTimeout(end, remaining);
   }).catch(end);
   return end;
 }

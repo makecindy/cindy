@@ -34,6 +34,45 @@ export interface MobileHistoryAnchorPendingCorrection {
 
 export type MobileHistoryAnchorCorrectionStatus = 'acknowledged' | 'missed' | 'waiting';
 
+export interface AndroidHistoryPrependStage {
+  generation: number;
+  phase: 'disabling-mvcp' | 'committing';
+  forcedAfterCap?: boolean;
+}
+
+export interface AndroidHistoryPrependStageInput {
+  usesAppOwnedAnchor: boolean;
+  hasActiveTransaction: boolean;
+  transactionGeneration: number;
+  pageCommitted: boolean;
+  startProgressKey: string | null;
+  incomingProgressKey: string | null;
+  stage: AndroidHistoryPrependStage | null;
+  hasCommittedSnapshot: boolean;
+  snapshotMatchesViewport: boolean;
+  committedItemCount: number;
+  incomingItemCount: number;
+  initialAnchorDone: boolean;
+  hasFocusedItem: boolean;
+  userInitiated: boolean;
+  nearBottom: boolean;
+  hasUnfollowedFreshLocalSend: boolean;
+}
+
+export interface AndroidHistoryPrependMvcpDisableInput {
+  usesAppOwnedAnchor: boolean;
+  hasActiveTransaction: boolean;
+  transactionGeneration: number;
+  stage: AndroidHistoryPrependStage | null;
+  holdingPrepend: boolean;
+  incomingItemCount: number;
+  initialAnchorDone: boolean;
+  hasFocusedItem: boolean;
+  userInitiated: boolean;
+  nearBottom: boolean;
+  hasUnfollowedFreshLocalSend: boolean;
+}
+
 export interface MobileHistoryTopOffsetState {
   contentLength: number;
   data: readonly unknown[];
@@ -48,6 +87,51 @@ const MOBILE_HISTORY_SHORT_LIST_TOLERANCE = 2;
 
 export function mobileHistoryPrependUsesAppOwnedAnchor(platformOS: string): boolean {
   return platformOS === 'android';
+}
+
+export function shouldStageAndroidHistoryPrepend(
+  input: AndroidHistoryPrependStageInput,
+): boolean {
+  if (
+    !input.usesAppOwnedAnchor
+    || !input.hasActiveTransaction
+    || input.pageCommitted
+    || input.incomingProgressKey === input.startProgressKey
+    || !input.hasCommittedSnapshot
+    || !input.snapshotMatchesViewport
+    || input.committedItemCount <= 0
+    || input.incomingItemCount <= 0
+    || !input.initialAnchorDone
+    || input.hasFocusedItem
+    || (input.userInitiated && input.nearBottom)
+    || input.hasUnfollowedFreshLocalSend
+  ) {
+    return false;
+  }
+  return input.stage === null
+    || (input.stage.generation === input.transactionGeneration
+      && input.stage.phase === 'disabling-mvcp');
+}
+
+export function shouldDisableAndroidHistoryPrependNativeMvcp(
+  input: AndroidHistoryPrependMvcpDisableInput,
+): boolean {
+  if (
+    !input.usesAppOwnedAnchor
+    || !input.hasActiveTransaction
+    || !input.stage
+    || input.stage.generation !== input.transactionGeneration
+  ) {
+    return false;
+  }
+  if (input.stage.phase === 'disabling-mvcp') {
+    return input.holdingPrepend;
+  }
+  return input.incomingItemCount > 0
+    && input.initialAnchorDone
+    && !input.hasFocusedItem
+    && !(input.userInitiated && input.nearBottom)
+    && !input.hasUnfollowedFreshLocalSend;
 }
 
 export function mobileHistoryAnchorCorrectionStatus(
@@ -252,4 +336,62 @@ export function isMobileHistoryAnchorSettled(
     && previousTargetOffset !== null
     && Math.abs(currentOffset - targetOffset) <= tolerance
     && Math.abs(previousTargetOffset - targetOffset) <= tolerance;
+}
+
+export interface MobileReadingRows {
+  detached: boolean;
+  firstKey: string | null;
+  viewportKey: string;
+  focusKey: number | string | null | undefined;
+  followKey: number | string | null | undefined;
+}
+
+export function shouldHoldMobileReadingRow(
+  previous: MobileReadingRows,
+  next: MobileReadingRows,
+  usesAppOwnedAnchor: boolean,
+): boolean {
+  const retargeted = next.focusKey != null && previous.focusKey !== next.focusKey;
+  if (!previous.detached || previous.viewportKey !== next.viewportKey
+    || retargeted || previous.followKey !== next.followKey) return false;
+  return !next.detached || (!usesAppOwnedAnchor && previous.firstKey !== next.firstKey);
+}
+
+export const MOBILE_FOCUS_SETTLE_MAX_MS = 10_000;
+const MOBILE_FOCUS_SETTLE_STABLE_FRAMES = 30;
+const MOBILE_FOCUS_SETTLE_FALLBACK_FRAMES = 60;
+const MOBILE_FOCUS_SETTLE_RETRY_FRAMES = 8;
+
+export interface MobileFocusSettleSample {
+  target: number;
+  offset: number;
+  stableFrames: number;
+}
+
+export function stepMobileFocusSettle(
+  previous: MobileFocusSettleSample | undefined,
+  input: {
+    anchorOffset: number;
+    nativeOffset: number;
+    contentHeight: number;
+    viewportHeight: number;
+    targetMeasured: boolean;
+    tolerance: number;
+  },
+): { sample: MobileFocusSettleSample; scroll: boolean; settled: boolean } {
+  const target = input.contentHeight > 0 && input.viewportHeight > 0
+    ? Math.min(input.anchorOffset, Math.max(0, input.contentHeight - input.viewportHeight))
+    : input.anchorOffset;
+  const stable = previous !== undefined
+    && Math.abs(previous.target - target) <= input.tolerance
+    && Math.abs(previous.offset - input.nativeOffset) <= input.tolerance;
+  const stableFrames = stable ? previous.stableFrames + 1 : 0;
+  const aligned = Math.abs(input.nativeOffset - target) <= input.tolerance;
+  return {
+    sample: { target, offset: input.nativeOffset, stableFrames },
+    scroll: !aligned && stableFrames % MOBILE_FOCUS_SETTLE_RETRY_FRAMES === 0,
+    settled: stableFrames >= (aligned && input.targetMeasured
+      ? MOBILE_FOCUS_SETTLE_STABLE_FRAMES
+      : MOBILE_FOCUS_SETTLE_FALLBACK_FRAMES),
+  };
 }

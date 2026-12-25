@@ -1,16 +1,18 @@
 import { DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { SessionHandle, SessionResult } from '../session/peer.js';
+import { EXPIRED_BEFORE_DELIVERY, SessionPeer, type SessionHandle, type SessionResult } from '../session/peer.js';
 import { AgentNetSessionLinks } from '../session/sessionLinks.js';
+import type { SessionLane } from '../session/lanes.js';
 
 function setup(path: 'direct' | 'relay' | null = 'relay', rttMs: number | null = 220) {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'Date'] });
-  const calls: { channel: string; respond: (value: string) => void; timeout: () => void }[] = [];
+  const calls: { channel: string; respond: (value: string) => void; timeout: () => void; expired: () => void }[] = [];
   const session: SessionHandle = {
     bufferedAmount: 0, closedReason: null, open: async () => ({}),
     accept: vi.fn(), reject: vi.fn(), close: vi.fn(), presence: vi.fn(), respond: vi.fn(),
     push: vi.fn(), dispose: vi.fn(), cancelRequest: vi.fn(),
     request: channel => new Promise<SessionResult>(resolve => calls.push({
+      expired: () => resolve({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: EXPIRED_BEFORE_DELIVERY } }),
       timeout: () => resolve({ ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'late' } }),
       channel, respond: result => resolve({ ok: true, result: { ok: true, result } }),
     })),
@@ -279,6 +281,93 @@ it.each(['direct', 'route', 'session', 'closed', 'progress', 'scoped', 'late tim
       await opened;
       links.stop();
     }
+  },
+);
+
+it.each([[15_700, 360], [19_300, 630]])('recovers a fresh probe after a delayed %i ms handshake reply', async (handshake, response) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  let down!: (lane: SessionLane, bytes: Uint8Array) => void;
+  let up!: typeof down;
+  let delay = handshake;
+  const run = vi.fn();
+  const caller = new SessionPeer({
+    role: 'call', laneFor: () => 'normal',
+    wire: { onData: fn => { down = fn; }, write: (lane, bytes) => up(lane, bytes), bufferedAmount: 0 },
+  });
+  const host = new SessionPeer({
+    role: 'serve', laneFor: () => 'normal',
+    wire: { onData: fn => { up = fn; }, bufferedAmount: 0,
+      write: (lane, bytes) => { setTimeout(() => down(lane, bytes), delay); } },
+    onOpen: id => host.accept(id, {}),
+    onRequest: ({ id, channel }) => {
+      run(channel);
+      host.respond(id, { ok: true, result: { ok: true, result: 'live' } });
+    },
+  });
+  const links = new AgentNetSessionLinks({
+    session: () => caller, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  try {
+    const open = links.openLink('peer', {}, 35_000);
+    await vi.advanceTimersByTimeAsync(handshake);
+    await open;
+    delay = response;
+    const read = links.invoke('peer', { channel: 'local-db:sessions:list', args: [1, 'all', { includePinned: false }] }, 12_000);
+    await vi.advanceTimersByTimeAsync(response - 1);
+    expect(run).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(response + 1);
+    await expect(read).resolves.toEqual({ ok: true, result: 'live' });
+    expect(run).toHaveBeenCalledExactlyOnceWith('local-db:sessions:list');
+  } finally {
+    links.stop();
+    caller.dispose('DEVICE_OFFLINE');
+    host.dispose('DEVICE_OFFLINE');
+  }
+});
+
+it.each(['local-db:sessions:list', 'local-db:sessions:get', 'local-db:messages:view'])(
+  'resends %s only once after an early delivery rejection, inside the original budget', async channel => {
+    const { links, calls, relay, session } = setup();
+    const request = vi.spyOn(session, 'request');
+    const onRequestWritten = vi.fn();
+    const pending = links.invoke('peer', { channel, args: [] }, 12_000, { onRequestWritten });
+    await vi.advanceTimersByTimeAsync(630);
+    calls[0]!.expired();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toHaveLength(2);
+    const [first, second] = request.mock.calls.map(c => c[2]!);
+    expect(second!.id).not.toBe(first!.id);
+    expect(second!.timeoutMs).toBe(11_370);
+    calls[1]!.respond('fresh');
+    await expect(pending).resolves.toEqual({ ok: true, result: 'fresh' });
+    expect(onRequestWritten).toHaveBeenCalledTimes(1);
+    expect(relay).not.toHaveBeenCalled();
+    links.stop();
+  },
+);
+
+it.each(['write', 'late', 'session', 'twice', 'local-timeout', 'cancelled'] as const)(
+  'never loops on expiry or confuses a reply with missing traffic (%s)', async mode => {
+    const { links, calls, relay, replace } = setup();
+    let current = true;
+    const channel = mode === 'write' ? 'maker:send' : 'local-db:sessions:get';
+    const pending = links.invoke('peer', { channel, args: [] }, 12_000, {
+      preSend: () => { if (!current) throw new Error('superseded'); },
+    }).catch(error => error);
+    await vi.advanceTimersByTimeAsync(mode === 'late' ? 6_000 : 360);
+    if (mode === 'session') replace();
+    if (mode === 'cancelled') current = false;
+    if (mode === 'local-timeout') calls[0]!.timeout();
+    else calls[0]!.expired();
+    await vi.advanceTimersByTimeAsync(0);
+    if (mode === 'twice') calls[1]!.expired();
+    expect(calls).toHaveLength(mode === 'twice' ? 2 : 1);
+    if (mode === 'cancelled') await expect(pending).resolves.toMatchObject({ message: 'superseded' });
+    else if (mode === 'local-timeout') await expect(pending).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT' });
+    else await expect(pending).resolves.toMatchObject({ code: 'INVOKE_TIMEOUT', expiredBeforeDelivery: true });
+    expect(relay).toHaveBeenCalledTimes(mode === 'local-timeout' ? 1 : 0);
+    links.stop();
   },
 );
 

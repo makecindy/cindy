@@ -35,7 +35,7 @@ import type {
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
 import { NotSupportedError } from '../types/capabilities.js';
-import type { AgentCredentialMode, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
+import type { AgentCredentialMode, AuthAdapterOptions, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
   MemoryStatus,
@@ -106,6 +106,8 @@ export interface McpToolApprovalContext {
   serverName: string;
   toolName?: string;
   toolParams?: unknown;
+  sessionId?: string;
+  toolUseId?: string;
 }
 
 export type McpToolApprovalPolicy =
@@ -400,6 +402,7 @@ export interface ClaudeSubagentTaskRegistration {
 export interface ClaudeSubagentTaskUsage {
   billing?: {
     sdkSessionId: string;
+    requestCount?: number;
     segments: readonly (import('./shared/usage-tracker.js').UsageSegment & {
       reservedAt: number;
       parentToolUseId?: string;
@@ -992,6 +995,8 @@ export interface AgentDeps {
 
   claudeHooks?: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
 
+  claudeCommandGate?: ClaudeCommandGateAdapter;
+
   toolLifecycleControl?: import('./shared/tool-lifecycle.js').ToolLifecycleControl;
   nativeRecoveryObserver?: import('./shared/native-recovery-observer.js').NativeRecoveryObserver;
 
@@ -1017,6 +1022,22 @@ export interface AgentDeps {
     providerId?: string | null;
     model: string;
   }) => Promise<RemoteClaudeRoute | null>;
+}
+
+export interface ClaudeQueryCommandGateBinding {
+  readonly hooks: Partial<Record<HookEvent, HookCallbackMatcher[]>>;
+  releaseTool(toolUseId: string, reason: string): void;
+  releaseScope(
+    reason: string,
+    options?: { mainThreadOnly?: boolean; subagentId?: string },
+  ): void;
+}
+
+export interface ClaudeCommandGateAdapter {
+  bindQuery(scope: {
+    readonly scopeId: string;
+    readonly signal: AbortSignal;
+  }): ClaudeQueryCommandGateBinding;
 }
 
 export interface RemoteClaudeRoute {
@@ -1055,8 +1076,9 @@ export class OneShotError extends Error {
   constructor(
     public readonly reason: OneShotErrorReason,
     msg?: string,
+    options?: ErrorOptions,
   ) {
-    super(msg ?? `oneshot-failed:${reason}`);
+    super(msg ?? `oneshot-failed:${reason}`, options);
     this.name = 'OneShotError';
   }
 }
@@ -1278,6 +1300,10 @@ export interface AppliedRemoteRuntimeSelection extends RemoteRuntimeAxes {
   model: string;
 }
 
+export type ModelCompactionPolicy =
+  | { mode: 'native' }
+  | { mode: 'pct'; pct: number };
+
 export interface StartSessionOptions {
   confirmHostedRuntimeSelection?: true;
   requireRemoteRuntimeSelection?: true;
@@ -1296,6 +1322,7 @@ export interface StartSessionOptions {
   deviceHosted?: DeviceHostedSession;
   model: string;
   contextWindowBudget?: number;
+  compactionPolicy?: ModelCompactionPolicy;
   subscriptionReservePercent?: number;
   providerId?: string | null;
   effort?: Effort;
@@ -1307,7 +1334,12 @@ export interface StartSessionOptions {
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens: number;
-  }) => 'standard' | 'priority' | { priceVariant?: 'standard' | 'priority'; model?: string } | undefined;
+  }) =>
+    | 'standard'
+    | 'priority'
+    | { priceVariant?: 'standard' | 'priority'; model?: string; requestedAt?: number }
+    | undefined;
+  resolveRequestStartedAt?: (messageId: string) => number | undefined;
   thinkingEnabled?: boolean;
   userPrompt?: string;
   pluginEngineBriefing?: string;
@@ -1668,17 +1700,18 @@ export interface AgentSessionHandle {
       assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       contextWindowBudget?: number | null;
+      compactionPolicy?: ModelCompactionPolicy | null;
     },
   ): Promise<void>;
 
   previewModelSwitch?(
     model: string,
-    opts?: { providerId?: string | null; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): Promise<PiModelSwitchPreview>;
 
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): boolean | Promise<boolean>;
 
   setEffort?(effort: Effort): Promise<void>;
@@ -1870,8 +1903,8 @@ export abstract class BaseAgent {
     return false;
   }
 
-  getAuthState() {
-    return this.deps.auth.getState();
+  getAuthState(options?: AuthAdapterOptions) {
+    return this.deps.auth.getState(options);
   }
 
   triggerLogin(opts?: AuthLoginOptions) {

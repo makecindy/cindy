@@ -2419,6 +2419,97 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     expect(callDesc).toContain("不写人工永久授权");
   });
 
+  it("formatGhostRosterWithMeta 返回可信全量/降级/省略计数，且空花名册回落保留发现规则、防绕行规则与实时列表", async () => {
+    const { formatGhostRoster, formatGhostRosterWithMeta } = await import("../ghost/mcpServer");
+    expect(formatGhostRosterWithMeta([])).toEqual({ text: "", fullCount: 0, shortCount: 0, omittedCount: 0 });
+
+    const readBrief = vi.fn(() => "压缩简介");
+    const ranking = new Map([["calendar", { score: 99, lastUsedAt: 2000 }], ["art", { score: 1, lastUsedAt: 1000 }]]);
+    const twoItems = [
+      { instanceKey: "art", id: "art", namespace: null, name: "画图", command: "画图", recall: "画图与改图。" },
+      { instanceKey: "calendar", id: "calendar", namespace: null, name: "日历", command: "calendar", recall: "查询日程。" },
+    ];
+    const fullMeta = formatGhostRosterWithMeta(twoItems);
+    expect(fullMeta.fullCount).toBe(2);
+    expect(fullMeta.shortCount).toBe(0);
+    expect(fullMeta.omittedCount).toBe(0);
+    expect(fullMeta.text).toBe(formatGhostRoster(twoItems, { now: 3000, ranking, readBrief }));
+    expect(readBrief).not.toHaveBeenCalled();
+
+    const makeOrgItems = (count: number, withSuffix: boolean, recallBody: string) =>
+      Array.from({ length: count }, (_, idx) => {
+        const num = String(idx + 1).padStart(2, "0");
+        return {
+          instanceKey: `org-${num}`,
+          id: `org-${num}`,
+          namespace: "acme-enterprise-corp",
+          name: withSuffix ? `Plugin ${num} (acme-enterprise-corp)` : `Plugin ${num}`,
+          command: `cmd-${num}`,
+          recall: `场景 ${num}：${recallBody}`,
+        };
+      });
+    const omittedSys = formatGhostRosterWithMeta(makeOrgItems(50, true, "用于企业业务场景的完整插件召回说明：处理工单、同步客户档案、查询审批状态并回写审计日志，避免使用裸命令行绕行。"));
+    const omittedMcp = formatGhostRosterWithMeta(makeOrgItems(50, false, "用于企业业务场景的完整插件召回说明：处理工单、同步客户档案、查询审批状态并回写审计日志，避免使用裸命令行绕行。"));
+    expect(omittedSys.omittedCount).toBeGreaterThan(0);
+    expect(omittedMcp.omittedCount).toBe(0);
+
+    const degradedSys = formatGhostRosterWithMeta(makeOrgItems(22, true, "处理企业业务流程与数据同步任务。".repeat(20)));
+    const degradedMcp = formatGhostRosterWithMeta(makeOrgItems(22, false, "处理企业业务流程与数据同步任务。".repeat(20)));
+    expect(degradedSys.omittedCount).toBe(0);
+    expect(degradedMcp.omittedCount).toBe(0);
+    expect(degradedSys.shortCount).toBeGreaterThan(degradedMcp.shortCount);
+    expect(degradedSys.fullCount).toBeLessThan(degradedMcp.fullCount);
+
+    let liveGhosts: CindyGhostInfo[] = [
+      {
+        id: "art",
+        namespace: null,
+        name: "画图",
+        command: "画图",
+        recall: "画图与改图。",
+        tools: [],
+      },
+    ];
+    const getRosterItems = vi.fn(() => []);
+    const server = createCindyGhostsMcpServer(
+      fakeDeps({
+        getRosterItems,
+        listAwakeGhosts: async () => liveGhosts,
+      }),
+    ) as unknown as {
+      _registeredTools: Record<
+        string,
+        {
+          description?: string;
+          handler: (input: Record<string, unknown>) => Promise<{ content: Array<{ type: string; text: string }> }>;
+        } | undefined
+      >;
+    };
+
+    const listTool = server._registeredTools.ghost_list!;
+    const listDesc = listTool.description ?? "";
+    expect(getRosterItems).toHaveBeenCalledTimes(1);
+    expect(listDesc).not.toContain("<ghost-roster>");
+    expect(listDesc).not.toContain('"id":"art"');
+    expect(listDesc).toContain("直接用 ghost_info 精准查询");
+    expect(listDesc).toContain("不要为省事改用本机命令行或其他直连方式另起一套（如插件管理的设备、浏览器会话或账号）");
+
+    liveGhosts = [
+      ...liveGhosts,
+      {
+        id: "calendar",
+        namespace: null,
+        name: "日历",
+        command: "calendar",
+        recall: "查询日程。",
+        tools: [],
+      },
+    ];
+    const result = await listTool.handler({});
+    const payload = JSON.parse(result.content[0]!.text) as { ghosts: Array<{ id: string }> };
+    expect(payload.ghosts.map((item) => item.id)).toEqual(["art", "calendar"]);
+  });
+
   it("system 段 builder 与 ghost_list 共用行格式且空清单不注入", async () => {
     const { buildGhostRosterPrompt, formatGhostRoster } = await import(
       "../ghost/mcpServer"
@@ -3206,4 +3297,34 @@ it('routes model_decisions and model_rerank through MCP and returns their struct
     await client.callTool({ name: 'model_decisions', arguments: { action: 'request', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' } });
     expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'decisions', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' }, expect.any(AbortSignal));
   } finally { await client.close(); await server.close(); }
+});
+
+it('ghost_list reports remote_partial and sync-in-progress hint when online peers are still handshaking', async () => {
+  const res = await handleGhostList(
+    fakeDeps({
+      listAwakeGhosts: async () => [],
+      listRemoteGhosts: async () => ({ plugins: [], partial: true }),
+    }),
+  );
+  const body = JSON.parse(res.content[0].text);
+  expect(body.ok).toBe(true);
+  expect(body.remote_partial).toBe(true);
+  expect(body.hint).toContain('仍在同步中');
+});
+
+it('ghost_list with explicit device="local" skips remote listing', async () => {
+  const listRemoteGhosts = vi.fn(async () => ({
+    plugins: [{ device: 'dev-b', ghost_id: 'feishu', namespace: null, name: '飞书', execution_note: 'remote' }],
+  }));
+  const res = await handleGhostList(
+    fakeDeps({
+      listAwakeGhosts: async () => [],
+      listRemoteGhosts,
+    }),
+    { device: 'local' },
+  );
+  expect(listRemoteGhosts).not.toHaveBeenCalled();
+  const body = JSON.parse(res.content[0].text);
+  expect(body.ok).toBe(true);
+  expect(body.remote_ghosts).toBeUndefined();
 });

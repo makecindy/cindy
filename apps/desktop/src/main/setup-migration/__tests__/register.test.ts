@@ -1,13 +1,23 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applySetupPlan } from '../apply.js';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
+import { answerSetupWindow, installSetupHostApply } from '../setupWindowCore.js';
+import { SETUP_HOST_EXECUTION_CHANNEL, SETUP_HOST_EXECUTION_SELECTION } from '../setupWindowHandoffCore.js';
+import { buildSetupPlan } from '../plan.js';
+import { createHostSetupSkillPorts } from '../setupHostSkillPortsCore.js';
+import { planInputs, snapshot } from './fixtures.js';
 import type { BrowserWindow } from 'electron';
 import type { PersistedSetupMigrationState, SetupMigrationServiceDeps } from '../service.js';
-import { SETUP_MIGRATION_IPC, type SetupMigrationChecklistItem } from '../../../shared/setupMigration.js';
+import { SETUP_MIGRATION_IPC, type SetupMigrationApplyResponse, type SetupMigrationChecklistItem } from '../../../shared/setupMigration.js';
 
 const h = vi.hoisted(() => {
   const blocked = vi.fn((): never => { throw new Error('unexpected host boundary in register test'); });
   const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: vi.fn() };
   log.child.mockReturnValue(log);
   return {
+    applyWindowRequest: vi.fn(),
+    reserveHostPlan: vi.fn(),
+    seal: vi.fn(async () => ({ offer: 'offer', token: 'token' })),
     blocked, log, ipcHandle: vi.fn(), snapshotHandler: vi.fn(), transferHandler: vi.fn(),
     scanAllSkills: vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => {
       throw new Error('unexpected Skill scan in register test');
@@ -40,7 +50,7 @@ const h = vi.hoisted(() => {
   };
 });
 
-vi.mock('electron', () => ({ BrowserWindow: { getAllWindows: h.blocked }, ipcMain: { handle: h.ipcHandle } }));
+vi.mock('electron', () => ({ app: { getPath: () => '/profile' }, BrowserWindow: { getAllWindows: h.blocked }, ipcMain: { handle: h.ipcHandle } }));
 vi.mock('../../maker-host/override-settings-file.js', () => ({
   createOverrideSettingsFile: (options: { label: string; defaults: PersistedSetupMigrationState; normalize(raw: unknown): PersistedSetupMigrationState }) => {
     if (options.label !== 'setup-migration') throw new Error('unexpected settings store');
@@ -60,7 +70,10 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
   },
 }));
 vi.mock('../service.js', () => ({
-  createSetupMigrationService: (deps: SetupMigrationServiceDeps) => { h.deps = deps; return {}; },
+  createSetupMigrationService: (deps: SetupMigrationServiceDeps) => {
+    h.deps = deps;
+    return { applyWindowRequest: h.applyWindowRequest, reserveHostPlan: h.reserveHostPlan };
+  },
 }));
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: h.oldBearer,
@@ -84,13 +97,13 @@ vi.mock('../transfer.js', () => ({
 }));
 
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: h.blocked,
+  activeOwnerScopeKey: () => 'owner-a',
   getActiveAppSession: () => h.appSession,
   isAppSessionBoundaryPending: () => h.boundaryPending,
-  ownerScopedUserDataPath: h.blocked,
+  ownerScopedUserDataPath: () => ownerScopedPath('/profile', 'owner-a'),
 }));
 vi.mock('../../cindy-brain/index.js', () => ({
-  createWindowGhostInstallConsentPrompt: h.blocked,
+  createWindowGhostInstallConsentPrompt: () => h.blocked,
   getGhostManager: () => ({ list: h.ghosts }),
   getGhostSetupAssessment: h.blocked,
   hasAllGhostUserSecretsForSetup: h.blocked,
@@ -128,10 +141,20 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendere
 vi.mock('../../skillhub/activationPreferences.js', () => ({ setCindySkillEnabled: h.blocked }));
 vi.mock('../../skillhub/importLocalSkill.desktop.js', () => ({ importLocalSkill: h.blocked, inspectLocalSkill: h.blocked }));
 vi.mock('../../skillhub/installService.desktop.js', () => ({ install: h.blocked }));
-vi.mock('../../skillhub/installLock.js', () => ({ tryAcquireSkillInstallLock: h.blocked }));
+vi.mock('../../skillhub/installLock.js', () => ({ tryAcquireSkillInstallLock: h.blocked, getSkillInstallLockOwner: () => null }));
 vi.mock('../../skillhub/scanner.js', () => ({ scanAllSkills: h.scanAllSkills }));
 vi.mock('../../skillhub/zipPacker.js', () => ({ pack: h.blocked }));
 vi.mock('../../utils/ipcValidate.js', () => ({ throwIpcError: h.blocked }));
+vi.mock('../setupApplyWriterCore.js', () => ({
+  createSetupApplyFence: () => ({
+    admit: (work: () => Promise<unknown>) => work(),
+    seal: h.seal,
+    settled: vi.fn(),
+  }),
+}));
+vi.mock('../../product-token-usage/revocationCore.js', () => ({
+  captureProfileDirectory: () => ({ identity: 'profile-identity' }),
+}));
 vi.mock('../transferPrompt.js', () => ({ confirmSetupTransfer: h.blocked }));
 
 
@@ -394,7 +417,317 @@ describe('real setup-migration registration callbacks', () => {
   });
 });
 
+function hostSetupSkillHarness() {
+  const state = {
+    owner: { dataOwnerId: 'owner-a' as string | null, ownerGeneration: 12 },
+    boundary: false,
+    ownerBoundary: false,
+    trusted: true,
+    destroyed: false,
+  };
+  const controller = new AbortController();
+  const document = { id: 'migration-document', signal: controller.signal };
+  const window = { isDestroyed: () => state.destroyed } as unknown as BrowserWindow;
+  const invoke = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ success: true }));
+  const ports = createHostSetupSkillPorts({
+    findEntry: channel => ({ channel } as never),
+    readWindow: () => window,
+    isTrustedWindow: () => state.trusted && !state.destroyed,
+    readDocument: () => document,
+    readOwner: () => state.owner,
+    boundaryPending: () => state.boundary,
+    ownerBoundaryPending: () => state.ownerBoundary,
+    matchesOwner: (expected, actual) => expected.dataOwnerId === actual.dataOwnerId &&
+      expected.ownerGeneration === actual.ownerGeneration,
+    invoke: (entry, args, doc) => invoke(entry.channel, args, doc),
+  });
+  return { state, controller, document, window, invoke, ports };
+}
+
+function scannedHostSkill({
+  name, absolutePath, enabled = true, catalogScope = 'market', version = '1.0.0',
+}: {
+  name: string;
+  absolutePath: string;
+  enabled?: boolean;
+  catalogScope?: 'market' | 'team' | null;
+  version?: string | null;
+}) {
+  return {
+    scope: 'global', kind: 'skill', name, absolutePath, cindyEnabled: enabled,
+    builtIn: false, managedByPlugin: false, registrySkillName: name,
+    registryEntry: { version, catalogScope, origin: 'installed' },
+  };
+}
+
+async function invokeSkillMigration({
+  reply, maxVersion, scanHostSkills: providedScan, installHostSkill, setHostSkillEnabled,
+}: {
+  reply?: unknown;
+  maxVersion: number;
+  scanHostSkills?: ReturnType<typeof vi.fn>;
+  installHostSkill?: (name: string, catalogScope: 'market' | 'team' | null) => Promise<{ absolutePath: string }>;
+  setHostSkillEnabled?: (absolutePath: string, enabled: boolean) => Promise<void>;
+}) {
+  const scanHostSkills = providedScan ?? vi.fn(async () => reply);
+  const { registerSetupMigration } = await import('../register.js');
+  registerSetupMigration({
+    hostClient: true, scanHostSkills, installHostSkill, setHostSkillEnabled, getMaker: h.blocked,
+    getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked, prepareSharedSkills: h.blocked,
+    getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+  });
+  const values = { workerSoftLimit: 7 };
+  const source = snapshot({
+    skills: [{ name: 'notes', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true }],
+    settings: [{ id: 'collaboration', values }],
+  });
+  let softLimit = 5;
+  const applyPatch = vi.fn(async (edit: (customized: Record<string, unknown>) => Record<string, unknown>) => {
+    const patch = edit({});
+    if (typeof patch.workerSoftLimit !== 'number') return false;
+    softLimit = patch.workerSoftLimit;
+    return true;
+  });
+  const plan = buildSetupPlan(planInputs({
+    snapshot: source, settings: [{ id: 'collaboration', customized: {} }],
+  }));
+  const keys = ['skill:notes', 'settings:collaboration'];
+  const request = { planId: plan.planId, keys, approvedPluginKeys: [] };
+  const hosted = { ...request, deviceId: plan.source.deviceId, name: plan.source.name, snapshot: source,
+    transferKeys: [], continues: false };
+  const settle = vi.fn();
+  h.reserveHostPlan.mockReturnValueOnce({
+    request: hosted, settle, check: vi.fn(), deferToDesktop: vi.fn(),
+  });
+  h.applyWindowRequest.mockClear();
+  h.applyWindowRequest.mockImplementationOnce((_raw, _senderId, _consent, emit) => applySetupPlan(
+    { plan, snapshot: source, keys: new Set(keys), approvedPluginKeys: new Set(), emit },
+    { ...deps().apply, settingsGroup: () => ({ applyPatch, readCustomized: () => ({}) }), assertCurrent: vi.fn(), windowPrompt: h.blocked },
+  ));
+  h.seal.mockClear();
+  const document = { id: 'migration-document', signal: new AbortController().signal };
+  const outcomes = keys.map(key => ({ key, outcome: 'done' as const }));
+  installSetupHostApply({
+    instance: 'host-instance', document: () => document,
+    async call(_document, { ticket }) {
+      const ask = (action: string, fields: Record<string, unknown>) => answerSetupWindow({
+        action, channel: SETUP_HOST_EXECUTION_CHANNEL, ticket, document: document.id, deviceId: hosted.deviceId, ...fields,
+      }, document.signal);
+      const capability = await ask('capabilities', { maxVersion }) as { setupHostExecution: number };
+      if (capability.setupHostExecution > maxVersion) throw new Error('Unsupported migration execution protocol');
+      const handoff = await ask('handoff', {
+        planId: plan.planId, version: capability.setupHostExecution, selection: SETUP_HOST_EXECUTION_SELECTION,
+        root: ownerScopedPath('/profile', 'owner-a'), profile: 'profile-identity',
+      });
+      expect(handoff).toMatchObject({ keys, offer: 'offer' });
+      await ask('finished', { offer: 'offer', planId: plan.planId, results: outcomes });
+      return { results: outcomes, handledKeys: keys };
+    },
+  });
+  const frame = { parent: null, detached: false, isDestroyed: () => false };
+  const caller = { id: 1, mainFrame: frame, isDestroyed: () => false, send: vi.fn() };
+  const handle = h.ipcHandle.mock.calls.filter(([channel]) => channel === SETUP_MIGRATION_IPC.APPLY).at(-1)![1];
+  try {
+    const result: SetupMigrationApplyResponse = await handle({ sender: caller, senderFrame: frame }, request);
+    const fallback = maxVersion === 2;
+    expect(settle).toHaveBeenCalledWith(...(fallback ? [false] : [true, true]));
+    expect(h.seal).toHaveBeenCalledTimes(fallback ? 0 : 1);
+    expect(h.applyWindowRequest).toHaveBeenCalledTimes(fallback ? 1 : 0);
+    expect(scanHostSkills).toHaveBeenCalledTimes(fallback ? 1 : 0);
+    expect(applyPatch).toHaveBeenCalledTimes(fallback ? 1 : 0);
+    expect(softLimit).toBe(fallback ? 7 : 5);
+    expect(h.blocked).not.toHaveBeenCalled();
+    return result;
+  } finally {
+    installSetupHostApply(undefined);
+    h.applyWindowRequest.mockReset();
+  }
+}
+
 describe('setup migration Skill scans', () => {
+  it.each([
+    { label: 'installed', reply: { success: true, skills: [
+      { scope: 'global', kind: 'skill', name: 'notes', absolutePath: '/tmp/notes',
+        registrySkillName: 'notes', registryEntry: { version: '1.0.0', catalogScope: 'market' } },
+    ] }, expected: { outcome: 'skipped' } },
+    { label: 'missing without a Host install callback', reply: { success: true, skills: [] },
+      expected: { outcome: 'failed', code: 'UNSUPPORTED_CAPABILITY' } },
+    { label: 'scan failed', reply: { success: false, skills: [] },
+      expected: { outcome: 'failed', code: 'SKILL_SCAN_FAILED' } },
+    { label: 'source scan failed', reply: { success: true, skills: [],
+      sources: [{ scope: 'global', kind: 'skill', status: { state: 'error' } }] },
+      expected: { outcome: 'failed', code: 'SKILL_SCAN_FAILED' } },
+    { label: 'incomplete scan', reply: { success: true },
+      expected: { outcome: 'failed', code: 'SKILL_SCAN_FAILED' } },
+  ])('checks the Host during desktop fallback when the skill is $label', async ({ reply, expected }) => {
+    const result = await invokeSkillMigration({ reply, maxVersion: 2 });
+    expect(result.results).toEqual([{ key: 'skill:notes', ...expected }, { key: 'settings:collaboration', outcome: 'done' }]);
+  });
+
+  it('lets a newer Host complete the migration without invoking the desktop skill delegation', async () => {
+    const installHostSkill = vi.fn(async () => ({ absolutePath: '/host/skills/unused' }));
+    const setHostSkillEnabled = vi.fn(async () => {});
+    const result = await invokeSkillMigration({ maxVersion: 8, installHostSkill, setHostSkillEnabled });
+    expect(result.results).toEqual([
+      { key: 'skill:notes', outcome: 'done' },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ]);
+    expect(installHostSkill).not.toHaveBeenCalled();
+    expect(setHostSkillEnabled).not.toHaveBeenCalled();
+  });
+
+  it('installs a missing catalog skill through the Host during fallback and reads it back from the next scan', async () => {
+    const host = hostSetupSkillHarness();
+    const skills: Array<ReturnType<typeof scannedHostSkill>> = [];
+    host.invoke.mockImplementation(async (channel, args, document) => {
+      expect(channel).toBe('skillhub:install');
+      expect(args).toEqual([{ name: 'notes', catalogScope: 'market' }]);
+      expect(document).toMatchObject({ id: 'migration-document-setup' });
+      skills.push(scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes' }));
+      return { success: true, name: 'notes', version: '1.0.0', absolutePath: '/host/skills/notes' };
+    });
+    const scanHostSkills = vi.fn(async () => ({ success: true, skills }));
+    const installHostSkill = vi.fn((name: string, catalogScope: 'market' | 'team' | null) =>
+      host.ports.installHostSkill(name, catalogScope));
+    const result = await invokeSkillMigration({
+      maxVersion: 2, scanHostSkills, installHostSkill, setHostSkillEnabled: host.ports.setHostSkillEnabled,
+    });
+    expect(result.results).toEqual([
+      { key: 'skill:notes', outcome: 'done' },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ]);
+    expect(installHostSkill).toHaveBeenCalledExactlyOnceWith('notes', 'market');
+    expect(host.invoke).toHaveBeenCalledTimes(1);
+    await expect(installHostSkill.mock.results[0].value).resolves.toEqual({ absolutePath: '/host/skills/notes' });
+    await expect(deps().apply.findSkill('notes')).resolves.toMatchObject({
+      absolutePath: '/host/skills/notes', enabled: true, version: '1.0.0', catalogScope: 'market',
+    });
+    await expect(deps().localSkills([{ name: 'notes', catalogScope: 'market', enabled: true }]))
+      .resolves.toEqual(new Map([['notes', { enabled: true }]]));
+  });
+
+  it('switches an existing disabled Host skill to the source state through set-enabled', async () => {
+    const host = hostSetupSkillHarness();
+    const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
+    host.invoke.mockImplementation(async (channel, args, document) => {
+      expect(channel).toBe('skillhub:set-enabled');
+      expect(args).toEqual([{ absolutePath: '/host/skills/notes', enabled: true }]);
+      expect(document).toMatchObject({ id: 'migration-document-setup' });
+      skills[0] = scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: true });
+      return { cindyEnabled: true };
+    });
+    const scanHostSkills = vi.fn(async () => ({ success: true, skills }));
+    const setHostSkillEnabled = vi.fn((absolutePath: string, enabled: boolean) =>
+      host.ports.setHostSkillEnabled(absolutePath, enabled));
+    const result = await invokeSkillMigration({
+      maxVersion: 2, scanHostSkills, setHostSkillEnabled, installHostSkill: host.ports.installHostSkill,
+    });
+    expect(result.results).toEqual([
+      { key: 'skill:notes', outcome: 'done' },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ]);
+    expect(setHostSkillEnabled).toHaveBeenCalledExactlyOnceWith('/host/skills/notes', true);
+    expect(host.invoke).toHaveBeenCalledTimes(1);
+    await expect(deps().apply.findSkill('notes')).resolves.toMatchObject({
+      absolutePath: '/host/skills/notes', enabled: true, version: '1.0.0', catalogScope: 'market',
+    });
+  });
+
+  it('fails instead of reporting success when set-enabled does not confirm the requested state', async () => {
+    const host = hostSetupSkillHarness();
+    const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
+    host.invoke.mockResolvedValueOnce({ cindyEnabled: false });
+    const result = await invokeSkillMigration({
+      maxVersion: 2, scanHostSkills: vi.fn(async () => ({ success: true, skills })),
+      installHostSkill: host.ports.installHostSkill, setHostSkillEnabled: host.ports.setHostSkillEnabled,
+    });
+    expect(result.results).toEqual([
+      { key: 'skill:notes', outcome: 'failed', code: 'SKILL_ENABLE_FAILED' },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ]);
+    expect(host.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the Host install error code as a failed migration result', async () => {
+    const host = hostSetupSkillHarness();
+    host.invoke.mockResolvedValueOnce({ success: false, errorCode: 'DOWNLOAD_FAILED', error: 'network unavailable' });
+    const result = await invokeSkillMigration({
+      maxVersion: 2, reply: { success: true, skills: [] },
+      installHostSkill: host.ports.installHostSkill, setHostSkillEnabled: host.ports.setHostSkillEnabled,
+    });
+    expect(result.results).toEqual([
+      { key: 'skill:notes', outcome: 'failed', code: 'SKILL_DOWNLOAD_FAILED' },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ]);
+    expect(host.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['owner change', 'OWNER_CHANGED'],
+    ['account boundary', 'OWNER_CHANGED'],
+    ['window destruction', 'PRECONDITION_FAILED'],
+    ['document abort', 'PRECONDITION_FAILED'],
+  ] as const)('aborts a Host skill install after %s during delegation', async (change, code) => {
+    const host = hostSetupSkillHarness();
+    host.invoke.mockImplementationOnce(async () => {
+      if (change === 'owner change') host.state.owner = { dataOwnerId: 'owner-b', ownerGeneration: 13 };
+      if (change === 'account boundary') host.state.ownerBoundary = true;
+      if (change === 'window destruction') host.state.destroyed = true;
+      if (change === 'document abort') host.controller.abort();
+      return { success: true, absolutePath: '/host/skills/notes' };
+    });
+    const result = await invokeSkillMigration({
+      maxVersion: 2, reply: { success: true, skills: [] },
+      installHostSkill: host.ports.installHostSkill, setHostSkillEnabled: host.ports.setHostSkillEnabled,
+    });
+    expect(result.results).toEqual([
+      { key: 'skill:notes', outcome: 'failed', code },
+      { key: 'settings:collaboration', outcome: 'done' },
+    ]);
+    expect(host.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the setup writer before and after Host skill delegation', async () => {
+    const order: string[] = [];
+    const host = hostSetupSkillHarness();
+    host.invoke.mockResolvedValueOnce({ success: true, absolutePath: '/host/skills/notes' });
+    const { registerSetupMigration } = await import('../register.js');
+    registerSetupMigration({
+      hostClient: true,
+      installHostSkill: async (name, catalogScope) => {
+        order.push('install');
+        return host.ports.installHostSkill(name, catalogScope);
+      },
+      setHostSkillEnabled: host.ports.setHostSkillEnabled,
+      getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+    });
+    const writer = {
+      assertCurrent: vi.fn(() => { order.push('assert'); }),
+      check: vi.fn(async () => { order.push('check'); }),
+      publishLocked: vi.fn(),
+      recordWritten: vi.fn(),
+    };
+    await expect(deps().apply.installSkill('notes', 'market', writer)).resolves.toEqual({
+      absolutePath: '/host/skills/notes',
+    });
+    expect(order).toEqual(['assert', 'install', 'check']);
+  });
+
+  it('reports unsupported capability for both Host skill callbacks when delegation is unavailable', async () => {
+    const { registerSetupMigration } = await import('../register.js');
+    registerSetupMigration({
+      hostClient: true, getMaker: h.blocked,
+      getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
+      getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+    });
+    await expect(deps().apply.installSkill('notes', 'market')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(deps().apply.setSkillEnabled('/host/skills/notes', true)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+    expect(h.blocked).not.toHaveBeenCalled();
+  });
+
   it('joins shared Skill preparation before scanning global Skills and auto-completes skill-manual items', async () => {
     const order: string[] = [];
     h.scanAllSkills.mockImplementationOnce(async () => {
@@ -426,23 +759,71 @@ describe('setup migration Skill scans', () => {
   });
 
   it('reads the switch of the same catalog Skill when another same-name copy is listed first', async () => {
-    const copy = (absolutePath: string, cindyEnabled: boolean, catalogScope?: 'market' | 'team') => ({
+    const copy = (
+      absolutePath: string,
+      cindyEnabled: boolean,
+      catalogScope?: 'market' | 'team',
+      origin?: 'installed' | 'published' | 'learned' | 'imported',
+    ) => ({
       scope: 'global', kind: 'skill', builtIn: false, managedByPlugin: false, name: 'notes', absolutePath, cindyEnabled,
-      ...(catalogScope ? { registrySkillName: 'notes', registryEntry: { version: '1.0.0', catalogScope } } : { registryEntry: null }),
+      ...(catalogScope || origin
+        ? { registrySkillName: 'notes', registryEntry: { version: '1.0.0', ...(catalogScope ? { catalogScope } : {}), ...(origin ? { origin } : {}) } }
+        : { registryEntry: null }),
     });
     const mine = copy('/tmp/mine/notes', false);
-    const market = copy('/tmp/market/notes', true, 'market');
-    const read = async (skills: object[], catalogScope: 'market' | 'team' | null, enabled = true) => {
+    const mineOn = copy('/tmp/mine/notes', true);
+    const market = copy('/tmp/market/notes', true, 'market', 'installed');
+    const team = copy('C:/Users/User/AppData/Local/Temp/team/notes', true, 'team', 'installed');
+    const imported = copy('C:/Users/User/AppData/Local/Temp/imported/notes', true, undefined, 'imported');
+    const legacy = copy('C:/Users/User/AppData/Local/Temp/legacy/notes', false, undefined, 'installed');
+    const read = async (
+      skills: object[],
+      catalogScope: 'market' | 'team' | null,
+      enabled = true,
+      origin?: 'installed' | 'published' | 'learned' | 'imported' | null,
+    ) => {
+      h.scanAllSkills.mockResolvedValueOnce({ skills, sources: [] });
+      return (await deps().localSkills([{ name: 'notes', catalogScope, enabled, ...(origin !== undefined ? { origin } : {}) }])).get('notes');
+    };
+    expect(await read([mine, market], 'market')).toEqual({ enabled: true });
+    expect(await read([mine, market], 'market', false)).toEqual({ enabled: true });
+    expect(await read([mineOn, { ...market, cindyEnabled: false }], 'market', true)).toEqual({ enabled: false });
+    expect(await read([mineOn, { ...market, cindyEnabled: false }], 'market', false)).toEqual({ enabled: false });
+    expect(await read([team], 'market', true)).toEqual({ conflict: true });
+    expect(await read([mineOn], 'market', true)).toEqual({ conflict: true });
+    expect(await read([mine, market], 'team')).toEqual({ conflict: true });
+    expect(await read([mine, market], null)).toEqual({ enabled: false });
+    expect(await read([market], null, true, null)).toEqual({ conflict: true });
+    expect(await read([imported], null, true, null)).toEqual({ enabled: true });
+    expect(await read([legacy], null, true, 'installed')).toEqual({ enabled: false });
+    expect(await read([legacy], 'market', true, 'installed')).toEqual({ conflict: true });
+    expect(await read([mine, { ...market, cindyEnabled: false }], 'market')).toEqual({ enabled: false });
+    expect(await read([mine, { ...market, scope: 'project' }], 'market')).toEqual({ conflict: true });
+    expect(await read([mine, { ...market, managedByPlugin: true }], 'market')).toEqual({ conflict: true });
+    expect(await read([{ ...market, scope: 'project' }], 'market')).toBeUndefined();
+  });
+
+  it.each(['market', 'team'] as const)('checks every registered copy from the %s catalog before comparing switches', async (catalogScope) => {
+    const copy = (name: string, cindyEnabled: boolean) => ({
+      name, scope: 'global', kind: 'skill', absolutePath: '/tmp/' + name, cindyEnabled,
+      registrySkillName: 'notes', registryEntry: { version: '1.0.0', catalogScope },
+    });
+    const off = copy('notes', false);
+    const on = copy('notes-b', true);
+    const read = async (skills: object[], enabled: boolean) => {
       h.scanAllSkills.mockResolvedValueOnce({ skills, sources: [] });
       return (await deps().localSkills([{ name: 'notes', catalogScope, enabled }])).get('notes');
     };
-    expect(await read([mine, market], 'market')).toEqual({ enabled: true });
-    expect(await read([mine, market], 'team')).toEqual({ enabled: false });
-    expect(await read([mine, market], null)).toEqual({ enabled: false });
-    expect(await read([mine, { ...market, cindyEnabled: false }], 'market')).toEqual({ enabled: false });
-    expect(await read([mine, { ...market, scope: 'project' }], 'market')).toEqual({ enabled: false });
-    expect(await read([mine, { ...market, managedByPlugin: true }], 'market')).toEqual({ enabled: false });
-    expect(await read([{ ...market, scope: 'project' }], 'market')).toBeUndefined();
+    expect(await read([off, on], true)).toEqual({ enabled: true });
+    expect(await read([on, off], true)).toEqual({ enabled: true });
+    expect(await read([on, off], false)).toEqual({ enabled: true });
+    expect(await read([off, on], false)).toEqual({ enabled: true });
+    expect(await read([off, { ...on, cindyEnabled: false }], false)).toEqual({ enabled: false });
+    expect(await read([off, { ...on, cindyEnabled: undefined }], true)).toEqual({ enabled: true });
+    expect(await read([off, { ...on, builtIn: true }], true)).toEqual({ enabled: false });
+    expect(await read([off, { ...on, kind: 'command' }], true)).toEqual({ enabled: false });
+    const other = { ...on, registryEntry: { ...on.registryEntry, catalogScope: catalogScope === 'market' ? 'team' : 'market' } };
+    expect(await read([other, off, { ...on, cindyEnabled: false }], true)).toEqual({ enabled: false });
   });
 
   it('shares host reads within one checklist pass without caching stale results across refreshes', async () => {
