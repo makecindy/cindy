@@ -53,6 +53,11 @@ it.each([
   expect(projectUsage(policy, day, raw, counts)?.model ?? null).toBe(canonical);
 });
 
+it('does not attribute OpenRouter Auto Router usage to Cindy auto', () => {
+  expect(projectUsage(new Set(['auto']), day, 'openrouter/auto', counts)).toBeNull();
+  expect(projectUsage(new Set(['openrouter/auto']), day, 'openrouter/auto', counts)?.model).toBe('openrouter/auto');
+});
+
 it('projects Codex Max to the base model when the allowlist only contains the base model', () => {
   const policy = new Set(['gpt-5.1-codex']);
   expect(projectUsage(policy, day, 'openai/gpt-5.1-codex-max', counts)?.model).toBe('gpt-5.1-codex');

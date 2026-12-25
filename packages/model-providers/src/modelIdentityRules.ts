@@ -4,6 +4,7 @@ import {
   collectCandidateVocabulary,
   createModelIdentityResolver,
   matchAllowedModel,
+  stripContextWindowSuffix,
   type ModelIdentityConfig,
   type NormalizedCandidates,
 } from './modelIdentity/index.js';
@@ -16,6 +17,16 @@ const vocabulary = collectCandidateVocabulary(input);
 const vendors = new Set(vocabulary.vendors);
 const channels = new Set(vocabulary.hosts);
 const prefixes = { vendors, hosts: channels };
+const exactModelIds = new Set(
+  ((identityRules as ModelIdentityConfig).families ?? [])
+    .flatMap((family) => family.ids ?? [])
+    .map((id) => id.toLowerCase()),
+);
+
+function exactModelCandidate(raw: string): string | undefined {
+  const base = stripContextWindowSuffix(raw.trim());
+  return base && exactModelIds.has(base.toLowerCase()) ? base : undefined;
+}
 
 export function modelFamily(model: { id: string; displayName?: string | null }): string {
   const family = identity.family(model.id);
@@ -29,12 +40,20 @@ export function recognizedModelFamily(id: string): string | undefined {
 }
 
 export function modelCandidates(raw: string): NormalizedCandidates {
+  const exact = exactModelCandidate(raw);
+  if (exact) return { aliases: [exact], primary: [exact], secondary: [] };
   return buildNormalizedCandidates(raw, prefixes);
 }
 
 const HYPHEN_CLAUDE_VERSION = /^((?:[^/]*\/)?claude-(?:opus|sonnet|haiku|fable|mythos)-)(\d{1,3})-(\d{1,3})(?=$|[-/:\[])/i;
 
 export function matchAllowedModelId(raw: string, allowed: ReadonlySet<string>): string | undefined {
+  const exact = exactModelCandidate(raw);
+  if (exact) {
+    const lower = exact.toLowerCase();
+    for (const id of allowed) if (id.toLowerCase() === lower) return id;
+    return undefined;
+  }
   const matched = matchAllowedModel(raw, allowed, prefixes);
   if (matched) return matched;
   for (const candidate of modelCandidates(raw).primary) {

@@ -28,6 +28,7 @@ import {
   cachedHostModelGroups,
   cachedHostModelGroupsPayload,
   hostModelGroupHint,
+  canonicalSafetyModelId,
   markHostModelGroupsStale,
   parseHostModelGroupResult,
   parseHostModelGroupSessionBinding,
@@ -1835,4 +1836,10 @@ it('decodes pickWhy belowReserve and reservePercent for unavailable routes on mo
   expect(hostModelGroupUnavailableText(parsed, 'Daily', t, (id) => id, 'en')).toContain(
     'models.modelGroups.why.belowReservePercent(percent=15)',
   );
+});
+
+it('keeps OpenRouter Auto Router distinct from Cindy auto for safety-refusal model switches', () => {
+  expect(canonicalSafetyModelId('openrouter/auto')).toBe('openrouter/auto');
+  expect(canonicalSafetyModelId('xd/auto')).toBe('xd/auto');
+  expect(canonicalSafetyModelId('auto')).toBe('auto');
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { catalogModelIdentity } from '../catalogModelIdentity.js';
-import { isGeminiModel, matchAllowedModelId, recognizedModelFamily, stripFlattenedVendor } from '../modelIdentityRules.js';
+import { isGeminiModel, matchAllowedModelId, recognizedModelFamily, sameModelKey, stripFlattenedVendor } from '../modelIdentityRules.js';
 
 describe('matchAllowedModelId', () => {
   it('matches hyphenated Claude usage ids against dotted policy ids and the reverse', () => {
@@ -30,6 +30,14 @@ describe('matchAllowedModelId', () => {
     const both = new Set(['claude-opus-5-5', 'anthropic/claude-opus-5.5']);
     expect(matchAllowedModelId('claude-opus-5.5', both)).toBe('claude-opus-5-5');
     expect(matchAllowedModelId('claude-opus-5-5', both)).toBe('claude-opus-5-5');
+  });
+
+  it('keeps exact configured ids such as OpenRouter Auto Router distinct from bare auto', () => {
+    expect(sameModelKey('openrouter/auto')).toBe('openrouter/auto');
+    expect(sameModelKey('auto')).toBe('auto');
+    expect(matchAllowedModelId('openrouter/auto', new Set(['auto']))).toBeUndefined();
+    expect(matchAllowedModelId('openrouter/auto', new Set(['openrouter/auto']))).toBe('openrouter/auto');
+    expect(matchAllowedModelId('openrouter/anthropic/claude-sonnet-4', new Set(['claude-sonnet-4']))).toBe('claude-sonnet-4');
   });
 });
 

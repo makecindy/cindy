@@ -370,6 +370,26 @@ describe('computeModelGroupSwitchOffer', () => {
     })).toBeNull();
   });
 
+  it('treats OpenRouter Auto Router as a different model from Cindy auto when excluding the current model', async () => {
+    const autoRoute: ModelGroupRoute = {
+      id: 'r1',
+      name: 'Auto',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'pi', providerId: 'xd', model: 'auto' },
+        { agentKind: 'pi', providerId: 'openrouter', model: 'openrouter/auto' },
+      ],
+    };
+    const d = deps({
+      config: { routes: [autoRoute] },
+      facts: [fact('Cindy Auto', used(10)), fact('OpenRouter Auto Router', used(10))],
+      row: { agentKind: 'pi', providerId: 'xd', model: 'auto' },
+      pickedKey: modelGroupCandidateKey(autoRoute.candidates[0]),
+    });
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { excludeCurrentModel: true }))
+      .toMatchObject({ providerId: 'openrouter', model: 'openrouter/auto' });
+  });
+
   it('returns null on excludeCurrentModel when the route only contains the same model on multiple accounts', async () => {
     const sameModelRoute: ModelGroupRoute = {
       id: 'r1',
