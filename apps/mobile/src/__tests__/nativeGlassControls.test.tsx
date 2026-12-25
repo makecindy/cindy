@@ -83,8 +83,8 @@ vi.mock("@/session/ComposerNativeSection", () => ({
 vi.mock("@/session/newSessionMessages", () => ({ newSessionText: (key: string) => key }));
 vi.mock("@/components/AppText", () => ({ Text: ({ children }: any) => <span>{children}</span> }));
 vi.mock("react-native", () => ({
-  View: ({ children, style, pointerEvents }: any) => (
-    <div data-rn-style={JSON.stringify(style)} data-pointer-events={pointerEvents}>{children}</div>
+  View: ({ children, style, pointerEvents, onTouchStart }: any) => (
+    <div data-rn-style={JSON.stringify(style)} data-pointer-events={pointerEvents} onTouchStart={onTouchStart}>{children}</div>
   ),
   Image: () => null,
 }));
@@ -263,7 +263,7 @@ it.each(["clip.mp4", "Antigravity-English-UI-Cindy-Animated-Product-Walkthrough.
     const hostLayout = (node: Element) => JSON.parse(node.getAttribute("data-host-layout")!);
 
     expect(closeHost.nextElementSibling).toBe(titleSlot);
-    expect(titleSlot.nextElementSibling).toBe(menuHost);
+    expect(titleSlot.nextElementSibling).toBe(menuHost.parentElement);
     expect(JSON.parse(row.getAttribute("data-rn-style")!)).toMatchObject({ flexDirection: "row", gap: 8 });
     expect(titleSlot.getAttribute("data-pointer-events")).toBe("none");
     expect(JSON.parse(titleSlot.getAttribute("data-rn-style")!)).toMatchObject({
@@ -302,6 +302,45 @@ it("keeps the preview actions available when the title is omitted", () => {
   act(() => host.querySelector<HTMLButtonElement>('[data-testid="preview.more"] button')!.click());
   expect(close).toHaveBeenCalledOnce();
   expect(fileInfo).toHaveBeenCalledOnce();
+});
+
+it("lets the whole preview menu circle open the menu, not just the ellipsis", () => {
+  const host = mount(<NativePreviewHeader
+    name="photo.png"
+    onClose={vi.fn()}
+    closeLabel="Close"
+    closeDisabled={false}
+    closeTestID="preview.close"
+    moreLabel="More"
+    actions={[{ key: "fileInfo", label: "File info", onPress: vi.fn() }]}
+  />);
+  const icon = host.querySelector('[data-testid="preview.more"] [data-system-name="ellipsis"]')!;
+  expect(JSON.parse(icon.getAttribute("data-image-style")!)).toEqual([
+    { name: "frame", value: { width: 44, height: 44 } },
+    { name: "contentShape", value: "circle" },
+  ]);
+});
+
+it("reports a touch on the preview menu but not on the other header controls", () => {
+  const onMenuTouch = vi.fn();
+  const host = mount(<NativePreviewHeader
+    name="clip.mp4"
+    onClose={vi.fn()}
+    closeLabel="Close"
+    closeDisabled={false}
+    closeTestID="preview.close"
+    moreLabel="More"
+    onMenuTouch={onMenuTouch}
+    actions={[{ key: "fileInfo", label: "File info", onPress: vi.fn() }]}
+  />);
+  const touch = (testID: string) => act(() => {
+    host.querySelector(`[data-testid="${testID}"]`)!.dispatchEvent(new Event("touchstart", { bubbles: true }));
+  });
+  touch("preview.close");
+  touch("preview.title");
+  expect(onMenuTouch).not.toHaveBeenCalled();
+  touch("preview.more");
+  expect(onMenuTouch).toHaveBeenCalledOnce();
 });
 
 it("keeps native choices idle on trigger updates and refreshes changed choices and callbacks", () => {

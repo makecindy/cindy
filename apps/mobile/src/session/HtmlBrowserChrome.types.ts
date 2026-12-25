@@ -18,6 +18,7 @@ export interface FilePreviewChromeProps {
   onCopyPath(): void;
   onAddToTask(): void;
   onToggleSource?: () => void;
+  onMenuOpenChange?: (open: boolean) => void;
 }
 
 export interface HtmlBrowserChromeProps extends FilePreviewChromeProps {

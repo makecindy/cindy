@@ -44,6 +44,8 @@ import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 import { NativeVideoPlayer, type SlowVideoStart } from '@/session/NativeVideoPlayer';
+import { useVideoPreviewChrome } from './useVideoPreviewChrome';
+import type { VideoPreviewOptions } from './VideoPreviewControls';
 import { PreviewNavigationContext } from './PreviewNavigation';
 import { videoCompatForPlatform } from './videoCompat';
 import { PreviewPager, usePreviewPager } from './PreviewPager';
@@ -651,9 +653,9 @@ export const ImageLightbox = memo(function ImageLightbox({
   }));
   const activeImage = activeImageForDraw ?? null;
   const activeIsVideo = activeImage?.payload.media.kind === 'video';
-  const [videoChrome, setVideoChrome] = useState(true);
+  const videoChrome = useVideoPreviewChrome();
   const chromeShown = chromeToggledVisible || isAnnotating || activeIsVideo;
-  const videoControlsHidden = activeIsVideo && !videoChrome;
+  const videoControlsHidden = activeIsVideo && !videoChrome.visible;
   const activeUri = activeImage ? displayUriFor(activeImage) : null;
   const activeResolveState = activeImage ? resolveMap[activeImage.url] : undefined;
   const activeVideoSource = activeResolveState?.sourceUnavailable
@@ -849,7 +851,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     setNearPageKey(image.key);
     if (index === activeIndex) return;
     if (index !== initialIndex) imageOpen?.record('left');
-    setVideoChrome(true);
+    videoChrome.reset();
     setChromeToggledVisible(true);
     setActivePage({ key: image.key, url: image.url, galleryImageKey: image.payload?.galleryImageKey,
       galleryImageSlot: image.payload?.galleryImageSlot, index });
@@ -924,7 +926,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               onRetry={handleRetryPage}
               onSlowStart={handleSlowVideo}
               onSourceUnavailable={handleVideoSourceUnavailable}
-              onControlsVisible={setVideoChrome}
+              videoPreview={videoChrome.preview}
               onToggleChrome={toggleChrome}
               previewUri={previewUriFor(item)}
                 resolveOpaqueSource={resolveOpaqueSource}
@@ -1000,6 +1002,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               </PreviewGlassGroup>
             ) : null}
             sheetMenu={Platform.OS === "android"}
+            onMenuOpenChange={activeIsVideo ? videoChrome.onMenuOpenChange : undefined}
             name={
               activeImage?.title ||
               previewSourceName(
@@ -2042,7 +2045,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   onRetry,
   onSlowStart,
   onSourceUnavailable,
-  onControlsVisible,
+  videoPreview,
   onToggleChrome,
   previewUri,
   resolveState,
@@ -2060,7 +2063,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   onRetry(image: MobileMessageGalleryImage): void;
   onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): Promise<void> | void;
   timing?: MessageImageOpen;
-  onControlsVisible(visible: boolean): void;
+  videoPreview: VideoPreviewOptions;
   onSourceUnavailable(image: MobileMessageGalleryImage, source: MobileResolvedRemoteMedia, error: unknown): void;
   onToggleChrome(): void;
   previewUri: string | null;
@@ -2160,7 +2163,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
         key={uri}
         timing={timing}
         style={StyleSheet.absoluteFill}
-        preview={{ onControlsVisible }}
+        preview={videoPreview}
         autoPlay={resolveState?.autoPlay}
         startAt={resumeAt}
         onSlowStart={(slow) => onSlowStart(image, slow)}
