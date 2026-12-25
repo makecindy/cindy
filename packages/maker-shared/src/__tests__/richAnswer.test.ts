@@ -672,6 +672,27 @@ describe('plugin data, tables and call actions', () => {
     expect(richTableMarkdown(doc.nodes.get('t')!, { items })).toBe('| 项目 |\n| --- |\n|  |\n| 校对 |');
   });
 
+  it('keeps backslashes and pipes in table headers and cells without shifting adjacent columns', async () => {
+    const { richTableMarkdown } = await import('../richAnswer');
+    const doc = parse({ op: 'create', id: 't', kind: 'table', props: {
+      columns: [
+        { key: 'first', label: '标题\\|列' },
+        { key: 'path', label: '路径\\文件' },
+        { key: 'last', label: '尾列' },
+        { key: 'plain', label: '普通文本' },
+      ],
+      rows: [
+        { first: 'A\\|B', path: 'folder\\item.txt', last: '右侧数据', plain: '普通' },
+        { first: 'C\\\\|D', path: 'line\rbreak', last: 'E\r\nF\nG', plain: 'root\\\\\\\\leaf' },
+      ],
+    } });
+
+    expect(richTableMarkdown(doc.nodes.get('t')!, {})).toBe(String.raw`| 标题\\\|列 | 路径\文件 | 尾列 | 普通文本 |
+| --- | --- | --- | --- |
+| A\\\|B | folder\item.txt | 右侧数据 | 普通 |
+| C\\\\\|D | line break | E F G | root\\\\leaf |`);
+  });
+
   it('totals an editable table through calculated columns and ignores a blank new row', async () => {
     const { richTableRows } = await import('../richAnswer');
     const doc = parse(
