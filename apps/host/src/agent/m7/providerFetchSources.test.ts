@@ -9,7 +9,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { findHostIpcEntry, hostIpcFingerprint, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
-import { buildUserProvider } from '@cindy/model-providers';
+import { buildUserProvider, mergeDiscoveredRuntimeModels, type CustomProviderConfig } from '@cindy/model-providers';
 import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
@@ -358,4 +358,56 @@ test('a pending Codex reload confirmation permits one confirmed save with the sa
   await confirm();
   assert.equal((await read())?.runtimes.codex?.supportsImageGeneration, true);
   await assert.rejects(confirm);
+});
+
+test('switching a saved Pi protocol with fresh discovery keeps the model source on the Host', async t => {
+  const f = await fixture(t, true);
+  const initial: CustomProviderConfig = { id: 'fixture', name: 'Fixture', auth: { method: 'none' },
+    runtimes: { pi: { baseUrl: f.url, wireProtocol: 'openai-chat', models: [{ id: 'a/gpt-5.5', name: 'GPT' }] } } };
+  await createCustomProvider(initial);
+  setCustomProviders([buildUserProvider(initial)]);
+  const handlers = providerCustomFamily.bind({
+    providerDocument: () => ({ diagnostics: f.sources }),
+    assertWritable() {},
+    providerCustom: {
+      providerSettingsQueues: createProviderSettingsQueues(),
+      providerCustom: {
+        getConfig: () => ({
+          customProviderHeaders: { splitCustomProviderHeaders: (config: unknown) => ({ config, headers: {} }) },
+          publicViewsReadOnly: () => [], list: async () => [],
+          mutationSecrets: { readHeaders: () => ({ 'x-saved': 'yes' }), readKey: () => null },
+        }),
+        codexHostChange: () => ({
+          listBusyLocalSessionIds: () => [],
+          prepare: async () => ({ async finalize() {}, cancel() {} }),
+        }),
+        hasProviderGroup: () => false,
+      },
+      withAvailabilityPolicyMutation: async (_id: string, run: () => unknown) => run(),
+      broadcastProviderChanged() {}, broadcastReferenceModelPricingChanged() {},
+      isOwnerCurrent: () => true, isOwnerBoundaryPending: () => false, profileHoldGeneration: () => 0,
+    },
+  } as unknown as HostAssemblyContext);
+  const update = handlers['maker:provider:custom:update'];
+  f.respond((_req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ object: 'list', data: [{ id: 'a/gpt-5.5', display_name: 'GPT',
+      owned_by: 'A', magpie_label: 'GPT · Supplier A' }] }));
+  });
+  const fetched = await f.sources.modelsFetch(f.makeCaller(), {
+    agent: 'pi', savedProviderId: initial.id, baseUrl: f.url, authMethod: 'none', wireProtocol: 'anthropic-messages',
+  });
+  assert.equal(fetched.ok, true);
+  assert.equal(fetched.models?.[0]?.discoveredSource?.providerId, 'A');
+  assert.equal(f.requests.at(-1)?.headers['anthropic-version'], '2023-06-01');
+  const current = (await getCustomProvider(initial.id))!;
+  const next = { ...current, runtimes: { pi: {
+    ...current.runtimes.pi!, wireProtocol: 'anthropic-messages' as const,
+    models: mergeDiscoveredRuntimeModels(current.runtimes.pi!.models, fetched.models!),
+  } } };
+  assert.deepEqual(await update([next, {}, { source: 'manual-settings' }], f.makeCaller()), { ok: true });
+  const saved = (await getCustomProvider(initial.id))!;
+  assert.equal(saved.runtimes.pi?.wireProtocol, 'anthropic-messages');
+  assert.equal(saved.runtimes.pi?.models[0]?.discoveredSource?.providerId, 'A');
+  assert.equal(saved.runtimes.pi?.models[0]?.discoveredSource?.label, 'GPT · Supplier A');
 });
