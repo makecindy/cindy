@@ -129,4 +129,65 @@ describe("official SDK fork in a custom Claude profile", () => {
     expect(child.message.content).toBe("profile A");
     expect(child.sessionId).toBe(fork.sessionId);
   });
+  it("rejects a malformed final line terminated by a newline", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "cindy-profile-fork-"),
+    );
+    roots.push(root);
+    const cwd = path.join(root, "work");
+    const id = randomUUID();
+    const uuid = randomUUID();
+    const sourceText =
+      JSON.stringify({
+        type: "user",
+        uuid,
+        parentUuid: null,
+        sessionId: id,
+        cwd,
+        message: { role: "user", content: "profile A" },
+        timestamp: new Date().toISOString(),
+      }) +
+      "\n" +
+      "{bad json\n";
+    const project = path.join(
+      root,
+      "account-a",
+      "projects",
+      sanitizeClaudeProjectKey(cwd),
+    );
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(project, id + ".jsonl"), sourceText);
+    const store = await claudeProfileSessionStore(
+      path.dirname(project),
+      id,
+      cwd,
+    );
+    await expect(
+      forkSession(id, { dir: cwd, sessionStore: store, upToMessageId: uuid }),
+    ).rejects.toThrow(SyntaxError);
+  });
+  it("reports a parse error instead of session not found when the only line is malformed and newline-terminated", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "cindy-profile-fork-"),
+    );
+    roots.push(root);
+    const cwd = path.join(root, "work");
+    const id = randomUUID();
+    const project = path.join(
+      root,
+      "account-a",
+      "projects",
+      sanitizeClaudeProjectKey(cwd),
+    );
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(path.join(project, id + ".jsonl"), "{bad json\n");
+    const store = await claudeProfileSessionStore(
+      path.dirname(project),
+      id,
+      cwd,
+    );
+    await expect(
+      forkSession(id, { dir: cwd, sessionStore: store }),
+    ).rejects.toThrow(SyntaxError);
+  });
 });
