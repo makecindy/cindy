@@ -66,6 +66,7 @@ const viewportHarness = vi.hoisted(() => ({
   markdownBodyLayout: undefined as ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | undefined,
   renders: 0,
   captureNativeOpacity: false,
+  captureDiffLayout: false,
   memoizedCells: false,
   window: { width: 402, height: 874, scale: 3, fontScale: 1 },
   windowListeners: new Set<() => void>(),
@@ -91,6 +92,12 @@ vi.mock("react-native", async () => {
         "data-min-height": layoutStyle.minHeight,
         "data-frame-height": layoutStyle.height,
         "data-padding-left": layoutStyle.paddingLeft,
+        ...(viewportHarness.captureDiffLayout ? {
+          "data-diff-width": layoutStyle.width,
+          "data-diff-gap": layoutStyle.gap,
+          "data-diff-start": layoutStyle.marginStart,
+          "data-diff-end": layoutStyle.marginEnd,
+        } : {}),
         ...(testID === "message.audioAttachmentCard" ? {
           "data-set-width": layoutStyle.width,
           "data-align": layoutStyle.alignSelf,
@@ -2360,6 +2367,68 @@ it('updates a retained audio card when the chat viewport resizes', () => {
     mounted.unmount();
     viewportHarness.memoizedCells = false;
     viewportHarness.window = portrait;
+  }
+});
+
+it.each(['android', 'ios'] as const)('keeps both code panes readable across %s full-screen diff posture changes', async platform => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const { buildDiffPayload } = await import('@/session/messagePayload');
+  const { GeometryContext } = await import('@/platform/geometryContext');
+  const dimensions = vi.spyOn(await import('react-native'), 'useWindowDimensions');
+  const insets = vi.spyOn(await import('react-native-safe-area-context'), 'useSafeAreaInsets');
+  const modal = vi.spyOn(await import('@/session/NativePreviewModal'), 'NativePreviewModal')
+    .mockImplementation(({ children, visible }) => visible ? <>{children}</> : <></>);
+  const previous = Platform.OS;
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const payload = buildDiffPayload({
+    filePath: '/fixture/view.ts', insertions: 1, deletions: 1,
+    segments: [{ key: 'edit', oldString: 'previous', newString: 'replacement' }],
+  });
+  const draw = (width: number, fold?: [number, number], left = 0, right = 0) => {
+    const edges = { top: 0, bottom: 0, left, right };
+    dimensions.mockReturnValue({ width, height: 720, scale: 2, fontScale: 1 });
+    insets.mockReturnValue(edges);
+    act(() => root.render(
+      <GeometryContext.Provider value={{
+        width, height: 720, insets: edges, regularWidth: width >= 600, regularHeight: true,
+        barEdge: 'none', reservedRegionsSupported: true,
+        regions: fold ? [{ kind: 'division', x: fold[0], width: fold[1], y: 0, height: 720 }] : [],
+      }}>
+        <MessagePayloadModal payload={payload} onClose={() => {}} />
+      </GeometryContext.Provider>,
+    ));
+    const old = host.querySelector<HTMLElement>('[data-testid="message.diffCompareOldPane"]')!;
+    const next = host.querySelector<HTMLElement>('[data-testid="message.diffCompareNewPane"]')!;
+    const section = old.closest<HTMLElement>('[data-testid="message.diffCompareSection"]')!;
+    expect(old.textContent).toContain('previous');
+    expect(next.textContent).toContain('replacement');
+    return [Number(old.dataset.diffWidth), Number(old.parentElement!.dataset.diffGap),
+      Number(next.dataset.diffWidth), Number(section.dataset.diffStart ?? 0), Number(section.dataset.diffEnd ?? 0)];
+  };
+  viewportHarness.captureDiffLayout = true;
+  Platform.OS = platform;
+  try {
+    expect(draw(390)).toEqual([326, 12, 326, 0, 0]);
+    expect(draw(1024)).toEqual([480, 16, 480, 0, 0]);
+    if (platform === 'android') {
+      expect.soft(draw(1024, [420, 36])).toEqual([388, 52, 536, 0, 0]);
+      expect.soft(draw(1024, [620, 36], 24, 16)).toEqual([564, 52, 320, 0, 0]);
+      expect.soft(draw(1024, [420, 0])).toEqual([388, 16, 572, 0, 0]);
+      expect.soft(draw(1024, [240, 24])).toEqual([348, 16, 348, 264, 0]);
+      expect.soft(draw(1024, [760, 24])).toEqual([348, 16, 348, 0, 264]);
+      expect.soft(draw(1024, undefined, 24, 16)).toEqual([460, 16, 460, 0, 0]);
+    } else {
+      expect.soft(draw(1024, [420, 36])).toEqual([480, 16, 480, 0, 0]);
+    }
+    expect(draw(390)).toEqual([326, 12, 326, 0, 0]);
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.captureDiffLayout = false;
+    Platform.OS = previous;
+    modal.mockRestore();
+    insets.mockRestore();
+    dimensions.mockRestore();
   }
 });
 

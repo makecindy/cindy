@@ -68,6 +68,7 @@ import { companionReplyQuoteDisplay, companionReplyQuoteFor } from './companionR
 import type { ChatReplyQuote } from '@cindy/maker-shared/chat-reply-quote';
 import { InlinePreviewCovered, FullscreenVideoRow, PinFullscreenVideo, useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
 import { usePaneViewport } from '@/platform/AdaptiveWindowContext';
+import { GeometryContext } from '@/platform/geometryContext';
 import {
   observeMessageReadingPosition,
   shouldRestoreMobileReadingPosition,
@@ -383,7 +384,7 @@ import {
 } from '@/session/messageSourceLabels';
 import { buildMobileMarkdownTableColumnWidths } from '@/session/messageTableLayout';
 import { buildPayloadHeaderLayout, buildPayloadModalSafeArea } from '@/session/payloadHeaderLayout';
-import { buildPayloadBodyLayout, type PayloadBodyLayout } from '@/session/payloadBodyLayout';
+import { buildPayloadBodyLayout, diffComparisonLayout, type PayloadBodyLayout } from '@/session/payloadBodyLayout';
 import {
   buildMessageHierarchyLayout,
   type MessageHierarchyLayout,
@@ -10580,6 +10581,13 @@ function DiffPayloadBody({
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const geometry = useContext(GeometryContext);
+  const insets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const comparison = diffComparisonLayout(layout,
+    Platform.OS === 'android' && geometry && Math.abs(geometry.width - width) < 1 && Math.abs(geometry.height - height) < 1
+      ? { ...geometry, width, height, insets } : null,
+  );
   const view = useMemo(
     () => formatDiffPayloadView(diff),
     [diff, i18nInstance.language],
@@ -10659,7 +10667,7 @@ function DiffPayloadBody({
         ]}
       >
         {view.sections.map((section) => (
-          <View key={section.key} style={styles.payloadDiffSection} testID="message.diffCompareSection">
+          <View key={section.key} style={[styles.payloadDiffSection, comparison.section]} testID="message.diffCompareSection">
             <Text style={styles.payloadDiffSectionTitle}>{section.label}</Text>
             <ScrollView
               horizontal
@@ -10670,13 +10678,14 @@ function DiffPayloadBody({
               <View style={[
                 styles.payloadDiffCompareRow,
                 {
-                  gap: layout.diffPaneGap,
+                  gap: comparison.gap,
                   paddingBottom: layout.diffContentGap,
                 },
               ]}>
                 <DiffPayloadPane
                   emptyText={t('message.renderer.diffNoOldContent')}
                   layout={layout}
+                  width={comparison.oldWidth}
                   lines={section.oldLines}
                   prefix="-"
                   testID="message.diffCompareOldPane"
@@ -10686,6 +10695,7 @@ function DiffPayloadBody({
                 <DiffPayloadPane
                   emptyText={t('message.renderer.diffNoNewContent')}
                   layout={layout}
+                  width={comparison.newWidth}
                   lines={section.newLines}
                   prefix="+"
                   testID="message.diffCompareNewPane"
@@ -10702,6 +10712,7 @@ function DiffPayloadBody({
 }
 
 function DiffPayloadPane({
+  width,
   emptyText,
   layout,
   lines,
@@ -10712,6 +10723,7 @@ function DiffPayloadPane({
 }: {
   emptyText: string;
   layout: PayloadBodyLayout;
+  width: number;
   lines: FormattedDiffPayloadLine[];
   prefix: '-' | '+';
   testID: string;
@@ -10720,7 +10732,7 @@ function DiffPayloadPane({
 }) {
   const styles = useThemedStyles(makeStyles);
   return (
-    <View style={[styles.payloadDiffPane, { width: layout.diffPaneWidth }]} testID={testID}>
+    <View style={[styles.payloadDiffPane, { width }]} testID={testID}>
       <View style={styles.payloadDiffPaneHeader}>
         <Text style={styles.payloadDiffPaneTitle}>{title}</Text>
       </View>
