@@ -1492,30 +1492,25 @@ export function createTurnExecutor(deps) {
   }
 
   async function dispatchTurn(sessionId, turn, message, dispatch, onReserved) {
-    try {
-      await turn.preparing;
-      turn.check();
-      return await dispatch(sessionId, message, turn.createOpts, {
-        ...turn.sendOpts,
-        onUndispatchedRetry: () => {
-          turn.vendorDispatchStarted = false;
-          turn.providerDispatchRejected = false;
-          turn.providerDispatchRejectionMessage = undefined;
-          turn.sendOpts.onUndispatchedRetry?.();
-        },
-        onVendorTurnReserved: generation => {
-          onReserved?.();
-          turn.check();
-          bindTurnSession(sessionId, deps.getMaker().getSession(sessionId));
-          silentStop?.supersede(sessionId);
-          turn.generation = generation;
-          turn.sendOpts.onVendorTurnReserved?.(generation);
-        },
-      });
-    } catch (error) {
-      turn.running = false;
-      throw error;
-    }
+    await turn.preparing;
+    turn.check();
+    return await dispatch(sessionId, message, turn.createOpts, {
+      ...turn.sendOpts,
+      onUndispatchedRetry: () => {
+        turn.vendorDispatchStarted = false;
+        turn.providerDispatchRejected = false;
+        turn.providerDispatchRejectionMessage = undefined;
+        turn.sendOpts.onUndispatchedRetry?.();
+      },
+      onVendorTurnReserved: generation => {
+        onReserved?.();
+        turn.check();
+        bindTurnSession(sessionId, deps.getMaker().getSession(sessionId));
+        silentStop?.supersede(sessionId);
+        turn.generation = generation;
+        turn.sendOpts.onVendorTurnReserved?.(generation);
+      },
+    });
   }
 
   async function dispatchSelected(sessionId, turn, message, sendOpts) {
@@ -1530,18 +1525,18 @@ export function createTurnExecutor(deps) {
 
   async function dispatchSelectedRoute(sessionId, turn, message, sendOpts) {
     const dispatch = (...args) => transaction.sendToAgentAccepted(...args);
-    try {
-      await turn.preparing;
-    } catch (error) {
-      turn.running = false;
-      throw error;
-    }
+    await turn.preparing;
     if (!turn.group) return dispatchTurn(sessionId, turn, message, dispatch);
+    const checkGroupSend = () => {
+      turn.check();
+      if (turn.abortRequested) throwIpcError('PRECONDITION_FAILED', 'Host turn was stopped');
+    };
     return deps.providerGroupSend.run(turn.group, {
-      sessionId, signal: sendOpts.signal, recovery: isStartupRecoveryRetry(sendOpts), check: turn.check,
+      sessionId, signal: sendOpts.signal, recovery: isStartupRecoveryRetry(sendOpts), check: checkGroupSend,
       async send(route, hooks) {
-        turn.check();
-        turn.running = true;
+        checkGroupSend();
+        if (turn.terminal) throwIpcError('PRECONDITION_FAILED', 'Host turn was stopped');
+        if (deps.isProfileHeld?.()) throwIpcError('PRECONDITION_FAILED', 'Desktop is using the profile');
         turn.vendorDispatchStarted = false;
         turn.providerDispatchRejected = false;
         turn.providerDispatchRejectionMessage = undefined;
@@ -1552,12 +1547,14 @@ export function createTurnExecutor(deps) {
         const live = deps.getMaker().getSession(sessionId);
         if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId || (live.providerId ?? null) !== route.providerId)) {
           await closeRuntime(sessionId);
-          turn.check();
+          checkGroupSend();
         }
         const current = await readSelectedExecutionSession(sessionId);
         if (!current.group) throw new Error('[UNSUPPORTED_CAPABILITY] Provider execution authority unavailable');
         assertHostTaskExecutionSupported(turn.createOpts, current.row);
-        turn.check();
+        checkGroupSend();
+        if (turn.terminal) throwIpcError('PRECONDITION_FAILED', 'Host turn was stopped');
+        if (deps.isProfileHeld?.()) throwIpcError('PRECONDITION_FAILED', 'Desktop is using the profile');
         setSessionProvider(sessionId, route.providerId);
         hooks.beforeSend();
         return dispatchTurn(sessionId, turn, message, dispatch, hooks.reserved);
@@ -1728,6 +1725,7 @@ export function createTurnExecutor(deps) {
     })();
     const result = await dispatchTurn(sessionId, turn, message, (...args) => transaction.sendToAgentAccepted(...args))
       .catch(async error => {
+        turn.running = false;
         await settleUndispatchedMarker(sessionId, turn, error);
         throw error;
       });

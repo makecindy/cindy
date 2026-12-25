@@ -15754,3 +15754,153 @@ test('turn-executor without providerGroupSend: send failure, beforeSend/prepare 
   assert.equal(await r.h.queue.releaseDesktopHold(), true, 'Desktop hold releases after failed replay');
   await r.h.queue.dispose();
 });
+
+test('provider group: turn stays running across pre-reservation member failure barrier for hold, revoke, stop, abortSession, release, and single marker settlement', async t => {
+  for (const mode of ['hold-release', 'revoke-authority', 'user-stop', 'abort-session', 'switch-succeeds']) {
+    const id = `group-barrier-${mode}`;
+    let markEndedCalls = 0;
+    let failFirstEnd = mode === 'revoke-authority';
+    const task = await undispatchedMarkerTask(id, {
+      markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+        markEndedCalls += 1;
+        if (failFirstEnd) {
+          failFirstEnd = false;
+          throw new Error(`disk full on first markEnded (${mode})`);
+        }
+        return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      },
+    });
+    const row = { ...groupRow(id) };
+    let authority = true;
+    let failSecondSend = false;
+    let member1Threw = false;
+    let member2Sent = 0;
+    let checkThrewCode = null;
+    let secondErrorCode = null;
+    const barrierEntered = Promise.withResolvers();
+    const releaseBarrier = Promise.withResolvers();
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (handle, msg) => {
+        if (failSecondSend) throw new TurnDispatchRejectedError('seed open undispatched marker');
+        member2Sent += 1;
+        handle.sent.push(msg);
+      },
+    });
+    const executor = {
+      async execute(turn, dispatch) {
+        const first = await dispatch({ providerId: 'first', agentDeviceId: null, memberKey: 'local' }, () => {});
+        assert.equal(first.kind, 'not-started', `mode=${mode}: first member must fail before reservation`);
+        barrierEntered.resolve();
+        await releaseBarrier.promise;
+        if (mode === 'abort-session') {
+          try { turn.assertSessionCurrent(); }
+          catch (error) { checkThrewCode = error?.code ?? 'NO_CODE'; }
+        }
+        const second = await dispatch({ providerId: 'second', agentDeviceId: null, memberKey: 'local' }, () => {});
+        if (second.kind === 'completed') return second.result;
+        secondErrorCode = second.error?.code ?? 'NO_CODE';
+        throw second.error;
+      },
+    };
+    let useGroup = mode !== 'revoke-authority';
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      readSession: async sessionId => ({ ...(await task.deps.readSession(sessionId)), ...row }),
+      assertProviderExecutionSupported: mode === 'revoke-authority'
+        ? (sessionId, providerId, sdkSessionId) => { if (useGroup) GROUP_REFUSAL(sessionId, providerId, sdkSessionId); }
+        : GROUP_REFUSAL,
+      statDirectory: async () => {
+        if (useGroup && !member1Threw) {
+          member1Threw = true;
+          throw new Error('first member pre-reservation send throw');
+        }
+        return { isDirectory: () => true };
+      },
+      providerGroupSend: groupSend(executor, {
+        executor: () => (useGroup && authority ? executor : null),
+      }),
+    });
+    t.after(() => h.queue.dispose());
+
+    if (mode === 'revoke-authority') {
+      failSecondSend = true;
+      await h.queue.enqueue(id, { clientId: 'seed-open-marker', text: 'seed open marker' });
+      await waitFor(() => Boolean(h.queue.projection(id).error) && !h.queue.projection(id).turnInProgress);
+      await settle();
+      assert.equal(markEndedCalls, 1, 'seed turn fails its first markEnded once');
+      assert.equal(isMarkerOpen(await task.marker()), true, 'seed turn leaves an unclosed undispatched marker to carry');
+      failSecondSend = false;
+      useGroup = true;
+      await maker.closeSession(id);
+    }
+    const baseMarkEnded = markEndedCalls;
+
+    await h.queue.enqueue(id, { clientId: `barrier-${mode}`, text: `barrier ${mode}` });
+    await Promise.race([
+      barrierEntered.promise,
+      waitFor(() => Boolean(h.queue.projection(id).error)).then(() => {
+        throw new Error(`mode=${mode}: failed before barrier: ${h.queue.projection(id).error}`);
+      }),
+    ]);
+    await settle();
+
+    assert.equal(h.queue.hasRunningTurns(), true, `mode=${mode}: turn must remain running between member 1 failure and member 2 dispatch`);
+    assert.equal(h.queue.projection(id).turnInProgress, true, `mode=${mode}: projection must stay busy across member switch barrier`);
+    assert.equal(markEndedCalls, baseMarkEnded, `mode=${mode}: undispatched marker must not settle mid-switch`);
+
+    if (mode === 'hold-release') {
+      h.queue.holdForDesktop('Desktop is using the profile');
+      assert.equal(await h.queue.releaseDesktopHold(), false, 'releaseDesktopHold must refuse to dispose runtime while group send is between members');
+      releaseBarrier.resolve();
+      await waitFor(() => !h.queue.hasRunningTurns());
+      await settle();
+      assert.equal(member2Sent, 0, 'held profile must refuse dispatching member 2');
+      assert.equal(markEndedCalls, baseMarkEnded, 'hold-release: no extra markEnded when no marker was written');
+      assert.equal(await h.queue.releaseDesktopHold(), true, 'releaseDesktopHold succeeds cleanly after group send exits');
+    } else if (mode === 'revoke-authority') {
+      authority = false;
+      releaseBarrier.resolve();
+      await waitFor(() => !h.queue.hasRunningTurns() && !h.queue.projection(id).turnInProgress);
+      await settle();
+      assert.equal(member2Sent, 0, 'revoked authority must refuse dispatching member 2');
+      assert.equal(h.queue.hasRunningTurns(), false);
+      assert.equal(markEndedCalls, baseMarkEnded + 1, 'revoke-authority: carried undispatched marker settles once on final group exit');
+      assert.equal(isMarkerOpen(await task.marker()), false, 'revoke-authority: carried marker is closed once');
+      h.queue.holdForDesktop('Desktop is using the profile');
+      assert.equal(await h.queue.releaseDesktopHold(), true, 'revoke-authority: Desktop hold releases after exit');
+    } else if (mode === 'user-stop' || mode === 'abort-session') {
+      if (mode === 'user-stop') await h.queue.stop(id);
+      else await h.queue.abortSession(id);
+      assert.equal(markEndedCalls, baseMarkEnded + 1, `${mode}: stop/abort settles marker once`);
+      releaseBarrier.resolve();
+      await waitFor(() => !h.queue.projection(id).turnInProgress);
+      await settle();
+      if (mode === 'abort-session') {
+        assert.equal(checkThrewCode, 'PRECONDITION_FAILED', 'abort-session: executionCore check must fail with PRECONDITION_FAILED before writing next route');
+        assert.equal(secondErrorCode, 'PRECONDITION_FAILED', 'abort-session: send refusal must carry PRECONDITION_FAILED so failurePolicy stays instead of penalizing members');
+      }
+      assert.equal(member2Sent, 0, `${mode}: stopped turn must not dispatch member 2`);
+      assert.equal(h.queue.hasRunningTurns(), false, `${mode}: member 2 must not resurrect turn.running`);
+      assert.equal(markEndedCalls, baseMarkEnded + 1, `${mode}: releasing barrier must not double-settle after stop/abort`);
+      h.queue.holdForDesktop('Desktop is using the profile');
+      assert.equal(await h.queue.releaseDesktopHold(), true, `${mode}: Desktop hold releases cleanly`);
+    } else {
+      releaseBarrier.resolve();
+      await waitFor(() => member2Sent === 1 && handles.some(handle => handle.sent.length === 1));
+      await settle();
+      assert.equal(h.queue.hasRunningTurns(), true, 'switch-succeeds: turn remains running while member 2 executes');
+      assert.equal(markEndedCalls, baseMarkEnded, 'switch-succeeds: marker stays open until member 2 finishes');
+      const live = handles.find(handle => handle.sent.length === 1);
+      live.emit({ type: 'done', data: {} });
+      await waitFor(() => !h.queue.projection(id).turnInProgress && markEndedCalls === baseMarkEnded + 1);
+      await settle();
+      assert.equal(h.queue.hasRunningTurns(), false);
+      assert.equal(markEndedCalls, baseMarkEnded + 1, 'switch-succeeds: marker closes exactly once on member 2 done');
+      assert.equal(isMarkerOpen(await task.marker()), false);
+      h.queue.holdForDesktop('Desktop is using the profile');
+      assert.equal(await h.queue.releaseDesktopHold(), true, 'switch-succeeds: Desktop hold releases after done');
+    }
+    await h.queue.dispose();
+  }
+});
