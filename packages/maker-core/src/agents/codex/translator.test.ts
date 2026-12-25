@@ -1256,6 +1256,22 @@ describe('translateErrorNotification', () => {
     },
   );
 
+  it('preserves a structured payment-required status without forwarding upstream details', async () => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification({
+      threadId: 'thread-1', turnId: 'turn-1', willRetry: false,
+      error: { message: '{"code":"400"}',
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 402 } } as never,
+        additionalDetails: 'https://private.invalid/?token=secret PRIVATE_RESPONSE' },
+    }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: {
+      message: '{"code":"400"} (HTTP 402)', errorStatus: 402,
+      codexErrorInfo: 'responseTooManyFailedAttempts', isTerminal: true, willRetry: false,
+    } })]);
+    expect(JSON.stringify(events)).not.toMatch(/private|secret|PRIVATE_RESPONSE/);
+  });
+
   it.each([undefined, null, 200, 401, 403, 429, 529, 502.5, '502', NaN])(
     'does not invent gateway diagnostics for an absent or other status: %s', status => {
       const result = classifyCodexError({ message: 'Reconnecting... 1/5',

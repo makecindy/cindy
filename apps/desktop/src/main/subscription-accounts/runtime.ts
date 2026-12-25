@@ -46,6 +46,7 @@ import { clearSubscriptionAccountCooling, readSubscriptionAccountCooling, writeS
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_LOCAL_PROVISIONAL_MS } from '../provider-group/router.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
 import { readProviderInsufficientQuotaResetAt } from '../../shared/usageLimitRecovery.js';
+import { hasExplicitPaymentRequiredText, readProviderBillingCode } from '@cindy/maker-shared/error-redaction';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import { providerGroupCodexUsageSnapshot } from '../provider-group/usage.js';
@@ -187,6 +188,7 @@ const OVERLOAD_PROACTIVE_HOLD_MAX_MS = 60 * 60_000;
 const OVERLOAD_PROACTIVE_DECAY_MS = 2 * 60 * 60_000;
 const USAGE_RECOVERY_CLEAR_COOLING_MIN_PERCENT = 5;
 const COOLING_WINDOW_RESET_MATCH_TOLERANCE_MS = 5 * 60_000;
+const ACCOUNT_LIMIT_COOLING_SCOPE = 'model:__account_billing_limit__';
 
 interface OverloadProbationEntry {
   until: number;
@@ -604,6 +606,7 @@ function accountCoolingScopes(
       state.quotaCoolingMeta.delete(key);
     }
     for (const [scope, until] of Object.entries(scopes)) {
+      if (scope === ACCOUNT_LIMIT_COOLING_SCOPE) continue;
       merged[scope] = Math.max(merged[scope] ?? 0, until);
     }
   }
@@ -733,7 +736,7 @@ function reconcileCoolingWithUsage(
     const peerUsage = peerId !== id ? state.cache.get(key)?.usage : undefined;
     const cleared: string[] = [];
     for (const [scope, until] of entries) {
-      if (!scope) continue;
+      if (!scope || scope === ACCOUNT_LIMIT_COOLING_SCOPE) continue;
       let meta = metaByScope?.[scope];
       const observed = coolingScopeProvenanceForUsages(provider, scope, [usage, ...priorUsages, peerUsage], now);
       const nextDedicatedBucket = observed.dedicatedBucket ?? meta?.dedicatedBucket;
@@ -3969,8 +3972,14 @@ export async function acquireSubscriptionAccount(
         }) === true);
       const authCooled = cooling !== undefined
         && accountProfilePeers(state, provider, a.id).some(peer => (state.authCoolingUntil.get(keyOf(provider, peer)) ?? 0) > now);
+      const accountLimitCooled = cooling !== undefined
+        && accountProfilePeers(state, provider, a.id).some(peer => {
+          const scopes = state.quotaCooling.get(keyOf(provider, peer));
+          return (scopes?.[ACCOUNT_LIMIT_COOLING_SCOPE] ?? 0) > now
+            || (scopes?.[''] ?? 0) > now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS;
+        });
       const planQuotaCooling = provider === 'openai' && !control && !a.paused && baseAdmissible
-        && !usage.limited && cooling !== undefined && !cooling.modelLimited && !authCooled;
+        && !usage.limited && cooling !== undefined && !cooling.modelLimited && !authCooled && !accountLimitCooled;
       const overloadHold = !control && planQuotaOnly && baseAdmissible && (!binding || rebind) && distinctAccounts >= 2
         && accountOverloadProbation(state, provider, a.id, model);
       const reservePercent = options.reservePercent ?? 0;
@@ -4352,10 +4361,14 @@ export async function acquireSubscriptionAccount(
       if (!decision.cool) return true;
       const now = Date.now();
       const usageLimit = decision.cause === 'usage-limit';
+      const paymentRequired = usageLimit && (
+        readProviderBillingCode(signals.errorStatus, signals.message ?? '') === 'payment_required'
+        || hasExplicitPaymentRequiredText(signals.message ?? '')
+      );
       const resetAt = usageLimit
         ? readTurnUsageResetAt(signals, now) ?? readProviderInsufficientQuotaResetAt(signals.message, signals.errorStatus, now)
         : null;
-      const scope = usageLimit
+      const scope = usageLimit && !paymentRequired
         ? coolingScope(provider === 'openai' ? failedModel?.replace(/^chatgpt\//, '') : failedModel)
         : '';
       const scopes = currentCooling(state.quotaCooling.get(key), now);
@@ -4366,6 +4379,11 @@ export async function acquireSubscriptionAccount(
       const previous = scopes[scope] ?? 0;
       delete scopes[scope];
       scopes[scope] = Math.max(previous, until);
+      if (usageLimit && scope === '') {
+        const previousAccountLimit = scopes[ACCOUNT_LIMIT_COOLING_SCOPE] ?? 0;
+        delete scopes[ACCOUNT_LIMIT_COOLING_SCOPE];
+        scopes[ACCOUNT_LIMIT_COOLING_SCOPE] = Math.max(previousAccountLimit, until);
+      }
       const trimmed = Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP));
       state.quotaCooling.set(key, trimmed);
       const prevMeta = state.quotaCoolingMeta.get(key) ?? {};
