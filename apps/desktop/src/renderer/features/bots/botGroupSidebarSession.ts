@@ -53,11 +53,16 @@ export interface GroupThreadListTabState {
 }
 
 export interface DmThreadTabState {
+  focusMessageId?: string;
+  focusNonce?: number;
   botId: string;
   rootSessionId: string;
   rootClientId: string;
   threadSessionId?: string | null;
   title?: string;
+  deviceId?: string;
+  deviceName?: string;
+  botName?: string;
 }
 
 export function hydrateGroupThreadTabState(raw: unknown): GroupThreadTabState {
@@ -96,11 +101,16 @@ export function hydrateDmThreadTabState(raw: unknown): DmThreadTabState {
   return {
     botId: typeof obj.botId === 'string' ? obj.botId : '',
     rootSessionId: typeof obj.rootSessionId === 'string' ? obj.rootSessionId : '',
+    ...(typeof obj.focusMessageId === 'string' && obj.focusMessageId && typeof obj.focusNonce === 'number'
+      ? { focusMessageId: obj.focusMessageId, focusNonce: obj.focusNonce } : {}),
     rootClientId: typeof obj.rootClientId === 'string' ? obj.rootClientId : '',
     ...(typeof obj.threadSessionId === 'string' && obj.threadSessionId
       ? { threadSessionId: obj.threadSessionId }
       : {}),
     ...(typeof obj.title === 'string' && obj.title ? { title: obj.title } : {}),
+    ...(typeof obj.deviceId === 'string' && obj.deviceId ? { deviceId: obj.deviceId } : {}),
+    ...(typeof obj.deviceName === 'string' && obj.deviceName ? { deviceName: obj.deviceName } : {}),
+    ...(typeof obj.botName === 'string' && obj.botName ? { botName: obj.botName } : {}),
   };
 }
 
@@ -112,7 +122,8 @@ export function groupThreadListTopicKey(groupId: string): string {
   return `group-thread-list:${groupId}`;
 }
 
-export function dmThreadTopicKey(rootSessionId: string, rootClientId: string): string {
+export function dmThreadTopicKey(rootSessionId: string, rootClientId: string, deviceId?: string): string {
+  if (deviceId) return `remote-dm-thread:${JSON.stringify([deviceId, rootSessionId, rootClientId])}`;
   return `dm-thread:${rootSessionId}:${rootClientId}`;
 }
 
@@ -134,7 +145,7 @@ export function topicKeyForTab(
     const state = hydrateDmThreadTabState(tab.state);
     const rootSessionId = state.rootSessionId || (typeof sessionId === 'string' ? sessionId : '');
     return rootSessionId && state.rootClientId
-      ? dmThreadTopicKey(rootSessionId, state.rootClientId)
+      ? dmThreadTopicKey(rootSessionId, state.rootClientId, state.deviceId)
       : undefined;
   }
   return undefined;

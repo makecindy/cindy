@@ -2672,6 +2672,57 @@ describe('pi translator', () => {
   });
 
   it.each([
+    ['with plain args', { name: 'send_to_worker', args: { target_session_id: 'worker', message: 'work' } }, 'resumed', true, undefined],
+    ['with omitted args', { name: 'send_to_worker' }, 'already-active', true, undefined],
+    ['with null-proto envelope and args', Object.assign(Object.create(null), { name: 'send_to_worker', args: Object.assign(Object.create(null), { target_session_id: 'worker' }) }), 'queued', true, undefined],
+    ['when receipt is not ok', { name: 'send_to_worker', args: { target_session_id: 'worker' } }, 'queued', false, true],
+    ['when wake kind is unknown', { name: 'send_to_worker', args: { target_session_id: 'worker' } }, 'unknown', true, true],
+  ])('tracks progressive cindy_orca call_tool send_to_worker dispatches (%s)', (_label, envelope, wakeKind, ok, expectedSilentStop) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolCallId: 'dispatch-call-tool', toolName: 'cindy_mcp_call_tool' };
+    const args = { server: 'cindy_orca', tool: 'call_tool', args: envelope };
+    const result = { content: [{ type: 'text', text: JSON.stringify({ ok, wake_kind: wakeKind }) }] };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result, isError: false }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const done = events.find((event) => event.type === 'done');
+    expect(done?.data).toMatchObject({ status: 'completed', result: '' });
+    expect((done?.data as { silentStop?: boolean }).silentStop).toBe(expectedSilentStop);
+  });
+
+  it.each([
+    ['missing envelope', { server: 'cindy_orca', tool: 'call_tool' }],
+    ['null envelope', { server: 'cindy_orca', tool: 'call_tool', args: null }],
+    ['array envelope', { server: 'cindy_orca', tool: 'call_tool', args: [] }],
+    ['non-plain envelope instance', { server: 'cindy_orca', tool: 'call_tool', args: Object.assign(new (class Envelope {})(), { name: 'send_to_worker', args: {} }) }],
+    ['extra envelope key', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: {}, extra: 1 } }],
+    ['null inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: null } }],
+    ['array inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: [] } }],
+    ['non-plain inner args', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'send_to_worker', args: new Date() } }],
+    ['padded inner tool name', { server: 'cindy_orca', tool: 'call_tool', args: { name: ' send_to_worker', args: {} } }],
+    ['other orca inner tool', { server: 'cindy_orca', tool: 'call_tool', args: { name: 'create_worker', args: {} } }],
+    ['other MCP server', { server: 'other_server', tool: 'call_tool', args: { name: 'send_to_worker', args: {} } }],
+  ])('ignores malformed or non-matching cindy_orca call_tool envelopes (%s)', (_label, args) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    const tool = { toolCallId: 'dispatch-bad', toolName: 'cindy_mcp_call_tool' };
+    const result = { content: [{ type: 'text', text: JSON.stringify({ ok: true, wake_kind: 'resumed' }) }] };
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_start', ...tool, args }), queue, ctx);
+    translatePiEvent(ev({ type: 'tool_execution_end', ...tool, result, isError: false }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [] } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.find((event) => event.type === 'done')?.data).toMatchObject({
+      status: 'completed',
+      result: '',
+      silentStop: true,
+    });
+  });
+
+  it.each([
     ['empty', []],
     ['thinking-only', [{ type: 'thinking', thinking: 'Considering the result' }]],
   ])('does not let earlier progress hide a final %s response', (_name, content) => {
@@ -4172,6 +4223,148 @@ describe('Pi request dispatch timestamps', () => {
       expect(ctx.usageReceipts[1]?.requestedAt).toBe(nextRequestAt);
     } finally {
       disposePiTranslateContext(ctx);
+    }
+  });
+
+  it('carries structured and Chinese retry reset times on auto_retry_start', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 3,
+        errorMessage: 'HTTP 429 Too Many Requests', retryAfter: 90,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 2, maxAttempts: 3,
+        errorMessage: 'HTTP 429 Too Many Requests', resets_at: 1769253600,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 3, maxAttempts: 3,
+        errorMessage: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 3, maxAttempts: 3,
+        errorMessage: 'HTTP 429: 请求过于频繁，明天北京时间 18:58 后可重试',
+      }), queue, ctx);
+      const retries = events.filter(event => event.type === 'error').map(event => event.data);
+      expect(retries).toEqual([
+        expect.objectContaining({
+          isTerminal: false, willRetry: true, errorStatus: 429,
+          usageResetAt: Date.parse('2026-01-24T10:01:30.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-24T11:20:00.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-24T10:58:00.000Z'),
+        }),
+        expect.objectContaining({
+          usageResetAt: Date.parse('2026-01-25T10:58:00.000Z'),
+        }),
+      ]);
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['HTTP 429: 请求过于频繁，18:58 前不再请求', {}],
+    ['HTTP 429: 请求过于频繁，明天（北京时间）：18:58 后可重试（UTC）', {}],
+    ['HTTP 429: 请求过于频繁，18:58 后可重试（CST）', {}],
+    ['HTTP 429: 请求过于频繁，今天北京时间 17:58 后可重试', {}],
+    ['HTTP 429 Too Many Requests', { resetAt: '2026-01-24T18:58:00' }],
+    ['HTTP 529 overloaded_error', { retryAfter: 90 }],
+    ['HTTP 503 service unavailable', { retryAfter: 90 }],
+    ['HTTP 429: 请求过于频繁，18:58 后可参加会议（Asia/Shanghai）', {}],
+  ])('does not attach a reset time for %s', (message, fields) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: message, ...fields,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false, finalError: message, ...fields,
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error');
+      expect(errors).toHaveLength(2);
+      for (const error of errors) expect(error.data).not.toHaveProperty('usageResetAt');
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['HTTP 503 service unavailable', 503],
+    ['HTTP 429 Too Many Requests from another provider', 429],
+  ])('does not reuse a pending reset for a different error: %s', (message, status) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({
+        type: 'message_end',
+        message: {
+          role: 'assistant', stopReason: 'error', content: [], usage: { input: 0, output: 0 },
+          errorMessage: 'HTTP 429 Too Many Requests {"retryAfter":90}',
+        },
+      }), queue, ctx);
+      expect(ctx.pendingAssistantError?.usageResetAt).toBe(Date.parse('2026-01-24T10:01:30Z'));
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2, errorMessage: message,
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false, finalError: message,
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error');
+      expect(errors).toHaveLength(2);
+      for (const error of errors) {
+        expect(error.data).toMatchObject({ errorStatus: status });
+        expect(error.data).not.toHaveProperty('usageResetAt');
+      }
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
+    }
+  });
+
+  it('carries a retry reset time into the exhausted terminal error and omits untrusted times', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-24T10:00:00.000Z'));
+    const ctx = createPiTranslateContext(noopLogger);
+    try {
+      const { queue, events } = makeQueue();
+      translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: 'HTTP 429 Too Many Requests',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_start', attempt: 1, maxAttempts: 2,
+        errorMessage: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      translatePiEvent(ev({
+        type: 'auto_retry_end', success: false,
+        finalError: 'HTTP 429: 请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+      }), queue, ctx);
+      const errors = events.filter(event => event.type === 'error').map(event => event.data);
+      expect(errors[0]).toMatchObject({ isTerminal: false, willRetry: true });
+      expect(errors[0]).not.toHaveProperty('usageResetAt');
+      expect(errors[2]).toMatchObject({
+        isTerminal: true,
+        usageResetAt: Date.parse('2026-01-24T10:58:00.000Z'),
+      });
+    } finally {
+      disposePiTranslateContext(ctx);
+      vi.useRealTimers();
     }
   });
 });

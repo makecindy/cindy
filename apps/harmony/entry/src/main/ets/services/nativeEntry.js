@@ -3,13 +3,13 @@ import bundleManager from '@ohos.bundle.bundleManager';
 import systemShare from '@hms.collaboration.systemShare';
 import pushService from '@hms.core.push.pushService';
 import notification from '@ohos.notificationManager';
-import { taskTarget } from './media';
+import { notificationTarget } from './media';
 import { receiveWant } from './sso';
 import { cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview } from './nativeMedia';
 import { callAudio, callPermission } from './callAudio';
 import { dictation } from './dictation';
 import { readSession, saveSession, request, notificationPreferences } from './platform';
-import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, deviceLinkApiBaseUrl } from './protocol.generated';
+import { parseSharedTaskInvitationIntent, parseAgentNetSharingInvitation, deviceLinkApiBaseUrl, chatApiBaseUrl } from './protocol.generated';
 
 let ability, listener, queued, sequence = 0;
 function deliver(event) { if (listener) listener(event); else queued = event; }
@@ -49,7 +49,7 @@ export function launch(want, owner) {
     deliver({ agentNetInvitation: true });
     return;
   }
-  const target = taskTarget(want.parameters);
+  const target = notificationTarget(want.parameters);
   if (target) { deliver({ target }); return; }
   if (want.action === 'ohos.want.action.viewData') {
     const fileCandidates = collectViewDataFileUris(want);
@@ -74,7 +74,18 @@ export function launch(want, owner) {
   }).catch(() => { if (generation === sequence) deliver({ error: '系统分享已失效，请重新分享' }); });
 }
 
-const pushUrl = deviceLinkApiBaseUrl + '/api/device-link/push-token';
+const pushUrls = [deviceLinkApiBaseUrl + '/api/device-link/push-token', chatApiBaseUrl + '/v1/push-token'];
+const validPushToken = token => typeof token === 'string' && /^[!-~]{1,512}$/.test(token);
+function pushRegistration(stored) {
+  if (stored?.confirmed === false && stored.token) return 'pending';
+  return stored?.enabled === true && validPushToken(stored.token) ? 'enabled' : 'disabled';
+}
+async function unbindPush(token, access) {
+  if (!access || !token) return false;
+  const [tasks, chat] = await Promise.allSettled(pushUrls.map(url => request(url, { token }, access, 'DELETE')));
+  return tasks.status === 'fulfilled' && tasks.value?.deleted === true &&
+    chat.status === 'fulfilled' && chat.value?.registered === false;
+}
 const setting = id => 'cn.push.' + id;
 let lifecycle, onRotation;
 export function foreground(active) { lifecycle?.(active); }
@@ -105,30 +116,55 @@ export function installInputs(workspace) {
       try { await prefs.flush(); }
       catch (error) { prefs.putSync('preview', previous); throw error; }
     },
-    async restorePush(owner) { return !!await readSession(setting(owner)); },
+    async restorePush(owner) {
+      return pushRegistration(await readSession(setting(owner)));
+    },
     async enablePush(ws, owner, prompt, rotatedToken) {
       if (prompt) {
         try { await notification.requestEnableNotification(ws.context); }
         catch (error) { if (await notification.isNotificationEnabled()) throw error; }
       }
-      if (!await notification.isNotificationEnabled()) throw feedbackError('push_permission');
+      if (!await notification.isNotificationEnabled()) {
+        if (ws.session?.id === owner) await this.disablePush(owner, ws.access);
+        throw feedbackError('push_permission');
+      }
       if (ws.session?.id !== owner) return;
-      if (!await readSession(setting(owner))) await saveSession({ enabled: true }, setting(owner));
       const pushToken = typeof rotatedToken === 'string' && rotatedToken ? rotatedToken : await pushService.getToken();
-      if (!pushToken || ws.session?.id !== owner) throw feedbackError('push_token');
-      const access = await ws.token();
+      if (!validPushToken(pushToken)) throw feedbackError('push_token');
       if (ws.session?.id !== owner) return;
-      await saveSession({ enabled: true, token: pushToken }, setting(owner));
-      const result = await request(pushUrl, { token: pushToken, platform: 'harmonyos', provider: 'huawei', appVariant: 'cn', preview: this.readPushPreview(ws.context) }, access, 'PUT');
-      if (!result.registered || !result.deliveryConfigured) throw feedbackError('push_server');
+      const access = await ws.token();
+      const previous = await readSession(setting(owner));
+      if (ws.session?.id !== owner) return;
+      const body = { token: pushToken, platform: 'harmonyos', provider: 'huawei', appVariant: 'cn', preview: this.readPushPreview(ws.context) };
+      const active = pushRegistration(previous) === 'enabled';
+      const registration = active ? { ...previous, token: pushToken } : { enabled: false, confirmed: false, token: pushToken };
+      await saveSession(registration, setting(owner));
+      if (ws.session?.id !== owner) return;
+      const replies = await Promise.allSettled(pushUrls.map(url => request(url, body, access, 'PUT')));
+      const [tasks, chat] = replies.map(reply => reply.status === 'fulfilled' &&
+        reply.value?.registered === true && reply.value.deliveryConfigured === true);
+      if (ws.session?.id !== owner) return;
+      if (active && previous.preview !== false && !body.preview &&
+        replies.some(reply => reply.status !== 'fulfilled' || reply.value?.registered !== true)) {
+        await this.disablePush(owner, access);
+        throw feedbackError('push_unavailable');
+      }
+      if (!tasks && !chat) {
+        if (!active) await this.disablePush(owner, access);
+        if (replies.some(reply => reply.status === 'fulfilled' && reply.value?.deliveryConfigured === false ||
+          reply.status === 'rejected' && [400, 503].includes(reply.reason?.httpStatus))) throw feedbackError('push_unconfigured');
+        throw feedbackError('push_unavailable');
+      }
+      if (registration.confirmed !== true || body.preview !== registration.preview) {
+        try { await saveSession({ enabled: true, confirmed: true, token: pushToken, preview: body.preview }, setting(owner)); }
+        catch (error) { await this.disablePush(owner, access); throw error; }
+      }
+      return tasks && chat ? 'push_enabled' : tasks ? 'push_task_only' : 'push_chat_only';
     },
     async disablePush(owner, access) {
       const stored = await readSession(setting(owner));
       if (!stored) return;
-      let removed = false;
-      if (access && stored.token) {
-        try { const receipt = await request(pushUrl, { token: stored.token }, access, 'DELETE'); removed = receipt.deleted === true; } catch {}
-      }
+      const removed = await unbindPush(stored.token, access);
       let invalidated = false;
       try { await pushService.deleteToken(); invalidated = true; } catch {}
       if (stored.token && !removed && !invalidated) throw feedbackError('push_retry');

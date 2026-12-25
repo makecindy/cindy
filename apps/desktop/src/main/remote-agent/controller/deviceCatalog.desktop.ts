@@ -56,6 +56,10 @@ export async function readRemotePluginEngines(
   }
   if (!reply.ok) {
     if (options.catalog && isPluginCatalogRefusal(reply.error)) return [];
+    if (options.forAdmission && !options.catalog
+      && reply.error?.code === 'IPC_ERROR' && reply.error.message === 'CINDY_APP_UPGRADING') {
+      throw new Error('[REMOTE_AGENT_UNAVAILABLE] Cindy is updating on the remote computer. Try again after the update finishes.');
+    }
     throw new Error('[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
   }
   if (options.live && options.captureSourceStatus && !isProviderShareAgentDeviceId(deviceId) && Array.isArray(reply.result)) {

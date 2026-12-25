@@ -150,12 +150,12 @@ describe('LibraryBindingStore', () => {
     await fs.promises.writeFile(bindingFile, JSON.stringify(data));
 
     const realLstat = fs.promises.lstat.bind(fs.promises);
-    const resolvedCandidate = path.resolve(candidate).toLowerCase();
+    const realCandidate = (await fs.promises.realpath(candidate)).toLowerCase();
     const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target: fs.PathLike, options?: fs.StatOptions) => {
       const stat = await realLstat(target, options as never);
       if (
         options && typeof options === 'object' && 'bigint' in options && options.bigint
-        && typeof target === 'string' && path.resolve(target).toLowerCase() === resolvedCandidate
+        && typeof target === 'string' && path.resolve(target).toLowerCase() === realCandidate
       ) {
         return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { ino: signedHighBitIno });
       }
