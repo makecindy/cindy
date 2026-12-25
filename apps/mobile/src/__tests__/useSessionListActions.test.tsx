@@ -357,6 +357,20 @@ describe('home AI rename', () => {
       .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Generated title' }]]]);
     expect(remoteSessionStore.getSessions().find(item => item.id === 'task')?.title).toBe('Generated title');
   });
+  it('uses the final title passed by the rename modal before the draft rerenders', async () => {
+    vi.mocked(withNewSessionCreationRemoval).mockImplementation(async (_id, _host, _status, run) => run());
+    mocks.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:sessions:patch-meta'
+      ? { ...row, title: 'Final title' } : undefined);
+    remoteSessionStore.upsertDeviceSession('old-shard', 'Host', row);
+    mount();
+    choose('rename');
+    expect(actions.renameSessionTarget?.id).toBe(row.id);
+    act(() => actions.confirmRenameSession('  Final title  '));
+    await act(async () => {});
+    expect(actions.renameSessionTarget).toBeNull();
+    expect(mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta').map(call => call.slice(0, 3)))
+      .toEqual([['host', 'local-db:sessions:patch-meta', ['task', { title: 'Final title' }]]]);
+  });
   it('keeps an offline task manually editable without offering a host generation', () => {
     mocks.online = false;
     mount();

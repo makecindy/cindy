@@ -1,3 +1,4 @@
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import { Modal, Platform, StyleSheet, View } from 'react-native';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { useTranslation } from 'react-i18next';
@@ -20,7 +21,7 @@ export function RenameSessionModal({
   draft: string;
   onCancel(): void;
   onChangeDraft(value: string): void;
-  onConfirm(): void;
+  onConfirm(title?: string): void;
   onGenerate?(): void;
   generating?: boolean;
   saving: boolean;
@@ -35,6 +36,19 @@ export function RenameSessionModal({
     visible,
     awaitDismiss: Platform.OS === 'ios',
   });
+  const latestDraft = useRef(draft);
+  useLayoutEffect(() => {
+    latestDraft.current = draft;
+  }, [draft]);
+  const changeDraft = useCallback((value: string) => {
+    latestDraft.current = value;
+    onChangeDraft(value);
+  }, [onChangeDraft]);
+  const submit = useCallback((nativeTitle?: string) => {
+    const title = (nativeTitle ?? latestDraft.current).trim();
+    if (!title || saving || generating) return;
+    onConfirm(title);
+  }, [generating, onConfirm, saving]);
   const canSave = draft.trim().length > 0 && !saving && !generating;
   return (
     <Modal supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]} animationType="fade" transparent visible={visible}
@@ -61,10 +75,8 @@ export function RenameSessionModal({
             autoFocus
             editable={!saving && !generating}
             maxLength={128}
-            onChangeText={onChangeDraft}
-            onSubmitEditing={() => {
-              if (canSave) onConfirm();
-            }}
+            onChangeText={changeDraft}
+            onSubmitEditing={({ nativeEvent }) => submit(nativeEvent.text)}
             placeholder={t('devices.list.renameSession.placeholder')}
             placeholderTextColor={colors.textPlaceholder}
             returnKeyType="done"
@@ -86,7 +98,7 @@ export function RenameSessionModal({
               busy: saving,
               disabled: !canSave,
               label: t('devices.common.save'),
-              onPress: onConfirm,
+              onPress: () => submit(),
               testID: 'home.renameSession.save',
               tone: 'primary',
             }]}

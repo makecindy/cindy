@@ -757,9 +757,9 @@ export function useSessionListActions(options?: {
     setRenameSessionTarget(null);
   }, [discardRenameDraft]);
 
-  const confirmRenameSession = useCallback(() => {
+  const confirmRenameSession = useCallback((titleOverride?: string) => {
     const target = renameSessionTarget;
-    const title = renameSessionDraft.trim();
+    const title = (titleOverride ?? renameSessionDraft).trim();
     if (!target || !title) return;
     closeRenameSession();
     if (title === (target.title ?? '')) return;
