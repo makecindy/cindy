@@ -96,8 +96,8 @@ export type FetchExecutor = (
   signal?: AbortSignal,
 ) => Promise<void>;
 
-function cacheDir(): string {
-  return path.join(app.getPath('userData'), CACHE_DIR_NAME);
+function cacheDir(profileDir = app.getPath('userData')): string {
+  return path.join(profileDir, CACHE_DIR_NAME);
 }
 
 export function getRemoteFileCacheRoot(): string {
@@ -114,6 +114,12 @@ export function getChatAttachmentOwnerCacheRoot(ownerId: string): string {
 
 export function getChatAttachmentCacheRoot(): string {
   return chatAttachmentCacheRoot(app.getPath('userData'));
+}
+
+export function getChatFileRevealCacheRoots(attachedProfileDir?: string): string[] {
+  const roots = [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()];
+  if (attachedProfileDir) roots.push(cacheDir(attachedProfileDir), chatAttachmentCacheRoot(attachedProfileDir));
+  return roots;
 }
 
 export async function cleanupOwnedUnpersistedStagedChatAttachments(params: {

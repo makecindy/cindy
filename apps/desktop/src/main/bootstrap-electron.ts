@@ -458,6 +458,7 @@ import {
   cleanupOwnedUnpersistedStagedChatAttachments,
   getChatAttachmentCacheRoot,
   getChatAttachmentOwnerCacheRoot,
+  getChatFileRevealCacheRoots,
   getRemoteFileCacheRoot,
   stageLocalFileToCache,
 } from './file-browser/remote-file-cache';
@@ -551,6 +552,7 @@ import { resolveExistingLocalPathWithPercentFallback } from './percentEncodedPat
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
+  canRevealChatFile,
   openTaskDirectoryInEditor,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
@@ -10463,6 +10465,13 @@ const registerIpcHandlers = () => {
           : clipboard.readText(),
     }),
   );
+
+  ipcMain.handle('shell:can-reveal-chat-file', (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const filePath = requireString(input, 'filePath');
+    const roots = getChatFileRevealCacheRoots(getActiveAttachedClientData()?.profileDir);
+    return canRevealChatFile(filePath, roots, { isPathAllowed });
+  });
 
   ipcMain.handle(
     'shell:show-item-in-folder',

@@ -32,26 +32,16 @@ export interface ChatAttachmentSaveDeps {
   error(message: string): void;
 }
 
-const MANAGED_CACHE_DIR_SEGMENTS = new Set(['chat-attachment-cache', 'remote-file-cache']);
-
 export function isDowngradedBinCacheAttachment(file: ChatAttachmentFile): boolean {
   return attachmentExtension(file.path) === '.bin' && attachmentExtension(file.name) !== '.bin';
 }
 
-export function isManagedAttachmentCachePath(filePath: string): boolean {
-  const segments = filePath.split(/[\\/]+/).filter(Boolean);
-  if (segments.length < 2) return false;
-  return segments
-    .slice(0, -1)
-    .some((segment) => MANAGED_CACHE_DIR_SEGMENTS.has(segment.toLowerCase()));
-}
-
-export function canRevealChatFileInFolder(
+export function chatFileRevealCandidate(
   origin: SessionFileOrigin,
   file: ChatAttachmentFile,
-): boolean {
-  if (isRemoteFileOrigin(origin) || !file.path) return false;
-  return !isDowngradedBinCacheAttachment(file) && !isManagedAttachmentCachePath(file.path);
+): string | null {
+  if (isRemoteFileOrigin(origin) || !file.path || isDowngradedBinCacheAttachment(file)) return null;
+  return file.path;
 }
 
 export function isSafetyDowngradedAttachment(file: ChatAttachmentFile): boolean {

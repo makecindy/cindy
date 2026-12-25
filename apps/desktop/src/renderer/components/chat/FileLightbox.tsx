@@ -22,13 +22,15 @@ import { isPdfPath } from '@/features/cc-agent/workdir-browse/lib/pdfExt';
 import { isXlsxPath } from '@/features/cc-agent/workdir-browse/lib/spreadsheetExt';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { toLocalFileUrl } from '@/lib/localPathResolver';
+import { createLogger } from '@/lib/logger';
 import { fetchChatFileToCache } from '@/lib/remoteFileOpen';
 import { isRemoteFileOrigin } from '@/lib/sessionFileOrigin';
 import { openCindyPackageFile } from '@/cindy-brain/importCindyFile';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import { isCindyPackageFilePath } from '../../../shared/cindyFile';
 import {
-  canRevealChatFileInFolder,
+  chatFileRevealCandidate,
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
 } from '@/lib/chatAttachmentSave';
@@ -56,6 +58,27 @@ import {
 } from './SidebarPreviewAction';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
 import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
+
+const log = createLogger('FileLightbox');
+
+function useRevealablePath(candidate: string | null, refreshToken: number): string | null {
+  const [approval, setApproval] = useState<{ path: string; refreshToken: number } | null>(null);
+  useEffect(() => {
+    setApproval(null);
+    if (!candidate || !window.electronAPI.canRevealChatFile) return;
+    let active = true;
+    void window.electronAPI.canRevealChatFile(candidate).then(
+      (allowed) => {
+        if (active && allowed) setApproval({ path: candidate, refreshToken });
+      },
+      (error) => {
+        if (active) log.warn('Reveal check failed', { code: extractIpcError(error)?.code ?? 'UNKNOWN' });
+      },
+    );
+    return () => { active = false; };
+  }, [candidate, refreshToken]);
+  return approval?.path === candidate && approval.refreshToken === refreshToken ? candidate : null;
+}
 
 export function FileLightbox({
   filePath,
@@ -93,8 +116,6 @@ export function FileLightbox({
   const kind = attachmentPreviewKind(filePath);
   const isCindyPackage = isCindyPackageFilePath(filePath);
   const downloadOnly = isSafetyDowngradedAttachment({ name, path: filePath });
-  const canRevealInFolder =
-    Boolean(local) && canRevealChatFileInFolder(ctx.origin, { name, path: filePath });
   const rereadLocal = useRef<(() => void) | null>(null);
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
@@ -164,6 +185,10 @@ export function FileLightbox({
   }, [close, kind, local]);
   const fileLocation =
     local && !['image', 'video', 'audio', 'model'].includes(kind) ? splitLocalPath(local) : null;
+  const revealPath = useRevealablePath(
+    fileLocation && local === filePath ? chatFileRevealCandidate(ctx.origin, { name, path: filePath }) : null,
+    refreshToken,
+  );
   const { content, refresh } = useFileContent(fileLocation?.workdir ?? '', fileLocation?.relPath ?? '');
   contentRef.current = content;
   useEffect(() => {
@@ -357,9 +382,9 @@ export function FileLightbox({
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem
-                disabled={!canRevealInFolder}
+                disabled={!revealPath}
                 onClick={() => {
-                  if (local && canRevealInFolder) void revealFileInFolder(local, t);
+                  if (revealPath) void revealFileInFolder(revealPath, t);
                 }}
               >
                 {t('chat.lightbox.openInExplorer')}
