@@ -235,6 +235,7 @@
     "statusCompleted": "Completado",
     "statusFailed": "Fallido",
     "statusStopped": "Detenido",
+    "statusBackgroundTaskFailed": "La tarea en segundo plano falló",
     "toolUseCount": "{{n}} llamadas a herramientas",
     "subagentTaskTitle": "Tarea Subagent",
     "subagentRequestedCount_one": "{{count}} elemento solicitado",

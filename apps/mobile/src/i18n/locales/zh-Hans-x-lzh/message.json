@@ -235,6 +235,7 @@
     "statusCompleted": "已毕",
     "statusFailed": "未成",
     "statusStopped": "已止",
+    "statusBackgroundTaskFailed": "后台差事未成",
     "toolUseCount": "{{n}} 次唤工具",
     "subagentTaskTitle": "Subagent 差事",
     "subagentRequestedCount_one": "所请 {{count}} 事",

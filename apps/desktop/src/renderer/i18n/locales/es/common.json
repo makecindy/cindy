@@ -18476,11 +18476,14 @@
         "action": "Ver opciones de facturación"
       },
       "groupQuota": {
-        "short": "Quedan {{amount}}",
+        "dailyExhausted": "Límite diario alcanzado",
+        "dailyUsed": "Uso de hoy / Límite diario",
+        "dailyShared": "Los modelos del grupo comparten la cuota diaria",
+        "dailyShort": "Hoy quedan {{amount}}",
+        "short": "Este mes quedan {{amount}}",
         "exhausted": "Cuota mensual agotada",
         "details": "Detalles de la cuota del grupo",
         "remainingAmount": "Quedan {{amount}}",
-        "remainingPercent": "Queda el {{percent}}",
         "usedTotal": "Usado este mes / total",
         "models": "Modelos de este grupo",
         "reset": "Se restablece el {{at}}",
@@ -29806,7 +29809,8 @@
     "saveFailed": "No se guardaron los ajustes. Inténtalo de nuevo.",
     "archivedNotice": "Tareas inactivas archivadas automáticamente: {{count}}",
     "undo": "Deshacer",
-    "undoFailed": "No se pudo deshacer. Restaura las tareas desde Archivadas."
+    "undoFailed": "No se pudo deshacer. Restaura las tareas desde Archivadas.",
+    "undoPartial": "Se restauraron {{restored}} de {{total}} tareas. Revisa Archivadas para el resto."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

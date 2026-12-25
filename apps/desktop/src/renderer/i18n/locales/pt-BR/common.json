@@ -18476,11 +18476,14 @@
         "action": "Ver opções de cobrança"
       },
       "groupQuota": {
-        "short": "Restam {{amount}}",
+        "dailyExhausted": "Limite diário atingido",
+        "dailyUsed": "Uso de hoje / Limite diário",
+        "dailyShared": "Os modelos do grupo compartilham a cota diária",
+        "dailyShort": "Hoje restam {{amount}}",
+        "short": "Este mês restam {{amount}}",
         "exhausted": "Cota mensal esgotada",
         "details": "Detalhes da cota do grupo",
         "remainingAmount": "Restam {{amount}}",
-        "remainingPercent": "Restam {{percent}}",
         "usedTotal": "Usado neste mês / total",
         "models": "Modelos deste grupo",
         "reset": "Renova em {{at}}",
@@ -29807,7 +29810,8 @@
     "saveFailed": "As configurações não foram salvas. Tente novamente.",
     "archivedNotice": "Tarefas inativas arquivadas automaticamente: {{count}}",
     "undo": "Desfazer",
-    "undoFailed": "Não foi possível desfazer. Restaure as tarefas arquivadas."
+    "undoFailed": "Não foi possível desfazer. Restaure as tarefas arquivadas.",
+    "undoPartial": "{{restored}} de {{total}} tarefas restauradas. Veja o restante nas tarefas arquivadas."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

@@ -18210,11 +18210,14 @@
         "action": "결제 방법 보기"
       },
       "groupQuota": {
-        "short": "{{amount}} 남음",
+        "dailyExhausted": "일일 한도 소진",
+        "dailyUsed": "오늘 사용량 / 일일 한도",
+        "dailyShared": "같은 그룹의 모델이 일일 할당량을 공유합니다",
+        "dailyShort": "오늘 잔여 {{amount}}",
+        "short": "이번 달 잔여 {{amount}}",
         "exhausted": "이번 달 할당량 소진",
         "details": "그룹 할당량 상세",
         "remainingAmount": "남은 금액 {{amount}}",
-        "remainingPercent": "이번 달 {{percent}} 남음",
         "usedTotal": "이번 달 사용액 / 총액",
         "models": "그룹 내 모델",
         "reset": "초기화: {{at}}",
@@ -29274,7 +29277,8 @@
     "saveFailed": "설정이 저장되지 않았습니다. 다시 시도하세요.",
     "archivedNotice": "미사용 작업 {{count}}개를 자동 보관했습니다",
     "undo": "실행 취소",
-    "undoFailed": "취소할 수 없습니다. 보관된 작업에서 복원하세요."
+    "undoFailed": "취소할 수 없습니다. 보관된 작업에서 복원하세요.",
+    "undoPartial": "{{total}}개 중 {{restored}}개 작업을 복원했습니다. 나머지는 보관된 작업에서 확인하세요."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

@@ -9150,3 +9150,23 @@ it('counts every kind of store subscriber and forgets the ones that left', () =>
   releases.forEach(release => release());
   expect(countRemoteSessionStoreSubscribers()).toBe(before);
 });
+
+it('keeps when an automatic run started from both the pushed activity and the active-task list', () => {
+  remoteSessionStore.clear();
+  remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s-auto')]);
+  const start = () => remoteSessionStore.getSessionLiveActivity('s-auto', 'dev-1')?.autoRunStartedAtMs;
+  const push = (patch: object) => remoteSessionStore.applySessionActivity('dev-1', {
+    sessionId: 's-auto', phase: 'running', compactDetail: 'Checking', attention: false, ...patch,
+  });
+  push({ autoRunStartedAtMs: 500 });
+  expect(start()).toBe(500);
+  push({});
+  expect(start()).toBeUndefined();
+  const active = { sessionId: 's-auto', isTurnRunning: true, activityPhase: 'running', activityAttention: false };
+  remoteSessionStore.setActiveSessionSnapshots('dev-1', [{ ...active, activityAutoRunStartedAtMs: 700 }]);
+  expect(start()).toBe(700);
+  push({ phase: 'needs-interaction', autoRunStartedAtMs: 700 });
+  expect(start()).toBeUndefined();
+  push({ autoRunStartedAtMs: 'soon' });
+  expect(start()).toBeUndefined();
+});

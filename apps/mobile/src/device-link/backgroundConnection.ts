@@ -1,4 +1,4 @@
-export const BACKGROUND_STOP_GRACE_MS = 2_500;
+export const BACKGROUND_STOP_GRACE_MS = 12_000;
 export const BACKGROUND_TRANSITION_TIMEOUT_MS = 4_000;
 
 export interface BackgroundConnectionDiagnostic {
@@ -75,10 +75,14 @@ export function createBackgroundConnection(
         report("grace-fired", { transitions: transitions.length });
         const topicReleases = options.releaseTopics();
         const releases = Promise.allSettled([...topicReleases, ...transitions]);
+        const transitionBudgetMs = Math.max(
+          BACKGROUND_TRANSITION_TIMEOUT_MS,
+          options.graceMs + options.releaseWaitMs,
+        );
         const remainingTransitionMs = transitions.length
           ? Math.max(
               0,
-              BACKGROUND_TRANSITION_TIMEOUT_MS - (Date.now() - backgroundAt!),
+              transitionBudgetMs - (Date.now() - backgroundAt!),
             )
           : 0;
         const boundedWait = new Promise<void>((resolve) => {
