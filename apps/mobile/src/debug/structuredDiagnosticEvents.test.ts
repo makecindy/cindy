@@ -122,6 +122,16 @@ describe('structured diagnostic events', () => {
     expect(uncaught?.stack).toBeUndefined();
   });
 
+  it('uploads every retained frame of a nested update loop without truncation or redaction', () => {
+    const frames = Array.from({ length: 16 }, (_, index) => [978_500 + index, 90 + index] as const);
+    const event = sanitized(buildJsErrorDiagnostic('render', {
+      name: 'Error', component: 'group-reading', reason: 'react_error_185',
+      ...Object.fromEntries(frames.flatMap(([line, column], index) => [[`line${index + 1}`, line], [`column${index + 1}`, column]])),
+    }));
+    expect(event?.stack).toBe(frames.map(([line, column], index) => `#${index + 1} ${line}:${column}`).join('\n'));
+    expect(event?.meta).toMatchObject({ component: 'group-reading', reason: 'react_error_185' });
+  });
+
   it('classifies recovery failures with the shared sync codes and skips cancellations', () => {
     expect(sanitized(buildSyncFailureDiagnostic({ phase: 'history', errorCode: 'SYNC_INVOKE_TIMEOUT', elapsedMs: 812.4, count: 3 })!)).toMatchObject({
       category: 'sync-error',

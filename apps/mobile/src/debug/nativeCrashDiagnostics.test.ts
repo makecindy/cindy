@@ -47,6 +47,18 @@ describe("native crash diagnostics parsing and storage", () => {
     setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
   });
 
+  it("keeps every caller frame of a nested update loop across a relaunch", async () => {
+    const launchStorage = memoryLaunchStorage();
+    setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage });
+    persistLaunchWindowJsCrash("render", {
+      name: "Error", component: "group-reading", reason: "react_error_185",
+      line1: 13494, column1: 97, line16: 978500, column16: 19, line17: 1, column17: 1,
+    }, 1_750_000_000_000);
+    const [record] = (await readStoredCrashDiagnostics(1_750_000_001_000)).launchJsCrashes;
+    expect(record).toMatchObject({ component: "group-reading", line1: 13494, line16: 978500, column16: 19 });
+    expect(record).not.toHaveProperty("line17");
+  });
+
   it("parses valid native crash records, drops invalid or expired ones, and redacts trace secrets", () => {
     const now = 1_750_000_000_000;
     const raw = JSON.stringify([

@@ -94,6 +94,7 @@ patchedDependencies:
   '@electron-forge/plugin-vite@7.11.2': dependency-patches/@electron-forge__plugin-vite@7.11.2.patch
   sortablejs@1.15.7: dependency-patches/sortablejs@1.15.7.patch
   prosemirror-view@1.42.9: dependency-patches/prosemirror-view@1.42.9.patch
+  '@legendapp/list@3.3.3': dependency-patches/@legendapp__list@3.3.3.patch
 allowUnusedPatches: true
 allowBuilds:
   "@parcel/watcher": true

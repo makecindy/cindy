@@ -1,0 +1,26 @@
+diff --git a/react-native.js b/react-native.js
+index 229f09a..c7295d4 100644
+--- a/react-native.js
++++ b/react-native.js
+@@ -4758,6 +4758,8 @@ function updateItemSizesBatch(ctx, measurements) {
+   const state = ctx.state;
+   const result = {};
+   for (const measurement of measurements) {
++    const { height, width } = measurement.size;
++    if (!Number.isFinite(height) || !Number.isFinite(width)) continue;
+     const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
+     if (ownsMeasuredItem) {
+       const index = state.indexByKey.get(measurement.itemKey);
+diff --git a/react-native.mjs b/react-native.mjs
+index c2e0f38..3a812a9 100644
+--- a/react-native.mjs
++++ b/react-native.mjs
+@@ -4737,6 +4737,8 @@ function updateItemSizesBatch(ctx, measurements) {
+   const state = ctx.state;
+   const result = {};
+   for (const measurement of measurements) {
++    const { height, width } = measurement.size;
++    if (!Number.isFinite(height) || !Number.isFinite(width)) continue;
+     const ownsMeasuredItem = measurement.containerId === void 0 || peek$(ctx, `containerItemKey${measurement.containerId}`) === measurement.itemKey;
+     if (ownsMeasuredItem) {
+       const index = state.indexByKey.get(measurement.itemKey);

@@ -19,6 +19,7 @@ import { recordLoopLag, recordUiThreadLag, setJankMetricsEnabled, setRuntimeHeal
 import { readGcTotals, readRuntimeHealthMetrics } from "./runtimeHealth";
 import { createUiThreadProbe, createWorkletUiPing, UI_THREAD_STALL_MS } from "./uiThreadProbe";
 import {
+  JS_ERROR_FRAME_KEYS,
   MAX_DIAGNOSTIC_EVENTS,
   projectDiagnostic,
   restoreDiagnosticEvents,
@@ -187,12 +188,10 @@ function launchJsCrashFields(crash: LaunchJsCrashRecord): Record<string, number 
     ...(crash.component ? { component: crash.component } : {}),
     ...(crash.reason ? { reason: crash.reason } : {}),
     ...(crash.source ? { source: crash.source } : {}),
-    ...(crash.line1 !== undefined ? { line1: crash.line1 } : {}),
-    ...(crash.column1 !== undefined ? { column1: crash.column1 } : {}),
-    ...(crash.line2 !== undefined ? { line2: crash.line2 } : {}),
-    ...(crash.column2 !== undefined ? { column2: crash.column2 } : {}),
-    ...(crash.line3 !== undefined ? { line3: crash.line3 } : {}),
-    ...(crash.column3 !== undefined ? { column3: crash.column3 } : {}),
+    ...Object.fromEntries(JS_ERROR_FRAME_KEYS.flatMap(key => {
+      const value = crash[key];
+      return value === undefined ? [] : [[key, value] as const];
+    })),
   };
 }
 
