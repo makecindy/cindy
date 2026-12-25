@@ -198,16 +198,16 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     return toWorkdirRel(workingDir, filePath);
   }, [localConfirmed, remoteOrigin, sessionId, workingDir, filePath]);
   const gitTarget = useMemo<DocumentGitTarget | null>(() => {
-    if (!currentRelPath || !sessionId || loadState.phase !== 'ready') return null;
+    if (!currentRelPath || !sessionId) return null;
     return { sessionId, workingDir, relPath: currentRelPath };
-  }, [currentRelPath, sessionId, workingDir, loadState, refreshToken]);
+  }, [currentRelPath, sessionId, workingDir]);
   const [review, setReview] = useState<DocumentGitTarget | null>(null);
   useEffect(() => {
     setReview(null);
   }, [filePath, sessionId, workingDir, localConfirmed, remoteOrigin]);
   const showingChanges = review !== null && review.sessionId === sessionId
     && review.workingDir === workingDir && review.relPath === currentRelPath;
-  const changesTarget = showingChanges ? gitTarget ?? review : null;
+  const changesTarget = showingChanges ? review : null;
   const previewRemoteMediaOrigin = useMemo(
     () => (remoteOrigin ? toRemoteMediaOrigin(sessionFileCtx.origin, sessionFileCtx.workingDir) : undefined),
     [remoteOrigin, sessionFileCtx.origin, sessionFileCtx.workingDir],
@@ -233,6 +233,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const [showSpinner, setShowSpinner] = useState(false);
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
+  const seenRefreshTokenRef = useRef(refreshToken);
+  const pendingRefreshTokenRef = useRef<number | null>(null);
 
   const targetLine = initialLine != null && Number.isFinite(initialLine) && initialLine >= 1
     ? Math.floor(initialLine)
@@ -408,11 +410,22 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   useEffect(() => {
     let cancelled = false;
+    if (refreshToken > 0 && refreshToken !== seenRefreshTokenRef.current) {
+      pendingRefreshTokenRef.current = refreshToken;
+    } else if (refreshToken <= 0) {
+      pendingRefreshTokenRef.current = null;
+    }
+    seenRefreshTokenRef.current = refreshToken;
     setLoadState({ phase: 'loading' });
     setFetchProgressText(null);
     const progress = remoteOrigin ? observeFileTransferProgressText(setFetchProgressText) : null;
     const reportRefresh = (fresh: boolean) => {
-      if (refreshToken > 0) onRefreshedRef.current?.(fresh);
+      if (refreshToken <= 0) return;
+      if (pendingRefreshTokenRef.current === refreshToken) {
+        pendingRefreshTokenRef.current = null;
+        setReview((current) => (current ? { ...current } : current));
+      }
+      onRefreshedRef.current?.(fresh);
     };
     (async () => {
       try {
@@ -597,7 +610,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
     return out;
   }, [loadState, renderable.kind, showSource, initialLine, fileParentDir, previewRemoteMediaOrigin, filePath]);
 
-  const changesMenu = gitTarget ? (
+  const changesMenu = gitTarget && loadState.phase === 'ready' ? (
     <DropdownMenuItem onClick={() => { setSearch(false); setReview(gitTarget); }}>
       <GitCompareArrows className="mr-2 h-4 w-4" />
       {t('chat.agentActionRow.verb.gitDiff')}

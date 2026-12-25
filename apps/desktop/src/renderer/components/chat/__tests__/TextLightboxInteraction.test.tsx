@@ -64,6 +64,24 @@ function renderDocument(filePath: string, context = gitFileContext()) {
   return <ChatSessionFileProvider value={context}><TextLightbox filePath={filePath} onClose={vi.fn()} /></ChatSessionFileProvider>;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => { resolve = settle; });
+  return { promise, resolve };
+}
+
+function mockGitDiff(version: () => number) {
+  const stat = vi.fn(async ({ relPath }) => relPath
+    ? { type: 'file' }
+    : { type: 'directory', resolvedPath: '/repo' });
+  const fileDiff = vi.fn(async ({ sessionId, path, source }) => ({
+    scope: { sessionId, repoRoot: '/repo' },
+    diff: { id: source + path, source, path, kind: 'text', hunks: [{ header: `${source} ${path} v${version()}` }] },
+  }));
+  Object.assign(window.electronAPI, { fileBrowser: { stat }, gitReview: { fileDiff } });
+  return { fileDiff, stat };
+}
+
 function mockReview() {
   mockFile('current file');
   const stat = vi.fn(async ({ relPath }) => relPath
@@ -99,22 +117,13 @@ it('reads only on demand, rebases an aliased workspace and keeps staged and unst
   expect(window.electronAPI.readTextFilePreview).toHaveBeenCalledOnce();
 });
 
-it('refreshes the open code changes and keeps them in view when the file is reloaded', async () => {
-  mockFile('current file');
+it('refreshes the open code changes once after the file reload completes and keeps them in view', async () => {
+  mockFile('current file v1');
   let version = 1;
-  const stat = vi.fn(async ({ relPath }) => relPath
-    ? { type: 'file' }
-    : { type: 'directory', resolvedPath: '/repo' });
-  const fileDiff = vi.fn(async ({ sessionId, path, source }) => ({
-    scope: { sessionId, repoRoot: '/repo' },
-    diff: { id: source + path, source, path, kind: 'text', hunks: [{ header: `${source} ${path} v${version}` }] },
-  }));
-  const readTextFilePreview = vi.fn(async () => ({
-    success: true,
-    data: `current file v${version}`,
-    size: 10,
-  }));
-  Object.assign(window.electronAPI, { fileBrowser: { stat }, gitReview: { fileDiff }, readTextFilePreview });
+  const { fileDiff, stat } = mockGitDiff(() => version);
+  type PreviewResult = Awaited<ReturnType<typeof window.electronAPI.readTextFilePreview>>;
+  const reloads: Array<ReturnType<typeof deferred<PreviewResult>>> = [];
+  const readTextFilePreview = vi.mocked(window.electronAPI.readTextFilePreview);
   function Host() {
     const [refreshToken, setRefreshToken] = useState(0);
     return (
@@ -122,7 +131,7 @@ it('refreshes the open code changes and keeps them in view when the file is relo
         <TextLightbox
           filePath="/repo/file.txt"
           refreshToken={refreshToken}
-          changedBadge={<button onClick={() => { version = 2; setRefreshToken((token) => token + 1); }}>refresh file</button>}
+          changedBadge={<button onClick={() => { version += 1; setRefreshToken((token) => token + 1); }}>refresh file</button>}
           onClose={vi.fn()}
         />
       </ChatSessionFileProvider>
@@ -134,12 +143,107 @@ it('refreshes the open code changes and keeps them in view when the file is relo
   fireEvent.click(screen.getByText(i18n.t('chat.agentActionRow.verb.gitDiff')));
   await screen.findByText('unstaged file.txt v1');
   expect(screen.getByText('staged file.txt v1')).toBeTruthy();
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+  readTextFilePreview.mockImplementation(() => {
+    const reload = deferred<PreviewResult>();
+    reloads.push(reload);
+    return reload.promise;
+  });
 
   fireEvent.click(screen.getByText('refresh file'));
+  expect(readTextFilePreview).toHaveBeenCalledTimes(2);
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+  expect(screen.getByText('unstaged file.txt v1')).toBeTruthy();
+  await act(async () => { reloads.shift()!.resolve({ success: true, data: 'current file v2', size: 16 }); });
   await screen.findByText('unstaged file.txt v2');
   expect(screen.getByText('staged file.txt v2')).toBeTruthy();
   expect(screen.queryByText('unstaged file.txt v1')).toBeNull();
+  expect(stat).toHaveBeenCalledTimes(4);
+  expect(fileDiff).toHaveBeenCalledTimes(4);
   expect(readTextFilePreview).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(screen.getByText('refresh file'));
+  expect(readTextFilePreview).toHaveBeenCalledTimes(3);
+  expect(stat).toHaveBeenCalledTimes(4);
+  expect(fileDiff).toHaveBeenCalledTimes(4);
+  await act(async () => { reloads.shift()!.resolve({ success: true, data: 'current file v3', size: 16 }); });
+  await screen.findByText('unstaged file.txt v3');
+  expect(screen.getByText('staged file.txt v3')).toBeTruthy();
+  expect(stat).toHaveBeenCalledTimes(6);
+  expect(fileDiff).toHaveBeenCalledTimes(6);
+});
+
+it('does not reread the open code changes when a language change reloads the file', async () => {
+  mockFile('current file v1');
+  let version = 1;
+  const { fileDiff, stat } = mockGitDiff(() => version);
+  const readTextFilePreview = vi.mocked(window.electronAPI.readTextFilePreview);
+  readTextFilePreview
+    .mockResolvedValueOnce({ success: true, data: 'current file v1', size: 14 })
+    .mockResolvedValueOnce({ success: true, data: 'current file reloaded', size: 21 });
+  const previousLanguage = i18n.language;
+  const nextLanguage = previousLanguage === 'en' ? 'zh-CN' : 'en';
+  const view = render(renderDocument('/repo/file.txt', gitFileContext({ workingDir: '/repo' })));
+  await screen.findByText('current file v1');
+  openFileActions();
+  fireEvent.click(screen.getByText(i18n.t('chat.agentActionRow.verb.gitDiff')));
+  await screen.findByText('unstaged file.txt v1');
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+
+  await act(async () => { await i18n.changeLanguage(nextLanguage); });
+  await vi.waitFor(() => expect(readTextFilePreview).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole('button', { name: i18n.t('chat.ghostHook.viewOriginal') }));
+  await screen.findByText('current file reloaded');
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+  view.unmount();
+  await act(async () => { await i18n.changeLanguage(previousLanguage); });
+});
+
+it.each(['oversize', 'error'] as const)('keeps updating the open code changes when a refresh reload ends in %s', async (reason) => {
+  mockFile('current file v1');
+  let version = 1;
+  const { fileDiff, stat } = mockGitDiff(() => version);
+  const readTextFilePreview = vi.mocked(window.electronAPI.readTextFilePreview);
+  readTextFilePreview.mockResolvedValueOnce({ success: true, data: 'current file v1', size: 14 });
+  const failedReload = reason === 'oversize'
+    ? { success: false, reason: 'oversize' as const, size: 20_000_000, limitMb: 10 }
+    : { success: false, error: 'read failed', size: 0 };
+  function Host() {
+    const [refreshToken, setRefreshToken] = useState(0);
+    return (
+      <ChatSessionFileProvider value={gitFileContext({ workingDir: '/repo' })}>
+        <TextLightbox
+          filePath="/repo/file.txt"
+          refreshToken={refreshToken}
+          changedBadge={<button onClick={() => { version += 1; setRefreshToken((token) => token + 1); }}>refresh file</button>}
+          onClose={vi.fn()}
+        />
+      </ChatSessionFileProvider>
+    );
+  }
+  render(<Host />);
+  await screen.findByText('current file v1');
+  openFileActions();
+  fireEvent.click(screen.getByText(i18n.t('chat.agentActionRow.verb.gitDiff')));
+  await screen.findByText('unstaged file.txt v1');
+  expect(stat).toHaveBeenCalledTimes(2);
+  expect(fileDiff).toHaveBeenCalledTimes(2);
+
+  readTextFilePreview.mockResolvedValueOnce(failedReload);
+  fireEvent.click(screen.getByText('refresh file'));
+  await screen.findByText('unstaged file.txt v2');
+  expect(screen.getByText('staged file.txt v2')).toBeTruthy();
+
+  readTextFilePreview.mockResolvedValueOnce(failedReload);
+  fireEvent.click(screen.getByText('refresh file'));
+  await screen.findByText('unstaged file.txt v3');
+  expect(screen.getByText('staged file.txt v3')).toBeTruthy();
+  expect(stat).toHaveBeenCalledTimes(6);
+  expect(fileDiff).toHaveBeenCalledTimes(6);
 });
 
 it.each([
