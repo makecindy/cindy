@@ -205,6 +205,9 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             ...recovery,
             ...(unavailableDeviceId ? { unavailableDeviceId } : {}),
             ...(!recovery.manual ? { coolingRoutes: control.coolingRoutes } : {}),
+            ...(botFallback.isBot && botFallback.candidate !== null
+              ? { discardUnavailableOnNull: true as const }
+              : {}),
           },
           control.generation,
         );

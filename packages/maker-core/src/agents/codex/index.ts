@@ -25,6 +25,7 @@ import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
 import { hasLinkedCodexSessions } from './linked-sessions.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
+import { unwrapCindyCallToolEnvelope, unwrapOrcaCallToolEnvelope } from './cindy-call-tool.js';
 import {
   canonicalMcpFingerprint,
   diffMcpFingerprints,
@@ -765,7 +766,7 @@ const CODEX_DYNAMIC_TOOL_UNSUPPORTED_PROVIDER_IDS = new Set(['xai']);
 const IM_WORKTREE_TOOL: DynamicToolSpec = {
   type: 'function',
   name: 'cindy_request_worktree',
-  description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
+  description: 'Call when the user request requires editing project files, building, running local tests, or running local commands/scripts, local plugins, or local MCP servers in the bound repository (never to bypass a user denial or retry an empty remote lookup). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
@@ -10028,6 +10029,15 @@ assertRouteCurrent();
 
     function mcpInnerToolName(params: McpServerElicitationRequestParams): string | undefined {
       const context = mcpToolApprovalContext(params);
+      if (
+        (context.serverName === 'cindy' || context.serverName === 'cindy_orca')
+        && (context.toolName === 'call_tool' || !context.toolName)
+      ) {
+        const unwrapped = context.serverName === 'cindy'
+          ? unwrapCindyCallToolEnvelope(context.toolParams)
+          : unwrapOrcaCallToolEnvelope(context.toolParams);
+        return unwrapped?.name;
+      }
       return stringFromMeta(recordFromUnknown(context.toolParams), 'name');
     }
 
@@ -10213,7 +10223,7 @@ assertRouteCurrent();
       const innerToolName = mcpInnerToolName(params);
       const toolUseId = activeMcpToolUseId(params);
       const approvalContext = mcpToolApprovalContext(params);
-      const isCindyMultiplexedCall = approvalContext.serverName === 'cindy' && (
+      const isMultiplexedCall = (approvalContext.serverName === 'cindy' || approvalContext.serverName === 'cindy_orca') && (
         approvalContext.toolName === 'call_tool'
         || !approvalContext.toolName
       );
@@ -10233,7 +10243,7 @@ assertRouteCurrent();
           title: `Allow Codex to use ${innerToolName ?? toolTitle ?? params.serverName}?`,
           description: params.message,
           suggestions:
-            !isCindyMultiplexedCall && approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
+            !isMultiplexedCall && approvalPolicy !== 'prompt-each-time' && mcpElicitationAllowsSession(params)
               ? codexSessionApprovalSuggestions()
               : undefined,
         },
@@ -10253,7 +10263,7 @@ assertRouteCurrent();
         return { action: 'accept', content: null, _meta: null };
       }
       if (decision.decision === 'acceptForSession') {
-        return isCindyMultiplexedCall || approvalPolicy === 'prompt-each-time'
+        return isMultiplexedCall || approvalPolicy === 'prompt-each-time'
           ? { action: 'accept', content: null, _meta: null }
           : { action: 'accept', content: null, _meta: { persist: 'session' } };
       }

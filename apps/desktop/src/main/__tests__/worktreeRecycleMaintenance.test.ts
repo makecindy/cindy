@@ -491,6 +491,31 @@ describe('durable worktree maintenance', () => {
     expect(closeAndRecycle).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
   });
+  it('keeps a paused pending record until its repository is visible again', async ({ onTestFinished }) => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-recycle-base-repo-'));
+    onTestFinished(() => fs.rm(tmp, { recursive: true, force: true }));
+    const baseRepo = path.join(tmp, 'repo');
+    state.records = [{
+      ...record('owner', 0, baseRepo), reason: 'recycle-failed', attempts: 3,
+      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      legacyArchiveRetry: true, largeListingRetry: true,
+    }];
+    state.rows = [{ id: 'owner', status: 'deleted', source: 'desktop', currentDatabase: true }];
+
+    await maintenance.start();
+    expect(state.records[0].phase).toBe('pending');
+    expect(write).not.toHaveBeenCalled();
+
+    await fs.mkdir(baseRepo);
+    await maintenance.start();
+    expect(state.records[0].phase).toBe('pending');
+    expect(write).not.toHaveBeenCalled();
+
+    await fs.mkdir(path.join(baseRepo, '.git'));
+    await maintenance.start();
+    expect(state.records[0].phase).toBe('removed');
+    expect(write).toHaveBeenCalledOnce();
+  });
   it('suspends retries without retiring an unregistered checkout when the repository cannot be verified', async ({ onTestFinished }) => {
     const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-offline-'));
     onTestFinished(() => fs.rm(empty, { recursive: true, force: true }));
