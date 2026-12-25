@@ -4507,7 +4507,13 @@
         "downloadError": {
           "incomplete": "模型倉庫之分片未全，請另擇版本或模型。",
           "checksum": "所取模型卷校驗未合，請再試。若仍未成，請另擇版本。",
-          "unavailable": "此模型之卷訊暫不可得，請稍後再試，或另擇模型。"
+          "unavailable": "此模型之卷訊暫不可得，請稍後再試，或另擇模型。",
+          "network": "不能連 Hugging Face，請察網路或 Proxy 之設而再試。",
+          "timeout": "連 Hugging Face 逾時，請察網路或 Proxy 之設而再試。",
+          "forbidden": "此模型須 Hugging Face 授權，或已受限不得取，請另擇模型。",
+          "notFound": "模型之卷不存，或已見刪，請另擇模型。",
+          "blocked": "所取之址為安全之策所阻，請察網路或 Proxy 之設而再試。",
+          "size": "模型卷之大小與目錄所記不合，請另擇模型或稍後再試。"
         },
         "progress": {
           "install": "方裝 llama.cpp…",

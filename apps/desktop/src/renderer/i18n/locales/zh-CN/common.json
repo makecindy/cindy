@@ -4507,7 +4507,13 @@
         "downloadError": {
           "incomplete": "模型仓库中的分片不完整，请选择其他版本或模型。",
           "checksum": "下载的模型文件校验未通过，请重试。若仍失败，请选择其他版本。",
-          "unavailable": "暂时无法获取这个模型的文件信息，请稍后重试，或选择其他模型。"
+          "unavailable": "暂时无法获取这个模型的文件信息，请稍后重试，或选择其他模型。",
+          "network": "无法连接 Hugging Face，请检查网络或 Proxy 设置后重试。",
+          "timeout": "连接 Hugging Face 超时，请检查网络或 Proxy 设置后重试。",
+          "forbidden": "这个模型需要 Hugging Face 授权或已被限制下载，请选择其他模型。",
+          "notFound": "模型文件不存在或已被移除，请选择其他模型。",
+          "blocked": "下载地址被安全策略拦截，请检查网络或 Proxy 设置后重试。",
+          "size": "模型文件大小与目录信息不一致，请选择其他模型或稍后重试。"
         },
         "progress": {
           "install": "正在安装 llama.cpp…",

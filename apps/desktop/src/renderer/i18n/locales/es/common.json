@@ -4637,7 +4637,13 @@
         "downloadError": {
           "incomplete": "Al repositorio le faltan partes de este modelo. Elige otra versión u otro modelo.",
           "checksum": "El archivo del modelo descargado no superó la verificación. Inténtalo de nuevo o elige otra versión si sigue fallando.",
-          "unavailable": "No se pudo obtener la información de los archivos de este modelo. Inténtalo más tarde o elige otro modelo."
+          "unavailable": "No se pudo obtener la información de los archivos de este modelo. Inténtalo más tarde o elige otro modelo.",
+          "network": "No se pudo conectar con Hugging Face. Revisa la configuración de red o del proxy e inténtalo de nuevo.",
+          "timeout": "La conexión con Hugging Face agotó el tiempo de espera. Revisa la configuración de red o del proxy e inténtalo de nuevo.",
+          "forbidden": "Este modelo no se puede descargar porque requiere autorización de Hugging Face o está restringido. Elige otro modelo.",
+          "notFound": "El archivo del modelo no existe o se ha eliminado. Elige otro modelo.",
+          "blocked": "La dirección de descarga fue bloqueada por la política de seguridad. Revisa la configuración de red o del proxy e inténtalo de nuevo.",
+          "size": "El tamaño del archivo del modelo no coincide con el catálogo. Elige otro modelo o inténtalo más tarde."
         },
         "progress": {
           "install": "Instalando llama.cpp…",

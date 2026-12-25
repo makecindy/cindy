@@ -4637,7 +4637,13 @@
         "downloadError": {
           "incomplete": "Il manque des parties de ce modèle dans le dépôt. Choisissez une autre version ou un autre modèle.",
           "checksum": "Le fichier du modèle téléchargé n’a pas passé la vérification. Réessayez ou choisissez une autre version si l’échec persiste.",
-          "unavailable": "Impossible d’obtenir les informations sur les fichiers de ce modèle. Réessayez plus tard ou choisissez un autre modèle."
+          "unavailable": "Impossible d’obtenir les informations sur les fichiers de ce modèle. Réessayez plus tard ou choisissez un autre modèle.",
+          "network": "Impossible de se connecter à Hugging Face. Vérifiez les paramètres réseau ou proxy, puis réessayez.",
+          "timeout": "La connexion à Hugging Face a expiré. Vérifiez les paramètres réseau ou proxy, puis réessayez.",
+          "forbidden": "Ce modèle ne peut pas être téléchargé car il nécessite une autorisation Hugging Face ou est restreint. Choisissez un autre modèle.",
+          "notFound": "Le fichier du modèle n’existe pas ou a été supprimé. Choisissez un autre modèle.",
+          "blocked": "L’adresse de téléchargement a été bloquée par la politique de sécurité. Vérifiez les paramètres réseau ou proxy, puis réessayez.",
+          "size": "La taille du fichier du modèle ne correspond pas au catalogue. Choisissez un autre modèle ou réessayez plus tard."
         },
         "progress": {
           "install": "Installation de llama.cpp…",

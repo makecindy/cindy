@@ -4567,7 +4567,13 @@
         "downloadError": {
           "incomplete": "Im Modell-Repository fehlen Teile dieses Modells. Wähle eine andere Version oder ein anderes Modell.",
           "checksum": "Die heruntergeladene Modelldatei hat die Prüfung nicht bestanden. Versuche es erneut oder wähle eine andere Version, wenn der Fehler bestehen bleibt.",
-          "unavailable": "Die Dateiinformationen dieses Modells konnten nicht abgerufen werden. Versuche es später erneut oder wähle ein anderes Modell."
+          "unavailable": "Die Dateiinformationen dieses Modells konnten nicht abgerufen werden. Versuche es später erneut oder wähle ein anderes Modell.",
+          "network": "Hugging Face ist nicht erreichbar. Prüfe deine Netzwerk- oder Proxy-Einstellungen und versuche es erneut.",
+          "timeout": "Die Verbindung zu Hugging Face hat das Zeitlimit überschritten. Prüfe deine Netzwerk- oder Proxy-Einstellungen und versuche es erneut.",
+          "forbidden": "Dieses Modell kann nicht heruntergeladen werden, weil es eine Hugging-Face-Autorisierung erfordert oder eingeschränkt ist. Wähle ein anderes Modell.",
+          "notFound": "Die Modelldatei existiert nicht oder wurde entfernt. Wähle ein anderes Modell.",
+          "blocked": "Die Download-Adresse wurde von der Sicherheitsrichtlinie blockiert. Prüfe deine Netzwerk- oder Proxy-Einstellungen und versuche es erneut.",
+          "size": "Die Größe der Modelldatei stimmt nicht mit dem Katalog überein. Wähle ein anderes Modell oder versuche es später erneut."
         },
         "progress": {
           "install": "llama.cpp wird installiert…",

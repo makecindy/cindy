@@ -4567,7 +4567,13 @@
         "downloadError": {
           "incomplete": "The model repository is missing some parts of this model. Choose another version or model.",
           "checksum": "The downloaded model file failed verification. Try again, or choose another version if it keeps failing.",
-          "unavailable": "Couldn’t get this model’s file information. Try again later, or choose another model."
+          "unavailable": "Couldn’t get this model’s file information. Try again later, or choose another model.",
+          "network": "Couldn’t connect to Hugging Face. Check your network or proxy settings, then retry.",
+          "timeout": "Connecting to Hugging Face timed out. Check your network or proxy settings, then retry.",
+          "forbidden": "This model can’t be downloaded because it requires Hugging Face authorization or is restricted. Choose another model.",
+          "notFound": "The model file doesn’t exist or was removed. Choose another model.",
+          "blocked": "The download address was blocked by the security policy. Check your network or proxy settings, then retry.",
+          "size": "The model file size doesn’t match the catalog. Choose another model or try again later."
         },
         "progress": {
           "install": "Installing llama.cpp…",

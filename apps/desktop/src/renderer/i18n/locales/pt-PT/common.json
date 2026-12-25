@@ -4637,7 +4637,13 @@
         "downloadError": {
           "incomplete": "Faltam partes deste modelo no repositório. Escolha outra versão ou outro modelo.",
           "checksum": "O ficheiro do modelo transferido não passou na verificação. Tente novamente ou escolha outra versão se continuar a falhar.",
-          "unavailable": "Não foi possível obter as informações dos ficheiros deste modelo. Tente novamente mais tarde ou escolha outro modelo."
+          "unavailable": "Não foi possível obter as informações dos ficheiros deste modelo. Tente novamente mais tarde ou escolha outro modelo.",
+          "network": "Não foi possível ligar ao Hugging Face. Verifique as definições de rede ou proxy e tente novamente.",
+          "timeout": "A ligação ao Hugging Face excedeu o tempo limite. Verifique as definições de rede ou proxy e tente novamente.",
+          "forbidden": "Este modelo não pode ser transferido porque exige autorização do Hugging Face ou está restrito. Escolha outro modelo.",
+          "notFound": "O ficheiro do modelo não existe ou foi removido. Escolha outro modelo.",
+          "blocked": "O endereço de transferência foi bloqueado pela política de segurança. Verifique as definições de rede ou proxy e tente novamente.",
+          "size": "O tamanho do ficheiro do modelo não corresponde ao catálogo. Escolha outro modelo ou tente novamente mais tarde."
         },
         "progress": {
           "install": "A instalar llama.cpp…",

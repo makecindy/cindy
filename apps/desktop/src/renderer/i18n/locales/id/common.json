@@ -4553,7 +4553,13 @@
         "downloadError": {
           "incomplete": "Beberapa bagian model ini tidak tersedia di repositori. Pilih versi atau model lain.",
           "checksum": "Berkas model yang diunduh gagal diverifikasi. Coba lagi, atau pilih versi lain jika tetap gagal.",
-          "unavailable": "Informasi berkas model ini tidak dapat diperoleh. Coba lagi nanti, atau pilih model lain."
+          "unavailable": "Informasi berkas model ini tidak dapat diperoleh. Coba lagi nanti, atau pilih model lain.",
+          "network": "Tidak dapat terhubung ke Hugging Face. Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+          "timeout": "Koneksi ke Hugging Face habis waktu. Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+          "forbidden": "Model ini tidak dapat diunduh karena memerlukan otorisasi Hugging Face atau dibatasi. Pilih model lain.",
+          "notFound": "Berkas model tidak ada atau telah dihapus. Pilih model lain.",
+          "blocked": "Alamat unduhan diblokir oleh kebijakan keamanan. Periksa pengaturan jaringan atau Proxy, lalu coba lagi.",
+          "size": "Ukuran berkas model tidak sesuai dengan katalog. Pilih model lain atau coba lagi nanti."
         },
         "progress": {
           "install": "Sedang memasang llama.cpp…",

@@ -77,7 +77,13 @@ function downloadFailure(error: unknown): unknown {
           ? 'DOWNLOAD_SIZE'
           : error.code === 'TIMEOUT'
             ? 'DOWNLOAD_TIMEOUT'
-            : 'DOWNLOAD_FAILED';
+            : error.code === 'NETWORK' && error.message === 'Download network request failed'
+              ? 'DOWNLOAD_NETWORK'
+              : error.code === 'HTTP_4XX' && (error.httpStatus === 401 || error.httpStatus === 403)
+                ? 'DOWNLOAD_FORBIDDEN'
+                : error.code === 'HTTP_4XX' && (error.httpStatus === 404 || error.httpStatus === 410)
+                  ? 'DOWNLOAD_NOT_FOUND'
+                  : 'DOWNLOAD_FAILED';
   return new Error(name, { cause: error });
 }
 
@@ -161,7 +167,24 @@ export async function resolveHfRepository(
       !parsed.pathname.startsWith('/api/models/')
     )
       throw new Error('DOWNLOAD_BLOCKED');
-    const next = await ports.fetch(url, { signal: timeout, redirect: 'manual' });
+    let next: Response;
+    try {
+      next = await ports.fetch(url, { signal: timeout, redirect: 'manual' });
+    } catch (error) {
+      if (signal.aborted) throw error;
+      if (
+        timeout.aborted ||
+        (error instanceof Error && error.name === 'TimeoutError')
+      )
+        throw new Error('DOWNLOAD_TIMEOUT');
+      if (error instanceof TypeError)
+        throw new Error('DOWNLOAD_NETWORK');
+      throw error;
+    }
+    if (next.status === 401 || next.status === 403) {
+      await next.body?.cancel();
+      throw new Error('DOWNLOAD_FORBIDDEN');
+    }
     if (next.status >= 300 && next.status < 400) {
       const location = next.headers.get('location');
       await next.body?.cancel();
