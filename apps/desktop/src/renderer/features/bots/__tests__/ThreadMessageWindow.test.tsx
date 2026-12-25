@@ -90,13 +90,19 @@ it('exposes all messages for sharing and restores the window when sharing ends',
   view.rerender(<List />);
   await vi.waitFor(() => expect(view.container.querySelectorAll('article').length).toBeLessThan(30));
 });
-it('retains DOM during native text selection and resumes windowing after it clears', async () => {
+it('retains selected rows during native text selection without mounting the entire history', async () => {
   const view = render(<List />);
-  const range = document.createRange(); range.selectNodeContents(screen.getByText('reply-2'));
+  const target = screen.getByText('reply-2');
+  const range = document.createRange(); range.selectNodeContents(target);
   act(() => { document.getSelection()!.addRange(range); document.dispatchEvent(new Event('selectionchange')); });
-  expect(view.container.querySelectorAll('article')).toHaveLength(200);
+  expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  act(() => { scroller.scrollTop = 30000; fireEvent.scroll(scroller); });
+  await vi.waitFor(() => expect(screen.getByText('reply-190')).toBeTruthy());
+  expect(screen.getByText('reply-2')).toBe(target);
+  expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
   act(() => { document.getSelection()!.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); });
-  await vi.waitFor(() => expect(view.container.querySelectorAll('article').length).toBeLessThan(30));
+  await vi.waitFor(() => expect(screen.queryByText('reply-2')).toBeNull());
 });
 it('keeps the visible message when earlier messages are prepended', async () => {
   const view = render(<List />);
@@ -117,13 +123,14 @@ it('keeps the visible message when a growing topic starts windowing', async () =
     return this.hasAttribute('data-thread-window-row')
       ? new DOMRect(0, Number(this.dataset.index) * 300 - scroller!.scrollTop, 448, 300) : new DOMRect(0, 0, 448, 600);
   });
-  const view = render(<List messages={ids.slice(0, 60)} />);
+  const view = render(<List messages={ids.slice(0, 12)} />);
+  expect(view.container.querySelector('[data-thread-window="full"]')).toBeTruthy();
   const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
-  scroller.scrollTop = 9050;
-  view.rerender(<List messages={ids.slice(0, 70)} />);
+  scroller.scrollTop = 1850;
+  view.rerender(<List messages={ids.slice(0, 20)} />);
   expect(view.container.querySelector('[data-thread-window="virtual"]')).toBeTruthy();
-  expect(scroller.scrollTop).toBe(9050);
-  expect(screen.getByText('reply-30')).toBeTruthy();
+  expect(scroller.scrollTop).toBe(1850);
+  expect(screen.getByText('reply-6')).toBeTruthy();
   expect(screen.queryByText('reply-0')).toBeNull();
 });
 

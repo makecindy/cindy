@@ -10,6 +10,7 @@ import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccou
 import { createBotLanePermissionTransactions } from '../worker/opHandlers/botLanePermissionTx.js';
 import { createBotProfileTransactions } from '../worker/opHandlers/botCreateProfileTx.js';
 import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js';
+import { applyRestoredModelRoute } from '../restoreModelRouteCore.js';
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
@@ -89,6 +90,7 @@ const { botsCreateProfile } = createBotProfileTransactions({
 });
 const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
 const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
+const applyRestoredModelRoute = ${applyRestoredModelRoute.toString()};
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
 const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
 const promoteOrcaSideChatLead = ${promoteOrcaSideChatLead.toString()};
@@ -448,6 +450,47 @@ function loadSqliteVec(nextDb, sqliteVecExtPath) {
   }
 }
 
+const MESSAGE_INSERT_BATCH_SIZE = 200;
+
+function createBatchedValuesWriter(readyDb, sqlPrefix, rowPlaceholder, sqlSuffix, columnsPerRow, batchSize = MESSAGE_INSERT_BATCH_SIZE) {
+  const batchParams = [];
+  let rowCount = 0;
+  let totalChanges = 0;
+  let fullBatchStmt = null;
+  const flush = () => {
+    if (rowCount === 0) return totalChanges;
+    if (rowCount === batchSize) {
+      if (!fullBatchStmt) {
+        fullBatchStmt = readyDb.prepare(
+          sqlPrefix + Array.from({ length: batchSize }, () => rowPlaceholder).join(',') + sqlSuffix,
+        );
+      }
+      totalChanges += fullBatchStmt.run(...batchParams).changes;
+    } else {
+      const tailStmt = readyDb.prepare(
+        sqlPrefix + Array.from({ length: rowCount }, () => rowPlaceholder).join(',') + sqlSuffix,
+      );
+      totalChanges += tailStmt.run(...batchParams).changes;
+    }
+    batchParams.length = 0;
+    rowCount = 0;
+    return totalChanges;
+  };
+  return {
+    push: (...values) => {
+      if (values.length !== columnsPerRow) {
+        throw new RangeError('Expected ' + columnsPerRow + ' parameters, got ' + values.length);
+      }
+      for (let i = 0; i < values.length; i += 1) {
+        batchParams.push(values[i]);
+      }
+      rowCount += 1;
+      if (rowCount === batchSize) flush();
+    },
+    flush,
+  };
+}
+
 function createDatabase(opts) {
   const dbPath = opts && typeof opts.dbPath === 'string' && opts.dbPath
     ? opts.dbPath
@@ -645,6 +688,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return compactSessionToolResults(readyDb, request.args);
     case 'session.agentSwitchFallback':
       return sessionAgentSwitchFallback(readyDb, request.args);
+    case 'session.agentSwitchWithBoundary':
+      return sessionAgentSwitchWithBoundary(readyDb, request.args);
     case 'context.rebuild':
       return contextRebuild(readyDb, request.args);
     case 'pluginTasks.createPage':
@@ -913,6 +958,33 @@ function sessionAgentSwitchFallback(readyDb, args) {
 }
 
 // ⚠️ 与 worker/opHandlers/tx.ts 的同名事务保持一致。
+function sessionAgentSwitchWithBoundary(readyDb, args) {
+  const payload = asRecord(args, 'session.agentSwitchWithBoundary args');
+  const sessionId = expectString(payload.sessionId, 'sessionId');
+  const row = asRecord(payload.row, 'row');
+  const rowSql = expectString(row.sql, 'row.sql');
+  if (!Array.isArray(row.params)) throw Object.assign(new Error('row.params must be an array'), { code: 'INVALID_PARAMS' });
+  const rowParams = row.params;
+  if (!/^update "sessions" set /.test(rowSql) || !rowSql.endsWith(' where "sessions"."id" = ?') || rowParams[rowParams.length - 1] !== sessionId) {
+    throw Object.assign(new Error('Agent switch row must update only its own session'), { code: 'INVALID_PARAMS' });
+  }
+  const boundary = asRecord(payload.boundary, 'boundary');
+  const boundaryId = expectString(boundary.id, 'boundary.id');
+  const boundaryClientId = expectString(boundary.clientId, 'boundary.clientId');
+  const boundaryContent = expectString(boundary.content, 'boundary.content');
+  const boundaryCreatedAt = expectNumber(boundary.createdAt, 'boundary.createdAt');
+  return readyDb.transaction(() => {
+    if (readyDb.prepare(rowSql).run(...rowParams).changes !== 1) {
+      throw Object.assign(new Error('Session 不存在: ' + sessionId), { code: 'NOT_FOUND' });
+    }
+    readyDb.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at) VALUES (?, ?, ?, 'agent_switch', ?, NULL, NULL, NULL, ?)",
+    ).run(boundaryId, boundaryClientId, sessionId, boundaryContent, boundaryCreatedAt);
+    readyDb.prepare('UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?').run(sessionId);
+  })();
+}
+
+// ⚠️ 与 worker/opHandlers/tx.ts 的同名事务保持一致。
 function contextRebuild(readyDb, args) {
   const payload = asRecord(args, 'context.rebuild args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
@@ -932,6 +1004,9 @@ function contextRebuild(readyDb, args) {
       const outcome = applyManualAcpRebuild(readyDb, sessionId, condition.sdkSessionId, expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
       if (outcome.reused) return outcome;
       timestamp = outcome.updatedAt;
+    } else if (payload.restoredModelRoute !== undefined) {
+      timestamp = applyRestoredModelRoute(readyDb, sessionId, asRecord(payload.restoredModelRoute, 'restoredModelRoute'),
+        expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
     } else {
       const replacement = payload.replacementRoute === undefined
         ? null : asRecord(payload.replacementRoute, 'replacementRoute');
@@ -959,9 +1034,9 @@ function contextRebuild(readyDb, args) {
     readyDb.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
     ).run(markerId, markerClientId, sessionId, markerContent, timestamp, timestamp);
-    if (payload.manualAcp !== undefined) return { updatedAt: timestamp };
+    if (payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined) return { updatedAt: timestamp };
   });
-  return payload.manualAcp !== undefined ? commit.immediate() : commit();
+  return payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined ? commit.immediate() : commit();
 }
 
 // ⚠️ 与 worker/opHandlers/tx.ts 的同名事务保持一致。
@@ -1233,6 +1308,7 @@ function messageDelete(readyDb, args) {
       }
       return target;
     });
+    const effectiveWindow = scoped ? proof?.roundWindow ?? null : subagentTurnWindow;
     const evidence = proof?.evidence ?? planMessageDelete(readyDb, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
@@ -1273,14 +1349,14 @@ function messageDelete(readyDb, args) {
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId);
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
-      if (subagentTurnWindow) {
-        const parentlessRows = subagentTurnWindow.startedAtExclusive === undefined
+      if (effectiveWindow) {
+        const parentlessRows = effectiveWindow.startedAtExclusive === undefined
           ? readyDb.prepare(
               'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id IS NULL AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ?',
-            ).all(sessionId, subagentTurnWindow.startedAtInclusive)
+            ).all(sessionId, effectiveWindow.startedAtInclusive)
           : readyDb.prepare(
               'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id IS NULL AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ? AND started_at < ?',
-            ).all(sessionId, subagentTurnWindow.startedAtInclusive, subagentTurnWindow.startedAtExclusive);
+            ).all(sessionId, effectiveWindow.startedAtInclusive, effectiveWindow.startedAtExclusive);
         for (const row of parentlessRows) subagentRunIds.add(row.id);
       }
       const deleteTranscript = readyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_transcript_entries'").get()
@@ -1660,9 +1736,6 @@ function sessionImportShare(readyDb, args) {
   const insertSession = readyDb.prepare(
     'INSERT INTO sessions (id, title, working_dir, workspace_kind, worktree_path, model, effort, permission_mode, provider_id, status, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, fast_mode, plan_mode_enabled, agent_kind, orca_role, source, extra_dirs, codex_history_has_product_prompt, cleared_at, user_send_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
   );
-  const insertMessage = readyDb.prepare(
-    'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
-  );
   const insertSessionWithMessages = (rawSession, rawMessages) => {
     const sessionId = expectString(rawSession.id, 'session.id');
     const existing = readyDb.prepare('SELECT id FROM sessions WHERE id = ? LIMIT 1').get(sessionId);
@@ -1702,9 +1775,16 @@ function sessionImportShare(readyDb, args) {
         action: 'shareHandoff', sessionId, shareOriginId: rawSession.shareOriginId, now: rawSession.updatedAt,
       });
     }
+    const insertBatch = createBatchedValuesWriter(
+      readyDb,
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES ',
+      '(?,?,?,?,?,?,?,?,?,?)',
+      '',
+      10,
+    );
     for (const rawMessage of rawMessages) {
       const m = asRecord(rawMessage, 'message');
-      insertMessage.run(
+      insertBatch.push(
         expectString(m.id, 'message.id'),
         expectString(m.clientId, 'message.clientId'),
         sessionId,
@@ -1717,6 +1797,7 @@ function sessionImportShare(readyDb, args) {
         nullableNumber(m.rewindAt),
       );
     }
+    insertBatch.flush();
     return rawMessages.length;
   };
   const messageCount = readyDb.transaction(() => {
@@ -2244,14 +2325,9 @@ function sessionTreeRehydrate(readyDb, args) {
   const hideVisible = readyDb.prepare(
     'UPDATE messages SET rewind_at = ? WHERE session_id = ? AND rewind_at IS NULL',
   );
-  const upsert = readyDb.prepare(
-    'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(session_id, client_id) DO UPDATE SET role = excluded.role, content = excluded.content, tool_use_id = excluded.tool_use_id, agent_meta = excluded.agent_meta, agent_kind = excluded.agent_kind, created_at = excluded.created_at, rewind_at = NULL',
-  );
   const hiddenClientIds = readyDb.transaction(() => {
     const session = readyDb.prepare('SELECT id FROM sessions WHERE id = ? LIMIT 1').get(sessionId);
     if (!session) throw Object.assign(new Error('Session 不存在: ' + sessionId), { code: 'NOT_FOUND' });
-    // Keep this fallback mirror in sync with worker/opHandlers/tx.ts: preserve only
-    // Cindy-managed attachments matched by stable id/uuid/piEntryId or a verified visible prefix.
     const attachmentSources = selectUserAttachmentSources.all(sessionId);
     const byClientId = new Map(attachmentSources.map((row) => [row.client_id, row]));
     const byUuid = new Map();
@@ -2265,9 +2341,15 @@ function sessionTreeRehydrate(readyDb, args) {
     const visibleUserSources = attachmentSources.filter((row) => row.rewind_at === null);
     let visiblePrefixIndex = 0;
     let visiblePrefixIntact = true;
-    // 与 worker/opHandlers/tx.ts 保持同步:原子快照可见集再隐藏,导航期间并发落库的消息也纳入。
     const captured = selectVisibleClientIds.all(sessionId).map((row) => row.client_id);
     hideVisible.run(now, sessionId);
+    const upsertBatch = createBatchedValuesWriter(
+      readyDb,
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES ',
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      ' ON CONFLICT(session_id, client_id) DO UPDATE SET role = excluded.role, content = excluded.content, tool_use_id = excluded.tool_use_id, agent_meta = excluded.agent_meta, agent_kind = excluded.agent_kind, created_at = excluded.created_at, rewind_at = NULL',
+      9,
+    );
     for (const row of rows) {
       let content = row.content;
       let agentMeta = row.agentMeta;
@@ -2291,8 +2373,9 @@ function sessionTreeRehydrate(readyDb, args) {
         content = mergeTreeUserAttachments(row.content, source);
         agentMeta = mergeTreeUserAgentMeta(row.agentMeta, source);
       }
-      upsert.run(row.id, row.clientId, sessionId, row.role, content, row.toolUseId, agentMeta, row.agentKind, row.createdAt);
+      upsertBatch.push(row.id, row.clientId, sessionId, row.role, content, row.toolUseId, agentMeta, row.agentKind, row.createdAt);
     }
+    upsertBatch.flush();
     readyDb.prepare("UPDATE sessions SET cleared_at = NULL, context_tokens = ?, context_window = ?, updated_at = ?, list_preview = NULL, list_preview_role = NULL, list_message_count = NULL, im_channel = CASE WHEN im_channel = '' THEN NULL ELSE im_channel END WHERE id = ?").run(contextTokens, contextWindow, now, sessionId);
     return captured;
   })();
@@ -2380,9 +2463,6 @@ function forkSession(readyDb, args) {
   const detachAgentSwitchSessions = payload.detachAgentSwitchSessions === true;
   const resetHandoffBoundaryClientId = nullableString(payload.resetHandoffBoundaryClientId);
   const newMessageIds = normalizeNewMessageIds(payload.newMessageIds);
-  const insertMessage = readyDb.prepare(
-    'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
-  );
   return readyDb.transaction(() => {
     if (payload.sourceAnchorClientId != null && !readyDb.prepare(
       "SELECT 1 FROM sessions s JOIN messages m ON m.session_id = s.id WHERE s.id = ? AND s.status != 'deleted' AND s.cleared_at IS ? AND m.client_id = ? AND m.rewind_at IS NULL AND m.role IN ('user', 'assistant') AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)",
@@ -2402,20 +2482,27 @@ function forkSession(readyDb, args) {
     const sourceMessages = readyDb.prepare(
       'SELECT client_id, role, content, tool_use_id, agent_meta, agent_kind, created_at FROM messages WHERE session_id = ? AND (? IS NULL OR created_at > ?) AND (created_at < ? OR (? IS NOT NULL AND created_at = ? AND rowid < ?)) AND rewind_at IS NULL ORDER BY created_at ASC, rowid ASC',
     ).all(sourceSessionId, sourceClearedAt, sourceClearedAt, targetCreatedAt, targetRowid, targetCreatedAt, targetRowid);
+    let sourceDigest;
+    const getSourceDigest = () => {
+      if (sourceDigest === undefined) {
+        sourceDigest = computeForkSourceMessagesDigest(sourceMessages);
+      }
+      return sourceDigest;
+    };
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
-      if (computeForkSourceMessagesDigest(sourceMessages) !== expectString(marker.sourceMessagesDigest, 'recoveryMarker.sourceMessagesDigest')) {
+      if (getSourceDigest() !== expectString(marker.sourceMessagesDigest, 'recoveryMarker.sourceMessagesDigest')) {
         throw invalidArgs('Source history changed while preparing recovery fork');
       }
     }
     if (newMessageIds.length !== sourceMessages.length) {
       throw invalidArgs('newMessageIds length mismatch: expected ' + sourceMessages.length + ', got ' + newMessageIds.length);
     }
-    if (payload.sourceMessagesDigest != null && computeForkSourceMessagesDigest(sourceMessages) !== expectString(payload.sourceMessagesDigest, 'sourceMessagesDigest')) {
+    if (payload.sourceMessagesDigest != null && getSourceDigest() !== expectString(payload.sourceMessagesDigest, 'sourceMessagesDigest')) {
       throw invalidArgs('Source history changed while preparing fork');
     }
+    const newSessionId = expectString(newSession.id, 'newSession.id');
     const childCreatedAt = expectNumber(newSession.createdAt, 'newSession.createdAt');
-    // Same fresh-context time boundary as the bundled worker; native forks retain their times.
     const historyBoundary = newSession.source === 'side-chat' ? childCreatedAt
       : payload.recoveryMarker != null
         ? expectNumber(asRecord(payload.recoveryMarker, 'recoveryMarker').createdAt, 'recoveryMarker.createdAt')
@@ -2426,7 +2513,7 @@ function forkSession(readyDb, args) {
     readyDb.prepare(
       'INSERT INTO sessions (id, title, working_dir, model, provider_id, effort, permission_mode, status, sdk_session_id, total_token_usage, total_cost_usd, context_tokens, context_window, context_window_runtime, fast_mode, cleared_at, pinned_at, user_send_at, agent_kind, workspace_kind, codex_history_has_product_prompt, parent_session_id, forked_at_message_id, agent_device_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
     ).run(
-      expectString(newSession.id, 'newSession.id'),
+      newSessionId,
       expectString(newSession.title, 'newSession.title'),
       normalizeWorkingDirForStorage(newSession.workingDir),
       expectString(newSession.model, 'newSession.model'),
@@ -2450,49 +2537,79 @@ function forkSession(readyDb, args) {
       nullableString(newSession.parentSessionId),
       nullableString(newSession.forkedAtMessageId),
       nullableString(newSession.agentDeviceId),
-      expectNumber(newSession.createdAt, 'newSession.createdAt'),
+      childCreatedAt,
       expectNumber(newSession.updatedAt, 'newSession.updatedAt'),
     );
-    // Keep this in sync with the worker fork transaction.
     readyDb.prepare('UPDATE sessions SET project_dir = (SELECT project_dir FROM sessions WHERE id = ?) WHERE id = ?')
-      .run(sourceSessionId, expectString(newSession.id, 'newSession.id'));
+      .run(sourceSessionId, newSessionId);
     if (newSession.source === 'side-chat') {
       readyDb.prepare("UPDATE sessions SET source = 'side-chat', extra_dirs = (SELECT extra_dirs FROM sessions WHERE id = ?), writable_dirs = (SELECT writable_dirs FROM sessions WHERE id = ?) WHERE id = ?")
-        .run(sourceSessionId, sourceSessionId, expectString(newSession.id, 'newSession.id'));
+        .run(sourceSessionId, sourceSessionId, newSessionId);
     }
+    let forkClientIds;
+    const getForkClientIds = () => {
+      if (!forkClientIds) {
+        forkClientIds = new Map(sourceMessages.map((message, i) => [message.client_id, newMessageIds[i].clientId]));
+      }
+      return forkClientIds;
+    };
+    const insertBatch = createBatchedValuesWriter(
+      readyDb,
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES ',
+      '(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      '',
+      9,
+    );
     for (let i = 0; i < sourceMessages.length; i += 1) {
       const message = sourceMessages[i];
       const ids = newMessageIds[i];
-      insertMessage.run(ids.id, ids.clientId, expectString(newSession.id, 'newSession.id'), message.role, sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId }), message.tool_use_id, remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap, message), message.agent_kind, message.created_at - historyTimeOffset);
+      insertBatch.push(
+        ids.id,
+        ids.clientId,
+        newSessionId,
+        message.role,
+        sanitizeForkedMessageContent(message, { detachAgentSwitchSessions, resetHandoffBoundaryClientId, getForkClientIds }),
+        message.tool_use_id,
+        remapForkedAgentMeta(message.agent_meta, uuidMap, legacyTranscriptParentUuids, toolParentUuids, nativeForkAnchorSessionMap, message),
+        message.agent_kind,
+        message.created_at - historyTimeOffset,
+      );
     }
+    insertBatch.flush();
     if (payload.recoveryMarker != null) {
       const marker = asRecord(payload.recoveryMarker, 'recoveryMarker');
       const markerCreatedAt = newSession.source === 'side-chat'
         ? childCreatedAt
         : expectNumber(marker.createdAt, 'recoveryMarker.createdAt');
+      const markerId = expectString(marker.id, 'recoveryMarker.id');
+      const markerClientId = expectString(marker.clientId, 'recoveryMarker.clientId');
+      const markerContent = expectString(marker.content, 'recoveryMarker.content');
+      const newAgentKind = expectString(newSession.agentKind, 'newSession.agentKind');
       readyDb.prepare(
         "INSERT INTO messages (id, client_id, session_id, role, content, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?, ?)",
       ).run(
-        expectString(marker.id, 'recoveryMarker.id'),
-        expectString(marker.clientId, 'recoveryMarker.clientId'),
-        expectString(newSession.id, 'newSession.id'),
-        expectString(marker.content, 'recoveryMarker.content'),
-        expectString(newSession.agentKind, 'newSession.agentKind'),
+        markerId,
+        markerClientId,
+        newSessionId,
+        markerContent,
+        newAgentKind,
         markerCreatedAt,
         markerCreatedAt,
       );
-      const content = asRecord(JSON.parse(expectString(marker.content, 'recoveryMarker.content')), 'recoveryMarker content');
-      insertMessage.run(
-        expectString(marker.id, 'recoveryMarker.id') + ':card',
-        expectString(marker.clientId, 'recoveryMarker.clientId') + ':card',
-        expectString(newSession.id, 'newSession.id'),
+      const content = asRecord(JSON.parse(markerContent), 'recoveryMarker content');
+      readyDb.prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)',
+      ).run(
+        markerId + ':card',
+        markerClientId + ':card',
+        newSessionId,
         'assistant', '', null,
         JSON.stringify({ contextRebuild: {
           reason: content.reason,
           handoff: content.handoffPreview ?? content.handoff,
           handoffCoverage: content.handoffCoverage,
         } }),
-        expectString(newSession.agentKind, 'newSession.agentKind'),
+        newAgentKind,
         markerCreatedAt,
       );
     }
@@ -2501,13 +2618,18 @@ function forkSession(readyDb, args) {
 }
 
 function sanitizeForkedMessageContent(message, opts) {
+  if (message.role !== 'agent_switch') return message.content;
   const resetConsumed = message.client_id === opts.resetHandoffBoundaryClientId;
-  if (message.role !== 'agent_switch' || (!opts.detachAgentSwitchSessions && !resetConsumed)) return message.content;
   try {
     const parsed = JSON.parse(message.content);
     if (!isRecord(parsed)) return message.content;
+    const refusedTurnClientId = typeof parsed.refusedTurnClientId === 'string'
+      ? opts.getForkClientIds().get(parsed.refusedTurnClientId.trim())
+      : undefined;
+    if (!opts.detachAgentSwitchSessions && !resetConsumed && !refusedTurnClientId) return message.content;
     return JSON.stringify({
       ...parsed,
+      ...(refusedTurnClientId ? { refusedTurnClientId } : {}),
       ...(opts.detachAgentSwitchSessions ? { fromSdkSessionId: null } : {}),
       ...(resetConsumed ? { consumed: false } : {}),
     });
@@ -2657,10 +2779,29 @@ function forkedOrcaReportId(message, parsedMeta) {
   return clientId || null;
 }
 
+function mayHaveOrcaSource(message) {
+  if (!message || message.role !== 'user') return false;
+  const content = message.content;
+  if (typeof content !== 'string' || !content.trimStart().startsWith('{')) return false;
+  return content.includes('"orcaSource"') || content.includes('\\\\u');
+}
+
 function remapForkedAgentMeta(raw, map, legacyTranscriptParentUuids = new Set(), toolParentUuids = new Set(), nativeForkAnchorSessionMap = new Map(), message = undefined) {
+  const checkOrca = mayHaveOrcaSource(message);
   if (!raw || raw === 'null') {
+    if (!checkOrca) return raw;
     const reportId = message ? forkedOrcaReportId(message, null) : null;
     return reportId ? JSON.stringify({ orcaReportId: reportId }) : raw;
+  }
+  if (
+    !checkOrca &&
+    !raw.includes('\\\\u') &&
+    !raw.includes('"uuid"') &&
+    !raw.includes('"parentUuid"') &&
+    !raw.includes('"transcriptParentUuid"') &&
+    (nativeForkAnchorSessionMap.size === 0 || !raw.includes('"nativeForkAnchor"'))
+  ) {
+    return raw;
   }
   let parsed;
   try { parsed = JSON.parse(raw); } catch (_) { return raw; }
@@ -2698,7 +2839,7 @@ function remapForkedAgentMeta(raw, map, legacyTranscriptParentUuids = new Set(),
     const mapped = nativeForkAnchorSessionMap.get(nativeForkAnchor.sdkSessionId);
     if (mapped) next.nativeForkAnchor = { ...nativeForkAnchor, sdkSessionId: mapped };
   }
-  const reportId = message ? forkedOrcaReportId(message, next) : null;
+  const reportId = checkOrca && message ? forkedOrcaReportId(message, next) : null;
   if (reportId) next.orcaReportId = reportId;
   return JSON.stringify(next);
 }

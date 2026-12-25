@@ -63,6 +63,8 @@ import {
 } from './windowsPlatform.js';
 
 const execFileAsync = promisify(execFile);
+const WINDOWS_LOCK_STATE_TIMEOUT_MS = 1000;
+const WINDOWS_SERVICE_STATUS_TIMEOUT_MS = 1500;
 
 export function resolveMacOsH264CaptureBinary(): string | null {
   if (process.platform !== 'darwin') return null;
@@ -330,6 +332,10 @@ export interface DefaultPlatformAdapterOptions {
   macViewerDisplayBinaryPath?: string;
   linuxCaptureBinaryPath?: string;
   linuxGnomeCaptureBinaryPath?: string;
+  windowsHostBinaryPath?: string;
+  windowsDesktopInstallDir?: string;
+  readLockState?: () => Promise<'locked' | 'unlocked' | 'unavailable'>;
+  lockScreenServiceReady?: () => Promise<boolean>;
   probeDisplaysOverride?: () => Promise<
     Array<NativeInputDisplayBounds | WindowsNativeDisplay | LinuxNativeDisplay>
   >;
@@ -440,6 +446,60 @@ export function createDefaultPlatformAdapter(
     });
   const nativeInput = createNativeInput();
   let lastLinuxInputDisplayId: string | null = null;
+  const resolveWindowsHostBinary = (): string | null => {
+    if (platform !== 'win32') return null;
+    if (options.windowsHostBinaryPath && fs.existsSync(options.windowsHostBinaryPath)) {
+      return options.windowsHostBinaryPath;
+    }
+    const envPath = (env.CINDY_WINDOWS_HOST_BIN ?? process.env.CINDY_WINDOWS_HOST_BIN)?.trim();
+    if (envPath && fs.existsSync(envPath)) return envPath;
+    if (options.windowsDesktopInstallDir) {
+      const desktopPath = path.join(
+        options.windowsDesktopInstallDir,
+        'resources',
+        'tools',
+        'remote-desktop',
+        'cindy-windows-desktop-host.exe',
+      );
+      if (fs.existsSync(desktopPath)) return desktopPath;
+    }
+    const bundledPath = resolveBundledNativePath('cindy-windows-desktop-host.exe');
+    if (bundledPath && fs.existsSync(bundledPath)) return bundledPath;
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    for (const candidate of [
+      path.resolve(here, '../../dist/native/cindy-windows-desktop-host.exe'),
+      path.resolve(here, '../native/cindy-windows-desktop-host.exe'),
+    ]) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return null;
+  };
+  const readWindowsLockState = async (): Promise<'locked' | 'unlocked' | 'unavailable'> => {
+    if (options.readLockState) return options.readLockState();
+    if (platform !== 'win32') return 'unavailable';
+    return nativeInput.readLockState(WINDOWS_LOCK_STATE_TIMEOUT_MS);
+  };
+  const lockScreenServiceReady = async (): Promise<boolean> => {
+    if (options.lockScreenServiceReady) return options.lockScreenServiceReady();
+    if (platform !== 'win32') return false;
+    const binary = resolveWindowsHostBinary();
+    if (!binary) return false;
+    try {
+      const { stdout } = await execFileAsync(binary, ['--status'], {
+        timeout: WINDOWS_SERVICE_STATUS_TIMEOUT_MS,
+        maxBuffer: 1024,
+        windowsHide: true,
+      });
+      return stdout.trim().split(/\s+/)[0] === 'ready';
+    } catch {
+      return false;
+    }
+  };
+  const windowsCaptureBlocked = async (): Promise<boolean> => {
+    if (platform !== 'win32') return false;
+    if ((await readWindowsLockState()) !== 'locked') return false;
+    return !(await lockScreenServiceReady());
+  };
 
   const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
   const listPublicDisplays = async () =>
@@ -584,6 +644,7 @@ export function createDefaultPlatformAdapter(
               expected,
               beforeChange,
             );
+            windowsModes.clearSaved(displayId);
           },
         }
       : {}),
@@ -605,6 +666,12 @@ export function createDefaultPlatformAdapter(
         options.logsDir ? createWindowsDiagnosticLog(options.logsDir, 'clipboard') : undefined,
       ),
     } : {}),
+    ...(platform === 'win32'
+      ? {
+          readLockState: readWindowsLockState,
+          lockScreenServiceReady,
+        }
+      : {}),
     canCapture: async () => {
       if (platform === 'darwin') {
         const binary = resolveMacCapture();
@@ -613,7 +680,8 @@ export function createDefaultPlatformAdapter(
       }
       if (platform === 'win32') {
         if (!mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) return false;
-        return (await resolveDisplays()).length > 0;
+        if ((await resolveDisplays()).length === 0) return false;
+        return !(await windowsCaptureBlocked());
       }
       if (platform === 'linux') {
         const displays = (await resolveDisplays()) as LinuxNativeDisplay[];
@@ -658,7 +726,13 @@ export function createDefaultPlatformAdapter(
             : ((await resolveDisplays()) as WindowsNativeDisplay[]);
         const display = displays.find((d) => d.id === displayId);
         if (!display) return null;
-        return readWindowsSnapshot(mediaBinaryPath, display, cursorOverlay);
+        const frame = await readWindowsSnapshot(mediaBinaryPath, display, cursorOverlay);
+        const empty =
+          frame === null || frame === '' || (typeof frame === 'object' && !frame.jpeg);
+        if (empty && (await windowsCaptureBlocked())) {
+          throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+        }
+        return frame;
       }
       if (platform === 'linux') {
         const displays =
@@ -789,6 +863,9 @@ export function createDefaultPlatformAdapter(
         const target = displays.find((d) => d.id === lease.display.id);
         if (!target || !mediaBinaryPath || !fs.existsSync(mediaBinaryPath)) {
           throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+        }
+        if (await windowsCaptureBlocked()) {
+          throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
         }
         return buildWindowsVideoSource(target, settings, context);
       }

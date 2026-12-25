@@ -235,6 +235,7 @@
     "statusCompleted": "已完成",
     "statusFailed": "失败",
     "statusStopped": "已停止",
+    "statusBackgroundTaskFailed": "后台任务失败",
     "toolUseCount": "{{n}} 次工具调用",
     "subagentTaskTitle": "Subagent 任务",
     "subagentRequestedCount_one": "请求 {{count}} 项",
@@ -421,6 +422,7 @@
     "codexResumeNotReady": "Codex 暂时无法恢复这个任务，请稍后重试。",
     "targetModelWindowUnverified": "目标型号的窗口大小暂时无法核实，因此未切换型号。可在模型列表中改选可用的型号，再继续发送队列。",
     "acpModelNotOffered": "插件引擎未提供所选型号。任务所有者可尝试在输入框旁改选其他型号后重试。若没有可用型号，请检查引擎连接。",
+    "workdirMissing": "该任务的工作目录已不存在，消息未发送。恢复原目录后重试，或新建任务继续。",
     "credentialSwitchWait": "正在等待其它 Codex 任务结束，结束后自动发送",
     "aborting": "正在停止，排队消息会保留在这里",
     "paused": "队列已暂停，排队消息不会自动发送",
@@ -750,6 +752,8 @@
     "redo": "重做",
     "wrap": "自动换行",
     "lineNumbers": "行号",
+    "copyCurrentPage": "复制当前页",
+    "copyCurrentPageDone": "已复制当前页（第 {{page}} / {{count}} 页）",
     "rendered": "查看文稿"
   },
   "modelMismatch": {

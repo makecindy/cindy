@@ -38,17 +38,19 @@ async function expectCentered(page, id, reason) {
 
 const checks = {
   async default(page, ui) {
-    await call(page, 'open', 'r135');
-    await located(page, 'r135');
+    await call(page, 'open', 'r8');
+    await located(page, 'r8');
+    assert.equal(await page.locator('[data-thread-window="full"]').count(), 1, 'the cached topic starts below the window threshold');
     await ui.capture('located-from-cache');
     await page.locator('[data-thread-window="virtual"]').waitFor();
     await page.waitForTimeout(1500);
     await ui.capture('after-server-read');
-    await expectCentered(page, 'r135', 'server replies joined the cached topic');
+    await expectCentered(page, 'r8', 'server replies joined the cached topic');
   },
   async 'new-replies'(page, ui) {
-    await call(page, 'open', 'r150');
-    await located(page, 'r150');
+    await call(page, 'open', 'r5');
+    await located(page, 'r5');
+    assert.equal(await page.locator('[data-thread-window="full"]').count(), 1, 'the topic starts below the window threshold');
     await page.waitForTimeout(3000);
     for (let index = 0; index < 14; index += 1) {
       await call(page, 'arrive');
@@ -56,7 +58,7 @@ const checks = {
     }
     await page.locator('[data-thread-window="virtual"]').waitFor();
     await page.waitForTimeout(600);
-    await expectCentered(page, 'r150', 'new replies passed the window threshold');
+    await expectCentered(page, 'r5', 'new replies passed the window threshold');
     await ui.capture('after-new-replies');
   },
   async 'late-content'(page) {
@@ -112,8 +114,8 @@ export default {
   notCovered: 'Real server reads, disk cache and attachment downloads are delayed fixture data; the alert itself is a direct focus request',
   stubs: { 'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";' },
   cases: {
-    default: { about: 'An alert located in cached replies stays put when the server read passes the window threshold', data: { ...base, readMs: 500, cachedTo: 140 } },
-    'new-replies': { about: 'A located older reply stays put while new replies pass the window threshold', data: base },
+    default: { about: 'An alert located in cached replies stays put when the server read passes the window threshold', data: { ...base, replies: 30, readMs: 500, cachedTo: 12 } },
+    'new-replies': { about: 'A located older reply stays put while new replies pass the window threshold', data: { ...base, replies: 10 } },
     'late-content': { about: 'A located reply stays centered when a visible row above it grows', data: base },
     'newest-follow': { about: 'An alert for the newest visible reply keeps following later replies', data: { ...base, lateMs: 60_000 } },
     'missing-target': { about: 'Searching for an unavailable reply keeps the reading position', data: { ...base, replies: 600 } },

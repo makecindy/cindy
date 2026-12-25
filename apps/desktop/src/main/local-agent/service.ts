@@ -151,7 +151,8 @@ function startLocalAgentHost(maker: Maker): void {
       version: app.getVersion(),
       instanceInfo: Object.freeze(instanceInfo()),
       scope: scopeNow,
-      maker, t, revision: () => boundaryRevision, confirm: confirmLocalAgent,
+      maker, t, revision: () => boundaryRevision,
+      confirm: (copy, signal, register) => confirmLocalAgent(copy, signal, register, { focusWindow: true }),
       providers: () => getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false }),
       remoteModels: (current, local) => remoteLocalAgentModels(current, listProviderGroups(), local),
       async routing(assertCurrent) {

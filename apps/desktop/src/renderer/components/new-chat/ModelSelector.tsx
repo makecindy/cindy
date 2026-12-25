@@ -4208,13 +4208,15 @@ export function useTailCollapse(
     if (!enabled || typeof ResizeObserver === 'undefined') return;
     const initialComposer = composerRef?.current ?? null;
     const initialLabel = labelRef.current;
-    composerWidthRef.current = initialComposer ? initialComposer.clientWidth : 0;
+    composerWidthRef.current = 0;
     const observer = new ResizeObserver(() => {
       const label = labelRef.current;
       if (!label) return;
       const composer = observedComposerRef.current;
       const nextWidth = composer ? composer.clientWidth : composerWidthRef.current;
-      const widened = composer ? nextWidth - composerWidthRef.current >= TAIL_RETRY_WIDTH_DELTA : false;
+      const widened = composer && composerWidthRef.current > 0
+        ? nextWidth - composerWidthRef.current >= TAIL_RETRY_WIDTH_DELTA
+        : false;
       composerWidthRef.current = nextWidth;
       if (collapsedRef.current) {
         if (widened) setCollapsed(false);

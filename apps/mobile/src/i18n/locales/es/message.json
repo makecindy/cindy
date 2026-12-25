@@ -235,6 +235,7 @@
     "statusCompleted": "Completado",
     "statusFailed": "Fallido",
     "statusStopped": "Detenido",
+    "statusBackgroundTaskFailed": "La tarea en segundo plano falló",
     "toolUseCount": "{{n}} llamadas a herramientas",
     "subagentTaskTitle": "Tarea Subagent",
     "subagentRequestedCount_one": "{{count}} elemento solicitado",
@@ -422,6 +423,7 @@
     "codexResumeNotReady": "Codex no puede reanudar esta tarea en este momento. Vuelve a intentarlo dentro de un rato.",
     "targetModelWindowUnverified": "Ahora no se puede verificar la ventana de contexto del modelo de destino, así que no se cambió el modelo. Elige un modelo disponible en la lista de modelos y luego reanuda el envío de la cola.",
     "acpModelNotOffered": "El motor del complemento no ofreció el modelo seleccionado. El propietario de la tarea puede probar a elegir otro modelo junto al cuadro de mensaje y volver a intentarlo. Si no hay modelos disponibles, comprueba la conexión del motor.",
+    "workdirMissing": "El directorio de trabajo de esta tarea ya no existe, así que tu mensaje no se envió. Restaura el directorio y vuelve a intentarlo, o inicia una nueva tarea.",
     "credentialSwitchWait": "Esperando a que finalice otra tarea Codex; se enviará automáticamente una vez hecho",
     "aborting": "Deteniendo; los mensajes en cola permanecerán aquí",
     "paused": "Cola en pausa; los mensajes en cola no se enviarán automáticamente",
@@ -753,6 +755,8 @@
     "redo": "Rehacer",
     "wrap": "Ajustar líneas",
     "lineNumbers": "Números de línea",
+    "copyCurrentPage": "Copiar página actual",
+    "copyCurrentPageDone": "Página actual copiada ({{page}} de {{count}})",
     "rendered": "Ver documento"
   },
   "modelMismatch": {
