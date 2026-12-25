@@ -473,6 +473,21 @@ describe('Cindy call_tool translation', () => {
     const events = await collect(q);
     expect(events[0]).toMatchObject({ type: 'tool_use', data: { toolName: expectedName } });
   });
+
+  it.each([
+    [{ name: 'create_workers', args: { workers: [] } }, 'mcp:cindy_orca:create_workers', { workers: [] }],
+    [{ name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } }, 'mcp:cindy_orca:send_to_worker', { target_session_id: 'w-1', message: 'hi' }],
+    [{ name: ' list_workers', args: {} }, 'mcp:cindy_orca:call_tool', { name: ' list_workers', args: {} }],
+    [{ name: 'create_workers', args: {}, extra: true }, 'mcp:cindy_orca:call_tool', { name: 'create_workers', args: {}, extra: true }],
+    [{ name: 'call_tool', args: {} }, 'mcp:cindy_orca:call_tool', { name: 'call_tool', args: {} }],
+  ] as const)('unwraps only strict cindy_orca call_tool envelopes', async (arguments_, expectedName, expectedInput) => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateItemNotification('started', { threadId: 't', turnId: 'u', item: {
+      type: 'mcpToolCall', id: 'm-orca', server: 'cindy_orca', tool: 'call_tool', arguments: arguments_,
+    } }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events[0]).toMatchObject({ type: 'tool_use', data: { toolName: expectedName, input: expectedInput } });
+  });
 });
 
 describe('translateAccountRateLimitsUpdated', () => {
@@ -1087,6 +1102,23 @@ describe('translateErrorNotification', () => {
     });
     expect(notFound).toMatchObject({ reason: 'model_unavailable', errorStatus: 400 });
     expect(notFound.message).not.toMatch(/access denied|cannot access/i);
+  });
+
+  it.each([
+    { message: 'Error running remote compact task', additionalDetails: '{"error":{"type":"user_model_access_denied"}}' },
+    { message: '{"code":"user_model_access_denied"}' },
+    { message: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 400 } } },
+  ])('shows access denied for an explicit model denial without a 403 status: %j', async error => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(
+      { threadId: 't1', turnId: 'turn-a', willRetry: false, error },
+      q, makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+      reason: 'model_unavailable', isTerminal: true, willRetry: false,
+      message: expect.stringMatching(/access denied|cannot access/i),
+    }) })]);
   });
 
   it('classifies only the nested account-denial envelope and preserves its safe explanation', () => {

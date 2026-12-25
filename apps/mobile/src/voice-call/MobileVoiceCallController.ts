@@ -919,6 +919,8 @@ export class MobileVoiceCallController {
         if (wasReconnecting) this.playCue('reconnected');
         return;
       }
+      case 'realtime-model':
+        return;
       case 'speaker-filtered':
         this.showSpeakerFiltered();
         return;

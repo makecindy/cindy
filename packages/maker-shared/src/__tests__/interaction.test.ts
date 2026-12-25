@@ -1552,4 +1552,30 @@ describe('interaction shared model', () => {
       expect(describePermissionAction('mcp:cindy:call_tool', input)).toEqual({ kind: 'mcp', subject: 'cindy', preview: `call_tool ${JSON.stringify(input)}` });
     }
   });
+
+  it('unwraps strict cindy_orca call_tool envelopes and keeps malformed payloads raw', () => {
+    expect(describePermissionAction('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolName: 'call_tool',
+      toolParams: { name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } },
+    })).toEqual({ kind: 'mcp', subject: 'cindy_orca', preview: 'send_to_worker {"target_session_id":"w-1","message":"hi"}' });
+    expect(describePermissionAction('mcp__cindy_orca__call_tool', { name: 'list_workers', args: {} })).toEqual({
+      kind: 'mcp',
+      subject: 'cindy_orca',
+      preview: 'list_workers',
+    });
+    for (const input of [
+      { name: 'list_workers', args: {}, extra: true },
+      { name: ' list_workers', args: {} },
+      { name: 'call_tool', args: {} },
+      { name: 'list_tools', args: {} },
+      { name: 'create_workers', args: [] },
+    ]) {
+      expect(describePermissionAction('mcp:cindy_orca:call_tool', input)).toEqual({
+        kind: 'mcp',
+        subject: 'cindy_orca',
+        preview: `call_tool ${JSON.stringify(input)}`,
+      });
+    }
+  });
 });

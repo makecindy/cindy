@@ -2351,8 +2351,17 @@ function handleResult(
     });
     return;
   }
-  const sessionLoginMismatch = msg.is_error === true && ctx.turn.pendingApiError?.sessionLoginMismatch
-    && !isSafetyRefusalStopReason(msg.stop_reason);
+  const hasAssistantEnvelope = ctx.turn.pendingApiError?.agentMeta !== undefined;
+  const resultOnlySessionLoginMismatch = !hasAssistantEnvelope
+    && ctx.turn.uiEmittedText.length === 0
+    && ctx.turn.text.length === 0
+    && msg.is_error === true
+    && !isSafetyRefusalStopReason(msg.stop_reason)
+    && [msg.result, ...(msg.errors ?? [])].some((text) =>
+      typeof text === 'string' && SESSION_LOGIN_REFUSALS.has(text.trim()));
+  const sessionLoginMismatch = msg.is_error === true
+    && !isSafetyRefusalStopReason(msg.stop_reason)
+    && (ctx.turn.pendingApiError?.sessionLoginMismatch === true || resultOnlySessionLoginMismatch);
   const fallbackError = ctx.turn.pendingApiError?.refusalFallbackError;
   const fallbackUnavailable = fallbackError !== undefined && (
     msg.is_error === true || (typeof msg.result === 'string' && redactSensitiveText(msg.result.trim()) === fallbackError)

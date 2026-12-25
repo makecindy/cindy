@@ -656,6 +656,7 @@ async function createOwnerHarness(t: TestContext) {
     leases: () => leaseCore.leases(),
     invalidate: (peer, sessionId, nonce, guard) => leaseCore.invalidate(peer, sessionId, nonce, guard),
     proof: (input, gen, linked) => delegationCore.proof(input, gen, linked),
+    locallyProven: peer => leaseCore.locallyProven(peer),
   };
 
   let sessionObj: OwnerInboundShareSession = {
@@ -1296,9 +1297,21 @@ test('real two-ends R4 four delegation ports work with real lease + delegation c
   assert.equal(leases[0]!.peer, PEER_D);
   assert.equal(leases[0]!.sessionId, 'delegated-sess-1');
   assert.equal(leases[0]!.lease.generation, DELEGATION_GEN);
+  assert.equal(leases[0]!.lease.model, 'model-allowed');
+  assert.ok(leases[0]!.lease.wallUntil > Date.now());
+  assert.ok(leases[0]!.lease.monoUntil > 0);
+  assert.equal('proofId' in leases[0]!.lease, false);
+  assert.equal('token' in leases[0]!.lease, false);
 
   await h.setHeld(true);
-  ports.invalidateProviderShareDelegation(PEER_D, 'delegated-sess-1', leases[0]!.lease.nonce);
+  assert.equal(ports.delegatedProviderShareGuestAccess(PEER_D), null);
+  assert.equal(ports.locallyProvenProviderShareDelegation(PEER_D), false);
+  const heldLeases = ports.delegatedProviderShareLeases();
+  assert.equal(heldLeases.length, 1);
+  assert.equal(heldLeases[0]!.peer, PEER_D);
+  assert.equal(heldLeases[0]!.lease.nonce, leases[0]!.lease.nonce);
+  ports.invalidateProviderShareDelegation(PEER_D, 'delegated-sess-1', heldLeases[0]!.lease.nonce);
+  assert.deepEqual(ports.delegatedProviderShareLeases(), []);
   await h.setHeld(false);
   assert.equal(ports.delegatedProviderShareGuestAccess(PEER_D), null);
   assert.equal(ports.locallyProvenProviderShareDelegation(PEER_D), false);
