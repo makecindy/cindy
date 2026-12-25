@@ -227,6 +227,7 @@ function makeDispatcher(overrides?: {
   mediaStore?: HookMediaStore;
   config?: HookConnectionConfig | null;
   onDemandWorktree?: boolean;
+  isDirectWorkspace?: HookDispatcherDeps['isDirectWorkspace'];
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
   prepareWorktreeTimeoutMs?: HookDispatcherDeps['prepareWorktreeTimeoutMs'];
   prepareWorktreeAckWaitMs?: HookDispatcherDeps['prepareWorktreeAckWaitMs'];
@@ -257,6 +258,7 @@ function makeDispatcher(overrides?: {
     mediaStore: overrides?.mediaStore,
     runner,
     onDemandWorktree: overrides?.onDemandWorktree,
+    isDirectWorkspace: overrides?.isDirectWorkspace,
     prepareWorktree: overrides?.prepareWorktree,
     prepareWorktreeTimeoutMs: overrides?.prepareWorktreeTimeoutMs,
     prepareWorktreeAckWaitMs: overrides?.prepareWorktreeAckWaitMs,
@@ -7547,6 +7549,44 @@ describe('on-demand official project dispatch', () => {
       bindings.remove('conn-1', 'team-slack:C1:1.1');
       await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow();
       expect(prepareWorktree).not.toHaveBeenCalled();
+      await d.deactivateAccount();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('skips on-demand read-only mode and worktree creation when a Git project opts into direct mode', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-direct-'));
+    try {
+      mkdirSync(path.join(root, '.git'));
+      let direct = true;
+      const sessions: Record<string, { workingDir: string; usable: boolean; directWorkspace?: boolean }> = {};
+      const fr = fakeRunner({ sessions });
+      const prepareWorktree = vi.fn();
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        config: { ...CONFIG, workspaces: { xdmaker: root } },
+        dialogue: dialogueDep().dep,
+        onDemandWorktree: true,
+        isDirectWorkspace: (alias) => alias === 'xdmaker' && direct,
+        prepareWorktree,
+      });
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-1', prompt: 'run local script' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0].workingDir).toBe(root);
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      sessions[fr.calls[0].sessionId] = { workingDir: root, usable: true, directWorkspace: true };
+      fr.finish();
+      await tick();
+
+      direct = false;
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-2', prompt: 'follow up' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(2));
+      expect(fr.calls[1].workingDir).toBe(root);
+      expect(fr.calls[1].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      fr.finish();
       await d.deactivateAccount();
     } finally {
       rmSync(root, { recursive: true, force: true });
