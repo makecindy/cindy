@@ -162,17 +162,107 @@ do {
   }
   precondition(textKeySteps("", strokes: us) == [])
 
-  precondition(textKeyPauses(steps).allSatisfy { $0 == 8_000 })
-  precondition(textKeyPauses([]).isEmpty)
-  let longSteps = textKeySteps(String(repeating: "aB", count: 2048), strokes: us)!
-  let longPauses = textKeyPauses(longSteps)
-  precondition(longPauses.reduce(0, +) <= 8_000_000, "Long text must finish before the host stops waiting")
-  precondition(longPauses[1] > longPauses[0], "A key must settle before the next modifier change")
+  precondition(textKeyPauses(steps)!.allSatisfy { $0.micros == 8_000 })
+  precondition(textKeyPauses([]) == [])
+
+  let longLowerSteps = textKeySteps(String(repeating: "a", count: 4096), strokes: us)!
+  let longLowerPauses = textKeyPauses(longLowerSteps)!
+  precondition(
+    longLowerPauses.reduce(0) { $0 + $1.micros + physicalTextStepOverheadMicros } <= physicalTextBudgetMicros,
+    "Long lowercase text including step overhead must fit within batch budget"
+  )
+  precondition(longLowerPauses.last == TextKeyPause(micros: 8_000, settle: true))
+
+  let moderateMixedSteps = textKeySteps(String(repeating: "aB", count: 100) + String(repeating: "c", count: 1000), strokes: us)!
+  let moderateMixedPauses = textKeyPauses(moderateMixedSteps)!
+  precondition(
+    moderateMixedPauses.filter(\.settle).allSatisfy { $0.micros == 8_000 },
+    "Modifier settle pauses must never shrink below 8 ms"
+  )
+  precondition(
+    moderateMixedPauses.reduce(0) { $0 + $1.micros + physicalTextStepOverheadMicros } <= physicalTextBudgetMicros,
+    "Mixed text pauses plus step overhead must fit within batch budget"
+  )
+
+  let excessiveMixedSteps = textKeySteps(String(repeating: "aB", count: 2048), strokes: us)!
+  precondition(
+    textKeyPauses(excessiveMixedSteps) == nil,
+    "Text that cannot preserve modifier settle within batch budget must be refused"
+  )
+
+  do {
+    var fakeNow: UInt64 = 1_000_000_000
+    let twoTextEvents: [[String: Any]] = [
+      ["kind": "text", "text": String(repeating: "a", count: 500)],
+      ["kind": "text", "text": String(repeating: "b", count: 500)],
+    ]
+    var batch = PhysicalTextBatch(events: twoTextEvents, clock: { fakeNow })
+    var layoutReads = 0
+    let firstStrokes = batch.resolveStrokes(layoutProvider: { layoutReads += 1; fakeNow += 10_000_000; return layout("com.apple.keylayout.US") })!
+    let secondStrokes = batch.resolveStrokes(layoutProvider: { layoutReads += 1; return layout("com.apple.keylayout.US") })!
+    precondition(layoutReads == 1 && firstStrokes == secondStrokes, "Batch must reuse keyboard layout across text events")
+
+    let firstSteps = textKeySteps(String(repeating: "a", count: 500), strokes: firstStrokes)!
+    let firstPauses = batch.pausesForEvent(at: 0, steps: firstSteps, strokes: firstStrokes, modifierOverhead: 0)!
+    let startTime = fakeNow
+    postTextKeySteps(
+      firstSteps,
+      pauses: firstPauses,
+      hardDeadline: batch.hardDeadline,
+      clock: { fakeNow },
+      sleepMicros: { fakeNow += UInt64($0) * 1_000 },
+      post: { _ in fakeNow += 200_000 }
+    )
+    let secondSteps = textKeySteps(String(repeating: "b", count: 500), strokes: firstStrokes)!
+    let secondPauses = batch.pausesForEvent(at: 1, steps: secondSteps, strokes: firstStrokes, modifierOverhead: 0)!
+    postTextKeySteps(
+      secondSteps,
+      pauses: secondPauses,
+      hardDeadline: batch.hardDeadline,
+      clock: { fakeNow },
+      sleepMicros: { fakeNow += UInt64($0) * 1_000 },
+      post: { _ in fakeNow += 200_000 }
+    )
+    precondition(
+      fakeNow - startTime <= UInt64(physicalTextBudgetMicros) * 1_000,
+      "Two 500-char text events in one batch must share a single budget"
+    )
+  }
+
+  do {
+    var fakeNow: UInt64 = 0
+    var sleptMicros = 0
+    let batch = PhysicalTextBatch(events: [["kind": "text", "text": String(repeating: "a", count: 4096)]], clock: { fakeNow })
+    let slowSteps = textKeySteps(String(repeating: "a", count: 4096), strokes: us)!
+    let slowPauses = textKeyPauses(slowSteps)!
+    postTextKeySteps(
+      slowSteps,
+      pauses: slowPauses,
+      hardDeadline: batch.hardDeadline,
+      clock: { fakeNow },
+      sleepMicros: { sleptMicros += $0; fakeNow += UInt64($0) * 1_000 },
+      post: { _ in fakeNow += 950_000 }
+    )
+    precondition(sleptMicros == 0, "Overdue steps must not sleep an extra pause/2 floor")
+    precondition(fakeNow < 9_000_000_000, "Slow event posting must stay below the host timeout")
+  }
+
+  do {
+    var fakeTime = Date(timeIntervalSince1970: 1000)
+    let reply = applyEventBatch([["kind": "text", "text": "a"]], now: { fakeTime }) { _, _, _ in
+      fakeTime = fakeTime.addingTimeInterval(6)
+    }
+    precondition(reply == "ok")
+    precondition(
+      fakeTime.timeIntervalSince(lastSeen) < 0.001,
+      "Batch completion must refresh lastSeen so the 5s idle watchdog does not call releaseAll"
+    )
+  }
 
   keys = [55]
   capsLockActive = true
   var posted: [(code: Int64, flags: CGEventFlags)] = []
-  postTextKeySteps(textKeySteps("aB", strokes: us)!) { event in
+  postTextKeySteps(textKeySteps("aB", strokes: us)!, sleepMicros: { _ in }) { event in
     posted.append((event!.getIntegerValueField(.keyboardEventKeycode), event!.flags))
   }
   precondition(posted.map(\.code) == [55, 57, 0, 0, 56, 11, 11, 56, 57, 55])
@@ -184,6 +274,9 @@ do {
     precondition(event.flags.intersection([.maskCommand, .maskAlphaShift]).isEmpty)
   }
   precondition(keys == [55] && capsLockActive, "Typing must restore held modifiers")
+  var emptyPosted = 0
+  postTextKeySteps([], sleepMicros: { _ in }) { _ in emptyPosted += 1 }
+  precondition(emptyPosted == 0, "Empty text must not toggle held modifiers")
   keys = []
   capsLockActive = false
 
