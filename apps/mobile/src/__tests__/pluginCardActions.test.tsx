@@ -906,6 +906,27 @@ describe("native plugin card deliberate actions", () => {
     expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
   });
 
+  it('recovers a read-only mail preview after iOS content process termination and retries manually after the second loss', async () => {
+    const container = document.createElement('div'), root = createRoot(container);
+    unmount = () => act(() => root.unmount());
+    await act(async () => root.render(createElement(MobileMailHtmlPreview, { html: '<p>Read this</p>', deviceId: 'device' })));
+    const first = h.web;
+    expect(typeof first.onContentProcessDidTerminate).toBe('function');
+    act(() => first.onContentProcessDidTerminate({ nativeEvent: {} }));
+    const second = h.web;
+    expect(second).not.toBe(first);
+    expect(second.source.html).toContain('Read this');
+    act(() => { first.onContentProcessDidTerminate(); first.onRenderProcessGone(); });
+    expect(h.web).toBe(second);
+    act(() => second.onContentProcessDidTerminate({ nativeEvent: {} }));
+    expect(container.querySelector('[data-testid="html-preview"]')).toBeNull();
+    expect(container.textContent).toContain('files.preview.readFailed');
+    act(() => [...container.querySelectorAll('button')].find(button => button.textContent === 'message.attachmentPreview.retry')!.click());
+    expect(h.web).not.toBe(second);
+    expect(h.web.source.html).toContain('Read this');
+    expect(container.querySelector('[data-testid="html-preview"]')).not.toBeNull();
+  });
+
   it('autosaves direct HTML typing through the shared card without reloading the editing document', async () => {
     const dispatch = vi.fn(async (_input: unknown) => ({ effects: [] }));
     h.invoke.mockImplementation(async (_d: string, _c: string, args: any[]) => {

@@ -178,6 +178,7 @@ function MobileMailFrame({ html, images, disabled, onChange }: {
     automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
     showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
     onRenderProcessGone={() => failMailRecovery(true)}
+    onContentProcessDidTerminate={() => failMailRecovery(true)}
     onLoadEnd={event => {
       largeHtml.handleLoadEnd(event, () => {
         settled.current = true;
