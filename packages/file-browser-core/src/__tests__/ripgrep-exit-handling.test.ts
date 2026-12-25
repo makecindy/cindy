@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { SearchEvent } from '../search/types.js';
 
 function finishFakeChild(
   child: ChildProcessWithoutNullStreams,
@@ -304,21 +305,34 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(globs.flatMap(expandBraceGlob)).toEqual(['*.alpha', '*.bravo', '*.charlie', '*.delta']);
   });
 
-  it('emits only the startup error even when the child closes afterward', async () => {
+  it('finishes a failed spawn before notifying listeners and ignores its close during a retry', async () => {
     const child = createSigtermIgnoringChild();
     spawnHandler = () => child;
     const RipgrepSearcher = await importSearcher();
-    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger: makeLogger() });
-    const events: unknown[] = [];
-    searcher.on('event', event => events.push(event));
+    const searcher = new RipgrepSearcher({ rgPath: 'rg', logger: makeLogger() });
+    const query = { query: 'needle', workdir: process.cwd(), caseSensitive: false, maxMatches: 100 };
+    const events: SearchEvent[] = [];
+    searcher.on('event', (event: SearchEvent) => {
+      events.push(event);
+      if (event.type === 'error') searcher.cancel(event.searchId);
+    });
 
-    const searchId = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 100 });
-    const failure = new Error('cannot enter working directory');
-    child.emit('error', failure);
+    const failedId = searcher.start(query);
+    child.emit('error', new Error('spawn rg EACCES'));
+    expect(child.stdout.listenerCount('data')).toBe(0);
+    expect(child.kill).toHaveBeenCalledOnce();
+
+    spawnHandler = () => createFakeChild(0, [
+      JSON.stringify({ type: 'match', data: { path: { text: 'a.txt' }, lines: { text: 'needle' }, line_number: 1, submatches: [] } }),
+    ]);
+    const retryId = searcher.start(query);
     finishFakeChild(child, -1);
-    searcher.cancel(searchId);
-
-    expect(events).toEqual([{ type: 'error', searchId, message: String(failure) }]);
+    await waitForSearch(searcher, retryId);
+    expect(events).toEqual([
+      { type: 'error', searchId: failedId, message: 'Error: spawn rg EACCES' },
+      expect.objectContaining({ type: 'match', searchId: retryId }),
+      expect.objectContaining({ type: 'end', searchId: retryId, totalMatches: 1, truncated: false }),
+    ]);
   });
 
   it('emits type:error when rg exits with code 2', async () => {
@@ -412,6 +426,30 @@ describe('RipgrepSearcher fatal exit handling', () => {
         expect.objectContaining({ type: 'error', message: expect.stringMatching(/fatal error/) }),
       ]);
     });
+  });
+
+  it('emits only type:error and no type:end when the rg process fails with a spawn error', async () => {
+    const child = createSigtermIgnoringChild();
+    spawnHandler = () => child;
+
+    const RipgrepSearcher = await importSearcher();
+    const logger = makeLogger();
+    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger });
+
+    const events: any[] = [];
+    searcher.on('event', (ev) => events.push(ev));
+
+    const searchId = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 100 });
+    const spawnError = Object.assign(new Error('spawn /fake/rg EACCES'), { code: 'EACCES' });
+    child.emit('error', spawnError);
+
+    expect(events.map((e) => e.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ searchId, message: expect.stringContaining('EACCES') });
+    expect(logger.error).toHaveBeenCalledWith('rg child error', { searchId, error: expect.stringContaining('EACCES') });
+
+    finishFakeChild(child, -2);
+    await Promise.resolve();
+    expect(events.map((e) => e.type)).toEqual(['error']);
   });
 
   it('emits type:end when rg exits with code 1 (no matches)', async () => {
