@@ -26671,8 +26671,10 @@
           "canceling": "Retirando…",
           "statuses": {
             "REQUESTED": "Pendente",
-            "SENT": "Em emissão",
-            "ISSUED": "Emitida",
+            "SENT": "Enviada ao Financeiro",
+            "ACCEPTED": "Aceita pelo Financeiro",
+            "ISSUED": "Emitida, aguardando envio",
+            "DELIVERED": "Nota fiscal enviada",
             "VOID_REQUESTED": "Cancelando",
             "VOIDED": "Cancelada",
             "REJECTED": "Recusada",
@@ -26681,7 +26683,9 @@
           "statusHints": {
             "REQUESTED": "Será enviada ao financeiro 7 dias após o pagamento. Você pode retirá-la antes disso.",
             "SENT": "Enviada ao financeiro. A nota será enviada por e-mail assim que emitida.",
-            "ISSUED": "Sua nota fiscal foi emitida e enviada ao e-mail informado.",
+            "ACCEPTED": "O Financeiro recebeu a solicitação e está preparando a nota fiscal.",
+            "ISSUED": "A nota fiscal foi emitida. O envio ainda não foi confirmado.",
+            "DELIVERED": "A nota fiscal foi enviada ao e-mail do destinatário.",
             "VOID_REQUESTED": "Aguardando cancelamento pelo financeiro.",
             "VOIDED": "Esta nota fiscal foi cancelada.",
             "REJECTED": "Esta solicitação foi recusada. Você pode enviar uma nova.",

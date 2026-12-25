@@ -26327,8 +26327,10 @@
           "canceling": "Membatalkan…",
           "statuses": {
             "REQUESTED": "Menunggu",
-            "SENT": "Diproses",
-            "ISSUED": "Terbit",
+            "SENT": "Dikirim ke tim Keuangan",
+            "ACCEPTED": "Diterima tim Keuangan",
+            "ISSUED": "Diterbitkan, menunggu pengiriman",
+            "DELIVERED": "Faktur terkirim",
             "VOID_REQUESTED": "Pembatalan",
             "VOIDED": "Dibatalkan",
             "REJECTED": "Ditolak",
@@ -26337,7 +26339,9 @@
           "statusHints": {
             "REQUESTED": "Akan dikirim ke keuangan 7 hari setelah pembayaran. Anda dapat membatalkannya sebelum itu.",
             "SENT": "Sudah dikirim ke keuangan. Faktur akan dikirim ke email Anda setelah terbit.",
-            "ISSUED": "Faktur telah diterbitkan dan dikirim ke email penerima.",
+            "ACCEPTED": "Tim Keuangan telah menerima permintaan dan sedang menyiapkan faktur.",
+            "ISSUED": "Faktur telah diterbitkan. Pengiriman belum dikonfirmasi.",
+            "DELIVERED": "Faktur telah dikirim ke alamat email penerima.",
             "VOID_REQUESTED": "Menunggu tim keuangan membatalkan faktur ini.",
             "VOIDED": "Faktur ini telah dibatalkan.",
             "REJECTED": "Permintaan ditolak. Anda dapat mengajukan ulang.",

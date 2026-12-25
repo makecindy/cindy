@@ -26671,8 +26671,10 @@
           "canceling": "A retirar…",
           "statuses": {
             "REQUESTED": "Pendente",
-            "SENT": "Em emissão",
-            "ISSUED": "Emitida",
+            "SENT": "Enviada para a contabilidade",
+            "ACCEPTED": "Aceite pela contabilidade",
+            "ISSUED": "Emitida, a aguardar envio",
+            "DELIVERED": "Fatura enviada",
             "VOID_REQUESTED": "A anular",
             "VOIDED": "Anulada",
             "REJECTED": "Recusada",
@@ -26681,7 +26683,9 @@
           "statusHints": {
             "REQUESTED": "Será enviado à contabilidade 7 dias após o pagamento. Pode retirá-lo antes disso.",
             "SENT": "Enviado à contabilidade. Receberá a fatura por e-mail assim que for emitida.",
-            "ISSUED": "A fatura foi emitida e enviada para o e-mail indicado.",
+            "ACCEPTED": "A contabilidade recebeu o pedido e está a preparar a fatura.",
+            "ISSUED": "A fatura foi emitida. O envio ainda não está confirmado.",
+            "DELIVERED": "A fatura foi enviada para o endereço de e-mail indicado.",
             "VOID_REQUESTED": "A aguardar anulação pela contabilidade.",
             "VOIDED": "Esta fatura foi anulada.",
             "REJECTED": "Este pedido foi recusado. Pode submeter um novo pedido.",

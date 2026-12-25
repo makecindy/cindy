@@ -10,7 +10,9 @@ export default {
     default: { about: 'Personal self-service invoice request form with prefilled email' },
     company: { about: 'Company tab showing stamped reimbursement statement policy and mail action' },
     requested: { about: 'REQUESTED invoice status detail view with withdraw button' },
-    issued: { about: 'ISSUED invoice status detail view with invoice number and copy button' },
+    accepted: { about: 'A verified finance acknowledgement appears as accepted' },
+    issued: { about: 'An invoice with a number but no sending receipt waits for delivery confirmation' },
+    delivered: { about: 'Delivery is shown only after sending is confirmed' },
   },
   async check(page, ui) {
     const dialog = page.getByRole('dialog');
@@ -32,7 +34,14 @@ export default {
     if (ui.case === 'requested') {
       assert.equal(await dialog.getByRole('button', { name: await ui.t('billing.orders.invoice.selfService.cancelAction'), exact: true }).count(), 1);
     }
-    if (ui.case === 'issued') {
+    const status = { accepted: 'ACCEPTED', issued: 'ISSUED', delivered: 'DELIVERED' }[ui.case];
+    if (status) {
+      const statusLabel = await ui.t(`billing.orders.invoice.selfService.statuses.${status}`);
+      const statusHint = await ui.t(`billing.orders.invoice.selfService.statusHints.${status}`);
+      assert.equal(await dialog.getByText(statusLabel, { exact: true }).count(), 1);
+      assert.equal(await dialog.getByText(statusHint, { exact: true }).count(), 1);
+    }
+    if (ui.case === 'issued' || ui.case === 'delivered') {
       assert.equal(await dialog.getByText('26120400000000000001', { exact: true }).count(), 1);
     }
     await ui.capture(ui.case);

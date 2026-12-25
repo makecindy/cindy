@@ -79,7 +79,7 @@ import { GiftCardEmailDialog } from './GiftCardEmailDialog';
 import { GiftCardPurchasedDialog } from './GiftCardPurchasedDialog';
 import { GiftCardRedeemDialog } from './GiftCardRedeemDialog';
 import { isActiveRefundRequest, RefundRequestDialog } from './RefundRequestDialog';
-import { isActiveTaxInvoice, TaxInvoiceDialog } from './TaxInvoiceDialog';
+import { isActiveTaxInvoice, TaxInvoiceDialog, taxInvoiceStatusKey } from './TaxInvoiceDialog';
 import { giftCardOffersOf } from './giftCardPurchase';
 import { PurchasedGiftCardsCard } from './PurchasedGiftCardsCard';
 import { usePurchasedGiftCards } from './usePurchasedGiftCards';
@@ -2458,7 +2458,7 @@ export function OrderHistoryCard({
                   onClick={() => openInvoiceAction(order)}
                   className="whitespace-nowrap px-3"
                 >
-                  {t(`billing.orders.invoice.selfService.statuses.${order.taxInvoice.status}`)}
+                  {t(`billing.orders.invoice.selfService.statuses.${taxInvoiceStatusKey(order.taxInvoice)}`)}
                 </Button>
               ) : order.amount !== null && (!taxInvoiceSupported || (order.amountPaidMinor !== 0 && order.refundSummary.status !== 'REFUNDED' && !isActiveRefundRequest(order.refundRequest))) ? (
                 <Button

@@ -816,6 +816,8 @@ function projectTaxInvoiceObject(raw: unknown): BillingTaxInvoice {
   return {
     id, sourceType, sourceId, status, titleType, title, deliveryEmail,
     amount, currency: invoiceCurrency, invoiceNumber, issuedAt, createdAt, updatedAt,
+    ...(typeof raw.financeAccepted === 'boolean' ? { financeAccepted: raw.financeAccepted } : {}),
+    ...(typeof raw.deliveryConfirmed === 'boolean' ? { deliveryConfirmed: raw.deliveryConfirmed } : {}),
   };
 }
 

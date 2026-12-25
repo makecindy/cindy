@@ -269,6 +269,8 @@ export type BillingTaxInvoice = {
   currency: string;
   invoiceNumber: string | null;
   issuedAt: string | null;
+  financeAccepted?: boolean;
+  deliveryConfirmed?: boolean;
   createdAt: string;
   updatedAt: string;
 };

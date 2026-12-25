@@ -280,7 +280,11 @@ describe('TaxInvoiceDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it('displays issued invoice number without withdraw button', () => {
+  it.each([
+    { deliveryConfirmed: undefined, label: '已开票，待交付', hint: '发票已开具，发送结果尚未确认。' },
+    { deliveryConfirmed: false, label: '已开票，待交付', hint: '发票已开具，发送结果尚未确认。' },
+    { deliveryConfirmed: true, label: '发票已发送', hint: '发票已发送至接收邮箱。' },
+  ])('shows $label with an issued invoice number and no withdraw button', ({ deliveryConfirmed, label, hint }) => {
     render(
       <TaxInvoiceDialog
         order={sampleOrder({
@@ -288,6 +292,7 @@ describe('TaxInvoiceDialog', () => {
             status: 'ISSUED',
             invoiceNumber: '26120400000000000001',
             issuedAt: '2026-12-04T09:00:00.000Z',
+            deliveryConfirmed,
           }),
         })}
         defaultEmail="user@example.com"
@@ -298,7 +303,8 @@ describe('TaxInvoiceDialog', () => {
       />,
     );
 
-    expect(screen.getByText('已开票')).toBeTruthy();
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.getByText(hint)).toBeTruthy();
     expect(screen.getByText('26120400000000000001')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '撤回申请' })).toBeNull();
   });

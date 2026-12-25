@@ -26374,8 +26374,10 @@
           "canceling": "Wird zurückgezogen…",
           "statuses": {
             "REQUESTED": "Ausstehend",
-            "SENT": "In Bearbeitung",
-            "ISSUED": "Ausgestellt",
+            "SENT": "An die Buchhaltung gesendet",
+            "ACCEPTED": "Von der Buchhaltung angenommen",
+            "ISSUED": "Ausgestellt, Versand ausstehend",
+            "DELIVERED": "Rechnung versendet",
             "VOID_REQUESTED": "Stornierung läuft",
             "VOIDED": "Storniert",
             "REJECTED": "Abgelehnt",
@@ -26384,7 +26386,9 @@
           "statusHints": {
             "REQUESTED": "Wird 7 Tage nach Zahlung an die Buchhaltung übermittelt. Bis dahin können Sie die Anfrage zurückziehen.",
             "SENT": "An die Buchhaltung übermittelt. Nach Ausstellung erhalten Sie die Rechnung per E-Mail.",
-            "ISSUED": "Ihre Rechnung wurde ausgestellt und per E-Mail gesendet.",
+            "ACCEPTED": "Die Buchhaltung hat den Antrag erhalten und erstellt die Rechnung.",
+            "ISSUED": "Die Rechnung wurde ausgestellt. Der Versand ist noch nicht bestätigt.",
+            "DELIVERED": "Die Rechnung wurde an die Empfängeradresse gesendet.",
             "VOID_REQUESTED": "Wartet auf Stornierung durch die Buchhaltung.",
             "VOIDED": "Diese Rechnung wurde storniert.",
             "REJECTED": "Diese Anfrage wurde abgelehnt. Sie können eine neue Anfrage stellen.",

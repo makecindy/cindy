@@ -26223,8 +26223,10 @@
           "canceling": "撤回中…",
           "statuses": {
             "REQUESTED": "待开票",
-            "SENT": "开票中",
-            "ISSUED": "已开票",
+            "SENT": "已呈财务",
+            "ACCEPTED": "财务已受理",
+            "ISSUED": "已开票，待交付",
+            "DELIVERED": "发票已寄",
             "VOID_REQUESTED": "红冲中",
             "VOIDED": "已作废",
             "REJECTED": "已驳回",
@@ -26233,7 +26235,9 @@
           "statusHints": {
             "REQUESTED": "付款满七日自呈司库，未呈之前皆可撤回更易。",
             "SENT": "已呈司库开具，成则径发至收票邮址。",
-            "ISSUED": "发票既成，已发至收票邮址。",
+            "ACCEPTED": "财务已收申请，现正开票。",
+            "ISSUED": "发票已开，寄送尚待确认。",
+            "DELIVERED": "发票已寄至收件邮箱。",
             "VOID_REQUESTED": "方候司库红冲作废。",
             "VOIDED": "此票已作废。",
             "REJECTED": "此请未准，可复呈之。",

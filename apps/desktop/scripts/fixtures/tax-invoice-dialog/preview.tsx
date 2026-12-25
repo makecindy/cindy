@@ -49,10 +49,15 @@ const issuedInvoice: BillingTaxInvoice = {
   issuedAt: '2026-12-04T09:00:00.000Z',
 };
 
+const invoices: Partial<Record<string, BillingTaxInvoice>> = {
+  requested: requestedInvoice,
+  accepted: { ...requestedInvoice, status: 'SENT', financeAccepted: true },
+  issued: issuedInvoice,
+  delivered: { ...issuedInvoice, deliveryConfirmed: true },
+};
+
 function Preview({ ctx }: { ctx: UiPageContext }) {
-  const [invoice, setInvoice] = useState<BillingTaxInvoice | null>(
-    ctx.case === 'requested' ? requestedInvoice : ctx.case === 'issued' ? issuedInvoice : null,
-  );
+  const [invoice, setInvoice] = useState<BillingTaxInvoice | null>(invoices[ctx.case] ?? null);
   return (
     <main data-ui-page-subject className="h-screen w-screen bg-[var(--surface)]">
       <TaxInvoiceDialog

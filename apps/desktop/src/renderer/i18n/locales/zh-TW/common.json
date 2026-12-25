@@ -26223,8 +26223,10 @@
           "canceling": "正在撤回…",
           "statuses": {
             "REQUESTED": "待開票",
-            "SENT": "開票中",
-            "ISSUED": "已開票",
+            "SENT": "已提交財務",
+            "ACCEPTED": "財務已受理",
+            "ISSUED": "已開立，待交付",
+            "DELIVERED": "發票已寄送",
             "VOID_REQUESTED": "作廢中",
             "VOIDED": "已作廢",
             "REJECTED": "已駁回",
@@ -26233,7 +26235,9 @@
           "statusHints": {
             "REQUESTED": "付款滿 7 天後將自動送交財務開票，在此之前可撤回修改。",
             "SENT": "已送交財務開立，開立後將自動寄送至接收信箱。",
-            "ISSUED": "發票已開立並寄送至接收信箱。",
+            "ACCEPTED": "財務已收到申請，正在開立發票。",
+            "ISSUED": "發票已開立，寄送結果尚未確認。",
+            "DELIVERED": "發票已寄送至收件信箱。",
             "VOID_REQUESTED": "正在等待財務作廢處理。",
             "VOIDED": "該發票已作廢。",
             "REJECTED": "該開票申請未通過，可重新提交。",

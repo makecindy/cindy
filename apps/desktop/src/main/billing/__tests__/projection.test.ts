@@ -1297,6 +1297,18 @@ describe('gift card purchase projection', () => {
     expect(projected.records[0]?.taxInvoice).toEqual(taxInvoice);
     expect(projected.records[1]?.taxInvoice).toBeNull();
 
+    const progress = projectBillingPaymentHistory({
+      records: [
+        historyRecord({ taxInvoice: { ...taxInvoice, status: 'SENT', financeAccepted: true, deliveryConfirmed: false } }),
+        historyRecord({ taxInvoice: { ...taxInvoice, deliveryConfirmed: true, financeThread: { messageId: 'private' } } }),
+        historyRecord({ taxInvoice: { ...taxInvoice, deliveryConfirmed: 'true' } }),
+      ],
+      nextCursor: null,
+    });
+    expect(progress.records[0]?.taxInvoice).toMatchObject({ financeAccepted: true, deliveryConfirmed: false });
+    expect(progress.records[1]?.taxInvoice).toEqual({ ...taxInvoice, deliveryConfirmed: true });
+    expect(progress.records[2]?.taxInvoice).toEqual(taxInvoice);
+
     const legacy = projectBillingPaymentHistory({
       records: [historyRecord({ quantity: 1 })],
       nextCursor: null,

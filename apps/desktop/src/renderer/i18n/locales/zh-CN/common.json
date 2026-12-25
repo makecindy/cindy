@@ -26226,8 +26226,10 @@
           "canceling": "正在撤回…",
           "statuses": {
             "REQUESTED": "待开票",
-            "SENT": "开票中",
-            "ISSUED": "已开票",
+            "SENT": "已提交财务",
+            "ACCEPTED": "财务已受理",
+            "ISSUED": "已开票，待交付",
+            "DELIVERED": "发票已发送",
             "VOID_REQUESTED": "红冲中",
             "VOIDED": "已作废",
             "REJECTED": "已驳回",
@@ -26236,7 +26238,9 @@
           "statusHints": {
             "REQUESTED": "付款满 7 天后将自动提交财务开票，在此之前可撤回修改。",
             "SENT": "已提交财务开具，开出后将自动发送至接收邮箱。",
-            "ISSUED": "发票已开具并发送至接收邮箱。",
+            "ACCEPTED": "财务已收到申请，正在开票。",
+            "ISSUED": "发票已开具，发送结果尚未确认。",
+            "DELIVERED": "发票已发送至接收邮箱。",
             "VOID_REQUESTED": "正在等待财务红冲作废。",
             "VOIDED": "该发票已作废。",
             "REJECTED": "该开票申请未通过，可重新提交。",

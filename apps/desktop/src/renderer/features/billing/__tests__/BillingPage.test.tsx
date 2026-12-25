@@ -4192,6 +4192,20 @@ describe('BillingPage order history', () => {
     createdAt: '2026-12-02T02:00:00.000Z', updatedAt: '2026-12-02T02:00:00.000Z',
   });
 
+  it('shows finance acceptance in both the order row and its invoice details', async () => {
+    const history = install([order()]);
+    const [fixture] = (await history()).records;
+    const taxInvoice = { ...requestedInvoice(fixture!.sourceId), status: 'SENT', financeAccepted: true };
+    history.mockResolvedValue({ records: [{ ...fixture, taxInvoice }], nextCursor: null, taxInvoiceSupported: true });
+
+    render(<BillingPage />);
+    const statusKey = 'billing.orders.invoice.selfService.statuses.ACCEPTED';
+    fireEvent.click(await screen.findByRole('button', { name: statusKey }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(statusKey)).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'billing.orders.invoice.selfService.cancelAction' })).toBeNull();
+  });
+
   it('submits an in-app refund request and shows its progress on the order', async () => {
     const history = install([order()]);
     const fixture = (await history()).records[0]!;

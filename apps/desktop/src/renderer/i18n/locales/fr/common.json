@@ -26671,8 +26671,10 @@
           "canceling": "Retrait…",
           "statuses": {
             "REQUESTED": "En attente",
-            "SENT": "En cours",
-            "ISSUED": "Émise",
+            "SENT": "Transmise à la comptabilité",
+            "ACCEPTED": "Acceptée par la comptabilité",
+            "ISSUED": "Émise, en attente d’envoi",
+            "DELIVERED": "Facture envoyée",
             "VOID_REQUESTED": "Annulation en cours",
             "VOIDED": "Annulée",
             "REJECTED": "Refusée",
@@ -26681,7 +26683,9 @@
           "statusHints": {
             "REQUESTED": "Sera transmise au service financier 7 jours après le paiement. Vous pouvez la retirer avant.",
             "SENT": "Transmise au service financier. Vous recevrez la facture par e-mail dès son émission.",
-            "ISSUED": "Votre facture a été émise et envoyée par e-mail.",
+            "ACCEPTED": "La comptabilité a reçu la demande et prépare la facture.",
+            "ISSUED": "La facture a été émise. Son envoi reste à confirmer.",
+            "DELIVERED": "La facture a été envoyée à l’adresse e-mail indiquée.",
             "VOID_REQUESTED": "En attente d’annulation par le service financier.",
             "VOIDED": "Cette facture a été annulée.",
             "REJECTED": "Cette demande a été refusée. Vous pouvez en soumettre une nouvelle.",

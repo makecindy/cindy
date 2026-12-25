@@ -39,6 +39,12 @@ export function isActiveTaxInvoice(
   return Boolean(invoice && ACTIVE_TAX_INVOICE_STATUSES.has(invoice.status));
 }
 
+export function taxInvoiceStatusKey(invoice: BillingTaxInvoice) {
+  if (invoice.status === 'SENT' && invoice.financeAccepted) return 'ACCEPTED';
+  if (invoice.status === 'ISSUED' && invoice.deliveryConfirmed) return 'DELIVERED';
+  return invoice.status;
+}
+
 function maskedOrderId(id: string): string {
   return id.length > 14 ? `${id.slice(0, 6)}…${id.slice(-4)}` : id;
 }
@@ -590,6 +596,7 @@ function TaxInvoiceDetailView({
     ? t('billing.orders.invoice.selfService.companyTab')
     : t('billing.orders.invoice.selfService.personalTab');
   const copyNumberLabel = t('billing.orders.invoice.selfService.copyNumber');
+  const statusKey = taxInvoiceStatusKey(invoice);
 
   const copyInvoiceNumber = async () => {
     if (!invoice.invoiceNumber) return;
@@ -654,14 +661,14 @@ function TaxInvoiceDetailView({
       >
         <TaxInvoiceDialogHeader
           title={t('billing.orders.invoice.selfService.detailTitle')}
-          description={t(`billing.orders.invoice.selfService.statusHints.${invoice.status}`)}
+          description={t(`billing.orders.invoice.selfService.statusHints.${statusKey}`)}
         />
 
         <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-6 pb-1 pt-3.5">
           <div className="divide-y divide-[var(--border-default)] overflow-hidden rounded-xl border border-[var(--border-default)]">
             <InvoiceInfoRow
               label={t('billing.orders.invoice.selfService.statusLabel')}
-              value={t(`billing.orders.invoice.selfService.statuses.${invoice.status}`)}
+              value={t(`billing.orders.invoice.selfService.statuses.${statusKey}`)}
             />
             <InvoiceInfoRow
               label={t('billing.orders.invoice.fields.invoiceTitle')}

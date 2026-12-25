@@ -26671,8 +26671,10 @@
           "canceling": "Retirando…",
           "statuses": {
             "REQUESTED": "Pendiente",
-            "SENT": "En emisión",
-            "ISSUED": "Emitida",
+            "SENT": "Enviada a Finanzas",
+            "ACCEPTED": "Aceptada por Finanzas",
+            "ISSUED": "Emitida, pendiente de envío",
+            "DELIVERED": "Factura enviada",
             "VOID_REQUESTED": "En anulación",
             "VOIDED": "Anulada",
             "REJECTED": "Rechazada",
@@ -26681,7 +26683,9 @@
           "statusHints": {
             "REQUESTED": "Se enviará a finanzas 7 días después del pago. Puedes retirarla antes.",
             "SENT": "Enviada a finanzas. Recibirás la factura por correo en cuanto se emita.",
-            "ISSUED": "La factura se ha emitido y enviado al correo indicado.",
+            "ACCEPTED": "Finanzas ha recibido la solicitud y está preparando la factura.",
+            "ISSUED": "La factura se ha emitido. El envío aún no está confirmado.",
+            "DELIVERED": "La factura se ha enviado a la dirección de correo indicada.",
             "VOID_REQUESTED": "Esperando a que finanzas anule esta factura.",
             "VOIDED": "Esta factura ha sido anulada.",
             "REJECTED": "Esta solicitud fue rechazada. Puedes enviar una nueva.",
