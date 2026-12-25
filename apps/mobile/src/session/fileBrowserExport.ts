@@ -1,7 +1,11 @@
 import type { FilePeerVideoCompat } from "@cindy/device-link";
+import { attachmentPreviewKind } from "@cindy/maker-shared/attachment-preview";
+import type { NativeMediaStream } from "@cindy/agent-net/portable";
 import { i18n } from "@/i18n";
 import type { MobileMakerTransport } from "@/device-link/mobileMakerTransport";
 import { isLocalAgentNetMediaReceipt } from "@/device-link/agentNetLocalMediaReceipt";
+import { inferAudioMimeType } from "@/device-link/localAudioMime";
+import type { LocalMediaPlaybackStreamOptions } from "@/device-link/localMediaStream";
 import {
   clearCachedExportUpload,
   clearCachedExportUrl,
@@ -15,6 +19,7 @@ import {
   peerMediaExpiry,
   peerMediaPlayback,
   peerMediaUri,
+  protectPeerMedia,
   releasePeerMedia,
 } from "@/device-link/peerFileRegistry";
 import { errorText } from "@/debug/fileDiagnostics";
@@ -30,6 +35,7 @@ export interface ExportRemoteFileDeps {
   deviceId: string;
   openLink: (deviceId: string) => Promise<unknown>;
   presignGet: (ossKey: string) => Promise<MobileRemoteMediaPresignResult>;
+  openLocalAudioStream?: (options: LocalMediaPlaybackStreamOptions) => Promise<NativeMediaStream | null>;
   deleteOssObject?: (key: string) => void;
   isCancelled?: () => boolean;
   onProgress?: (uploaded: number, total: number) => void;
@@ -54,6 +60,31 @@ export function isPermanentPresignKeyError(error: unknown): boolean {
   return /\b(?:404|410|NO_SUCH_KEY|NOT_FOUND|MEDIA_SOURCE_MISSING|INVALID_KEY|KEY_EXPIRED)\b/i.test(message);
 }
 
+function wrapExportPlaybackStream(
+  playback: Pick<NativeMediaStream, "url" | "isOpen" | "close" | "retain">,
+  mimeType: string,
+  size: number,
+): ExportedRemoteFile {
+  let consumers = 0;
+  return {
+    url: playback.url,
+    mimeType,
+    size,
+    isAvailable: () => playback.isOpen(),
+    protectLocalFile: () => {
+      const releaseIdleProtection = playback.retain?.();
+      consumers += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        releaseIdleProtection?.();
+        if (--consumers === 0) void playback.close();
+      };
+    },
+  };
+}
+
 export async function exportRemoteFile(
   deps: ExportRemoteFileDeps,
   workdir: string,
@@ -63,6 +94,49 @@ export async function exportRemoteFile(
   const compat = deps.videoCompat ?? "";
   const ownerScope = deps.maker.fileBrowser.cacheScope ?? deps.deviceId;
   const scope = JSON.stringify([ownerScope, deps.stream === true ? "stream" : "file"]);
+  const isAudioStreamPreview = (mimeType: string | undefined) =>
+    deps.stream === true
+    && (attachmentPreviewKind(relPath, mimeType) === "audio" || (mimeType?.startsWith("audio/") ?? false));
+  const openLocalAudio = async (
+    uri: string,
+    mimeType: string | undefined,
+    size: number,
+    options: {
+      signal?: AbortSignal;
+      protectLocalFile?: () => (() => void) | null | undefined;
+      isPeerMedia?: boolean;
+      fallback?: ExportedRemoteFile;
+    },
+  ): Promise<ExportedRemoteFile> => {
+    const concreteMime = inferAudioMimeType(mimeType, relPath);
+    const openStream = deps.openLocalAudioStream
+      ?? ((streamOptions: LocalMediaPlaybackStreamOptions) =>
+        import("@/device-link/localMediaStream").then((m) => m.openLocalMediaPlaybackStream(streamOptions)));
+    let playback: NativeMediaStream | null;
+    try {
+      playback = await openStream({
+        uri,
+        mimeType: concreteMime,
+        size,
+        signal: options.signal,
+        protectLocalFile: options.protectLocalFile,
+      });
+    } catch (error) {
+      if (options.isPeerMedia) releasePeerMedia(uri);
+      if (options.fallback && !options.signal?.aborted && !deps.isCancelled?.()) return options.fallback;
+      throw error;
+    }
+    if (!playback) {
+      if (options.isPeerMedia) releasePeerMedia(uri);
+      if (options.fallback) return options.fallback;
+      throw new Error("LOCAL_AUDIO_STREAM_UNAVAILABLE");
+    }
+    if (options.signal?.aborted || deps.isCancelled?.()) {
+      void playback.close();
+      throw new Error(i18n.t("files.export.leftPage"));
+    }
+    return wrapExportPlaybackStream(playback, concreteMime, playback.size);
+  };
   let forceSkipCache = deps.skipCache === true;
   if (deps.stream === true && forceSkipCache) {
     clearCachedExportUrl(scope, workdir, relPath, mtimeMs, compat);
@@ -85,6 +159,11 @@ export async function exportRemoteFile(
           throw new Error(i18n.t("files.export.leftPage"));
         }
         const localReceipt = isLocalAgentNetMediaReceipt(signed);
+        if (localReceipt && signed.getUrl.startsWith("file://") && isAudioStreamPreview(cachedUpload.mimeType)) {
+          return await openLocalAudio(signed.getUrl, cachedUpload.mimeType, cachedUpload.size, {
+            protectLocalFile: signed.protectLocalFile,
+          });
+        }
         if (!localReceipt) {
           storeCachedExportUrl(
             scope,
@@ -164,28 +243,18 @@ export async function exportRemoteFile(
         void playback.close();
         throw new Error(i18n.t("files.export.leftPage"));
       }
-      let consumers = 0;
-      return {
-        url: playback.url,
-        mimeType: result.mimeType,
-        size: result.size,
-        isAvailable: () => playback.isOpen(),
-        protectLocalFile: () => {
-          const releaseIdleProtection = playback.retain?.();
-          consumers += 1;
-          let released = false;
-          return () => {
-            if (released) return;
-            released = true;
-            releaseIdleProtection?.();
-            if (--consumers === 0) void playback.close();
-          };
-        },
-      };
+      return wrapExportPlaybackStream(playback, result.mimeType, result.size);
     }
     if (abort.signal.aborted) throw new Error(i18n.t("files.export.leftPage"));
     const local = peerMediaUri(result);
     if (local) {
+      if (local.startsWith("file://") && isAudioStreamPreview(result.mimeType)) {
+        return await openLocalAudio(local, result.mimeType, result.size, {
+          signal: abort.signal,
+          protectLocalFile: () => protectPeerMedia(local, true),
+          isPeerMedia: true,
+        });
+      }
       return {
         url: local,
         mimeType: result.mimeType,
@@ -227,6 +296,24 @@ export async function exportRemoteFile(
       if (deps.stream === true) {
         clearCachedExportUpload(scope, workdir, relPath, mtimeMs, compat);
       }
+      if (downloadedUri.startsWith("file://") && isAudioStreamPreview(result.mimeType)) {
+        const httpsFallback = signed.getUrl.startsWith("http")
+          ? {
+              url: signed.getUrl,
+              mimeType: result.mimeType,
+              size: result.size,
+              expiresAt: signed.expiresAt,
+            }
+          : undefined;
+        const exported = await openLocalAudio(downloadedUri, result.mimeType, result.size, {
+          signal: abort.signal,
+          protectLocalFile: () => protectPeerMedia(downloadedUri, true),
+          isPeerMedia: true,
+          fallback: httpsFallback,
+        });
+        if (exported !== httpsFallback) deps.deleteOssObject?.(result.ossKey);
+        return exported;
+      }
       deps.deleteOssObject?.(result.ossKey);
       return {
         url: downloadedUri,
@@ -243,6 +330,12 @@ export async function exportRemoteFile(
     if (abort.signal.aborted) {
       if (localReceipt) signed.protectLocalFile?.()?.();
       throw new Error(i18n.t("files.export.leftPage"));
+    }
+    if (localReceipt && signed.getUrl.startsWith("file://") && isAudioStreamPreview(result.mimeType)) {
+      return await openLocalAudio(signed.getUrl, result.mimeType, result.size, {
+        signal: abort.signal,
+        protectLocalFile: signed.protectLocalFile,
+      });
     }
     if (deps.stream === true && !localReceipt) {
       storeCachedExportUrl(

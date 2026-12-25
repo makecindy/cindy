@@ -16,6 +16,7 @@ import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
 import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
 import { readStructuredUsageResetAt } from '../../goal-host/usageLimit.js';
+import { parseGeminiInputRateLimit } from '@cindy/maker-shared/error-redaction';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
@@ -130,6 +131,9 @@ const compiledQuotaRestore = transpileModule(`${source.slice(quotaStart, quotaEn
 export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinator, options: {
   readAll: () => SavedUsageLimitWait[];
   validate: () => Promise<boolean>;
+  isEligible?: (sessionId: string, options?: { accountSwitch?: boolean }) => Promise<boolean>;
+  restore?: (sessionId: string, token: number, resumeAt: number, attempts: number, groupQuota: boolean,
+    minuteLimit: boolean, accountSwitch: boolean) => boolean;
 }) {
   const bindings = {
     agentInputCoordinatorHolder: coordinator,
@@ -139,9 +143,10 @@ export function createSavedQuotaRestoreHarness(coordinator: AgentInputCoordinato
     usageLimitRecoveryStore: { readAll: options.readAll, take: async () => true },
     activeOwnerScopeKey: () => 'owner',
     isSavedUsageLimitWaitValid: options.validate,
-    isUsageLimitAutoResumeEligible: async () => true,
+    isUsageLimitAutoResumeEligible: options.isEligible ?? (async () => true),
     forgetSavedUsageLimitWait: () => {},
-    usageLimitAutoResume: { restore: () => true },
+    parseGeminiInputRateLimit,
+    usageLimitAutoResume: { restore: options.restore ?? (() => true) },
   };
   return new Function(...Object.keys(bindings), compiledQuotaRestore)(...Object.values(bindings)) as
     (sid: string) => Promise<void>;
