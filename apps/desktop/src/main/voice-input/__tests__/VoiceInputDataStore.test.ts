@@ -10,9 +10,11 @@ const mocks = vi.hoisted(() => {
     isDestroyed: vi.fn(() => false),
     webContents: { send: vi.fn() },
   };
+  const logWarn = vi.fn();
   return {
     dataDir: '',
     window,
+    logWarn,
     onHandlers, invokeHandlers, generation: 0,
     appGetPath: vi.fn(() => mocks.dataDir),
   };
@@ -32,7 +34,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({ warn: vi.fn(), info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
+  createLogger: () => ({ warn: mocks.logWarn, info: vi.fn(), debug: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -49,6 +51,8 @@ import {
   voiceInputDataStore,
   VoiceInputDataStore,
 } from '../VoiceInputDataStore.js';
+import { voiceDictionarySyncStore } from '../VoiceDictionarySyncStore.js';
+import { addManualEntry, createEmptySyncState, createHlcClock } from '@cindy/voice-input-core';
 import { companionVoicePreference, updateCompanionVoicePreference, updateSentencePlaybackPreference } from '../../voice-conversation/preferences.js';
 import { createVoiceInputHistoryEntry, getDefaultVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import type { WebContents } from 'electron';
@@ -62,6 +66,15 @@ describe('VoiceInputDataStore persistence', () => {
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-input-data-store-'));
     mocks.dataDir = dataDir;
     mocks.window.webContents.send.mockClear();
+    mocks.logWarn.mockClear();
+    const syncInternal = voiceDictionarySyncStore as unknown as {
+      data: unknown;
+      dataOwnerId: unknown;
+      pendingRecovery: unknown;
+    };
+    syncInternal.data = null;
+    syncInternal.dataOwnerId = null;
+    syncInternal.pendingRecovery = null;
   });
 
   afterEach(() => {
@@ -449,5 +462,409 @@ describe('VoiceInputDataStore persistence', () => {
       if (prevWayland === undefined) delete process.env.WAYLAND_DISPLAY;
       else process.env.WAYLAND_DISPLAY = prevWayland;
     }
+  });
+
+  describe('读取失败与 JSON 损坏保护', () => {
+    function failDataRead(target: string, code: string, message: string, active: () => boolean) {
+      const orig = fs.readFileSync.bind(fs);
+      return vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+        if (active() && p === target) {
+          throw Object.assign(new Error(message), { code });
+        }
+        return orig(p, opts as never);
+      }) as typeof fs.readFileSync);
+    }
+
+    it('暂时读不出时使用保守内存设置、拒绝覆盖且不创建损坏备份，恢复后广播一次并正常保存', () => {
+      const seed = new VoiceInputDataStore();
+      seed.updateSettings({ language: 'ja', shortcut: null });
+      const oldId = seed.recordHistory('previous dictation sentence');
+      expect(oldId).toEqual(expect.any(String));
+
+      const dataFile = path.join(dataDir, 'voice-input-data.v1.json');
+      const beforeBytes = fs.readFileSync(dataFile);
+      mocks.window.webContents.send.mockClear();
+
+      const reopened = new VoiceInputDataStore();
+      const shortcutListener = vi.fn();
+      const settingsListener = vi.fn();
+      const observedShortcut = vi.fn();
+      const dictionaryListener = vi.fn();
+      reopened.subscribeShortcut(shortcutListener);
+      reopened.onSettingsUpdated(settingsListener);
+      const offDictionary = onVoiceInputDictionaryChanged(dictionaryListener);
+      let failing = true;
+      const spy = failDataRead(dataFile, 'EMFILE', 'EMFILE: too many open files', () => failing);
+      const offShortcut = reopened.observeShortcut(observedShortcut);
+      expect(observedShortcut).toHaveBeenLastCalledWith(expect.objectContaining({ code: expect.any(String) }));
+      expect(reopened.isDataAvailable()).toBe(false);
+
+      const fallbackSettings = reopened.getSettings();
+      expect(fallbackSettings.refinementEnabled).toBe(false);
+      expect(fallbackSettings.autoDictionaryEnabled).toBe(false);
+      expect(fallbackSettings.dictionarySyncEnabled).toBe(false);
+      expect(fallbackSettings.offlineAsrEnabled).toBe(true);
+      expect(fallbackSettings.offlineAsrAlwaysLocal).toBe(true);
+      expect(reopened.getHistory()).toEqual([]);
+      expect(reopened.getHistoryForRefinement()).toEqual([]);
+      expect(() => reopened.recordHistory('during outage')).toThrow(/EMFILE/);
+      expect(() => reopened.updateSettings({ language: 'en' })).toThrow(/EMFILE/);
+      expect(() => reopened.deleteHistoryEntry(oldId!)).toThrow(/EMFILE/);
+      expect(() => reopened.migrateLegacyRendererStorage({ settingsRaw: '{"language":"en"}' })).toThrow(/EMFILE/);
+      expect(mocks.window.webContents.send).not.toHaveBeenCalled();
+      expect(shortcutListener).not.toHaveBeenCalled();
+      expect(settingsListener).not.toHaveBeenCalled();
+      expect(fs.readdirSync(dataDir).filter((name) => name.includes('.corrupt-'))).toEqual([]);
+      spy.mockRestore();
+
+      expect(fs.readFileSync(dataFile).equals(beforeBytes)).toBe(true);
+
+      failing = false;
+      const recovered = reopened.getSnapshot();
+      expect(recovered.settings.language).toBe('ja');
+      expect(recovered.settings.shortcut).toBeNull();
+      expect(recovered.history.map((entry) => entry.text)).toEqual(['previous dictation sentence']);
+      expect(reopened.isDataAvailable()).toBe(true);
+      expect(observedShortcut).toHaveBeenLastCalledWith(null);
+      expect(dictionaryListener.mock.calls).toEqual([[{ immediate: true }]]);
+      offShortcut();
+      offDictionary();
+      expect(mocks.window.webContents.send).toHaveBeenCalledTimes(1);
+      expect(mocks.window.webContents.send).toHaveBeenCalledWith(
+        'voice-input:data-changed',
+        expect.objectContaining({
+          settings: expect.objectContaining({ language: 'ja', shortcut: null }),
+        }),
+      );
+      expect(shortcutListener).toHaveBeenCalledTimes(1);
+      expect(settingsListener).not.toHaveBeenCalled();
+
+      reopened.getSnapshot();
+      reopened.getSettings();
+      reopened.getHistory();
+      expect(mocks.window.webContents.send).toHaveBeenCalledTimes(1);
+      expect(shortcutListener).toHaveBeenCalledTimes(1);
+      expect(settingsListener).not.toHaveBeenCalled();
+
+      const newId = reopened.recordHistory('after recovery sentence');
+      expect(newId).toEqual(expect.any(String));
+      reopened.updateSettings({ refinementEnabled: false });
+
+      const after = new VoiceInputDataStore();
+      expect(after.getSettings().language).toBe('ja');
+      expect(after.getSettings().shortcut).toBeNull();
+      expect(after.getSettings().refinementEnabled).toBe(false);
+      expect(after.getHistory().map((entry) => entry.text)).toEqual([
+        'after recovery sentence',
+        'previous dictation sentence',
+      ]);
+    });
+
+    it('暂时读不出时词典增删与远端合并均先拒写，词典同步文件一字节不变', () => {
+      const seed = new VoiceInputDataStore();
+      const seededSettings = seed.addManualDictionaryEntry('SeedTerm');
+      const seedEntryId = seededSettings.dictionaryEntries[0]?.id;
+      expect(seedEntryId).toEqual(expect.any(String));
+
+      const dataFile = path.join(dataDir, 'voice-input-data.v1.json');
+      const syncFile = path.join(dataDir, 'voice-dictionary-sync.v1.json');
+      expect(fs.existsSync(syncFile)).toBe(true);
+      const beforeDataBytes = fs.readFileSync(dataFile);
+      const beforeSyncBytes = fs.readFileSync(syncFile);
+
+      const remoteMutation = addManualEntry(
+        createEmptySyncState(),
+        createHlcClock('remote-peer', Date.now() + 10_000),
+        { text: 'RemotePeerTerm', nowMs: Date.now() + 10_000 },
+      );
+
+      const reopened = new VoiceInputDataStore();
+      let failing = true;
+      const spy = failDataRead(dataFile, 'EACCES', 'EACCES: permission denied', () => failing);
+
+      expect(() => reopened.addManualDictionaryEntry('BlockedLocalTerm')).toThrow(/EACCES/);
+      expect(() => reopened.deleteDictionaryEntries([seedEntryId!])).toThrow(/EACCES/);
+      expect(() => reopened.mergeRemoteDictionaryState(remoteMutation.state)).toThrow(/EACCES/);
+      spy.mockRestore();
+
+      expect(fs.readFileSync(syncFile).equals(beforeSyncBytes)).toBe(true);
+      expect(fs.readFileSync(dataFile).equals(beforeDataBytes)).toBe(true);
+
+      failing = false;
+      expect(reopened.mergeRemoteDictionaryState(remoteMutation.state)).toBe(true);
+      expect(reopened.getSettings().dictionaryEntries.map((entry) => entry.text)).toEqual(
+        expect.arrayContaining(['SeedTerm', 'RemotePeerTerm']),
+      );
+    });
+
+    it('词典写入先标记物化再落盘，且首次补存同步标记失败时保留已读状态与 dictionarySyncInitialized=true', () => {
+      const dataFile = path.join(dataDir, 'voice-input-data.v1.json');
+      fs.writeFileSync(
+        dataFile,
+        JSON.stringify({
+          version: 1,
+          settings: { language: 'ja', shortcut: null },
+          history: [{ id: 'h-1', text: 'kept entry', createdAt: 100 }],
+        }),
+        'utf-8',
+      );
+
+      const origRename = fs.renameSync.bind(fs);
+      const renameFailSpy = vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+        if (to === dataFile) {
+          throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        }
+        return origRename(from, to);
+      }) as typeof fs.renameSync);
+
+      const store = new VoiceInputDataStore();
+      expect(store.getSettings().language).toBe('ja');
+      expect(store.getHistory().map((entry) => entry.text)).toEqual(['kept entry']);
+      expect(
+        (store as unknown as { state: { dictionarySyncInitialized?: boolean } | null }).state
+          ?.dictionarySyncInitialized,
+      ).toBe(true);
+      renameFailSpy.mockRestore();
+
+      const order: string[] = [];
+      const origMark = voiceDictionarySyncStore.markMaterialized.bind(voiceDictionarySyncStore);
+      const markSpy = vi.spyOn(voiceDictionarySyncStore, 'markMaterialized').mockImplementation((materialized) => {
+        order.push('markMaterialized');
+        return origMark(materialized);
+      });
+      const renameOrderSpy = vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+        if (to === dataFile) order.push('saveDataFile');
+        return origRename(from, to);
+      }) as typeof fs.renameSync);
+
+      store.addManualDictionaryEntry('OrderCheckTerm');
+      markSpy.mockRestore();
+      renameOrderSpy.mockRestore();
+      expect(order.indexOf('markMaterialized')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('saveDataFile')).toBeGreaterThan(order.indexOf('markMaterialized'));
+    });
+
+    it.each([
+      ['语法损坏的 JSON', '{"a":SECRET}'],
+      ['非对象根 JSON', '[]'],
+    ])('%s 读取给保守值且日志不带正文并去重；写入前先复制备份再原子替换，备份失败则拒写', (_label, brokenContent) => {
+      const dataFile = path.join(dataDir, 'voice-input-data.v1.json');
+      fs.writeFileSync(dataFile, brokenContent, 'utf-8');
+      const beforeBytes = fs.readFileSync(dataFile);
+      mocks.window.webContents.send.mockClear();
+      mocks.logWarn.mockClear();
+
+      const store = new VoiceInputDataStore();
+      const fallback = store.getSettings();
+      expect(fallback.refinementEnabled).toBe(false);
+      expect(fallback.autoDictionaryEnabled).toBe(false);
+      expect(fallback.dictionarySyncEnabled).toBe(false);
+      expect(fallback.offlineAsrEnabled).toBe(true);
+      expect(fallback.offlineAsrAlwaysLocal).toBe(true);
+      expect(store.getHistory()).toEqual([]);
+      expect(store.getHistoryForRefinement()).toEqual([]);
+      expect(mocks.window.webContents.send).not.toHaveBeenCalled();
+      expect(mocks.logWarn).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('SECRET');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('Unexpected token');
+      expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('SyntaxError');
+      expect(fs.readFileSync(dataFile).equals(beforeBytes)).toBe(true);
+
+      const origRename = fs.renameSync.bind(fs);
+      const blockBackupSpy = vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+        if (String(to).includes('.corrupt-')) {
+          throw Object.assign(new Error('EACCES: cannot create corrupt backup'), { code: 'EACCES' });
+        }
+        return origRename(from, to);
+      }) as typeof fs.renameSync);
+
+      expect(() => store.updateSettings({ language: 'ja' })).toThrow(/EACCES/);
+      blockBackupSpy.mockRestore();
+      expect(fs.readFileSync(dataFile).equals(beforeBytes)).toBe(true);
+      expect(fs.readdirSync(dataDir).filter((name) => name.includes('.corrupt-'))).toEqual([]);
+      expect(mocks.window.webContents.send).not.toHaveBeenCalled();
+
+      const updated = store.updateSettings({ language: 'ja' });
+      expect(updated.language).toBe('ja');
+      expect(updated.refinementEnabled).toBe(false);
+      expect(updated.autoDictionaryEnabled).toBe(false);
+      expect(updated.dictionarySyncEnabled).toBe(false);
+      expect(updated.offlineAsrEnabled).toBe(true);
+      expect(updated.offlineAsrAlwaysLocal).toBe(true);
+
+      const backups = fs.readdirSync(dataDir).filter((name) => /^voice-input-data\.v1\.json\.corrupt-\d+$/.test(name));
+      expect(backups).toHaveLength(1);
+      expect(fs.readFileSync(path.join(dataDir, backups[0]!)).equals(beforeBytes)).toBe(true);
+
+      const reopened = new VoiceInputDataStore();
+      const persisted = reopened.getSettings();
+      expect(persisted.language).toBe('ja');
+      expect(persisted.refinementEnabled).toBe(false);
+      expect(persisted.autoDictionaryEnabled).toBe(false);
+      expect(persisted.dictionarySyncEnabled).toBe(false);
+      expect(persisted.offlineAsrEnabled).toBe(true);
+      expect(persisted.offlineAsrAlwaysLocal).toBe(true);
+    });
+
+    it('损坏重建写主文件失败时原损坏文件不变、继续返回保守值且不广播，重试不重复备份并可成功（含仅 .bak）', () => {
+      const dataFile = path.join(dataDir, 'voice-input-data.v1.json');
+      const brokenPrimary = '{"a":CORRUPT_PRIMARY}';
+      fs.writeFileSync(dataFile, brokenPrimary, 'utf-8');
+      const beforePrimaryBytes = fs.readFileSync(dataFile);
+      mocks.window.webContents.send.mockClear();
+
+      const origRename = fs.renameSync.bind(fs);
+      let failPrimarySave = true;
+      const saveFailSpy = vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+        if (failPrimarySave && to === dataFile) {
+          throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+        }
+        return origRename(from, to);
+      }) as typeof fs.renameSync);
+
+      const store = new VoiceInputDataStore();
+      expect(() => store.updateSettings({ language: 'ja' })).toThrow(/ENOSPC/);
+      expect(fs.readFileSync(dataFile).equals(beforePrimaryBytes)).toBe(true);
+      expect(mocks.window.webContents.send).not.toHaveBeenCalled();
+
+      const afterFailSettings = store.getSettings();
+      expect(afterFailSettings.refinementEnabled).toBe(false);
+      expect(afterFailSettings.autoDictionaryEnabled).toBe(false);
+      expect(afterFailSettings.dictionarySyncEnabled).toBe(false);
+      expect(afterFailSettings.offlineAsrEnabled).toBe(true);
+      expect(afterFailSettings.offlineAsrAlwaysLocal).toBe(true);
+      expect(mocks.window.webContents.send).not.toHaveBeenCalled();
+
+      failPrimarySave = false;
+      const retried = store.updateSettings({ language: 'ja' });
+      saveFailSpy.mockRestore();
+      expect(retried.language).toBe('ja');
+      expect(retried.refinementEnabled).toBe(false);
+      expect(retried.offlineAsrAlwaysLocal).toBe(true);
+
+      const backups = fs.readdirSync(dataDir).filter((name) => /^voice-input-data\.v1\.json\.corrupt-\d+/.test(name));
+      expect(backups).toHaveLength(1);
+      expect(fs.readFileSync(path.join(dataDir, backups[0]!)).equals(beforePrimaryBytes)).toBe(true);
+
+      const bakOnlyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'voice-input-bak-only-'));
+      try {
+        mocks.dataDir = bakOnlyDir;
+        const bakPrimary = path.join(bakOnlyDir, 'voice-input-data.v1.json');
+        const bakFile = `${bakPrimary}.bak`;
+        const brokenBak = '{"a":CORRUPT_BAK}';
+        fs.writeFileSync(bakFile, brokenBak, 'utf-8');
+        const beforeBakBytes = fs.readFileSync(bakFile);
+        mocks.window.webContents.send.mockClear();
+
+        let failBakSave = true;
+        const bakSaveFailSpy = vi.spyOn(fs, 'renameSync').mockImplementation(((from: fs.PathLike, to: fs.PathLike) => {
+          if (failBakSave && to === bakPrimary) {
+            throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+          }
+          return origRename(from, to);
+        }) as typeof fs.renameSync);
+
+        const bakStore = new VoiceInputDataStore();
+        expect(() => bakStore.updateSettings({ language: 'en' })).toThrow(/ENOSPC/);
+        expect(fs.existsSync(bakPrimary)).toBe(false);
+        expect(fs.readFileSync(bakFile).equals(beforeBakBytes)).toBe(true);
+        expect(bakStore.getSettings().refinementEnabled).toBe(false);
+        expect(mocks.window.webContents.send).not.toHaveBeenCalled();
+
+        failBakSave = false;
+        const rebuiltBak = bakStore.updateSettings({ language: 'en' });
+        bakSaveFailSpy.mockRestore();
+        expect(rebuiltBak.language).toBe('en');
+        expect(rebuiltBak.refinementEnabled).toBe(false);
+        expect(fs.existsSync(bakPrimary)).toBe(true);
+        expect(fs.existsSync(bakFile)).toBe(false);
+        const bakBackups = fs.readdirSync(bakOnlyDir).filter((name) => /^voice-input-data\.v1\.json\.corrupt-\d+/.test(name));
+        expect(bakBackups).toHaveLength(1);
+        expect(fs.readFileSync(path.join(bakOnlyDir, bakBackups[0]!)).equals(beforeBakBytes)).toBe(true);
+      } finally {
+        mocks.dataDir = dataDir;
+        fs.rmSync(bakOnlyDir, { recursive: true, force: true });
+      }
+    });
+
+    it('同一种读失败只记第一次日志，恢复后再出错会重新记录', () => {
+      const seed = new VoiceInputDataStore();
+      seed.updateSettings({ language: 'ja' });
+      const dataFile = path.join(dataDir, 'voice-input-data.v1.json');
+
+      const store = new VoiceInputDataStore();
+      let failing = true;
+      const spy = failDataRead(dataFile, 'EMFILE', 'EMFILE: too many open files', () => failing);
+      mocks.logWarn.mockClear();
+
+      store.getSettings();
+      store.getHistory();
+      store.getSnapshot();
+      expect(mocks.logWarn).toHaveBeenCalledTimes(1);
+
+      failing = false;
+      expect(store.getSettings().language).toBe('ja');
+
+      (store as unknown as { state: unknown }).state = null;
+      failing = true;
+      store.getSettings();
+      store.getHistory();
+      expect(mocks.logWarn).toHaveBeenCalledTimes(2);
+      spy.mockRestore();
+    });
+
+    it('通过真实 IPC 入口遇读错时返回可解码错误且不覆盖原文件，恢复后正常落盘', () => {
+      registerVoiceInputDataStoreIpc(isOverlaySender);
+      const internal = voiceInputDataStore as unknown as { state: unknown };
+      internal.state = null;
+
+      voiceInputDataStore.updateSettings({ language: 'ja', shortcut: null });
+      voiceInputDataStore.recordHistory('existing ipc history');
+      const dataFile = path.join(dataDir, 'voice-input-data.v1.json');
+      const beforeBytes = fs.readFileSync(dataFile);
+      mocks.window.webContents.send.mockClear();
+
+      internal.state = null;
+      let failing = true;
+      const spy = failDataRead(dataFile, 'EACCES', 'EACCES: permission denied', () => failing);
+
+      const syncRecordEvent: { returnValue?: unknown } = {};
+      mocks.onHandlers.get('voice-input:history:record')?.(syncRecordEvent, 'new while unreadable');
+      expect(syncRecordEvent.returnValue).toEqual({
+        ok: false,
+        code: 'INTERNAL',
+        message: expect.stringContaining('EACCES'),
+      });
+
+      const refinementEvent: { returnValue?: unknown } = {};
+      mocks.onHandlers.get('voice-input:history:get-for-refinement')?.(refinementEvent);
+      expect(refinementEvent.returnValue).toEqual([]);
+
+      const overlay = { sender: mocks.window.webContents, trusted: true };
+      expect(() =>
+        mocks.invokeHandlers.get('voice-input:history:record-async')?.(overlay, 'overlay while unreadable'),
+      ).toThrow(/INTERNAL/);
+
+      expect(() =>
+        mocks.invokeHandlers.get('voice-input:settings:update')?.({}, { language: 'en' }),
+      ).toThrow(/INTERNAL/);
+
+      expect(mocks.window.webContents.send).not.toHaveBeenCalled();
+      spy.mockRestore();
+      expect(fs.readFileSync(dataFile).equals(beforeBytes)).toBe(true);
+
+      failing = false;
+      const recoveredEvent: { returnValue?: unknown } = {};
+      mocks.onHandlers.get('voice-input:history:record')?.(recoveredEvent, 'recorded after recovery');
+      expect(recoveredEvent.returnValue).toEqual(expect.any(String));
+
+      const after = new VoiceInputDataStore();
+      expect(after.getSettings().language).toBe('ja');
+      expect(after.getSettings().shortcut).toBeNull();
+      expect(after.getHistory().map((entry) => entry.text)).toEqual([
+        'recorded after recovery',
+        'existing ipc history',
+      ]);
+    });
   });
 });

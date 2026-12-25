@@ -130,6 +130,7 @@ export function readDictionaryProjectionForMobile(): {
   }>;
   stateVector?: Record<string, string>;
 } {
+  if (!voiceInputDataStore.isDataAvailable()) throw new Error('voice input data is unavailable');
   const vector = buildStateVersionVector(voiceDictionarySyncStore.getState());
   const stateVector = Object.keys(vector).length > 0 ? vector : undefined;
   if (!isSyncEnabled()) {
@@ -252,6 +253,7 @@ export function mutateMobileDictionary(raw: unknown): MobileVoiceDictionaryMutat
 }
 
 function buildMobileSnapshot(): MobileVoiceDictionarySnapshotResult | null {
+  if (!voiceInputDataStore.isDataAvailable()) return null;
   const payload = buildMobileDictionarySnapshot();
   const bytes = Buffer.byteLength(JSON.stringify(payload), 'utf8');
   if (bytes <= MAX_STATE_FRAME_BYTES) return payload;
