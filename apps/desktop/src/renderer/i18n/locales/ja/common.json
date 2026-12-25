@@ -21951,6 +21951,7 @@
         "openInFinder": "Finder で開く",
         "openInExplorer": "エクスプローラーで開く",
         "openInFileManager": "ファイルマネージャーで開く",
+        "showHiddenProject": "このプロジェクトをサイドバーに再表示しますか？",
         "newInDirectory": "このディレクトリで新規タスク",
         "copyDeepLink": "プロジェクトリンクをコピー",
         "search": "タスクを検索"

@@ -22066,6 +22066,7 @@
         "openInFinder": "Open in Finder",
         "openInExplorer": "Open in File Explorer",
         "openInFileManager": "Open in file manager",
+        "showHiddenProject": "Show this project in the sidebar again?",
         "newInDirectory": "New session in this directory",
         "copyDeepLink": "Copy Project Link",
         "search": "Search sessions"

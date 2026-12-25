@@ -21951,6 +21951,7 @@
         "openInFinder": "Finder에서 열기",
         "openInExplorer": "파일 탐색기에서 열기",
         "openInFileManager": "파일 관리자에서 열기",
+        "showHiddenProject": "이 프로젝트를 사이드바에 다시 표시할까요?",
         "newInDirectory": "이 디렉터리에서 새 작업",
         "copyDeepLink": "프로젝트 링크 복사",
         "search": "작업 검색"
