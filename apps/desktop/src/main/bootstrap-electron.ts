@@ -7323,7 +7323,7 @@ const registerIpcHandlers = () => {
         setWindowDesktopBlur(senderWindow, payload.desktopBlur ?? null);
       }
     }
-    if (process.platform === 'win32') {
+    if (process.platform === 'win32' || process.platform === 'darwin') {
       writeWindowThemeSnapshot(
         payload.mode,
         payload.isDark,
