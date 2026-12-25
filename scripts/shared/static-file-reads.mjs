@@ -1,0 +1,439 @@
+import path from "node:path";
+
+const READ_CALLS = new Set(
+	["readFile", "readdir", "opendir", "copyFile", "cp", "glob"]
+		.flatMap((name) => [name, `${name}Sync`])
+		.concat("createReadStream", "openSync"),
+);
+const DIRECTORY_CALLS = /^(?:readdir|opendir|cp|glob)(?:Sync)?$/;
+const PATH_CHECK_CALLS = /^(?:exists|l?stat|access)(?:Sync)?$|^createRequire$/;
+const JOIN_CALLS = new Set(["join", "resolve"]);
+const SAME_PATH_CALLS = new Set([
+	"fileURLToPath",
+	"pathToFileURL",
+	"normalize",
+	"realpath",
+	"realpathSync",
+	"toString",
+	"String",
+]);
+const ITERATION_CALLS = new Set(["map", "flatMap", "forEach"]);
+const OUTSIDE_CALLS = new Set(["tmpdir", "homedir", "mkdtemp", "mkdtempSync"]);
+const ANCHOR_RE = /\b__(?:dirname|filename)\b|\bimport\.meta\b|\bprocess\.cwd\b/;
+const READ_RE = new RegExp(`\\b(?:${[...READ_CALLS].join("|")})\\b`);
+const REPO_LITERAL_RE = /['"`](?:\.\/)?(?:src|apps)\//;
+const MAX_VALUES = 200;
+
+const UNKNOWN = { kind: "unknown" };
+const OUTSIDE = { kind: "outside" };
+const IMPORTED = { kind: "imported" };
+
+export function mayReadRepoFiles(source) {
+	return READ_RE.test(source) || ANCHOR_RE.test(source) || REPO_LITERAL_RE.test(source);
+}
+
+function resolveFrom(base, segment) {
+	const joined = path.posix.isAbsolute(segment)
+		? "../"
+		: path.posix.normalize(path.posix.join(base, segment)).replace(/\/$/, "");
+	if (joined.startsWith("..")) return OUTSIDE;
+	return {
+		kind: "path",
+		value: joined === "." ? "" : joined,
+		directory: /(?:^|\/)\.{0,2}$/.test(segment),
+	};
+}
+
+function appendSegment(left, right) {
+	if (left.kind === "outside" || right.kind === "outside") return OUTSIDE;
+	if (left.kind === "dynamic") return left;
+	if (right.kind === "path" || right.kind === "dynamic") return right;
+	if (left.kind === "path") {
+		if (right.kind === "text") return resolveFrom(left.value, right.value);
+		const base = right.kind === "prefix" ? resolveFrom(left.value, right.value) : left;
+		return base.kind === "path" ? { kind: "dynamic", base: base.value } : base;
+	}
+	if (left.kind === "text") {
+		if (right.kind === "text" || right.kind === "prefix") {
+			return { kind: right.kind, value: path.posix.join(left.value, right.value) };
+		}
+		return { kind: "prefix", value: `${left.value}/` };
+	}
+	return left;
+}
+
+function concatenate(left, right) {
+	if (left.kind === "outside" || right.kind === "outside") return OUTSIDE;
+	if (left.kind === "text" && left.value === "") return right;
+	if (left.kind === "path") {
+		if (right.kind === "text") return resolveFrom("", left.value + right.value);
+		return { kind: "dynamic", base: left.value };
+	}
+	if (left.kind === "text") {
+		if (right.kind === "text") return { kind: "text", value: left.value + right.value };
+		return { kind: "prefix", value: left.value.slice(0, left.value.lastIndexOf("/") + 1) };
+	}
+	return left;
+}
+
+function unique(values) {
+	return [...new Map(values.map((value) => [JSON.stringify(value), value])).values()];
+}
+
+function combine(lists, merge) {
+	let values = lists[0] ?? [UNKNOWN];
+	for (const list of lists.slice(1)) {
+		values = unique(values.flatMap((left) => list.map((right) => merge(left, right))));
+		if (values.length > MAX_VALUES) return [UNKNOWN];
+	}
+	return values;
+}
+
+export function analyzeStaticFileReads({ ts, file, source, cwd }) {
+	const scriptKind = /x$/.test(file)
+		? ts.ScriptKind.TSX
+		: /\.[cm]?js$/.test(file)
+			? ts.ScriptKind.JS
+			: ts.ScriptKind.TS;
+	const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind);
+	const scopes = new Map();
+	const declaredNames = new Set();
+	const assignments = new Map();
+	const references = new Map();
+	const nodes = [];
+
+	const collect = (node) => {
+		nodes.push(node);
+		ts.forEachChild(node, collect);
+	};
+	collect(sourceFile);
+
+	const push = (map, key, value) => {
+		if (!map.has(key)) map.set(key, []);
+		map.get(key).push(value);
+	};
+	const isFunction = (node) => ts.isFunctionLike(node) && Boolean(node.body);
+	const isBlockScope = (node) =>
+		ts.isBlock(node) || ts.isCaseBlock(node) || ts.isIterationStatement(node, false) || ts.isCatchClause(node);
+	const isScope = (node) => ts.isSourceFile(node) || isFunction(node) || isBlockScope(node);
+	const scopeOf = (node, functionOnly = false) => {
+		let current = node;
+		while (current && !(functionOnly ? ts.isSourceFile(current) || isFunction(current) : isScope(current))) {
+			current = current.parent;
+		}
+		return current;
+	};
+	const declare = (scope, name, declaration) => {
+		if (!ts.isIdentifier(name)) {
+			for (const element of name.elements) {
+				if (ts.isBindingElement(element)) declare(scope, element.name, element);
+			}
+			return;
+		}
+		declaredNames.add(name.text);
+		if (!scopes.has(scope)) scopes.set(scope, new Map());
+		scopes.get(scope).set(name.text, declaration);
+	};
+	const lookup = (identifier) => {
+		if (!declaredNames.has(identifier.text)) return null;
+		for (let scope = scopeOf(identifier); scope; scope = scopeOf(scope.parent)) {
+			const declaration = scopes.get(scope)?.get(identifier.text);
+			if (declaration) return declaration;
+		}
+		return null;
+	};
+	const unwrap = (node) => {
+		let current = node;
+		while (
+			ts.isParenthesizedExpression(current) ||
+			ts.isAsExpression(current) ||
+			ts.isNonNullExpression(current) ||
+			ts.isSatisfiesExpression(current) ||
+			ts.isAwaitExpression(current)
+		) {
+			current = current.expression;
+		}
+		return current;
+	};
+
+	for (const node of nodes) {
+		if (ts.isVariableDeclaration(node)) {
+			const blockScoped = (node.parent.flags & ts.NodeFlags.BlockScoped) !== 0;
+			declare(scopeOf(node, !blockScoped), node.name, node);
+		} else if (ts.isParameter(node) && isFunction(node.parent)) {
+			declare(node.parent, node.name, node);
+		} else if (ts.isFunctionDeclaration(node) && node.name) {
+			declare(scopeOf(node.parent), node.name, node);
+		} else if ((ts.isImportClause(node) && node.name) || ts.isNamespaceImport(node) || ts.isImportSpecifier(node)) {
+			declare(sourceFile, node.name, node);
+		}
+	}
+	for (const node of nodes) {
+		if (ts.isIdentifier(node) && !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)) {
+			const declaration = lookup(node);
+			if (declaration && declaration.name !== node) push(references, declaration, node);
+		}
+		if (
+			ts.isBinaryExpression(node) &&
+			node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+			ts.isIdentifier(node.left)
+		) {
+			push(assignments, lookup(node.left), node.right);
+		}
+	}
+
+	const calleeName = (callee, depth = 0) => {
+		const node = unwrap(callee);
+		if (ts.isPropertyAccessExpression(node)) return node.name.text;
+		if (!ts.isIdentifier(node) || depth > 5) return null;
+		const declaration = lookup(node);
+		if (!declaration) return node.text;
+		if (ts.isImportSpecifier(declaration) || ts.isBindingElement(declaration)) {
+			return (declaration.propertyName ?? declaration.name).text ?? null;
+		}
+		return ts.isVariableDeclaration(declaration) && declaration.initializer
+			? calleeName(declaration.initializer, depth + 1)
+			: null;
+	};
+	const functionOf = (callee) => {
+		const node = unwrap(callee);
+		const declaration = ts.isIdentifier(node) ? lookup(node) : null;
+		if (!declaration) return null;
+		if (ts.isFunctionDeclaration(declaration)) return declaration;
+		const initializer =
+			ts.isVariableDeclaration(declaration) && declaration.initializer ? unwrap(declaration.initializer) : null;
+		return initializer && isFunction(initializer) ? initializer : null;
+	};
+	const returnsOf = (fn) => {
+		if (!ts.isBlock(fn.body)) return [fn.body];
+		const result = [];
+		const visit = (node) => {
+			if (ts.isFunctionLike(node)) return;
+			if (ts.isReturnStatement(node) && node.expression) result.push(node.expression);
+			ts.forEachChild(node, visit);
+		};
+		ts.forEachChild(fn.body, visit);
+		return result;
+	};
+	const isRelativeImport = (declaration) => {
+		let current = declaration;
+		while (!ts.isImportDeclaration(current)) current = current.parent;
+		return /^(?:\.|@\/)/.test(current.moduleSpecifier.text);
+	};
+
+	const active = new Set();
+	const evaluate = (input) => {
+		const node = unwrap(input);
+		if (active.has(node)) return [UNKNOWN];
+		active.add(node);
+		try {
+			return unique(evaluateNode(node));
+		} finally {
+			active.delete(node);
+		}
+	};
+	const evaluateElements = (list) => {
+		const node = unwrap(list);
+		const declaration = ts.isIdentifier(node) ? lookup(node) : null;
+		const array =
+			declaration && ts.isVariableDeclaration(declaration) && declaration.initializer
+				? unwrap(declaration.initializer)
+				: node;
+		if (!ts.isArrayLiteralExpression(array) || assignments.has(declaration)) return [UNKNOWN];
+		return array.elements.flatMap((element) => (ts.isSpreadElement(element) ? [UNKNOWN] : evaluate(element)));
+	};
+	const evaluateParameter = (parameter) => {
+		const fn = parameter.parent;
+		const iteration = ts.isCallExpression(fn.parent) ? unwrap(fn.parent.expression) : null;
+		if (
+			iteration &&
+			ts.isPropertyAccessExpression(iteration) &&
+			ITERATION_CALLS.has(iteration.name.text) &&
+			fn.parent.arguments[0] === fn &&
+			fn.parameters[0] === parameter
+		) {
+			return evaluateElements(iteration.expression);
+		}
+		const holder = ts.isFunctionDeclaration(fn) ? fn : fn.parent;
+		const named = ts.isFunctionDeclaration(holder) || (ts.isVariableDeclaration(holder) && ts.isIdentifier(holder.name));
+		const statement = ts.isVariableDeclaration(holder) ? holder.parent.parent : holder;
+		const exported = statement.modifiers?.some((item) => item.kind === ts.SyntaxKind.ExportKeyword);
+		if (!named || exported || parameter.dotDotDotToken) return [UNKNOWN];
+		const index = fn.parameters.indexOf(parameter);
+		return [
+			...(parameter.initializer ? evaluate(parameter.initializer) : []),
+			...(references.get(holder) ?? []).flatMap((reference) => {
+				const call = reference.parent;
+				if (!ts.isCallExpression(call) || call.expression !== reference) return [UNKNOWN];
+				if (call.arguments.slice(0, index + 1).some((argument) => ts.isSpreadElement(argument))) return [UNKNOWN];
+				return call.arguments[index] ? evaluate(call.arguments[index]) : [];
+			}),
+		];
+	};
+	const evaluateIdentifier = (node) => {
+		const declaration = lookup(node);
+		if (!declaration) {
+			if (node.text === "__dirname") return [resolveFrom(path.posix.dirname(file), ".")];
+			return [node.text === "__filename" ? resolveFrom("", file) : UNKNOWN];
+		}
+		if (ts.isImportClause(declaration) || ts.isImportSpecifier(declaration) || ts.isNamespaceImport(declaration)) {
+			return [isRelativeImport(declaration) ? IMPORTED : UNKNOWN];
+		}
+		const written = (assignments.get(declaration) ?? []).flatMap(evaluate);
+		if (ts.isParameter(declaration)) return [...evaluateParameter(declaration), ...written];
+		if (ts.isVariableDeclaration(declaration) && ts.isForOfStatement(declaration.parent.parent)) {
+			return ts.isIdentifier(declaration.name) ? evaluateElements(declaration.parent.parent.expression) : [UNKNOWN];
+		}
+		if (!ts.isVariableDeclaration(declaration) || !declaration.initializer) {
+			return written.length > 0 && ts.isVariableDeclaration(declaration) ? written : [UNKNOWN];
+		}
+		const initial = evaluate(declaration.initializer);
+		return [...(written.length > 0 ? initial.filter((value) => value.value !== "") : initial), ...written];
+	};
+	const joinArguments = (args) =>
+		combine(
+			args.map((argument) => (ts.isSpreadElement(argument) ? [UNKNOWN] : evaluate(argument))),
+			appendSegment,
+		);
+	const dirnameOf = (value) => (value.kind === "path" ? resolveFrom(path.posix.dirname(value.value), ".") : value);
+	const evaluateNode = (node) => {
+		if (ts.isIdentifier(node)) return evaluateIdentifier(node);
+		if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+			return [{ kind: "text", value: node.text }];
+		}
+		if (ts.isTemplateExpression(node)) {
+			const parts = [[{ kind: "text", value: node.head.text }]];
+			for (const span of node.templateSpans) {
+				parts.push(evaluate(span.expression), [{ kind: "text", value: span.literal.text }]);
+			}
+			return combine(parts, concatenate);
+		}
+		if (ts.isConditionalExpression(node)) return [...evaluate(node.whenTrue), ...evaluate(node.whenFalse)];
+		if (ts.isBinaryExpression(node)) {
+			const operator = node.operatorToken.kind;
+			if (operator === ts.SyntaxKind.PlusToken) {
+				return combine([evaluate(node.left), evaluate(node.right)], concatenate);
+			}
+			if (operator === ts.SyntaxKind.BarBarToken || operator === ts.SyntaxKind.QuestionQuestionToken) {
+				return [...evaluate(node.left), ...evaluate(node.right)];
+			}
+		}
+		if (ts.isPropertyAccessExpression(node)) {
+			if (ts.isMetaProperty(node.expression)) {
+				if (node.name.text === "dirname") return [resolveFrom(path.posix.dirname(file), ".")];
+				if (node.name.text === "url" || node.name.text === "filename") return [resolveFrom("", file)];
+			}
+			return node.name.text === "href" || node.name.text === "pathname" ? evaluate(node.expression) : [UNKNOWN];
+		}
+		if (ts.isNewExpression(node) && calleeName(node.expression) === "URL" && node.arguments?.length === 2) {
+			const bases = evaluate(node.arguments[1]).map((base) => (base.directory ? base : dirnameOf(base)));
+			return combine([bases, evaluate(node.arguments[0])], appendSegment);
+		}
+		if (ts.isCallExpression(node)) {
+			const fn = functionOf(node.expression);
+			if (fn) return returnsOf(fn).flatMap(evaluate);
+			const name = calleeName(node.expression);
+			if (name === "cwd") return [resolveFrom(cwd, ".")];
+			if (OUTSIDE_CALLS.has(name)) return [OUTSIDE];
+			if (JOIN_CALLS.has(name)) return joinArguments(node.arguments);
+			if (name === "dirname" && node.arguments[0]) return evaluate(node.arguments[0]).map(dirnameOf);
+			if (SAME_PATH_CALLS.has(name)) {
+				if (node.arguments[0]) return evaluate(node.arguments[0]);
+				if (ts.isPropertyAccessExpression(node.expression)) return evaluate(node.expression.expression);
+			}
+		}
+		return [UNKNOWN];
+	};
+
+	const isAnchor = (node) =>
+		(ts.isIdentifier(node) && /^__(?:dirname|filename)$/.test(node.text) && !lookup(node)) ||
+		(ts.isPropertyAccessExpression(node) &&
+			ts.isMetaProperty(node.expression) &&
+			/^(?:url|dirname|filename)$/.test(node.name.text)) ||
+		(ts.isCallExpression(node) && calleeName(node.expression) === "cwd");
+	const buildsPath = (node) => {
+		if (ts.isNewExpression(node)) return calleeName(node.expression) === "URL";
+		const name = ts.isCallExpression(node) ? calleeName(node.expression) : null;
+		return JOIN_CALLS.has(name) || SAME_PATH_CALLS.has(name) || /^(?:dirname|basename|relative)$/.test(name);
+	};
+	const staysPath = (node, parent) =>
+		unwrap(parent) !== parent ||
+		ts.isTemplateSpan(parent) ||
+		ts.isTemplateExpression(parent) ||
+		(ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.PlusToken) ||
+		(ts.isPropertyAccessExpression(parent) && /^(?:href|pathname)$/.test(parent.name.text)) ||
+		(parent.expression !== node && buildsPath(parent));
+	const escapes = new Set();
+	const followed = new Set();
+	const follow = (start) => {
+		if (followed.has(start)) return;
+		followed.add(start);
+		let node = start;
+		while (staysPath(node, node.parent)) node = node.parent;
+		const parent = node.parent;
+		if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+			for (const reference of references.get(parent) ?? []) follow(reference);
+			return;
+		}
+		if (ts.isCallExpression(parent) && parent.expression !== node) {
+			const name = calleeName(parent.expression);
+			if (READ_CALLS.has(name) || PATH_CHECK_CALLS.test(name)) return;
+			const parameter = functionOf(parent.expression)?.parameters[parent.arguments.indexOf(node)];
+			if (parameter && ts.isIdentifier(parameter.name)) {
+				for (const reference of references.get(parameter) ?? []) follow(reference);
+				return;
+			}
+		}
+		escapes.add(node);
+	};
+
+	const files = new Set();
+	const listedDirectories = new Set();
+	const dynamicDirectories = new Set();
+	let importedPath = false;
+	let unknownRead = false;
+	for (const node of nodes) {
+		if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && node.text.includes("/")) {
+			for (const base of ["", cwd]) {
+				const value = resolveFrom(base, node.text);
+				if (value.kind === "path") files.add(value.value);
+			}
+		}
+		if (isAnchor(node)) follow(node);
+		if (buildsPath(node)) {
+			for (const value of evaluate(node)) {
+				if (value.kind === "path") files.add(value.value);
+				if (value.kind === "dynamic") dynamicDirectories.add(value.base);
+			}
+		}
+		const name = ts.isCallExpression(node) ? calleeName(node.expression) : null;
+		if (!READ_CALLS.has(name) || node.arguments.length === 0) continue;
+		for (const raw of joinArguments([node.arguments[0]])) {
+			if (raw.kind === "text" && raw.value === "") continue;
+			const value = raw.kind === "text" || raw.kind === "prefix" ? resolveFrom(cwd, raw.value) : raw;
+			if (value.kind === "dynamic") dynamicDirectories.add(value.base);
+			if (value.kind === "path") {
+				files.add(value.value);
+				if (raw.kind === "prefix") dynamicDirectories.add(value.value);
+				else if (DIRECTORY_CALLS.test(name)) listedDirectories.add(value.value);
+			}
+			if (value.kind === "imported") importedPath = true;
+			if (value.kind === "unknown") unknownRead = true;
+		}
+	}
+	if (unknownRead) {
+		for (const value of [...escapes].flatMap(evaluate)) {
+			if (value.kind === "path") {
+				if (/\.[cm]?[jt]sx?$/.test(value.value)) dynamicDirectories.add(path.posix.dirname(value.value));
+				else listedDirectories.add(value.value);
+			}
+			if (value.kind === "dynamic") dynamicDirectories.add(value.base);
+		}
+	}
+	return {
+		files: [...files],
+		listedDirectories: [...listedDirectories],
+		dynamicDirectories: [...dynamicDirectories],
+		importedPath,
+	};
+}

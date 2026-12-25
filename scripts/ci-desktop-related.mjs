@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assignByDuration, medianWeight } from "./shared/duration-shards.mjs";
+import { analyzeStaticFileReads, mayReadRepoFiles } from "./shared/static-file-reads.mjs";
 import manifest from "./test-workspaces.config.mjs";
 import {
 	buildPnpmArgs,
@@ -53,6 +55,11 @@ const CODE_EXTENSIONS = [
 ];
 const SCOPED_SOURCE_EXT_RE = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const VITEST_REGEX_SPECIAL_RE = /[\[\]()+$^*?{}]/;
+const TEST_SUPPORT_RE =
+	/\.test\.(?:tsx?|mjs)$|\/__tests__\/|^apps\/desktop\/src\/test\/|^apps\/desktop\/scripts\//;
+const DYNAMIC_READ_SCOPE_RE = /^(?:|apps|apps\/desktop|apps\/desktop\/(?:src|scripts)(?:\/.*)?)$/;
+const LOCALES_DIR_RE = /^apps\/desktop\/src\/renderer\/i18n\/locales(?:\/|$)/;
+const requireDesktop = createRequire(new URL("../apps/desktop/package.json", import.meta.url));
 const INDEX_CANDIDATES = CODE_EXTENSIONS.map((ext) => `/index${ext}`);
 
 const UNSAFE_SCOPED_DESKTOP_PREFIXES = [
@@ -217,10 +224,29 @@ export function resolveDesktopSpecifier(importerRel, specifier, knownFiles) {
 	return null;
 }
 
-export function buildDesktopReverseImportGraph({
+function collectScopedSourceDirectories(files) {
+	const directories = new Set();
+	for (const file of files) {
+		if (!isSafeDesktopScopedSourceFile(file)) continue;
+		let directory = file;
+		while (directory) {
+			directory = directory.includes("/") ? directory.slice(0, directory.lastIndexOf("/")) : "";
+			if (directories.has(directory)) break;
+			directories.add(directory);
+		}
+	}
+	return directories;
+}
+
+export function buildDesktopReverseImportGraph(options) {
+	return buildDesktopDependencyGraph({ ...options, includeTextReads: false }).reverseGraph;
+}
+
+export function buildDesktopDependencyGraph({
 	root = ROOT,
 	files,
 	readFile = (absPath) => fs.readFileSync(absPath, "utf8"),
+	includeTextReads = true,
 }) {
 	const normalizedFiles = files.map(normalizeRelPath);
 	const knownFiles = new Set(normalizedFiles);
@@ -233,12 +259,16 @@ export function buildDesktopReverseImportGraph({
 
 	/** @type {Map<string, Set<string>>} */
 	const reverseGraph = new Map();
-	const addEdge = (target, importer) => {
+	/** @type {Map<string, Set<string>>} */
+	const textReaders = new Map();
+	const unresolvedReaders = new Set();
+	const scopedSourceDirectories = collectScopedSourceDirectories(normalizedFiles);
+	const addEdge = (target, importer, graph = reverseGraph) => {
 		if (!target || target === importer) return;
-		let set = reverseGraph.get(target);
+		let set = graph.get(target);
 		if (!set) {
 			set = new Set();
-			reverseGraph.set(target, set);
+			graph.set(target, set);
 		}
 		set.add(importer);
 	};
@@ -267,8 +297,27 @@ export function buildDesktopReverseImportGraph({
 				if (re.test(candidate)) addEdge(candidate, importer);
 			}
 		}
+		if (!includeTextReads || !TEST_SUPPORT_RE.test(importer) || !mayReadRepoFiles(source)) continue;
+		const reads = analyzeStaticFileReads({
+			ts: requireDesktop("typescript"),
+			file: importer,
+			source,
+			cwd: DESKTOP_CWD,
+		});
+		for (const file of reads.files) {
+			if (knownFiles.has(file)) addEdge(file, importer, textReaders);
+		}
+		if (
+			reads.importedPath ||
+			reads.listedDirectories.some((directory) => scopedSourceDirectories.has(directory)) ||
+			reads.dynamicDirectories.some(
+				(directory) => DYNAMIC_READ_SCOPE_RE.test(directory) && !LOCALES_DIR_RE.test(directory),
+			)
+		) {
+			unresolvedReaders.add(importer);
+		}
 	}
-	return reverseGraph;
+	return { reverseGraph, textReaders, unresolvedReaders };
 }
 
 function collectReverseClosure(seedFiles, reverseGraph) {
@@ -395,7 +444,7 @@ export function planScopedDesktopUnitFiles({
 		hasNonTestSource = true;
 	}
 
-	const reverseGraph = buildDesktopReverseImportGraph({
+	const { reverseGraph, textReaders, unresolvedReaders } = buildDesktopDependencyGraph({
 		root,
 		files: desktopFiles,
 		readFile,
@@ -415,6 +464,16 @@ export function planScopedDesktopUnitFiles({
 	for (const node of closure) {
 		if (unitTestSet.has(node)) impacted.add(node);
 	}
+	for (const reader of new Set(normalizedChanged.flatMap((file) => [...(textReaders.get(file) ?? [])]))) {
+		const readerTests = [...collectReverseClosure([reader], reverseGraph)].filter((file) => unitTestSet.has(file));
+		if (readerTests.length === 0 && reader.startsWith("apps/desktop/src/test/")) {
+			return {
+				mode: "full",
+				reason: `shared test harness reads a changed file: ${reader}`,
+			};
+		}
+		for (const file of readerTests) impacted.add(file);
+	}
 
 	if (hasNonTestSource) {
 		const sourceReadTests =
@@ -428,6 +487,9 @@ export function planScopedDesktopUnitFiles({
 			};
 		}
 		for (const file of sourceReadTests) impacted.add(file);
+		for (const file of collectReverseClosure(unresolvedReaders, reverseGraph)) {
+			if (unitTestSet.has(file)) impacted.add(file);
+		}
 	}
 
 	const selectedFiles = [...impacted].sort();

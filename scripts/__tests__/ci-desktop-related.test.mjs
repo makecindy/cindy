@@ -321,3 +321,102 @@ test("buildDesktopReverseImportGraph maps @cindy/ext-apps alias cleanly", () => 
 		["apps/desktop/src/main/mcp-apps/__tests__/hook.test.ts"],
 	);
 });
+
+function planVirtualChange(files, changedFiles) {
+	const repo = createVirtualRepo(files);
+	return planScopedDesktopUnitFiles({
+		root: "/virtual",
+		changedFiles,
+		desktopWorkspace: SYNTHETIC_DESKTOP_WORKSPACE,
+		allFiles: repo.allFiles,
+		readFile: repo.readFile,
+		shardCount: 2,
+		timings: new Map(),
+		baselineSourceReadTests: [],
+	});
+}
+
+test("planScopedDesktopUnitFiles selects tests that read the changed source as text", () => {
+	const tests = "apps/desktop/src/renderer/__tests__";
+	const target = "apps/desktop/src/renderer/components/Stream.tsx";
+	const files = {
+		[target]: "import { leaf } from '../lib/leaf'; export const Stream = () => leaf;",
+		"apps/desktop/src/renderer/lib/leaf.ts": "export const leaf = 1;",
+		"apps/desktop/src/renderer/components/Other.tsx": "export const Other = 1;",
+		[`${tests}/dirname.test.ts`]:
+			"const source = ts.createSourceFile('Stream.tsx', readFileSync(resolve(__dirname, '../components/Stream.tsx'), 'utf8')); new Function(source.text)();",
+		[`${tests}/segments.test.ts`]:
+			"readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'components', 'Stream.tsx'), 'utf8');",
+		[`${tests}/cwd.test.ts`]: "await fs.readFile('src/renderer/components/Stream.tsx', 'utf8');",
+		[`${tests}/rootConstant.test.ts`]:
+			"const ROOT = resolve(import.meta.dirname, '..'); const file = `${ROOT}/components/Stream.tsx`; readFileSync(file, 'utf8');",
+		[`${tests}/wrapper.test.ts`]:
+			"const read = (relative: string) => readFileSync(resolve(__dirname, relative), 'utf8'); read('../components/Stream.tsx');",
+		[`${tests}/iteration.test.ts`]:
+			"for (const name of ['Other', 'Stream']) readFileSync(resolve(__dirname, `../components/${name}.tsx`), 'utf8');",
+		[`${tests}/loadStream.ts`]:
+			"export const stream = readFileSync(new URL('../components/' + 'Stream.tsx', import.meta.url), 'utf8');",
+		[`${tests}/helper.test.ts`]: "import { stream } from './loadStream'; expect(stream).toBeTruthy();",
+		[`${tests}/other.test.ts`]: "readFileSync(resolve(__dirname, '../components/Other.tsx'), 'utf8');",
+	};
+
+	const plan = planVirtualChange(files, [target]);
+	assert.equal(plan.mode, "scoped");
+	assert.deepEqual(
+		plan.selectedFiles,
+		["cwd", "dirname", "helper", "iteration", "rootConstant", "segments", "wrapper"].map(
+			(name) => `${tests}/${name}.test.ts`,
+		),
+	);
+
+	const downstream = planVirtualChange(files, ["apps/desktop/src/renderer/lib/leaf.ts"]);
+	assert.equal(downstream.mode, "scoped");
+	assert.deepEqual(downstream.selectedFiles, []);
+});
+
+test("planScopedDesktopUnitFiles always selects source readers whose path cannot be resolved", () => {
+	const tests = "apps/desktop/src/renderer/__tests__";
+	const files = {
+		"apps/desktop/src/renderer/lib/leaf.ts": "export const leaf = 1;",
+		"apps/desktop/src/renderer/i18n/locales/en/common.json": "{}",
+		[`${tests}/roots.ts`]: "export const RENDERER = resolve(__dirname, '..');",
+		[`${tests}/readAny.ts`]:
+			"export function readAny(relative: string) { return readFileSync(resolve(__dirname, relative), 'utf8'); }",
+		[`${tests}/dynamic.test.ts`]: "readFileSync(resolve(__dirname, '..', pickFile()), 'utf8');",
+		[`${tests}/walk.test.ts`]:
+			"function walk(dir) { return readdirSync(dir).flatMap(name => name.endsWith('.ts') ? [join(dir, name)] : walk(join(dir, name))); } walk(resolve(__dirname, '..'));",
+		[`${tests}/unknownFlow.test.ts`]:
+			"for (const file of listSources({ cwd: resolve(__dirname, '..') })) readFileSync(file, 'utf8');",
+		[`${tests}/importGraph.test.ts`]:
+			"const visit = file => { for (const next of importsOf(readFileSync(file, 'utf8'))) visit(next); }; [resolve(__dirname, '../../preload/preload.ts')].forEach(visit);",
+		[`${tests}/importedRoot.test.ts`]:
+			"import { RENDERER } from './roots'; readFileSync(join(RENDERER, 'lib', name), 'utf8');",
+		[`${tests}/helperDynamic.test.ts`]: "import { readAny } from './readAny'; readAny(target);",
+		[`${tests}/temporary.test.ts`]:
+			"const dir = mkdtempSync(join(tmpdir(), 'x-')); writeOutput(dir); readFileSync(join(dir, name), 'utf8');",
+		[`${tests}/locales.test.ts`]:
+			"for (const locale of readdirSync(resolve(__dirname, '../i18n/locales'))) readFileSync(resolve(__dirname, '../i18n/locales', locale, 'common.json'), 'utf8');",
+	};
+
+	const plan = planVirtualChange(files, ["apps/desktop/src/renderer/lib/leaf.ts"]);
+	assert.equal(plan.mode, "scoped");
+	assert.deepEqual(
+		plan.selectedFiles,
+		["dynamic", "helperDynamic", "importGraph", "importedRoot", "unknownFlow", "walk"].map((name) => `${tests}/${name}.test.ts`),
+	);
+
+	const testOnly = planVirtualChange(files, [`${tests}/temporary.test.ts`]);
+	assert.deepEqual(testOnly.selectedFiles, [`${tests}/temporary.test.ts`]);
+});
+
+test("planScopedDesktopUnitFiles falls back to full when unimported test harness code reads the changed source", () => {
+	const plan = planVirtualChange(
+		{
+			"apps/desktop/src/renderer/lib/leaf.ts": "export const leaf = 1;",
+			"apps/desktop/src/test/vitest/setup.ts": "readFileSync(resolve(__dirname, '../../renderer/lib/leaf.ts'), 'utf8');",
+		},
+		["apps/desktop/src/renderer/lib/leaf.ts"],
+	);
+	assert.equal(plan.mode, "full");
+	assert.match(plan.reason, /shared test harness reads a changed file/);
+});
