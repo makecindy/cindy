@@ -3212,6 +3212,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       files: string[];
       truncated: boolean;
       elapsedMs: number;
+      skippedPaths?: boolean;
       error?: string;
     }> => ipcRenderer.invoke('maker:file-browser:list-all', params),
     readFile: (params: {
@@ -3447,6 +3448,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
                 truncated: boolean;
                 totalMatches: number;
                 totalFiles: number;
+                skippedPaths?: boolean;
               }
             | { type: 'error'; searchId: string; message: string }
           >;
@@ -3472,6 +3474,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
               truncated: boolean;
               totalMatches: number;
               totalFiles: number;
+              skippedPaths?: boolean;
             }
           | { type: 'error'; searchId: string; message: string },
       ) => void,

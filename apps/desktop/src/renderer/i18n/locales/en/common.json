@@ -13508,6 +13508,7 @@
       "noWorkdir": "This session has no local working directory; file browser unavailable",
       "filterPlaceholder": "Filter files…",
       "filterIndexing": "Indexing project files…",
+      "skippedPaths": "Some folders could not be read. Search results may be incomplete.",
       "filterNoMatch": "No matching files",
       "filterRgUnavailable": "ripgrep is not installed on the remote machine; file name filtering is unavailable",
       "filterIndexFailed": "File indexing failed",

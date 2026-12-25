@@ -30,6 +30,7 @@
     "contentSummary": "{{matches}} kecocokan · {{files}} berkas",
     "contentSummaryTruncated": " · Dipotong karena mencapai batas",
     "indexing": "Membangun indeks berkas…",
+    "skippedPaths": "Beberapa folder tidak dapat dibaca. Hasil pencarian mungkin tidak lengkap.",
     "partialNameSearch": "Pencarian hanya mencakup {{n}} berkas pertama.",
     "noPartialNameMatch": "Tidak ada nama berkas yang cocok di antara {{n}} berkas pertama yang diperiksa.",
     "noNameMatch": "Tidak ada nama berkas yang cocok.",

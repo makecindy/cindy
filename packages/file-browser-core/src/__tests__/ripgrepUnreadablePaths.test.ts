@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { listAllFiles } from '../listAllFiles.js';
+import { listAllFiles, listAllFilesWalk } from '../listAllFiles.js';
 import { RipgrepSearcher } from '../search/RipgrepSearcher.js';
 import type { SearchEvent } from '../search/types.js';
 
@@ -49,6 +49,8 @@ describe.skipIf(!canRun)('ripgrep with an unreadable folder', () => {
     const listed = await listAllFiles({ rgPath: 'rg', workdir });
     expect(listed.files.sort()).toEqual(['src/.ignore', 'src/a.txt']);
     expect(listed.truncated).toBe(false);
+    expect(listed.skippedPaths).toBe(true);
+    expect((await listAllFilesWalk({ workdir })).skippedPaths).toBe(true);
 
     await fs.chmod(workdir, 0o311);
     await expect(listAllFiles({ rgPath: 'rg', workdir })).rejects.toThrow(/ripgrep exited with code 2/);
@@ -58,10 +60,15 @@ describe.skipIf(!canRun)('ripgrep with an unreadable folder', () => {
     const found = await search('needle');
     expect(found).toMatchObject([
       { type: 'match', relPath: 'src/a.txt' },
-      { type: 'end', truncated: false, totalMatches: 1 },
+      { type: 'end', truncated: false, totalMatches: 1, skippedPaths: true },
     ]);
 
+    expect(await search('absent')).toMatchObject([{ type: 'end', truncated: false, totalMatches: 0, skippedPaths: true }]);
+    await fs.chmod(path.join(workdir, 'locked'), 0o755);
+    expect((await listAllFiles({ rgPath: 'rg', workdir })).skippedPaths).toBeUndefined();
+    expect((await listAllFilesWalk({ workdir })).skippedPaths).toBeUndefined();
     expect(await search('absent')).toMatchObject([{ type: 'end', truncated: false, totalMatches: 0 }]);
+    expect((await search('absent')).at(-1)).not.toHaveProperty('skippedPaths');
     await fs.chmod(workdir, 0o311);
     expect(await search('needle')).toMatchObject([{ type: 'error' }]);
   });

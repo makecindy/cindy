@@ -591,6 +591,7 @@ export function WorkdirBrowseSidebar({
           {filterQuery ? (
             <FilterResultList
               files={filteredFiles}
+              skippedPaths={projectFiles.skippedPaths}
               truncated={
                 projectFiles.truncated || filteredFiles.length >= FILTER_RESULT_LIMIT
               }
@@ -630,6 +631,7 @@ export function WorkdirBrowseSidebar({
             caseSensitive={searchCaseSensitive}
             onCaseSensitiveChange={setSearchCaseSensitive}
             results={search.results}
+            skippedPaths={search.skippedPaths}
             totalMatches={search.totalMatches}
             totalFiles={search.totalFiles}
             status={search.status}

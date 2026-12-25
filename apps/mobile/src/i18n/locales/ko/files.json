@@ -30,6 +30,7 @@
     "contentSummary": "{{matches}}개 일치 · {{files}}개 파일",
     "contentSummaryTruncated": " · 상한에 도달하여 잘림",
     "indexing": "파일 색인을 만드는 중…",
+    "skippedPaths": "일부 폴더를 읽을 수 없어 검색 결과가 불완전할 수 있습니다.",
     "partialNameSearch": "처음 {{n}}개 파일만 검색했습니다.",
     "noPartialNameMatch": "검색한 처음 {{n}}개 파일 중 일치하는 파일 이름이 없습니다.",
     "noNameMatch": "일치하는 파일 이름이 없습니다.",

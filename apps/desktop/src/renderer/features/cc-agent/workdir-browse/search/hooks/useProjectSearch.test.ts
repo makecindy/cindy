@@ -91,3 +91,23 @@ it('an error terminal ends the search and preserves the reason after a late star
   act(() => deliver({ type: 'end', searchId: id, totalMatches: 0, totalFiles: 0, truncated: false }));
   expect(view.result.current.status).toBe('error');
 });
+
+
+it('preserves skipped paths from an end event and clears them for a new query', async () => {
+  vi.useFakeTimers();
+  type Listener = Parameters<typeof window.electronAPI.search.onEvent>[0];
+  let deliver!: Listener;
+  vi.stubGlobal('electronAPI', { hostClientMode: true, search: {
+    start: async (args: { clientSearchId: string }) => {
+      deliver({ type: 'end', searchId: args.clientSearchId, totalFiles: 0, totalMatches: 0, truncated: false, skippedPaths: true });
+      return { ok: true, searchId: args.clientSearchId };
+    },
+    cancel: vi.fn(),
+    onEvent: (fn: Listener) => { deliver = fn; return () => {}; },
+  } });
+  const view = renderHook(({ query }) => useProjectSearch({ sessionId: 'session', workdir: '/project', query, caseSensitive: false, maxMatches: 10 }), { initialProps: { query: 'x' } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  expect(view.result.current.skippedPaths).toBe(true);
+  view.rerender({ query: '' });
+  expect(view.result.current.skippedPaths).toBe(false);
+});

@@ -234,6 +234,7 @@ async function sshSearchCollect(
       truncated: boolean;
       totalMatches: number;
       totalFiles: number;
+      skippedPaths?: boolean;
     }): void => {
       if (settled) return;
       settled = true;
@@ -250,6 +251,7 @@ async function sshSearchCollect(
           truncated: data.truncated,
           totalMatches: data.totalMatches,
           totalFiles: data.totalFiles,
+          ...(data.skippedPaths ? { skippedPaths: true } : {}),
         });
       } else {
         settled = true;
@@ -320,6 +322,7 @@ function localSearchCollect(q: {
           truncated: evt.truncated,
           totalMatches: evt.totalMatches,
           totalFiles: evt.totalFiles,
+          ...(evt.skippedPaths ? { skippedPaths: true } : {}),
         });
       } else {
         reject(new Error(evt.message));

@@ -13618,6 +13618,7 @@
       "noWorkdir": "Cette tâche n'a pas de répertoire de travail local ; l'explorateur de fichiers est indisponible",
       "filterPlaceholder": "Filtrer les fichiers…",
       "filterIndexing": "Indexation des fichiers du projet…",
+      "skippedPaths": "Certains dossiers sont illisibles. Les résultats peuvent être incomplets.",
       "filterNoMatch": "Aucun fichier correspondant",
       "filterRgUnavailable": "ripgrep n'est pas installé sur la machine distante ; le filtrage par nom de fichier est indisponible",
       "filterIndexFailed": "Échec de l'indexation des fichiers",

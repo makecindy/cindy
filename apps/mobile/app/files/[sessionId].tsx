@@ -942,11 +942,10 @@ function RemoteFileBrowserContent() {
                 : t('files.browser.searchingContent')}
             </Text>
           ) : undefined}
-          ListFooterComponent={
-            (contentMatches.length > 0 && contentSummary ? (
-              <Text style={styles.footerText}>{contentSummary}</Text>
-            ) : null) ?? undefined
-          }
+          ListFooterComponent={contentResult?.skippedPaths || (contentMatches.length > 0 && contentSummary) ? (
+            <>{contentMatches.length > 0 && contentSummary ? <Text style={styles.footerText}>{contentSummary}</Text> : null}
+              {contentResult?.skippedPaths && <Text style={styles.searchHint}>{t('files.browser.skippedPaths')}</Text>}</>
+          ) : undefined}
           renderItem={({ item }) => (
             <ContentMatchRow
               match={item}
@@ -973,11 +972,10 @@ function RemoteFileBrowserContent() {
                 : t('files.browser.indexing')}
             </Text>
           ) : undefined}
-          ListFooterComponent={
-            (searchMatches.length > 0 ? (
-              <Text style={styles.footerText}>{t('files.browser.nameResultSummary', { n: searchMatches.length })}</Text>
-            ) : null) ?? undefined
-          }
+          ListFooterComponent={(fileIndex?.skippedPaths && searchQuery) || searchMatches.length > 0 ? (
+            <>{fileIndex?.skippedPaths && searchQuery ? <Text style={styles.searchHint}>{t('files.browser.skippedPaths')}</Text> : null}
+              {searchMatches.length > 0 ? <Text style={styles.footerText}>{t('files.browser.nameResultSummary', { n: searchMatches.length })}</Text> : null}</>
+          ) : undefined}
           renderItem={({ item }) => (
             <SearchResultRow match={item} onPress={() => openSearchResult(item)} />
           )}

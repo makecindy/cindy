@@ -13445,6 +13445,7 @@
       "noWorkdir": "현재 작업에 로컬 작업 디렉터리가 연결되지 않아 파일 브라우저를 사용할 수 없습니다",
       "filterPlaceholder": "파일 필터…",
       "filterIndexing": "프로젝트 파일 인덱싱 중…",
+      "skippedPaths": "일부 폴더를 읽을 수 없어 검색 결과가 불완전할 수 있습니다.",
       "filterNoMatch": "일치하는 파일이 없습니다",
       "filterRgUnavailable": "원격 머신에 ripgrep이 설치되어 있지 않아 파일명 필터를 사용할 수 없습니다",
       "filterIndexFailed": "파일 인덱싱에 실패했습니다",

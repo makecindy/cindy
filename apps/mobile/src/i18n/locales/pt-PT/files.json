@@ -30,6 +30,7 @@
     "contentSummary": "{{matches}} correspondências · {{files}} ficheiros",
     "contentSummaryTruncated": " · Truncado no limite",
     "indexing": "A criar índice de ficheiros…",
+    "skippedPaths": "Não foi possível ler algumas pastas. Os resultados podem estar incompletos.",
     "partialNameSearch": "A pesquisa abrange apenas os primeiros {{n}} ficheiros.",
     "noPartialNameMatch": "Nenhum nome correspondente entre os primeiros {{n}} ficheiros pesquisados.",
     "noNameMatch": "Nenhum nome de ficheiro correspondente.",

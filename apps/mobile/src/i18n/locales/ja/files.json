@@ -30,6 +30,7 @@
     "contentSummary": "{{matches}} 件一致 · {{files}} 個のファイル",
     "contentSummaryTruncated": " · 上限に達したため省略",
     "indexing": "ファイルのインデックスを作成中…",
+    "skippedPaths": "読み取れないフォルダーがあります。検索結果が不完全な場合があります。",
     "partialNameSearch": "先頭の {{n}} 件のファイルのみを検索しました。",
     "noPartialNameMatch": "検索した先頭 {{n}} 件には、一致するファイル名がありません。",
     "noNameMatch": "一致するファイル名がありません。",

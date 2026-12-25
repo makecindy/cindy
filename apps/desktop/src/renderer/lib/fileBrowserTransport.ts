@@ -102,6 +102,7 @@ export interface SearchCollectResult {
   truncated: boolean;
   totalMatches: number;
   totalFiles: number;
+  skippedPaths?: boolean;
 }
 
 function invokeOp<T>(deviceId: string, op: string, params: Record<string, unknown>): Promise<T> {

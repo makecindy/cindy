@@ -41,6 +41,13 @@ describe('SearchPanel content search box', () => {
     expect(screen.getByText(`4 files, ${count}+`)).toBeTruthy();
   });
 
+  it.each([0, 1])('shows an incomplete warning with %i matches', (count) => {
+    render(<SearchPanel query="needle" onQueryChange={() => {}} caseSensitive={false}
+      onCaseSensitiveChange={() => {}} results={[]} totalMatches={count} totalFiles={count}
+      skippedPaths status="done" errorMessage={null} onOpenMatch={() => {}} />);
+    expect(screen.getByText('rightSidebar.fileBrowser.skippedPaths')).toBeTruthy();
+  });
+
   it('lets the input clear before exiting search and leaves composition to the input method', () => {
     render(<Harness />);
     const box = screen.getByRole('textbox') as HTMLInputElement;

@@ -13,6 +13,7 @@ const TRUNCATED_CACHE_TTL_MS = 5 * 60_000;
 export interface ProjectFileListState {
   files: readonly string[];
   truncated: boolean;
+  skippedPaths?: boolean;
   isLoading: boolean;
   error: string | null;
 }
@@ -20,6 +21,7 @@ export interface ProjectFileListState {
 interface Snapshot {
   files: readonly string[];
   truncated: boolean;
+  skippedPaths?: boolean;
   fetchedAt: number;
   error: string | null;
 }
@@ -65,6 +67,7 @@ async function fetchOnce(
     const snap: Snapshot = {
       files: res.files,
       truncated: res.truncated,
+      skippedPaths: res.skippedPaths,
       fetchedAt: Date.now(),
       error: res.error ?? null,
     };
@@ -84,6 +87,7 @@ async function fetchOnce(
     const snap: Snapshot = {
       files: cached?.files ?? [],
       truncated: cached?.truncated ?? false,
+      skippedPaths: cached?.skippedPaths,
       fetchedAt: Date.now(),
       error: String(err),
     };
@@ -113,6 +117,7 @@ export function useProjectFileList(
   const [state, setState] = useState<ProjectFileListState>(() => ({
     files: initial?.files ?? [],
     truncated: initial?.truncated ?? false,
+    skippedPaths: initial?.skippedPaths,
     isLoading: enabled && !initial,
     error: initial?.error ?? null,
   }));
@@ -151,6 +156,7 @@ export function useProjectFileList(
       setState({
         files: snap.files,
         truncated: snap.truncated,
+        skippedPaths: snap.skippedPaths,
         isLoading: false,
         error,
       });
@@ -167,6 +173,7 @@ export function useProjectFileList(
       setState({
         files: snap?.files ?? [],
         truncated: snap?.truncated ?? false,
+        skippedPaths: snap?.skippedPaths,
         isLoading: false,
         error: snap?.error ?? null,
       });
@@ -179,6 +186,7 @@ export function useProjectFileList(
       setState({
         files: snap.files,
         truncated: snap.truncated,
+        skippedPaths: snap.skippedPaths,
         isLoading: false,
         error: snap.error,
       });

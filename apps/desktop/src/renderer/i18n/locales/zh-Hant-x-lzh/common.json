@@ -13445,6 +13445,7 @@
       "noWorkdir": "此差事未繫此機工作目錄，覽卷不可用",
       "filterPlaceholder": "篩卷…",
       "filterIndexing": "方為案中諸卷立索引…",
+      "skippedPaths": "部分目錄不可讀，搜尋結果或有遺漏。",
       "filterNoMatch": "無相符之卷",
       "filterRgUnavailable": "遠方之機未裝 ripgrep，不能篩檔名",
       "filterIndexFailed": "卷索引未成",

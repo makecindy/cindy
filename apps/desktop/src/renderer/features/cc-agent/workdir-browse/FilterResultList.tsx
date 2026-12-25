@@ -8,6 +8,7 @@ import { FILTER_RESULT_LIMIT } from './lib/filterFiles';
 export interface FilterResultListProps {
   files: readonly string[];
   truncated: boolean;
+  skippedPaths?: boolean;
   isLoading: boolean;
   indexError?: string | null;
   selectedPath: string | null;
@@ -17,6 +18,7 @@ export interface FilterResultListProps {
 export function FilterResultList({
   files,
   truncated,
+  skippedPaths,
   isLoading,
   indexError = null,
   selectedPath,
@@ -43,7 +45,7 @@ export function FilterResultList({
   if (files.length === 0) {
     return (
       <div className="flex flex-1 items-center justify-center px-4 py-6 text-11 text-sidebar-muted">
-        {t('rightSidebar.fileBrowser.filterNoMatch')}
+        <div>{t('rightSidebar.fileBrowser.filterNoMatch')}{skippedPaths && <div>{t('rightSidebar.fileBrowser.skippedPaths')}</div>}</div>
       </div>
     );
   }
@@ -78,6 +80,7 @@ export function FilterResultList({
             </button>
           );
         })}
+        {skippedPaths && <div className="px-2 py-2 text-10 text-sidebar-muted">{t('rightSidebar.fileBrowser.skippedPaths')}</div>}
         {truncated && (
           <div className="px-2 py-2 text-10 text-sidebar-muted">
             {t('rightSidebar.fileBrowser.filterTruncated', { limit: FILTER_RESULT_LIMIT })}

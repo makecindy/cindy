@@ -13445,6 +13445,7 @@
       "noWorkdir": "このタスクにローカル作業ディレクトリが関連付けられていないため、ファイルブラウザは利用できません",
       "filterPlaceholder": "ファイルを絞り込み…",
       "filterIndexing": "プロジェクトファイルをインデックス中…",
+      "skippedPaths": "読み取れないフォルダーがあります。検索結果が不完全な場合があります。",
       "filterNoMatch": "一致するファイルがありません",
       "filterRgUnavailable": "リモートマシンに ripgrep がインストールされていないため、ファイル名フィルタは利用できません",
       "filterIndexFailed": "ファイルのインデックス作成に失敗しました",

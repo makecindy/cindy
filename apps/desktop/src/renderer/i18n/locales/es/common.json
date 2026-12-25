@@ -13618,6 +13618,7 @@
       "noWorkdir": "Esta tarea no tiene un directorio de trabajo local; el explorador de archivos no está disponible",
       "filterPlaceholder": "Filtrar archivos…",
       "filterIndexing": "Indexando archivos del proyecto…",
+      "skippedPaths": "No se pudieron leer algunas carpetas. Los resultados pueden estar incompletos.",
       "filterNoMatch": "No hay archivos coincidentes",
       "filterRgUnavailable": "ripgrep no está instalado en el equipo remoto; el filtrado por nombre de archivo no está disponible",
       "filterIndexFailed": "Error al indexar los archivos",
