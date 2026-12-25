@@ -520,7 +520,9 @@ describe('task action dispatch authorization', () => {
       const current = { ...baseline, textDigest: localTaskActionAuthDigest(sid, item, baseline) };
       const sqlite = new Database(':memory:');
       sqlite.exec(`
-        CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+        CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);
+        CREATE UNIQUE INDEX task_inbox_ingress_key_idx ON agent_input_queue_snapshots (source, message_id);
+        CREATE UNIQUE INDEX task_inbox_receipt_idx ON agent_input_queue_snapshots (target_session_id, target_client_id);
         CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
         CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER);
         CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT);
@@ -553,7 +555,7 @@ describe('task action dispatch authorization', () => {
           const textDigest = version === 'before group replies'
             ? '230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7'
             : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
-          sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1)').run(sid, JSON.stringify([
+          sqlite.prepare('INSERT INTO agent_input_queue_snapshots (session_id, payload, updated_at) VALUES (?, ?, 1)').run(sid, JSON.stringify([
             item, { type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth: { ...baseline, textDigest } },
             { type: 'queue-user-paused', version: 1 },
           ]));
