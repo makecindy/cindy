@@ -1,11 +1,11 @@
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { PROVIDER_SHARE_HOST_COMMAND, PROVIDER_SHARE_HOST_EXPORT_ROSTER, PROVIDER_SHARE_IPC } from '@cindy/maker-shared/provider-share-host-contract';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import type { ProviderShareCommandAction } from '../../../desktop/src/main/device-link/providerShareManagementRuntimeCore.js';
 import { PROVIDER_SHARE_COMMAND_CHANNEL } from '../agent/presweep/providerShareManagement.js';
 import type { SessionControlAdmission } from '../agent/session-control-admission.js';
 import { createProviderGuestCatalog, type ProviderGuestCatalogSources } from '../agent/wave4/providerGuestCatalog.js';
 import { createShareEntryInstances } from '../agent/wave4/providerShareEntryCore.js';
-import { PROVIDER_SHARE_HOST_COMMAND, PROVIDER_SHARE_HOST_EXPORT_ROSTER, PROVIDER_SHARE_IPC } from '../agent/wave4/providerShareIpcContractCore.js';
 import {
   createProviderShareIpc, createProviderShareStandaloneReads, type ProviderShareIpcInstance, type ProviderShareStandaloneReadSources,
 } from '../agent/wave4/providerShareIpcCore.js';

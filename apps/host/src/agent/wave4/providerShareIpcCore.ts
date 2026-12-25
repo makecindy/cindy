@@ -1,4 +1,5 @@
 import { matchesHostIpcOwnerStamp, type HostIpcHandlerContext, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
+import { isProviderShareHostCommandAction, PROVIDER_SHARE_HOST_READ_ACTIONS } from '@cindy/maker-shared/provider-share-host-contract';
 import { parseProviderSharePureNodeCommand } from '../../../../desktop/src/main/device-link/providerShareManagementRuntimeCore.js';
 import {
   executeProviderShareRunLimitsCommand,
@@ -7,7 +8,6 @@ import {
 } from '../../../../desktop/src/main/device-link/providerShareRunLimitsCore.js';
 import type { RemoteAgentLimitUsage } from '../../../../desktop/src/shared/remoteAgentLimits.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { isProviderShareHostCommandAction, PROVIDER_SHARE_HOST_READ_ACTIONS } from './providerShareIpcContractCore.js';
 
 export const PROVIDER_SHARE_IPC_NOTES = {
   contract: 'H3：provider-share:command 与 provider-share:export-roster 同包声明。声明一进主干，客户端模式下桌面就退役旧分享运行时，所以只能和 H1、H2、H4 与桌面半边在同一张切换单里合入。',

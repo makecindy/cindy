@@ -16,9 +16,10 @@ import { PROVIDER_SHARE_LOCAL_ROUTES } from '../agent/wave4/providerShareCommand
 import {
   PROVIDER_SHARE_HOST_COMMAND as COMMAND, PROVIDER_SHARE_HOST_COMMAND_ACTIONS as ACTIONS, PROVIDER_SHARE_HOST_EXPORT_ROSTER as ROSTER,
   PROVIDER_SHARE_HOST_READ_ACTIONS as READS,
-} from '../agent/wave4/providerShareIpcContractCore.ts';
+} from '@cindy/maker-shared/provider-share-host-contract';
 import { latch, MEMBER, PROVIDER, received, RESHARE, SAMPLE, SHARE, shareEntryFixture, type ShareEntryFixture } from '../test-support/provider-share-entry-fixture.ts';
 import type { ShareHostReply, ShareWindow } from '../test-support/provider-share-window.ts';
+import { HOST_FAMILY_ASSEMBLY } from './manifest.ts';
 
 type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const sameActions: Same<ProviderShareCommand['action'], (typeof ACTIONS)[number]> = true;
@@ -235,10 +236,12 @@ test('a session that is stopping takes no further command while the service stil
   assert.equal((await command(window, 'set-visibility')).ok, true);
 });
 
-test('the share entry stays dormant: only its own assembly loads it and neither channel is registered', () => {
+test('the share entry and its prepared family stay dormant: only each other load them and neither channel is registered', () => {
   const root = path.join(import.meta.dirname, '..');
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
-    && !file.startsWith('test-support') && /provider-share-entry|providerShareEntryCore|providerShareIpc(?:Contract)?Core/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users.sort(), [path.join('agent', 'wave4', 'providerShareIpcCore.ts'), path.join('assembly', 'provider-share-entry.ts')]);
+    && !file.startsWith('test-support') && /provider-share-entry|providerShareEntryCore|providerShareIpcCore|provider-share-host-contract|\/provider-share\.[jt]s/.test(fs.readFileSync(path.join(root, file), 'utf8')));
+  assert.deepEqual(users.sort(), [path.join('agent', 'wave4', 'providerShareIpcCore.ts'),
+    ...['provider-share-entry.ts', 'provider-share.ts'].map(file => path.join('assembly', file))]);
+  assert.equal(HOST_FAMILY_ASSEMBLY.some(entry => entry.family === 'provider-share'), false);
   for (const channel of [COMMAND, ROSTER]) assert.equal(findHostIpcEntry(channel), undefined);
 });

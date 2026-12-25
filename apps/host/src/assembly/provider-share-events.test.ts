@@ -341,7 +341,8 @@ test('the Host share shells stay dormant and the desktop share half enters only 
   const desktopBindings = ['providerShareHostProxy.desktop.ts', 'providerShareCutover.desktop.ts'].map(file => path.join(adapters, file));
   const bootstrap = path.join('desktop', 'src', 'main', 'bootstrap-electron.ts');
   const desktopHalf = /providerShare(?:RosterSave|WindowPush|WindowDispatch|HostProxy|Cutover)(?:Core|\.desktop)|saveProviderShareRoster|createProviderShareWindow(?:Push|Dispatch)|createProviderShare(?:HostProxy|Cutover|DesktopCutover)/;
-  assert.deepEqual(outside(desktopHalf, [...desktopCores, ...desktopBindings, bootstrap, ...hostShells]), []);
+  assert.deepEqual(outside(desktopHalf, [...desktopCores, ...desktopBindings, bootstrap, ...hostShells]),
+    [path.join('host', 'src', 'test-support', 'provider-share-desktop.ts')]);
   assert.ok(users(desktopHalf).includes(bootstrap));
   const entry = sources.find(source => source.file === bootstrap)!.text;
   assert.equal(entry.match(/createProviderShareDesktopCutover\(/g)?.length, 1);

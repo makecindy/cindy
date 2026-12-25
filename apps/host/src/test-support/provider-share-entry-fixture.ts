@@ -6,6 +6,7 @@ import type { TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
 import { buildProviderShareLink, createProviderShareApi, type ProviderShareReceived } from '@cindy/device-link';
+import { PROVIDER_SHARE_HOST_COMMAND } from '@cindy/maker-shared/provider-share-host-contract';
 import type { ProviderView } from '@cindy/model-providers';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import {
@@ -20,8 +21,9 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { PROVIDER_SHARE_HOST_COMMAND } from '../agent/wave4/providerShareIpcContractCore.js';
 import { createProviderShareLinkedHost } from '../agent/wave4/providerShareLinkedHostCore.js';
+import { createHostNativeOwnerEvents } from '../assembly/manifest.js';
+import { createProviderShareFamily } from '../assembly/provider-share.js';
 import { createHostPartyUsageGrant } from '../assembly/provider-share-attribution.js';
 import { wireHostShares } from '../assembly/provider-share-command.js';
 import { createHostProviderShareEntry } from '../assembly/provider-share-entry.js';
@@ -31,6 +33,7 @@ import { createHostProviderShareLocalDomain, type HostProviderShareLocalDomainSo
 import { createHostShareWriter, shareDeliveryScope } from '../assembly/provider-share-writer.js';
 import { createHostSubscriptionAccountFactsSource } from '../assembly/subscription-account-facts.js';
 import { createReceivedCatalogOutboundInvoker } from '../device-link/receivedCatalogTransportCore.js';
+import { createEventHub } from '../events.mjs';
 import { hostOutbound } from '../outbound.mjs';
 import { createHostServerApi } from '../server-api.js';
 import { lifoCleanup } from './cleanup.mjs';
@@ -95,7 +98,7 @@ export async function shareEntryFixture(context: TestContext) {
 
   const state = {
     held: false, routeGate: true, hold: 0, runs: { total: 3, devices: 1, largestDevice: 2 } as { total: number; devices: number; largestDevice: number } | null,
-    requests: [request('request-1'), request('request-2')], members: [member(MEMBER)],
+    requests: [request('request-1'), request('request-2')], members: [member(MEMBER)], received: [received],
     async beforePost(_route: string) {}, async beforeRoster() {}, async beforeStop() {}, async beforePeerReply() {}, async beforeQuota() {}, onPush() {},
   };
   const seen = { posts: [] as string[], pushes: [] as string[] };
@@ -104,7 +107,7 @@ export async function shareEntryFixture(context: TestContext) {
 
   async function shareServer(route: string, method: string): Promise<Response> {
     if (method === 'GET') {
-      if (route === '/received') return Response.json({ shares: [received] });
+      if (route === '/received') return Response.json({ shares: state.received });
       if (route.startsWith('/requests/')) return Response.json({ requestId: route.split('/')[2], status: 'pending', pairingCode: '1234', expiresAt: later() });
       assert.equal(route, '');
       await state.beforeRoster();
@@ -147,8 +150,9 @@ export async function shareEntryFixture(context: TestContext) {
   });
   t.after(() => facts.close());
   const serverApi = createHostServerApi({ token: () => 'synthetic', refresh: async () => false, invalidate: async () => {}, locale: () => 'en' });
+  const hub = createEventHub();
   const events = createHostProviderShareEvents({
-    publish({ channel }) { seen.pushes.push(channel); state.onPush(); }, ownerStamp: getActiveDataOwnerPushStamp, selfDeviceId: () => DEVICE,
+    publish(event) { seen.pushes.push(event.channel); state.onPush(); hub.publish(event); }, ownerStamp: getActiveDataOwnerPushStamp, selfDeviceId: () => DEVICE,
   });
   const runs = { limitUsage: () => state.runs, activeControllers: () => [], async revalidateModelAccess() {} };
   const link = {
@@ -231,17 +235,19 @@ export async function shareEntryFixture(context: TestContext) {
   t.after(() => entry.close());
   assert.equal(await service.start(), true);
   const arrivals = new Map<string, () => void>();
+  const family = createProviderShareFamily(() => entry);
+  const bindings = family.bind();
   const openWindow = await serveShareEntry(t, {
-    confirmations, held: () => state.held && state.routeGate,
-    entry: { entries: entry.entries, bindings: { ...entry.bindings, [PROVIDER_SHARE_HOST_COMMAND](args, caller) {
-      const reply = entry.bindings[PROVIDER_SHARE_HOST_COMMAND](args, caller);
+    confirmations, held: () => state.held && state.routeGate, events: hub, requiresNativeOwnerEvent: createHostNativeOwnerEvents([family]),
+    entry: { entries: entry.entries, bindings: { ...bindings, [PROVIDER_SHARE_HOST_COMMAND](args, caller) {
+      const reply = bindings[PROVIDER_SHARE_HOST_COMMAND](args, caller);
       arrivals.get((args[0] as { action: string }).action)?.();
       return reply;
     } } },
   });
 
   return {
-    profile, owner, state, seen, domain, service, entry, notify, openWindow,
+    profile, owner, state, seen, hub, events, domain, service, entry, notify, openWindow,
     writeScoped(name: string, value: unknown) {
       const file = ownerScopedUserDataPath(name);
       fs.mkdirSync(path.dirname(file), { recursive: true });

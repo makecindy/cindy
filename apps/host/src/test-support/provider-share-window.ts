@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import type { TestContext } from 'node:test';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import {
-  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath, type HostIpcEntry,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { announceHostWindowKey } from '../../../desktop/src/main/host-delegation.js';
@@ -14,9 +14,10 @@ import { DOCUMENT_LIFETIME_CONTROL } from '../../../desktop/src/main/maker-ipc/w
 import { MODEL_CONNECTION_HEADER } from '../../../desktop/src/shared/officialModelPaging.js';
 import { holdError } from '../agent/profile-hold.js';
 import { createWave4WindowRegistrar, receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
-import type { HostProviderShareEntry } from '../assembly/provider-share-entry.js';
+import type { HostAssemblyEvent } from '../assembly/context.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
+import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 
@@ -44,15 +45,18 @@ export function createShareConfirmations() {
 }
 
 export async function serveShareEntry(t: Pick<TestContext, 'after'>, options: {
-  entry: Pick<HostProviderShareEntry, 'entries' | 'bindings'>;
+  entry: { readonly entries: readonly HostIpcEntry[]; readonly bindings: Record<string, HostIpcBinding> };
   confirmations: ReturnType<typeof createShareConfirmations>;
   held(): boolean;
+  events?: ReturnType<typeof createEventHub>;
+  requiresNativeOwnerEvent?(event: HostAssemblyEvent): boolean;
 }) {
   const { entry, confirmations } = options;
   const readOwner = getActiveDataOwnerPushStamp;
   const token = randomUUID();
   const server = createHostServer({
-    instanceId: INSTANCE_ID, token, events: createEventHub(), readSessionOwnerStamp: readOwner,
+    instanceId: INSTANCE_ID, token, events: options.events ?? createEventHub(), readSessionOwnerStamp: readOwner,
+    requiresNativeOwnerEvent: options.requiresNativeOwnerEvent,
     isOwnerReady: () => readOwner().dataOwnerId !== null, nativeWindowPublicKey: await pairedKey(),
     ipcRoute: createHostIpcRoute({
       instanceId: INSTANCE_ID, entries: entry.entries, bindings: entry.bindings, readOwnerStamp: readOwner,
@@ -69,7 +73,7 @@ export async function serveShareEntry(t: Pick<TestContext, 'after'>, options: {
   t.after(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  return async function openWindow(window: { unproven?: boolean } = {}) {
+  async function openWindow(window: { unproven?: boolean } = {}) {
     const owner = readOwner();
     const connection = { instance: INSTANCE_ID, owner, id: randomUUID(), signal: new AbortController().signal };
     const headers = {
@@ -122,7 +126,9 @@ export async function serveShareEntry(t: Pick<TestContext, 'after'>, options: {
           change.document === undefined ? documentId : change.document),
       close: () => live.stop(),
     };
-  };
+  }
+  return Object.assign(openWindow, { baseUrl, token, instanceId: INSTANCE_ID });
 }
 
-export type ShareWindow = Awaited<ReturnType<Awaited<ReturnType<typeof serveShareEntry>>>>;
+export type ShareHost = Awaited<ReturnType<typeof serveShareEntry>>;
+export type ShareWindow = Awaited<ReturnType<ShareHost>>;
