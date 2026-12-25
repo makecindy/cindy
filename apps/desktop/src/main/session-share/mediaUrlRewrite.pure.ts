@@ -16,7 +16,7 @@ export const MEDIA_SCHEMES: readonly MediaScheme[] = [
 ];
 
 const URL_PATTERN = new RegExp(
-  `\\b(?:${MEDIA_SCHEMES.join('|')}):\\/\\/[^\\s"'<>()\\[\\]{}]+`,
+  `\\b(?:${MEDIA_SCHEMES.join('|')}):\\/\\/[^\\s"'<>()\\[\\]{}\\\\]+`,
   'g',
 );
 

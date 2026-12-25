@@ -588,6 +588,46 @@ describe('exportSessionShare', () => {
     expect(messagesJsonl).not.toContain('sid-a');
   });
 
+  it('bundles a generated image referenced from a JSON-escaped tool result', async () => {
+    const bytes = Buffer.from('native-generated-image');
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const blobUrl = `cindy-media://blobs/${hash}.png`;
+    const blobPath = path.join(tmpRoot, 'cindy-media', 'blobs', hash.slice(0, 2), `${hash}.png`);
+    await fsp.mkdir(path.dirname(blobPath), { recursive: true });
+    await fsp.writeFile(blobPath, bytes);
+    messagesRef.rows = [
+      {
+        ...baseMessages()[1],
+        id: 'm2',
+        clientId: 'c2',
+        role: 'tool_result',
+        toolUseId: 'imagegen-1',
+        content: JSON.stringify(JSON.stringify({
+          ok: true,
+          kind: 'generation',
+          xdt_image_url: blobUrl,
+          filename: `${hash}.png`,
+        })),
+      },
+    ];
+    const target = path.join(tmpRoot, 'out-escaped-media.xdtshare');
+    const outcome = await exportSessionShare({ sessionId: 'xdt-session-1', targetPath: target });
+    expect(outcome.status).toBe('ok');
+    if (outcome.status !== 'ok') return;
+    const zip = await unzipOf(target);
+    const manifest = validateManifest(JSON.parse(await zip.file('manifest.json')!.async('string')));
+    expect(manifest.counts.media).toBe(1);
+    const mediaMap = JSON.parse(await zip.file('media-map.json')!.async('string')) as {
+      entries: Array<{ url: string; kind: string; zipPath: string | null }>;
+    };
+    expect(mediaMap.entries).toContainEqual(expect.objectContaining({
+      url: blobUrl,
+      kind: 'blob',
+      zipPath: `media/blobs/1-${hash}.png`,
+    }));
+    expect(await zip.file(`media/blobs/1-${hash}.png`)!.async('nodebuffer')).toEqual(bytes);
+  });
+
   it('missing media file is recorded as missing, export still succeeds', async () => {
     await fsp.rm(path.join(tmpRoot, 'img.png'));
     const target = path.join(tmpRoot, 'out-missing-media.xdtshare');
