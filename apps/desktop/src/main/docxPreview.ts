@@ -1,579 +1,190 @@
-import JSZip from 'jszip';
+import os from 'node:os';
+import path from 'node:path';
+// eslint-disable-next-line no-restricted-imports -- document parsing must run in an isolated utility process so a fatal heap error or long synchronous parse cannot block the main process.
+import { utilityProcess } from 'electron';
 
-import type { DocxPreviewBlock, DocxPreviewData } from '../shared/docxPreview.js';
-import { createIpcError, isIpcError } from '../shared/ipc-errors.js';
+import type { DocxPreviewData } from '../shared/docxPreview.js';
 import {
   READ_FILE_BYTES_CAP,
   readFileBytesForPreview,
   type ReadFileBytesDeps,
 } from './fileReadBytes.js';
+import {
+  isDocxPreviewData,
+  type DocxPreviewProcessRequest,
+  type DocxPreviewProcessResponse,
+} from './docxPreviewProcessProtocol.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 const DOCX_READ_TIMEOUT_MS = 10_000;
-const MAX_DOCX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
-const MAX_DOCX_COMPRESSION_RATIO = 100;
-const MAX_DOCX_ZIP_ENTRIES = 4096;
-const MAX_DOCUMENT_XML_BYTES = 16 * 1024 * 1024;
-const MAX_NUMBERING_XML_BYTES = 4 * 1024 * 1024;
-const MAX_DOCX_TEXT_ENTRIES = 50_000;
-const MAX_DOCX_TEXT_LENGTH = 500_000;
-const MAX_DOCX_BLOCKS = 5_000;
-const MAX_DOCX_TABLE_ROWS = 500;
-const MAX_DOCX_TABLE_COLUMNS = 50;
-const MAX_HEADING_LEVEL = 6;
+const MAX_QUEUED_TASKS = 4;
 
-const EOCD_SIGNATURE = 0x06054b50;
-const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
-
-const XML_ENTITIES: Record<string, string> = {
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-};
-
-interface ZipEntryInfo {
-  name: string;
-  compressedSize: number;
-  uncompressedSize: number;
+export interface DocxPreviewProcessChildLike {
+  postMessage(message: unknown): void;
+  on(event: 'message', listener: (message: unknown) => void): void;
+  on(event: 'exit', listener: (code: number) => void): void;
+  on(event: 'error', listener: (type: string, location: string, report: string) => void): void;
+  kill(): boolean;
 }
 
-interface ParseContext {
-  deadline: number;
-  truncated: boolean;
-  textEntries: number;
-  textLength: number;
+function forkDocxPreviewUtilityProcess(): DocxPreviewProcessChildLike {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of [
+    'PATH',
+    'SystemRoot',
+    'WINDIR',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'LANG',
+    'LC_ALL',
+  ] as const) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  return utilityProcess.fork(path.join(__dirname, 'docxPreviewUtilityProcess.js'), [], {
+    serviceName: 'cindy-docx-preview',
+    env,
+    cwd: os.tmpdir(),
+    execArgv: ['--max-old-space-size=128', '--max-semi-space-size=8'],
+    stdio: 'ignore',
+  });
 }
 
-interface ElementRange {
-  contentStart: number;
-  contentEnd: number;
-  end: number;
+let nextTaskId = 0;
+let queuedTasks = 0;
+let workerQueue: Promise<unknown> = Promise.resolve();
+const activeChildren = new Set<DocxPreviewProcessChildLike>();
+
+function killChild(child: DocxPreviewProcessChildLike): void {
+  try {
+    child.kill();
+  } catch {
+    activeChildren.delete(child);
+  }
+}
+
+function terminateActiveWorker(): void {
+  for (const child of activeChildren) {
+    killChild(child);
+  }
+  activeChildren.clear();
+}
+
+export async function parseDocxBufferInWorker(
+  bytes: Uint8Array,
+  options: {
+    timeoutMs?: number;
+    fork?: () => DocxPreviewProcessChildLike;
+  } = {},
+): Promise<DocxPreviewData> {
+  if (queuedTasks >= MAX_QUEUED_TASKS) {
+    throwIpcError('PRECONDITION_FAILED', 'too many concurrent document previews');
+  }
+  queuedTasks += 1;
+  const run = async (): Promise<DocxPreviewData> => {
+    const taskId = ++nextTaskId;
+    const timeoutMs = options.timeoutMs ?? DOCX_READ_TIMEOUT_MS;
+    const owned = new Uint8Array(bytes.byteLength);
+    owned.set(bytes);
+
+    return new Promise<DocxPreviewData>((resolve, reject) => {
+      let settled = false;
+      let child: DocxPreviewProcessChildLike | null = null;
+
+      const finish = (complete: () => void): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (child) {
+          activeChildren.delete(child);
+          killChild(child);
+        }
+        complete();
+      };
+
+      const fail = (
+        code: 'PRECONDITION_FAILED' | 'INVALID_PARAMS' | 'INTERNAL',
+        message: string,
+      ): void => {
+        finish(() => {
+          try {
+            throwIpcError(code, message);
+          } catch (err) {
+            reject(err);
+          }
+        });
+      };
+
+      const timer = setTimeout(() => {
+        fail('PRECONDITION_FAILED', 'document preview timed out');
+      }, timeoutMs);
+      timer.unref?.();
+
+      try {
+        child = (options.fork ?? forkDocxPreviewUtilityProcess)();
+        activeChildren.add(child);
+      } catch {
+        fail('INTERNAL', 'failed to start document preview process');
+        return;
+      }
+
+      child.on('message', (message: unknown) => {
+        if (!message || typeof message !== 'object' || Array.isArray(message)) return;
+        const response = message as Partial<DocxPreviewProcessResponse>;
+        if (response.id !== taskId) return;
+        if (response.error) {
+          const code =
+            response.error.code === 'PRECONDITION_FAILED' ? 'PRECONDITION_FAILED' : 'INVALID_PARAMS';
+          const errorMessage =
+            typeof response.error.message === 'string' && response.error.message.length > 0
+              ? response.error.message
+              : 'failed to parse document';
+          fail(code, errorMessage);
+          return;
+        }
+        if (!response.data) {
+          fail('INTERNAL', 'empty document preview response');
+          return;
+        }
+        if (!isDocxPreviewData(response.data)) {
+          fail('INTERNAL', 'invalid document preview response');
+          return;
+        }
+        finish(() => resolve(response.data!));
+      });
+
+      child.on('error', () => {
+        fail('INTERNAL', 'document preview process failed');
+      });
+
+      child.on('exit', () => {
+        fail('INTERNAL', 'document preview process exited unexpectedly');
+      });
+
+      try {
+        child.postMessage({
+          id: taskId,
+          archive: owned,
+        } satisfies DocxPreviewProcessRequest);
+      } catch {
+        fail('INTERNAL', 'document preview process failed');
+      }
+    });
+  };
+
+  const chained = workerQueue.then(run, run);
+  workerQueue = chained.catch(() => undefined);
+  try {
+    return await chained;
+  } finally {
+    queuedTasks = Math.max(0, queuedTasks - 1);
+  }
 }
 
 export interface ReadDocxPreviewDeps extends ReadFileBytesDeps {
-  parseDocx?: (bytes: Uint8Array, options: { timeoutMs: number }) => Promise<DocxPreviewData>;
+  parseDocx?: typeof parseDocxBufferInWorker;
+  fork?: () => DocxPreviewProcessChildLike;
   timeoutMs?: number;
-}
-
-function checkDeadline(deadline: number): void {
-  if (Date.now() > deadline) {
-    throwIpcError('PRECONDITION_FAILED', 'document preview timed out');
-  }
-}
-
-function decodeXmlEntities(text: string): string {
-  return text.replace(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (match, entity: string) => {
-    if (entity[0] === '#') {
-      const hex = entity[1] === 'x' || entity[1] === 'X';
-      const code = Number.parseInt(hex ? entity.slice(2) : entity.slice(1), hex ? 16 : 10);
-      if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return '';
-      try {
-        return String.fromCodePoint(code);
-      } catch {
-        return '';
-      }
-    }
-    return XML_ENTITIES[entity] ?? match;
-  });
-}
-
-function findEocdStart(view: DataView, byteLength: number): number {
-  if (byteLength < 22) return -1;
-  const min = Math.max(0, byteLength - 0xffff - 22);
-  for (let offset = byteLength - 22; offset >= min; offset -= 1) {
-    if (view.getUint32(offset, true) !== EOCD_SIGNATURE) continue;
-    const commentLength = view.getUint16(offset + 20, true);
-    if (offset + 22 + commentLength === byteLength) return offset;
-  }
-  return -1;
-}
-
-function isUnsafeZipEntryName(name: string): boolean {
-  if (!name || name.includes('\0') || name.includes('\\')) return true;
-  if (name.startsWith('/')) return true;
-  if (/^[A-Za-z]:/.test(name)) return true;
-  return name.split('/').some((segment) => segment === '..');
-}
-
-function inspectZipDirectory(bytes: Uint8Array): ZipEntryInfo[] {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const eocd = findEocdStart(view, bytes.byteLength);
-  if (eocd < 0) {
-    throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive');
-  }
-  const diskNumber = view.getUint16(eocd + 4, true);
-  const directoryDisk = view.getUint16(eocd + 6, true);
-  const entriesOnDisk = view.getUint16(eocd + 8, true);
-  const totalEntries = view.getUint16(eocd + 10, true);
-  const directorySize = view.getUint32(eocd + 12, true);
-  const directoryOffset = view.getUint32(eocd + 16, true);
-  if (totalEntries === 0xffff || directorySize === 0xffffffff || directoryOffset === 0xffffffff) {
-    throwIpcError('PRECONDITION_FAILED', 'Document archive format is not supported');
-  }
-  if (diskNumber !== 0 || directoryDisk !== 0 || entriesOnDisk !== totalEntries) {
-    throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive');
-  }
-  if (totalEntries > MAX_DOCX_ZIP_ENTRIES) {
-    throwIpcError('PRECONDITION_FAILED', 'Document archive contains too many entries');
-  }
-  const directoryEnd = directoryOffset + directorySize;
-  if (!Number.isSafeInteger(directoryEnd) || directoryEnd > bytes.byteLength) {
-    throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive');
-  }
-  const decoder = new TextDecoder('utf-8');
-  const entries: ZipEntryInfo[] = [];
-  let offset = directoryOffset;
-  while (offset < directoryEnd) {
-    if (
-      offset + 46 > directoryEnd ||
-      view.getUint32(offset, true) !== CENTRAL_DIRECTORY_SIGNATURE
-    ) {
-      throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive');
-    }
-    const flags = view.getUint16(offset + 8, true);
-    const compressedSize = view.getUint32(offset + 20, true);
-    const uncompressedSize = view.getUint32(offset + 24, true);
-    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) {
-      throwIpcError('PRECONDITION_FAILED', 'Document archive format is not supported');
-    }
-    if ((flags & 1) !== 0) {
-      throwIpcError('INVALID_PARAMS', 'Encrypted document archives are not supported');
-    }
-    const nameLength = view.getUint16(offset + 28, true);
-    const extraLength = view.getUint16(offset + 30, true);
-    const commentLength = view.getUint16(offset + 32, true);
-    const nameStart = offset + 46;
-    const nameEnd = nameStart + nameLength;
-    const entryEnd = nameEnd + extraLength + commentLength;
-    if (nameEnd > directoryEnd || entryEnd > directoryEnd) {
-      throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive');
-    }
-    entries.push({
-      name: decoder.decode(bytes.subarray(nameStart, nameEnd)),
-      compressedSize,
-      uncompressedSize,
-    });
-    if (entries.length > MAX_DOCX_ZIP_ENTRIES) {
-      throwIpcError('PRECONDITION_FAILED', 'Document archive contains too many entries');
-    }
-    offset = entryEnd;
-  }
-  if (offset !== directoryEnd || entries.length !== totalEntries) {
-    throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive');
-  }
-  return entries;
-}
-
-function validateArchiveEntries(entries: ZipEntryInfo[]): string {
-  let compressedBytes = 0;
-  let uncompressedBytes = 0;
-  let documentEntryName: string | null = null;
-  let documentEntries = 0;
-  for (const entry of entries) {
-    if (isUnsafeZipEntryName(entry.name)) {
-      throwIpcError('INVALID_PARAMS', 'Document archive contains an unsafe path');
-    }
-    compressedBytes += entry.compressedSize;
-    uncompressedBytes += entry.uncompressedSize;
-    if (!Number.isSafeInteger(uncompressedBytes) || uncompressedBytes > MAX_DOCX_UNCOMPRESSED_BYTES) {
-      throwIpcError('PRECONDITION_FAILED', 'Document archive exceeds the uncompressed size limit');
-    }
-    if (entry.name.toLowerCase() === 'word/document.xml') {
-      documentEntries += 1;
-      if (entry.uncompressedSize > MAX_DOCUMENT_XML_BYTES) {
-        throwIpcError('PRECONDITION_FAILED', 'Document content exceeds the size limit');
-      }
-      documentEntryName = entry.name;
-    }
-  }
-  if (
-    compressedBytes > 0 &&
-    uncompressedBytes / compressedBytes > MAX_DOCX_COMPRESSION_RATIO
-  ) {
-    throwIpcError('PRECONDITION_FAILED', 'Document archive compression ratio exceeds the safety limit');
-  }
-  if (documentEntries === 0) {
-    throwIpcError('INVALID_PARAMS', 'Document archive does not contain a main document');
-  }
-  if (documentEntries > 1 || !documentEntryName) {
-    throwIpcError('INVALID_PARAMS', 'Document archive contains duplicate main documents');
-  }
-  return documentEntryName;
-}
-
-function readAttr(openTag: string, name: string): string | null {
-  const match = new RegExp(`\\b${name}=(["'])([^"']*)\\1`).exec(openTag);
-  return match ? match[2] : null;
-}
-
-function findElementRange(
-  xml: string,
-  start: number,
-  tag: string,
-  prefix = 'w',
-): ElementRange | null {
-  const tagEnd = xml.indexOf('>', start);
-  if (tagEnd < 0) return null;
-  if (xml[tagEnd - 1] === '/') {
-    return { contentStart: tagEnd + 1, contentEnd: tagEnd + 1, end: tagEnd + 1 };
-  }
-  const pattern = new RegExp(
-    `<${prefix}:${tag}(?=[\\s/>])[^>]*?(/?)>|</${prefix}:${tag}\\s*>`,
-    'g',
-  );
-  pattern.lastIndex = tagEnd + 1;
-  let depth = 1;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(xml))) {
-    if (match[0].startsWith('</')) {
-      depth -= 1;
-      if (depth === 0) {
-        return {
-          contentStart: tagEnd + 1,
-          contentEnd: match.index,
-          end: match.index + match[0].length,
-        };
-      }
-    } else if (match[1] !== '/') {
-      depth += 1;
-    }
-  }
-  return null;
-}
-
-function firstElementContent(xml: string, tag: string, prefix = 'w'): string | null {
-  const pattern = new RegExp(`<${prefix}:${tag}(?=[\\s/>])`);
-  const match = pattern.exec(xml);
-  if (!match) return null;
-  const range = findElementRange(xml, match.index, tag, prefix);
-  if (!range) return null;
-  return xml.slice(range.contentStart, range.contentEnd);
-}
-
-function removeElementBlocks(xml: string, tag: string, prefix = 'w'): string {
-  const pattern = new RegExp(`<${prefix}:${tag}(?=[\\s/>])`, 'g');
-  let result = '';
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(xml))) {
-    if (match.index < cursor) continue;
-    const range = findElementRange(xml, match.index, tag, prefix);
-    if (!range) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
-    result += xml.slice(cursor, match.index);
-    cursor = range.end;
-    pattern.lastIndex = range.end;
-  }
-  result += xml.slice(cursor);
-  return result;
-}
-
-function iterateElements(
-  xml: string,
-  tag: string,
-  visit: (openTag: string, content: string) => boolean | void,
-): void {
-  const pattern = new RegExp(`<w:${tag}(?=[\\s/>])`, 'g');
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(xml))) {
-    if (match.index < cursor) continue;
-    const range = findElementRange(xml, match.index, tag);
-    if (!range) break;
-    const openTag = xml.slice(match.index, range.contentStart);
-    const content = xml.slice(range.contentStart, range.contentEnd);
-    cursor = range.end;
-    pattern.lastIndex = range.end;
-    if (visit(openTag, content) === false) break;
-  }
-}
-
-function stripIgnoredElements(xml: string): string {
-  let result = removeElementBlocks(xml, 'AlternateContent', 'mc');
-  for (const tag of ['drawing', 'pict', 'object', 'txbxContent', 'instrText', 'del', 'moveFrom']) {
-    result = removeElementBlocks(result, tag);
-  }
-  return result;
-}
-
-function extractRunText(xml: string, ctx: ParseContext): string {
-  let text = '';
-  const tokenPattern = /<w:(t|tab|br|cr)(?=[\s/>])/g;
-  let match: RegExpExecArray | null;
-  while ((match = tokenPattern.exec(xml))) {
-    const tagEnd = xml.indexOf('>', match.index);
-    if (tagEnd < 0) break;
-    const tag = match[1];
-    const selfClosing = xml[tagEnd - 1] === '/';
-    if (tag !== 't') {
-      text += tag === 'tab' ? '\t' : '\n';
-      tokenPattern.lastIndex = tagEnd + 1;
-      continue;
-    }
-    if (selfClosing) {
-      tokenPattern.lastIndex = tagEnd + 1;
-      continue;
-    }
-    const closeIndex = xml.indexOf('</w:t>', tagEnd + 1);
-    if (closeIndex < 0) break;
-    tokenPattern.lastIndex = closeIndex + '</w:t>'.length;
-    ctx.textEntries += 1;
-    if (ctx.textEntries > MAX_DOCX_TEXT_ENTRIES) {
-      ctx.truncated = true;
-      break;
-    }
-    const decoded = decodeXmlEntities(xml.slice(tagEnd + 1, closeIndex));
-    const remaining = MAX_DOCX_TEXT_LENGTH - ctx.textLength;
-    if (decoded.length > remaining) {
-      text += decoded.slice(0, Math.max(0, remaining));
-      ctx.textLength = MAX_DOCX_TEXT_LENGTH;
-      ctx.truncated = true;
-      break;
-    }
-    ctx.textLength += decoded.length;
-    text += decoded;
-  }
-  return text;
-}
-
-function extractParagraphText(paragraphXml: string, ctx: ParseContext): string {
-  const stripped = stripIgnoredElements(paragraphXml);
-  const withoutProperties = removeElementBlocks(stripped, 'pPr');
-  return extractRunText(withoutProperties, ctx).replace(/\u00a0/g, ' ').trim();
-}
-
-function parseNumberingFormats(xml: string): Map<string, string> {
-  const abstractFormats = new Map<string, Map<string, string>>();
-  iterateElements(xml, 'abstractNum', (openTag, content) => {
-    const abstractId = readAttr(openTag, 'abstractNumId');
-    if (!abstractId) return;
-    const levels = new Map<string, string>();
-    iterateElements(content, 'lvl', (lvlOpenTag, lvlContent) => {
-      const ilvl = readAttr(lvlOpenTag, 'ilvl') ?? '0';
-      const numFmt = /<w:numFmt\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(lvlContent)?.[2] ?? 'bullet';
-      levels.set(ilvl, numFmt);
-    });
-    abstractFormats.set(abstractId, levels);
-  });
-  const formats = new Map<string, string>();
-  iterateElements(xml, 'num', (_openTag, content) => {
-    const numId = readAttr(_openTag, 'numId');
-    if (!numId) return;
-    const abstractId = /<w:abstractNumId\b[^>]*\bw:val=(["'])([^"']*)\1/.exec(content)?.[2];
-    if (!abstractId) return;
-    const levels = abstractFormats.get(abstractId);
-    if (!levels) return;
-    for (const [ilvl, format] of levels) {
-      formats.set(`${numId}:${ilvl}`, format);
-    }
-  });
-  return formats;
-}
-
-function parseParagraphBlock(
-  paragraphXml: string,
-  numbering: Map<string, string>,
-  ctx: ParseContext,
-): DocxPreviewBlock | null {
-  const properties = firstElementContent(paragraphXml, 'pPr') ?? '';
-  const style = /<w:pStyle\b[^>]*\bw:val=(["'])(.*?)\1/.exec(properties)?.[2]?.trim() ?? '';
-  let headingLevel = 0;
-  const headingMatch = /^heading\s*([1-9])$/i.exec(style);
-  if (headingMatch) {
-    headingLevel = Number(headingMatch[1]);
-  } else if (/^title$/i.test(style)) {
-    headingLevel = 1;
-  } else {
-    const outlineMatch = /<w:outlineLvl\b[^>]*\bw:val=(["'])(\d+)\1/.exec(properties);
-    if (outlineMatch) {
-      const outlineLevel = Number(outlineMatch[2]);
-      if (outlineLevel >= 0 && outlineLevel <= 8) headingLevel = outlineLevel + 1;
-    }
-  }
-  const text = extractParagraphText(paragraphXml, ctx);
-  if (!text) return null;
-  if (headingLevel > 0) {
-    return { kind: 'heading', level: Math.min(headingLevel, MAX_HEADING_LEVEL), text };
-  }
-  const numPr = firstElementContent(properties, 'numPr');
-  if (numPr) {
-    const numId = /<w:numId\b[^>]*\bw:val=(["'])(-?\d+)\1/.exec(numPr)?.[2];
-    if (numId && numId !== '0') {
-      const ilvl = Number(/<w:ilvl\b[^>]*\bw:val=(["'])(\d+)\1/.exec(numPr)?.[2] ?? '0');
-      const level = Number.isFinite(ilvl) ? Math.max(0, Math.min(8, ilvl)) : 0;
-      const format = numbering.get(`${numId}:${level}`) ?? numbering.get(`${numId}:0`);
-      const ordered = format !== undefined && format !== 'bullet' && format !== 'none';
-      return { kind: 'listItem', ordered, level, text };
-    }
-  }
-  return { kind: 'paragraph', text };
-}
-
-function extractCellText(cellXml: string, ctx: ParseContext): string {
-  const parts: string[] = [];
-  iterateElements(cellXml, 'p', (_openTag, content) => {
-    if (ctx.truncated) return false;
-    const text = extractParagraphText(content, ctx);
-    if (text) parts.push(text);
-    return undefined;
-  });
-  return parts.join('\n');
-}
-
-function parseTable(tblContent: string, ctx: ParseContext): string[][] {
-  const rows: string[][] = [];
-  const rowPattern = /<w:tr(?=[\s/>])/g;
-  let rowCursor = 0;
-  let rowMatch: RegExpExecArray | null;
-  while ((rowMatch = rowPattern.exec(tblContent))) {
-    if (rowMatch.index < rowCursor) continue;
-    checkDeadline(ctx.deadline);
-    if (rows.length >= MAX_DOCX_TABLE_ROWS) {
-      ctx.truncated = true;
-      break;
-    }
-    const rowRange = findElementRange(tblContent, rowMatch.index, 'tr');
-    if (!rowRange) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
-    rowCursor = rowRange.end;
-    rowPattern.lastIndex = rowRange.end;
-    const rowXml = stripIgnoredElements(
-      tblContent.slice(rowRange.contentStart, rowRange.contentEnd),
-    );
-    const cells: string[] = [];
-    const cellPattern = /<w:tc(?=[\s/>])/g;
-    let cellCursor = 0;
-    let cellMatch: RegExpExecArray | null;
-    while ((cellMatch = cellPattern.exec(rowXml))) {
-      if (cellMatch.index < cellCursor) continue;
-      if (cells.length >= MAX_DOCX_TABLE_COLUMNS) {
-        ctx.truncated = true;
-        break;
-      }
-      const cellRange = findElementRange(rowXml, cellMatch.index, 'tc');
-      if (!cellRange) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
-      cellCursor = cellRange.end;
-      cellPattern.lastIndex = cellRange.end;
-      const cellXml = stripIgnoredElements(
-        rowXml.slice(cellRange.contentStart, cellRange.contentEnd),
-      );
-      cells.push(extractCellText(cellXml, ctx));
-    }
-    rows.push(cells);
-    if (ctx.truncated) break;
-  }
-  return rows;
-}
-
-function extractBody(documentXml: string, numbering: Map<string, string>, ctx: ParseContext): DocxPreviewBlock[] {
-  if (!/<w:document(?=[\s>])/.test(documentXml)) {
-    throwIpcError('INVALID_PARAMS', 'Invalid document XML');
-  }
-  const bodyOpen = /<w:body(?=[\s>])[^>]*>/.exec(documentXml);
-  if (!bodyOpen) {
-    throwIpcError('INVALID_PARAMS', 'Invalid document XML');
-  }
-  if (bodyOpen[0].endsWith('/>')) return [];
-  const bodyStart = bodyOpen.index + bodyOpen[0].length;
-  const bodyEnd = documentXml.lastIndexOf('</w:body>');
-  if (bodyEnd < bodyStart) {
-    throwIpcError('INVALID_PARAMS', 'Invalid document XML');
-  }
-  const bodyContent = documentXml.slice(bodyStart, bodyEnd);
-  const blocks: DocxPreviewBlock[] = [];
-  const tokenPattern = /<w:(p|tbl)(?=[\s/>])/g;
-  let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = tokenPattern.exec(bodyContent))) {
-    if (match.index < cursor) continue;
-    checkDeadline(ctx.deadline);
-    if (ctx.truncated) break;
-    if (blocks.length >= MAX_DOCX_BLOCKS) {
-      ctx.truncated = true;
-      break;
-    }
-    const tag = match[1];
-    const range = findElementRange(bodyContent, match.index, tag);
-    if (!range) throwIpcError('INVALID_PARAMS', 'Document XML is malformed');
-    cursor = range.end;
-    tokenPattern.lastIndex = range.end;
-    if (range.contentStart === range.contentEnd) continue;
-    const content = bodyContent.slice(range.contentStart, range.contentEnd);
-    if (tag === 'tbl') {
-      const rows = parseTable(content, ctx);
-      if (rows.length > 0) blocks.push({ kind: 'table', rows });
-    } else {
-      const block = parseParagraphBlock(content, numbering, ctx);
-      if (block) blocks.push(block);
-    }
-    if (blocks.length >= MAX_DOCX_BLOCKS) {
-      ctx.truncated = true;
-      break;
-    }
-  }
-  return blocks;
-}
-
-export async function parseDocxBuffer(
-  bytes: Uint8Array,
-  options: { timeoutMs?: number } = {},
-): Promise<DocxPreviewData> {
-  const timeoutMs = options.timeoutMs ?? DOCX_READ_TIMEOUT_MS;
-  const deadline = Date.now() + timeoutMs;
-  try {
-    const entries = inspectZipDirectory(bytes);
-    const documentEntryName = validateArchiveEntries(entries);
-    let zip: JSZip;
-    try {
-      zip = await JSZip.loadAsync(bytes, { createFolders: false });
-    } catch (error) {
-      throwIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive', { cause: error });
-    }
-    checkDeadline(deadline);
-    for (const name of Object.keys(zip.files)) {
-      if (isUnsafeZipEntryName(name)) {
-        throwIpcError('INVALID_PARAMS', 'Document archive contains an unsafe path');
-      }
-    }
-    const documentEntry = zip.file(documentEntryName);
-    if (!documentEntry || documentEntry.dir) {
-      throwIpcError('INVALID_PARAMS', 'Document archive does not contain a main document');
-    }
-    const documentBytes = await documentEntry.async('uint8array');
-    checkDeadline(deadline);
-    if (documentBytes.byteLength > MAX_DOCUMENT_XML_BYTES) {
-      throwIpcError('PRECONDITION_FAILED', 'Document content exceeds the size limit');
-    }
-    let numbering = new Map<string, string>();
-    const numberingInfo = entries.find(
-      (entry) => entry.name.toLowerCase() === 'word/numbering.xml' && !entry.name.endsWith('/'),
-    );
-    if (numberingInfo && numberingInfo.uncompressedSize <= MAX_NUMBERING_XML_BYTES) {
-      const numberingEntry = zip.file(numberingInfo.name);
-      if (numberingEntry && !numberingEntry.dir) {
-        const numberingBytes = await numberingEntry.async('uint8array');
-        checkDeadline(deadline);
-        if (numberingBytes.byteLength <= MAX_NUMBERING_XML_BYTES) {
-          numbering = parseNumberingFormats(new TextDecoder('utf-8').decode(numberingBytes));
-        }
-      }
-    }
-    const decoder = new TextDecoder('utf-8');
-    const documentXml = decoder.decode(documentBytes).replace(/^\uFEFF/, '');
-    const ctx: ParseContext = {
-      deadline,
-      truncated: false,
-      textEntries: 0,
-      textLength: 0,
-    };
-    const blocks = extractBody(documentXml, numbering, ctx);
-    return { blocks, truncated: ctx.truncated };
-  } catch (error) {
-    if (isIpcError(error)) throw error;
-    throw createIpcError('INVALID_PARAMS', 'Invalid or unsupported document archive', {
-      cause: error,
-    });
-  }
 }
 
 export async function readDocxPreview(
@@ -588,20 +199,13 @@ export async function readDocxPreview(
     { filePath, maxSize: READ_FILE_BYTES_CAP },
     deps,
   );
-  const timeoutMs = deps.timeoutMs ?? DOCX_READ_TIMEOUT_MS;
-  const parser = deps.parseDocx ?? parseDocxBuffer;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      Promise.resolve().then(() => parser(bytes, { timeoutMs })),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(createIpcError('PRECONDITION_FAILED', 'document preview timed out'));
-        }, timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
+  const parser = deps.parseDocx ?? parseDocxBufferInWorker;
+  return parser(bytes, {
+    ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+    ...(deps.fork ? { fork: deps.fork } : {}),
+  });
 }
+
+export const _testHooks = {
+  terminateActiveWorker,
+};

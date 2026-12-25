@@ -1,11 +1,94 @@
+import { fork as forkChildProcess, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
 import JSZip from 'jszip';
-import { describe, expect, it, vi } from 'vitest';
+// eslint-disable-next-line no-restricted-imports -- tests need to spy on the Electron utilityProcess fork boundary.
+import { utilityProcess } from 'electron';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { isIpcError } from '../../shared/ipc-errors';
 import type { FileHandleLike, FileIdentityStat } from '../fileReadBytes';
-import { parseDocxBuffer, readDocxPreview, type ReadDocxPreviewDeps } from '../docxPreview';
+import {
+  _testHooks,
+  parseDocxBufferInWorker,
+  readDocxPreview,
+  type DocxPreviewProcessChildLike,
+  type ReadDocxPreviewDeps,
+} from '../docxPreview';
+import { respondToDocxPreviewRequest } from '../docxPreviewUtilityProcess';
 
 const ABS = '/workspace/report.docx';
+
+class FakeChild extends EventEmitter {
+  posted: unknown[] = [];
+  killCalls = 0;
+
+  constructor(private readonly autoRespond = true) {
+    super();
+  }
+
+  postMessage(message: unknown): void {
+    this.posted.push(message);
+    if (!this.autoRespond) return;
+    void respondToDocxPreviewRequest(message).then((response) => {
+      if (response && this.killCalls === 0) this.emit('message', response);
+    });
+  }
+
+  kill(): boolean {
+    this.killCalls += 1;
+    return true;
+  }
+}
+
+function asChild(child: FakeChild): DocxPreviewProcessChildLike {
+  return child as unknown as DocxPreviewProcessChildLike;
+}
+
+function inProcessFork(): DocxPreviewProcessChildLike {
+  return asChild(new FakeChild());
+}
+
+class NodeChild extends EventEmitter implements DocxPreviewProcessChildLike {
+  constructor(private readonly process: ChildProcess) {
+    super();
+    process.on('message', (message) => this.emit('message', message));
+    process.on('error', (error) => this.emit('error', 'FatalError', '', String(error)));
+    process.on('exit', (code, signal) => this.emit('exit', code ?? (signal ? 1 : 0)));
+  }
+
+  postMessage(message: unknown): void {
+    this.process.send(message as never);
+  }
+
+  kill(): boolean {
+    return this.process.kill('SIGKILL');
+  }
+}
+
+const tsxLoader = createRequire(import.meta.url).resolve('tsx');
+const tsxLoaderSpecifier = pathToFileURL(tsxLoader).href;
+const childProbePath = path.join(__dirname, 'fixtures', 'docxPreviewChildProbe.mjs');
+const utilityModuleUrl = pathToFileURL(
+  path.resolve(process.cwd(), 'src/main/docxPreviewUtilityProcess.ts'),
+).href;
+
+function realProcessFork(execArgv: string[]) {
+  return () => {
+    const child = forkChildProcess(childProbePath, [], {
+      cwd: os.tmpdir(),
+      env: { ...process.env, CINDY_DOCX_PREVIEW_MODULE: utilityModuleUrl },
+      execArgv: ['--import', tsxLoaderSpecifier, ...execArgv],
+      serialization: 'advanced',
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    });
+    return new NodeChild(child);
+  };
+}
 
 async function buildZip(files: Record<string, string | Uint8Array>): Promise<Buffer> {
   const zip = new JSZip();
@@ -46,6 +129,38 @@ async function buildSampleDocx(): Promise<Buffer> {
   });
 }
 
+function buildDocxWithForgedDocumentSize(actualXmlBytes: number, declaredUncompressed: number): Buffer {
+  const prefix = '<w:document><w:body><w:p><w:r><w:t>';
+  const suffix = '</w:t></w:r></w:p></w:body></w:document>';
+  const xml = prefix + 'A'.repeat(actualXmlBytes - prefix.length - suffix.length) + suffix;
+  const name = Buffer.from('word/document.xml', 'utf8');
+  const compressed = deflateRawSync(Buffer.from(xml));
+  const localHeader = Buffer.alloc(30);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt16LE(8, 8);
+  localHeader.writeUInt32LE(compressed.length, 18);
+  localHeader.writeUInt32LE(declaredUncompressed, 22);
+  localHeader.writeUInt16LE(name.length, 26);
+  const local = Buffer.concat([localHeader, name, compressed]);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(20, 6);
+  central.writeUInt16LE(8, 10);
+  central.writeUInt32LE(compressed.length, 20);
+  central.writeUInt32LE(declaredUncompressed, 24);
+  central.writeUInt16LE(name.length, 28);
+  const centralEntry = Buffer.concat([central, name]);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(centralEntry.length, 12);
+  eocd.writeUInt32LE(local.length, 16);
+  return Buffer.concat([local, centralEntry, eocd]);
+}
+
 function fakeStat(size: number, isFile = true): FileIdentityStat {
   return {
     dev: 1n,
@@ -74,6 +189,7 @@ function makeDeps(
     realpath: async (p) => p,
     stat: async () => st,
     open: async () => handle,
+    fork: inProcessFork,
     ...overrides,
   };
 }
@@ -105,6 +221,10 @@ function patchZipEntryName(archive: Buffer, from: string, to: string): Buffer {
 }
 
 describe('readDocxPreview', () => {
+  afterAll(() => {
+    _testHooks.terminateActiveWorker();
+  });
+
   it('extracts headings, paragraphs, lists, and tables from a docx archive', async () => {
     const buffer = await buildSampleDocx();
     const data = await readDocxPreview({ filePath: ABS }, makeDeps(buffer));
@@ -142,7 +262,7 @@ describe('readDocxPreview', () => {
   </w:body>
 </w:document>`;
     const buffer = await buildZip({ 'word/document.xml': documentXml });
-    const data = await parseDocxBuffer(buffer);
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
     expect(data.blocks).toEqual([
       { kind: 'paragraph', text: 'Hello world' },
       { kind: 'heading', level: 2, text: 'Section' },
@@ -186,21 +306,31 @@ describe('readDocxPreview', () => {
 
     const corruptZip = Buffer.from(await buildZip({ 'word/document.xml': '<w:document><w:body>' }));
     corruptZip[corruptZip.length - 30] ^= 0xff;
-    expect(await codeOf(parseDocxBuffer(corruptZip))).toBe('INVALID_PARAMS');
+    expect(await codeOf(parseDocxBufferInWorker(corruptZip, { fork: inProcessFork }))).toBe(
+      'INVALID_PARAMS',
+    );
 
     const missingDocument = await buildZip({ 'word/styles.xml': '<w:styles/>' });
-    expect(await codeOf(parseDocxBuffer(missingDocument))).toBe('INVALID_PARAMS');
+    expect(await codeOf(parseDocxBufferInWorker(missingDocument, { fork: inProcessFork }))).toBe(
+      'INVALID_PARAMS',
+    );
 
     const missingBody = await buildZip({ 'word/document.xml': '<w:document><w:p/></w:document>' });
-    expect(await codeOf(parseDocxBuffer(missingBody))).toBe('INVALID_PARAMS');
+    expect(await codeOf(parseDocxBufferInWorker(missingBody, { fork: inProcessFork }))).toBe(
+      'INVALID_PARAMS',
+    );
 
     const traversal = await buildZip({
       'word/document.xml': '<w:document><w:body/></w:document>',
       'xx/evil.txt': 'payload',
     });
-    expect(await codeOf(parseDocxBuffer(patchZipEntryName(traversal, 'xx/evil.txt', '../evil.txt')))).toBe(
-      'INVALID_PARAMS',
-    );
+    expect(
+      await codeOf(
+        parseDocxBufferInWorker(patchZipEntryName(traversal, 'xx/evil.txt', '../evil.txt'), {
+          fork: inProcessFork,
+        }),
+      ),
+    ).toBe('INVALID_PARAMS');
   });
 
   it('rejects archives with abnormal compression ratios or too many entries', async () => {
@@ -208,14 +338,26 @@ describe('readDocxPreview', () => {
       'word/document.xml': '<w:document><w:body/></w:document>',
       'word/media/pad.bin': 'A'.repeat(2 * 1024 * 1024),
     });
-    expect(await codeOf(parseDocxBuffer(ratioBomb))).toBe('PRECONDITION_FAILED');
+    expect(await codeOf(parseDocxBufferInWorker(ratioBomb, { fork: inProcessFork }))).toBe(
+      'PRECONDITION_FAILED',
+    );
 
     const files: Record<string, string> = {
       'word/document.xml': '<w:document><w:body/></w:document>',
     };
     for (let i = 0; i < 4097; i += 1) files[`word/media/${i}.txt`] = '';
     const tooManyEntries = await buildZip(files);
-    expect(await codeOf(parseDocxBuffer(tooManyEntries))).toBe('PRECONDITION_FAILED');
+    expect(await codeOf(parseDocxBufferInWorker(tooManyEntries, { fork: inProcessFork }))).toBe(
+      'PRECONDITION_FAILED',
+    );
+  });
+
+  it('rejects forged size headers without inflating the document past its limit', async () => {
+    const bomb = buildDocxWithForgedDocumentSize(30 * 1024 * 1024, 1000);
+    expect(bomb.byteLength).toBeLessThan(1024 * 1024);
+    expect(await codeOf(parseDocxBufferInWorker(bomb, { fork: inProcessFork }))).toBe(
+      'PRECONDITION_FAILED',
+    );
   });
 
   it('truncates large document output at bounded block text limits', async () => {
@@ -233,7 +375,7 @@ describe('readDocxPreview', () => {
     const buffer = await buildZip({
       'word/document.xml': `<w:document><w:body>${paragraphs}</w:body></w:document>`,
     });
-    const data = await parseDocxBuffer(buffer);
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
     expect(data.truncated).toBe(true);
     expect(data.blocks.length).toBeLessThan(40);
     const totalChars = data.blocks.reduce((sum, block) => {
@@ -243,22 +385,132 @@ describe('readDocxPreview', () => {
     expect(totalChars).toBeLessThanOrEqual(500_000);
   });
 
-  it('times out a pending parser instead of hanging the read', async () => {
+  it('forks the packaged preview entry with a restricted environment, heap limit, and stdio', async () => {
     const buffer = await buildSampleDocx();
+    const calls: Array<{
+      entry: string;
+      args: string[] | undefined;
+      options: Record<string, unknown> | undefined;
+    }> = [];
+    const forkSpy = vi
+      .spyOn(utilityProcess, 'fork')
+      .mockImplementation(((entry: string, args?: string[], options?: Record<string, unknown>) => {
+        calls.push({ entry, args, options });
+        return asChild(new FakeChild()) as never;
+      }) as typeof utilityProcess.fork);
+    const previous = process.env.DOCX_PREVIEW_TEST_TOKEN;
+    process.env.DOCX_PREVIEW_TEST_TOKEN = 'secret';
+    try {
+      const data = await readDocxPreview(
+        { filePath: ABS },
+        makeDeps(buffer, { fork: undefined }),
+      );
+      expect(data.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
+    } finally {
+      if (previous === undefined) delete process.env.DOCX_PREVIEW_TEST_TOKEN;
+      else process.env.DOCX_PREVIEW_TEST_TOKEN = previous;
+      forkSpy.mockRestore();
+    }
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].entry).toBe(
+      path.join(process.cwd(), 'src', 'main', 'docxPreviewUtilityProcess.js'),
+    );
+    expect(calls[0].args).toEqual([]);
+    const options = calls[0].options as {
+      env: Record<string, string | undefined>;
+      cwd: string;
+      execArgv: string[];
+      stdio: string;
+      serviceName: string;
+    };
+    expect(options.cwd).toBe(os.tmpdir());
+    expect(options.execArgv).toEqual(['--max-old-space-size=128', '--max-semi-space-size=8']);
+    expect(options.stdio).toBe('ignore');
+    expect(options.serviceName).toBe('cindy-docx-preview');
+    expect(options.env.DOCX_PREVIEW_TEST_TOKEN).toBeUndefined();
+    for (const key of Object.keys(options.env)) {
+      expect(['PATH', 'SystemRoot', 'WINDIR', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL']).toContain(
+        key,
+      );
+    }
+  });
+
+  it('fails the current preview on timeout, kills the child, and serves the next document', async () => {
+    const buffer = await buildSampleDocx();
+    const child = new FakeChild(false);
     vi.useFakeTimers();
     try {
       const pending = readDocxPreview(
         { filePath: ABS },
-        makeDeps(buffer, {
-          parseDocx: () => new Promise(() => undefined),
-          timeoutMs: 500,
-        }),
+        makeDeps(buffer, { fork: () => asChild(child), timeoutMs: 500 }),
       );
       const outcome = codeOf(pending);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(child.posted).toHaveLength(1);
+      expect(child.killCalls).toBe(0);
       await vi.advanceTimersByTimeAsync(500);
       expect(await outcome).toBe('PRECONDITION_FAILED');
+      expect(child.killCalls).toBe(1);
     } finally {
       vi.useRealTimers();
     }
+
+    const next = await readDocxPreview({ filePath: ABS }, makeDeps(buffer));
+    expect(next.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
   });
+
+  it.each(['error', 'exit'] as const)(
+    'fails the current preview when the child emits %s and starts a new child for the next document',
+    async (event) => {
+      const buffer = await buildSampleDocx();
+      const child = new FakeChild(false);
+      let forkCalls = 0;
+      const fork = () => {
+        forkCalls += 1;
+        return forkCalls === 1 ? asChild(child) : inProcessFork();
+      };
+      const pending = readDocxPreview({ filePath: ABS }, makeDeps(buffer, { fork }));
+      const outcome = codeOf(pending);
+      await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+      if (event === 'error') child.emit('error', 'FatalError', '', '');
+      else child.emit('exit', 134);
+
+      expect(await outcome).toBe('INTERNAL');
+      expect(child.killCalls).toBe(1);
+
+      const next = await readDocxPreview({ filePath: ABS }, makeDeps(buffer, { fork }));
+      expect(next.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
+      expect(forkCalls).toBe(2);
+    },
+  );
+
+  it('rejects an invalid child payload and kills the child', async () => {
+    const buffer = await buildSampleDocx();
+    const child = new FakeChild(false);
+    const pending = parseDocxBufferInWorker(new Uint8Array(buffer), {
+      fork: () => asChild(child),
+    });
+    const outcome = codeOf(pending);
+    await vi.waitFor(() => expect(child.posted).toHaveLength(1));
+    const posted = child.posted[0] as { id: number };
+    child.emit('message', { id: posted.id, data: { blocks: 'not-blocks', truncated: false } });
+    expect(await outcome).toBe('INTERNAL');
+    expect(child.killCalls).toBe(1);
+  });
+
+  it('keeps the main process alive and serves later documents after rejecting a forged-size archive in the child', async () => {
+    const bomb = buildDocxWithForgedDocumentSize(30 * 1024 * 1024, 1000);
+    const fork = realProcessFork(['--max-old-space-size=128', '--max-semi-space-size=8']);
+    expect(
+      await codeOf(parseDocxBufferInWorker(new Uint8Array(bomb), { fork, timeoutMs: 30_000 })),
+    ).toBe('PRECONDITION_FAILED');
+
+    const normal = await buildSampleDocx();
+    const data = await parseDocxBufferInWorker(new Uint8Array(normal), {
+      fork,
+      timeoutMs: 30_000,
+    });
+    expect(data.blocks[0]).toEqual({ kind: 'heading', level: 1, text: 'Project Report' });
+  }, 120_000);
 });
