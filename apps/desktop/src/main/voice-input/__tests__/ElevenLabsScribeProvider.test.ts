@@ -1,5 +1,17 @@
+import { EventEmitter } from 'node:events';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const socketOverride = vi.hoisted(() => ({ create: undefined as (() => object) | undefined }));
+vi.mock('ws', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('ws')>();
+  return {
+    ...actual,
+    default: new Proxy(actual.default, {
+      construct: (target, args) => socketOverride.create?.() ?? Reflect.construct(target, args),
+    }),
+  };
+});
 
 import { resolveVoiceInputProviderKindAlias, voiceInputProviderModel } from '../../../shared/voiceInputAsrProfiles.js';
 import {
@@ -271,9 +283,196 @@ describe('ElevenLabsScribeProvider helpers', () => {
   });
 });
 
-function makePcmChunk(): ArrayBuffer {
+describe('ElevenLabsScribeProvider audio ordering', () => {
+  afterEach(() => {
+    socketOverride.create = undefined;
+  });
+
+  it('replays buffered audio before audio that arrives while the replay is still sending', async () => {
+    const { provider, connect, append } = createControlledProvider();
+    const first = await connect(provider.start());
+    append(1);
+    append(2);
+    first.disconnect();
+    append(3);
+
+    const recovery = provider.recover();
+    append(4);
+    const second = await connect(undefined, { holdSends: true });
+    await second.firstSend;
+    append(5);
+    append(6);
+    second.releaseSends();
+    await recovery;
+    await provider.flushAudio();
+
+    const audio = second.sent.filter((message) => message.sequence !== 0);
+    const padding = second.sent.slice(audio.length);
+    expect(second.sent.slice(0, audio.length)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((sequence) => ({ sequence, commit: false })),
+    );
+    expect(padding.length).toBeGreaterThan(0);
+    expect(padding.map((message) => message.commit)).toEqual(padding.map((_, index) => index === padding.length - 1));
+    await provider.stop();
+  });
+
+  it('sends audio appended from the reconnect event once and after the buffered audio', async () => {
+    const { provider, connect, append } = createControlledProvider();
+    const first = await connect(provider.start());
+    append(1);
+    append(2);
+    first.disconnect();
+    provider.onEvent((event) => {
+      if (event.type === 'connected') append(3);
+    });
+
+    const recovery = provider.recover();
+    const second = await connect(recovery);
+
+    expect(second.sent.map((message) => message.sequence)).toEqual([1, 2, 3]);
+    await provider.stop();
+  });
+
+  it('keeps the whole buffer for the next recovery when the socket drops during replay', async () => {
+    const { provider, events, connect, append } = createControlledProvider();
+    const first = await connect(provider.start());
+    append(1);
+    append(2);
+    append(3);
+    first.disconnect();
+
+    const interrupted = provider.recover();
+    const second = await connect(undefined, { holdSends: true });
+    await second.firstSend;
+    second.disconnect();
+    append(4);
+    second.releaseSends();
+    await interrupted;
+    const third = await connect(provider.recover());
+
+    expect(second.sent.map((message) => message.sequence)).toEqual([1]);
+    expect(third.sent.map((message) => message.sequence)).toEqual([1, 2, 3, 4]);
+    expect(events).not.toContain('error');
+    await provider.stop();
+  });
+
+  it('drains queued replay audio in order when stopped during recovery', async () => {
+    const { provider, events, connect, append } = createControlledProvider();
+    const first = await connect(provider.start());
+    append(1);
+    append(2);
+    append(3);
+    first.disconnect();
+
+    const recovery = provider.recover();
+    const second = await connect(undefined, { holdSends: true });
+    await second.firstSend;
+    const stopping = provider.stop();
+    second.releaseSends();
+    await Promise.all([recovery, stopping]);
+
+    expect(second.sent.map((message) => message.sequence)).toEqual([1, 2, 3]);
+    expect(second.readyState).toBe(3);
+    expect(events).not.toContain('error');
+  });
+
+  it('sends live audio once in capture order on a healthy socket', async () => {
+    const { provider, connect, append } = createControlledProvider();
+    const socket = await connect(provider.start(), { holdSends: true });
+    append(1);
+    append(2);
+    append(3);
+    await socket.firstSend;
+    expect(socket.sent).toEqual([{ sequence: 1, commit: false }]);
+    socket.releaseSends();
+    await provider.flushAudio();
+
+    expect(socket.sent.slice(0, 3).map((message) => message.sequence)).toEqual([1, 2, 3]);
+    expect(socket.sent.slice(3).every((message) => message.sequence === 0)).toBe(true);
+    expect(socket.sent.filter((message) => message.commit)).toEqual([socket.sent.at(-1)]);
+    await provider.stop();
+  });
+});
+
+class ControlledSocket extends EventEmitter {
+  readyState = 1;
+  holdSends = false;
+  readonly sent: Array<{ sequence: number; commit: boolean }> = [];
+  readonly firstSend: Promise<void>;
+  private resolveFirstSend: () => void = () => {};
+  private readonly heldSends: Array<() => void> = [];
+
+  constructor() {
+    super();
+    this.firstSend = new Promise((resolve) => {
+      this.resolveFirstSend = resolve;
+    });
+  }
+
+  send(raw: string, done: (error?: Error) => void): void {
+    if (this.readyState !== 1) {
+      done(new Error('WebSocket is not open'));
+      return;
+    }
+    const message = JSON.parse(raw) as { audio_base_64: string; commit: boolean };
+    this.sent.push({
+      sequence: Buffer.from(message.audio_base_64, 'base64').readInt16LE(0),
+      commit: message.commit,
+    });
+    this.resolveFirstSend();
+    if (this.holdSends) this.heldSends.push(() => done());
+    else done();
+  }
+
+  releaseSends(): void {
+    this.holdSends = false;
+    this.heldSends.splice(0).forEach((done) => done());
+  }
+
+  disconnect(): void {
+    this.readyState = 3;
+    this.emit('close');
+  }
+
+  close(): void {
+    this.readyState = 3;
+  }
+
+  terminate(): void {
+    this.readyState = 3;
+  }
+}
+
+function createControlledProvider() {
+  const created: ControlledSocket[] = [];
+  const waiting: Array<(socket: ControlledSocket) => void> = [];
+  socketOverride.create = () => {
+    const socket = new ControlledSocket();
+    const resolve = waiting.shift();
+    if (resolve) resolve(socket);
+    else created.push(socket);
+    return socket;
+  };
+  const provider = new ElevenLabsScribeProvider({ apiKey: 'test-key', baseUrl: 'http://127.0.0.1' });
+  const events: string[] = [];
+  provider.onEvent((event) => events.push(event.type));
+
+  const connect = async (ready?: Promise<void>, options: { holdSends?: boolean } = {}): Promise<ControlledSocket> => {
+    const socket = created.shift() ?? await new Promise<ControlledSocket>((resolve) => waiting.push(resolve));
+    socket.holdSends = options.holdSends ?? false;
+    socket.emit('message', JSON.stringify({ message_type: 'session_started' }));
+    await ready;
+    return socket;
+  };
+  const append = (sequence: number): void => {
+    provider.appendAudio(makePcmChunk(sequence), makeTrace(sequence));
+  };
+  return { provider, events, connect, append };
+}
+
+function makePcmChunk(sample = 256): ArrayBuffer {
   const buffer = new ArrayBuffer(320);
-  new Int16Array(buffer).fill(256);
+  new Int16Array(buffer).fill(sample);
   return buffer;
 }
 
