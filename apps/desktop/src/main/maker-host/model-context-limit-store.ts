@@ -128,9 +128,13 @@ export function inspectModelContextLimits(ownerRoot: string) {
   });
 }
 
+export function isRemoteModelContextLimitKey(key: string): boolean {
+  return key.startsWith(REMOTE_SCOPE_PREFIX);
+}
+
 export function readModelContextLimits(): Record<string, number> {
   return Object.fromEntries(
-    Object.entries(readPrefs().limits).filter(([key]) => !key.startsWith(REMOTE_SCOPE_PREFIX)),
+    Object.entries(readPrefs().limits).filter(([key]) => !isRemoteModelContextLimitKey(key)),
   );
 }
 

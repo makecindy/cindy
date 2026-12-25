@@ -63,7 +63,7 @@ import { settingsWebReadResultSchema, settingsWebResultSchema, type SettingsWebC
 import { writeModelGroupsConfig } from '../../model-groups/store.js';
 import { writeAuxiliaryModelSettingsPatch, readAuxiliaryModelSettings } from '../../utility-model/auxiliary-model-settings-store.js';
 import { createDesktopDeviceRemoteSettingsHandler } from '../deviceLinkRuntime.js';
-import { readModelContextLimit } from '../../maker-host/model-context-limit-store.js';
+import { readModelContextLimit, writeModelContextLimit } from '../../maker-host/model-context-limit-store.js';
 import { readModelDisableOverrides } from '../../maker-host/model-disable-store.js';
 import { readSubagentModelSettings, writeSubagentModelSettingsPatch } from '../../maker-host/subagent-model-settings-store.js';
 import { createHostImDefaultsStore, readImDefaultSettings } from '../../im/defaultSettingsStore.js';
@@ -341,6 +341,17 @@ describe('model and IM settings native persistence', () => {
   it('reports the removed vision bridge as unavailable and rejects writes', async () => {
     expect(await getHostSettings(caller, 'visionBridge')).toMatchObject({ status: 'unavailable', revision: null });
     await expect(validateModelSettingsChange('visionBridge', { set: { enabled: true }, clear: [] })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+  it('keeps modelContext readable and preserves received-share scoped limits when editing local limits', async () => {
+    writeModelContextLimit('claude-code', route.providerId, route.modelId, 200_000, 'share:alpha');
+    expect(await getHostSettings(caller, 'modelContext')).toMatchObject({ status: 'ready', customizedKeys: [] });
+    const target = { ...route, harness: 'codex' };
+    expect(await updateHostSettings(caller, await request('modelContext', { set: { entries: [{ ...target, limit: 32000 }] } }))).toMatchObject({ saved: true });
+    expect(readModelContextLimit('codex', route.providerId, route.modelId)).toBe(32000);
+    expect(readModelContextLimit('claude-code', route.providerId, route.modelId, 'share:alpha')).toBe(200_000);
+    expect(await updateHostSettings(caller, await request('modelContext', { clear: ['entries'] }))).toMatchObject({ saved: true });
+    expect(readModelContextLimit('codex', route.providerId, route.modelId)).toBeNull();
+    expect(readModelContextLimit('claude-code', route.providerId, route.modelId, 'share:alpha')).toBe(200_000);
   });
   it('updates actual context limits and disabled model/provider maps', async () => {
     const target = { ...route, harness: 'codex' };

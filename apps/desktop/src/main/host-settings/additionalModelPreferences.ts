@@ -1,6 +1,6 @@
 import { additionalSettingsSchema, additionalSettingsSchemas, type ModelPreferenceDomain, type SettingsEditableValue } from '../../shared/settingsEditableCatalog.js';
 import type { HostSettingState } from '../../shared/hostSettings.js';
-import { getHostModelContextStore, inspectModelContextLimits, modelContextLimitKey } from '../maker-host/model-context-limit-store.js';
+import { getHostModelContextStore, inspectModelContextLimits, isRemoteModelContextLimitKey, modelContextLimitKey } from '../maker-host/model-context-limit-store.js';
 import { getHostModelAccessStore, inspectModelDisableOverrides } from '../maker-host/model-disable-store.js';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { modelDisableKey } from '@cindy/model-providers';
@@ -53,7 +53,7 @@ export function inspectModelPreferences(domain: ModelPreferenceDomain): State {
     if (domain === 'modelContext') {
       if (inspectModelContextLimits(ownerScopedUserDataPath()).status !== 'ready') return { status: 'unreadable', revision: null };
       const state = getHostModelContextStore().inspect();
-      return state.status !== 'ready' ? state : ready(domain, state.revision, { entries: Object.entries(state.value.limits).map(([key, limit]) => ({ ...parseTarget(key), limit })) } as Values);
+      return state.status !== 'ready' ? state : ready(domain, state.revision, { entries: Object.entries(state.value.limits).filter(([key]) => !isRemoteModelContextLimitKey(key)).map(([key, limit]) => ({ ...parseTarget(key), limit })) } as Values);
     }
     if (domain === 'modelAccess') {
       if (inspectModelDisableOverrides(ownerScopedUserDataPath()).status !== 'ready') return { status: 'unreadable', revision: null };
@@ -92,10 +92,14 @@ export async function commitModelPreferences(domain: ModelPreferenceDomain, chan
     return ready(domain, state.revision, { entries });
   }
   if (domain === 'modelContext') {
-    const state = await getHostModelContextStore().commitAtomic(() => {
+    const state = await getHostModelContextStore().commitAtomic((before) => {
       if (inspectModelPreferences(domain).status !== 'ready') throw new HostSettingsError('UNREADABLE');
       const entries = values('entries')!;
-      return entries.length ? { set: { limits: Object.fromEntries(entries.map(item => [modelContextLimitKey(item.harness, item.providerId, item.modelId), item.limit!])) } } : { clear: ['limits'] };
+      const limits = {
+        ...Object.fromEntries(Object.entries(before.value.limits).filter(([key]) => isRemoteModelContextLimitKey(key))),
+        ...Object.fromEntries(entries.map(item => [modelContextLimitKey(item.harness, item.providerId, item.modelId), item.limit!])),
+      };
+      return Object.keys(limits).length ? { set: { limits } } : { clear: ['limits'] };
     }, options);
     return ready(domain, state.revision, { entries: values('entries')! } as unknown as Values);
   }
