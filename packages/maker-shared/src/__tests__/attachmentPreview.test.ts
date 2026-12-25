@@ -19,6 +19,11 @@ describe('previewSourceName', () => {
     expect(previewSourceName('https://cdn.test/a/100%.mp4?sig=a/b', 'video')).toBe('100%.mp4');
   });
 
+  it('keeps spaces and non-ASCII names when a remote name also contains a literal percent', () => {
+    expect(previewSourceName('https://cdn.test/a/my 100%.mp4?sig=1', 'video')).toBe('my 100%.mp4');
+    expect(previewSourceName('https://cdn.test/a/增长50%.mp4', 'video')).toBe('增长50%.mp4');
+  });
+
   it('falls back when the source carries no name', () => {
     expect(previewSourceName('data:image/png;base64,AA==', 'image')).toBe('image');
     expect(previewSourceName('xdt-file://local/', 'image')).toBe('image');
