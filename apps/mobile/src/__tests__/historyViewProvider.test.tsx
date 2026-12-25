@@ -70,6 +70,10 @@ const defaultJoin = vi.hoisted(() => vi.fn(async (_options: MobileAgentNetDefaul
 vi.mock('../device-link/agentNetDefaultJoin', () => ({ joinMobileAgentNetByDefault: defaultJoin }));
 vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
 vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
+vi.mock('@/notifications/backgroundWork', () => ({
+  beginExpiringBackgroundWork: async () => ({ granted: false, budgetMs: 0, end: () => {} }),
+  supportsExpiringBackgroundWork: () => false,
+}));
 import { useMobileMakerTransport } from '../device-link/useMobileMakerTransport';
 import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { createMobileMakerTransport, type MobileMakerTransport } from '../device-link/mobileMakerTransport';
