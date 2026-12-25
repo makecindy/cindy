@@ -305,14 +305,14 @@ export class ToolLoopGuard {
     if (inGrace && !burstRepeat) this.suspicionGraceResults -= 1;
     if (paced) {
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
-      if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false);
+      if (fullFingerprint !== null) this.observeStreak(fullFingerprint, false, isError);
       return this.finalVerdict(toolUse.name);
     }
     if (burstRepeat) {
       this.lastResultObservedValue = false;
       if (!READ_ONLY_TOOL_NAMES.has(toolUse.name)) this.stableReadWindow = [];
       if (fullFingerprint === null || fullFingerprint !== this.lastFullFingerprint) return { kind: 'ok' };
-      this.observeStreak(fullFingerprint, false);
+      this.observeStreak(fullFingerprint, false, isError);
       return this.finalVerdict(toolUse.name);
     }
     const suspect = (verdict: ToolLoopGuardVerdict, pattern: Iterable<string>): ToolLoopGuardVerdict => {
@@ -393,15 +393,14 @@ export class ToolLoopGuard {
     if (this.consecutiveStreak >= this.consecutiveLimit) {
       let repeatedInvalidArgs = false;
       let repeatedIdenticalError = false;
-      if (!inGrace && isError && output !== null && this.consecutiveLimit <= this.evidence.length) {
+      if (!inGrace && isError && output !== null) {
         const isSchedulerTool = toolUse.name === 'mcp__cindy_scheduler__call_tool'
           || toolUse.name === 'mcp:cindy_scheduler:call_tool';
-        const recentEvidence = this.evidence.slice(-this.consecutiveLimit);
+        const repeatedError = this.consecutiveErrorStreak >= this.consecutiveLimit;
         repeatedInvalidArgs = isSchedulerTool
-          && recentEvidence.every(call => call.isError)
+          && repeatedError
           && isSchedulerArgumentRejection(output);
-        repeatedIdenticalError = !isSchedulerTool
-          && this.consecutiveErrorStreak >= this.consecutiveLimit;
+        repeatedIdenticalError = !isSchedulerTool && repeatedError;
       }
       return suspect({
         ...(repeatedInvalidArgs ? { repeatedInvalidArgs: true as const } : {}),
@@ -471,6 +470,8 @@ export class ToolLoopGuard {
       if (counted) {
         this.consecutiveStreak += 1;
         this.consecutiveErrorStreak = isError ? this.consecutiveErrorStreak + 1 : 0;
+      } else if (!isError) {
+        this.consecutiveErrorStreak = 0;
       }
       this.streakResults += 1;
       return;

@@ -702,6 +702,66 @@ describe('ToolLoopGuard pacing and final limits', () => {
     expect(verdicts[4]).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 4, final: false });
   });
 
+  it('lets a paced success reset the identical-error streak', () => {
+    const { guard, advance } = clockGuard();
+    for (let i = 0; i < 3; i++) {
+      advance(1_000);
+      expect(feed(guard, `err-${i}`, 'exec', { cmd: 'check' }, '', true).kind).toBe('ok');
+    }
+    advance(40_000);
+    expect(feed(guard, 'paced-ok', 'exec', { cmd: 'check' }, '').kind).toBe('ok');
+    advance(1_000);
+    const verdict = feed(guard, 'err-after', 'exec', { cmd: 'check' }, '', true);
+    expect(verdict).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 4, final: false });
+    expect(verdict).not.toHaveProperty('repeatedIdenticalError');
+  });
+
+  it('lets a same-fingerprint burst success reset the identical-error streak', () => {
+    const { guard, advance } = clockGuard({ burstRepeatGapMs: 2_000 });
+    for (let i = 0; i < 3; i++) {
+      advance(3_000);
+      expect(feed(guard, `err-${i}`, 'exec', { cmd: 'check' }, '', true).kind).toBe('ok');
+    }
+    advance(1_000);
+    expect(feed(guard, 'burst-ok', 'exec', { cmd: 'check' }, '').kind).toBe('ok');
+    advance(3_000);
+    const verdict = feed(guard, 'err-after', 'exec', { cmd: 'check' }, '', true);
+    expect(verdict).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 4, final: false });
+    expect(verdict).not.toHaveProperty('repeatedIdenticalError');
+  });
+
+  it('flags repeated scheduler INVALID_ARGS while script bursts run between them', () => {
+    const { guard, advance } = clockGuard({ burstRepeatGapMs: 2_000 });
+    const receipt = JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', data: { validation_errors: [{ path: ['id'] }] } });
+    let last: ToolLoopGuardVerdict = { kind: 'ok' };
+    for (let step = 0; step < 12; step++) {
+      advance(800);
+      if (step % 3 === 2) {
+        last = feed(guard, `scheduler-${step}`, 'mcp:cindy_scheduler:call_tool', { name: 'schedule_get' }, receipt, true);
+      } else {
+        expect(feed(guard, `burst-${step}`, 'mcp:cindy_browser:call_tool',
+          { name: 'browser', args: { action: 'snapshot' } }, 'saving').kind).toBe('ok');
+      }
+    }
+    expect(last).toMatchObject({
+      kind: 'hard', reason: 'consecutive', count: 4,
+      toolName: 'mcp:cindy_scheduler:call_tool', repeatedInvalidArgs: true, final: false,
+    });
+  });
+
+  it.each([
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'repeatedIdenticalError'],
+    ['mcp:cindy_scheduler:call_tool', { name: 'schedule_get' },
+      JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS', data: { validation_errors: [{ path: ['id'] }] } }), 'repeatedInvalidArgs'],
+  ] as const)('flags %s repeated errors when consecutiveLimit exceeds stored evidence', (toolName, input, output, flag) => {
+    const guard = new ToolLoopGuard({ consecutiveLimit: 14 });
+    let last: ToolLoopGuardVerdict = { kind: 'ok' };
+    for (let i = 0; i < 14; i++) {
+      last = feed(guard, `id${i}`, toolName, input, output, true);
+    }
+    expect(last).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 14, final: false, [flag]: true });
+  });
+
   it('lets a paced command break the long read window', () => {
     const { guard, advance } = clockGuard();
     for (let i = 0; i < 127; i++) {
