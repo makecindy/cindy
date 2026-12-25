@@ -22624,6 +22624,11 @@
           "truncatedRowsNotice": "先頭 {{shownRows}} 行のみ表示しています（全 {{totalRows}} 行）",
           "truncatedColsNotice": "先頭 {{shownCols}} 列のみ表示しています（全 {{totalCols}} 列）"
         },
+        "docx": {
+          "loading": "ドキュメントのプレビューを読み込み中…",
+          "empty": "このドキュメントは空です",
+          "truncatedNotice": "ドキュメントが大きいため、プレビューは一部のみ表示されています。全文はシステムアプリで開いて確認してください"
+        },
         "outline": {
           "title": "アウトライン",
           "ariaLabel": "ドキュメントのアウトライン",

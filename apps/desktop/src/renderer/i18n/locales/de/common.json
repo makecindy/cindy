@@ -22766,6 +22766,11 @@
           "truncatedRowsNotice": "Es werden die ersten {{shownRows}} von {{totalRows}} Zeilen angezeigt",
           "truncatedColsNotice": "Es werden die ersten {{shownCols}} von {{totalCols}} Spalten angezeigt"
         },
+        "docx": {
+          "loading": "Dokumentvorschau wird geladen…",
+          "empty": "Dieses Dokument ist leer",
+          "truncatedNotice": "Das Dokument ist groß; die Vorschau ist gekürzt – öffne es in einer System-App für den vollständigen Inhalt"
+        },
         "outline": {
           "title": "Gliederung",
           "ariaLabel": "Dokumentgliederung",

@@ -59,6 +59,7 @@ import { OpenInSystemActions } from './OpenInSystemActions';
 import { isDrawioPath } from './lib/drawioExt';
 import { isImagePath } from './lib/imageExt';
 import { isPdfPath } from './lib/pdfExt';
+import { isDocxPath } from './lib/docxExt';
 import {
   delimiterForSpreadsheetPath,
   isCsvPath,
@@ -67,6 +68,7 @@ import {
 import { parseDelimitedPreview } from './lib/csvParser';
 import { SpreadsheetTable } from './SpreadsheetTable';
 import { XlsxPreview } from './XlsxPreview';
+import { DocxPreview } from './DocxPreview';
 import { MarkdownOutlinePanel } from './MarkdownOutlinePanel';
 import {
   AUTO_SHOW_OUTLINE_MIN_HEADINGS,
@@ -826,6 +828,18 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       );
     }
 
+    if (isDocxPath(content.stat.relPath)) {
+      return (
+        <DocxPreview
+          workdir={workdir}
+          relPath={content.stat.relPath}
+          size={content.stat.size}
+          mtimeMs={content.stat.mtimeMs}
+          visible={visible}
+        />
+      );
+    }
+
     return (
       <UnrenderablePlaceholder
         workdir={workdir}
@@ -1432,14 +1446,15 @@ function CachedFileBody({
   const isImg = isImagePath(stat.relPath);
   const isPdf = isPdfPath(stat.relPath);
   const isXlsx = isXlsxPath(stat.relPath);
+  const isDocx = isDocxPath(stat.relPath);
   const isVideo = isVideoPath(stat.relPath);
-  const showLoading = useDelayedFlag(!probed && !isImg && !isPdf && !isXlsx);
+  const showLoading = useDelayedFlag(!probed && !isImg && !isPdf && !isXlsx && !isDocx);
 
   useEffect(() => {
     setText(null);
     setTextTruncated(false);
     setProbed(false);
-    if (isImg || isPdf || isVideo || isXlsx) return;
+    if (isImg || isPdf || isVideo || isXlsx || isDocx) return;
     let cancelled = false;
     void window.electronAPI.fileBrowser.readCached({ cachePath }).then((res) => {
       if (cancelled) return;
@@ -1452,7 +1467,7 @@ function CachedFileBody({
     return () => {
       cancelled = true;
     };
-  }, [cachePath, isImg, isPdf, isVideo, isXlsx]);
+  }, [cachePath, isImg, isPdf, isVideo, isXlsx, isDocx]);
 
   if (isImg) {
     return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
@@ -1463,6 +1478,19 @@ function CachedFileBody({
   if (isXlsx) {
     return (
       <XlsxPreview
+        workdir={cacheDir}
+        relPath={cacheBase}
+        size={stat.size}
+        mtimeMs={stat.mtimeMs}
+        visible={visible}
+        remote
+        localCopyPath={cachePath}
+      />
+    );
+  }
+  if (isDocx) {
+    return (
+      <DocxPreview
         workdir={cacheDir}
         relPath={cacheBase}
         size={stat.size}

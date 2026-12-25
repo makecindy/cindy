@@ -23033,6 +23033,11 @@
           "truncatedRowsNotice": "Exibindo as primeiras {{shownRows}} de {{totalRows}} linhas",
           "truncatedColsNotice": "Exibindo as primeiras {{shownCols}} de {{totalCols}} colunas"
         },
+        "docx": {
+          "loading": "Carregando visualização do documento…",
+          "empty": "Este documento está vazio",
+          "truncatedNotice": "O documento é grande; a visualização está truncada — abra-o em um aplicativo do sistema para ver o conteúdo completo"
+        },
         "outline": {
           "title": "Estrutura",
           "ariaLabel": "Estrutura do documento",

@@ -138,8 +138,8 @@ export const OWNERSHIP_RULES = [
   },
   {
     owner: 'C', sub: 'window', kind: 'invoke',
-    reason: '用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格，与 read-file-bytes 同一读取方式',
-    channel: /^(local-db:session-share:classify-path|read-spreadsheet-preview)$/,
+    reason: '用户在本窗口拖入或打开的本机文件：只做 stat 判断类型，或按敏感路径黑名单只读预览表格或文档，与 read-file-bytes 同一读取方式',
+    channel: /^(local-db:session-share:classify-path|read-(spreadsheet|docx)-preview)$/,
   },
   { owner: 'B', reason: '窗口标注和邮件预览通过可信的桌面图片读取入口取得字节', channel: /^media:read-image-bytes$/ },
   {

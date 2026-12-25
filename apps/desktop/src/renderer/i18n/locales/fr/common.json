@@ -23033,6 +23033,11 @@
           "truncatedRowsNotice": "Affichage des {{shownRows}} premières lignes sur {{totalRows}}",
           "truncatedColsNotice": "Affichage des {{shownCols}} premières colonnes sur {{totalCols}}"
         },
+        "docx": {
+          "loading": "Chargement de l’aperçu du document…",
+          "empty": "Ce document est vide",
+          "truncatedNotice": "Le document est volumineux ; l’aperçu est tronqué — ouvrez-le dans une application système pour voir tout le contenu"
+        },
         "outline": {
           "title": "Plan",
           "ariaLabel": "Plan du document",

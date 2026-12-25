@@ -4109,6 +4109,11 @@ interface ElectronAPI {
     truncatedColumns: boolean;
   }>;
 
+  /** Read-only `.docx` document preview parsed in main with ZIP/size/text bounds. */
+  readDocxPreview: (params: {
+    filePath: string;
+  }) => Promise<import('../shared/docxPreview').DocxPreviewData>;
+
   // ── File header peek IPC (F-FI-8 fallback inference) ──
   /**
    * Read at most `bytes` (default 8192, hard-cap 64KB) from the head of a

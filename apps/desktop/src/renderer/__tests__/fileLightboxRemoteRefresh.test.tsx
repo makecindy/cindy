@@ -209,15 +209,15 @@ it('closes the chat preview before installing a .cindy package in Cindy', async 
 it('closes the chat preview after the file opens successfully', async () => {
   readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
   openPath.mockResolvedValue({ success: true });
-  render(<LocalPreview filePath="/workdir/report.docx" />);
+  render(<LocalPreview filePath="/workdir/report.zip" />);
   const openButton = await screen.findByRole('button', {
     name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem'),
   });
 
   await act(async () => fireEvent.click(openButton));
 
-  expect(openPath).toHaveBeenCalledWith('/workdir/report.docx');
-  expect(screen.queryByRole('dialog', { name: 'report.docx' })).toBeNull();
+  expect(openPath).toHaveBeenCalledWith('/workdir/report.zip');
+  expect(screen.queryByRole('dialog', { name: 'report.zip' })).toBeNull();
 });
 
 it.each([
@@ -226,15 +226,15 @@ it.each([
 ])('keeps the chat preview open when opening does not succeed (%j)', async (result) => {
   readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
   openPath.mockResolvedValue(result);
-  render(<LocalPreview filePath="/workdir/report.docx" />);
+  render(<LocalPreview filePath="/workdir/report.zip" />);
   const openButton = await screen.findByRole('button', {
     name: i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem'),
   });
 
   await act(async () => fireEvent.click(openButton));
 
-  expect(openPath).toHaveBeenCalledWith('/workdir/report.docx');
-  expect(screen.getByRole('dialog', { name: 'report.docx' })).toBeTruthy();
+  expect(openPath).toHaveBeenCalledWith('/workdir/report.zip');
+  expect(screen.getByRole('dialog', { name: 'report.zip' })).toBeTruthy();
 });
 
 it('keeps a replacement preview open when the previous file finishes opening', async () => {
@@ -242,16 +242,16 @@ it('keeps a replacement preview open when the previous file finishes opening', a
   const opening = Promise.withResolvers<{ success: boolean }>();
   openPath.mockReturnValue(opening.promise);
   const label = i18n.t('ccAgent.workdirBrowse.unrenderable.openInSystem');
-  const { rerender } = render(<LocalPreview filePath="/workdir/report.docx" />);
+  const { rerender } = render(<LocalPreview filePath="/workdir/report.zip" />);
   fireEvent.click(await screen.findByRole('button', { name: label }));
 
-  rerender(<LocalPreview filePath="/workdir/other.docx" />);
-  await screen.findByRole('dialog', { name: 'other.docx' });
+  rerender(<LocalPreview filePath="/workdir/other.zip" />);
+  await screen.findByRole('dialog', { name: 'other.zip' });
   await screen.findByRole('button', { name: label });
   await act(async () => opening.resolve({ success: true }));
 
-  expect(openPath).toHaveBeenCalledWith('/workdir/report.docx');
-  expect(screen.getByRole('dialog', { name: 'other.docx' })).toBeTruthy();
+  expect(openPath).toHaveBeenCalledWith('/workdir/report.zip');
+  expect(screen.getByRole('dialog', { name: 'other.zip' })).toBeTruthy();
 });
 
 it('re-fetches the remote file when the preview is refreshed', async () => {

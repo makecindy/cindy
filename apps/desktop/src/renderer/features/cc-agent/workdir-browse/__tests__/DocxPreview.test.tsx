@@ -1,0 +1,215 @@
+// @vitest-environment jsdom
+
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { DocxPreview } from '../DocxPreview';
+import { FileBodyView } from '../FileBodyView';
+import { isDocxPath } from '../lib/docxExt';
+
+vi.mock('react-i18next', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react-i18next')>();
+  return {
+    ...actual,
+    useTranslation: () => ({
+      t: (key: string) => {
+        if (key === 'ccAgent.workdirBrowse.unrenderable.notSupported') {
+          return '此文件类型不支持在应用内预览';
+        }
+        if (key === 'ccAgent.workdirBrowse.unrenderable.cachedLocally') {
+          return '已取回到本地，可用系统应用打开';
+        }
+        if (key === 'ccAgent.workdirBrowse.fileBody.docx.loading') return '正在加载文档预览…';
+        if (key === 'ccAgent.workdirBrowse.fileBody.docx.empty') return '文档内容为空';
+        if (key === 'ccAgent.workdirBrowse.fileBody.docx.truncatedNotice') {
+          return '文档内容较多，已截断显示部分内容';
+        }
+        return key;
+      },
+    }),
+  };
+});
+
+vi.mock('@/lib/logger', () => ({
+  createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
+}));
+
+const sampleData = {
+  blocks: [
+    { kind: 'heading' as const, level: 1, text: '年度报告' },
+    { kind: 'paragraph' as const, text: '这是正文段落。' },
+    { kind: 'listItem' as const, ordered: true, level: 0, text: '第一项' },
+    { kind: 'listItem' as const, ordered: true, level: 1, text: '子项' },
+    { kind: 'listItem' as const, ordered: false, level: 0, text: '要点说明' },
+    { kind: 'heading' as const, level: 2, text: '数据表' },
+    {
+      kind: 'table' as const,
+      rows: [
+        ['地区', '金额'],
+        ['华东', '48000'],
+      ],
+    },
+  ],
+  truncated: false,
+};
+
+describe('isDocxPath', () => {
+  it('matches .docx case-insensitively and rejects other extensions', () => {
+    expect(isDocxPath('/a/report.docx')).toBe(true);
+    expect(isDocxPath('C:\\docs\\REPORT.DOCX')).toBe(true);
+    expect(isDocxPath('/a/report.doc')).toBe(false);
+    expect(isDocxPath('/a/docx')).toBe(false);
+    expect(isDocxPath('/a/report.docx.txt')).toBe(false);
+  });
+});
+
+describe('DocxPreview', () => {
+  const origElectronApi = (window as unknown as { electronAPI?: unknown }).electronAPI;
+  const readDocxPreview = vi.fn();
+  const readCached = vi.fn();
+
+  beforeEach(() => {
+    readDocxPreview.mockReset();
+    readCached.mockReset();
+    readCached.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      platform: 'darwin',
+      readDocxPreview,
+      openSystemPreview: vi.fn(async () => true),
+      openPath: vi.fn(async () => ({ success: true })),
+      showItemInFolder: vi.fn(async () => ({ success: true })),
+      fileBrowser: {
+        readCached,
+        writeFile: vi.fn(),
+      },
+      appShortcuts: {
+        getState: () => ({ platform: 'darwin', overrides: {}, globalFailures: [] }),
+        onChanged: () => () => undefined,
+      },
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    (window as unknown as { electronAPI?: unknown }).electronAPI = origElectronApi;
+  });
+
+  it('renders headings, paragraphs, lists, and tables from the parsed document', async () => {
+    readDocxPreview.mockResolvedValue(sampleData);
+    render(<DocxPreview workdir="/workspace" relPath="report.docx" size={1234} mtimeMs={1000} />);
+
+    expect(await screen.findByRole('heading', { name: '年度报告', level: 1 })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '数据表', level: 2 })).toBeTruthy();
+    expect(screen.getByText('这是正文段落。')).toBeTruthy();
+    expect(screen.getAllByRole('list')).toHaveLength(2);
+    expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      '第一项',
+      '子项',
+      '要点说明',
+    ]);
+    expect(screen.getByRole('table')).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '华东' })).toBeTruthy();
+    expect(screen.getByRole('cell', { name: '48000' })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledWith({ filePath: '/workspace/report.docx' });
+  });
+
+  it('shows the truncated notice and empty state', async () => {
+    readDocxPreview.mockResolvedValueOnce({ ...sampleData, truncated: true });
+    const view = render(
+      <DocxPreview workdir="/workspace" relPath="report.docx" size={1234} mtimeMs={1000} />,
+    );
+    expect(await screen.findByText('文档内容较多，已截断显示部分内容')).toBeTruthy();
+    view.unmount();
+
+    readDocxPreview.mockResolvedValueOnce({ blocks: [], truncated: false });
+    render(<DocxPreview workdir="/workspace" relPath="empty.docx" size={10} mtimeMs={1000} />);
+    expect(await screen.findByText('文档内容为空')).toBeTruthy();
+  });
+
+  it('falls back to the unrenderable placeholder when parsing fails', async () => {
+    readDocxPreview.mockRejectedValue(new Error('[INVALID_PARAMS] invalid archive'));
+    render(<DocxPreview workdir="/workspace" relPath="broken.docx" size={12} mtimeMs={1000} />);
+    expect(await screen.findByText('此文件类型不支持在应用内预览')).toBeTruthy();
+  });
+
+  it('waits until visible before reading and reuses the loaded preview', async () => {
+    readDocxPreview.mockResolvedValue(sampleData);
+    const view = (visible: boolean) => (
+      <FileBodyView
+        workdir="/workspace"
+        relPath="report.docx"
+        visible={visible}
+        content={{
+          kind: 'binary',
+          stat: { relPath: 'report.docx', type: 'file', size: 1234, mtimeMs: 1000 },
+        }}
+      />
+    );
+    const { rerender } = render(view(false));
+    expect(readDocxPreview).not.toHaveBeenCalled();
+
+    rerender(view(true));
+    expect(await screen.findByRole('heading', { name: '年度报告', level: 1 })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+
+    rerender(view(false));
+    rerender(view(true));
+    expect(await screen.findByRole('heading', { name: '年度报告', level: 1 })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders a local binary docx in FileBodyView instead of the unsupported placeholder', async () => {
+    readDocxPreview.mockResolvedValue(sampleData);
+    render(
+      <FileBodyView
+        workdir="/workspace"
+        relPath="report.docx"
+        content={{
+          kind: 'binary',
+          stat: { relPath: 'report.docx', type: 'file', size: 1234, mtimeMs: 1000 },
+        }}
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: '年度报告', level: 1 })).toBeTruthy();
+    expect(screen.queryByText('此文件类型不支持在应用内预览')).toBeNull();
+    expect(readDocxPreview).toHaveBeenCalledWith({ filePath: '/workspace/report.docx' });
+  });
+
+  it('renders a remote cached docx through the cache copy path', async () => {
+    readDocxPreview.mockResolvedValue(sampleData);
+    render(
+      <FileBodyView
+        workdir="/remote/work"
+        relPath="report.docx"
+        deviceId="device-a"
+        content={{
+          kind: 'cached',
+          stat: { relPath: 'report.docx', type: 'file', size: 1234, mtimeMs: 1000 },
+          cachePath: '/cache/report.docx',
+        }}
+      />,
+    );
+    expect(await screen.findByRole('heading', { name: '年度报告', level: 1 })).toBeTruthy();
+    expect(readDocxPreview).toHaveBeenCalledWith({ filePath: '/cache/report.docx' });
+    expect(readCached).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the cached placeholder when a remote docx cannot be parsed', async () => {
+    readDocxPreview.mockRejectedValue(new Error('[PRECONDITION_FAILED] document content exceeds the size limit'));
+    render(
+      <FileBodyView
+        workdir="/remote/work"
+        relPath="report.docx"
+        deviceId="device-a"
+        content={{
+          kind: 'cached',
+          stat: { relPath: 'report.docx', type: 'file', size: 1234, mtimeMs: 1000 },
+          cachePath: '/cache/report.docx',
+        }}
+      />,
+    );
+    await waitFor(() => expect(screen.getByText('已取回到本地，可用系统应用打开')).toBeTruthy());
+    expect(screen.queryByRole('heading')).toBeNull();
+    expect(readCached).not.toHaveBeenCalled();
+  });
+});

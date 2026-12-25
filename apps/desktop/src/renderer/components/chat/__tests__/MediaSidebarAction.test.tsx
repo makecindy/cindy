@@ -15,7 +15,8 @@ import { ChatImageView } from '../ChatImageView';
 import { ImageGalleryContext } from '../ImageGalleryContext';
 import { ImageLightbox } from '../ImageLightbox';
 import { VideoLightbox } from '../VideoLightbox';
-import { FileSidebarAction } from '../FileSidebarAction';
+import { FileSidebarAction, isDirectSidebarFileCandidate } from '../FileSidebarAction';
+import { isDroppedFilePreviewSupported } from '@/features/right-sidebar/plugins/file-browser/dropExternalFile';
 import { DisableAutoSidebarPreviewProvider } from '../SidebarPreviewAction';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
 import { ModelLightbox } from '../ModelLightbox';
@@ -208,7 +209,7 @@ it('preserves the audio position without playing or looping on its own', async (
   expect(player.autoplay || player.loop).toBe(false);
 });
 
-it.each(['plan.md', 'main.ts', 'notes.txt', 'table.csv', 'budget.xlsx', 'brief.pdf', 'flow.drawio', 'index.html'])(
+it.each(['plan.md', 'main.ts', 'notes.txt', 'table.csv', 'budget.xlsx', 'brief.docx', 'brief.pdf', 'flow.drawio', 'index.html'])(
   'opens %s in the correct session file browser', async (name) => {
     const close = vi.fn();
     const filePath = '/work/docs/' + name;
@@ -250,6 +251,30 @@ it.each(['installer.exe', 'bundle.cindy', 'script.cmd', 'archive.zip'])('omits t
     </ChatSessionFileProvider>, { wrapper: Tooltip.Provider },
   );
   expect(screen.queryByRole('button', { name: sidebarLabel() })).toBeNull();
+});
+
+it('treats .docx as a direct sidebar candidate and a supported dropped file', () => {
+  expect(isDirectSidebarFileCandidate('/work/docs/brief.docx')).toBe(true);
+  expect(isDirectSidebarFileCandidate('/work/docs/BRIEF.DOCX')).toBe(true);
+  expect(isDirectSidebarFileCandidate('/work/docs/brief.doc')).toBe(false);
+  expect(isDroppedFilePreviewSupported('/cache/brief.docx')).toBe(true);
+});
+
+it('opens a docx directly in the sidebar file browser when preference is sidebar', async () => {
+  localStorage.setItem(MEDIA_PREVIEW_OPEN_STORAGE_KEY, 'sidebar');
+  _resetMediaPreviewOpenPreferenceForTests();
+  const closeDoc = vi.fn();
+  render(
+    <ChatSessionFileProvider value={{ sessionId: 's', workingDir: '/work', origin: { kind: 'local' } }}>
+      <TextLightbox filePath="/work/docs/brief.docx" fileName="brief.docx" onClose={closeDoc} />
+    </ChatSessionFileProvider>,
+    { wrapper: Tooltip.Provider },
+  );
+  await waitFor(() => expect(closeDoc).toHaveBeenCalledOnce());
+  expect(getBucket('s').tabs).toMatchObject([
+    { kind: 'file-browser', state: { selectedFilePath: 'docs/brief.docx' } },
+  ]);
+  expect(document.querySelector('[data-preview-scrim]')).toBeNull();
 });
 
 it('opens images directly in the sidebar when preference is sidebar and exposes popup preview in context menu', async () => {

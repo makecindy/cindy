@@ -22624,6 +22624,11 @@
           "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
           "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
         },
+        "docx": {
+          "loading": "方載文書預覽…",
+          "empty": "此文書為空",
+          "truncatedNotice": "文書頗繁，已截短僅呈其要 —— 於系統中啟之，以覽全文"
+        },
         "outline": {
           "title": "纲目",
           "ariaLabel": "文稿纲目",

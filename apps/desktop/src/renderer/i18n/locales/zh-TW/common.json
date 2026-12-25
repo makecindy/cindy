@@ -22624,6 +22624,11 @@
           "truncatedRowsNotice": "僅顯示前 {{shownRows}} 列（共 {{totalRows}} 列）",
           "truncatedColsNotice": "僅顯示前 {{shownCols}} 欄（共 {{totalCols}} 欄）"
         },
+        "docx": {
+          "loading": "正在載入文件預覽…",
+          "empty": "文件內容為空",
+          "truncatedNotice": "文件內容較多，已截斷顯示部分內容 —— 在系統中開啟查看完整文件"
+        },
         "outline": {
           "title": "大綱",
           "ariaLabel": "文件大綱",

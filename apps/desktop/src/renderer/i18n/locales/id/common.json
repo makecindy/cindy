@@ -22724,6 +22724,11 @@
           "truncatedRowsNotice": "Menampilkan {{shownRows}} pertama dari {{totalRows}} baris",
           "truncatedColsNotice": "Menampilkan {{shownCols}} pertama dari {{totalCols}} kolom"
         },
+        "docx": {
+          "loading": "Memuat pratinjau dokumen…",
+          "empty": "Dokumen ini kosong",
+          "truncatedNotice": "Dokumen ini besar; pratinjau ditampilkan sebagian — buka di aplikasi sistem untuk melihat isi lengkap"
+        },
         "outline": {
           "title": "Kerangka",
           "ariaLabel": "Kerangka dokumen",
