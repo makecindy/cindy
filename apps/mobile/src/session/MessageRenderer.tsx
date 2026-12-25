@@ -148,9 +148,11 @@ import {
   Smartphone,
   Split,
   Sparkles,
+  SquareTerminal,
   Timer,
   Trash2,
   Undo2,
+  Workflow,
   X,
 } from 'lucide-react-native';
 import {
@@ -395,6 +397,7 @@ import {
 } from '@/session/messageContentLayout';
 import { buildMobileReadableViewportLayout } from '@/session/responsiveViewportLayout';
 import {
+  countRunningAgentTasks,
   type MobileAgentTaskItem,
   type MobileMessageItem,
   type MobileMessageRenderItem,
@@ -413,9 +416,10 @@ import {
   type PendingSendBubbleActions,
 } from '@/session/PendingSendBubble';
 import { buildMobileMessageListExtraData, type MobilePendingSendItem } from '@/session/pendingSendItems';
-import { dedupeToolMediaByUrl } from '@cindy/maker-shared/message-render';
+import { dedupeToolMediaByUrl, isRunningAgentTaskItem } from '@cindy/maker-shared/message-render';
 import { tokenizeThinkingText } from '@cindy/maker-shared/thinking-text';
 import {
+  backgroundBashResultIndicatesRunning,
   buildAgentTaskCardModel,
   type AgentTaskCardModel,
   type AgentTaskStatus,
@@ -569,7 +573,7 @@ import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
-import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
+import { isFirstHistoryDetailLoad, type HistoryReadingTail, type HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
 const PiSubagentControlSheet = lazy(async () => ({
   default: (await import('./PiSubagentControlSheet')).PiSubagentControlSheet,
@@ -6468,6 +6472,7 @@ function ToolActionRow({
   tool: NormalizedRemoteMessage;
 }) {
   const { t } = useTranslation();
+  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const isCollabTool = typeof tool.label === 'string' && tool.label.startsWith('collab:');
   const visibleSecondaryBody = isCollabTool && typeof tool.secondaryBody === 'string'
@@ -6488,10 +6493,19 @@ function ToolActionRow({
     ? new Set(generatedImageStepImages(tool.label, tool.secondaryBody).map((image) => image.url))
     : null;
   const processMedia = toolStepPreviewMedia(tool.label, tool.secondaryBody).filter((entry) => !shownOutside?.has(entry.url));
+  const backgroundCall = tool.agentTaskStatus === 'failed' && tool.source?.role === 'tool_use'
+    && tool.toolResultIsError !== true && !row.hasError
+    ? parseMessageToolUse(tool.source) : null;
+  const failedBackgroundBash = backgroundCall !== null && !backgroundCall.mcpToolName && !backgroundCall.acp
+    && backgroundBashResultIndicatesRunning(backgroundCall.toolName, backgroundCall.input, tool.secondaryBody);
   return (
     <ToolActivityRow node={node} label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
-      preview={processMedia.length ? processMedia.map((entry) => (
+      preview={failedBackgroundBash || processMedia.length ? [
+        ...(failedBackgroundBash ? [<Text key="background-bash-failed"
+          style={[styles.toolRowDetailText, { color: colors.errorText }]}
+          testID="message.backgroundBashFailed">{t('message.renderer.statusBackgroundTaskFailed')}</Text>] : []),
+        ...processMedia.map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}
           layout={contentLayout} media={{ ...entry, previewable: false }}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(
@@ -6500,7 +6514,8 @@ function ToolActionRow({
           onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'} />
-        )) : undefined}>
+        )),
+      ] : undefined}>
       {row.detail || visibleBody ? (
         <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
       ) : null}
@@ -6752,9 +6767,10 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
   );
 }
 
-function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
+function buildAgentTaskMeta(model: AgentTaskCardModel, sourceLabel: string, modelLabel?: string): string[] {
   const reported = subagentActivityLabelKey(model.reportedActivity);
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  const parts: string[] = [sourceLabel, reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  if (modelLabel) parts.push(modelLabel);
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
@@ -6806,10 +6822,30 @@ function AgentTaskCard({
     [item.toolCall, item.update, tool],
   );
   const requestedTaskCount = piRequestedTaskCount(item, tool);
-  const title = model.title
-    ? `${t('message.renderer.subagent')} · ${model.title}`
-    : t('message.renderer.subagentTaskTitle');
-  const subtitle = buildAgentTaskMeta(model).join(' · ');
+  const reportedModel = item.update?.model;
+  const input = tool?.input;
+  const collabReceivers = item.update?.provider === 'codex' && tool?.toolName.startsWith('collab:')
+    && !tool.acp && !tool.mcpToolName && input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>).receiverThreadIds : undefined;
+  const hasMultipleReceivers = (item.update?.receiverThreadIds?.length ?? 0) > 1
+    || (Array.isArray(collabReceivers) && new Set(collabReceivers.filter(
+      (id): id is string => typeof id === 'string' && !!id.trim(),
+    ).map(id => id.trim())).size > 1);
+  const modelName = !requestedTaskCount && !hasMultipleReceivers
+    && typeof reportedModel === 'string' ? reportedModel.trim() : '';
+  const modelLabel = modelName ? `${t('message.systemCard.modelLabel')}: ${modelName}` : t('message.usageCost.unknownModel');
+  const isCommand = item.update?.taskType === 'local_bash';
+  const isWorkflow = item.update?.taskType === 'local_workflow';
+  const isSubagent = !isCommand && !isWorkflow;
+  const sourceLabel = isCommand ? t('message.renderer.backgroundCommand')
+    : isWorkflow ? t('message.renderer.workflow') : AGENT_TASK_PROVIDER_LABEL[model.provider];
+  const title = !isSubagent
+    ? (isWorkflow ? item.update?.workflowName : undefined) ?? model.title ?? sourceLabel
+    : model.title
+      ? `${t('message.renderer.subagent')} · ${model.title}`
+      : t('message.renderer.subagentTaskTitle');
+  const subtitle = buildAgentTaskMeta(model, sourceLabel, isSubagent ? modelLabel : undefined).join(' · ');
+  const LeadingIcon = isCommand ? SquareTerminal : isWorkflow ? Workflow : Bot;
   const layout = useMemo(
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
@@ -6855,11 +6891,11 @@ function AgentTaskCard({
       ) : undefined}
       chevronPosition="trailing"
       chevronSize={14}
-      leadingIcon={<Bot color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
+      leadingIcon={<LeadingIcon color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
       trailingMeta={subagentActivityLabelKey(model.reportedActivity) ? undefined : <AgentTaskStatusIcon status={model.status} />}
       layout={layout}
       variant="card"
-      footer={detailProvider && runAlias && actions.onOpenSubagent ? (
+      footer={isSubagent && detailProvider && runAlias && actions.onOpenSubagent ? (
         <MessageListActionButton
           accessibilityLabel={openLabel}
           onPress={() => actions.onOpenSubagent?.(detailProvider, runAlias)}
@@ -6871,6 +6907,7 @@ function AgentTaskCard({
       ) : null}
       testID="message.agentTaskToggle"
     >
+      {isSubagent ? <Text selectable style={styles.detailText} testID="message.agentTaskModel">{modelLabel}</Text> : null}
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
           {requestedTaskCount ? (
@@ -6923,14 +6960,16 @@ function TeammateProcessCard({ item, actions }: { item: MobileWorkGroupItem; act
 }) {
   const title = useTeammateElapsedTitle(item.isStreaming === true, item.startedAtMs, item.durationMs);
   const attentionLabel = useContext(CompanionChatContext).attention;
+  const pinned = useMemo(() => countRunningAgentTasks(item.children) > 0, [item.children]);
   return (
-    <TeammateProcess id={item.key} compact={actions.companion} running={item.isStreaming} title={(item.isStreaming && attentionLabel) || title}>
-    <TeammateProcessContents item={item} actions={actions} />
+    <TeammateProcess id={item.key} compact={actions.companion} running={item.isStreaming} pinned={pinned}
+      title={(item.isStreaming && attentionLabel) || title}>
+    {(expanded) => <TeammateProcessContents item={item} actions={actions} expanded={expanded} />}
   </TeammateProcess>
   );
 }
 
-function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem; actions: MessageActions;
+function TeammateProcessContents({ item, actions, expanded }: { item: MobileWorkGroupItem; actions: MessageActions; expanded: boolean;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -6944,10 +6983,20 @@ function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem;
     walk(item);
     return { leaves, loaders };
   }, [item]);
+  const segments = useMemo(() => segmentTeammateWork(flattened.leaves,
+        (child) => child.type === 'thinking' || child.type === 'tool_group'), [flattened.leaves]);
+  const runningTasks = useMemo(() => segments.filter((segment) => segment.kind === 'content'
+    && isRunningAgentTaskItem(segment.item)).map((segment) => segment.key), [segments]);
+  const pinnedKeysRef = useRef<readonly string[]>([]);
+  const pinnedKeys = expanded ? [] : runningTasks.length ? runningTasks : pinnedKeysRef.current;
+  useLayoutEffect(() => { pinnedKeysRef.current = pinnedKeys; });
+  const showsDetails = pinnedKeys.length === 0;
+  const visible = showsDetails ? segments : segments.filter((segment) => pinnedKeys.includes(segment.key));
   const loadersRef = useRef(flattened.loaders);
   loadersRef.current = flattened.loaders;
   const loaderKey = flattened.loaders.map((loader) => `${loader.owner}:${loader.key}`).join('|');
   useLayoutEffect(() => {
+    if (!showsDetails) return;
     const loaders = loadersRef.current;
     const releases = loaders.map((loader) => {
       if (loader.setVisible) return loader.setVisible(true, false);
@@ -6955,23 +7004,21 @@ function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem;
       return undefined;
     });
     return () => releases.forEach((release) => release?.());
-  }, [loaderKey]);
+  }, [loaderKey, showsDetails]);
   const childActions = useMemo(() => ({ ...actions, companionAvatar: undefined, intermediateProcess: true }), [actions]);
-  const segments = useMemo(() => segmentTeammateWork(flattened.leaves,
-        (child) => child.type === 'thinking' || child.type === 'tool_group'), [flattened.leaves]);
   return (
     <>
-    {segments.map((segment, index) => segment.kind === 'content'
+    {visible.map((segment, index) => segment.kind === 'content'
       ? (
           <RenderItemView key={segment.key} item={segment.item} actions={childActions} />
         ) : (
           <TeammateProcessActivities key={segment.key} id={`${item.key}:${segment.key}`} items={segment.items} actions={childActions}
-          streaming={item.isStreaming === true && index === segments.length - 1} last={index === segments.length - 1} />),
+          streaming={item.isStreaming === true && index === visible.length - 1} last={index === visible.length - 1} />),
       )}
-    {!item.isStreaming && flattened.loaders.some((loader) => loader.loading) && (
+    {showsDetails && !item.isStreaming && flattened.loaders.some(isFirstHistoryDetailLoad) && (
           <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
         )}
-    {flattened.loaders.filter((loader) => loader.failed).map((loader) => (
+    {showsDetails && flattened.loaders.filter((loader) => loader.failed).map((loader) => (
           <Pressable key={loader.key} accessibilityRole="button"
       onPress={loader.retry} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.textSecondary }}>{t('message.renderer.retryPreview')}</Text></Pressable>))}
   </>
@@ -7178,7 +7225,7 @@ function WorkGroupCard({
           ]}>
             {overview && !holdLines && <WorkOverviewLine {...overview} />}
             {holdLines && lineRows}
-            {item.deferred?.loading && (
+            {isFirstHistoryDetailLoad(item.deferred) && (
               <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
             )}
             {item.deferred?.failed && (
@@ -7432,7 +7479,7 @@ function SubagentCard({
             style={styles.payloadOpenButton}>
             <Text style={styles.payloadOpenButtonText}>{t('message.payloadPresentation.viewDetails')}</Text>
           </MessageListActionButton> : null}
-          {deferred?.loading ? (
+          {isFirstHistoryDetailLoad(deferred) ? (
             <CompactActivityIndicator color={colors.textTertiary} size={iconSize.md} />
           ) : null}
           {deferred?.failed ? (
@@ -7554,6 +7601,15 @@ function FoldablePanel({
       paddingHorizontal: layout.foldHeaderPaddingHorizontal,
       paddingVertical: layout.foldHeaderPaddingVertical,
     };
+  const foldBodyStyle = [
+    styles.foldBody,
+    variant === 'plain'
+      ? styles.foldBodyPlain
+      : {
+        paddingBottom: layout.foldBodyPaddingBottom,
+        paddingHorizontal: layout.foldBodyPaddingHorizontal,
+      },
+  ];
   const chevron = expanded ? (
     <ChevronDown color={colors.textTertiary} size={chevronSize} strokeWidth={iconStroke.regular} />
   ) : (
@@ -7591,29 +7647,13 @@ function FoldablePanel({
         {chevronPosition === 'trailing' ? chevron : null}
         {afterChevron}
       </FoldableHeaderButton>
-      {footer}
+      {variant === 'plain' || !footer ? footer : <View style={foldBodyStyle}>{footer}</View>}
       {expanded ? (
-        <FoldBodyReveal style={[
-          styles.foldBody,
-          variant === 'plain'
-            ? styles.foldBodyPlain
-            : {
-              paddingBottom: layout.foldBodyPaddingBottom,
-              paddingHorizontal: layout.foldBodyPaddingHorizontal,
-            },
-        ]}>
+        <FoldBodyReveal style={foldBodyStyle}>
           {children}
         </FoldBodyReveal>
       ) : collapsedBody ? (
-        <View style={[
-          styles.foldBody,
-          variant === 'plain'
-            ? styles.foldBodyPlain
-            : {
-              paddingBottom: layout.foldBodyPaddingBottom,
-              paddingHorizontal: layout.foldBodyPaddingHorizontal,
-            },
-        ]}>
+        <View style={foldBodyStyle}>
           {collapsedBody}
         </View>
       ) : null}

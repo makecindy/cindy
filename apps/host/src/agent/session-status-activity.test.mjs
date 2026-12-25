@@ -546,6 +546,28 @@ test('Host session activity tracker projects post-turn background work as runnin
   }
 });
 
+test('Host session activity reports when an automatic run started and drops it for user turns', () => {
+  const emitted = [];
+  let now = 90_000;
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload), minIntervalMs: 0, streamCoalesceMs: 0, now: () => now,
+  });
+  const run = turnOrigin => tracker.handleEvent({ sessionId: 's-auto', event: { type: 'status', turnOrigin, data: { isRunning: true } } });
+  try {
+    run({ kind: 'scheduler', scheduleId: 'watch', runId: 'run-1' });
+    assert.equal(tracker.getSessionActivity('s-auto')?.autoRunStartedAtMs, 90_000);
+    assert.equal(emitted.at(-1)?.autoRunStartedAtMs, 90_000);
+    tracker.handleEvent({ sessionId: 's-auto', event: { type: 'done', data: {} } });
+    now += 1_000;
+    run({ kind: 'user' });
+    assert.equal(tracker.getSessionActivity('s-auto')?.phase, 'running');
+    assert.equal(tracker.getSessionActivity('s-auto')?.autoRunStartedAtMs, undefined);
+    assert.equal(emitted.at(-1)?.autoRunStartedAtMs, undefined);
+  } finally {
+    tracker.dispose();
+  }
+});
+
 test('Host session activity stays absent after archive until the task is restored', () => {
   const emitted = [];
   const tracker = createHostSessionActivityTracker({ emit: payload => emitted.push(payload), minIntervalMs: 0, streamCoalesceMs: 0 });

@@ -42,6 +42,21 @@ beforeEach(() => {
     } satisfies AppServerConfig };
 });
 
+it('binds an embedded reply view to its approved display action without task context or draft tools', async () => {
+  const entry = boundary.entry as { host: Record<string, unknown> };
+  entry.host.capabilities = ['context', 'draft', 'visibility'];
+  const bind = () => bindPluginUiResource('renderer:1', 'task-a', 'plugin', 'task', () => 'rev',
+    undefined, { title: 'Private task' }, undefined, 'notes');
+  expect(bind).toThrow('MCP_APP_SOURCE_UNAVAILABLE');
+  entry.host.contributions = [{ id: 'notes', title: 'Notes', tool: 'apply', position: 'message.actions', messageAccess: 'append' }];
+  const binding = bind();
+  expect(binding.messageDisplay).toBe(true);
+  expect(binding.hostTools).toEqual([]);
+  expect(binding.projectContext!({ cindy: { input: { block: '0.0' }, selection: 'private', context: { token: 'private' } } }))
+    .toEqual({ source: { instanceId: 'plugin', viewId: 'task', sessionId: 'task-a' }, input: { block: '0.0' }, capabilities: [] });
+  await expect(binding.callHostTool!('cindy.ui.draft', { mode: 'read' }, new AbortController().signal)).rejects.toThrow();
+});
+
 it('keeps legacy appearance writes within the newly approved field list', async () => {
   const entry = boundary.entry as { host: { capabilities: string[]; appearance?: { fields: string[] } } };
   entry.host.capabilities = ['appearance', 'app-icon']; entry.host.appearance = { fields: ['uiFont'] };

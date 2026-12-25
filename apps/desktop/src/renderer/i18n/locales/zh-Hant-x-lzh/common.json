@@ -20,6 +20,15 @@
     "unavailable": "設定助手未能開啟",
     "manual": "請核管理員已裝同版 Cindy 背景服務於 /opt/cindy-host，且終端機可用。亦可於已核之安裝目錄執行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "後臺服務之時，暫不可於他機運行",
+      "share": "後臺服務之時，暫不可用共享之模型",
+      "shareCrossRegion": "後臺服務之時，暫不可用跨區共享之模型",
+      "ssh": "後臺服務之時，暫不可用 SSH 遠端專案"
+    },
+    "providerGroup": "後臺服務之時，暫不可用電腦組"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已接本機 Cindy 後臺",
     "SERVICE_HISTORY": "桌面與遠端共用諸務。雖退桌面，後臺仍行。舊錄另存，停用開機服務，重啟 Cindy 即可閱之。",
@@ -1373,8 +1382,12 @@
   "remoteDesktop": {
     "windowsTitle": "鎖屏操控",
     "windowsready": "已為此番執行之 Cindy 啟用。重啟 Cindy 後，須再由管理員授權。",
-    "windowsmissing": "常用桌面毋須另授權。欲控鎖屏或管理員提示，須在本機獲管理員許可。重啟或更新 Cindy 後須再授權。",
-    "windowsinstallRequired": "尋不得 Cindy 之安裝位置，請重啟 Cindy 而後再試。",
+    "windowsmissing": "常用桌面毋須另授權。欲控鎖屏或管理員提示，須在本機獲管理員許可。",
+    "windowsstopped": "服務已錄，今已停。",
+    "windowsmismatch": "所錄服務與今版不合。",
+    "windowsrefused": "服務尚行，未納此連。",
+    "windowsinstallRequired": "須先備鎖屏控制元件。",
+    "windowsSessionHint": "管理員之許可僅限此番執行。重啟或更新 Cindy 後須再授權。",
     "windowsunavailable": "未能確認鎖屏控制狀態，請再查。",
     "windowsEnable": "准而啟之",
     "windowsDisable": "除去服務",
@@ -3030,9 +3043,15 @@
         },
         "appearance": {
           "label": "隱私畫面之貌",
-          "hint": "預設則顯插畫、標誌與狀態之示，純黑則唯黑屏而已。",
+          "hint": "預設則顯插畫、標誌與狀態之示，純黑則唯黑屏而已，自定圖片則於諸顯示器滿屏示所選之圖。",
           "default": "預設之畫",
-          "black": "純黑"
+          "black": "純黑",
+          "custom": "自定圖片",
+          "customHint": "隱私畫面示時，諸顯示器皆滿屏示此圖。",
+          "customPreview": "自定隱私畫面之圖",
+          "change": "易圖",
+          "clear": "去圖",
+          "customImageInvalid": "此圖不可用。請擇不過 20 MB、總像素不過 40,000,000 之 PNG、JPEG 或 WebP 圖。"
         },
         "hintWindows": "啟之則機閒不眠。本機差事方行或將始，則屏常明。無差事時，屏猶或熄或鎖。離席則以隱私畫面覆之，屏未鎖時 AI 可續作；有人按鍵或點按則鎖屏。",
         "hintLinux": "系統不復自熄自鎖，離席則以隱私畫面覆之，AI 可續作；有人按鍵或點按方鎖屏。",
@@ -3506,6 +3525,10 @@
       "storage": {
         "dialogueDirectoryTitle": "言談工作區",
         "dialogueDirectoryDescription": "僅用於新開差事，舊卷仍居原處。",
+        "engineRoot": "Claude Code 與 Codex 下載之所",
+        "engineRootHint": "重啟乃效，舊檔不移。",
+        "engineRootUnavailable": "引擎或其目錄未能核驗。請重接磁碟，或於「設定 → 關於」易其目錄，再啟應用。",
+        "engineRootError": "此處不可用，請擇可寫之空目錄。",
         "projectsRootTitle": "新案存放處",
         "projectsRootInferred": "薦",
         "projectsRootDefault": "常例",
@@ -5653,6 +5676,7 @@
         "manualAdd": "親增模型",
         "manualId": "模型 ID",
         "saveProvider": "存供方",
+        "piOnlyHint": "此連線先唯供 Pi 使用。存後，可於「{{edit}}」中配置 Claude Code 或 Codex。",
         "removeModel": "除模型",
         "manualContextWindow": "上下文上限（選填）",
         "manualContextWindowHint": "依模型實容填 token 數，亦可用 K、M、萬；未明可留白。",
@@ -8931,7 +8955,7 @@
           "reasonExpired": "雲主機期滿，續費後方可更新。",
           "reasonReleaseUnavailable": "暫未能取新版，請稍後再試。",
           "reasonUnsupported": "此雲主機暫不可於此更新。",
-          "reasonHostOutdated": "此雲主機之 Cindy 背景服務版本過舊，不可線上更新。於網頁控制台重裝系統一次，即可線上更新；重裝將清系統碟之環境與文檔。",
+          "reasonHostOutdated": "此雲主機之 Cindy 背景服務版本過舊，須重裝系統方可線上更新。重裝將清系統碟，請先於網頁控制台查明所留，另存要件。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，無須更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -10960,6 +10984,11 @@
         "uiHost": "於 Cindy 提供介面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "點法器時，讀此答。",
+            "append": "點法器時，讀此答，旁附新文。",
+            "transform": "點法器時，讀此答，可暫隱其文、易其次序或改其所示。"
+          },
           "composerPet": "置寵於輸入框上，知指針相移、錄入動靜、游標所在與任務之態，不取文辭。",
           "viewScope": "提供法器頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
@@ -12050,7 +12079,14 @@
         "saveFailed": "未能存之，連線或已變更。請依今之清單重擇。",
         "keepThis": "留此連線",
         "keepThese": "留此諸連線"
-      }
+      },
+      "oauthNotAuthorized": "未授權",
+      "oauthNeedsRelogin": "須復登入",
+      "oauthAuthorize": "授權",
+      "oauthRelogin": "復登入",
+      "oauthDisconnect": "斷之",
+      "oauthDisconnected": "已斷 OAuth 授權",
+      "oauthActionFailed": "OAuth 授權未成，請再試。"
     },
     "remotePermission": {
       "label": "權柄之式",
@@ -12907,10 +12943,10 @@
       "sessionValueLabel": "此差事價值 {{cost}}",
       "planCreditsLine": "{{plan}} · 餘 {{credits}} credits",
       "planLine": "所訂 {{plan}}",
-      "creditsLine": "餘 {{credits}} credits",
-      "balanceAvailable": "餘資可用",
-      "balanceDepleted": "餘資已罄",
-      "balanceUnlimited": "餘資無限",
+      "creditsLine": "額外 credits 餘 {{credits}}",
+      "balanceAvailable": "額外 credits 可用",
+      "balanceDepleted": "無可用之額外 credits",
+      "balanceUnlimited": "額外 credits 無上限",
       "resetCreditsAvailableLine": "可復初：{{count}} 次",
       "resetCreditEarliestExpiryLine": "最先逾期：{{at}}",
       "windowLine": "{{label}} 餘 {{remaining}} (已用 {{used}})",
@@ -14456,14 +14492,14 @@
     "profile": {
       "title": "小傳",
       "changeAvatar": "易頭像",
-      "avatarFailed": "不能易頭像，請擇小於 5 MB 之 PNG、JPEG 或 WebP 圖。",
+      "avatarFailed": "不能易頭像，請擇小於 5 MB 之 PNG、JPEG、WebP 或 GIF 圖。",
       "summary": "自述",
       "summaryPlaceholder": "如：一嗜作小說之文士，略帶詼諧，好揣摩人物之微心。",
       "keepAnimation": "留動圖",
-      "avatarOriginal": "動圖全存，不加裁剪，並去 EXIF、XMP 所附之訊。",
+      "avatarOriginal": "動圖全存，不加裁剪。",
       "avatarStaticCrop": "裁之則僅存一幀，像不復動。",
       "avatarAnimationTooLarge": "動圖逾 5 MB，唯可裁作靜像。",
-      "avatarSelectionFailed": "不能讀頭像，請擇 5 MB 以內之 PNG、JPEG 或 WebP 圖",
+      "avatarSelectionFailed": "不能讀頭像，請擇 5 MB 以內之 PNG、JPEG、WebP 或 GIF 圖",
       "personality": "性情與言談之習",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（首尾空白不計）。",
       "sourceExcess": "逾限 {{excess}} 個單元，刪簡後方可存。",
@@ -15734,6 +15770,11 @@
         "dissolve": "解散群議",
         "dissolveNote": "解散之後不可復原。眾人皆不得再發訊，方興之事俱止，邀約盡廢，此群亦自君錄中移出。若欲閱舊錄，可於已隱群聊或尋索中覓之。",
         "hide": "自我列表移除",
+        "hideLocally": "此機隱藏",
+        "hideOnAllDevices": "諸機皆移除",
+        "locallyHiddenGroups": "此機已隱群聊",
+        "locallyHiddenGroupsEmpty": "並無此機已隱群聊",
+        "hideLocallyFailed": "此機群聊隱顯未能更易",
         "hiddenGroups": "已隱群聊",
         "hiddenGroupsEmpty": "並無已隱群聊",
         "checkingRestore": "群聊或已復，正核其表。",
@@ -18194,11 +18235,14 @@
         "action": "覽付費之法"
       },
       "groupQuota": {
-        "short": "餘 {{amount}}",
+        "dailyExhausted": "今日已盡",
+        "dailyUsed": "今日已用 / 日限",
+        "dailyShared": "同組諸模型共此日額",
+        "dailyShort": "今餘 {{amount}}",
+        "short": "月餘 {{amount}}",
         "exhausted": "本月已盡",
         "details": "模型組配額詳情",
         "remainingAmount": "尚餘 {{amount}}",
-        "remainingPercent": "本月尚餘 {{percent}}",
         "usedTotal": "本月所用 / 總額",
         "models": "組中模型",
         "reset": "重置之時：{{at}}",
@@ -19655,7 +19699,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "請為此言談擇可用模型，或於主力電腦「規制 → 模型供方 → 智能路由 → 同伴之模型」設定後，重試原訊息。",
-      "companionDefaultModelHint": "{{message}}。若方易同伴之預設模型，可於「模型供方 → 智慧路由」復其原模型。",
+      "companionDefaultModelHint": "{{message}}。若方易同伴之預設模型，可於「模型供方 → 智慧路由」復其原模型。若仍不能易，可至同伴之設置擇「重啟同伴」以重構上下文（言談錄與待發之訊皆存，敗而待易之選則清），重啟後再擇可用或窗更小之模而發。",
       "companionRequestTooLarge": "此同伴之往來已逾本機 Proxy 所限。可壓縮或重建當前對話，以留文字進度與待發佇列而續之。",
       "requestStillTooLarge": "壓縮或重建之後仍逾其限，請刪繁就簡或去大附件再試，已免徒然重發。",
       "compactAndRecoverCompanion": "壓縮並復原當前同伴對話",
@@ -19683,6 +19727,7 @@
       "byokModelRelayRevoked": "企業 BYOK 模型呼叫之授權已失效。請察尚有呼叫之權，而後再試。",
       "byokPluginBindingRemoved": "管理員已停用此模型之法器引擎。另擇模型以繼續。",
       "acpModelNotOffered": "上次啟動，法器引擎未備所選模型。",
+      "piModelUnavailable": "所選模型今不在 Pi 之模型目錄中。請另擇模型後再試。",
       "turnPolicyUnsupported": "此引擎不能逐條核權。請易用他者（如 Codex），再於原處發訊。",
       "chooseAnotherModel": "另擇模型",
       "imageOmitted": "圖「{{name}}」損，故略之。文已存，若需可另傳圖。",
@@ -21906,6 +21951,14 @@
         "hideProjectTitle": "自專案錄隱「{{name}}」乎？",
         "hideProjectDescription": "{{path}} 中文件及歷次任務皆存。於「搜尋」可閱舊任務，已歸檔者亦可查。",
         "hideProjectFailed": "專案未能隱。",
+        "emptyProjects": "併移本機空專案",
+        "noProjectTasks": "無任務",
+        "onlyArchived": "惟有封存任務",
+        "reviewEmpty": "核所選",
+        "checkingProjects": "正查任務…",
+        "noneEmpty": "本機無空專案。",
+        "emptyEffects": "所選專案之別名、圖示、置頂及近用目錄紀錄皆清，任務與磁碟檔案俱存。",
+        "emptyFailed": "下列專案有變或未盡移。請核其設定再試。",
         "removeFromSidebar": "自 Cindy 移除此案…",
         "removeFromSidebarConfirmTitle": "自 Cindy 移除「{{name}}」乎？",
         "removeFromSidebarConfirmDescription": "未歸檔之差事凡 {{count}}，仍可於「對話」續辦。",
@@ -21922,6 +21975,7 @@
         "openInFinder": "於 Finder 中啟之",
         "openInExplorer": "於檔案總管中啟之",
         "openInFileManager": "於卷管理器中啟之",
+        "showHiddenProject": "復顯此專案於側欄乎？",
         "newInDirectory": "於此目錄新開差事",
         "copyDeepLink": "錄案之連結",
         "search": "尋差事"
@@ -27610,6 +27664,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "復原文",
     "settings": "法器設定",
     "save": "存定",
     "settingsFailed": "法器設定未能讀取或存定，請重開此頁。",
@@ -27666,7 +27721,11 @@
     "customMcp": "自訂 MCP",
     "sourceLabel": "來源",
     "signatureLabel": "簽章",
-    "fullscreen": "滿屏"
+    "fullscreen": "滿屏",
+    "unauthorized": "MCP 伺服器須授權（HTTP 401）。請於設定中授之。",
+    "httpClientError": "MCP 伺服器拒其請，請核其址與設定。",
+    "httpServerError": "MCP 伺服器返伺服器之謬，請稍後再試。",
+    "networkError": "未能達 MCP 伺服器，請核其網而後試。"
   },
   "richAnswer": {
     "rejection": {
@@ -28579,6 +28638,10 @@
       "title": "Cindy 前次窗程為外所止",
       "description": "窗程為他程式或系統強止，致 Cindy 閉。欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 前次介面處理程序崩矣",
+      "description": "主窗介面處理程序崩，致 Cindy 閉。欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。"
+    },
     "diagnose": "診斷其因",
     "later": "暫置",
     "logExcerpt": "相關日誌（節錄，或有未全）",
@@ -29248,7 +29311,8 @@
     "saveFailed": "規制未存，請重行之。",
     "archivedNotice": "已自動封存 {{count}} 件閒置差事",
     "undo": "復原",
-    "undoFailed": "未能復原，請於已封存差事中恢復。"
+    "undoFailed": "未能復原，請於已封存差事中恢復。",
+    "undoPartial": "僅復原 {{restored}} / {{total}} 件差事，餘者請於已封存差事中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29442,7 +29506,7 @@
       "rebootTitle": "重啟「{{name}}」乎？",
       "rebootDescription": "重啟將暫斷方行差事與連線，畢則自復在線。",
       "reinstallTitle": "重裝「{{name}}」之系統乎？",
-      "reinstallDescription": "重裝將清系統碟之環境與文檔，復歸初像。續行將赴網頁控制台確認。",
+      "reinstallDescription": "重裝將清系統碟。雖擇保留資料，個人目錄之外諸檔案及 Docker 資料卷亦不復原。請先備份要件，再赴網頁控制台確認。",
       "reinstallAction": "赴控制台重裝"
     },
     "reconnect": {

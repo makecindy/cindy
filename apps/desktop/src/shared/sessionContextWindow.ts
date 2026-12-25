@@ -76,6 +76,12 @@ export function resolveConfiguredContextWindowValue(input: {
   return rows.length === 1 && rows[0]!.contextWindowVerified !== true ? budgetValue : null;
 }
 
+export function resolveShareClientDefaultWindow(clientLimit: number | null, catalogDefault: number | null, catalogMax: number | null): number | null {
+  if (clientLimit === null || !Number.isFinite(clientLimit) || clientLimit <= 0) return catalogDefault;
+  const rounded = Math.round(clientLimit);
+  return catalogMax === null ? rounded : Math.min(rounded, catalogMax);
+}
+
 export function resolveRouteContextWindowBounds(
   catalog: Pick<Catalog, 'providers'>,
   agent: AgentKind,

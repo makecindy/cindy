@@ -1,3 +1,4 @@
+import { hasAuthorizationHeader } from '../../shared/customMcp.js';
 import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { McpOAuth } from './oauth.js';
 import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
@@ -269,12 +270,21 @@ export class AppConnection {
 
   async authorize(): Promise<void> {
     const { oauth, url, plugin, headers } = this.config;
-    if (!oauth || plugin || Object.keys(headers ?? {}).length) throw new Error('MCP_OAUTH_UNAVAILABLE');
+    if (!oauth || plugin || hasAuthorizationHeader(headers)) throw new Error('MCP_OAUTH_UNAVAILABLE');
     let canRetryAfterGrantCleared = !this.challenge && Boolean(oauth.read());
     while (!this.challenge) {
       try {
-        await this.getClient();
-        return;
+        const client = await this.getClient();
+        await client.close();
+        const probe = new AppConnection({ ...this.config, oauth: { ...oauth, read: () => '' } });
+        try {
+          await probe.getClient();
+        } catch {
+          this.challenge = probe.challenge;
+        } finally {
+          await probe.close();
+        }
+        if (!this.challenge) throw new Error('MCP_OAUTH_UNAVAILABLE');
       } catch {
         if (this.challenge) break;
         if (!canRetryAfterGrantCleared || oauth.read()) throw new Error('MCP_OAUTH_UNAVAILABLE');
@@ -354,7 +364,7 @@ export class AppConnection {
     let bearerChallenge = false;
     const trackedFetch: FetchLike = async (input, init) => {
       try {
-        const oauth = !this.config.plugin && !Object.keys(this.config.headers ?? {}).length && this.config.oauth;
+        const oauth = !this.config.plugin && !hasAuthorizationHeader(this.config.headers) && this.config.oauth;
         const response = oauth && url ? await oauth.fetch(url, oauth, input, init) : await fetch(input, init);
         if (oauth && response.status === 401 && !response.redirected) {
           this.challenge = extractWWWAuthenticateParams(response);

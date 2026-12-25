@@ -13,7 +13,13 @@ const AVATAR_MIME_BY_EXT: Record<string, string> = {
   '.webp': 'image/webp',
 };
 
+const COMPANION_AVATAR_MIME_BY_EXT: Record<string, string> = {
+  ...AVATAR_MIME_BY_EXT,
+  '.gif': 'image/gif',
+};
+
 export const AVATAR_FILE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp'];
+export const COMPANION_AVATAR_FILE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif'];
 
 const AVATAR_UPLOAD_SIGNATURES: Record<string, readonly number[]> = {
   'image/png': [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
@@ -63,10 +69,13 @@ export interface UpdateProfileParams {
   avatar: AvatarAction;
 }
 
-function avatarMimeForPath(filePath: string): string | null {
+function avatarMimeForPath(
+  filePath: string,
+  mimeByExt: Record<string, string> = AVATAR_MIME_BY_EXT,
+): string | null {
   const dot = filePath.lastIndexOf('.');
   if (dot < 0) return null;
-  return AVATAR_MIME_BY_EXT[filePath.slice(dot).toLowerCase()] ?? null;
+  return mimeByExt[filePath.slice(dot).toLowerCase()] ?? null;
 }
 
 function requireUserId(deps: Pick<ProfileEditDeps, 'getCurrentUserId'>): string {
@@ -189,11 +198,12 @@ export async function chooseAvatarFile(
 export async function chooseAvatarSource(
   deps: Pick<ProfileEditDeps, 'showAvatarOpenDialog' | 'readFile' | 'toSdrAvatar'>,
   assertCurrent?: () => void,
+  options?: { allowGif?: boolean },
 ): Promise<ChooseAvatarResult> {
   const filePath = await deps.showAvatarOpenDialog();
   assertCurrent?.();
   if (!filePath) return { canceled: true };
-  const mime = avatarMimeForPath(filePath);
+  const mime = avatarMimeForPath(filePath, options?.allowGif ? COMPANION_AVATAR_MIME_BY_EXT : AVATAR_MIME_BY_EXT);
   if (!mime) {
     throwIpcError('INVALID_PARAMS', `unsupported avatar file type: ${filePath}`);
   }
