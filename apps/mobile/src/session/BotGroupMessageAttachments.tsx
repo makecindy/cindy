@@ -41,6 +41,10 @@ import {
 } from "./messagePayload";
 import { isDesktopLocalMediaUrl, type ResolveRemoteMediaFn } from "./remoteMedia";
 
+function hasLocalPreview(attachment: BotGroupAttachment): boolean {
+  return !!attachment.url && (attachment.url.startsWith("file://") || attachment.url.startsWith("data:image/"));
+}
+
 export function botGroupAttachmentForDisplay(
   attachment: BotGroupAttachment,
   cacheKey?: string,
@@ -409,6 +413,7 @@ function ServerAttachments({
       for (const run of runs) {
         if (run.kind !== "ready") continue;
         for (const item of run.attachments) {
+          if (hasLocalPreview(item)) continue;
           const cached = peekCachedServerMedia(
             mediaOwner,
             roomId,
@@ -438,13 +443,17 @@ function ServerAttachments({
   previewsRef.current = previews;
   const previewIds = JSON.stringify(
     runs.flatMap((run) =>
-      run.kind === "ready" ? run.attachments.map((item) => item.id) : [],
+      run.kind === "ready"
+        ? run.attachments.filter((item) => !hasLocalPreview(item)).map((item) => item.id)
+        : [],
     ),
   );
   const imageIds = JSON.stringify(
     runs.flatMap((run) =>
       run.kind === "ready"
-        ? run.attachments.filter((item) => item.category === "image").map((item) => item.id)
+        ? run.attachments
+            .filter((item) => item.category === "image" && !hasLocalPreview(item))
+            .map((item) => item.id)
         : [],
     ),
   );
@@ -587,7 +596,9 @@ function ServerAttachments({
       run.kind === "pending"
         ? [run.attachment]
         : run.attachments.map(
-            (item) => previews[item.id] ?? { ...item, url: null },
+            (item) =>
+              previews[item.id] ??
+              (hasLocalPreview(item) ? item : { ...item, url: null }),
           ),
     ),
   );
@@ -659,7 +670,8 @@ function ServerAttachments({
                     roomId &&
                     mediaOwner &&
                     item.category === "image" &&
-                    item.url
+                    item.url &&
+                    !hasLocalPreview(item)
                     ? (chatServerMediaDiskCacheKey(mediaOwner, roomId, item.id, historyRevision)
                       ?? chatServerMediaCacheKey(mediaOwner, roomId, item.id))
                       + (previews[item.id]?.thumbnail ? CHAT_SERVER_THUMBNAIL_CACHE_SUFFIX : "")
@@ -720,9 +732,15 @@ function ServerAttachments({
             id: item.id, name: item.name, mimeType: item.mimeType,
             mediaKind: item.category === 'image' ? 'image' : undefined,
             resolveForShare: ["file", "audio"].includes(attachmentPreviewKind(item.name))
-              ? async (signal) => localFile(item.id, await resolveFile(item.id, signal), signal)
+              ? async (signal) => hasLocalPreview(item)
+                ? { url: item.url!, mimeType: item.mimeType, size: item.size }
+                : localFile(item.id, await resolveFile(item.id, signal), signal)
               : undefined,
             resolve: async (signal, forceRefresh) => {
+              if (hasLocalPreview(item)) {
+                if (signal.aborted) throw new Error("ABORTED");
+                return { url: item.url!, mimeType: item.mimeType, size: item.size };
+              }
               const startEpoch =
                 canUseCache && roomId ? chatServerMediaRoomEpoch(roomId) : 0;
               const value = await resolveFile(item.id, signal);

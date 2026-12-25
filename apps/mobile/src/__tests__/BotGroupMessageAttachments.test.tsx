@@ -503,6 +503,24 @@ describe('direct-server group image previews', () => {
       act(() => setMobileAuthOwner(null));
     }
   });
+
+  it('keeps the local preview of a queued group image instead of turning it into an unreadable file', async () => {
+    const localUri = 'file:///outbox/slot-0-queued.jpg';
+    const queued = { id: 'pending:client-1:0', name: 'queued.jpg', category: 'image' as const, mimeType: 'image/jpeg', size: 1_200, url: localUri, path: localUri };
+    const resolveServerMedia = vi.fn(async (id: string) => { throw new Error(`INVALID_CHAT_ID:${id}`); });
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'local:client-1', roomId: 'room-pending', align: 'right',
+      onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [queued],
+    })));
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(localUri);
+    await act(async () => host!.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
+    expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe(localUri);
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+  });
 });
 
 describe('rich answer bodies outside LegendList', () => {
