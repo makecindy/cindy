@@ -608,7 +608,7 @@ describe('provider upstream failure diagnostic', () => {
     for (const marker of privateMarkers) expect(logged).not.toContain(marker);
   });
 
-  it('distinguishes Zhipu 1113 from 1302 when proxy non-2xx logs are identical', async () => {
+  it('distinguishes Zhipu 1113 from 1302 when default proxy rejection logs are identical', async () => {
     const proxyWarnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
     const server = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -647,6 +647,7 @@ describe('provider upstream failure diagnostic', () => {
     });
     try {
       logMock.warn.mockClear();
+      proxyWarnings.length = 0;
       for (const marker of ['quota-marker', 'rate-marker']) {
         const response = await fetch(`${proxy.url}/v1/messages`, {
           method: 'POST',
@@ -661,16 +662,13 @@ describe('provider upstream failure diagnostic', () => {
       for (const [options] of upstreamRequest.mock.calls) {
         expect(options).toMatchObject({ hostname: 'open.bigmodel.cn', path: '/api/anthropic/v1/messages' });
       }
-      const non2xx = proxyWarnings
-        .filter(entry => entry.message === '◀ upstream response (non-2xx)')
-        .map(entry => entry.fields);
-      expect(non2xx).toHaveLength(2);
-      const normalized = non2xx.map(({ reqId: _reqId, ...fields }) => fields);
-      expect(normalized[0]).toEqual(normalized[1]);
-      expect(normalized[0]).toEqual(expect.objectContaining({ status: 429, contentType: 'application/json' }));
-      expect(normalized[0]).not.toHaveProperty('errorType');
-      expect(JSON.stringify(non2xx)).not.toContain('1113');
-      expect(JSON.stringify(non2xx)).not.toContain('1302');
+      const rejection = {
+        message: 'anthropic passthrough upstream response rejected',
+        fields: { status: 429, reason: 'unknown' },
+      };
+      expect(proxyWarnings).toEqual([rejection, rejection]);
+      const proxyLogged = JSON.stringify(proxyWarnings);
+      for (const marker of [...privateMarkers, '1113', '1302']) expect(proxyLogged).not.toContain(marker);
       expect(logMock.warn).toHaveBeenCalledTimes(2);
       expect(logMock.warn.mock.calls).toEqual([
         ['provider upstream failure', { stage: 'upstream-response', reason: 'ZHIPU_QUOTA_1113' }],
