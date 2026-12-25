@@ -992,6 +992,7 @@ import {
 import type { RemoteSessionListItem } from '@/session/sessionList';
 import { findMobileMessageSearchHits, nextMessageSearchIndex } from '@/session/messageSearch';
 import { useSessionMessageSearchSelection } from '@/session/useSessionMessageSearchSelection';
+import { localizeSearchLoadEarlierAction } from '@/session/sessionSearchPresentation';
 import {
   buildSearchLoadEarlierAction,
   findMobileRenderItemKeyByClientId,
@@ -17213,12 +17214,12 @@ function SessionSearchSheet({
   const { t } = useTranslation();
   const normalizedQuery = query.trim();
   const hasHits = hitCount > 0;
-  const loadEarlierAction = buildSearchLoadEarlierAction({
+  const loadEarlierAction = localizeSearchLoadEarlierAction(buildSearchLoadEarlierAction({
     hasHits,
     hasOlderMessages,
     loading: loadingEarlier,
     query,
-  });
+  }), hasHits, t);
   const counter = normalizedQuery
     ? hasHits ? `${activeIndex + 1} / ${hitCount}` : '0 / 0'
     : t('session.screen.searchEnterKeyword');
