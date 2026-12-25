@@ -818,7 +818,8 @@ describe('group task card refresh', () => {
       changed() {},
     });
     cards.trackPending('child', 'opener', 'desktop', { roomId: 'room', botId: 'bot', requesterId: 'human' },
-      { taskId: 'child', executionId: 'exec-1', epoch: 1 }, { allowsTaskReturn: false });
+      { ...task, roomId: 'room', botId: 'bot', requesterId: 'human', threadRootId: topicRootId, executionId: 'exec-1', epoch: 1 },
+      { allowsTaskReturn: false });
     await cards.attach({
       messageId, revision: 1, roomId: 'room', botId: 'bot', threadRootId: topicRootId,
       openerTaskId: 'opener', execution: { executionId: 'exec-1', epoch: 1 }, requesterId: 'human', tasks: [task],
