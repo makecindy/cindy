@@ -20,7 +20,7 @@ test('provider-group:command stays out of the production Host registry: 读写�
       && file !== path.join('agent', 'provider-share-owned.ts') && file !== path.join('assembly', 'provider-share-snapshot.ts')
       && file !== path.join('assembly', 'provider-share-guest-local.ts') && file !== path.join('assembly', 'provider-share-guest-cross-region.ts')
       && file !== path.join('agent', 'wave4', 'providerShareAccessCore.ts')
-      && file !== path.join('assembly', 'provider-share-command.ts'));
+      && file !== path.join('assembly', 'provider-share-command.ts') && file !== path.join('assembly', 'provider-group-share-read.ts'));
   const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
   const liveAssembly = path.join('assembly', 'provider-share-guest-cross-region-live.ts');
   const jointAssembly = path.join('assembly', 'provider-share-guest-joint.ts');

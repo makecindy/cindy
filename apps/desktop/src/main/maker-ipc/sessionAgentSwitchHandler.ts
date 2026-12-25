@@ -531,6 +531,7 @@ export interface PendingAgentSwitchRegistry {
   clearDeferredRoute?(sessionId: string): Promise<boolean>;
   forget?(sessionId: string): void;
   restore?(sessionId: string): Promise<void>;
+  canRememberLocalModel?(task: Pick<AgentSwitchSessionRow, 'source' | 'orcaRole' | 'scheduledModelBaseline'>): boolean;
   canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
   clearIfRevision?(sessionId: string, expectedRevision: number): number | null | Promise<number | null>;
@@ -625,12 +626,14 @@ function linkPendingModelGroupPick(sessionId: string, intent: PendingAgentSwitch
 export function createPendingAgentSwitchRegistry(
   persistence?: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'write' | 'clear'> & {
     scopeKey(): string | null;
+    limitToLocalModels?: PendingAgentSwitchRegistry['canRememberLocalModel'];
     onDeferredRouteCleared?(sessionId: string): void;
   },
 ): PendingAgentSwitchRegistry & {
   markModelGroupPick(sessionId: string, pickedKey: string): void;
   forget(sessionId: string): void;
 } {
+  const supportsRemotePersistence = !!persistence && !persistence.limitToLocalModels;
   const newState = (scope: string | null) => ({
     scope,
     pending: new Map<string, PendingAgentSwitchIntent>(),
@@ -701,12 +704,11 @@ export function createPendingAgentSwitchRegistry(
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
       const current = snapshot.pending.get(sessionId);
       let clearedDeferredRoute = false;
-      if (intent?.rememberRemoteSelection || intent?.rememberLocalSelection || intent?.rememberAgentSelection) {
+      if (intent?.rememberLocalSelection ||
+          (supportsRemotePersistence && (intent?.rememberRemoteSelection || intent?.rememberAgentSelection))) {
         const previous = !intent.persistedModelChoice ? await persistence.read(sessionId) : null;
-        if (intent.rememberAgentSelection) {
-          if (guard?.beforeMutation) await guard.beforeMutation();
-          guard?.assertSelectionCurrent?.();
-        }
+        if (intent.rememberAgentSelection && guard?.beforeMutation) await guard.beforeMutation();
+        guard?.assertSelectionCurrent?.();
         assertCurrent();
         clearedDeferredRoute = previous?.choice.kind === 'route';
         intent.persistedModelChoice = await persistence.write(
@@ -780,7 +782,8 @@ export function createPendingAgentSwitchRegistry(
   };
   return {
     restore: persistence ? restore : undefined,
-    canRememberRemoteSelection: persistence ? () => !!state().scope : undefined,
+    canRememberLocalModel: persistence ? task => !!state().scope && (persistence.limitToLocalModels?.(task) ?? true) : undefined,
+    canRememberRemoteSelection: supportsRemotePersistence ? () => !!state().scope : undefined,
     set: (sessionId, intent, guard) => { const result = change(sessionId, intent, undefined, guard); if (result instanceof Promise) return result.then(() => undefined); },
     get: (sessionId) => state().pending.get(sessionId),
     forget,

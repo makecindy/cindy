@@ -30,7 +30,7 @@ import {
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.js';
-import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
+import { createDeviceLinkSettingsStore, getRemoteControlAccountForSession } from '../../../desktop/src/main/device-link/settings-store.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
@@ -314,6 +314,7 @@ async function fixture(context: TestContext, alias = false) {
   });
   const desktopSettings = createDeviceLinkSettingsStore({
     getUserDataDir: () => profile,
+    getRemoteControlAccount: getRemoteControlAccountForSession,
     ...createAvailabilityPolicy(async () => {}),
     preserveUnreadable: false,
   });

@@ -977,6 +977,7 @@ function CreateWorkerPopoverForm({
     ? {
         config: modelGroupsConfig,
         active: modelGroup ? { type: 'route', id: modelGroup } : null,
+        memberPinned: !modelGroup,
         taskEffort: {
           value: routeTaskEffort ?? null,
           onChange: (next) => {
@@ -2983,6 +2984,8 @@ function CreateWorkerPopoverForm({
         deviceId: executionDeviceId,
         loading: executionProjects.loading,
         rows: executionProjectRows,
+        failed: executionProjects.status === 'error',
+        onRetry: () => executionProjectSnapshot?.retry(),
       }}
       title={t('orca.createWorker.remoteDirLabel', { device: executionDevice?.name })}
       confirmText={t('newChat.folderPicker.selectFolder')}
@@ -3006,7 +3009,7 @@ const LocalExecutionAgentDevices = memo(function LocalExecutionAgentDevices({
   return null;
 });
 
-type ExecutionProjectSnapshot = ExecutionProjectRead & { scope: string };
+type ExecutionProjectSnapshot = ExecutionProjectRead & { scope: string; retry: () => void };
 
 function RemoteExecutionProjectReader({
   scope, deviceId, deviceName, onChange,
@@ -3020,9 +3023,9 @@ function RemoteExecutionProjectReader({
     remoteProjectsStore.subscribe,
     () => remoteProjectsStore.wasDeviceExplicitlyRemoved(deviceId),
   );
-  const { projects, status, loading } = useDeviceLinkProjects(deviceId, deviceName, !controlRemoved);
+  const { projects, status, loading, retry } = useDeviceLinkProjects(deviceId, deviceName, !controlRemoved);
   useEffect(() => {
-    onChange({ scope, projects, status, loading });
-  }, [scope, projects, status, loading, onChange]);
+    onChange({ scope, projects, status, loading, retry });
+  }, [scope, projects, status, loading, retry, onChange]);
   return null;
 }

@@ -288,6 +288,39 @@ it.each([
 });
 
 it.each([
+  "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog.",
+  "LAZY_CREATE_FAILED: Model 'chatgpt/gpt-6.3-astra' is unavailable in the current Pi catalog. Choose a different model for this task.",
+])('offers a separate model picker and queue retry for undispatched Pi catalog failures (%s)', async error => {
+  const i18n = createInstance();
+  await i18n.init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } } });
+  const choose = vi.fn();
+  const retry = vi.fn();
+  const banner = (props: Partial<React.ComponentProps<typeof ErrorBanner>> = {}) => <I18nextProvider i18n={i18n}>
+    <ErrorBanner agentKind="pi" error={error} inputNotDispatched queuedSendRecovery retryText="original"
+      onRetry={retry} onReselectFailedModel={choose} {...props} />
+  </I18nextProvider>;
+  const { rerender } = render(banner());
+  const picker = () => screen.queryByRole('button', { name: zhCN.chat.errorBanner.chooseAnotherModel });
+  expect(screen.getByText(zhCN.chat.errorBanner.piModelUnavailable)).toBeTruthy();
+  expect(screen.getByText(zhCN.chat.errorBanner.queuedSendRecovery)).toBeTruthy();
+  fireEvent.click(picker()!);
+  expect(choose).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTitle(zhCN.chat.errorBanner.retryTitle));
+  expect(retry).toHaveBeenCalledWith('original');
+  for (const props of [
+    { inputNotDispatched: false }, { isRecoverable: true }, { agentKind: 'acp' as const },
+    { onReselectFailedModel: undefined },
+    { error: `Upstream said: ${error}` },
+    { error: error.replace('LAZY_CREATE_FAILED', 'REHYDRATE_FAILED') },
+    { error: `${error}\n` },
+  ]) {
+    rerender(banner(props));
+    expect(picker()).toBeNull();
+  }
+});
+
+it.each([
   'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN', 'MODEL_CONTEXT_USAGE_UNKNOWN',
 ] as const)('offers model selection and localized guidance for %s', async code => {
   const i18n = createInstance();
