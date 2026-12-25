@@ -80,6 +80,17 @@ export function getToastSnapshot(): ToastItem[] {
   return activeItems;
 }
 
+export function __resetToastStoreForTest(): void {
+  const items = [...queue, ...activeItems];
+  queue.length = 0;
+  activeItems = [];
+  for (const item of items) {
+    clearItemTimer(item.id);
+    item.onClose?.();
+  }
+  notify();
+}
+
 let idCounter = 0;
 function generateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

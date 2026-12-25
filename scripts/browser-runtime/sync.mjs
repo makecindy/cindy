@@ -2840,9 +2840,9 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
         requiredVirtualDisplay = true;
         continue;
       }
-      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, prepared.args, {
-        env: prepared.env,
-      });
+      const preparedSpawn = resolved.spawnWithoutShell
+        ? { command: exe.path, args: prepared.args, env: prepared.env, wrapped: false }
+        : prepareOomScoreAdjustedSpawn(exe.path, prepared.args, { env: prepared.env });
       let proc: ChildProcess | undefined;
       let stderrOutput = "";
       try {
@@ -3069,8 +3069,8 @@ import { monitorChromeStartup } from "../../../../shim/chrome-startup.js";`,
             '  assertManagedLaunchAllowed();\n  if (needsDecorate) {',
           ],
           [
-            '      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, prepared.args, {\n        env: prepared.env,\n      });',
-            '      // Bootstrap, the launch, and the one ENOENT rediscovery retry all\n      // pass here: refuse every new process when the host guard was revoked.\n      assertManagedLaunchAllowed();\n      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, prepared.args, {\n        env: prepared.env,\n      });',
+            '      const preparedSpawn = resolved.spawnWithoutShell',
+            '      // Bootstrap, the launch, and the one ENOENT rediscovery retry all\n      // pass here: refuse every new process when the host guard was revoked.\n      assertManagedLaunchAllowed();\n      const preparedSpawn = resolved.spawnWithoutShell',
           ],
         ]),
     },
@@ -3504,6 +3504,35 @@ export function resolveBrowserExecutableForPlatform(
     },
   ],
   'extension/src/browser/config.ts': [
+    {
+      desc: 'carry the host-only direct spawn option into the resolved browser configuration',
+      transform: (source) => applyExactReplacements(source, [
+        [
+          `  executablePath?: string;
+  headless: boolean;
+  headlessSource?: "config" | "default";`,
+          `  executablePath?: string;
+  spawnWithoutShell?: boolean;
+  headless: boolean;
+  headlessSource?: "config" | "default";`,
+        ],
+        [
+          `    executablePath,
+    headless,
+    headlessSource,
+    noSandbox,
+    attachOnly,
+    defaultProfile,`,
+          `    executablePath,
+    spawnWithoutShell: cfg?.spawnWithoutShell === true,
+    headless,
+    headlessSource,
+    noSandbox,
+    attachOnly,
+    defaultProfile,`,
+        ],
+      ]),
+    },
     {
       desc: 'preserve narrow fake-IP SSRF allowances from the host config without enabling general private-network access',
       find: `function resolveBrowserSsrFPolicy(cfg: BrowserConfig | undefined): SsrFPolicy | undefined {

@@ -1446,9 +1446,9 @@ export async function launchOpenClawChrome(
       // Bootstrap, the launch, and the one ENOENT rediscovery retry all
       // pass here: refuse every new process when the host guard was revoked.
       assertManagedLaunchAllowed();
-      const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, prepared.args, {
-        env: prepared.env,
-      });
+      const preparedSpawn = resolved.spawnWithoutShell
+        ? { command: exe.path, args: prepared.args, env: prepared.env, wrapped: false }
+        : prepareOomScoreAdjustedSpawn(exe.path, prepared.args, { env: prepared.env });
       let proc: ChildProcess | undefined;
       let stderrOutput = "";
       const launchedAt = Date.now();

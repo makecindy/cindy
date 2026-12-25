@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { appendFileSync, globSync, readFileSync } from 'node:fs';
 import { basename, sep } from 'node:path';
-import { hostPlatformOf, planHostShards, shardFileMarker, windowsLiveTermination } from './host-shard-plan.ts';
+import { hostPlatformOf, planHostShards, shardFileMarker, windowsIsolatedSuites } from './host-shard-plan.ts';
 
 const [flag, selector, ...runnerFlags] = process.argv.slice(2);
 const patterns = ['src/**/*.test.mjs', 'src/**/*.test.ts'];
@@ -49,7 +49,7 @@ if (flag === '--test-shard') {
 console.log(`::group::Host ${label} runs ${selected.length} files on ${platform}`);
 for (const file of selected) console.log(shardFileMarker + file);
 console.log('::endgroup::');
-const isolate = (file: string) => windows && windowsLiveTermination.includes(file);
+const isolate = (file: string) => windows && windowsIsolatedSuites.includes(file);
 const batches = [
   { files: selected.filter(file => !isolate(file) && !startupMutex.has(file)), flags: [] as string[] },
   { files: selected.filter(file => !isolate(file) && startupMutex.has(file)), flags: ['--test-concurrency=1'] },

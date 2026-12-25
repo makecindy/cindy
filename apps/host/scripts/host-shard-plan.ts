@@ -2,7 +2,12 @@ export type HostPlatform = 'ubuntu' | 'macos' | 'windows';
 
 export const hostPlatforms: HostPlatform[] = ['ubuntu', 'macos', 'windows'];
 export const hostTestWorkers: Record<HostPlatform, number> = { ubuntu: 3, macos: 2, windows: 3 };
-export const windowsLiveTermination = ['src/assembly/agent-termination-executor.test.ts', 'src/assembly/wave4-worker-lifecycle.test.ts'];
+export const windowsIsolatedSuites = [
+  'src/archived-input.test.mjs',
+  'src/startup-account.test.mjs',
+  'src/assembly/agent-termination-executor.test.ts',
+  'src/assembly/wave4-worker-lifecycle.test.ts',
+];
 export const shardFileMarker = 'Host shard file: ';
 
 export function hostPlatformOf(nodePlatform: string): HostPlatform {
@@ -12,7 +17,7 @@ export function hostPlatformOf(nodePlatform: string): HostPlatform {
 }
 
 export function serialOn(platform: HostPlatform, startupMutex: ReadonlySet<string>) {
-  return (file: string) => platform === 'windows' && (startupMutex.has(file) || windowsLiveTermination.includes(file));
+  return (file: string) => platform === 'windows' && (startupMutex.has(file) || windowsIsolatedSuites.includes(file));
 }
 
 export function planHostShards(files: string[], weight: (file: string) => number, count: number, platform: HostPlatform, startupMutex: ReadonlySet<string>) {
