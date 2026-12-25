@@ -193,6 +193,7 @@ let hostKey: string | null = null;
 let hostError: SelfHostedRelayErrorCode | null = null;
 let hostStarting: Promise<void> | null = null;
 let hostRunnerEpoch = 0;
+let localRelaySaveEpoch = 0;
 let hostHandoverOwner: string | null = null;
 let stopReturnWatch: (() => void) | null = null;
 let pendingReturn: string | null = null;
@@ -400,16 +401,16 @@ function runnerStillOwns(generation: number, server: RelayServerHandle): boolean
     hostRunner.holdsLock();
 }
 
-async function startHost(config: RelayConfig): Promise<void> {
+async function startHost(config: RelayConfig): Promise<RelayServerHandle | null> {
   const life = relayLife;
   const assertOwner = captureOwner();
   const runnerEpoch = hostRunnerEpoch;
   const useAgentNet = readDeviceLinkSettings().agentNetEnabled === true || !!(config.host.relayId && readRelaySecrets(config.host.relayId)?.agentNet);
   const key = `${config.host.port}:${config.host.listenAll}:${config.host.externalUrl ?? ''}:${useAgentNet}`;
-  if (host && hostKey === key) return;
+  if (host && hostKey === key) return host;
   await stopHost(false);
   assertOwner();
-  if (!relayAlive(life)) return;
+  if (!relayAlive(life)) return null;
   hostError = null;
   const dataDir = relayDataPath('host');
   try {
@@ -460,29 +461,31 @@ async function startHost(config: RelayConfig): Promise<void> {
     if (result.status === 'failed' && result.error instanceof RelayHandoverError) {
       assertOwner();
       awaitHostReturn();
-      return;
+      return null;
     }
     if (result.status === 'failed') throw result.error;
     assertOwner();
-    if (result.status === 'superseded' || result.status === 'held') return;
-    if (result.status === 'busy' && awaitHostReturn()) return;
+    if (result.status === 'superseded' || result.status === 'held') return null;
+    if (result.status === 'busy' && awaitHostReturn()) return null;
     if (result.status !== 'running') {
       throw Object.assign(new Error('relay host is owned elsewhere'), { code: 'RELAY_HOST_BUSY' });
     }
-    if (runnerEpoch !== hostRunnerEpoch || !runnerStillOwns(result.generation, result.server)) return;
+    if (runnerEpoch !== hostRunnerEpoch || !runnerStillOwns(result.generation, result.server)) return null;
     stopWatchingReturn();
     host = result.server;
     hostKey = key;
     log.info('relay host started', { port: host.port, listenAll: config.host.listenAll });
+    return host;
   } catch (error) {
     assertOwner();
     if (error instanceof RelayOperationExpired) throw error;
     const successor = hostRunner.state();
-    if (host && successor.status === 'running' && runnerStillOwns(successor.generation, host)) return;
+    if (host && successor.status === 'running' && runnerStillOwns(successor.generation, host)) return null;
     host = null;
     hostKey = null;
     hostError = (error as NodeJS.ErrnoException)?.code === 'EADDRINUSE' ? 'PORT_IN_USE' : 'START_FAILED';
     log.warn('relay host failed to start', { reason: hostError });
+    return null;
   }
 }
 
@@ -652,7 +655,7 @@ function ensureHost(): Promise<void> {
   if (!config.host.enabled) return Promise.resolve();
   if (!hostStarting) {
     const assertOwner = captureOwner();
-    const starting = startHost(config).finally(() => {
+    const starting = startHost(config).then(() => undefined).finally(() => {
       if (hostStarting === starting) hostStarting = null;
       assertOwner();
       emitChanged();
@@ -1086,9 +1089,16 @@ async function enableHost(command: Extract<SelfHostedRelayCommand, { type: 'enab
   if (command.externalUrl && !/^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/.test(command.externalUrl)) {
     return { state: getState(), error: 'INVALID_LINK' };
   }
+  const saveEpoch = ++localRelaySaveEpoch;
+  const assertSaving = () => {
+    if (saveEpoch !== localRelaySaveEpoch) throwIpcError('PRECONDITION_FAILED', 'A newer local relay save replaced this one');
+  };
   await leaveCurrent();
   assertOwner();
+  assertSaving();
   const previous = readRelayConfig();
+  const stillPrevious = (current: RelayConfig) =>
+    isDeepStrictEqual(current.host, previous.host) && isDeepStrictEqual(current.active, previous.active);
   const config: RelayConfig = {
     ...previous,
     active: null,
@@ -1099,25 +1109,36 @@ async function enableHost(command: Extract<SelfHostedRelayCommand, { type: 'enab
     writeRelayConfig(config);
     if (previous.active) restartDeviceLinkForRelayChange();
   }
-  await startHost(config);
+  const startedHost = await startHost(config);
   assertOwner();
   const relayId = readRelayConfig().host.relayId;
   const secrets = relayId ? readRelaySecrets(relayId) : null;
-  if (!host || !relayId || !secrets) {
+  if (!startedHost || !relayId || !secrets) {
+    const failure = hostError ?? 'START_FAILED';
+    assertSaving();
+    if (editingHost) {
+      const current = readRelayConfig();
+      if (stillPrevious(current) && relayAlive(relayLife)) {
+        await startHost(previous);
+        assertOwner();
+        assertSaving();
+      } else if (current.host.relayId !== previous.host.relayId && current.host.enabled) {
+        writeRelayConfig({ ...current, host: { ...config.host, relayId, enabled: false }, active: null });
+        restartDeviceLinkForRelayChange();
+      }
+      return { state: getState(), error: failure };
+    }
     writeRelayConfig({ ...readRelayConfig(), host: { ...config.host, relayId, enabled: false }, active: null });
     restartDeviceLinkForRelayChange();
-    return { state: getState(), error: hostError ?? 'START_FAILED' };
+    return { state: getState(), error: failure };
   }
-  const started = host;
-  const baseUrl = localBaseUrl(started.port);
+  const baseUrl = localBaseUrl(startedHost.port);
   const editingSameHost = editingHost && relayId === previous.host.relayId;
   const readUnchangedConfig = () => {
     assertOwner();
-    if (host !== started) return null;
+    if (saveEpoch !== localRelaySaveEpoch || host !== startedHost) return null;
     const current = readRelayConfig();
-    if (editingSameHost && (
-      !isDeepStrictEqual(current.host, previous.host) || !isDeepStrictEqual(current.active, previous.active)
-    )) return null;
+    if (editingSameHost && !stillPrevious(current)) return null;
     return current;
   };
   try {

@@ -862,6 +862,64 @@ it('keeps the last complete local relay settings when quit interrupts the final 
   await expectLocalRelayAfterRestart(47820);
 });
 
+it('does not let an older interrupted restart overwrite a newer local relay save', async () => {
+  await runningLocalRelay();
+  const starting = deferred<{ port: number; close: ReturnType<typeof vi.fn> }>();
+  const entered = deferred<void>();
+  const lateClose = vi.fn(async () => {});
+  h.startServer.mockImplementationOnce(() => { entered.resolve(); return starting.promise; });
+  const outcome = (saving: Promise<SelfHostedRelayCommandResult>) =>
+    saving.then(result => ({ result }), (error: unknown) => ({ error: (error as Error).message }));
+  const older = outcome(saveLocalRelay(47822));
+  await entered.promise;
+  const newer = outcome(saveLocalRelay(47821));
+  await vi.advanceTimersByTimeAsync(0);
+  starting.resolve({ port: 47822, close: lateClose });
+  const [olderOutcome, newerOutcome] = await Promise.all([older, newer]);
+  expect(olderOutcome).toMatchObject({ error: 'PRECONDITION_FAILED' });
+  expect(newerOutcome).toMatchObject({
+    result: {
+      state: {
+        mode: 'self-hosted',
+        relay: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:47821' },
+        host: { enabled: true, running: true, port: 47821 },
+      },
+    },
+  });
+  expect('error' in newerOutcome).toBe(false);
+  expect(lateClose).toHaveBeenCalledWith({ retire: false });
+  expect(h.write).toHaveBeenCalledOnce();
+  expect(h.config.get(h.owner)).toMatchObject({
+    host: { enabled: true, port: 47821 },
+    active: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:47821' },
+  });
+  expect(getState()).toMatchObject({
+    mode: 'self-hosted',
+    relay: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:47821' },
+    host: { enabled: true, running: true, port: 47821 },
+  });
+  await disposeRelay();
+  await expectLocalRelayAfterRestart(47821);
+});
+
+it('keeps the running local relay when saving a port that cannot start fails', async () => {
+  await runningLocalRelay();
+  h.startServer.mockImplementation(async ({ port }: { port: number }) => {
+    if (port === 47821) throw Object.assign(new Error('address already in use'), { code: 'EADDRINUSE' });
+    return { port, close: vi.fn(async () => {}) };
+  });
+  const result = await saveLocalRelay(47821);
+  expect(result.error).toBe('PORT_IN_USE');
+  expect(result.state).toMatchObject({
+    mode: 'self-hosted',
+    relay: { origin: 'host', relayId: RELAY_ID, baseUrl: 'http://127.0.0.1:47820' },
+    host: { enabled: true, running: true, port: 47820 },
+  });
+  expect(h.write).not.toHaveBeenCalled();
+  await disposeRelay();
+  await expectLocalRelayAfterRestart(47820);
+});
+
 it.each(['desktop', 'host'])('refuses a late %s local relay save after quit', async source => {
   await runningLocalRelay();
   const gate = deferred<void>();
