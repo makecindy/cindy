@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
 import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
 import { isAgentTaskToolCall, parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
+import { extractTurnFiles } from '@cindy/maker-shared/payload-summary';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -22,6 +23,7 @@ import { LIBRARY_READ_ROOT } from '../shared/library-native-read.js';
 import { normalizeAcpToolCallForAutoReview, resolveAcpMcpApprovalTarget } from './auto-review.js';
 import { AcpLineDecoder, AcpLineTooLongError, type AcpLineTransport, type AcpTransportClosed } from './line-transport.js';
 import {
+  ACP_BACKGROUND_QUIET_MS,
   ACP_IN_TURN_TEXT_IDLE_MS,
   AcpAccountError,
   AcpActionRequiredError,
@@ -351,6 +353,2034 @@ describe('openAcpSession handshake', () => {
     ]);
     expect(data.at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
     expect(events.filter(event => event.type === 'tool_use')).toHaveLength(1);
+  });
+
+  it('propagates ACP subagent metadata, usage, recentActivities, and terminal summary to tool_result_full', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-meta',
+      title: 'Codebase Researcher',
+      description: 'Inspect ACP bridging paths',
+      model: 'Gemini Neon (High)',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'read-1',
+      title: 'Read file',
+      kind: 'read',
+      status: 'in_progress',
+      rawInput: { path: 'packages/maker-core/src/agents/acp/subagents.ts' },
+    }, 'child-meta');
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'read-1',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'ok' } }],
+    }, 'child-meta');
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-meta',
+      summary: 'Confirmed invoke_subagent wire shape and ACP capability hooks.',
+      usage: { totalTokens: 8400, durationMs: 4200 },
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+    await session.close();
+    await ended;
+
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const terminal = updates.at(-1)!;
+    expect(terminal).toMatchObject({
+      provider: 'acp',
+      status: 'completed',
+      title: 'Codebase Researcher',
+      model: 'Gemini Neon (High)',
+      summary: 'Confirmed invoke_subagent wire shape and ACP capability hooks.',
+      usage: { totalTokens: 8400, toolUses: 1, durationMs: 4200 },
+    });
+    expect(Array.isArray(terminal.recentActivities)).toBe(true);
+    expect((terminal.recentActivities as AcpRecord[])[0]).toMatchObject({ status: 'completed' });
+    const toolResult = events.find(event => event.type === 'tool_result_full');
+    expect(toolResult?.data).toMatchObject({
+      fullText: 'Confirmed invoke_subagent wire shape and ACP capability hooks.',
+      isError: false,
+    });
+  });
+
+  it('bridges unbridged AGY invoke_subagent and <childUuid>:<call> parent tool updates into acp:subagent runs', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const childUuid = 'a1b2c3d4-e5f6-4789-abcd-ef0123456789';
+    const killedUuid = 'b2c3d4e5-f6a7-4890-bcde-f01234567890';
+    await session.send({ type: 'user', content: 'Run parallel research' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_1',
+      title: 'invoke_subagent',
+      rawInput: {
+        TypeName: 'research',
+        Role: 'Codebase Researcher',
+        Prompt: 'Find subagent rendering entry points',
+        Model: 'Gemini Neon (High)',
+      },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_1',
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_read_1`,
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { Path: 'src/AgentTaskCard.tsx' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_read_1`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'file contents' } }],
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_2',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Temp Worker', Prompt: 'Check build' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${killedUuid}:call_exec_1`,
+      title: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'pnpm test' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_kill_1',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [killedUuid] },
+      status: 'completed',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_zero',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Quick Reviewer', Prompt: 'Summarize result' },
+      rawOutput: { conversationId: 'c3d4e5f6-a7b8-4901-cdef-123456789012' },
+      status: 'completed',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_fail',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Broken Spawn', Prompt: 'bad' },
+      status: 'failed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    await session.close();
+    await ended;
+
+    const toolUses = events.filter(event => event.type === 'tool_use').map(event => event.data as AcpRecord);
+    expect(toolUses.filter(item => item.toolName === 'acp:subagent')).toHaveLength(3);
+    expect(toolUses.some(item => String(item.toolUseId ?? '').includes(childUuid))).toBe(false);
+    expect(toolUses.some(item => String(item.toolUseId ?? '') === 'call_spawn_fail')).toBe(true);
+
+    const updates = events.filter(event => event.type === 'agent_task_update').map(event => event.data as AcpRecord);
+    const byTitle = (title: string) => updates.filter(u => u.title === title);
+    expect(byTitle('Codebase Researcher').at(-1)).toMatchObject({
+      provider: 'acp',
+      status: 'completed',
+      model: 'Gemini Neon (High)',
+      usage: expect.objectContaining({ toolUses: 1 }),
+    });
+    expect(byTitle('Temp Worker').at(-1)).toMatchObject({
+      provider: 'acp',
+      status: 'stopped',
+    });
+    expect(byTitle('Quick Reviewer').at(-1)).toMatchObject({
+      provider: 'acp',
+      status: 'completed',
+    });
+    const researcherTranscript = byTitle('Codebase Researcher').flatMap(u =>
+      Array.isArray(u.subagentTranscript) ? u.subagentTranscript : [],
+    );
+    expect(researcherTranscript).toContainEqual(expect.objectContaining({
+      childId: childUuid,
+      toolPhase: 'end',
+      content: 'file contents',
+    }));
+  });
+
+  it('preserves turnChangeCapture when AGY wire-bridged child tools mutate files without request_permission', async () => {
+    const beforeKnownFileWrite = vi.fn(async () => {});
+    const recordKnownFilePreimage = vi.fn(async () => {});
+    const noteOpaqueWrite = vi.fn();
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      permissionMode: 'bypassPermissions',
+      captureSessionId: 'biz-subagent-capture',
+      turnChangeCapture: { beforeKnownFileWrite, recordKnownFilePreimage, noteOpaqueWrite },
+    });
+    const childUuid = 'aaaaaaaa-1111-2222-3333-444444444444';
+
+    session.send({ type: 'user', content: 'delegate file changes' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_write',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Writer', Prompt: 'Write files' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_create`,
+      title: 'Write',
+      kind: 'edit',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_create`,
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/created.ts', oldText: null, newText: 'export const x = 1;\n' }],
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_modify`,
+      title: 'Edit',
+      kind: 'edit',
+      status: 'in_progress',
+      rawInput: { file_path: 'src/existing.ts' },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_modify`,
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/existing.ts', oldText: 'old\n', newText: 'new\n' }],
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    await session.close();
+    await ended;
+
+    expect(recordKnownFilePreimage).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'biz-subagent-capture',
+      provider: 'acp',
+      targetPath: expect.stringMatching(/src\/created\.ts$/),
+      beforeExists: false,
+      beforeText: '',
+    }));
+    expect(noteOpaqueWrite).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 'biz-subagent-capture',
+      provider: 'acp',
+    }));
+  });
+
+  it('keeps killed AGY wire-bridged child stopped when its cancelled tool reports trailing failure', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const killedUuid = 'bbbbbbbb-1111-2222-3333-444444444444';
+
+    session.send({ type: 'user', content: 'start and stop worker' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_kill',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Stopped Worker', Prompt: 'Run build' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${killedUuid}:call_exec`,
+      title: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'pnpm build' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_manage_kill',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [killedUuid] },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${killedUuid}:call_exec`,
+      status: 'failed',
+      rawOutput: 'aborted by kill',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    await session.close();
+    await ended;
+
+    const workerUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Stopped Worker');
+    expect(workerUpdates.map(u => u.status)).toEqual(['running', 'running', 'running', 'stopped']);
+  });
+
+  it('settles a cross-turn AGY wire-bridged child when its background tools finish after end_turn', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const bgUuid = 'cccccccc-1111-2222-3333-444444444444';
+
+    session.send({ type: 'user', content: 'start background researcher' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_bg',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Background Researcher', Prompt: 'Scan repo' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${bgUuid}:call_scan`,
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { Path: '/repo/README.md' },
+      status: 'in_progress',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${bgUuid}:call_scan`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'scan result' } }],
+    });
+
+    await vi.waitFor(() => {
+      const bgUpdates = events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === 'Background Researcher');
+      expect(bgUpdates.at(-1)).toMatchObject({
+        provider: 'acp',
+        status: 'completed',
+      });
+    });
+    const bgTaskId = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .find(u => u.title === 'Background Researcher')?.taskId;
+    await vi.waitFor(() =>
+      expect(events.some(event => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === bgTaskId)).toBe(true),
+    );
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+  });
+
+  it('clears previous-run cached summary when a child session resumes and finishes without an explicit summary', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-reused',
+      title: 'Reused Worker',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'First round conclusion' },
+    }, 'child-reused');
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-reused',
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-reused',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Second round conclusion' },
+    }, 'child-reused');
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-reused',
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+
+    await session.close();
+    await ended;
+
+    const updates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Reused Worker');
+    const results = events
+      .filter(event => event.type === 'tool_result_full')
+      .map(event => event.data as AcpRecord);
+    expect(updates.at(-1)?.summary).toBe('Second round conclusion');
+    expect(results.map(r => r.fullText)).toEqual(['First round conclusion', '', 'Second round conclusion']);
+  });
+
+  it('resolves AGY wire-bridged child ownership before recording permission-first child tool calls', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      now: () => now,
+      permissionMode: 'bypassPermissions',
+    });
+    const permUuid = 'dddddddd-1111-2222-3333-444444444444';
+
+    session.send({ type: 'user', content: 'run permission-first subagent' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_perm',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Permission Worker', Prompt: 'Edit config' },
+      rawOutput: { conversationId: permUuid },
+      status: 'completed',
+    });
+
+    const outcome = await agent.requestPermission({
+      toolCall: {
+        toolCallId: `${permUuid}:call_edit`,
+        title: 'Edit config.ts',
+        kind: 'edit',
+        rawInput: { file_path: 'config.ts' },
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(outcome).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${permUuid}:call_edit`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'updated config' } }],
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+
+    const toolUses = events.filter(event => event.type === 'tool_use').map(event => event.data as AcpRecord);
+    expect(toolUses.some(item => String(item.toolUseId ?? '') === `${permUuid}:call_edit`)).toBe(false);
+    expect(toolUses.filter(item => item.toolName === 'acp:subagent')).toHaveLength(1);
+
+    const workerUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Permission Worker');
+    expect(workerUpdates.at(-1)).toMatchObject({
+      provider: 'acp',
+      status: 'completed',
+      usage: expect.objectContaining({ toolUses: 1 }),
+    });
+    const transcript = workerUpdates.flatMap(u =>
+      Array.isArray(u.subagentTranscript) ? u.subagentTranscript : [],
+    );
+    expect(transcript).toContainEqual(expect.objectContaining({
+      childId: permUuid,
+      toolPhase: 'end',
+      content: 'updated config',
+    }));
+  });
+
+  it('correlates parallel AGY invoke_subagent spawns by child conversationId when children emit out of order', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const alphaUuid = 'eeeeeeee-1111-2222-3333-444444444444';
+    const betaUuid = 'ffffffff-1111-2222-3333-444444444444';
+
+    session.send({ type: 'user', content: 'run parallel correlated subagents' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_alpha',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Alpha Researcher', Prompt: 'Inspect alpha', Model: 'flash' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_beta',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Beta Verifier', Prompt: 'Verify beta', Model: 'pro' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_alpha',
+      status: 'completed',
+      rawOutput: { conversationId: alphaUuid },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_beta',
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: JSON.stringify({ conversationId: betaUuid }) } }],
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${betaUuid}:call_beta_tool`,
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { Path: 'beta.ts' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${alphaUuid}:call_alpha_tool`,
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { Path: 'alpha.ts' },
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    await session.close();
+    await ended;
+
+    const toolUses = events.filter(event => event.type === 'tool_use').map(event => event.data as AcpRecord);
+    expect(toolUses.filter(item => item.toolName === 'acp:subagent')).toHaveLength(2);
+
+    const updates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord);
+    const taskIdForChild = (childId: string) =>
+      updates.find((u) => {
+        const obs = u.subagentObservation as AcpRecord | undefined;
+        return Array.isArray(obs?.providerRunIds) && obs.providerRunIds.includes(childId);
+      })?.taskId;
+    const alphaTaskId = taskIdForChild(alphaUuid);
+    const betaTaskId = taskIdForChild(betaUuid);
+    expect(alphaTaskId).toBeTruthy();
+    expect(betaTaskId).toBeTruthy();
+    expect(updates.filter(u => u.taskId === alphaTaskId).at(-1)).toMatchObject({
+      title: 'Alpha Researcher',
+      description: 'Inspect alpha',
+      model: 'flash',
+      status: 'completed',
+    });
+    expect(updates.filter(u => u.taskId === betaTaskId).at(-1)).toMatchObject({
+      title: 'Beta Verifier',
+      description: 'Verify beta',
+      model: 'pro',
+      status: 'completed',
+    });
+  });
+
+  it('backfills metadata onto the matching AGY wire child when invoke_subagent returns conversationId after child tools start', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const firstUuid = '11111111-aaaa-4bbb-8ccc-111111111111';
+    const secondUuid = '22222222-aaaa-4bbb-8ccc-222222222222';
+
+    session.send({ type: 'user', content: 'run racing parallel subagents' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_race_1',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'First Worker', Prompt: 'Work 1', Model: 'flash' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_race_2',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Second Worker', Prompt: 'Work 2', Model: 'pro' },
+      status: 'in_progress',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${secondUuid}:call_early`,
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { Path: 'second.ts' },
+      status: 'in_progress',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_race_2',
+      status: 'completed',
+      rawOutput: `Launched subagent conversationId: ${secondUuid}`,
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_race_1',
+      status: 'completed',
+      rawOutput: { conversationId: firstUuid },
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${firstUuid}:call_first`,
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { Path: 'first.ts' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${secondUuid}:call_early`,
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    await session.close();
+    await ended;
+
+    const toolUses = events.filter(event => event.type === 'tool_use').map(event => event.data as AcpRecord);
+    const subagentUses = toolUses.filter(item => item.toolName === 'acp:subagent');
+    expect(subagentUses.filter(item => !item.acpInputPatch)).toHaveLength(2);
+
+    const updates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord);
+    const taskIdForChild = (childId: string) =>
+      updates.find((u) => {
+        const obs = u.subagentObservation as AcpRecord | undefined;
+        return Array.isArray(obs?.providerRunIds) && obs.providerRunIds.includes(childId);
+      })?.taskId;
+    const firstTaskId = taskIdForChild(firstUuid);
+    const secondTaskId = taskIdForChild(secondUuid);
+    expect(subagentUses.filter(item => item.acpInputPatch)).toMatchObject([{
+      toolUseId: secondTaskId,
+      acpInputPatch: true,
+      input: { name: 'Second Worker', description: 'Work 2' },
+    }]);
+    expect(updates.filter(u => u.taskId === secondTaskId)[0]?.title).toBe('Subagent');
+    expect(updates.filter(u => u.taskId === secondTaskId).at(-1)).toMatchObject({
+      title: 'Second Worker',
+      description: 'Work 2',
+      model: 'pro',
+      status: 'completed',
+    });
+    expect(updates.filter(u => u.taskId === firstTaskId).at(-1)).toMatchObject({
+      title: 'First Worker',
+      description: 'Work 1',
+      model: 'flash',
+      status: 'completed',
+    });
+  });
+
+  it('avoids swapping metadata or duplicating cards when parallel AGY spawns omit child IDs', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const uuidOne = '33333333-aaaa-4bbb-8ccc-333333333333';
+    const uuidTwo = '44444444-aaaa-4bbb-8ccc-444444444444';
+
+    session.send({ type: 'user', content: 'run parallel uncorrelated subagents' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_uncorr_1',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Worker One', Prompt: 'One' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_uncorr_2',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Worker Two', Prompt: 'Two' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${uuidTwo}:call_two`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${uuidOne}:call_one`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+    await session.close();
+    await ended;
+
+    const toolUses = events.filter(event => event.type === 'tool_use').map(event => event.data as AcpRecord);
+    expect(toolUses.filter(item => item.toolName === 'acp:subagent')).toHaveLength(2);
+
+    const updates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord);
+    expect(updates.some(u => u.title === 'Worker One' || u.title === 'Worker Two')).toBe(false);
+    const finalByTask = new Map<string, AcpRecord>();
+    for (const u of updates) finalByTask.set(String(u.taskId), u);
+    expect(Array.from(finalByTask.values()).map(u => [u.title, u.status])).toEqual([
+      ['Subagent', 'completed'],
+      ['Subagent', 'completed'],
+    ]);
+  });
+
+  it('settles permission-tracked parent invoke_subagent tools in the root translator before consuming bridge updates', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      now: () => now,
+      permissionMode: 'bypassPermissions',
+    });
+    const gatedUuid = '55555555-aaaa-4bbb-8ccc-555555555555';
+
+    session.send({ type: 'user', content: 'spawn via permission gate' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const outcome = await agent.requestPermission({
+      toolCall: {
+        toolCallId: 'call_spawn_gated',
+        name: 'invoke_subagent',
+        title: 'invoke_subagent',
+        rawInput: { TypeName: 'self', Role: 'Gated Worker', Prompt: 'Check files' },
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(outcome).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_gated',
+      status: 'completed',
+      rawOutput: { conversationId: gatedUuid },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${gatedUuid}:call_read`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+
+    expect(events.some(
+      event => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === 'call_spawn_gated',
+    )).toBe(true);
+    const workerUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Gated Worker');
+    expect(workerUpdates.at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+  });
+
+  it('retains uncorrelated pending spawns across end_turn so late child tools create a single run with original metadata', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const lateUuid = '66666666-aaaa-4bbb-8ccc-666666666666';
+
+    session.send({ type: 'user', content: 'launch async worker without returned id' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_late_spawn',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Late Worker', Prompt: 'Inspect async', Model: 'flash' },
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    expect(
+      events.filter(event => event.type === 'tool_use' && (event.data as AcpRecord).toolName === 'acp:subagent'),
+    ).toHaveLength(0);
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${lateUuid}:call_late_1`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${lateUuid}:call_late_1`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text: 'late output' } }],
+    });
+
+    await vi.waitFor(() => {
+      const lateUpdates = events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === 'Late Worker');
+      expect(lateUpdates.at(-1)).toMatchObject({
+        provider: 'acp',
+        title: 'Late Worker',
+        description: 'Inspect async',
+        model: 'flash',
+        status: 'completed',
+      });
+    });
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+
+    expect(
+      events.filter(event => event.type === 'tool_use' && (event.data as AcpRecord).toolName === 'acp:subagent'),
+    ).toHaveLength(1);
+  });
+
+  it('hands lifecycle authority permanently to native subagent_update after a wire-bridged start', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const nativeUuid = '77777777-aaaa-4bbb-8ccc-777777777777';
+
+    session.send({ type: 'user', content: 'start hybrid child' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${nativeUuid}:call_init`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: nativeUuid,
+      title: 'Native Authority Worker',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${nativeUuid}:call_init`,
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+    const beforeNativeIdle = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Native Authority Worker');
+    expect(beforeNativeIdle.at(-1)?.status).toBe('running');
+
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: nativeUuid,
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+    await vi.waitFor(() => {
+      const afterNativeIdle = events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === 'Native Authority Worker');
+      expect(afterNativeIdle.at(-1)?.status).toBe('completed');
+    });
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+  });
+
+  it('reconciles inferred root ancestry before handing a wire-bridged grandchild to its native parent', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const grandchildUuid = '77777777-bbbb-4ccc-8ddd-777777777777';
+
+    session.send({ type: 'user', content: 'start nested hybrid grandchild' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'parent-1',
+      title: 'Lead Worker',
+      state: { state: 'running' },
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${grandchildUuid}:call_grand`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    agent.update(
+      {
+        sessionUpdate: 'subagent_update',
+        sessionId: grandchildUuid,
+        title: 'Nested Worker',
+        state: { state: 'running' },
+      },
+      'parent-1',
+    );
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${grandchildUuid}:call_grand`,
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+    const beforeIdle = events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.title === 'Nested Worker');
+    expect(beforeIdle.at(-1)?.status).toBe('running');
+
+    agent.update(
+      {
+        sessionUpdate: 'subagent_update',
+        sessionId: grandchildUuid,
+        state: { state: 'idle', stopReason: 'end_turn' },
+      },
+      'parent-1',
+    );
+    agent.update({
+      sessionUpdate: 'subagent_update',
+      sessionId: 'parent-1',
+      state: { state: 'idle', stopReason: 'end_turn' },
+    });
+
+    await vi.waitFor(() => {
+      const afterIdle = events
+        .filter((event) => event.type === 'agent_task_update')
+        .map((event) => event.data as AcpRecord)
+        .filter((u) => u.title === 'Nested Worker');
+      expect(afterIdle.at(-1)?.status).toBe('completed');
+    });
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+  });
+
+  it('finalizes late zero-tool wire children after end_turn and bounds silent open wire tools via quiet cap and exit', async () => {
+    vi.useFakeTimers();
+    try {
+      const lateAgent = createFakeAgent();
+      const late = await open(lateAgent, { openToolQuietCapMs: 60_000 });
+      const lateUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111';
+
+      late.session.send({ type: 'user', content: 'spawn late zero-tool child' });
+      await vi.waitFor(() => expect(lateAgent.prompts).toHaveLength(1));
+      lateAgent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_late_zero',
+        title: 'invoke_subagent',
+        rawInput: { TypeName: 'research', Role: 'Late Analyst', Prompt: 'Summarize quickly' },
+        status: 'in_progress',
+      });
+      lateAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(late.events.some((event) => event.type === 'done')).toBe(true));
+
+      lateAgent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'call_late_zero',
+        status: 'completed',
+        rawOutput: { conversationId: lateUuid },
+      });
+      await vi.waitFor(() => {
+        const updates = late.events
+          .filter((event) => event.type === 'agent_task_update')
+          .map((event) => event.data as AcpRecord)
+          .filter((u) => u.title === 'Late Analyst');
+        expect(updates.at(-1)?.status).toBe('completed');
+      });
+      await vi.advanceTimersByTimeAsync(ACP_BACKGROUND_QUIET_MS + 1);
+      expect(late.session.hasActiveBackgroundWork()).toBe(false);
+      await late.session.close();
+      await late.ended;
+
+      const quietAgent = createFakeAgent();
+      const quiet = await open(quietAgent, { openToolQuietCapMs: 60_000 });
+      const quietUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-222222222222';
+      quiet.session.send({ type: 'user', content: 'run silent child tool' });
+      await vi.waitFor(() => expect(quietAgent.prompts).toHaveLength(1));
+      quietAgent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: `${quietUuid}:call_hung`,
+        title: 'run_command',
+        kind: 'execute',
+        status: 'in_progress',
+      });
+      quietAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(quiet.events.some((event) => event.type === 'done')).toBe(true));
+
+      await vi.advanceTimersByTimeAsync(40_000);
+      quietAgent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: `${quietUuid}:call_hung`,
+        status: 'in_progress',
+      });
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(quiet.session.hasActiveBackgroundWork()).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.waitFor(() => {
+        const updates = quiet.events
+          .filter((event) => event.type === 'agent_task_update')
+          .map((event) => event.data as AcpRecord);
+        expect(updates.at(-1)?.status).toBe('completed');
+      });
+      await vi.advanceTimersByTimeAsync(ACP_BACKGROUND_QUIET_MS + 1);
+      expect(quiet.session.hasActiveBackgroundWork()).toBe(false);
+      await quiet.session.close();
+      await quiet.ended;
+
+      const exitingAgent = createFakeAgent();
+      const exiting = await open(exitingAgent, { openToolQuietCapMs: 60_000 });
+      const exitingUuid = 'aaaaaaaa-bbbb-4ccc-8ddd-333333333333';
+      exiting.session.send({ type: 'user', content: 'run child tool before exit' });
+      await vi.waitFor(() => expect(exitingAgent.prompts).toHaveLength(1));
+      exitingAgent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: `${exitingUuid}:call_exit`,
+        title: 'run_command',
+        kind: 'execute',
+        status: 'in_progress',
+      });
+      exitingAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(exiting.events.some((event) => event.type === 'done')).toBe(true));
+      exitingAgent.exit();
+      await exiting.ended;
+      const exitUpdates = exiting.events
+        .filter((event) => event.type === 'agent_task_update')
+        .map((event) => event.data as AcpRecord);
+      expect(exitUpdates.at(-1)?.status).toBe('failed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('preserves processMedia, observes nested child kills, and backfills late metadata onto claimed spawns', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { permissionMode: 'bypassPermissions' });
+    const outerUuid = 'bbbbbbbb-cccc-4ddd-8eee-111111111111';
+    const targetUuid = 'bbbbbbbb-cccc-4ddd-8eee-222222222222';
+    const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0ioAAAAASUVORK5CYII=';
+
+    session.send({ type: 'user', content: 'exercise media, nested kill, and claimed spawn backfill' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_inputless',
+      title: 'invoke_subagent',
+      rawInput: {},
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${outerUuid}:call_shot`,
+      title: 'screenshot',
+      kind: 'other',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_inputless',
+      rawInput: {
+        TypeName: 'self',
+        Role: 'Visual Verifier',
+        Prompt: 'Capture screenshot and clean up target worker',
+        Model: 'Gemini Neon (High)',
+      },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${outerUuid}:call_shot`,
+      status: 'completed',
+      content: [{ type: 'content', content: { type: 'image', data: pngBase64, mimeType: 'image/png' } }],
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${targetUuid}:call_work`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    await agent.requestPermission({
+      toolCall: {
+        toolCallId: `${outerUuid}:call_nested_kill`,
+        name: 'manage_subagents',
+        title: 'manage_subagents',
+        rawInput: { Action: 'kill', ConversationIds: [targetUuid] },
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${outerUuid}:call_nested_kill`,
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+
+    const outerUpdates = events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.title === 'Visual Verifier');
+    expect(outerUpdates.length).toBeGreaterThan(0);
+    expect(outerUpdates.at(-1)).toMatchObject({
+      title: 'Visual Verifier',
+      description: 'Capture screenshot and clean up target worker',
+      model: 'Gemini Neon (High)',
+      status: 'completed',
+    });
+
+    const outerTaskId = String(outerUpdates.at(-1)!.taskId);
+    const mediaResult = events.find(
+      (event) =>
+        event.type === 'tool_result_full'
+        && Array.isArray((event.data as AcpRecord).processMedia),
+    );
+    expect(mediaResult).toMatchObject({
+      type: 'tool_result_full',
+      agentMeta: { parentToolUseId: outerTaskId, parentUuid: outerTaskId },
+      data: {
+        processMedia: [{ kind: 'image', data: pngBase64, mimeType: 'image/png' }],
+      },
+    });
+    const mediaToolUseId = String((mediaResult!.data as AcpRecord).toolUseId);
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'tool_use'
+          && (event.data as AcpRecord).toolUseId === mediaToolUseId
+          && event.agentMeta?.parentToolUseId === outerTaskId,
+      ),
+    ).toBe(true);
+
+    const targetTaskId = (
+      events
+        .filter((event) => event.type === 'agent_task_update')
+        .map((event) => event.data as AcpRecord)
+        .find((u) => {
+          const obs = u.subagentObservation as { providerRunIds?: string[] } | undefined;
+          return obs?.providerRunIds?.includes(targetUuid);
+        })?.taskId
+    );
+    expect(targetTaskId).toBeTruthy();
+    const targetUpdates = events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.taskId === targetTaskId);
+    expect(targetUpdates.at(-1)?.status).toBe('stopped');
+
+    await session.close();
+    await ended;
+  });
+
+  it('refreshes terminal summary/result on late child text and prunes settled child tool payloads on completion', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events, ended } = await open(agent);
+      const childUuid = 'cccccccc-dddd-4eee-8fff-111111111111';
+
+      session.send({ type: 'user', content: 'run post-turn tool and late text' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: 'call_spawn_late_text',
+        title: 'invoke_subagent',
+        rawInput: { TypeName: 'research', Role: 'Late Writer', Prompt: 'Inspect and report' },
+        status: 'completed',
+      });
+      agent.update({
+        sessionUpdate: 'tool_call',
+        toolCallId: `${childUuid}:call_large_1`,
+        title: 'read_file',
+        kind: 'read',
+        status: 'in_progress',
+      });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: `${childUuid}:call_large_1`,
+        status: 'completed',
+        rawOutput: 'x'.repeat(50_000),
+      });
+
+      const taskUpdates = () =>
+        events
+          .filter((event) => event.type === 'agent_task_update')
+          .map((event) => event.data as AcpRecord)
+          .filter((u) => u.title === 'Late Writer');
+      await vi.waitFor(() => expect(taskUpdates().at(-1)?.status).toBe('completed'));
+      const taskId = String(taskUpdates().at(-1)!.taskId);
+
+      const childTranslator = (session as unknown as {
+        subagents: { get: (id: string) => { translator: AcpUpdateTranslator } | undefined };
+      }).subagents.get(childUuid)?.translator;
+      expect(childTranslator).toBeDefined();
+      expect(childTranslator!.getToolCall(`${childUuid}:call_large_1`)).toBeUndefined();
+      expect(childTranslator!.isKnownToolCall(`${childUuid}:call_large_1`)).toBe(true);
+
+      const updateCountBeforeDup = taskUpdates().length;
+      agent.update({
+        sessionUpdate: 'tool_call_update',
+        toolCallId: `${childUuid}:call_large_1`,
+        status: 'in_progress',
+      });
+      expect(taskUpdates()).toHaveLength(updateCountBeforeDup);
+      expect(taskUpdates().at(-1)?.status).toBe('completed');
+
+      agent.update(
+        {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Final verified answer after tool completion.' },
+        },
+        childUuid,
+      );
+      await vi.advanceTimersByTimeAsync(400);
+
+      await vi.waitFor(() => {
+        expect(taskUpdates().at(-1)?.summary).toBe('Final verified answer after tool completion.');
+      });
+      const taskResults = events
+        .filter((event) => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === taskId)
+        .map((event) => event.data as AcpRecord);
+      expect(taskResults.at(-1)?.fullText).toBe('Final verified answer after tool completion.');
+
+      await session.close();
+      await ended;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles bridged children on refusal/max_tokens stops and releases open tool payloads on silent management kills', async () => {
+    let now = 1_000;
+    const refusalAgent = createFakeAgent();
+    const refusal = await open(refusalAgent, { now: () => now });
+    const refusalUuid = 'dddddddd-1111-4222-8333-111111111111';
+
+    refusal.session.send({ type: 'user', content: 'run child before refusal' });
+    await vi.waitFor(() => expect(refusalAgent.prompts).toHaveLength(1));
+    refusalAgent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${refusalUuid}:call_open`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    refusalAgent.prompts[0]!.settle.resolve({ stopReason: 'refusal' });
+    await vi.waitFor(() => expect(refusal.events.some((event) => event.type === 'error')).toBe(true));
+
+    const refusalUpdates = refusal.events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord);
+    expect(refusalUpdates.at(-1)?.status).toBe('failed');
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(refusal.session.hasActiveBackgroundWork()).toBe(false);
+    await refusal.session.close();
+    await refusal.ended;
+
+    const maxTokensAgent = createFakeAgent();
+    const maxTokens = await open(maxTokensAgent, { now: () => now });
+    const maxTokensUuid = 'dddddddd-1111-4222-8333-222222222222';
+    const killedSilentUuid = 'dddddddd-1111-4222-8333-333333333333';
+
+    maxTokens.session.send({ type: 'user', content: 'kill one child silently and hit max_tokens on another' });
+    await vi.waitFor(() => expect(maxTokensAgent.prompts).toHaveLength(1));
+    maxTokensAgent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${killedSilentUuid}:call_silent_kill`,
+      title: 'run_command',
+      kind: 'execute',
+      rawInput: { CommandLine: 'y'.repeat(10_000) },
+      status: 'in_progress',
+    });
+    maxTokensAgent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_kill_silent',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [killedSilentUuid] },
+      status: 'completed',
+    });
+
+    const killedTranslator = (maxTokens.session as unknown as {
+      subagents: { get: (id: string) => { translator: AcpUpdateTranslator } | undefined };
+    }).subagents.get(killedSilentUuid)?.translator;
+    expect(killedTranslator).toBeDefined();
+    expect(killedTranslator!.openToolCount()).toBe(0);
+    expect(killedTranslator!.getToolCall(`${killedSilentUuid}:call_silent_kill`)).toBeUndefined();
+    expect(killedTranslator!.isKnownToolCall(`${killedSilentUuid}:call_silent_kill`)).toBe(true);
+
+    maxTokensAgent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${maxTokensUuid}:call_truncated`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    maxTokensAgent.prompts[0]!.settle.resolve({ stopReason: 'max_tokens' });
+    await vi.waitFor(() => expect(maxTokens.events.some((event) => event.type === 'done')).toBe(true));
+
+    const maxTokensTaskId = maxTokens.events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .find((u) => {
+        const obs = u.subagentObservation as { providerRunIds?: string[] } | undefined;
+        return obs?.providerRunIds?.includes(maxTokensUuid);
+      })?.taskId;
+    const maxTokensUpdates = maxTokens.events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.taskId === maxTokensTaskId);
+    expect(maxTokensUpdates.at(-1)?.status).toBe('completed');
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(maxTokens.session.hasActiveBackgroundWork()).toBe(false);
+    await maxTokens.session.close();
+    await maxTokens.ended;
+  });
+
+  it('settles open child tools as failed when invoke_subagent fails and preserves failed status across end_turn', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const failedUuid = 'eeeeeeee-1111-4222-8333-111111111111';
+
+    session.send({ type: 'user', content: 'spawn worker that fails while tool is open' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_will_fail',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Failing Worker', Prompt: 'Run check' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${failedUuid}:call_open_work`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_will_fail',
+      status: 'failed',
+      rawOutput: 'subagent crashed',
+    });
+
+    const failedTranslator = (session as unknown as {
+      subagents: { get: (id: string) => { translator: AcpUpdateTranslator } | undefined };
+    }).subagents.get(failedUuid)?.translator;
+    expect(failedTranslator).toBeDefined();
+    expect(failedTranslator!.openToolCount()).toBe(0);
+    expect(failedTranslator!.getToolCall(`${failedUuid}:call_open_work`)).toBeUndefined();
+    expect(failedTranslator!.isKnownToolCall(`${failedUuid}:call_open_work`)).toBe(true);
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${failedUuid}:call_open_work`,
+      status: 'failed',
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+
+    const updates = events
+      .filter((event) => event.type === 'agent_task_update')
+      .map((event) => event.data as AcpRecord)
+      .filter((u) => u.title === 'Failing Worker');
+    expect(updates.at(-1)?.status).toBe('failed');
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+    await session.close();
+    await ended;
+  });
+
+  it('settles nested child invoke_subagent permissions, surfaces ID-less zero-tool answers, and kills pre-tool children', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      now: () => now,
+      permissionMode: 'bypassPermissions',
+    });
+    const outerUuid = '88888888-aaaa-4bbb-8ccc-888888888888';
+    const killedEarlyUuid = '99999999-aaaa-4bbb-8ccc-999999999999';
+
+    session.send({ type: 'user', content: 'run nested, reasoning-only, and early-killed spawns' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    const nestedPerm = await agent.requestPermission({
+      toolCall: {
+        toolCallId: `${outerUuid}:call_nested_spawn`,
+        name: 'invoke_subagent',
+        title: 'invoke_subagent',
+        rawInput: { TypeName: 'research', Role: 'Inner', Prompt: 'Check inner' },
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(nestedPerm).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${outerUuid}:call_nested_spawn`,
+      title: 'invoke_subagent',
+      status: 'completed',
+      rawOutput: 'nested done',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_reasoning_only',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Reasoner', Prompt: 'Answer directly' },
+      status: 'completed',
+      rawOutput: 'Direct reasoning answer',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_killed_early',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Early Killed', Prompt: 'Will be killed before tools' },
+      rawOutput: { conversationId: killedEarlyUuid },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_kill_early_cmd',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [killedEarlyUuid] },
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+
+    await session.close();
+    await ended;
+
+    expect(events.some(
+      event =>
+        event.type === 'tool_result_full'
+        && (event.data as AcpRecord).toolUseId === 'call_reasoning_only'
+        && String((event.data as AcpRecord).fullText ?? '').includes('Direct reasoning answer'),
+    )).toBe(true);
+    const earlyKilledUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Early Killed');
+    expect(earlyKilledUpdates.at(-1)).toMatchObject({ provider: 'acp', status: 'stopped' });
+    expect(earlyKilledUpdates.some(u => u.status === 'completed')).toBe(false);
+  });
+
+  it('keeps wire-bridged children running across post-turn tool gaps while their correlated invoke_subagent stays open', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const multiUuid = 'aaaaaaaa-1111-4222-8333-111111111111';
+    const fallbackUuid = 'bbbbbbbb-1111-4222-8333-222222222222';
+
+    session.send({ type: 'user', content: 'run multi-step background worker' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_multi',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Multi-Step Worker', Prompt: 'Run two sequential tools' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${multiUuid}:call_step_1`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_completed_before_tool',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Async Fallback Worker', Prompt: 'Launch and return immediately' },
+      rawOutput: 'Launched in background',
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${fallbackUuid}:call_only_step`,
+      title: 'grep_search',
+      kind: 'search',
+      status: 'in_progress',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${fallbackUuid}:call_only_step`,
+      status: 'completed',
+      rawOutput: 'found match',
+    });
+    const updatesFor = (title: string) =>
+      events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === title);
+    await vi.waitFor(() => {
+      expect(updatesFor('Async Fallback Worker').at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${multiUuid}:call_step_1`,
+      status: 'completed',
+      rawOutput: 'step 1 done',
+    });
+    await vi.waitFor(() => {
+      expect(
+        updatesFor('Multi-Step Worker').some(u =>
+          ((u.recentActivities as AcpRecord[] | undefined) ?? []).some(
+            a => a.id === `${multiUuid}:call_step_1` && a.status === 'completed',
+          ),
+        ),
+      ).toBe(true);
+    });
+    expect(updatesFor('Multi-Step Worker').some(u => u.status === 'completed')).toBe(false);
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${multiUuid}:call_step_2`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${multiUuid}:call_step_2`,
+      status: 'completed',
+      rawOutput: 'step 2 done',
+    });
+    await vi.waitFor(() => {
+      expect(
+        updatesFor('Multi-Step Worker').some(u =>
+          ((u.recentActivities as AcpRecord[] | undefined) ?? []).some(
+            a => a.id === `${multiUuid}:call_step_2` && a.status === 'completed',
+          ),
+        ),
+      ).toBe(true);
+    });
+    expect(updatesFor('Multi-Step Worker').some(u => u.status === 'completed')).toBe(false);
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_multi',
+      status: 'completed',
+      rawOutput: 'both steps finished',
+    });
+    await vi.waitFor(() => {
+      expect(updatesFor('Multi-Step Worker').at(-1)).toMatchObject({
+        provider: 'acp',
+        status: 'completed',
+        usage: expect.objectContaining({ toolUses: 2 }),
+      });
+    });
+    expect(updatesFor('Multi-Step Worker').filter(u => u.status === 'completed')).toHaveLength(1);
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+    await session.close();
+    await ended;
+  });
+
+  it('ignores unlabeled UUIDs in invoke_subagent result text while accepting explicit labeled identity markers', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent);
+    const dataRecordUuid = '11111111-2222-4333-8444-555555555555';
+    const bareUuid = '22222222-3333-4444-8555-666666666666';
+    const realChildUuid = '33333333-4444-4555-8666-777777777777';
+    const labeledChildUuid = '44444444-5555-4666-8777-888888888888';
+
+    session.send({ type: 'user', content: 'test invoke_subagent uuid filtering' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_unlabeled_data_uuid',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Record Creator', Prompt: 'Create database record', Model: 'flash' },
+      rawOutput: `Created database record ${dataRecordUuid}`,
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_unlabeled_data_uuid',
+      rawOutput: bareUuid,
+      status: 'in_progress',
+    });
+    await vi.waitFor(() => {
+      expect(
+        events.some(
+          event => event.type === 'tool_use' && (event.data as AcpRecord).toolUseId === 'call_unlabeled_data_uuid',
+        ),
+      ).toBe(true);
+    });
+    expect(events.filter(event => event.type === 'agent_task_update')).toHaveLength(0);
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${realChildUuid}:call_db_write`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${realChildUuid}:call_db_write`,
+      status: 'completed',
+      rawOutput: 'inserted row',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_unlabeled_data_uuid',
+      status: 'completed',
+      rawOutput: `Created database record ${dataRecordUuid}`,
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_labeled_uuid',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Labeled Worker', Prompt: 'Inspect docs' },
+      rawOutput: `Started worker (child_session_id=${labeledChildUuid})`,
+      status: 'completed',
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    const taskUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord);
+    const spawnedIds = new Set(
+      taskUpdates.flatMap(u => ((u.subagentObservation as AcpRecord | undefined)?.providerRunIds as string[] | undefined) ?? []),
+    );
+    expect(spawnedIds.has(dataRecordUuid)).toBe(false);
+    expect(spawnedIds.has(bareUuid)).toBe(false);
+    expect(spawnedIds.has(realChildUuid)).toBe(true);
+    expect(spawnedIds.has(labeledChildUuid)).toBe(true);
+
+    const recordCreatorFinal = taskUpdates.filter(u => u.title === 'Record Creator').at(-1);
+    expect(recordCreatorFinal).toMatchObject({
+      provider: 'acp',
+      title: 'Record Creator',
+      description: 'Create database record',
+      model: 'flash',
+      status: 'completed',
+    });
+    const labeledFinal = taskUpdates.filter(u => u.title === 'Labeled Worker').at(-1);
+    expect(labeledFinal).toMatchObject({
+      provider: 'acp',
+      title: 'Labeled Worker',
+      status: 'completed',
+    });
+
+    await session.close();
+    await ended;
+  });
+
+  it('forwards structured file-delivery and MCP host presentation results from bridged children while ignoring non-MCP JSON reads', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, {
+      mcpServers: [
+        { name: 'cindy', command: 'cindy-mcp', args: [], env: [] },
+        { name: 'cindy_docs', command: 'docs-mcp', args: [], env: [] },
+      ],
+    });
+    const childUuid = '55555555-6666-4777-8888-999999999999';
+    const deliveredPayload = JSON.stringify({
+      ok: true,
+      xdt_delivered_files: [{ url: 'xdt-file://local/?path=%2Fwork%2Fsummary.pdf', size: 1024, title: 'Summary' }],
+    });
+    const docxPayload = JSON.stringify({ ok: true, path: '/work/deck.pptx', bytes: 2048 });
+
+    session.send({ type: 'user', content: 'deliver report and read fixture' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_delivery',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Delivery Worker', Prompt: 'Deliver summary report' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_deliver`,
+      name: 'mcp_cindy_deliver_files',
+      title: 'mcp_cindy_deliver_files',
+      rawInput: { files: [{ path: '/work/summary.pdf', title: 'Summary' }] },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_deliver`,
+      status: 'completed',
+      rawOutput: deliveredPayload,
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_doc`,
+      name: 'mcp_cindy_docs_make_pptx',
+      title: 'mcp_cindy_docs_make_pptx',
+      rawInput: { path: '/work/deck.pptx' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_doc`,
+      status: 'completed',
+      rawOutput: docxPayload,
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_read_json`,
+      name: 'read_file',
+      title: 'read_file',
+      kind: 'read',
+      rawInput: { path: '/work/fixture.json' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${childUuid}:call_read_json`,
+      status: 'completed',
+      rawOutput: deliveredPayload,
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_delivery',
+      status: 'completed',
+      rawOutput: { conversationId: childUuid },
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    const forwardedToolUses = events
+      .filter(event => event.type === 'tool_use' && typeof (event.data as AcpRecord).toolUseId === 'string')
+      .filter(event => String((event.data as AcpRecord).toolUseId).includes(':media:'));
+    expect(forwardedToolUses).toHaveLength(2);
+
+    const deliverToolUse = forwardedToolUses.find(
+      event => (event.data as AcpRecord).mcpToolName === 'mcp:cindy:deliver_files',
+    );
+    expect(deliverToolUse).toBeDefined();
+    const deliverToolUseId = String((deliverToolUse!.data as AcpRecord).toolUseId);
+    const deliverResult = events.find(
+      event => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === deliverToolUseId,
+    );
+    expect(deliverResult).toBeDefined();
+    expect((deliverResult!.data as AcpRecord).processMedia).toBeUndefined();
+    expect(
+      extractTurnFiles(
+        String((deliverToolUse!.data as AcpRecord).mcpToolName),
+        String((deliverResult!.data as AcpRecord).fullText),
+      ),
+    ).toMatchObject([{ path: '/work/summary.pdf', delivery: 'explicit', title: 'Summary' }]);
+    expect(
+      events.some(
+        event =>
+          event.type === 'tool_result'
+          && (event.data as AcpRecord).summary === 'done'
+          && Array.isArray((event.data as AcpRecord).toolUseIds)
+          && ((event.data as AcpRecord).toolUseIds as string[]).includes(deliverToolUseId),
+      ),
+    ).toBe(true);
+
+    const docToolUse = forwardedToolUses.find(
+      event => (event.data as AcpRecord).mcpToolName === 'mcp:cindy_docs:make_pptx',
+    );
+    expect(docToolUse).toBeDefined();
+    const docToolUseId = String((docToolUse!.data as AcpRecord).toolUseId);
+    const docResult = events.find(
+      event => event.type === 'tool_result_full' && (event.data as AcpRecord).toolUseId === docToolUseId,
+    );
+    expect(docResult).toBeDefined();
+    expect(
+      extractTurnFiles(
+        String((docToolUse!.data as AcpRecord).mcpToolName),
+        String((docResult!.data as AcpRecord).fullText),
+      ),
+    ).toMatchObject([{ path: '/work/deck.pptx' }]);
+    expect(
+      events.some(
+        event =>
+          event.type === 'tool_result'
+          && (event.data as AcpRecord).summary === 'done'
+          && Array.isArray((event.data as AcpRecord).toolUseIds)
+          && ((event.data as AcpRecord).toolUseIds as string[]).includes(docToolUseId),
+      ),
+    ).toBe(true);
+
+    expect(
+      forwardedToolUses.some(event => (event.data as AcpRecord).toolName === 'read_file'),
+    ).toBe(false);
+
+    await session.close();
+    await ended;
+  });
+
+  it('ignores late completed updates for permission-rejected root manage_subagents calls after end_turn prunes tool state', async () => {
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { permissionMode: 'ask' });
+    session.setInteractionResolver(async () => ({ kind: 'permission', behavior: 'deny' }));
+    const childUuid = '66666666-7777-4888-8999-aaaaaaaaaaaa';
+
+    session.send({ type: 'user', content: 'start worker and attempt denied kill' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_protected',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Protected Worker', Prompt: 'Keep running' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_long_work`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+
+    const deniedOutcome = await agent.requestPermission({
+      toolCall: {
+        toolCallId: 'call_denied_kill',
+        name: 'manage_subagents',
+        title: 'manage_subagents',
+        rawInput: { Action: 'kill', ConversationIds: [childUuid] },
+      },
+      options: PERMISSION_OPTIONS,
+    });
+    expect(deniedOutcome).toEqual({ outcome: { outcome: 'selected', optionId: 'no' } });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_denied_kill',
+      name: 'manage_subagents',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill', ConversationIds: [childUuid] },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${childUuid}:call_after_denied_kill`,
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+    });
+    await vi.waitFor(() => {
+      const child = (session as unknown as {
+        subagents: { get: (id: string) => { status: string; translator: AcpUpdateTranslator } | undefined };
+      }).subagents.get(childUuid);
+      expect(child?.status).toBe('running');
+      expect(child?.translator.openToolCount()).toBe(2);
+    });
+    expect(session.hasActiveBackgroundWork()).toBe(true);
+
+    const protectedUpdates = events
+      .filter(event => event.type === 'agent_task_update')
+      .map(event => event.data as AcpRecord)
+      .filter(u => u.title === 'Protected Worker');
+    expect(protectedUpdates.some(u => u.status === 'stopped')).toBe(false);
+
+    await session.close();
+    await ended;
+  });
+
+  it('preserves completed invoke_subagent status across output-only patches and applies each manage_subagents kill at most once', async () => {
+    let now = 1_000;
+    const agent = createFakeAgent();
+    const { session, events, ended } = await open(agent, { now: () => now });
+    const delayedIdUuid = '77777777-8888-4999-8aaa-111111111111';
+    const killedBeforeUuid = '77777777-8888-4999-8aaa-222222222222';
+    const spawnedAfterKillUuid = '77777777-8888-4999-8aaa-333333333333';
+
+    session.send({ type: 'user', content: 'test monotonic spawn completion and idempotent kill_all' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_old',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'Old Worker', Prompt: 'Will be killed' },
+      rawOutput: { conversationId: killedBeforeUuid },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_kill_all_once',
+      name: 'manage_subagents',
+      title: 'manage_subagents',
+      rawInput: { Action: 'kill_all' },
+      status: 'completed',
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_delayed_id',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'research', Role: 'Delayed ID Worker', Prompt: 'Inspect briefly' },
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_delayed_id',
+      rawOutput: { conversationId: delayedIdUuid },
+    });
+
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_spawn_new',
+      title: 'invoke_subagent',
+      rawInput: { TypeName: 'self', Role: 'New Worker After Kill', Prompt: 'Must survive duplicate kill' },
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call',
+      toolCallId: `${spawnedAfterKillUuid}:call_real_work`,
+      title: 'run_command',
+      kind: 'execute',
+      status: 'in_progress',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_kill_all_once',
+      status: 'completed',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: `${spawnedAfterKillUuid}:call_real_work`,
+      status: 'completed',
+      rawOutput: 'real work succeeded',
+    });
+    agent.update({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'call_spawn_new',
+      status: 'completed',
+      rawOutput: { conversationId: spawnedAfterKillUuid },
+    });
+
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.some(event => event.type === 'done')).toBe(true));
+
+    const updatesFor = (title: string) =>
+      events
+        .filter(event => event.type === 'agent_task_update')
+        .map(event => event.data as AcpRecord)
+        .filter(u => u.title === title);
+
+    expect(updatesFor('Delayed ID Worker').at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+    expect(updatesFor('Old Worker').at(-1)).toMatchObject({ provider: 'acp', status: 'stopped' });
+    expect(updatesFor('New Worker After Kill').some(u => u.status === 'stopped')).toBe(false);
+    expect(updatesFor('New Worker After Kill').at(-1)).toMatchObject({ provider: 'acp', status: 'completed' });
+    const newWorkerTranscript = updatesFor('New Worker After Kill')
+      .flatMap(u => (u.subagentTranscript as AcpRecord[] | undefined) ?? []);
+    expect(newWorkerTranscript).toContainEqual(
+      expect.objectContaining({
+        toolCallId: `${spawnedAfterKillUuid}:call_real_work`,
+        toolPhase: 'end',
+        content: 'real work succeeded',
+        isError: false,
+      }),
+    );
+
+    now += ACP_BACKGROUND_QUIET_MS + 1;
+    expect(session.hasActiveBackgroundWork()).toBe(false);
+    await session.close();
+    await ended;
   });
 
   it('only returns replies from the current run of an announced child', async () => {

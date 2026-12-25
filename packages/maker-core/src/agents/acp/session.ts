@@ -2161,10 +2161,61 @@ export class AcpSession {
       }
     }
     if (replay && update.sessionUpdate === 'subagent_update') {
-      this.subagents.announce(this.id, params.sessionId, update, true);
+      this.subagents.handle(this.id, params.sessionId, update, true);
       return;
     }
-    if (this.subagents.handle(this.id, params.sessionId, update) || params.sessionId !== this.id) return;
+    const isParentToolUpdate =
+      params.sessionId === this.id
+      && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update');
+    if (isParentToolUpdate && this.translator.isRejectedToolUpdate(update)) return;
+    const rootTrackedToolId = isParentToolUpdate ? asNonEmptyString(update.toolCallId) : undefined;
+    const rootTrackedTool = rootTrackedToolId ? this.translator.getToolCall(rootTrackedToolId) : undefined;
+    const subagentUpdate = rootTrackedTool
+      ? {
+          ...update,
+          ...(update.name === undefined && rootTrackedTool.name !== undefined ? { name: rootTrackedTool.name } : {}),
+          ...(update.title === undefined && rootTrackedTool.title !== undefined ? { title: rootTrackedTool.title } : {}),
+          ...(update.rawInput === undefined && rootTrackedTool.rawInput !== undefined
+            ? { rawInput: rootTrackedTool.rawInput }
+            : {}),
+          ...(update.status === undefined && (rootTrackedTool.status === 'completed' || rootTrackedTool.status === 'failed')
+            ? { status: rootTrackedTool.status }
+            : {}),
+        }
+      : update;
+    if (this.subagents.handle(this.id, params.sessionId, subagentUpdate, replay) || params.sessionId !== this.id) {
+      if (
+        !replay
+        && this.turn
+        && !this.turn.compaction
+        && this.turnChangeCapture
+        && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+      ) {
+        const toolCallId = asNonEmptyString(update.toolCallId);
+        const child = toolCallId ? this.subagents.resolveChild(params.sessionId, toolCallId) : undefined;
+        const merged = child && toolCallId ? child.translator.getToolCall(toolCallId) : undefined;
+        if (child && merged) {
+          const scopedId = child.taskId + '/' + merged.toolCallId;
+          const captureId =
+            this.reliablePathsByTool.has(scopedId)
+            || this.targetsByTool.has(scopedId)
+            || this.rejectedTools.has(scopedId)
+            || !(
+              this.reliablePathsByTool.has(merged.toolCallId)
+              || this.targetsByTool.has(merged.toolCallId)
+              || this.rejectedTools.has(merged.toolCallId)
+            )
+              ? scopedId
+              : merged.toolCallId;
+          this.captureFromToolCallUpdate({ ...merged, toolCallId: captureId });
+        }
+      }
+      if (!replay && !this.turn) {
+        this.lastBackgroundAt = this.now();
+        this.armOpenToolCap();
+      }
+      return;
+    }
     switch (update.sessionUpdate) {
       case 'config_option_update':
         if (Array.isArray(update.configOptions)) this.replaceConfigOptions(update.configOptions);
@@ -2568,6 +2619,7 @@ export class AcpSession {
     this.clearOpenToolCap();
     this.turn = turn;
     this.resetTurnChangeCaptureState();
+    if (!turn.compaction) this.subagents.beginTurn();
     this.backgroundPermission = null;
     this.usage = { ...this.usage, tokenUsage: 0 };
     this.generationTiming.setModel(this.model);
@@ -2740,6 +2792,16 @@ export class AcpSession {
       turn.allPromptsReportedThought ? turn.thoughtTokens : undefined,
       finishNow,
     );
+    if (!turn.compaction) {
+      const stopReason =
+        'error' in outcome || outcome.stopReason === 'refusal'
+          ? 'error'
+          : outcome.stopReason === 'cancelled'
+            ? 'cancelled'
+            : 'end_turn';
+      const carryOpen = !('error' in outcome) && outcome.stopReason === 'end_turn';
+      this.subagents.finishTurn(this.id, stopReason, carryOpen);
+    }
     this.turn = null;
     const [first] = turn.usageReceipts;
     const receipt = first && turn.usage ? {
@@ -2783,15 +2845,17 @@ export class AcpSession {
 
   private armOpenToolCap(): void {
     this.clearOpenToolCap();
-    if (this.ended || this.turn || this.translator.openToolCount() === 0) return;
+    if (this.ended || this.turn || (this.translator.openToolCount() === 0 && !this.subagents.hasOpenWireWork)) return;
     this.openToolCapTimer = setTimeout(() => {
       this.openToolCapTimer = null;
-      if (this.ended || this.turn || this.translator.openToolCount() === 0) return;
+      if (this.ended || this.turn || (this.translator.openToolCount() === 0 && !this.subagents.hasOpenWireWork)) return;
       this.logger?.warn('acp: agent sent nothing for open tool calls between turns; settling them', {
         open: this.translator.openToolCount(),
+        openWireChildren: this.subagents.hasOpenWireWork,
         quietMs: this.openToolQuietCapMs,
       });
-      this.emit(this.translator.settleOpenTools('done'));
+      if (this.translator.openToolCount() > 0) this.emit(this.translator.settleOpenTools('done'));
+      if (this.subagents.hasOpenWireWork) this.subagents.settleWireChildren(this.id, 'end_turn');
     }, this.openToolQuietCapMs);
     this.openToolCapTimer.unref?.();
   }
@@ -3369,7 +3433,11 @@ export class AcpSession {
     const reject = firstOfKind(options, ['reject_once']);
     const allowOnce = firstOfKind(options, ['allow_once']);
     const fields = normalizeToolCallFields(params.toolCall);
-    const child = this.subagents.get(params.sessionId);
+    let child = this.subagents.resolveChild(params.sessionId, fields?.toolCallId);
+    const ensureChild = () => {
+      child = this.subagents.resolveOrCreateWireChild(this.id, params.sessionId, fields?.toolCallId);
+      return child;
+    };
     const permission = this.turn ?? this.backgroundPermission;
     const requestGate = asRecord(asRecord(params._meta).permissionGate);
     const settleAlreadyTracked = (denialText: string): void => {
@@ -3377,7 +3445,7 @@ export class AcpSession {
       const translator = child?.translator ?? this.translator;
       if (!translator.getToolCall(fields.toolCallId)) return;
       const settled = translator.rejectToolCall(fields.toolCallId, denialText);
-      if (child) this.subagents.tools(child, settled);
+      if (child) this.subagents.tools(this.id, child, settled);
       else this.emit(settled);
       const scopedId = child ? child.taskId + '/' + fields.toolCallId : fields.toolCallId;
       this.notePermissionRejected(scopedId);
@@ -3389,16 +3457,17 @@ export class AcpSession {
       }
     };
     const noteAndRejectEarly = (denialText: string): AcpPermissionOutcome => {
-      const translator = child?.translator ?? this.translator;
+      const activeChild = ensureChild();
+      const translator = activeChild?.translator ?? this.translator;
       const { events, toolCall: nativeCall } = translator
         .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
       const settled = translator.rejectToolCall(nativeCall.toolCallId, denialText);
       const combined = [...events, ...settled];
-      if (child) this.subagents.tools(child, combined);
+      if (activeChild) this.subagents.tools(this.id, activeChild, combined);
       else this.emit(combined);
-      const scopedId = child ? child.taskId + '/' + nativeCall.toolCallId : nativeCall.toolCallId;
+      const scopedId = activeChild ? activeChild.taskId + '/' + nativeCall.toolCallId : nativeCall.toolCallId;
       this.notePermissionRejected(scopedId);
-      if (!child && this.turn) {
+      if (!activeChild && this.turn) {
         const speedChanged = this.generationTiming.observeToolCall(scopedId, 'failed', this.now());
         const awaitingChanged = this.refreshAwaitingOpenTools(this.turn);
         if (this.translator.openTools().length === 0) this.clearInTurnTextIdleClose();
@@ -3459,12 +3528,13 @@ export class AcpSession {
         formatPermissionDenial('system', 'Subagent working directory does not match the session directory scope.'),
       );
     }
+    ensureChild();
     const wasTrackedBeforePermission = !child && Boolean(
       fields && this.translator.getToolCall(fields.toolCallId),
     );
     const { events, toolCall: nativeCall } = (child?.translator ?? this.translator)
       .noteToolCall(fields ?? { toolCallId: `acp-permission-${randomUUID()}` });
-    if (child) this.subagents.tools(child, events);
+    if (child) this.subagents.tools(this.id, child, events);
     else this.emit(events);
     const toolCall = child ? { ...nativeCall, toolCallId: child.taskId + '/' + nativeCall.toolCallId } : nativeCall;
     if (!child && this.turn) {
@@ -3481,7 +3551,7 @@ export class AcpSession {
     const rejectDecision = (denialText: string): AcpPermissionOutcome => {
       this.notePermissionRejected(toolCall.toolCallId);
       const settled = (child?.translator ?? this.translator).rejectToolCall(nativeCall.toolCallId, denialText);
-      if (child) this.subagents.tools(child, settled);
+      if (child) this.subagents.tools(this.id, child, settled);
       else this.emit(settled);
       if (!child && this.turn) {
         const speedChanged = this.generationTiming.observeToolCall(toolCall.toolCallId, 'failed', this.now());
@@ -4345,6 +4415,10 @@ export class AcpSession {
     } else {
       this.emit(this.translator.flushPending());
       this.emit(this.translator.settleOpenTools('interrupted'));
+      this.subagents.settleWireChildren(
+        this.id,
+        info.reason === 'closed-by-client' && !relayRevoked ? 'cancelled' : 'error',
+      );
     }
     if (relayRevoked && (!turn || turn.compaction)) {
       this.queue.push({ type: 'error', turnScope: 'background', data: {

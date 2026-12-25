@@ -235,6 +235,13 @@ export class AcpUpdateTranslator {
     return this.tools.get(toolCallId);
   }
 
+  getMcpToolName(toolCallId: string): string | undefined {
+    const tool = this.tools.get(toolCallId);
+    if (!tool) return undefined;
+    const mcp = this.mountedMcpTool(tool);
+    return mcp ? `mcp:${mcp.serverName}:${mcp.toolName}` : undefined;
+  }
+
   isRejectedToolUpdate(update: AcpRecord): boolean {
     if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false;
     const id = asNonEmptyString(update.toolCallId);
@@ -467,6 +474,18 @@ export class AcpUpdateTranslator {
     }
     this.tools.clear();
     return events;
+  }
+
+  pruneSettledTools(): void {
+    for (const [toolCallId, tool] of this.tools) {
+      if (!tool.settled) continue;
+      this.tools.delete(toolCallId);
+      this.rememberSettledToolCall(toolCallId);
+    }
+  }
+
+  isKnownToolCall(toolCallId: string): boolean {
+    return this.tools.has(toolCallId) || this.recentSettledToolCalls.has(toolCallId);
   }
 
   private upsertTool(fields: AcpToolCallFields, events: AgentEvent[]): ToolState {
