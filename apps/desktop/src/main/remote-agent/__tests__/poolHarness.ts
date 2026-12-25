@@ -192,6 +192,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     hostPluginInputSource: noop, readSenderIdentity: async () => ({}), sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
     buildSessionCreatedBy, serializeSessionCreatedBy,
     withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
+    awaitAgentInputQueueSnapshotPersistence: none,
     extractPlainText: String, assertReviewExternalInputAllowed: none, syncBotLanePermission: none,
     reconcileBotModelRoute: none, refreshBotCapabilityEpochBeforeSend: none, assertSessionNotRestarting: noop,
     modelChoiceStore: { read: async () => null },

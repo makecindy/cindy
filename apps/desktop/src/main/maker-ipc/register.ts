@@ -1188,7 +1188,8 @@ import {
 } from './orcaIdleReleaseWatcher.js';
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
-import { createBotBoundIdleReleaseCheck, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
+import { createBotBoundIdleReleaseCheck, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, resolveAsyncQuestionIdleReleaseMinutes } from './claudeIdleReleaseWatcher.js';
+import { collectPendingAsyncQuestions, registerAwaitingQuestionSource } from '../agent-island/completedUnreadHandoff.js';
 import { configureTaskArchiveRuntime } from '../task-management/service.js';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
@@ -2554,12 +2555,16 @@ async function restoreSavedUsageLimitWait(sessionId: string): Promise<void> {
   const token = coordinator.restoreUsageLimitRecovery(sessionId, record, generation);
   if (token === null) { forgetSavedUsageLimitWait(sessionId); return; }
   pending.token = token;
-  if (!await isUsageLimitAutoResumeEligible(sessionId) || scope !== activeOwnerScopeKey()
+  const accountSwitch = record.accountSwitch === true;
+  const eligible = accountSwitch
+    ? await isUsageLimitAutoResumeEligible(sessionId, { accountSwitch: true })
+    : await isUsageLimitAutoResumeEligible(sessionId);
+  if (!eligible || scope !== activeOwnerScopeKey()
     || usageLimitRecoverySuspended || savedUsageLimitWaits.get(sessionId) !== pending) {
     coordinator.cancelUsageLimitWait(sessionId, token);
     return;
   }
-  if (!usageLimitAutoResume.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null)) {
+  if (!usageLimitAutoResume.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null, accountSwitch)) {
     coordinator.cancelUsageLimitWait(sessionId, token);
     settleTerminalChildTaskFailure(sessionId);
   }
@@ -2670,7 +2675,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
     agentInputCoordinatorHolder?.armUsageLimitWait(sessionId, token, resumeAt) ?? false,
   isCurrent: (sessionId, token) =>
     !usageLimitRecoverySuspended && (agentInputCoordinatorHolder?.isUsageLimitWaitCurrent(sessionId, token) ?? false),
-  saveWait: async (sessionId, token, resumeAt, attempts, groupQuota) => {
+  saveWait: async (sessionId, token, resumeAt, attempts, groupQuota, accountSwitch) => {
     const scope = activeOwnerScopeKey();
     const snapshot = agentInputCoordinatorHolder?.snapshotUsageLimitRecovery(sessionId, token);
     if (!snapshot || usageLimitRecoverySuspended) return false;
@@ -2679,6 +2684,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
       !agentInputCoordinatorHolder?.isUsageLimitWaitCurrent(sessionId, token)) return false;
     const prior = savedUsageLimitWaits.get(sessionId);
     const record: SavedUsageLimitWait = { ...snapshot, sessionId, resumeAt, attempts, groupQuota,
+      ...(accountSwitch ? { accountSwitch: true } : {}),
       id: prior?.token === token ? prior.record.id : randomUUID(),
       savedAt: prior?.token === token ? prior.record.savedAt : Date.now(), route: usageLimitSavedRoute(row) };
     savedUsageLimitWaits.set(sessionId, { token, record });
@@ -3622,6 +3628,7 @@ function cancelCoveredStartupContinuation(sessionId: string): void {
 }
 
 function noteStartupUserInput(sessionId: string, text: string, clientId?: unknown): void {
+  try { getAgentIslandService()?.noteAskUserFollowUp(sessionId, clientId); } catch (error) { log.warn('restored question reminder update failed', { error: String(error) }); }
   const runner = activeStartupAutoResumeRunner;
   if (!runner || startupAutoResumeState?.scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()
     || isSyntheticTriggerText(text) || isRemoteExecBackgroundWakeupClientId(clientId)
@@ -14985,7 +14992,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     applyModel: async (route) => {
       const thinking = await applyScheduledRuntimeModelSelection(
-        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent,
+        applySessionRuntimeSelection, sessionId, route, signal, assertModelCurrent, applyOptions,
       );
       if (thinking !== undefined && !maker.getSession(sessionId)) {
         agentSwitchDeps.rememberThinkingIntent?.({ agentKind: 'pi', model: route.model, providerId: route.providerId, thinking });
@@ -17271,7 +17278,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             : {}),
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
         });
-        if (durableDelivery || params.sourceFiles?.length) await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
+        await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
         return {
           ok: true as const,
           targetSessionId,
@@ -22272,6 +22279,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   piIdleReleaseWatcher.start();
 
+  registerAwaitingQuestionSource(() => collectPendingAsyncQuestions(maker.listActiveSessions(), (agentKind) => {
+    const base = agentKind === 'claude-code' ? readClaudeIdleMinutes() : DEFAULT_CODEX_IDLE_RELEASE_MINUTES;
+    return base > 0 ? resolveAsyncQuestionIdleReleaseMinutes(base) : 0;
+  }));
   claudeIdleReleaseWatcher?.stop();
   claudeIdleReleaseWatcher = createClaudeIdleReleaseWatcher({
     listSessions: () => maker.listActiveSessions(),
@@ -23440,7 +23451,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         const createOpts = await readSharedTaskTaskCreateOpts(id);
         await beforeMutation();
         if (createOpts.agentKind !== 'claude-code') {
-          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery, undefined, assertCurrent);
+          return compactSessionFromHost(id, instructions, beforeMutation, beforeDelivery, { retryFailedClose: true }, assertCurrent);
         }
         if (instructions !== undefined) throwIpcError('UNSUPPORTED_CAPABILITY', 'Claude compact control does not accept custom instructions');
         return inputCoordinator.compact(id, createOpts, { beforeMutation: beforeDelivery, ownerConfirmed: false });
@@ -23835,6 +23846,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   displayText: message,
                   ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
                   ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}),
+                  ...(remoteSender.groupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
                 },
               }),
           meta,

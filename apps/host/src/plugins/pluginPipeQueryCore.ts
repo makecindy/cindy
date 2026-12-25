@@ -189,6 +189,7 @@ export interface HostPluginPipeQueries {
   handleCompanionsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTargetsRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<unknown>;
   handleTasksRequest(id: string, payload: unknown, ctx: HostPluginPipeQueryContext): Promise<PluginTaskResult>;
+  mediaWaitSignal(id: string): AbortSignal;
   cancelMediaPreferences(id: string): void;
   revalidate(): void;
   invalidateCompanions(): void;
@@ -248,6 +249,14 @@ function structuredFailure(code: string, message = code, retryable = false) {
 export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): HostPluginPipeQueries {
   let disposed = false;
   const mediaPreferences = new Map<string, AbortController>();
+  const mediaWaitSignal = (id: string) => {
+    let lifecycle = mediaPreferences.get(id);
+    if (!lifecycle) {
+      lifecycle = new AbortController();
+      mediaPreferences.set(id, lifecycle);
+    }
+    return lifecycle.signal;
+  };
 
   const taskRevisionOf = (id: string): string | null => {
     const ghost = ports.getGhost(id);
@@ -331,13 +340,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     }
     const live = () => !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent();
     if (kind === 'cindy-preference') {
-      let lifecycle = mediaPreferences.get(id);
-      if (!lifecycle) {
-        lifecycle = new AbortController();
-        mediaPreferences.set(id, lifecycle);
-      }
       return ports.hostRequests.cindyPreference(
-        () => ports.getGhost(id), request?.capability, live, AbortSignal.any([signal, lifecycle.signal]),
+        () => ports.getGhost(id), request?.capability, live, AbortSignal.any([signal, mediaWaitSignal(id)]),
       );
     }
     if (kind === 'resource-usage') return ports.hostRequests.resourceUsage(() => ports.getGhost(id), live);
@@ -786,6 +790,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     handleCompanionsRequest,
     handleTargetsRequest,
     handleTasksRequest,
+    mediaWaitSignal,
     cancelMediaPreferences(id) {
       const lifecycle = mediaPreferences.get(id);
       mediaPreferences.delete(id);
