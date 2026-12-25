@@ -5,6 +5,7 @@ import { currentProviderPartyUsageStore } from '../usage/providerPartyUsageStore
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { createMemberBudgetService } from './providerShareBudgetService.js';
 import { memberTokenLimitStatus } from './providerShareBudgetCalculation.js';
+import { throwIpcError } from '../utils/ipcValidate.js';
 
 export { supportsMemberBudget } from './providerShareModelAccessCore.js';
 
@@ -43,12 +44,17 @@ export const assertMemberTokenLimit = service.assertTokenLimitAllowed;
 export const memberBudgetAllowsCached = service.allows;
 export const memberBudgetDenial = service.denial;
 export const assertMemberBudget = service.assertAllowed;
+function readOwnerTokenLimitPolicy(providerId: string) {
+  const rule = remoteModelAccess.read(providerId);
+  if (rule.ownerTokenLimitUnreadable) throwIpcError('PRECONDITION_FAILED', 'Owner token limit could not be read');
+  return rule.ownerTokenLimit;
+}
 export function readOwnerTokenLimitStatus(providerId: string) {
-  const policy = remoteModelAccess.read(providerId).ownerTokenLimit;
+  const policy = readOwnerTokenLimitPolicy(providerId);
   return memberTokenLimitStatus(readOwnerUsageWindow(providerId, 30), policy);
 }
 export function ownerTokenLimitAllows(providerId: string): boolean {
-  const policy = remoteModelAccess.read(providerId).ownerTokenLimit;
+  const policy = readOwnerTokenLimitPolicy(providerId);
   return !policy?.enabled || readOwnerTokenLimitStatus(providerId).blocked === false;
 }
 export function ownerTokenLimitDenial(providerId: string) {
