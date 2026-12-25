@@ -24425,6 +24425,28 @@
       "importSuccess": "{{name}} 已匯入{{suffix}}",
       "importFailed": "匯入技能失敗"
     },
+    "idle": {
+      "notice_one": "有 {{count}} 個技能很久沒用",
+      "notice_other": "有 {{count}} 個技能很久沒用",
+      "noticeDescription": "這台電腦上近 {{days}} 天沒有它們的使用記錄。",
+      "review": "檢視",
+      "dismiss": "不再提醒這些技能",
+      "title": "很久沒用的技能",
+      "description": "這台電腦上近 {{days}} 天沒有使用記錄，更早的使用可能未被記錄。停用不會刪除技能，可隨時在技能詳情裡重新啟用。",
+      "lastUsed": "上次使用：{{date}}",
+      "noRecord": "近 {{days}} 天無記錄",
+      "selectAll": "全選",
+      "disable": "停用",
+      "disableSelected_one": "停用 {{count}} 個技能",
+      "disableSelected_other": "停用 {{count}} 個技能",
+      "disabled_one": "已停用 {{count}} 個技能，開啟或重新啟動 Agent 後生效",
+      "disabled_other": "已停用 {{count}} 個技能，開啟或重新啟動 Agent 後生效",
+      "undo": "復原",
+      "disableFailed_one": "有 {{count}} 個技能未能停用，請重試",
+      "disableFailed_other": "有 {{count}} 個技能未能停用，請重試",
+      "enableFailed_one": "有 {{count}} 個技能未能重新啟用，請重試",
+      "enableFailed_other": "有 {{count}} 個技能未能重新啟用，請重試"
+    },
     "builtIn": {
       "official": "官方",
       "officialDetail": "由 Cindy 隨應用程式提供並維護。",

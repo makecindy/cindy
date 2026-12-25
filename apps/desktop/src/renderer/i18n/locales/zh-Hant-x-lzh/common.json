@@ -24425,6 +24425,28 @@
       "importSuccess": "{{name}} 已納{{suffix}}",
       "importFailed": "納技藝未成"
     },
+    "idle": {
+      "notice_one": "有技藝 {{count}} 項久未用",
+      "notice_other": "有技藝 {{count}} 項久未用",
+      "noticeDescription": "此機近 {{days}} 日無其用錄。",
+      "review": "覽之",
+      "dismiss": "勿復提此諸技藝",
+      "title": "久未用之技藝",
+      "description": "此機近 {{days}} 日無用錄，更早之用或未入錄。停之不刪，隨時可於技藝詳情復啟。",
+      "lastUsed": "末用：{{date}}",
+      "noRecord": "近 {{days}} 日無錄",
+      "selectAll": "全選",
+      "disable": "停之",
+      "disableSelected_one": "停 {{count}} 項技藝",
+      "disableSelected_other": "停 {{count}} 項技藝",
+      "disabled_one": "已停技藝 {{count}} 項，啟或重啟 Agent 後生效",
+      "disabled_other": "已停技藝 {{count}} 項，啟或重啟 Agent 後生效",
+      "undo": "撤回",
+      "disableFailed_one": "有技藝 {{count}} 項未能停，請再試",
+      "disableFailed_other": "有技藝 {{count}} 項未能停，請再試",
+      "enableFailed_one": "有技藝 {{count}} 項未能復啟，請再試",
+      "enableFailed_other": "有技藝 {{count}} 項未能復啟，請再試"
+    },
     "builtIn": {
       "official": "官方",
       "officialDetail": "Cindy 隨應用程式附之，並自行維護。",

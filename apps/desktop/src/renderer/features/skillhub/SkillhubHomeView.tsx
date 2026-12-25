@@ -55,6 +55,7 @@ import { InstallTargetPicker, type InstallTargetSkill } from './components/Insta
 import { SkillCategoryFilterBar } from './components/SkillCategoryFilterBar';
 import { MarketListError } from './components/MarketListError';
 import { HomeMarketCard } from './components/HomeMarketCard';
+import { IdleSkillsReminder } from './components/IdleSkillsReminder';
 import { SkillIcon } from './components/SkillIcon';
 import { SkillPublishUpdateHint } from './SkillPublishUpdateHint';
 import { OfficialSkillBadge } from './components/OfficialSkillBadge';
@@ -340,6 +341,7 @@ export function SkillhubHomeContent({
                 {deviceControl && <CatalogTargetControls computer={deviceControl} />}
               </div>
               {notice}
+              {!target && <IdleSkillsReminder active={active} />}
               {!target && catalogTab === 'local' && (error || scanErrors.length > 0) && (
                 <ErrorNotice
                   role="alert"

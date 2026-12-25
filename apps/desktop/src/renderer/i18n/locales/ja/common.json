@@ -24425,6 +24425,28 @@
       "importSuccess": "{{name}} をインポートしました{{suffix}}",
       "importFailed": "スキルのインポートに失敗しました"
     },
+    "idle": {
+      "notice_one": "しばらく使っていないスキルが {{count}} 件あります",
+      "notice_other": "しばらく使っていないスキルが {{count}} 件あります",
+      "noticeDescription": "このコンピュータでは直近 {{days}} 日間の使用記録がありません。",
+      "review": "確認する",
+      "dismiss": "これらのスキルを今後通知しない",
+      "title": "しばらく使っていないスキル",
+      "description": "このコンピュータでは直近 {{days}} 日間の使用記録がありません。それ以前の使用は記録されていない場合があります。無効にしてもスキルは削除されず、スキルの詳細からいつでも有効に戻せます。",
+      "lastUsed": "最終使用：{{date}}",
+      "noRecord": "直近 {{days}} 日は記録なし",
+      "selectAll": "すべて選択",
+      "disable": "無効にする",
+      "disableSelected_one": "{{count}} 件を無効にする",
+      "disableSelected_other": "{{count}} 件を無効にする",
+      "disabled_one": "{{count}} 件のスキルを無効にしました。Agent の起動または再起動後に反映されます",
+      "disabled_other": "{{count}} 件のスキルを無効にしました。Agent の起動または再起動後に反映されます",
+      "undo": "元に戻す",
+      "disableFailed_one": "{{count}} 件のスキルを無効にできませんでした。もう一度お試しください",
+      "disableFailed_other": "{{count}} 件のスキルを無効にできませんでした。もう一度お試しください",
+      "enableFailed_one": "{{count}} 件のスキルを有効に戻せませんでした。もう一度お試しください",
+      "enableFailed_other": "{{count}} 件のスキルを有効に戻せませんでした。もう一度お試しください"
+    },
     "builtIn": {
       "official": "公式",
       "officialDetail": "Cindy がアプリに同梱し、管理しています。",

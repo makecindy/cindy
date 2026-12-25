@@ -99,6 +99,18 @@ export function refresh(): Promise<SkillhubSkill[]> {
   return promise;
 }
 
+let batchDepth = 0;
+
+export async function refreshOnceAfter<T>(change: () => Promise<T>): Promise<T> {
+  batchDepth += 1;
+  try {
+    return await change();
+  } finally {
+    batchDepth -= 1;
+    if (batchDepth === 0) await refresh();
+  }
+}
+
 export function syncProjects(projects: SkillhubProject[]): void {
   const prev = state.projects;
   if (prev.length === projects.length) {
@@ -179,7 +191,9 @@ let localStateListenerUnsubscribe: (() => void) | null = null;
 
 function ensureAuthListener(): void {
   if (!localStateListenerUnsubscribe && window.electronAPI.skillhub.onLocalStateChanged) {
-    localStateListenerUnsubscribe = window.electronAPI.skillhub.onLocalStateChanged(() => { void refresh(); });
+    localStateListenerUnsubscribe = window.electronAPI.skillhub.onLocalStateChanged(() => {
+      if (batchDepth === 0) void refresh();
+    });
   }
   if (authListenerUnsubscribe) return;
   authListenerUnsubscribe = window.electronAPI.onAuthStateChange((authState) => {

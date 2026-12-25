@@ -24526,6 +24526,28 @@
       "importSuccess": "Berhasil mengimpor {{name}}{{suffix}}",
       "importFailed": "Gagal mengimpor Skill"
     },
+    "idle": {
+      "notice_one": "{{count}} Skill sudah lama tidak digunakan",
+      "notice_other": "{{count}} Skill sudah lama tidak digunakan",
+      "noticeDescription": "Tidak ada catatan penggunaan di komputer ini dalam {{days}} hari terakhir.",
+      "review": "Lihat",
+      "dismiss": "Jangan ingatkan lagi tentang Skill ini",
+      "title": "Skill yang lama tidak digunakan",
+      "description": "Tidak ada catatan penggunaan di komputer ini dalam {{days}} hari terakhir. Penggunaan sebelumnya mungkin tidak tercatat. Menonaktifkan tidak menghapus Skill; aktifkan kembali kapan saja dari detail Skill.",
+      "lastUsed": "Terakhir digunakan: {{date}}",
+      "noRecord": "Tidak ada catatan dalam {{days}} hari",
+      "selectAll": "Pilih semua",
+      "disable": "Nonaktifkan",
+      "disableSelected_one": "Nonaktifkan {{count}} Skill",
+      "disableSelected_other": "Nonaktifkan {{count}} Skill",
+      "disabled_one": "{{count}} Skill dinonaktifkan; berlaku setelah Agent baru dijalankan atau dijalankan ulang.",
+      "disabled_other": "{{count}} Skill dinonaktifkan; berlaku setelah Agent baru dijalankan atau dijalankan ulang.",
+      "undo": "Urungkan",
+      "disableFailed_one": "{{count}} Skill gagal dinonaktifkan; coba lagi.",
+      "disableFailed_other": "{{count}} Skill gagal dinonaktifkan; coba lagi.",
+      "enableFailed_one": "{{count}} Skill gagal diaktifkan kembali; coba lagi.",
+      "enableFailed_other": "{{count}} Skill gagal diaktifkan kembali; coba lagi."
+    },
     "builtIn": {
       "official": "Resmi",
       "officialDetail": "Disertakan dan dikelola oleh Cindy.",

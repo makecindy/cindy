@@ -3852,6 +3852,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       error?: string;
     }> => ipcRenderer.invoke('skillhub:has-snapshot', { name }),
 
+    getIdleSkills: (): Promise<import('../shared/idleSkills').IdleSkillsResult> =>
+      ipcRenderer.invoke('skillhub:get-idle-skills'),
+
     getUsageSummary: (params: {
       name: string;
       mdPath?: string;

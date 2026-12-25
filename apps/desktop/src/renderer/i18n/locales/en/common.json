@@ -24567,6 +24567,28 @@
       "importSuccess": "{{name}} imported{{suffix}}",
       "importFailed": "Failed to import skill"
     },
+    "idle": {
+      "notice_one": "{{count}} Skill hasn’t been used in a while",
+      "notice_other": "{{count}} Skills haven’t been used in a while",
+      "noticeDescription": "No recorded use on this computer in the last {{days}} days.",
+      "review": "Review",
+      "dismiss": "Don’t remind me about these Skills",
+      "title": "Skills you haven’t used in a while",
+      "description": "No recorded use on this computer in the last {{days}} days. Earlier use may not have been recorded. Disabling doesn’t delete a Skill, and you can enable it again anytime from its details.",
+      "lastUsed": "Last used {{date}}",
+      "noRecord": "No record in {{days}} days",
+      "selectAll": "Select all",
+      "disable": "Disable",
+      "disableSelected_one": "Disable {{count}} Skill",
+      "disableSelected_other": "Disable {{count}} Skills",
+      "disabled_one": "{{count}} Skill disabled. Start or restart the Agent to apply.",
+      "disabled_other": "{{count}} Skills disabled. Start or restart the Agent to apply.",
+      "undo": "Undo",
+      "disableFailed_one": "Could not disable {{count}} Skill. Try again.",
+      "disableFailed_other": "Could not disable {{count}} Skills. Try again.",
+      "enableFailed_one": "Could not enable {{count}} Skill again. Try again.",
+      "enableFailed_other": "Could not enable {{count}} Skills again. Try again."
+    },
     "builtIn": {
       "official": "Official",
       "officialDetail": "Included and maintained by Cindy.",

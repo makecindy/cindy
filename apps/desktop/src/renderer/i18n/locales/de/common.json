@@ -24569,6 +24569,28 @@
       "importSuccess": "{{name}} importiert{{suffix}}",
       "importFailed": "Skill konnte nicht importiert werden"
     },
+    "idle": {
+      "notice_one": "{{count}} Skill wurde länger nicht genutzt",
+      "notice_other": "{{count}} Skills wurden länger nicht genutzt",
+      "noticeDescription": "Auf diesem Computer wurde in den letzten {{days}} Tagen keine Nutzung erfasst.",
+      "review": "Ansehen",
+      "dismiss": "Nicht mehr an diese Skills erinnern",
+      "title": "Länger nicht genutzte Skills",
+      "description": "Auf diesem Computer wurde in den letzten {{days}} Tagen keine Nutzung erfasst. Frühere Nutzung wurde möglicherweise nicht aufgezeichnet. Beim Deaktivieren wird kein Skill gelöscht. Du kannst ihn jederzeit in den Skill-Details wieder aktivieren.",
+      "lastUsed": "Zuletzt genutzt: {{date}}",
+      "noRecord": "{{days}} Tage ohne Eintrag",
+      "selectAll": "Alle auswählen",
+      "disable": "Deaktivieren",
+      "disableSelected_one": "{{count}} Skill deaktivieren",
+      "disableSelected_other": "{{count}} Skills deaktivieren",
+      "disabled_one": "{{count}} Skill deaktiviert. Starte den Agent oder starte ihn neu, um die Änderung anzuwenden.",
+      "disabled_other": "{{count}} Skills deaktiviert. Starte den Agent oder starte ihn neu, um die Änderung anzuwenden.",
+      "undo": "Rückgängig",
+      "disableFailed_one": "{{count}} Skill konnte nicht deaktiviert werden. Versuche es erneut.",
+      "disableFailed_other": "{{count}} Skills konnten nicht deaktiviert werden. Versuche es erneut.",
+      "enableFailed_one": "{{count}} Skill konnte nicht wieder aktiviert werden. Versuche es erneut.",
+      "enableFailed_other": "{{count}} Skills konnten nicht wieder aktiviert werden. Versuche es erneut."
+    },
     "builtIn": {
       "official": "Offiziell",
       "officialDetail": "Von Cindy mitgeliefert und gepflegt.",

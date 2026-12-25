@@ -134,6 +134,7 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
       await service.requireSameSkill(ctx, before);
       return { success: true, folderHash: hash, manifest };
     }),
+    'skillhub:get-idle-skills': (_args, ctx) => service.idleSkills(ctx),
     'skillhub:get-my-depts': read((_, ctx) => market(ctx).getMyDepts(), err => ({ ...fail(err), ids: [], names: [] })),
     'skillhub:get-published-files': published((input, ctx) => market(ctx).getPublishedFiles(input)),
     'skillhub:get-published-visibility': published(({ name }, ctx) => market(ctx).getPublishedVisibility(name)),
@@ -202,6 +203,10 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
   'skillhub:get-folder-hash': {
     'result': {'success': 'required', 'error': 'optional', 'folderHash': 'optional', 'manifest': 'optional'},
     'result.manifest[]': {'path': 'required', 'sha256': 'required'},
+  },
+  'skillhub:get-idle-skills': {
+    'result': {'status': 'required', 'windowDays': 'required', 'skills': 'required'},
+    'result.skills[]': {'id': 'required', 'absolutePath': 'required', 'lastUsedAt': 'required'},
   },
   'skillhub:get-my-depts': {
     'result': {'success': 'required', 'error': 'optional', 'ids': 'required', 'names': 'required'},
