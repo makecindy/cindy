@@ -20,6 +20,15 @@
     "unavailable": "Assistent nicht verfügbar",
     "manual": "Prüfe, ob ein Terminal verfügbar ist und ein Administrator denselben Stand des Cindy-Hintergrunddienstes unter /opt/cindy-host installiert hat. Alternativ kannst du im geprüften Installationsverzeichnis {{command}} ausführen."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Im Hintergrunddienst-Modus noch nicht verfügbar: Ausführen auf einem anderen Computer",
+      "share": "Im Hintergrunddienst-Modus noch nicht verfügbar: geteilte Modelle",
+      "shareCrossRegion": "Im Hintergrunddienst-Modus noch nicht verfügbar: geteilte Modelle aus einer anderen Region",
+      "ssh": "Im Hintergrunddienst-Modus noch nicht verfügbar: SSH-Remoteprojekte"
+    },
+    "providerGroup": "Im Hintergrunddienst-Modus noch nicht verfügbar: Computergruppen"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Mit dem lokalen Cindy-Dienst verbunden",
     "SERVICE_HISTORY": "Desktop und Ferngeräte teilen sich jetzt dieselben Aufgaben. Hintergrundaufgaben laufen nach dem Beenden der Desktop-App weiter. Ihr bisheriger Verlauf bleibt separat gespeichert. Deaktivieren Sie den Systemstartdienst und öffnen Sie Cindy erneut, um ihn zu sehen.",

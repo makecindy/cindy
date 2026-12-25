@@ -584,6 +584,7 @@ import {
   type HostDelegatedIpcDeps,
   type HostDelegatedSyncHandle,
 } from './host-delegation';
+import { hostClientUiCapabilities } from '../shared/hostRemoteTargets.js';
 import { deliverHostPluginPush, deliverHostSkillhubRefresh, deliverHostPreferencePush, isHostActiveOwnerPush, isHostPreferencePush } from './hostPluginPushDelivery.js';
 import { deliverCompanionWallpaperHostPush } from './companionWallpaperCommandsCore.js';
 import { COMPANION_WALLPAPERS_CHANGED_CHANNEL } from '../shared/companionWallpapers.js';
@@ -2977,6 +2978,13 @@ function installHostClientMode(): boolean {
       boundaryPending: isAppSessionBoundaryPending(),
     });
   const hostCapabilities = rosterSync.readStartupCapabilities();
+  let hostUiCapabilities: readonly string[] = [];
+  void hostCapabilities.then((capabilities) => {
+    hostUiCapabilities = hostClientUiCapabilities(capabilities);
+    if (!hostUiCapabilities.length || !hostConnectionState) return;
+    hostConnectionState = { ...hostConnectionState, capabilities: hostUiCapabilities };
+    sendToAllWindows('host-client:connection', hostConnectionState);
+  });
   void hostCapabilities.then((capabilities) => {
     if (capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)) {
       hostGhostComposerRead = createHostGhostComposerRead(delegatedIpcDeps);
@@ -3234,7 +3242,7 @@ function installHostClientMode(): boolean {
         hostAppearanceConnectionId += 1;
         hostWindowZoom.reset();
       }
-      hostConnectionState = { ...state, instanceId: connectedInstance };
+      hostConnectionState = { ...state, instanceId: connectedInstance, capabilities: hostUiCapabilities };
       sendToAllWindows('host-client:connection', hostConnectionState);
       if (state.status === 'connected' && recovered && state.reason !== 'initial' && !isAppSessionBoundaryPending()) {
         hostTerminalClient.recover();

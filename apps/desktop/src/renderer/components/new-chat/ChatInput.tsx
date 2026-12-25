@@ -7333,6 +7333,7 @@ export function ChatInput({
       devices: remoteAgentDevices,
       catalogHostDeviceId,
       selectedDeviceId: effectiveAgentDeviceId,
+      currentAgentDeviceId: effectiveAgentDeviceId,
       ...(deviceLinkDeviceId ? { homeDeviceId: deviceLinkDeviceId } : {}),
       ...(deviceLinkDeviceId && deviceLinkDeviceName ? { homeDeviceName: deviceLinkDeviceName } : {}),
       selfDeviceId: selfDeviceId ?? null,

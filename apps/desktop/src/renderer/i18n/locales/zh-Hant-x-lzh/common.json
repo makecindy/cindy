@@ -20,6 +20,15 @@
     "unavailable": "設定助手未能開啟",
     "manual": "請核管理員已裝同版 Cindy 背景服務於 /opt/cindy-host，且終端機可用。亦可於已核之安裝目錄執行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "後臺服務之時，暫不可於他機運行",
+      "share": "後臺服務之時，暫不可用共享之模型",
+      "shareCrossRegion": "後臺服務之時，暫不可用跨區共享之模型",
+      "ssh": "後臺服務之時，暫不可用 SSH 遠端專案"
+    },
+    "providerGroup": "後臺服務之時，暫不可用電腦組"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已接本機 Cindy 後臺",
     "SERVICE_HISTORY": "桌面與遠端共用諸務。雖退桌面，後臺仍行。舊錄另存，停用開機服務，重啟 Cindy 即可閱之。",
