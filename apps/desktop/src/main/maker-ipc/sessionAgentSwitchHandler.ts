@@ -2648,8 +2648,7 @@ export function applyPendingAgentSwitchIfIdle(
       const automaticContextUsageUnknown = intent.configStaged === true
         && (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' || isContextUsageUnknownError(err));
       const withdrawableContextFailure = deps.enableFailedSwitchWithdrawal && !opts?.signal?.aborted
-        && ((applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent))
-          || (automaticContextUsageUnknown && !intent.sameAgentSelection));
+        && applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && isUserPendingAgentSwitchIntent(intent);
       if (withdrawableContextFailure && intentRevision !== undefined
         && deps.pendingSwitches?.get(sessionId) === intent
         && deps.pendingSwitches.revision?.(sessionId) === intentRevision) {
