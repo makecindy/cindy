@@ -704,6 +704,52 @@ describe('steady peer upstream disconnect single-probe short-circuit', () => {
     expect(recovered[SCHEDULE_INDEX]).toBeGreaterThanOrEqual(1);
   });
 
+  it('parks archived retries after the first steady upstream disconnect instead of repeating sessions list until peer recovers', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    rejectAllUpstream('old', SUBSCRIBE_UPSTREAM_DISCONNECTED, UPSTREAM_DISCONNECTED);
+    act(() => requestRemoteSessionStatus('old', 'archived'));
+    await advance(300);
+    expect(archivedReads('old')).toBe(1);
+    expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(false);
+
+    const afterFirst = fullTraffic('old');
+    await advance(10 * 60_000);
+    expect(archivedReads('old')).toBe(1);
+    expect(fullTraffic('old')[SESSIONS_LIST]).toBe(afterFirst[SESSIONS_LIST]);
+    expect(fullTraffic('old')[SUBSCRIBE]).toBeGreaterThan(afterFirst[SUBSCRIBE]);
+
+    rejections.clear();
+    await advance(130_000);
+    expect(archivedReads('old')).toBe(2);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
+    expect(fullTraffic('old')[SESSIONS_LIST]).toBeGreaterThan(afterFirst[SESSIONS_LIST]);
+  });
+
+  it('does not call sessions list for an archived request made while already in single-probe state and loads it after recovery', async () => {
+    renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
+    await settle();
+    expect(connected()).toEqual(expect.arrayContaining(['old', 'healthy']));
+
+    rejectAllUpstream('old', SUBSCRIBE_UPSTREAM_DISCONNECTED, UPSTREAM_DISCONNECTED);
+    await advance(70_000);
+    const beforeArchive = fullTraffic('old');
+    act(() => requestRemoteSessionStatus('old', 'archived'));
+    await advance(300);
+    expect(fullTraffic('old')[SESSIONS_LIST]).toBe(beforeArchive[SESSIONS_LIST]);
+    expect(remoteProjectsStore.isSessionStatusLoading('old', 'archived')).toBe(false);
+
+    await advance(10 * 60_000);
+    expect(fullTraffic('old')[SESSIONS_LIST]).toBe(beforeArchive[SESSIONS_LIST]);
+
+    rejections.clear();
+    await advance(130_000);
+    expect(archivedReads('old')).toBe(1);
+    expect(remoteProjectsStore.hasLoadedSessionStatus('old', 'archived')).toBe(true);
+  });
+
   it('transitions a connected peer to single-probe mode on CINDY_UPSTREAM_DISCONNECTED and restores all sync channels once back', async () => {
     renderHook(() => useDeviceLinkRemoteProjects(true, 'sidebar'));
     await settle();

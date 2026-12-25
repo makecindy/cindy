@@ -560,11 +560,14 @@ export function useDeviceLinkRemoteProjects(
         if (archivedReads.get(deviceId) === read) clearArchivedSessionRetry(deviceId);
         return;
       }
+      if (isPeerUpstreamDisconnected(deviceId)) return;
       const wait = Math.max(0, read.retryAt - Date.now(), remoteSessionSyncPauseRemainingMs(deviceId));
       read.timer = setTimeout(() => {
         read.timer = undefined;
         if (!currentArchiveRead(deviceId, read) || !peerReadable(deviceId) || !observingArchive(read.pendingDemand)) return;
-        if (isRemoteSessionSyncPaused(deviceId)) return armArchivedRetry(deviceId, read);
+        if (isRemoteSessionSyncPaused(deviceId) || isPeerUpstreamDisconnected(deviceId)) {
+          return armArchivedRetry(deviceId, read);
+        }
         retryRemoteSessionStatus(deviceId, 'archived');
       }, wait + RESEED_DEBOUNCE_MS);
     };
@@ -829,6 +832,7 @@ export function useDeviceLinkRemoteProjects(
         remoteProjectsStore.clearBootstrapLoading(deviceId);
       }
       if (result === 'ok') {
+        wakeArchivedRetriesRef.current();
         revocationSettledDeviceIds.add(deviceId);
         revokedAwaitingReseed.delete(deviceId);
         bumpPeerRevocationRevision(deviceId);
@@ -1217,7 +1221,7 @@ export function useDeviceLinkRemoteProjects(
           remoteProjectsStore.clearSessionStatusLoading(deviceId, status);
           return;
         }
-        if (isRemoteSessionSyncPaused(deviceId)) {
+        if (isRemoteSessionSyncPaused(deviceId) || isPeerUpstreamDisconnected(deviceId)) {
           remoteProjectsStore.markSessionStatusFailed(deviceId, status);
           read.retryAt = Date.now();
           armArchivedRetry(deviceId, read);
@@ -1238,7 +1242,12 @@ export function useDeviceLinkRemoteProjects(
             handleRevoked(deviceId);
           } else if (result === 'gave-up') {
             remoteProjectsStore.markSessionStatusFailed(deviceId, status);
-            scheduleArchivedSessionRetry(deviceId);
+            if (isPeerUpstreamDisconnected(deviceId)) {
+              read.retryAt = Date.now();
+              armArchivedRetry(deviceId, read);
+            } else {
+              scheduleArchivedSessionRetry(deviceId);
+            }
           } else if (result === 'deferred') {
             remoteProjectsStore.clearSessionStatusLoading(deviceId, status);
             read.pendingDemand = false;
@@ -1312,6 +1321,7 @@ export function useDeviceLinkRemoteProjects(
           scheduleEventsMissed.delete(deviceId);
         }
         if (result === 'ok' && !disposed) {
+          wakeArchivedRetriesRef.current();
           flushPendingRemoteReceiptsForDevice(deviceId);
           void flushPendingRemoteScheduleRunReads(deviceId);
         }
@@ -1526,12 +1536,14 @@ export function useDeviceLinkRemoteProjects(
         if (remoteProjectAliases.acceptChanged(push.deviceId, push.ownerStamp, localOwnerStamp,
           () => canBootstrap(push.deviceId, lifecycleEpoch))) {
           clearPeerUpstreamDisconnected(push.deviceId);
+          wakeArchivedRetriesRef.current();
           void refreshAliases(push.deviceId, true);
         }
         return;
       }
       if (!isDeviceLinkRemotePushCurrent(push, localOwnerStamp)) return;
       clearPeerUpstreamDisconnected(push.deviceId);
+      wakeArchivedRetriesRef.current();
       if (push.channel === RECENT_WORKDIRS_CHANGED_CHANNEL) {
         if (push.ownerStamp) void refreshRecentWorkdirs(push.deviceId, true);
         return;
