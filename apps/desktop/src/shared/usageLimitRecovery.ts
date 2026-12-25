@@ -168,14 +168,22 @@ function parsePlanType(records: readonly UnknownRecord[], text: string): string 
 
 function parseRelativeResetAt(text: string, nowMs: number): number | null {
   const relative = text.match(
-    /(?:resets?|retry(?:\s+after)?|try\s+again)\s+(?:in\s+)?(?:~\s*|about\s+)?(?:(\d+)\s*d(?:ays?)?\s*)?(?:(\d+)\s*h(?:ours?)?\s*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?(?:(\d+)\s*s(?:ec(?:ond)?s?)?)?/i,
+    /(?:resets?|retry(?:\s+after)?|try\s+again)\s+(?:in\s+)?(?:~\s*|about\s+)?((?:\d+(?:\.\d+)?\s*(?:milliseconds?|msecs?|ms|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])\s*)+)/i,
   );
   if (!relative) return null;
-  const days = Number(relative[1] ?? 0);
-  const hours = Number(relative[2] ?? 0);
-  const minutes = Number(relative[3] ?? 0);
-  const seconds = Number(relative[4] ?? 0);
-  const delayMs = (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+  let delayMs = 0;
+  for (const part of relative[1].matchAll(
+    /(\d+(?:\.\d+)?)\s*(milliseconds?|msecs?|ms|days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)(?![a-z])/gi,
+  )) {
+    const unit = part[2].toLowerCase();
+    let multiplier = 1000;
+    if (unit.startsWith('ms') || unit.startsWith('milli')) multiplier = 1;
+    else if (unit.startsWith('d')) multiplier = 86_400_000;
+    else if (unit.startsWith('h')) multiplier = 3_600_000;
+    else if (unit.startsWith('m')) multiplier = 60_000;
+    delayMs += Number(part[1]) * multiplier;
+  }
+  delayMs = Math.round(delayMs);
   return delayMs > 0 ? nowMs + delayMs : null;
 }
 
