@@ -3,7 +3,7 @@ import { act, createElement, useImperativeHandle, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
+const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn(), memoizedCells: false }));
 const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
 
 vi.mock('react-native-reanimated', async () => ({
@@ -47,16 +47,25 @@ vi.mock('react-native', async () => {
     useWindowDimensions: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }),
   };
 });
-vi.mock('@legendapp/list/react-native', () => ({
-  LegendList: ({ data, renderItem, ref, ...props }: any) => {
-    viewportHarness.renders += 1;
-    viewportHarness.list = { ...props, data };
-    useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex: viewportHarness.scrollToIndex, scrollToOffset() {}, getState() { return undefined; } }));
-    return data.map((item: any, index: number) => createElement('section', { key: item.key }, renderItem({ item, index })));
-  },
-  useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
-  useViewabilityAmount: () => {},
-}));
+vi.mock('@legendapp/list/react-native', async () => {
+  const React = await import('react');
+  const MemoizedCell = React.memo(function MemoizedCell({ itemKey, data, extraData, renderItem, index, item }: any) {
+    const rendered = React.useMemo(() => renderItem({ item, index }), [itemKey, data, extraData]);
+    return createElement('section', { key: itemKey }, rendered);
+  });
+  return {
+    LegendList: ({ data, renderItem, ref, ...props }: any) => {
+      viewportHarness.renders += 1;
+      viewportHarness.list = { ...props, data };
+      useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex: viewportHarness.scrollToIndex, scrollToOffset() {}, getState() { return undefined; } }));
+      return data.map((item: any, index: number) => viewportHarness.memoizedCells
+        ? createElement(MemoizedCell, { key: item.key, itemKey: item.key, data, extraData: props.extraData, renderItem, index, item })
+        : createElement('section', { key: item.key }, renderItem({ item, index })));
+    },
+    useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
+    useViewabilityAmount: () => {},
+  };
+});
 vi.mock('lucide-react-native', () => ({
   CornerDownRight: () => null, Mail: () => null, CalendarDays: () => null, Folder: () => null, ChartColumn: () => null, Info: () => null, Clock: () => null, MapPin: () => null, Coffee: () => null, Image: () => null, Users: () => null, Star: () => null,
   Database: () => null, FileArchive: () => null, FileAudio: () => null, FileChartColumn: () => null,
@@ -1048,6 +1057,36 @@ describe('Pi subagent requested task count', () => {
   it('adds the count to reloaded Pi history without live updates', async () => {
     const text = await subagentCardText({ provider: null, streaming: false, sessionAgentKind: 'pi' });
     expect(text).toContain('请求 2 项');
+  });
+
+  it('updates a mounted historical Pi card when the session agent kind arrives late or changes', async () => {
+    const { i18n } = await import('@/i18n');
+    const previous = i18n.language;
+    await i18n.changeLanguage('zh-CN');
+    viewportHarness.expanded = true;
+    viewportHarness.memoizedCells = true;
+    const { createRoot } = await import('react-dom/client');
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    try {
+      const items = buildMobileMessageRenderItems([
+        msg('u', 'user', 'go'),
+        msg('c', 'tool_use', { toolName: 'subagent', input: { tasks: requestedTasks }, toolUseId: 'x' }, { toolUseId: 'x' }),
+        msg('r', 'tool_result', 'done', { toolUseId: 'x' }),
+      ], { isSessionStreaming: false });
+      await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={false} />));
+      expect(host.textContent).not.toMatch(/请求 \d+ 项/);
+      await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={false} sessionAgentKind="pi" />));
+      expect(host.textContent).toContain('请求 2 项');
+      await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={false} sessionAgentKind="codex" />));
+      expect(host.textContent).not.toMatch(/请求 \d+ 项/);
+    } finally {
+      act(() => root.unmount());
+      viewportHarness.expanded = false;
+      viewportHarness.memoizedCells = false;
+      await i18n.changeLanguage(previous);
+    }
   });
 
   it.each<[string, RequestCountCase]>([

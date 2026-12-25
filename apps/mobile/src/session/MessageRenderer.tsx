@@ -4520,10 +4520,11 @@ export function MessageRenderer({
       lastCompanionReplyKey,
       companionTimeGroups,
       companionContinuationKeys,
+      sessionAgentKind,
       contentWidth: viewportLayout.contentWidth,
     }),
     [pendingSend?.selectedClientId, shareSelectionActive, companion, companionPluginWork, companionThreads,
-      lastCompanionReplyKey, companionTimeGroups, companionContinuationKeys, viewportLayout.contentWidth],
+      lastCompanionReplyKey, companionTimeGroups, companionContinuationKeys, sessionAgentKind, viewportLayout.contentWidth],
   );
   const recycleItems = __DEV__ ? devRecycleItems === true : false;
   const anchorVisibleRowsOnDataChange = isAwayFromBottom || readingOlderRef.current;
