@@ -24,7 +24,13 @@ export interface CustomMcpListContext {
   modelChain?: BotModelRoute[];
 }
 
+export interface CustomMcpInitializeIssue {
+  category: 'oauth' | 'unauthorized' | 'server' | 'network';
+  httpStatus?: number;
+}
+
 export interface CustomMcpListEntry extends CustomMcpConfig {
+  initializeIssue?: CustomMcpInitializeIssue;
   available?: boolean;
 }
 

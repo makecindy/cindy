@@ -10,6 +10,7 @@ import {
 } from '../../../desktop/src/shared/botModelChain.js';
 import type {
   CustomMcpConfig,
+  CustomMcpInitializeIssue,
   CustomMcpListContext,
   CustomMcpListEntry,
   CustomMcpListResult,
@@ -133,6 +134,11 @@ const OK_TRUE_FIELDS = {
   ok: 'required',
 } as const satisfies ResultFields<{ ok: true }>;
 
+const CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS = {
+  category: 'required',
+  httpStatus: 'optional',
+} as const satisfies ResultFields<CustomMcpInitializeIssue>;
+
 const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   id: 'required',
   name: 'required',
@@ -140,6 +146,7 @@ const CUSTOM_MCP_LIST_ENTRY_FIELDS = {
   url: 'required',
   headers: 'required',
   available: 'optional',
+  initializeIssue: 'optional',
 } as const;
 
 const CUSTOM_MCP_LIST_ENTRY_FIELDS_WITH_STDIO = {
@@ -182,10 +189,12 @@ export const MAKER_MCP_RESULT_FIELDS: HostIpcResultFields = {
   'maker:mcp:custom:list': {
     result: CUSTOM_MCP_LIST_RESULT_FIELDS,
     'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS,
+    'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
   },
   'maker:mcp:custom:list:v2': {
     result: CUSTOM_MCP_LIST_RESULT_FIELDS,
     'result.servers[]': CUSTOM_MCP_LIST_ENTRY_FIELDS_WITH_STDIO,
+    'result.servers[].initializeIssue': CUSTOM_MCP_INITIALIZE_ISSUE_FIELDS,
     'result.servers[].stdio': CUSTOM_MCP_STDIO_FIELDS,
   },
   'maker:mcp:custom:refresh': { result: OK_TRUE_FIELDS },
@@ -376,6 +385,7 @@ export function legacyCustomMcpList(result: CustomMcpListResult): CustomMcpListR
         url: server.url,
         headers: server.headers,
         ...(server.available === undefined ? {} : { available: server.available }),
+        ...(server.initializeIssue === undefined ? {} : { initializeIssue: server.initializeIssue }),
       })),
   };
 }

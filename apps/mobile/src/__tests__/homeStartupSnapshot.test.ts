@@ -23,6 +23,7 @@ import { buildInitialTeammateTaskSessions } from '@/session/readTeammateTasks';
 import { remoteSessionStore, sessionPendingWrites } from '@/session/remoteSessionStore';
 import { restoreSessionScheduleIndexEntries } from '@/session/scheduleIndex';
 import type { RemoteSessionScheduleInfo } from '@/session/sessionList';
+import { firstRemoteTaskPage } from '@/session/remoteTaskPages';
 import type { RemoteSession } from '@/session/types';
 
 const disk = vi.hoisted(() => new Map<string, string>());
@@ -113,7 +114,7 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
     HOME_LIST_SUBSCRIPTION_OWNER: 'home', HOME_DEVICE_HYDRATE_CONCURRENCY: 2, LIST_LIMIT: 200,
     homeCacheUserId: user, homeDeviceDirectoryScopeKey, homeRelayRouteGeneration: route.current,
     accountGeneration: 1, homeAccountGenerationRef: owner,
-    getMobileAuthOwner, isMobileAuthOwnerCurrent,
+    getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage,
     getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, rosterVersionRef, directoryBudgetRef,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
     screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),

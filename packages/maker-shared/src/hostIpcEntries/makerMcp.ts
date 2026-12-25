@@ -43,6 +43,14 @@ const CUSTOM_MCP_CONFIG_WITH_STDIO: HostIpcSchema = {
   properties: { ...CUSTOM_MCP_CONFIG.properties, stdio: CUSTOM_MCP_STDIO },
 };
 
+const CUSTOM_MCP_INITIALIZE_ISSUE: HostIpcSchema = {
+  type: 'object',
+  properties: {
+    category: { type: 'string', enum: ['oauth', 'unauthorized', 'server', 'network'] },
+    httpStatus: { type: 'number', integer: true, optional: true },
+  },
+};
+
 const CUSTOM_MCP_LIST_ENTRY: HostIpcSchema = {
   type: 'object',
   properties: {
@@ -52,6 +60,7 @@ const CUSTOM_MCP_LIST_ENTRY: HostIpcSchema = {
     url: { type: 'string' },
     headers: { type: 'record', values: { type: 'string' } },
     available: { type: 'boolean', optional: true },
+    initializeIssue: { ...CUSTOM_MCP_INITIALIZE_ISSUE, optional: true },
   },
 };
 
@@ -66,6 +75,7 @@ const CUSTOM_MCP_LIST_ENTRY_WITH_STDIO: HostIpcSchema = {
     stdio: CUSTOM_MCP_STDIO,
     readError: { type: 'string', enum: ['stdio-unreadable'], optional: true },
     available: { type: 'boolean', optional: true },
+    initializeIssue: { ...CUSTOM_MCP_INITIALIZE_ISSUE, optional: true },
   },
 };
 

@@ -35,6 +35,7 @@ vi.mock('../../maker-host/custom-mcp-store.desktop.js', async () => {
 
 vi.mock('../../secrets/providerSecretStore.js', () => ({
   readCustomMcpToken: () => null,
+  customMcpOAuthStorage: () => ({ read: () => '', write: vi.fn() }),
 }));
 
 import {
