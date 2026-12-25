@@ -219,6 +219,7 @@ WantedBy=default.target
 $ErrorActionPreference = 'Stop'
 $action = New-ScheduledTaskAction -Execute ${psSingleQuote(launcher, 'launcher')} -Argument ${psSingleQuote(launcherArgs, 'launcherArgs')}
 if ($MigrateOnly) {
+  [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
   try {
     $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
     if (!$task -or @($task.Actions).Count -ne 1) { Write-Output '{"state":"unexpected"}'; return }
