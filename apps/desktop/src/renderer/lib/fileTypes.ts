@@ -51,6 +51,7 @@ export interface AttachedFile {
   baseAnnotated?: boolean;
   annotationSourceUrl?: string;
   annotationStrokes?: ImageAnnotationStroke[];
+  annotationImageSize?: { width: number; height: number };
   annotationRegions?: AnnotationRegion[];
   annotationCrop?: AnnotationRegion;
   cacheUrlShared?: boolean;

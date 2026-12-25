@@ -522,7 +522,7 @@ export class AnsiTerminalBuffer {
 
   private handleCsi(params: string, cmd: string): void {
     if (cmd === 'm') {
-      this.applySgr(params);
+      if (/^[\d;:]*$/.test(params)) this.applySgr(params);
       return;
     }
     if (cmd === 'J') {

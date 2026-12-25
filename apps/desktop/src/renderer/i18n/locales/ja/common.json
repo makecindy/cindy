@@ -20,6 +20,15 @@
     "unavailable": "設定アシスタントを開けません",
     "manual": "管理者が同一バージョンの Cindy バックグラウンドサービスを /opt/cindy-host にインストール済みで、ターミナルを利用できることを確認してください。検証済みのインストール先で {{command}} を実行することもできます。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "バックグラウンドサービスモードでは、他のコンピュータでの実行はまだ使えません",
+      "share": "バックグラウンドサービスモードでは、共有モデルはまだ使えません",
+      "shareCrossRegion": "バックグラウンドサービスモードでは、他リージョンの共有モデルはまだ使えません",
+      "ssh": "バックグラウンドサービスモードでは、SSH リモートプロジェクトはまだ使えません"
+    },
+    "providerGroup": "バックグラウンドサービスモードでは、コンピュータグループはまだ使えません"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "このコンピューターの Cindy バックグラウンドサービスに接続しました",
     "SERVICE_HISTORY": "デスクトップとリモート端末で同じタスクを利用できます。デスクトップを終了してもバックグラウンドタスクは続行されます。以前の履歴は別に保存されています。確認するには起動時のサービスを無効にして Cindy を開き直してください。",
@@ -223,7 +232,9 @@
     "connectMessage": "「{{app}}」に Cindy の利用を許可しますか？",
     "connectDetail": "このアプリはモデルとプロバイダーの一覧を取得し、独自の実行を作成してツールを提供できます。ネイティブ実行では、現在の OS ユーザーの権限でファイルを読み書きし、コマンドを実行できます。作業ディレクトリはアクセス範囲を制限しません。認証情報は Cindy が保持します。設定 → リモート接続 → ローカルアプリの接続で個別に解除できます。",
     "cancel": "キャンセル",
-    "allow": "接続を許可",
+    "allowAlways": "常に許可",
+    "allowOnce": "今回のみ許可",
+    "deny": "拒否",
     "revokeMessage": "すべてのローカルアプリ接続を解除しますか？",
     "revokeDetail": "すべてのローカルアプリ接続が無効になり、実行中のタスクが停止します。必要に応じて再接続できます。",
     "clientIdentity": "アプリが申告した ID：{{id}}\nバージョン：{{version}}\n名前と ID は申請元の申告であり、Cindy が発行元を確認したことを意味しません。",
@@ -3516,6 +3527,10 @@
       "storage": {
         "dialogueDirectoryTitle": "チャットワークスペース",
         "dialogueDirectoryDescription": "新しいタスクにのみ適用されます。既存のファイルの場所は変わりません。",
+        "engineRoot": "Claude Code と Codex のダウンロード先",
+        "engineRootHint": "再起動後に反映されます。既存のファイルは移動しません。",
+        "engineRootUnavailable": "エンジンまたはフォルダーを確認できません。ドライブを再接続するか、「設定 → このアプリについて」でフォルダーを変更し、アプリを再起動してください。",
+        "engineRootError": "このフォルダは使えません。書き込み可能な空のフォルダを選択してください。",
         "projectsRootTitle": "新規プロジェクトの保存先",
         "projectsRootInferred": "推奨",
         "projectsRootDefault": "既定",
@@ -11005,6 +11020,11 @@
         "uiHost": "Cindy に画面とホスト操作を追加",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "プラグインのボタンを押したときに、この AI の返信を読み取ります。",
+            "append": "プラグインのボタンを押したときに、この AI の返信を読み取り、原文に内容を追加します。",
+            "transform": "プラグインのボタンを押したときに、この AI の返信を読み取り、表示内容を一時的に隠したり、並べ替えたり、置き換えたりできます。"
+          },
           "composerPet": "入力欄の上にペットを表示します。チャット内のポインターの相対移動、入力状況、カーソル位置、タスクの状態を受け取ります。メッセージ本文は含まれません。",
           "viewScope": "プラグインページを表示（{{scope}}）",
           "view": "リソース「{{name}}」で{{scope}}ページを表示する",
@@ -12061,7 +12081,14 @@
         "saveFailed": "保存できませんでした。接続が変更された可能性があります。現在の一覧から選び直してください。",
         "keepThis": "この接続を残す",
         "keepThese": "これらの接続を残す"
-      }
+      },
+      "oauthNotAuthorized": "未認可",
+      "oauthNeedsRelogin": "再ログインが必要",
+      "oauthAuthorize": "認可する",
+      "oauthRelogin": "再ログイン",
+      "oauthDisconnect": "切断",
+      "oauthDisconnected": "OAuth の認可を解除しました",
+      "oauthActionFailed": "OAuth 認可に失敗しました。再試行してください。"
     },
     "remotePermission": {
       "label": "権限モード",
@@ -13733,6 +13760,22 @@
         "label": "コミットまたはプッシュ",
         "disabledWriteGate": "現在の状態ではコミットまたはプッシュできません。",
         "disabledWriteGateWithReasons": "現在コミットまたはプッシュできません: {{reasons}}。"
+      },
+      "localMerge": {
+        "target": "ローカルブランチにマージ",
+        "preview": "プレビュー",
+        "confirm": "早送りを確定",
+        "summary": "コミット {{commits}} 件 · ファイル {{files}} 件",
+        "excluded": "未コミットの変更は含まれません。",
+        "merged": "ローカルでマージしました。プッシュせず、作業ツリーを保持しました。",
+        "stale": "状態が変わりました。再度プレビューしてください。",
+        "blocked": "ブランチと権限を確認して再度プレビューしてください。",
+        "dirty": "対象の作業ツリーをクリーンにして再度プレビューしてください。",
+        "operation": "Git 操作を終えて再度プレビューしてください。",
+        "diverged": "競合なしで分岐しています。手動でリベースまたはマージしてください。",
+        "conflict": "以下の競合を手動で解決して再試行してください。",
+        "current": "新しいコミットはありません。",
+        "running": "タスクの終了をお待ちください。"
       },
       "push": {
         "submit": "プッシュ",
@@ -17350,7 +17393,10 @@
           "dirUnmapped": "このタスクのディレクトリはどのプロジェクトにも属さなくなったため、このメッセージは実行されませんでした。サイドバーでそのディレクトリをプロジェクトとして追加してから、もう一度送信してください。",
           "worktreeRetry": "独立した作業環境を準備できませんでした。プロジェクトに変更はありません。再試行するにはリクエストを再送してください。",
           "preparingWorktree": "worktree を準備中…",
-          "preparingWorktreeProgress": "worktree を準備中（{{percent}}%）…"
+          "preparingWorktreeProgress": "worktree を準備中（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} のモデルが現在利用できないため、このメッセージは処理されませんでした。{{appName}} の「設定 → プロバイダー → スマートルーティング」で別のモデルを選んでから、もう一度送信してください。",
+          "companionNoModel": "{{name}} にはまだ利用できるモデルがないため、このメッセージは処理されませんでした。{{appName}} の「設定 → プロバイダー → スマートルーティング」でモデルを選んでから、もう一度送信してください。",
+          "companionUnavailable": "返信を担当する仲間が現在利用できないため、このメッセージは処理されませんでした。{{appName}} の「設定 → IM ボット」で「メッセージを受け取ったら」を選び直してから、もう一度送信してください。"
         }
       },
       "wecom": {
@@ -22361,6 +22407,9 @@
           "reviewRequired": "レビューが必要"
         },
         "checksTotal": "全 {{count}} 件",
+        "cancelled": "キャンセル済み",
+        "timedOut": "タイムアウト",
+        "notPassed": "未通過",
         "failed": "失敗",
         "passed": "成功",
         "pending": "進行中",
@@ -24724,6 +24773,7 @@
       "visibilityPublicTitle": "公開",
       "visibilityPublicDesc": "すべてのユーザーに公開 · デフォルト",
       "versionLabel": "バージョン",
+      "numericVersionHint": "SKILL.md のバージョンは数値のため、末尾のゼロが失われる場合があります。公開前にバージョンを確認して修正してください。SKILL.md で引用符を付けると元の値を保持できます。",
       "versionFormatHint": "形式：x.y.z（例：1.0.1）",
       "categoryLabel": "タグ",
       "categoryPlaceholder": "タグを選択（任意）",
@@ -27639,6 +27689,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "原文に戻す",
     "settings": "プラグイン設定",
     "save": "保存",
     "settingsFailed": "プラグイン設定を読み込むか保存できませんでした。このページを開き直してください。",
@@ -27695,7 +27746,11 @@
     "customMcp": "カスタム MCP",
     "sourceLabel": "提供元",
     "signatureLabel": "署名",
-    "fullscreen": "全画面"
+    "fullscreen": "全画面",
+    "unauthorized": "MCP サーバーには認可が必要です（HTTP 401）。設定で認可してください。",
+    "httpClientError": "MCP サーバーがリクエストを拒否しました。URL と設定を確認してください。",
+    "httpServerError": "MCP サーバーがサーバーエラーを返しました。しばらくしてから再試行してください。",
+    "networkError": "MCP サーバーに接続できませんでした。接続を確認して再試行してください。"
   },
   "richAnswer": {
     "rejection": {

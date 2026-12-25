@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "git-review:local-merge",
+  "row": "| `git-review:local-merge` | invoke | B（本机桌面任务工作树与本地分支间的快进预览与执行，Host 客户端明确拒绝，设备链路不转发） | 两次快照都未注册（按需注册或未走到） | 0 | `git-review/ipc.ts` |",
+  "retiredDebt": false
+}
