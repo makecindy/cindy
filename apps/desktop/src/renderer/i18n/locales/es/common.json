@@ -1463,6 +1463,7 @@
     "disconnectRevokeHint": "Ya no podrá conectarse a esta computadora hasta que restaures el acceso en Configuración → Conexión remota.",
     "back": "Atrás",
     "connect": "Conectar",
+    "reconnect": "Reconectar",
     "connecting": "Conectando…",
     "disconnected": "Desconectado",
     "compatibility": "Modo de compatibilidad · velocidad de fotogramas más baja",

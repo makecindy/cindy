@@ -1433,6 +1433,7 @@
     "disconnectRevokeHint": "撤销后对方无法再远程连接本机，需在「设置 → 远程连接」中恢复。",
     "back": "返回",
     "connect": "连接",
+    "reconnect": "重新连接",
     "connecting": "连接中…",
     "disconnected": "已断开",
     "compatibility": "兼容模式 · 帧率较低",

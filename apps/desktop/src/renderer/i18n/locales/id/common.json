@@ -1445,6 +1445,7 @@
     "disconnectRevokeHint": "Setelah dicabut, perangkat itu tidak bisa lagi menyambung ke komputer ini sampai dipulihkan di “Pengaturan → Koneksi jarak jauh”.",
     "back": "Kembali",
     "connect": "Sambungkan",
+    "reconnect": "Sambungkan lagi",
     "connecting": "Menyambungkan…",
     "disconnected": "Terputus",
     "compatibility": "Mode kompatibilitas · frame rate lebih rendah",

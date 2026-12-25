@@ -1433,6 +1433,7 @@
     "disconnectRevokeHint": "撤之則彼不能再遠端連此機，須於「規制 → 遠端連線」中復之。",
     "back": "歸",
     "connect": "連",
+    "reconnect": "重連",
     "connecting": "方連…",
     "disconnected": "已斷",
     "compatibility": "相容之式 · 幀率稍低",

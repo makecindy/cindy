@@ -1463,6 +1463,7 @@
     "disconnectRevokeHint": "Ele não poderá mais se conectar a esta máquina até que você restaure o acesso em Configurações → Conexão remota.",
     "back": "Voltar",
     "connect": "Conectar",
+    "reconnect": "Reconectar",
     "connecting": "Conectando…",
     "disconnected": "Desconectado",
     "compatibility": "Modo de compatibilidade · menor taxa de quadros",

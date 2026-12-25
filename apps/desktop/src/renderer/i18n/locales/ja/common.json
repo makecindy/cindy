@@ -1433,6 +1433,7 @@
     "disconnectRevokeHint": "撤回すると本機に接続できなくなります。「設定 → リモート接続」で復元できます。",
     "back": "戻る",
     "connect": "接続",
+    "reconnect": "再接続",
     "connecting": "接続中…",
     "disconnected": "切断済み",
     "compatibility": "互換モード · 低フレームレート",
