@@ -124,7 +124,6 @@ export function resolveSessionContextWindow(
   session: ContextWindowSession,
 ): number | null {
   if (!session.model || session.agentKind === 'pi' || session.agentKind === 'codex') return null;
-  if (!session.remoteHostId && isProviderShareAgentDeviceId(session.agentDeviceId)) return null;
   return resolveVerifiedContextWindow(
     catalog,
     dbToMakerAgentKind(session.agentKind),
@@ -138,6 +137,7 @@ export function projectSessionContextWindow<
 >(session: T, resolve?: (session: ContextWindowSession) => number | null): T {
   if (Number.isFinite(session.contextWindow) && session.contextWindow > 0 &&
       session.contextWindowRuntime === session.contextWindow) return session;
+  if (!session.remoteHostId && isProviderShareAgentDeviceId(session.agentDeviceId)) return session;
   const window = resolve?.(session);
   return window && Number.isFinite(window) && window > 0 && window !== session.contextWindow
     ? { ...session, contextWindow: window }
