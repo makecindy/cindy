@@ -1,4 +1,4 @@
-import { useContext, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { Ban, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -132,6 +132,7 @@ export function DeviceChipStrip(): ReactNode {
   const { devices, selectedDeviceId, select, toggle } = useMachineSwitcher();
   const lamps = useContext(DeviceLampsContext);
   const ensureConversationListVisible = useEnsureConversationListVisible();
+  const [overflowMenuOpen, setOverflowMenuOpen] = useState(false);
 
   const chips: DeviceChip[] = [
     {
@@ -148,6 +149,9 @@ export function DeviceChipStrip(): ReactNode {
     })),
   ];
   const { inline, overflow } = splitDeviceChips(chips, selectedDeviceId);
+  useEffect(() => {
+    if (overflow.length === 0) setOverflowMenuOpen(false);
+  }, [overflow.length]);
   const offlineLabel = t('ccAgent.sidebar.deviceGroup.offline');
   const lampLabels = {
     done: t('agentIsland.native.summaryUnread'),
@@ -194,7 +198,13 @@ export function DeviceChipStrip(): ReactNode {
         const lamp = lampFor(chip);
         const hint = chip.offline && !chip.rejected ? offlineLabel : lamp?.hint;
         return (
-          <DeviceTip key={chip.id} chip={chip} hint={hint} side="bottom">
+          <DeviceTip
+            key={chip.id}
+            chip={chip}
+            hint={hint}
+            side="bottom"
+            onEscapeKeyDown={overflowMenuOpen ? () => setOverflowMenuOpen(false) : undefined}
+          >
             <button
               type="button"
               aria-pressed={selected}
@@ -213,27 +223,37 @@ export function DeviceChipStrip(): ReactNode {
         );
       })}
       {overflow.length > 0 && (
-        <OverflowDeviceMenu overflow={overflow} lampFor={lampFor} offlineLabel={offlineLabel} onPick={pick} />
+        <OverflowDeviceMenu
+          open={overflowMenuOpen}
+          onOpenChange={setOverflowMenuOpen}
+          overflow={overflow}
+          lampFor={lampFor}
+          offlineLabel={offlineLabel}
+          onPick={pick}
+        />
       )}
     </div>
   );
 }
 
 function OverflowDeviceMenu({
+  open,
+  onOpenChange,
   overflow,
   lampFor,
   offlineLabel,
   onPick,
 }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   overflow: DeviceChip[];
   lampFor: (chip: DeviceChip) => DeviceLamp | null;
   offlineLabel: string;
   onPick: (chip: DeviceChip, additive: boolean) => void;
 }): ReactNode {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
   return (
-    <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
+    <DropdownMenu modal={false} open={open} onOpenChange={onOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
           type="button"
@@ -261,7 +281,7 @@ function OverflowDeviceMenu({
             chip={chip}
             lamp={lampFor(chip)}
             offlineLabel={offlineLabel}
-            onDismiss={() => setOpen(false)}
+            onDismiss={() => onOpenChange(false)}
             onPick={(additive) => onPick(chip, additive)}
           />
         ))}
