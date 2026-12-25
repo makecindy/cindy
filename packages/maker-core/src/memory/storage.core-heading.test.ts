@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MemoryStorage } from './storage.js';
-import { DEFAULT_MEMORY_CONFIG } from './types.js';
+import { DEFAULT_MEMORY_CONFIG, PROJECT_MEMORY_HARD_BYTES } from './types.js';
 
 let dir: string;
 let storage: MemoryStorage;
@@ -108,5 +108,18 @@ describe('native topic note heading', () => {
       title: 'Groceries', description: 'buy milk', body: saved.body,
     });
     expect(renamed.body).toBe(`# Groceries\n\n${body}\n- ship`);
+  });
+
+  it.each([
+    ['headingless', 'a'.repeat(PROJECT_MEMORY_HARD_BYTES)],
+    ['with a heading', `# A\n${'a'.repeat(PROJECT_MEMORY_HARD_BYTES - 4)}`],
+  ])('rejects renaming a %s topic note past the hard byte limit', async (_name, body) => {
+    await storage.writeRaw('max-note.md', body);
+    const opened = await storage.read('max-note.md');
+    expect(opened.body).toBe(body);
+    await expect(storage.update('max-note.md', opened.frontmatter.updatedAt, {
+      title: 'Longer title', description: 'Body', body,
+    })).rejects.toMatchObject({ code: 'shard-too-large' });
+    expect(await fs.readFile(path.join(dir, 'max-note.md'), 'utf8')).toBe(body);
   });
 });

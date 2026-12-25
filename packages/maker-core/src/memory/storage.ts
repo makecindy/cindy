@@ -388,18 +388,23 @@ export class MemoryStorage {
           const trimmedBody = changes.body.trim();
           const cleanTitle = changes.title.replace(/\s+/g, ' ').trim();
           const heading = findCoreHeading(trimmedBody);
+          let updated: string;
           if (heading) {
             const headingTitle = heading.title.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim();
-            fileText = headingTitle === cleanTitle
-              ? `${trimmedBody}\n`
-              : `${trimmedBody.slice(0, heading.start)}${heading.indent}# ${cleanTitle}${trimmedBody.slice(heading.end)}\n`;
+            updated = headingTitle === cleanTitle
+              ? trimmedBody
+              : `${trimmedBody.slice(0, heading.start)}${heading.indent}# ${cleanTitle}${trimmedBody.slice(heading.end)}`;
           } else {
             const stemTitle = freeformStemTitle(filename);
             const derivedTitle = stemTitle.replace(/\s+/g, ' ').slice(0, this.config.maxTitleLen).trim() || stemTitle;
-            fileText = cleanTitle === derivedTitle
-              ? `${trimmedBody}\n`
-              : `# ${cleanTitle}\n\n${trimmedBody}\n`;
+            updated = cleanTitle === derivedTitle
+              ? trimmedBody
+              : `# ${cleanTitle}\n\n${trimmedBody}`;
           }
+          if (Buffer.byteLength(updated, 'utf8') > maxBytes) {
+            throw new MemoryError('shard-too-large', `body ${Buffer.byteLength(updated, 'utf8')} bytes > 上限 ${maxBytes}`);
+          }
+          fileText = `${updated}\n`;
         } else {
           let existingData: Record<string, unknown> = {};
           try {
@@ -880,7 +885,7 @@ function freeformStemTitle(filename: string): string {
   return filename.replace(/\.md$/i, '').replace(/[_-]+/g, ' ').trim() || filename;
 }
 
-function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
+export function findCoreHeading(body: string): { start: number; end: number; indent: string; title: string } | null {
   let fence: string | null = null;
   for (const match of body.matchAll(/[^\r\n]+/g)) {
     const line = match[0];
