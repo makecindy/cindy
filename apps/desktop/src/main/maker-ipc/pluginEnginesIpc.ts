@@ -499,8 +499,11 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         && (input as { includeIcons?: unknown }).includeIcons === false;
       const forceRefresh = input && typeof input === 'object' && !Array.isArray(input)
         && (input as { forceRefresh?: unknown }).forceRefresh === true;
-      const engines = listPluginEngineViews(omitIcons && !forceRefresh ? { allowStaleModels: true } : undefined);
-      if (omitIcons && forceRefresh) {
+      const staleWhileRevalidate = input && typeof input === 'object' && !Array.isArray(input)
+        && (input as { staleWhileRevalidate?: unknown }).staleWhileRevalidate === true;
+      const fresh = forceRefresh || !staleWhileRevalidate;
+      const engines = listPluginEngineViews(omitIcons && !fresh ? { allowStaleModels: true } : undefined);
+      if (omitIcons && fresh) {
         const pending = refreshListedPluginEngines(engines);
         if (pending) return pending.then(updated => remotePluginEngineViews(updated, false));
       }

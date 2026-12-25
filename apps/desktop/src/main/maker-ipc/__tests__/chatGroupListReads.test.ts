@@ -147,6 +147,53 @@ describe('group list reads', () => {
     expect(bounded.trackedKeyCount().cached).toBe(1);
   });
 
+  it('does not let a queued read from before clear overwrite the new generation', async () => {
+    const bounded = createGroupListReads<Result>(() => revision, { ttlMs: 15_000, swrMs: 60_000 });
+    const first = bounded.run('list', () => {
+      const call = { ...Promise.withResolvers<Result>(), at: Date.now() };
+      calls.push(call);
+      return call.promise;
+    }, { allowCache: true });
+    revision += 1;
+    const queued = bounded.run('list', () => {
+      const call = { ...Promise.withResolvers<Result>(), at: Date.now() };
+      calls.push(call);
+      return call.promise;
+    }, { allowCache: true });
+    bounded.clear();
+    const current = bounded.run('list', () => {
+      const call = { ...Promise.withResolvers<Result>(), at: Date.now() };
+      calls.push(call);
+      return call.promise;
+    }, { allowCache: true });
+
+    expect(calls).toHaveLength(2);
+    await finish(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(current).resolves.toEqual({ ok: true, read: 1 });
+    await finish(0);
+    await vi.advanceTimersByTimeAsync(400);
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(first).resolves.toEqual({ ok: true, read: 0 });
+    await expect(queued).resolves.toEqual({ ok: true, read: 0 });
+    expect(calls).toHaveLength(2);
+    expect(await bounded.run('list', async () => ({ ok: true, read: 2 }), { allowCache: true }))
+      .toEqual({ ok: true, read: 1 });
+    expect(calls).toHaveLength(2);
+  });
+
+  it('does not let a disposed queued read restart after the wait is released', async () => {
+    const first = ask();
+    revision += 1;
+    const queued = ask();
+    reads.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    await finish(0);
+    await expect(first).resolves.toEqual({ ok: true, read: 0 });
+    await expect(queued).resolves.toEqual({ ok: false });
+    expect(calls).toHaveLength(1);
+  });
+
   it('releases waiting callers and their timers on dispose', async () => {
     void ask();
     revision++;
@@ -155,9 +202,8 @@ describe('group list reads', () => {
     reads.dispose();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(0);
-    await finish(1);
-    expect(await waiting).toEqual({ ok: true, read: 1 });
     await finish(0);
+    expect(await waiting).toEqual({ ok: false });
     expect(vi.getTimerCount()).toBe(0);
   });
 

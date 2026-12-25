@@ -228,6 +228,40 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(ipc.listFromAnotherDevice()).toStrictEqual([picker]);
   });
 
+  it('waits for remote model refresh by default and only serves stale models when requested', async () => {
+    const refresh = Promise.withResolvers<void>();
+    let models: Array<{ id: string; displayName: string; efforts?: ('high' | 'low' | 'max' | 'medium' | 'minimal' | 'xhigh')[] }> = [
+      { id: 'retired', displayName: 'Retired model', efforts: ['high'] },
+    ];
+    host.harnesses = [dsh({ models: [], accounts: { methods: [{ id: 'api-key', label: 'API key', kind: 'secret' }] } })];
+    const handlers = new Map<string, (event: unknown, input?: unknown) => unknown>();
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      isDeviceLinkInvoke: () => true,
+      remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
+      settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+      accountProviders: {
+        list: () => [],
+        models: (_providerId, pending, options) => {
+          if (!options?.allowStale) pending?.push(refresh.promise);
+          return models;
+        },
+        onChange: () => () => {},
+      },
+    }));
+    const list = handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!;
+    const stale = list({}, { includeIcons: false, staleWhileRevalidate: true }) as PluginEngineView[];
+    expect(stale[0]?.models.map((model) => model.id)).toEqual(['retired']);
+
+    const fresh = list({}, { includeIcons: false }) as Promise<PluginEngineView[]>;
+    models = [];
+    refresh.resolve();
+    const updated = await fresh;
+    expect(updated[0]?.models).toEqual([]);
+  });
+
   it('persists and restores a per-model reasoning default and refuses invalid or stale choices', async () => {
     const ipc = register();
     const ownerStamp = { dataOwnerId: host.owner, ownerGeneration: 1 };

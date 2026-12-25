@@ -3010,7 +3010,7 @@ function createChatServer(
     const metadataRetryAt = Math.max(metadata?.executions.retryAt ?? 0, metadata?.failures.retryAt ?? 0, metadata?.plans.retryAt ?? 0);
     if (metadata && detailIsCurrent() && canWriteRoom(roomId)) {
       if (metadataRetryAt) {
-        if (!deps.chatHistoryStore && s.cursor) metadata.page = { query: query.toString(), messages: fullPage };
+        if (!summaryOnly && !deps.chatHistoryStore && s.cursor) metadata.page = { query: query.toString(), messages: fullPage };
         incompleteDetails.set(roomId, metadata);
         if (incompleteDetails.size > 32) incompleteDetails.delete(incompleteDetails.keys().next().value!);
       } else {

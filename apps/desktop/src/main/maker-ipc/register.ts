@@ -14372,7 +14372,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     admitPluginEngineTarget: admitLocalPluginEngineSwitchTarget,
     admitRemotePluginEngineTarget: async (deviceId, target) => {
       return admitRemotePluginEngineSwitchTarget({
-        listEngines: (id) => remoteBackgroundInvoke(id, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }]),
+        listEngines: (id) => remoteBackgroundInvoke(id, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false, forceRefresh: true }]),
         unreachableCode: isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : 'REMOTE_AGENT_DEVICE_UNREACHABLE',
         readSuspended: () => {
           const access = isProviderShareAgentDeviceId(deviceId) ? undefined : readModelDisableOverrides();
@@ -15825,14 +15825,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
   }
 
-  async function readOfferedRemotePluginEngines(deviceId: string): Promise<PluginEngineView[]> {
+  async function readOfferedRemotePluginEngines(
+    deviceId: string,
+    options: { staleWhileRevalidate?: boolean } = {},
+  ): Promise<PluginEngineView[]> {
     const shareId = parseProviderShareAgentDeviceId(deviceId);
     if (shareId) {
       const share = findReceivedShare(shareId);
       if (share && !pluginEngineKeyFromProviderId(share.providerId)) return [];
     }
     const assertCurrent = captureSessionOwner();
-    const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }]);
+    const args = options.staleWhileRevalidate
+      ? [{ includeIcons: false, staleWhileRevalidate: true }]
+      : [{ includeIcons: false, forceRefresh: true }];
+    const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, args);
     assertCurrent();
     if (!reply.ok) {
       const error = new Error(reply.error?.message || '[REMOTE_AGENT_UNAVAILABLE] Selected remote plugin engine is unavailable.');
@@ -24685,7 +24691,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           let pluginEngines: ReturnType<typeof pluginEngineDescriptors> | null = [];
           if (wantPluginEngines && !sshLead) {
             try {
-              pluginEngines = pluginEngineDescriptors(await readOfferedRemotePluginEngines(agentDeviceId));
+              pluginEngines = pluginEngineDescriptors(await readOfferedRemotePluginEngines(agentDeviceId, {
+                staleWhileRevalidate: true,
+              }));
             } catch (err) {
               if (agent === 'acp') return agentDeviceCatalogFailure(err);
               pluginEngines = null;

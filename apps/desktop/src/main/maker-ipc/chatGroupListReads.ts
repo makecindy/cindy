@@ -27,6 +27,7 @@ export function createGroupListReads<T extends { ok: boolean }>(
   const swrBackoff = new Map<string, BackoffEntry>();
   const waits = new Set<() => void>();
   let generation = 0;
+  let disposed = false;
   const trim = <V>(map: Map<string, V>) => {
     while (map.size > MAX_TRACKED_KEYS) map.delete(map.keys().next().value!);
   };
@@ -103,7 +104,9 @@ export function createGroupListReads<T extends { ok: boolean }>(
       const previous = reads.get(key);
       if (!previous || (previous.settledAt !== undefined && !previous.tail && !resting(previous))) return start(key, load);
       if (previous.settledAt === undefined && previous.revision === currentRevision) return previous.promise;
+      const queuedGeneration = generation;
       return previous.tail ??= turn(previous).then(() => {
+        if (generation !== queuedGeneration) return disposed ? { ok: false } as T : previous.promise;
         const latest = reads.get(key);
         return latest && latest !== previous && latest.settledAt === undefined && latest.revision === revision()
           ? latest.promise
@@ -117,6 +120,7 @@ export function createGroupListReads<T extends { ok: boolean }>(
       swrBackoff.clear();
     },
     dispose() {
+      disposed = true;
       generation += 1;
       reads.clear();
       cached.clear();

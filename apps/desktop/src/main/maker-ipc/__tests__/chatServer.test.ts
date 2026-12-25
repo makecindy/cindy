@@ -423,6 +423,44 @@ describe('Chat Server result delivery and refresh', () => {
     }
   });
 
+  it('reads a complete message page after a rate-limited summary list', async () => {
+    const summaryMessage = { id: execution.source_message_id, seq: '1', content: [{ type: 'text', text: 'Summary message' }],
+      authorId: botId, author: { kind: 'bot' }, createdAt: '2026-10-03T00:00:00Z' };
+    const detailMessage = { id: '50000000-0000-4000-8000-000000000002', seq: '2', content: [{ type: 'text', text: 'Full detail message' }],
+      authorId: botId, author: { kind: 'bot' }, createdAt: '2026-10-03T00:00:01Z' };
+    let planReads = 0;
+    let messageReads = 0;
+    fixture.handle.mockImplementation(route => {
+      if (route.startsWith('/conversations?')) return { body: [{ ...room(roomId), head: '2' }] };
+      if (route.endsWith(`/conversations/${roomId}/snapshot`)) {
+        return { body: { ...response(route).body, members: [
+          { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' },
+          { id: botId, kind: 'bot', name: 'Bot', state: 'joined', role: 'member', ownerActorId: selfId },
+        ], messages: [summaryMessage] } };
+      }
+      if (route.includes(`/conversations/${roomId}/messages?`)) {
+        messageReads += 1;
+        return { body: [summaryMessage, detailMessage] };
+      }
+      if (route === `/conversations/${roomId}/plans`) {
+        planReads += 1;
+        if (planReads === 1) return { status: 429, headers: { 'retry-after': '30' }, body: { error: { code: 'RATE_LIMITED' } } };
+      }
+      return response(route);
+    });
+
+    const listed = await service.listGroups();
+    expect(listed).toMatchObject({ ok: true, groups: [{ metadataRetryAt: expect.any(Number) }] });
+    const opened = await service.getGroup(roomId);
+    expect(opened).toMatchObject({ ok: true, group: { messages: expect.arrayContaining([
+      expect.objectContaining({ id: summaryMessage.id }),
+      expect.objectContaining({ id: detailMessage.id }),
+    ]) } });
+    expect(opened.ok && opened.group.messages).toHaveLength(2);
+    expect(messageReads).toBe(1);
+    expect(planReads).toBe(1);
+  });
+
   it('settles the group alert through stopping a failed plan without needing its Session', async () => {
     const planId = '60000000-0000-4000-8000-000000000001';
     const plan = { id: planId, revision: 1, kind: 'work', source_message_id: execution.source_message_id,
