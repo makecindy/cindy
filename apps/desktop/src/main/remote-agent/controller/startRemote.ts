@@ -1,3 +1,4 @@
+import { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
 import { readModelGroupReserveForDispatch } from '../../model-groups/sessionBindings.js';
 import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
 import type { RemoteRunEndedClaim, RemoteRunReadPosition } from './readRecovery';
@@ -164,6 +165,7 @@ export function takeStoppedSharedReconnectOffer(error: unknown): (() => void) | 
 
 export interface PreparedRemoteMcp {
   servers: Map<string, LocalMcpTarget>;
+  customMcpServerNames?: ReadonlySet<string>;
   dispose(): void;
   closeSessionInstance?(): void;
   takeMcpToolResult?: import('@cindy/maker-core').TakeMcpToolResult;
@@ -555,8 +557,10 @@ async function prepareAndStartRemoteAgentSession(
   const applyDirs = () => workspace.setExtraDirs([...new Set([...extraDirs, ...writableDirs])]);
   let permissionMode = opts.permissionMode;
   let planMode = opts.planMode === true;
+  const readOnlyQuery = opts.readOnlyTools === true && !!opts.imProjectQuery
+    && !opts.imProjectQuery.snapshot && !pluginEngine;
   const credentialConsent = deps.credentialConsent;
-  const gate = new ExecutorGate(workspace, executorGateModeFor(permissionMode, planMode), Date.now, {
+  const gate = new ExecutorGate(workspace, readOnlyQuery ? 'readonly' : executorGateModeFor(permissionMode, planMode), Date.now, {
     confirmCredentials: credentialConsent ? () => credentialConsent.skip?.() !== true : false,
   });
   const grant = credentialConsent?.grant;
@@ -583,6 +587,7 @@ async function prepareAndStartRemoteAgentSession(
     workspace,
     gate,
     rgPath: deps.rgPath,
+    ...(readOnlyQuery ? { imProjectQuery: opts.imProjectQuery } : {}),
     capture: deps.capture?.({ kind, opts }),
     ...(opts.sessionId && deps.ensureWorktreeReady
       ? { beforeWorktreeAccess: (execSignal) => deps.ensureWorktreeReady!(opts.sessionId!, execSignal) }
@@ -706,7 +711,14 @@ async function prepareAndStartRemoteAgentSession(
   } finally {
     signal.removeEventListener('abort', cancelPreparation);
   }
-  const router = createReverseHttpRouter({ executor, mcpTarget: (name) => mcp.servers.get(name), hostToolsOnly, attachments, fetch: deps.fetchMcp });
+  const router = createReverseHttpRouter({
+    executor,
+    mcpTarget: (name) => mcp.servers.get(name),
+    ...(mcp.customMcpServerNames ? { customMcpServerNames: mcp.customMcpServerNames } : {}),
+    hostToolsOnly,
+    attachments,
+    fetch: deps.fetchMcp,
+  });
 
   let model = opts.model;
   let effort = opts.effort;
@@ -760,8 +772,8 @@ async function prepareAndStartRemoteAgentSession(
         workspace,
         authorize: (action) => executor.check(action),
         confirm: (...args) => executor.confirm(...args),
-        push: async (frames) => {
-          await active?.push(frames);
+        push: async (frames, timing) => {
+          await active?.push(frames, timing);
         },
         log: deps.log,
         onProcessesEnded: () => touch(),
@@ -1428,7 +1440,10 @@ async function prepareAndStartRemoteAgentSession(
       ...(ancestorMarkers ? { ancestorMarkers } : {}),
       ...(importFiles.length ? { importFiles } : {}),
       personal,
-      mcpServers: [...mcp.servers.keys()],
+      mcpServers: [...new Set([
+        ...mcp.servers.keys(),
+        ...(readOnlyQuery && kind !== 'claude-code' && !hostToolsOnly ? [CINDY_EXEC_MCP_SERVER] : []),
+      ])],
       ...(deps.groupAssigned ? { groupAssigned: true } : {}),
       ...(deps.groupSwitch ? { acceptsGroupSwitch: true } : {}),
       ...(!reconnect && deps.groupSwitch?.token ? { groupSwitchToken: deps.groupSwitch.token } : {}),
@@ -1712,6 +1727,7 @@ async function prepareAndStartRemoteAgentSession(
         },
         workspace,
         getExecutorCwd: () => executor.getCwd(),
+        isOrcaWorker: () => isOrcaWorkerVendorOptions(vendorOptions),
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {

@@ -22,6 +22,20 @@ export const LOCAL_AGENT_IPC = [
     ] },
   },
   {
+    ...native, channel: 'local-agent:confirmation:answer:v2', access: 'write', timeoutMs: 30_000,
+    params: [{ type: 'oneOf', variants: [
+      { type: 'object', properties: { wait: { type: 'boolean', literal: true } } },
+      { type: 'object', properties: { ticket: text, accepted: flag } },
+      { type: 'object', properties: { ticket: text, decision: { type: 'string', enum: ['deny', 'once', 'always'] } } },
+    ] }],
+    result: { type: 'oneOf', variants: [
+      flag, { type: 'object', properties: {
+        ticket: text, title: copy, message: copy, detail: copy, confirmText: copy, cancelText: copy,
+        tertiaryText: { ...copy, optional: true },
+      } },
+    ] },
+  },
+  {
     ...native, channel: 'local-agent:connections', access: 'read', params: [],
     result: { type: 'array', maxItems: 32, items: { type: 'object', properties: {
       id: text, name: text, clientId: { ...text, optional: true }, createVisibleSessions: { ...flag, optional: true },

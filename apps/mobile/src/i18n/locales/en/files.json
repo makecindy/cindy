@@ -108,6 +108,8 @@
     "videoControls": "Show or hide playback controls",
     "videoBuffering": "Buffering…",
     "videoBufferingPercent": "Buffering {{percent}}%",
+    "videoBufferingEstimate": "Buffering {{percent}}% · starts in about {{seconds}}s",
+    "videoSwitchingToSmooth": "Switching to a smoother version…",
     "fetchAvFailed": "Fetch failed: {{detail}}",
     "fetchPdfFailed": "PDF fetch failed: {{detail}}",
     "fetchingPdf": "Fetching PDF from your computer…",

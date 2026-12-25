@@ -31,6 +31,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
   const [source, setSource] = useState<string | null>(null);
   const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(null);
   const [preview, setPreview] = useState(false);
+  const [startAt, setStartAt] = useState(0);
   const original = useRef(false);
   const [started, setStarted] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -134,6 +135,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     releaseSource.current = undefined;
     streaming.current = false;
     setSource(null);
+    setStartAt(0);
     setPreview(false);
     if (active && !covered) void prepare(started);
   };
@@ -142,14 +144,16 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       || videoCompatForPlatform(url, 'ios') || videoCompatForPlatform(label, 'ios')) return;
     const controller = new AbortController();
     smaller.current = controller;
-    void resolve({ kind: 'video', url, previewable: false, adaptivePlayback: 'stalled' }, { front: true, signal: controller.signal })
+    return resolve({ kind: 'video', url, previewable: false, adaptivePlayback: 'stalled' }, { front: true, signal: controller.signal })
       .then(media => {
         if (controller.signal.aborted || currentSource.current !== source || !media.playbackPreview || !media.previewable || !slow.needed()) {
           media.closeUnusedStream?.();
+          if (media.playbackPreview && smaller.current === controller) smaller.current = null;
           return;
         }
         releaseSource.current?.();
         releaseSource.current = media.protectLocalFile?.();
+        setStartAt(slow.startAt());
         streaming.current = !!media.isAvailable;
         setPreview(true);
         setMimeType(media.mimeType);
@@ -178,7 +182,7 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
     <View style={[frame, { backgroundColor: colors.surface }]}>
     {source ? <View pointerEvents={started ? 'auto' : 'none'} accessibilityElementsHidden={!started}
       importantForAccessibility={started ? 'auto' : 'no-hide-descendants'}>
-      <NativeVideoPlayer key={source} url={source} visible={active && !covered} autoPlay={started} nativeControls={started}
+      <NativeVideoPlayer key={source} url={source} visible={active && !covered} autoPlay={started} startAt={startAt} nativeControls={started}
         onFullscreenChange={setFullscreen} onSlowStart={requestSmallerVideo} timing={timing.current} onVideoSize={setVideoSize}
         style={[frame, { flex: 0, backgroundColor: colors.surface }]} testID="message.inlineVideo"
         onError={() => {

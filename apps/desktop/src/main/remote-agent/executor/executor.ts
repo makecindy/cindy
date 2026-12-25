@@ -73,6 +73,7 @@ export interface RemoteExecutorOptions {
     catastrophic?: CatastrophicDeleteMatch | null,
   ): Promise<ExecutorConfirmation>;
   gitCredentials?: GitCredentialHistory;
+  imProjectQuery?: { requested: boolean; allowGroupHistory?: boolean; imLazyWorktree?: boolean };
   credentialGrant?: { remember(): void; forget(): void; watch?(revoke: () => void): () => void };
   beforeWorktreeAccess?(signal?: AbortSignal): Promise<void>;
   backgroundNotificationEpoch?: () => number;
@@ -121,7 +122,17 @@ function optionalString(body: Record<string, unknown>, key: string): string | un
 
 export const EXECUTOR_CC_TOOL_NAMES = ['Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'NotebookEdit', 'WebFetch'] as const;
 export type ExecutorCcToolName = (typeof EXECUTOR_CC_TOOL_NAMES)[number];
+export const EXECUTOR_READONLY_TOOL_NAMES = ['Glob', 'Grep', 'ReadDir', 'cindy_request_worktree'] as const;
+export type ExecutorReadonlyToolName = (typeof EXECUTOR_READONLY_TOOL_NAMES)[number];
+export interface ExecutorToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown> & { properties: Record<string, Record<string, unknown>> };
+}
 const WORKTREE_ACCESS_CC_TOOLS = new Set<ExecutorCcToolName>(['Bash', 'Read', 'Write', 'Edit', 'NotebookEdit']);
+const READONLY_DENIED_CC_TOOLS = new Set<string>(['Bash', 'BashOutput', 'KillShell', 'Write', 'Edit', 'NotebookEdit']);
+const READONLY_DENIED_REASON = 'This is a read-only project query on this computer: this tool is not available. '
+  + 'Use Read, Glob, Grep or ReadDir for project questions, or call cindy_request_worktree if the task needs an isolated checkout for edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers.';
 
 export class RemoteExecutor {
   readonly workspace: ExecutorWorkspace;
@@ -164,6 +175,18 @@ export class RemoteExecutor {
     this.gate.setMode(mode);
     this.cancelPendingConfirmations();
     this.opts.credentialGrant?.forget();
+  }
+
+  isHardReadOnly(): boolean {
+    return this.gate.getMode() === 'readonly';
+  }
+
+  projectQueryPolicy(): { allowGroupHistory: boolean; imLazyWorktree: boolean } | undefined {
+    if (!this.isHardReadOnly()) return undefined;
+    return {
+      allowGroupHistory: this.opts.imProjectQuery?.allowGroupHistory ?? false,
+      imLazyWorktree: this.opts.imProjectQuery?.imLazyWorktree ?? false,
+    };
   }
 
   private revokeCredentialGrant(): void {
@@ -213,7 +236,7 @@ export class RemoteExecutor {
 
   async confirm(action: ExecutorAction, signal?: AbortSignal, onPrompt?: () => void): Promise<boolean> {
     const confirm = this.opts.confirm;
-    if (this.closed || signal?.aborted || !confirm) return false;
+    if (this.closed || signal?.aborted || !confirm || this.gate.getMode() === 'readonly') return false;
     const credential = this.gate.needsCredentialConsent(action);
     if (!credential && this.gate.wouldAllow(action)) return false;
     const confirmationSignal = signal
@@ -334,13 +357,19 @@ export class RemoteExecutor {
     await this.shell.close();
   }
 
-  toolDefinitions(): ReturnType<typeof executorCcToolDefinitions> {
+  toolDefinitions(): ExecutorToolDefinition[] {
     const mediaWrite = this.opts.readTaskMedia !== undefined;
-    const tools = executorCcToolDefinitions(process.platform, {
+    const all = executorCcToolDefinitions(process.platform, {
       webFetch: this.opts.webFetch !== undefined,
       backgroundExitNotification: this.opts.onBackgroundJobExit !== undefined,
       mediaWrite,
     });
+    const tools: ExecutorToolDefinition[] = this.isHardReadOnly()
+      ? [
+          ...all.filter((tool) => tool.name === 'Read' || tool.name === 'WebFetch'),
+          ...executorReadOnlyToolDefinitions(this.opts.imProjectQuery !== undefined),
+        ]
+      : all;
     if (!this.opts.compactToolCatalog) return tools;
     return tools.map(tool => {
       if (tool.name === 'WebFetch') return tool;
@@ -350,7 +379,7 @@ export class RemoteExecutor {
         ? `${ANTIGRAVITY_HELP.Bash} Finite background commands auto-notify on exit.`
         : tool.name === 'Write' && mediaWrite
           ? ANTIGRAVITY_MEDIA_WRITE_HELP
-          : ANTIGRAVITY_HELP[tool.name];
+          : (ANTIGRAVITY_HELP as Record<string, string>)[tool.name] ?? tool.description;
       return { ...tool, description, inputSchema: { ...tool.inputSchema, properties } };
     });
   }
@@ -432,13 +461,23 @@ export class RemoteExecutor {
         case 'fs.readdir': {
           const target = this.resolvePath(str(body, 'path'));
           await this.authorize({ kind: 'read', path: target, scope: 'tree' }, signal);
-          return { entries: await rawReaddir(target) };
+          const entries = await rawReaddir(target);
+          return {
+            entries: this.isHardReadOnly()
+              ? entries.filter((entry) => !this.workspace.isSensitive(path.join(target, entry)))
+              : entries,
+          };
         }
         case 'fs.glob': {
           const cwd = this.resolvePath(str(body, 'cwd'));
           await this.authorize({ kind: 'read', path: cwd, scope: 'tree' }, signal);
           const limit = Math.max(1, Math.floor(optionalNumber(body, 'limit') ?? 1000));
-          return { paths: (await rawGlob(this.rg, str(body, 'pattern'), cwd, limit, signal)).map((item) => this.workspace.toAgentPath(item)) };
+          const paths = await rawGlob(this.rg, str(body, 'pattern'), cwd, limit, signal);
+          return {
+            paths: (this.isHardReadOnly()
+              ? paths.filter((item) => !this.workspace.isSensitive(item))
+              : paths).map((item) => this.workspace.toAgentPath(item)),
+          };
         }
         case 'fs.mime': {
           const target = this.resolvePath(str(body, 'path'));
@@ -450,9 +489,12 @@ export class RemoteExecutor {
           if (typeof params.pattern !== 'string' || !params.pattern) throw new ExecutorRequestError('INVALID', 'pattern is required');
           const root = this.resolvePath(typeof params.path === 'string' && params.path ? params.path : '.');
           await this.authorize({ kind: 'read', path: root, scope: 'tree' }, signal);
-          const skipFile = this.opts.confirm && !this.gate.needsCredentialConsent({ kind: 'read', path: root })
-            ? (file: string) => this.gate.needsCredentialConsent({ kind: 'read', path: file })
-            : undefined;
+          const skipFile = this.isHardReadOnly()
+            ? (file: string) => this.workspace.isSensitive(file)
+              || this.gate.needsCredentialConsent({ kind: 'read', path: file })
+            : this.opts.confirm && !this.gate.needsCredentialConsent({ kind: 'read', path: root })
+              ? (file: string) => this.gate.needsCredentialConsent({ kind: 'read', path: file })
+              : undefined;
           const result = await piGrep(this.opts.rgPath, root, params, signal, skipFile);
           return { ...result, text: this.workspace.mapTextForAgent(result.text) };
         }
@@ -495,10 +537,17 @@ export class RemoteExecutor {
     } catch {
       return textResult('Tool arguments must be an object.', true);
     }
+    if (this.isHardReadOnly() && READONLY_DENIED_CC_TOOLS.has(name)) {
+      return textResult(READONLY_DENIED_REASON, true);
+    }
     const bashStartedEpoch = name === 'Bash'
       ? (this.opts.backgroundNotificationEpoch?.() ?? 0)
       : undefined;
     try {
+      if (this.isHardReadOnly()
+        && (EXECUTOR_READONLY_TOOL_NAMES as readonly string[]).includes(name)) {
+        return await this.readOnlyToolCall(name, args, signal);
+      }
       if (WORKTREE_ACCESS_CC_TOOLS.has(name as ExecutorCcToolName)) {
         await this.opts.beforeWorktreeAccess?.(signal);
       }
@@ -581,6 +630,50 @@ export class RemoteExecutor {
       if (code === 'EACCES' || code === 'EPERM') return textResult(this.workspace.mapTextForAgent(`Permission denied: ${(error as Error).message}`), true);
       return textResult(this.workspace.mapTextForAgent((error as Error)?.message ?? String(error)), true);
     }
+  }
+
+  private async readOnlyToolCall(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
+    if (name === 'cindy_request_worktree') {
+      if (!this.opts.imProjectQuery) return textResult(`Unknown tool: ${name}`, true);
+      this.opts.imProjectQuery.requested = true;
+      return textResult('End this turn immediately without writing a reply. Cindy will continue the original request in the isolated checkout.');
+    }
+    if (name === 'Glob') {
+      const pattern = optionalString(args, 'pattern');
+      if (!pattern) return textResult('pattern is required.', true);
+      const root = this.resolvePath(optionalString(args, 'path') ?? '.', this.shell.getCwd());
+      await this.authorizeTool({ kind: 'read', path: root, scope: 'tree' }, signal);
+      const limit = Math.max(1, Math.floor(optionalNumber(args, 'limit') ?? 1000));
+      const paths = (await rawGlob(this.rg, pattern, root, limit, signal))
+        .filter((item) => !this.workspace.isSensitive(item))
+        .map((item) => this.workspace.toAgentPath(item));
+      return textResult(paths.join('\n'));
+    }
+    if (name === 'Grep') {
+      const pattern = optionalString(args, 'pattern');
+      if (!pattern) return textResult('pattern is required.', true);
+      const root = this.resolvePath(optionalString(args, 'path') ?? '.', this.shell.getCwd());
+      await this.authorizeTool({ kind: 'read', path: root, scope: 'tree' }, signal);
+      const skipFile = (file: string) => this.workspace.isSensitive(file)
+        || this.gate.needsCredentialConsent({ kind: 'read', path: file });
+      const result = await piGrep(this.opts.rgPath, root, {
+        pattern,
+        ...(optionalString(args, 'glob') ? { glob: optionalString(args, 'glob') } : {}),
+        ignoreCase: args.ignoreCase === true,
+        literal: args.literal === true,
+        ...(optionalNumber(args, 'context') !== undefined ? { context: optionalNumber(args, 'context') } : {}),
+        ...(optionalNumber(args, 'limit') !== undefined ? { limit: optionalNumber(args, 'limit') } : {}),
+      }, signal, skipFile);
+      return textResult(this.workspace.mapTextForAgent(result.text));
+    }
+    if (name === 'ReadDir') {
+      const target = this.resolvePath(optionalString(args, 'path') ?? '.', this.shell.getCwd());
+      await this.authorizeTool({ kind: 'read', path: target, scope: 'tree' }, signal);
+      const entries = (await rawReaddir(target))
+        .filter((entry) => !this.workspace.isSensitive(path.join(target, entry)));
+      return textResult(entries.join('\n'));
+    }
+    return textResult(`Unknown tool: ${name}`, true);
   }
 
   private async authorizeTool(action: ExecutorAction, signal?: AbortSignal): Promise<void> {
@@ -673,6 +766,65 @@ const ANTIGRAVITY_HELP = {
   Edit: 'Read first. Replace unique exact text; omit Read line numbers.',
   NotebookEdit: 'Read notebook for cell IDs. Insert needs cell_type.',
 } satisfies Record<Exclude<ExecutorCcToolName, 'WebFetch'>, string>;
+
+export function executorReadOnlyToolDefinitions(withWorktreeRequest: boolean): ExecutorToolDefinition[] {
+  return [
+    {
+      name: 'Glob',
+      description: 'Find files by glob pattern in the authorized project. pattern is a glob such as "**/*.ts"; path optionally selects the directory to search from (default current workspace). Returns matching file paths.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pattern: { type: 'string', description: 'Glob pattern to match file paths against' },
+          path: { type: 'string', description: 'Directory to search from; defaults to the current workspace' },
+          limit: { type: 'integer', minimum: 1, description: 'Maximum number of paths to return (default 1000)' },
+        },
+        required: ['pattern'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'Grep',
+      description: 'Search file contents by pattern in the authorized project. pattern is a regular expression (or literal text when literal is true); path optionally selects a file or directory; glob optionally filters file names such as "*.ts". Returns matching lines with file and line number.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          pattern: { type: 'string', description: 'Regular expression to search for' },
+          path: { type: 'string', description: 'File or directory to search; defaults to the current workspace' },
+          glob: { type: 'string', description: 'Optional glob filter for file names, such as "*.ts"' },
+          ignoreCase: { type: 'boolean', description: 'Match case-insensitively' },
+          literal: { type: 'boolean', description: 'Treat pattern as literal text instead of a regular expression' },
+          context: { type: 'integer', minimum: 0, description: 'Lines of context to include around each match' },
+          limit: { type: 'integer', minimum: 1, description: 'Maximum number of matches to return' },
+        },
+        required: ['pattern'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'ReadDir',
+      description: 'List the entries of a directory in the authorized project. path defaults to the current workspace.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Directory to list; defaults to the current workspace' },
+        },
+        required: [],
+        additionalProperties: false,
+      },
+    },
+    ...(withWorktreeRequest ? [{
+      name: 'cindy_request_worktree',
+      description: 'Request an isolated Git checkout when the user task requires code edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers in the current repository (never to bypass a user denial or retry an empty remote lookup), then end this turn immediately without writing a reply.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        required: [],
+        additionalProperties: false,
+      },
+    }] : []),
+  ];
+}
 
 export function executorCcToolDefinitions(
   platform: NodeJS.Platform = process.platform,

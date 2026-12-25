@@ -27,6 +27,7 @@ import {
   type PresenceSnapshot,
 } from '@cindy/device-link';
 import { HISTORY_VIEW_VERSION, isHistoryViewUnavailable, type HistoryViewPage } from '@cindy/maker-shared/message-window';
+import { BACKGROUND_STOP_GRACE_MS } from '../device-link/backgroundConnection';
 import { clearDeviceDirectoryCache, getCachedDeviceDirectory } from '../device-link/deviceDirectoryCache';
 import { DeviceLinkProvider, isLocalIpRouteReplaced, normalizeLocalIpSignature, useDeviceLink, type DeviceLinkContextValue } from '../device-link/DeviceLinkContext';
 import { createPluginManagementClient, type PluginManagementInvoke } from '../plugins/pluginManagementClient';
@@ -69,6 +70,10 @@ const defaultJoin = vi.hoisted(() => vi.fn(async (_options: MobileAgentNetDefaul
 vi.mock('../device-link/agentNetDefaultJoin', () => ({ joinMobileAgentNetByDefault: defaultJoin }));
 vi.mock('@/notifications/nativeNotifications', () => ({ default: {} }));
 vi.mock('@/notifications/nativePushEnvironment', () => ({ readIosPushEnvironment: async () => undefined }));
+vi.mock('@/notifications/backgroundWork', () => ({
+  beginExpiringBackgroundWork: async () => ({ granted: false, budgetMs: 0, end: () => {} }),
+  supportsExpiringBackgroundWork: () => false,
+}));
 import { useMobileMakerTransport } from '../device-link/useMobileMakerTransport';
 import { MobileAgentNetEngine } from '../device-link/agentNetNative';
 import { createMobileMakerTransport, type MobileMakerTransport } from '../device-link/mobileMakerTransport';
@@ -83,7 +88,7 @@ import { getRemoteHistoryView, mountRemoteHistoryView } from '../session/remoteH
 import { normalizeRemoteMessages } from '../session/messageNormalize';
 import type { RemoteMessage, RemoteSession } from '../session/types';
 import { getDeviceFetchEpoch, getDeviceProvidersGen, subscribeDeviceProviders, subscribeDeviceProvidersGen } from '../device-link/deviceProvidersCache';
-import { cachedHostModelGroups, useHostModelGroupsState } from '../session/hostModelGroups';
+import { cachedHostModelGroups, resetHostModelGroupsCacheForTests, useHostModelGroupsState } from '../session/hostModelGroups';
 import { useRemoteAgentCatalogs } from '../session/useRemoteAgentCatalogs';
 import { useAutomationsData } from '../scheduler/useAutomationsData';
 import { buildAgentCapabilitiesCacheKey, getCachedAgentCapabilities, resetAgentCapabilitiesCache } from '../session/agentCapabilitiesCache';
@@ -996,7 +1001,7 @@ describe('Provider device roster reads', () => {
       expect(catalogShareVersion).toBe(before);
       client.invoke.mockClear();
       await act(async () => { push('maker:provider:changed'); await vi.advanceTimersByTimeAsync(50); });
-      expect(client.invoke.mock.calls.map(([, { channel }]) => channel)).toEqual(['maker:provider:list']);
+      expect(client.invoke.mock.calls.map(([, { channel }]) => channel).sort()).toEqual(['maker:provider:list', 'model-groups:get']);
       unsubscribe();
       await act(async () => { render(); });
       client.invoke.mockClear();
@@ -1023,6 +1028,92 @@ describe('Provider device roster reads', () => {
     } finally {
       unsubscribe?.();
       catalogEnabled = false;
+      await act(async () => { render(); });
+      vi.useRealTimers();
+    }
+  });
+
+  it('reloads a mounted host route when the host saves its route config and pushes a provider change', async () => {
+    vi.useFakeTimers();
+    const deviceId = 'route-edit-host';
+    const sources: number[] = [];
+    function Picker() {
+      const transport = useMobileMakerTransport(deviceId);
+      const groups = useHostModelGroupsState(deviceId, transport, true);
+      const count = groups.payload?.groups[0]?.sources;
+      if (count !== undefined) sources.push(count);
+      return null;
+    }
+    try {
+      setMobileAuthOwner('owner');
+      auth.accountGeneration++;
+      await act(async () => { render(); });
+      const client = transport.clients.at(-1)!;
+      client.openLink.mockResolvedValue(accepted());
+      await act(async () => { await context.openLink(deviceId); });
+      let candidates: unknown[] = [];
+      client.invoke.mockImplementation(async (_id, { channel }) => {
+        if (channel === 'model-groups:get') {
+          return { ok: true, result: { routes: [{ id: 'pi-route', name: 'Pi', candidates }] } };
+        }
+        return { ok: true, result: { providers: [] } };
+      });
+      await act(async () => { render(createElement(Picker)); });
+      expect(sources.at(-1)).toBe(0);
+      candidates = [{ agentKind: 'pi', providerId: 'pi', model: 'pi-1', agentDeviceId: 'studio' }];
+      client.invoke.mockClear();
+      await act(async () => {
+        client.frame({ v: 1, kind: 'push', src: deviceId, dst: 'mobile',
+          payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(sources.at(-1)).toBe(1);
+    } finally {
+      resetHostModelGroupsCacheForTests();
+      await act(async () => { render(); });
+      vi.useRealTimers();
+    }
+  });
+
+  it('invalidates an unmounted host route cache when a provider change arrives', async () => {
+    vi.useFakeTimers();
+    const deviceId = 'route-cache-host';
+    const sources: number[] = [];
+    function Picker() {
+      const transport = useMobileMakerTransport(deviceId);
+      const groups = useHostModelGroupsState(deviceId, transport, true);
+      const count = groups.payload?.groups[0]?.sources;
+      if (count !== undefined) sources.push(count);
+      return null;
+    }
+    try {
+      setMobileAuthOwner('owner');
+      auth.accountGeneration++;
+      await act(async () => { render(); });
+      const client = transport.clients.at(-1)!;
+      client.openLink.mockResolvedValue(accepted());
+      await act(async () => { await context.openLink(deviceId); });
+      let candidates: unknown[] = [];
+      client.invoke.mockImplementation(async (_id, { channel }) => {
+        if (channel === 'model-groups:get') {
+          return { ok: true, result: { routes: [{ id: 'pi-route', name: 'Pi', candidates }] } };
+        }
+        return { ok: true, result: { providers: [] } };
+      });
+      await act(async () => { render(createElement(Picker)); });
+      expect(sources.at(-1)).toBe(0);
+      await act(async () => { render(); });
+      candidates = [{ agentKind: 'pi', providerId: 'pi', model: 'pi-1', agentDeviceId: 'studio' }];
+      await act(async () => {
+        client.frame({ v: 1, kind: 'push', src: deviceId, dst: 'mobile',
+          payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      await act(async () => { render(createElement(Picker)); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(sources.at(-1)).toBe(1);
+    } finally {
+      resetHostModelGroupsCacheForTests();
       await act(async () => { render(); });
       vi.useRealTimers();
     }
@@ -2477,6 +2568,143 @@ describe('pending probe reply recovery', () => {
   );
 });
 
+describe('goal status recovery', () => {
+  const sessionId = 'goal-task';
+  const channel = 'maker:goal:get-status';
+  const goal = { sessionId, objective: 'Finish the task', status: 'active' };
+  const refusal = { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: `channel '${channel}' not allowed remotely` } } as const;
+  const pending = [{ request: { kind: 'plan_review', requestId: 'review' } }];
+  afterEach(() => remoteSessionStore.clear());
+
+  async function subscribe(deviceId: string, read: () => ReturnType<DeviceLinkClient['invoke']>) {
+    const client = transport.clients[0];
+    const scoped = isScopedPeer(deviceId);
+    if (scoped) {
+      client.separate = new transport.Client();
+      client.scopedPeers.add(deviceId);
+    }
+    const time = '2026-01-01T00:00:00.000Z';
+    remoteSessionStore.upsertDeviceSession(deviceId, 'Computer', noticeSession(sessionId, time, time));
+    remoteSessionStore.enterSessionMessageDetail(sessionId);
+    client.openLink.mockResolvedValue(accepted(supported));
+    client.invoke.mockImplementation(async (_, request) => {
+      switch (request.channel) {
+        case channel: return read();
+        case 'local-db:messages:list': return { ok: true, result: [
+          { id: 'latest', clientId: 'local', sessionId, role: 'user', content: 'Hello', createdAt: time, agentMeta: null, toolUseId: null },
+        ] };
+        case 'maker:get-pending-interactions': return { ok: true, result: pending };
+        case 'maker:input:get-projection': return { ok: true, result: { sessionId, pendingQueue: [], queuePaused: true } };
+        default: return { ok: true, result: null };
+      }
+    });
+    await act(async () => {
+      await context.openLink(deviceId);
+      await context.subscribe('detail', deviceId, [`session:${sessionId}`]);
+    });
+    vi.mocked(mobileDebugLog).mockClear();
+    return async () => {
+      const status = scoped ? client.crossAccountStatusChanged : client.statusChanged;
+      await act(async () => { status('connecting'); status('online'); });
+    };
+  }
+
+  function expectRecovered() {
+    expect(remoteSessionStore.getMessages(sessionId).map(row => row.id)).toEqual(['latest']);
+    expect(remoteSessionStore.getPendingInteractions(sessionId)).toEqual(pending);
+    expect(remoteSessionStore.getInputProjection(sessionId).queuePaused).toBe(true);
+    expect(mobileDebugLog).not.toHaveBeenCalledWith('info', 'device-link', 'recovery phase',
+      expect.objectContaining({ phase: 'goal', outcome: 'failed' }));
+  }
+
+  it('restores shared task data without requesting a private goal', async () => {
+    const read = vi.fn(async () => refusal);
+    const reconnect = await subscribe(shared, read);
+    await reconnect();
+    expect(read).not.toHaveBeenCalled();
+    expectRecovered();
+    await expect(context.invoke(shared, channel, [sessionId])).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('remembers a legacy refusal across reconnects and page reads until the offer changes', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>().mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+    expectRecovered();
+    expect(remoteSessionStore.getGoalStatus(sessionId)).toBeUndefined();
+    await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    expect(read).toHaveBeenCalledTimes(1);
+    transport.clients[0].openLink.mockResolvedValue({ ...accepted(supported), allowlistHash: 'upgraded' });
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(remoteSessionStore.getGoalStatus(sessionId)).toEqual(goal);
+  });
+
+  it('shares a page refusal with snapshots without affecting another computer', async () => {
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>()
+      .mockResolvedValueOnce(refusal).mockResolvedValue({ ok: true, result: goal });
+    const reconnect = await subscribe('host', read);
+    await expect(maker.goal.getStatus(sessionId)).rejects.toMatchObject({ code: 'CHANNEL_NOT_ALLOWED' });
+    await reconnect();
+    expect(read).toHaveBeenCalledTimes(1);
+    expectRecovered();
+    await expect(context.invoke('other-host', channel, [sessionId])).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not turn a skipped goal into evidence of an online computer', async () => {
+    const reconnect = await subscribe('host', async () => refusal);
+    await reconnect();
+    const client = transport.clients[0];
+    client.invoke.mockImplementation(async (_, request) => {
+      if (request.channel === 'device-link:subscribe') return { ok: true, result: null };
+      throw new DeviceLinkError('DEVICE_OFFLINE', 'offline');
+    });
+    await reconnect();
+    expect(context.getPresenceAvailability('host')).toBe(false);
+  });
+
+  it('ignores a late refusal after a newer successful page read', async () => {
+    let finish!: (reply: typeof refusal) => void;
+    const late = new Promise<typeof refusal>(resolve => { finish = resolve; });
+    const read = vi.fn<() => ReturnType<DeviceLinkClient['invoke']>>().mockReturnValueOnce(late).mockResolvedValue({ ok: true, result: goal });
+    await subscribe('host', read);
+    const pendingRead = maker.goal.getStatus(sessionId).catch(error => error);
+    try {
+      await expect(maker.goal.getStatus('another-task')).resolves.toEqual(goal);
+    } finally {
+      finish(refusal);
+      await pendingRead;
+    }
+    await expect(maker.goal.getStatus(sessionId)).resolves.toEqual(goal);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps transport policy failures visible and retryable', async () => {
+    const read = vi.fn(async () => ({ ok: false as const, error: { code: 'CHANNEL_NOT_ALLOWED' as const, message: 'Encrypted transport required' } }));
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(mobileDebugLog).toHaveBeenCalledWith('info', 'device-link', 'recovery phase',
+      expect.objectContaining({ phase: 'goal', outcome: 'failed', errorCode: 'SYNC_ENCRYPTION_REQUIRED' }));
+    await expect(maker.goal.getStatus(sessionId)).rejects.toThrow('Encrypted transport required');
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it('applies both active and cleared goals from a supported computer', async () => {
+    const read = vi.fn(async () => ({ ok: true as const, result: goal as typeof goal | null }));
+    const reconnect = await subscribe('host', read);
+    await reconnect();
+    expect(remoteSessionStore.getGoalStatus(sessionId)).toEqual(goal);
+    read.mockResolvedValueOnce({ ok: true, result: null });
+    await reconnect();
+    expect(remoteSessionStore.getGoalStatus(sessionId)).toBeNull();
+    expectRecovered();
+  });
+});
+
 describe('Provider shared-task relay compatibility', () => {
   it('keeps shared requests, subscriptions and scoped UI online while the primary relay is stopped', async () => {
     const client = transport.clients[0];
@@ -3404,7 +3632,7 @@ it('uses the new session after a background suspension with Agent-Net enabled', 
     await act(async () => {
       networkEvents.state = 'background';
       networkEvents.app('background');
-      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(BACKGROUND_STOP_GRACE_MS + 1_500);
     });
     expect(client.stop).toHaveBeenCalled();
     const session = { closedReason: null, open: vi.fn(async () => accepted(supported)),

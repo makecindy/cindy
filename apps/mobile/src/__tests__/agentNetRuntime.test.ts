@@ -2,7 +2,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { AppState } from 'react-native';
 import { DeviceLinkRegistrationRemovedError, PROTOCOL_VERSION, RoutedDeviceLinkClient, sharedTaskHostPeer, type Envelope } from '@cindy/device-link';
-import { AgentNetSessionLinks, routeSessionPeers } from '@cindy/agent-net/portable';
+import {
+  AGENT_NET_WEBRTC_CAPABILITY,
+  AGENT_NET_WEBRTC_RESPONDER_CAPABILITY,
+  AgentNetSessionLinks,
+  AgentNetWebRtcOverlay,
+  routeSessionPeers,
+  type AgentNetIceServer,
+} from '@cindy/agent-net/portable';
 import { ensureOnlineForRequest } from '@/device-link/connectReady';
 import { createPrivateNetwork, generateIdentity, verifyCertificate } from '../../../../packages/agent-net-relay/src/index.js';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -1134,5 +1141,148 @@ it('logs structured rate-limited warnings when verifyMobileAgentNetTransportProo
   } finally {
     setMobileDebugSink(undefined);
     stopMobileAgentNetRuntime();
+  }
+});
+
+it('pivots to relay-tls with TLS TURN and relay policy on the production mobile initiator path after post-Answer connect failure', async () => {
+  vi.useFakeTimers();
+  fake.enabled = true;
+  fake.agentNetOnly = false;
+  const socket = Object.assign(new EventEmitter(), {
+    restrictPeers: vi.fn(),
+    close: vi.fn(),
+    replaceRelayConnection: vi.fn(),
+    networkChanged: vi.fn(),
+  });
+  socket.close.mockImplementation(() => socket.emit('close', 1000));
+  const nativeListeners = new Set<(event: Record<string, unknown>) => void>();
+  const rtcOffer = vi.fn(async (_id: string, _servers: readonly AgentNetIceServer[]) => 'v=0\r\ns=offer-all\r\n');
+  const rtcOfferWithPolicy = vi.fn(
+    async (_id: string, _servers: readonly AgentNetIceServer[], _policy: string) => 'v=0\r\ns=offer-relay-tls\r\n',
+  );
+  Object.assign(fake.presentation, {
+    rtcOffer,
+    rtcOfferWithPolicy,
+    rtcAnswer: vi.fn(async () => undefined),
+    rtcSend: vi.fn(() => true),
+    rtcClose: vi.fn(),
+    rtcSuspend: vi.fn(),
+    addListener: (_name: string, listener: (event: Record<string, unknown>) => void) => {
+      nativeListeners.add(listener);
+      return { remove: () => nativeListeners.delete(listener) };
+    },
+  });
+  fake.createTransport.mockResolvedValue({
+    supports: () => false,
+    configureUdpServer: vi.fn(),
+    configureStunServers: vi.fn(),
+  });
+  fake.open.mockImplementation(async (options) => {
+    await options.bindings.createTransport({});
+    return socket;
+  });
+  fake.rawFetch.mockImplementation(async (path: string) => {
+    if (path === '/api/device-link/ice-servers') {
+      return {
+        iceServers: [
+          {
+            urls: [
+              'stun:stun.cloudflare.com:3478',
+              'turn:turn.cloudflare.com:3478?transport=udp',
+              'turns:turn.cloudflare.com:443?transport=tcp',
+            ],
+            username: 'u',
+            credential: 'p',
+          },
+        ],
+        expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      };
+    }
+    return { devices: [{ deviceId: 'phone' }, { deviceId: 'desktop-host' }] };
+  });
+  fake.identity.mockResolvedValue({
+    api: {
+      base: 'https://agent-net.cindy.com.cn',
+      identity: { deviceId: 'phone' },
+      certificate: { networkId: 'account:mobile', expiresAt: Date.now() + 48 * 60 * 60_000 },
+    },
+    signer: {},
+    newTransportEngine: async () => ({ destroy: vi.fn() }),
+  });
+  const fetchMock = vi.fn(async () => Response.json({
+    protocolVersion: 2,
+    mode: 'official',
+    udpPort: 3479,
+    stunHost: 'agent-net-stun.cindy.com.cn',
+    features: [],
+  }));
+  vi.stubGlobal('fetch', fetchMock);
+  try {
+    await openMobileAgentNetSocket({
+      deviceId: 'phone',
+      deviceName: 'Phone',
+      getAccessToken: async () => 'unit-only',
+    });
+    const transportOptions = fake.createTransport.mock.calls.at(-1)![1];
+    expect(transportOptions.webrtcRole).toBe('initiator');
+    expect(transportOptions.webrtcRuntime.supportsIceTransportPolicy).toBe(true);
+
+    let clock = 1_000;
+    const sentSignals: Array<{ id: string; iceServers?: AgentNetIceServer[] }> = [];
+    const overlay = new AgentNetWebRtcOverlay({
+      runtime: transportOptions.webrtcRuntime,
+      role: transportOptions.webrtcRole,
+      retryMemory: transportOptions.webrtcRetryMemory,
+      negotiationTimeoutMs: 5_000,
+      retryBaseMs: 5_000,
+      offerStaggerMs: 0,
+      now: () => clock,
+    });
+    overlay.attachPeer('desktop-host', {
+      sendControl(msg) {
+        const sig = msg.rtcSignal as { action?: string; id?: string; iceServers?: AgentNetIceServer[] } | undefined;
+        if (sig?.action === 'offer' && sig.id) {
+          sentSignals.push({ id: sig.id, iceServers: sig.iceServers });
+        }
+      },
+      deliverDatagram() {},
+      relayRttMs: () => 120,
+    });
+    overlay.onControl('desktop-host', {
+      rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rtcOffer).toHaveBeenCalledTimes(1);
+    expect(rtcOfferWithPolicy).not.toHaveBeenCalled();
+    expect(sentSignals).toHaveLength(1);
+
+    const firstHandle = rtcOffer.mock.calls[0]![0];
+    overlay.onControl('desktop-host', {
+      rtcSignal: { v: 1, id: sentSignals[0]!.id, action: 'answer', sdp: 'v=0\r\ns=answer\r\n' },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+
+    for (const listener of nativeListeners) {
+      listener({ id: firstHandle, type: 'closed', reason: 'network-failed' });
+    }
+    clock += 1_000;
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(rtcOfferWithPolicy).toHaveBeenCalledTimes(1);
+    expect(rtcOfferWithPolicy).toHaveBeenCalledWith(
+      expect.any(String),
+      [{ urls: ['turns:turn.cloudflare.com:443?transport=tcp'], username: 'u', credential: 'p' }],
+      'relay',
+    );
+    expect(sentSignals).toHaveLength(2);
+    expect(sentSignals[1]!.iceServers).toEqual([
+      { urls: ['stun:stun.cloudflare.com:3478'] },
+      { urls: ['turns:turn.cloudflare.com:443?transport=tcp'], username: 'u', credential: 'p' },
+    ]);
+    overlay.close();
+  } finally {
+    stopMobileAgentNetRuntime();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });

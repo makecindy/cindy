@@ -150,6 +150,26 @@ describe('ImBotSection', () => {
     expect(row.textContent).toContain('newChat.takeoverMask.desktopOnly');
   });
 
+  it('directs configured WeChat users back to the existing bot instead of offering a dedicated buddy bot', () => {
+    wechatState.configured = true;
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wechat"]')!);
+    fireEvent.click(document.querySelector('[data-im-bot-row="add"]')!);
+
+    expect(screen.getByText('settings.imBot.ways.wechatOnlyOne').closest('[aria-disabled="true"]')).toBeTruthy();
+    expect(screen.queryByText('settings.imBot.ways.personalOnlyOne')).toBeNull();
+    fireEvent.click(backButton());
+    fireEvent.click(document.querySelector('[data-im-bot-row="personal"]')!);
+    expect(screen.getByTestId('personal-wechat')).toBeTruthy();
+  });
+
+  it('still opens WeChat setup from the scan prompt before connecting', () => {
+    renderWithSearch();
+    fireEvent.click(document.querySelector('[data-im-bot-app="wechat"]')!);
+    fireEvent.click(screen.getByText('settings.imBot.ways.personalSetupHint.wechat'));
+    expect(screen.getByTestId('personal-wechat')).toBeTruthy();
+  });
+
   it('lists every chat app once, connected ones first; an app page lists its bots and each bot opens its own page', () => {
     renderWithSearch();
 
@@ -167,6 +187,7 @@ describe('ImBotSection', () => {
     expect(botRows()).toEqual(['personal', 'add']);
 
     fireEvent.click(document.querySelector('[data-im-bot-row="add"]')!);
+    expect(screen.getByText('settings.imBot.ways.personalOnlyOne')).toBeTruthy();
     fireEvent.click(screen.getByText('settings.imBot.ways.official'));
     expect(screen.getByTestId('official-telegram')).toBeTruthy();
 
