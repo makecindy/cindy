@@ -44,9 +44,10 @@ const store: PluginTargetStore = {
     receipts.set(identity, receipt);
     return structuredClone(receipt);
   },
-  accept: async (id, delivery) => {
+  accept: async (id, delivery, worktreeBaseStaleReason) => {
     const receipt = [...receipts.values()].find(row => row.id === id)!;
-    if (receipt.status !== 'cancelled') Object.assign(receipt, { status: 'accepted', delivery });
+    if (receipt.status !== 'cancelled') Object.assign(receipt, { status: 'accepted', delivery,
+      ...(worktreeBaseStaleReason ? { worktreeBaseStaleReason } : {}) });
   },
 };
 
@@ -106,12 +107,16 @@ describe('plugin target queries and delivery', () => {
     expect(await query()).toMatchObject({ settled:true,result:{outcome:'completed',outputMessageId:'reply'} });
     expect(f.send).toHaveBeenCalledOnce();
   });
-  it('persists only the original target receipt when recovery finally fails after a rebuild', async () => {
+  function openReceiptDatabase() {
     const db = new Database(':memory:');
     db.exec(`CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
       operation TEXT NOT NULL, target_id TEXT NOT NULL, request_key TEXT NOT NULL,
       fingerprint TEXT NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL,
       UNIQUE(plugin_id, operation, target_id, request_key));`);
+    return db;
+  }
+  it('persists only the original target receipt when recovery finally fails after a rebuild', async () => {
+    const db = openReceiptDatabase();
     try {
       const durable = createPluginTargetStore({ drizzle: drizzle(db) } as unknown as DbClient, () => {});
       const f = delegatedFixture();
@@ -292,6 +297,47 @@ describe('plugin target queries and delivery', () => {
       .rejects.toMatchObject({ code: 'REQUEST_KEY_CONFLICT' });
     expect(f.create).toHaveBeenCalledOnce();
     expect(f.send).toHaveBeenCalledOnce();
+  });
+  it.each([
+    ['not-on-remote', 'not-on-remote'],
+    ['fetch-failed', 'fetch-failed'],
+    [undefined, undefined],
+    ['unexpected diagnostic', undefined],
+  ])('preserves only public worktree reasons through the target pipe and SQLite replay: %s', async (reason, expected) => {
+    const db = openReceiptDatabase();
+    try {
+      const f = fixture();
+      const client = { drizzle: drizzle(db) } as unknown as DbClient;
+      f.slot.adapter!.store = () => createPluginTargetStore(client, f.guard);
+      if (reason) f.create.mockResolvedValueOnce({ staleBaseReason: reason });
+      const { send } = loadPipe({
+        ghostIdForLogicWebContents: () => 'plugin', requireGhostAvailableForActiveSession: () => {},
+        getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+        findGhostForInstanceId: () => ({ manifest: { agent: { targets: true } } }),
+        handlePluginTaskRequest: async () => ({ ok: true }), pluginTaskHandler: null,
+        requestPluginTaskApproval: async () => true, pluginTargetAuthorizationRevision: f.approvalRevision,
+        pluginTargetSlot: f.slot,
+      });
+      const request = { ...f.request, type: 'targets-request', target: { kind: 'project', id: 'chosen' },
+        useWorktree: true, baseRef: 'origin/topic' };
+      const sent = await send({ sender: { id: 1, isDestroyed: () => false } }, request);
+      const receipt = await f.slot.adapter!.store().get('plugin', request.requestKey);
+      const data = { taskId: receipt!.taskId, accepted: true, delivery: 'queue',
+        ...(expected ? { worktreeBaseStaleReason: expected } : {}) };
+      expect(sent).toStrictEqual({ ok: true, data });
+      const restarted = new PluginTargetSlot();
+      restarted.adapter = f.slot.adapter;
+      expect(await restarted.handle('plugin', request, f.guard)).toStrictEqual(data);
+      const query = await restarted.handle('plugin', { kind: 'get', requestKey: request.requestKey }, f.guard);
+      expect(query).toMatchObject({ taskId: data.taskId, status: 'accepted', delivery: 'queue' });
+      if (expected) expect(query).toHaveProperty('worktreeBaseStaleReason', expected);
+      else expect(query).not.toHaveProperty('worktreeBaseStaleReason');
+      expect(receipt!.worktreeBaseStaleReason).toBe(expected);
+      expect(f.create).toHaveBeenCalledOnce();
+      expect(f.send).toHaveBeenCalledOnce();
+    } finally {
+      db.close();
+    }
   });
   it('keeps the legacy request identity when worktree options are absent or false', async () => {
     const request = { ...fixture().request, target: { kind: 'project', id: 'chosen' } };
@@ -552,11 +598,7 @@ describe('plugin target queries and delivery', () => {
       delegation: { execution: false } });
   });
   it.each(['accepted', 'pending', 'cancelled'] as const)('replays a pre-remote-route SQLite receipt after upgrade with status %s', async status => {
-    const db = new Database(':memory:');
-    db.exec(`CREATE TABLE plugin_task_requests (id TEXT PRIMARY KEY, plugin_id TEXT NOT NULL,
-      operation TEXT NOT NULL, target_id TEXT NOT NULL, request_key TEXT NOT NULL,
-      fingerprint TEXT NOT NULL, payload TEXT NOT NULL, revision INTEGER NOT NULL, created_at INTEGER NOT NULL,
-      UNIQUE(plugin_id, operation, target_id, request_key));`);
+    const db = openReceiptDatabase();
     try {
       const receipt = {
         id: 'plugin-target:df6c18b9-9a5f-4cb4-9b59-6dece6e14533', pluginId: 'plugin', requestKey: 'send',

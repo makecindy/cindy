@@ -416,6 +416,7 @@ import { buildMobileMessageListExtraData, type MobilePendingSendItem } from '@/s
 import { dedupeToolMediaByUrl } from '@cindy/maker-shared/message-render';
 import { tokenizeThinkingText } from '@cindy/maker-shared/thinking-text';
 import {
+  backgroundBashResultIndicatesRunning,
   buildAgentTaskCardModel,
   type AgentTaskCardModel,
   type AgentTaskStatus,
@@ -6468,6 +6469,7 @@ function ToolActionRow({
   tool: NormalizedRemoteMessage;
 }) {
   const { t } = useTranslation();
+  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const isCollabTool = typeof tool.label === 'string' && tool.label.startsWith('collab:');
   const visibleSecondaryBody = isCollabTool && typeof tool.secondaryBody === 'string'
@@ -6488,10 +6490,19 @@ function ToolActionRow({
     ? new Set(generatedImageStepImages(tool.label, tool.secondaryBody).map((image) => image.url))
     : null;
   const processMedia = toolStepPreviewMedia(tool.label, tool.secondaryBody).filter((entry) => !shownOutside?.has(entry.url));
+  const backgroundCall = tool.agentTaskStatus === 'failed' && tool.source?.role === 'tool_use'
+    && tool.toolResultIsError !== true && !row.hasError
+    ? parseMessageToolUse(tool.source) : null;
+  const failedBackgroundBash = backgroundCall !== null && !backgroundCall.mcpToolName && !backgroundCall.acp
+    && backgroundBashResultIndicatesRunning(backgroundCall.toolName, backgroundCall.input, tool.secondaryBody);
   return (
     <ToolActivityRow node={node} label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
-      preview={processMedia.length ? processMedia.map((entry) => (
+      preview={failedBackgroundBash || processMedia.length ? [
+        ...(failedBackgroundBash ? [<Text key="background-bash-failed"
+          style={[styles.toolRowDetailText, { color: colors.errorText }]}
+          testID="message.backgroundBashFailed">{t('message.renderer.statusBackgroundTaskFailed')}</Text>] : []),
+        ...processMedia.map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}
           layout={contentLayout} media={{ ...entry, previewable: false }}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(
@@ -6500,7 +6511,8 @@ function ToolActionRow({
           onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'} />
-        )) : undefined}>
+        )),
+      ] : undefined}>
       {row.detail || visibleBody ? (
         <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
       ) : null}
