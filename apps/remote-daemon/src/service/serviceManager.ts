@@ -7,13 +7,15 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
 import { buildRemoteDaemonPaths } from '../paths.js';
-import { createWindowsTaskMigrationLog, type WindowsTaskMigrationCode } from '../platform/windowsDiagnostics.js';
+import { createWindowsTaskMigrationLog, type WindowsTaskMigrationCode, type WindowsTaskMigrationFailure, type WindowsTaskMigrationStage } from '../platform/windowsDiagnostics.js';
 import {
   computeDirectorySha256,
   VersionedDaemonStore,
 } from '../upgrade/versionedStore.js';
 import {
   buildPlatformServiceSpec,
+  buildWindowsTaskConfig,
+  classifyWindowsTaskMigrationOutput,
   WINDOWS_LAUNCHER,
   WINDOWS_TASK_LAUNCHER,
   WINDOWS_TASK_RETRY_EXIT_CODE,
@@ -156,18 +158,7 @@ async function installWindowsLauncher(store: VersionedDaemonStore, release?: Ins
   }
 }
 
-const WINDOWS_TASK_MIGRATION_TOKENS: Record<string, WindowsTaskMigrationCode> = {
-  MIGRATED_LEGACY_NODE: 'MIGRATED_LEGACY_NODE',
-  MIGRATED_PREVIOUS_LAUNCHER: 'MIGRATED_PREVIOUS_LAUNCHER',
-  TASK_CURRENT: 'TASK_CURRENT',
-  TASK_MISSING: 'TASK_MISSING',
-  TASK_UNEXPECTED: 'TASK_UNEXPECTED',
-};
-
-function classifyTaskMigrationOutput(stdout: string): WindowsTaskMigrationCode {
-  const lines = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  return WINDOWS_TASK_MIGRATION_TOKENS[lines.at(-1) ?? ''] ?? 'UNKNOWN';
-}
+const windowsTaskMigrationFailures = new WeakMap<Error, WindowsTaskMigrationFailure>();
 
 function classifyLauncherError(error: unknown): WindowsTaskMigrationCode {
   if (error instanceof Error) {
@@ -181,6 +172,19 @@ function isWindowsTaskRetryExit(error: unknown): boolean {
   return error instanceof Error && 'code' in error && error.code === WINDOWS_TASK_RETRY_EXIT_CODE;
 }
 
+export function describeWindowsTaskMigrationFailure(error: unknown): WindowsTaskMigrationFailure {
+  if (error instanceof Error) {
+    const recorded = windowsTaskMigrationFailures.get(error);
+    if (recorded) return recorded;
+    if (error.message === 'REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH') return { stage: 'launcher', code: 'DIGEST_MISMATCH' };
+    if (error.message === 'REMOTE_DAEMON_LAUNCHER_INVALID') return { stage: 'launcher', code: 'LAUNCHER_INVALID' };
+    const code = (error as { code?: unknown }).code;
+    if (code === WINDOWS_TASK_RETRY_EXIT_CODE) return { stage: 'command', code: 'RETRY_EXHAUSTED' };
+    if (typeof code === 'number') return { stage: 'command', code: 'COMMAND_FAILED' };
+  }
+  return { stage: 'command', code: 'UNKNOWN' };
+}
+
 export async function migrateWindowsDaemonTask(options: {
   daemonRoot: string;
   brandSlug?: string;
@@ -190,10 +194,18 @@ export async function migrateWindowsDaemonTask(options: {
 }) {
   const store = new VersionedDaemonStore(options.daemonRoot);
   const report = createWindowsTaskMigrationLog(store.paths.logsDir);
+  const nodeExecutable = path.join(store.paths.stateDir, 'node.exe');
+  const task = buildWindowsTaskConfig({
+    daemonRoot: options.daemonRoot, nodeExecutable, brandSlug: options.brandSlug,
+  });
   const spec = buildPlatformServiceSpec({
     platform: 'win32', homeDir: os.homedir(), daemonRoot: options.daemonRoot,
-    nodeExecutable: path.join(store.paths.stateDir, 'node.exe'), brandSlug: options.brandSlug,
+    nodeExecutable, brandSlug: options.brandSlug,
   });
+  const reportFailure = async (error: unknown, stage: WindowsTaskMigrationStage, code: WindowsTaskMigrationCode) => {
+    await report(stage, code);
+    if (error instanceof Error) windowsTaskMigrationFailures.set(error, { stage, code });
+  };
   if (!options.authorized()) {
     await report('authorize', 'ABORTED');
     return;
@@ -201,7 +213,7 @@ export async function migrateWindowsDaemonTask(options: {
   try {
     await installWindowsLauncher(store, options.release);
   } catch (error) {
-    await report('launcher', classifyLauncherError(error));
+    await reportFailure(error, 'launcher', classifyLauncherError(error));
     throw error;
   }
   if (!options.authorized()) {
@@ -224,7 +236,7 @@ export async function migrateWindowsDaemonTask(options: {
       result = await migrate();
     } catch (error) {
       if (!isWindowsTaskRetryExit(error)) {
-        await report('command', 'COMMAND_FAILED');
+        await reportFailure(error, 'command', 'COMMAND_FAILED');
         throw error;
       }
       await new Promise(resolve => setTimeout(resolve, WINDOWS_TASK_RETRY_DELAY_MS));
@@ -235,16 +247,16 @@ export async function migrateWindowsDaemonTask(options: {
       try {
         result = await migrate();
       } catch (retryError) {
-        await report('command', isWindowsTaskRetryExit(retryError) ? 'RETRY_EXHAUSTED' : 'COMMAND_FAILED');
+        await reportFailure(retryError, 'command', isWindowsTaskRetryExit(retryError) ? 'RETRY_EXHAUSTED' : 'COMMAND_FAILED');
         throw retryError;
       }
     }
-    await report('result', classifyTaskMigrationOutput(result.stdout));
+    await report('result', classifyWindowsTaskMigrationOutput(result.stdout, task));
     if (options.authorized()) {
       try {
         await fs.rename(temporary, unitPath);
       } catch (error) {
-        await report('registration', 'IO_ERROR');
+        await reportFailure(error, 'registration', 'IO_ERROR');
         throw error;
       }
     }

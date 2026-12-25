@@ -5,8 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildPlatformServiceSpec, WINDOWS_TASK_RETRY_EXIT_CODE } from '../service/platformService.js';
 import {
+  buildPlatformServiceSpec,
+  buildWindowsTaskConfig,
+  WINDOWS_TASK_RETRY_EXIT_CODE,
+} from '../service/platformService.js';
+import { buildRemoteDaemonPaths } from '../paths.js';
+import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
+import {
+  describeWindowsTaskMigrationFailure,
   installPlatformService,
   migrateWindowsDaemonTask,
   uninstallPlatformService,
@@ -313,30 +320,126 @@ describe('OS service manager & NativeInputBridge', () => {
     else await expect(result).rejects.toMatchObject({ code });
   });
 
-  it.each([
-    ['MIGRATED_LEGACY_NODE\n', 'MIGRATED_LEGACY_NODE'],
-    ['MIGRATED_PREVIOUS_LAUNCHER\r\n', 'MIGRATED_PREVIOUS_LAUNCHER'],
-    ['TASK_CURRENT\n', 'TASK_CURRENT'],
-    ['TASK_MISSING\n', 'TASK_MISSING'],
-    ['TASK_UNEXPECTED\n', 'TASK_UNEXPECTED'],
-    ['unrecognized output\n', 'UNKNOWN'],
-  ] as const)('records the Windows task migration outcome code: %j', async (stdout, expectedCode) => {
+  it.runIf(process.platform === 'win32')('observes Windows task actions in PowerShell migration without updating mismatched tasks', async () => {
+    const brandSlug = path.basename(tmpRoot);
+    const spec = buildPlatformServiceSpec({
+      platform: 'win32', homeDir: tmpRoot, daemonRoot: tmpRoot,
+      nodeExecutable: process.execPath, brandSlug,
+    });
+    const task = buildWindowsTaskConfig({
+      daemonRoot: tmpRoot, nodeExecutable: process.execPath, brandSlug,
+    });
+    await fs.mkdir(path.dirname(spec.unitPath));
+    await fs.writeFile(spec.unitPath, spec.content);
+    const cases = [
+      { execute: task.nodeExecutable, arguments: task.taskArg, migrated: true },
+      { execute: task.nodeExecutable, arguments: `${task.taskArg} `, migrated: false },
+      { execute: task.previousLauncher, arguments: task.launcherArgs, migrated: true },
+      { execute: task.launcher, arguments: task.launcherArgs, migrated: false },
+    ];
+    for (const item of cases) {
+      const result = await promisify(execFile)('powershell.exe', [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `
+          function New-ScheduledTaskAction { param($Execute, $Argument) [pscustomobject]@{ Execute = $Execute; Arguments = $Argument } }
+          function Get-ScheduledTask {
+            [CmdletBinding()]param($TaskName, $TaskPath)
+            [pscustomobject]@{ TaskName = $TaskName; TaskPath = $TaskPath; Actions = @([pscustomobject]@{ Execute = $env:TEST_ACTION_EXECUTE; Arguments = $env:TEST_ACTION_ARGUMENTS }) }
+          }
+          function Set-ScheduledTask { param($TaskName, $TaskPath, $Action) $global:updated = $true }
+          & $env:TEST_MIGRATION_SCRIPT -MigrateOnly
+          if ($global:updated) { Write-Output 'UPDATED' }
+          exit $LASTEXITCODE
+        `,
+      ], {
+        windowsHide: true,
+        env: {
+          ...process.env,
+          TEST_MIGRATION_SCRIPT: spec.unitPath,
+          TEST_ACTION_EXECUTE: item.execute,
+          TEST_ACTION_ARGUMENTS: item.arguments,
+        },
+      });
+      const lines = result.stdout.trim().split(/\r?\n/);
+      const expectedLines = [{ state: 'single', execute: item.execute, arguments: item.arguments }];
+      const observations = lines.filter(line => line.startsWith('{')).map(line => JSON.parse(line));
+      expect(observations).toEqual(expectedLines);
+      expect(lines.includes('UPDATED')).toBe(item.migrated);
+    }
+  });
+
+  function windowsTaskFor(daemonRoot: string) {
+    const store = new VersionedDaemonStore(daemonRoot);
+    const nodeExecutable = path.join(store.paths.stateDir, 'node.exe');
+    const paths = buildRemoteDaemonPaths(daemonRoot, 'win32');
+    const taskArg = `"${paths.supervisorFile}" supervise --root "${paths.root}"`;
+    return {
+      nodeExecutable,
+      taskArg,
+      previousLauncher: path.win32.join(paths.stateDir, 'cindy-remote-launcher.exe'),
+      launcher: path.win32.join(paths.stateDir, 'cindy-remote-launcher-v2.exe'),
+      launcherArgs: `"${nodeExecutable}" ${taskArg}`,
+    };
+  }
+
+  it('records the Windows task migration outcome from observed task actions', async () => {
     const sourceDir = path.join(tmpRoot, 'bundle');
-    const state = path.join(tmpRoot, 'state');
-    await fs.mkdir(state);
     await fs.mkdir(path.join(sourceDir, 'native'), { recursive: true });
     await fs.writeFile(path.join(sourceDir, 'native', 'cindy-remote-launcher.exe'), 'launcher');
-    const runCommand = vi.fn(async () => ({ stdout, stderr: '' }));
-    await migrateWindowsDaemonTask({
-      daemonRoot: tmpRoot, release: { version: '0.2.0', sourceDir },
-      authorized: () => true, runCommand,
-    });
-    const log = await fs.readFile(path.join(tmpRoot, 'logs', 'task-migration.log'), 'utf8');
-    expect(log.trim().split('\n').map(line => JSON.parse(line))).toEqual([
-      { operation: 'taskMigration', stage: 'result', code: expectedCode },
-    ]);
-    expect(log).not.toContain(tmpRoot);
-    expect(log).not.toContain(sourceDir);
+    type Task = ReturnType<typeof windowsTaskFor>;
+    type Observation = { state: 'missing' } | { state: 'unexpected' } | { state: 'single'; execute: string; arguments: string };
+    const run = async (daemonRoot: string, stdout: string) => {
+      await fs.mkdir(path.join(daemonRoot, 'state'), { recursive: true });
+      const runCommand = vi.fn(async () => ({ stdout, stderr: '' }));
+      await migrateWindowsDaemonTask({
+        daemonRoot, release: { version: '0.2.0', sourceDir },
+        authorized: () => true, runCommand,
+      });
+      const log = await fs.readFile(path.join(daemonRoot, 'logs', 'task-migration.log'), 'utf8');
+      const lines = log.trim().split('\n');
+      expect(lines).toHaveLength(1);
+      const record = JSON.parse(lines[0]) as Record<string, unknown>;
+      expect(Object.hasOwn(record, 'code')).toBe(true);
+      expect(log).not.toContain(daemonRoot);
+      return { log, record };
+    };
+    const actionCases: Array<{ observe: (task: Task) => Observation; code: string }> = [
+      { observe: task => ({ state: 'single', execute: task.nodeExecutable, arguments: task.taskArg }), code: 'MIGRATED_LEGACY_NODE' },
+      { observe: task => ({ state: 'single', execute: task.previousLauncher, arguments: task.launcherArgs }), code: 'MIGRATED_PREVIOUS_LAUNCHER' },
+      { observe: task => ({ state: 'single', execute: task.launcher, arguments: task.launcherArgs }), code: 'TASK_CURRENT' },
+      { observe: task => ({ state: 'single', execute: task.nodeExecutable, arguments: `${task.taskArg} ` }), code: 'TASK_UNEXPECTED' },
+      { observe: task => ({ state: 'single', execute: task.previousLauncher, arguments: task.taskArg }), code: 'TASK_UNEXPECTED' },
+      { observe: task => ({ state: 'single', execute: task.launcher, arguments: `${task.launcherArgs} ` }), code: 'TASK_UNEXPECTED' },
+      { observe: task => ({ state: 'single', execute: task.launcher.toUpperCase(), arguments: task.launcherArgs }), code: 'TASK_CURRENT' },
+      { observe: task => ({ state: 'single', execute: 'constructor', arguments: task.launcherArgs }), code: 'TASK_UNEXPECTED' },
+      { observe: () => ({ state: 'unexpected' }), code: 'TASK_UNEXPECTED' },
+      { observe: () => ({ state: 'missing' }), code: 'TASK_MISSING' },
+    ];
+    for (const [index, { observe, code }] of actionCases.entries()) {
+      const daemonRoot = path.join(tmpRoot, `action-${index}`);
+      const observation = observe(windowsTaskFor(daemonRoot));
+      const { log, record } = await run(daemonRoot, `${index === 0 ? 'banner\r\n' : ''}${JSON.stringify(observation)}\r\n`);
+      expect(record).toEqual({ operation: 'taskMigration', stage: 'result', code });
+      if (observation.state === 'single') {
+        expect(log).not.toContain(observation.execute);
+        expect(log).not.toContain(observation.arguments);
+      }
+    }
+    const rawCases: Array<[string, string]> = [
+      ['', 'UNKNOWN'],
+      ['not json\n', 'UNKNOWN'],
+      ['constructor\n', 'UNKNOWN'],
+      ['__proto__\n', 'UNKNOWN'],
+      ['toString\n', 'UNKNOWN'],
+      ['MIGRATED_LEGACY_NODE\n', 'UNKNOWN'],
+      ['{"state":"constructor"}\n', 'UNKNOWN'],
+      ['{"state":"single","execute":1,"arguments":"x"}\n', 'UNKNOWN'],
+      ['[]\n', 'UNKNOWN'],
+    ];
+    for (const [index, [stdout, code]] of rawCases.entries()) {
+      const daemonRoot = path.join(tmpRoot, `raw-${index}`);
+      const { record } = await run(daemonRoot, stdout);
+      expect(record).toEqual({ operation: 'taskMigration', stage: 'result', code });
+    }
   });
 
   it('records fixed Windows task migration failure stages and reason codes', async () => {
@@ -353,13 +456,17 @@ describe('OS service manager & NativeInputBridge', () => {
     const release = { version: '0.2.0', sourceDir };
 
     await migrateWindowsDaemonTask({ daemonRoot: tmpRoot, release, authorized: () => false });
-    await expect(migrateWindowsDaemonTask({
+    const digestFailure = await migrateWindowsDaemonTask({
       daemonRoot: tmpRoot, release: { ...release, sha256: 'bad' }, authorized: () => true,
-    })).rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
+    }).catch(error => error);
+    if (!(digestFailure instanceof Error)) throw new Error('expected digest failure');
+    expect(digestFailure.message).toBe('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
+    expect(describeWindowsTaskMigrationFailure(digestFailure)).toEqual({ stage: 'launcher', code: 'DIGEST_MISMATCH' });
     const failed = Object.assign(new Error('script failed'), { code: 1 });
     await expect(migrateWindowsDaemonTask({
       daemonRoot: tmpRoot, release, authorized: () => true, runCommand: vi.fn(async () => { throw failed; }),
     })).rejects.toBe(failed);
+    expect(describeWindowsTaskMigrationFailure(failed)).toEqual({ stage: 'command', code: 'COMMAND_FAILED' });
     const busy = Object.assign(new Error('scheduler busy'), { code: WINDOWS_TASK_RETRY_EXIT_CODE });
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     try {
@@ -370,6 +477,7 @@ describe('OS service manager & NativeInputBridge', () => {
       await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
       await vi.runAllTimersAsync();
       await expect(retry).resolves.toBe(busy);
+      expect(describeWindowsTaskMigrationFailure(busy)).toEqual({ stage: 'command', code: 'RETRY_EXHAUSTED' });
     } finally {
       vi.useRealTimers();
     }

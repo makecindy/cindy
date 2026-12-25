@@ -37,6 +37,11 @@ export type WindowsTaskMigrationCode =
   | 'TASK_UNEXPECTED'
   | 'UNKNOWN';
 
+export interface WindowsTaskMigrationFailure {
+  stage: WindowsTaskMigrationStage;
+  code: WindowsTaskMigrationCode;
+}
+
 export function createWindowsTaskMigrationLog(logsDir: string) {
   const append = createDiagnosticWriter(logsDir, 'task-migration.log');
   return (stage: WindowsTaskMigrationStage, code: WindowsTaskMigrationCode) =>

@@ -9,6 +9,7 @@ import { computeDirectorySha256, VersionedDaemonStore } from '../../../../../rem
 import {
   installPlatformService, migrateWindowsDaemonTask, spawnDetachedCurrentDaemon, uninstallPlatformService, type ServiceCommandRunner,
 } from '../../../../../remote-daemon/src/service/serviceManager.js';
+import { WINDOWS_TASK_RETRY_EXIT_CODE } from '../../../../../remote-daemon/src/service/platformService.js';
 import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
 import { createDeviceLinkSettingsStore, type DeviceLinkSettingsStorePorts } from '../../device-link/settings-store.js';
 
@@ -58,13 +59,10 @@ vi.mock('electron', () => ({
   },
 }));
 
+const desktopLog = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }));
+
 vi.mock('../../logger.js', () => ({
-  createLogger: () => ({
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    debug: vi.fn(),
-  }),
+  createLogger: () => desktopLog,
 }));
 
 vi.mock('../../../../../remote-daemon/src/service/serviceManager.js', async (importOriginal) => ({
@@ -80,6 +78,10 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
   let daemon: RemoteDaemonServer | null = null;
 
   beforeEach(async () => {
+    desktopLog.info.mockClear();
+    desktopLog.warn.mockClear();
+    desktopLog.error.mockClear();
+    desktopLog.debug.mockClear();
     tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-desktop-rd-bridge-'));
     mockedUserDataDir = path.join(tmpRoot, 'userData');
     await fs.mkdir(mockedUserDataDir, { recursive: true });
@@ -317,6 +319,40 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     });
     expect(spawnDetachedCurrentDaemon).not.toHaveBeenCalled();
     expect(mod.getActiveRemoteDaemonBridge()?.isConnected).toBe(true);
+  });
+
+  it('logs a fixed task migration stage and reason code when the Windows task update fails', async () => {
+    const mod = await import('../index.desktop.js');
+    const rootDir = path.join(tmpRoot, 'running-task-update');
+    const bundledRelease = await writeBundleFixture(tmpRoot);
+    const connect = vi.spyOn(RemoteDaemonBridgeClient.prototype, 'connect').mockResolvedValue({
+      daemonVersion: bundledRelease.version,
+      instanceId: 'existing-instance',
+      activeRemoteDesktop: null,
+      connectionEpoch: 1,
+      inboundLinks: [],
+      presenceSnapshots: [],
+      upgrade: {
+        runningVersion: bundledRelease.version, stagedVersion: null, previousVersion: null,
+        status: 'idle', blockReasons: [], stagedAt: null, lastBusyAt: null, disconnectGraceMs: 0, applyAttempts: 0,
+      },
+    });
+    vi.mocked(migrateWindowsDaemonTask).mockRejectedValueOnce(
+      Object.assign(new Error('scheduler busy'), { code: WINDOWS_TASK_RETRY_EXIT_CODE }),
+    );
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      expect(await mod.ensureAndAttachIndependentRemoteDaemon({
+        rootDir, bundledRelease, authorized: () => true, desktopStandby: true, registerService: true, serviceName: 'cindycn',
+        onInvoke: async () => null,
+      })).toBe(true);
+      expect(desktopLog.warn).toHaveBeenCalledWith('could not update the Windows remote desktop task action', {
+        stage: 'command', code: 'RETRY_EXHAUSTED',
+      });
+    } finally {
+      platform.mockRestore();
+      connect.mockRestore();
+    }
   });
 
   it('reattaches to a restarted daemon and sends current settings without restarting Desktop', async () => {
