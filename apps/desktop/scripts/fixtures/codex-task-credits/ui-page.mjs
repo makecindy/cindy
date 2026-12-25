@@ -41,20 +41,31 @@ export default {
         const label = await directory.boundingBox();
         assert.ok(label.width > 0 && label.x + label.width <= box.x, 'working directory retains space');
         assert.ok(box.x + box.width <= context.x && context.x + context.width <= width, 'usage and context fit together');
-        const segments = await trigger.evaluate(el => Array.from(el.firstElementChild.children, child => {
-          const rect = child.getBoundingClientRect();
-          return { text: child.textContent, top: rect.top, left: rect.left, right: rect.right, height: rect.height };
-        }));
+        const segments = await trigger.evaluate(el => {
+          const edge = el.getBoundingClientRect().right;
+          return Array.from(el.querySelectorAll('[aria-hidden="true"]'), separator => {
+            const segment = separator.parentElement;
+            const range = document.createRange();
+            range.selectNodeContents(segment);
+            range.setEndBefore(separator);
+            const { left, right, top, bottom } = range.getBoundingClientRect();
+            const visibleSeparator = separator.getBoundingClientRect().left < edge - 0.5;
+            return { text: range.toString(), left, right, top, bottom, visibleSeparator };
+          });
+        });
         assert.equal(segments.length, 3);
         assert.match(segments[0].text, /80%/);
         assert.match(segments[1].text, /40%/);
         assert.match(segments[2].text, /8[.,]15/);
         assert.ok(segments.every(s => s.left >= box.x - 1 && s.right <= box.x + box.width + 1 &&
-          s.top >= box.y - 1 && s.top + s.height <= box.y + box.height + 1), 'complete segments stay in the trigger');
+          s.top >= box.y - 1 && s.bottom <= box.y + box.height + 1), 'complete segments stay in the trigger');
         const rows = new Set(segments.map(s => s.top));
         assert.equal(rows.size > 1, width < 720);
         for (const top of rows) {
-          const end = segments.filter(s => s.top === top).at(-1);
+          const row = segments.filter(s => s.top === top);
+          const end = row.at(-1);
+          assert.ok(row.slice(0, -1).every(s => s.visibleSeparator), 'adjacent segments are separated');
+          assert.equal(end.visibleSeparator, false, 'no separator at the end of a row');
           assert.ok(Math.abs(end.right - box.x - box.width) < 1, 'each row ends at the same edge');
         }
         if (width < 720) await ui.capture('footer-' + width);
