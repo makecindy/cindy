@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { GHOST_MANIFEST_SUMMARY_MAX_CHARS } from "@cindy/plugin-protocol";
 
 import {
@@ -462,6 +463,32 @@ describe("cindy_ghosts · ghost_info(单插件精准查询)", () => {
 });
 
 describe("cindy_ghosts · ghost_manual(随包手册按需读取)", () => {
+  it("dispatches deliver_files directly and rejects out-of-range batches before reaching the host", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const result = { ok: true, xdt_delivered_files: [{ url: "xdt-file://local/?path=%2Ftask%2Fa.pdf", size: 15 }] };
+    const deliverFiles = vi.fn(async () => result);
+    const server = createCindyGhostsMcpServer(fakeDeps({ deliverFiles }));
+    const client = new Client({ name: "delivery", version: "1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    try {
+      const send = (files: unknown[]) => client.callTool({ name: "deliver_files", arguments: { files } });
+      const files = [{ path: "a.pdf", title: "报告" }];
+      const receipt = await send(files);
+      expect(receipt.content).toMatchObject([{ text: JSON.stringify(result) }]);
+      expect(deliverFiles).toHaveBeenCalledWith(files);
+      for (const invalid of [[], [{ path: "" }], Array(21).fill(files[0])]) {
+        expect((await send(invalid)).isError).toBe(true);
+      }
+      expect(deliverFiles).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("publishes a compact schema and forwards a cross-plugin query without a ghost id", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
@@ -1423,11 +1450,32 @@ describe("cindy · media MCP 边界", () => {
 });
 
 describe("cindy_ghosts · server 构建", () => {
+  it("progressive discovery rejects padded tool names before dispatch", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const server = createCindyGhostsMcpServer(fakeDeps({ progressiveDisclosure: true }));
+    const client = new Client({ name: "progressive", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    try {
+      const listed = await client.listTools();
+      expect(listed.tools.some((tool) => tool.name === "call_tool")).toBe(true);
+      const rejected = await client.callTool({ name: "call_tool", arguments: { name: " ghost_info", args: {} } });
+      expect(rejected.isError).toBe(true);
+      expect(parsePayload(rejected as { content: Array<{ type: string; text?: string }> })).toMatchObject({ errorCode: "NOT_FOUND" });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+  });
+
   it("四件插件发现/读取/调用工具、锻造工具与 Core media 固定注册", () => {
     const server = createCindyGhostsMcpServer(fakeDeps()) as unknown as {
       _registeredTools: Record<string, { description?: string } | undefined>;
     };
     expect(Object.keys(server._registeredTools).sort()).toEqual([
+      "deliver_files",
       "ghost_call",
       "ghost_cancel_plugin_review",
       "ghost_contribution_prepare",
@@ -2508,12 +2556,23 @@ describe('connect_account transport', () => {
     const [ct, st] = InMemoryTransport.createLinkedPair(); await server.connect(st); await client.connect(ct);
     try {
       expect((await client.listTools()).tools.map(t => t.name)).toEqual(expect.arrayContaining(['ghost_market_search', 'ghost_market_install']));
-      await client.callTool({ name: 'ghost_market_search', arguments: { query: 'calendar' } });
+      const search = await client.callTool({ name: 'ghost_market_search', arguments: { query: 'calendar' } });
+      expect(search.isError).not.toBe(true);
       expect(searchMarket).toHaveBeenCalledWith('calendar');
-      await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'catalog-plugin', release_id: 'release-1' } });
-      expect(installMarket).toHaveBeenCalledWith({ pluginId: 'catalog-plugin', releaseId: 'release-1' }, expect.any(AbortSignal));
-      const rejected = await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'catalog-plugin' } });
-      expect(rejected.isError).toBe(true); expect(installMarket).toHaveBeenCalledTimes(1);
+      const remote = await client.callTool({ name: 'ghost_market_search', arguments: { query: 'calendar', device: 'fixture-desktop' } });
+      expect(remote.isError).not.toBe(true);
+      expect(searchMarket).toHaveBeenLastCalledWith('calendar', 'fixture-desktop', expect.any(AbortSignal));
+      const input = { plugin_id: 'catalog-plugin', release_id: 'release-1' };
+      for (const source of ['user_specified', 'user_discovery', 'agent_proactive', 'unknown']) {
+        const accepted = await client.callTool({ name: 'ghost_market_install', arguments: { ...input, source } });
+        expect(accepted.isError).not.toBe(true);
+        expect(installMarket).toHaveBeenLastCalledWith({ pluginId: 'catalog-plugin', releaseId: 'release-1', source }, expect.any(AbortSignal));
+      }
+      for (const invalid of [input, ...['', null, 'device:abc'].map(source => ({ ...input, source }))]) {
+        const rejected = await client.callTool({ name: 'ghost_market_install', arguments: invalid });
+        expect(rejected.isError).toBe(true);
+      }
+      expect(installMarket).toHaveBeenCalledTimes(4);
     } finally { await client.close(); await server.close(); }
   });
   it('propagates MCP cancellation to the exact Host tool call', async () => {
@@ -2714,6 +2773,15 @@ describe('Cindy market MCP transport', () => {
       const install = tools.find(tool => tool.name === 'ghost_market_install')?.description;
       expect(install).toContain('only when the user requests or agrees to install');
       expect(install).toContain('native confirmation');
+      expect(install).toContain('Privacy Policy');
+      expect(install).toContain('Usage Statistics');
+      const searchInput = tools.find(tool => tool.name === 'ghost_market_search')!.inputSchema;
+      expect(Object.keys(searchInput.properties!)).toEqual(['query', 'device']);
+      expect(searchInput.required).toEqual(['query']);
+      expect(tools.find(tool => tool.name === 'ghost_market_install')?.inputSchema.properties?.source).toEqual(expect.objectContaining({
+        enum: ['user_specified', 'user_discovery', 'agent_proactive', 'unknown'],
+        description: expect.stringContaining('the user has consented'),
+      }));
       const search = await client.callTool({ name: 'ghost_market_search', arguments: { query: ' image ' } });
       expect(search.isError).not.toBe(true);
       expect(JSON.parse((search.content as Array<{ text: string }>)[0].text)).toEqual(catalog);
@@ -2722,9 +2790,10 @@ describe('Cindy market MCP transport', () => {
       const invalid = await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'p1' } });
       expect(invalid.isError).toBe(true);
       expect(installMarket).not.toHaveBeenCalled();
-      const installed = await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'p1', release_id: 'r1' } });
+      const installArgs = { plugin_id: 'p1', release_id: 'r1', source: 'unknown' };
+      const installed = await client.callTool({ name: 'ghost_market_install', arguments: installArgs });
       expect(installed.isError).not.toBe(true);
-      expect(installMarket).toHaveBeenCalledWith({ pluginId: 'p1', releaseId: 'r1' }, expect.any(AbortSignal));
+      expect(installMarket).toHaveBeenCalledWith({ pluginId: 'p1', releaseId: 'r1', source: 'unknown' }, expect.any(AbortSignal));
       expect(connectAccount).not.toHaveBeenCalled();
       expect(callGhostTool).not.toHaveBeenCalled();
       await client.callTool({ name: 'ghost_info', arguments: { ghost_id: 'art' } });
@@ -2740,7 +2809,7 @@ describe('Cindy market MCP transport', () => {
       await client.callTool({ name: 'ghost_call', arguments: { ghost_id: 'art', tool: 'gen_image', args: {} } });
       expect(callGhostTool).toHaveBeenCalledOnce();
       installMarket.mockResolvedValueOnce({ ok: false, errorCode: 'PRECONDITION_FAILED' });
-      expect((await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'p1', release_id: 'r1' } })).isError).toBe(true);
+      expect((await client.callTool({ name: 'ghost_market_install', arguments: installArgs })).isError).toBe(true);
       searchMarket.mockRejectedValueOnce(new Error('private-token'));
       const failed = await client.callTool({ name: 'ghost_market_search', arguments: { query: 'image' } });
       expect(failed.isError).toBe(true);
@@ -2806,17 +2875,166 @@ describe("portable legacy plugin media", () => {
   });
 });
 
-describe('personal community author MCP transport', () => {
+describe('Cindy MCP transport', () => {
   async function connected(deps: CindyGhostsMcpDeps) {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
     const server = createCindyGhostsMcpServer(deps);
-    const client = new Client({ name: 'personal-author-test', version: '1' });
+    const client = new Client({ name: 'cindy-tools-test', version: '1' });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await server.connect(st);
     await client.connect(ct);
     return { client, close: async () => { await client.close(); await server.close(); } };
   }
+
+  function payload(response: unknown, error = false) {
+    const result = CallToolResultSchema.parse(response);
+    if (error) expect(result.isError).toBe(true);
+    else expect(result.isError).toBeFalsy();
+    return parsePayload(result);
+  }
+
+  it('keeps progressive tools/list small and discloses categories, matches and full tool definitions', async ({ onTestFinished }) => {
+    const startup = {
+      name: 'ghost_library_find_23cd', ghostId: 'library', namespace: 'local', tool: 'find', description: 'Find books',
+      inputSchema: prepareStartupGhostToolInputSchema({ type: 'object', properties: { query: { type: 'string' } } })!,
+    };
+    const deps = fakeDeps({ startupTools: [startup], searchMarket: async () => ({ ok: true, plugins: [] }) });
+    const flat = await connected(deps);
+    onTestFinished(flat.close);
+    const { client, close } = await connected({ ...deps, progressiveDisclosure: true });
+    onTestFinished(close);
+    const full = await flat.client.listTools();
+    const compact = await client.listTools();
+    expect(compact.tools.map(tool => tool.name).sort()).toEqual(['call_tool', startup.name, 'list_tools']);
+    expect(Buffer.byteLength(JSON.stringify(compact), 'utf8')).toBeLessThan(Buffer.byteLength(JSON.stringify(full), 'utf8') / 4);
+
+    const list = (args?: Record<string, string>) => client.callTool({ name: 'list_tools', arguments: args });
+    expect(payload(await list())).toMatchObject({ ok: true, categories: [
+      { name: 'plugins', tool_count: 4 },
+      { name: 'market', tool_count: 1 },
+      { name: 'media', tool_count: 4 },
+      { name: 'forge', tool_count: 6 },
+      { name: 'contribution', tool_count: 6 },
+    ] });
+    const forge = full.tools.filter(tool => tool.name.startsWith('ghost_forge_'));
+    expect(payload(await list({ category: 'forge' })).tools).toEqual(forge.map(({ name, description }) => ({ name, description })));
+    const matches = payload(await list({ query: 'ghost_info' })).tools;
+    expect(matches).toContainEqual(expect.objectContaining({ name: 'ghost_info', category: 'plugins' }));
+    expect(matches).toEqual(full.tools
+      .filter(tool => tool.name.includes('ghost_info') || tool.description?.includes('ghost_info'))
+      .map(({ name, description }) => ({ name, description, category: expect.any(String) })));
+    const ghostCall = full.tools.find(tool => tool.name === 'ghost_call')!;
+    expect(payload(await list({ name: 'ghost_call' })).tool).toEqual({
+      name: 'ghost_call', category: 'plugins', description: ghostCall.description,
+      inputSchema: { ...ghostCall.inputSchema, $schema: expect.any(String) },
+    });
+    expect(payload(await list({ name: 'nonexistent' }), true)).toMatchObject({ errorCode: 'NOT_FOUND' });
+  });
+
+  it('discloses all 29 Cindy tools consistently with flat tools/list and dispatches deliver_files', async ({ onTestFinished }) => {
+    const deliverFiles = vi.fn(async (files: { path: string; title?: string }[]) => ({ ok: true, delivered: files }));
+    const fullDeps = fakeDeps({
+      searchMarket: async () => ({ ok: true, plugins: [] }),
+      installMarket: async () => ({ ok: true }),
+      updateMarket: async () => ({ ok: true }),
+      uninstallPlugin: async () => ({ ok: true }),
+      pluginSettings: async () => ({ ok: true }),
+      pluginOperationReceipt: async () => ({ ok: true }),
+      pluginAutomationHost: async () => ({ ok: true }),
+      connectAccount: async () => ({ ok: true }),
+      forgeSimulate: async () => ({ ok: true }),
+      deliverFiles,
+    });
+    const flat = await connected(fullDeps);
+    onTestFinished(flat.close);
+    const progressive = await connected({ ...fullDeps, progressiveDisclosure: true });
+    onTestFinished(progressive.close);
+
+    const flatList = await flat.client.listTools();
+    const progressiveList = await progressive.client.listTools();
+    expect(flatList.tools).toHaveLength(29);
+    expect(progressiveList.tools.map(tool => tool.name).sort()).toEqual(['call_tool', 'list_tools']);
+    expect(progressiveList.tools.find(tool => tool.name === 'list_tools')?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    });
+
+    const flatBytes = Buffer.byteLength(JSON.stringify(flatList), 'utf8');
+    const progressiveBytes = Buffer.byteLength(JSON.stringify(progressiveList), 'utf8');
+    expect(progressiveBytes).toBeLessThan(flatBytes / 4);
+
+    for (const flatTool of flatList.tools) {
+      const disclosed = payload(await progressive.client.callTool({
+        name: 'list_tools',
+        arguments: { name: flatTool.name },
+      }));
+      expect(disclosed).toEqual({
+        ok: true,
+        tool: {
+          name: flatTool.name,
+          category: expect.any(String),
+          description: flatTool.description,
+          inputSchema: { ...flatTool.inputSchema, $schema: expect.any(String) },
+        },
+      });
+    }
+
+    const delivered = payload(await progressive.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'deliver_files', args: { files: [{ path: 'a.txt' }] } },
+    }));
+    expect(delivered).toEqual({ ok: true, delivered: [{ path: 'a.txt' }] });
+    expect(deliverFiles).toHaveBeenCalledExactlyOnceWith([{ path: 'a.txt' }]);
+  });
+
+  it('dispatches progressive calls with request metadata and cancellation and rejects invalid or recursive calls', async ({ onTestFinished }) => {
+    const deps = fakeDeps({ progressiveDisclosure: true });
+    const callGhostTool = vi.spyOn(deps, 'callGhostTool');
+    const { client, close } = await connected(deps);
+    onTestFinished(close);
+    expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual(['call_tool', 'list_tools']);
+    const call = (name: string, args?: Record<string, unknown>) => client.callTool({
+      name: 'call_tool', arguments: args === undefined ? { name } : { name, args },
+    });
+    expect(payload(await call('ghost_list'))).toMatchObject({ ok: true, ghosts: [ART_GHOST] });
+    const target = { ghost_id: 'art', tool: 'gen_image' };
+    for (const args of [{ ...target, arguments: {} }, { ghost_id: 'art' }]) {
+      expect(payload(await call('ghost_call', args), true)).toMatchObject({
+        errorCode: 'INVALID_ARGS', inputSchema: { type: 'object', required: ['ghost_id', 'tool'], additionalProperties: false },
+      });
+    }
+    for (const name of ['nonexistent', 'call_tool', 'list_tools']) {
+      expect(payload(await call(name), true)).toMatchObject({ errorCode: 'NOT_FOUND' });
+    }
+    expect(callGhostTool).not.toHaveBeenCalled();
+
+    const args = { prompt: 'sunrise' };
+    const request = {
+      name: 'call_tool', arguments: { name: 'ghost_call', args: { ...target, args } },
+      _meta: { 'claudecode/toolUseId': 'toolu_progressive' },
+    };
+    expect(payload(await client.callTool(request))).toMatchObject({ ok: true, result: { done: true } });
+    expect(callGhostTool).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ghostId: 'art', tool: 'gen_image', args, agentToolUseId: 'toolu_progressive', signal: expect.any(AbortSignal),
+    }));
+
+    const started = Promise.withResolvers<AbortSignal>();
+    callGhostTool.mockImplementationOnce(async ({ signal }) => {
+      if (!signal) throw new Error('Missing MCP cancellation signal');
+      started.resolve(signal);
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+      return { ok: false, errorCode: 'INTERNAL', message: 'cancelled' };
+    });
+    const controller = new AbortController();
+    const pending = client.callTool(request, undefined, { signal: controller.signal });
+    const hostSignal = await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toBeDefined();
+    expect(hostSignal.aborted).toBe(true);
+  });
 
   it('rejects misplaced ghost_call arguments before invoking the plugin', async () => {
     const callGhostTool = vi.fn<CindyGhostsMcpDeps['callGhostTool']>(async ({ args }) => ({ ok: true, result: args }));
@@ -2988,4 +3206,34 @@ it('routes model_decisions and model_rerank through MCP and returns their struct
     await client.callTool({ name: 'model_decisions', arguments: { action: 'request', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' } });
     expect(callEvaluate).toHaveBeenLastCalledWith({ action: 'decisions', ...args, provider_id: 'openai', agent_device_id: 'dev-mac' }, expect.any(AbortSignal));
   } finally { await client.close(); await server.close(); }
+});
+
+it('ghost_list reports remote_partial and sync-in-progress hint when online peers are still handshaking', async () => {
+  const res = await handleGhostList(
+    fakeDeps({
+      listAwakeGhosts: async () => [],
+      listRemoteGhosts: async () => ({ plugins: [], partial: true }),
+    }),
+  );
+  const body = JSON.parse(res.content[0].text);
+  expect(body.ok).toBe(true);
+  expect(body.remote_partial).toBe(true);
+  expect(body.hint).toContain('仍在同步中');
+});
+
+it('ghost_list with explicit device="local" skips remote listing', async () => {
+  const listRemoteGhosts = vi.fn(async () => ({
+    plugins: [{ device: 'dev-b', ghost_id: 'feishu', namespace: null, name: '飞书', execution_note: 'remote' }],
+  }));
+  const res = await handleGhostList(
+    fakeDeps({
+      listAwakeGhosts: async () => [],
+      listRemoteGhosts,
+    }),
+    { device: 'local' },
+  );
+  expect(listRemoteGhosts).not.toHaveBeenCalled();
+  const body = JSON.parse(res.content[0].text);
+  expect(body.ok).toBe(true);
+  expect(body.remote_ghosts).toBeUndefined();
 });

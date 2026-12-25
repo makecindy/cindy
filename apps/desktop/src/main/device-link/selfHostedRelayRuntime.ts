@@ -1,8 +1,8 @@
-import { dispatchRelayCommand, runRelayCommand, createRelayActions, type RelayOperations } from './relayCommandExecutorCore.js';
+import { dispatchRelayCommand, runRelayCommand, createRelayActions, type RelayOperations, type RelayResult } from './relayCommandExecutorCore.js';
 import { currentDeviceOperation, withoutDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { app, ipcMain } from 'electron';
+import { app, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import {
   acceptRelayDeviceCert,
   buildRelayJoinLink,
@@ -95,8 +95,10 @@ import {
   RELAY_HANDOVER_FILE,
   RelayHandoverError,
   type DesktopRelayHandoverStatus,
+  type DesktopRelayResumeResult,
   type RelayHandoverProof,
 } from './selfHostedRelayHandoverCore.js';
+import type { RelayHostFacts } from './selfHostedRelayHostRouteCore.js';
 import { createSqliteExclusiveFileLock } from './ownership.js';
 import type { AgentNetSwitchDisableBlock } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
@@ -193,6 +195,12 @@ let hostRunnerEpoch = 0;
 let hostHandoverOwner: string | null = null;
 let stopReturnWatch: (() => void) | null = null;
 let pendingReturn: string | null = null;
+export interface SelfHostedRelayHostRouteHooks {
+  command(raw: unknown, event: IpcMainInvokeEvent, local: () => Promise<RelayResult>): Promise<RelayResult>;
+  view(): RelayHostFacts | null;
+  reclaim(): Promise<void>;
+}
+let hostRoute: SelfHostedRelayHostRouteHooks | null = null;
 type RelayLife = { open: boolean };
 let relayLife: RelayLife | null = null;
 function relayAlive(life: RelayLife | null): life is RelayLife {
@@ -271,6 +279,7 @@ export function getState(): SelfHostedRelayState {
   const relay = activeSelfHostedRelay();
   const authenticated = authManager.getAuthState().isAuthenticated;
   const config = readRelayConfig();
+  const held = hostRoute?.view() ?? null;
   return projectSelfHostedRelayState({
     config,
     relay,
@@ -290,8 +299,8 @@ export function getState(): SelfHostedRelayState {
     bundledRelayVersion: bundledRelayVersion(),
     suggestedUrls: suggestedUrls(config),
     runtime: {
-      hostRunning: host !== null,
-      hostError,
+      hostRunning: held ? held.running : host !== null,
+      hostError: held ? held.error : hostError,
       joinLink,
       pendingRequests,
       tenants,
@@ -513,6 +522,38 @@ export async function handOverSelfHostedRelayHost(window: { owner: string }): Pr
 
 export function selfHostedRelayHandoverStatus(): DesktopRelayHandoverStatus {
   return relayHandover.status();
+}
+
+export function setSelfHostedRelayHostRoute(route: SelfHostedRelayHostRouteHooks): () => void {
+  hostRoute = route;
+  return () => {
+    if (hostRoute === route) hostRoute = null;
+  };
+}
+
+export function selfHostedRelayHandoverPort(): number | null {
+  const config = readRelayConfig();
+  if (!host || activeRelayOrigin() !== 'host' || hostKey !== `${config.host.port}:false::false`) return null;
+  return host.port === config.host.port ? host.port : null;
+}
+
+export function selfHostedRelayIdle(): boolean {
+  return !hostStarting && !joinLink && pendingTimer === null && pendingRequests.length === 0 && autoApprovals.length === 0 &&
+    join.status === 'idle' && deployJob?.status !== 'running' && !accountRequestsReading && !isAppSessionBoundaryPending();
+}
+
+export function selfHostedRelayHostLockFree(): boolean {
+  return relayLockFree(relayDataPath(RELAY_HOST_LOCK_FILE));
+}
+
+export function selfHostedRelayHostChanged(): void {
+  emitChanged();
+}
+
+export async function reclaimSelfHostedRelayHost(handoverId: string): Promise<DesktopRelayResumeResult> {
+  await hostStarting?.catch(() => undefined);
+  if (hostHandoverOwner === null && relayHandover.status().status === 'none') return 'resumed';
+  return resumeSelfHostedRelayHost(handoverId);
 }
 
 function stopWatchingReturn(): void {
@@ -1382,7 +1423,7 @@ function currentOffer(): Omit<RelayAccountOffer, 'ownerDeviceId' | 'updatedAt'> 
     } : null;
   }
   if (origin !== 'server' && origin !== 'host') return null;
-  const baseUrl = origin === 'host' ? (host ? hostJoinBaseUrl(readRelayConfig()) : null) : relay.baseUrl;
+  const baseUrl = origin === 'host' ? (host || hostRoute?.view()?.running ? hostJoinBaseUrl(readRelayConfig()) : null) : relay.baseUrl;
   if (!baseUrl) return null;
   return {
     ownerDeviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
@@ -1452,6 +1493,8 @@ async function answerAccountJoinRequests(): Promise<void> {
         && (invite?.requestId !== request.requestId || invite.pending === true);
     });
     if (mine.length === 0) return;
+    await hostRoute?.reclaim();
+    assertOwner();
     for (const request of mine) answeredAccountRequests.add(request.requestId);
     await updateAccountPreference(RELAY_JOIN_PREFERENCE, (value) => {
       const current = parseRelayAccountJoinBoard(value, Date.now());
@@ -1778,6 +1821,52 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
   return { state: getState() };
 }
 
+function ownedDeployment(relayId: string): RelayDeployment | null {
+  const deployment = findDeployment(readRelayConfig(), relayId);
+  if (!deployment?.complete || !authManager.getCurrentUserId()) return null;
+  const secrets = readRelaySecrets(relayId, { fresh: true });
+  return secrets?.credential.trim() && relayPublicKeyOf(crypto, secrets.seed) === deployment.ownerPublicKey
+    ? deployment : null;
+}
+
+async function exportAgentNetBootstrap(relayId: string): Promise<CommandResult> {
+  const assertOwner = captureOwner();
+  const notReady = requireReady();
+  if (notReady) return { state: getState(), error: notReady };
+  const original = ownedDeployment(relayId);
+  if (!original) return { state: getState(), error: 'NOT_OWNER' };
+  let destination;
+  try {
+    destination = await dialog.showSaveDialog({ defaultPath: 'agent-net-bootstrap.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+  } catch {
+    return { state: getState(), error: 'BOOTSTRAP_SAVE_FAILED' };
+  }
+  assertOwner();
+  if (destination.canceled || !destination.filePath) return { state: getState() };
+  const deployment = ownedDeployment(relayId);
+  if (!deployment || deployment.ownerPublicKey !== original.ownerPublicKey) return { state: getState(), error: 'NOT_OWNER' };
+  let bootstrap;
+  try {
+    bootstrap = ensureOwnerAgentNetBootstrap(relayId, deployment.name);
+  } catch {
+    return { state: getState(), error: 'NOT_OWNER' };
+  }
+  const { networkId, name, rootPublicKey, ownerCertificate } = bootstrap;
+  const { v, subject, deviceId, signingKey, transportKey, role, issuedAt, expiresAt, serial, signature } = ownerCertificate;
+  if (networkId !== 'private:' + relayId || rootPublicKey !== deployment.ownerPublicKey || ownerCertificate.networkId !== networkId
+    || role !== 'owner' || subject !== authManager.getCurrentUserId() || deviceId !== authManager.getDeviceId()) {
+    return { state: getState(), error: 'NOT_OWNER' };
+  }
+  try {
+    fs.writeFileSync(destination.filePath, JSON.stringify({ networkId, name, rootPublicKey,
+      ownerCertificate: { v, networkId, subject, deviceId, signingKey, transportKey, role, issuedAt, expiresAt, serial, signature },
+    }, null, 2), { mode: 0o600 });
+  } catch {
+    return { state: getState(), error: 'BOOTSTRAP_SAVE_FAILED' };
+  }
+  return { state: getState() };
+}
+
 function upgradeDeployment(relayId: string): CommandResult {
   const deployment = findDeployment(readRelayConfig(), relayId);
   if (!deployment) return { state: getState(), error: 'NO_DEPLOYMENT' };
@@ -1924,6 +2013,7 @@ async function applyAgentNet(enabled: boolean): Promise<CommandResult> {
   const assertOwner = captureOwner();
   const previous = readDeviceLinkSettings().agentNetEnabled === true;
   if (previous === enabled) return { state: getState() };
+  await hostRoute?.reclaim(); assertOwner();
   await writeAgentNetSetting('agentNetEnabled', enabled, assertOwner); assertOwner();
   if (readDeviceLinkSettings().agentNetRemoved) { await writeAgentNetSetting('agentNetRemoved', false, assertOwner); assertOwner(); }
   try {
@@ -2182,6 +2272,7 @@ function relayOperations(): RelayOperations {
     },
     cancelJoin() { cancelJoin(); join = { status: 'idle' }; },
     deploy: command => deploy(command, 'deploy'),
+    exportBootstrap: exportAgentNetBootstrap,
     upgrade: upgradeDeployment, uninstall: uninstallDeployment, forget: forgetDeployment,
     use: useDeployment, rename: renameDeployment, checkServer, status: deploymentStatus,
     dismiss() { if (deployJob && deployJob.status !== 'running') deployJob = null; },
@@ -2209,22 +2300,26 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     if (relayAlive(life)) emitChanged();
   });
   ipcMain.handle(SELF_HOSTED_RELAY_IPC.COMMAND, async (event, raw: unknown) => {
-    try {
-      return await runRelayCommand(raw, {
-        remote: () => !!getDeviceLinkInvokeContext(),
-        capture() {
+    const scope = activeOwnerScopeKey(), epoch = ownerEpoch;
+    const local = () => runRelayCommand(raw, {
+      remote: () => !!getDeviceLinkInvokeContext(),
+      capture() {
+        assertTrustedAppRendererEvent(event);
+        const frame = event.senderFrame, runnerEpoch = hostRunnerEpoch;
+        return () => {
           assertTrustedAppRendererEvent(event);
-          const frame = event.senderFrame, scope = activeOwnerScopeKey(), epoch = ownerEpoch, runnerEpoch = hostRunnerEpoch;
-          return () => {
-            assertTrustedAppRendererEvent(event);
-            if (frame !== event.senderFrame) throwIpcError('PERMISSION_DENIED', 'Relay settings window changed');
-            if (runnerEpoch !== hostRunnerEpoch) throwIpcError('PRECONDITION_FAILED', 'The local relay was handed over');
-            if (epoch !== ownerEpoch || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new RelayOperationExpired();
-          };
-        },
-        execute: command => dispatchRelayCommand(relayActions, command),
-        changed: emitChanged,
-      });
+          if (frame !== event.senderFrame) throwIpcError('PERMISSION_DENIED', 'Relay settings window changed');
+          if (runnerEpoch !== hostRunnerEpoch) throwIpcError('PRECONDITION_FAILED', 'The local relay was handed over');
+          if (epoch !== ownerEpoch || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new RelayOperationExpired();
+        };
+      },
+      execute: command => dispatchRelayCommand(relayActions, command),
+      changed: emitChanged,
+    });
+    try {
+      if (!hostRoute || getDeviceLinkInvokeContext()) return await local();
+      assertTrustedAppRendererEvent(event);
+      return await hostRoute.command(raw, event, local);
     } catch (error) {
       if (error instanceof RelayOperationExpired) throwIpcError('OWNER_CHANGED', 'Relay settings account changed');
       throw error;

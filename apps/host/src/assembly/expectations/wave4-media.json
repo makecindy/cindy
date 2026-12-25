@@ -11,6 +11,7 @@
     "chat-attachment:stage",
     "cindy-media:chat-attachments-clear",
     "cindy-media:report-draft-urls",
+    "cindy-media:storage-cleanup",
     "cindy-media:storage-scan",
     "companion-wallpapers:delete-entry",
     "companion-wallpapers:import-wallpaper",

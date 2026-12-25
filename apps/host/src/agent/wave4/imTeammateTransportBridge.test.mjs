@@ -21,6 +21,8 @@ import { captureDomesticImOwnership } from '../../../../desktop/src/main/im/dome
 import { runInScope } from '../../../../../packages/lizi-im/src/feishu/moduleScope.ts';
 import { bindClient } from '../../../../../packages/lizi-im/src/feishu/outbound.ts';
 import { loadFeishuSdk } from '../../../../../packages/lizi-im/src/feishu/sdk.ts';
+import { createDiscordPlatformFixture } from '../../test-support/discord-platform.mjs';
+import { until } from '../../test-support/hook-shared-prefs-fixture.ts';
 
 const { defaultHttpInstance: larkDefaultHttp } = await loadFeishuSdk();
 
@@ -99,6 +101,10 @@ async function fixture(t, legacy = false) {
     media: () => undefined, files: () => undefined,
     credentials, wechat: () => ({ im: wechat, scope: scope() }),
     async fetch(url, init, check) {
+      if (state.discord && new URL(url).origin === 'https://discord.com') {
+        check();
+        return state.discord.makeRequest(String(url), init);
+      }
       assert.equal(new URL(url).hostname, 'api.dingtalk.com');
       state.beforeDispatch?.();
       check();
@@ -175,6 +181,50 @@ test('teammate retirement drains all channels without reading retired credential
   }
   assert.equal(f.state.requests + f.state.sockets, 0);
   assert.deepEqual(f.files(), []);
+});
+
+test('a teammate Discord bot restored by Host never announces going online or offline, even with the saved preference on', async t => {
+  const f = await fixture(t);
+  const { row, im } = await f.open('discord');
+  const prefix = secretKeyPrefixFor(row.id);
+  const marker = prefix + 'discord-bot-runtime-active';
+  const { secrets } = im.host;
+  assert.equal(secrets.write(prefix + 'discord-bot-lifecycle-announcement', 'true'), true);
+  assert.equal(secrets.write(marker, String(Date.now())), true);
+  await im.init();
+  assert.equal(secrets.read(marker), null);
+  assert.equal(secrets.write(marker, String(Date.now())), true);
+  await im.dispose();
+  assert.equal(secrets.read(marker), null);
+  assert.equal(secrets.read(prefix + 'discord-bot-lifecycle-announcement'), 'true');
+  assert.equal(f.state.requests + f.state.sockets, 0);
+});
+
+test('a teammate Discord bot connected by hand on Host stays silent when Host later stops or hands it over', async t => {
+  for (const preference of [null, 'true']) {
+    await t.test(preference ?? 'unset', async t => {
+      const platform = await createDiscordPlatformFixture();
+      t.after(platform.close);
+      const f = await fixture(t);
+      f.state.discord = platform;
+      const { row, im } = await f.open('discord');
+      const prefix = secretKeyPrefixFor(row.id);
+      const { secrets } = im.host;
+      if (preference) assert.equal(secrets.write(prefix + 'discord-bot-lifecycle-announcement', preference), true);
+      await im.init();
+      const linked = await im.setConfig({ token: platform.token, ownerUserId: platform.ownerUserId });
+      assert.equal(linked.status.kind, 'connected');
+      await until(() => platform.dmTexts().length === 1);
+      assert.equal(secrets.read(prefix + 'discord-bot-runtime-active'), null);
+      await im.dispose();
+      await im.init();
+      await until(() => im.getStatus().kind === 'connected');
+      await im.dispose();
+      assert.deepEqual(platform.dmTexts(), ['settings.discordBot.ownerNotice.linked']);
+      assert.equal(secrets.read(prefix + 'discord-bot-runtime-active'), null);
+      assert.equal(secrets.read(prefix + 'discord-bot-lifecycle-announcement'), preference);
+    });
+  }
 });
 
 const ding = { appKey: 'fixture-app', appSecret: 'synthetic-ding' };

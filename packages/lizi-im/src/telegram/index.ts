@@ -112,13 +112,19 @@ type CardActionHandler = (e: IMCardActionEvent) => void;
 type StatusHandler = (s: IMStatus) => void;
 type GroupWindowHandler = (entry: TelegramGroupWindowEntry) => void;
 
-type ReplyTargetLease = { userId: string; messageId: string } | null;
+interface ReplyTarget {
+  readonly userId: string;
+  readonly messageId: string;
+  spent: boolean;
+}
+
+type LeasedReplyTarget = { params: TelegramReplyParams; lease: ReplyTarget | null };
 
 interface StreamRoundIdentity {
   generation: number;
   api: TelegramApiClient | null;
   ownerUserId: string;
-  replyTargetId: string | null;
+  replyTarget: ReplyTarget | null;
 }
 
 type TelegramReplyParams =
@@ -335,6 +341,8 @@ export interface TelegramConfigState {
   saveTimedOut?: boolean;
 }
 
+type RateLimitHandling = 'wait' | 'throw';
+
 export class TelegramIM extends BaseIM implements ChannelIM {
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly cardActionHandlers = new Set<CardActionHandler>();
@@ -387,9 +395,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private readonly inflightUpdates = new Map<symbol, { updateId: number; generation: number }>();
   private pollRequestAbort: AbortController | null = null;
   private readonly pendingReplyTargets = new Map<string, Array<{ id: string; at: number }>>();
-  private readonly turnReplyTargets = new Map<string, string>();
+  private readonly turnReplyTargets = new Map<string, ReplyTarget>();
   private readonly activeStreamRounds = new Map<string, number>();
-  private readonly outboundTurns = new Map<string, { userId: string; replyTargetId: string | null }>();
+  private readonly outboundTurns = new Map<string, { userId: string; replyTarget: ReplyTarget | null }>();
   private readonly activeOutboundTurns = new Map<string, number>();
   private readonly groupMediaPool = new Map<string, TgMessage>();
   private readonly questionRespondents = new Map<string, { respondent: string; closed: boolean }>();
@@ -1203,7 +1211,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const turn = opts?.turn !== undefined ? this.outboundTurns.get(opts.turn) : undefined;
     if (turn && turn.userId === userId) {
       this.beginStreamRound(userId);
-      return this.startTrackedStreaming(userId, initial, turn.replyTargetId);
+      return this.startTrackedStreaming(userId, initial, turn.replyTarget);
     }
     if (this.hasActiveOutboundTurn(userId)) {
       return this.createStreamingHandle(userId, initial, { detached: true });
@@ -1216,13 +1224,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private async startTrackedStreaming(
     userId: string,
     initial?: string,
-    turnReplyTargetId?: string | null,
+    turnReplyTarget?: ReplyTarget | null,
   ): Promise<StreamingTextHandle> {
     try {
       const handle = await this.createStreamingHandle(
         userId,
         initial,
-        turnReplyTargetId === undefined ? undefined : { detached: false, turnReplyTargetId },
+        turnReplyTarget === undefined ? undefined : { detached: false, turnReplyTarget },
       );
       return this.trackStreamRound(userId, handle);
     } catch (err) {
@@ -1234,29 +1242,34 @@ export class TelegramIM extends BaseIM implements ChannelIM {
   private createStreamingHandle(
     userId: string,
     initial?: string,
-    mode?: { detached: boolean; turnReplyTargetId?: string | null },
+    mode?: { detached: boolean; turnReplyTarget?: ReplyTarget | null },
   ): Promise<StreamingTextHandle> {
     const detached = mode?.detached === true;
-    const turnScoped = mode?.turnReplyTargetId !== undefined;
+    const turnScoped = mode?.turnReplyTarget !== undefined;
     const round: StreamRoundIdentity = {
       generation: this.configVersion,
       api: this.api,
       ownerUserId: this.ownerUserId,
-      replyTargetId: detached
+      replyTarget: detached
         ? null
-        : mode?.turnReplyTargetId !== undefined
-          ? mode.turnReplyTargetId
+        : mode?.turnReplyTarget !== undefined
+          ? mode.turnReplyTarget
           : (this.turnReplyTargets.get(userId) ?? null),
     };
+    const roundTargetId = round.replyTarget?.messageId ?? null;
+    const leaseRoundReply = (): LeasedReplyTarget =>
+      this.leaseReplyTarget(userId, round.replyTarget);
+    let firstFrameTried = false;
     return startTelegramStreaming(
       {
         send: async (markdown) => {
           this.assertRoundStillLive(round);
+          firstFrameTried = true;
           const { messageId } = await this.sendRenderedChunk(
             userId,
             markdown,
-            detached ? null : undefined,
-            { recordEcho: false },
+            undefined,
+            { recordEcho: false, rateLimit: 'throw', leased: leaseRoundReply() },
           );
           return messageId;
         },
@@ -1265,7 +1278,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           const { messageId } = await this.sendRenderedChunk(
             userId,
             markdown,
-            part === 0 && reuseReplyTarget ? round.replyTargetId : undefined,
+            part === 0 && reuseReplyTarget ? roundTargetId : undefined,
+            { leased: leaseRoundReply() },
           );
           return messageId;
         },
@@ -1273,7 +1287,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
           this.assertRoundStillLive(round);
           const { chatId, messageId: nativeId } = decodeMessageId(messageId);
           const { html } = markdownToTelegramHtml(markdown);
-          await this.editHtml(chatId, nativeId, html, undefined);
+          await this.editHtml(chatId, nativeId, html, undefined, 'throw');
         },
         uploadImages: async (messageId, imageUrls, imageOpts) => {
           this.assertRoundStillLive(round);
@@ -1288,11 +1302,16 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         extractImageUrls: (markdown) => markdownToTelegramHtml(markdown).imageUrls,
         sendFinal: async (markdown, reuseReplyTarget) => {
           this.assertRoundStillLive(round);
-          return this.sendRichFinal(
+          const sent = await this.sendRichFinal(
             userId,
             markdown,
-            detached ? null : turnScoped || reuseReplyTarget ? round.replyTargetId : undefined,
+            turnScoped || reuseReplyTarget ? roundTargetId : undefined,
+            leaseRoundReply(),
           );
+          if (sent !== null && firstFrameTried && !reuseReplyTarget) {
+            this.commitReplyTarget(round.replyTarget);
+          }
+          return sent;
         },
         deleteMessage: async (messageId) => {
           this.assertRoundStillLive(round);
@@ -2593,7 +2612,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     while (queue && queue.length > 0 && queue[0].at < cutoff) queue.shift();
     const next = queue?.shift();
     if (queue && queue.length === 0) this.pendingReplyTargets.delete(userId);
-    if (next) this.turnReplyTargets.set(userId, next.id);
+    if (next) this.turnReplyTargets.set(userId, { userId, messageId: next.id, spent: false });
     else this.turnReplyTargets.delete(userId);
   }
 
@@ -2604,7 +2623,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     const current = this.turnReplyTargets.get(userId);
     if (current !== undefined) {
       if (this.hasActiveStreamRound(userId)) return;
-      if (!hasNewerTrigger(queue, current)) return;
+      if (!hasNewerTrigger(queue, current.messageId)) return;
     }
     this.claimTurnReplyTarget(userId);
   }
@@ -2630,7 +2649,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       }
     } else if (queue && queue.length > 0) this.claimTurnReplyTarget(userId);
     const token = randomUUID();
-    this.outboundTurns.set(token, { userId, replyTargetId: this.turnReplyTargets.get(userId) ?? null });
+    this.outboundTurns.set(token, { userId, replyTarget: this.turnReplyTargets.get(userId) ?? null });
     this.activeOutboundTurns.set(userId, (this.activeOutboundTurns.get(userId) ?? 0) + 1);
     return token;
   }
@@ -2703,21 +2722,21 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     return wrapped;
   }
 
-  private leaseReplyTarget(userId: string): {
-    params: TelegramReplyParams;
-    lease: ReplyTargetLease;
-  } {
-    const target = this.turnReplyTargets.get(userId);
-    if (!target) return { params: {}, lease: null };
-    return { params: replyParamsFor(target), lease: { userId, messageId: target } };
+  private leaseReplyTarget(
+    userId: string,
+    target: ReplyTarget | null | undefined = this.turnReplyTargets.get(userId),
+  ): LeasedReplyTarget {
+    if (!target || target.spent) return { params: {}, lease: null };
+    return { params: replyParamsFor(target.messageId), lease: target };
   }
 
-  private commitReplyTarget(lease: ReplyTargetLease): void {
+  private commitReplyTarget(lease: ReplyTarget | null): void {
     if (!lease) return;
-    if (this.turnReplyTargets.get(lease.userId) !== lease.messageId) return;
     const keepForAll =
       decodeLaneUserId(lease.userId) !== null && this.behaviorOf().replyQuoteGroup === 'all';
-    if (!keepForAll) this.turnReplyTargets.delete(lease.userId);
+    if (keepForAll) return;
+    lease.spent = true;
+    if (this.turnReplyTargets.get(lease.userId) === lease) this.turnReplyTargets.delete(lease.userId);
   }
 
 
@@ -2738,12 +2757,21 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     };
   }
 
-  private async callSend<T>(method: string, params: Record<string, unknown>, assertCurrent?: () => void): Promise<T> {
+  private async callSend<T>(
+    method: string,
+    params: Record<string, unknown>,
+    assertCurrent?: () => void,
+    rateLimit: RateLimitHandling = 'wait',
+  ): Promise<T> {
     const api = this.requireApi();
     const generation = this.configVersion;
     const abortSignal = this.outboundAbortSignal();
     if (typeof params.chat_id === 'string' || typeof params.chat_id === 'number') {
       this.stopTypingLoopsForChat(String(params.chat_id));
+    }
+    if (rateLimit === 'throw') {
+      assertCurrent?.();
+      return api.call<T>(method, params);
     }
     return callWithTelegramRateLimitRetry(() => {
       assertCurrent?.();
@@ -2794,12 +2822,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     userId: string,
     markdown: string,
     reuseReplyTargetId?: string | null,
+    leased?: LeasedReplyTarget,
   ): Promise<string | null> {
     if (this.richSendDisabled || !markdown.trim()) return null;
     const reusing = reuseReplyTargetId !== undefined;
     const { params: replyParams, lease } = reusing
       ? { params: replyParamsFor(reuseReplyTargetId), lease: null }
-      : this.leaseReplyTarget(userId);
+      : (leased ?? this.leaseReplyTarget(userId));
     try {
       const sent = await this.callSend<TgMessage>('sendRichMessage', {
         ...this.targetOf(userId),
@@ -2824,13 +2853,13 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     userId: string,
     markdownChunk: string,
     reuseReplyTargetId?: string | null,
-    opts?: { recordEcho?: boolean },
+    opts?: { recordEcho?: boolean; rateLimit?: RateLimitHandling; leased?: LeasedReplyTarget },
   ): Promise<{ messageId: string; imageUrls: string[] }> {
     const target = this.targetOf(userId);
     const reusing = reuseReplyTargetId !== undefined;
     const { params: replyParams, lease } = reusing
       ? { params: replyParamsFor(reuseReplyTargetId), lease: null }
-      : this.leaseReplyTarget(userId);
+      : (opts?.leased ?? this.leaseReplyTarget(userId));
     const { html, imageUrls } = markdownToTelegramHtml(markdownChunk);
     const sent = await sendTelegramHtmlWithFallback(html, markdownChunk, (text, parseHtml) =>
       this.callSend<TgMessage>('sendMessage', {
@@ -2839,7 +2868,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         text,
         ...(parseHtml ? { parse_mode: 'HTML' } : {}),
         link_preview_options: LINK_PREVIEW_OPTIONS,
-      }),
+      }, undefined, opts?.rateLimit),
     );
     this.commitReplyTarget(lease);
     if (opts?.recordEcho !== false) {
@@ -2885,6 +2914,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     nativeMessageId: string,
     html: string,
     replyMarkup: unknown,
+    rateLimit?: RateLimitHandling,
   ): Promise<void> {
     await editTelegramHtmlWithFallback(html, async (text, parseHtml) => {
       await this.callSend('editMessageText', {
@@ -2894,7 +2924,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         ...(parseHtml ? { parse_mode: 'HTML' } : {}),
         link_preview_options: LINK_PREVIEW_OPTIONS,
         ...(replyMarkup !== undefined ? { reply_markup: replyMarkup } : {}),
-      });
+      }, undefined, rateLimit);
     });
   }
 

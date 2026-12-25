@@ -30,6 +30,7 @@ import {
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
   ACP_ACTION_REQUIRED_REASON,
+  isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
@@ -165,6 +166,7 @@ export const ACP_COMPACT_TIMEOUT_MS = 10 * 60_000;
 export const ACP_COMMAND_LIST_GRACE_MS = 3_000;
 const COMPACTING_STATUS = 'Compacting context…';
 const MAX_WAITING_TOOL_LABEL_CHARS = 48;
+const MAX_WAITING_TOOL_LABEL_LIST_CHARS = 160;
 
 function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
   const raw = acpToolDisplayName(tool).replace(/\s+/g, ' ').trim();
@@ -175,7 +177,11 @@ function formatAcpWaitingToolLabel(tool: AcpToolCallFields): string {
 
 function formatAcpAwaitingOpenToolsStatus(openTools: readonly AcpToolCallFields[]): string | null {
   if (openTools.length === 0) return null;
-  const label = formatAcpWaitingToolLabel(openTools[openTools.length - 1]!);
+  const labels = [...new Set(openTools.map(formatAcpWaitingToolLabel))];
+  const rawLabel = labels.join(', ');
+  const label = rawLabel.length <= MAX_WAITING_TOOL_LABEL_LIST_CHARS
+    ? rawLabel
+    : rawLabel.slice(0, MAX_WAITING_TOOL_LABEL_LIST_CHARS - 1).trimEnd() + '…';
   if (openTools.length === 1) return `Waiting for background tool: ${label}`;
   return `Waiting for ${openTools.length} background tools: ${label}`;
 }
@@ -1022,6 +1028,8 @@ export class AcpSession {
   private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
   private configOptions: AcpConfigOption[];
+  private effortOverridden: boolean;
+  private readonly observedDefaultEfforts = new Map<string, Effort | null>();
   private reportedContextWindow: number | undefined;
   private reportedSelection = '';
   private contextSelectionPending = 0;
@@ -1103,6 +1111,8 @@ export class AcpSession {
     this.getOrcaRole = init.options.getOrcaRole;
     this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
+    this.effortOverridden = init.resumeOutcome !== 'new';
+    this.recordObservedDefaultEffort();
     this.rememberNonPlanMode();
     this.requireSelectedModel = init.options.requireSelectedModel === true;
     this.initialModel = this.model;
@@ -1590,7 +1600,10 @@ export class AcpSession {
     const option = findEffortOption(this.configOptions);
     const mapped = mapEffortValues(option).find((entry) => entry.effort === effort);
     if (!option || !mapped) throw new NotSupportedError('effort', { supported: false, reason: 'sdk-missing' });
-    if (option.currentValue !== mapped.value) await this.setConfigValue(option.id, mapped.value);
+    if (option.currentValue !== mapped.value) {
+      this.effortOverridden = true;
+      await this.setConfigValue(option.id, mapped.value);
+    }
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -1906,6 +1919,7 @@ export class AcpSession {
       type: 'compact_boundary',
       turnScope: 'background',
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'manual',
         ...(tokensBefore !== undefined ? { preTokens: tokensBefore } : {}),
         ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
@@ -2675,6 +2689,13 @@ export class AcpSession {
           signals: { sdkError: 'invalid_request', usageLimit: false },
         };
       }
+      if (isAcpUnreadableMediaRejectionMessage(error.peerMessage)) {
+        return {
+          error: error.message,
+          reason: 'acp-request-failed',
+          signals: { errorStatus: 400, usageLimit: false, unreadableMedia: true },
+        };
+      }
       if (isAcpInputTokenOverflow(error.peerMessage)) {
         return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
       }
@@ -2786,14 +2807,22 @@ export class AcpSession {
     const before = this.autoCompactBaseline;
     const dropped = reading > 0 && reading < before;
     if (latest === null && before > 0 && this.contextSelectionPending === 0 && !this.closing && !this.ended) {
-      this.emitAutoCompactBoundary(reading === 0 || dropped ? before : undefined, dropped ? reading : undefined);
+      this.emitAutoCompactBoundary(
+        reading === 0 || dropped ? before : undefined,
+        dropped ? reading : undefined,
+        !this.turn && dropped && Number.isSafeInteger(used) ? this.reportedContextWindow : undefined,
+      );
     }
     this.latestCompactedContext = latest === null || latest === 0 ? Math.max(reading, 0)
       : reading > 0 ? Math.min(latest, reading) : latest;
     this.autoCompactBaseline = dropped ? reading : 0;
   }
 
-  private emitAutoCompactBoundary(preTokens: number | undefined, postTokens: number | undefined): void {
+  private emitAutoCompactBoundary(
+    preTokens: number | undefined,
+    postTokens: number | undefined,
+    contextWindow: number | undefined,
+  ): void {
     this.logger?.info('acp: the agent compacted its context; showing an automatic compaction divider', {
       sessionId: this.id,
       preTokens: preTokens ?? null,
@@ -2805,9 +2834,11 @@ export class AcpSession {
       type: 'compact_boundary',
       ...(this.turn ? {} : { turnScope: 'background' as const }),
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'auto',
         ...(preTokens !== undefined ? { preTokens } : {}),
         ...(postTokens !== undefined ? { postTokens } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
       },
     });
   }
@@ -3005,6 +3036,7 @@ export class AcpSession {
         serverName: mcpTarget.serverName,
         toolName: mcpTarget.toolName,
         toolParams,
+        ...(this.cindySessionId ? { sessionId: this.cindySessionId } : {}),
       });
       if (policy === 'auto-approve' || policy === 'prompt' || policy === 'prompt-each-time') {
         return policy;
@@ -3668,12 +3700,15 @@ export class AcpSession {
       if (decision === ABORTED || controller.signal.aborted) return { action: 'cancel' };
       const encoded = encodeAcpElicitationResponse(form, decision);
       if (encoded.action === 'accept' && decision.kind === 'ask_user_question') {
-        const clarifications = form.fields.flatMap((field) => {
+        const clarifications: { question: string; answer: string }[] = [];
+        for (const field of form.fields) {
           const answer = decision.answers[field.id] ?? decision.answers[field.questionText];
-          return typeof answer === 'string' && answer.trim()
-            ? [{ question: field.questionText, answer }]
-            : [];
-        });
+          if (typeof answer !== 'string' || !answer.trim()) continue;
+          const question = clarifications.length === 0
+            ? field.questionText
+            : field.questionWithoutMessage ?? field.questionText;
+          clarifications.push({ question, answer });
+        }
         if (clarifications.length > 0) {
           this.setAutoReviewIntent(
             composeAutoReviewIntentWithClarification(this.currentAutoReviewIntent, clarifications),
@@ -3956,10 +3991,35 @@ export class AcpSession {
     }
   }
 
+  private recordObservedDefaultEffort(): void {
+    if (this.effortOverridden) return;
+    const modelId = this.model;
+    if (!modelId || this.observedDefaultEfforts.has(modelId)) return;
+    const effortOption = findEffortOption(this.configOptions);
+    if (mapEffortValues(effortOption).length === 0) return;
+    this.observedDefaultEfforts.set(modelId, currentEffort(effortOption));
+  }
+
   private replaceConfigOptions(raw: unknown[]): void {
     const prevPlanMode = this.getPlanMode();
     const prevModel = this.model;
+    const prevEffort = findEffortOption(this.configOptions);
+    const prevEffortValue = prevEffort?.currentValue;
     this.configOptions = normalizeConfigOptions(raw);
+    const nextEffort = findEffortOption(this.configOptions);
+    const nextEffortValue = nextEffort?.currentValue;
+    if (
+      this.model
+      && this.model === prevModel
+      && this.observedDefaultEfforts.has(prevModel)
+      && prevEffortValue !== undefined
+      && nextEffortValue !== prevEffortValue
+    ) {
+      this.effortOverridden = true;
+    }
+    if (prevEffortValue === undefined || currentEffort(prevEffort) !== currentEffort(nextEffort)) {
+      this.recordObservedDefaultEffort();
+    }
     this.rememberNonPlanMode();
     if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
       this.invalidateReviewContext();
@@ -3981,7 +4041,10 @@ export class AcpSession {
 
   private buildCapabilities(): Capabilities {
     const capabilities = buildAcpCapabilities(
-      { ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands,
+      { ...this.initializeResult, steering: this.steeringOffered },
+      this.configOptions,
+      this.agentCommands,
+      this.observedDefaultEfforts,
     );
     const byokEfforts = this.byokModelEffort?.read().efforts;
     if (!byokEfforts) return capabilities;

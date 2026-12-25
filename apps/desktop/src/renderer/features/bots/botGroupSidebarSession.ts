@@ -10,11 +10,12 @@ import {
   formatBotGroupThreadRootTitle,
   type BotGroupThreadFilter,
 } from '@cindy/maker-shared/botGroupPresentation';
-import type {
-  BotGroupMemberView,
-  BotGroupMessageView,
-  BotGroupThreadRootKind,
-  BotGroupThreadSummary,
+import {
+  botGroupOwnWords,
+  type BotGroupMemberView,
+  type BotGroupMessageView,
+  type BotGroupThreadRootKind,
+  type BotGroupThreadSummary,
 } from '../../../shared/botGroupChat';
 import { botGroupMemberBaseName, botGroupMemberDisplayName } from './BotGroupTimelineModel';
 
@@ -52,6 +53,8 @@ export interface GroupThreadListTabState {
 }
 
 export interface DmThreadTabState {
+  focusMessageId?: string;
+  focusNonce?: number;
   botId: string;
   rootSessionId: string;
   rootClientId: string;
@@ -95,6 +98,8 @@ export function hydrateDmThreadTabState(raw: unknown): DmThreadTabState {
   return {
     botId: typeof obj.botId === 'string' ? obj.botId : '',
     rootSessionId: typeof obj.rootSessionId === 'string' ? obj.rootSessionId : '',
+    ...(typeof obj.focusMessageId === 'string' && obj.focusMessageId && typeof obj.focusNonce === 'number'
+      ? { focusMessageId: obj.focusMessageId, focusNonce: obj.focusNonce } : {}),
     rootClientId: typeof obj.rootClientId === 'string' ? obj.rootClientId : '',
     ...(typeof obj.threadSessionId === 'string' && obj.threadSessionId
       ? { threadSessionId: obj.threadSessionId }
@@ -319,7 +324,7 @@ export function formatGroupThreadTabTitle({
 
   let body = '';
   if (root && !root.deleted) {
-    const rawText = root.title?.trim() || root.content || '';
+    const rawText = root.title?.trim() || botGroupOwnWords(root.content || '');
     const stripped = stripMentions(rawText);
     const taskTitle = cleanTopicTitleText(
       root.task?.title || root.liveTasks?.[0]?.title || root.liveTask?.title,

@@ -87,7 +87,6 @@ import {
   REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS,
   viewerDisplaySize,
   RemoteDesktopViewerMedia,
-  RemoteDesktopAutoVideoRoute,
   remoteDesktopAttemptEndReason,
   remoteDesktopFailureKey,
   REMOTE_DESKTOP_CHANNEL,
@@ -100,7 +99,6 @@ import {
   isDesktopInput,
   type DesktopInput,
   type RemoteDesktopCapabilities,
-  type RemoteDesktopConnectionRoute,
   type RemoteDesktopLease,
   type RemoteDesktopRequest,
   type RemoteDesktopVideoSettings,
@@ -125,7 +123,7 @@ import {
   type DesktopVideoIceConfig,
 } from "@cindy/device-link";
 import { Text } from "@/components/AppText";
-import { ErrorNotice } from "@/components/ErrorNotice";
+import { ErrorNotice, ErrorNoticeAction } from "@/components/ErrorNotice";
 import { mobileInteractionStyles } from "@/components/mobileInteractionStyles";
 import { useScreenEdgePadding } from "@/components/screenEdgeInsets";
 import { goBackGuarded } from "@/utils/backGuard";
@@ -171,6 +169,10 @@ import {
 import { useRemoteDesktopSafety } from "./useRemoteDesktopSafety";
 import { useVideoSettingsPreference } from "./useVideoSettingsPreference";
 import { useConnectionRoutePreference } from "./useConnectionRoutePreference";
+import {
+  MobileVideoRoute,
+  type MobileVideoPreference,
+} from "./videoRoutePreference";
 import { usePictureInPicturePreference } from "./usePictureInPicturePreference";
 import { LiveScreenSettings } from "./LiveScreenSettings";
 import { PermissionGuide } from "./PermissionGuide";
@@ -179,7 +181,11 @@ import { RemoteDesktopBackButton } from "./RemoteDesktopBackButton";
 import { RemoteDesktopWindows } from "./RemoteDesktopWindows";
 import { RemoteDesktopNetworkStatus } from "./RemoteDesktopNetworkStatus";
 import { readVideoReceiveQuality } from "@cindy/maker-shared/remote-desktop-quality";
-import type { DesktopNetworkStats } from "./networkStats";
+import {
+  createNetworkStatsStore,
+  useNetworkHasVideoQuality,
+  useNetworkLatency,
+} from "./networkStatsStore";
 import {
   findRememberedMode,
   readRememberedResolution,
@@ -235,9 +241,13 @@ const LABELS: Record<string, string> = {
   PageUp: "PgUp",
   PageDown: "PgDn",
   ControlLeft: "Ctrl",
+  ControlRight: "Ctrl",
   AltLeft: "Alt",
+  AltRight: "Alt",
   ShiftLeft: "Shift",
+  ShiftRight: "Shift",
   MetaLeft: "Meta",
+  MetaRight: "Meta",
   ArrowLeft: "←",
   ArrowRight: "→",
   ArrowUp: "↑",
@@ -388,6 +398,8 @@ export function RemoteDesktopSession({
   const landscape =
     systemSideRail ||
     (!tableRegion && orientationSize.width > orientationSize.height);
+  const androidLandscapeInsets =
+    Platform.OS === "android" && landscape ? insets : undefined;
   const sideRailWidth = Math.max(60, geometry.insets.right + spacing.md);
   const statusReservation = geometry.regions.filter(
     (r) =>
@@ -462,7 +474,10 @@ export function RemoteDesktopSession({
     frameMs: null as number | null,
     frameAt: 0,
   });
-  const [network, setNetwork] = useState<DesktopNetworkStats | null>(null);
+  const networkStats = useMemo(createNetworkStatsStore, []);
+  const { getNetworkStats, setNetworkStats } = networkStats;
+  const hasVideoQuality = useNetworkHasVideoQuality(networkStats);
+  const liveLatencyMs = useNetworkLatency(networkStats, Boolean(screenPlugin));
   const frameBusy = useRef<string | null>(null);
   const unlockFrame = useRef<((presented: boolean) => void) | null>(null);
   const inputBusy = useRef<{ lease: string } | null>(null);
@@ -472,6 +487,8 @@ export function RemoteDesktopSession({
     width: number;
     height: number;
   } | null>(null);
+  const deviceShapeRef = useRef(deviceShape);
+  deviceShapeRef.current = deviceShape;
   const [windowsOpen, setWindowsOpen] = useState(false);
   useEffect(() => {
     setWindowsOpen(false);
@@ -581,9 +598,10 @@ export function RemoteDesktopSession({
   const [connectionRoute, setConnectionRoute, connectionRouteLoaded] =
     useConnectionRoutePreference(deviceId);
   const connectionRouteRef = useRef(connectionRoute);
-  connectionRouteRef.current = connectionRoute;
+  if (!active.current) connectionRouteRef.current = connectionRoute;
   const recentDirect = useRef<{ peer: string; until: number } | null>(null);
-  const [videoRoute] = useState(() => new RemoteDesktopAutoVideoRoute());
+  const videoRoute = useMemo(() => new MobileVideoRoute(), [deviceId]);
+  const [directFailure, setDirectFailure] = useState(false);
   const [turnAvailable, setTurnAvailable] = useState<boolean | null>(null);
   const audioUnavailable = useRef(false);
   const [settingNotice, setSettingNotice] = useState<string | null>(null);
@@ -591,9 +609,8 @@ export function RemoteDesktopSession({
   const settingInFlight = useRef(false);
   const pendingMediaOffers = useRef(new Map<RemoteDesktopLease, number>());
   const pendingVideoSettings = useRef<RemoteDesktopLease | null>(null);
-  const pendingRouteChange = useRef<RemoteDesktopLease | null>(null);
+  const pendingRouteChange = useRef<{ lease: RemoteDesktopLease; route: MobileVideoPreference } | null>(null);
   const [settingsRevision, setSettingsRevision] = useState(0);
-  const applyPendingVideoSettings = useRef<() => void>(() => {});
   const [canPip, setCanPip] = useState(false);
   const presentation = useRef(false);
   const actualPresentation = useRef(false);
@@ -614,6 +631,7 @@ export function RemoteDesktopSession({
   const [showMouseButtons, setShowMouseButtons] = useMouseButtonsPreference();
   const [keyboard, setKeyboard] = useState(false);
   const [fullKeys, setFullKeys] = useState(false);
+  const [compositionText, setCompositionText] = useState("");
   const [keyboardFocusRequest, setKeyboardFocusRequest] = useState(0);
   const [fieldTap, setFieldTap] = useState<{ lease: string; sequence: number } | null>(null);
   const fullKeysRef = useRef(fullKeys);
@@ -756,6 +774,7 @@ export function RemoteDesktopSession({
   useEffect(() => {
     const enabled = keyboard && !fullKeys && focused && canInput;
     if (!enabled) {
+      setCompositionText("");
       send({ type: "keyboard", enabled: false });
       Keyboard.dismiss();
       return;
@@ -849,6 +868,7 @@ export function RemoteDesktopSession({
         hostCaps?.deviceId !== deviceId ||
         hostCaps.value.channelRequests !== true ||
         (message.op === "heartbeat" && hostCaps.value.signalingContinuity !== true) ||
+        (message.op === "switchDisplay" && hostCaps.value.multiDisplay !== true) ||
         !("lease" in message) ||
         message.lease !== lease.lease ||
         !isRemoteDesktopChannelRequest(message)
@@ -856,7 +876,13 @@ export function RemoteDesktopSession({
         return relay();
       const outcome = await sendOverChannel(message, preSend);
       if (outcome.kind === "result") return outcome.value as T;
-      if (outcome.kind === "relay") return relay();
+      if (
+        outcome.kind === "relay" ||
+        (message.op === "switchDisplay" &&
+          (outcome.code === "INVALID_REQUEST" ||
+            outcome.code === "DESKTOP_CHANNEL_UNSUPPORTED"))
+      )
+        return relay();
       throw Object.assign(new Error(outcome.code), { code: outcome.code });
     },
     [deviceId, sendOverChannel],
@@ -974,7 +1000,8 @@ export function RemoteDesktopSession({
     () =>
       new RemoteDesktopViewerMedia({
         request,
-        send: (message) => {
+        send: (raw) => {
+          const message = videoRoute.receiverMessage(raw);
           const ready = icePrefetch.current;
           if ("type" in message && message.type === "answer" &&
             connectionRouteRef.current === "auto" && videoRoute.current === "direct" &&
@@ -983,6 +1010,7 @@ export function RemoteDesktopSession({
             send({ ...message, directFallbackReady: true });
           } else send(message);
         },
+        preferUdpRelay: () => videoRoute.preferUdpRelay,
         loadIce: (attemptId) => {
           const prefetched = icePrefetch.current;
           icePrefetch.current = null;
@@ -1026,7 +1054,8 @@ export function RemoteDesktopSession({
         onAttempt: (attempt) => {
           if (mediaAttempt.current !== attempt) {
             abandonChannelRequests();
-            setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
+            const previous = getNetworkStats();
+            if (previous?.videoQuality) setNetworkStats({ ...previous, videoQuality: null });
           }
           mediaAttempt.current = attempt;
         },
@@ -1230,6 +1259,7 @@ export function RemoteDesktopSession({
       pendingVideoSettings.current = null;
       pendingRouteChange.current = null;
       setTurnAvailable(null);
+      setDirectFailure(false);
       if (previous) pendingMediaOffers.current.delete(previous);
       mediaAttempt.current = null;
       viewerMedia.reset();
@@ -1250,7 +1280,7 @@ export function RemoteDesktopSession({
         setControlReady(false);
         setCanPip(false);
         setSettingBusy(false);
-        setNetwork(null);
+        setNetworkStats(null);
         setStatus("disconnected");
         setKeyboard(false);
         setBusy(false);
@@ -1539,10 +1569,10 @@ export function RemoteDesktopSession({
         return;
       if (!recovery.current.returned || displayId) recentDirect.current = null;
       stop(!displayId || displayId === recovery.current.displayId);
+      if (displayId || connectionRouteRef.current !== "auto") videoRoute.restart();
       if (displayId) {
         recovery.current.pendingDisplayId = displayId;
         recovery.current.resuming = false;
-        videoRoute.restart();
       }
       connecting.current = true;
       const current = generation.current;
@@ -1696,6 +1726,8 @@ export function RemoteDesktopSession({
           width: next.display.width,
           height: next.display.height,
           fillHeight: landscape,
+          extendedKeys: result.extendedKeys === true,
+          macKeyboard: Platform.OS === "ios",
           audio:
             result.systemAudio &&
             videoSettingsRef.current.audio &&
@@ -1953,8 +1985,10 @@ export function RemoteDesktopSession({
         pause();
         return;
       }
-      if (state !== "active")
-        setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
+      if (state !== "active") {
+        const previous = getNetworkStats();
+        if (previous?.videoQuality) setNetworkStats({ ...previous, videoQuality: null });
+      }
       if (state === "active") presentationReturnedToActive.current = true;
       if (state === "inactive" || state === "unknown") send({ type: "releaseInput" });
       if (state === "unknown") {
@@ -2028,7 +2062,17 @@ export function RemoteDesktopSession({
       })
         .then((result) => {
           const shape = liveScreenShape(result.shape);
-          if (shape && active.current === current)
+          const known = deviceShapeRef.current;
+          if (
+            shape &&
+            active.current === current &&
+            !(
+              known &&
+              known.lease === current.lease &&
+              known.width === shape.width &&
+              known.height === shape.height
+            )
+          )
             setDeviceShape({ lease: current.lease, ...shape });
           if (
             active.current !== current ||
@@ -2146,19 +2190,19 @@ export function RemoteDesktopSession({
       if (!active.current) return;
       const now = Date.now();
       if (streaming.current) {
-        setNetwork((previous) =>
+        const previous = getNetworkStats();
+        if (
           previous &&
           now - previous.at > 5000 &&
           (previous.bytesPerSecond !== null || previous.latencyMs !== null || previous.videoQuality !== null)
-            ? { ...previous, bytesPerSecond: null, latencyMs: null, videoQuality: null }
-            : previous,
-        );
+        )
+          setNetworkStats({ ...previous, bytesPerSecond: null, latencyMs: null, videoQuality: null });
         return;
       }
       const meter = receiveWindow.current;
       const elapsed = now - meter.since;
       if (elapsed <= 0 || meter.frameAt === 0) return;
-      setNetwork({
+      setNetworkStats({
         transport: "screenshots",
         videoQuality: null,
         bytesPerSecond: (meter.bytes * 1000) / elapsed,
@@ -2380,6 +2424,17 @@ export function RemoteDesktopSession({
     const current = active.current;
     if (!current || message.epoch !== current.lease) return;
     if (["iceConfig", "offer", "ice"].includes(String(message.type))) {
+      if (pendingRouteChange.current?.lease === current) return;
+      if (connectionRouteRef.current === "direct" &&
+          capsRef.current?.value.iceTransportPolicy !== true) {
+        if (message.type === "iceConfig" || message.type === "offer") {
+          send({ type: "fallback", epoch: current.lease, attemptId: message.attemptId, retry: false });
+          setDirectFailure(true);
+          setSettingBusy(false);
+          setStatus("compatibility");
+        }
+        return;
+      }
       void viewerMedia.handle(message).catch((cause) => {
         if (active.current === current) fail(cause);
       });
@@ -2430,7 +2485,12 @@ export function RemoteDesktopSession({
         }
         break;
       case "channelClosed":
-        if (privacyRequired.current && viewerMedia.matches(message.attemptId))
+        if (
+          privacyRequired.current &&
+          !settingInFlight.current &&
+          !viewerMedia.waitingForDisplay &&
+          viewerMedia.matches(message.attemptId)
+        )
           fail(new Error("DESKTOP_STOPPED"));
         break;
       case "channelRequestState":
@@ -2487,7 +2547,7 @@ export function RemoteDesktopSession({
         break;
       case "reconnecting":
         if (viewerMedia.matches(message.attemptId)) {
-          setNetwork(null);
+          setNetworkStats(null);
           setStatus("reconnecting");
         }
         break;
@@ -2702,10 +2762,11 @@ export function RemoteDesktopSession({
           if (NativeRemoteDesktopView)
             send({ type: "nativeVideo", epoch: current.lease, active: true });
           timing.current?.("video-presented");
+          setDirectFailure(false);
           setSettingBusy(false);
           recovery.current.delay = 1000;
           streaming.current = true;
-          setNetwork(null);
+          setNetworkStats(null);
           setStatus("live");
         } else {
           if (streaming.current || !viewerMedia.screenshotPresented(message.displayRevision)) return;
@@ -2722,12 +2783,15 @@ export function RemoteDesktopSession({
       case "fallback": {
         const reason = viewerMedia.fallbackReason(message);
         if (!viewerMedia.fallback(message)) return;
-        if ((videoRoute.current ?? connectionRouteRef.current) === "direct")
+        if (videoRoute.current === "direct")
           mobileDebugLog("info", "device-link", "remote desktop direct video attempt ended", {
             reason: remoteDesktopAttemptEndReason(reason),
           });
         recentDirect.current = null;
-        videoRoute.attemptEnded(reason);
+        const directFailed = videoRoute.attemptEnded(reason);
+        if (directFailed && connectionRouteRef.current === "direct" &&
+          !pendingRouteChange.current && !screenPlugin)
+          setDirectFailure(true);
         recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
@@ -2756,15 +2820,17 @@ export function RemoteDesktopSession({
           );
         setCanPip(false);
         setSettingBusy(false);
+        if (streaming.current || !receiveWindow.current.frameAt) {
+          receiveWindow.current = {
+            since: Date.now(),
+            bytes: 0,
+            frameMs: null,
+            frameAt: 0,
+          };
+          setNetworkStats(null);
+        }
         streaming.current = false;
         abandonChannelRequests();
-        receiveWindow.current = {
-          since: Date.now(),
-          bytes: 0,
-          frameMs: null,
-          frameAt: 0,
-        };
-        setNetwork(null);
         setStatus("compatibility");
         if (linkRef.current.status !== "online" && !presentation.current) pause();
         break;
@@ -2784,13 +2850,21 @@ export function RemoteDesktopSession({
         recentDirect.current = transport === "direct" && (Platform.OS === "ios" || Platform.OS === "android")
           ? { peer: deviceId, until: Date.now() + 15_000 }
           : null;
-        setNetwork({
+        setNetworkStats({
           transport,
           videoQuality: readVideoReceiveQuality(message),
           bytesPerSecond: metric(message.bytesPerSecond),
           latencyMs: metric(message.latencyMs),
           at: Date.now(),
         });
+        break;
+      }
+      case "composition": {
+        setCompositionText(
+          message.active === true && typeof message.text === "string"
+            ? message.text
+            : "",
+        );
         break;
       }
       case "fieldTap": {
@@ -2944,7 +3018,7 @@ export function RemoteDesktopSession({
       !active.current ||
       (!forceMediaRebuild && !caps?.videoSettings) ||
       settingInFlight.current ||
-      settingBusy
+      (settingBusy && !forceMediaRebuild)
     )
       return;
     const current = active.current;
@@ -2980,14 +3054,31 @@ export function RemoteDesktopSession({
       videoSettingsRef.current = latest;
       setVideoSettings(latest);
       pendingVideoSettings.current = null;
-      pendingRouteChange.current = null;
+      const pending = pendingRouteChange.current;
+      if (pending?.lease === current) {
+        if (NativeRemoteDesktopView && streaming.current)
+          send({ type: "nativeVideo", epoch: current.lease, active: false });
+        viewerMedia.retireAttempt();
+        viewerMedia.resetPlan();
+        connectionRouteRef.current = pending.route;
+        if (pending.route === "auto") videoRoute.rebuild();
+        else videoRoute.restart();
+        pendingRouteChange.current = null;
+        icePrefetch.current = null;
+        setTurnAvailable(null);
+        setDirectFailure(false);
+      }
       streaming.current = false;
-      setNetwork(null);
+      setNetworkStats(null);
       abandonChannelRequests();
       setCanPip(false);
       send({ type: "videoSettings", audio: Boolean(caps?.systemAudio && settings.audio) });
     } catch {
       if (active.current === current) {
+        if (pendingRouteChange.current?.lease === current) {
+          pendingRouteChange.current = null;
+          setConnectionRoute(connectionRouteRef.current);
+        }
         setSettingNotice(t("remoteDesktop.settingFailed"));
         setSettingBusy(false);
       }
@@ -2999,40 +3090,31 @@ export function RemoteDesktopSession({
       }
     }
   };
-  const changeConnectionRoute = (next: RemoteDesktopConnectionRoute) => {
-    if (next === connectionRouteRef.current) return;
-    connectionRouteRef.current = next;
+  const changeConnectionRoute = (next: MobileVideoPreference) => {
+    if (next === (pendingRouteChange.current?.route ?? connectionRouteRef.current)) return;
     setConnectionRoute(next);
-    if (next === "direct") setTurnAvailable(null);
-    viewerMedia.resetPlan();
-    videoRoute.rebuild();
-    icePrefetch.current = null;
+    setDirectFailure(false);
+    setTurnAvailable(null);
     if (active.current) {
-      pendingRouteChange.current = active.current;
+      pendingRouteChange.current = { lease: active.current, route: next };
       setSettingsRevision((value) => value + 1);
     }
   };
-  applyPendingVideoSettings.current = () => {
-    const force = pendingRouteChange.current === active.current;
-    void changeVideoSettings(videoSettingsRef.current, true, force);
-  };
   useEffect(() => {
+    const force = pendingRouteChange.current?.lease === active.current;
     const hasPending =
       (pendingVideoSettings.current &&
         pendingVideoSettings.current === active.current) ||
-      (pendingRouteChange.current &&
-        pendingRouteChange.current === active.current);
+      force;
     if (
       !hasPending ||
-      settingBusy ||
+      (settingBusy && !force) ||
       settingInFlight.current ||
       pendingMediaOffers.current.has(active.current!) ||
       (status !== "live" && status !== "compatibility")
     )
       return;
-    const force = pendingRouteChange.current === active.current;
     pendingVideoSettings.current = null;
-    pendingRouteChange.current = null;
     void changeVideoSettings(videoSettingsRef.current, true, force);
   }, [videoSettings, connectionRoute, settingBusy, settingsRevision, status, lease]);
   nativeMessage.current = onMessage;
@@ -3281,7 +3363,7 @@ export function RemoteDesktopSession({
       height: next.display.height,
       restore,
     };
-    setNetwork(null);
+    setNetworkStats(null);
     if (videoKept) send({ type: "displayGeometry", ...geometry });
     else {
       if (keepVideo) viewerMedia.retireAttempt();
@@ -3337,6 +3419,11 @@ export function RemoteDesktopSession({
       if (active.current !== current) return;
       if (remoteDesktopErrorCode(cause) === "DESKTOP_DISPLAY_BUSY")
         setWindowTarget(displayId);
+      else if (
+        serial === undefined &&
+        remoteDesktopErrorCode(cause) === "DESKTOP_INPUT_UNSUPPORTED"
+      )
+        void connect(displayId);
       else fail(cause);
     } finally {
       if (active.current === current) {
@@ -3769,14 +3856,17 @@ export function RemoteDesktopSession({
     if (caps?.platform === "darwin") {
       const mac: Record<string, string> = {
         ControlLeft: "Control",
+        ControlRight: "Control",
         AltLeft: "Option",
+        AltRight: "Option",
         MetaLeft: "Command",
+        MetaRight: "Command",
         Enter: "Return",
         Delete: "⌦",
       };
       if (mac[code]) return mac[code];
     }
-    if (code === "MetaLeft")
+    if (code === "MetaLeft" || code === "MetaRight")
       return caps?.platform === "win32"
         ? "Win"
         : caps?.platform === "linux"
@@ -4207,6 +4297,45 @@ export function RemoteDesktopSession({
     },
     [resetKeySurfaceState, send],
   );
+  const switchRemoteInputSource = useCallback(async () => {
+    const current = active.current;
+    if (
+      !current ||
+      !current.controlling ||
+      viewOnlyRef.current ||
+      !frameReady ||
+      screenPlugin
+    )
+      return;
+    if (
+      capsRef.current?.deviceId === deviceId &&
+      capsRef.current.value.switchInputSource
+    ) {
+      const switched = await viewerSession.current
+        ?.switchInputSource()
+        .catch(() => false);
+      if (switched) return;
+    }
+    if (
+      active.current !== current ||
+      !current.controlling ||
+      viewOnlyRef.current
+    )
+      return;
+    const keys =
+      capsRef.current?.value.platform === "win32"
+        ? ["MetaLeft", "Space"]
+        : ["ControlLeft", "Space"];
+    send({
+      type: "events",
+      events: [
+        ...keys.map((code) => ({ kind: "key" as const, code, down: true })),
+        ...[...keys]
+          .reverse()
+          .map((code) => ({ kind: "key" as const, code, down: false })),
+      ],
+    });
+  }, [deviceId, frameReady, screenPlugin, send, viewerSession]);
   const keySurface = {
     onKeyDown: (code: string) => {
       const feedback = remotePresentation?.keyFeedbackForSkin
@@ -4218,6 +4347,12 @@ export function RemoteDesktopSession({
       void feedback?.catch(() => {});
     },
     platform: caps?.platform,
+    extendedKeys: caps?.extendedKeys === true,
+    onSwitchInputSource: screenPlugin
+      ? undefined
+      : () => {
+          void switchRemoteInputSource();
+        },
     enabled: canInput && appState === "active",
     allowInput: foldKeyInputAllowed,
     resyncRef: keyResync,
@@ -4317,7 +4452,9 @@ export function RemoteDesktopSession({
     systemDock: !keyboard || panelKeys || foldLayout ? "none"
       : landscapeKeyboardOverlay ? "overlay" : "spacer",
   });
-  const latency = network?.latencyMs;
+  const showDirectFailure = directFailure && connectionRoute === "direct" &&
+    lease && status === "compatibility" && !error && !operations && !keyboard &&
+    !windowsOpen && !isLeaving && focused && appState === "active";
   const deckClipboard = (
     <RemoteDesktopClipboardButton
       enabled={!connectionPending && canInput}
@@ -4477,6 +4614,7 @@ export function RemoteDesktopSession({
               />
             )}
           {(showConnectionStatus ||
+            showDirectFailure ||
             showExitLockStatus ||
             (!lease && error) ||
             unlockNotice) && (
@@ -4528,6 +4666,26 @@ export function RemoteDesktopSession({
                   dismissLabel={t("remoteDesktop.close")}
                   dismissTestID="remoteDesktop.dismissUnlockNotice"
                 />
+              ) : showDirectFailure ? (
+                <ErrorNotice
+                  tone="warning"
+                  message={t(caps?.iceTransportPolicy === true
+                    ? "remoteDesktop.directFailed"
+                    : "remoteDesktop.directUnsupported")}
+                  testID="remoteDesktop.directFailure"
+                  accessibilityRole="alert"
+                  accessibilityLiveRegion="polite"
+                  onDismiss={() => setDirectFailure(false)}
+                  dismissLabel={t("remoteDesktop.close")}
+                  dismissTestID="remoteDesktop.dismissDirectFailure"
+                  actions={
+                    <ErrorNoticeAction
+                      primary
+                      label={t("remoteDesktop.switchToAuto")}
+                      onPress={() => changeConnectionRoute("auto")}
+                    />
+                  }
+                />
               ) : showConnectionStatus || showExitLockStatus ? (
                 <View
                   style={[
@@ -4568,7 +4726,7 @@ export function RemoteDesktopSession({
                   </Text>
                 )
               )}
-              {!frameReady && showConnectionStatus && connectionTakingLong && (
+              {!frameReady && showConnectionStatus && !showDirectFailure && connectionTakingLong && (
                 <Text style={styles.waitingLabel}>
                   {t("remoteDesktop.connectionTakingLong")}
                 </Text>
@@ -4661,11 +4819,12 @@ export function RemoteDesktopSession({
             !screenPlugin &&
             !showConnectionStatus &&
             !operations &&
-            (!landscape || !!network?.videoQuality) && (
+            (!landscape || hasVideoQuality) && (
               <RemoteDesktopNetworkStatus
+                active={appState === "active"}
                 foreground={viewerColors.textPrimary}
                 send={send}
-                stats={appState === "active" ? network : null}
+                store={networkStats}
                 video={status === "live"}
                 top={edgePadding.paddingTop + spacing.sm}
                 right={landscape ? spacing.sm + Math.max(insets.right,
@@ -4695,12 +4854,13 @@ export function RemoteDesktopSession({
                 StyleSheet.absoluteFill,
                 {
                   bottom:
-                    Platform.OS === "ios" || landscape ? 0 : toolbarSize.height,
+                    androidLandscapeInsets?.bottom ??
+                    (Platform.OS === "ios" || landscape ? 0 : toolbarSize.height),
                   right:
                     Platform.OS === "ios"
                       ? 0
                       : landscape
-                        ? toolbarSize.width
+                        ? toolbarSize.width + (androidLandscapeInsets?.right ?? 0)
                         : 0,
                 },
               ]}
@@ -4837,6 +4997,7 @@ export function RemoteDesktopSession({
                       busy: settingBusy,
                       modesSupported: Boolean(caps?.displayModes),
                       connectionRoute,
+                      directSupported: caps?.iceTransportPolicy === true,
                       turnAvailable,
                       onConnectionRoute: changeConnectionRoute,
                       displayGeometry: lease
@@ -4974,6 +5135,11 @@ export function RemoteDesktopSession({
                 paddingLeft: landscape ? 0 : edgePadding.paddingLeft,
                 paddingBottom: keyboard || nativeKeyboard ? 0 : insets.bottom,
               },
+              androidLandscapeInsets && {
+                right: androidLandscapeInsets.right,
+                bottom: androidLandscapeInsets.bottom,
+                paddingBottom: 0,
+              },
               Platform.OS === "ios" && {
                 backgroundColor: "transparent",
                 ...(landscape
@@ -5100,6 +5266,40 @@ export function RemoteDesktopSession({
           />
         </View>
       )}
+      {keyboard && !panelKeys && compositionText.length > 0 && (
+        <Animated.View
+          testID="remoteDesktop.imePreedit"
+          pointerEvents="none"
+          style={[
+            styles.imePreeditAnchor,
+            landscapeKeyboardOverlay && keyboardMotion.panelStyle,
+            {
+              bottom:
+                (foldLayout
+                  ? geometry.height - foldControls.y - foldControls.height
+                  : 0) +
+                (keyboardPanelHeight || KEY_BAR_HEIGHT) +
+                spacing.xs,
+            },
+            foldLayout && {
+              left: foldControls.x,
+              right: undefined,
+              width: foldControls.width,
+            },
+          ]}
+        >
+          <View style={styles.imePreeditPill}>
+            <Text
+              testID="remoteDesktop.imePreeditText"
+              numberOfLines={1}
+              ellipsizeMode="head"
+              style={styles.imePreeditText}
+            >
+              {compositionText}
+            </Text>
+          </View>
+        </Animated.View>
+      )}
       {keyboard && (
         <RemoteKeyboardPanel
           phoneKeyboard={nativeKeyboard && !panelKeys}
@@ -5206,9 +5406,18 @@ export function RemoteDesktopSession({
           status={{
             text: showConnectionStatus
               ? connectionLabel
-              : status === "live" && typeof latency === "number"
-                ? `${t(`remoteDesktop.${status}`)} · ${Math.round(latency)} ms`
+              : status === "live" && liveLatencyMs !== null
+                ? `${t(`remoteDesktop.${status}`)} · ${liveLatencyMs} ms`
                 : t(`remoteDesktop.${status}`),
+            accessibilityLabel:
+              !showConnectionStatus && status === "live" && liveLatencyMs !== null
+                ? `${t("remoteDesktop.live")} · ${t(
+                    getNetworkStats()?.transport === "screenshots"
+                      ? "remoteDesktop.frameFetchTime"
+                      : "remoteDesktop.networkRoundTrip",
+                    { ms: liveLatencyMs },
+                  )}`
+                : undefined,
             tone:
               status === "live"
                 ? "live"
@@ -5255,6 +5464,7 @@ export function RemoteDesktopSession({
             right: insets.right,
           }}
           hidden={operations}
+          focused={focused}
           labels={{
             menu: t("remoteDesktop.deviceMenu"),
             orientation: t("remoteDesktop.orientation"),
@@ -5406,6 +5616,27 @@ const makeStyles = (colors: ThemeColors) =>
       height: KEY_BAR_HEIGHT,
       alignItems: "center",
       justifyContent: "center",
+    },
+    imePreeditAnchor: {
+      position: "absolute",
+      left: spacing.md,
+      right: spacing.md,
+      alignItems: "center",
+      zIndex: 4,
+    },
+    imePreeditPill: {
+      maxWidth: "90%",
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.pill,
+      backgroundColor: colors.surfaceElevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.border,
+    },
+    imePreeditText: {
+      color: colors.textPrimary,
+      fontSize: typeScale.bodySmall,
+      lineHeight: lineHeight.bodySmall,
     },
   });
 

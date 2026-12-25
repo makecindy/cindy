@@ -206,6 +206,7 @@ import {
   reserveCommittedLocalProfileDataOwnerDetailed,
   reserveLocalProfileDataOwnerDetailed,
 } from './localProfileDataMigration.js';
+import { shouldDeferLocalNativeProviderTransfer } from './guestAdoption.js';
 import {
   buildSafeStorageIssueMeta,
   type SafeStorageIssueExtra,
@@ -2975,6 +2976,7 @@ async function migrateLocalProviderBindingsAfterCloudCommit(ownerId: string): Pr
   if (isPassiveSharedUserDataInstance()) return;
   try {
     if (!(await repairStableCloudOwnerDataReservations(ownerId))) return;
+    if (shouldDeferLocalNativeProviderTransfer(ownerId)) return;
     if (migrateLocalNativeProviderAuthBindings(ownerId)) {
       log.info('migrated local native provider bindings to first cloud owner', { ownerId });
     }
@@ -4215,6 +4217,10 @@ export function getLoginCaptchaChallengeUrl(): string {
 
 export function getCurrentUserId(): string | null {
   return currentUser?.id ?? null;
+}
+
+export function getCurrentOrganizationId(): string | null {
+  return (delegatedHostAuth.state ? delegatedHostAuth.state.user?.orgId : currentUser?.orgId) ?? null;
 }
 
 export function peekCommittedAuthIdentity(): CommittedAuthIdentity | null {

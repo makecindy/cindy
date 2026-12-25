@@ -153,6 +153,25 @@ describe('messageSearch', () => {
     expect(hits[0]?.preview).toContain('pnpm test:mobile');
   });
 
+  it('points matches within different folded phases at the visible timeline row', () => {
+    const items = buildMessageRenderItems([
+      message({ kind: 'user', source: source('user', 'question', 1), body: 'question' }),
+      message({ kind: 'tool', source: source('first', {}, 2), secondaryBody: 'first receipt' }),
+      message({ kind: 'assistant', source: source('middle', 'interim answer', 3), body: 'interim answer' }),
+      message({ kind: 'tool', source: source('second', {}, 4), secondaryBody: 'second receipt' }),
+      message({ kind: 'assistant', source: source('final', 'final answer', 5), body: 'final answer' }),
+    ]);
+    const parent = items.find(item => item.type === 'work_group');
+    expect(parent?.children.filter(child => child.type === 'work_group')).toHaveLength(2);
+
+    for (const [query, sourceKey] of [
+      ['first receipt', 'first'], ['second receipt', 'second'], ['interim answer', 'middle'],
+    ]) {
+      expect(findMessageSearchHits(items, query)).toMatchObject([{ itemKey: parent?.key, sourceKey }]);
+    }
+    expect(findMessageSearchHits(items, 'final answer')).toMatchObject([{ itemKey: 'message-final', sourceKey: 'final' }]);
+  });
+
   it('searches todo and diff payload text without expanding UI components first', () => {
     const items = buildMessageRenderItems([
       message({

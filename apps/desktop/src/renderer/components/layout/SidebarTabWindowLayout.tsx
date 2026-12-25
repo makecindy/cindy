@@ -4,6 +4,7 @@ import { PanelRight } from 'lucide-react';
 import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
 import { RightSidebarShell } from '@/features/right-sidebar/RightSidebarShell';
+import { DisableAutoSidebarPreviewProvider } from '@/components/chat/SidebarPreviewAction';
 import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
@@ -14,6 +15,7 @@ import {
 } from '@/features/right-sidebar/lib/tabHosting';
 import {
   closeTab,
+  ensureHydrated,
   getBucket,
   getSingleTabSnapshot,
   importTabSnapshot,
@@ -22,6 +24,7 @@ import {
   refreshSessionFromDb,
   subscribe,
 } from '@/features/right-sidebar/store';
+import { updatePluginPreviewBrowserTab } from '@/features/right-sidebar/lib/openInSidebarBrowser';
 import { topicKeyForTab } from '@/features/bots/botGroupSidebarSession';
 import {
   findGlobalTab,
@@ -49,6 +52,11 @@ const log = createLogger('SidebarTabWindowLayout');
 
 const NEW_TAB_GRACE_MS = 5000;
 
+interface HostedTabAssignment {
+  assignedAt: number;
+  refresh?: Promise<void>;
+}
+
 export function SidebarTabWindowLayout() {
   const { t } = useTranslation();
   const { setDisplayLocale } = useLocale();
@@ -65,8 +73,7 @@ export function SidebarTabWindowLayout() {
   const presentationReadySentRef = useRef(false);
   const reportedGoneRef = useRef(new Set<string>());
   const seenRef = useRef(new Set<string>());
-  const assignedAtRef = useRef(new Map<string, number>());
-  const lastAssignedIdsRef = useRef<ReadonlySet<string> | null>(null);
+  const tabAssignmentsRef = useRef<Map<string, HostedTabAssignment> | null>(null);
   const [recheck, setRecheck] = useState(0);
   const [windowChromeRevision, setWindowChromeRevision] = useState(0);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -77,45 +84,58 @@ export function SidebarTabWindowLayout() {
   const pendingSelection = useRef<SidebarTabWindowAssignmentPayload | null>(null);
   const applyAssignment = useCallback((next: SidebarTabWindowAssignmentPayload) => {
     if (tearingDownRef.current) return;
-    const previousIds = lastAssignedIdsRef.current;
-    const nextIds = new Set(next.tabs.map((tab) => tab.tabId));
-    const addedIds = new Set([...nextIds].filter((id) => !previousIds?.has(id)));
-    lastAssignedIdsRef.current = nextIds;
+    const previous = tabAssignmentsRef.current;
+    const assignedAt = Date.now();
+    const current = new Map<string, HostedTabAssignment>(next.tabs.map(({ tabId }) => [
+      tabId, previous?.get(tabId) ?? { assignedAt },
+    ]));
+    const addedIds = new Set([...current.keys()].filter((id) => !previous?.has(id)));
+    tabAssignmentsRef.current = current;
     if (next.handoff) {
-      importTabSnapshot(next.handoff, previousIds === null ? {} : { onlyTabIds: addedIds });
+      importTabSnapshot(next.handoff, previous === null ? {} : { onlyTabIds: addedIds });
     }
-    setHostedTabIds(next.tabs.map((tab) => tab.tabId));
-    const now = Date.now();
-    for (const id of addedIds) assignedAtRef.current.set(id, now);
-    if (previousIds !== null) {
+    setHostedTabIds([...current.keys()]);
+    const stillAssigned = (id: string) => !tearingDownRef.current &&
+      tabAssignmentsRef.current?.get(id) === current.get(id);
+    if (previous !== null) {
       const bySession = new Map<string, string[]>();
       for (const ref of next.tabs) {
         if (!addedIds.has(ref.tabId) || ref.sessionId === null) continue;
         bySession.set(ref.sessionId, [...(bySession.get(ref.sessionId) ?? []), ref.tabId]);
       }
       for (const [sid, ids] of bySession) {
-        void refreshSessionFromDb(sid, { forceTabIds: ids }).catch((err) =>
+        const refresh = (getBucket(sid).hydrated
+          ? refreshSessionFromDb(sid, { forceTabIds: () => ids.filter(stillAssigned) })
+          : ensureHydrated(sid)).catch((err) =>
           log.warn('refresh moved-in tabs failed', { sessionId: sid, err }),
         );
+        for (const id of ids) current.get(id)!.refresh = refresh;
       }
     }
     for (const id of [...reportedGoneRef.current]) {
-      if (!nextIds.has(id)) reportedGoneRef.current.delete(id);
+      if (!current.has(id)) reportedGoneRef.current.delete(id);
     }
-    for (const id of [...seenRef.current]) if (!nextIds.has(id)) seenRef.current.delete(id);
+    for (const id of [...seenRef.current]) if (!current.has(id)) seenRef.current.delete(id);
     pendingSelection.current = null;
     setAssignment(next);
-    if (next.sessionId && next.revealTabId && nextIds.has(next.revealTabId)) {
+    if (next.sessionId && next.revealTabId && current.has(next.revealTabId)) {
       if (next.revealStatePatch) {
         const rawPatch = next.revealStatePatch;
         const targetTab = getBucket(next.sessionId).tabs.find((t) => t.id === next.revealTabId);
         const filteredPatch: Record<string, unknown> = {};
-        if (!targetTab || targetTab.kind === 'subagents') {
+        const navigation = rawPatch.pluginPreviewNavigation;
+        if (navigation && navigation.sessionId === next.sessionId) {
+          const tabId = next.revealTabId;
+          const stateReady = current.get(tabId)?.refresh ?? ensureHydrated(navigation.sessionId);
+          void stateReady
+            .then(() => updatePluginPreviewBrowserTab(tabId, navigation, () => stillAssigned(tabId)))
+            .catch((err) => log.warn('apply plugin preview navigation failed', { tabId, err }));
+        } else if (!targetTab || targetTab.kind === 'subagents') {
           if (typeof rawPatch.selectedRunId === 'string' && rawPatch.selectedRunId &&
               SUBAGENT_PROVIDERS.some((provider) => provider === rawPatch.selectedProvider)) {
             pendingSelection.current = next;
           }
-        } else if (targetTab?.kind === 'group-thread') {
+        } else if (targetTab?.kind === 'group-thread' || targetTab?.kind === 'dm-thread') {
           if (typeof rawPatch.focusMessageId === 'string' && rawPatch.focusMessageId) {
             filteredPatch.focusMessageId = rawPatch.focusMessageId;
           }
@@ -247,7 +267,7 @@ export function SidebarTabWindowLayout() {
         continue;
       }
       if (!seenRef.current.has(ref.tabId)) {
-        const waited = Date.now() - (assignedAtRef.current.get(ref.tabId) ?? 0);
+        const waited = Date.now() - (tabAssignmentsRef.current?.get(ref.tabId)?.assignedAt ?? 0);
         if (waited < NEW_TAB_GRACE_MS) {
           needRecheck(NEW_TAB_GRACE_MS - waited + 20);
           continue;
@@ -273,7 +293,7 @@ export function SidebarTabWindowLayout() {
     (tabId: string) => {
       const ref = refFor(tabId);
       if (!ref) return;
-      void mergeSidebarWindowBack(ref.sessionId, tabId).catch((err) => {
+      void mergeSidebarWindowBack(ref.sessionId, tabId, tabAssignmentsRef.current?.get(tabId)?.refresh).catch((err) => {
         log.warn('merge tab back failed', { tabId, err });
       });
     },
@@ -396,22 +416,24 @@ export function SidebarTabWindowLayout() {
     <div className="flex h-screen flex-col bg-content-area text-foreground">
       <div className="relative flex flex-1 flex-col overflow-hidden">
         {assignment && !tearingDown && (
-          <RightSidebarShell
-            sessionId={sessionId}
-            workdir={context?.workdir ?? ''}
-            remoteHostId={context?.remoteHostId ?? null}
-            deviceLinkDeviceId={context?.deviceLinkDeviceId}
-            subagentsAvailable={context?.subagentsAvailable}
-            shellVisible={windowVisible}
-            isMac={isMac}
-            unifiedTopbar
-            hostedTabIds={hostedTabIds}
-            onMergeBackTab={mergeBackTab}
-            onTabCreated={handleTabCreated}
-            onActiveTabChange={setActiveTabId}
-            topbarLeading={topbarLeading}
-            topbarTrailing={topbarTrailing}
-          />
+          <DisableAutoSidebarPreviewProvider>
+            <RightSidebarShell
+              sessionId={sessionId}
+              workdir={context?.workdir ?? ''}
+              remoteHostId={context?.remoteHostId ?? null}
+              deviceLinkDeviceId={context?.deviceLinkDeviceId}
+              subagentsAvailable={context?.subagentsAvailable}
+              shellVisible={windowVisible}
+              isMac={isMac}
+              unifiedTopbar
+              hostedTabIds={hostedTabIds}
+              onMergeBackTab={mergeBackTab}
+              onTabCreated={handleTabCreated}
+              onActiveTabChange={setActiveTabId}
+              topbarLeading={topbarLeading}
+              topbarTrailing={topbarTrailing}
+            />
+          </DisableAutoSidebarPreviewProvider>
         )}
         {(!windowVisible || !assignment || tearingDown || presentTabs.length === 0) && (
           <div className="absolute inset-0 z-raised flex items-center justify-center bg-[var(--panel-bg)]">

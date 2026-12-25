@@ -457,6 +457,10 @@ export function createMessageHandler(
         : '';
       const deliveredReply = prepared?.replyContext ??
         (!adapter.prepareAgentTurnText ? event.replyContext : undefined);
+      const resolvedRequesterIsOwner =
+        adapter.channelToolScopeFor && channelToolScope
+          ? channelToolScope.requesterIsOwner && requesterIsOwner
+          : requesterIsOwner;
       const turnArgs: ImRunAgentTurnArgs = {
         ...(event.assertCurrent ? { beforeProviderStart: async () => { event.assertCurrent?.(); } } : {}),
         isInputCurrent: () => {
@@ -479,7 +483,7 @@ export function createMessageHandler(
         userId: event.senderId,
         userMessageId: event.messageId,
         sourceDescription: describeInteractionSource(event),
-        requesterIsOwner,
+        requesterIsOwner: resolvedRequesterIsOwner,
         questionRespondentId: imQuestionRespondent(event),
         ...(channelNoteSource ? { channelNoteSource } : {}),
         ...(messageOrigin ? { messageOrigin } : {}),
@@ -622,7 +626,13 @@ export function createMessageHandler(
         return;
       }
       const commandLike = isCommandInput(event);
-      const answer = prepare || commandLike ? undefined : findImQuestionReply(im, event, () => adapter.turnPermissionPolicyFor?.(event)?.autoReviewContext?.requesterAuthority);
+      const answer = prepare || commandLike ? undefined : findImQuestionReply(im, event, () => {
+        const policyAuthority = adapter.turnPermissionPolicyFor?.(event)?.autoReviewContext?.requesterAuthority;
+        if (policyAuthority) return policyAuthority;
+        const scope = adapter.channelToolScopeFor?.(event);
+        if (scope) return scope.requesterIsOwner ? 'owner' : 'guest';
+        return undefined;
+      });
       if (answer || (!prepare && isExplicitImQuestionReply(event.text))) {
         event.delivery?.accept();
         return answer ? answer().catch(() => log.warn('IM question reply failed')) : undefined;

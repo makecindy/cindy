@@ -155,6 +155,7 @@ export interface IMMessageEvent {
     unavailableAttachments?: string[];
   };
   imessageReplyGuid?: string;
+  feishuTopicParentId?: string;
   feishuReplyAttachments?: AttachmentRef[];
   feishuTopicRootId?: string;
   replyThread?: { rootMessageId: string; threadId: string; parentMessageId?: string };

@@ -82,8 +82,8 @@ const preview = object({
   oauth: optional(object({ flow: choice('authorization-code', 'device-code'), authorizeHost: string, tokenHost: string })),
 });
 const cost = { input: optional(number), output: optional(number), cacheRead: optional(number), cacheWrite: optional(number) };
-const model = object({
-  id: string, name: string, opaqueModelId: optional(yes), discoverySnapshotId: optional(string),
+const model = (imageCatalog: boolean) => object({
+  id: string, name: string, opaqueModelId: optional(yes), ...(imageCatalog && { openRouterTextOnly: optional(yes) }), discoverySnapshotId: optional(string),
   discoveredSource: optional(object({ kind: choice('magpie'), providerId: string, label: optional(string),
     discoveredName: optional(string), snapshotId: optional(string) })),
   supportsUltrafastMode: flag, contextWindow: optional(number),
@@ -102,15 +102,16 @@ const code = optional(choice('AUTH_INVALID', 'AUTH_FORBIDDEN', 'RATE_LIMITED', '
   'ENDPOINT_NOT_FOUND', 'CONTEXT_TOO_LONG', 'WIRE_INCOMPATIBLE', 'INVALID_PROBE_RESPONSE', 'PROBE_NO_OUTPUT',
   'PROBE_REFUSED', 'UPSTREAM_ERROR', 'UPSTREAM_UNREACHABLE', 'TIMEOUT', 'CERT_ERROR', 'UNKNOWN'));
 const status = optional(number);
-const listing = { ok: bool, models: optional(list(model)), code, status };
-const detected = object({
+const listing = (imageCatalog: boolean) => ({ ok: bool, models: optional(list(model(imageCatalog))), code, status });
+const detected = (imageCatalog: boolean) => object({
   candidates: list(choice('sub2api', 'litellm', 'lmstudio', 'llamacpp', 'vllm')),
-  reason: choice('matched', 'conflict', 'insufficient_evidence', 'budget_exhausted'), catalog: optional(object(listing)),
+  reason: choice('matched', 'conflict', 'insufficient_evidence', 'budget_exhausted'), catalog: optional(object({ ...listing(imageCatalog), ...(imageCatalog && { complete: flag }) })),
 });
-const fetched = object({
-  ...listing, complete: flag, glmFlashProbe: optional(choice('unknown', 'unavailable')),
+const fetched = (imageCatalog: boolean) => object({
+  ...listing(imageCatalog), complete: flag, glmFlashProbe: optional(choice('unknown', 'unavailable')),
   listingReceipt: optional(string), detail: optional(string),
 });
+const fetchParams = [object({ ...catalog, savedProviderId: { ...id, optional: true } })];
 const decision = choice('success', 'next', 'blocked', 'inconclusive', 'cancelled');
 const selected = { baseUrl: string, wireProtocol: protocol };
 const tested = object({
@@ -141,7 +142,8 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
     params: [object({ providerId: id, agent: optional(agent), forceRefresh: flag }), quotaTarget] },
   { ...local, channel: 'maker:provider:bailian-quota-connection', result: quotaReply,
     params: [object({ providerId: id, action: choice('connect', 'disconnect', 'confirm'), confirmationId: optional(id) }), quotaTarget] },
-  { ...local, channel: 'maker:provider:detect', result: detected, params: [detection] },
+  { ...local, channel: 'maker:provider:detect', result: detected(false), params: [detection] },
+  { ...local, channel: 'maker:provider:detect:v2', result: detected(true), params: [detection] },
   { ...local, channel: 'maker:provider:import:cancel', result: ok, params: [id] },
   { ...local, channel: 'maker:provider:import:local-edit', result: item, params: [id, json] },
   { ...local, channel: 'maker:provider:import:local-scan', result: scan, params: [] },
@@ -149,9 +151,8 @@ export const WAVE4_MODEL_PROVIDERS_IPC: readonly HostIpcEntry[] = [
   { ...local, channel: 'maker:provider:models-auto-refresh', result: ok, params: [
     { type: 'string', enum: ['providers-open', 'model-selector-open', 'network-restored'] },
   ] },
-  { ...local, channel: 'maker:provider:models-fetch', result: fetched, params: [
-    { type: 'object', properties: { ...catalog, savedProviderId: { ...id, optional: true } } },
-  ] },
+  { ...local, channel: 'maker:provider:models-fetch', result: fetched(false), params: fetchParams },
+  { ...local, channel: 'maker:provider:models-fetch:v2', result: fetched(true), params: fetchParams },
   { ...local, channel: 'maker:provider:models-rediscover', result: rediscovered, params: [id] },
   { ...local, channel: 'maker:provider:models-refresh', result: refreshed, params: [
     { type: 'string', enum: ['xd', 'anthropic', 'openai', 'xai'] },

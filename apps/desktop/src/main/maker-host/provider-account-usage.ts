@@ -44,6 +44,7 @@ import {
 import { MINIMAX_PLAN_ORIGINS, isMiniMaxPlanProvider, minimaxPlanUsageEndpoint, parseMiniMaxPlanUsage } from '../../shared/minimaxPlanUsage.js';
 import { isOpenCodeGoProvider, parseOpenCodeGoUsage } from '../../shared/opencodeGoUsage.js';
 import { STEP_FUN_ORIGIN, STEP_FUN_PLAN_USAGE_ENDPOINT, isStepFunPlanProvider, parseStepFunPlanUsage, stepFunPlanUsageEndpoint } from '../../shared/stepFunPlanUsage.js';
+import { VERCEL_GATEWAY_CREDITS_ENDPOINT, isVercelGatewayCreditsSnapshot, isVercelGatewayProvider, parseVercelGatewayCredits } from '../../shared/vercelGatewayUsage.js';
 import { ADAPTIVE_QUOTA_TIERS, shouldRefreshAdaptiveQuota } from '../usage/adaptiveQuotaRefresh.js';
 import {
   canReadPersistedUsageSnapshots,
@@ -64,6 +65,7 @@ const quotaRefSecret = randomUUID();
 const MAX_ACTIVITY_ENTRIES = 128;
 
 const INTEGRATIONS = {
+  'vercel-gateway-credits-v1': { kind: 'vercel-gateway-credits', origins: [], endpoint: VERCEL_GATEWAY_CREDITS_ENDPOINT },
   'minimax-plan-quota-v1': { kind: 'minimax-plan-quota', origins: MINIMAX_PLAN_ORIGINS },
   'copilot-quota-v1': { kind: 'copilot-quota', origins: [], endpoint: COPILOT_USAGE_ENDPOINT },
   'kimi-coding-quota-v1': { kind: 'kimi-coding-quota', origins: ['https://api.kimi.com', 'https://api.kimi.ai'], pathPrefixes: ['/coding'], endpointFor: (origin: string) => `${origin}/coding/v1/usages` },
@@ -374,7 +376,7 @@ export function setAccountUsageNow(now: () => number): void {
 
 interface CacheRecord {
   snapshot?: ProviderAccountUsageSnapshot;
-  checkedAfterGoLimit?: boolean;
+  checkedAfterLimit?: boolean;
   deepSeekOrder?: number;
   fetchedAt: number;
   resetsAtMs: number[];
@@ -427,6 +429,8 @@ function extractSnapshotResetTimes(snapshot: ProviderAccountUsageSnapshot, now: 
       ? snapshot.buckets.flatMap(bucket => [bucket.resetsAt, bucket.expiresAt]).filter(time => time === null || time > now)
     : snapshot.kind === 'copilot-quota' || snapshot.kind === 'mimo-token-plan-quota'
       ? [snapshot.resetsAt].filter(time => time === null || time > now)
+    : snapshot.kind === 'vercel-gateway-credits'
+      ? [snapshot.tokenPass?.resetsAt, snapshot.tokenPass?.window?.resetsAt]
     : snapshot.kind === 'zhipu-coding-plan-quota'
       ? [snapshot.fiveHour?.resetsAt, snapshot.weekly?.resetsAt]
       : [];
@@ -444,6 +448,7 @@ function isPersistedProviderUsageSnapshot(
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const snapshot = value as { kind?: unknown; windows?: unknown; buckets?: unknown };
   if (snapshot.kind !== expectedKind) return false;
+  if (expectedKind === 'vercel-gateway-credits') return isVercelGatewayCreditsSnapshot(value);
   if (expectedKind === 'kimi-coding-quota' || expectedKind === 'opencode-go-quota' || expectedKind === 'command-code-quota' || expectedKind === 'minimax-plan-quota') {
     return Array.isArray(snapshot.windows) && snapshot.windows.every(isObjectRecord);
   }
@@ -521,7 +526,7 @@ export function invalidateKimiAccountUsage(): void {
 enum QuotaReadFreshness {
   Cached,
   Manual,
-  AfterGoLimit,
+  AfterLimit,
 }
 type AccountQuotaCaller = { current: () => boolean; activity: () => number };
 
@@ -593,6 +598,14 @@ export function resolveProviderAccountUsage(
       ? { integrationId: 'copilot-quota-v1', endpoint: provider.auth.oauth ? copilotUsageEndpoint(provider.auth.oauth) : COPILOT_USAGE_ENDPOINT, agent: runtime, ...credential }
       : null;
   }
+  if (provider && isVercelGatewayProvider(provider, agent)) {
+    for (const runtime of agent ? [agent] : PROVIDER_ACCOUNT_USAGE_AGENTS) {
+      if (!isVercelGatewayProvider(provider, runtime)) continue;
+      const key = api(providerId, runtime)?.trim();
+      if (key) return { integrationId: 'vercel-gateway-credits-v1', endpoint: VERCEL_GATEWAY_CREDITS_ENDPOINT, agent: runtime, key };
+    }
+    return null;
+  }
   if (!provider || (provider.auth.method !== 'apiKey' && !isKimiCodingProvider(provider, agent))) return null;
   const onlyStepFun = isStepFunPlanProvider(provider, agent);
   const onlyMimo = !onlyStepFun && hasMimoTokenPlanRoute(provider, agent);
@@ -642,7 +655,7 @@ export function resolveProviderAccountUsage(
 
 export function providerAccountUsageSupported(providerId: string): boolean {
   const provider = providerReader(providerId);
-  if (isKimiCodingProvider(provider) || isCopilotUsageProvider(provider)) return true;
+  if (isKimiCodingProvider(provider) || isCopilotUsageProvider(provider) || isVercelGatewayProvider(provider)) return true;
   if (!provider || provider.auth.method !== 'apiKey') return false;
   return PROVIDER_ACCOUNT_USAGE_AGENTS.some((agent) => {
     const upstream = provider.routing[agent]?.upstream;
@@ -813,6 +826,7 @@ async function fetchAccountJson<T>(
     const headers: Record<string, string> = { Authorization: authorization };
     if (
       resolution.integrationId === 'copilot-quota-v1'
+      || resolution.integrationId === 'vercel-gateway-credits-v1'
       || resolution.integrationId === 'stepfun-plan-quota-v1'
       || resolution.integrationId === 'opencode-go-quota-v1'
       || resolution.integrationId === 'command-code-quota-v1'
@@ -897,6 +911,7 @@ export async function readProviderAccountUsage(
   if (isQianfanPersonalProvider(provider, request.agent)) {
     return allowLocalOnly && reason !== 'after-limit' ? readQianfanPersonalUsage(request) : { status: 'unsupported' };
   }
+  if (isVercelGatewayProvider(provider, request.agent) && (!allowLocalOnly || reason === 'after-limit')) return { status: 'unsupported' };
   const isStepFunPlan = isStepFunPlanProvider(provider, request.agent);
   if (!isStepFunPlan && hasBailianCodingRoute(provider, request.agent)) {
     return allowLocalOnly ? readBailianCodingUsage(request) : { status: 'unsupported' };
@@ -933,7 +948,9 @@ export async function readProviderAccountUsage(
   const { integrationId, endpoint, key } = resolution;
   if (integrationId === 'minimax-plan-quota-v1' && (!allowLocalOnly || reason === 'after-limit')) return { status: 'unsupported' };
   const kimi = integrationId === 'kimi-coding-quota-v1';
-  const afterGoLimit = integrationId === 'opencode-go-quota-v1' && reason === 'after-limit';
+  const afterLimit =
+    (integrationId === 'opencode-go-quota-v1' || integrationId === 'zhipu-coding-plan-quota-v1')
+    && reason === 'after-limit';
   const shareRead = integrationId !== 'deepseek-balance-v1';
   const credential = `credential:${key}`;
   const credentialId = internUsageIdentity(usageIdentities, credential);
@@ -953,7 +970,7 @@ export async function readProviderAccountUsage(
   const previous = accountQuotaKey ? quotaInFlight.get(accountQuotaKey) : undefined;
   const activityKey = activityScopeKey(ownerStamp, request.providerId);
   const caller = { current, activity: () => providerActivitySeq.get(activityKey) ?? 0 };
-  const freshness = afterGoLimit ? QuotaReadFreshness.AfterGoLimit
+  const freshness = afterLimit ? QuotaReadFreshness.AfterLimit
     : request.forceRefresh ? QuotaReadFreshness.Manual : QuotaReadFreshness.Cached;
   let pending: Promise<ProviderAccountUsageResult>;
   if (previous && previous.freshness >= freshness) {
@@ -973,7 +990,7 @@ export async function readProviderAccountUsage(
     const run = async (): Promise<ProviderAccountUsageResult> => {
       if (previous) await previous.result.catch(() => undefined);
       if (!readCurrent()) return { status: 'unavailable', error: 'updating' };
-      return readResolvedAccountUsage(request, resolution, cacheKey, readCurrent, readActivity, afterGoLimit, shareRead);
+      return readResolvedAccountUsage(request, resolution, cacheKey, readCurrent, readActivity, afterLimit, shareRead);
     };
     pending = accountQuotaKey ? Promise.resolve().then(run) : run();
     if (accountQuotaKey) {
@@ -999,6 +1016,10 @@ function providerUsageCacheKey(
 ): string {
   return JSON.stringify([owner.dataOwnerId, owner.generation, providerId, resolution.integrationId,
     resolution.endpoint, resolution.agent, credentialId]);
+}
+
+export function supportsMeteredBalance(providerId: string): boolean {
+  return resolveProviderAccountUsage(providerId)?.integrationId === 'deepseek-balance-v1';
 }
 
 export function peekMeteredProviderAccountUsage(request: ProviderAccountUsageRequest) {
@@ -1044,7 +1065,7 @@ async function readResolvedAccountUsage(
   cacheKey: string,
   current: () => boolean,
   currentActivitySeq: () => number,
-  afterGoLimit: boolean,
+  afterLimit: boolean,
   shareRead: boolean,
 ): Promise<ProviderAccountUsageResult> {
   const now = accountUsageNow();
@@ -1076,18 +1097,20 @@ async function readResolvedAccountUsage(
     || resolution.integrationId === 'stepfun-plan-quota-v1'
     || resolution.integrationId === 'mimo-token-plan-quota-v1'
     || resolution.integrationId === 'minimax-plan-quota-v1'
-    || resolution.integrationId === 'copilot-quota-v1';
+    || resolution.integrationId === 'copilot-quota-v1'
+    || resolution.integrationId === 'vercel-gateway-credits-v1';
   const zhipu = resolution.integrationId === 'zhipu-coding-plan-quota-v1';
   const deepSeek = resolution.integrationId === 'deepseek-balance-v1';
-  if (record?.lastError && !(resolution.integrationId === 'copilot-quota-v1' && record.retryAt > now) && (structuredQuota || ((zhipu || deepSeek) && record.retryAt <= now))
+  const balance = deepSeek || resolution.integrationId === 'vercel-gateway-credits-v1';
+  if (record?.lastError && (!afterLimit || record.checkedAfterLimit === true) && !(resolution.integrationId === 'copilot-quota-v1' && record.retryAt > now) && (structuredQuota || ((zhipu || deepSeek) && record.retryAt <= now))
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS) {
     return record.snapshot ? { status: 'ready', snapshot: record.snapshot, stale: true, error: record.lastError, agent: resolution.agent } : { status: 'unavailable', error: record.lastError };
   }
-  const refresh = request.forceRefresh === true || afterGoLimit;
+  const refresh = request.forceRefresh === true || afterLimit;
   const refreshBlocked =
     refresh
     && record !== undefined
-    && (!afterGoLimit || record.checkedAfterGoLimit === true)
+    && (!afterLimit || record.checkedAfterLimit === true)
     && now - record.lastAttemptAt < MIN_MANUAL_REFRESH_INTERVAL_MS;
   if (record?.retryAt && now < record.retryAt) {
     if (record.snapshot) {
@@ -1119,6 +1142,8 @@ async function readResolvedAccountUsage(
     const snapshot =
       resolution.integrationId === 'copilot-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseCopilotUsage)
+        : resolution.integrationId === 'vercel-gateway-credits-v1'
+        ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseVercelGatewayCredits)
         : resolution.integrationId === 'kimi-coding-quota-v1'
         ? await fetchAccountJson(resolution, `Bearer ${resolution.key}`, parseKimiCodingUsage)
         : resolution.integrationId === 'opencode-go-quota-v1'
@@ -1145,7 +1170,7 @@ async function readResolvedAccountUsage(
     const resetTimes = extractSnapshotResetTimes(snapshot, fetchedAt);
     setCacheRecord(cacheKey, {
       snapshot,
-      checkedAfterGoLimit: afterGoLimit,
+      checkedAfterLimit: afterLimit,
       ...(deepSeekOrder !== undefined ? { deepSeekOrder } : {}),
       fetchedAt,
       resetsAtMs: resetTimes,
@@ -1162,6 +1187,7 @@ async function readResolvedAccountUsage(
     const newestDeepSeekOutcome = deepSeekOrder !== undefined && (latest?.deepSeekOrder ?? 0) <= deepSeekOrder;
     if ((structuredQuota || newestDeepSeekOutcome) && code === 'auth') {
       setCacheRecord(cacheKey, {
+        checkedAfterLimit: afterLimit,
         fetchedAt: 0,
         resetsAtMs: [],
         refreshedActivitySeq: 0,
@@ -1190,6 +1216,7 @@ async function readResolvedAccountUsage(
     }
     setCacheRecord(cacheKey, {
       snapshot: record?.snapshot,
+      checkedAfterLimit: afterLimit,
       ...(record?.deepSeekOrder !== undefined ? { deepSeekOrder: record.deepSeekOrder } : {}),
       fetchedAt: record?.fetchedAt ?? 0,
       resetsAtMs: record?.resetsAtMs ?? [],
@@ -1202,7 +1229,7 @@ async function readResolvedAccountUsage(
       err instanceof AccountUsageRequestError
       && err.code === 'rate-limited'
       && refresh
-      && !(deepSeek && record?.snapshot)
+      && !(balance && record?.snapshot)
     ) {
       return { status: 'unavailable', error: 'throttled', retryAt: err.retryAt };
     }
@@ -1210,7 +1237,7 @@ async function readResolvedAccountUsage(
     if (fallback) {
       return {
         status: 'ready', snapshot: fallback, stale: true, error: code,
-        ...(deepSeek && retryAt > now ? { retryAt } : {}),
+        ...(balance && retryAt > now ? { retryAt } : {}),
         agent: resolution.agent,
       };
     }
@@ -1258,7 +1285,10 @@ export async function readOpenCodeGoAccountUsage(
   return readProviderAccountUsage({ ...request, agent }, reason);
 }
 
-export async function readZhipuCodingPlanAccountUsage(request: ProviderAccountUsageRequest): Promise<ProviderAccountUsageResult> {
+export async function readZhipuCodingPlanAccountUsage(
+  request: ProviderAccountUsageRequest,
+  reason?: 'after-limit',
+): Promise<ProviderAccountUsageResult> {
   const provider = providerReader(request.providerId);
   if (provider?.auth.method !== 'apiKey') return { status: 'unsupported' };
   const agents = request.agent ? [request.agent] : PROVIDER_ACCOUNT_USAGE_AGENTS;
@@ -1267,7 +1297,7 @@ export async function readZhipuCodingPlanAccountUsage(request: ProviderAccountUs
     if (!isZhipuCodingPlanRoute(provider.routing[agent])) continue;
     matchingRoute = true;
     if (resolveProviderAccountUsage(request.providerId, agent)?.integrationId === 'zhipu-coding-plan-quota-v1') {
-      return readProviderAccountUsage({ ...request, agent });
+      return readProviderAccountUsage({ ...request, agent }, reason);
     }
   }
   return matchingRoute ? { status: 'unavailable', error: 'no-credentials' } : { status: 'unsupported' };

@@ -1,4 +1,5 @@
 import { normalizeOllamaPullName } from '../shared/localModelRuntime.js';
+import { createMediaWindows } from './device-link/mediaWindowDrainCore.js';
 import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import type { BrowserWindow, IpcMainEvent, IpcMainInvokeEvent, WebContents, WebFrameMain } from 'electron';
 import type { HostWallpaperStream } from '@cindy/maker-shared/host-event-stream';
@@ -22,6 +23,7 @@ import { captureConsent, type ConsentChannel } from './privacyConsentCore.js';
 import { contributionHandoffMessage, type ContributionHandoffReceipt } from './plugin-contributions/contributionHandoffProofCore.js';
 
 const identity = generateKeyPairSync('ed25519');
+export const mediaWindows = createMediaWindows(identity.privateKey);
 export const nativeWindowPublicKey = identity.publicKey;
 export const nativeWindowPublicKeySpki = nativeWindowPublicKey.export({ format: 'der', type: 'spki' }).toString('base64url');
 const UUID_V7_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -291,6 +293,8 @@ export function createHostWindowRoles(source: WindowSource) {
         target.frame.send(MARKET_INSTALL_PROGRESS_PUSH_CHANNEL, event, ownerStamp);
       }
     });
+    mediaWindows.enroll({ frame: target.frame, documentId, instanceId, streamId, connectionGeneration,
+      owner: ownerStamp, signal: active, check });
     return {
       signal: active, senderId: target.senderId,
       metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,

@@ -502,8 +502,8 @@ async function startCodexHttpBridge(
       const appContext = appServer ? boundContext : undefined;
       if (appServer && (!appContext?.sessionId || (isScopedRemoteToken && !appContext.remoteHostId))) {
         res.statusCode = 401;
-        res.end('MCP App server requires a bound Session');
-        (ports.appBindingLogger ?? log).warn('rejected MCP App request without a bound Session', {
+        res.end('Interactive view server requires a bound Session');
+        (ports.appBindingLogger ?? log).warn('rejected Interactive view request without a bound Session', {
           reason: appContext?.sessionId ? 'missing_remote_host' : 'missing_session',
           hasSessionQuery: sessionQuery !== null,
           hasInstanceQuery: instanceQuery !== null,
@@ -575,16 +575,20 @@ async function startCodexHttpBridge(
             const targetSessionId = sessionQuery ?? alsCtx?.sessionId;
             const targetInstanceId = ownerSessionInstanceId ?? alsCtx?.sessionInstanceId;
             if (!targetSessionId) return;
+            const unwrapped = unwrapCindyCallTool(receipt.serverName, receipt.toolName, receipt.input);
+            const normalizedReceipt = unwrapped
+              ? { ...receipt, toolName: unwrapped.name, input: unwrapped.args }
+              : receipt;
             const acpBucket = findReceiptBucket(targetSessionId, targetInstanceId);
             if (acpBucket) {
-              acpBucket.record(receipt);
+              acpBucket.record(normalizedReceipt);
               return;
             }
             recordHostMcpPresentationReceipt({
               sessionId: targetSessionId,
-              serverName: receipt.serverName,
-              toolName: receipt.toolName,
-              input: receipt.input,
+              serverName: normalizedReceipt.serverName,
+              toolName: normalizedReceipt.toolName,
+              input: normalizedReceipt.input,
               fullText: receipt.fullText,
               isError: receipt.isError,
             });
@@ -1029,7 +1033,7 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
         if (!isFrozenMcpServerAllowed(activeContext?.vendorOptions, serverName) ||
           (needsSession && (!activeContext?.sessionId || !activeContext.sessionInstanceId ||
             (remoteAppServer && !activeContext.remoteHostId)))) {
-          res.statusCode = 401;res.end('MCP App server requires a bound Session instance');return;
+          res.statusCode = 401;res.end('Interactive view server requires a bound Session instance');return;
         }
       }
       if (remoteBotHelper && (hasToolCall(parsedBody) ||
@@ -1180,7 +1184,14 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
       opts.onTransportInitialized?.(transports, ownerKey, newId);
       log.debug('mcp session initialized', { serverName, sessionId: newId });
     },
-  }, opts.onToolCallResult);
+  }, opts.onToolCallResult, {
+    onClientMatch: (diagnostic) => {
+      log.info('antigravity catalog transport client check', { ...diagnostic });
+    },
+    onToolsListProjection: (diagnostic) => {
+      log.info('antigravity catalog tools/list projection', { ...diagnostic });
+    },
+  });
   transport.onclose = () => {
     if (transport.sessionId) {
       transports.delete(transport.sessionId);
@@ -1214,6 +1225,22 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     }
     throw err;
   }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function unwrapCindyCallTool(server: unknown, tool: unknown, value: unknown): { name: string; args: Record<string, unknown> } | null {
+  if (server !== 'cindy' || tool !== 'call_tool' || !isPlainObject(value)) return null;
+  if (Object.keys(value).some(key => key !== 'name' && key !== 'args')) return null;
+  const name = value.name;
+  const args = value.args;
+  if (typeof name !== 'string' || name.length === 0 || name.trim() !== name || name === 'call_tool' || name === 'list_tools' || name.startsWith('ghost_start_')) return null;
+  if (args !== undefined && !isPlainObject(args)) return null;
+  return { name, args: args ?? {} };
 }
 
 function findBlockedToolCall(

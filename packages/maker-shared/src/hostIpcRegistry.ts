@@ -3,10 +3,14 @@ import { createHostIpcDocumentPolicy, type HostIpcDocumentScope } from './hostIp
 
 export { BOT_RESOURCES_IPC } from './hostIpcEntries/botResources.js';
 export { isCompanionCloudChannel, isCompanionCloudReadChannel } from './hostIpcEntries/companionCloud.js';
+export { DEVICE_LINK_CONNECTION_ISSUE_CHANNEL, DEVICE_LINK_GET_STATE_CHANNEL, DEVICE_LINK_LIST_DEVICES_CHANNEL, DEVICE_LINK_READS_IPC, DEVICE_LINK_STATUS_CHANGED_CHANNEL } from './hostIpcEntries/deviceLinkReads.js';
+export { DEVICE_LINK_SETTINGS_OBSERVATION_CHANNEL, DEVICE_LINK_SETTINGS_OBSERVATION_IPC } from './hostIpcEntries/deviceLinkSettingsObservation.js';
+export { LIVE_SCREEN_REPLY_IPC, VIEWER_RELAY_IPC } from './hostIpcEntries/liveScreen.js';
 export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
 export { ORCA_SAVED_TEAMS_CHANGED } from './hostIpcEntries/orcaSavedTeams.js';
 export { isOwnerLocationChooser, OWNER_LOCATION_CHOOSERS } from './hostIpcEntries/ownerLocationResets.js';
 export { PROFILE_UPDATE_CHANNEL, PROFILE_AVATAR_MAX_BYTES, PROFILE_UPDATE_BODY_LIMIT } from './hostIpcEntries/profile.js';
+export { SETUP_HOST_EXECUTION_CHANNEL, SETUP_HOST_EXECUTION_IPC } from './hostIpcEntries/setupHostExecution.js';
 export { HOST_SKILLHUB_INSTALL_DOWNLOAD_BUDGET_MS } from './hostIpcEntries/skillhub.js';
 export { CAPTURE_TRAFFIC_WINDOW_ROLES, captureTrafficOpenSigningMessage, captureTrafficRetireSigningMessage, isCaptureChannelAllowedForRole, isCaptureTrafficChannel, isCaptureTrafficWindowRole, validateCaptureTrafficStreams, type CaptureTrafficStreamSpec, type CaptureTrafficTransport, type CaptureTrafficWindowRole } from './hostIpcEntries/wave4DeviceTraffic.js';
 export { WALLPAPER_IMAGE_MAX_BYTES, WALLPAPER_VIDEO_MAX_BYTES, WALLPAPER_IMPORT_BODY_LIMIT, WALLPAPER_UPLOAD_CHANNELS } from './hostIpcEntries/wave4Media.js';

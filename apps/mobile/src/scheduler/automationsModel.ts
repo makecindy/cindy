@@ -7,7 +7,7 @@ import {
   type MobileScheduleDraft,
   type ScheduleDraftValidation,
 } from '@cindy/maker-shared/schedule-form';
-import { toMillis } from '@cindy/maker-shared/schedule-model';
+import { SCHEDULE_STATUS_RANK, toMillis } from '@cindy/maker-shared/schedule-model';
 import type {
   RemoteSchedule,
   RemoteScheduleStatus,
@@ -98,12 +98,6 @@ export function applyTimingPatchToSchedule(
 export const LIST_INITIAL_VISIBLE_COUNT = 50;
 export const LIST_VISIBLE_PAGE_STEP = 50;
 
-const SCHEDULE_STATUS_RANK: Record<RemoteScheduleStatus, number> = {
-  active: 0,
-  expired: 0,
-  paused: 1,
-};
-
 export function isHydratedScheduleFresh(
   summary: RemoteSchedule,
   hydrated: RemoteSchedule | null | undefined,
@@ -157,8 +151,7 @@ export function selectHostedAutomations(input: {
     const item = items[i]!;
     if (deviceId && item.deviceId !== deviceId) continue;
     const status = item.schedule.status;
-    if (statusFilter === 'active' && status === 'paused') continue;
-    if (statusFilter === 'paused' && status !== 'paused') continue;
+    if (statusFilter !== 'all' && status !== statusFilter) continue;
     if (normalizedQuery) {
       const matched =
         item.schedule.name.toLowerCase().includes(normalizedQuery) ||
@@ -198,7 +191,7 @@ export function countHostedAutomationsByStatus(
     if (deviceId && item.deviceId !== deviceId) continue;
     all += 1;
     if (item.schedule.status === 'paused') paused += 1;
-    else active += 1;
+    else if (item.schedule.status === 'active') active += 1;
   }
   return { all, active, paused };
 }
@@ -337,6 +330,20 @@ export function applyCadenceToScheduleDraft(
   };
 }
 
+export function applyScheduleDesktopNotificationCapability(
+  payload: RemoteScheduleWriteInput,
+  supportsScheduleDesktopNotification?: boolean,
+): RemoteScheduleWriteInput {
+  if (supportsScheduleDesktopNotification !== false || !payload.notify?.desktop) return payload;
+  return {
+    ...payload,
+    notify: {
+      ...payload.notify,
+      desktop: false,
+    },
+  };
+}
+
 export function buildValidatedAutomationWriteInput(input: {
   draft: MobileScheduleDraft;
   cadence: AutomationCadenceState;
@@ -383,6 +390,46 @@ export function createInitialAutomationFormState(schedule?: RemoteSchedule | nul
     draft,
     cadence: deriveAutomationCadenceState(schedule),
   };
+}
+
+export interface AutomationFormSnapshot {
+  draft: MobileScheduleDraft;
+  cadence: AutomationCadenceState;
+}
+
+export function isAutomationFormDirty(
+  initial: AutomationFormSnapshot | null,
+  draft: MobileScheduleDraft,
+  cadence: AutomationCadenceState,
+  cadenceTouched: boolean,
+): boolean {
+  if (!initial) {
+    return Boolean(
+      draft.name.trim()
+      || draft.prompt.trim()
+      || draft.workingDir.trim()
+      || draft.model
+      || draft.modelGroup
+      || cadenceTouched,
+    );
+  }
+  if (cadenceTouched) return true;
+  return !isSameAutomationFormSnapshot(initial, { draft, cadence });
+}
+
+function isSameAutomationFormSnapshot(
+  a: AutomationFormSnapshot,
+  b: AutomationFormSnapshot,
+): boolean {
+  return isSameValueRecord(a.draft, b.draft) && isSameValueRecord(a.cadence, b.cadence);
+}
+
+function isSameValueRecord<T extends object>(a: T, b: T): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const key of keys) {
+    if (!Object.is(a[key as keyof T], b[key as keyof T])) return false;
+  }
+  return true;
 }
 
 export function automationStatusTone(

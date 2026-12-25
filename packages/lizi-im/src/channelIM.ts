@@ -114,6 +114,7 @@ export interface ImFinalOutput {
   threadTs?: string;
   errorCode?: string;
   mediaAbsPaths?: string[];
+  unsentImagesReported?: boolean;
   allowedFileRoots?: string[];
 }
 
@@ -126,6 +127,7 @@ export type ImOutputDriver =
   | {
       kind: 'chunked-text';
       im: TextChannelIM;
+      maxReplyImages?: number;
       beginReply?(userId: string): Promise<void>;
       commitFinal(output: ImFinalOutput): Promise<void>;
     };

@@ -70,6 +70,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
+  { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口在本机浏览器授权 MCP，凭据只留在执行电脑', channel: /^desktop:mcp:authorize$/ },
   { owner: 'W', reason: '受信任桌面窗口打开本机设置，不经 Host', channel: /^maker:settings:open-local$/ },
   { owner: 'W', reason: '客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理', channel: /^check-environment$/ },
   { owner: 'W', reason: '窗口读取 Desktop 存量迁移执行进程的阶段和进度', channel: /^legacy-migration:get-state$/ },
@@ -77,8 +78,18 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口发出就绪信号，由桌面启动编排接收', channel: /^app:ready-for-bot$/ },
   { owner: 'W', reason: '可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口', channel: /^safe-storage-read$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口', channel: /^setup-migration:state$/ },
+  {
+    owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',
+    reason: '原窗确认插件安装、接收进度并把迁移交给 Host（setup-migration:host-execute）；技能、插件、SSH、密钥和 Host 读取的设置由 Host 写，本窗只留本机设备设置、界面自有项和旧版 Host 的回退',
+    channel: /^setup-migration:apply$/,
+  },
   { owner: 'W', reason: '可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储', channel: /^setup-migration:reload-resume$/ },
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
+  {
+    owner: 'C', sub: 'device-link',
+    reason: '仅配对控制器通过 Device Link 调用，device-link.ts 注册后由 workerCollaborationCore.ts 校验并执行，无普通渲染器调用方',
+    channel: /^desktop-cmd:run$/,
+  },
   {
     owner: 'C', sub: 'device-link',
     reason: '远端调用由 Host 的 device-link 注册并执行',
@@ -110,7 +121,6 @@ export const OWNERSHIP_RULES = [
     channel: /^(cloud-login-window:(state|presented)|device-terminal:(state|ready|presented))$/,
   },
   { owner: 'W', kind: 'invoke', reason: '窗口确认存量迁移对话框，只解开本进程等待中的迁移或清空阶段，与 get-state 同属桌面启动状态', channel: /^legacy-migration:confirm$/ },
-  { owner: 'W', kind: 'invoke', reason: '启动页读取 Desktop 打开本机库时自身瘦身作业的内存进度；Host 不跑这项作业', channel: /^local-db:maintenance:startup-progress$/ },
 
   { owner: 'W', kind: 'invoke', reason: '外观设置页把主题另存为 ~/.cindy/themes 下的新文件（原子写、不覆盖已有文件）；主题目录只由桌面加载，Host 不读', channel: /^local-themes:write$/ },
   { owner: 'W', kind: 'invoke', reason: '添加 SSH 主机时按窗口填写的用户、主机名与公钥路径拼出安装命令，不读写本机或 Host 状态；客户端模式也由本机窗口注册', channel: /^maker:remote-ssh:build-install-cmd-inline$/ },

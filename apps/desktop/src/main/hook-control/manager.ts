@@ -1,7 +1,7 @@
 import { hookInboxTicket, readHookInput, serializeHookInput, reconcileClaimedHookInput, recoverUnstartedHookInput } from './inbox.js';
 import { createTelegramDownload, type TelegramDispatcherResolver } from './telegramDownloadCore.js';
 import { createAttachmentUpload, isAttachmentStream } from './attachmentUpload.js';
-import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_UPLOAD_LIMIT, TELEGRAM_LOCAL_UPLOAD, TELEGRAM_LOCAL_DOWNLOAD, TELEGRAM_LOCAL_LIMIT, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
+import { ATTACHMENT_UPLOAD_FEATURE, DISCORD_EXTENDED_UPLOAD_FEATURE, DISCORD_STANDARD_UPLOAD_LIMIT, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_UPLOAD_LIMIT, TELEGRAM_LOCAL_UPLOAD, TELEGRAM_LOCAL_DOWNLOAD, TELEGRAM_DOWNLOAD_CHUNKS, TELEGRAM_LOCAL_LIMIT, IM_OUTBOUND_TOOL_SEND_FILE } from '@cindy/slack-hook-protocol';
 import { createIpcError } from '../../shared/ipc-errors.js';
 import type { InboxDeliveryReader, InboxIngressRecord, TaskInboxIngress } from '../localDb/taskInboxIngress.js';
 import { registerInboxHookBinding } from './inboxBinding.js';
@@ -230,6 +230,7 @@ export interface HookControlManager {
   revokeTeam(teamId: string, assertCurrent?: () => void, onCommitted?: () => void): boolean | Promise<boolean>;
   setSlackCommunications(teamId: string, enabled: boolean, assertRequest?: () => void): Promise<HookSlackToolResult>;
   cancelPendingBind(): boolean;
+  renewPendingBind(authorizeUrl: string): boolean;
   revokeAndDisconnect(): void;
   callSlackTool(
     tool: string,
@@ -561,6 +562,7 @@ function uploadFor(
   if (download && provider === 'telegram' && features.includes(TELEGRAM_LOCAL_DOWNLOAD)) {
     upload.download = createTelegramDownload(
       lane.config.getUrl(), download.getAuthToken, current, download.resolveTelegramDispatcher,
+      features.includes(TELEGRAM_DOWNLOAD_CHUNKS),
     );
   }
   return upload;
@@ -643,6 +645,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       TELEGRAM_UPLOAD_FEATURE,
       TELEGRAM_LOCAL_UPLOAD,
       TELEGRAM_LOCAL_DOWNLOAD,
+      TELEGRAM_DOWNLOAD_CHUNKS,
       HOOK_FEATURE_SESSION_RESULT,
       HOOK_FEATURE_GROUP_RELAY,
       HOOK_FEATURE_GROUP_RELAY_RECIPIENT,
@@ -2195,8 +2198,17 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           if (transport !== null && status === 'connected') {
             transport.send(makeBindRevoke({ pendingOnly: true }));
           }
+          const { purpose, teamId } = pendingBind;
           pendingBind = null;
           notifyStatus(toView());
+          deps.onSlackBindUpdate?.({
+            state: 'expired',
+            purpose,
+            teamId,
+            slackUserId: null,
+            slackUserName: null,
+            message: null,
+          });
           log.info('multi-team add-binding authorize timed out, pending cleared');
         } else {
           pendingBind = { ...pendingBind, state: 'expired', authorizeUrl: null };
@@ -3660,6 +3672,11 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         transport.send(makeBindRevoke({ pendingOnly: true }));
       }
       notifyStatus(toView());
+      return true;
+    },
+    renewPendingBind(authorizeUrl) {
+      if (pendingBind?.state !== 'pending' || pendingBind.authorizeUrl !== authorizeUrl) return false;
+      armBindWatchdog();
       return true;
     },
     async setSlackCommunications(teamId, enabled, assertRequest) {

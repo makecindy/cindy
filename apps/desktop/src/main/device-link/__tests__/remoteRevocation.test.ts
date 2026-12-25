@@ -9,7 +9,7 @@ import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke
 const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const entries = new Set([
   'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke', 'backgroundInvokeDevice', 'backgroundInvokeDeviceLive',
-  'openRemoteLink', 'remoteSubscribe', 'assertRemoteControlTargetEnabled', 'assertRemoteControlTargetEnabledAfterReopen',
+  'openRemoteLink', 'remoteSubscribe', 'remoteUnsubscribe', 'assertRemoteControlTargetEnabled', 'assertRemoteControlTargetEnabledAfterReopen',
   'getRemoteLinkCloseEpoch', 'noteRemoteAccessRevoked', 'hasOutboundControlIntent',
 ]);
 const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && entries.has(node.name?.text ?? ''));
@@ -55,11 +55,12 @@ function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
     snapshotSubscriptions: (deviceId: string) => [{ deviceId, topics: ['sessions', 'session:detail'] }],
     sharedTaskTopics: (_id: string, topics: string[]) => topics, replayActiveSubscriptions: vi.fn(), shortDeviceRef: String,
     deviceName: () => 'test', app: { getVersion: () => '1' }, linkOpenCapabilities: () => [], CONTROLLER_CAPABILITIES: [],
-    invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} }, linkedShareUpgrade: null,
-    sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast() {},
-    DEVICE_LINK_PUSH: {}, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
+    invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} },
+    remotePluginCallService: { onPeerRevoked() {} }, linkedShareUpgrade: null,
+    sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, broadcast: vi.fn(),
+    DEVICE_LINK_PUSH: { PEER_LINK_REOPENED: 'device-link:peer-link-reopened' }, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
   };
-  const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame };')(...Object.values(deps));
+  const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, remoteUnsubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame };')(...Object.values(deps));
   const read = (id = 'host') => api.remoteBackgroundInvoke(id, 'local-db:sessions:list', []);
   const subscribe = (id = 'host', topics = ['sessions']) => api.remoteSubscribe(id, topics);
   const revoke = () => api.handleInboundControlFrame({ kind: 'link-close', src: 'host', payload: { reason: 'revoked' } });
@@ -74,6 +75,7 @@ it.each([false, true])('stops new automatic work after remote revocation, retain
   for (let i = 0; i < 3; i++) await expect(h.read()).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
   await expect(h.api.remoteInvoke('host', 'local-db:sessions:list', [])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
   await expect(h.subscribe('host', ['session:detail'])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  await expect(h.api.remoteUnsubscribe('host', ['sessions'])).resolves.toMatchObject({ ok: true });
   expect(h.api.hasOutboundControlIntent('host')).toBe(false);
   expect(h.open).not.toHaveBeenCalled();
   expect(h.invoke).not.toHaveBeenCalled();
@@ -287,4 +289,57 @@ it('does not turn unrelated denials into device revocations', async () => {
   await h.subscribe(providerShareHostPeer('share', 'host'));
   await h.api.remoteInvoke('host', 'maker:remote-agent:v1', []);
   expect(h.revoked.size).toBe(0);
+});
+
+it.each([false, true])('broadcasts peer-link-reopened only when openRemoteLink clears remote revocation (daemon=%s)', async (daemon) => {
+  const h = setup(daemon);
+  await h.api.openRemoteLink('host', { explicit: true });
+  expect(h.deps.broadcast).not.toHaveBeenCalledWith(h.deps.DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'host' });
+
+  h.revoke();
+  expect(h.revoked.has('host')).toBe(true);
+  h.deps.broadcast.mockClear();
+
+  await h.api.openRemoteLink('host', { explicit: true });
+  expect(h.revoked.has('host')).toBe(false);
+  expect(h.deps.broadcast).toHaveBeenCalledWith(h.deps.DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'host' });
+});
+
+function compileRestoredHook() {
+  let hook: ts.Node | undefined;
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'onPeerRemoteAccessRestored') hook = node.initializer;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (!hook) throw new Error('onPeerRemoteAccessRestored hook not found');
+  const output = ts.transpileModule(`const hook = ${hook.getText(source)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return (deps: Record<string, unknown>) =>
+    new Function(...Object.keys(deps), `${output};return hook;`)(...Object.values(deps)) as (deviceId: string) => void;
+}
+
+it('notifies the renderer and replays subscriptions when a plugin handshake restores remote access', () => {
+  const build = compileRestoredHook();
+  const revokedByRemote = new Set(['host']);
+  const broadcast = vi.fn();
+  const replayActiveSubscriptions = vi.fn();
+  const hook = build({
+    revokedByRemote, peerAccessRevision: 0, broadcast, replayActiveSubscriptions,
+    DEVICE_LINK_PUSH: { PEER_LINK_REOPENED: 'device-link:peer-link-reopened' },
+  });
+
+  hook('other');
+  expect(broadcast).not.toHaveBeenCalled();
+  expect(replayActiveSubscriptions).not.toHaveBeenCalled();
+
+  hook('host');
+  expect(revokedByRemote.has('host')).toBe(false);
+  expect(broadcast).toHaveBeenCalledOnce();
+  expect(broadcast).toHaveBeenCalledWith('device-link:peer-link-reopened', { deviceId: 'host' });
+  expect(replayActiveSubscriptions).toHaveBeenCalledWith('access-restored', 'host');
+
+  hook('host');
+  expect(broadcast).toHaveBeenCalledOnce();
 });

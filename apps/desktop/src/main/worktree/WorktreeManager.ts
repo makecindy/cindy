@@ -64,7 +64,9 @@ import {
   resolveWorktreeGitDirFast,
   type GitOperationStateKind,
 } from './conflictSnapshot';
-import { OperationBudget, SnapshotOperationDeadlineError, operationWait } from '../utils/operationBudget';
+import {
+  OperationBudget, SnapshotOperationDeadlineError, assertGitDirectoryReady, operationWait, quarantineGitDirectory,
+} from '../utils/operationBudget';
 import type { WorktreeRemovalPreview } from '../../shared/worktreeRecycle';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 import { listRecycleRecords, readRecycleRecord, writeRecycleRecord } from './recycleJournal';
@@ -79,6 +81,7 @@ import {
   recordBackgroundCheckoutFailure,
 } from './backgroundCheckoutFailure';
 import { physicalWorktreeKey, withWorktreeResourceLock } from './resourceLock';
+import { canRetryLongPathCheckout, restoreMissingLongPaths } from './longPathCheckout';
 import { withCheckoutQueue, withMultiboxHeavyOpQueue, withRepoWorktreeQueue } from './worktreeConcurrency';
 import {
   acquireWorktreeRuntimeLease,
@@ -114,6 +117,7 @@ function classifyAny(err: unknown, classifyCheckoutHook = false): ClassifyInput 
       stderr: err.stderr,
       exitCode: err.exitCode,
       cause: err.cause ?? err,
+      ...(err.timedOut ? { timedOut: true } : {}),
     };
   }
   if (err instanceof Error) {
@@ -621,6 +625,7 @@ async function hasInheritedSparseCheckout(
 
 const BACKGROUND_CHECKOUT_EXCLUDES = ['.claude', '.sivi'] as const;
 const CHECKOUT_TIMEOUT_MS = 120_000;
+const BACKGROUND_FULL_CHECKOUT_TIMEOUT_MS = 300_000;
 
 async function hasPromisorRemote(baseRepo: string, signal?: AbortSignal): Promise<boolean> {
   const options = { signal, timeoutMs: CHECKOUT_TIMEOUT_MS, repairSafeDirectory: false };
@@ -763,7 +768,7 @@ async function stageCheckout(
     worktreePath,
     {
       disableAutoMaintenance: true,
-      timeoutMs: CHECKOUT_TIMEOUT_MS,
+      timeoutMs: BACKGROUND_FULL_CHECKOUT_TIMEOUT_MS,
       extraEnv: { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' },
       onSpawn: onCheckoutChildSpawn,
       ...(signal ? { signal } : {}),
@@ -971,6 +976,23 @@ async function readRecoverableCreatedBranchTip(
   return { safe: tip === origin.sourceCommit, tip };
 }
 
+async function deleteUnclaimedBranch(baseRepo: string, branch: string, expectedTip: string): Promise<boolean> {
+  const ref = `refs/heads/${branch}`;
+  const { stdout } = await gitExec([
+    'for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', ref,
+  ], baseRepo);
+  if (stdout.trimEnd() !== `${ref}\0${expectedTip}\0\0`) return false;
+  await gitExec(['update-ref', '-d', ref, expectedTip, '--no-deref'], baseRepo);
+  return true;
+}
+
+async function withdrawUnclaimedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
+  if (!tip || origin.preexisted) return true;
+  if (!safe || !(await deleteUnclaimedBranch(origin.baseRepo, origin.branch, tip))) return false;
+  return (await readLocalBranchTip(origin.baseRepo, origin.branch)) === null;
+}
+
 async function assertActivationBranchRecoverable(current: WorktreeMeta): Promise<void> {
   const { safe, tip } = await readRecoverableCreatedBranchTip(activationBranchOrigin(current));
   if (!tip) return;
@@ -1012,6 +1034,7 @@ interface CreatedBranchOrigin {
 }
 
 async function withdrawCreatedBranch(origin: CreatedBranchOrigin): Promise<boolean> {
+  if (!origin.sourceRef) return withdrawUnclaimedBranch(origin);
   const { safe, tip } = await readRecoverableCreatedBranchTip(origin);
   if (!tip || origin.preexisted) return true;
   if (!safe) return false;
@@ -1355,6 +1378,60 @@ export async function awaitBackgroundCheckout(sessionId: string): Promise<void> 
   await activeBackgroundCheckouts.get(sessionId)?.done;
 }
 
+async function retryLongPathCheckout(
+  meta: WorktreeMeta,
+  signal: AbortSignal | undefined,
+  options: { assertWriteAllowed?: () => void },
+): Promise<boolean> {
+  const owner = store.captureOwnerStamp();
+  if (meta.ownerStamp && meta.ownerStamp.dataOwnerId !== owner.dataOwnerId) return false;
+  const assertCurrent = () => {
+    signal?.throwIfAborted();
+    options.assertWriteAllowed?.();
+    const current = store.captureOwnerStamp();
+    if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+      throw new Error('Worktree owner changed before background checkout retry');
+    }
+  };
+  return withWorktreeResourceLock(meta.path, async () => {
+    const latest = readAfterWait(meta.sessionId, options);
+    if (!latest || latest.generation !== meta.generation || latest.path !== meta.path || latest.branch !== meta.branch
+      || latest.baseRepo !== meta.baseRepo || latest.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId) return false;
+    if (!latest.backgroundCheckoutPending) return true;
+    const generation = latest.generation;
+    if (!generation || !canRetryLongPathCheckout(latest, getBackgroundCheckoutFailure(meta.sessionId))) return false;
+    assertGitDirectoryReady(meta.path);
+    const lease = await acquireWorktreeRuntimeLease('checkout:' + meta.sessionId, meta.path, assertCurrent);
+    if (!lease) return false;
+    let release = true;
+    try {
+      const publish = (next: WorktreeMeta) => store.set(meta.sessionId, next, assertCurrent, {
+        owner, expectedGeneration: generation, syncDb: false, assertWriteAllowed: assertCurrent,
+      });
+      const restored = await withCheckoutQueue(() => restoreMissingLongPaths(latest, {
+        signal, assertBeforeSpawn: assertCurrent, onSpawn: pid => recordWorktreeRuntimeLeaseChild(lease, pid),
+      }, head => publish({ ...latest, longPathRecovery: { generation, head } })), signal);
+      if (!restored) return false;
+      assertCurrent();
+      const next = { ...latest };
+      delete next.backgroundCheckoutPending;
+      delete next.longPathRecovery;
+      await publish(next);
+      clearBackgroundCheckoutFailure(meta.sessionId);
+      return true;
+    } catch (error) {
+      if (error instanceof GitExecError && error.cleanupUnconfirmed) {
+        release = false;
+        quarantineGitDirectory(meta.path);
+        recordBackgroundCheckoutFailure(meta.sessionId, error);
+      }
+      throw error;
+    } finally {
+      if (release) await releaseWorktreeRuntimeLease(lease);
+    }
+  }, signal, assertCurrent);
+}
+
 export async function ensureBackgroundCheckoutReady(
   sessionId: string,
   signal?: AbortSignal,
@@ -1364,8 +1441,11 @@ export async function ensureBackgroundCheckoutReady(
   const active = activeBackgroundCheckouts.get(sessionId);
   if (!active) {
     const priorFailure = getBackgroundCheckoutFailure(sessionId);
+    const meta = readAfterWait(sessionId, readOptions);
+    if (meta?.backgroundCheckoutPending && meta.sessionId === sessionId && canRetryLongPathCheckout(meta, priorFailure)
+      && await retryLongPathCheckout(meta, signal, readOptions)) return;
     if (priorFailure) throw priorFailure;
-    if (readAfterWait(sessionId, readOptions)?.backgroundCheckoutPending) {
+    if (meta?.backgroundCheckoutPending) {
       throw new Error(
         `Worktree background checkout for session ${sessionId} did not complete; refusing to run against an incomplete tree`,
       );
@@ -1831,7 +1911,7 @@ async function createWorktreeInner(
           ? {
               baseRepo,
               branch,
-              preexisted: (await readLocalBranchTip(baseRepo, branch).catch(() => null)) !== null,
+              preexisted: (await readLocalBranchTip(baseRepo, branch)) !== null,
               sourceCommit: await revParseCommit(baseRepo, checkoutSource),
             }
           : undefined);
@@ -2971,11 +3051,7 @@ export async function discardPrecreatedWorktree(
   let branchDeleted = false;
   if (branchTipToDelete) {
     try {
-      await gitExec(
-        ['update-ref', '-d', `refs/heads/${meta.branch}`, branchTipToDelete],
-        meta.baseRepo,
-      );
-      branchDeleted = true;
+      branchDeleted = await deleteUnclaimedBranch(meta.baseRepo, meta.branch, branchTipToDelete);
     } catch (err) {
       log.warn(
         `[worktree] discarded pre-created directory but preserved branch ${meta.branch}:`,

@@ -56,6 +56,7 @@ import {
   makeWelcome,
   parseHookMessage,
   serializeHookMessage,
+  type BindUpdatePayload,
   type HookMessage,
   type GroupMessagePayload,
   type ProviderBindStatusPayload,
@@ -1929,10 +1930,14 @@ describe('Telegram provider capability, binding and prefs', () => {
     cleanups.push(() => manager.dispose());
     manager.sync();
     const transport = transports[0]!;
+    expect(transport.buildHello().features).toEqual(expect.arrayContaining([
+      'telegram-local-download-2000000000-v1', 'telegram-task-file-chunks-v1',
+    ]));
     transport.onWelcome?.({ serverName: 'telegram', features: [...TELEGRAM_FEATURES, TELEGRAM_UPLOAD_FEATURE, TELEGRAM_LOCAL_UPLOAD] });
     transport.onStatus('connected', null);
     const upload = vi.mocked(dispatcher.onConnected).mock.lastCall![3]!;
     const cancel = new AbortController();
+    expect(upload.download).toBeUndefined();
     const send = (signal: AbortSignal) => upload(Buffer.from('x'), undefined, undefined, signal);
     const reply = (index: number) => {
       const replyTo = sendBinary.mock.calls[index]![0].toString('utf8', 4, 40);
@@ -5245,7 +5250,10 @@ describe('内置 chat 伪目录的清单注入', () => {
 });
 
 describe('Slack 本机通讯与 Bot 设备分离', () => {
-  function communicationsHarness(features = ['slack-tools', 'multi-team', 'slack-communications']) {
+  function communicationsHarness(
+    features = ['slack-tools', 'multi-team', 'slack-communications'],
+    overrides: Partial<HookControlManagerDeps> = {},
+  ) {
     const frames: HookMessage[] = [];
     const transports: HookTransportOpts[] = [];
     const store = memoryStore({ url: 'wss://hook.example.test' });
@@ -5255,6 +5263,7 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
         transports.push(opts);
         return { send: (msg) => { frames.push(msg); return true; }, dispose };
       },
+      ...overrides,
     });
     cleanups.push(() => manager.dispose());
     manager.sync();
@@ -5391,6 +5400,33 @@ describe('Slack 本机通讯与 Bot 设备分离', () => {
     expect(frames.some((f) => f.type === 'bind.start' || f.type === 'bind.revoke')).toBe(false);
     receive(makeBindState({ bindings: [], communications: [] }));
     expect(manager.getSlackToolAvailability().bound).toBe(false);
+  });
+
+  it('授权链接续期后重新计时，到期时撤回并通知授权方', () => {
+    vi.useFakeTimers();
+    try {
+      const updates: BindUpdatePayload[] = [];
+      const { manager, frames, receive } = communicationsHarness(undefined, {
+        bindPendingTimeoutMs: 1_000,
+        onSlackBindUpdate: (payload) => updates.push(payload),
+      });
+      receive(makeBindState({ bindings: [row], communications: [{ ...row, enabled: true }] }));
+      const authorizeUrl = 'https://example.test/oauth';
+      receive(makeBindUpdate({ state: 'pending', purpose: 'communications', teamId: 'T1', authorizeUrl, slackUserId: null, slackUserName: null, message: null }));
+      vi.advanceTimersByTime(900);
+      expect(manager.renewPendingBind('https://example.test/other')).toBe(false);
+      expect(manager.renewPendingBind(authorizeUrl)).toBe(true);
+      vi.advanceTimersByTime(900);
+      expect(manager.snapshot().pendingBind?.authorizeUrl).toBe(authorizeUrl);
+      expect(updates).toHaveLength(1);
+      vi.advanceTimersByTime(100);
+      expect(manager.snapshot().pendingBind).toBeNull();
+      expect(frames.at(-1)).toMatchObject({ type: 'bind.revoke', payload: { pendingOnly: true } });
+      expect(updates.at(-1)).toMatchObject({ state: 'expired', purpose: 'communications', teamId: 'T1' });
+      expect(manager.renewPendingBind(authorizeUrl)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('存量被顶设备需重新 OAuth 时显式只授权通讯，confirmed 不恢复 Bot 绑定', async () => {

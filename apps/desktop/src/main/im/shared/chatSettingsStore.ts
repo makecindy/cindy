@@ -6,8 +6,10 @@ import {
   IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_TRANSPORT_MEMBER_CHANNELS,
   isImChatId,
+  isImChatMemberLimit,
   isImChatSettingsKey,
   parseImChatRoute,
+  type ImChatMemberLimit,
   type ImChatRoute,
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
@@ -35,6 +37,8 @@ export interface StoredImChatSettings {
   membersPaused: boolean;
   memberRevision?: string;
   membersPauseInputId?: string;
+  memberLimit: ImChatMemberLimit | null;
+  receiveTopicVideos?: true;
 }
 
 interface StoredBot {
@@ -54,6 +58,8 @@ export interface ImChatSettingsUpdate {
   members?: boolean | null;
   membersPaused?: boolean;
   membersPauseInputId?: string;
+  memberLimit?: ImChatMemberLimit | null;
+  receiveTopicVideos?: boolean;
 }
 
 function fileName(channel: ImChatSettingsChannel): string {
@@ -64,12 +70,16 @@ function filePath(channel: ImChatSettingsChannel, rootPath?: string): string {
   return rootPath ? path.join(rootPath, fileName(channel)) : ownerScopedImUserDataPath(fileName(channel));
 }
 
+export function imChatSettingsFile(channel: ImChatSettingsChannel, rootPath?: string): string {
+  return filePath(channel, rootPath);
+}
+
 function emptyDocument(): StoredDocument {
   return { version: VERSION, bots: {} };
 }
 
 function hasContent(entry: StoredImChatSettings): boolean {
-  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused);
+  return Boolean(entry.projectDir || entry.route || entry.permissionMode || entry.members !== null || entry.membersPaused || entry.memberLimit !== null || entry.receiveTopicVideos);
 }
 
 function normalizeEntry(raw: unknown): StoredImChatSettings | null {
@@ -81,10 +91,12 @@ function normalizeEntry(raw: unknown): StoredImChatSettings | null {
       ? normalizeWorkingDirForStorage(r.projectDir) : null,
     route: r.route === undefined || r.route === null ? null : parseImChatRoute(r.route),
     permissionMode: isImDefaultPermissionMode(r.permissionMode) ? r.permissionMode : null,
+    ...(r.receiveTopicVideos === true ? { receiveTopicVideos: true } : {}),
     members: typeof r.members === 'boolean' ? r.members : null,
     membersPaused: r.membersPaused === true && r.members !== false,
     ...(typeof r.memberRevision === 'string' ? { memberRevision: r.memberRevision } : {}),
     ...(r.membersPaused === true && typeof r.membersPauseInputId === 'string' ? { membersPauseInputId: r.membersPauseInputId } : {}),
+    memberLimit: isImChatMemberLimit(r.memberLimit) ? r.memberLimit : null,
   };
   return hasContent(entry) || entry.memberRevision ? entry : null;
 }
@@ -220,6 +232,7 @@ export function writeImChatSettings(
   update: ImChatSettingsUpdate,
   name: string | null,
   rootPath?: string,
+  assertWriter?: () => void,
 ): StoredImChatSettings | null {
   if (!BOT_ID_RE.test(botId) || !isImChatSettingsKey(channel, chatId)) throw new Error('IM_CHAT_SETTINGS_INVALID');
   const doc = readDocumentStrict(channel, rootPath);
@@ -239,9 +252,11 @@ export function writeImChatSettings(
     ...(update.members !== undefined ? { memberRevision: randomUUID() } : previous?.memberRevision ? { memberRevision: previous.memberRevision } : {}),
     ...(update.members === undefined && update.membersPaused !== false && (update.membersPauseInputId ?? previous?.membersPauseInputId)
       ? { membersPauseInputId: update.membersPauseInputId ?? previous?.membersPauseInputId } : {}),
+    ...((update.receiveTopicVideos ?? previous?.receiveTopicVideos) ? { receiveTopicVideos: true } : {}),
     membersPaused: update.members !== undefined
       ? false
       : members === false ? false : update.membersPaused ?? previous?.membersPaused ?? false,
+    memberLimit: update.memberLimit === undefined ? previous?.memberLimit ?? null : update.memberLimit,
   };
   const keep = hasContent(next) || Boolean(next.memberRevision);
   const nextGroups = { ...groups };
@@ -251,6 +266,7 @@ export function writeImChatSettings(
   if (Object.keys(nextGroups).length > 0 || bot?.seeded) {
     bots[botId] = { groups: nextGroups, ...(bot?.seeded ? { seeded: true as const } : {}) };
   } else delete bots[botId];
+  assertWriter?.();
   writeDocument(channel, { version: VERSION, bots }, rootPath);
   return hasContent(next) ? next : null;
 }
@@ -275,9 +291,11 @@ export function seedImChatMembers(
       projectDir: previous?.projectDir ?? null,
       route: previous?.route ?? null,
       permissionMode: previous?.permissionMode ?? null,
+      ...(previous?.receiveTopicVideos ? { receiveTopicVideos: true } : {}),
       members: true,
       membersPaused: false,
       memberRevision: previous?.memberRevision ?? 'legacy:null',
+      memberLimit: previous?.memberLimit ?? null,
     };
   }
   writeDocument(channel, { version: VERSION, bots: { ...doc.bots, [botId]: { groups, seeded: true } } }, rootPath);

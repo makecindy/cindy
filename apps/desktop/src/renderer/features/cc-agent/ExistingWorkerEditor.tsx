@@ -1,11 +1,12 @@
-import { useId, type ReactNode, type Ref } from 'react';
+import { useId, useState, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUp, LockKeyhole, UserCheck } from 'lucide-react';
+import { ArrowUp, ChevronDown, ChevronRight, LockKeyhole, UserCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { Select } from '@/components/ui/select';
 import { Tip } from '@/components/ui/tooltip';
 import { formatWorkerTeamName } from './workerLabel';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
-import { workerIdentityFields, validateWorkerIdentityEdit } from './workerIdentityEdit';
+import { workerIdentityFields } from './workerIdentityEdit';
 import { ExistingWorkerRuntimeFields, useWorkerRuntimeFields } from './ExistingWorkerRuntimeFields';
 import type { ExistingWorkerRuntimeState } from './useExistingWorkerRuntime';
 import type { WorkerTeamExistingMember } from './workerTeamDraft';
@@ -20,21 +21,23 @@ function Detail({ label, children }: { label: string; children?: ReactNode }) {
 }
 
 export function ExistingWorkerEditor({
-  member, fields, onChange, onSave, onDiscard, busy, dirty, error, saved, canSave, leadDeviceId, deviceName, headingRef, onReturn, blocked, runtimeEditor, identityReadOnlyReason,
+  member, name, fields, identityDirty, onChange, error, roleError, labelError, saved, saveBar,
+  leadDeviceId, deviceName, headingRef, onReturn, blocked, runtimeEditor, controls, identityReadOnlyReason,
 }: {
   member: WorkerTeamExistingMember;
+  name: string;
   fields: Fields | null;
-  onChange: (fields: Fields) => void;
-  onSave: () => void;
-  onDiscard: () => void;
-  busy: boolean;
+  identityDirty: boolean;
+  onChange: (field: 'role' | 'label', fields: Fields) => void;
   blocked: boolean;
   runtimeEditor: ExistingWorkerRuntimeState;
+  controls: ReturnType<typeof useWorkerRuntimeFields>;
   identityReadOnlyReason?: string;
-  dirty: boolean;
   error?: string;
+  roleError?: string;
+  labelError?: string;
   saved: boolean;
-  canSave: boolean;
+  saveBar?: ReactNode;
   leadDeviceId?: string;
   deviceName: string;
   headingRef: Ref<HTMLDivElement>;
@@ -42,14 +45,14 @@ export function ExistingWorkerEditor({
 }) {
   const { t } = useTranslation();
   const inputId = useId();
-  const controls = useWorkerRuntimeFields(member, runtimeEditor, leadDeviceId);
+  const [expandedMemberId, setExpandedMemberId] = useState<string>();
+  const mustExpand = Boolean(identityDirty || roleError || labelError || error);
+  const expanded = mustExpand || expandedMemberId === member.id;
   const readOnly = !fields && !controls.modelEditable && !controls.permissionEditable
     && !controls.modelLoading && !controls.permissionLoading;
-  const unsaved = dirty || runtimeEditor.runtimeDirty || runtimeEditor.permissionDirty;
-  const validation = fields && member.identity ? validateWorkerIdentityEdit(fields, member.identity) : null;
-  const inputStyle = 'h-9 min-w-0 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 text-13 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
+  const inputStyle = 'h-9 min-w-0 w-full rounded-[calc(var(--radius-xl)-var(--radius-offset-sm))] border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 text-13 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
   return (
-    <section className="grid content-start gap-4">
+    <section className="flex flex-1 flex-col gap-5">
       <div ref={headingRef}>
         <div className="flex items-start gap-2">
           <Tip text={t('orca.teamView.returnToCanvas')}>
@@ -58,9 +61,10 @@ export function ExistingWorkerEditor({
               <ArrowUp size={15} aria-hidden />
             </Button>
           </Tip>
-          <h2 className="min-w-0 flex-1 text-16 font-semibold">{t(readOnly ? 'orca.teamView.existingEdit.details' : 'orca.teamView.existingEdit.title')}</h2>
-          {(readOnly || unsaved) && <span className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
-            {t(readOnly ? 'orca.teamView.existingEdit.readOnly' : 'orca.teamView.existingEdit.unsaved')}
+          <h2 className="min-w-0 flex-1 text-16 font-semibold">{name}</h2>
+          {(readOnly || saved) && <span role={saved ? 'status' : undefined}
+            className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
+            {t(readOnly ? 'orca.teamView.existingEdit.readOnly' : 'orca.teamView.existingEdit.saved')}
           </span>}
         </div>
         <p className="mt-1 flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
@@ -68,46 +72,74 @@ export function ExistingWorkerEditor({
           {t('orca.teamView.alreadyOnTeam')}{member.status ? ` · ${t(`orca.rolePill.status.${member.status}`)}` : ''}
         </p>
       </div>
-      {fields ? <>
-        <div className="grid grid-cols-2 items-start gap-2 text-12">
-          <label className="grid gap-1.5">
-            {t('orca.createWorker.roleLabel')}
-            <select className={inputStyle} disabled={blocked} value={fields.role} onChange={(event) =>
-              onChange({ ...fields, role: event.target.value, customRole: event.target.value ? '' : fields.customRole })}>
-              <option value="">{t('orca.createWorker.customRolePlaceholder')}</option>
-              {BUILTIN_WORKER_ROLES.map(role => <option key={role} value={role}>{t(`orca.createWorker.templates.${role}.name`)}</option>)}
-            </select>
-          </label>
-          <label className="grid gap-1.5">
-            {t('orca.editWorker.labelLabel')}
-            <input className={inputStyle} disabled={blocked} maxLength={32} value={fields.label} spellCheck={false} autoCapitalize="none"
-              aria-invalid={validation?.invalidLabel || undefined}
-              aria-describedby={validation?.invalidLabel ? `${inputId}-label-error` : undefined}
-              onChange={event => onChange({ ...fields, label: event.target.value })} />
-          </label>
-          {fields.role === '' && <input className={`${inputStyle} col-span-2`} disabled={blocked} maxLength={32} value={fields.customRole}
-            aria-label={t('orca.createWorker.customRolePlaceholder')} placeholder={t('orca.createWorker.customRolePlaceholder')}
-            aria-invalid={validation?.reservedRole || undefined}
-            onChange={event => onChange({ ...fields, customRole: event.target.value })} />}
-          {validation?.reservedRole && <p className="col-span-2 text-[var(--error-fg)]">{t('orca.createWorker.customRolePredefinedError')}</p>}
-          {validation?.invalidLabel && <p id={`${inputId}-label-error`} className="col-span-2 text-[var(--error-fg)]">{t('orca.editWorker.labelInvalid')}</p>}
-        </div>
-        {member.identity?.bot && <p className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.existingEdit.companionHint')}</p>}
-      </> : <p className="text-12 text-[var(--text-secondary)]">{identityReadOnlyReason ?? t('orca.teamView.existingEdit.leadReadOnly')}</p>}
-      {!fields && <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-13">
-        <Detail label={t('orca.createWorker.roleLabel')}>{member.identity ? formatWorkerTeamName({ ...member.identity, bot: undefined }, t) : member.name}</Detail>
-        <Detail label={t('orca.editWorker.labelLabel')}>{member.identity?.label ? `#${member.identity.label}` : null}</Detail>
-      </dl>}
-      {fields && <>
-        {saved && !dirty && <p role="status" className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.existingEdit.effective')}</p>}
-        {error && <p role="alert" className="text-12 text-[var(--error-fg)]">{error}</p>}
-        <div className="flex flex-wrap justify-end gap-2">
-          {dirty && <Button type="button" size="sm" variant="secondary" tone="quiet" disabled={blocked} onClick={onDiscard}>{t('orca.teamView.existingEdit.discard')}</Button>}
-          <Button type="button" size="sm" variant="secondary" loading={busy} disabled={!canSave} onClick={onSave}>{t('orca.teamView.existingEdit.saveIdentity')}</Button>
-        </div>
-      </>}
       <ExistingWorkerRuntimeFields member={member} editor={runtimeEditor} controls={controls} blocked={blocked} leadDeviceId={leadDeviceId} />
-      <div className="grid gap-2 border-t border-[var(--border-default)] pt-3">
+      <section aria-labelledby={`${inputId}-identity`} className="grid gap-2.5 border-t border-[var(--border-default)] pt-4">
+        <h3 id={`${inputId}-identity`} className="col-start-1 row-start-1 self-center pr-8 text-13 font-medium">
+          {t('orca.teamView.existingEdit.identity')}
+        </h3>
+        {fields && !mustExpand && (
+          <Button type="button" variant="secondary" tone={expanded ? 'quiet' : 'default'}
+            aria-expanded={expanded} aria-label={expanded ? t('orca.teamView.existingEdit.identity') : undefined}
+            className={expanded
+              ? 'col-start-1 row-start-1 size-7 justify-self-end px-0'
+              : 'h-auto min-w-0 justify-between whitespace-normal rounded-[calc(var(--radius-xl)-var(--radius-offset-sm))] px-3 py-2 text-left enabled:[&:not([aria-disabled=true])]:hover:[--button-face-bg:var(--surface-hover)]'}
+            onClick={() => setExpandedMemberId(expanded ? undefined : member.id)}>
+            {expanded ? <ChevronDown size={14} aria-hidden /> : <>
+              <span className="grid min-w-0 gap-0.5">
+                <span className="truncate text-13 font-medium">
+                  {fields.role ? t(`orca.createWorker.templates.${fields.role}.name`) : fields.customRole || t('orca.teamView.existingEdit.customRole')}
+                </span>
+                {fields.label && <span className="truncate text-12 font-normal text-[var(--text-secondary)]">#{fields.label}</span>}
+              </span>
+              <ChevronRight size={14} className="text-[var(--text-secondary)]" aria-hidden />
+            </>}
+          </Button>
+        )}
+        {fields && expanded && <>
+          <div data-existing-identity className="grid gap-3 text-13">
+            <div className="grid min-w-0 gap-1.5">
+              <label className="font-medium" htmlFor={`${inputId}-role`}>{t('orca.createWorker.roleLabel')}</label>
+              <Select id={`${inputId}-role`} label={t('orca.createWorker.roleLabel')}
+                disabled={blocked} value={fields.role || '__custom__'} width="full" truncateOptions
+                aria-invalid={!!roleError && fields.role !== '' || undefined}
+                contentClassName="z-modal-popover-nested"
+                options={[
+                  ...BUILTIN_WORKER_ROLES.map(role => ({ value: role, label: t(`orca.createWorker.templates.${role}.name`) })),
+                  { value: '__custom__', label: t('orca.teamView.existingEdit.customRole') },
+                ]}
+                onValueChange={value => onChange('role', { ...fields, role: value === '__custom__' ? '' : value, customRole: '' })} />
+              {fields.role !== '' && roleError && <p role="alert" className="text-12 text-[var(--error-fg)]">{roleError}</p>}
+            </div>
+            {fields.role === '' && <label className="grid gap-1.5 font-medium">
+              {t('orca.teamView.existingEdit.roleName')}
+              <input className={`${inputStyle} font-normal`} disabled={blocked} maxLength={32} value={fields.customRole}
+                placeholder={t('orca.teamView.existingEdit.roleName')}
+                aria-invalid={!!roleError || undefined}
+                aria-describedby={roleError ? `${inputId}-role-error` : undefined}
+                onChange={event => onChange('role', { ...fields, customRole: event.target.value })} />
+              {roleError && <span id={`${inputId}-role-error`} role="alert" className="text-12 font-normal text-[var(--error-fg)]">{roleError}</span>}
+            </label>}
+            <label className="grid min-w-0 gap-1.5 font-medium">
+              {t('orca.editWorker.labelLabel')}
+              <input className={`${inputStyle} font-normal`} disabled={blocked} maxLength={32} value={fields.label} spellCheck={false} autoCapitalize="none"
+                aria-invalid={!!labelError || undefined}
+                aria-describedby={labelError ? `${inputId}-label-error` : undefined}
+                onChange={event => onChange('label', { ...fields, label: event.target.value })} />
+              {labelError && <span id={`${inputId}-label-error`} role="alert" className="text-12 font-normal text-[var(--error-fg)]">{labelError}</span>}
+            </label>
+          </div>
+          {member.identity?.bot && <p className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.existingEdit.companionHint')}</p>}
+        </>}
+        {!fields && <>
+          <p className="text-12 text-[var(--text-secondary)]">{identityReadOnlyReason ?? t('orca.teamView.existingEdit.leadReadOnly')}</p>
+          <dl className="grid grid-cols-[minmax(0,auto)_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-13">
+            <Detail label={t('orca.createWorker.roleLabel')}>{member.identity ? formatWorkerTeamName({ ...member.identity, bot: undefined }, t) : member.name}</Detail>
+            <Detail label={t('orca.editWorker.labelLabel')}>{member.identity?.label ? `#${member.identity.label}` : null}</Detail>
+          </dl>
+        </>}
+        {error && <p role="alert" className="text-12 text-[var(--error-fg)]">{error}</p>}
+      </section>
+      <div className="grid gap-2.5 border-t border-[var(--border-default)] pt-4">
         <h3 className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
           <LockKeyhole size={13} aria-hidden />{t('orca.teamView.existingEdit.fixed')}
         </h3>
@@ -121,6 +153,7 @@ export function ExistingWorkerEditor({
           <Detail label={t('orca.rolePill.deviceLabel')}>{deviceName}</Detail>
         </dl>
       </div>
+      {saveBar}
     </section>
   );
 }

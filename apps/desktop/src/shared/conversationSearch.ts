@@ -93,6 +93,37 @@ export function conversationSearchTitle(title: string, unnamedLabel?: string | n
   return projectDraftSessionTitle(title, unnamedLabel);
 }
 
+const COMPOUND_RAW_RUN_RE = /[\p{L}\p{N}_.:-][\p{L}\p{N}\p{M}\u{E0100}-\u{E01EF}_.:-]*/gu;
+const HAS_LETTER_OR_NUMBER_RE = /[\p{L}\p{N}]/u;
+const COMPOUND_CONNECTOR_RE = /[_.:-]/u;
+
+function isTrailingTrimConnector(ch: string): boolean {
+  return ch === '.' || ch === ':' || ch === '-';
+}
+
+export function hasCompoundSearchConnector(token: string): boolean {
+  return COMPOUND_CONNECTOR_RE.test(token);
+}
+
+export function extractCompoundSearchTokens(query: string): string[] {
+  const runs = query.match(COMPOUND_RAW_RUN_RE);
+  if (!runs || runs.length === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of runs) {
+    let end = raw.length;
+    while (end > 0 && isTrailingTrimConnector(raw[end - 1]!)) {
+      end -= 1;
+    }
+    if (end === 0) continue;
+    const token = end === raw.length ? raw : raw.slice(0, end);
+    if (!HAS_LETTER_OR_NUMBER_RE.test(token) || seen.has(token)) continue;
+    seen.add(token);
+    out.push(token);
+  }
+  return out;
+}
+
 export interface ConversationSearchResponse {
   querySyntaxVersion?: 1;
   query: string;

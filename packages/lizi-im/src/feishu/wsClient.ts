@@ -423,7 +423,11 @@ export async function start(
   opts: StartOptions = {},
 ): Promise<'connected' | 'conflict' | 'error'> {
   const scope = getScope();
-  scope.requestGuard?.assertCurrent();
+  const checkCurrent = () => {
+    scope.requestGuard?.assertCurrent();
+    opts.assertWritable?.();
+  };
+  checkCurrent();
   const log = getLog();
   log.info(
     `[feishu/wsClient] start requested reason=${opts.reason ?? 'unspecified'} announceLifecycle=${opts.announceLifecycle === false ? 'no' : 'yes'}`,
@@ -440,15 +444,16 @@ export async function start(
         S().pendingStartAccount = null;
         return 'error';
       }
-      scope.requestGuard?.assertCurrent();
+      checkCurrent();
     }
     if (S().client) {
       await stop({
         announceOffline: opts.announceLifecycle !== false,
         reason: `${opts.reason ?? 'start'}:replace-existing-client`,
       });
+      if (S().pendingStartAccount !== pendingAccount) return 'error';
     }
-    scope.requestGuard?.assertCurrent();
+    checkCurrent();
   } catch (err) {
     if (S().pendingStartAccount === pendingAccount) S().pendingStartAccount = null;
     throw err;
@@ -585,6 +590,7 @@ export async function start(
 interface StartOptions {
   announceLifecycle?: boolean;
   reason?: string;
+  assertWritable?: () => void;
 }
 
 type ClosingSocket = { readyState: number };
@@ -1106,6 +1112,8 @@ async function processClaimedMessage(
           speaker: { id: senderOpenId, name: '', isOwner: senderIsOwner },
         }
       : { verifiedOwnerRespondentId: senderOpenId }),
+    ...(incomingThreadId && isFeishuMessageId(parentMessageId) && parentMessageId !== messageId
+      ? { feishuTopicParentId: parentMessageId } : {}),
     ...(resolvedReply ? {
       replyContext: resolvedReply.replyContext,
       ...(resolvedReply.attachments?.length ? { feishuReplyAttachments: resolvedReply.attachments } : {}),

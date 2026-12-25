@@ -3,12 +3,14 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { YearRecapGift } from '@/features/cc-agent/YearRecapGift';
-import RecapInvitation from '../RecapInvitation';
-import { recapSeason, recapThemes } from '../recapThemes';
+import { recapSeason } from '@cindy/maker-shared/recap-invitation';
+import { useUsageHistory } from '@/hooks/useUsageHistory';
+import { YearRecapButton } from '../YearRecapButton';
+import { recapThemes } from '../recapThemes';
 
 const state = vi.hoisted(() => ({
   now: 0,
-  empty: false,
+  activeDays: 7,
   syncing: false,
   refreshing: false,
   offline: false,
@@ -55,12 +57,13 @@ vi.mock('@/hooks/useUsageHistory', () => ({
               { day: '2027-01-01', model: 'test', tokens: 100, agentKind: 'codex' },
             ]
           : undefined,
-        days: state.empty
+        days: state.activeDays === 0
           ? []
           : [
-              ...(state.detailed
-                ? Array.from({ length: 10 }, (_, i) => ({ day: '2026-12-' + (10 + i), tokens: 90 }))
-                : [{ day: '2026-12-18', tokens: request.device === 'all' ? 900 : 100 }]),
+              ...Array.from({ length: state.detailed ? 10 : state.activeDays }, (_, i) => ({
+                day: '2026-12-' + (10 + i),
+                tokens: state.detailed ? 90 : i === 0 && request.device === 'all' ? 300 : 100,
+              })),
               { day: '2027-01-01', tokens: 100 },
             ],
       },
@@ -100,7 +103,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  state.empty = false;
+  state.activeDays = 7;
   state.syncing = state.refreshing = state.offline = false;
   state.request.mockClear();
   state.released.mockClear();
@@ -122,8 +125,14 @@ it('picks the prior year in early January and respects the local season boundari
 
 it('reopens a one-day recap at the start after closing its final chapter', async () => {
   state.detailed = true;
-  render(<RecapInvitation owner="one-day" year={2027} remember={vi.fn()} hide={vi.fn()} />);
-  const open = () => fireEvent.click(screen.getByText('usageHistory.recap.invite2027'));
+  function UsageEntry() {
+    const { history, refreshing } = useUsageHistory({ device: 'all' });
+    if (!history) return null;
+    const days = history.days.filter(({ day }) => day.startsWith('2027-'));
+    return <YearRecapButton history={{ ...history, days }} device="all" refreshing={refreshing} />;
+  }
+  render(<UsageEntry />);
+  const open = () => fireEvent.click(screen.getByText('usageHistory.recap.watch2027'));
   open();
   await waitForPreview();
   const last = screen.getByLabelText('3 · usageHistory.recap.oneDay');
@@ -136,14 +145,25 @@ it('reopens a one-day recap at the start after closing its final chapter', async
   expect(screen.getByLabelText('1 · usageHistory.recap.oneDay').getAttribute('aria-current')).toBe('step');
 });
 
+it('waits for seven active dates in the invited year, excluding January usage', async () => {
+  state.now = new Date(2027, 0, 2).getTime();
+  state.activeDays = 6;
+  const view = render(<YearRecapGift owner="threshold" />);
+  await waitFor(() => expect(state.request).toHaveBeenCalled());
+  expect(screen.queryByText(invitation)).toBeNull();
+  state.activeDays = 7;
+  view.rerender(<YearRecapGift owner="threshold" />);
+  expect(await screen.findByText(invitation)).toBeTruthy();
+});
+
 it('opens the invited year even after a January session, and remembers opening for that owner', async () => {
   state.now = new Date(2027, 0, 2).getTime();
   const view = render(<YearRecapGift owner="alpha" />);
-  expect(await screen.findByText('usageHistory.recap.oneDay')).toBeTruthy();
+  expect(await screen.findByText('usageHistory.recap.daysTogether7')).toBeTruthy();
   fireEvent.click(await screen.findByText(invitation));
   expect(screen.getByRole('heading').textContent).toBe('usageHistory.recap.watch2026');
   await waitForPreview();
-  fireEvent.click(screen.getByLabelText('2 · usageHistory.recap.oneDay'));
+  fireEvent.click(screen.getByLabelText('3 · usageHistory.recap.fewDays'));
   expect(screen.getByRole('dialog').textContent).toContain('900 tokens');
   fireEvent.click(screen.getByRole('button', { name: 'titleBar.close' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
@@ -181,7 +201,7 @@ it('skips missing years and empty histories', async () => {
   const view = render(<YearRecapGift owner="delta" />);
   expect(screen.queryByRole('button')).toBeNull();
   state.now = new Date(2026, 11, 29).getTime();
-  state.empty = true;
+  state.activeDays = 0;
   view.rerender(<YearRecapGift owner="delta" />);
   expect(screen.queryByRole('button')).toBeNull();
 });

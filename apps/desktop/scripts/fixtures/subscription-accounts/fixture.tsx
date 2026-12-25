@@ -255,6 +255,10 @@ void mountPage({
         existingLogins: async () => ({ computer: 'Mac mini', candidates: ctx.case.startsWith('existing-login')
           ? [{ identity: 'studio@example.com', plan: 'Pro', directory: '~/.claude-person', receipt: 'fixture' }] : [] }),
         command: async (command: SubscriptionAccountCommand) => {
+          if (command.action === 'add' && command.methodId === 'zai-browser') {
+            if (ctx.case === 'plugin-engine-login-failed') throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] plugin_login_failed');
+            if (ctx.case === 'plugin-engine-login-unconfirmed') throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] plugin_login_unconfirmed');
+          }
           if (ctx.case === 'plugin-engine-invalid-key' && command.action === 'add')
             throw new Error('[SUBSCRIPTION_ACCOUNT_FAILED] login_invalid_secret');
           if (ctx.case === 'plugin-engine-retry' && command.action === 'read' && command.retryStatus === 'default') {

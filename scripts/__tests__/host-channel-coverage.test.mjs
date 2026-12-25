@@ -221,9 +221,11 @@ test('local window and device settings keep their real owner', () => {
   }
   const resume = classify({ channel: 'setup-migration:reload-resume', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
   assert.deepEqual([resume.category, isWindowClass(resume), isHostWork(resume), isDebt(resume)], ['W', true, false, false]);
-  for (const neighbor of ['setup-migration:apply', 'setup-migration:preview', 'setup-migration:reload-resume-x']) {
+  for (const neighbor of ['setup-migration:preview', 'setup-migration:reload-resume-x']) {
     assert.equal(owner({ channel: neighbor, file: main('setup-migration/register.ts') }), 'A', neighbor);
   }
+  const apply = classify({ channel: 'setup-migration:apply', kind: 'invoke', file: main('setup-migration/register.ts') }, contract);
+  assert.deepEqual([apply.category, apply.sub, isWindowClass(apply), isHostWork(apply)], ['C', 'two-phase', true, false]);
   for (const channel of ['ghosts:take-pending-install', 'setup-migration:state']) {
     const row = classify({ channel, file: main('bootstrap-electron.ts') }, contract);
     assert.deepEqual([row.category, row.sub, isWindowClass(row), isHostWork(row)], ['C', 'two-phase', true, false], channel);
@@ -859,7 +861,7 @@ test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed
 
 test('device-link and retained Desktop entries keep their individual owners', () => {
   const expected = [
-    ...['maker:session:handoff', 'maker:session-in-turn', 'maker:machine:status', 'maker:model-catalog:read']
+    ...['desktop-cmd:run', 'maker:session:handoff', 'maker:session-in-turn', 'maker:machine:status', 'maker:model-catalog:read']
       .map(channel => [channel, 'C', 'device-link']),
     ...['maker:steer', 'maker:run', 'maker:list-customizations', 'maker:export-session-html',
       'workspace:scan-at-resources', 'workspace:scan-slash-commands'].map(channel => [channel, 'legacy']),
@@ -888,6 +890,7 @@ test('remote coverage requires the Host registry and both delegated registrars',
   const host = `
     function createHostDeviceLink() {
       const ipcRegistry = { handle: (channel, handler) => registry.register(channel, args => handler(undefined, ...args)) };
+      registry.register('desktop-cmd:run', handler);
       registry.register('maker:session-in-turn', handler);
       registry.register('maker:machine:status', handler);
       registerSessionHandoffHandlers(ipcRegistry, deps);
@@ -907,7 +910,7 @@ test('remote coverage requires the Host registry and both delegated registrars',
       expr => ts.isStringLiteral(expr) ? [expr.text] : null);
   }
   assert.deepEqual(issues(host), []);
-  for (const channel of ['maker:session-in-turn', 'maker:machine:status']) {
+  for (const channel of ['desktop-cmd:run', 'maker:session-in-turn', 'maker:machine:status']) {
     assert.deepEqual(issues(host.replace(channel, 'some:other-channel')), [channel + ': missing Host device-link registration']);
   }
   for (const [channel, result] of [

@@ -1,5 +1,5 @@
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, ScrollView, View } from "react-native";
 import {
   Copy,
@@ -16,40 +16,78 @@ import { monoFont, spacing, textStyles, useTheme } from "@/theme";
 import { writeClipboardText } from "@/session/messageActions";
 import { PreviewIconButton, PreviewToolbar } from "./PreviewChrome";
 
+const MAX_LINE_CHARACTERS = 4_096;
+
+export type TextDocumentFindController = {
+  open: boolean;
+  query: string;
+  total: number;
+  current: number;
+  truncated?: boolean;
+  searching?: boolean;
+  activeRow: number | null;
+  onToggle(): void;
+  onQueryChange(value: string): void;
+  onPrevious(): void;
+  onNext(): void;
+  onClose(): void;
+};
+
+export type TextDocumentPage = {
+  number: number;
+  count: number;
+};
+
 export function TextDocumentPreview({
   text,
+  lines: linesProp,
   initialLine,
   testID,
+  lineNumbers,
+  find,
+  page,
 }: {
   text: string;
+  lines?: readonly string[];
   testID?: string;
   initialLine?: number | null;
+  lineNumbers?: readonly (number | null)[];
+  find?: TextDocumentFindController;
+  page?: TextDocumentPage;
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const [find, setFind] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [match, setMatch] = useState(0);
   const [wrap, setWrap] = useState(true);
   const [numbers, setNumbers] = useState(true);
+  const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
   const list = useRef<LegendListRef>(null);
+  const documentEpoch = useRef(0);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current); }, []);
+  useLayoutEffect(() => () => { documentEpoch.current += 1; }, [text]);
   const scrollToLine = (index: number) => {
     void list.current?.scrollToIndex({ index, viewPosition: 0.3, animated: false });
   };
   const initialPosition = useRef<{ text: string; line?: number | null } | null>(
     null,
   );
-  const { lines, truncated } = useMemo(() => splitTextPreviewLines(text), [text]);
+  const { lines, truncated } = useMemo<{ lines: readonly string[]; truncated: boolean }>(
+    () => (linesProp ? clipLongPreviewLines(linesProp) : splitTextPreviewLines(text)),
+    [linesProp, text],
+  );
   const hits = useMemo(
     () =>
-      query
+      query && !find
         ? lines.flatMap((line, index) =>
             line.toLocaleLowerCase().includes(query.toLocaleLowerCase())
               ? [index]
               : [],
           )
         : [],
-    [lines, query],
+    [find, lines, query],
   );
   const jump = (index: number) => {
     const next = (index + hits.length) % hits.length;
@@ -57,6 +95,22 @@ export function TextDocumentPreview({
     setMatch(next);
     scrollToLine(hits[next]!);
   };
+  const controller: TextDocumentFindController = find ?? {
+    open: findOpen,
+    query,
+    total: hits.length,
+    current: hits.length ? match + 1 : 0,
+    activeRow: hits[match] ?? null,
+    onToggle: () => setFindOpen((value) => !value),
+    onQueryChange: (value) => { setQuery(value); setMatch(0); },
+    onPrevious: () => jump(match - 1),
+    onNext: () => jump(match + 1),
+    onClose: () => { setFindOpen(false); setQuery(""); },
+  };
+  useEffect(() => {
+    if (find?.activeRow == null) return;
+    scrollToLine(find.activeRow);
+  }, [find?.activeRow, text]);
   const reader = (
     <LegendList
       estimatedItemSize={20}
@@ -65,6 +119,10 @@ export function TextDocumentPreview({
       data={lines}
       keyExtractor={(_, index) => String(index)}
       onLoad={() => {
+        if (find?.activeRow != null) {
+          scrollToLine(find.activeRow);
+          return;
+        }
         if (
           initialPosition.current?.text === text &&
           initialPosition.current.line === initialLine
@@ -81,7 +139,7 @@ export function TextDocumentPreview({
           style={{
             flexDirection: "row",
             backgroundColor:
-              hits[match] === index ? colors.surfaceChip : undefined,
+              controller.activeRow === index ? colors.surfaceChip : undefined,
           }}
         >
           {numbers ? (
@@ -96,7 +154,7 @@ export function TextDocumentPreview({
                 },
               ]}
             >
-              {index + 1}
+              {lineNumbers ? (lineNumbers[index] ?? "") : index + 1}
             </Text>
           ) : null}
           <Text
@@ -121,7 +179,7 @@ export function TextDocumentPreview({
           icon={Search}
           systemImage="magnifyingglass"
           label={t("message.attachmentPreview.find")}
-          onPress={() => setFind((value) => !value)}
+          onPress={controller.onToggle}
         />
         <PreviewIconButton
           icon={WrapText}
@@ -138,15 +196,32 @@ export function TextDocumentPreview({
         <PreviewIconButton
           icon={Copy}
           systemImage="doc.on.doc"
-          label={t("message.renderer.copyDetailContent")}
+          label={page ? t("message.attachmentPreview.copyCurrentPage") : t("message.renderer.copyDetailContent")}
           onPress={() => {
-            void writeClipboardText(text).catch(() =>
-              Alert.alert(t("files.preview.readFailed")),
+            const epoch = documentEpoch.current;
+            void writeClipboardText(text).then(
+              () => {
+                if (epoch !== documentEpoch.current || !page) return;
+                if (noticeTimer.current) clearTimeout(noticeTimer.current);
+                setCopiedNotice(t("message.attachmentPreview.copyCurrentPageDone", { page: page.number, count: page.count }));
+                noticeTimer.current = setTimeout(() => setCopiedNotice(null), 2400);
+              },
+              () => {
+                if (epoch === documentEpoch.current) Alert.alert(t("message.renderer.copyStateFailed"));
+              },
             );
           }}
         />
       </PreviewToolbar>
-      {find ? (
+      {copiedNotice ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[textStyles.caption, { paddingHorizontal: spacing.md, paddingBottom: spacing.xs, color: colors.textSecondary }]}
+        >
+          {copiedNotice}
+        </Text>
+      ) : null}
+      {controller.open ? (
         <View
           style={{
             flexDirection: "row",
@@ -156,11 +231,8 @@ export function TextDocumentPreview({
         >
           <TextInput
             autoFocus
-            value={query}
-            onChangeText={(value) => {
-              setQuery(value);
-              setMatch(0);
-            }}
+            value={controller.query}
+            onChangeText={controller.onQueryChange}
             placeholder={t("message.attachmentPreview.find")}
             placeholderTextColor={colors.textTertiary}
             style={{
@@ -169,39 +241,38 @@ export function TextDocumentPreview({
               color: colors.textPrimary,
               minHeight: 48,
             }}
-            onSubmitEditing={() => jump(match + 1)}
+            onSubmitEditing={controller.onNext}
           />
           <Text style={[textStyles.caption, { color: colors.textSecondary }]}>
-            {hits.length ? match + 1 : 0}/{hits.length}
+            {controller.searching ? "…" : `${controller.current}/${controller.total}${controller.truncated ? "+" : ""}`}
           </Text>
           <PreviewIconButton
             icon={ChevronLeft}
             systemImage="chevron.left"
             label={t("message.attachmentPreview.previous")}
-            disabled={!hits.length}
-            onPress={() => jump(match - 1)}
+            disabled={!controller.total}
+            onPress={controller.onPrevious}
           />
           <PreviewIconButton
             icon={ChevronRight}
             systemImage="chevron.right"
             label={t("message.attachmentPreview.next")}
-            disabled={!hits.length}
-            onPress={() => jump(match + 1)}
+            disabled={!controller.total}
+            onPress={controller.onNext}
           />
           <PreviewIconButton
             icon={X}
             systemImage="xmark"
             label={t("message.attachmentPreview.close")}
-            onPress={() => {
-              setFind(false);
-              setQuery("");
-            }}
+            onPress={controller.onClose}
           />
         </View>
       ) : null}
       {truncated ? (
         <Text style={[textStyles.caption, { padding: spacing.sm, color: colors.textSecondary }]}>
-          {t("groupChat.server.attachmentPreviewTruncated")}
+          {linesProp
+            ? t("files.preview.truncatedLongLines", { limit: MAX_LINE_CHARACTERS })
+            : t("groupChat.server.attachmentPreviewTruncated")}
         </Text>
       ) : null}
       {wrap ? (
@@ -215,6 +286,14 @@ export function TextDocumentPreview({
   );
 }
 
+function clipLongPreviewLines(source: readonly string[]): { lines: readonly string[]; truncated: boolean } {
+  if (!source.some((line) => line.length > MAX_LINE_CHARACTERS)) return { lines: source, truncated: false };
+  return {
+    lines: source.map((line) => (line.length > MAX_LINE_CHARACTERS ? line.slice(0, MAX_LINE_CHARACTERS) : line)),
+    truncated: true,
+  };
+}
+
 function splitTextPreviewLines(text: string): { lines: string[]; truncated: boolean } {
   const lines: string[] = [];
   let start = 0;
@@ -223,7 +302,7 @@ function splitTextPreviewLines(text: string): { lines: string[]; truncated: bool
     const end = text.indexOf('\n', start);
     const lineEnd = end < 0 ? text.length : end > start && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
     const line = text.slice(start, lineEnd);
-    const visible = line.slice(0, Math.min(4_096, 100_000 - characters));
+    const visible = line.slice(0, Math.min(MAX_LINE_CHARACTERS, 100_000 - characters));
     lines.push(visible);
     characters += visible.length;
     start = end < 0 ? text.length : end + 1;

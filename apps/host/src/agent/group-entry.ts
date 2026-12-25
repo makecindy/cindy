@@ -1205,14 +1205,14 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
       },
       publicMemberName: person.projection.publicMemberName,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
-      async resolveReply(room, selection, rootId, info, quoteId) {
+      async resolveReply(room, selection, rootId, info, quoteId, skipRootAuthorInference) {
         const { members, messages } = await roomSnapshot(room);
         if (quoteId) {
           const quote = await createChatGroupQuote(request, person.projection)(room, quoteId, Promise.resolve(members), false, rootId);
           const recipients = mentions.resolveMentions(members, mentions.withReplyRecipient(members, selection, quote.recipientActorId));
           return { recipients, quote };
         }
-        const infer = mentions.namesNobody(selection);
+        const infer = !skipRootAuthorInference && mentions.namesNobody(selection);
         if (infer && info?.chat_mode === 'topic') return { recipients: [] };
         const root = infer ? messages.find(row => row.id === rootId) ?? await readMessage(room, rootId) : undefined;
         const recipient = root && !root.deleted && root.threadRootId === null && root.origin !== 'system'
@@ -1363,6 +1363,21 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             await operations.manage(id, action);
             emitChanged(id);
             break;
+          case 'listJoinRequests': {
+            const listed = await operations.manage(id, action) as { joinRequests?: import('@cindy/maker-shared/botGroupChat').ChatJoinRequestPage };
+            return listed.joinRequests ? { joinRequests: listed.joinRequests } : {};
+          }
+          case 'withdrawJoinRequest':
+            await operations.manage(id, action);
+            return {};
+          case 'decideJoinRequest': {
+            const decided = await operations.manage(id, action) as { decidedBy?: string | null; finalStatus?: string } | undefined;
+            emitChanged(id);
+            return {
+              ...(decided?.decidedBy !== undefined ? { decidedBy: decided.decidedBy } : {}),
+              ...(decided?.finalStatus !== undefined ? { finalStatus: decided.finalStatus } : {}),
+            };
+          }
           default: throw new Error('CHAT_UNAVAILABLE');
         }
         return {};

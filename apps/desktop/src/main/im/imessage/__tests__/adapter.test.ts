@@ -242,3 +242,104 @@ it('recovers the saved direct document verbatim only for its recipient and date'
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+it('matches connectedOwnerChatForInput only for the exact live iMessage owner DM', () => {
+  let status: { kind: 'connected'; appId: string } | { kind: 'disconnected' } = {
+    kind: 'connected',
+    appId: 'bb-ctx',
+  };
+  let botContextId = 'bb-ctx';
+  let ownerChat: string | null = 'iMessage;-;+15551234567';
+  let connectedOrigin: string | undefined = 'http://127.0.0.1:1234';
+  const im = {
+    getStatus: () => status,
+    get botContextId() {
+      return botContextId;
+    },
+    get connectedOrigin() {
+      return connectedOrigin;
+    },
+    getOwnerUserId: () => ownerChat,
+    isGroup: (id: string) => id.includes(';+;'),
+  };
+  const adapter = wireIMessageOrchestrator(im as never, {} as never, {
+    instanceKey: 'test',
+    companionBotId: 'buddy',
+    connectionId: 'conn',
+  }) as unknown as ImChannelAdapter;
+  const directReply = {
+    botContextId: 'bb-ctx',
+    companionId: 'buddy',
+    userId: 'iMessage;-;+15551234567',
+    origin: 'http://127.0.0.1:1234',
+  };
+  const validInput = { im: 'imessage', imessageDirectReply: directReply };
+
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBe('iMessage;-;+15551234567');
+  expect(adapter.connectedOwnerChatForInput?.('', validInput)).toBeUndefined();
+  expect(adapter.connectedOwnerChatForInput?.('other-bot', validInput)).toBeUndefined();
+  expect(adapter.connectedOwnerChatForInput?.('buddy', { im: 'imessage' })).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'wecom',
+      wecomDirectReply: { botContextId: 'bb-ctx', companionId: 'buddy', userId: 'iMessage;-;+15551234567' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, companionId: 'other-bot' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, botContextId: 'other-ctx' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, userId: 'iMessage;-;+15559999999' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, origin: 'http://127.0.0.1:9999' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: {
+        botContextId: 'bb-ctx',
+        companionId: 'buddy',
+        userId: 'iMessage;-;+15551234567',
+      },
+    }),
+  ).toBeUndefined();
+
+  status = { kind: 'disconnected' };
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
+  status = { kind: 'connected', appId: 'stale-ctx' };
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
+  status = { kind: 'connected', appId: 'bb-ctx' };
+
+  ownerChat = null;
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
+  ownerChat = 'iMessage;+;chat-group';
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, userId: ownerChat },
+    }),
+  ).toBeUndefined();
+  ownerChat = 'iMessage;-;+15551234567';
+
+  connectedOrigin = 'http://127.0.0.1:5678';
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
+  connectedOrigin = 'http://127.0.0.1:1234';
+  botContextId = '';
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
+});

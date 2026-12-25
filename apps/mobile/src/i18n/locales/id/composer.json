@@ -15,6 +15,10 @@
     "removeFailed": "Hapus lampiran yang gagal {{name}}",
     "cancelUpload": "Batalkan unggah {{name}}",
     "uploadFailed": "{{name}} · Gagal mengunggah",
+    "preparing": "Menyiapkan…",
+    "uploadingPercent": "Mengunggah {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "Memproses…",
     "collapsedBadge": "{{count}} lampiran, ketuk untuk membuka",
     "imageNotAnnotatable": "Gambar ini belum mendukung anotasi atau penerusan.",
     "downloadOriginalFailed": "Gagal mengunduh gambar asli. Coba lagi nanti (HTTP {{status}}).",
@@ -44,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "Gagal menyelesaikan penerimaan konten yang dibagikan. Buka lagi halaman ini untuk mencoba.",
+    "shareReceiveBusy": "Konten yang dibagikan untuk sementara sedang sibuk. Tunggu sebentar, lalu buka lagi halaman ini untuk mencoba.",
+    "shareReceiveDataLost": "Konten yang dibagikan rusak atau sudah tidak tersedia. Bagikan lagi dari aplikasi asal.",
+    "shareReceiveSystemCancelled": "Sistem membatalkan penerimaan konten yang dibagikan. Buka lagi halaman ini untuk mencoba.",
     "emptyFile": "Berkas ini kosong dan tidak bisa dikirim sebagai lampiran.",
     "fileTooLarge": "Berkas melebihi {{limit}}, jadi hanya bisa dikirim lewat koneksi langsung ke komputer, yang saat ini tidak tersedia. Pastikan Cindy di komputer sudah diperbarui, biarkan aplikasi ini tetap di latar depan, lalu coba lagi.",
     "cancelled": "Unggahan lampiran dibatalkan.",
@@ -71,7 +78,8 @@
     "simulatorNoCamera": "Simulator tidak punya kamera. Pakai “Foto dan video” untuk memilih dari galeri.",
     "cameraPermission": "Izin kamera belum aktif. Izinkan {{appName}} memakai kamera di pengaturan sistem.",
     "photoPermission": "Izin foto belum aktif. Izinkan {{appName}} mengakses foto di pengaturan sistem.",
-    "noFileRead": "Tidak ada berkas yang terbaca untuk diunggah."
+    "noFileRead": "Tidak ada berkas yang terbaca untuk diunggah.",
+    "copyFailed": "Gagal menyalin lampiran. Pilih ulang file lalu coba lagi."
   },
   "voice": {
     "cancelled": "Input suara dibatalkan.",
@@ -131,12 +139,10 @@
     "releaseToSend": "Lepas untuk kirim",
     "releaseToCancel": "Lepas untuk batal",
     "releaseToEdit": "Lepas untuk ubah",
-    "secondsLeft": "Sisa {{seconds}} dtk",
     "tapToSend": "Ketuk “Kirim” setelah selesai",
     "minimize": "Ciutkan",
     "expand": "Perluas",
     "listeningInComposer": "Mendengarkan…",
-    "tapLimitReached": "Sudah {{seconds}} dtk. Ketuk “Kirim”",
     "cancel": "Batal",
     "edit": "Ubah",
     "send": "Kirim",
@@ -144,7 +150,6 @@
     "preparing": "Menyiapkan pengenalan suara…",
     "accessibilityAction": "Tahan untuk bicara",
     "notice": {
-      "notHeard": "Kurang jelas. Coba lagi",
       "micDenied": "Izinkan akses mikrofon dulu",
       "unsupported": "Pengenalan suara di perangkat tidak tersedia di sini",
       "failed": "Tidak bisa mulai mendengarkan. Tahan lagi"
