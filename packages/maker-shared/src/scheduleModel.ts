@@ -377,14 +377,14 @@ function describeScheduleTiming(
     }
     return presentationText(localizer, 'devices.automations.presentation.schedule.manual', '手动触发');
   }
+  if (schedule.recurring === false) {
+    return presentationText(localizer, 'devices.automations.presentation.schedule.once', '单次任务');
+  }
   if (typeof schedule.intervalMs === 'number' && schedule.intervalMs > 0) {
-    const duration = formatDuration(schedule.intervalMs, localizer);
+    const duration = formatScheduleInterval(schedule.intervalMs, localizer);
     return presentationText(localizer, 'devices.automations.presentation.schedule.every', `每 ${duration}`, {
       duration,
     });
-  }
-  if (schedule.recurring === false) {
-    return presentationText(localizer, 'devices.automations.presentation.schedule.once', '单次任务');
   }
   return schedule.cronExpr
     ? `cron ${schedule.cronExpr}`
@@ -581,6 +581,23 @@ function formatDuration(ms: number, localizer?: PresentationLocalizer): string {
   return presentationText(localizer, 'devices.automations.presentation.duration.days', `${count} 天`, {
     count,
   });
+}
+
+function formatScheduleInterval(ms: number, localizer?: PresentationLocalizer): string {
+  if (ms % 86_400_000 === 0) {
+    const count = ms / 86_400_000;
+    return presentationText(localizer, 'devices.automations.presentation.duration.days', `${count} 天`, { count });
+  }
+  if (ms % 3_600_000 === 0) {
+    const count = ms / 3_600_000;
+    return presentationText(localizer, 'devices.automations.presentation.duration.hours', `${count} 小时`, { count });
+  }
+  if (ms >= 60_000 && ms % 30_000 === 0) {
+    const count = ms / 60_000;
+    return presentationText(localizer, 'devices.automations.presentation.duration.minutes', `${count} 分钟`, { count });
+  }
+  const count = ms / 1000;
+  return presentationText(localizer, 'devices.automations.presentation.duration.seconds', `${count} 秒`, { count });
 }
 
 function formatTimestamp(value: RemoteTimestamp, localizer?: PresentationLocalizer): string {
