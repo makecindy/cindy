@@ -143,6 +143,13 @@ export async function login(server: URL, ports: McpOAuth, challenge: ReturnType<
 }
 
 const renewing = new WeakMap<McpOAuth, Promise<void>>();
+function isTransientRefreshFailure(error: unknown): boolean {
+  if (error instanceof Error && error.message.startsWith('MCP_OAUTH_')) return false;
+  const code = typeof error === 'object' && error !== null && 'errorCode' in error
+    ? (error as { errorCode?: unknown }).errorCode
+    : undefined;
+  return code === undefined || code === 'server_error' || code === 'temporarily_unavailable';
+}
 async function renew(server: URL, ports: McpOAuth, raw: string, grant: Grant) {
   try {
     requireValid(grant.tokens.refresh_token);
@@ -151,7 +158,8 @@ async function renew(server: URL, ports: McpOAuth, raw: string, grant: Grant) {
       resource: grant.resource, fetchFn: guardedFetch(server),
     });
     if (ports.read() === raw) save(ports, { ...grant, tokens });
-  } catch {
+  } catch (error) {
+    if (isTransientRefreshFailure(error)) throw new Error('MCP_OAUTH_REFRESH_FAILED');
     if (ports.read() === raw) ports.write('');
     throw new Error('MCP_OAUTH_REQUIRED');
   }
