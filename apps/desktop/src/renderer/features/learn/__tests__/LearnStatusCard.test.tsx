@@ -180,6 +180,19 @@ describe('LearnStatusCard proposal review', () => {
     await waitFor(() => expect(applyButton().disabled).toBe(false));
     expect(screen.getByLabelText('learn.review.ariaLabel').getAttribute('aria-hidden')).toBe('false');
   });
+
+  it('keeps the closed floating review panel inert until it is reopened', async () => {
+    learnApiForMock.mockReturnValue(api);
+    api.getProposalDiff.mockResolvedValue({ targetExists: false, changes: [] });
+    mockLearnRun(awaitingReview);
+    render(reviewTree());
+    const panel = screen.getByLabelText('learn.review.ariaLabel');
+    expect(panel.getAttribute('aria-hidden')).toBe('true');
+    expect(panel.closest('[inert]')).not.toBeNull();
+
+    fireEvent.click(screen.getByText('learn.card.review'));
+    await waitFor(() => expect(panel.closest('[inert]')).toBeNull());
+  });
 });
 
 function runWithError(toolLoop: unknown): LearnRunPublic {
