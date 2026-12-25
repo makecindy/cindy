@@ -60,7 +60,28 @@ const IPC_CAUSE_CODES = new Set<string>([
 
 const IPC_CAUSE_SCAN_CHARS = 160;
 
-function syncFailureCause(code: string, rawError?: string): string | undefined {
+const NAMED_CHANNEL_DENIAL = /^(\[DEVICE_LINK_CHANNEL_NOT_ALLOWED\] )?channel '([^']{1,200})' not allowed( remotely| for shared providers)?$/;
+const REDACTED_CHANNEL = 'UNKNOWN';
+
+function channelDenialCause(channel: string, message?: string): string {
+  const named = message === undefined ? null : NAMED_CHANNEL_DENIAL.exec(message);
+  if (named) {
+    if (named[2] !== channel && channel !== REDACTED_CHANNEL) return 'OTHER';
+    if (named[3] === ' remotely') return named[1] ? 'TAGGED_REMOTE_DENIAL' : 'REMOTE_DENIAL';
+    if (named[1]) return 'OTHER';
+    return named[3] ? 'SHARED_PROVIDER_DENIAL' : 'CHANNEL_DENIAL';
+  }
+  switch (message) {
+    case 'An account-owned link is required': return 'ACCOUNT_LINK_REQUIRED';
+    case 'Encrypted transport required': return 'ENCRYPTION_REQUIRED';
+    case 'Untrusted transport mode': return 'UNTRUSTED_TRANSPORT';
+    case 'Transport disabled by current host policy': return 'TRANSPORT_DISABLED';
+    default: return 'OTHER';
+  }
+}
+
+function syncFailureCause(code: string, channel: string, rawError?: string): string | undefined {
+  if (code === 'CHANNEL_NOT_ALLOWED') return channelDenialCause(channel, rawError);
   if (code !== 'IPC_ERROR') return undefined;
   const text = rawError ?? '';
   const head = text.slice(0, IPC_CAUSE_SCAN_CHARS);
@@ -102,7 +123,7 @@ export function recordSyncDiagnostic(input: {
     && (code === 'SYNC_OFFLINE' || code === 'SYNC_NOT_CONNECTED')) return;
   if (input.operation === 'unsubscribe' && code === 'SYNC_LINK_CLOSED') return;
   const reason = syncFailureReason(input.code, input.rawError);
-  const cause = syncFailureCause(input.code, input.rawError);
+  const cause = syncFailureCause(input.code, input.channel, input.rawError);
   recordStructuredDiagnostic({
     level: 'warn',
     category: 'sync-error',
@@ -137,13 +158,52 @@ export function recordTurnDiagnostic(input: TurnDiagnosticInput): void {
   });
 }
 
+const MEDIA_UPLOAD_REASON_CODES = new Set([
+  'UPLOAD_CANCELLED', 'FILE_PEER_CANCELLED', 'FILE_PEER_CHANGED', 'MEDIA_SOURCE_CHANGED',
+  'AGENT_NET_MEDIA_TARGET_CHANGED', 'REMOTE_FILE_TOO_LARGE', 'INVALID_FILE_SIZE_LIMIT',
+  'DEVICE_LINK_MEDIA_ACCESS_DENIED', 'ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'EBUSY',
+]);
+
+const MEDIA_UPLOAD_REASON_BY_ERROR_NAME: Record<string, string> = {
+  OssPutNetworkUnavailableError: 'OSS_NETWORK_UNAVAILABLE',
+  AbortError: 'ABORTED',
+  TimeoutError: 'TIMEOUT',
+};
+
+export type MediaUploadCancelSource = 'sender' | 'sibling_failure';
+
+const MEDIA_UPLOAD_CANCEL_REASONS: Record<MediaUploadCancelSource, string> = {
+  sender: 'CANCELLED_BY_SENDER',
+  sibling_failure: 'CANCELLED_BY_SIBLING_FAILURE',
+};
+
+function mediaUploadFailureReason(error: unknown, cancelledBy: MediaUploadCancelSource | undefined): string {
+  try {
+    if (cancelledBy && Object.hasOwn(MEDIA_UPLOAD_CANCEL_REASONS, cancelledBy)) return MEDIA_UPLOAD_CANCEL_REASONS[cancelledBy];
+    if (!error || typeof error !== 'object') return 'OTHER';
+    const { code, message, name } = error as { code?: unknown; message?: unknown; name?: unknown };
+    for (const token of [code, message]) {
+      if (typeof token === 'string' && MEDIA_UPLOAD_REASON_CODES.has(token)) return token;
+    }
+    return typeof name === 'string' && Object.hasOwn(MEDIA_UPLOAD_REASON_BY_ERROR_NAME, name)
+      ? MEDIA_UPLOAD_REASON_BY_ERROR_NAME[name]!
+      : 'OTHER';
+  } catch {
+    return 'OTHER';
+  }
+}
+
 export function recordMediaUploadDiagnostic(input: {
   error: unknown;
   mediaType: 'image' | 'file';
   sizeBytes?: number;
+  cancelledBy?: MediaUploadCancelSource;
 }): void {
   if (!recorder) return;
-  const meta: Record<string, string> = { service: 'media', uploadKind: 'attachment', mediaType: input.mediaType, source: 'main' };
+  const meta: Record<string, string> = {
+    service: 'media', uploadKind: 'attachment', mediaType: input.mediaType, source: 'main',
+    reason: mediaUploadFailureReason(input.error, input.cancelledBy),
+  };
   if (typeof input.sizeBytes === 'number' && Number.isFinite(input.sizeBytes)) {
     meta.sizeBucket = bucketMediaSizeBytes(input.sizeBytes);
   }

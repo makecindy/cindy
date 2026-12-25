@@ -9,6 +9,7 @@ export interface HostConnectionState {
   connection: number;
   recovery: number;
   reason?: HostRecoveryReason;
+  capabilities?: readonly string[];
 }
 export interface HostConnectionApi {
   readonly client?: 'browser' | 'desktop';

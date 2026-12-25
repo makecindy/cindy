@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { transpileModule, ScriptTarget } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { isContextUsageUnknownError } from '../maker-ipc/contextUsageUnknownError';
 import { shouldPreserveRuntimeFallbackAutoResume } from '../maker-ipc/interruptedTurnAutoResume';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../shared/modelGroups';
 import { computeModelGroupSwitchOffer } from '../model-groups/switchOffer';
@@ -63,6 +64,7 @@ function harness() {
     sessions: { status: 'status', id: 'id' }, eq: vi.fn(),
     runtimeSelectionRequiresModelWindowConfirmation: (result: { contextWindowConfirmationRequired?: number }) => result.contextWindowConfirmationRequired !== undefined,
     isRemoteModelSwitchRouteChangeError: () => false,
+    isContextUsageUnknownError,
     log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
   };
   const js = transpileModule(`${guard}\n${fallback}\nreturn { run: maybeApplySessionRuntimeFallback, allowed: canApplyAutomaticRuntimeSelection };`, {

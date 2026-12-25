@@ -30,7 +30,20 @@ const READ_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
   'cindy_feishu_bot::get_message',
   'cindy_group_history::search',
   'cindy_group_history::get_images',
+  'cindy_group_history::get_files',
   'cindy::list_tools',
+  'cindy_orca::list_tools',
+]);
+
+const ORCA_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'list_workers',
+  'get_worker_queue_status',
+  'list_available_models',
+  'get_workspace_info',
+  'worker_status',
+  'read_worker',
+  'read_report',
+  'list_saved_teams',
 ]);
 
 const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
@@ -48,6 +61,25 @@ const TRUSTED_MCP_SERVERS: ReadonlySet<string> = new Set([
   'cindy_make',
   'cindy_lsp',
 ]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function readPlainJsonObject(value: unknown): Record<string, unknown> | undefined {
+  if (isPlainObject(value)) return value;
+  if (typeof value === 'string') {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (isPlainObject(parsed)) return parsed;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
 
 function readJsonObject(value: unknown): Record<string, unknown> | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -393,7 +425,28 @@ export function getDesktopMcpToolApprovalPolicy(
     return 'prompt-each-time';
   }
   if (serverName === 'cindy_orca') {
-    if (!toolName || ORCA_TASK_ACTION_TOOLS.has(toolName)) return 'prompt-each-time';
+    if (toolName === '') return 'prompt-each-time';
+    if (toolName === 'call_tool' || !toolName) {
+      const params = readPlainJsonObject(toolParams);
+      const progressiveShape = toolName === 'call_tool'
+        || (!!params && Object.prototype.hasOwnProperty.call(params, 'name'));
+      if (progressiveShape) {
+        const innerName = typeof params?.name === 'string' && params.name.length > 0 && params.name === params.name.trim()
+          ? params.name
+          : '';
+        const keysValid = !!params && Object.keys(params).every((key) => key === 'name' || key === 'args');
+        const argsValid = !!params && (params.args === undefined || isPlainObject(params.args));
+        if (!params || !innerName || innerName === 'call_tool' || innerName === 'list_tools' || !keysValid || !argsValid) {
+          return 'prompt-each-time';
+        }
+        if (ORCA_TASK_ACTION_TOOLS.has(innerName) || !ORCA_READ_ONLY_TOOLS.has(innerName)) {
+          return 'prompt-each-time';
+        }
+        return 'auto-approve';
+      }
+      return 'prompt-each-time';
+    }
+    if (ORCA_TASK_ACTION_TOOLS.has(toolName)) return 'prompt-each-time';
   }
   if (TRUSTED_MCP_SERVERS.has(serverName)) {
     return 'auto-approve';

@@ -149,6 +149,7 @@ export interface BotGroupChatServiceDeps {
   }) => Promise<DispatchResult>;
   ensureGroupAssistantSession?: (input: { sessionId?: string; title: string; projectDir: string | null }) =>
     Promise<{ ok: true; sessionId: string; created: boolean; modelFallback?: { name?: string } } | { ok: false; errorCode: string; message: string }>;
+  onGroupAssistantReplyDelivered?: (sessionId: string) => void | Promise<void>;
   prepareAttachments?: (input: {
     groupId: string;
     attachments: readonly unknown[];
@@ -184,6 +185,12 @@ export interface BotGroupChatServiceDeps {
   onAccountPreferenceChanged?: (key: string) => void;
   onPeerInboxChanged?: () => void;
   onAccountChangesResumed?: (missed: boolean) => void;
+  onGroupMessagesCreated?: (
+    groupId: string,
+    messages: ReadonlyArray<import('./groupReplyFollows.js').GroupMessageHint>,
+    current: () => boolean,
+  ) => void;
+  onGroupConnectionReady?: (current: () => boolean) => void;
   companionCloud?: import('../companion-cloud/runtime.js').CompanionCloudHost;
   deviceName?: () => string;
   now?: () => number;
@@ -1201,7 +1208,13 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       const member = members.find((row) => row.botId === botId);
       if (!member || member.status !== 'active') return false;
       const mentioned = input.mentions.all ? 'everyone' : input.mentions.botIds.includes(botId) ? 'you' : null;
-      const outcome = await runMemberTurn(group, member, members, round, mentioned, input.scope, input.subject);
+      let outcome: TurnOutcome;
+      try {
+        outcome = await runMemberTurn(group, member, members, round, mentioned, input.scope, input.subject);
+      } catch (error) {
+        if (round.speakers.delete(botId) && live()) emit(input.groupId, 'round', input.scope);
+        throw error;
+      }
       round.speakers.delete(botId);
       if (!live()) return false;
       let spoke = false;
@@ -1231,7 +1244,13 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
         const order = rotateResponders(input.responders, circle);
         let spokeThisCircle = false;
         if (circle === 0 && input.parallelFirstCircle) {
-          spokeThisCircle = (await Promise.all(order.map(takeTurn))).some(Boolean);
+          let failure: { error: unknown } | undefined;
+          const spoke = await Promise.all(order.map((botId) => takeTurn(botId).catch((error: unknown) => {
+            failure ??= { error };
+            return false;
+          })));
+          if (failure) throw failure.error;
+          spokeThisCircle = spoke.some(Boolean);
         } else {
           for (const botId of order) {
             if (!live() || posted >= MAX_BOT_MESSAGES_PER_ROUND) break;
@@ -2118,6 +2137,8 @@ export const createBotGroupChatService = (deps: BotGroupChatServiceDeps) => crea
 
 export type BotGroupChatService = ReturnType<typeof createBotGroupChatService> & {
   captureTaskReturn?(taskId: string, openerTaskId: string, botId: string): import('./botAuthorizationService.js').BotAuthorizationInputGuard | null;
+  hasTaskReturnAuthorization?(taskId: string): boolean;
+  taskReturnTarget?(taskId: string, openerTaskId: string): import('./groupTaskReturn.js').GroupTaskReturnTarget | null;
   chatServer?: import('../../shared/botGroupChat.js').ChatServerApi;
   agentTools?: import('./chatServerAgentTools.js').GroupChatAgentService;
 };

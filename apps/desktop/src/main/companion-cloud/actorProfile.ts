@@ -36,7 +36,7 @@ export async function publishCompanionActorProfile(input: {
     if (source && actor.avatarSource !== source) {
       await guard();
       const media = await input.readAvatar(saved!);
-      if (media.buffer.length > 5 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp'].includes(media.mimeType))
+      if (media.buffer.length > 5 * 1024 * 1024 || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(media.mimeType))
         throw new Error('INVALID_AVATAR');
       await guard();
       avatar = await input.uploadAvatar(media);

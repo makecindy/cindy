@@ -13,6 +13,7 @@ import {
   modelGroupResolveResultFromRemote,
   type ModelGroupResolveResult,
 } from '../../shared/modelGroups.js';
+import { PLUGIN_ENGINES_INVOKE, pluginEngineHostProviderIdFromProviderId, pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { buildModelGroupRouteNote } from '../../shared/modelGroupRouteNoteText.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
@@ -33,7 +34,7 @@ export interface SessionCreateAndEnqueueExistingRow {
   fastMode?: boolean | 'ultrafast' | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
-  userSendAt?: number | null;
+  userSendAt?: string | null;
   workingDir?: string | null;
   worktreePath?: string | null;
   projectDir?: string | null;
@@ -1326,12 +1327,27 @@ export function createDispatchBackedSessionCreateAndEnqueuePorts(deps: {
       ) return;
       const { t, locale, locationName } = deps.modelGroupNoteText;
       const result = modelGroupResolveResultFromRemote(resolved as ModelGroupResolveResult);
+      let harnessName: string | undefined;
+      if (result.outcome === 'routed' && result.route.agentKind === 'acp' && !result.route.agentDeviceId
+        && pluginEngineHostProviderIdFromProviderId(result.route.providerId)) {
+        const key = pluginEngineKeyFromProviderId(result.route.providerId);
+        const engines = await deps.dispatchLocal(PLUGIN_ENGINES_INVOKE.LIST, []).catch((error: unknown) => {
+          const code = modelGroupSettlementFailureCode(error);
+          if (code) log.warn('session create model group harness lookup failed %j', { code });
+          return null;
+        });
+        deps.assertOwnerCurrent();
+        if (key && Array.isArray(engines)) {
+          harnessName = asNonEmptyString(asRecord(engines.find(engine => asRecord(engine)?.key === key))?.name);
+        }
+      }
       const note = buildModelGroupRouteNote(
         result,
         '',
         (key, values) => t(key).replace(/\{\{(\w+)\}\}/g, (match, name: string) => String(values?.[name] ?? match)),
         locale(),
         locationName,
+        () => harnessName,
       );
       if (note) await deps.dispatchLocal(MODEL_GROUPS_IPC.ROUTE_NOTE, [{ sessionId, note }]);
     },

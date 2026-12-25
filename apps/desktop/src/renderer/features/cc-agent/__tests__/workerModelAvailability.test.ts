@@ -84,6 +84,27 @@ describe('selectWorkerModels', () => {
     ).toEqual(['claude-sonnet-4-6']);
   });
 
+  it('offers local models from connected hidden providers only when explicitly selected and enabled', () => {
+    const sonnet = model('claude-sonnet-4-6');
+    const hiddenProvider = { ...provider('anthropic', true, 'claude-code', [sonnet]), hidden: true } as ProviderView;
+    const options = {
+      agent: 'claude-code' as const,
+      capabilities: capabilities([sonnet]),
+      providers: [hiddenProvider],
+      providersLoading: false,
+      providersError: null,
+      isVisible: () => true,
+    };
+
+    expect(selectWorkerModels(options)).toEqual([]);
+    expect(
+      selectWorkerModels({
+        ...options,
+        selectedSource: { providerId: 'anthropic', modelId: 'claude-sonnet-4-6' },
+      }).map((entry) => entry.id),
+    ).toEqual(['claude-sonnet-4-6']);
+  });
+
   it('excludes ignored local models while retaining a model enabled by another provider', () => {
     const hidden = model('hidden-model');
     const shared = model('shared-model');

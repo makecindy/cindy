@@ -73,12 +73,15 @@ import {
   type DeviceLinkDeviceView,
   type DeviceLinkPeerPathPreference,
   type DeviceLinkState,
+  type KeepAwakePowerSource,
+  type KeepAwakeState,
   type DeviceLinkPeerLinksSnapshot,
   type DeviceLinkWolPowerAction,
   type DeviceLinkWolPowerResult,
   type DeviceLinkWolStatusSnapshot,
   type DeviceLinkWolWakeResult,
 } from '../../shared/deviceLinkIpc';
+import { getKeepAwakeState } from './keepAwakePowerMonitor';
 import {
   buildWolRelayDirectoryScope,
   configureDesktopWolTransport,
@@ -107,6 +110,7 @@ import {
   replaceDeviceIdentityAndRestart,
   getUnresponsiveDeviceIds,
   getUntrustedTransportDeviceIds,
+  getRevokedByRemoteDeviceIds,
   clearPeerUntrustedTransport,
   clearDeviceResponsiveness,
   confirmMemberSettings,
@@ -144,10 +148,11 @@ import {
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
+import { createDraftAttachmentUploads, readDraftAttachmentRequest, reportInterruptedAdd } from './draftAttachmentUploads.js';
 import { createSentImageRetainer } from './remoteMediaPersistentCache';
 import { withOutboundReviewConfirmation } from '../maker-ipc/reviewOutboundInput.js';
 import { confirmReviewArtifacts } from '../reviewer/confirmReviewArtifacts.js';
-import { tryUploadPeerAttachment } from './filePeer';
+import { releaseUploadedPeerAttachment, tryUploadPeerAttachment } from './filePeer';
 import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { withSourceFileAccessRecovery, releaseSourceFileAccessUploads } from './sourceFileAccessRecovery';
 import { resolveSendScopeReason, sendScopeReasonI18nKey } from './sendScopeGuard';
@@ -242,7 +247,7 @@ export interface DeviceLinkIpcDeps {
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
   setEnabled(enabled: boolean): Promise<void | string>;
   setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
-  setKeepAwake(enabled: boolean): Promise<void>;
+  setKeepAwake(enabled: boolean, source?: KeepAwakePowerSource): Promise<void>;
   setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
   onDevicesListed?(
     devices: readonly WolAccountDevice[],
@@ -290,7 +295,8 @@ export interface DeviceLinkIpcDeps {
     deviceId: string,
     requestEpoch: number,
   ): { changedAfterRequest: boolean; authoritativeName: string | null };
-  rewriteOutboundMedia?(channel: string, args: unknown[], existing?: ReadonlySet<string>): Promise<unknown[]>;
+  rewriteOutboundMedia?(channel: string, args: unknown[], existing?: ReadonlySet<string>, signal?: AbortSignal): Promise<unknown[]>;
+  onPeerAttachmentUploaded?(deviceId: string, ref: string): void;
   rewriteOutboundSessionReferences?(
     channel: string,
     args: unknown[],
@@ -312,7 +318,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       return {
         remoteControlEnabled: s.remoteControlEnabled,
         remoteTerminalEnabled: s.remoteTerminalEnabled,
-        keepAwake: s.keepAwake,
+        ...getKeepAwakeState(s),
         ...(s.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
         linkStatus: getDeviceLinkStatus(),
         directDataDeviceIds: getDirectDataDeviceIds(),
@@ -322,6 +328,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
         controlledBy: getActiveControllers(),
         revokedControllers: s.revokedControllers,
         disabledControlDeviceIds: s.disabledControlDeviceIds,
+        revokedByRemoteDeviceIds: getRevokedByRemoteDeviceIds(),
         unresponsiveDeviceIds: getUnresponsiveDeviceIds(),
         untrustedTransportDeviceIds: getUntrustedTransportDeviceIds(),
       };
@@ -450,6 +457,8 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
     remoteControlEnabled: false,
     remoteTerminalEnabled: false,
     keepAwake: state.keepAwake,
+    ...(state.keepAwakeOnBattery !== undefined ? { keepAwakeOnBattery: state.keepAwakeOnBattery } : {}),
+    ...(state.hasBattery !== undefined ? { hasBattery: state.hasBattery } : {}),
     ...(state.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     linkStatus: 'stopped',
     connectionIssue: null,
@@ -457,6 +466,7 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
     controlledBy: [],
     revokedControllers: [],
     disabledControlDeviceIds: [],
+    revokedByRemoteDeviceIds: [],
     unresponsiveDeviceIds: [],
     untrustedTransportDeviceIds: [],
   };
@@ -490,11 +500,17 @@ export async function handleSetRemoteTerminalEnabled(
 export async function handleSetKeepAwake(
   deps: DeviceLinkIpcDeps,
   enabled: unknown,
-): Promise<{ keepAwake: boolean }> {
+  source?: unknown,
+): Promise<Partial<KeepAwakeState>> {
   if (typeof enabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
-  await deps.setKeepAwake(enabled);
+  if (source !== undefined && source !== 'ac' && source !== 'battery') {
+    throwIpcError('INVALID_PARAMS', 'source must be ac or battery');
+  }
+  if (source === undefined) await deps.setKeepAwake(enabled);
+  else await deps.setKeepAwake(enabled, source);
+  if (source === 'battery') return { keepAwakeOnBattery: enabled };
   return { keepAwake: enabled };
 }
 
@@ -573,8 +589,8 @@ export async function handleRemotePowerDevice(
   if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'targetDeviceId is required');
   }
-  if (action !== 'sleep' && action !== 'restart') {
-    throwIpcError('INVALID_PARAMS', 'action must be sleep or restart');
+  if (action !== 'sleep' && action !== 'restart' && action !== 'shutdown') {
+    throwIpcError('INVALID_PARAMS', 'action must be sleep, restart, or shutdown');
   }
   const result = await desktopWolService.requestRemotePowerFromController(
     targetDeviceId.trim(),
@@ -1283,7 +1299,12 @@ export async function handleInvoke(
       if (projectionUnavailable) {
         throwIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'Queued content editing is not supported by the target device');
       }
-      callArgs = await withPeerAttachmentUpload((source, mime, signal) => peer ? Promise.resolve(null) : tryUploadPeerAttachment(normalizedDeviceId, source, mime, deps.invoke, undefined, signal), () =>
+      callArgs = await withPeerAttachmentUpload(async (source, mime, signal) => {
+        if (peer) return null;
+        const ref = await tryUploadPeerAttachment(normalizedDeviceId, source, mime, deps.invoke, undefined, signal);
+        if (ref) deps.onPeerAttachmentUploaded?.(normalizedDeviceId, ref);
+        return ref;
+      }, () =>
         withAgentNetMediaTarget(normalizedDeviceId, () => withSharedTaskMedia(peer?.role === 'host' ? peer.sharedTaskId : undefined,
           () => existing ? deps.rewriteOutboundMedia!(channel, callArgs, existing) : deps.rewriteOutboundMedia!(channel, callArgs))),
         createSentImageRetainer(normalizedDeviceId));
@@ -2438,9 +2459,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     assertTrustedAppRendererEvent(e);
     return gated(handleSetRemoteTerminalEnabled)(deps, enabled);
   });
-  ipcMain.handle(DEVICE_LINK_INVOKE.SET_KEEP_AWAKE, (_e, enabled: unknown) =>
-    handleSetKeepAwake(deps, enabled),
-  );
+  ipcMain.handle(DEVICE_LINK_INVOKE.SET_KEEP_AWAKE, (e, enabled: unknown, source?: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    return handleSetKeepAwake(deps, enabled, source);
+  });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_DEVICE_CONTROL_ENABLED, (e, payload: unknown) => {
     assertTrustedAppRendererEvent(e);
     requireDeviceLinkCapability();
@@ -2454,6 +2476,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST, async (event) => {
     assertTrustedAppRendererEvent(event);
     return desktopCloudComputerClient.list();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RESTORED_MODEL, async (event, previous: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.restoredModel(previous);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, async (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -2559,6 +2585,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       },
     };
   };
+  const draftAttachmentUploads = createDraftAttachmentUploads();
   ipcMain.handle(DEVICE_LINK_INVOKE.INVOKE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
     const p = (payload ?? {}) as { deviceId?: unknown; channel?: unknown; args?: unknown; scheduling?: unknown };
@@ -2566,7 +2593,15 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       assertTrustedAppRendererEvent(e);
       if (!Array.isArray(p.args) || p.args.length !== 1) throwIpcError('INVALID_PARAMS', 'Invalid viewer probe');
       const probe = parseRemoteDesktopRequest(p.args[0]);
-      if (probe.op !== 'capabilities' && probe.op !== 'screens') throwIpcError('PERMISSION_DENIED', 'Viewer window required');
+      if (
+        probe.op !== 'capabilities'
+        && probe.op !== 'screens'
+        && probe.op !== 'sessions'
+        && probe.op !== 'forceStop'
+        && probe.op !== 'lockScreen'
+      ) {
+        throwIpcError('PERMISSION_DENIED', 'Viewer window required');
+      }
       const scoped = invokeDepsForWindow(e.sender);
       return handleInvoke({ ...scoped, invoke: (peer, _channel, _args, options) =>
         viewerRelay(e.sender, peer, probe, () => {
@@ -2658,7 +2693,54 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
         dispose();
       });
     }
-    return handleInvoke(invokeDepsForWindow(e.sender), p.deviceId, p.channel, p.args, p.scheduling);
+    const forward = (scoped = invokeDepsForWindow(e.sender)) =>
+      handleInvoke(scoped, p.deviceId, p.channel, p.args, p.scheduling);
+    const draftAttachment = readDraftAttachmentRequest(p.channel, p.args);
+    if (!draftAttachment || typeof p.deviceId !== 'string') return forward();
+    const owner = activeOwnerScopeKey();
+    const uploadKey = JSON.stringify([
+      e.sender.id, owner, p.deviceId.trim(), draftAttachment.sessionKey, draftAttachment.attachmentId,
+    ]);
+    if (draftAttachment.op === 'removeAttachment') {
+      return draftAttachmentUploads.remove(uploadKey, (isSuperseded, waited) => {
+        if (waited && (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending())) {
+          throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Draft account changed');
+        }
+        const scoped = invokeDepsForWindow(e.sender);
+        return forward({
+          ...scoped,
+          invoke: async (...args) => args[1] === p.channel && isSuperseded()
+            ? { ok: true, result: { applied: false, draft: null, revision: 0 } }
+            : scoped.invoke(...args),
+        });
+      });
+    }
+    const unsent: Array<() => void> = [];
+    return draftAttachmentUploads.run(uploadKey, (signal) => {
+      const scoped = invokeDepsForWindow(e.sender);
+      return forward({
+        ...scoped,
+        ...(scoped.rewriteOutboundMedia ? {
+          rewriteOutboundMedia: (channel: string, args: unknown[], existing?: ReadonlySet<string>) =>
+            scoped.rewriteOutboundMedia!(channel, args, existing, signal),
+        } : {}),
+        onPeerAttachmentUploaded: (deviceId, ref) => {
+          unsent.push(() => { void releaseUploadedPeerAttachment(deviceId, ref); });
+        },
+        invoke: (...args) => {
+          if (args[1] === p.channel) {
+            signal.throwIfAborted();
+            unsent.length = 0;
+            draftAttachmentUploads.markAddSent(uploadKey);
+            return scoped.invoke(...args).catch(reportInterruptedAdd);
+          }
+          return scoped.invoke(...args);
+        },
+      }).finally(() => {
+        if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) return;
+        for (const release of unsent) release();
+      });
+    });
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.SUBSCRIBE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
@@ -2818,7 +2900,8 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     getSelfDeviceId: () => getSelfDeviceId(),
     listAccountDevices: async () => readWolDirectorySnapshotForListResult(await handleListDevices(deps)),
     invokePeerWol: async (deviceId, request) => {
-      const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background: true });
+      const background = request.op === 'profile' || request.op === 'probe';
+      const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background });
       if (result.ok) return result.result;
       throw Object.assign(new Error(result.error.message || result.error.code), {
         code: result.error.code,

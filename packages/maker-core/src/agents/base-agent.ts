@@ -35,7 +35,7 @@ import type {
 } from '../types/capabilities.js';
 import type { CapabilityRoutingPolicy } from '../types/capability-routing.js';
 import { NotSupportedError } from '../types/capabilities.js';
-import type { AgentCredentialMode, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
+import type { AgentCredentialMode, AuthAdapterOptions, AuthLoginOptions, CodexAccountReadRetryIdentity } from '../interfaces/auth-adapter.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../interfaces/auth-adapter.js';
 import type {
   MemoryStatus,
@@ -402,6 +402,7 @@ export interface ClaudeSubagentTaskRegistration {
 export interface ClaudeSubagentTaskUsage {
   billing?: {
     sdkSessionId: string;
+    requestCount?: number;
     segments: readonly (import('./shared/usage-tracker.js').UsageSegment & {
       reservedAt: number;
       parentToolUseId?: string;
@@ -1075,8 +1076,9 @@ export class OneShotError extends Error {
   constructor(
     public readonly reason: OneShotErrorReason,
     msg?: string,
+    options?: ErrorOptions,
   ) {
-    super(msg ?? `oneshot-failed:${reason}`);
+    super(msg ?? `oneshot-failed:${reason}`, options);
     this.name = 'OneShotError';
   }
 }
@@ -1298,6 +1300,10 @@ export interface AppliedRemoteRuntimeSelection extends RemoteRuntimeAxes {
   model: string;
 }
 
+export type ModelCompactionPolicy =
+  | { mode: 'native' }
+  | { mode: 'pct'; pct: number };
+
 export interface StartSessionOptions {
   confirmHostedRuntimeSelection?: true;
   requireRemoteRuntimeSelection?: true;
@@ -1316,6 +1322,7 @@ export interface StartSessionOptions {
   deviceHosted?: DeviceHostedSession;
   model: string;
   contextWindowBudget?: number;
+  compactionPolicy?: ModelCompactionPolicy;
   subscriptionReservePercent?: number;
   providerId?: string | null;
   effort?: Effort;
@@ -1643,6 +1650,8 @@ export interface AgentSessionHandle {
 
   countPendingWakeContinuations?(): number;
 
+  isAwaitingBackgroundTasks?(): boolean;
+
   hasPendingHostOperation?(): boolean;
 
   hasLiveBackgroundWork?(): Promise<boolean>;
@@ -1693,17 +1702,18 @@ export interface AgentSessionHandle {
       assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       contextWindowBudget?: number | null;
+      compactionPolicy?: ModelCompactionPolicy | null;
     },
   ): Promise<void>;
 
   previewModelSwitch?(
     model: string,
-    opts?: { providerId?: string | null; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): Promise<PiModelSwitchPreview>;
 
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): boolean | Promise<boolean>;
 
   setEffort?(effort: Effort): Promise<void>;
@@ -1895,8 +1905,8 @@ export abstract class BaseAgent {
     return false;
   }
 
-  getAuthState() {
-    return this.deps.auth.getState();
+  getAuthState(options?: AuthAdapterOptions) {
+    return this.deps.auth.getState(options);
   }
 
   triggerLogin(opts?: AuthLoginOptions) {

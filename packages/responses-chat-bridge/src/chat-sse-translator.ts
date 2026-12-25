@@ -180,6 +180,11 @@ export class ChatSseTranslator {
     if (rawCreated) this.created = rawCreated;
     const rawServiceTier = stringField(raw.service_tier);
     if (rawServiceTier) this.serviceTier = rawServiceTier;
+    if (
+      !this.started && !rawId && raw.usage == null && raw.error == null
+      && Array.isArray(raw.choices) && raw.choices.length === 0
+      && (Array.isArray(raw.prompt_annotations) || Array.isArray(raw.prompt_filter_results))
+    ) return out;
     this.ensureStarted(out);
 
     if (isPlainObject(raw.error)) {
@@ -254,7 +259,7 @@ export class ChatSseTranslator {
     const out: unknown[] = [];
     this.ensureStarted(out);
     this.flushInlineThinkAtBoundary(out);
-    this.closeOpenItems(out);
+    this.closeOpenContent(out);
     this.terminal = true;
     out.push({
       type: 'response.failed',
@@ -676,17 +681,17 @@ export class ChatSseTranslator {
     }
   }
 
-  private closeOpenItems(out: unknown[]): void {
+  private closeOpenContent(out: unknown[]): void {
     for (const reasoning of this.reasoningItems) this.closeReasoning(reasoning, out);
     this.closeMessage(out);
-    this.closeTools(out);
   }
 
   private complete(reason: string, out: unknown[]): void {
     if (this.terminal) return;
-    this.closeOpenItems(out);
-    this.terminal = true;
     const incomplete = reason === 'length' || reason === 'content_filter';
+    this.closeOpenContent(out);
+    if (!incomplete) this.closeTools(out);
+    this.terminal = true;
     out.push({
       type: incomplete ? 'response.incomplete' : 'response.completed',
       response: this.responseObject(

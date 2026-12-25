@@ -19,6 +19,7 @@ const h = vi.hoisted(() => ({
   props: new Map<string, any>(),
   stackOptions: null as any,
   toolbarButtons: [] as any[],
+  sheetStaysWhileClosing: false,
   searchBarCommands: {
     clearText: vi.fn(),
     blur: vi.fn(),
@@ -169,7 +170,9 @@ vi.mock('@expo/ui/swift-ui', async () => {
     Host: capture('Host'),
     BottomSheet: (p: any) => {
       h.props.set('bottomSheet', p);
-      return p.isPresented ? createElement('div', { 'data-native': 'BottomSheet' }, p.children) : null;
+      return p.isPresented || h.sheetStaysWhileClosing
+        ? createElement('div', { 'data-native': 'BottomSheet' }, p.children)
+        : null;
     },
     Button: (p: any) => {
       if (p.testID) h.props.set(p.testID, p);
@@ -281,6 +284,21 @@ const sampleItem: HostedAutomationItem = {
   },
 };
 
+const optionsSchedule: RemoteSchedule = {
+  id: 'options',
+  name: 'Options',
+  prompt: 'Check',
+  kind: 'cron',
+  cronExpr: '0 9 * * *',
+  timezone: 'Asia/Shanghai',
+  recurring: true,
+  status: 'active',
+  workspaceKind: 'project',
+  workingDir: '/repo/example',
+  persistentSession: true,
+  silentWhenIdle: true,
+} as RemoteSchedule;
+
 describe('iOS native automations views', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -290,6 +308,7 @@ describe('iOS native automations views', () => {
     h.props.clear();
     h.stackOptions = null;
     h.toolbarButtons = [];
+    h.sheetStaysWhileClosing = false;
     vi.clearAllMocks();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -525,6 +544,36 @@ describe('iOS native automations views', () => {
     expect(container.textContent).not.toContain('automations.expiredRetention');
   });
 
+  it.each([
+    { executionMode: 'script' as const, shown: false },
+    { executionMode: 'agent' as const, shown: true },
+  ])('shows reuse and silent options only when they apply ($executionMode)', async ({ executionMode, shown }) => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    await act(async () => root.render(
+      <AutomationFormSheet
+        visible
+        mode="edit"
+        initialDeviceId="mac-1"
+        initialSchedule={{ ...optionsSchedule, executionMode }}
+        targets={[{ deviceId: 'mac-1', deviceName: 'MacBook', online: true }]}
+        onSubmit={onSubmit}
+        onClose={vi.fn()}
+      />,
+    ));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(container.querySelector('[data-testid="automations.form.persistent"]') !== null).toBe(shown);
+    expect(container.querySelector('[data-testid="automations.form.silentWhenIdle"]') !== null).toBe(shown);
+    expect(container.textContent?.includes('automations.form.optionsHint')).toBe(shown);
+
+    await act(async () => h.props.get('automations.form.submit').onPress());
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(onSubmit).toHaveBeenCalledWith('mac-1', expect.objectContaining({
+      persistentSession: shown,
+      silentWhenIdle: shown,
+    }));
+  });
+
   it('submits create form using native Picker, DatePicker (exact minute), and IME-safe native TextField state', async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
@@ -716,6 +765,14 @@ describe('iOS native automations views', () => {
       await renderForm(false, 'pc-2', [mac, pc]);
       await renderForm(true, 'pc-2', [mac, pc]);
       expect(await submitTargets()).toEqual(['pc-2']);
+    });
+
+    it.each(['create', 'edit'] as const)('ignores a save tap while the %s form is closing', async (mode) => {
+      h.sheetStaysWhileClosing = true;
+      await renderForm(true, 'mac-1', [mac, pc], mode);
+      expect(await submitTargets()).toEqual(['mac-1']);
+      await renderForm(false, 'mac-1', [mac, pc]);
+      expect(await submitTargets(false)).toEqual([]);
     });
 
     it('keeps an edit on its own computer while that computer is offline', async () => {

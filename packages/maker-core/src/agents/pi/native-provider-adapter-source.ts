@@ -1,3 +1,5 @@
+import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-error';
+
 export function nativeProviderAdapterAliases(
   nativeProviders: Array<{ id: string; name: string; adapterProvider?: string; apiKeyEnvVar?: string;
     sourceProviderId?: string; api?: string; headers?: Record<string, string>;
@@ -84,6 +86,15 @@ function parseCindyProviderRefreshSnapshot(raw: unknown, nonce: string): CindyPr
       ...(alias.models ? { models: alias.models.map((model: any) => ({ id: model.id, grant: model.grant })) } : {}) });
   }
   return { nonce, env, aliases };
+}
+
+const cindyInputItemLimit = ${isInputItemLimitRejection.toString()};
+function cindyAdapterError(error: any, alias: CindyAdapterAlias) {
+  const prefix = alias.provider + ' API error (400):';
+  const text = typeof error.errorMessage === 'string' ? error.errorMessage.trimStart() : '';
+  return { ...error, provider: alias.id,
+    ...(alias.provider !== alias.id && text.startsWith(prefix) && cindyInputItemLimit(text, alias.provider)
+      ? { errorMessage: alias.id + text.slice(alias.provider.length) } : {}) };
 }
 
 async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any) {
@@ -186,30 +197,57 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       let body: any;
       try { body = JSON.parse(init.body); } catch { return response; }
       if (body?.store !== false || !Array.isArray(body.input)) return response;
-      const id = await missingReasoningId(response);
-      if (!id || attempted || accepted || routeSignal.aborted || init.signal.aborted) return response;
-      const matches = body.input.filter((item: any) => item?.type === 'reasoning' && item.id === id);
-      if (matches.length !== 1 || (matches[0].encrypted_content != null && matches[0].encrypted_content !== '')) return response;
-      const headers = new Headers(init.headers);
-      headers.delete('content-length');
-      const routeCancellation = new AbortController();
-      const abortOnRouteChange = () => routeCancellation.abort(routeSignal.reason);
-      routeSignal.addEventListener('abort', abortOnRouteChange, { once: true });
-      const signal = AbortSignal.any([routeCancellation.signal, init.signal]);
-      attempted = true;
-      let retry: Response | undefined;
-      try {
-        retry = await fetchRequest(url, { ...init, signal, headers, redirect: 'error',
-          body: JSON.stringify({ ...body, input: body.input.filter((item: any) => item !== matches[0]) }) });
-      } catch { }
-      finally {
-        routeSignal.removeEventListener('abort', abortOnRouteChange);
+      let currentResponse = response;
+      let currentInput: any[] = body.input;
+      let retried = false;
+      for (;;) {
+        if (accepted || routeSignal.aborted || init.signal.aborted) break;
+        const id = await missingReasoningId(currentResponse);
+        if (!id || accepted || routeSignal.aborted || init.signal.aborted) break;
+        const matches = currentInput.filter((item: any) => item?.type === 'reasoning' && item.id === id);
+        if (matches.length !== 1 || (matches[0].encrypted_content != null && matches[0].encrypted_content !== '')) break;
+        // A second rejected item confirms that unsealed reasoning entries from
+        // this long stateless history are unusable; drop the rest together
+        // instead of one round trip per stale entry.
+        const removedItems = retried
+          ? new Set(currentInput.filter((item: any) => item?.type === 'reasoning'
+            && (item.encrypted_content == null || item.encrypted_content === '')))
+          : new Set([matches[0]]);
+        const nextInput = currentInput.filter((item: any) => !removedItems.has(item));
+        const headers = new Headers(init.headers);
+        headers.delete('content-length');
+        const routeCancellation = new AbortController();
+        const abortOnRouteChange = () => routeCancellation.abort(routeSignal.reason);
+        routeSignal.addEventListener('abort', abortOnRouteChange, { once: true });
+        const signal = AbortSignal.any([routeCancellation.signal, init.signal]);
+        attempted = true;
+        if (retried && currentResponse !== response) void currentResponse.body?.cancel().catch(() => {});
+        retried = true;
+        let retry: Response | undefined;
+        try {
+          retry = await fetchRequest(url, { ...init, signal, headers, redirect: 'error',
+            body: JSON.stringify({ ...body, input: nextInput }) });
+        } catch { }
+        finally {
+          routeSignal.removeEventListener('abort', abortOnRouteChange);
+        }
+        if (retry?.ok && !signal.aborted && !retry.redirected && (!retry.url || retry.url === String(url))) {
+          accepted = true;
+          void response.body?.cancel().catch(() => {});
+          if (currentResponse !== response) void currentResponse.body?.cancel().catch(() => {});
+          return retry;
+        }
+        if (!retry || signal.aborted || routeSignal.aborted || init.signal.aborted
+          || retry.status !== 404 || retry.redirected || (retry.url && retry.url !== String(url))) {
+          if (currentResponse !== response) void currentResponse.body?.cancel().catch(() => {});
+          void retry?.body?.cancel().catch(() => {});
+          break;
+        }
+        currentResponse = retry;
+        currentInput = nextInput;
       }
-      if (retry?.ok && !signal.aborted && !retry.redirected && (!retry.url || retry.url === String(url))) {
-        void response.body?.cancel().catch(() => {});
-        return retry;
-      }
-      void retry?.body?.cancel().catch(() => {});
+      if (!retried) return response;
+      if (currentResponse !== response) void currentResponse.body?.cancel().catch(() => {});
       if (response.headers.get('x-should-retry') === 'true') {
         const terminalHeaders = new Headers(response.headers);
         terminalHeaders.set('x-should-retry', 'false');
@@ -297,7 +335,7 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
           for await (const event of events) yield { ...event,
             ...(event.partial ? { partial: { ...event.partial, provider: alias.id } } : {}),
             ...(event.message ? { message: { ...event.message, provider: alias.id } } : {}),
-            ...(event.error ? { error: { ...event.error, provider: alias.id } } : {}),
+            ...(event.error ? { error: cindyAdapterError(event.error, alias) } : {}),
           };
         })();
       });

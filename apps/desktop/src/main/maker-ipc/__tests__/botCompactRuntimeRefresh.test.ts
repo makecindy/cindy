@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   Maker,
+  Session,
   type AgentEvent,
   type AgentSessionHandle,
   type BaseAgent,
@@ -666,4 +667,102 @@ it('rechecks native continuation retention immediately before closing after pref
     closeIfIdle: async () => { closed = true; return true; }, bootstrap: async () => 'replacement',
   })).resolves.toBe('replacement');
   expect(closed).toBe(true);
+});
+
+
+describe('stale idle turn reconciliation', () => {
+  it('admits a pending capability refresh after an idle turn boundary is reconciled without a terminal event', async () => {
+    let running = false;
+    let closed = false;
+    let wake: (() => void) | undefined;
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const session = new Session({
+      id: 'stale-idle-bot',
+      workDir: process.cwd(),
+      agentKind: 'claude-code',
+      capabilities: {} as never,
+      handle: {
+        agentKind: 'claude-code',
+        async send() { running = true; },
+        isTurnRunning: () => running,
+        setInteractionResolver() {},
+        close: async () => { closed = true; wake?.(); },
+        abort: async () => {},
+        async *events() { while (!closed) await new Promise<void>(resolve => { wake = resolve; }); },
+      } as unknown as AgentSessionHandle,
+      logger,
+      turnStallMs: 0,
+    });
+    try {
+      await session.send('interrupted before terminal');
+      running = false;
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.getTurnControlSnapshot().active).toBe(true);
+      const refresh = vi.fn(async () => 'refreshed' as const);
+      const coordinator = createBotCompactRuntimeRefreshCoordinator({
+        hasPendingInteraction: () => false,
+        refresh,
+      });
+      coordinator.noteBoundary(session);
+      const deps = {
+        coordinator,
+        readSession: async () => ({ role: 'canonical', source: 'bot', status: 'active', workingDir: '/virtual/bot' }),
+        preflight: async () => true,
+      };
+      await expect(prepareBotCapabilityEpochBeforeSend(session, deps)).resolves.toBe('deferred');
+      expect(refresh).not.toHaveBeenCalled();
+
+      session.reconcileStaleIdleTurnBoundary();
+
+      await expect(prepareBotCapabilityEpochBeforeSend(session, deps)).resolves.toBe('refreshed');
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(session.getTurnControlSnapshot().active).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('accepts the next send after reconciling an idle turn started with a turn attempt token', async () => {
+    let running = false;
+    let closed = false;
+    let wake: (() => void) | undefined;
+    const sent: Array<{ content: string; turnAttemptToken?: number }> = [];
+    const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
+    const session = new Session({
+      id: 'stale-idle-bot-attempt-token',
+      workDir: process.cwd(),
+      agentKind: 'claude-code',
+      capabilities: {} as never,
+      handle: {
+        agentKind: 'claude-code',
+        async send(message: { content: string }, opts?: { turnAttemptToken?: number }) {
+          running = true;
+          sent.push({
+            content: message.content,
+            ...(typeof opts?.turnAttemptToken === 'number' ? { turnAttemptToken: opts.turnAttemptToken } : {}),
+          });
+        },
+        isTurnRunning: () => running,
+        setInteractionResolver() {},
+        close: async () => { closed = true; wake?.(); },
+        abort: async () => {},
+        async *events() { while (!closed) await new Promise<void>(resolve => { wake = resolve; }); },
+      } as unknown as AgentSessionHandle,
+      logger,
+      turnStallMs: 0,
+    });
+    try {
+      await session.send('auto resumed turn', { turnAttemptToken: 7 });
+      running = false;
+      expect(session.reconcileStaleIdleTurnBoundary()).toBe(true);
+      expect(session.getTurnControlSnapshot().active).toBe(false);
+      await expect(session.send('next queued turn', { turnAttemptToken: 8 })).resolves.toEqual({ accepted: true });
+      expect(sent).toEqual([
+        { content: 'auto resumed turn', turnAttemptToken: 7 },
+        { content: 'next queued turn', turnAttemptToken: 8 },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
 });

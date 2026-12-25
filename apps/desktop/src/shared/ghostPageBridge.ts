@@ -5,20 +5,23 @@ type HostMessageListener = (payload: unknown) => void;
 export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; id: string; nativeUiConsumers?: PluginUiInterest[] }>; send: (payload: unknown) => Promise<any>; supportsDownloadConfirm?: true }) {
   const listeners = new Set<HostMessageListener>();
   let consumerRevision = 0;
-  const uiConsumers = new Map<string, Set<string>>();
-  const targetKey = (target: PluginUiTarget) => JSON.stringify([target.sessionId ?? null, target.clientId ?? null]);
+  const uiConsumers = new Map<string, Map<string, string | undefined>>();
+  const targetKey = (target: PluginUiTarget) => JSON.stringify([target.sessionId ?? null, target.clientId ?? null, target.deviceId ?? null]);
   function replaceUiConsumers(consumers: PluginUiInterest[]) {
     consumerRevision++;
     uiConsumers.clear();
     for (const consumer of consumers) {
       let targets = uiConsumers.get(consumer.id);
-      if (!targets) { targets = new Set(); uiConsumers.set(consumer.id, targets); }
-      targets.add(targetKey(consumer));
+      if (!targets) { targets = new Map(); uiConsumers.set(consumer.id, targets); }
+      targets.set(targetKey(consumer), consumer.subscriptionId);
     }
   }
   const hasUiConsumers = (id: string, target?: PluginUiTarget) => {
     const targets = uiConsumers.get(id);
-    return target ? targets?.has(targetKey(target)) === true : !!targets?.size;
+    if (!target) return !!targets?.size;
+    if (target.deviceId && !target.subscriptionId) return false;
+    const key = targetKey(target);
+    return targets?.has(key) === true && target.subscriptionId === targets.get(key);
   };
   type UiUpdate = { id: string; target?: PluginUiTarget; build(): PluginUiControlState;
     pending: Promise<{ ok: true; observed: boolean }>;
@@ -98,7 +101,8 @@ export function createGhostPageBridge(ports: { ping: () => Promise<{ ok: true; i
     hasConsumers: hasUiConsumers,
     updateContribution: (id: string, build: () => PluginUiControlState, target?: PluginUiTarget): Promise<{ ok: true; observed: boolean }> => {
       if (!hasUiConsumers(id, target)) return Promise.resolve({ ok: true, observed: false });
-      const key = JSON.stringify([id, target ? targetKey(target) : null]);
+      if (target?.deviceId) target = { ...target };
+      const key = JSON.stringify([id, target ? targetKey(target) : null, target?.subscriptionId]);
       let update = uiUpdates.get(key);
       if (!update) {
         let resolve!: UiUpdate['resolve'], reject!: UiUpdate['reject'];

@@ -11,6 +11,9 @@ export interface CapabilityEntry {
   detail: string;
 }
 
+const CROSS_DEVICE_DEV_TEST_GUIDE =
+  '【一台电脑开发、另一台电脑实机测试】按目的选方式：远程桌面适合人工看屏、登录和直接交互；远程任务（新建任务时选目标设备，或 Agent 用 send_to_session 指定 device）适合让目标电脑上的 Agent 直接执行检出、构建、测试和桌面自动操作。Windows 上自动操作默认关闭，无需额外系统权限，开启后只对新开或重启的会话生效（Claude Code 的 MCP 列表在会话启动时固定）；遇到需要用户手动登录或输入时，改走远程桌面或请用户在目标机协助。远程任务在目标机执行且不继承源端路径，结果和文件留在目标机，控制端可在对话中查看返回的远端文件/图片；源码和构建物目前必须通过目标机可访问的 Git 仓库检出或外部方式同步，不能把本机文件随消息带到另一台电脑。list_machines 只能说明电脑是否在线可达，不能确认远程桌面或自动操作是否就绪，需要到目标机任务里用本地能力/设置入口检查。';
+
 export const CAPABILITIES: readonly CapabilityEntry[] = [
   {
     key: 'rich-answers',
@@ -51,6 +54,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【设置】需要用户检查时，调用 get_settings_link(page="computer-use")，展示返回的任务电脑 Markdown 链接。位置是「设置 → 自动操作 → 自动操作电脑」（Settings → Automation → Computer automation）。若宿主无法生成链接，说明原因。由用户本人操作开关，并按 macOS 页面提示授予辅助功能和屏幕录制权限。',
       '【开启之后】Codex 任务的工具桥会自动刷新;Claude Code 任务的 MCP 列表在任务启动时固定,开启后让用户再发一条消息或新建任务,然后用 cindy_computer 的 list_tools 确认它已出现,再继续。',
       '【能做什么】list_windows / get_window_state 读窗口与无障碍树和截图,click / set_value / type_text / press_key / hotkey / scroll 操作目标窗口。Electron 与网页里的文本用 set_value;iOS 模拟器窗口不接受合成输入,用 xcrun simctl 或 AXe;有人正在用电脑时前台输入会被拒(USER_INPUT_ACTIVE),此时先改走后台(后台点击、菜单、set_value、文件或命令行),都不行才等待或询问;锁屏类快捷键被拒(HOTKEY_BLOCKED)。',
+      CROSS_DEVICE_DEV_TEST_GUIDE,
     ].join(' '),
   },
   {
@@ -82,6 +86,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【定时任务】cindy_scheduler：schedule_list / get / list_runs(device=local|all|<deviceId>，list 可用 query 做文本筛选)与 schedule_update / pause / resume / delete / run_now / schedule_create(device=<deviceId>)可跨电脑；schedule_set_pre_run_hook、当前运行的通知设置仅本机；本机定时任务可用 agentDeviceId 让每次新建的任务在其它电脑或分享来的供应商上运行（schedule_list_models 查位置与模型）。',
       '【伙伴】cindy_helper bots 类：普通本机任务与伙伴任务均可用 list_agents（跨电脑发现伙伴，返回主对话 session_id，发消息用 send_to_session）、create_teammate（创建伙伴）、delete_teammate（永久删除本机或云端离线伙伴，须核对 confirm_name 且禁止删自身，可选 keep_local_project）、control_teammate（暂停/恢复/重启/重试邀请/云同步开关/项目仓库）、get_teammate_home / move_teammate_home（查看与更换主力电脑）、teammate_workspace_migration（本机工作区迁移）、manage_teammate_profile（读写任意本机伙伴资料/人设/模型/记忆开关/保密输入/壁纸）、manage_teammate_capabilities（读写能力/个人技能含启停与删改/关联项目）、manage_teammate_memory（查改删伙伴记忆）、manage_teammate_voice（查改伙伴音色）与 manage_teammate_channels（查改非凭证消息平台渠道绑定）；所有写删与高风险操作固定逐次确认。伙伴在自身任务中仍可沿用自省工具（get_teammate_state / update_teammate_profile / list_teammate_projects / set_teammate_project 等）。',
       `【群聊消息】cindy_helper groups 类用于已加入的多人群聊。${GROUP_MESSAGE_GUIDE} 群内向当前群发言可省略 group_id。查老对话或历史任务请用 history 类。`,
+      CROSS_DEVICE_DEV_TEST_GUIDE,
       '【跨电脑的前提】对方电脑在线、同一账号、已开启远程控制。离线、未开启、版本不支持或超时会按电脑写明原因，结果里的 partial=true 表示有电脑没查到。主力电脑在别处的伙伴是例外：它和用户的对话存在云端，那台电脑离线时 search_chat_history 也能查到（cloud_hits，关键词子串匹配）。',
       '【跨电脑】send_to_session 不传 target_session_id 时新建普通任务，device 选择任务和文件所在电脑；list_projects(device) 查该电脑项目，list_available_models(device, provider_device_id) 查模型；provider_device_id 仅选择模型供应商位置。list_agents 可由普通任务发现已有伙伴，使用其 session_id 发消息。定时任务仍用 schedule_create(device=)。',
     ].join(' '),
@@ -132,7 +137,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【收到的共享任务】支持的宿主可把完整「复制任务链接」作为 target_session_id，沿当前账号已加入的访客身份发送显式 message；不转发本机历史或工具，不改原任务执行配置。返回 delivery_id 与 pending/accepted 回执；结果不明时用同一目标及 delivery_id 只对账、不重发。退出、撤权或不支持时不能退回房主设备 ID、本机任务或新建。以 send_to_session 实时 schema 为准。',
       '【跨电脑】target_session_id 传 deviceId::sessionId(list_sessions 用 device 参数查到的 id)可发给另一台电脑上的既有任务,对方电脑需在线并开启远程控制。不传 target_session_id 时可用 device 在另一台电脑新建普通任务；项目、目录和默认模型在那台电脑解析。provider_device_id（兼容旧名 agent_device_id）只选模型供应商位置(取 list_available_models 的 locations[].provider_device_id;SSH 任务不支持,那台没有所需模型或连不上返回 PROVIDER_ROUTE_UNAVAILABLE,不会自动换电脑)。',
       '【硬规则】send_to_session 发给已有任务时 target_session_id 必传；不知道 id 先用 history/list_sessions 查。本机新建任务省略 project_path 继承来源归属；远程不继承本机路径，传已有项目路径切换项目，传 null 创建不绑项目的任务；可用 title 指定标题。get_current_session_id 可查询归属，control/list_projects 可选择其他项目。working_dir 只决定执行位置，不登记项目；新增或恢复项目单独用 create_project。无法确定来源归属时返回 INVALID_ARGS；成功创建返回 wake_kind=created 和 note，不等于投给既有任务。成功回执附带 sessionUrl，向用户提及该任务时直接写成 [任务标题](sessionUrl)；共享任务使用回执中的 task_link。',
-      '【失败码与投递方式】NOT_FOUND / DELETED 通常表示绑定失效,skill 应清掉绑定并回退; ARCHIVED 表示 session 已归档，在已有恢复授权时可先用 control/unarchive_sessions 恢复，再发送新消息，不能自行推翻用户归档意图; 传了 id 但目标不存在只会返 NOT_FOUND,绝不自动新建。发前拿不准目标当前在做什么或队列里是否已有待处理消息时，先调 get_task_digest（queued_count > 0 再调 list_session_queue）。jump 撞上目标正在跑 turn 时不再返 BUSY：默认 delivery="queue" 入队并返回 wake_kind=queued、queued_message_id 以及可读范围内的 queue_position / queued_count / other_queued_messages(可用 update/cancel/steer/move_session_queued_message 管理)；需要纠偏、制止做错或补充当前依赖的关键信息时传 delivery="steer" 优先同轮插话（成功返回 steered=true，空闲照常启动，不支持或输入边界忙时自动回退排队并附 steer_fallback_reason）；BUSY 仅是 create 模式的罕见兜底。',
+      '【失败码与投递方式】NOT_FOUND / DELETED 通常表示绑定失效,skill 应清掉绑定并回退; ARCHIVED 表示 session 已归档且消息没有发出（把结果发回本机派单任务时宿主会自动恢复并静默送达），在已有恢复授权时可先用 control/unarchive_sessions 恢复，再发送新消息，不能自行推翻用户归档意图; 传了 id 但目标不存在只会返 NOT_FOUND,绝不自动新建。发前拿不准目标当前在做什么或队列里是否已有待处理消息时，先调 get_task_digest（queued_count > 0 再调 list_session_queue）。jump 撞上目标正在跑 turn 时不再返 BUSY：默认 delivery="queue" 入队并返回 wake_kind=queued、queued_message_id 以及可读范围内的 queue_position / queued_count / other_queued_messages(可用 update/cancel/steer/move_session_queued_message 管理)；需要纠偏、制止做错或补充当前依赖的关键信息时传 delivery="steer" 优先同轮插话（成功返回 steered=true，空闲照常启动，不支持或输入边界忙时自动回退排队并附 steer_fallback_reason）；BUSY 仅是 create 模式的罕见兜底。',
       '【边界】它不是普通聊天入口,而是 session 间 handoff 的控制层能力;不会自动关闭当前 dispatcher session,也不会替 skill 管理绑定键的存储语义。',
     ].join(' '),
   },
@@ -160,7 +165,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '【列表】左侧主列表可按项目 / 对话 / 电脑分组。主列表标题(「全部任务 ▾」,按范围显示「本机任务」、设备名等)旁的「侧边栏显示设置」(滑杆图标,鼠标悬停标题行时出现;也可右键侧栏空白处打开)管理分组、排序、筛选与显示。',
       '【右键菜单】置顶、重命名、移动任务、复制任务链接、在新窗口打开、归档、删除;已归档任务显示「取消归档」。删除后无法恢复。',
       '【查看已归档】归档后任务从默认的「活跃」列表移除。查看方式:「侧边栏显示设置」→「任务状态」→「已归档」(只看已归档)或「全部」;处于「已归档」时设置按钮常驻并带圆点提醒。侧栏「搜索」的状态默认为「全部」,按标题或内容能直接搜到已归档任务,也可在「搜索条件」→「状态」里只看「已归档」。用户要找某个具体的已归档任务时,直接给 list_sessions / search_chat_history 结果里的 sessionUrl 链接([任务标题](sessionUrl)),用户点开即可,不必先切筛选。',
-      '【恢复】右键「取消归档」,或项目菜单「全部取消归档」;用户在桌面端打开已归档任务直接发消息,会自动取消归档回到「活跃」。agent 用 send_to_session 发给已归档任务则返回 ARCHIVED,不会自动恢复。',
+      '【恢复】右键「取消归档」,或项目菜单「全部取消归档」;用户在桌面端打开已归档任务直接发消息,会自动取消归档回到「活跃」。agent 用 send_to_session 把结果发回派单给它的本机任务时也会自动恢复,静默处理完再归档;发给其他已归档任务则返回 ARCHIVED,不会自动恢复。',
       '【归档限制】运行中、正被远程接管的任务不能归档;项目 / 对话组「全部归档」与多选归档会跳过已置顶和运行中的任务;worktree 有未提交改动时归档前自动保存 git 快照。',
       'Fork:消息操作栏「开启一个新任务」,用到该点为止的上下文创建独立新任务,原任务不变。Rewind:「回到此处」移除这条消息之后的对话记录,有 Git 保存点 / 文件 checkpoint 时可同时把工作目录文件回退到那一刻;任务运行中会先停止;远端 Claude Code 任务暂不支持。Rewind 会丢弃后续对话,确认前会提示影响范围。',
       'agent 批量整理:history 类 list_tasks 可按收件箱视图（inbox / needs_attention / working / snoozed / all）及 teammate_id 查看实时状态；control 类 complete_sessions（与收件箱「完成」一致：普通任务归档，置顶或绑定自动化任务记录已处理不归档）、open_session（在桌面主窗口切到目标本机或跨电脑任务）、rename_sessions(批量改名)、move_session(移动)、任务标签工具、archive_sessions / unarchive_sessions(每批 ≤50,把 status 在 active↔archived 间切换)、snooze_sessions(与收件箱同一「稍后处理 / 取回」:until 传时间、indefinite 或 cancel;不归档);pin_sessions / unpin_sessions（置顶 / 取消置顶，可查回 pinned）、完成、归档与稍后处理跨电脑传 deviceId::sessionId,单次限定一台电脑;改名 / 移动 / 标签仅本机。delete_session 删除明确任务；fork_session 从指定消息分叉，rewind_session 恢复指定消息前的检查点，均支持 deviceId::sessionId。删除与回退固定走逐次确认；不能删除当前调用任务。',
@@ -334,7 +339,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
     key: 'file-delivery',
     title: '在对话里交付文件',
     oneLiner: '用 deliver_files 交付 PDF、文档、压缩包等原件，手机和电脑都能打开文件卡片。',
-    detail: '传 files 数组，每项提供 path 和可选的 title。一次 1–20 份，每份最多 100 MiB。用任务相对路径或绝对路径。用户可预览支持的格式、保存或分享；回复中简述内容即可。外部 IM 发送仍使用对应渠道的工具。',
+    detail: '传 files 数组，每项提供 path 和可选的 title。一次 1–20 份，每份最多 100 MiB。用任务相对路径或绝对路径。用户可预览支持的格式、保存或分享；回复中简述内容即可。只是给用户看的图片用 media 的 import_image 放进正文，用户要保存原图时才用这里。外部 IM 发送仍使用对应渠道的工具。',
   },
   {
     key: 'ai-art',
@@ -365,6 +370,7 @@ export const CAPABILITIES: readonly CapabilityEntry[] = [
       '入口:设置 →「远程连接」。同一 Cindy 账号登录的设备自动出现,无需手动配对;每台设备卡上按方向分两行:「我可以:控制它」与「它可以:控制本机」,两项各自独立开关,本机另有允许被控制的总开关。手机 App 只做控制端,任务与数据都在被控电脑上。',
       '控制端可查看与推进被控电脑上的任务(发消息、审批、切模型等),账号密钥与全局设置等不开放给控制端。主列表标题「全部任务 ▾」可切换只看本机或某台远程电脑。',
       'SSH 远端主机:在同一页添加主机(也读取 ~/.ssh/config),可在远端安装 Claude Code / Codex / Pi(未安装时首条消息自动安装)并新建远端任务,agent 进程与文件都在远端。',
+      CROSS_DEVICE_DEV_TEST_GUIDE,
       'agent 侧跨电脑能力(查任务、给另一台电脑的任务发消息、管定时任务等)见 self-management。',
     ].join(' '),
   },

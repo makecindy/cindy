@@ -17,6 +17,7 @@ import type {
   LocalModelPullProgress,
   LocalRecommendReason,
   LocalRuntimeStatus,
+  OllamaPullErrorKind,
 } from '../../../shared/localModelRuntime';
 import {
   canonicalOllamaModelRef,
@@ -41,8 +42,15 @@ import {
 } from './LocalModelDownloadUI';
 import { useProvidersPageApi } from './providersPageApi';
 
-type Pulls = Record<string, LocalModelPullProgress>;
-type FinishedCancellation = { key: string; fallback?: LocalModelPullProgress };
+type PullRun = { readonly owner: DataOwnerGeneration; readonly reached: number };
+type OwnedPull = LocalModelPullProgress & { readonly run: PullRun };
+type Pulls = Record<string, OwnedPull>;
+type PullAttempt = {
+  readonly owner: DataOwnerGeneration;
+  running: boolean;
+  reason?: OllamaPullErrorKind;
+};
+type FinishedCancellation = { key: string; fallback?: OwnedPull };
 type CancellationListener = (finished?: FinishedCancellation) => void;
 
 function createCancellations() {
@@ -55,7 +63,7 @@ function createCancellations() {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    begin(key: string, pull: LocalModelPullProgress) {
+    begin(key: string, pull: OwnedPull) {
       pending = { ...pending, [key]: pull };
       for (const listener of listeners) listener();
     },
@@ -83,6 +91,45 @@ function ownerCancellations(owner: DataOwnerGeneration) {
   return entry;
 }
 
+const attemptsByOwner = new WeakMap<DataOwnerGeneration, Map<string, PullAttempt>>();
+
+function ownerAttempts(owner: DataOwnerGeneration) {
+  let entry = attemptsByOwner.get(owner);
+  if (!entry) {
+    entry = new Map();
+    attemptsByOwner.set(owner, entry);
+  }
+  return entry;
+}
+
+function observeAttempt(owner: DataOwnerGeneration, key: string, progress: LocalModelPullProgress) {
+  const attempt = attemptsByOwner.get(owner)?.get(key);
+  if (!attempt || !isDataOwnerGenerationCurrent(owner)) return;
+  if (progress.phase !== 'error') attempt.running = !progress.done;
+  attempt.reason =
+    attempt.running && progress.phase === 'error' ? reportedPullReason(progress.error) : undefined;
+}
+
+function advanceRun(
+  owner: DataOwnerGeneration,
+  previous: OwnedPull | undefined,
+  item: LocalModelPullProgress,
+): PullRun {
+  const reached = item.phase !== 'starting' && previous?.run.owner === owner ? previous.run.reached : 0;
+  return { owner, reached: Math.max(reached, item.completed ?? 0) };
+}
+
+function isSameFailure(
+  owner: DataOwnerGeneration,
+  previous: OwnedPull | undefined,
+  item: LocalModelPullProgress,
+): previous is OwnedPull {
+  if (item.phase !== 'paused' || previous?.error === undefined || previous.run.owner !== owner) return false;
+  return previous.phase === 'paused'
+    ? previous.completed === item.completed && previous.total === item.total
+    : (item.completed ?? 0) <= previous.run.reached;
+}
+
 function formatModelSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return '';
   const gb = bytes / (1024 * 1024 * 1024);
@@ -95,6 +142,20 @@ function pullErrorKey(kind: ReturnType<typeof classifyOllamaPullError>) {
   return `settings.providers.local.pullError.${kind}`;
 }
 
+const UNCLEAR_REFUSAL =
+  /((?:\/api\/pull failed \(|\bpull model manifest: |\bstatus(?: code)?:? |\bhttp(?:\/\d(?:\.\d)?)? )40[14](?!\w|\.\d)|(?<![\w/-])gated(?:repo)?(?![\w/-]))|40[14]|gated/gi;
+
+function reportedPullReason(error?: string) {
+  const text = error?.replace(UNCLEAR_REFUSAL, (_match, clear?: string) => clear ?? '#');
+  const kind = classifyOllamaPullError(text);
+  return kind === 'generic' ? undefined : kind;
+}
+
+function isUnexplainedHostFailure(error: unknown): boolean {
+  const failure = extractIpcError(error);
+  return failure?.code === 'PRECONDITION_FAILED' && failure.message === 'LOCAL_OLLAMA_NOT_READY';
+}
+
 function PullMeter({ pull }: { pull: LocalModelPullProgress }) {
   const { t } = useTranslation();
   const errorKind = pull.phase === 'error' ? classifyOllamaPullError(pull.error, pull.name) : null;
@@ -104,6 +165,15 @@ function PullMeter({ pull }: { pull: LocalModelPullProgress }) {
       progress={pullDownloadProgress(pull)}
       error={errorKind ? t(pullErrorKey(errorKind)) : null}
     />
+  );
+}
+
+function PullFailure({ pull }: { pull: LocalModelPullProgress }) {
+  const { t } = useTranslation();
+  return (
+    <span role="status" className="text-11 leading-snug" style={{ color: 'var(--error-flat)' }}>
+      {t(pullErrorKey(classifyOllamaPullError(pull.error, pull.name)))}
+    </span>
   );
 }
 
@@ -124,11 +194,11 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
   const cancellations = ownerCancellations(owner);
 
-  const refreshGeneration = useRef(0);
   const progressRevision = useRef(0);
   const statusRevision = useRef(0);
   const updatedPulls = useRef(new Map<string, number>());
-  const pendingPulls = useRef(new Set<string>());
+  const pendingPulls = useRef(new Map<string, PullAttempt>());
+  const isPending = useCallback((key: string) => pendingPulls.current.get(key)?.owner === owner, [owner]);
 
   const replaceListedPulls = useCallback(
     (items: readonly LocalModelPullProgress[], since: number, finished?: FinishedCancellation) => {
@@ -138,22 +208,27 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         for (const item of items) {
           const key = canonicalOllamaModelRef(item.name);
           if (item.phase === 'cancelled' || item.phase === 'success' || cleaning[key]) continue;
-          next[key] = item;
+          const previous = current[key];
+          next[key] = isSameFailure(owner, previous, item)
+            ? { ...item, error: previous.error, run: previous.run }
+            : { ...item, run: advanceRun(owner, previous, item) };
         }
         for (const [name, item] of Object.entries(current)) {
+          if (item.run.owner !== owner) continue;
           if (cleaning[name] || (name === finished?.key && item !== finished.fallback) || (!next[name] && item.phase === 'error')) {
-            next[name] = item;
+            next[name] = next[name] || cleaning[name] ? item : { ...item, run: { owner, reached: -1 } };
           }
         }
         for (const [name, revision] of updatedPulls.current) {
-          if (revision <= since && (name === finished?.key || !pendingPulls.current.has(name))) continue;
+          if (revision <= since && (name === finished?.key || !isPending(name))) continue;
+          if (current[name] && current[name].run.owner !== owner) continue;
           if (current[name]) next[name] = current[name];
           else delete next[name];
         }
         return next;
       });
     },
-    [cancellations],
+    [cancellations, isPending, owner],
   );
 
   const upsertPull = useCallback((item: LocalModelPullProgress) => {
@@ -166,16 +241,26 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         delete next[name];
         return next;
       }
-      return { ...current, [name]: item };
+      return { ...current, [name]: { ...item, run: advanceRun(owner, current[name], item) } };
     });
-  }, []);
+  }, [owner]);
+
+  const latestList = useRef<{
+    owner: DataOwnerGeneration;
+    since: number;
+    pageApi: typeof pageApi;
+    request: ReturnType<typeof pageApi.maker.localModelList>;
+    upsertPull: typeof upsertPull;
+  } | null>(null);
 
   const refresh = useCallback(async (finished?: FinishedCancellation) => {
-    const generation = ++refreshGeneration.current;
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     const since = progressRevision.current;
     const statusSince = statusRevision.current;
-    const result = await pageApi.maker.localModelList();
-    if (generation !== refreshGeneration.current) return;
+    const read = { owner, since, pageApi, request: pageApi.maker.localModelList(), upsertPull };
+    latestList.current = read;
+    const result = await read.request;
+    if (read !== latestList.current || !isDataOwnerGenerationCurrent(owner)) return;
     if (statusSince === statusRevision.current) setStatus(result.status);
     setModels(result.models);
     setCatalog(result.catalog ?? []);
@@ -185,7 +270,9 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     setAppleSilicon(result.appleSilicon === true);
     replaceListedPulls(result.pulls ?? [], since, finished);
     if (result.catalogDirty) onChanged();
-  }, [onChanged, pageApi, replaceListedPulls]);
+  }, [onChanged, owner, pageApi, replaceListedPulls, upsertPull]);
+  const latestRefresh = useRef(refresh);
+  latestRefresh.current = refresh;
 
   const subscribeCancellations = useCallback(
     (notify: () => void) =>
@@ -193,13 +280,16 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         notify();
         if (!finished) return;
         const { key, fallback } = finished;
-        if (fallback) setPulls((current) => current[key] ? current : { ...current, [key]: fallback });
+        if (fallback) setPulls((current) => current[key]?.run.owner === owner ? current : { ...current, [key]: fallback });
         void refresh(finished).catch(() => undefined);
       }),
-    [cancellations, refresh],
+    [cancellations, owner, refresh],
   );
   const cancelling = useSyncExternalStore(subscribeCancellations, cancellations.snapshot);
-  const pulls = useMemo(() => ({ ...reportedPulls, ...cancelling }), [reportedPulls, cancelling]);
+  const pulls = useMemo<Pulls>(() => {
+    const owned = Object.entries(reportedPulls).filter(([, item]) => item.run.owner === owner);
+    return { ...Object.fromEntries(owned), ...cancelling };
+  }, [reportedPulls, cancelling, owner]);
 
   useEffect(() => {
     void refresh().catch(() => undefined);
@@ -213,24 +303,25 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     const offPull = pageApi.maker.onLocalModelPullProgress((next) => {
       const progress = next as LocalModelPullProgress;
       const key = canonicalOllamaModelRef(progress.name);
-      if (progress.phase === 'cancelled' && pendingPulls.current.has(key) && !cancellations.snapshot()[key]) return;
+      if (progress.phase === 'cancelled' && isPending(key) && !cancellations.snapshot()[key]) return;
       if (progress.phase === 'cancelled' || progress.phase === 'success') cancellations.markStopped(key);
+      observeAttempt(owner, key, progress);
       upsertPull(progress);
     });
     return () => {
-      refreshGeneration.current += 1;
+      latestList.current = null;
       offCatalog();
       offStatus();
       offPull();
     };
-  }, [cancellations, refresh, upsertPull]);
+  }, [cancellations, isPending, owner, refresh, upsertPull]);
 
   const handleStart = async () => {
     setBusy(true);
     try {
       const next = await pageApi.maker.localModelStart();
       setStatus(next);
-      await refresh();
+      await latestRefresh.current();
     } catch {
       toast.error(t('settings.providers.local.connectFailed'));
     } finally {
@@ -250,15 +341,19 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
       return;
     }
     const key = canonicalOllamaModelRef(name);
-    if (pendingPulls.current.has(key) || cancellations.snapshot()[key]) return;
-    pendingPulls.current.add(key);
+    if (isPending(key) || cancellations.snapshot()[key]) return;
+    const attempt: PullAttempt = { owner, running: false };
+    const attempts = ownerAttempts(owner);
+    attempts.set(key, attempt);
+    pendingPulls.current.set(key, attempt);
     upsertPull({ name, status: 'starting', phase: 'starting', done: false });
     try {
       let result;
       try {
         result = await pageApi.maker.localModelPull(name);
       } finally {
-        pendingPulls.current.delete(key);
+        if (attempts.get(key) === attempt) attempts.delete(key);
+        if (pendingPulls.current.get(key) === attempt) pendingPulls.current.delete(key);
       }
       if (!isDataOwnerGenerationCurrent(owner)) return;
       if (result.stopped) {
@@ -278,7 +373,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
       const code = extractIpcError(error)?.code;
       const kind =
         code === 'PRECONDITION_FAILED'
-          ? null
+          ? (isUnexplainedHostFailure(error) ? attempt.reason : undefined)
           : classifyOllamaPullError(extractIpcError(error)?.message ?? error, name);
       upsertPull({
         name,
@@ -287,12 +382,26 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         done: true,
         ...(kind ? { error: kind } : {}),
       });
-      toast.error(
-        code === 'PRECONDITION_FAILED'
-          ? t('settings.providers.local.conflict')
-          : t(pullErrorKey(kind ?? 'generic')),
-      );
+      toast.error(t(kind ? pullErrorKey(kind) : 'settings.providers.local.conflict'));
     }
+  };
+
+  const refreshAfterPause = async (key: string) => {
+    const read = latestList.current;
+    if (!read) return;
+    if (isDataOwnerGenerationCurrent(owner)) return refresh();
+    if (!owner.dataOwnerId || read.owner.dataOwnerId !== owner.dataOwnerId) return;
+    const canRecover = () =>
+      latestList.current === read &&
+      isDataOwnerGenerationCurrent(read.owner) &&
+      (updatedPulls.current.get(key) ?? 0) <= read.since &&
+      pendingPulls.current.get(key)?.owner !== read.owner;
+    const matches = (item: { name: string }) => canonicalOllamaModelRef(item.name) === key;
+    const listed = await read.request;
+    if (!canRecover() || listed.pulls?.some(matches) || listed.models.some(matches)) return;
+    const result = await read.pageApi.maker.localModelList();
+    const checkpoint = result.pulls?.find(matches);
+    if (canRecover() && checkpoint?.phase === 'paused') read.upsertPull(checkpoint);
   };
 
   const handleAbort = async (reason: 'pause' | 'cancel', name: string) => {
@@ -315,7 +424,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('settings.providers.local.pullFailed'));
     } finally {
       if (reason === 'cancel') cancellations.finish(key, failed);
-      else await refresh().catch(() => undefined);
+      else await refreshAfterPause(key).catch(() => undefined);
     }
   };
 
@@ -367,6 +476,9 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     const pulling = Boolean(pull && pull.phase !== 'error' && (!pull.done || pull.phase === 'paused'));
     const failed = !installed && pull?.phase === 'error';
     if (!searching && installed && !pulling) return null;
+    const failure = pull && (failed || (!installed && pull.phase === 'paused' && pull.error)) ? (
+      <PullFailure pull={pull} />
+    ) : null;
     const lowMemory = memoryGb > 0 && memoryGb < entry.minUnifiedMemoryGb;
     const badge =
       !searching && featured[0]?.id === entry.id
@@ -418,11 +530,12 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
         }
         progress={
           failed ? (
-            <span role="status" className="text-11 leading-snug" style={{ color: 'var(--error-flat)' }}>
-              {t(pullErrorKey(classifyOllamaPullError(pull.error, pull.name)))}
-            </span>
+            failure
           ) : pulling && pull && !cancelling[key] ? (
-            <PullMeter pull={pull} />
+            <>
+              <PullMeter pull={pull} />
+              {failure}
+            </>
           ) : undefined
         }
       />
@@ -502,12 +615,22 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
 
       {customPulls.map((customPull) => {
         const pending = cancelling[canonicalOllamaModelRef(customPull.name)];
+        const failure = customPull.phase === 'paused' && customPull.error ? (
+          <PullFailure pull={customPull} />
+        ) : null;
         return (
           <LocalModelCard
             key={customPull.name}
             name={pending ? customPull.name : t('settings.providers.local.pullingTitle', { name: customPull.name })}
             actions={renderPullActions(customPull, customPull.name)}
-            progress={pending ? undefined : <PullMeter pull={customPull} />}
+            progress={
+              pending ? undefined : (
+                <>
+                  <PullMeter pull={customPull} />
+                  {failure}
+                </>
+              )
+            }
           />
         );
       })}

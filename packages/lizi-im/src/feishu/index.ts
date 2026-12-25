@@ -863,6 +863,10 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     return outbound.getMessage(messageId);
   }
 
+  resolveTopicVideo(messageId: string, chatId: string, threadId: string) {
+    return outbound.resolveTopicVideo(messageId, chatId, threadId);
+  }
+
   async readHistoryImages(messageId: string, chatId: string, threadId: string) {
     const epoch = outbound.getAccountEpoch();
     const refs = await outbound.resolveHistoryMessageAttachments(messageId, chatId, threadId, {
@@ -876,6 +880,19 @@ export class FeishuIM extends BaseIM implements ChannelIM {
     const result = await this.downloadMessageAttachments(messageId, refs);
     if (epoch !== outbound.getAccountEpoch()) throw new Error('HISTORY_CONNECTION_CHANGED');
     return result.attachments;
+  }
+
+  async readHistoryFiles(messageId: string, chatId: string, threadId: string): Promise<DownloadResult> {
+    const epoch = outbound.getAccountEpoch();
+    const refs = await outbound.resolveHistoryMessageAttachments(messageId, chatId, threadId, {
+      filter: (ref) => ref.kind === 'file',
+      maxCount: 4,
+    });
+    if (epoch !== outbound.getAccountEpoch()) throw new Error('HISTORY_CONNECTION_CHANGED');
+    if (refs.length === 0) return { attachments: [], unsupported: [] };
+    const result = await this.downloadMessageAttachments(messageId, refs);
+    if (epoch !== outbound.getAccountEpoch()) throw new Error('HISTORY_CONNECTION_CHANGED');
+    return result;
   }
 
   pinMessage(messageId: string): Promise<void> {

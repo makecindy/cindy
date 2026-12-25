@@ -19,6 +19,13 @@ export interface GhostRosterOptions {
   readBrief?(item: GhostRosterItem): string | undefined;
 }
 
+export interface GhostRosterFormatResult {
+  readonly text: string;
+  readonly fullCount: number;
+  readonly shortCount: number;
+  readonly omittedCount: number;
+}
+
 export interface CindyGhostToolInfo {
   name: string;
   description: string;
@@ -385,7 +392,8 @@ export type CindyMediaCapability =
   | 'image.generate'
   | 'image.edit'
   | 'video.generate'
-  | 'video.image_to_video';
+  | 'video.image_to_video'
+  | 'audio.generate';
 
 export type CindyMediaToolRequest =
   | { action: 'list_models'; capability?: CindyMediaCapability }
