@@ -44,7 +44,7 @@ export async function readRemotePluginEngines(
     ...(options.preSend ? { preSend: options.preSend } : {}),
     ...(options.catalog ? { emptyPluginListOnShareRefusal: true } : {}),
   };
-  const args = options.forAdmission ? [{ includeIcons: false }] : [];
+  const args = options.forAdmission ? [{ includeIcons: false, forceRefresh: true }] : [];
   let reply;
   try {
     reply = Object.keys(invokeOptions).length > 0

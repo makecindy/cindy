@@ -207,9 +207,13 @@ export function createAsyncWindowsAgentProcessTermination({
     const original = registration.osIdentity;
     const requireOsIdentity =
       Boolean(assertCurrent) || resolveAgentRegistration === resolveAgentProcessRegistration || original !== undefined;
-    if (resolveAgentRegistration(pid)?.instanceId !== processInstanceId) {
-      throwIpcError('NOT_FOUND', 'Agent registration changed');
-    }
+    const assertRegistrationCurrent = () => {
+      const current = resolveAgentRegistration(pid);
+      if (current?.instanceId !== processInstanceId || current.kind !== kind || current.role !== 'task-host') {
+        throwIpcError('NOT_FOUND', 'Agent registration changed');
+      }
+    };
+    assertRegistrationCurrent();
     if (requireOsIdentity) {
       const current = original ? await readIdentityAsync(pid) : null;
       if (
@@ -223,6 +227,7 @@ export function createAsyncWindowsAgentProcessTermination({
       }
     }
     assertCurrent?.();
+    assertRegistrationCurrent();
     const termination = original ? await killTreeAsync(pid, original) : await killTreeAsync(pid);
     if (typeof termination === 'boolean') {
       if (!termination) {

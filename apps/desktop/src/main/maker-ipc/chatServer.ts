@@ -2970,7 +2970,7 @@ function createChatServer(
     const ownerMembers = direct ? [] : s.room.assistant === false ? s.members.filter(m => !isAssistant(m)) : s.members;
     const cachedSummaryMetadata = summaryOnly && !direct && !inactive ? summaryMetadataCache.get(roomId) : undefined;
     const reuseSummaryMetadata = cachedSummaryMetadata?.revision === revision ? cachedSummaryMetadata : undefined;
-    const metadata: DetailMetadata | undefined = direct || summaryOnly ? undefined
+    const metadata: DetailMetadata | undefined = direct || (summaryOnly && reuseSummaryMetadata) ? undefined
       : previous?.revision === revision ? previous
       : { revision, executions: { retryAt: previous?.executions.retryAt }, failures: { retryAt: previous?.failures.retryAt }, plans: { retryAt: previous?.plans.retryAt } };
     if (metadata && inactive) {
@@ -2980,7 +2980,9 @@ function createChatServer(
     const executionsPromise = direct || inactive
       ? Promise.resolve([] as RoomExecution[])
       : summaryOnly
-        ? Promise.resolve(reuseSummaryMetadata?.executions ?? ([] as RoomExecution[]))
+        ? reuseSummaryMetadata
+          ? Promise.resolve(reuseSummaryMetadata.executions)
+          : readDetailMetadata(metadata?.executions, roomId, () => request<RoomExecution[]>(`/conversations/${roomId}/executions`))
         : readDetailMetadata(metadata?.executions, roomId, () => executionsRead ?? readExecutions());
     executionsPromise.catch(() => undefined);
     const sourceIds = [...new Set([...(o.sourceMessageIds ?? []), ...page.map(m => m.id)])];
@@ -2998,7 +3000,9 @@ function createChatServer(
     const plansRead = direct || (inactive && ids.length === 0)
       ? Promise.resolve([] as ServerPlan[])
       : summaryOnly
-        ? Promise.resolve(reuseSummaryMetadata?.plans ?? ([] as ServerPlan[]))
+        ? reuseSummaryMetadata
+          ? Promise.resolve(reuseSummaryMetadata.plans)
+          : readDetailMetadata(metadata?.plans, planRoute, () => request<ServerPlan[]>(planRoute))
         : readDetailMetadata(metadata?.plans, planRoute, () => request<ServerPlan[]>(planRoute));
     plansRead.catch(() => undefined);
     const executionFailures = await executionFailuresRead;

@@ -163,6 +163,7 @@ describe('plugin engine account pool', () => {
     const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
     const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
     let list!: (...args: unknown[]) => unknown;
+    let lastListArgs: unknown[] = [];
     const disabledModels = ['other'];
     const dispose = registerPluginEnginesIpc({
       handle: (channel, listener) => {
@@ -185,6 +186,7 @@ describe('plugin engine account pool', () => {
       remoteBackgroundInvoke: async (deviceId: string, channel: string, args: unknown[]) => {
         expect(deviceId).toBe('device-b');
         expect(channel).toBe(PLUGIN_ENGINES_INVOKE.LIST);
+        lastListArgs = args;
         return { ok: true, result: await list(...args) };
       },
     }));
@@ -199,6 +201,7 @@ describe('plugin engine account pool', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(Date.now() + 60_001);
       await expect(admit()).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+      expect(lastListArgs).toEqual([{ includeIcons: false, forceRefresh: true }]);
       vi.setSystemTime(Date.now() + 60_001);
       vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(async () => {
         disabledModels.push('extra');

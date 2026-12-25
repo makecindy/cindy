@@ -117,6 +117,36 @@ describe('group list reads', () => {
     expect(calls).toHaveLength(3);
   });
 
+  it('bounds cached and backoff entries across changing list versions', async () => {
+    const bounded = createGroupListReads<Result>(() => revision, { ttlMs: 15_000, swrMs: 60_000 });
+    for (let version = 0; version < 100; version++) {
+      await bounded.run(`list:${version}`, async () => ({ ok: true, read: version }), { allowCache: true });
+    }
+    expect(bounded.trackedKeyCount().cached).toBeLessThanOrEqual(64);
+    await vi.advanceTimersByTimeAsync(15_001);
+    for (let version = 0; version < 100; version++) {
+      await bounded.run(`list:${version}`, async () => ({ ok: false, read: version }), { allowCache: true });
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bounded.trackedKeyCount().backoff).toBeLessThanOrEqual(64);
+  });
+
+  it('does not repopulate cleared cache or backoff from an older in-flight read', async () => {
+    const bounded = createGroupListReads<Result>(() => revision, { ttlMs: 15_000, swrMs: 60_000 });
+    const old = bounded.run('list', () => {
+      const call = { ...Promise.withResolvers<Result>(), at: Date.now() };
+      calls.push(call);
+      return call.promise;
+    }, { allowCache: true });
+    bounded.clear();
+    await finish(0);
+    await old;
+    expect(bounded.trackedKeyCount()).toEqual({ cached: 0, backoff: 0 });
+    const current = bounded.run('list', async () => ({ ok: true, read: 1 }), { allowCache: true });
+    await expect(current).resolves.toEqual({ ok: true, read: 1 });
+    expect(bounded.trackedKeyCount().cached).toBe(1);
+  });
+
   it('releases waiting callers and their timers on dispose', async () => {
     void ask();
     revision++;

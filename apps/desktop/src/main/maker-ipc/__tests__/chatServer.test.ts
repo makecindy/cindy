@@ -7993,19 +7993,25 @@ describe('Chat Server result delivery and refresh', () => {
       expect(routesSince(moved).filter(call => call.includes(`${second}/snapshot`))).toHaveLength(1);
     });
 
-    it('skips per-room /executions and /plans HTTP fan-out during listGroups while getGroup keeps full metadata', async () => {
+    it('loads bounded summary metadata for an uncached group list so pending work remains visible', async () => {
       const second = '10000000-0000-4000-8000-000000000002';
+      const waitingExecution = { ...execution, status: 'needs_input' };
+      const waitingPlan = { id: '60000000-0000-4000-8000-000000000001', revision: 1, kind: 'work', source_message_id: execution.source_message_id,
+        request_text: 'Make a draft', organizer_id: botId, creator_id: selfId, status: 'waiting', current_step: 0,
+        created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:01Z', steps: [] };
       fixture.handle.mockImplementation(route => {
         if (route === '/conversations?limit=100') return { body: [room(roomId), room(second)] };
+        if (route.endsWith('/executions')) return { body: [waitingExecution] };
+        if (route.endsWith('/plans')) return { body: [waitingPlan] };
         if (route.endsWith('/snapshot')) return { body: { ...snapshotOf().body, room: room(route.split('/')[2]!) } };
         return response(route);
       });
       const beforeList = fixture.handle.mock.calls.length;
       const listed = await service.listGroups();
-      expect(listed.ok).toBe(true);
+      expect(listed.ok && listed.groups[0]?.teammateActivity).toMatchObject({ phase: 'needs-interaction' });
       const listRoutes = routesSince(beforeList);
-      expect(listRoutes.filter(call => call.includes('/executions'))).toEqual([]);
-      expect(listRoutes.filter(call => call.includes('/plans'))).toEqual([]);
+      expect(listRoutes.filter(call => call.includes('/executions'))).toHaveLength(2);
+      expect(listRoutes.filter(call => call.includes('/plans'))).toHaveLength(2);
 
       const beforeDetail = fixture.handle.mock.calls.length;
       const opened = await service.getGroup(roomId);
@@ -8031,6 +8037,8 @@ describe('Chat Server result delivery and refresh', () => {
       const cold = await remoteList();
       expect(cold.ok).toBe(true);
       expect(routesSince(beforeCold).filter(call => call === 'GET /conversations?limit=100')).toHaveLength(1);
+
+      await remoteList();
 
       const beforeHit = fixture.handle.mock.calls.length;
       const hit = await remoteList();

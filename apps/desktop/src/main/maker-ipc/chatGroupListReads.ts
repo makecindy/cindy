@@ -2,6 +2,7 @@ const TAIL_GAP_MS = 400;
 const MAX_WAIT_MS = 2_000;
 const SWR_FAILURE_BACKOFF_BASE_MS = 2_000;
 const SWR_FAILURE_BACKOFF_MAX_MS = 30_000;
+const MAX_TRACKED_KEYS = 64;
 
 export interface GroupListReadOptions {
   ttlMs?: number;
@@ -25,14 +26,21 @@ export function createGroupListReads<T extends { ok: boolean }>(
   const cached = new Map<string, CachedEntry>();
   const swrBackoff = new Map<string, BackoffEntry>();
   const waits = new Set<() => void>();
+  let generation = 0;
+  const trim = <V>(map: Map<string, V>) => {
+    while (map.size > MAX_TRACKED_KEYS) map.delete(map.keys().next().value!);
+  };
   const resting = (read: Read) => read.settledAt !== undefined && Date.now() < read.settledAt + TAIL_GAP_MS;
-  const recordSwrFailure = (key: string) => {
+  const recordSwrFailure = (key: string, startedGeneration: number) => {
+    if (generation !== startedGeneration) return;
     const prev = swrBackoff.get(key);
     const failures = (prev?.failures ?? 0) + 1;
     const delay = Math.min(SWR_FAILURE_BACKOFF_MAX_MS, SWR_FAILURE_BACKOFF_BASE_MS * 2 ** Math.min(failures - 1, 6));
     swrBackoff.set(key, { failures, retryAt: Date.now() + delay });
+    trim(swrBackoff);
   };
   const start = (key: string, load: () => Promise<T>, following = false, background = false): Promise<T> => {
+    const startedGeneration = generation;
     for (const [old, read] of reads) if (read.settledAt !== undefined && !read.tail && !resting(read)) reads.delete(old);
     const read: Read = { revision: revision(), startedAt: Date.now(), promise: load() };
     reads.set(key, read);
@@ -43,16 +51,17 @@ export function createGroupListReads<T extends { ok: boolean }>(
     read.promise.then(result => {
       settle(following && result.ok);
       if (result.ok) {
-        swrBackoff.delete(key);
-        if ((ttlMs > 0 || swrMs > 0) && revision() === read.revision) {
+        if (generation === startedGeneration) swrBackoff.delete(key);
+        if (generation === startedGeneration && (ttlMs > 0 || swrMs > 0) && revision() === read.revision) {
           cached.set(key, { revision: read.revision, settledAt: read.settledAt!, value: result });
+          trim(cached);
         }
       } else if (background) {
-        recordSwrFailure(key);
+        recordSwrFailure(key, startedGeneration);
       }
     }, () => {
       settle(false);
-      if (background) recordSwrFailure(key);
+      if (background) recordSwrFailure(key, startedGeneration);
     });
     return read.promise;
   };
@@ -102,15 +111,20 @@ export function createGroupListReads<T extends { ok: boolean }>(
       });
     },
     clear() {
+      generation += 1;
       reads.clear();
       cached.clear();
       swrBackoff.clear();
     },
     dispose() {
+      generation += 1;
       reads.clear();
       cached.clear();
       swrBackoff.clear();
       for (const finish of [...waits]) finish();
+    },
+    trackedKeyCount() {
+      return { cached: cached.size, backoff: swrBackoff.size };
     },
   };
 }
