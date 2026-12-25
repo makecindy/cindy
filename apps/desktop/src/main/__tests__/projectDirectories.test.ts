@@ -225,6 +225,75 @@ it('resumes a local Claude worker twice without forking on unchanged project acc
   }
 });
 
+it('resumes a regular local Claude session twice without forking on unchanged project access', async () => {
+  const sdkSessionId = 'regular-history';
+  h.row = { ...h.row, extraDirs: '[]', sdkSessionId };
+  await setProjectDirectories('local:' + main, [{ path: reference, access: 'read' }], () => {});
+  const configDir = path.join(h.root, 'claude-regular');
+  const history = path.join(configDir, 'projects', sanitizeClaudeProjectKey(main));
+  await mkdir(history, { recursive: true });
+  await writeFile(path.join(history, sdkSessionId + '.jsonl'), '{"type":"summary"}\n');
+  vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+  const inputs: string[] = [];
+  sdk.query.mockImplementation(({ prompt, options }) => ({
+    close() {},
+    async *[Symbol.asyncIterator]() {
+      for await (const input of prompt) {
+        inputs.push(input.message.content);
+        yield { type: 'system', subtype: 'init', session_id: options.sessionId ?? options.resume };
+        yield { type: 'result', subtype: 'success', is_error: false, result: 'done', usage: {} };
+      }
+    },
+  }));
+  const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+  const agent = new ClaudeCodeAgent({
+    logger, runtimeConfig: {}, binaryPath: process.execPath,
+    auth: {
+      getState: async () => ({ authenticated: true }), getAuthEnv: async () => ({}),
+      logout: async () => {}, triggerLogin: async () => ({ authenticated: true }),
+    },
+  });
+  const meta: SessionMeta = {
+    id: 'regular', agentKind: 'claude-code', workDir: main, model: 'claude-sonnet-4-6',
+    workspaceKind: 'project', projectDir: main, title: 'regular', createdAt: 1, updatedAt: 1, sdkSessionId,
+  };
+  const update = vi.fn(async (_id: string, patch: Partial<SessionMeta>) => Object.assign(meta, patch));
+  const maker = new Maker({
+    logger, agents: { 'claude-code': agent },
+    storage: { get: async () => meta, update, list: vi.fn(), create: vi.fn(), delete: vi.fn(), compareAndClearSdkSessionId: vi.fn() },
+    lifecycleHooks: {
+      prepareStartOptions: prepareClaudeWorkerProjectDirectories,
+      beforeTurn: (session, _signal, start) => applyProjectDirectoriesForTurn(session, start),
+    },
+  });
+  const resume = () => maker.createSession({
+    id: meta.id, agentKind: meta.agentKind, model: meta.model, workingDir: main, extraDirs: [],
+    resumeSessionId: meta.sdkSessionId,
+  });
+  try {
+    for (const prompt of ['first wake', 'second wake']) {
+      const session = await resume();
+      await session.send(prompt);
+      await vi.waitFor(() => expect(session.isTurnRunning()).toBe(false));
+      expect(session.sdkSessionId).toBe(sdkSessionId);
+      await maker.closeSession(meta.id);
+    }
+    expect(sdk.query).toHaveBeenCalledTimes(2);
+    for (const [{ options }] of sdk.query.mock.calls) {
+      expect(options.resume).toBe(sdkSessionId);
+      expect(options.additionalDirectories).toEqual([reference]);
+      expect(options.forkSession).toBeUndefined();
+      expect(options.sessionId).toBeUndefined();
+    }
+    expect(inputs).toEqual(['first wake', 'second wake']);
+    expect(update.mock.calls.every(([, patch]) => !patch.sdkSessionId || patch.sdkSessionId === sdkSessionId)).toBe(true);
+  } finally {
+    await maker.closeSession(meta.id);
+    vi.unstubAllEnvs();
+    sdk.query.mockReset();
+  }
+});
+
 function workerStart(): CreateSessionOptions {
   h.row = { ...h.row, orcaRole: 'worker', sdkSessionId: 'worker-history' };
   return {
