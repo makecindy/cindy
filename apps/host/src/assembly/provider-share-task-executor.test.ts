@@ -85,7 +85,6 @@ test('the share task executor stays dormant without production imports or regist
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-task-executor|providerShareTaskExecutorCore|createProviderShareTaskExecutorCore|createHostShareTaskExecutor|provider-share-executor-outbound|createHostShareExecutorOutbound/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  // The dormant group handoff core only borrows the lease limits; it is as unregistered as the executor.
   assert.deepEqual(files.sort(), ['agent/wave4/providerGroup/shareHandoffCore.ts', 'agent/wave4/providerShareTaskExecutorCore.ts',
     'assembly/provider-share-executor-outbound.ts', 'assembly/provider-share-task-executor.ts']
     .map(file => path.normalize(file)));
