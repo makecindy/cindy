@@ -127,6 +127,20 @@ describe('maker:session:handoff (receiving computer)', () => {
     expect(insert).toHaveBeenCalledOnce(); expect(send).toHaveBeenCalledOnce();
   });
 
+  it('keeps the sending buddy as owner and the group name as context when creating a remote task', async () => {
+    const { id, rows, deps } = creationFixture();
+    const handle = createSessionHandoffHandler({
+      create: createRemoteSessionOpener(deps), send: setup().send, validate: async () => true,
+    });
+    const sender = { ...request.sender, botId: 'buddy', botName: 'Ada', groupName: '  Design\nTeam  ' };
+    const wire = { ...request, sender, sessionId: id, action: 'create', create: { permissionMode: 'ask' } };
+    expect(await handle('source-device', wire)).toMatchObject({ ok: true, wakeKind: 'created' });
+    expect(rows.get(id)?.createdBySession).toEqual({
+      kind: 'session', sessionId: 'source-device::sender-1', title: 'PR 跟进', deviceId: 'source-device',
+      botId: 'buddy', botName: 'Ada', groupName: 'Design Team',
+    });
+  });
+
   it('keeps creation out of unsupported or revoked receivers', async () => {
     const create = vi.fn(); const send = vi.fn();
     const wire = { ...request, sessionId: '22222222-2222-4222-8222-222222222222', action: 'create', create: { permissionMode: 'ask' } };

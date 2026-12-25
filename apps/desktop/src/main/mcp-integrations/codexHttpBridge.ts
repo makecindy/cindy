@@ -1184,7 +1184,14 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
       opts.onTransportInitialized?.(transports, ownerKey, newId);
       log.debug('mcp session initialized', { serverName, sessionId: newId });
     },
-  }, opts.onToolCallResult);
+  }, opts.onToolCallResult, {
+    onClientMatch: (diagnostic) => {
+      log.info('antigravity catalog transport client check', { ...diagnostic });
+    },
+    onToolsListProjection: (diagnostic) => {
+      log.info('antigravity catalog tools/list projection', { ...diagnostic });
+    },
+  });
   transport.onclose = () => {
     if (transport.sessionId) {
       transports.delete(transport.sessionId);

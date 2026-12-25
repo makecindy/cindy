@@ -4632,6 +4632,117 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     }
   });
 
+  it.each([
+    ['collected-then-marked', false],
+    ['marked-then-collected', true],
+  ] as const)('excludes an explicitly delivered original image from final attachments (%s)', async (mode, markerFirst) => {
+    const previousOutput = fakeAdapter.output;
+    const commitFinal = vi.fn(async (_payload: { mediaAbsPaths?: string[] }) => undefined);
+    fakeAdapter.output = {
+      kind: 'chunked-text',
+      im: mocks.feishuIm as unknown as ChannelIM,
+      commitFinal,
+    };
+    const original = '/media/original.png';
+    const other = '/media/other.png';
+    mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({
+      absPath: url.includes('original') ? original : other,
+    }));
+    try {
+      const h = setupSession(async () => ({ accepted: true }));
+      const { turnPromise } = await startDefaultTurn();
+      await turnPromise;
+      const imageEvent = {
+        type: 'tool_result_full' as const,
+        data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://original', xdt_image_urls: ['xdt-image://other'] }) },
+      };
+      const markerEvent = {
+        type: 'tool_result_full' as const,
+        data: {
+          fullText: JSON.stringify({
+            ok: true,
+            messageId: 'media-1',
+            deliveredArtifacts: mode === 'marked-then-collected' ? ['xdt-image://original'] : [original],
+          }),
+        },
+      };
+      if (markerFirst) {
+        h.emit(markerEvent);
+        h.emit(imageEvent);
+      } else {
+        h.emit(imageEvent);
+        h.emit(markerEvent);
+      }
+      h.emit({ type: 'text', data: { text: '成品已单独发送', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await flushMicrotasks();
+      await waitForAssertion(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const payload = commitFinal.mock.calls[0]![0];
+      expect(payload.mediaAbsPaths).toEqual([other]);
+    } finally {
+      fakeAdapter.output = previousOutput;
+    }
+  });
+
+  it('does not attach an explicitly delivered original image to the streaming final card', async () => {
+    const handle = {
+      messageId: 'stream-marker',
+      append: vi.fn(),
+      replace: vi.fn(),
+      finalize: vi.fn(),
+      addExtraImageAbsPath: vi.fn(),
+      close: vi.fn(),
+    };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+    const original = '/media/original.png';
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: original });
+    const h = setupSession(async () => ({ accepted: true }));
+    const { turnPromise } = await startDefaultTurn();
+    await turnPromise;
+    h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://original' }) } });
+    h.emit({
+      type: 'tool_result_full',
+      data: { fullText: JSON.stringify({ ok: true, messageId: 'media-marker', deliveredArtifacts: [original] }) },
+    });
+    h.emit({ type: 'text', data: { text: '成品已单独发送', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalledWith('成品已单独发送'));
+    expect(handle.addExtraImageAbsPath).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unmarked', JSON.stringify({ ok: true, messageId: 'media-1', sent: { displayName: 'compressed.png' } })],
+    ['failed send marker', JSON.stringify({ ok: false, errorCode: 'SEND_FAILED', deliveredArtifacts: ['/media/original.png'] })],
+    ['failed send marker without ok', JSON.stringify({ errorCode: 'SEND_FAILED', deliveredArtifacts: ['/media/original.png'] })],
+    ['non-true ok marker', JSON.stringify({ ok: 'true', messageId: 'media-1', deliveredArtifacts: ['/media/original.png'] })],
+    ['compressed copy only', JSON.stringify({ ok: true, messageId: 'media-1', deliveredArtifacts: ['/media/compressed.png'] })],
+  ] as const)('keeps automatic original image attachment for %s', async (_name, receipt) => {
+    const previousOutput = fakeAdapter.output;
+    const commitFinal = vi.fn(async (_payload: { mediaAbsPaths?: string[] }) => undefined);
+    fakeAdapter.output = {
+      kind: 'chunked-text',
+      im: mocks.feishuIm as unknown as ChannelIM,
+      commitFinal,
+    };
+    const original = '/media/original.png';
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: original });
+    try {
+      const h = setupSession(async () => ({ accepted: true }));
+      const { turnPromise } = await startDefaultTurn();
+      await turnPromise;
+      h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://original' }) } });
+      h.emit({ type: 'tool_result_full', data: { fullText: receipt } });
+      h.emit({ type: 'text', data: { text: 'done body', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await flushMicrotasks();
+      await waitForAssertion(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const payload = commitFinal.mock.calls[0]![0];
+      expect(payload.mediaAbsPaths).toEqual([original]);
+    } finally {
+      fakeAdapter.output = previousOutput;
+    }
+  });
+
   it('holds the turn open on silentStop done and finalizes only when the guard settles without resume', async () => {
     const handle = {
       messageId: 'stream-ss',

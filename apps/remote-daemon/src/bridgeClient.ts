@@ -55,6 +55,7 @@ export interface RemoteDaemonBridgeClientOptions {
     channel: string;
     payload: unknown;
     ownerStamp?: PushOwnerStamp;
+    id?: string;
   }) => void;
   onRemoteLinkClose?: (event: { srcDeviceId: string; reason?: LinkClosePayload['reason'] }) => void;
   onRemoteDesktopChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
@@ -337,6 +338,7 @@ export class RemoteDaemonBridgeClient {
             channel: msg.channel,
             payload: msg.payload,
             ...(msg.ownerStamp ? { ownerStamp: msg.ownerStamp } : {}),
+            ...(typeof msg.id === 'string' && msg.id ? { id: msg.id } : {}),
           });
           return;
         }

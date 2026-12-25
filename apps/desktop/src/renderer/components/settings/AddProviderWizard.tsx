@@ -2408,6 +2408,7 @@ export function AddProviderWizard({
                           <span className="flex items-center gap-2">
                             <input
                               type="text"
+                              data-settings-search-action="Enter a model ID to add manually to the preset provider draft in this wizard"
                               value={manualModelIds[agent] ?? ''}
                               onChange={(event) =>
                                 setManualModelIds((prev) => ({
@@ -2416,6 +2417,7 @@ export function AddProviderWizard({
                                 }))
                               }
                               onKeyDown={(event) => {
+                                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
                                 if (event.key !== 'Enter') return;
                                 event.preventDefault();
                                 addManualModel(agent);

@@ -447,7 +447,7 @@ function GhostCardCanvas({
   const [imgMenu, setImgMenu] = useState<{ x: number; y: number; src: string } | null>(null);
   const [audioMenu, setAudioMenu] = useState<{ x: number; y: number; url: string } | null>(null);
   const audioMapRef = useRef<Map<string, HTMLAudioElement>>(new Map());
-  const audioBindsRef = useRef<Map<string, () => void>>(new Map());
+  const audioBindsRef = useRef<Map<HTMLElement, { url: string; unbind: () => void }>>(new Map());
   const audioUnregsRef = useRef<(() => void)[]>([]);
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
   const settledOnceRef = useRef(false);
@@ -553,6 +553,12 @@ function GhostCardCanvas({
 
   const bindAudioSlot = useCallback(
     (slot: HTMLElement, url: string) => {
+      const existingBinding = audioBindsRef.current.get(slot);
+      if (existingBinding?.url === url) {
+        slot.dataset.xdtAudioBridged = '1';
+        return;
+      }
+      existingBinding?.unbind();
       let audio = audioMapRef.current.get(url);
       if (!audio) {
         audio = new Audio();
@@ -562,7 +568,6 @@ function GhostCardCanvas({
         audioUnregsRef.current.push(registerMedia(audio));
       }
       const a = audio;
-      audioBindsRef.current.get(url)?.();
 
       const declared = Number(slot.dataset.ghostAudioDuration ?? '');
       const initialDur = Number.isFinite(a.duration) && a.duration > 0
@@ -601,23 +606,34 @@ function GhostCardCanvas({
       const evs = ['timeupdate', 'loadedmetadata', 'play', 'pause'] as const;
       for (const ev of evs) a.addEventListener(ev, render);
       a.addEventListener('ended', onEnded);
-      audioBindsRef.current.set(url, () => {
-        for (const ev of evs) a.removeEventListener(ev, render);
-        a.removeEventListener('ended', onEnded);
-        queueMicrotask(() => scrubberRoot.unmount());
-      });
-
-      btn.addEventListener('click', () => {
+      const onPlayClick = (): void => {
         if (a.paused) void a.play().catch(() => undefined);
         else a.pause();
-      });
-      slot.addEventListener('contextmenu', (e) => {
+      };
+      const onContextMenu = (e: MouseEvent): void => {
         e.preventDefault();
         const f = iframeRef.current?.getBoundingClientRect();
         if (!f) return;
         iframeRef.current?.blur();
         setAudioMenu({ x: f.left + e.clientX, y: f.top + e.clientY, url });
-      });
+      };
+      btn.addEventListener('click', onPlayClick);
+      slot.addEventListener('contextmenu', onContextMenu);
+      let binding: { url: string; unbind: () => void } | null = null;
+      const unbind = (): void => {
+        for (const ev of evs) a.removeEventListener(ev, render);
+        a.removeEventListener('ended', onEnded);
+        btn.removeEventListener('click', onPlayClick);
+        slot.removeEventListener('contextmenu', onContextMenu);
+        queueMicrotask(() => scrubberRoot.unmount());
+        if (binding && audioBindsRef.current.get(slot) === binding) {
+          audioBindsRef.current.delete(slot);
+          delete slot.dataset.xdtAudioBridged;
+        }
+      };
+      binding = { url, unbind };
+      audioBindsRef.current.set(slot, binding);
+      slot.dataset.xdtAudioBridged = '1';
       render();
     },
     [t],
@@ -625,7 +641,7 @@ function GhostCardCanvas({
 
   useEffect(
     () => () => {
-      audioBindsRef.current.forEach((unbind) => unbind());
+      audioBindsRef.current.forEach((binding) => binding.unbind());
       audioBindsRef.current.clear();
       audioUnregsRef.current.forEach((unreg) => unreg());
       audioUnregsRef.current = [];
@@ -743,22 +759,20 @@ function GhostCardCanvas({
     });
     const audioSlots = doc.querySelectorAll<HTMLElement>('div[data-ghost-audio]');
     const presentAudioUrls = new Set<string>();
+    const presentAudioSlots = new Map<HTMLElement, string>();
     audioSlots.forEach((slot) => {
       const url = slot.dataset.ghostAudio ?? '';
       if (!url.startsWith('cindy-media://')) return;
       presentAudioUrls.add(url);
-      if (slot.dataset.xdtAudioBridged === '1') return;
-      slot.dataset.xdtAudioBridged = '1';
+      presentAudioSlots.set(slot, url);
       bindAudioSlot(slot, url);
+    });
+    audioBindsRef.current.forEach((binding, slot) => {
+      if (presentAudioSlots.get(slot) !== binding.url) binding.unbind();
     });
     audioMapRef.current.forEach((a, url) => {
       if (!presentAudioUrls.has(url)) {
         if (!a.paused) a.pause();
-        const unbind = audioBindsRef.current.get(url);
-        if (unbind) {
-          unbind();
-          audioBindsRef.current.delete(url);
-        }
       }
     });
     const actionEls = doc.querySelectorAll<HTMLElement>('[data-ghost-action]');
