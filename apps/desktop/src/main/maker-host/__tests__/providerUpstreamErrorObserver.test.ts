@@ -608,7 +608,7 @@ describe('provider upstream failure diagnostic', () => {
     for (const marker of privateMarkers) expect(logged).not.toContain(marker);
   });
 
-  it('distinguishes Zhipu 1113 from 1302 when proxy non-2xx logs are identical', async () => {
+  it('distinguishes Zhipu 1113 from 1302 without verbose proxy non-2xx logs', async () => {
     const proxyWarnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
     const server = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -664,13 +664,10 @@ describe('provider upstream failure diagnostic', () => {
       const non2xx = proxyWarnings
         .filter(entry => entry.message === '◀ upstream response (non-2xx)')
         .map(entry => entry.fields);
-      expect(non2xx).toHaveLength(2);
-      const normalized = non2xx.map(({ reqId: _reqId, ...fields }) => fields);
-      expect(normalized[0]).toEqual(normalized[1]);
-      expect(normalized[0]).toEqual(expect.objectContaining({ status: 429, contentType: 'application/json' }));
-      expect(normalized[0]).not.toHaveProperty('errorType');
-      expect(JSON.stringify(non2xx)).not.toContain('1113');
-      expect(JSON.stringify(non2xx)).not.toContain('1302');
+      expect(non2xx).toHaveLength(0);
+      expect(JSON.stringify(proxyWarnings)).not.toContain('1113');
+      expect(JSON.stringify(proxyWarnings)).not.toContain('1302');
+      expect(JSON.stringify(proxyWarnings)).not.toContain('private-body-marker');
       expect(logMock.warn).toHaveBeenCalledTimes(2);
       expect(logMock.warn.mock.calls).toEqual([
         ['provider upstream failure', { stage: 'upstream-response', reason: 'ZHIPU_QUOTA_1113' }],
