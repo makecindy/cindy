@@ -395,6 +395,7 @@ import {
 } from '@/session/messageContentLayout';
 import { buildMobileReadableViewportLayout } from '@/session/responsiveViewportLayout';
 import {
+  countRunningAgentTasks,
   type MobileAgentTaskItem,
   type MobileMessageItem,
   type MobileMessageRenderItem,
@@ -413,7 +414,7 @@ import {
   type PendingSendBubbleActions,
 } from '@/session/PendingSendBubble';
 import { buildMobileMessageListExtraData, type MobilePendingSendItem } from '@/session/pendingSendItems';
-import { dedupeToolMediaByUrl } from '@cindy/maker-shared/message-render';
+import { dedupeToolMediaByUrl, isRunningAgentTaskItem } from '@cindy/maker-shared/message-render';
 import { tokenizeThinkingText } from '@cindy/maker-shared/thinking-text';
 import {
   backgroundBashResultIndicatesRunning,
@@ -6948,14 +6949,16 @@ function TeammateProcessCard({ item, actions }: { item: MobileWorkGroupItem; act
 }) {
   const title = useTeammateElapsedTitle(item.isStreaming === true, item.startedAtMs, item.durationMs);
   const attentionLabel = useContext(CompanionChatContext).attention;
+  const pinned = useMemo(() => countRunningAgentTasks(item.children) > 0, [item.children]);
   return (
-    <TeammateProcess id={item.key} compact={actions.companion} running={item.isStreaming} title={(item.isStreaming && attentionLabel) || title}>
-    <TeammateProcessContents item={item} actions={actions} />
+    <TeammateProcess id={item.key} compact={actions.companion} running={item.isStreaming} pinned={pinned}
+      title={(item.isStreaming && attentionLabel) || title}>
+    {(expanded) => <TeammateProcessContents item={item} actions={actions} expanded={expanded} />}
   </TeammateProcess>
   );
 }
 
-function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem; actions: MessageActions;
+function TeammateProcessContents({ item, actions, expanded }: { item: MobileWorkGroupItem; actions: MessageActions; expanded: boolean;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -6969,10 +6972,20 @@ function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem;
     walk(item);
     return { leaves, loaders };
   }, [item]);
+  const segments = useMemo(() => segmentTeammateWork(flattened.leaves,
+        (child) => child.type === 'thinking' || child.type === 'tool_group'), [flattened.leaves]);
+  const runningTasks = useMemo(() => segments.filter((segment) => segment.kind === 'content'
+    && isRunningAgentTaskItem(segment.item)).map((segment) => segment.key), [segments]);
+  const pinnedKeysRef = useRef<readonly string[]>([]);
+  const pinnedKeys = expanded ? [] : runningTasks.length ? runningTasks : pinnedKeysRef.current;
+  useLayoutEffect(() => { pinnedKeysRef.current = pinnedKeys; });
+  const showsDetails = pinnedKeys.length === 0;
+  const visible = showsDetails ? segments : segments.filter((segment) => pinnedKeys.includes(segment.key));
   const loadersRef = useRef(flattened.loaders);
   loadersRef.current = flattened.loaders;
   const loaderKey = flattened.loaders.map((loader) => `${loader.owner}:${loader.key}`).join('|');
   useLayoutEffect(() => {
+    if (!showsDetails) return;
     const loaders = loadersRef.current;
     const releases = loaders.map((loader) => {
       if (loader.setVisible) return loader.setVisible(true, false);
@@ -6980,23 +6993,21 @@ function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem;
       return undefined;
     });
     return () => releases.forEach((release) => release?.());
-  }, [loaderKey]);
+  }, [loaderKey, showsDetails]);
   const childActions = useMemo(() => ({ ...actions, companionAvatar: undefined, intermediateProcess: true }), [actions]);
-  const segments = useMemo(() => segmentTeammateWork(flattened.leaves,
-        (child) => child.type === 'thinking' || child.type === 'tool_group'), [flattened.leaves]);
   return (
     <>
-    {segments.map((segment, index) => segment.kind === 'content'
+    {visible.map((segment, index) => segment.kind === 'content'
       ? (
           <RenderItemView key={segment.key} item={segment.item} actions={childActions} />
         ) : (
           <TeammateProcessActivities key={segment.key} id={`${item.key}:${segment.key}`} items={segment.items} actions={childActions}
-          streaming={item.isStreaming === true && index === segments.length - 1} last={index === segments.length - 1} />),
+          streaming={item.isStreaming === true && index === visible.length - 1} last={index === visible.length - 1} />),
       )}
-    {!item.isStreaming && flattened.loaders.some(isFirstHistoryDetailLoad) && (
+    {showsDetails && !item.isStreaming && flattened.loaders.some(isFirstHistoryDetailLoad) && (
           <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
         )}
-    {flattened.loaders.filter((loader) => loader.failed).map((loader) => (
+    {showsDetails && flattened.loaders.filter((loader) => loader.failed).map((loader) => (
           <Pressable key={loader.key} accessibilityRole="button"
       onPress={loader.retry} style={{ minHeight: 44, justifyContent: 'center' }}><Text style={{ color: colors.textSecondary }}>{t('message.renderer.retryPreview')}</Text></Pressable>))}
   </>
