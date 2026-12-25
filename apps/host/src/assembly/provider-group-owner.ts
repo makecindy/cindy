@@ -10,7 +10,7 @@ import { readDeviceProviderCatalog } from '../../../desktop/src/main/remote-agen
 import { PROVIDER_GROUP_IPC } from '../../../desktop/src/shared/providerGroup.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { refuseApprovalWatch } from '../agent/wave4/providerGroup/groupCutoverGuardCore.js';
+import { refuseApprovalWatch, refuseUntilShareCutover } from '../agent/wave4/providerGroup/groupCutoverGuardCore.js';
 import { createProviderGroupWriterSlot, type ProviderGroupWriterSlot } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
 import type { GroupDeviceAccess, GroupDeviceLink } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 import type { HostNativeHistoryLink } from '../agent/wave4/nativeHistoryRelocateCore.js';
@@ -36,7 +36,8 @@ export const HOST_PROVIDER_GROUP_OWNER_NOTES = {
   role: '7a-2 分组切换的 Host 装配：一份写者槽与分组存储、一份只读分享端口、一个转分享执行者和属主运行时（wireProviderGroup），加上 7a-1 的执行枢纽与原生历史搬迁器；main.ts 只调这里，生命周期经 wiring 钩子。',
   writer: '分组文件与绑定文件只经这里的存储写，写权由分组属主绑定的写者策略给出；写者绑定或释放、换号、边界结束时通知转分享执行者补跑。',
   execution: '执行枢纽的 current 读属主运行时当前 bundle 的 execution（D4 C 包）；执行来源由枢纽按前置口拼出，前置口任一为 null 就不交给运行时，bundle 不建执行者。',
-  remote: '远控管理沿 Host 设备链接发出；读对方目录用桌面同款 readDeviceProviderCatalog。经 Host 的远控建链在命令入口就被拒绝，审批窗口登记回调同样拒绝。',
+  remote: '远控管理沿 Host 设备链接发出；读对方目录用桌面同款 readDeviceProviderCatalog。经 Host 的远控建链在发往对方电脑之前就被拒绝，审批窗口登记回调同样拒绝。',
+  link: '远控管理按链接对象的身份判断连接有没有换，所以同一条设备链接只包一次；每次现包会让每个远控请求都被判成连接已变。',
   catalog: 'notifyShareCatalogChanged 在 7a 不做事：属主侧分享在桌面客户端模式与 Host 都没跑，没有可通知的来宾；桌面这侧由 provider-group:changed 推送接上。',
   lifecycle: '关闭先撤下执行枢纽来源（立即中止在途交接与搬迁）、连贯性、对端入站并停转分享，再并行等待在途执行（含交接失败后的 release/leave 收尾）、入站排空与属主运行时关闭（避免在途执行等运行时退出而死锁），最后在排空完成后按有界超时释放 shareExecution.dispose()（失败或超时记入关闭错误，不吞错也不永久卡死），再关连贯性、分享读口、号池、账号分配和搬迁器。启动期（wireHostProviderGroupOwner 返回前）任一步骤同步抛错时，统一按同序回滚所有已建或已挂内部资源（detach、detachContinuity、offSession、reshare.stop、detachRemote、wired.close、continuity.close、shares.close、pool.close、relocator.close）并继续关闭调用方传入的 sources.accounts（因其在入口已同步接管并完成 accountFacts 包装绑定，启动失败一并由属主装配在 pool.close 之后收尾，与 provider-group-host.ts 交接语义一致）；而 sources.shareExecution 为懒读供给且 dispose 可异步，启动同步失败时仅清空 observedShareExecutions、不调 dispose，所有权保留给调用方直到 wireHostProviderGroupOwner 成功返回。',
   usage: '成员报量只交给 partyUsage 给出的 D1 party 实例（与 7b 归因合装同一个实例、同一个写闸），不再直接写桌面的 party store 单例；没有注入时明确拒绝，成员保留序号稍后重发。同账号报量走 D1 的账号级窄许可，没开分享、没连中继也照常落盘；设备与中继的来宾用量不经这里，仍要分享授权。admit 必填，D1 从入队前到替换前一刻会同步调用多次，这里传的是入站提交前检查加 bundle 复核，都是可重复的同步检查；任一次失败都不落盘、不记序号，成员同序号重发即可。',
@@ -61,9 +62,20 @@ type Link = NonNullable<ReturnType<ProviderGroupWiringSources['deviceLink']>> & 
 type HostCodexHistorySource = { readonly codexHistory: HostNativeHistoryRelocateSources['codexHistory'] };
 
 function remoteLink(link: Link) {
-  const invokeRemote: RemoteInvoke = async (deviceId, channel, args, options) =>
-    await link.invokeRemoteWorker(deviceId, channel, args, options?.preSend) as Awaited<ReturnType<RemoteInvoke>>;
+  const invokeRemote: RemoteInvoke = async (deviceId, channel, args, options) => {
+    refuseUntilShareCutover({ action: 'remote-manage', request: args[0] });
+    return await link.invokeRemoteWorker(deviceId, channel, args, options?.preSend) as Awaited<ReturnType<RemoteInvoke>>;
+  };
   return { getRemoteLinkCloseEpoch: (deviceId: string) => link.getRemoteLinkCloseEpoch(deviceId), invokeRemote };
+}
+
+export function createHostProviderGroupRemoteLinks() {
+  const adapters = new WeakMap<Link, ReturnType<typeof remoteLink>>();
+  return (link: Link) => {
+    let adapter = adapters.get(link);
+    if (!adapter) adapters.set(link, adapter = remoteLink(link));
+    return adapter;
+  };
 }
 
 export interface HostProviderGroupOwnerServices extends ProviderGroupWiringServices, Pick<SharedWiringServices, 'serverApi'> {}
@@ -362,6 +374,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
       activeSources.shareExecution ? { ...activeSources, shareExecution: activeReadShareExecution } : activeSources,
       activePool,
     );
+    const remoteLinks = createHostProviderGroupRemoteLinks();
     detach = store.execution.attach({
       link: () => activeSources.deviceLink(),
       shareAccess: shareId => {
@@ -408,7 +421,7 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
         remote: {
           deviceLink: () => {
             const link = activeSources.deviceLink();
-            return link ? remoteLink(link) : null;
+            return link ? remoteLinks(link) : null;
           },
           revocation: () => activeSources.deviceLink()?.settingsRevocation ?? null,
           async readDeviceCatalog(agentDeviceId) {
