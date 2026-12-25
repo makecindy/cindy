@@ -9096,7 +9096,7 @@
           "reasonExpired": "El periodo pagado del equipo en la nube ha terminado. Renuévalo para actualizarlo.",
           "reasonReleaseUnavailable": "La nueva versión no está disponible ahora. Inténtalo más tarde.",
           "reasonUnsupported": "Este equipo en la nube aún no se puede actualizar desde aquí.",
-          "reasonHostOutdated": "El servicio en segundo plano de Cindy de este equipo en la nube es demasiado antiguo para actualizarse en línea. Reinstálalo una vez desde la consola web para habilitar las actualizaciones en línea. Reinstalar borra el disco del sistema.",
+          "reasonHostOutdated": "El servicio en segundo plano de Cindy en este equipo en la nube requiere reinstalar el sistema para activar las actualizaciones en línea. Esto borra el disco del sistema. Revisa en la consola web qué se puede restaurar y haz una copia de los datos importantes antes de continuar.",
           "outcomeUpdated": "Actualizado a {{version}}.",
           "outcomeAlreadyCurrent": "Ya está actualizado.",
           "outcomeBusy": "Había una tarea en curso, así que no se actualizó.",
@@ -18476,11 +18476,14 @@
         "action": "Ver opciones de facturación"
       },
       "groupQuota": {
-        "short": "Quedan {{amount}}",
+        "dailyExhausted": "Límite diario alcanzado",
+        "dailyUsed": "Uso de hoy / Límite diario",
+        "dailyShared": "Los modelos del grupo comparten la cuota diaria",
+        "dailyShort": "Hoy quedan {{amount}}",
+        "short": "Este mes quedan {{amount}}",
         "exhausted": "Cuota mensual agotada",
         "details": "Detalles de la cuota del grupo",
         "remainingAmount": "Quedan {{amount}}",
-        "remainingPercent": "Queda el {{percent}}",
         "usedTotal": "Usado este mes / total",
         "models": "Modelos de este grupo",
         "reset": "Se restablece el {{at}}",
@@ -29106,6 +29109,10 @@
       "title": "El proceso de ventana de Cindy fue terminado externamente",
       "description": "Otro programa o el sistema finalizó por la fuerza el proceso de ventana, lo que cerró Cindy. ¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo."
     },
+    "rendererCrashed": {
+      "title": "El proceso de la interfaz de Cindy falló",
+      "description": "El proceso de la interfaz de la ventana principal falló, lo que cerró Cindy. ¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Ahora no",
     "logExcerpt": "Registros relevantes (extracto, puede estar incompleto)",
@@ -29806,7 +29813,8 @@
     "saveFailed": "No se guardaron los ajustes. Inténtalo de nuevo.",
     "archivedNotice": "Tareas inactivas archivadas automáticamente: {{count}}",
     "undo": "Deshacer",
-    "undoFailed": "No se pudo deshacer. Restaura las tareas desde Archivadas."
+    "undoFailed": "No se pudo deshacer. Restaura las tareas desde Archivadas.",
+    "undoPartial": "Se restauraron {{restored}} de {{total}} tareas. Revisa Archivadas para el resto."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -30001,7 +30009,7 @@
       "rebootTitle": "¿Reiniciar «{{name}}»?",
       "rebootDescription": "Reiniciar interrumpirá brevemente las tareas en ejecución y las conexiones remotas. El equipo en la nube volverá a conectarse automáticamente.",
       "reinstallTitle": "¿Reinstalar el sistema en «{{name}}»?",
-      "reinstallDescription": "Reinstalar borra el disco del sistema y restaura la imagen inicial. Continúa para abrir la consola web y confirmar.",
+      "reinstallDescription": "La reinstalación borra el disco del sistema. Aunque elijas conservar los datos, no se restaurarán los archivos fuera de tu carpeta personal ni los volúmenes de Docker. Haz una copia de los datos importantes antes de confirmar en la consola web.",
       "reinstallAction": "Abrir consola para reinstalar"
     },
     "reconnect": {

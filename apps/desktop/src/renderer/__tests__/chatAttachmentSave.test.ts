@@ -3,7 +3,10 @@ import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  canRevealChatFileInFolder,
   isAttachmentUnsupportedOnPlatform,
+  isDowngradedBinCacheAttachment,
+  isManagedAttachmentCachePath,
   isSafetyDowngradedAttachment,
   saveChatAttachmentWithToasts,
   type ChatAttachmentSaveDeps,
@@ -48,6 +51,72 @@ describe('safe attachment routing', () => {
     expect(isSafetyDowngradedAttachment({ name: 'report.pdf', path: '/cache/report.pdf' })).toBe(
       false,
     );
+  });
+
+  it('allows revealing local real files including .dmg while blocking remote and cache copies', () => {
+    expect(
+      canRevealChatFileInFolder(
+        { kind: 'local' },
+        { name: '启动台+.dmg', path: '/Users/a/Downloads/启动台+.dmg' },
+      ),
+    ).toBe(true);
+    expect(
+      canRevealChatFileInFolder(
+        { kind: 'local' },
+        { name: 'setup.exe', path: 'C:\\Users\\a\\Downloads\\setup.exe' },
+      ),
+    ).toBe(true);
+    expect(
+      canRevealChatFileInFolder(
+        { kind: 'local' },
+        { name: '启动台+.dmg', path: '/cache/random.bin' },
+      ),
+    ).toBe(false);
+    expect(
+      canRevealChatFileInFolder(
+        { kind: 'local' },
+        {
+          name: '启动台+.dmg',
+          path: '/Users/a/Library/Application Support/Cindy/chat-attachment-cache/owner/abc.dmg',
+        },
+      ),
+    ).toBe(false);
+    expect(
+      canRevealChatFileInFolder(
+        { kind: 'local' },
+        {
+          name: '启动台+.dmg',
+          path: 'C:\\Users\\a\\AppData\\Roaming\\Cindy\\Remote-File-Cache\\hash-启动台+.dmg',
+        },
+      ),
+    ).toBe(false);
+    expect(
+      canRevealChatFileInFolder(
+        { kind: 'local' },
+        {
+          name: '启动台+.dmg',
+          path: 'C:\\Users\\a\\AppData\\Roaming\\Cindy\\remote-file-cache-old\\启动台+.dmg',
+        },
+      ),
+    ).toBe(true);
+    expect(
+      canRevealChatFileInFolder(
+        { kind: 'device', deviceId: 'device-1' },
+        { name: '启动台+.dmg', path: '/remote/workdir/启动台+.dmg' },
+      ),
+    ).toBe(false);
+    expect(
+      canRevealChatFileInFolder(
+        { kind: 'ssh', remoteHostId: 'host-1' },
+        { name: 'report.pdf', path: '/remote/workdir/report.pdf' },
+      ),
+    ).toBe(false);
+    expect(
+      isDowngradedBinCacheAttachment({ name: '启动台+.dmg', path: '/cache/random.bin' }),
+    ).toBe(true);
+    expect(
+      isManagedAttachmentCachePath('/Users/a/Library/Application Support/Cindy/remote-file-cache/a.dmg'),
+    ).toBe(true);
   });
 
   it('detects known macOS/Windows/Linux incompatibilities deterministically', () => {
