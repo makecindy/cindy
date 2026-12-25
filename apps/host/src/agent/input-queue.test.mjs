@@ -13417,6 +13417,23 @@ test('a runtime retirement that failed after its turn is saved and published as 
   assert.deepEqual(f.published.filter(event => event.type === 'text').map(event => event.data.text), [notice]);
 });
 
+test('a Claude Code helper notice is saved and published in the user\'s language', { timeout: 30_000 }, async t => {
+  bindHostUiText(() => ['zh-CN']);
+  t.after(() => configureUiText((_key, fallback) => fallback));
+  const f = await preparationFixture(t, 'helper-notice');
+  const fallback = 'cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.';
+  f.turnEvent({ type: 'error', source: 'claude-code', data: { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE', message: fallback, isTerminal: false } });
+  f.turnEvent({ type: 'text', source: 'claude-code', standaloneText: true, data: { code: 'CINDY_EXPECTED_HELPER_UNAVAILABLE', text: fallback, isFinal: true } });
+  await f.endTurn();
+  const notice = '此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。';
+  await waitFor(() => f.rows('assistant').includes(notice));
+  assert.deepEqual(f.rows('assistant'), [notice]);
+  const errors = f.published.filter(event => event.type === 'error');
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].data.message, notice);
+  assert.equal(JSON.stringify(f.published).includes(fallback), false);
+});
+
 test('a runtime retirement receipt after the owner changed saves and publishes nothing', { timeout: 30_000 }, async t => {
   let otherOwner = null;
   const f = await preparationFixture(t, 'retired-owner', { getOwner: () => otherOwner ?? getCurrentDbClientSnapshot() });
