@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
   shareTemp: vi.fn(),
   shareAsync: vi.fn(),
   pager: null as any,
+  pdfMemory: null as { restorePage(): number | undefined; onPageChange(page: number): void } | null,
   params: { sessionId: 'task', deviceId: 'device', relPath: 'docs/report.pdf' },
 }));
 vi.mock('react-native', async () => {
@@ -102,10 +103,17 @@ vi.mock("@/session/DiagramDocumentPreview", () => ({
 vi.mock("@/session/TextDocumentPreview", () => ({
   TextDocumentPreview: () => null,
 }));
-vi.mock("@/session/PdfDocumentPreview", () => ({
-  PdfDocumentPreview: ({ uri }: { uri: string }) =>
-    createElement("div", { "data-testid": "pdf.reader", "data-uri": uri }),
-}));
+vi.mock("@/session/PdfDocumentPreview", async () => {
+  const { createElement, useContext } = await import('react');
+  const { PdfPageMemoryContext } = await import('@/session/pdfPageRestore');
+  return {
+    PdfDocumentPreview: ({ uri }: { uri: string }) => {
+      const memory = useContext(PdfPageMemoryContext);
+      state.pdfMemory = memory;
+      return createElement("div", { "data-testid": "pdf.reader", "data-uri": uri, "data-page": memory?.restorePage() });
+    },
+  };
+});
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
 vi.mock('@/session/remoteAbsFileFetch', () => ({ adaptTextFilePreviewResult: () => null, fetchRemoteAbsFileToUrl: () => Promise.resolve(''), fetchRemoteAbsFileToMedia: () => Promise.resolve({ url: '' }) }));
 vi.mock('@/session/pdfPreviewSource', () => ({
@@ -316,5 +324,41 @@ describe('Android PDF preview', () => {
       'https://oss.example.invalid/report.pdf', 'application/pdf', 'report.pdf', expect.anything(),
     );
     expect(state.shareAsync).toHaveBeenCalledExactlyOnceWith('file:///cache/share/x/report.pdf', { mimeType: 'application/pdf' });
+  });
+
+  const pdfAndImage = () => [
+    { name: 'report.pdf', relPath: 'docs/report.pdf', type: 'file' as const, size: 12200, mtimeMs: 7 },
+    { name: 'sample.png', relPath: 'docs/sample.png', type: 'file' as const, size: 500, mtimeMs: 1 },
+  ];
+  const rememberedPage = () =>
+    host.querySelector('[data-testid="pdf.reader"]')?.getAttribute('data-page') ?? null;
+  const swipe = (x: number) => act(async () => {
+    state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x } } });
+  });
+
+  it("hands a swiped-away PDF its remembered page when the pager returns", async () => {
+    storeCachedListing(state.scope, '/repo', 'docs', pdfAndImage());
+    await renderFocused(true);
+    expect(state.pager.data).toHaveLength(2);
+    expect(rememberedPage()).toBeNull();
+    act(() => state.pdfMemory?.onPageChange(12));
+    await swipe(390);
+    expect(host.querySelector('[data-testid="pdf.reader"]')).toBeNull();
+    await swipe(0);
+    expect(rememberedPage()).toBe('12');
+    expect(state.exportFile.mock.calls.filter((call) => call[2] === 'docs/report.pdf')).toHaveLength(2);
+  });
+
+  it("keeps the remembered page when the directory listing arrives after it", async () => {
+    let list!: (value: unknown[]) => void;
+    state.listDir.mockImplementationOnce(() => new Promise(resolve => { list = resolve; }));
+    await renderFocused(true);
+    act(() => state.pdfMemory?.onPageChange(12));
+    await act(async () => list(pdfAndImage()));
+    expect(state.pager.data).toHaveLength(2);
+    await swipe(390);
+    expect(host.querySelector('[data-testid="pdf.reader"]')).toBeNull();
+    await swipe(0);
+    expect(rememberedPage()).toBe('12');
   });
 });

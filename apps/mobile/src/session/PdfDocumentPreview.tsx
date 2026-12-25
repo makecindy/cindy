@@ -28,6 +28,7 @@ import { MARKDOWN_FILE_PAGER_SCRIPT, parseMarkdownPageSwipe } from "./markdownFi
 import { PreviewNavigationContext } from "./PreviewNavigation";
 import { preparePdfPreviewSource } from "./pdfPreviewSource";
 import { buildPdfWebViewHtml } from "./pdfWebViewHtml";
+import { PdfPageMemoryContext, shouldRestorePdfPage } from "./pdfPageRestore";
 import {
   getCachedPdfRuntime,
   loadPdfRuntime,
@@ -38,6 +39,7 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const pageMemory = useContext(PdfPageMemoryContext);
   const [previewData, setPreviewData] = useState<DocumentPreviewData | null>(null);
   const [pdfRuntime, setPdfRuntime] = useState<MobilePdfRuntime | null>(() =>
     getCachedPdfRuntime(),
@@ -103,6 +105,8 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
           key={webViewKey}
           previewData={previewData}
           pdfRuntime={pdfRuntime}
+          restorePage={pageMemory?.restorePage()}
+          onPageChange={pageMemory?.onPageChange}
           onFailure={() => {
             setFailure(true);
             setPreviewData(null);
@@ -118,16 +122,20 @@ export function PdfDocumentPreview({ uri }: { uri: string }) {
   );
 }
 
-function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
+function PdfRenderer({ previewData, pdfRuntime, onFailure, onPageChange, restorePage }: {
   previewData: DocumentPreviewData;
   pdfRuntime: MobilePdfRuntime;
   onFailure(): void;
+  onPageChange?(page: number): void;
+  restorePage?: number;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const navigation = useContext(PreviewNavigationContext);
   const web = useRef<WebView>(null);
+  const restoredForRef = useRef<string | undefined>(undefined);
+  const decisionRef = useRef<{ html: string; saved: number | undefined } | undefined>(undefined);
   const [status, setStatus] = useState({ page: 1, pages: 0, zoom: 1 });
   const [passwordNeeded, setPasswordNeeded] = useState(false);
   const [password, setPassword] = useState("");
@@ -163,9 +171,19 @@ function PdfRenderer({ previewData, pdfRuntime, onFailure }: {
         Number.isFinite(data.pages) &&
         Number.isFinite(data.page) &&
         Number.isFinite(data.zoom)
-      )
+      ) {
         setStatus({ page: data.page, pages: data.pages, zoom: data.zoom });
-      else if (data.type === "error") fail();
+        if (data.pages < 1 || data.page < 1 || data.page > data.pages) return;
+        let decision = decisionRef.current;
+        if (decision?.html !== html) {
+          decision = { html, saved: restorePage };
+          decisionRef.current = decision;
+        }
+        if (restoredForRef.current !== html && shouldRestorePdfPage(decision.saved, data)) {
+          restoredForRef.current = html;
+          command({ type: "page", value: decision.saved });
+        } else onPageChange?.(data.page);
+      } else if (data.type === "error") fail();
       else if (data.type === "password") setPasswordNeeded(true);
       else if (data.type === "search" && Number.isFinite(data.matches))
         setMatches(data.matches);

@@ -5,6 +5,7 @@ import { ModelDocumentPreview } from "@/session/ModelDocumentPreview";
 import { DiagramDocumentPreview } from "@/session/DiagramDocumentPreview";
 import { File } from "expo-file-system";
 import { PdfDocumentPreview } from "@/session/PdfDocumentPreview";
+import { PdfPageMemoryContext } from "@/session/pdfPageRestore";
 import * as Clipboard from 'expo-clipboard';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { Image } from 'expo-image';
@@ -394,6 +395,14 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
       cancelled = true;
     };
   }, [deviceId, i18nInstance.language, initialRelPath, siblingListing, sortMode, workdir]);
+
+  const pdfPageMemory = useRef(new Map<string, number>());
+  useEffect(() => {
+    const keys = new Set(siblings?.map((item) => item.key));
+    for (const key of pdfPageMemory.current.keys()) {
+      if (!keys.has(key)) pdfPageMemory.current.delete(key);
+    }
+  }, [siblings]);
 
   const current = siblings?.[pageIndex] ?? null;
   const pageIndexRef = useRef(pageIndex);
@@ -887,6 +896,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
               recoveryEpoch={recoveryEpoch}
               targetLine={item.relPath === (singleAbsPath ?? initialRelPath) ? targetLine : null}
               workdir={workdir}
+              pdfPageMemory={pdfPageMemory.current}
             />
           </View>
         )}
@@ -921,6 +931,7 @@ function FilePreviewPage({
   exportToMedia,
   exportToUrl,
   prepareHtmlPreview,
+  pdfPageMemory,
   item,
   htmlBrowserActions,
   maker,
@@ -949,6 +960,7 @@ function FilePreviewPage({
   exportToMedia: ExportToMedia;
   exportToUrl: ExportToUrl;
   prepareHtmlPreview: PrepareMobileHtmlPreview;
+  pdfPageMemory: Map<string, number>;
   item: FileBrowserGridItem;
   htmlBrowserActions: HtmlBrowserActions;
   maker: Pick<MobileMakerTransport, 'fileBrowser' | 'fetchRemoteMedia'>;
@@ -1000,7 +1012,7 @@ function FilePreviewPage({
   ) {
     if (Platform.OS === 'android' && !retainPlayer) return null;
     content = (
-      <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} recoveryEpoch={recoveryEpoch} workdir={workdir} />
+      <PdfPreviewPage active={active} exportToUrl={exportToUrl} item={item} onDownload={onDownload} pdfPageMemory={pdfPageMemory} recoveryEpoch={recoveryEpoch} workdir={workdir} />
     );
   } else if (avKind) {
     if (!retainPlayer && (!active || avKind === 'video')) return null;
@@ -1288,6 +1300,7 @@ function PdfPreviewPage({
   exportToUrl,
   item,
   onDownload,
+  pdfPageMemory,
   recoveryEpoch,
   workdir,
 }: {
@@ -1295,6 +1308,7 @@ function PdfPreviewPage({
   exportToUrl(relPath: string, mtimeMs: number, options?: ExportToUrlOptions): Promise<string>;
   item: FileBrowserGridItem;
   onDownload(): void;
+  pdfPageMemory: Map<string, number>;
   recoveryEpoch: number;
   workdir: string;
 }) {
@@ -1379,6 +1393,10 @@ function PdfPreviewPage({
     item.name,
   ]);
   const pdfSource = useMemo(() => (url ? { uri: url } : null), [url]);
+  const pageMemory = useMemo(() => ({
+    restorePage: () => pdfPageMemory.get(item.key),
+    onPageChange: (page: number) => { pdfPageMemory.set(item.key, page); },
+  }), [pdfPageMemory, item.key]);
 
   if (failure) {
     return (
@@ -1403,7 +1421,9 @@ function PdfPreviewPage({
         {model ? (
           <ModelDocumentPreview uri={pdfSource.uri} name={item.name} />
         ) : (
-          <PdfDocumentPreview uri={pdfSource.uri} />
+          <PdfPageMemoryContext.Provider value={pageMemory}>
+            <PdfDocumentPreview uri={pdfSource.uri} />
+          </PdfPageMemoryContext.Provider>
         )}
       </>
   </View>
