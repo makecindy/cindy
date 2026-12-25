@@ -78,9 +78,12 @@ export interface HostCoordinatorQueueDeps {
     orcaRemoteLead?: string | null;
     source?: string | null;
     agentDeviceId?: string | null;
+    providerId?: string | null;
     remoteHostId?: string | null;
     status?: string | null;
   }>;
+  groupDeviceMember?(sessionId: string, row: { providerId?: string | null; agentDeviceId?: string | null;
+    remoteHostId?: string | null; status?: string | null }): boolean;
   persistMessage?: Deps['createUserMessage'];
   touchUserSend?: Deps['touchUserSend'];
   interactions?: { pending(sessionId: string): unknown[] | undefined } | null;
@@ -199,7 +202,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
               if (row?.orcaRole === 'worker' || parseOrcaRemoteLead(row?.orcaRemoteLead)) ctx.workerInputs.add(createOpts);
               else ctx.workerInputs.delete(createOpts);
             }
-            if (ctx.remoteStartupRecovery && row && isScheduledDeviceAgentTask(row) && typeof row.agentDeviceId === 'string' && row.agentDeviceId.length > 0) {
+            if (ctx.remoteStartupRecovery && row && (isScheduledDeviceAgentTask(row) || deps.groupDeviceMember?.(id, row) === true) && typeof row.agentDeviceId === 'string' && row.agentDeviceId.length > 0) {
               scheduledRemoteDeviceId = row.agentDeviceId;
             }
           }
