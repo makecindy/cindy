@@ -43,6 +43,7 @@ import { setSharedTaskDispatchHost } from '../../desktop/src/main/device-link/sh
 import { getOfficialAgentNetPeerBase, parseAgentNetUdpPort } from '../../desktop/src/main/device-link/agentNetStunDiscovery.ts';
 import { hasAgentNetRuntimeAssets } from './runtime-layout.mjs';
 import { createSessionPreferenceWriter } from '../../desktop/src/main/maker-ipc/sessionModelPreferenceCore.ts';
+import { getRemoteControlAccountForSession } from '../../desktop/src/main/device-link/settings-store.ts';
 import { createHostDeviceLink, HOST_DISPATCH_PORTS_WHILE_HELD } from './device-link.ts';
 import { createHostBuiltinRemoteHosting } from './agent/remote-agent-builtin-hosting.ts';
 import { createHostPiKernelProvider } from './agent/pi-kernel.ts';
@@ -5029,6 +5030,45 @@ test('Host syncs online peer WOL profile on connect and persists it to profileDi
   assert.ok(saved.includes('peer-pc'), 'expected peer-pc to be persisted in Host WOL registry');
   assert.ok(saved.includes('A4:83:E7:12:34:56'), 'expected peer-pc MAC profile to be persisted');
   await host.stop();
+});
+
+test('Host applies the signed-in account remote control setting before connecting', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'host-control-account-'));
+  const file = path.join(profile, 'device-link-settings.json');
+  configureAppDataDir(profile);
+  fs.writeFileSync(file, JSON.stringify({ remoteControlEnabled: true }));
+  let host;
+  const connections = [];
+  t.after(async () => {
+    await host?.stop();
+    commitVolatileAppSession('signed-out', null, true);
+    fs.rmSync(profile, { recursive: true, force: true });
+  });
+
+  const switchAccount = async id => {
+    await host?.stop();
+    configureHostOwner({ userDataDir: profile, ownerId: id });
+    host = createHostDeviceLink({
+      profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'test',
+      getWsUrl: () => 'ws://unused.invalid', canRegister: () => true,
+      getToken: async () => { connections.push(id); return null; },
+      getRemoteControlAccount: getRemoteControlAccountForSession,
+      invoke: async () => ({ status: 404, body: {} }), subscribe: () => () => {},
+    });
+    assert.equal(host.state().enabled, false);
+  };
+
+  await switchAccount('account-a');
+  await waitFor(() => host.state().enabled);
+  await host.setEnabled(false);
+  await switchAccount('account-b');
+  await waitFor(() => host.state().enabled && connections.includes('account-b'));
+  await host.setEnabled(true);
+  const before = connections.filter(id => id === 'account-a').length;
+  await switchAccount('account-a');
+  await waitFor(() => JSON.parse(fs.readFileSync(file, 'utf8')).remoteControlEnabled === false);
+  assert.equal(host.state().enabled, false);
+  assert.equal(connections.filter(id => id === 'account-a').length, before);
 });
 
 test('Host scopes trusted WOL proxy grants by ownerId so switching accounts denies same proxy deviceId', async t => {

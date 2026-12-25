@@ -760,6 +760,7 @@ import {
 
 import { onQuit, installQuitHandler, trackMainWindow } from './lifecycle';
 import { initStartupDiagnostics, noteSystemResume, noteSystemSuspend } from './startup-diagnostics';
+import { createEventLoopLagMonitor } from './diagnostics/eventLoopLagMonitorCore';
 import { runSingleInstanceStartupGate } from './singleInstanceStartupGate';
 import { isRunningUnderArm64Translation } from './arm64Translation';
 import { createStartupGateStallReporter } from './startupGateStallReport';
@@ -4431,6 +4432,17 @@ try {
   startAgentProcessPriorityWatcher({ listAcpHarnessPids: peekLivePluginHarnessPids });
 } catch (err) {
   createLogger('agent-process-priority').warn('watcher start threw', { error: String(err) });
+}
+
+try {
+  const eventLoopLagMonitor = createEventLoopLagMonitor({
+    logger: createLogger('event-loop-lag'),
+  });
+  onQuit('event-loop-lag-monitor', () => eventLoopLagMonitor.stop(), 'sync');
+} catch (err) {
+  createLogger('event-loop-lag').warn('monitor start threw', {
+    error: err instanceof Error ? err.name : typeof err,
+  });
 }
 
 if (!app.isPackaged) {
