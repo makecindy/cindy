@@ -8,6 +8,7 @@ import {
   SENSITIVE_CREDENTIAL_GLOB_PATTERNS,
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
+import { readonlyCommandArgumentsAreSafe, scanCurlGetOptions } from './readonly-command-options.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
 
 export { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
@@ -971,12 +972,6 @@ function substituteDefaults(s: string): string {
 
 const OUTPUT_REDIRECTION = /(?<!-)>>?(?!&)/;
 
-const CURL_UPLOAD_FLAGS = /(?:^|\s)-[a-zA-Z]*[dFT]|(?:^|\s)--(?:data|form|upload-file|json|url-query)[\w-]*/;
-const CURL_NONGET_METHOD = /(?:^|\s)(?:-X|--request)[=\s]*(?:POST|PUT|DELETE|PATCH)\b/i;
-const FETCH_OUTPUT_FLAGS = /(?:^|\s)-[a-zA-Z]*[oODP]|(?:^|\s)--(?:output(?:-dir|-document)?|remote-name|directory-prefix|dump-h[\w-]*)\b/;
-const CURL_REDIRECT_FLAGS = /(?:^|\s)(?:-[a-zA-Z]*L|--location(?:-trusted)?)\b/;
-const CURL_SENSITIVE_FLAGS = /(?:^|\s)-[a-zA-Z]*[ubxK]|(?:^|\s)--(?:user|netrc\S*|config|cookie\S*|resolve|connect-to|unix-socket|proxy\S*|interface|variable|expand[\w-]*|oauth2-bearer)\b|(?:-H|--header)[=\s]*['"]?\s*(?:[Aa]uthorization|[Cc]ookie|[Xx]-[Aa]pi-[Kk]ey|[Xx]-[Aa]uth|[Pp]roxy-[Aa]uthorization)/;
-
 const SAFE_GIT_SUBCOMMANDS: ReadonlySet<string> = new Set([
   'status', 'log', 'diff', 'show', 'branch', 'remote', 'rev-parse', 'describe',
   'blame', 'shortlog', 'tag', 'ls-files', 'cat-file', 'reflog',
@@ -1910,7 +1905,8 @@ function highImpactExecutionNeedsConsent(command: string, depth = 0): boolean {
     if (fromPipe && !unwrapped.inspectionOnly) {
       if (interpreterReadsProgramFromStdin(tokens)
         || interpreterReadsProgramFromStdin(rawTokens)) return true;
-      if (pipeCarriesRemoteContent && !isSafeReadonlyBin(bin, normalized, tokens)) return true;
+      if (pipeCarriesRemoteContent
+        && !isSafeReadonlyBin(bin, normalized, rawBin === bin ? rawTokens : tokens)) return true;
     }
     if (bin === 'eval' || rawBin === 'eval') return true;
     if (dumpsFullEnvironmentCommand(rawTokens)) return true;
@@ -2778,23 +2774,9 @@ function scopedDestructionNeedsConsent(
 function isSafeReadonlyBin(bin: string, segment: string, tokens: string[]): boolean {
   if (!SAFE_READONLY_BINS.has(bin)) return false;
   if (bin === 'find' && /-(?:exec(?:dir)?|ok(?:dir)?|delete)\b|-f(?:print[f0]?|ls)\b/.test(segment)) return false;
-  if (bin === 'sort' && /(?:^|\s)(?:-o\b|-o\S|--o[a-z-]*\b|--compress[a-z-]*\b)/.test(segment)) return false;
-  if ((bin === 'base64' || bin === 'tree') && /(?:^|\s)(?:-o\b|-o\S|--output\b)/.test(segment)) return false;
-  if (bin === 'rg' && (/--pre(?:=|\s|$)/.test(segment) || /--hostname-bin\b/.test(segment))) return false;
-  if (bin === 'yq' || bin === 'jq') {
-    if (/(?:^|\s)-i\b|(?:^|\s)--in-?place\b/.test(segment)) return false;
-    if (/(?<!\.)\b(?:env|strenv)\b|\$ENV\b/.test(segment)) return false;
-  }
-  if (bin === 'uniq' && tokens.slice(1).filter((t) => !t.startsWith('-')).length >= 2) return false;
-  if (bin === 'ps') {
-    const dumpsEnv = tokens.slice(1).some((t) => {
-      if (t.startsWith('--')) return /^--environ/.test(t);
-      if (t.startsWith('-')) return t.includes('E');
-      return /^[A-Za-z]+$/.test(t) && t.includes('e');
-    });
-    if (dumpsEnv) return false;
-  }
-  return true;
+  if ((bin === 'yq' || bin === 'jq')
+    && /(?<!\.)\b(?:env|strenv|envsubst)\b|\$ENV\b/.test(segment)) return false;
+  return readonlyCommandArgumentsAreSafe(bin, tokens.slice(1));
 }
 
 const SAFE_SED_SUBSTITUTE_DELIMITERS: ReadonlySet<string> = new Set(['/', '|', '#', '@', ':', ',', '~', '%']);
@@ -3030,33 +3012,14 @@ function isInternalFetchHostForm(t: string): boolean {
 
 function isSafeFetch(bin: string, segment: string, tokens: string[]): boolean {
   if (bin !== 'curl') return false;
-  if (FETCH_OUTPUT_FLAGS.test(segment)) return false;
-  if (CURL_UPLOAD_FLAGS.test(segment) || CURL_NONGET_METHOD.test(segment)) return false;
-  if (CURL_REDIRECT_FLAGS.test(segment)) return false;
-  if (CURL_SENSITIVE_FLAGS.test(segment)) return false;
-  if (/(?:^|\s)(?:-H|--header)[=\s]*@/.test(segment)) return false;
+  const options = scanCurlGetOptions(tokens.slice(1));
+  if (!options) return false;
   if (/%output\{/i.test(segment)) return false;
-  const DANGEROUS_CURL_LONG_OPTS = [
-    '--output', '--output-dir', '--remote-name', '--remote-name-all', '--remote-header-name',
-    '--dump-header', '--trace', '--trace-ascii', '--trace-config', '--etag-save', '--cookie-jar',
-    '--stderr', '--create-dirs', '--libcurl',
-    '--data', '--data-raw', '--data-binary', '--data-urlencode', '--data-ascii', '--form', '--form-string',
-    '--upload-file', '--json', '--url-query', '--request',
-    '--location', '--location-trusted',
-    '--user', '--netrc', '--netrc-file', '--netrc-optional', '--config', '--cookie', '--resolve', '--connect-to',
-    '--unix-socket', '--abstract-unix-socket', '--proxy', '--proxy-user', '--preproxy', '--interface',
-    '--variable', '--expand-url', '--oauth2-bearer', '--header', '--proxy-header', '--cert', '--key',
-  ];
-  for (const tok of tokens) {
-    if (!tok.startsWith('--')) continue;
-    const name = stripExpansions(tok.split('=')[0].replace(/['"\\]/g, ''));
-    if (name.length >= 3 && DANGEROUS_CURL_LONG_OPTS.some((full) => full.startsWith(name))) return false;
-  }
   const positional = tokens.slice(1).filter((t) => !t.startsWith('-'));
   if (positional.some((t) => /^[a-z][\w+.-]*:\/\//i.test(t) && !/^https?:\/\//i.test(t))) return false;
   if (positional.some((t) => /^https?:\/\/[^/?#]*@/i.test(t))) return false;
   if (positional.some((t) => t.includes('?'))) return false;
-  const globOff = /(?:^|\s)-[a-zA-Z]*g\b|(?:^|\s)--globoff\b/.test(segment);
+  const globOff = options.some(({ name }) => name === 'g' || name === 'globoff');
   if (!globOff && positional.some((t) => isFetchTargetToken(t) && /[{}[\]]/.test(t))) return false;
   const targets = positional.filter(isFetchTargetToken);
   if (targets.length === 0) return false;
