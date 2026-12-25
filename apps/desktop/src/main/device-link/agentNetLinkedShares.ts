@@ -715,7 +715,7 @@ export async function grantLinkedProviderShareExecutor(input: SharingExecutorInp
         .filter(e => e.expiresAt > at && e.certificate.deviceId !== input.executorDeviceId);
       if (executors.length >= 32) throw new Error('AGENT_NET_EXECUTOR_LIMIT');
       executors.push({ certificate: executorCertificate, generation, expiresAt });
-      const plain = { ...delegation, issuedAt: Math.max(Date.now(), delegation.issuedAt), executors };
+      const plain = { ...delegation, issuedAt: Math.max(Math.min(api.proofNow(), Date.now()), delegation.issuedAt), executors };
       const updated = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
       if (!verifyDelegation(api.rootPublicKey, updated)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
       try {
@@ -796,7 +796,7 @@ export async function revokeLinkedProviderShareExecutor(
       if (!delegation) return;
       const executors = (delegation.executors ?? []).filter(e => e.expiresAt > Date.now()
         && !(e.certificate.deviceId === input.executorDeviceId && e.generation === input.generation));
-      const plain = { ...delegation, issuedAt: Math.max(Date.now(), delegation.issuedAt), executors };
+      const plain = { ...delegation, issuedAt: Math.max(Math.min(api.proofNow(), Date.now()), delegation.issuedAt), executors };
       const updated = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
       if (!verifyDelegation(api.rootPublicKey, updated)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
       try {

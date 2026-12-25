@@ -193,7 +193,7 @@ export function createProviderShareLinkedExecutorCore(live: () => LinkedExecutor
         lease = { generation: randomUUID(), expiresAt };
         executors.push({ certificate: cert, ...lease });
       }
-      const plain = { ...previous, issuedAt: Math.max(at, previous.issuedAt), executors };
+      const plain = { ...previous, issuedAt: Math.max(Math.min(client.proofNow(), Date.now()), previous.issuedAt), executors };
       const next = { ...plain, signature: signature(api.identity.signingPrivateKey, delegationPayload(plain)) };
       if (!verifyDelegation(route.rootPublicKey, next)) throw new Error('INVALID_AGENT_NET_EXECUTOR_GRANT');
       admit();
