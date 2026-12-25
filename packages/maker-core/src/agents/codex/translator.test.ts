@@ -101,6 +101,24 @@ it('attributes only the unclassified terminal disconnect corroborated by the pro
   ]) expect(classifyCodexError(error, undefined, true).reason).not.toBe('upstream-server-error');
 });
 
+it('restricts the no-replay signal to the exact terminal Codex error', async () => {
+  const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+  for (const [candidate, willRetry, info] of [
+    [message, false, 'other'], [message, true, 'other'],
+    [message + ' Quoted in a diagnostic.', false, 'other'],
+    [message, false, 'serverOverloaded'],
+    ['stream disconnected before completion: stream closed before response.completed', false, 'other'],
+  ] as const) {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(makeParams({ message: candidate, willRetry, codexErrorInfo: info }), q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    const e = events.find(ev => ev.type === 'error');
+    expect(e?.data).toMatchObject({ willRetry, isTerminal: !willRetry });
+    expect((e?.data as { reason?: string })?.reason === 'codex-unrecoverable-tool-call')
+      .toBe(candidate === message && !willRetry && info === 'other');
+  }
+});
+
 describe('Codex assistant text streaming contract', () => {
   it.each(['completed', 'failed', 'interrupted'])('isolates failed sampling items when the retry turn is %s', async (status) => {
     const rt = newCodexRuntimeState();
@@ -472,6 +490,21 @@ describe('Cindy call_tool translation', () => {
     } }, q, makeCtx(newCodexRuntimeState()));
     const events = await collect(q);
     expect(events[0]).toMatchObject({ type: 'tool_use', data: { toolName: expectedName } });
+  });
+
+  it.each([
+    [{ name: 'create_workers', args: { workers: [] } }, 'mcp:cindy_orca:create_workers', { workers: [] }],
+    [{ name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } }, 'mcp:cindy_orca:send_to_worker', { target_session_id: 'w-1', message: 'hi' }],
+    [{ name: ' list_workers', args: {} }, 'mcp:cindy_orca:call_tool', { name: ' list_workers', args: {} }],
+    [{ name: 'create_workers', args: {}, extra: true }, 'mcp:cindy_orca:call_tool', { name: 'create_workers', args: {}, extra: true }],
+    [{ name: 'call_tool', args: {} }, 'mcp:cindy_orca:call_tool', { name: 'call_tool', args: {} }],
+  ] as const)('unwraps only strict cindy_orca call_tool envelopes', async (arguments_, expectedName, expectedInput) => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateItemNotification('started', { threadId: 't', turnId: 'u', item: {
+      type: 'mcpToolCall', id: 'm-orca', server: 'cindy_orca', tool: 'call_tool', arguments: arguments_,
+    } }, q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    expect(events[0]).toMatchObject({ type: 'tool_use', data: { toolName: expectedName, input: expectedInput } });
   });
 });
 
@@ -1044,6 +1077,66 @@ describe('translateErrorNotification', () => {
       codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 503 } } },
   ])('preserves ambiguous, authentication and transient failures: %j', error => {
     expect(classifyCodexError(error as Parameters<typeof classifyCodexError>[0]).reason).not.toBe('model_unavailable');
+  });
+
+  it('preserves HTTP 403 and shows access denied for an explicit model denial', async () => {
+    const structured = {
+      message: 'Reconnecting... 1/5',
+      additionalDetails: '{"error":{"code":"user_model_access_denied",'
+        + '"message":"user not allowed to access model. This user can only access models=[synthetic-private-model]. Tried to access group/synthetic-model"}}',
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 403 } },
+    } as const;
+    const fromDetails = {
+      message: 'Reconnecting... 1/5',
+      additionalDetails: 'unexpected status 403 Forbidden: {"error":{"code":"user_model_access_denied"}}',
+    } as const;
+    for (const error of [structured, fromDetails]) {
+      const classified = classifyCodexError(error as Parameters<typeof classifyCodexError>[0]);
+      expect(classified).toMatchObject({
+        reason: 'model_unavailable', errorStatus: 403, usageLimit: false, isCapacityError: false,
+        message: expect.stringContaining('[MODEL_SELECTION_UNAVAILABLE]'),
+      });
+      expect(classified.message).toMatch(/access denied|cannot access/i);
+      expect(classified.data).toMatchObject({
+        reason: 'model_unavailable', errorStatus: 403, message: classified.message,
+      });
+      expect(JSON.stringify(classified)).not.toMatch(/synthetic-private-model|Tried to access|Reconnecting/);
+    }
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(
+      { threadId: 't1', turnId: 'turn-a', willRetry: false, error: structured },
+      q, makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+      reason: 'model_unavailable', errorStatus: 403, isTerminal: true, willRetry: false,
+      message: expect.stringContaining('[MODEL_SELECTION_UNAVAILABLE]'),
+    }) })]);
+    expect((events[0]?.data as { message?: string }).message).toMatch(/access denied|cannot access/i);
+    expect(JSON.stringify(events)).not.toMatch(/synthetic-private-model|Tried to access|Reconnecting/);
+    expect(classifyCodexError({ message: 'HTTP 403: Forbidden' }).reason).not.toBe('model_unavailable');
+    const notFound = classifyCodexError({
+      message: 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found"}}',
+    });
+    expect(notFound).toMatchObject({ reason: 'model_unavailable', errorStatus: 400 });
+    expect(notFound.message).not.toMatch(/access denied|cannot access/i);
+  });
+
+  it.each([
+    { message: 'Error running remote compact task', additionalDetails: '{"error":{"type":"user_model_access_denied"}}' },
+    { message: '{"code":"user_model_access_denied"}' },
+    { message: '{"error":{"code":"user_model_access_denied"}}', codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 400 } } },
+  ])('shows access denied for an explicit model denial without a 403 status: %j', async error => {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(
+      { threadId: 't1', turnId: 'turn-a', willRetry: false, error },
+      q, makeCtx(newCodexRuntimeState()),
+    );
+    const events = await collect(q);
+    expect(events).toEqual([expect.objectContaining({ type: 'error', data: expect.objectContaining({
+      reason: 'model_unavailable', isTerminal: true, willRetry: false,
+      message: expect.stringMatching(/access denied|cannot access/i),
+    }) })]);
   });
 
   it('classifies only the nested account-denial envelope and preserves its safe explanation', () => {

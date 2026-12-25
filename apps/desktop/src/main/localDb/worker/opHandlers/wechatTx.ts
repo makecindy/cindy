@@ -2,7 +2,12 @@ import { randomUUID } from 'node:crypto';
 
 import type Database from 'better-sqlite3';
 
-import { WECHAT_CONTEXT_BATCH_SIZE, WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL } from '../../client/tx/types.js';
+import {
+  WECHAT_CONTEXT_BATCH_SIZE,
+  WECHAT_OUTBOX_AGE_LIMIT_MS,
+  WECHAT_OUTBOX_ATTEMPT_LIMIT,
+  WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL,
+} from '../../client/tx/types.js';
 import type {
   WechatActivateBindingEpochResult,
   WechatCancelForCommandResult,
@@ -51,6 +56,9 @@ interface InboxStatusRow {
 interface OutboxTaskRow {
   taskId: string;
   status: string;
+  taskStatus?: string;
+  attempts?: number;
+  createdAt?: number;
 }
 
 export function wechatActivateBindingEpoch(
@@ -676,6 +684,9 @@ export function wechatRecordOutboxFailure(
   const nextRetryAt = expectTimestamp(payload.nextRetryAt, 'nextRetryAt');
   const permanent = expectBoolean(payload.terminal, 'terminal');
   const errorCode = expectMachineCode(payload.errorCode, 'errorCode');
+  const failedAt = payload.now === undefined ? undefined : expectTimestamp(payload.now, 'now');
+  const fromPending = payload.fromPending === undefined
+    ? false : expectBoolean(payload.fromPending, 'fromPending');
   const blocking = payload.terminalIfBlocking === undefined
     ? undefined : asRecord(payload.terminalIfBlocking, 'terminalIfBlocking');
   const now = blocking && expectTimestamp(blocking.now, 'terminalIfBlocking.now');
@@ -685,11 +696,19 @@ export function wechatRecordOutboxFailure(
   return db.transaction(() => {
     const row = db
       .prepare(
-        'SELECT task_id AS taskId, status FROM wechat_outbox WHERE id = ? AND binding_epoch = ?',
+        `SELECT o.task_id AS taskId, o.status, o.attempts, o.created_at AS createdAt,
+                i.status AS taskStatus
+         FROM wechat_outbox o
+         LEFT JOIN wechat_inbox i ON i.binding_epoch = o.binding_epoch AND i.id = o.task_id
+         WHERE o.id = ? AND o.binding_epoch = ?`,
       )
       .get(outboxId, bindingEpoch) as OutboxTaskRow | undefined;
     if (!row) return { changed: false, taskId: null, taskFailed: false };
-    const blocked = !permanent && now !== undefined && row.status === 'sending'
+    const exhaustedAttempts = (row.attempts ?? 0) >= WECHAT_OUTBOX_ATTEMPT_LIMIT;
+    const expiredAge = failedAt !== undefined && (row.createdAt ?? 0) + WECHAT_OUTBOX_AGE_LIMIT_MS <= failedAt;
+    const taskSettled = row.taskStatus === 'failed_terminal' || row.taskStatus === 'completed';
+    const blocked = !permanent && !exhaustedAttempts && !expiredAge && !fromPending && !taskSettled && now !== undefined
+      && row.status === 'sending'
       ? db.prepare(
           `SELECT i.context_nonce AS contextNonce FROM wechat_inbox i
            WHERE i.id = ? AND i.binding_epoch = ? AND i.status = 'delivery_pending'
@@ -701,15 +720,22 @@ export function wechatRecordOutboxFailure(
         ).get(row.taskId, bindingEpoch, now) as { contextNonce: string } | undefined
       : undefined;
     const retryWithFreshContext = blocked !== undefined && contextNonce !== undefined && blocked.contextNonce !== contextNonce;
-    const terminal = permanent || (blocked !== undefined && !retryWithFreshContext);
+    const terminal = permanent || exhaustedAttempts || expiredAge || taskSettled
+      || (blocked !== undefined && !retryWithFreshContext);
     const changed =
       db
         .prepare(
           `UPDATE wechat_outbox
            SET status = ?, next_retry_at = ?
-           WHERE id = ? AND binding_epoch = ? AND status = 'sending'`,
+           WHERE id = ? AND binding_epoch = ? AND status = ?`,
         )
-        .run(terminal ? 'failed_terminal' : 'pending', retryWithFreshContext ? now : nextRetryAt, outboxId, bindingEpoch)
+        .run(
+          terminal ? 'failed_terminal' : 'pending',
+          retryWithFreshContext ? now : nextRetryAt,
+          outboxId,
+          bindingEpoch,
+          fromPending ? 'pending' : 'sending',
+        )
         .changes === 1;
     if (!changed) return { changed: false, taskId: row.taskId, taskFailed: false };
 
@@ -727,7 +753,7 @@ export function wechatRecordOutboxFailure(
     db.prepare(
       `UPDATE wechat_outbox
        SET status = 'failed_terminal'
-       WHERE task_id = ? AND binding_epoch = ? AND status != 'delivered'`,
+       WHERE task_id = ? AND binding_epoch = ? AND status = 'pending'`,
     ).run(row.taskId, bindingEpoch);
     const taskFailed =
       db
@@ -738,6 +764,12 @@ export function wechatRecordOutboxFailure(
         )
         .run(errorCode, row.taskId, bindingEpoch).changes === 1;
     if (taskFailed) releaseTaskMediaRefs(db, row.taskId);
+    else {
+      db.prepare(
+        `UPDATE wechat_inbox SET last_error_code = ?
+         WHERE id = ? AND binding_epoch = ? AND status = 'expired'`,
+      ).run(errorCode, row.taskId, bindingEpoch);
+    }
     return { changed: true, taskId: row.taskId, taskFailed };
   })();
 }

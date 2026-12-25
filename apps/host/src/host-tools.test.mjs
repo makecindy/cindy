@@ -13,9 +13,11 @@ import { getActiveDataOwnerPushStamp, commitVolatileAppSession, ownerScopedUserD
 import { writeProjectsRootDirectory } from '../../desktop/src/main/projects-root-settings.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createRequire } from 'node:module';
 import { createHostConfirmations } from './host-confirmations.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 import { createHostToolService } from './agent/host-tools.ts';
+import { createHostDiagnosticsCallbacks } from './agent/host-diagnostics.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
@@ -28,6 +30,10 @@ import { handlePluginHostToolRequest } from '../../desktop/src/main/cindy-brain/
 import { createHostToolRuntime, setHostToolProviders } from '../../desktop/src/main/mcp-integrations/hostToolCaller.ts';
 import { HELP_KNOWLEDGE } from '../../desktop/src/main/maker-ipc/helpKnowledge.generated.ts';
 import { Scheduler } from '@cindy/maker-scheduler';
+
+const require = createRequire(new URL('../../../packages/lizi-mcps/package.json', import.meta.url));
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 
 test('plugin confirmations bind the reply to the selected authenticated controller', async () => {
   const confirmations = createHostConfirmations({ current: () => true });
@@ -843,6 +849,113 @@ test('host tool service enforces send_to_session create circuit breaker for conc
   assert.equal(blockedDepth.data.current, 4);
   assert.equal(blockedDepth.data.limit, 4);
   assert.equal(calls, 2);
+});
+
+test('Node Host missing cross-device dependencies return initiator diagnostics, not peer upgrade guidance', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-tools-diagnostics-'));
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles, projectAliases, recentWorkdirs]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(col => `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}`).join(', ')})`);
+  }
+  const now = Date.now();
+  sqlite.prepare(
+    'INSERT INTO sessions (id, title, agent_kind, model, working_dir, created_at, updated_at, status, source, created_by_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run('s0', 's0', 'codex', 'm', profile, now, now, 'active', 'desktop', null);
+  configureHostOwner({ userDataDir: profile, ownerId: 'diagnostics-owner' });
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'diagnostics-owner');
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: profile,
+    ownerId: 'diagnostics-owner',
+    owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true,
+    deviceId: () => 'host-dev-1',
+    getGhost: () => null,
+    getSession: () => undefined,
+    confirmations,
+    taskActions: { input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }) },
+    groupTasks: async () => { throw new Error('local send must not run'); },
+    scheduler: { getScheduler: () => ({ list: async () => [], get: async () => null }) },
+    hostDiagnostics: createHostDiagnosticsCallbacks({
+      current: () => true,
+      deviceId: () => 'host-dev-1',
+      readPluginStatus: async pluginId => ({ ok: true, plugins: [], pluginId }),
+      readLogs: async options => ({ ok: true, entries: [], options }),
+    }),
+    t: key => key,
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const agent = helper.toHostTools({ agentKind: 'codex', workingDir: profile, sessionId: 's0' });
+  const schedulerProvider = service.providers.find(p => p.name === 'cindy_scheduler');
+  const schedules = schedulerProvider.toHostTools({ agentKind: 'codex', workingDir: profile, sessionId: 's0' });
+  t.after(async () => {
+    await agent.close();
+    await schedules.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const body = result => JSON.parse(result.content[0].text);
+  for (const [tool, args] of [
+    ['list_history_devices', {}],
+    ['list_sessions', { device: 'all' }],
+    ['send_to_session', { target_session_id: 'peer::task-1', message: 'hi' }],
+    ['get_chat_history', { session_ids: ['peer::task-1'] }],
+    ['list_projects', { device: 'peer' }],
+    ['create_project', { device: 'peer', name: 'Demo' }],
+    ['get_project_info', { device: 'peer', project_key: 'local:/repo' }],
+    ['get_project_icon', { device: 'peer', project_key: 'local:/repo' }],
+    ['update_project_info', { device: 'peer', project_key: 'local:/repo', field: 'name', value: 'Demo' }],
+    ['get_plugin_runtime_status', { device: 'peer' }],
+    ['read_host_logs', { device: 'peer' }],
+  ]) {
+    const result = body(await agent.call(tool, args));
+    assert.equal(result.ok, false, tool);
+    assert.equal(result.errorCode, 'REMOTE_UNSUPPORTED', tool);
+    assert.match(result.data.hint, /当前宿主尚不支持/, tool);
+    assert.match(result.data.hint, /重连.*无效/, tool);
+    assert.doesNotMatch(result.data.hint, /需要对方升级/, tool);
+  }
+  for (const [tool, args] of [
+    ['schedule_list', { device: 'all' }],
+    ['schedule_get', { id: 'x', device: 'peer' }],
+    ['schedule_update', { id: 'x', device: 'peer', bindToCurrentSession: true }],
+  ]) {
+    const result = body(await schedules.call(tool, args));
+    assert.equal(result.code, 'REMOTE_UNSUPPORTED', tool);
+    assert.match(result.message, /当前宿主尚不支持作为发起端.*重连或升级目标电脑均无效/, tool);
+  }
+
+  assert.equal(body(await agent.call('list_projects', { device: 'host-dev-1' })).ok, true);
+  assert.deepEqual(body(await agent.call('read_host_logs', { device: 'host-dev-1', lines: 5 })),
+    { ok: true, entries: [], options: { lines: 5 }, scope: 'local' });
+  assert.equal(body(await agent.call('get_plugin_runtime_status', { plugin_id: 'demo' })).pluginId, 'demo');
+  assert.deepEqual(body(await schedules.call('schedule_list', {})), { ok: true, data: [], scope: 'local' });
+
+  const describeTools = async (provider, names) => {
+    const server = provider.toClaudeSdkConfig({ agentKind: 'claude-code', workingDir: profile, sessionId: 's0' }).instance;
+    const client = new Client({ name: 'host-tools-test', version: '0.0.0' });
+    const [clientTx, serverTx] = InMemoryTransport.createLinkedPair();
+    try {
+      await Promise.all([client.connect(clientTx), server.connect(serverTx)]);
+      for (const name of names) {
+        const { tool } = body(await client.callTool({ name: 'list_tools', arguments: { name } }));
+        assert.match(tool.description, /当前宿主尚不支持|This host does not support|this host does not support/i, name);
+        const text = `${tool.description} ${tool.inputSchema.properties.device?.description ?? ''}`;
+        assert.doesNotMatch(text, /device="all"|device=<|list_machines|传 device/, name);
+      }
+    } finally {
+      await Promise.all([client.close(), server.close()]);
+    }
+  };
+  await describeTools(helper, ['list_sessions', 'search_chat_history', 'get_chat_history', 'list_projects', 'create_project',
+    'get_project_info', 'get_project_icon', 'update_project_info', 'get_plugin_runtime_status', 'read_host_logs', 'host_devices']);
+  await describeTools(schedulerProvider, ['schedule_list', 'schedule_get', 'schedule_list_runs', 'schedule_create',
+    'schedule_update', 'schedule_pause', 'schedule_resume', 'schedule_run_now', 'schedule_delete']);
 });
 
 test('Node Host host_devices enforces session isolation, restricted surface, and stale owner denial', async () => {

@@ -74,7 +74,6 @@ vi.mock('../../terminal/ptyFactory.js', async (importOriginal) => {
         raw._isReady = config.isReady ?? true;
         raw._deferreds = config.deferreds ?? [];
         raw._agent = {
-          _useConpty: true,
           _useConptyDll: Boolean(options.useConptyDll),
           inSocket: { destroy: config.inSocketDestroy ?? vi.fn(), destroyed: false },
           outSocket: { destroy: config.outSocketDestroy ?? vi.fn(), destroyed: false, listenerCount: () => 0, on: vi.fn(), once: vi.fn() },

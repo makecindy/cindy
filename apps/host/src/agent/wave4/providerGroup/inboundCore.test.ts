@@ -18,7 +18,7 @@ const OWNER: HostIpcOwnerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 const PICK = { action: 'pick', providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-sonnet-4-5', sessionId: 's1', exclude: [] };
 const USAGE_ROW = ['2026-12-23', 'anthropic', 'local', 'claude-code', 'm', 1, 10, 5, 0, 0, 0.1, 1_766_000_000_000];
 
-function fixture(options: { withFastPolicy?: boolean; withRebalance?: boolean; withContinuity?: boolean; remoteAllowed?: boolean } = {}) {
+function fixture(options: { withFastPolicy?: boolean; withRebalance?: boolean; withContinuity?: boolean; remoteAllowed?: boolean; extra?: Partial<ProviderGroupInboundSources> } = {}) {
   const calls = {
     pick: 0, cooled: [] as unknown[], bound: [] as unknown[], reported: [] as Array<{ controller: string; rows: ProviderGroupRemoteUsageRow[] }>,
     rebalance: [] as unknown[], read: [] as unknown[], write: [] as unknown[], warned: [] as unknown[], continuity: [] as unknown[],
@@ -57,7 +57,7 @@ function fixture(options: { withFastPolicy?: boolean; withRebalance?: boolean; w
     runningTurns: async () => new Map([['anthropic', 2]]),
     scope: () => scope,
     now: () => Date.now(),
-    replaceReportedUsage: (controller, _since, rows) => { calls.reported.push({ controller, rows }); },
+    acceptReportedUsage: async (controller, report, admit) => { admit(); calls.reported.push({ controller, rows: report.rows }); return true; },
     sessionGroup: async () => ({ providerId: 'anthropic', memberKey: 'local' }) as never,
     management: {
       async read(_link, command) { calls.read.push(command); return { providerId: 'anthropic', config: GROUP, members: [] }; },
@@ -71,6 +71,7 @@ function fixture(options: { withFastPolicy?: boolean; withRebalance?: boolean; w
       executeRebalance: async (_link, command) => { calls.rebalance.push(command); return { ok: true }; },
     }),
     ...(options.withContinuity ? { continuity: { async handle(controller, raw) { calls.continuity.push({ controller, raw }); return { ok: true }; } } } : {}),
+    ...options.extra,
   };
   const inbound = createProviderGroupInbound(sources);
   const ctx = { controllerDeviceId: CONTROLLER, channel: PROVIDER_GROUP_REMOTE_CHANNEL };
@@ -195,6 +196,73 @@ test('usage reports commit once per sequence, assemble parts in order and refuse
   assert.equal(f.calls.reported.length, 2);
 });
 
+test('a usage report written from a queue outside its request still checks that request at commit, and refuses once write access or the link is lost', async () => {
+  const queue: Array<() => void> = [];
+  let queued: () => void = () => {};
+  const next = () => new Promise<void>(resolve => { queued = resolve; });
+  const f = fixture({ extra: {
+    acceptReportedUsage: (controller, report, admit) => new Promise<boolean>((resolve, reject) => {
+      queue.push(() => {
+        try { admit(); f.calls.reported.push({ controller, rows: report.rows }); resolve(true); } catch (error) { reject(error); }
+      });
+      queued();
+    }),
+  } });
+  const other = { controllerDeviceId: 'peer-2', channel: PROVIDER_GROUP_REMOTE_CHANNEL };
+  let pushed = next();
+  const first = f.send({ action: 'usage', seq: 5, sinceDay: null, rows: [USAGE_ROW] });
+  await pushed;
+  runDeviceLinkInvokeContext(other as never, () => queue.shift()!());
+  await first;
+  assert.equal(f.calls.reported.length, 1);
+
+  pushed = next();
+  const second = f.send({ action: 'usage', seq: 6, sinceDay: null, rows: [USAGE_ROW] });
+  await pushed;
+  queue.shift()!();
+  await second;
+  assert.equal(f.calls.reported.length, 2);
+
+  pushed = next();
+  const revoked = f.send({ action: 'usage', seq: 7, sinceDay: null, rows: [USAGE_ROW] });
+  await pushed;
+  f.state.writable = false;
+  queue.shift()!();
+  await assert.rejects(revoked, refused('PRECONDITION_FAILED'));
+  f.state.writable = true;
+
+  pushed = next();
+  const dropped = f.send({ action: 'usage', seq: 8, sinceDay: null, rows: [USAGE_ROW] });
+  await pushed;
+  f.state.alive = false;
+  runDeviceLinkInvokeContext(other as never, () => queue.shift()!());
+  await assert.rejects(dropped, refused('PRECONDITION_FAILED'));
+  assert.equal(f.calls.reported.length, 2);
+});
+
+test('usage and multi-part usage-part refuse immediately when no usage writer is wired or the owner scope is stale', async () => {
+  const unwired = fixture({ extra: { acceptReportedUsage: undefined } });
+  await assert.rejects(unwired.send({ action: 'usage', seq: 1, sinceDay: null, rows: [USAGE_ROW] }), refused('UNSUPPORTED_CAPABILITY'));
+  await assert.rejects(
+    unwired.send({ action: 'usage-part', seq: 2, sinceDay: null, total: 2, offset: 0, rows: [USAGE_ROW] }),
+    refused('UNSUPPORTED_CAPABILITY'),
+  );
+  unwired.state.held = true;
+  await assert.rejects(unwired.send({ action: 'usage', seq: 3, sinceDay: null, rows: [USAGE_ROW] }), refused('PRECONDITION_FAILED'));
+
+  let current = false;
+  const router = {} as never;
+  const externalLoad = createProviderGroupExternalLoad({ now: () => 1 });
+  const staleScope = fixture({
+    extra: { scope: () => ({ router, externalLoad, isCurrent: () => current }) as unknown as ProviderGroupOwnerScope },
+  });
+  await assert.rejects(staleScope.send({ action: 'usage', seq: 1, sinceDay: null, rows: [USAGE_ROW] }), refused('PRECONDITION_FAILED'));
+  assert.equal(staleScope.calls.reported.length, 0);
+  current = true;
+  assert.deepEqual(await staleScope.send({ action: 'usage', seq: 1, sinceDay: null, rows: [USAGE_ROW] }), {});
+  assert.equal(staleScope.calls.reported.length, 1);
+});
+
 test('view shows the public group only while sharing is allowed and the link is current', async () => {
   const f = fixture();
   const view = await f.send({ action: 'view', providerId: 'anthropic' }) as { config: ProviderGroupConfig | null };
@@ -277,6 +345,137 @@ test('continuity requests reach the host port only when it exists and writes are
   assert.equal(f.calls.continuity.length, 1);
 });
 
+test('continuity revoke and inspect need only a current link; prepare and admit need the commit gate before and after', async () => {
+  const gates: Array<{ action: string; held: boolean }> = [];
+  let after: (() => void) | undefined;
+  const f = fixture({ extra: { continuity: { async handle(_controller, raw, gate) {
+    const action = (raw as { action: string }).action;
+    after?.();
+    let held = false;
+    try { gate.assertBeforeSend(); } catch { held = true; }
+    gates.push({ action, held });
+    return { ok: true };
+  } } } });
+  f.state.held = true;
+  assert.deepEqual(await f.send({ action: 'continuity-revoke', id: 'g1' }), { ok: true });
+  assert.deepEqual(await f.send({ action: 'continuity-inspect', id: 'g1' }), { ok: true });
+  await assert.rejects(f.send({ action: 'continuity-prepare' }), refused('PRECONDITION_FAILED'));
+  await assert.rejects(f.send({ action: 'continuity-admit' }), refused('PRECONDITION_FAILED'));
+  assert.deepEqual(gates, [{ action: 'continuity-revoke', held: true }, { action: 'continuity-inspect', held: true }]);
+  f.state.held = false;
+  after = () => { f.state.generation += 1; };
+  await assert.rejects(f.send({ action: 'continuity-prepare' }), refused('PRECONDITION_FAILED'));
+  assert.deepEqual(gates.at(-1), { action: 'continuity-prepare', held: true });
+  after = () => { f.state.alive = false; };
+  await assert.rejects(f.send({ action: 'continuity-revoke', id: 'g1' }), refused('PRECONDITION_FAILED'));
+});
+
+const OFFER = { id: 'grant-1', remainingMs: 60_000, config: GROUP };
+
+test('pick hands the request gate to continuity preparation and attaches only a valid offer', async () => {
+  const seen: Array<{ controller: string; held: boolean }> = [];
+  const f = fixture({ extra: { prepareContinuity: async (controller, _request, member, gate) => {
+    assert.equal(member.key, 'local');
+    let held = false;
+    try { gate.assertBeforeSend(); } catch { held = true; }
+    seen.push({ controller, held });
+    return OFFER;
+  } } });
+  const reply = await f.send(PICK) as { kind: string; continuity?: unknown };
+  assert.equal(reply.kind, 'member');
+  assert.deepEqual(reply.continuity, OFFER);
+  assert.deepEqual(seen, [{ controller: CONTROLLER, held: false }]);
+  for (const bad of [{ ...OFFER, remainingMs: 0 }, { ...OFFER, remainingMs: 31 * 60_000 }, { ...OFFER, id: '' }, { ...OFFER, config: null }, null]) {
+    const g = fixture({ extra: { prepareContinuity: async () => bad as never } });
+    const out = await g.send(PICK) as { kind: string; continuity?: unknown };
+    assert.equal(out.kind, 'member');
+    assert.equal(out.continuity, undefined);
+  }
+});
+
+test('pick never asks for continuity once the commit gate fails, and drops an offer that comes back after it failed', async () => {
+  let asked = 0;
+  const held = fixture({ extra: { prepareContinuity: async () => { asked++; return OFFER; } } });
+  held.state.onBind = () => { held.state.generation += 1; };
+  const reply = await held.send(PICK) as { kind: string; continuity?: unknown };
+  assert.equal(reply.continuity, undefined);
+  assert.equal(asked, 0);
+  const writer = fixture({ extra: { prepareContinuity: async () => { asked++; return OFFER; } } });
+  writer.state.onBind = () => { writer.state.writable = false; };
+  assert.equal((await writer.send(PICK) as { continuity?: unknown }).continuity, undefined);
+  assert.equal(asked, 0);
+  const late = fixture({ extra: { prepareContinuity: async () => { asked++; late.state.generation += 1; return OFFER; } } });
+  const out = await late.send(PICK) as { kind: string; continuity?: unknown };
+  assert.equal(asked, 1);
+  assert.equal(out.continuity, undefined);
+  const gone = fixture({ extra: { prepareContinuity: async () => { gone.state.alive = false; return OFFER; } } });
+  await assert.rejects(gone.send(PICK), refused('PRECONDITION_FAILED'));
+  const holdStarts = fixture({ extra: { prepareContinuity: async () => { holdStarts.state.held = true; return OFFER; } } });
+  await assert.rejects(holdStarts.send(PICK), refused('PRECONDITION_FAILED'));
+});
+
+test('the continuity gate still checks this request when the transport runs the write outside the request context', async () => {
+  const run = async (loseAccess: boolean) => {
+    const outcome: string[] = [];
+    let release: (() => void) | undefined;
+    const f = fixture({ extra: { prepareContinuity: async (_controller, _request, _member, gate) => {
+      await new Promise<void>(resolve => {
+        release = () => {
+          try { gate.assertBeforeSend(); outcome.push('sent'); } catch (error) { outcome.push((error as { code?: string }).code ?? 'error'); }
+          resolve();
+        };
+      });
+      return OFFER;
+    } } });
+    const reply = f.send(PICK) as Promise<{ continuity?: unknown }>;
+    for (let i = 0; i < 10 && !release; i++) await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(release, 'the pick reached continuity preparation');
+    if (loseAccess) f.state.sameAccount = false;
+    release!();
+    return { reply, outcome };
+  };
+  const ok = await run(false);
+  assert.deepEqual((await ok.reply).continuity, OFFER);
+  assert.deepEqual(ok.outcome, ['sent']);
+  const lost = await run(true);
+  await assert.rejects(lost.reply, refused('PERMISSION_DENIED'));
+  assert.deepEqual(lost.outcome, ['PERMISSION_DENIED']);
+});
+
+test('continuity preparation is offered to pick only, never to other actions', async () => {
+  let asked = 0;
+  const f = fixture({ extra: { prepareContinuity: async () => { asked++; return OFFER; } } });
+  await f.send({ action: 'cool', providerId: 'anthropic', memberKey: 'local', cause: 'auth' });
+  await f.send({ action: 'view', providerId: 'anthropic' });
+  assert.equal(asked, 0);
+});
+
+test('bound reserve reads only while the link is current and treats non-boolean answers as unknown', async () => {
+  const BOUND = { action: 'bound-reserve', providerId: 'anthropic', sessionId: 's1', model: 'm', reservePercent: 20 };
+  const reads: string[] = [];
+  let answer: unknown = true;
+  let during: (() => void) | undefined;
+  const f = fixture({ extra: { readBoundReserve: async controller => { reads.push(controller); during?.(); return answer as boolean; } } });
+  assert.deepEqual(await f.send(BOUND), { belowReserve: true });
+  answer = 'yes';
+  assert.deepEqual(await f.send(BOUND), {});
+  answer = false;
+  f.state.held = true;
+  assert.deepEqual(await f.send(BOUND), { belowReserve: false });
+  f.state.held = false;
+  during = () => { f.state.alive = false; };
+  await assert.rejects(f.send(BOUND), refused('PRECONDITION_FAILED'));
+  during = () => { f.state.ownerKey = 'key-b'; };
+  f.state.alive = true;
+  await assert.rejects(f.send(BOUND), refused('PRECONDITION_FAILED'));
+  assert.deepEqual(reads, [CONTROLLER, CONTROLLER, CONTROLLER, CONTROLLER, CONTROLLER]);
+  f.state.ownerKey = 'key-a'; f.state.alive = false;
+  await assert.rejects(f.send(BOUND), refused('PRECONDITION_FAILED'));
+  assert.equal(reads.length, 5);
+  const bare = fixture();
+  assert.deepEqual(await bare.send(BOUND), {});
+});
+
 test('session group and rebalance suggestions are readable while the link is current', async () => {
   const f = fixture();
   assert.deepEqual(await f.send({ action: 'session-group', sessionId: 's1' }), { group: { providerId: 'anthropic', memberKey: 'local' } });
@@ -326,4 +525,251 @@ test('the allowlist is exactly the in-domain actions and never includes share li
     'session-group', 'usage', 'usage-part', 'view',
   ]);
   assert.deepEqual([...PROVIDER_GROUP_INBOUND_MANAGEMENT_ACTIONS], ['candidates', 'delete-if-current', 'get', 'save-if-current']);
+});
+
+test('committed management writes and rebalance choices survive post-commit lifetime abort while peer loss and pre-commit abort still refuse', async () => {
+  const save = { action: 'manage-group', command: { action: 'save-if-current', providerId: 'anthropic', expectedConfig: GROUP, config: { ...GROUP, autoSwitch: false } } };
+  const pref = { action: 'rebalance-preference', sessionId: 's1', enabled: false };
+
+  const f1 = fixture();
+  const inbound1 = createProviderGroupInbound({
+    ...f1.sources,
+    management: {
+      ...f1.sources.management,
+      async write(link) {
+        link.assertBeforeCommit();
+        f1.lifetime.abort();
+        return { providerId: 'anthropic', config: { ...GROUP, autoSwitch: false }, members: [] };
+      },
+    },
+  });
+  const ctx = { controllerDeviceId: CONTROLLER, channel: PROVIDER_GROUP_REMOTE_CHANNEL };
+  const saved = await runDeviceLinkInvokeContext(ctx, () => inbound1.handler.handle(CONTROLLER, save)) as { result: { config: ProviderGroupConfig } };
+  assert.equal(saved.result.config.autoSwitch, false);
+
+  const f2 = fixture();
+  const inbound2 = createProviderGroupInbound({
+    ...f2.sources,
+    executeRebalance: async (link) => {
+      link.assertBeforeCommit();
+      f2.lifetime.abort();
+      return { ok: true };
+    },
+  });
+  assert.deepEqual(await runDeviceLinkInvokeContext(ctx, () => inbound2.handler.handle(CONTROLLER, pref)), { ok: true });
+
+  const f3 = fixture();
+  let wrote = 0;
+  const inbound3 = createProviderGroupInbound({
+    ...f3.sources,
+    management: {
+      ...f3.sources.management,
+      async write(link) {
+        f3.lifetime.abort();
+        link.assertBeforeCommit();
+        wrote++;
+        return { providerId: 'anthropic', config: GROUP, members: [] };
+      },
+    },
+  });
+  await assert.rejects(runDeviceLinkInvokeContext(ctx, () => inbound3.handler.handle(CONTROLLER, save)), refused('PRECONDITION_FAILED'));
+  assert.equal(wrote, 0);
+
+  const f4 = fixture();
+  const inbound4 = createProviderGroupInbound({
+    ...f4.sources,
+    management: {
+      ...f4.sources.management,
+      async write(link) {
+        link.assertBeforeCommit();
+        f4.state.alive = false;
+        return { providerId: 'anthropic', config: GROUP, members: [] };
+      },
+    },
+  });
+  await assert.rejects(runDeviceLinkInvokeContext(ctx, () => inbound4.handler.handle(CONTROLLER, save)), refused('PRECONDITION_FAILED'));
+});
+
+test('pick rejects after post-bind hold or lifetime abort, and no-op usage does not bypass stale checks', async () => {
+  const pick = { action: 'pick', providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-sonnet-4-5', sessionId: 's1', exclude: [] };
+  for (const mutate of [
+    (f: ReturnType<typeof fixture>) => { f.state.held = true; },
+    (f: ReturnType<typeof fixture>) => { f.lifetime.abort(); },
+  ]) {
+    let bound = 0;
+    const f = fixture({
+      extra: {
+        bindFastPolicy: async (_input, link) => {
+          link.assertBeforeCommit();
+          bound += 1;
+          mutate(f);
+        },
+      },
+    });
+    await assert.rejects(f.send(pick), refused('PRECONDITION_FAILED'));
+    assert.equal(bound, 1);
+  }
+
+  const fNoopUsage = fixture({
+    extra: {
+      acceptReportedUsage: async (_controller, _report, admit) => {
+        admit();
+        fNoopUsage.state.held = true;
+        fNoopUsage.lifetime.abort();
+        return false;
+      },
+    },
+  });
+  await assert.rejects(
+    fNoopUsage.send({ action: 'usage', seq: 21, sinceDay: null, rows: [USAGE_ROW] }),
+    refused('PRECONDITION_FAILED'),
+  );
+});
+
+test('committed usage reports survive post-commit hold or lifetime abort while pre-commit loss and post-commit disconnect or owner switch still refuse', async () => {
+  const report = { action: 'usage', seq: 11, sinceDay: null, rows: [USAGE_ROW] };
+
+  const f1 = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        admit();
+        f1.calls.reported.push({ controller, rows: payload.rows });
+        f1.state.held = true;
+        f1.state.generation += 1;
+        f1.lifetime.abort();
+        return true;
+      },
+    },
+  });
+  assert.deepEqual(await f1.send(report), {});
+  assert.equal(f1.calls.reported.length, 1);
+
+  const f2 = fixture({
+    extra: {
+      acceptReportedUsage: async (_controller, _payload, admit) => {
+        f2.state.held = true;
+        admit();
+        f2.calls.reported.push({ controller: CONTROLLER, rows: [] });
+        return true;
+      },
+    },
+  });
+  await assert.rejects(f2.send(report), refused('PRECONDITION_FAILED'));
+  assert.equal(f2.calls.reported.length, 0);
+
+  const f3 = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        admit();
+        f3.calls.reported.push({ controller, rows: payload.rows });
+        f3.state.alive = false;
+        return true;
+      },
+    },
+  });
+  await assert.rejects(f3.send(report), refused('PRECONDITION_FAILED'));
+  assert.equal(f3.calls.reported.length, 1);
+
+  const f4 = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        admit();
+        f4.calls.reported.push({ controller, rows: payload.rows });
+        f4.state.owner = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+        f4.state.ownerKey = 'key-b';
+        return true;
+      },
+    },
+  });
+  await assert.rejects(f4.send(report), refused('PRECONDITION_FAILED'));
+  assert.equal(f4.calls.reported.length, 1);
+});
+
+test('concurrent usage reports from one controller keep newer snapshot when serialized port enforces per-controller seq (matching B9 acceptReport)', async () => {
+  const olderGate = Promise.withResolvers<void>();
+  const olderEntered = Promise.withResolvers<void>();
+  const appliedSeqByController = new Map<string, number>();
+  const persistedByController = new Map<string, ProviderGroupRemoteUsageRow[]>();
+  const persistWrites: Array<{ seq: number; costUsd: number }> = [];
+  let acceptCalls = 0;
+  let queue: Promise<void> = Promise.resolve();
+  const enqueueWrite = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = queue.then(work, work);
+    queue = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  const olderRow = ['2026-12-23', 'anthropic', 'remote-peer-a', 'claude-code', 'm', 1, 10, 5, 0, 0, 1.25, 1_766_000_000_000];
+  const newerRow = ['2026-12-23', 'anthropic', 'remote-peer-a', 'claude-code', 'm', 2, 20, 10, 0, 0, 4.5, 1_766_000_000_000];
+
+  const f = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        acceptCalls += 1;
+        if (payload.seq === 10) {
+          olderEntered.resolve();
+          await olderGate.promise;
+        }
+        return enqueueWrite(async () => {
+          admit();
+          const last = appliedSeqByController.get(controller) ?? 0;
+          if (payload.seq <= last) return false;
+          appliedSeqByController.set(controller, payload.seq);
+          persistedByController.set(controller, payload.rows);
+          persistWrites.push({ seq: payload.seq, costUsd: payload.rows[0]?.sdkCostUsd ?? 0 });
+          return true;
+        });
+      },
+    },
+  });
+
+  const olderReq = f.send({ action: 'usage', seq: 10, sinceDay: null, rows: [olderRow] });
+  await olderEntered.promise;
+  const newerReq = f.send({ action: 'usage', seq: 12, sinceDay: null, rows: [newerRow] });
+  assert.deepEqual(await newerReq, {});
+  assert.deepEqual(persistWrites, [{ seq: 12, costUsd: 4.5 }]);
+
+  olderGate.resolve();
+  assert.deepEqual(await olderReq, {});
+  assert.deepEqual(persistWrites, [{ seq: 12, costUsd: 4.5 }]);
+  assert.equal(persistedByController.get(CONTROLLER)?.[0]?.sdkCostUsd, 4.5);
+  assert.equal(persistedByController.get(CONTROLLER)?.[0]?.turns, 2);
+  assert.equal(acceptCalls, 2);
+
+  assert.deepEqual(await f.send({ action: 'usage', seq: 10, sinceDay: null, rows: [olderRow] }), {});
+  assert.equal(acceptCalls, 2);
+
+  const olderHeldGate = Promise.withResolvers<void>();
+  const olderHeldEntered = Promise.withResolvers<void>();
+  const appliedHeld = new Map<string, number>();
+  let heldQueue: Promise<void> = Promise.resolve();
+  const enqueueHeld = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = heldQueue.then(work, work);
+    heldQueue = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  const fHeld = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        if (payload.seq === 10) {
+          olderHeldEntered.resolve();
+          await olderHeldGate.promise;
+        }
+        return enqueueHeld(async () => {
+          admit();
+          const last = appliedHeld.get(controller) ?? 0;
+          if (payload.seq <= last) {
+            fHeld.state.held = true;
+            return false;
+          }
+          appliedHeld.set(controller, payload.seq);
+          return true;
+        });
+      },
+    },
+  });
+  const staleOlder = fHeld.send({ action: 'usage', seq: 10, sinceDay: null, rows: [olderRow] });
+  await olderHeldEntered.promise;
+  assert.deepEqual(await fHeld.send({ action: 'usage', seq: 12, sinceDay: null, rows: [newerRow] }), {});
+  olderHeldGate.resolve();
+  await assert.rejects(staleOlder, refused('PRECONDITION_FAILED'));
 });

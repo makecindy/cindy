@@ -230,6 +230,17 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
+it('keeps a result in Pending during a background follow-up, offline and after reopening the app', async () => {
+  remoteSessionStore.applySessionActivity(MAC, {
+    sessionId: 'idle', phase: 'running', compactDetail: 'Checking', attention: false, autoRunStartedAtMs: NOW,
+  });
+  expectSectionsUnchanged();
+  disconnect();
+  expectSectionsUnchanged();
+  await reopenWithoutNetwork();
+  expectSectionsUnchanged();
+});
+
 it('keeps every task in its section while its computer is offline, however often it drops', () => {
   disconnect();
   expectSectionsUnchanged();

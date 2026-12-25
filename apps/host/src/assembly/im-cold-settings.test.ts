@@ -1167,6 +1167,40 @@ test('a chat settings write refuses when the writer is lost just before the file
   assert.equal(fileBytes('dingtalk'), dingBefore);
 });
 
+test('Host lists existing IM tasks, makes the chosen ones follow the default again, and refuses while held', async context => {
+  const f = await createFixture(context);
+  const db = f.currentOwner.client.drizzle;
+  const now = Date.now();
+  const pickedByHand = JSON.stringify({ v: 1, fp: null, route: null, manual: true });
+  for (const id of ['task-a', 'task-b']) {
+    await db.insert(sessions).values({
+      id, title: id, workingDir: '/tmp/im', workspaceKind: 'dialogue', agentKind: 'claude-code', model: 'claude-sonnet-4-6',
+      status: 'active', source: 'telegram', imDefaultRoute: pickedByHand, createdAt: now, updatedAt: now,
+    });
+  }
+  type View = { tasks: Array<{ sessionId: string; workspace: string | null; followsDefault: boolean }>; changed?: number };
+  const follows = (view: unknown) => Object.fromEntries((view as View).tasks.map(task => [task.sessionId, task.followsDefault]));
+
+  const listed = await f.primaryDoc.call('maker:im-existing-tasks:list', []);
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.deepEqual(follows(listed.body.result), { 'task-a': false, 'task-b': false });
+  assert.deepEqual((listed.body.result as View).tasks.map(task => task.workspace), ['chat', 'chat']);
+
+  f.setHold(true);
+  const held = await f.primaryDoc.call('maker:im-existing-tasks:follow-default', [{ sessionIds: ['task-a'] }]);
+  f.setHold(false);
+  assert.equal(held.body.ok, false);
+  assert.deepEqual(follows((await f.primaryDoc.call('maker:im-existing-tasks:list', [])).body.result), { 'task-a': false, 'task-b': false });
+
+  const followed = await f.primaryDoc.call('maker:im-existing-tasks:follow-default', [{ sessionIds: ['task-a'] }]);
+  assert.equal(followed.status, 200, JSON.stringify(followed.body));
+  assert.equal((followed.body.result as View).changed, 1);
+  assert.deepEqual(follows(followed.body.result), { 'task-a': true, 'task-b': false });
+
+  const invalid = await f.primaryDoc.call('maker:im-existing-tasks:follow-default', [{ sessionIds: [] }]);
+  assert.equal(invalid.body.error?.code, 'INVALID_PARAMS');
+});
+
 test('Host chat sources are withdrawn by reference and a retired source refuses the call', async context => {
   const f = await createFixture(context);
   let live = true;

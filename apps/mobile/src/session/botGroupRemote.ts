@@ -176,6 +176,8 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
   if (!record || !botId || name === null) return null;
   const actorKind = record.actorKind ?? defaultActorKind;
   const avatarUrl = parseAvatarUrl(record.avatarUrl);
+  const guestAccess = actorKind === 'bot' && (record.guestAccess === 'none' || record.guestAccess === 'chat' || record.guestAccess === 'tools')
+    ? record.guestAccess : null;
   return {
     botId,
     name,
@@ -190,6 +192,7 @@ function parseMember(value: unknown, defaultActorKind?: 'bot'): BotGroupMemberVi
     ...(id(record.actorId) ? { actorId: id(record.actorId)! } : {}),
     ...(actorKind === 'human' || actorKind === 'bot' || actorKind === 'integration' ? { actorKind } : {}),
     ...(typeof record.isOwned === 'boolean' ? { isOwned: record.isOwned } : {}),
+    ...(guestAccess ? { guestAccess } : {}),
     ...(record.assistant === true ? { assistant: true } : {}),
     ...(id(record.homeDeviceId) ? { homeDeviceId: id(record.homeDeviceId)! } : {}),
     ...(typeof record.isSelf === 'boolean' ? { isSelf: record.isSelf } : {}),
@@ -319,6 +322,7 @@ function parseMessage(value: unknown): BotGroupMessageView | null {
     ...(record.entryMode === 'standard' || record.entryMode === 'topic' ? { entryMode: record.entryMode } : {}),
     ...(record.locked === true ? { locked: true as const } : {}),
     ...(record.canLock === true ? { canLock: true as const } : {}),
+    ...(record.canRenameTopic === true ? { canRenameTopic: true as const } : {}),
     ...(record.canDelete === true ? { canDelete: true as const } : {}),
     content,
     mentions: parseMentions(record.mentions),
@@ -506,6 +510,8 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     ...(record.supportsSlowmode === true ? { supportsSlowmode: true } : {}),
     ...(record.supportsTopicLock === true ? { supportsTopicLock: true } : {}),
     ...(record.supportsTopicLock === true && record.supportsTopicLockManagement === true ? { supportsTopicLockManagement: true } : {}),
+    ...(record.supportsTopicRename === true ? { supportsTopicRename: true } : {}),
+    ...(record.supportsTopicRename === true && record.supportsTopicRenameManagement === true ? { supportsTopicRenameManagement: true } : {}),
     ...(record.supportsJoinControl === true ? { supportsJoinControl: true } : {}),
     ...(record.joinScope === 'any' || record.joinScope === 'org_only' ? { joinScope: record.joinScope } : {}),
     ...(record.joinVerification === 'open' || record.joinVerification === 'external_approval' || record.joinVerification === 'approval_required' || record.joinVerification === 'closed'
@@ -609,7 +615,7 @@ const ERROR_CODES: readonly BotGroupErrorCode[] = [
   'MEMBER_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'MESSAGE_DELETE_FORBIDDEN',
-  'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN',
+  'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED',
   'PLAN_OPEN',
   'PLAN_CLOSED',
   'TURN_ALREADY_STARTED',

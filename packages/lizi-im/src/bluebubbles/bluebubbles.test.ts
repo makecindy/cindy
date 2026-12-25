@@ -60,6 +60,88 @@ async function fixture(initialState: BlueBubblesState | null = null, media?: IMH
 }
 
 describe('BlueBubbles local ingress', () => {
+  it('renders Markdown as readable lines before sending to Messages', async () => {
+    const f = await fixture();
+    const url = 'https://example.test/a_(b)?a=1&b=2#part';
+    const plain = 'user_id_v2 #42 | 2 * 3 * 4 > 1 + 2';
+    const code = '  **raw** | a_b = `x`';
+    await f.im.sendMarkdownText(f.chat.guid, [
+      '## **进度**', '> *今天*', '- __更新__', '- [详情](' + url + ')', '',
+      '| 项目 | 状态 |', '| :--- | ---: |', '| A\\|B | **完成** |', '',
+      plain, '```ts', code, '```',
+    ].join('\n'));
+    expect(f.send.mock.calls[0]![1]).toBe([
+      '进度', '今天', '• 更新', '• 详情 ' + url, '', '项目 · 状态', 'A|B · 完成', '', plain, code,
+    ].join('\n'));
+  });
+
+  it('keeps first-column symbols while converting list markers outside tables', async () => {
+    const f = await fixture();
+    const text = '正极 | 负极\n--- | ---\n+ | -\n- | +\n* | *\n\n+ |一\n- |二\n* |三';
+    await f.im.sendMarkdownText(f.chat.guid, text);
+    expect(f.send.mock.calls[0]![1]).toBe('正极 · 负极\n+ · -\n- · +\n* · *\n\n• |一\n• |二\n• |三');
+  });
+
+  it('separates inline link destinations from adjacent Chinese text', async () => {
+    const f = await fixture();
+    const url = 'https://example.org/guide?a=1&b=2#part';
+    const text = '请按[文档](' + url + ')操作';
+    await f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text });
+    const sent = f.send.mock.calls[0]![1];
+    expect(sent.match(/https?:\/\/\S+/g)).toEqual([url]);
+    expect(sent).toBe('请按文档 ' + url + ' 操作');
+  });
+
+  it('keeps rows of missing values in a table body', async () => {
+    const f = await fixture();
+    await f.im.sendMarkdownText(f.chat.guid, '| A | B |\n| --- | --- |\n| 1 | 2 |\n| - | - |\n| 3 | 4 |');
+    expect(f.send.mock.calls[0]![1]).toBe('A · B\n1 · 2\n- · -\n3 · 4');
+  });
+
+  it('distinguishes short table delimiters and missing values from list markers', async () => {
+    const f = await fixture();
+    const text = 'A | B\n- | -\na | b\n- | -\n\n- next';
+    await f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text });
+    expect(f.send.mock.calls[0]![1]).toBe('A · B\na · b\n- · -\n\n• next');
+  });
+
+  it('preserves every fenced line after a multiline link', async () => {
+    const f = await fixture();
+    await f.im.sendMarkdownText(f.chat.guid, '[详情](\nhttps://example.org\n)\n```js\nfirst\nlast\n```\nend');
+    expect(f.send.mock.calls[0]![1]).toBe('详情 https://example.org\nfirst\nlast\nend');
+  });
+
+  it('keeps literal pipes and backslashes in inline code inside and outside tables', async () => {
+    const f = await fixture();
+    const text = '`a\\|b`\n\n| code | value |\n| --- | --- |\n| `a\\|b` | A\\|B |';
+    await f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text });
+    expect(f.send.mock.calls[0]![1]).toBe('a\\|b\n\ncode · value\na\\|b · A|B');
+  });
+
+  it('formats final replies while leaving plain and direct deliveries intact', async () => {
+    const f = await fixture();
+    const raw = '# **Status** `a*b*`';
+    for (const text of [' ', ' NO_REPLY ', '```\n```', raw]) {
+      await f.im.commitFinal({ userId: f.chat.guid, terminal: 'done', text });
+    }
+    await f.im.sendText(f.chat.guid, raw);
+    await f.im.sendDirectDelivery(f.chat.guid, raw, 'raw-document');
+    expect(f.send.mock.calls.map(call => call[1])).toEqual(['Status a*b*', raw, raw]);
+  });
+
+  it('holds only the formatted echo when a Markdown send is uncertain', async () => {
+    const f = await fixture();
+    const config = f.im.getEditableConfig();
+    await f.im.updateCredentials({ ...config, selfAccountAddresses: { [f.chat.guid]: config.ownerAddress } });
+    f.send.mockRejectedValueOnce(new Error('response lost'));
+    await expect(f.im.sendMarkdownText(f.chat.guid, '**hello**')).rejects.toThrow('BLUEBUBBLES_SEND_UNKNOWN');
+    f.message('echo', { isFromMe: true, handle: undefined, text: 'hello' });
+    f.message('manual', { isFromMe: true, handle: undefined, text: '**hello**' });
+    await f.im.reconcile();
+    expect(f.received.map(event => event.messageId)).toEqual(['manual']);
+    expect(f.state().inbox.echo.state).toBe('pending');
+  });
+
   it('reuses direct delivery receipts and leaves an uncertain send pending on retry', async () => {
     const f = await fixture(null, undefined, true);
     const text = 'QA morning report — 17°C';

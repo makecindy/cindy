@@ -11,6 +11,7 @@ import {
 import { registerUserDataMarkers } from '../agent-process-priority.js';
 import {
   killPinnedWindowsProcessTree,
+  killPinnedWindowsProcessTreeAsync,
   killProcessTree,
   type PinnedWindowsKillResult,
 } from '../claude-orphan-reaper.js';
@@ -33,7 +34,7 @@ import {
   type AgentProcessRegistration,
   type RegisteredProcessIdentity,
 } from './codex-process-registry.js';
-import { createAgentProcessTermination } from './terminateAgentCore.js';
+import { createAgentProcessTermination, createAsyncWindowsAgentProcessTermination } from './terminateAgentCore.js';
 import {
   createProcessMonitorSampler,
   type ProcessMonitorSampler,
@@ -222,9 +223,23 @@ export function registerProcessMonitorIpc(opts: ProcessMonitorIpcOptions = {}): 
     dropSubscriber(event.sender);
   });
 
-  const terminate = createAgentProcessTermination({
-    selfPid, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScanSync, killTree, signalProcess, platform, log,
-  });
+  const useAsyncWindowsTerminate = platform === 'win32' && !opts.scanOsProcessesSync && !opts.killProcessTree;
+  const terminate = useAsyncWindowsTerminate
+    ? createAsyncWindowsAgentProcessTermination({
+        selfPid,
+        classify,
+        isAcpHarnessCmd,
+        resolveAgentRegistration,
+        ownershipScan: sampleScan,
+        killTreeAsync: (pid, original) =>
+          original
+            ? killPinnedWindowsProcessTreeAsync(pid, original)
+            : Promise.resolve(killProcessTree(pid, new Map())),
+        log,
+      })
+    : createAgentProcessTermination({
+        selfPid, classify, isAcpHarnessCmd, resolveAgentRegistration, ownershipScanSync, killTree, signalProcess, platform, log,
+      });
   ipcMain.handle(PROCESS_MONITOR_TERMINATE_CHANNEL, (event, rawRequest: unknown) => {
     assertTrustedAppRendererEvent(event);
     return terminate(rawRequest);

@@ -416,6 +416,14 @@ export function CompanionVoiceToolbar(props: Props) {
                         {[props.bot.deviceName, props.bot.projectName].filter(Boolean).join(' · ')}
                       </span>
                     ) : null}
+                    {state.serverModel ? (
+                      <span
+                        className="min-w-0 shrink truncate text-11 text-[var(--text-tertiary)]"
+                        title={state.serverModel}
+                      >
+                        {state.serverModel}
+                      </span>
+                    ) : null}
                     <span className="shrink-0 text-11 text-[var(--text-tertiary)]" aria-hidden="true">
                       ·
                     </span>

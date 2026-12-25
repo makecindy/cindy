@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isSharedTaskPeer } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 import { extractRemoteHistoryError } from '@cindy/maker-shared/message-window';
 
 import { localDeviceControl, useLocalControlEpoch } from '@/features/device-link/localDeviceControl';
@@ -304,12 +304,13 @@ export function useRemoteSessionSync(
     setContent({ sessionId, deviceId, state: 'syncing', halted: false });
     if (controlEpoch === null) return;
     const control = localDeviceControl();
+    const isPeerRevoked = () => !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId);
+    let peerRevoked = isPeerRevoked();
     let relayAvailable: boolean | undefined;
     let presentInStore = remoteProjectsStore.getDeviceIds().includes(deviceId);
     let peerAvailable = presentInStore;
-    let wasRevoked = revokedDevicesStore.has(deviceId);
     let peerResponsive: boolean | undefined;
-    const canRead = () => control.epoch(deviceId) === controlEpoch && relayAvailable !== false && peerAvailable && peerResponsive !== false;
+    const canRead = () => control.epoch(deviceId) === controlEpoch && !isPeerRevoked() && relayAvailable !== false && peerAvailable && peerResponsive !== false;
     const subscription = createRemoteSessionSubscription(deviceId, sessionId);
     let disposed = false;
     const subscribe = async () => {
@@ -461,16 +462,20 @@ export function useRemoteSessionSync(
       }
     });
     const offRevoked = revokedDevicesStore.subscribe(() => {
-      const isRevoked = revokedDevicesStore.has(deviceId);
-      const cleared = wasRevoked && !isRevoked;
-      wasRevoked = isRevoked;
-      if (!cleared || (!recovery.isHalted() && recovery.isReady())) return;
+      const revoked = isPeerRevoked();
+      if (peerRevoked === revoked) return;
+      peerRevoked = revoked;
+      if (revoked) {
+        if (!recovery.isHalted()) recovery.invalidate(false);
+        return;
+      }
+      if (!recovery.isHalted() && recovery.isReady()) return;
       recovery.invalidate(canRead());
       if (canRead()) recovery.request(true);
     });
     const offPeerReset = window.electronAPI.deviceLink.onPeerLinkReset?.((p) => {
       if (p.deviceId !== deviceId) return;
-      recovery.invalidate(relayAvailable !== false && peerAvailable !== false && peerResponsive !== false);
+      recovery.invalidate(canRead());
       recovery.request(canRead());
     });
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.((p) => {
@@ -494,18 +499,23 @@ export function useRemoteSessionSync(
       engine.handleOnline();
     });
     const offPresence = window.electronAPI.deviceLink.onPresenceChanged((snap) => {
-      if (snap.deviceId === deviceId) {
-        const available = snap.online && snap.remoteControlEnabled;
-        const changed = peerAvailable !== available;
-        peerAvailable = available;
-        if (changed) recovery.invalidate(canRead());
-      }
+      if (snap.deviceId !== deviceId) return;
+      const available = snap.online && snap.remoteControlEnabled;
+      const changed = peerAvailable !== available;
+      peerAvailable = available;
+      if (changed && (!isPeerRevoked() || !recovery.isHalted())) recovery.invalidate(canRead());
+      if (!available || isPeerRevoked() || recovery.isHalted()) return;
+      if (!changed && recovery.isReady()) return;
       engine.handlePresence(snap.deviceId, snap.online);
     });
     const offResponsiveness = window.electronAPI.deviceLink.onResponsivenessChanged((p) => {
       if (p.deviceId === deviceId) {
         const responsive = !p.unresponsive;
-        if (peerResponsive !== responsive) recovery.invalidate(responsive && p.recovered !== false && relayAvailable !== false && peerAvailable !== false);
+        if (peerResponsive !== responsive) {
+          recovery.invalidate(
+            responsive && p.recovered !== false && !isPeerRevoked() && relayAvailable !== false && peerAvailable !== false,
+          );
+        }
         peerResponsive = responsive;
       }
       if (p.unresponsive || p.recovered === false) return;

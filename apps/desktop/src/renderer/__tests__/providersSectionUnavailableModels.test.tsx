@@ -250,6 +250,7 @@ import { BUNDLED_CATALOG, buildUserProvider, providerPresetOAuth } from '@cindy/
 
 import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { ProvidersSection } from '@/components/settings/ProvidersSection';
+import { OpenAIMark } from '@/components/icons/OpenAIMark';
 
 type ScanResult = { detections: unknown[] };
 let scanResult: ScanResult;
@@ -502,6 +503,74 @@ describe('ProvidersSection — 双栏管理', () => {
     expect(marks(uploaded, 'path[fill^="url("]')).toEqual([]);
     expect(modelMarks(uploaded)).toEqual(originalModelMarks);
     expect(uploaded.initialSetting?.firstElementChild?.textContent).toBe('V');
+  });
+
+  it('keeps model brand marks in settings and the picker while a user provider uses an uploaded PNG', async () => {
+    const makeModel = (id: string, name: string, icon?: string) => ({
+      id, name, icon, mode: 'chat' as const, contextWindow: 128000,
+      efforts: [], defaultEffort: null, defaultEnabled: true,
+    });
+    const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAH0lEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAALwYkMAAB5ewAXAAAAABJRU5ErkJggg==';
+    const provider: ProviderView = {
+      id: 'relay-test', name: 'Relay Studio', source: 'user', customIcon: png,
+      auth: { method: 'apiKey' }, agents: ['codex'],
+      routing: { codex: { upstream: 'https://example.invalid/v1', authStrategy: 'api-key-header', wireProtocol: 'openai-responses' } },
+      connected: true,
+      models: { codex: [
+        makeModel('relay-gpt', 'Explicit GPT', 'gpt'),
+        makeModel('gpt-inferred', 'Inferred GPT'),
+        makeModel('relay-unknown', 'Unknown Icon', 'custom-brand'),
+        makeModel('relay-mystery', 'Supplier Fallback'),
+      ] },
+    };
+    providerSnapshotState.order = [provider.id];
+    providerSnapshotState.customOverride = provider;
+    const openaiView = render(<OpenAIMark />);
+    const openaiPath = openaiView.container.querySelector('path')?.getAttribute('d');
+    openaiView.unmount();
+    const view = render(
+      <MemoryRouter>
+        <section aria-label="Settings"><ProvidersSection /></section>
+        <section aria-label="Picker">
+          <ModelSelectorContent purpose="chat" modelId="relay-mystery" currentProviderId={provider.id} vendorKey="codex"
+            effort="high" remoteAgent={undefined} providersOverride={[provider]} onModelChange={() => {}} onEffortChange={() => {}} />
+        </section>
+      </MemoryRouter>,
+    );
+    const settings = within(screen.getByRole('region', { name: 'Settings' }));
+    const picker = within(screen.getByRole('region', { name: 'Picker' }));
+    const source = await settings.findByRole('button', { name: /Relay Studio/ });
+    expect(source.querySelector(`img[src="${png}"]`)).not.toBeNull();
+    const header = await settings.findByTestId('provider-detail-identity');
+    expect(header.querySelector(`img[src="${png}"]`)).not.toBeNull();
+    const rail = screen.getByRole('region', { name: 'Picker' }).querySelector('[data-rail-item="provider:relay-test"]');
+    expect(rail?.querySelector(`img[src="${png}"]`)).not.toBeNull();
+
+    const settingRows = {
+      explicit: (await settings.findByText('Explicit GPT')).parentElement!,
+      inferred: (await settings.findByText('Inferred GPT')).parentElement!,
+      unknown: (await settings.findByText('Unknown Icon')).parentElement!,
+      fallback: (await settings.findByText('Supplier Fallback')).parentElement!,
+    };
+    const pickerOptions = {
+      explicit: await picker.findByRole('option', { name: /Explicit GPT/ }),
+      fallback: await picker.findByRole('option', { name: /Supplier Fallback/ }),
+    };
+    for (const row of [settingRows.explicit, settingRows.inferred]) {
+      expect(row.querySelector('svg path')?.getAttribute('d')).toBe(openaiPath);
+      expect(row.querySelector('img')).toBeNull();
+    }
+    for (const row of [settingRows.unknown, settingRows.fallback]) {
+      const image = row.querySelector(`img[src="${png}"]`);
+      expect(image).not.toBeNull();
+      expect(image?.parentElement?.querySelector('svg path')).toBeNull();
+    }
+    expect(pickerOptions.explicit.querySelector('svg path')?.getAttribute('d')).toBe(openaiPath);
+    expect(pickerOptions.explicit.querySelector('img')).toBeNull();
+    const fallbackImage = pickerOptions.fallback.querySelector(`img[src="${png}"]`);
+    expect(fallbackImage).not.toBeNull();
+    expect(fallbackImage?.parentElement?.querySelector('svg path')).toBeNull();
+    view.unmount();
   });
 
   it('batches a saved Hinoki refresh before waiting and preserves manual models', async () => {

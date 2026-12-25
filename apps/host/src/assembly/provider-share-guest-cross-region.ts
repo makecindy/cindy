@@ -12,6 +12,7 @@ import {
   createHostCrossRegionGuest,
   type HostCrossRegionDevice,
 } from '../agent/wave4/providerShareGuestCrossRegionCore.js';
+import type { HostCrossRegionMarkerWriteSerializer } from '../agent/wave4/providerShareCrossRegionHostCore.js';
 import type { ProviderShareGuestLocalCrossRegion } from '../agent/wave4/providerShareGuestLocalCore.js';
 import type { createHostServerApi } from '../server-api.js';
 
@@ -46,6 +47,7 @@ export interface HostCrossRegionGuestDeps {
   changed(): void;
   endpoints?(region: CrossRegion): HostCrossRegionEndpoints;
   markerFs?: CrossRegionMarkerFs;
+  serializeMarkerWrite?: HostCrossRegionMarkerWriteSerializer;
   clock?: { wall(): number; mono(): number };
   recoveryIntervalMs?: number;
   log?: { warn(message: string, detail?: Record<string, unknown>): void };
@@ -96,6 +98,7 @@ export function createHostProviderShareGuestCrossRegion(deps: HostCrossRegionGue
     ...(deps.clock ? { clock: deps.clock } : {}),
     markerFile: () => crossRegionMarkerPath(deps.userDataDir),
     ...(deps.markerFs ? { markerFs: deps.markerFs } : {}),
+    ...(deps.serializeMarkerWrite ? { serializeMarkerWrite: deps.serializeMarkerWrite } : {}),
     assertMarkerWritable: () => deps.writable(),
     changed: () => deps.changed(),
     ...(deps.log ? { log: deps.log } : {}),

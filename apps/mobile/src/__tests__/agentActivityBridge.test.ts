@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
+import { SESSION_ACTIVITY_CHANNEL, type HostTaskActivity } from '@cindy/device-link';
 import {
   FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS,
   receiveHostTaskActivity,
@@ -600,6 +600,43 @@ it('updates the registered island from complete foreground host reports and rele
   expect(write).toHaveBeenCalledTimes(3);
 });
 
+it('maps the desktop projection to native activity counts as a waiting task is handled', async () => {
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true } as Response)));
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: JSON.stringify(['https://example.test', 'account-a']),
+    enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  const write = mock.native.updateForeground = vi.fn();
+  const row = (sessionId: string, phase: 'needs-interaction' | 'completed' | 'running', attention: boolean) => ({
+    sessionId, title: sessionId, phase, attention, projectName: null, detail: '', compactDetail: '',
+    messagePreview: null, agentKind: 'codex', permissionAction: null, activityLines: [], startedAt: 0, lastActivityAt: 0,
+  });
+  const { projectHostTaskActivity } = await vi.importActual<{
+    projectHostTaskActivity(snapshots: readonly ReturnType<typeof row>[]): HostTaskActivity;
+  }>('../../../desktop/src/main/device-link/taskActivity');
+  const waiting = row('first', 'needs-interaction', true);
+  const otherRows = [row('second', 'needs-interaction', true), row('unread', 'completed', true), row('working', 'running', false)];
+  Object.assign(mock.link, {
+    readDeviceList: async () => ({ devices: [{ deviceId: 'a', online: true, platform: 'darwin', remoteControlEnabled: true }] }),
+    invoke: vi.fn(async () => ({ ...projectHostTaskActivity([waiting, ...otherRows]), revision: 1 })),
+    subscribe: async () => {}, unsubscribe: async () => {},
+  });
+
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  receiveHostTaskActivity('a', { ...projectHostTaskActivity([row('first', 'completed', false), ...otherRows]), revision: 2 });
+
+  const states = write.mock.calls.map(([, state]) => JSON.parse(state));
+  expect(states.map(({ count, attentionCount, runningCount }) => ({
+    noticeCount: count - runningCount, attentionCount, runningCount,
+  }))).toEqual([
+    { noticeCount: 3, attentionCount: 2, runningCount: 1 },
+    { noticeCount: 2, attentionCount: 1, runningCount: 1 },
+  ]);
+});
+
 it('passes a valid waiting companion from the host report into the foreground island', async () => {
   const scope = JSON.stringify(['https://example.test', 'account-a']);
   setMobileAuthOwner('account-a', 'global');
@@ -1158,4 +1195,107 @@ it('ends the shown activity and unregisters as soon as it is turned off, then re
   await act(() => saveLiveActivityPreference(true));
   expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
   expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.status).toBe('attention');
+});
+
+type RegistrationFailure = '401 same token' | '401 no token' | '403' | '404' | 'timeout' | '503';
+
+function endedActivityFixture() {
+  const fetchMock = liveActivityFixture();
+  let current: ActivityPushRegistration = {
+    accountScope: JSON.stringify(['https://example.test', 'account-a']), enabled: true, startToken: 'start',
+    updateToken: 'update', activityId: 'live', dismissed: false, supportsInputPushToken: true,
+  };
+  const listeners = new Set<() => void>();
+  let refreshed: string | null = 'test-token';
+  mock.auth = { ...mock.auth, refreshAccessToken: async () => refreshed } as typeof mock.auth;
+  mock.native.getPushRegistration = vi.fn(async () => current);
+  mock.native.addListener = vi.fn((event: string, listener: () => void) => {
+    if (event === 'pushRegistrationChanged') listeners.add(listener);
+    return { remove: () => { listeners.delete(listener); } };
+  }) as AgentActivityNative['addListener'];
+  const failWith = (failure: RegistrationFailure) => {
+    if (failure === '401 same token' || failure === '401 no token') {
+      refreshed = failure === '401 same token' ? 'test-token' : null;
+      fetchMock.mockImplementation(async () => ({ ok: false, status: 401 } as Response));
+    } else if (failure === 'timeout') {
+      fetchMock.mockImplementation(async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); });
+    } else {
+      fetchMock.mockImplementation(async () => ({ ok: false, status: Number(failure) } as Response));
+    }
+  };
+  const change = async (next: Partial<ActivityPushRegistration>) => {
+    current = { ...current, ...next };
+    await act(async () => {
+      for (const listener of [...listeners]) listener();
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+  };
+  const shown = () => mock.native.setState.mock.calls.filter(([json]) => json !== null);
+  return { fetchMock, failWith, change, shown };
+}
+
+const ended = { updateToken: null, activityId: null } as const;
+
+it.each(['401 same token', '401 no token', '403', '404', 'timeout', '503'] as const)(
+  'starts a local activity in the foreground after the server-owned one ended and re-registration fails (%s)',
+  async failure => {
+    const fixture = endedActivityFixture();
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(fixture.fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+    expect(fixture.shown()).toEqual([]);
+    fixture.failWith(failure);
+    await fixture.change(ended);
+    expect(fixture.fetchMock.mock.calls.length).toBeGreaterThan(1);
+    expect(JSON.parse(fixture.shown().at(-1)![0]).state.status).toBe('running');
+  },
+);
+
+it.each(['401 same token', '403', '503'] as const)(
+  'does not start a second activity while the server-owned one is still live and re-registration fails (%s)',
+  async failure => {
+    const fixture = endedActivityFixture();
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    fixture.failWith(failure);
+    await fixture.change({ updateToken: 'rotated' });
+    expect(fixture.fetchMock.mock.calls.length).toBeGreaterThan(1);
+    expect(fixture.shown()).toEqual([]);
+  },
+);
+
+it('does not restart an activity the user swiped away when re-registration fails', async () => {
+  const fixture = endedActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  fixture.failWith('503');
+  await fixture.change({ ...ended, dismissed: true });
+  expect(fixture.shown()).toEqual([]);
+});
+
+it('does not restart an activity after Live Activities were turned off in iOS Settings', async () => {
+  const fixture = endedActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  fixture.failWith('503');
+  await fixture.change({ ...ended, enabled: false });
+  expect(fixture.fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'DELETE' });
+  expect(fixture.shown()).toEqual([]);
+});
+
+it('does not restart an activity after it was turned off in Cindy', async () => {
+  const fixture = endedActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  fixture.failWith('503');
+  await act(() => saveLiveActivityPreference(false));
+  await fixture.change(ended);
+  expect(fixture.shown()).toEqual([]);
+});
+
+it('ignores an ended activity reported for the previous account after switching accounts', async () => {
+  const fixture = endedActivityFixture();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  fixture.failWith('503');
+  setMobileAuthOwner('account-b', 'global');
+  mock.auth = { ...mock.auth, user: { id: 'account-b' }, accountGeneration: 2 };
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  mock.native.setState.mockClear();
+  await fixture.change(ended);
+  expect(fixture.shown()).toEqual([]);
 });

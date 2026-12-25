@@ -1,6 +1,15 @@
 import ExpoModulesCore
 import UIKit
 
+private func incomingShareFailureException(_ error: Error) -> Exception {
+  let info = IncomingShareFailure.info(for: error)
+  return Exception(
+    name: "IncomingShareError",
+    description: info.description,
+    code: info.code
+  )
+}
+
 private final class CindyIncomingShareUpdateBridge: @unchecked Sendable {
   static let shared = CindyIncomingShareUpdateBridge()
   private let lock = NSLock()
@@ -42,6 +51,7 @@ private final class CindyIncomingShareUpdateBridge: @unchecked Sendable {
 private final class OpenFileLifetime: @unchecked Sendable {
   private let lock = NSLock()
   private var expired = false
+  private var backgroundTimeEnded = false
   private var taskId: UIBackgroundTaskIdentifier = .invalid
   private weak var coordinator: NSFileCoordinator?
 
@@ -79,6 +89,7 @@ private final class OpenFileLifetime: @unchecked Sendable {
     let activeTaskId: UIBackgroundTaskIdentifier
     lock.lock()
     expired = true
+    backgroundTimeEnded = true
     activeCoordinator = coordinator
     coordinator = nil
     activeTaskId = taskId
@@ -105,6 +116,12 @@ private final class OpenFileLifetime: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     return expired
+  }
+
+  func didBackgroundTimeEnd() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return backgroundTimeEnded
   }
 
   func check() throws {
@@ -192,16 +209,24 @@ public final class CindyIncomingShareModule: Module {
     }.runOnQueue(.main)
 
     let read = { (wait: Bool) throws -> String? in
-      try self.withBackgroundLockGuard(wait: wait) { storage in
-        IncomingShareSlot.read(try storage.snapshot()) {
-          try storage.clear($0)
-        }.flatMap { String(data: $0, encoding: .utf8) }
+      do {
+        return try self.withBackgroundLockGuard(wait: wait) { storage in
+          IncomingShareSlot.read(try storage.snapshot()) {
+            try storage.clear($0)
+          }.flatMap { String(data: $0, encoding: .utf8) }
+        }
+      } catch {
+        throw incomingShareFailureException(error)
       }
     }
     let ioQueue = DispatchQueue(label: "cindy.incoming-share.read")
     let clear = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
-      try self.withBackgroundLockGuard(wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
-        try storage.clear(Data(expected.utf8))
+      do {
+        return try self.withBackgroundLockGuard(wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+          try storage.clear(Data(expected.utf8))
+        }
+      } catch {
+        throw incomingShareFailureException(error)
       }
     }
     let discard = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
@@ -233,6 +258,9 @@ public final class CindyIncomingShareModule: Module {
     Function("discardSnapshot") { (expected: String) throws -> Bool in try discard(expected, false, 150) }
     AsyncFunction("completeDiscardSnapshotAsync") { (expected: String) throws -> Bool in try completeDiscard(expected) }
       .runOnQueue(ioQueue)
+    Function("consumeOpenFileFailure") { () -> Bool in
+      IncomingShareOpenFileFailureNotice.shared.consume()
+    }
     Function("getShareContainerUri") { () -> String? in
       guard let group = try? self.group,
             let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
@@ -254,6 +282,11 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
     guard let group = Bundle.main.object(forInfoDictionaryKey: "ExpoShareIntoAppGroupId") as? String,
           let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
       NSLog("[CindyShare] open file failed (missing_app_group)")
+      Self.openFileQueue.async {
+        IncomingShareOpenFileIntake.report(.failed("missing_app_group"), to: .shared) {
+          CindyIncomingShareUpdateBridge.shared.notifyUpdated()
+        }
+      }
       return true
     }
 
@@ -267,6 +300,9 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
     let tempURL = FileManager.default.temporaryDirectory
     let inboxURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
       .appendingPathComponent("Inbox", isDirectory: true)
+    let tempInboxURL = IncomingShareOpenFileIntake.systemTempInboxDir(
+      temporaryDirectory: tempURL, bundleIdentifier: Bundle.main.bundleIdentifier
+    )
     let privateRoots = [homeURL, tempURL, containerURL]
 
     Self.openFileQueue.async {
@@ -278,6 +314,7 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
         from: url,
         containerDir: containerURL,
         privateRoots: privateRoots,
+        tempInboxDir: tempInboxURL,
         allowedInboxDir: inboxURL,
         isCancelled: lifetime.isExpired,
         onCoordinatorChange: lifetime.setCoordinator
@@ -287,11 +324,13 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
           try storage.replace(with: snapshot)
         }
       }
-      switch outcome {
-      case .success:
-        CindyIncomingShareUpdateBridge.shared.notifyUpdated()
-      case .failed(let reason):
+      if case .failed(let reason) = outcome {
         NSLog("[CindyShare] open file failed (%@)", reason)
+      }
+      IncomingShareOpenFileIntake.report(
+        outcome, backgroundTimeExpired: lifetime.didBackgroundTimeEnd(), to: .shared
+      ) {
+        CindyIncomingShareUpdateBridge.shared.notifyUpdated()
       }
     }
     return true

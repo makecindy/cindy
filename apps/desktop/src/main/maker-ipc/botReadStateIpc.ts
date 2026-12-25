@@ -60,7 +60,7 @@ export function registerBotReadStateIpc(): void {
       if (key.startsWith('group:')) broadcastBotGroupRemoteResourceChanged(key.slice('group:'.length));
       else {
         changedBots.add(key);
-        broadcastBotRemoteResourceChanged(key, { local: false });
+        broadcastBotRemoteResourceChanged(key, { local: false, activity: { kind: 'read-position' } });
       }
     }
     scheduleBotRemoteResourceChangedForTopics(

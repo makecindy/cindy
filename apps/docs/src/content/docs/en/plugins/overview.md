@@ -4,6 +4,7 @@ description: "Connect a service and use it from a task in your project."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/audienceEmailImport.ts"
@@ -20,6 +21,10 @@ verifiedRevision: 6d42a675787c9ddb1896aa755f147a135e2a057c
 4. A Skill supplies instructions for a type of task. After installing one, use its command or describe the task in an engine that supports it.
 
 If the capability does not appear, check the extension type, current project, enabled state and selected engine. [Troubleshoot plugin and Skill loading](/docs/en/plugins/troubleshooting/)
+
+## Sign in to a custom MCP service
+
+On the computer that runs the tools, open **Settings → External tools**. Add or edit an HTTP or SSE service. Leave the token blank and omit the Authorization header. You can keep other headers. Choose **Save and sign in with OAuth** or, on an existing entry, **Authorize** / **Sign in again**. Complete authorization in your browser. The service must advertise OAuth resource metadata and support dynamic client registration. The entry shows whether OAuth is connected or sign-in is required again; choose **Disconnect** to remove stored OAuth credentials without deleting the service configuration. If access is revoked, sign in again from the entry.
 
 ## Import email addresses for an organization plugin
 

@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "Update Cindy on: {{names}}",
   "usageOnlyDevice": "{{name}} only",
   "usagePlans": "Plan allowances",
+  "usageSummary": "Summary",
+  "usageAllSubscriptions": "All subscriptions",
+  "usagePageNext": "Next page",
+  "usagePageFirst": "Back to first page",
+  "usagePageProgress": "Page {{page}} of {{count}}",
   "usageBudget": "Remaining period budget",
   "usageWaiting": "Plan allowances and today’s usage appear once your computer connects",
   "usageUpdateDesktop": "Update Cindy on your computer to see usage",
@@ -1044,6 +1049,13 @@
     },
     "child": {
       "openA11y": "Open automation session {{title}}"
+    },
+    "earlierTasks": {
+      "load": "Load earlier sessions",
+      "loading": "Loading earlier sessions…",
+      "retry": "Couldn't load sessions. Tap to retry",
+      "update": "If you need to load earlier sessions, update Cindy on your computer.",
+      "moreOnDevice": "There are earlier sessions on this computer."
     },
     "viewAllRuns": "View all {{count}} runs"
   },

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
 import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
-import { isLocalDevice, runOnDevice } from './_devices.js';
+import { deviceScope, isLocalDevice, remoteUnsupported, runOnDevice } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
 import type {
   DedicatedScheduleSessionRequest,
@@ -46,7 +46,7 @@ export function registerScheduleCreateTool(
       '(8) 轮询型任务（"有新 PR 才 review / CI 挂了才处理"）优先配 preRunHook 前置检查（exit 0=放行、exit 2=跳过本轮不烧 token；报错/超时 fail-closed 阻止本轮并记录失败）。**脚本一律经 schedule_set_pre_run_hook 创建/修改**（落盘路径、协议、自测由宿主代码统一保证），不要自己写脚本文件再手填 preRunHook.command——先调它拿 command 再来创建，或创建后传 scheduleId 让它直接挂载；' +
       '(9) 既有工作流程中的自动跟进，沿用该流程明确的频率、执行引擎、静默与通知默认值；用户在线也不需要为这些默认值另行确认。用户主动新建独立任务时，若关键实体或会实质改变目标的参数缺失，先询问，不盲猜；用户已明确说明或已有流程定义的参数不重复问。' +
       '(10) **仅运行脚本模式（零 token）**：executionMode="script" 时不启动 agent，宿主直接执行 scriptConfig.command（cwd=workingDir，必填本地项目目录）；脚本经 stdout/stdin 的 cindy-script/1 JSONL 协议回调宿主受限能力，能力按 scriptConfig.capabilities 白名单授予（默认全拒）。script 模式不需要 prompt（可省），不支持 useWorktree / persistentSession。单任务跟进应传 bindToCurrentSession=true 或 targetSessionId：它是脚本的生命周期绑定及唯一投递目标，普通目标归档后会像用户发消息一样恢复原任务，完成后保持激活；目标删除或不存在时自动暂停，恢复任务不会自动恢复已暂停的调度。未绑定脚本保留独立任务语义。与 preRunHook 的分工：preRunHook 只是"要不要跑"的闸门，script 模式是"任务本体就是脚本"。' +
-      '(11) 在另一台电脑上创建：传 device=那台电脑的 deviceId（同账号、在线、已开启远程控制）。workingDir 必须是那台电脑上已存在的目录，或省略。model / providerId 用 schedule_list_models 的 agentDeviceId=同一台电脑 得到的目录，不要用本机来源 id。不能 bindToCurrentSession。创建回执若是 REMOTE_RESULT_UNKNOWN 或 REMOTE_TIMEOUT，先 schedule_list / schedule_get 确认没有重复再建，不要盲重试。若要迁移已有任务，先 schedule_get 读取源定义，在目标电脑创建并 schedule_get 回读确认后再暂停源任务；创建或暂停回执不明时先查询状态，不要盲目重试。' +
+      '(11) ' + deviceScope(deps, '在另一台电脑上创建：传 device=那台电脑的 deviceId（同账号、在线、已开启远程控制）。workingDir 必须是那台电脑上已存在的目录，或省略。model / providerId 用 schedule_list_models 的 agentDeviceId=同一台电脑 得到的目录，不要用本机来源 id。不能 bindToCurrentSession。创建回执若是 REMOTE_RESULT_UNKNOWN 或 REMOTE_TIMEOUT，先 schedule_list / schedule_get 确认没有重复再建，不要盲重试。若要迁移已有任务，先 schedule_get 读取源定义，在目标电脑创建并 schedule_get 回读确认后再暂停源任务；创建或暂停回执不明时先查询状态，不要盲目重试。', '仅能在本机创建，当前宿主尚不支持作为发起端在其它电脑上创建。') +
       '(12) **原生独立专属任务绑定（dedicatedSession）**：需要把新自动化解耦到一条全新独立任务（如多 PR 并行跟进、/goal 中独立跟进）时，传 dedicatedSession={title,useWorktree:"auto"}（插件等无当前会话上下文的调用方须同时传 sourceSessionId）。宿主原子新建空任务并按需建托管 worktree（零 LLM token、沿用来源任务权限档不提权），直接将调度绑定到该任务；调度创建失败时自动回滚新任务与 worktree。',
     inputShape: {
       name: z.string().min(1).describe('展示名（GUI / 通知里出现）'),
@@ -263,7 +263,7 @@ export function registerScheduleCreateTool(
         .string()
         .min(1)
         .optional()
-        .describe('local（默认，本机）或要存放这条自动化的电脑 deviceId。闹钟保存在那台电脑上，对方关机则不会触发。workingDir 必须是那台电脑上已存在的目录，或省略。'),
+        .describe(deviceScope(deps, 'local（默认，本机）或要存放这条自动化的电脑 deviceId。闹钟保存在那台电脑上，对方关机则不会触发。workingDir 必须是那台电脑上已存在的目录，或省略。', '省略或传 local，只在本机创建；当前宿主尚不支持作为发起端在其它电脑上创建。')),
     },
     handler: async (args) => {
       const { bindToCurrentSession, dedicatedSession, device, ...rest } = args as Omit<CreateScheduleInput, 'notify'> & {
@@ -274,6 +274,7 @@ export function registerScheduleCreateTool(
         };
         device?: string;
       };
+      if (!isLocalDevice(device) && !deps.remote) return remoteUnsupported();
       if (rest.groupDelivery) {
         try {
           rest.groupDelivery = await resolveGroupDeliveryInput(rest.groupDelivery, deps, getSessionContext?.());

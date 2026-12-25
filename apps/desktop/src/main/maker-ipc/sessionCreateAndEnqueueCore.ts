@@ -34,7 +34,7 @@ export interface SessionCreateAndEnqueueExistingRow {
   fastMode?: boolean | 'ultrafast' | null;
   agentDeviceId?: string | null;
   remoteHostId?: string | null;
-  userSendAt?: number | null;
+  userSendAt?: string | null;
   workingDir?: string | null;
   worktreePath?: string | null;
   projectDir?: string | null;

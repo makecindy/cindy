@@ -57,7 +57,7 @@ export function createProviderShareVisibilityStore(options: {
       }
       const value = Object.hasOwn(providers, providerId) ? providers[providerId] : undefined;
       return {
-        quota: value?.quota ?? DEFAULT_QUOTA_VISIBILITY,
+        quota: value ? value.quota === true : DEFAULT_QUOTA_VISIBILITY,
         usage: value?.usage === true,
         revision: value?.revision ?? 0,
       };
@@ -77,7 +77,7 @@ export function createProviderShareVisibilityStore(options: {
           const previous = Object.hasOwn(value.providers, providerId)
             ? value.providers[providerId]
             : undefined;
-          const quota = patch.quota ?? previous?.quota ?? DEFAULT_QUOTA_VISIBILITY;
+          const quota = patch.quota ?? (previous ? previous.quota === true : DEFAULT_QUOTA_VISIBILITY);
           const usage = patch.usage ?? previous?.usage ?? false;
           return {
             providers: {

@@ -1419,6 +1419,23 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
+  it.each([null, 'fresh-native-id'])('rebudgets a fresh Codex handoff with native id %s', async sdkSessionId => {
+    const deps = makeDeps([msg('user', 'Keep the migration plan and continue', 'u1')]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()),
+      agentKind: 'codex', sdkSessionId, contextWindow: 1_000_000, contextTokens: 0 });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareModelWindowSwitch('s1', {
+      contextWindow: 272_000, verifiedHandoffWindow: 272_000, rebuildFreshSwitchHandoff: true,
+    })).resolves.toBe('rebuilt');
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1',
+      expect.stringContaining('Keep the migration plan and continue'),
+      expect.objectContaining({ reason: 'model-window-switch' }));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1',
+      expect.stringContaining('Keep the migration plan and continue'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
   it.each([10_000, 300_000])('continues a Claude switch with unknown old window and %s tokens', async contextTokens => {
     const deps = makeDeps([msg('user', 'Keep the migration plan and continue', 'u1')]);
     deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()),
@@ -1824,6 +1841,121 @@ describe('createContextOverflowRollover', () => {
     expect(deps.commitRebuild).toHaveBeenCalledOnce();
     expect(engine).toHaveBeenCalledExactlyOnceWith({ type: 'user', content: [{ type: 'text', text: 'retained text' }] });
   });
+
+  const mediaFailure = 'ACP session/prompt failed (-32603): resolving message[340] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+  const unreadable = 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+
+  it.each([false, true])('continues an ACP inline media failure with text and completed work, never replaying images (cold=%s)', async cold => {
+    const source = [
+      msg('user', 'Check both pages', 'first'),
+      msg('assistant', 'Page one is complete', 'progress'),
+      msg('tool_result', { output: [{ type: 'image', data: 'previous-image-bytes' }] }, 'tool'),
+      msg('user', { text: 'Finish page two', images: [{ url: 'data:image/jpeg;base64,last-image-bytes' }], files: [] }, 'last'),
+      msg('error', JSON.stringify({ message: mediaFailure, reason: 'acp-request-failed' }), 'failure'),
+    ];
+    const deps = makeDeps(source, 'acp');
+    deps.getLiveSession.mockReturnValue(cold ? undefined : { isTurnRunning: () => false });
+    const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: deps.getLiveSession });
+    expect(await rollover.prepareUnhealthySession('s1')).toBe(false);
+    expect(await rollover.prepareUnhealthySession('s1', 'ordinary')).toBe(false);
+    expect(await rollover.prepareUnhealthySession('s1', 'ordinary', true, undefined, 'follow-up')).toBe(false);
+    expect(await rollover.prepareUnhealthySession('s1', undefined, true, undefined, { retryUserClientId: 'last' })).toBe(false);
+    expect(await rollover.prepareUnhealthySession('s1', undefined, false, undefined, 'continue')).toBe(true);
+    expect(deps.closeSession).toHaveBeenCalledTimes(cold ? 0 : 1);
+    expect(deps.commitRebuild).toHaveBeenCalledExactlyOnceWith('s1', expect.any(String), expect.objectContaining({
+      reason: 'native-session-recovery', sourceUserClientId: 'last', sourceAgentKind: 'acp',
+      expectedSdkSessionId: '/tmp/dead.jsonl', expectedClearedAt: null,
+    }), expect.any(AbortSignal));
+    const text = deps.setPendingHandoff.mock.calls[0][1] as string;
+    expect(text).toContain('Check both pages');
+    expect(text).toContain('Page one is complete');
+    expect(text).toContain('Finish page two');
+    expect(text).not.toMatch(/image-bytes|base64|mediaresolve/);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['answered', 'newer input', 'external', 'remote', 'busy', 'quota', 'diagnostic', 'other engine', 'other error', 'stale'] as const)(
+    'does not reset unrelated history on an inline media continuation (%s)', async scenario => {
+      const source = [
+        msg('user', 'Finish the document', 'u1'),
+        msg('error', {
+          message: scenario === 'other error' ? 'ACP session/prompt failed (-32603): budget exceeded' : mediaFailure,
+          reason: scenario === 'quota' ? 'acp-usage-limit' : undefined,
+          diagnosticOnly: scenario === 'diagnostic',
+        }, 'e1'),
+      ];
+      if (scenario === 'answered') source.push(msg('assistant', 'Already done', 'a2'));
+      if (scenario === 'newer input') source.push(msg('user', 'Different question', 'u2'));
+      const deps = makeDeps(source, scenario === 'other engine' ? 'cc' : 'acp');
+      if (scenario === 'external') deps.hasExternalRecoveryOwner.mockReturnValue(true);
+      if (scenario === 'busy') deps.getLiveSession.mockReturnValue({ isTurnRunning: () => true });
+      const rollover = createContextOverflowRollover({
+        ...deps,
+        getRuntimeSession: deps.getLiveSession,
+        getSessionRow: async () => ({ ...await deps.getSessionRow(), agentDeviceId: scenario === 'remote' ? 'peer' : null }),
+        listReplayMessages: async () => scenario === 'stale' ? [...source, msg('assistant', 'Done', 'a2')] : source,
+      });
+      expect(await rollover.prepareUnhealthySession('s1', undefined, false, undefined, 'continue')).toBe(false);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([{ message: unreadable }, { reason: 'acp-request-failed', unreadableMedia: true, errorStatus: 400 }])(
+    'recovers a terminal ACP media rejection only on an explicit desktop action (%o)', async error => {
+      const source = [msg('user', 'Finish report', 'u1'), msg('error', JSON.stringify(error), 'failure')];
+      const deps = makeDeps(source, 'acp');
+      deps.getLiveSession.mockReturnValue(undefined);
+      const rollover = createContextOverflowRollover({ ...deps, getRuntimeSession: deps.getLiveSession });
+      expect(await rollover.prepareUnhealthySession('s1')).toBe(false);
+      expect(await rollover.prepareUnhealthySession('s1', 'unmarked', true)).toBe(false);
+      expect(await rollover.prepareUnhealthySession('s1', undefined, false, undefined, 'continue')).toBe(true);
+      expect(deps.commitRebuild).toHaveBeenCalledOnce();
+      expect(deps.setPendingHandoff).toHaveBeenCalledExactlyOnceWith('s1', expect.stringContaining('Finish report'), 3);
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['answered', 'diagnostic', 'nonterminal', 'quota', 'quoted', 'provider changed', 'stale retry', 'stale native id',
+    'already rebuilt', 'handoff started', 'runtime replaced', 'became busy', 'background task', 'remote', 'SSH', 'bot', 'replay changed'] as const)(
+    'keeps native history when unreadable media recovery is ineligible (%s)', async scenario => {
+      const source = [
+        msg('user', 'Finish report', 'u1'),
+        { ...msg('error', {
+          reason: 'acp-request-failed', message: scenario === 'quoted' ? `User quoted: "${unreadable}"` : unreadable,
+          diagnosticOnly: scenario === 'diagnostic', isTerminal: scenario !== 'nonterminal',
+          errorStatus: scenario === 'quota' ? 429 : 400,
+          providerId: scenario === 'provider changed' ? 'prior-provider' : undefined,
+        }, 'rejected', 3), agentMeta: scenario === 'stale native id' ? { sdkSessionId: 'prior' } : null },
+      ];
+      if (scenario === 'answered') source.push(msg('assistant', 'Done', 'newer'));
+      const deps = makeDeps(source, 'acp');
+      if (scenario === 'already rebuilt') deps.findLatestRebuildMeta.mockResolvedValue({ createdAt: 3, rowid: 1 });
+      let busy = false;
+      const runtime = { isTurnRunning: () => busy, listBackgroundTasks: () => scenario === 'background task' ? [{}] : [] };
+      deps.getLiveSession.mockReturnValue(runtime);
+      const rollover = createContextOverflowRollover({
+        ...deps,
+        getRuntimeSession: deps.getLiveSession,
+        getSessionRow: async () => ({
+          ...await deps.getSessionRow(), source: scenario === 'bot' ? 'bot' : 'desktop',
+          agentDeviceId: scenario === 'remote' ? 'device' : null, remoteHostId: scenario === 'SSH' ? 'host' : null,
+        }),
+        listReplayMessages: async () => {
+          if (scenario === 'runtime replaced') deps.getLiveSession.mockReturnValue({ isTurnRunning: () => false });
+          if (scenario === 'handoff started') deps.hasExternalRecoveryOwner.mockReturnValue(true);
+          busy = scenario === 'became busy';
+          return scenario === 'replay changed' ? [...source, msg('error', { message: unreadable }, 'later')] : source;
+        },
+      });
+      expect(await rollover.prepareUnhealthySession('s1', undefined, true, undefined, {
+        retryUserClientId: scenario === 'stale retry' ? 'different' : 'u1',
+      })).toBe(false);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+      expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    },
+  );
 
   const PLUGIN_PROVIDER = 'acp-plugin:dsh-acp:dsh';
   function pluginEngineOverflow() {

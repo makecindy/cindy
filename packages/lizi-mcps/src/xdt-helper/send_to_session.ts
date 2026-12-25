@@ -85,6 +85,7 @@ export type SendToSessionCallback = (params: {
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
       modelGroup?: string | null;
+      restoredFromArchive?: true;
     } & ReplyAccessReceipt,
     | "REMOTE_UNSUPPORTED"
     | "REMOTE_DEVICE_OFFLINE"
@@ -100,6 +101,7 @@ export type SendToSessionCallback = (params: {
     | "UNSUPPORTED_CAPABILITY"
     | "BUDGET_MODEL_REQUIRES_API_MODE"
     | "PROVIDER_ROUTE_UNAVAILABLE"
+    | "MODEL_CATALOG_UNCONFIRMED"
     | "INVALID_ARGS"
     | "LEAD_NOT_SUPPORTED"
     | "WORKTREE_UNAVAILABLE"
@@ -233,7 +235,7 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "- 不传 target_session_id → create:新建任务并发送首条消息，可用 title 指定简短标题。本机 Agent / model / effort / Fast 缺省继承当前任务；device 指向另一台电脑时采用那台电脑的新任务默认。返回 wake_kind=created、target_session_id、sessionUrl（可直接引用给用户）、project_path、实际 working_dir，以及 provider_device_id(模型实际由哪台电脑提供；local = 任务所在电脑自己)；后续消息用返回的 id。",
   "【派活写清回传】新建任务派活时，在 message 里写清要不要结果、什么时候回来、结果交给谁（本任务、另一个任务或 IM 聊天）；拿不准时写「做完或需要你决定时再回来，不用汇报进度」。派出任务的状态用 history/list_dispatched_tasks 查看，不必让它定时汇报。",
   "【发前查看与投递方式(delivery)：排队 vs 插话】仅针对已有任务（传 target_session_id），由你按目标当前状态与消息意图自主判断：拿不准目标正在做什么或队列里有没有待处理消息时，先用 history/get_task_digest（看 phase、current_action_summary、last_user_ask、queued_count；queued_count > 0 或可能与之前消息冲突时再调 history/list_session_queue 看排队明细），再决定排队、插话或先改/撤旧排队消息。默认 queue（空闲立即开始，忙碌时排在当前轮后），适用于独立后续需求、下一步工作、结果回传或不急着打断当前执行的补充；传 delivery=\"steer\" 时，若目标正在运行且支持同轮插话则直接注入当前轮（回执 steered=true，wake_kind=already-active），目标已空闲则照常启动，不支持/静默轮次/输入边界忙/旧版目标电脑时自动安全回退排队并附 steer_fallback_reason（不丢消息，勿重发），适用于用户纠偏、及时改方向、制止继续做错、补充目标当前正依赖的关键约束或阻塞信息。若本条落入队列（wake_kind=queued），回执在可读范围内会附带 queue_position、queued_count 与 other_queued_messages（其余未消费消息的 ID、位置、来源与开头预览）；发现前面已有过时或冲突的排队消息时，用 control/update_session_queued_message / cancel_session_queued_message / steer_session_queued_message / move_session_queued_message 处理，不要再叠发「忽略前面消息」。需要彻底放弃当前轮重做时，先用 control/stop_session_turn 停止再发。",
-  "【回执(receipt_status)】本轮是另一个本机任务派来的工作时，可以把结果发回派单任务：target_session_id 传派单任务的 id（消息来源里的 session_id），可附 receipt_status=done / failed / blocked 标明完成、失败或阻塞。只带 message、delivery、silent、receipt_status 时，宿主只凭这一轮的派单关系放行，不再要求额外授权；只能发回派单任务，不能借此发给其它任务。receipt_status 只能用于这种回执，否则返回 INVALID_ARGS 且不发送。对方收到的回执不能再当作派单原路回复。",
+  "【回执(receipt_status)】本轮是另一个本机任务派来的工作时，可以把结果发回派单任务：target_session_id 传派单任务的 id（消息来源里的 session_id），可附 receipt_status=done / failed / blocked 标明完成、失败或阻塞。只带 message、delivery、silent、receipt_status 时，宿主只凭这一轮的派单关系放行，不再要求额外授权；只能发回派单任务，不能借此发给其它任务。receipt_status 只能用于这种回执，否则返回 INVALID_ARGS 且不发送。对方收到的回执不能再当作派单原路回复。派单任务已归档时，宿主会自动恢复它并静默送达，回执带 restored_from_archive=true；处理完会重新归档，不需要先调用 unarchive_sessions。",
   "【任务链接】本机与跨电脑投递/新建成功时回执附带 sessionUrl（含所属电脑，支持桌面与手机打开）；回复用户提及该任务时直接写成 [任务标题](sessionUrl)，不要只贴裸 target_session_id。",
   "【静默投递(silent)】传 silent=true 可把目标任务的这一轮预设为静默：静默完成后不发完成通知/不响铃/不亮未读绿点/不顶置列表，且不因本条静默消息放进收件箱「待处理」（新建静默任务完成后若无人介入且无未提交 worktree 改动会自动归档进「已处理」；已稍后处理的任务不会被打断）。目标轮内若发现需要用户关注，可调用 control/notify_current_turn 恢复提醒；失败或需要用户交互时仍照常提醒。共享任务暂不支持 silent=true。",
   "【项目】本机省略 project_path 时继承来源任务的项目。远程创建不继承来源电脑的路径；省略项目时按目标 working_dir 匹配已有项目，否则创建不绑项目的任务。list_projects(device) 查询目标电脑项目。来源本来不绑项目时：working_dir 在某个已登记且可见的项目里，就归到最近的那个项目（回执 project_note 会说明）；否则新任务也不绑项目。无法可靠确定来源归属时明确失败。也可显式复用 get_current_session_id.project_path；跨项目用 control/list_projects 选择已有项目。传 project_path:null 明确创建不绑项目的任务。临时目录、仓库子目录、worktree 都不会变成新项目。确需新增或恢复项目时，单独调用 create_project。",
@@ -257,8 +259,8 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "",
   "【失败码语义】",
   "- NOT_FOUND: 未找到目标时，先核对任务 ID 和目标电脑；不要仅凭相近 ID 或标题换目标重发。已保存的绑定不要只因一次 NOT_FOUND 清除；另行确认原任务已不存在后再清除，只有用户或原流程允许时才新建，否则回到普通流程。",
-  "- ARCHIVED: 目标 session 已归档。已有恢复授权时，可先用 control/unarchive_sessions（支持 deviceId::sessionId）恢复，再发送新消息；不能自行推翻用户归档意图。",
-  "- DELETED: 目标 session 已删除。skill 应清绑定并回退。",
+  "- ARCHIVED: 目标 session 已归档，消息没有发出（本机派单任务由宿主自动恢复，见【回执】）。已有恢复授权时，可先用 control/unarchive_sessions（支持 deviceId::sessionId）恢复，再发送新消息；不能自行推翻用户归档意图。",
+  "- DELETED: 目标 session 已删除，消息没有发出，也不会恢复。skill 应清绑定并回退；要交回的结果改为在本任务里告诉用户。",
   "- BUSY: 仅 create 模式的罕见兜底(新建 session 意外已有 turn 在跑)。jump 模式撞忙不再返 BUSY,而是入队并成功返回 wake_kind=queued。",
   "- WORKTREE_UNAVAILABLE: 仅 create + use_worktree=true:无法创建 worktree(非 git 仓库 / git 未装 / base_ref 解析不了 / git worktree add 失败,message 带具体原因)。skill 决定是改 base_ref、去掉 use_worktree 重试还是放弃。",
   "- AGENT_NOT_READY: 目标 session 恢复或投递时 agent 未能启动。skill 应告知用户稍后重试。",
@@ -267,7 +269,9 @@ const describeSendToSession = (supportsRemote: boolean, supportsShared: boolean)
   "- PROVIDER_ROUTE_UNAVAILABLE: 仅 create:目标位置(agent_device_id 或继承的位置)没有提供所需模型的已连接供应商，或指定的电脑读不到供应商(离线 / 未开启远程控制 / 分享不可用)。没有创建任务；可换一台电脑或换模型重试。",
   "- INVALID_ARGS: 参数不合法(含 agent_device_id 格式不对、SSH 任务指定 agent_device_id)。没有创建任务。",
   "- REMOTE_DEVICE_OFFLINE / REMOTE_DISABLED / REMOTE_UNAVAILABLE: 目标电脑离线、未开启远程控制或暂时连不上,消息没有发出。",
-  "- REMOTE_UNSUPPORTED: 目标电脑的版本不支持接收其它电脑的任务消息，或不支持本次用到的创建参数(如 base_ref)；消息没有发出、任务没有创建，需要对方升级。",
+  "- REMOTE_UNSUPPORTED: " + (supportsRemote
+    ? "目标电脑的版本不支持接收其它电脑的任务消息，或不支持本次用到的创建参数(如 base_ref)；消息没有发出、任务没有创建，需要对方升级。"
+    : "当前宿主尚不支持作为发起端给其它电脑上的任务发消息（目标电脑在线也一样）；消息没有发出，重连或升级目标电脑均无效。"),
   "- DELIVERY_UNKNOWN: 请求已发往目标电脑但没有收到可信回执(含对方 Agent 没能启动),可能已送达。重发前先用 get_chat_history(deviceId::sessionId) 确认,避免重复。",
   "- RATE_LIMITED: 仅 create:触发了新建任务熔断保护（本机运行并发上限、短时/小时/单日新建频次上限或嵌套派单深度上限）。未创建新任务，不要循环重试；可继续给已有任务发消息（传 target_session_id 不受限）或向用户汇报。",
   "",
@@ -440,7 +444,9 @@ export function registerSendToSessionTool(
     description: describeSendToSession(!!deps.sendToRemoteSession, !!deps.sendToSharedTask),
     inputShape: {
       device: z.string().trim().min(1).max(128).optional().describe(
-        '仅 create：任务、目录和文件所在电脑，取 list_machines 的 machines.computers[].deviceId；省略或 local 为当前宿主。远程项目/目录按目标电脑解析；未选项目不继承本机路径，未选模型用目标默认。已有任务使用 target_session_id，不同时传 device。',
+        !deps.sendToRemoteSession
+          ? '仅 create：省略或传 local，在当前宿主新建。当前宿主尚不支持作为发起端在其它电脑上新建任务。已有任务使用 target_session_id，不同时传 device。'
+          : '仅 create：任务、目录和文件所在电脑，取 list_machines 的 machines.computers[].deviceId；省略或 local 为当前宿主。远程项目/目录按目标电脑解析；未选项目不继承本机路径，未选模型用目标默认。已有任务使用 target_session_id，不同时传 device。',
       ),
       provider_id: z.string().trim().min(1).optional().describe(
         '仅 create 模式可选：内置引擎用于本机新建任务，从 list_available_models 对应模型的 providers 选取本机连接 ID；插件引擎(agent_kind="acp")必传(来源本身已是插件引擎且未换引擎时可省)，取 list_available_models 的 plugin_engines[].provider_id(形如 acp-plugin:…)，支持本机、远程任务电脑(device)及远程/分享供应商(provider_device_id)。省略沿用原选路；jump 忽略。',
@@ -658,7 +664,7 @@ export function registerSendToSessionTool(
       const localTargetId = qualified?.deviceId === "local" ? qualified.sessionId : target_session_id;
       if (qualified && qualified.deviceId !== "local") {
         if (!deps.sendToRemoteSession) {
-          return errorPayload("REMOTE_UNSUPPORTED", "当前宿主不支持给其它电脑上的任务发消息。");
+          return errorPayload("REMOTE_UNSUPPORTED", "当前宿主尚不支持作为发起端给其它电脑上的任务发消息（目标电脑在线也一样）；消息没有发出，重连或升级目标电脑均无效。");
         }
         if (!ctx.sessionId && ctx.hostCaller?.kind !== 'plugin') {
           return errorPayload("LEAD_NOT_SUPPORTED", "当前调用未绑定任务,无法标明消息来源。");
@@ -818,7 +824,8 @@ export function registerSendToSessionTool(
         wake_kind: result.wakeKind === "steered" ? "already-active" : result.wakeKind,
         ...(result.wakeKind === "steered" ? { steered: true } : {}),
         ...(result.steerFallbackReason ? { steer_fallback_reason: result.steerFallbackReason } : {}),
-        ...(silent === true ? { silent: true } : {}),
+        ...(silent === true || result.restoredFromArchive ? { silent: true } : {}),
+        ...(result.restoredFromArchive ? { restored_from_archive: true } : {}),
         ...(result.wakeKind === "queued"
           ? { note: queuedDeliveryNote(result.steerFallbackReason, result.targetDeviceId ? remoteQueueCheck : localQueueCheck) }
           : {}),

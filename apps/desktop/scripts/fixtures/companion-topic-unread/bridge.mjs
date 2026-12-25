@@ -1,3 +1,4 @@
+import { rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -6,14 +7,17 @@ const hosts = new WeakMap();
 let loaded;
 
 async function loadHost() {
-  const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL('./host.ts', import.meta.url))],
-    bundle: true, write: false, platform: 'node', format: 'cjs', logLevel: 'silent', external: ['better-sqlite3', 'electron'], loader: { '.md': 'text' }, define: { 'import.meta.url': '__hostUrl' },
-  });
-  const module = { exports: {} };
-  new Function('require', 'module', 'exports', '__hostUrl', outputFiles[0].text)(
-    createRequire(import.meta.url), module, module.exports, import.meta.url);
-  return module.exports;
+  const outfile = fileURLToPath(new URL(`../../../node_modules/.cache/companion-topic-unread/${process.pid}.cjs`, import.meta.url));
+  try {
+    await build({
+      entryPoints: [fileURLToPath(new URL('./host.ts', import.meta.url))], outfile,
+      bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent', external: ['better-sqlite3', 'electron'], loader: { '.md': 'text' },
+      define: { 'import.meta.url': '__hostUrl' }, banner: { js: `const __hostUrl = ${JSON.stringify(import.meta.url)};` },
+    });
+    return createRequire(import.meta.url)(outfile);
+  } finally {
+    await rm(outfile, { force: true });
+  }
 }
 
 export async function connectCompanionHost(page) {

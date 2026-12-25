@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "Cindy aktualisieren: {{names}}",
   "usageOnlyDevice": "Nur {{name}}",
   "usagePlans": "Verbleibende Kontingente",
+  "usageSummary": "Übersicht",
+  "usageAllSubscriptions": "Alle Abos",
+  "usagePageNext": "Nächste Seite",
+  "usagePageFirst": "Zurück zur ersten Seite",
+  "usagePageProgress": "Seite {{page}} von {{count}}",
   "usageBudget": "Verbleibendes Periodenbudget",
   "usageWaiting": "Kontingente und heutige Nutzung erscheinen, sobald dein Computer verbunden ist",
   "usageUpdateDesktop": "Aktualisiere Cindy auf deinem Computer, um die Nutzung zu sehen",
@@ -1044,6 +1049,13 @@
     },
     "child": {
       "openA11y": "Automatisierungsaufgabe {{title}} öffnen"
+    },
+    "earlierTasks": {
+      "load": "Frühere Aufgaben laden",
+      "loading": "Frühere Aufgaben werden geladen…",
+      "retry": "Aufgaben konnten nicht geladen werden. Zum erneuten Versuch tippen",
+      "update": "Wenn du frühere Aufgaben laden möchtest, aktualisiere Cindy auf deinem Computer.",
+      "moreOnDevice": "Auf diesem Computer gibt es noch frühere Aufgaben"
     },
     "viewAllRuns": "Alle {{count}} Ausführungen anzeigen"
   },

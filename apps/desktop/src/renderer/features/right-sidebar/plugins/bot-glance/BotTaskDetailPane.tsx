@@ -13,6 +13,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import {
   MAX_STATUS_QUERIES,
   prKindLabel,
@@ -344,8 +345,12 @@ export function BotTaskDetailPane({
       return;
     }
     if (remoteWritesBlocked) return;
+    if (isHandledCompletedTask(session)) {
+      await toggleInboxArchive(session);
+      return;
+    }
     await unarchiveSession(session.id);
-  }, [remoteWritesBlocked, t, taskItem?.session, unarchiveSession]);
+  }, [remoteWritesBlocked, t, taskItem?.session, toggleInboxArchive, unarchiveSession]);
 
   const handleDelete = useCallback(async () => {
     const session = taskItem?.session;
@@ -375,7 +380,7 @@ export function BotTaskDetailPane({
       return next;
     });
     try {
-      if (session.status === 'archived') {
+      if (session.status === 'archived' || isHandledCompletedTask(session)) {
         await toggleInboxArchive(session);
         return;
       }
@@ -441,7 +446,9 @@ export function BotTaskDetailPane({
       !isSharedTaskPeer(taskItem.session.deviceLinkDeviceId ?? ''),
   );
   const canCompleteOrRestore = Boolean(taskItem?.session && canToggleTaskArchive(taskItem.session));
-  const isArchivedTask = taskItem?.session.status === 'archived';
+  const isArchivedTask = Boolean(
+    taskItem && (taskItem.session.status === 'archived' || isHandledCompletedTask(taskItem.session)),
+  );
   const completeOrRestoreLabel = isArchivedTask
     ? t('ccAgent.sidebar.inbox.restore')
     : t('ccAgent.sidebar.inbox.complete');

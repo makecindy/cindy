@@ -52,7 +52,11 @@ export interface AsrProvider {
   readonly endpointing?: AsrEndpointing;
   onSegment?(callback: (segment: AsrSegment) => void): void;
   commitUtterance?(): void;
-  start(): Promise<void>;
+  readonly activeProviderKind?: string | null;
+  readonly retryCount?: number;
+  finalizeInterruption?(): void;
+  interrupt?(): void;
+  start(options?: { signal?: AbortSignal; recovering?: boolean }): Promise<void>;
   stop(): Promise<void>;
   appendAudio(chunk: ArrayBuffer, trace?: AudioTrace): void;
   flushAudio(): Promise<void>;

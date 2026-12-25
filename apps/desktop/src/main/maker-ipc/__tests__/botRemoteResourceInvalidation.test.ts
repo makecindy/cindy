@@ -66,26 +66,37 @@ describe('Bot remote resource message invalidation', () => {
     h.tap.mockReset();
   });
 
-  it('coalesces canonical Session message writes into a generic collection invalidation', async () => {
-    scheduleBotRemoteResourceChangedForSession('session-1');
-    scheduleBotRemoteResourceChangedForSession('session-1');
+  it('identifies message-only changes for the exact active canonical session', async () => {
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, 'message');
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, 'message');
 
     await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
     expect(h.limit).toHaveBeenCalledWith(1);
     expect(h.tap).toHaveBeenCalledWith(
       'maker:remote-resources:changed',
-      expect.objectContaining({ collectionId: 'teammates' }),
+      {
+        collectionId: 'teammates', resourceRefs: [{ collectionId: 'teammates', kind: 'bot', id: 'bot-1' }],
+        activity: { kind: 'message', sessionId: 'session-1' },
+      },
       expect.objectContaining({ dataOwnerId: 'owner-a' }),
     );
   });
 
+  it.each(['session-1', 'topic-1'].flatMap(session => [true, false].map(messageFirst => ({ session, messageFirst }))))('keeps mixed invalidations authoritative for $session (message first: $messageFirst)', async ({ session, messageFirst }) => {
+    scheduleBotRemoteResourceChangedForSession(session, undefined, messageFirst ? 'message' : undefined);
+    scheduleBotRemoteResourceChangedForSession(session, undefined, messageFirst ? undefined : 'message');
+    await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
+    expect(h.tap.mock.calls[0][1]).not.toHaveProperty('activity');
+  });
+
   it('refreshes the local profile and remote roster when a choice change coalesces with a message', async () => {
     const notifyProfile = vi.fn();
-    scheduleBotRemoteResourceChangedForSession('session-1');
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, 'message');
     scheduleBotRemoteResourceChangedForSession('session-1', undefined, notifyProfile);
     await vi.waitFor(() => expect(notifyProfile).toHaveBeenCalledWith('bot-1'));
     expect(h.limit).toHaveBeenCalledTimes(1);
     expect(h.tap).toHaveBeenCalledOnce();
+    expect(h.tap.mock.calls[0][1]).not.toHaveProperty('activity');
   });
 
   it('refreshes a group when its lane activity changes without a new message', async () => {
@@ -107,9 +118,10 @@ describe('Bot remote resource message invalidation', () => {
 
   it('invalidates delegation activity but excludes archival and history links', async () => {
     h.tap.mockClear();
-    scheduleBotRemoteResourceChangedForSession('delegated');
+    scheduleBotRemoteResourceChangedForSession('delegated', undefined, 'message');
     await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
     expect(h.tap.mock.calls[0][1].resourceRefs[0].id).toBe('bot-1');
+    expect(h.tap.mock.calls[0][1]).not.toHaveProperty('activity');
     h.tap.mockClear();
     scheduleBotRemoteResourceChangedForSession('archived');
     scheduleBotRemoteResourceChangedForSession('history');
@@ -118,10 +130,11 @@ describe('Bot remote resource message invalidation', () => {
   });
 
   it.each([['topic-1', 'bot-1'], ['topic-gone', 'bot-3']])('refreshes the companion that owns topic %s, archived or not', async (topic, botId) => {
-    scheduleBotRemoteResourceChangedForSession(topic);
-    scheduleBotRemoteResourceChangedForSession(topic);
+    scheduleBotRemoteResourceChangedForSession(topic, undefined, 'message');
+    scheduleBotRemoteResourceChangedForSession(topic, undefined, 'message');
     await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());
     expect(h.tap.mock.calls[0][1].resourceRefs).toEqual([expect.objectContaining({ id: botId })]);
+    expect(h.tap.mock.calls[0][1].activity).toEqual({ kind: 'topic-message' });
   });
 
   it.each(['session-1', 'topic-1'])('tells the local windows about %s with one ownership lookup, but not after an account switch', async session => {
@@ -144,6 +157,7 @@ describe('Bot remote resource message invalidation', () => {
       await vi.waitFor(() => expect(h.tap).toHaveBeenCalled());
       await new Promise(resolve => setTimeout(resolve, 0));
       expect(h.tap.mock.calls.map(call => call[1].resourceRefs[0].id)).toEqual(['bot-1']);
+      expect(h.tap.mock.calls[0][1].activity).toEqual({ kind: 'read-position' });
     } finally {
       h.realDb = false;
     }

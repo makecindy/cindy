@@ -312,6 +312,35 @@ describe('custom provider updates through the runtime database proxy', () => {
       await worker.dispose();
     }
   });
+  it('keeps an explicit decision model type and System One protocol through storage and catalog building', async () => {
+    mountDb();
+    const config: CustomProviderConfig = {
+      id: 'local-system-one', name: 'Local System One', auth: { method: 'apiKey' },
+      runtimes: { codex: {
+        baseUrl: 'http://127.0.0.1:18743/v1', wireProtocol: 'openai-responses', headers: { Authorization: 'Bearer fixture' },
+        models: [{ id: 'system-one-local', name: 'System One', mode: 'evaluation', nativeApi: 'typesafe-system-one' }],
+      } },
+    };
+    try {
+      expect(validateCustomProviderConfig(config)).toEqual({ ok: true });
+      await createCustomProvider(config);
+      const restored = (await getCustomProvider(config.id))!;
+      expect(restored.runtimes.codex!.models[0]).toMatchObject({
+        id: 'system-one-local', mode: 'evaluation', nativeApi: 'typesafe-system-one',
+      });
+      const provider = buildUserProvider(restored);
+      expect(provider.models.codex![0]).toMatchObject({
+        id: 'system-one-local', mode: 'evaluation', nativeApi: 'typesafe-system-one',
+      });
+      expect(provider.models.codex![0].userModelConfig).toMatchObject({
+        mode: 'evaluation', nativeApi: 'typesafe-system-one',
+      });
+      expect(provider.routing.codex?.upstream).toBe('http://127.0.0.1:18743/v1');
+    } finally {
+      if (client) clearCurrentDbClient(client);
+      raw?.close(); raw = null; client = null;
+    }
+  });
 });
 
 describe('validateCustomProviderConfig (per-runtime)', () => {

@@ -48,9 +48,9 @@ describe('伙伴归属表', () => {
     expect(botRouteForOwnedSession([bot], 'current')?.route).toBe('/cc-agent/current');
   });
 
-  it('opens a topic inside its companion page only while that topic can be opened', () => {
+  it('opens a topic from an earlier main chat inside its companion page only while that topic can be opened', () => {
     const topic = (over: Record<string, unknown>) => profile({ id: 'bot/a', sessions: [
-      { id: 's-main', role: 'canonical' }, { id: 't/1', role: 'thread', status: 'active', ...over },
+      { id: 's-main', role: 'canonical' }, { id: 't/1', role: 'thread', status: 'active', threadRoot: { rootSessionId: 's-old', rootClientId: 'root' }, ...over },
     ] as unknown as BotProfile['sessions'] });
     const inPlace = { route: '/cc-agent/t%2F1', consumesAlert: false };
     vi.stubGlobal('window', { electronAPI: {} });
@@ -157,7 +157,7 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
   it.each([true, false])('keeps the message position of a topic link and opens the companion page without one (loaded=%s)', async loaded => {
     vi.stubGlobal('window', { electronAPI: {} });
     const profiles = [profile({ id: 'bot-a', sessions: [
-      { id: 's-main', role: 'canonical' }, { id: 'topic', role: 'thread', status: 'active', unreadCount: 0 },
+      { id: 's-main', role: 'canonical' }, { id: 'topic', role: 'thread', status: 'active', unreadCount: 0, threadRoot: { rootSessionId: 's-old', rootClientId: 'root' } },
     ] as unknown as BotProfile['sessions'] })];
     const openOrdinary = vi.fn();
     const openBotRoute = vi.fn();
@@ -597,4 +597,15 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
       { id: 'tap', deviceId: 'new-mini', sessionId: 'sess-shared', online: false, activityAt: 300 },
     ], 'sess-shared')?.deviceId).toBe('new-mini');
   });
+});
+
+it('routes independent active topics through their own companion chat only', () => {
+  const bot = profile();
+  for (const id of ['one', 'two']) {
+    bot.sessions.push({ id, role: 'thread', status: 'active',
+      threadRoot: { rootSessionId: 's-main', rootClientId: 'root-' + id } } as BotProfile['sessions'][number]);
+    expect(botRouteForOwnedSession([bot], id)?.route).toBe('/bots/bot-a/session/s-main?thread=' + id);
+  }
+  bot.sessions.at(-1)!.threadLinkArchived = true;
+  expect(botRouteForOwnedSession([bot], 'two')?.route).toBe('/cc-agent/two');
 });

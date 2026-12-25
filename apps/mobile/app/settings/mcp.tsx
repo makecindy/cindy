@@ -804,6 +804,7 @@ export default function McpSettingsScreen() {
             <Text style={styles.sheetSubtitle} numberOfLines={2}>
               {`${editor.server.transport.toUpperCase()}${editor.server.url ? ` · ${editor.server.url}` : ''}`}
             </Text>
+            {editor.server.description && <Text style={styles.sheetSubtitle}>{editor.server.description}</Text>}
             {editorError ? (
               <ErrorNotice accessibilityRole="alert" message={editorError} style={styles.sheetError} />
             ) : null}

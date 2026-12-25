@@ -43,6 +43,7 @@ import {
   type ModelGroupHandlersPorts,
 } from '../../../desktop/src/main/model-groups/handlersCore.js';
 import { scopedWindowApplies, type ModelGroupLocalSubscriptionQuota } from '../../../desktop/src/main/model-groups/resolver.js';
+import { resolveModelGroupWithRemoteRecheck } from '../../../desktop/src/main/model-groups/remoteRecheckCore.js';
 import type { ModelGroupRouteNotePorts } from '../../../desktop/src/main/model-groups/routeNote.js';
 import { createModelGroupRuntime, type ModelGroupRuntimePorts } from '../../../desktop/src/main/model-groups/runtimeCore.js';
 import {
@@ -341,6 +342,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   const sessionStart = createModelGroupSessionStart({
     resolve: (request, limits) => runtime.resolver.resolve(request, limits),
+    resolveForStart: (request) => resolveModelGroupWithRemoteRecheck(runtime, request),
     discardDecision: id => runtime.resolver.discard(id),
     commit: (decisionId) => {
       try {

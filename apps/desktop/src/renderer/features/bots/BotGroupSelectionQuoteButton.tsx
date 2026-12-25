@@ -6,7 +6,7 @@ import { addBotGroupSelectionQuotes, readBotGroupSelectionQuotes } from './botGr
 export function BotGroupSelectionQuoteButton({ draftKey, containerRef, onAdd }: {
   draftKey: string;
   containerRef: RefObject<HTMLElement | null>;
-  onAdd: () => void;
+  onAdd?: () => void;
 }) {
   const selected = useRef<BotGroupSelectionQuote[]>([]);
   const readQuotes = useCallback(() => {
@@ -15,7 +15,7 @@ export function BotGroupSelectionQuoteButton({ draftKey, containerRef, onAdd }: 
     return selected.current.map(quote => quote.text).join('\n');
   }, [containerRef]);
   const addQuotes = useCallback(() => {
-    onAdd();
+    onAdd?.();
     addBotGroupSelectionQuotes(draftKey, selected.current);
   }, [draftKey, onAdd]);
   return <SelectionQuoteButton sessionId={draftKey} containerRef={containerRef} dismissOnCopy

@@ -22,6 +22,7 @@ export interface BotSessionEntryTarget {
   route: string;
   consumesAlert: boolean;
   gateConsumesAlert?: boolean;
+  dmThread?: boolean;
 }
 
 export function botRouteForOwnedSession(
@@ -35,10 +36,16 @@ export function botRouteForOwnedSession(
   if (!bot) return null;
   const botRoute = `/bots/${encodeURIComponent(bot.id)}`;
   const canonicalSessionId = canonicalBotSession(bot)?.id;
-  if (canonicalSessionId === sessionId) return { route: `${botRoute}/session/${encodeURIComponent(sessionId)}`, consumesAlert: false };
-  if (!messageClientId && canonicalSessionId && bot.sessions.some(session => session.id === sessionId && isOpenableBotTopic(session))) {
-    return { route: `${botRoute}/session/${encodeURIComponent(canonicalSessionId)}?${BOT_DM_THREAD_PARAM}=${encodeURIComponent(sessionId)}`, consumesAlert: false };
+  const topic = bot.sessions.find(session => session.id === sessionId && session.role === 'thread'
+    && session.status === 'active' && !session.threadLinkArchived);
+  if (canonicalSessionId && topic?.threadRoot?.rootClientId) {
+    const dmThread = topic.threadRoot.rootSessionId === canonicalSessionId;
+    if (dmThread || (!messageClientId && isOpenableBotTopic(topic))) {
+      const query = new URLSearchParams({ [BOT_DM_THREAD_PARAM]: sessionId });
+      return { route: `${botRoute}/session/${encodeURIComponent(canonicalSessionId)}?${query}`, consumesAlert: false, ...(dmThread ? { dmThread } : {}) };
+    }
   }
+  if (canonicalSessionId === sessionId) return { route: `${botRoute}/session/${encodeURIComponent(sessionId)}`, consumesAlert: false };
   return { route: `/cc-agent/${encodeURIComponent(sessionId)}`, consumesAlert: false };
 }
 
@@ -115,6 +122,15 @@ export async function resolveBotRouteForSessionEntry(
   if (findBotProfileForSession(current, sessionId)) return botRouteForOwnedSession(current, sessionId, messageClientId);
   const profiles = await deps.loadProfiles(true).catch(() => []);
   return botRouteForOwnedSession(profiles, sessionId, messageClientId);
+}
+
+export async function resolveLocalDmThreadRoute(sessionId: string, active: () => boolean): Promise<string | null> {
+  const { getBotProfiles, ensureBotProfilesLoaded } = await import('./botStore');
+  if (!active()) return null;
+  const entry = await resolveBotRouteForSessionEntry(sessionId, {
+    readProfiles: getBotProfiles, loadProfiles: ensureBotProfilesLoaded,
+  });
+  return active() && entry?.dmThread ? entry.route : null;
 }
 
 export interface SessionEntryNavigatorDeps {

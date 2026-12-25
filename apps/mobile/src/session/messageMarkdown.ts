@@ -195,11 +195,20 @@ export function parseMobileMarkdownDocument(
   const lines = normalized.split('\n');
   const blocks: MobileMarkdownBlock[] = [];
   const ranges: MobileMarkdownBlockRange[] = [];
-  const previousParagraphs = new Map<number, ParagraphInlineSnapshot>();
-  options?.previous?.blocks.forEach((block, index) => {
-    const snapshot = paragraphInlineSnapshots.get(block);
-    if (snapshot) previousParagraphs.set(options!.previous!.ranges[index].startLine, snapshot);
-  });
+  let previousParagraphs: Map<number, ParagraphInlineSnapshot> | undefined;
+  const previousParagraphSnapshot = (startLine: number): ParagraphInlineSnapshot | undefined => {
+    if (!previousParagraphs) {
+      previousParagraphs = new Map();
+      const previous = options?.previous;
+      if (previous) {
+        for (let index = Math.max(0, blockIndexOffset); index < previous.blocks.length; index += 1) {
+          const snapshot = paragraphInlineSnapshots.get(previous.blocks[index]);
+          if (snapshot) previousParagraphs.set(previous.ranges[index].startLine, snapshot);
+        }
+      }
+    }
+    return previousParagraphs.get(startLine);
+  };
   let reusedInlineUtf16Length = 0;
   const listIndents = [...(options?.listIndents ?? [])];
   const checkpoints: MobileMarkdownParseCheckpoint[] = [{
@@ -262,7 +271,7 @@ export function parseMobileMarkdownDocument(
     if (imageOnlyParagraph) {
       inlines = imageOnlyParagraph;
     } else if (!paragraphStartsInComment && !allowLocalHtmlImages && text.length >= 1024) {
-      const previous = previousParagraphs.get(lineNumber(paragraphStart));
+      const previous = previousParagraphSnapshot(lineNumber(paragraphStart));
       const retained = previous && text.startsWith(previous.source) ? previous : undefined;
       const from = retained?.safeOffset ?? 0;
       const safeOffset = safeParagraphInlineEnd(text, from);
@@ -732,23 +741,24 @@ const COMPACT_QUOTED_RUN_MAX_UTF16_LENGTH = 256;
 
 function compactQuotedTextRun(
   blocks: readonly MobileMarkdownBlock[],
+  options: MobileMarkdownTextRunGroupingOptions | undefined,
   maxUtf16Length: number,
 ): MobileMarkdownBlockGroup | undefined {
-  if (blocks.length < 2 || blocks.length > COMPACT_QUOTED_RUN_MAX_BLOCKS
+  if (blocks.length > COMPACT_QUOTED_RUN_MAX_BLOCKS
     || !blocks.some(block => block.type === 'blockquote')) return;
   const run: MobileMarkdownTextRunBlock[] = [];
   const maxLength = Math.min(maxUtf16Length, COMPACT_QUOTED_RUN_MAX_UTF16_LENGTH);
   let length = (blocks.length - 1) * MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH;
   let fragments = 0;
   for (const block of blocks) {
-    if (block.type !== 'paragraph' && block.type !== 'blockquote') return;
+    if (!isTextRunBlock(block, options)) return;
     fragments += block.inlines.length;
     if (fragments > COMPACT_QUOTED_RUN_MAX_FRAGMENTS) return;
     length += mobileMarkdownTextRunMarker(block).length;
     for (const inline of block.inlines) {
-      if (inline.type === 'image' || inline.type === 'link' || inline.type === 'math') return;
-      length += inline.text.length;
-      if (length > maxLength || /[\r\n\u2028\u2029]/.test(inline.text)) return;
+      const text = inline.type === 'image' ? mobileMarkdownImageAltChipText(inline.alt) : inline.text;
+      length += text.length;
+      if (length > maxLength || /[\r\u2028\u2029]/.test(text)) return;
     }
     run.push(block);
   }
@@ -768,10 +778,6 @@ export function groupMobileMarkdownSelectableBlocks(
   const maxTextRunBlocks = normalizePositiveLimit(options?.maxTextRunBlocks);
   const maxTextRunUtf16Length = normalizePositiveLimit(options?.maxTextRunUtf16Length);
   const maxTextRunInlineFragments = normalizePositiveLimit(options?.maxTextRunInlineFragments);
-  if (options?.keepCompactQuotedTextTogether && options.includeBlockquotes) {
-    const compact = compactQuotedTextRun(blocks, maxTextRunUtf16Length);
-    if (compact) return [compact];
-  }
   const flushRun = () => {
     if (run.length === 0) return;
     groups.push({
@@ -784,39 +790,69 @@ export function groupMobileMarkdownSelectableBlocks(
     runTextLength = 0;
     runInlineFragmentCount = 0;
   };
-  for (const block of blocks) {
-    if (isTextRunBlock(block, options)) {
-      for (const chunk of splitOversizedTextRunBlock(
-        block,
-        maxTextRunUtf16Length,
-        maxTextRunInlineFragments,
-      )) {
-        const blockTextLength = mobileMarkdownTextRunBlockLength(chunk);
-        const blockInlineFragmentCount = chunk.inlines.length;
-        const separatorLength = run.length > 0 && !chunk.textRunContinuation
-          ? MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH
-          : 0;
-        if (
-          run.length > 0
-          && (
-            run.length >= maxTextRunBlocks
-            || runTextLength + separatorLength + blockTextLength > maxTextRunUtf16Length
-            || runInlineFragmentCount + blockInlineFragmentCount > maxTextRunInlineFragments
-          )
-        ) {
-          flushRun();
-        }
-        const pushedSeparatorLength = run.length > 0 && !chunk.textRunContinuation
-          ? MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH
-          : 0;
-        run.push(chunk);
-        runTextLength += pushedSeparatorLength + blockTextLength;
-        runInlineFragmentCount += blockInlineFragmentCount;
-      }
-    } else {
+  const appendBlock = (block: MobileMarkdownBlock) => {
+    if (!isTextRunBlock(block, options)) {
       flushRun();
       groups.push({ type: 'single', key: block.key, block });
+      return;
     }
+    for (const chunk of splitOversizedTextRunBlock(
+      block,
+      maxTextRunUtf16Length,
+      maxTextRunInlineFragments,
+    )) {
+      const blockTextLength = mobileMarkdownTextRunBlockLength(chunk);
+      const blockInlineFragmentCount = chunk.inlines.length;
+      const separatorLength = run.length > 0 && !chunk.textRunContinuation
+        ? MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH
+        : 0;
+      if (
+        run.length > 0
+        && (
+          run.length >= maxTextRunBlocks
+          || runTextLength + separatorLength + blockTextLength > maxTextRunUtf16Length
+          || runInlineFragmentCount + blockInlineFragmentCount > maxTextRunInlineFragments
+        )
+      ) {
+        flushRun();
+      }
+      const pushedSeparatorLength = run.length > 0 && !chunk.textRunContinuation
+        ? MOBILE_MARKDOWN_TEXT_RUN_BLOCK_SEPARATOR_UTF16_LENGTH
+        : 0;
+      run.push(chunk);
+      runTextLength += pushedSeparatorLength + blockTextLength;
+      runInlineFragmentCount += blockInlineFragmentCount;
+    }
+  };
+  const keepCompactQuotedTextTogether = options?.keepCompactQuotedTextTogether && options.includeBlockquotes;
+  for (let index = 0; index < blocks.length;) {
+    const block = blocks[index]!;
+    if (keepCompactQuotedTextTogether && isTextRunBlock(block, options)) {
+      let end = index + 1;
+      while (end < blocks.length && isTextRunBlock(blocks[end]!, options)) end += 1;
+      const compact = compactQuotedTextRun(blocks.slice(index, end), options, maxTextRunUtf16Length);
+      if (compact) {
+        flushRun();
+        groups.push(compact);
+        index = end;
+        continue;
+      }
+      for (; index < end; index += 1) {
+        const current = blocks[index]!;
+        if (current.type === 'blockquote' && current.inlines.length > maxTextRunInlineFragments) {
+          const compactQuote = compactQuotedTextRun([current], options, maxTextRunUtf16Length);
+          if (compactQuote) {
+            flushRun();
+            groups.push(compactQuote);
+            continue;
+          }
+        }
+        appendBlock(current);
+      }
+      continue;
+    }
+    appendBlock(block);
+    index += 1;
   }
   flushRun();
   return groups;

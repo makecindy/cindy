@@ -33,10 +33,12 @@ describe('share visibility persistence', () => {
     await store.set('p', { quota: true }, () => {});
     expect(make().read('p')).toEqual({ quota: true, usage: true, revision: 3 });
   });
-  it('defaults quota on for legacy entries that did not persist a quota flag', () => {
+  it('keeps legacy entries without a persisted quota flag closed, as the old version stored them', async () => {
     fs.mkdirSync(path.dirname(file()), { recursive: true });
     fs.writeFileSync(file(), JSON.stringify({ providers: { p: { usage: true, revision: 1 } } }));
-    expect(make().read('p')).toEqual({ quota: true, usage: true, revision: 1 });
+    expect(make().read('p')).toEqual({ quota: false, usage: true, revision: 1 });
+    await make().set('p', { usage: false }, () => {});
+    expect(make().read('p')).toEqual({ quota: false, usage: false, revision: 2 });
   });
   it('isolates matching provider ids and cache across owners', async () => {
     const store = make();

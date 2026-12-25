@@ -1010,7 +1010,7 @@ describe('runSessionCreateAndEnqueue', () => {
         model: 'claude-sonnet-4-6',
         workingDir: '/workspace/repo',
         worktreePath: null,
-        userSendAt: 1_700_000_000_000,
+        userSendAt: '2023-11-14T22:13:20.000Z',
       })),
       hasAcceptedInput: vi.fn(async () => false),
       getWorktreeProvisioningStatus: vi.fn(() => 'failed' as const),

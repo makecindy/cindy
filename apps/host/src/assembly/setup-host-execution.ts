@@ -11,8 +11,8 @@ import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDat
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
-  type SetupPreviewSkill,
+  setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  type SetupPreviewSkill, type TargetSkillFact,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { setupMigrationStateStore } from '../agent/m10/deviceSetupMigration.js';
@@ -76,7 +76,7 @@ export interface SetupHostExecutionSources {
   platform: string;
   userDataDir(): string;
   scanSkills(): Promise<readonly Skill[]>;
-  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, { enabled: boolean }>>;
+  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, TargetSkillFact>>;
   network?: SetupSkillNetwork;
   settingsGroups(ports: Parameters<SetupHostExecutor>[0], source: Parameters<SetupHostExecutor>[1], writer: () => void): readonly SetupSettingsGroup[];
   ownerSettingsGroups?(execution: SetupOwnerExecution): readonly SetupSettingsGroup[];
@@ -105,8 +105,7 @@ function transferCall(link: SetupLink, peer: string, admission: () => void) {
 }
 
 export function createSetupHostExecution(sources: SetupHostExecutionSources): SetupHostExecutor {
-  const list = async (requireUnique?: string) => setupGlobalSkills(await sources.scanSkills(), requireUnique);
-  const findSkill = setupSkillLookup(list, getSkillInstallLockOwner);
+  const findSkill = setupSkillLookup(sources.scanSkills, getSkillInstallLockOwner);
   const setSkillEnabled = setupSkillEnabledSetter({
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
     setEnabled: sources.setSkillEnabled,

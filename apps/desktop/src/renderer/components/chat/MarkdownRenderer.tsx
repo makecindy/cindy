@@ -19,6 +19,12 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon';
 import { CHAT_CODE_CLASS, CHAT_CODE_SURFACE_CLASS, CHAT_ICON_BUTTON_CLASS } from './chatChrome';
 import { createContext, createElement, memo, useContext, useId, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo, isValidElement, type HTMLAttributes, type ReactNode } from 'react';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
+import { unified } from 'unified';
+import remarkParse from 'remark-parse';
+import type { Root as MarkdownRoot } from 'mdast';
+import { MessageLayoutContext, MessageSpan } from '@/cindy-brain/PluginMessageSurface';
+import { collectMessageBlocks, remarkMessageSlots } from './pluginMessageDocument';
+import type { PluginMessageBlock } from '../../../shared/pluginUi';
 import remarkGfm from 'remark-gfm';
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
 import { withMessageSnapshot } from './remarkMessageSnapshot';
@@ -256,6 +262,17 @@ export function normalizeMarkdownRendererContent(
   const normalized = normalizeMathDelimiters(content, { preserveLineCount });
   return preserveLineCount ? normalized : normalizeDisplayMathFences(normalized);
 }
+export function readMessageBlocks(source: string, privileged: boolean, messageSnapshot?: object): PluginMessageBlock[] {
+  const plugins = privileged ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
+  const processor = unified().use(remarkParse).use(messageSnapshot ? withMessageSnapshot(plugins, messageSnapshot) : plugins);
+  const blocks: PluginMessageBlock[] = [];
+  for (const part of splitRichAnswer(source)) {
+    if (part.kind !== 'markdown') continue;
+    const text = normalizeMarkdownRendererContent(part.source);
+    collectMessageBlocks(processor.runSync(processor.parse(text), text) as MarkdownRoot, part.key, blocks);
+  }
+  return blocks;
+}
 const MARKDOWN_LINK_CLASS = 'underline underline-offset-2 cursor-pointer [overflow-wrap:anywhere]';
 const INLINE_CODE_CLASS = 'font-mono text-14 rounded-[6px] px-[0.4em] py-[0.2em] bg-[var(--msg-md-inline-code-bg)]';
 const INLINE_CODE_WRAP_CLASS = '[overflow-wrap:anywhere]';
@@ -297,6 +314,7 @@ export interface MarkdownInlineAttachmentInfo {
 
 interface MarkdownRendererProps {
   messageSnapshot?: object;
+  messagePart?: number;
   groupMentionSegments?: BotGroupMentionSegments;
   preserveGroupMessageLines?: boolean;
   renderRichAnswers?: boolean;
@@ -1623,6 +1641,7 @@ function splitLeadingFence(chunk: { start: number; content: string }) {
 
 const MarkdownRendererBase = memo(function MarkdownRendererBase({
   messageSnapshot,
+  messagePart,
   groupMentionSegments,
   preserveGroupMessageLines,
   workingDir,
@@ -1657,11 +1676,14 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const unclosedSvgBodiesRef = useRef<string[]>([]);
   unclosedSvgBodiesRef.current = unclosedSvgBodies;
   const svgFenceOpen = unclosedSvgBodies.length > 0;
+  const messageLayout = useContext(MessageLayoutContext);
   const remarkPlugins = useMemo(() => {
     const plugins = allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
     if (preserveGroupMessageLines) return [...plugins, remarkGroupMessageLines];
-    return messageSnapshot && !isStreaming ? withMessageSnapshot(plugins, messageSnapshot) : plugins;
-  }, [allowPrivilegedLinks, preserveGroupMessageLines, isStreaming, messageSnapshot]);
+    const base = messageSnapshot && !isStreaming ? withMessageSnapshot(plugins, messageSnapshot) : plugins;
+    return messageLayout && messagePart !== undefined && !isStreaming
+      ? [...base, [remarkMessageSlots, messagePart, messageLayout]] as PluggableList : base;
+  }, [allowPrivilegedLinks, preserveGroupMessageLines, isStreaming, messageSnapshot, messageLayout, messagePart]);
   const rehypePlugins = useMemo<PluggableList>(() => groupMentionSegments
     ? [...REHYPE_PLUGINS, [rehypeBotGroupMentions, groupMentionSegments]]
     : REHYPE_PLUGINS, [groupMentionSegments]);
@@ -1700,7 +1722,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
     (previous.source === content || (previous.streaming && content.startsWith(previous.source))) &&
     !/\[\^|\]:/.test(renderedContent.slice(0, previous.start))
     ? leadingFence(renderedContent.slice(previous.start)) : null;
-  const retained = finalFence?.suffixStart === null ? previous : null;
+  const retained = !messageLayout && finalFence?.suffixStart === null ? previous : null;
   useLayoutEffect(() => {
     const live = isStreaming && tail.content.length >= DEFER_STREAMING_CODE_LENGTH && tail.state;
     lastFence.current = live || retained
@@ -1759,6 +1781,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const components = useMemo<Components>(
     () => ({
       ...baseComponents,
+      ...(messageLayout && messagePart !== undefined ? { span: MessageSpan } : {}),
       ...(emitSourceLines ? makeSourceLineWrappers() : {}),
       pre: function MarkdownPre({ children, node, ...props }) {
         const sourceOffset = useMessageOffset(node?.position?.start.offset);
@@ -2011,7 +2034,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         }
         const settingsTarget = allowPrivilegedLinks && href ? parseSettingsNavigationUrl(href) : null;
         if (settingsTarget) return <SettingsLinkChip target={settingsTarget} />;
-        if (allowPrivilegedLinks && href != null && hasDeepLinkPathPrefix(href, 'session/')) {
+        if (allowPrivilegedLinks && href != null && (hasDeepLinkPathPrefix(href, 'session/') || hasDeepLinkPathPrefix(href, 'group-thread/'))) {
           const childrenText = nodeToText(children).trim();
           return (
             <SessionLinkChip
@@ -2078,6 +2101,8 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       setLightboxSrc,
       sessionFileCtx.localConfirmed,
       remoteDeviceImageText,
+      messageLayout,
+      messagePart,
       svgFenceOpen,
       svgPreview,
     ],
@@ -2206,10 +2231,11 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
       node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
-  if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;
+  if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source}
+    messagePart={props.renderRichAnswers ? 0 : undefined} gallerySection={section(0)} />;
   return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
     ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />
-    : <MarkdownRendererBase {...props} key={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
+    : <MarkdownRendererBase {...props} key={part.key} messagePart={part.key} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />)}</div>;
 }

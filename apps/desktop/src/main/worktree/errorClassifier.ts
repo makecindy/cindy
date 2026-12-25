@@ -166,6 +166,17 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
+  if (
+    /^error: unable to read sha1 file of .+ \((?:[0-9a-f]{40}|[0-9a-f]{64})\)$/im.test(stderr) ||
+    /^fatal: could not fetch (?:[0-9a-f]{40}|[0-9a-f]{64}) from promisor remote$/im.test(stderr)
+  ) {
+    return {
+      kind: 'unknown',
+      message: 'Git 无法读取检出所需的对象，请先补全本地仓库再重试',
+      hint: '如果使用了部分克隆，请确认目标分支的文件内容已下载到本地',
+    };
+  }
+
   return {
     kind: 'unknown',
     message: '操作失败',

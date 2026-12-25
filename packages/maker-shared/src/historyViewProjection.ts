@@ -4,7 +4,7 @@ import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
 import { isAgentPlanToolName, isDeliveryProseText, isSteerUserRow } from './messageRender.js';
 import { isAgentTaskToolName } from './agentTask.js';
 import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
-import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse } from './messageNormalize.js';
+import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse, readExplicitToolResultIsError } from './messageNormalize.js';
 import { GENERATE_IMAGE_TOOL_NAME, generatedImageStepImages } from './toolProcessMedia.js';
 import type { HistoryMessageSource, HistoryPluginCall, HistoryViewItem, HistoryWorkSummary } from './historyView.js';
 
@@ -225,7 +225,10 @@ export function projectHistoryView<T extends HistoryMessageSource>(
     const withArtifacts = (row: T): T => row.historyArtifacts?.length ? { ...row, historyArtifacts:
       row.historyArtifacts.filter((file) => {
         const result = file.toolUseId && results.get(file.toolUseId);
-        return !result || !messageContentToPreview(result.content).includes('<tool_use_error>');
+        const failed = result
+          ? readExplicitToolResultIsError(result.agentMeta) ?? messageContentToPreview(result.content).includes('<tool_use_error>')
+          : false;
+        return !failed;
       }).map((file) => ({ ...file, ready: !file.toolUseId || results.has(file.toolUseId) })) } : row;
     const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false, readFacts);
     const attach = (items: HistoryViewItem<T>[]): HistoryViewItem<T>[] => items.map((item) => {

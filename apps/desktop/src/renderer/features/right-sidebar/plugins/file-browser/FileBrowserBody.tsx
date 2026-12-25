@@ -23,6 +23,7 @@ import {
   FileTreeView,
   type FileTreeViewHandle,
 } from '@/features/cc-agent/workdir-browse/FileTreeView';
+import { TreeLoadErrorPlaceholder } from '@/features/cc-agent/workdir-browse/TreeLoadErrorPlaceholder';
 import { FileBodyView, type FileBodyHandle } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import {
   useFileTree,
@@ -42,6 +43,7 @@ import {
   filterFiles,
 } from '@/features/cc-agent/workdir-browse/lib/filterFiles';
 import { basename, dirname, toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { setFileTabUnsaved } from '@/features/right-sidebar/lib/unsavedFileTabs';
 import { addTab, ensureHydrated } from '@/features/right-sidebar/store';
 import { toWorkdirRel } from '../../../../../shared/workdirPath';
 
@@ -126,7 +128,11 @@ function FileBrowserBodyWithWorkdir({
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const fileBodyRef = useRef<FileBodyHandle>(null);
+  const fileBodyRef = useRef<FileBodyHandle | null>(null);
+  const attachFileBody = useCallback((handle: FileBodyHandle | null) => {
+    fileBodyRef.current = handle;
+    queueMicrotask(() => setFileTabUnsaved(ctx.tabId, fileBodyRef.current?.isDirty() ?? false));
+  }, [ctx.tabId]);
   const confirmSwitchAway = useConfirmSwitchAwayIfDirty(fileBodyRef);
   useEffect(() => {
     if (!state.selectedFilePath || externalFile || renderingHtml) return;
@@ -584,7 +590,7 @@ function FileBrowserBodyWithWorkdir({
               sessionId={ctx.sessionId} tabId={ctx.tabId} active={visible}
             /> : <DisableAutoSidebarPreviewProvider>
               <FileBodyView
-                ref={fileBodyRef}
+                ref={attachFileBody}
                 key={externalFile?.absPath ?? 'project-file-browser'}
                 visible={visible}
                 autosaveReady={fileContent.autosaveReady}
@@ -649,8 +655,6 @@ function FileBrowserBodyWithWorkdir({
                   void revealFileInTree(path);
                 }}
               />
-            ) : tree.loadError && tree.entries.size === 0 ? (
-              <TreeLoadErrorPlaceholder kind={tree.loadError} onRetry={handleRefresh} />
             ) : (
               <div className="rsb-fbody-tree-scroll min-h-0 flex-1">
                 <FileTreeView
@@ -661,6 +665,7 @@ function FileBrowserBodyWithWorkdir({
                   selectedPath={state.selectedFilePath ?? directory}
                   onSelectFolder={browseDirectory}
                   onSelectFile={openFile}
+                  onRetry={handleRefresh}
                   onPreviewImage={handlePreviewImage}
                   onCopyFilePath={!isRemote ? handleCopyFilePath : undefined}
                   onRevealInFolder={!isRemote ? handleRevealInFolder : undefined}
@@ -741,32 +746,6 @@ function TreeHeader({
           ignoredDirsUnsupported={ignoredDirsUnsupported}
         />
       </div>
-    </div>
-  );
-}
-
-function TreeLoadErrorPlaceholder({
-  kind,
-  onRetry,
-}: {
-  kind: 'device-too-old' | 'load-failed';
-  onRetry: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-      <span className="text-12 text-[var(--text-tertiary)]">
-        {t(
-          kind === 'device-too-old'
-            ? 'rightSidebar.fileBrowser.deviceTooOld'
-            : 'rightSidebar.fileBrowser.loadFailed',
-        )}
-      </span>
-      {kind === 'load-failed' && (
-        <Button variant="secondary" size="xs" compact tone="quiet" type="button" onClick={onRetry}>
-          {t('ccAgent.workdirBrowse.treeAction.refresh')}
-        </Button>
-      )}
     </div>
   );
 }

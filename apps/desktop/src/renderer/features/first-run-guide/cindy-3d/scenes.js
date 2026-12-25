@@ -3,6 +3,7 @@ import { MarchingCubes } from 'three/addons/objects/MarchingCubes.js';
 import { box, mesh, place, polymer, red, shade, solid } from './shapes.js';
 import { makeCat } from './cat.js';
 import { tasks, devices, launch, welcome } from './objects.js';
+import { sharedResources } from './resources.js';
 
 function cloudShape() {
   const resolution = 42;
@@ -42,6 +43,8 @@ function cloudShape() {
 
 const cloudGeometry = cloudShape();
 const cloudFinish = polymer(0xfffaff, { roughness: 0.96, clearcoat: 0, specularIntensity: 0.063 });
+sharedResources.add(cloudGeometry);
+sharedResources.add(cloudFinish);
 const blueLight = { value: 0 };
 cloudFinish.onBeforeCompile = (shader) => {
   shader.uniforms.blueLight = blueLight;
@@ -172,7 +175,7 @@ function accents(near, far, first) {
   };
 }
 
-export function buildStage(parent, index) {
+export function buildStage(parent, index, model) {
   const first = index === 0;
   const anchor = place(parent, new THREE.Group());
   const hero = place(anchor, new THREE.Group());
@@ -195,16 +198,12 @@ export function buildStage(parent, index) {
   }
   const kittenAnchor = index === 3 ? place(hero, new THREE.Group()) : null;
   const animate = [welcome, tasks, devices, launch][index](hero, kittenAnchor);
-  let kitten;
-  const ready =
+  const kitten =
     first || kittenAnchor
-      ? makeCat(kittenAnchor || hero, first ? 'welcome' : 'rest').then((update) => {
-          kitten = update;
-        })
-      : Promise.resolve();
+      ? makeCat(kittenAnchor || hero, first ? 'welcome' : 'rest', model)
+      : undefined;
   return {
     anchor,
-    ready,
     move(state) {
       const { turn, hover, sway, dark } = state;
       if (first) {

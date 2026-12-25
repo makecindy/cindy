@@ -81,7 +81,8 @@ export const HOST_CLI_COMMANDS: readonly HostCliCommand[] = [
       ['--no-open', 'Print the sign-in link instead of opening a browser'],
     ],
     notes: [
-      'Cindy email and phone verification codes are not supported here.',
+      'Cindy email verification codes are not supported here.',
+      'When available, use --method=phone in an interactive terminal. Complete any challenge on a device with a browser.',
       'Sign in with a social account offered by this command (--method=<id>) or through your organization (--org=<domain-or-id>).',
     ],
     examples: ['cindy-host login --region=cn', 'cindy-host login --org=example.com'],

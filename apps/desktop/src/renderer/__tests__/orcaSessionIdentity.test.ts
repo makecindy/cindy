@@ -204,7 +204,8 @@ describe('orcaSessionIdentity', () => {
 
   it('keeps a located topic message on its own address and opens an unlocated topic beside the main chat', async () => {
     bots.profiles = [{ id: 'bot-a', sessions: [
-      { id: 'bot-main', role: 'canonical', kind: 'chat' }, { id: 'topic', role: 'thread', kind: 'thread', status: 'active', unreadCount: 0 },
+      { id: 'bot-main', role: 'canonical', kind: 'chat' }, { id: 'topic', role: 'thread', kind: 'thread', status: 'active', unreadCount: 0,
+        threadRoot: { rootSessionId: 's-old', rootClientId: 'root' } },
     ] }];
     await expect(resolveSessionRoute('topic', { orcaRole: null })).resolves.toBe('/bots/bot-a/session/bot-main?thread=topic');
     await expect(resolveSessionRoute('topic', { orcaRole: null }, { messageClientId: 'm1' })).resolves.toBe('/cc-agent/topic');
