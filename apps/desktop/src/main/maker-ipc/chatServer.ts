@@ -388,7 +388,7 @@ function createChatServer(
     const now = Date.now();
     if (now < chatCachePruneRetryAfter) return;
     if (lastChatCachePruneAt > 0 && now - lastChatCachePruneAt < CHAT_CACHE_PRUNE_INTERVAL_MS) return;
-    chatCachePruneTimer = setTimeout(() => {
+    chatCachePruneTimer = setTimeout(() => roomOperation.exit(() => {
       chatCachePruneTimer = undefined;
       if (!deps.pruneChatHistoryCache || !selfId || !cacheCurrent() || chatCachePruneInFlight) return;
       chatCachePruneInFlight = true;
@@ -424,7 +424,7 @@ function createChatServer(
       ).finally(() => {
         chatCachePruneInFlight = false;
       });
-    }, CHAT_CACHE_PRUNE_INITIAL_DELAY_MS);
+    }), CHAT_CACHE_PRUNE_INITIAL_DELAY_MS);
     chatCachePruneTimer.unref?.();
   }
   function writableHistory(roomId: string, reader = selfId): ChatHistory | undefined {
