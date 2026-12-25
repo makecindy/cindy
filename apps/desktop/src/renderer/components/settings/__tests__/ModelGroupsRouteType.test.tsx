@@ -545,6 +545,42 @@ describe('ModelGroupsSection route type selector', () => {
     });
   });
 
+  it.each([
+    ['model', '复杂架构设计\n疑难排障'],
+    ['provider', '复杂架构设计\n疑难排障'],
+    ['model', undefined],
+    ['provider', undefined],
+  ] as const)('keeps the note of a %s route through a saved type switch and back (note: %s)', async (from, note) => {
+    h.useRealSaveQueue = true;
+    const route = { id: 'r-note', name: 'Noted', strategy: 'order' as const, ...(note ? { note } : {}) };
+    h.config = from === 'model'
+      ? { routes: [{ ...route, candidates: [] }] }
+      : { routes: [], sourceRoutes: [{ ...route, sources: [] }] };
+    await refreshModelGroups();
+    render(<ModelGroupsSection />);
+    if (from === 'model') openUserRoute(route.id);
+    else openSourceRoute(route.id);
+
+    const switchTo = async (kind: 'model' | 'provider') => {
+      const name = kind === 'model' ? /modelGroups\.settings\.routeTypeModel/ : /modelGroups\.settings\.routeTypeProvider/;
+      fireEvent.click(screen.getByRole('radio', { name }));
+      await waitFor(() => {
+        const radio = screen.getByRole('radio', { name }) as HTMLButtonElement;
+        expect(radio.getAttribute('aria-checked')).toBe('true');
+        expect(radio.disabled).toBe(false);
+      });
+      const [saved, other] = kind === 'model'
+        ? [h.config.routes, h.config.sourceRoutes]
+        : [h.config.sourceRoutes, h.config.routes];
+      expect(saved).toHaveLength(1);
+      expect(other ?? []).toEqual([]);
+      if (note) expect(saved![0]).toHaveProperty('note', note);
+      else expect(saved![0]).not.toHaveProperty('note');
+    };
+    await switchTo(from === 'model' ? 'provider' : 'model');
+    await switchTo(from);
+  });
+
   it('asks before removing a source whose save completes after clicking switch', async () => {
     h.useRealSaveQueue = true;
     h.config = {
