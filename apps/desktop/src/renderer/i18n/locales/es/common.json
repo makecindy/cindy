@@ -13935,6 +13935,22 @@
         "disabledWriteGate": "El estado actual no permite crear commits ni enviar cambios.",
         "disabledWriteGateWithReasons": "Crear commits o enviar cambios no está disponible temporalmente: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Fusionar en rama local",
+        "preview": "Vista previa",
+        "confirm": "Confirmar avance rápido",
+        "summary": "Commits: {{commits}} · Archivos: {{files}}",
+        "excluded": "Se excluyen los cambios sin confirmar.",
+        "merged": "Fusión local completada. Sin envío remoto. Se conservó el árbol de trabajo.",
+        "stale": "El estado cambió. Actualiza la vista previa.",
+        "blocked": "Revisa la rama y los permisos y actualiza la vista previa.",
+        "dirty": "Limpia el árbol de destino y actualiza la vista previa.",
+        "operation": "Termina la operación Git y actualiza la vista previa.",
+        "diverged": "Las ramas divergieron sin conflictos. Haz rebase o fusiona manualmente.",
+        "conflict": "Resuelve estos conflictos manualmente antes de reintentar.",
+        "current": "No hay commits nuevos.",
+        "running": "Espera a que termine la tarea."
+      },
       "push": {
         "submit": "Enviar",
         "ready_one": "Enviar {{count}} commit local.",
