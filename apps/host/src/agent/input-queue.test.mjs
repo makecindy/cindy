@@ -12747,6 +12747,37 @@ test('list activity: a dispatched or steered input moves the task\'s activity ti
     patch: { lastActivityAt: new Date(row.last_activity_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString() } });
 });
 
+test('list activity: a first user turn silenced after dispatch has no previous delivery', async t => {
+  const db = await recoveryDatabase(t);
+  const { createHostTouchUserSend } = await import('./touch-user-send.ts');
+  const { createHostSessionActivity } = await import('./session-activity.ts');
+  const { taskInboxSection } = await import('@cindy/maker-shared/live-task-priority');
+  const ports = { getOwner: getCurrentDbClientSnapshot, publish() {}, broadcastRecentWorkdirsChanged() {} };
+  const send = createHostTouchUserSend(ports);
+  const sent = Date.now() - 5000;
+  const id = 'silent-first-input';
+  await db.createTask(id);
+  let lastTurnInboxPolicy;
+  const { h } = assembledRuntime(t, db, {
+    touchUserSend: sessionId => send(sessionId, sent),
+    touchSessionActivity: createHostSessionActivity(ports),
+    recordTurnInboxPolicy: (_, policy) => { lastTurnInboxPolicy = policy; },
+  });
+  await enqueue(h, id, { clientId: 'first', text: 'work' });
+  await settle();
+  const session = h.maker.getSession(id);
+  session.emit({ type: 'status', data: { isRunning: true } });
+  assert.equal(h.queue.setCurrentTurnNotification(id, 'silent').ok, true);
+  session.emit({ type: 'done', data: { result: 'quiet' } });
+  await waitFor(() => lastTurnInboxPolicy === 'silent' && !h.queue.projection(id).turnInProgress);
+  const row = db.db.prepare('SELECT user_send_at, last_activity_at, inbox_handled_at FROM sessions WHERE id = ?').get(id);
+  assert.equal(row.user_send_at, sent);
+  const task = { userSendAt: new Date(row.user_send_at).toISOString(), lastActivityAt: new Date(row.last_activity_at).toISOString(),
+    inboxHandledAt: row.inbox_handled_at, lastTurnInboxPolicy };
+  assert.equal(taskInboxSection(task, { waiting: false, running: false }, Date.now()), null);
+  assert.equal(row.last_activity_at, sent);
+});
+
 test('a silent group final stays out of the task history and list activity', async t => {
   const { beginScheduledGroupOutput } = await import('../../../desktop/src/main/scheduler-host/silent-output.ts');
   const db = await recoveryDatabase(t);

@@ -28,7 +28,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { CustomProviderIcon } from '@/components/icons/CustomProviderIcon';
-import { isProviderConnectionIcon, isProviderConnectionImage, mediaProtocolLogoKind } from '@cindy/model-providers/branding';
+import { isProviderConnectionIcon, mediaProtocolLogoKind } from '@cindy/model-providers/branding';
 import { ProviderLogoMark } from '@/components/icons/ProviderLogoMark';
 import {
   litWholeMarks,
@@ -1095,8 +1095,6 @@ export function UnifiedModelList({
         >
           {upstreamAccess && logoKind ? (
             <ProviderLogoMark providerId={provider.id} routing={provider.routing} logoKind={logoKind === 'openai-spectrum' ? 'openai' : logoKind} size={19} />
-          ) : isProviderConnectionImage(provider.customIcon) ? (
-            <CustomProviderIcon svg={provider.customIcon} size={19}>{null}</CustomProviderIcon>
           ) : logoKind ? (
             <ProviderLogoMark providerId={provider.id} routing={provider.routing} logoKind={logoKind} size={19} />
           ) : brand ? (

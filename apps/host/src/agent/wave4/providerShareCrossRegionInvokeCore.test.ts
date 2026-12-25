@@ -347,3 +347,71 @@ test('wrapContinuity hook is bypassed when liveProviderMetadata is set and recei
   assert.deepEqual(wrappedCalls, [`${h.hostPeer}:maker:provider:list:true`]);
   assert.equal(h.client.invokeCalls.length, 2);
 });
+
+test('omitting optional cancelWait and renew options preserves exact wire options; providing them forwards cancelWait and aborts renew immediately', async () => {
+  const h = await createInvokeHarness();
+  h.client.linkReady = true;
+  let capturedWireOptions: Record<string, unknown> | undefined;
+  h.client.invokeHandlers.push(async (_dst, _payload, _timeoutMs, opts) => {
+    capturedWireOptions = opts as Record<string, unknown>;
+    return { ok: true, result: { ok: true } };
+  });
+  await h.ports.crossRegionInvoke(h.hostPeer, 'remote-agent', [{ op: 'caps' }]);
+  assert.deepEqual(Object.keys(capturedWireOptions ?? {}).sort(), ['onRequestWritten', 'preSend']);
+
+  const cancelBeforeWrite = new AbortController();
+  const cancelWait = new AbortController();
+  h.client.invokeHandlers.push(async (_dst, _payload, _timeoutMs, opts) => {
+    capturedWireOptions = opts as Record<string, unknown>;
+    return { ok: true, result: { ok: true } };
+  });
+  await h.ports.crossRegionInvoke(h.hostPeer, 'remote-agent', [{ op: 'poll' }], 5_000, {
+    cancelBeforeWrite: cancelBeforeWrite.signal,
+    cancelWait: cancelWait.signal,
+  });
+  assert.equal(capturedWireOptions?.cancelBeforeWrite, cancelBeforeWrite.signal);
+  assert.equal(capturedWireOptions?.cancelWait, cancelWait.signal);
+
+  const defaultHandle = h.core.capturePeerHandle(h.hostPeer);
+  let capturedOpenPreSend: (() => void) | undefined;
+  const origOpen = h.client.openLink.bind(h.client);
+  h.client.openLink = async (dst, payload, timeoutMs, opts) => {
+    capturedOpenPreSend = opts?.preSend;
+    return origOpen(dst, payload, timeoutMs, opts);
+  };
+  await h.ports.renewCrossRegionProviderShareLink(h.hostPeer);
+  assert.equal(typeof capturedOpenPreSend, 'function');
+  assert.equal(typeof defaultHandle.permissionEpoch, 'number');
+
+  let renewPreSendCalls = 0;
+  let blockPreSend = true;
+  await assert.rejects(
+    h.ports.renewCrossRegionProviderShareLink(h.hostPeer, {
+      preSend() {
+        renewPreSendCalls += 1;
+        if (blockPreSend) throw new Error('blocked before online');
+      },
+    }),
+    /blocked before online/,
+  );
+  assert.equal(renewPreSendCalls, 1);
+  blockPreSend = false;
+
+  const waitGate = Promise.withResolvers<void>();
+  const origWait = h.client.waitUntilOnline.bind(h.client);
+  h.client.waitUntilOnline = () => waitGate.promise;
+  const abortOnline = new AbortController();
+  const pendingOnline = h.ports.renewCrossRegionProviderShareLink(h.hostPeer, { signal: abortOnline.signal });
+  abortOnline.abort(new Error('aborted during waitUntilOnline'));
+  await assert.rejects(pendingOnline, /aborted during waitUntilOnline/);
+  waitGate.resolve();
+  h.client.waitUntilOnline = origWait;
+
+  const openGate = Promise.withResolvers<unknown>();
+  h.client.openLink = async () => openGate.promise;
+  const abortOpen = new AbortController();
+  const pendingOpen = h.ports.renewCrossRegionProviderShareLink(h.hostPeer, { signal: abortOpen.signal });
+  abortOpen.abort(new Error('aborted during openLink'));
+  await assert.rejects(pendingOpen, /aborted during openLink/);
+  openGate.resolve({ accepted: true });
+});

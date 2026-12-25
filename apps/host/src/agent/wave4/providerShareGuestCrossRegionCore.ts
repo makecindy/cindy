@@ -144,7 +144,11 @@ export function createHostCrossRegionGuest(ports: HostCrossRegionGuestPorts) {
         identityCard, deviceId: device.id, deviceName: device.name, platform: device.platform,
       }, { beforeDispatch: check, signal: scope.signal });
       check();
+      sessions.delete(region);
       const shares = providerShareParsers.receivedList(value);
+      if (shares.some(share => share.owner.region !== region)) {
+        throwIpcError('INTERNAL', 'Cross-region share list contained mismatched owner region');
+      }
       const credential = value.credential === null || value.credential === undefined ? null : providerShareParsers.secret(value.credential);
       const expiresAt = credential ? Date.parse(providerShareParsers.timestamp(value.expiresAt)) : 0;
       if (shares.length > 0 && credential) sessions.set(region, { signal: scope.signal, account: owner.account, epoch: owner.epoch, base, credential, expiresAt });
