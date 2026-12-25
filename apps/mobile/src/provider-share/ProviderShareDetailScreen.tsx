@@ -32,14 +32,17 @@ import type {
   ShareQuotaAccount,
   ShareQuotaWindow,
 } from './providerShareManagement';
+import { isPluginEngineProviderId } from '@/session/pluginEngineIdentity';
 import {
   formatShareExpiry,
+  pluginEngineShareLinkGate,
   providerHasGroup,
   shareLinkGate,
   shareMemberStatus,
   sharesClaudeLoginEmail,
   type ShareLinkGate,
 } from './providerShareManagementPresentation';
+import { useDevicePluginEngines } from './useDevicePluginEngines';
 import {
   SHARE_HOST_QUOTA_KEY,
   useProviderShareDetail,
@@ -106,6 +109,7 @@ function readErrorText(code: ShareManagementErrorCode, t: TFunction): string {
 function gateText(gate: Exclude<ShareLinkGate, 'ready' | 'checking'>, t: TFunction): string {
   if (gate === 'invocation-off') return t('providerShare.manage.link.gateInvocation');
   if (gate === 'disconnected') return t('providerShare.manage.computers.status.unavailable.disconnected');
+  if (gate === 'unsupported') return t('providerShare.manage.link.gateUnsupported');
   return t('providerShare.manage.link.gateMissing');
 }
 
@@ -120,19 +124,32 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const focused = useIsFocused();
+  const pluginEngineProvider = isPluginEngineProviderId(providerId);
   const detail = useProviderShareDetail({ active: focused, deviceId, providerId });
-  const catalog = useDeviceProviders(deviceId, focused);
-  const provider = catalog.ready ? catalog.providers.find((entry) => entry.id === providerId) : undefined;
-  const catalogFailed = !catalog.ready && catalog.error !== null;
-  const gate = shareLinkGate({ catalogReady: catalog.ready, provider });
-  const providerLabel = detail.share?.providerLabel || provider?.name || label;
+  const catalog = useDeviceProviders(deviceId, focused, undefined, undefined, !pluginEngineProvider);
+  const pluginCatalog = useDevicePluginEngines(deviceId, focused, pluginEngineProvider);
+  const provider = !pluginEngineProvider && catalog.ready
+    ? catalog.providers.find((entry) => entry.id === providerId)
+    : undefined;
+  const pluginEngine = pluginEngineProvider && pluginCatalog.ready
+    ? pluginCatalog.engines.find((entry) => entry.providerId === providerId)
+    : undefined;
+  const catalogFailed = pluginEngineProvider
+    ? (!pluginCatalog.ready && pluginCatalog.error !== null)
+    : (!catalog.ready && catalog.error !== null);
+  const gate = pluginEngineProvider
+    ? pluginEngineShareLinkGate({ catalogReady: pluginCatalog.ready, engine: pluginEngine })
+    : shareLinkGate({ catalogReady: catalog.ready, provider });
+  const providerLabel = detail.share?.providerLabel || (pluginEngineProvider ? pluginEngine?.name : provider?.name) || label;
   const [pulling, setPulling] = useState(false);
   const [copyNotice, setCopyNotice] = useState<'copied' | 'copyFailed' | null>(null);
   const { refresh } = detail;
+  const { refresh: refreshPluginEngines } = pluginCatalog;
   const pull = useCallback(() => {
     setPulling(true);
+    if (pluginEngineProvider) refreshPluginEngines();
     void refresh().finally(() => setPulling(false));
-  }, [refresh]);
+  }, [pluginEngineProvider, refresh, refreshPluginEngines]);
 
   const link = detail.link.status === 'ready' ? detail.link.link : null;
   const remainingMs = link ? link.expiresAtMs - detail.now : 0;
@@ -172,8 +189,20 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
       ],
     );
   }, [detail, providerLabel, t]);
-  const grouped = detail.group !== null ? detail.group.grouped : providerHasGroup(provider);
-  const approvalReady = provider !== undefined;
+  const grouped = detail.group !== null ? detail.group.grouped : (!pluginEngineProvider && providerHasGroup(provider));
+  const approvalReady = pluginEngineProvider
+    ? (pluginEngine !== undefined
+      && pluginEngine.availability.state !== 'unavailable'
+      && pluginEngine.remoteUse?.shareSupported === true)
+    : provider !== undefined;
+  const claudeEmail = !pluginEngineProvider && sharesClaudeLoginEmail(provider);
+  const approvalBlockedText = catalogFailed
+    ? t('providerShare.manage.loadFailed')
+    : gate === 'checking'
+      ? t('providerShare.manage.pending.checking')
+      : gate === 'unsupported' || gate === 'disconnected'
+        ? gateText(gate, t)
+        : t('providerShare.manage.link.gateMissing');
 
   const computers: ShareGroupMember[] | null = detail.group === null
     ? null
@@ -206,11 +235,7 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
             footer={t('providerShare.manage.pending.pairingHint')}
             messages={[
               approvalReady ? null : {
-                text: catalogFailed
-                  ? t('providerShare.manage.loadFailed')
-                  : gate === 'checking'
-                    ? t('providerShare.manage.pending.checking')
-                    : t('providerShare.manage.link.gateMissing'),
+                text: approvalBlockedText,
                 testID: 'providerShareDetail.approvalBlocked',
               },
             ]}
@@ -221,7 +246,7 @@ function ProviderShareDetailContent({ deviceId, deviceName, label, providerId }:
               <PendingRequestRow
                 key={request.requestId}
                 approvalReady={approvalReady}
-                claudeEmail={sharesClaudeLoginEmail(provider)}
+                claudeEmail={claudeEmail}
                 deciding={detail.deciding?.requestId === request.requestId ? detail.deciding.decision : null}
                 disabled={writing}
                 grouped={grouped}

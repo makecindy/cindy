@@ -72,6 +72,7 @@
       "footer": "A ligação funciona uma vez e expira 24 horas após a criação. Depois de enviar, pode sair desta página — a pessoa adere diretamente ao abrir.",
       "gateInvocation": "A opção «Permitir utilização remota» está desativada para este fornecedor, pelo que as partilhas existentes estão em pausa e não pode criar novas ligações.",
       "gateMissing": "Não foi possível encontrar este fornecedor nesse computador. Pode ter sido removido.",
+      "gateUnsupported": "Este fornecedor de plugin não suporta partilha.",
       "failed": "Não foi possível criar a ligação de partilha. Tente novamente dentro de momentos.",
       "needsUpdate": "Para criar ligações a partir do telemóvel, é necessário atualizar o Cindy no computador do fornecedor ou o serviço de partilha.",
       "expiresInHours": "Expira em {{hours}} h",

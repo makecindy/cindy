@@ -69,6 +69,7 @@
       "footer": "The link works once and expires 24 hours after it’s created. After you send it, you can leave this page—they can open it to join directly.",
       "gateInvocation": "“Allow remote use” is off for this provider, so existing shares are paused and you can’t create new links.",
       "gateMissing": "This provider can’t be found on that computer. It may have been removed.",
+      "gateUnsupported": "This plugin provider doesn’t support sharing.",
       "failed": "Couldn’t create the share link. Try again in a moment.",
       "needsUpdate": "Creating links from your phone needs an update to Cindy on the provider’s computer or to the sharing service.",
       "expiresInHours": "Expires in {{hours}}h",

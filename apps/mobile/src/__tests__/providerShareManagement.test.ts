@@ -18,12 +18,16 @@ import {
 import {
   formatShareCountdown,
   formatShareExpiry,
+  pluginEngineShareLinkGate,
   shareLinkGate,
   shareMemberStatus,
+  shareablePluginEngines,
+  shareableProviderOptions,
   shareableProviders,
   sharedProviderRows,
   sharesClaudeLoginEmail,
 } from '@/provider-share/providerShareManagementPresentation';
+import type { MobilePluginEngine } from '@/session/pluginEngines';
 
 const LINK_ID = 'a'.repeat(64);
 const request = (overrides: Record<string, unknown> = {}) => ({
@@ -284,13 +288,25 @@ describe('what the phone lists and allows', () => {
     })),
   });
 
-  it('lists shares that have people or pending requests, pending first, and leaves plugin providers to the computer', () => {
+  const pluginEngine = (overrides: Partial<MobilePluginEngine> = {}): MobilePluginEngine => ({
+    key: '_root__cindy-antigravity-acp:agy',
+    providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    name: 'Antigravity',
+    availability: { state: 'available' },
+    remoteUse: { supported: true, enabled: true, shareSupported: true },
+    models: [],
+    permissionModes: [{ id: 'ask', displayName: 'Default permissions' }],
+    defaultPermissionMode: 'ask',
+    ...overrides,
+  });
+
+  it('lists shares that have people or pending requests, including plugin providers, with pending first', () => {
     expect(sharedProviderRows([
       share('openai', 2, 0),
       share('link-only', 0, 0),
       share('acp-plugin:demo:engine', 3, 1),
       share('anthropic', 0, 1),
-    ]).map((entry) => entry.providerId)).toEqual(['anthropic', 'openai']);
+    ]).map((entry) => entry.providerId)).toEqual(['acp-plugin:demo:engine', 'anthropic', 'openai']);
   });
 
   it.each([
@@ -304,13 +320,38 @@ describe('what the phone lists and allows', () => {
     expect(shareLinkGate(input)).toBe(gate);
   });
 
-  it('offers only providers that can be shared right now', () => {
+  it.each([
+    [{ catalogReady: false, engine: pluginEngine() }, 'checking'],
+    [{ catalogReady: true, engine: undefined }, 'missing'],
+    [{ catalogReady: true, engine: pluginEngine({ availability: { state: 'unavailable' } }) }, 'disconnected'],
+    [{ catalogReady: true, engine: pluginEngine({ remoteUse: { supported: true, enabled: true, shareSupported: false } }) }, 'unsupported'],
+    [{ catalogReady: true, engine: pluginEngine({ remoteUse: { supported: true, enabled: false, shareSupported: true } }) }, 'invocation-off'],
+    [{ catalogReady: true, engine: pluginEngine() }, 'ready'],
+  ])('gates plugin engine link creation %#', (input, gate) => {
+    expect(pluginEngineShareLinkGate(input)).toBe(gate);
+  });
+
+  it('offers only providers and plugin engines that can be shared right now', () => {
     expect(shareableProviders([
       provider(),
       provider({ id: 'openai', remoteInvocationEnabled: false }),
-      provider({ id: 'acp-plugin:demo:engine' }),
       provider({ id: 'legacy', subscriptionPoolAlias: true }),
     ]).map((entry) => entry.id)).toEqual(['anthropic']);
+
+    const engines = [
+      pluginEngine(),
+      pluginEngine({ providerId: 'acp-plugin:demo:off', remoteUse: { supported: true, enabled: false, shareSupported: true } }),
+      pluginEngine({ providerId: 'acp-plugin:demo:noshare', remoteUse: { supported: true, enabled: true, shareSupported: false } }),
+      pluginEngine({ providerId: 'acp-plugin:demo:suspended', availability: { state: 'unavailable' } }),
+      pluginEngine({ providerId: 'acp-plugin:demo:agy~12345678', accountProviderOf: 'demo:agy' }),
+    ];
+    expect(shareablePluginEngines(engines).map((entry) => entry.providerId)).toEqual([
+      'acp-plugin:_root__cindy-antigravity-acp:agy',
+    ]);
+    expect(shareableProviderOptions([provider()], engines)).toEqual([
+      { id: 'anthropic', name: 'Anthropic' },
+      { id: 'acp-plugin:_root__cindy-antigravity-acp:agy', name: 'Antigravity' },
+    ]);
   });
 
   it('warns about the Claude sign-in email only for Claude subscription logins', () => {
