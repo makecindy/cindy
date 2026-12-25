@@ -147,3 +147,14 @@ it('extracts a 140-character preview from an oversized single-paragraph log with
   expect(finalizePlainPreview(oversized, 'user')).toBe(expected);
   expect(extractMessagePreview(JSON.stringify({ text: oversized }), 'user')).toBe(expected);
 });
+
+it('keeps the readable preview of an oversized rich component answer', () => {
+  const code = Array.from({ length: 1_600 }, (_, index) => `const line_${index} = 'value_${index}';`).join('\n');
+  const source = '```cindy-ui\n' + JSON.stringify({
+    version: 1, seq: 1, op: 'create', id: 'answer', kind: 'code', props: { language: 'ts', text: code },
+  }) + '\n```';
+  expect(source.length).toBeGreaterThan(32_768);
+  const expected = code.replace(/\s+/g, ' ').trim().slice(0, 140);
+  expect(finalizePlainPreview(source, 'assistant')).toBe(expected);
+  expect(extractMessagePreview(JSON.stringify(source), 'assistant')).toBe(expected);
+});

@@ -385,4 +385,15 @@ describe('Agent Island activity text stream', () => {
     const oversizedPlain = `${'a'.repeat(279)}😀${'b'.repeat(600_000)}`;
     expect(normalizeActivityText(oversizedPlain)).toBe(`${'a'.repeat(279)}😀`);
   });
+
+  it('normalizes an oversized rich component answer to its readable text', () => {
+    const code = Array.from({ length: 1_600 }, (_, index) => `const line_${index} = 'value_${index}';`).join('\n');
+    const source = '```cindy-ui\n' + JSON.stringify({
+      version: 1, seq: 1, op: 'create', id: 'answer', kind: 'code', props: { language: 'ts', text: code },
+    }) + '\n```';
+    expect(source.length).toBeGreaterThan(32_768);
+    expect(normalizeActivityText(source)).toBe(
+      code.replace(/\s+/g, ' ').trim().slice(0, AGENT_ISLAND_ACTIVITY_TEXT_MAX_LENGTH).trim(),
+    );
+  });
 });
