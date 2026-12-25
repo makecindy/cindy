@@ -21,6 +21,20 @@ export const modelKey = (providerId: string, modelId: string) => JSON.stringify(
 export function matchesEntry(entry: UnifiedModelEntry, modelId: string) {
   return entry.modelId === modelId || Object.values(entry.capabilities).some(c => c?.wireModelId === modelId);
 }
+export function limitProviderEngines(
+  provider: ProviderView,
+  engines: readonly AgentKind[],
+  runsElsewhere?: (providerId: string, modelId: string, agent: AgentKind) => boolean,
+): ProviderView {
+  const models: ProviderView['models'] = {};
+  for (const agent of Object.keys(provider.models) as AgentKind[]) {
+    const kept = engines.includes(agent)
+      ? provider.models[agent]
+      : provider.models[agent]?.filter((model) => runsElsewhere?.(provider.id, model.id, agent));
+    if (kept?.length) models[agent] = kept;
+  }
+  return { ...provider, models };
+}
 export function mobileUnifiedEntries(
   providers: readonly ProviderView[],
   agents: readonly AgentKind[],

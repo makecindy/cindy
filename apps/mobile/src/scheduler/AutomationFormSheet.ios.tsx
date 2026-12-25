@@ -58,6 +58,7 @@ import {
   parseClockParts,
   type AutomationCadencePreset,
 } from './automationsModel';
+import { useAutomationFormInstalledAgent } from '@/session/availableAgentKinds';
 import type { AutomationFormSheetProps } from './AutomationFormSheet';
 import {
   AutomationModelPickerSheet,
@@ -107,6 +108,7 @@ export function AutomationFormSheet({
   initialSchedule,
   initialDeviceId,
   targets,
+  availableAgentsLink,
   onSubmit,
   onClose,
 }: AutomationFormSheetProps) {
@@ -134,6 +136,8 @@ export function AutomationFormSheet({
   const [saving, setSaving] = useState(false);
   const [modelPickerStage, setModelPickerStage] = useState<'closed' | 'opening' | 'open' | 'closing'>('closed');
   const [modelDisplay, setModelDisplay] = useState<AutomationModelDisplayOverride | null>(null);
+  const [modelTouched, setModelTouched] = useState(false);
+  const [loadedSessionKey, setLoadedSessionKey] = useState<string | null>(null);
   const sheetPresented = visible && modelPickerStage === 'closed';
   const presentation = useNativeSheetPresentation({
     kind: 'form-sheet',
@@ -156,6 +160,7 @@ export function AutomationFormSheet({
     : null;
 
   useEffect(() => {
+    setLoadedSessionKey(formSessionKey);
     if (!formSessionKey) {
       setModelPickerStage('closed');
       return;
@@ -170,6 +175,7 @@ export function AutomationFormSheet({
     setSaving(false);
     setModelPickerStage('closed');
     setModelDisplay(null);
+    setModelTouched(false);
     if (mode === 'edit' && currentInitialDeviceId) {
       setSelectedDeviceId(currentInitialDeviceId);
     } else if (
@@ -227,6 +233,15 @@ export function AutomationFormSheet({
     : targetName || onlineTargets[0]?.deviceName || '';
   const clockDate = useMemo(() => clockToDate(cadence.clock), [cadence.clock]);
   const activeIntervalMinutes = Number(cadence.intervalMinutes) || 15;
+  const modelUnavailable = useAutomationFormInstalledAgent(
+    visible && loadedSessionKey === formSessionKey && !selectedMissing,
+    mode,
+    selectedDeviceId,
+    draft,
+    setDraft,
+    availableAgentsLink,
+    modelTouched,
+  );
 
   const formatIntervalLabel = (minutes: number) => {
     if (minutes >= 60 && minutes % 60 === 0) {
@@ -307,9 +322,10 @@ export function AutomationFormSheet({
     setSelectedDeviceId(nextDeviceId);
     if (nextDeviceId !== selectedDeviceId) {
       setModelDisplay(null);
+      setModelTouched(false);
       setDraft((prev) => ({
         ...prev,
-        ...(prev.agentKind === 'acp' ? { agentKind: 'claude-code' as const } : {}),
+        agentKind: 'claude-code',
         model: '',
         providerId: '',
         effort: '',
@@ -664,6 +680,14 @@ export function AutomationFormSheet({
                       </HStack>
                     </LabeledContent>
                   </Button>
+                  {modelUnavailable ? (
+                    <Text
+                      testID="automations.form.modelUnavailable"
+                      modifiers={[font({ textStyle: 'footnote' }), foregroundStyle(colors.errorText)]}
+                    >
+                      {t('models.unified.draftModelUnavailable')}
+                    </Text>
+                  ) : null}
                 </Section>
               ) : null}
 
@@ -708,6 +732,7 @@ export function AutomationFormSheet({
         deviceName={targetName}
         draft={draft}
         onChange={(patch, display) => {
+          setModelTouched(true);
           setDraft((prev) => ({ ...prev, ...patch }));
           if (display !== undefined) setModelDisplay(display);
         }}
