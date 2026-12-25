@@ -9098,7 +9098,7 @@
           "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para atualizá-lo.",
           "reasonReleaseUnavailable": "A nova versão não está disponível no momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
-          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é antigo demais para ser atualizado online. Reinstale uma vez pelo console web para ativar as atualizações online. Reinstalar apaga o disco do sistema.",
+          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem precisa de uma reinstalação do sistema para permitir atualizações online. Isso apaga o disco do sistema. Confira no console web o que pode ser restaurado e faça uma cópia dos dados importantes antes de continuar.",
           "outcomeUpdated": "Atualizado para {{version}}.",
           "outcomeAlreadyCurrent": "Já está atualizado.",
           "outcomeBusy": "Havia uma tarefa em execução, então não foi atualizado.",
@@ -29112,6 +29112,10 @@
       "title": "O processo de janela do Cindy foi encerrado externamente",
       "description": "O processo de janela foi encerrado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."
     },
+    "rendererCrashed": {
+      "title": "O processo da interface do Cindy falhou",
+      "description": "O processo da interface da janela principal falhou, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registros sem dados sensíveis para você revisar antes de enviar."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Agora não",
     "logExcerpt": "Registros relevantes (trecho, possivelmente incompleto)",
@@ -30008,7 +30012,7 @@
       "rebootTitle": "Reiniciar “{{name}}”?",
       "rebootDescription": "Reiniciar interrompe brevemente tarefas em execução e conexões remotas. O computador na nuvem reconectará automaticamente.",
       "reinstallTitle": "Reinstalar o sistema em “{{name}}”?",
-      "reinstallDescription": "Reinstalar apaga o disco do sistema e restaura a imagem inicial. Continue para confirmar no console web.",
+      "reinstallDescription": "A reinstalação apaga o disco do sistema. Mesmo se você optar por manter os dados, os arquivos fora da sua pasta pessoal e os volumes do Docker não serão restaurados. Faça uma cópia dos dados importantes antes de confirmar no console web.",
       "reinstallAction": "Abrir console para reinstalar"
     },
     "reconnect": {
