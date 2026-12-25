@@ -749,12 +749,12 @@ describe('Telegram video attachments', () => {
     const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
     const prefix = '[' + Array.from({ length: 2_600 }, (_, index) => `${line}_${index}`).join('\n');
     const link = '[clip](cindy-media://blobs/clip.mp4)';
-    const started = process.cpuUsage();
+    const started = process.threadCpuUsage();
     const result = await collectOutboundAttachments(
       `${prefix}\n${link}`, [],
       { ...deps({ '/blobs/blobs/clip.mp4': Buffer.from('video') }), provider: 'x' },
     );
-    const cpu = process.cpuUsage(started);
+    const cpu = process.threadCpuUsage(started);
     expect((cpu.user + cpu.system) / 1_000).toBeLessThan(1_500);
     expect(result.attachments).toHaveLength(1);
     expect(result.text).toBe(`${prefix}\nclip`);

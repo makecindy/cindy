@@ -590,9 +590,9 @@ describe('group reply file delivery', () => {
   it('does not stall preparing an oversized reply with an unclosed markdown bracket', async () => {
     const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
     const text = '[' + Array.from({ length: 1_600 }, (_, index) => `${line}_${index}`).join('\n');
-    const started = process.cpuUsage();
+    const started = process.threadCpuUsage();
     const result = await prepareChatReplyFiles(text, 'lane', () => {});
-    const cpu = process.cpuUsage(started);
+    const cpu = process.threadCpuUsage(started);
     expect((cpu.user + cpu.system) / 1_000).toBeLessThan(3_000);
     expect(result).toEqual({ text, attachments: [] });
   });
