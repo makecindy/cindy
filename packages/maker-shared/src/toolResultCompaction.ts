@@ -86,9 +86,6 @@ export function sanitizeToolResultDiagnostics(value: unknown): ToolResultDiagnos
     deliveryMode: ['background', 'foreground'],
     verificationStatus: ['satisfied', 'unsatisfied', 'unknown'],
     errorCode: [
-      // Inlined on purpose: this function is serialized with toString() into DB worker / scan child
-      // programs, so it cannot reference module-level constants. A test keeps it in sync with
-      // COMPUTER_TOOL_ERROR_CODES.
       'TASK_ACTION_AUTHORIZATION_EXPIRED', 'INVALID_ARGS', 'UNKNOWN_TOOL', 'COMPUTER_DRIVER_ERROR', 'CUA_UNAVAILABLE',
       'COMPUTER_DRIVER_INCOMPATIBLE', 'STALE_SNAPSHOT', 'SECURE_FIELD',
       'PATH_NOT_ALLOWED', 'REQUEST_CANCELLED', 'ACTION_OUTCOME_UNKNOWN',
