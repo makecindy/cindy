@@ -190,6 +190,9 @@ export const providersSettings = defineSettings({
     targetId: 'settings-search-settings-providers-addProvider',
     titleKey: 'settings.providers.addProvider',
     keywordKeys: [
+      'settings.providers.connection.manualContextWindow',
+      'settings.providers.connection.manualContextWindowHint',
+      'settings.providers.connection.manualContextWindowUnverifiedHint',
       'settings.providers.local.title',
       'settings.providers.llamacpp.title',
       'settings.providers.custom.nameSearchHint',

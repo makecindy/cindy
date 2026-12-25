@@ -108,6 +108,7 @@
     "harness": "Harness",
     "restoreRecommended": "Rétablir les paramètres recommandés",
     "saveFailed": "Impossible d'enregistrer. Réessayez.",
+    "computerUnresponsive": "« {{device}} » n’a pas répondu ; rien n’a été modifié. Vérifiez qu’il est en ligne, puis réessayez.",
     "configure": "Configurer",
     "syncFailed": "Impossible de synchroniser les favoris. Rouvrez le sélecteur pour réessayer ; l'ordinateur distant a peut-être besoin d'une mise à jour.",
     "timeUnit": {
@@ -180,6 +181,7 @@
       "off": "Désactivée dans cette route",
       "unavailable": "Non connectée, ou ce modèle ne peut pas être choisi pour l'instant",
       "limited": "Quota épuisé",
+      "limitedUntil": "Quota épuisé jusqu'au {{reset}}",
       "belowReserve": "Réserve minimale de quota atteinte",
       "belowReservePercent": "Réserve minimale de quota de {{percent}}% atteinte",
       "tight": "Son quota de 5 heures est presque plein : ignorée pour l'instant",

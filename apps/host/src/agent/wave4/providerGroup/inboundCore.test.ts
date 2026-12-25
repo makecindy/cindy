@@ -18,7 +18,7 @@ const OWNER: HostIpcOwnerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
 const PICK = { action: 'pick', providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-sonnet-4-5', sessionId: 's1', exclude: [] };
 const USAGE_ROW = ['2026-12-23', 'anthropic', 'local', 'claude-code', 'm', 1, 10, 5, 0, 0, 0.1, 1_766_000_000_000];
 
-function fixture(options: { withFastPolicy?: boolean; withRebalance?: boolean; withContinuity?: boolean; remoteAllowed?: boolean } = {}) {
+function fixture(options: { withFastPolicy?: boolean; withRebalance?: boolean; withContinuity?: boolean; remoteAllowed?: boolean; extra?: Partial<ProviderGroupInboundSources> } = {}) {
   const calls = {
     pick: 0, cooled: [] as unknown[], bound: [] as unknown[], reported: [] as Array<{ controller: string; rows: ProviderGroupRemoteUsageRow[] }>,
     rebalance: [] as unknown[], read: [] as unknown[], write: [] as unknown[], warned: [] as unknown[], continuity: [] as unknown[],
@@ -71,6 +71,7 @@ function fixture(options: { withFastPolicy?: boolean; withRebalance?: boolean; w
       executeRebalance: async (_link, command) => { calls.rebalance.push(command); return { ok: true }; },
     }),
     ...(options.withContinuity ? { continuity: { async handle(controller, raw) { calls.continuity.push({ controller, raw }); return { ok: true }; } } } : {}),
+    ...options.extra,
   };
   const inbound = createProviderGroupInbound(sources);
   const ctx = { controllerDeviceId: CONTROLLER, channel: PROVIDER_GROUP_REMOTE_CHANNEL };
@@ -275,6 +276,137 @@ test('continuity requests reach the host port only when it exists and writes are
   f.state.held = true;
   await assert.rejects(f.send({ action: 'continuity-prepare' }), refused('PRECONDITION_FAILED'));
   assert.equal(f.calls.continuity.length, 1);
+});
+
+test('continuity revoke and inspect need only a current link; prepare and admit need the commit gate before and after', async () => {
+  const gates: Array<{ action: string; held: boolean }> = [];
+  let after: (() => void) | undefined;
+  const f = fixture({ extra: { continuity: { async handle(_controller, raw, gate) {
+    const action = (raw as { action: string }).action;
+    after?.();
+    let held = false;
+    try { gate.assertBeforeSend(); } catch { held = true; }
+    gates.push({ action, held });
+    return { ok: true };
+  } } } });
+  f.state.held = true;
+  assert.deepEqual(await f.send({ action: 'continuity-revoke', id: 'g1' }), { ok: true });
+  assert.deepEqual(await f.send({ action: 'continuity-inspect', id: 'g1' }), { ok: true });
+  await assert.rejects(f.send({ action: 'continuity-prepare' }), refused('PRECONDITION_FAILED'));
+  await assert.rejects(f.send({ action: 'continuity-admit' }), refused('PRECONDITION_FAILED'));
+  assert.deepEqual(gates, [{ action: 'continuity-revoke', held: true }, { action: 'continuity-inspect', held: true }]);
+  f.state.held = false;
+  after = () => { f.state.generation += 1; };
+  await assert.rejects(f.send({ action: 'continuity-prepare' }), refused('PRECONDITION_FAILED'));
+  assert.deepEqual(gates.at(-1), { action: 'continuity-prepare', held: true });
+  after = () => { f.state.alive = false; };
+  await assert.rejects(f.send({ action: 'continuity-revoke', id: 'g1' }), refused('PRECONDITION_FAILED'));
+});
+
+const OFFER = { id: 'grant-1', remainingMs: 60_000, config: GROUP };
+
+test('pick hands the request gate to continuity preparation and attaches only a valid offer', async () => {
+  const seen: Array<{ controller: string; held: boolean }> = [];
+  const f = fixture({ extra: { prepareContinuity: async (controller, _request, member, gate) => {
+    assert.equal(member.key, 'local');
+    let held = false;
+    try { gate.assertBeforeSend(); } catch { held = true; }
+    seen.push({ controller, held });
+    return OFFER;
+  } } });
+  const reply = await f.send(PICK) as { kind: string; continuity?: unknown };
+  assert.equal(reply.kind, 'member');
+  assert.deepEqual(reply.continuity, OFFER);
+  assert.deepEqual(seen, [{ controller: CONTROLLER, held: false }]);
+  for (const bad of [{ ...OFFER, remainingMs: 0 }, { ...OFFER, remainingMs: 31 * 60_000 }, { ...OFFER, id: '' }, { ...OFFER, config: null }, null]) {
+    const g = fixture({ extra: { prepareContinuity: async () => bad as never } });
+    const out = await g.send(PICK) as { kind: string; continuity?: unknown };
+    assert.equal(out.kind, 'member');
+    assert.equal(out.continuity, undefined);
+  }
+});
+
+test('pick never asks for continuity once the commit gate fails, and drops an offer that comes back after it failed', async () => {
+  let asked = 0;
+  const held = fixture({ extra: { prepareContinuity: async () => { asked++; return OFFER; } } });
+  held.state.onBind = () => { held.state.generation += 1; };
+  const reply = await held.send(PICK) as { kind: string; continuity?: unknown };
+  assert.equal(reply.continuity, undefined);
+  assert.equal(asked, 0);
+  const writer = fixture({ extra: { prepareContinuity: async () => { asked++; return OFFER; } } });
+  writer.state.onBind = () => { writer.state.writable = false; };
+  assert.equal((await writer.send(PICK) as { continuity?: unknown }).continuity, undefined);
+  assert.equal(asked, 0);
+  const late = fixture({ extra: { prepareContinuity: async () => { asked++; late.state.generation += 1; return OFFER; } } });
+  const out = await late.send(PICK) as { kind: string; continuity?: unknown };
+  assert.equal(asked, 1);
+  assert.equal(out.continuity, undefined);
+  const gone = fixture({ extra: { prepareContinuity: async () => { gone.state.alive = false; return OFFER; } } });
+  await assert.rejects(gone.send(PICK), refused('PRECONDITION_FAILED'));
+  const holdStarts = fixture({ extra: { prepareContinuity: async () => { holdStarts.state.held = true; return OFFER; } } });
+  await assert.rejects(holdStarts.send(PICK), refused('PRECONDITION_FAILED'));
+});
+
+test('the continuity gate still checks this request when the transport runs the write outside the request context', async () => {
+  const run = async (loseAccess: boolean) => {
+    const outcome: string[] = [];
+    let release: (() => void) | undefined;
+    const f = fixture({ extra: { prepareContinuity: async (_controller, _request, _member, gate) => {
+      await new Promise<void>(resolve => {
+        release = () => {
+          try { gate.assertBeforeSend(); outcome.push('sent'); } catch (error) { outcome.push((error as { code?: string }).code ?? 'error'); }
+          resolve();
+        };
+      });
+      return OFFER;
+    } } });
+    const reply = f.send(PICK) as Promise<{ continuity?: unknown }>;
+    for (let i = 0; i < 10 && !release; i++) await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(release, 'the pick reached continuity preparation');
+    if (loseAccess) f.state.sameAccount = false;
+    release!();
+    return { reply, outcome };
+  };
+  const ok = await run(false);
+  assert.deepEqual((await ok.reply).continuity, OFFER);
+  assert.deepEqual(ok.outcome, ['sent']);
+  const lost = await run(true);
+  await assert.rejects(lost.reply, refused('PERMISSION_DENIED'));
+  assert.deepEqual(lost.outcome, ['PERMISSION_DENIED']);
+});
+
+test('continuity preparation is offered to pick only, never to other actions', async () => {
+  let asked = 0;
+  const f = fixture({ extra: { prepareContinuity: async () => { asked++; return OFFER; } } });
+  await f.send({ action: 'cool', providerId: 'anthropic', memberKey: 'local', cause: 'auth' });
+  await f.send({ action: 'view', providerId: 'anthropic' });
+  assert.equal(asked, 0);
+});
+
+test('bound reserve reads only while the link is current and treats non-boolean answers as unknown', async () => {
+  const BOUND = { action: 'bound-reserve', providerId: 'anthropic', sessionId: 's1', model: 'm', reservePercent: 20 };
+  const reads: string[] = [];
+  let answer: unknown = true;
+  let during: (() => void) | undefined;
+  const f = fixture({ extra: { readBoundReserve: async controller => { reads.push(controller); during?.(); return answer as boolean; } } });
+  assert.deepEqual(await f.send(BOUND), { belowReserve: true });
+  answer = 'yes';
+  assert.deepEqual(await f.send(BOUND), {});
+  answer = false;
+  f.state.held = true;
+  assert.deepEqual(await f.send(BOUND), { belowReserve: false });
+  f.state.held = false;
+  during = () => { f.state.alive = false; };
+  await assert.rejects(f.send(BOUND), refused('PRECONDITION_FAILED'));
+  during = () => { f.state.ownerKey = 'key-b'; };
+  f.state.alive = true;
+  await assert.rejects(f.send(BOUND), refused('PRECONDITION_FAILED'));
+  assert.deepEqual(reads, [CONTROLLER, CONTROLLER, CONTROLLER, CONTROLLER, CONTROLLER]);
+  f.state.ownerKey = 'key-a'; f.state.alive = false;
+  await assert.rejects(f.send(BOUND), refused('PRECONDITION_FAILED'));
+  assert.equal(reads.length, 5);
+  const bare = fixture();
+  assert.deepEqual(await bare.send(BOUND), {});
 });
 
 test('session group and rebalance suggestions are readable while the link is current', async () => {

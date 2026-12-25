@@ -449,7 +449,7 @@ final class HoldToTalkDriver {
       elapsedSeconds: elapsedSeconds,
       onExternalAction: { [weak self] action in
         if action == .cancel || action == .edit || action == .interrupted || action == .minimize {
-          self?.dismissExternal(sessionId: sessionId, animated: action != .minimize)
+          self?.dismissExternal(sessionId: sessionId)
         }
         onAction(action)
       },
@@ -500,13 +500,13 @@ final class HoldToTalkDriver {
     current?.updateExternal(settled: settled, pending: pending, level: level, phase: phase)
   }
 
-  func dismissExternal(sessionId: String? = nil, animated: Bool = true) {
+  func dismissExternal(sessionId: String? = nil) {
     if let sessionId, sessionId != activeExternalSessionId {
       return
     }
     guard let current, current.externalMode else { return }
     current.completeExternalDismiss()
-    HoldToTalkPresenter.shared.dismiss(animated: animated)
+    HoldToTalkPresenter.shared.dismiss()
     unwatch()
     self.current = nil
     self.owner = nil

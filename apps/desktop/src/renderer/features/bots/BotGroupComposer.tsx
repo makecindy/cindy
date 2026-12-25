@@ -18,7 +18,6 @@ import { AttachmentRejectionStrip, ThumbnailStrip } from '@/components/new-chat/
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from '@/components/new-chat/ComposerCard';
 import { SendButton } from '@/components/new-chat/SendButton';
 import { ComposerPetSlot } from '@/cindy-brain/ComposerPetSlot';
-import { WinterFieldCap } from '@/components/xmas/WinterDecor';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -91,6 +90,7 @@ import {
   botGroupErrorKey,
   isActiveBotGroupMember,
   type BotGroupComposerPlanState,
+  type BotGroupMentionContextInput,
 } from './botGroupPresentation';
 import { botGroupApi } from './botGroupStore';
 import { botGroupSendSignature, enqueueBotGroupSend, registerBotGroupComposer } from './botGroupOutbox';
@@ -192,6 +192,7 @@ export function BotGroupComposer({
   divisionSteps = false,
   allowMentionAll = true,
   allowMentionAllBots = false,
+  mentionContext = null,
   attachments: attachmentState = NO_ATTACHMENTS,
   attachmentScope = '',
   dragOver = false,
@@ -228,6 +229,7 @@ export function BotGroupComposer({
   divisionSteps?: boolean;
   allowMentionAll?: boolean;
   allowMentionAllBots?: boolean;
+  mentionContext?: BotGroupMentionContextInput | null;
   attachments?: BotGroupComposerAttachments;
   attachmentScope?: string;
   dragOver?: boolean;
@@ -248,7 +250,7 @@ export function BotGroupComposer({
   const { t } = useTranslation();
   const { preference: sendShortcutPreference } = useComposerSendShortcutPreference();
   const thread = mode === 'thread';
-  const [winterField, setWinterField] = useState<HTMLDivElement | null>(null);
+  const [petField, setPetField] = useState<HTMLDivElement | null>(null);
   const threadAttempt = useBotGroupThreadReplyAttempt(thread ? draftKey : null);
   const groupMask = useGroupMaskControls(groupId);
   const savedDraft = threadAttempt?.sending ? undefined : getDraft(draftKey);
@@ -331,6 +333,7 @@ export function BotGroupComposer({
     allLabels: thread ? threadAllLabels : undefined,
     allowMentionAll,
     allowMentionAllBots,
+    mentionContext,
   });
   const openTopicComposer = useCallback((focusTarget: 'title' | 'body' = 'body') => {
     setTopicComposerOpen(true);
@@ -932,10 +935,8 @@ export function BotGroupComposer({
         {rejectionStrip}
         {aboveCard}
         {mention.list}
-        <div ref={setWinterField} className="relative w-full">
-          <ComposerPetSlot scope={thread ? null : groupId} field={winterField} activity={running ? 'running' : error ? 'failed' : 'idle'}>
-            {active => <WinterFieldCap field={winterField} mascot={!active && !thread} busy={running} />}
-          </ComposerPetSlot>
+        <div ref={setPetField} className="relative w-full">
+          <ComposerPetSlot scope={thread ? null : groupId} field={petField} activity={running ? 'running' : error ? 'failed' : 'idle'} />
           <ComposerCard className={cn(COMPOSER_CONTENT_CLASS, 'gap-2')}>
           {dragOver ? (
             <div
