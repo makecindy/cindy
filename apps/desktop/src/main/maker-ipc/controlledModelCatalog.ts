@@ -37,7 +37,7 @@ export interface ControlledModelCatalogDeps {
   assertCaller(): void;
   captureOwner(): () => void;
   retryShareDirectory(agentDeviceId: string): Promise<{ receivedChangeSequence?: number }>;
-  locations(): Promise<LocationsSnapshot>;
+  locations(options?: { forceRefresh?: boolean }): Promise<LocationsSnapshot>;
   invoke(deviceId: string, channel: string, args: unknown[], assertOwner: () => void): Promise<InvokeResultPayload>;
 }
 
@@ -47,12 +47,18 @@ export const CONTROLLED_SOURCE_ADMISSION_REUSE_MS = 30_000;
 
 export function createControlledModelCatalogReader(deps: ControlledModelCatalogDeps) {
   let recent: { snapshot: LocationsSnapshot; at: number; assertOwner: () => void } | undefined;
-  let inFlightLocations: { generation: number; promise: Promise<LocationsSnapshot>; assertOwner: () => void } | undefined;
+  let inFlightLocations: {
+    generation: number;
+    forceRefresh: boolean;
+    promise: Promise<LocationsSnapshot>;
+    assertOwner: () => void;
+  } | undefined;
   let directoryGeneration = 0;
-  const readLocations = async (assertOwner: () => void): Promise<LocationsSnapshot> => {
+  const readLocations = async (assertOwner: () => void, options?: { forceRefresh?: boolean }): Promise<LocationsSnapshot> => {
     const generation = directoryGeneration;
+    const forceRefresh = options?.forceRefresh === true;
     const existing = inFlightLocations;
-    if (existing && existing.generation === generation) {
+    if (existing && existing.generation === generation && (!forceRefresh || existing.forceRefresh)) {
       let sameOwner = false;
       try {
         existing.assertOwner();
@@ -68,8 +74,8 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
       }
     }
     const startedAt = Date.now();
-    const promise = deps.locations();
-    const flight = { generation, promise, assertOwner };
+    const promise = deps.locations(forceRefresh ? { forceRefresh: true } : undefined);
+    const flight = { generation, forceRefresh, promise, assertOwner };
     inFlightLocations = flight;
     try {
       const snapshot = await promise;
@@ -93,7 +99,7 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
         if (recent === cached) recent = undefined;
       }
     }
-    return readLocations(assertOwner);
+    return readLocations(assertOwner, { forceRefresh: true });
   };
   return async (raw: unknown): Promise<unknown> => {
     deps.assertCaller();
@@ -190,7 +196,7 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
       if (timer) clearTimeout(timer);
     }
     assertOwner();
-    const current = await readLocations(assertOwner);
+    const current = await readLocations(assertOwner, { forceRefresh: true });
     assertSourceAccess();
     if (!current.locations.some(location => location.agentDeviceId === deviceId)) {
       if (current.status === 'degraded') throwIpcError('MODEL_VISIBILITY_NOT_READY', 'Model source directory is temporarily unavailable');

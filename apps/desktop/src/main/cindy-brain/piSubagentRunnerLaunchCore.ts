@@ -52,7 +52,7 @@ export function killPiSubagentRunnerPid(pid: number | undefined, signal?: NodeJS
       const child = execFile('taskkill', args, {
         windowsHide: true,
         timeout: 5_000,
-      }, (error) => {
+      }, (error: Error | null) => {
         if (!error) return;
         try {
           process.kill(pid, signal ?? 'SIGTERM');

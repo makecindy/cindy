@@ -3015,7 +3015,7 @@ function createChatServer(
         if (incompleteDetails.size > 32) incompleteDetails.delete(incompleteDetails.keys().next().value!);
       } else {
         if (incompleteDetails.get(roomId) === previous) incompleteDetails.delete(roomId);
-        if (!inactive) {
+        if (summaryOnly && !inactive) {
           summaryMetadataCache.set(roomId, { revision, executions, plans: serverPlans });
           if (summaryMetadataCache.size > 64) summaryMetadataCache.delete(summaryMetadataCache.keys().next().value!);
         }

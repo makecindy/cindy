@@ -13095,7 +13095,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const receivedChangeSequence = providerShareReceivedChangeSequence();
       return receivedChangeSequence === before ? {} : { receivedChangeSequence };
     },
-    locations: () => controlledLocationsCache.read({ favoriteSources: true }),
+    locations: (options) => controlledLocationsCache.read({ ...options, favoriteSources: true }),
     invoke: (deviceId, channel, args, assertOwner) =>
       remoteBackgroundInvoke(deviceId, channel, args, {
         preSend: assertOwner,

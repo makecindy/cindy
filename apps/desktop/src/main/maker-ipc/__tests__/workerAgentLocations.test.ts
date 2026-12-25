@@ -104,6 +104,12 @@ describe('listWorkerAgentLocations', () => {
     expect(io.getReceivedShares).not.toHaveBeenCalled();
   });
 
+  it.each(['stale', 'partial'] as const)('marks a $flag directory as degraded', async flag => {
+    io.handleListDevices.mockResolvedValue({ devices: [], [flag]: true });
+
+    await expect(readWorkerAgentLocations()).resolves.toEqual({ status: 'degraded', locations: [] });
+  });
+
   it('projects minimal favorite identity only when explicitly requested', async () => {
     io.getReceivedShares.mockReturnValue([{ shareId: 's1', memberId: 'm1', providerId: 'p1',
       status: 'active', providerLabel: 'Provider', owner: { displayName: 'Owner', region: 'global' } }]);
@@ -251,5 +257,26 @@ describe('listWorkerAgentLocations', () => {
     reader.invalidate();
     await reader.read();
     expect(listDevices).toHaveBeenCalledTimes(5);
+  });
+
+  it.each(['stale', 'partial'] as const)('does not cache a $flag directory result and retries after recovery', async flag => {
+    let now = 1_000;
+    const listDevices = vi.fn()
+      .mockResolvedValueOnce({ devices: [], [flag]: true })
+      .mockResolvedValueOnce({ devices: [device({ deviceId: 'recovered', name: 'Recovered' })] });
+    const reader = createCachedWorkerAgentLocationsReader({
+      captureOwner: () => 'owner',
+      now: () => now,
+      freshMs: 30_000,
+      swrMs: 120_000,
+      listDevices,
+    });
+
+    await expect(reader.read()).resolves.toEqual({ status: 'degraded', locations: [] });
+    now += 1;
+    await expect(reader.read()).resolves.toEqual({
+      status: 'complete', locations: [{ agentDeviceId: 'recovered', name: 'Recovered' }],
+    });
+    expect(listDevices).toHaveBeenCalledTimes(2);
   });
 });

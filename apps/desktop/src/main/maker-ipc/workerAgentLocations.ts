@@ -12,7 +12,8 @@ export type WorkerAgentLocationsReadResult =
   | { status: 'complete'; locations: WorkerAgentLocation[] }
   | { status: 'degraded'; locations: WorkerAgentLocation[] };
 
-type AccountDeviceList = Awaited<ReturnType<typeof handleListDevices>>['devices'];
+type AccountDeviceDirectory = Awaited<ReturnType<typeof handleListDevices>>;
+type AccountDeviceList = AccountDeviceDirectory['devices'];
 
 function projectWorkerAgentLocations(
   devices: AccountDeviceList,
@@ -47,7 +48,9 @@ export async function readWorkerAgentLocations(options?: { favoriteSources?: boo
   let devices: AccountDeviceList = [];
   let complete = true;
   try {
-    ({ devices } = await handleListDevices(deviceDirectoryDeps()));
+    const result = await handleListDevices(deviceDirectoryDeps());
+    devices = result.devices;
+    complete = result.stale !== true && result.partial !== true;
   } catch {
     complete = false;
   }
@@ -66,7 +69,7 @@ export interface CachedWorkerAgentLocationsDeps<TOwner = unknown> {
   swrMs?: number;
   canUseDeviceLink?(): boolean;
   isBoundaryPending?(): boolean;
-  listDevices?(): Promise<{ devices: AccountDeviceList }>;
+  listDevices?(): Promise<AccountDeviceDirectory>;
   projectLocations?(devices: AccountDeviceList, options?: { favoriteSources?: boolean }): WorkerAgentLocation[];
 }
 
@@ -112,11 +115,18 @@ export function createCachedWorkerAgentLocationsReader<TOwner = unknown>(
       try {
         const result = await listDevices();
         const devices = result.devices;
+        const complete = result.stale !== true && result.partial !== true;
         if (deps.captureOwner() === owner && directoryGen() === dirGen && invalidationVersion === version) {
-          cached = { owner, dirGen, version, devices, at: nowFn() };
+          if (complete) cached = { owner, dirGen, version, devices, at: nowFn() };
+          else cached = undefined;
         }
-        return { complete: true, devices };
+        return { complete, devices };
       } catch {
+        try {
+          if (deps.captureOwner() === owner && directoryGen() === dirGen && invalidationVersion === version) {
+            cached = undefined;
+          }
+        } catch {}
         return { complete: false, devices: [] as AccountDeviceList };
       }
     })();
