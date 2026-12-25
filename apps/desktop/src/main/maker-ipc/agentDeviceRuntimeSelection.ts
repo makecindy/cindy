@@ -15,7 +15,7 @@ import { unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { resolveDeviceHandoffWindow, resolveRemoteProviderRoute, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { remoteWindowFailureMessage } from './modelSelectionDiagnosticsCore.js';
-import { projectPendingAgentSwitchIntent, rememberExplicitAgentSelection, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { isExplicitAgentSwitchIntent, projectPendingAgentSwitchIntent, rememberExplicitAgentSelection, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
 import {
   acceptSessionRuntimeMutation, deferSessionRuntimeAxisMutation, getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot, recordSessionRuntimeRouteChange, recordUserSessionRuntimeMutation,
@@ -75,7 +75,14 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
       : ((runtimeStatus.effort ?? null) as SessionRuntimeProfile['effort']);
     let targetFastMode = atomicSelection?.fastMode ?? runtimeStatus.fastMode;
     const agentKind = dbToMakerAgentKind(runtimeStatus.agentKind as 'cc' | 'codex' | 'pi');
-    if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend) {
+    if ((internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend) ||
+        (internalOptions.source === 'agent' && !internalOptions.applyingUserSelectionOnSend &&
+          internalOptions.deferWhileRunning === true && internalOptions.routeExplicit !== false && isSessionInTurn(sessionId) &&
+          isExplicitAgentSwitchIntent({
+            runtimeSource: 'agent', configStaged: internalOptions.configStaged,
+            routeChangeAttribution: internalOptions.routeChangeAttribution,
+          }))) {
+      const toolRequestedSelection = internalOptions.source === 'agent';
       assertRuntimeOwnerCurrent();
       assertSharedTaskCurrent.admit();
       if (runtimeStatus.agentDeviceId) {
@@ -99,7 +106,9 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
           : currentAgentDeviceId;
       const intent = {
         ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
-        ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
+        ...(internalOptions.runtimeSource
+          ? { runtimeSource: internalOptions.runtimeSource }
+          : toolRequestedSelection ? { runtimeSource: 'agent' as const } : {}),
         ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
         ...(internalOptions.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
         ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
@@ -110,12 +119,14 @@ export function createAgentDeviceRuntimeSelection(bind: () => AgentDeviceRuntime
         providerId: targetProviderId,
         effort: targetEffort ?? undefined,
         fastMode: targetFastMode,
-        ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
+        ...(currentAgentDeviceId !== projectedAgentDeviceId || toolRequestedSelection
+          ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
         ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
       };
       const remoteChoice: PendingAgentSwitchIntent = {
         ...intent,
-        ...(runtimeStatus.agentDeviceId && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner') &&
+        ...(runtimeStatus.agentDeviceId && !toolRequestedSelection &&
+          (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner') &&
           !internalOptions.configStaged && !internalOptions.runtimeSource
           ? { targetAgentDeviceId: runtimeStatus.agentDeviceId, rememberRemoteSelection: true as const }
           : {}),

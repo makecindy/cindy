@@ -854,7 +854,14 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         };
       }
       if (internalOptions.source === 'user' && !internalOptions.applyingUserSelectionOnSend &&
-          (!runtimeStatus.remoteHostId || canStageArchivedSelection)) {
+          (!runtimeStatus.remoteHostId || canStageArchivedSelection) ||
+          (internalOptions.source === 'agent' && !internalOptions.applyingUserSelectionOnSend &&
+            internalOptions.deferWhileRunning === true && routeExplicit && isSessionInTurn(sessionId) &&
+            isExplicitAgentSwitchIntent({
+              runtimeSource: 'agent', configStaged: internalOptions.configStaged,
+              routeChangeAttribution: internalOptions.routeChangeAttribution,
+            }) && (!runtimeStatus.remoteHostId || canStageArchivedSelection))) {
+        const toolRequestedSelection = internalOptions.source === 'agent';
         if (internalOptions.beforeMutation) await internalOptions.beforeMutation();
         assertRuntimeOwnerCurrent();
         assertSharedTaskCurrent.admit();
@@ -882,7 +889,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           && (!isDeviceLinkInvoke() || deviceLinkModelSelectionOrigin === 'owner');
         const intent: PendingAgentSwitchIntent = {
           ...(deviceLinkModelSelectionOrigin ? { deviceLinkModelSelectionOrigin } : {}),
-          ...(internalOptions.runtimeSource ? { runtimeSource: internalOptions.runtimeSource } : {}),
+          ...(internalOptions.runtimeSource
+            ? { runtimeSource: internalOptions.runtimeSource }
+            : toolRequestedSelection ? { runtimeSource: 'agent' as const } : {}),
           ...(internalOptions.configStaged === true ? { configStaged: true } : {}),
           ...(internalOptions.preserveModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
           ...(internalOptions.modelGroupPickedKey ? { modelGroupPickedKey: internalOptions.modelGroupPickedKey } : {}),
@@ -894,10 +903,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           credentialSelectionAxes,
           targetAgentKind: dbToMakerAgentKind(runtimeStatus.agentKind),
           model,
-          providerId: effectiveProviderId === undefined ? currentProviderId : effectiveProviderId,
+          providerId: toolRequestedSelection ? localProviderId : effectiveProviderId === undefined ? currentProviderId : effectiveProviderId,
           effort: atomicSelection ? atomicSelection.effort ?? undefined : runtimeStatus.effort ?? undefined,
           fastMode: atomicSelection?.fastMode ?? runtimeStatus.fastMode,
-          ...(currentAgentDeviceId !== projectedAgentDeviceId ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
+          ...(currentAgentDeviceId !== projectedAgentDeviceId || toolRequestedSelection
+            ? { targetAgentDeviceId: currentAgentDeviceId } : {}),
           ...(atomicSelection?.thinking !== undefined ? { thinking: atomicSelection.thinking } : {}),
           ...(acknowledgedWindow !== undefined ? { confirmedContextWindow: acknowledgedWindow } : {}),
           ...(rememberLocalSelection ? { targetAgentDeviceId: null, providerId: localProviderId, rememberLocalSelection: true as const } : {}),

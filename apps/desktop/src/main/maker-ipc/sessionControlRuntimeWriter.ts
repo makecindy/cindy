@@ -15,7 +15,7 @@ import type {
 import { captureSessionRuntimeControlOwnerEpoch, getSessionRuntimeControlSnapshot,
   mergeSessionRuntimeProfilePatch, resolveSessionRuntimeAxes, type SessionRuntimeProfile } from './sessionRuntimeControl.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
-import { setSessionRuntimeHarness, stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
+import { pendingHarnessRuntimeMutation, setSessionRuntimeHarness, stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
 import type { ApplySessionRuntimeSelection, SessionRuntimeSelectionPorts } from './sessionRuntimeSelectionApply.js';
 import type { createReadSessionRuntimeProfiles } from './sessionRuntimeSelectionLanding.js';
 
@@ -384,6 +384,7 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
           routeExplicit,
           ...(preserveModelGroupBinding ? { persistRoute: true } : {}),
           ...(keepModelGroupBinding ? { preserveModelGroupBinding: true } : {}),
+          ...(modelGroupPickedKey ? { modelGroupPickedKey } : {}),
           routeChangeAttribution: { by: 'agent', reason: 'explicit' },
         },
       );
@@ -442,7 +443,9 @@ export function createSessionControlRuntimeWriter<Kind extends EngineKind = Agen
       status: response.deferred ? 'deferred' : 'applied',
       generation: response.generation ?? control.generation,
       effectiveProfile: control.effectiveOverride ?? profiles.effective,
-      pendingMutation: control.pending as SessionRuntimePendingProjection<AgentKind | Kind> | null,
+      pendingMutation: (pendingHarnessRuntimeMutation(
+        agentSwitchPending.get(targetSessionId), control.generation, profiles.effective.agentDeviceId,
+      ) ?? control.pending) as SessionRuntimePendingProjection<AgentKind | Kind> | null,
     };
   };
   return async (input) => {

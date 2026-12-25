@@ -13,6 +13,7 @@ import { createResolvePendingRuntimeAxisPatch } from '../pendingRuntimeAxisPatch
 import { createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter';
 import { createSelectSameAgentModel } from '../sessionRuntimeSelectionLanding';
 import type { ApplySessionRuntimeSelection } from '../sessionRuntimeSelectionApply';
+import { testModelChoiceStore } from './helpers/modelChoiceStore';
 import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState,
   getPendingSessionRuntimeMutation, getSessionRuntimeControlSnapshot, type SessionRuntimeProfile } from '../sessionRuntimeControl';
 
@@ -411,6 +412,8 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
   function setupTool() {
     clearSessionRuntimeControlState('s1');
     const state = { inTurn: true };
+    const choices = testModelChoiceStore(() => 'fixture-tool');
+    const pending = createPendingAgentSwitchRegistry(choices);
     const row = { source: null, status: 'active', orcaRole: 'worker', agentKind: 'codex', model: 'old', providerId: 'provider',
       agentDeviceId: 'executor', effort: 'high', fastMode: false, remoteHostId: null, sdkSessionId: 'native' };
     const runtime = { setModel: vi.fn(), setEffort: vi.fn(), setFastMode: vi.fn(),
@@ -422,7 +425,9 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     } as unknown as ProviderView] }));
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const applyRemote = createAgentDeviceRuntimeSelection(() => ({
-      maker: { getSession: () => runtime }, agentSwitchPending: createPendingAgentSwitchRegistry(),
+      maker: { getSession: () => runtime }, agentSwitchPending: pending,
+      agentSwitchDeps: { onPendingSwitchChanged: vi.fn() },
+      assertAgentDeviceRouteUsable: vi.fn(async () => null),
       isSessionInTurn: () => state.inTurn, readUsableAgentDeviceCatalog: catalog,
       contextOverflowRolloverHolder: null, resolveHandoffWindow: async () => null,
       wakeSessionInputAfterCredentialSwitch: vi.fn(), persistSessionFields: persist, broadcastSessionPatched: vi.fn(),
@@ -443,13 +448,13 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       onSettlementWork: (_id, settling) => { work = settling; },
     });
     const write = createSessionControlRuntimeWriter({
-      agentSwitchPending: createPendingAgentSwitchRegistry(), applySessionRuntimeSelection,
+      agentSwitchPending: pending, applySessionRuntimeSelection,
       readSessionRuntimeProfiles: async () => ({ effective: effective(), control: getSessionRuntimeControlSnapshot('s1') }),
       runtimeSelectionRequiresModelWindowConfirmation: () => false,
       keepSessionTaskChoice: async () => {},
       settlePendingRuntimeControlIfIdle: (id: string) => { if (!state.inTurn) settle(id, 'agent-change-after-turn-end'); },
     } as unknown as Parameters<typeof createSessionControlRuntimeWriter>[0]);
-    const set = (patch: { effort: 'medium' | 'high' | 'max' | 'ultra' }) =>
+    const set = (patch: { model?: string; providerId?: string; effort?: 'medium' | 'high' | 'max' | 'ultra' }) =>
       write({ targetSessionId: 's1', expectedGeneration: getSessionRuntimeControlSnapshot('s1').generation, patch });
     const settled = async () => { await work; };
     const turnEnds = async () => {
@@ -457,7 +462,7 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
       settle('s1', 'event:done');
       await settled();
     };
-    return { set, turnEnds, settled, runtime, persist, catalog, onTurnErrorEvent, state };
+    return { set, turnEnds, settled, runtime, persist, catalog, onTurnErrorEvent, state, choices, pending };
   }
 
   it('queues an effort change for the turn boundary and lands it under the generation it reported', async () => {
@@ -477,6 +482,25 @@ describe('an Agent tool changing a working task whose Agent runs on another comp
     expect(getSessionRuntimeControlSnapshot('s1')).toMatchObject({ generation: 1, pending: null,
       effectiveOverride: { agentDeviceId: 'executor', model: 'old', effort: 'medium' } });
     expect(await h.set({ effort: 'high' })).toMatchObject({ ok: true, status: 'applied', generation: 2 });
+  });
+
+  it('persists a model switch on that computer for the next message after a restart', async () => {
+    const h = setupTool();
+    expect(await h.set({ model: 'new', providerId: 'provider' })).toMatchObject({
+      ok: true, status: 'deferred',
+      pendingMutation: { source: 'agent', profile: { agentDeviceId: 'executor', model: 'new', providerId: 'provider' } },
+    });
+    expect(h.runtime.setModel).not.toHaveBeenCalled();
+    expect(await h.choices.read('s1')).toMatchObject({ choice: { kind: 'manual', intent: {
+      sameAgentSelection: true, runtimeSource: 'agent', targetAgentKind: 'codex', targetAgentDeviceId: 'executor',
+      model: 'new', providerId: 'provider', routeChangeAttribution: { by: 'agent', reason: 'explicit' },
+    } } });
+    const restarted = createPendingAgentSwitchRegistry(h.choices);
+    await restarted.restore?.('s1');
+    expect(restarted.get('s1')).toMatchObject({
+      sameAgentSelection: true, runtimeSource: 'agent', targetAgentDeviceId: 'executor',
+      model: 'new', providerId: 'provider', rememberAgentSelection: { targetAgentDeviceId: 'executor' },
+    });
   });
 
   it('refuses a value that computer’s model does not take, before anything is queued', async () => {
