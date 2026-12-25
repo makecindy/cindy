@@ -53,6 +53,7 @@ import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { eq } from 'drizzle-orm';
 import { ACP_ACTION_REQUIRED_REASON, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { isStartupRecoveryRetry } from './wave4/providerGroup/groupSendCore.ts';
 import { isPiPromptRpcTimeoutError } from '../../../desktop/src/shared/inputError.ts';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { isTerminalTurnErrorEvent } from '../../../desktop/src/main/maker-ipc/sessionTurnActivityTracker.ts';
@@ -118,7 +119,8 @@ export function createTurnExecutor(deps) {
     };
   };
   const assertHostTaskExecutionSupported = (facts, stored = facts) => {
-    const scheduledDeviceAgent = deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored);
+    const scheduledDeviceAgent = (deps.supportsScheduledDeviceAgent === true && isScheduledDeviceAgentTask(stored))
+      || deps.admitsGroupDevice?.(stored.id, stored.agentDeviceId) === true;
     if (scheduledDeviceAgent && facts.agentDeviceId !== stored.agentDeviceId)
       throwIpcError('PRECONDITION_FAILED', 'The scheduled Agent computer changed');
     const ssh = stored.remoteHostId ? requireSshTaskDispatch(stored.id, stored) : checkSshDispatch(stored.id, stored);
@@ -131,6 +133,8 @@ export function createTurnExecutor(deps) {
       scheduledDeviceAgent);
   };
   const assertLocalProvider = (id, facts) => {
+    const owned = turns.get(id);
+    if (owned?.group && owned.running) return;
     if (!facts.agentDeviceId && !facts.remoteHostId) deps.assertProviderExecutionSupported?.(id, facts.providerId, facts.sdkSessionId);
   };
   const recovery = deps.getRecoveryRollover ? createHostContextRecovery({ getRollover: deps.getRecoveryRollover,
@@ -206,7 +210,9 @@ export function createTurnExecutor(deps) {
     const autoResume = deps.getAutoResume?.();
     return autoResume ? { autoResumeBookkeeping: autoResume.autoResumeBookkeeping, pendingFailedTurnAssistantPersistId,
       silentStopAutoResumeGuard: autoResume.silentStopAutoResumeGuard,
-      interruptedTurnAutoResumeGuard: autoResume.interruptedTurnAutoResumeGuard, usageLimitAutoResume: undefined } : null;
+      interruptedTurnAutoResumeGuard: autoResume.interruptedTurnAutoResumeGuard,
+      usageLimitAutoResume: typeof autoResume.usageLimitAutoResume?.noteProgress === 'function'
+        ? autoResume.usageLimitAutoResume : undefined } : null;
   }
   function historyFor(id) {
     let history = histories.get(id);
@@ -836,6 +842,7 @@ export function createTurnExecutor(deps) {
       const stream = history.event(session, event);
       const steps = autoResumeStepDeps();
       if (steps) noteAutoResumeProgress(steps, session, event);
+      deps.observeTurnEvent?.(session, event);
       const gatewayKeyRejected = isGatewayProxyTokenRecoveryErrorEventForProvider(getSessionProvider(sessionId), event);
       if (gatewayKeyRejected) deps.reportAgentCindyGatewayKeyRejected?.();
       const fields = { ...stream, ...turnStreamFields(turn) };
@@ -986,14 +993,20 @@ export function createTurnExecutor(deps) {
   }
 
   async function readExecutionSession(id) {
+    return (await readSelectedExecutionSession(id)).row;
+  }
+
+  async function readSelectedExecutionSession(id) {
     deps.assertCurrent();
     const row = await deps.readSession(id);
     deps.assertCurrent();
-    assertHostTaskExecutionSupported({ ...row, id });
+    const group = deps.providerGroupSend?.claim(id, row) ?? null;
+    assertHostTaskExecutionSupported(group && row.agentDeviceId && !deps.admitsGroupDevice?.(id, row.agentDeviceId)
+      ? { ...row, id, agentDeviceId: null } : { ...row, id });
     await deps.getOrca?.()?.assertLocalExecution(id, row);
     deps.assertCurrent();
-    assertLocalProvider(id, row);
-    return row;
+    if (!group) assertLocalProvider(id, row);
+    return { row, group };
   }
 
   async function assertPiSkillPreparationReady(id, dir, assertCurrent, maySwitchHarness = false) {
@@ -1246,7 +1259,10 @@ export function createTurnExecutor(deps) {
         else listen(opts.id, session);
         return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
       })();
-      if (turn) turn.preparing = preparing;
+      if (turn) {
+        turn.preparing = preparing;
+        if (turn.group) preparing.catch(error => turn.reportStartFailure?.(error));
+      }
       return preparing;
     },
     broadcastSessionCreated: id => deps.hub.publish({ type: 'session_changed', sessionId: id }),
@@ -1478,31 +1494,85 @@ export function createTurnExecutor(deps) {
     return turn;
   }
 
-  async function dispatchTurn(sessionId, turn, message, dispatch) {
+  async function dispatchTurn(sessionId, turn, message, dispatch, onReserved, onRetry) {
+    await turn.preparing;
+    turn.check();
+    return await dispatch(sessionId, message, turn.createOpts, {
+      ...turn.sendOpts,
+      onUndispatchedRetry: () => {
+        turn.vendorDispatchStarted = false;
+        turn.providerDispatchRejected = false;
+        turn.providerDispatchRejectionMessage = undefined;
+        onRetry?.();
+        turn.sendOpts.onUndispatchedRetry?.();
+      },
+      onVendorTurnReserved: generation => {
+        onReserved?.();
+        turn.check();
+        bindTurnSession(sessionId, deps.getMaker().getSession(sessionId));
+        silentStop?.supersede(sessionId);
+        turn.generation = generation;
+        turn.sendOpts.onVendorTurnReserved?.(generation);
+      },
+    });
+  }
+
+  async function dispatchSelected(sessionId, turn, message, sendOpts) {
     try {
-      await turn.preparing;
-      turn.check();
-      return await dispatch(sessionId, message, turn.createOpts, {
-        ...turn.sendOpts,
-        onUndispatchedRetry: () => {
-          turn.vendorDispatchStarted = false;
-          turn.providerDispatchRejected = false;
-          turn.providerDispatchRejectionMessage = undefined;
-          turn.sendOpts.onUndispatchedRetry?.();
-        },
-        onVendorTurnReserved: generation => {
-          turn.check();
-          bindTurnSession(sessionId, deps.getMaker().getSession(sessionId));
-          silentStop?.supersede(sessionId);
-          turn.generation = generation;
-          turn.sendOpts.onVendorTurnReserved?.(generation);
-        },
-      });
+      return await dispatchSelectedRoute(sessionId, turn, message, sendOpts);
     } catch (error) {
       turn.running = false;
       await settleUndispatchedMarker(sessionId, turn, error);
       throw error;
     }
+  }
+
+  async function dispatchSelectedRoute(sessionId, turn, message, sendOpts) {
+    const dispatch = (...args) => transaction.sendToAgentAccepted(...args);
+    await turn.preparing;
+    if (!turn.group) return dispatchTurn(sessionId, turn, message, dispatch);
+    let committed = false;
+    const checkGroupSend = () => {
+      turn.check();
+      if (turn.abortRequested) throwIpcError('PRECONDITION_FAILED', 'Host turn was stopped');
+      if (!committed && turn.terminal) throwIpcError('PRECONDITION_FAILED', 'Host turn was stopped');
+      if (!committed && deps.isProfileHeld?.()) throwIpcError('PRECONDITION_FAILED', 'Desktop is using the profile');
+      if (!committed && deps.isStoppingRuntime?.()) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+    };
+    return deps.providerGroupSend.run(turn.group, {
+      sessionId, signal: sendOpts.signal, recovery: isStartupRecoveryRetry(sendOpts), check: checkGroupSend,
+      async send(route, hooks) {
+        checkGroupSend();
+        turn.vendorDispatchStarted = false;
+        turn.providerDispatchRejected = false;
+        turn.providerDispatchRejectionMessage = undefined;
+        turn.preparing = undefined;
+        turn.reportStartFailure = hooks.failedStart;
+        turn.createOpts.providerId = route.providerId;
+        turn.createOpts.agentDeviceId = route.agentDeviceId ?? undefined;
+        const live = deps.getMaker().getSession(sessionId);
+        if (live && ((live.agentDeviceId ?? null) !== route.agentDeviceId || (live.providerId ?? null) !== route.providerId)) {
+          await closeRuntime(sessionId);
+          checkGroupSend();
+        }
+        const current = await readSelectedExecutionSession(sessionId);
+        if (!current.group) throw new Error('[UNSUPPORTED_CAPABILITY] Provider execution authority unavailable');
+        assertHostTaskExecutionSupported(turn.createOpts, current.row);
+        checkGroupSend();
+        setSessionProvider(sessionId, route.providerId);
+        const result = await dispatchTurn(sessionId, turn, message, dispatch, () => {
+          committed = false;
+          checkGroupSend();
+          hooks.beforeSend();
+          hooks.reserved();
+          committed = true;
+        }, () => {
+          committed = false;
+        });
+        if (result?.accepted) committed = true;
+        return result;
+      },
+    });
   }
 
   async function settleUndispatchedMarker(sessionId, turn, error, rejectedBeforeDispatch = false) {
@@ -1609,7 +1679,8 @@ export function createTurnExecutor(deps) {
       await sendOpts[MCP_APP_MESSAGE_GUARD]?.();
       check();
       setSendToSessionLockStage(sessionId, 'host-read-execution-session');
-      const stored = await readExecutionSession(sessionId);
+      const { row: stored, group } = await readSelectedExecutionSession(sessionId);
+      turn.group = group;
       const queuedPlan = createOpts.planMode;
       setSendToSessionLockStage(sessionId, 'host-reconcile-create-opts');
       await reconcileCreateOptsWithDb(sessionId, createOpts);
@@ -1617,8 +1688,11 @@ export function createTurnExecutor(deps) {
       createOpts.workingDir = stored.workingDir || '';
       turn.dbKind = dbKind(createOpts.agentKind);
       check();
-      assertHostTaskExecutionSupported(createOpts, stored);
-      assertLocalProvider(sessionId, createOpts);
+      if (turn.group) assertHostTaskExecutionSupported({ ...createOpts, agentDeviceId: null }, { ...stored, agentDeviceId: null });
+      else {
+        assertHostTaskExecutionSupported(createOpts, stored);
+        assertLocalProvider(sessionId, createOpts);
+      }
       check();
       let session = deps.getMaker().getSession(sessionId);
       if (session?.agentKind && session.agentKind !== createOpts.agentKind) {
@@ -1636,8 +1710,7 @@ export function createTurnExecutor(deps) {
       setSessionProvider(sessionId, createOpts.providerId ?? null);
     })();
     setSendToSessionLockStage(sessionId, 'host-dispatch-turn');
-    const result = await dispatchTurn(sessionId, turn, message,
-      (...args) => transaction.sendToAgentAccepted(...args));
+    const result = await dispatchSelected(sessionId, turn, message, sendOpts);
     try {
       if (!result.accepted) {
         turn.running = false;
@@ -1663,7 +1736,12 @@ export function createTurnExecutor(deps) {
       assertLocalProvider(sessionId, createOpts);
       turn.check();
     })();
-    const result = await dispatchTurn(sessionId, turn, message, (...args) => transaction.sendToAgentAccepted(...args));
+    const result = await dispatchTurn(sessionId, turn, message, (...args) => transaction.sendToAgentAccepted(...args))
+      .catch(async error => {
+        turn.running = false;
+        await settleUndispatchedMarker(sessionId, turn, error);
+        throw error;
+      });
     if (!result.accepted) {
       turn.running = false;
       await settleUndispatchedMarker(sessionId, turn, null, result.reason === 'provider-rejected-before-dispatch');

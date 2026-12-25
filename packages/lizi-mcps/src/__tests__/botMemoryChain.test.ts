@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -763,6 +763,66 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
     expect(await stored()).toEqual({ user: ['user_concise.md'], project: [] });
   });
 
+  it('合并时只报告实际删除的来源，保留删除失败的来源并继续清理', async () => {
+    await call('memory_write', entry('user', 'alpha'));
+    await call('memory_write', entry('user', 'beta'));
+    const unlink = fs.unlink.bind(fs);
+    const fault = vi.spyOn(fs, 'unlink').mockImplementation(async (file) => {
+      if (path.basename(String(file)) === 'user_alpha.md') throw new Error('private path');
+      await unlink(file);
+    });
+    try {
+      const merged = await call('memory_consolidate', {
+        sources: ['user_alpha.md', 'user_alpha.md', 'user_beta.md'], target: entry('user', 'gamma'),
+      });
+      expect(merged).toEqual({ ok: true, data: {
+        ok: true, scope: 'user', filename: 'user_gamma.md',
+        deletedSources: ['user_beta.md'], retainedSources: ['user_alpha.md'],
+      } });
+      expect(fault.mock.calls.filter(([file]) => path.basename(String(file)) === 'user_alpha.md')).toHaveLength(1);
+    } finally {
+      fault.mockRestore();
+    }
+    expect(data(await call('memory_read', { filename: 'user_alpha.md' }))).toMatchObject({ body: 'body of alpha' });
+    expect(await stored()).toEqual({ user: ['user_alpha.md', 'user_gamma.md'], project: [] });
+    const index = await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).getIndex();
+    expect(index).toContain('user_alpha.md');
+    expect(index).not.toContain('user_beta.md');
+    expect(index).toContain('user_gamma.md');
+    expect(data(await call('memory_search', { query: 'alpha' })).hits).toMatchObject([{ filename: 'user_alpha.md' }]);
+    expect(data(await call('memory_search', { query: 'beta' })).hits).toEqual([]);
+  });
+
+  it('来源已删除后索引写入失败，删除回执、索引和搜索仍与文件一致', async () => {
+    await call('memory_write', entry('user', 'alpha'));
+    await call('memory_write', entry('user', 'beta'));
+    const rename = fs.rename.bind(fs);
+    let failed = false;
+    const fault = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (!failed && path.basename(String(to)) === 'MEMORY.md' && !existsSync(path.join(path.dirname(String(to)), 'user_beta.md'))) {
+        failed = true;
+        throw new Error('private index error');
+      }
+      await rename(from, to);
+    });
+    try {
+      const merged = await call('memory_consolidate', {
+        sources: ['user_alpha.md', 'user_beta.md'], target: entry('user', 'gamma'),
+      });
+      expect(failed).toBe(true);
+      expect(merged).toEqual({ ok: true, data: {
+        ok: true, scope: 'user', filename: 'user_gamma.md', deletedSources: ['user_alpha.md', 'user_beta.md'],
+      } });
+    } finally {
+      fault.mockRestore();
+    }
+    expect(await stored()).toEqual({ user: ['user_gamma.md'], project: [] });
+    const index = await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).getIndex();
+    expect(index).not.toContain('user_beta.md');
+    expect(index).toContain('user_gamma.md');
+    expect(data(await call('memory_search', { query: 'body' })).hits).toMatchObject([{ filename: 'user_gamma.md' }]);
+  });
+
   it('跨范围合并:另一份里的来源在读取后被并发修改时,保留新版来源而不删除', async () => {
     await call('memory_write', entry('feedback', 'concise-here', { body: 'old project note' }));
     await call('memory_write', entry('feedback', 'concise-everywhere', { scope: 'user', body: 'old user note' }));
@@ -795,6 +855,69 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
         .toMatchObject({ body: expect.stringContaining('newer concurrent project note') });
     } finally {
       spy.mockRestore();
+    }
+  });
+
+  it('合并到来源自身时同时保留两份记忆里的并发修改，跳过已消失的来源', async () => {
+    for (const name of ['target', 'changed', 'gone', 'remove']) await call('memory_write', entry('user', name));
+    await call('memory_write', entry('project', 'other'));
+    const user = await manager.getStore(USER_MEMORY_SCOPE_KEY);
+    const project = await manager.getStore(buildMemoryScopeKey(PROJECT_DIR));
+    const consolidate = user.consolidate.bind(user);
+    const race = vi.spyOn(user, 'consolidate').mockImplementationOnce(async (opts) => {
+      await user.write({ ...entry('user', 'changed'), type: 'user', mode: 'update', body: 'new user version' });
+      await project.write({ ...entry('project', 'other'), type: 'project', mode: 'update', body: 'new project version' });
+      await user.delete('user_gone.md');
+      return consolidate(opts);
+    });
+    try {
+      const merged = await call('memory_consolidate', {
+        sources: ['user_target.md', 'user_changed.md', 'user_gone.md', 'user_remove.md', 'project_other.md'],
+        target: entry('user', 'target', { body: 'merged' }),
+      });
+      expect(data(merged)).toMatchObject({
+        filename: 'user_target.md', deletedSources: ['user_remove.md'],
+        retainedSources: ['user_changed.md', 'project_other.md'],
+      });
+      expect(await stored()).toEqual({ user: ['user_changed.md', 'user_target.md'], project: ['project_other.md'] });
+      expect((await user.read('user_target.md')).body).toBe('merged');
+      expect((await user.read('user_changed.md')).body).toBe('new user version');
+      expect((await project.read('project_other.md')).body).toBe('new project version');
+    } finally {
+      race.mockRestore();
+    }
+  });
+
+  it('合并来源包含目标的简名时，允许首次创建和原地更新', async () => {
+    for (const name of ['alpha', 'beta']) {
+      await call('memory_write', entry('user', name));
+      const merged = await call('memory_consolidate', {
+        sources: ['target', `user_${name}.md`], target: entry('user', 'target', { body: name }),
+      });
+      expect(data(merged)).toEqual({
+        ok: true, scope: 'user', filename: 'user_target.md', deletedSources: [`user_${name}.md`],
+      });
+      expect((await (await manager.getStore(USER_MEMORY_SCOPE_KEY)).read('user_target.md')).body).toBe(name);
+    }
+  });
+
+  it.each(['create', 'update'] as const)('合并目标也是来源且被并发 %s 时，拒绝覆盖且不清理其余来源', async (mode) => {
+    if (mode === 'update') await call('memory_write', entry('user', 'target'));
+    await call('memory_write', entry('user', 'source'));
+    const user = await manager.getStore(USER_MEMORY_SCOPE_KEY);
+    const consolidate = user.consolidate.bind(user);
+    const race = vi.spyOn(user, 'consolidate').mockImplementationOnce(async (opts) => {
+      await user.write({ ...entry('user', 'target'), type: 'user', mode, body: 'concurrent edit' });
+      return consolidate(opts);
+    });
+    try {
+      expect(await call('memory_consolidate', {
+        sources: ['user_target.md', 'user_source.md'], target: entry('user', 'target', { body: 'merged' }),
+      })).toMatchObject({ ok: false, message: expect.stringContaining(mode === 'create' ? 'already-exists' : 'version-conflict') });
+      expect((await user.read('user_target.md')).body).toBe('concurrent edit');
+      expect((await user.read('user_source.md')).body).toBe('body of source');
+    } finally {
+      race.mockRestore();
     }
   });
 

@@ -756,6 +756,31 @@ describe('Maker local Pi package generation fence', () => {
     expect(maker.listActiveSessions()).toEqual([]);
   });
 
+  it('does not publish a remote Worker whose release patch is rejected during startup', async () => {
+    const entered = createDeferred();
+    const released = createDeferred();
+    const handle = createHandle({ id: 'released-during-start' });
+    handle.setVendorOptions = vi.fn(async () => { throw new Error('release patch rejected'); });
+    const storage = createStorage();
+    const maker = new Maker({
+      agents: { codex: createAgent(async () => handle) }, storage, logger: createLogger(),
+      lifecycleHooks: {
+        async onStartSucceeded() { entered.resolve(); await released.promise; },
+        async beforeSessionPublish(session) { await session.setVendorOptions({ orcaRemoteWorker: false }); },
+      },
+    });
+    const create = () => maker.createSession({ id: 'startup-release', agentKind: 'codex',
+      workingDir: '/repo', model: 'm', vendorOptions: { orcaRemoteWorker: true } });
+    try {
+      const starting = create();
+      await entered.promise;
+      released.resolve();
+      await expect(starting).rejects.toThrow('release patch rejected');
+      expect(maker.getSession('startup-release')).toBeUndefined();
+      expect(await storage.get('startup-release')).toBeNull();
+    } finally { await maker.shutdown(); }
+  });
+
   it('publishes a local Pi startup when generation stays unchanged across async hooks', async () => {
     const allowHook = createDeferred();
     const handle = createHandle({ id: 'pi-thread-current', agentKind: 'pi' });
@@ -1911,6 +1936,32 @@ describe('Maker before-start lifecycle hook', () => {
 });
 
 describe('Maker start-option lifecycle hooks', () => {
+  it.each([false, true])('passes the prepared options to the turn hook after worker checks (remote=%s)', async remote => {
+    const order: string[] = [];
+    let prepared: CreateSessionOptions | undefined;
+    const handle = createHandle({ id: 'worker-turn' });
+    handle.send = async () => { order.push('send'); };
+    const maker = new Maker({
+      agents: { codex: createAgent(async () => handle) }, storage: createStorage(), logger: createLogger(),
+      lifecycleHooks: {
+        prepareStartOptions(_, options) { prepared = options; },
+        async beforeSessionPublish() { order.push('verify'); },
+        async beforeTurn(_session, _signal, start) {
+          expect(start).toBe(prepared);
+          order.push('turn');
+        },
+      },
+    });
+    try {
+      const session = await maker.createSession({ id: 'worker-turn', agentKind: 'codex',
+        workingDir: '/repo', model: 'm', vendorOptions: { orcaRemoteWorker: remote } });
+      expect(prepared).toBeDefined();
+      expect(order).toEqual(remote ? ['verify'] : []);
+      await session.send('first');
+      expect(order).toEqual(remote ? ['verify', 'verify', 'turn', 'send'] : ['turn', 'send']);
+    } finally { await maker.shutdown(); }
+  });
+
   it('prepares mutable start options before the agent and marks success before publish', async () => {
     const order: string[] = [];
     const startSession = vi.fn(async (opts: CreateSessionOptions) => {

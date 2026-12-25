@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import path from 'node:path';
 // eslint-disable-next-line no-restricted-imports -- Windows child-process pipes must be isolated from Electron Main.
 import { Worker } from 'node:worker_threads';
@@ -19,7 +19,8 @@ export interface WindowsProcessScanWorkerHandle {
 export interface WindowsProcessScanWorkerOptions {
   createWorker?: () => WindowsProcessScanWorkerHandle;
   timeoutMs?: number;
-  terminateProcessTree?: (pid: number) => void;
+  terminateProcessTree?: (pid: number) => void | Promise<void>;
+  terminateProcessTreeSync?: (pid: number) => void;
 }
 
 interface PendingWindowsProcessScanRequest {
@@ -32,10 +33,12 @@ interface PendingWindowsProcessScanRequest {
 
 interface PersistentWindowsProcessScanSlot {
   createWorker: () => WindowsProcessScanWorkerHandle;
-  terminateProcessTree: (pid: number) => void;
+  terminateProcessTree: (pid: number) => void | Promise<void>;
+  terminateProcessTreeSync: (pid: number) => void;
   worker: WindowsProcessScanWorkerHandle;
   current: PendingWindowsProcessScanRequest | null;
   disposing: boolean;
+  disposalKillSync: boolean;
   disposePromise: Promise<void> | null;
 }
 
@@ -52,10 +55,13 @@ export function runWindowsProcessScanWorker(
 ): Promise<string> {
   const createWorker = options.createWorker ?? createDefaultWindowsProcessScanWorker;
   const terminateProcessTree = options.terminateProcessTree ?? terminateWindowsProcessTree;
+  const terminateProcessTreeSync = options.terminateProcessTreeSync
+    ?? options.terminateProcessTree
+    ?? terminateWindowsProcessTreeSync;
   const timeoutMs = options.timeoutMs ?? WINDOWS_PROCESS_SCAN_WORKER_TIMEOUT_MS;
 
   const start = (): Promise<string> => {
-    const slot = acquireWorkerSlot(createWorker, terminateProcessTree);
+    const slot = acquireWorkerSlot(createWorker, terminateProcessTree, terminateProcessTreeSync);
     return executeScanOnSlot(slot, timeoutMs);
   };
 
@@ -74,19 +80,21 @@ export function runWindowsProcessScanWorker(
 export function disposeWindowsProcessScanWorkers(): void {
   cachedWorkerSlot = null;
   for (const slot of [...activeWorkerSlots]) {
-    void disposeWorkerSlot(slot);
+    void disposeWorkerSlot(slot, undefined, true);
   }
 }
 
 function acquireWorkerSlot(
   createWorker: () => WindowsProcessScanWorkerHandle,
-  terminateProcessTree: (pid: number) => void,
+  terminateProcessTree: (pid: number) => void | Promise<void>,
+  terminateProcessTreeSync: (pid: number) => void,
 ): PersistentWindowsProcessScanSlot {
   if (
     cachedWorkerSlot &&
     !cachedWorkerSlot.disposing &&
     cachedWorkerSlot.createWorker === createWorker &&
-    cachedWorkerSlot.terminateProcessTree === terminateProcessTree
+    cachedWorkerSlot.terminateProcessTree === terminateProcessTree &&
+    cachedWorkerSlot.terminateProcessTreeSync === terminateProcessTreeSync
   ) {
     return cachedWorkerSlot;
   }
@@ -100,9 +108,11 @@ function acquireWorkerSlot(
   const slot: PersistentWindowsProcessScanSlot = {
     createWorker,
     terminateProcessTree,
+    terminateProcessTreeSync,
     worker,
     current: null,
     disposing: false,
+    disposalKillSync: false,
     disposePromise: null,
   };
   worker.unref();
@@ -128,7 +138,10 @@ function attachSlotListeners(slot: PersistentWindowsProcessScanSlot): void {
 
     if (value.type === 'started') {
       if (!request) {
-        if (slot.disposing) terminatePowerShell(slot, value.pid);
+        if (slot.disposing) {
+          if (slot.disposalKillSync) terminatePowerShellSync(slot, value.pid);
+          else void terminatePowerShell(slot, value.pid);
+        }
         return;
       }
       if (request.childPid !== null && request.childPid !== value.pid) {
@@ -141,7 +154,8 @@ function attachSlotListeners(slot: PersistentWindowsProcessScanSlot): void {
         return;
       }
       if (slot.disposing) {
-        terminatePowerShell(slot, value.pid);
+        if (slot.disposalKillSync) terminatePowerShellSync(slot, value.pid);
+        else void terminatePowerShell(slot, value.pid);
         return;
       }
       request.childPid = value.pid;
@@ -236,25 +250,34 @@ function failActiveRequest(
 function disposeWorkerSlot(
   slot: PersistentWindowsProcessScanSlot,
   request?: PendingWindowsProcessScanRequest | null,
+  syncKill = false,
 ): Promise<void> {
   const trackedRequest = request ?? slot.current;
   if (cachedWorkerSlot === slot) cachedWorkerSlot = null;
   if (slot.disposePromise) {
-    terminateTrackedPowerShell(slot, trackedRequest);
+    if (syncKill) {
+      slot.disposalKillSync = true;
+      terminateTrackedPowerShellSync(slot, trackedRequest);
+    } else {
+      void terminateTrackedPowerShell(slot, trackedRequest);
+    }
     return slot.disposePromise;
   }
 
   slot.disposing = true;
+  slot.disposalKillSync = syncKill;
   if (trackedRequest && !trackedRequest.childClosed) {
     try {
       slot.worker.postMessage({ type: 'cancel' });
     } catch {
     }
   }
-  terminateTrackedPowerShell(slot, trackedRequest);
+  const processTermination = syncKill
+    ? terminateTrackedPowerShellSync(slot, trackedRequest)
+    : terminateTrackedPowerShell(slot, trackedRequest);
 
   const termination = slot.worker.terminate().catch(() => void 0);
-  slot.disposePromise = termination.then(() => {
+  slot.disposePromise = Promise.all([termination, processTermination]).then(() => {
     terminateTrackedPowerShell(slot, trackedRequest);
     activeWorkerSlots.delete(slot);
   });
@@ -264,22 +287,70 @@ function disposeWorkerSlot(
 function terminateTrackedPowerShell(
   slot: PersistentWindowsProcessScanSlot,
   request: PendingWindowsProcessScanRequest | null,
+): Promise<void> {
+  if (!request) return Promise.resolve();
+  const pid = request.childPid;
+  request.childPid = null;
+  if (pid === null) return Promise.resolve();
+  return terminatePowerShell(slot, pid);
+}
+
+function terminateTrackedPowerShellSync(
+  slot: PersistentWindowsProcessScanSlot,
+  request: PendingWindowsProcessScanRequest | null,
 ): void {
   if (!request) return;
   const pid = request.childPid;
   request.childPid = null;
   if (pid === null) return;
-  terminatePowerShell(slot, pid);
+  terminatePowerShellSync(slot, pid);
 }
 
-function terminatePowerShell(slot: PersistentWindowsProcessScanSlot, pid: number): void {
+async function terminatePowerShell(slot: PersistentWindowsProcessScanSlot, pid: number): Promise<void> {
   try {
-    slot.terminateProcessTree(pid);
+    await slot.terminateProcessTree(pid);
   } catch {
   }
 }
 
-function terminateWindowsProcessTree(pid: number): void {
+function terminatePowerShellSync(slot: PersistentWindowsProcessScanSlot, pid: number): void {
+  try {
+    slot.terminateProcessTreeSync(pid);
+  } catch {
+  }
+}
+
+function terminateWindowsProcessTree(pid: number): Promise<void> {
+  if (process.platform === 'win32') {
+    return new Promise((resolve) => {
+      const child = execFile(
+        'taskkill',
+        ['/T', '/F', '/PID', String(pid)],
+        {
+          timeout: 2_000,
+          windowsHide: true,
+        },
+        (error) => {
+          if (error) {
+            try {
+              process.kill(pid, 'SIGKILL');
+            } catch {
+            }
+          }
+          resolve();
+        },
+      );
+      child.unref?.();
+    });
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+  }
+  return Promise.resolve();
+}
+
+function terminateWindowsProcessTreeSync(pid: number): void {
   if (process.platform === 'win32') {
     try {
       execFileSync('taskkill', ['/T', '/F', '/PID', String(pid)], {

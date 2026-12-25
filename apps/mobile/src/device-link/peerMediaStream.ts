@@ -75,7 +75,16 @@ async function open(device: string, url: string, metadata: DeviceFileResult,
       entry.bytes = fetchRange(start, end, entry.controller.signal, (state, loaded = entry.loaded) => {
         entry.state = state; entry.loaded = Math.max(loaded, entry.loaded);
         for (const listener of entry.listeners) if (!listener.signal?.aborted) listener(state, entry.loaded);
-      }, activity?.background).finally(() => readSignal?.removeEventListener('abort', abort));
+      }, activity?.background).then(
+        value => {
+          if (!value && cached === entry) cached = undefined;
+          return value;
+        },
+        error => {
+          if (cached === entry) cached = undefined;
+          throw error;
+        },
+      ).finally(() => readSignal?.removeEventListener('abort', abort));
     }
     const entry = cached;
     let abort: (() => void) | undefined;

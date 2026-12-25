@@ -475,19 +475,59 @@ describe('durable worktree maintenance', () => {
     expect(closeAndRecycle).not.toHaveBeenCalled();
   });
   it('clears a paused pending record without recovery data after its deleted task has no registration or directory', async () => {
-    state.records = [{
-      ...record(), reason: 'recycle-failed', attempts: 3,
-      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
-      legacyArchiveRetry: true, largeListingRetry: true,
-    }];
-    state.rows = [{ id: 'owner', status: 'deleted', source: 'desktop', currentDatabase: true }];
-    const completed = vi.fn(async () => {});
-    maintenance.options.onAttemptComplete = completed;
-    await maintenance.start();
-    expect(state.records[0].phase).toBe('removed');
-    expect(completed).toHaveBeenCalledTimes(1);
-    expect(closeAndRecycle).not.toHaveBeenCalled();
-    expect(remove).not.toHaveBeenCalled();
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-recycle-released-record-'));
+    try {
+      const baseRepo = path.join(tmp, 'repo');
+      await fs.mkdir(baseRepo);
+      const current = record();
+      state.records = [{
+        ...current,
+        meta: { ...current.meta, baseRepo, path: path.join(baseRepo, '.cindy-worktrees', 'owner') },
+        reason: 'recycle-failed',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+        legacyArchiveRetry: true,
+        largeListingRetry: true,
+      }];
+      state.rows = [{ id: 'owner', status: 'deleted', source: 'desktop', currentDatabase: true }];
+      const completed = vi.fn(async () => {});
+      maintenance.options.onAttemptComplete = completed;
+      await maintenance.start();
+      expect(state.records[0].phase).toBe('removed');
+      expect(completed).toHaveBeenCalledTimes(1);
+      expect(closeAndRecycle).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+  it('keeps a paused pending record until its repository is visible again', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-recycle-base-repo-'));
+    try {
+      const baseRepo = path.join(tmp, 'repo');
+      const current = record();
+      state.records = [{
+        ...current,
+        meta: { ...current.meta, baseRepo, path: path.join(baseRepo, '.cindy-worktrees', 'owner') },
+        reason: 'recycle-failed',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+        legacyArchiveRetry: true,
+        largeListingRetry: true,
+      }];
+      state.rows = [{ id: 'owner', status: 'deleted', source: 'desktop', currentDatabase: true }];
+
+      await maintenance.start();
+      expect(state.records[0].phase).toBe('pending');
+      expect(write).not.toHaveBeenCalled();
+
+      await fs.mkdir(baseRepo);
+      await maintenance.start();
+      expect(state.records[0].phase).toBe('removed');
+      expect(write).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
   });
   it('unpauses a historical unmerged-conflict pause once on startup and does not loop if it pauses again', async () => {
     state.records = [{
