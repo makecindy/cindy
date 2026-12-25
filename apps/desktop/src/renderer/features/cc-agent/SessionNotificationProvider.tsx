@@ -1,17 +1,38 @@
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import { useLocation, useMatch } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { useViewedBotSessionId } from '@/features/bots/useViewedBotSessionId';
-import { getSessionDeviceId, remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import {
+  getSessionDeviceId,
+  remoteProjectsStore,
+  useRemoteProjectSessions,
+  useRemoteScheduleIndex,
+} from '@/features/device-link/remoteProjectsStore';
+import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
-import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
+import { isOrdinaryViewedSessionSource, useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useStableCallback } from '@/hooks/useStableCallback';
+import { clearSystemSessionAttention, registerActiveViewedSession, useViewedSessionSource } from '@/lib/sessionAttentionStore';
 import type { Session } from '@/lib/ccAgent.types';
 import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { isSecondaryWindow } from '@/lib/secondaryWindow';
-import { registerActiveViewedSession, useViewedSessionSource } from '@/lib/sessionAttentionStore';
+import { useAgentIslandActivity } from '@/state/agentIslandActivity';
+import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
+import { unreadSuccessScheduleRunIds } from './lib/automationSidebarGrouping';
+import { useSidebarUpperMounted } from './lib/sidebarUpperPresence';
+import { markScheduleRunsReadAndSync } from '@/features/scheduler/lib/scheduleRunReadSync';
 import {
   BOT_GROUP_LANE_SESSION,
   botOwnedSessionNotificationTitle,
@@ -109,6 +130,7 @@ export function useSidebarSessionStatus(sessions: Session[]) {
 export function SessionNotificationProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const scope = useSessionScope();
+  const sidebarUpperMounted = useSidebarUpperMounted();
   const { allSessionsForNotification, remoteSessionsForNotification } = scope;
   const sessionsRef = useRef<Session[]>([]);
   const allSessionsForNotificationRef = useRef(allSessionsForNotification);
@@ -196,8 +218,90 @@ export function SessionNotificationProvider({ children }: { children: ReactNode 
   return (
     <SessionScopeContext.Provider value={scope}>
       <SessionStatusContext.Provider value={{ status, sessionsRef }}>
+        {!sidebarUpperMounted && scope.viewedSessionId ? (
+          <ViewedSessionAttentionSync scope={scope} />
+        ) : null}
         {children}
       </SessionStatusContext.Provider>
     </SessionScopeContext.Provider>
   );
+}
+
+function ViewedSessionAttentionSync({ scope }: { scope: ReturnType<typeof useSessionScope> }) {
+  const { viewedSessionId, activeViewedDeviceId, viewedSessionSource, remoteProjectSessions } = scope;
+  const scheduleSessionIndex = usePublishedAutomationScheduleSessionIndex();
+  const remoteScheduleIndex = useRemoteScheduleIndex();
+  const viewedSessionDeviceId = activeViewedDeviceId;
+  const activeSessionRemoteReceiptKey = useMemo(() => {
+    if (!viewedSessionId) return undefined;
+    const deviceId = getSessionDeviceId(viewedSessionId);
+    if (!deviceId) return undefined;
+    const remote = remoteProjectSessions.find((session) => session.id === viewedSessionId);
+    return `${deviceId}:${remote?.deviceLinkConnectionStatus ?? 'unknown'}`;
+  }, [viewedSessionId, remoteProjectSessions]);
+  const activeRemoteActivity = useRemoteSessionActivity(
+    viewedSessionId ?? '',
+    getSessionDeviceId(viewedSessionId ?? ''),
+  );
+  const activeRemoteAttention = activeRemoteActivity?.attention === true;
+  const activeRemoteActivitySig = activeRemoteActivity
+    ? `${activeRemoteActivity.phase}|${activeRemoteActivity.attention === true ? 1 : 0}|${activeRemoteActivity.interactionKind ?? ''}|${activeRemoteActivity.compactDetail}`
+    : 'none';
+  const [activeRemoteAttentionRev, setActiveRemoteAttentionRev] = useState(0);
+  const prevActiveRemoteActivitySigRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prevSig = prevActiveRemoteActivitySigRef.current ?? activeRemoteActivitySig;
+    if (activeRemoteAttention && activeRemoteActivitySig !== prevSig) {
+      setActiveRemoteAttentionRev((rev) => rev + 1);
+    }
+    prevActiveRemoteActivitySigRef.current = activeRemoteActivitySig;
+  }, [activeRemoteActivitySig, activeRemoteAttention]);
+  const viewingOrdinarySession = isOrdinaryViewedSessionSource(viewedSessionSource);
+  const markAutomationSessionRunsRead = useStableCallback(
+    (sessionId: string, deviceId?: string | null) => {
+      const info = deviceId
+        ? remoteProjectsStore.getSessionScheduleInfo(sessionId, deviceId)
+        : scheduleSessionIndex.get(sessionId);
+      const successUnreadRunIds = info ? unreadSuccessScheduleRunIds(info) : [];
+      if (successUnreadRunIds.length === 0) return;
+      void markScheduleRunsReadAndSync(successUnreadRunIds, deviceId || undefined);
+    },
+  );
+  useEffect(() => {
+    if (!viewedSessionId || !viewingOrdinarySession) return;
+    markAutomationSessionRunsRead(viewedSessionId, viewedSessionDeviceId);
+    if (viewedSessionDeviceId) {
+      clearSystemSessionAttention(viewedSessionId, 'passive', viewedSessionDeviceId);
+    } else {
+      clearSystemSessionAttention(viewedSessionId);
+    }
+  }, [
+    viewedSessionId,
+    viewedSessionDeviceId,
+    activeSessionRemoteReceiptKey,
+    activeRemoteAttentionRev,
+    markAutomationSessionRunsRead,
+    scheduleSessionIndex,
+    remoteScheduleIndex,
+    viewingOrdinarySession,
+  ]);
+  useEffect(() => {
+    if (!viewedSessionId || !viewingOrdinarySession) return;
+    const handler = () => {
+      clearSystemSessionAttention(viewedSessionId);
+    };
+    window.addEventListener('focus', handler);
+    return () => window.removeEventListener('focus', handler);
+  }, [viewedSessionId, viewingOrdinarySession]);
+  const activeLocalIslandActivity = useAgentIslandActivity(viewedSessionId ?? '', 'completed');
+  const activeLocalUnreadCompletion =
+    activeLocalIslandActivity?.phase === 'completed' && activeLocalIslandActivity.attention === true
+      ? activeLocalIslandActivity.completionToken ?? String(activeLocalIslandActivity.lastActivityAtMs ?? '')
+      : null;
+  useEffect(() => {
+    if (!viewedSessionId || !viewingOrdinarySession || activeLocalUnreadCompletion === null) return;
+    if (getSessionDeviceId(viewedSessionId) !== undefined || !document.hasFocus()) return;
+    clearSystemSessionAttention(viewedSessionId);
+  }, [viewedSessionId, viewingOrdinarySession, activeLocalUnreadCompletion]);
+  return null;
 }

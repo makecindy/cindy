@@ -50,6 +50,7 @@ import { isTeammateOwnInboxTask } from '@cindy/maker-shared/live-task-priority';
 import { cn } from '@/lib/utils';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import { useSidebarSessionScope, useSidebarSessionStatus } from './SessionNotificationProvider';
+import { reportSidebarUpperMounted } from './lib/sidebarUpperPresence';
 import { toast } from '@/lib/toast';
 import { createScheduleRunRetryConfirmation } from './sidebar/scheduleRunRetryConfirmation';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerPushCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -575,6 +576,7 @@ function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean 
 }
 
 export function CCAgentSidebarUpper() {
+  useLayoutEffect(reportSidebarUpperMounted, []);
   const { t } = useTranslation();
   const localPlatform = window.electronAPI.platform;
   const projectKeyScope = useRemoteProjectKeyScope(localPlatform);
