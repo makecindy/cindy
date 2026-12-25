@@ -313,8 +313,17 @@ export default {
       await newTopicButton.click();
       const titleInput = page.getByTestId('bot-group-topic-title-input');
       await titleInput.waitFor();
-      await titleInput.fill('新话题：弱网重试策略讨论');
       const bodyInput = page.getByRole('textbox').last();
+      await page.waitForFunction(el => el === document.activeElement, await bodyInput.elementHandle());
+      await titleInput.click();
+      const rockets = '🚀'.repeat(40);
+      await titleInput.fill(rockets);
+      await page.keyboard.insertText('新');
+      assert.equal(await titleInput.inputValue(), rockets + '新');
+      await page.keyboard.insertText('文'.repeat(40));
+      assert.equal(await titleInput.inputValue(), rockets + '新' + '文'.repeat(39));
+      await ui.capture('topic-title-limit');
+      await titleInput.fill('新话题：弱网重试策略讨论');
       await bodyInput.fill('建议把话题重发超时调整为指数退避。');
       await page.getByTestId('bot-group-topic-composer-close').click();
       await newTopicButton.click();
@@ -325,7 +334,7 @@ export default {
       await page.getByTestId('bot-group-timeline').getByText('新话题：弱网重试策略讨论').waitFor();
       await newTopicButton.waitFor();
       await page.getByTestId('bot-group-topic-reply-bar').first().click();
-      await page.getByText('已核对 Desktop 端打包与自动更新链路，全部通过。', { exact: true }).waitFor();
+      await page.getByRole('complementary').getByText('已核对 Desktop 端打包与自动更新链路，全部通过。', { exact: true }).waitFor();
       assert.equal(await page.getByRole('checkbox', { name: await ui.t('bots.groupChat.server.thread.alsoSend') }).count(), 0, 'alsoSend is hidden in topic mode');
       assert.equal(await page.getByRole('button', { name: await ui.t('bots.groupChat.server.thread.postToMain') }).count(), 0, 'postToMain is hidden in topic mode');
       await ui.capture('topic-mode-thread');

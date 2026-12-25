@@ -35,6 +35,7 @@ import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import { recordSyncFailureDiagnostic } from '@/debug/structuredDiagnosticEvents';
 import { observedHostModelGroupDeviceIds } from '@/session/hostModelGroups';
 import { confirmTrackedSubscription, releaseTrackedSubscription, SubscriptionAcknowledgements } from './subscriptionAcknowledgements';
+import { SubscriptionWaits, type SubscriptionRound, type SubscriptionWait } from './subscriptionWait';
 import { TASK_ACTIVITY_CAPABILITY, TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { receiveHostTaskActivity } from '../widgets/foregroundTaskActivity';
 import { AppState, Platform } from 'react-native';
@@ -454,6 +455,7 @@ export interface DeviceLinkContextValue {
   rosterVersion: number;
   providerShareCatalogVersions?: Readonly<Record<string, number>>;
   getSubscriptionIdentity?(deviceId: string, topics: readonly Topic[]): number | null;
+  trackSubscriptionWait?(deviceId: string, topics: readonly Topic[]): () => SubscriptionWait | null;
   lastPresenceSnapshot: PresenceSnapshot | null;
   lastPresenceBatch?: readonly PresenceSnapshot[];
   getPresenceAvailability(deviceId: string): boolean | null;
@@ -754,6 +756,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
   const remoteSubscribedTopicsRef = useRef(new SubscriptionAcknowledgements(
     () => setSubscriptionVersion((version) => version + 1),
   ));
+  const [subscriptionWaits] = useState(() => new SubscriptionWaits());
   const forcedPeerRecoveryIntentRef = useRef(new PeerRecoveryOpenIntentRegistry());
   const runPeerRecoveryRef = useRef<(deviceId: string) => Promise<PeerRecoveryResult>>(
     async () => ({ retry: false }),
@@ -1263,10 +1266,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         && !rehydrateSuppressedDeviceIds.has(deviceId)
         && !unresponsiveDevicesStore.has(deviceId)
       ));
+    const generation = (scope = topics) =>
+      `${releaseGeneration}:${connectionEpochFor(deviceId)}:${remoteSubscribedTopicsRef.current.generation(deviceId, scope)}`;
     await confirmTrackedSubscription({
       share: { scope: client, deviceId },
       isCurrent,
-      generation: () => `${releaseGeneration}:${connectionEpochFor(deviceId)}:${remoteSubscribedTopicsRef.current.generation(deviceId, topics)}`,
+      generation: () => generation(),
       missing: () => topicsMissingRemoteAck(remoteSubscribedTopicsRef.current, deviceId, topics)
         .filter((topic) => registryRef.current.hasTopic(deviceId, topic)),
       send: async (toSend) => {
@@ -1274,23 +1279,33 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           && toSend.every((topic) => registryRef.current.hasTopic(deviceId, topic));
         const superseded = Symbol('subscription superseded');
         let stage: 'link-open' | 'subscription' = 'link-open';
+        const requestedGeneration = generation();
+        const sentGeneration = generation(toSend);
+        const round = subscriptionWaits.begin(deviceId, toSend, () => {
+          if (current() && generation() === requestedGeneration) return 'confirmable';
+          return clientRef.current === client && backgroundReleaseGenerationRef.current === releaseGeneration
+            && generation(toSend) === sentGeneration ? 'inconclusive' : 'superseded';
+        });
         try {
           await recoverLinkBeforeSend(client, deviceId, () => {
             if (!current()) throw superseded;
           });
           stage = 'subscription';
-          return await sendSubscribeWithAccessHandling(client, deviceId, toSend, current);
+          return await sendSubscribeWithAccessHandling(client, deviceId, toSend, current, round);
         } catch (err) {
           if (err === superseded) return false;
           const errorCode = classifySyncErrorCode(err);
           mobileDebugLog('warn', 'recovery', 'subscription send failed', { stage, errorCode, topicCount: toSend.length });
           record?.('subscription', 'failed', undefined, errorCode);
           throw err;
+        } finally {
+          round.end();
         }
       },
       acknowledge: (toSend) => {
         const held = markHeldRemoteTopicsSubscribed(remoteSubscribedTopicsRef.current, registryRef.current, deviceId, toSend);
         noteSessionLiveStreamsAcked(held);
+        subscriptionWaits.forget(deviceId, held);
         if (held.length > 0) record?.('subscription', 'applied', held.length);
         mobileDebugLog('debug', 'recovery', 'subscription acknowledged', { topicCount: held.length });
         if (held.includes('sessions')) {
@@ -1298,7 +1313,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         }
       },
     });
-  }, [connectionEpochFor, refreshProjectAliasesForClient, recoverLinkBeforeSend]);
+  }, [connectionEpochFor, refreshProjectAliasesForClient, recoverLinkBeforeSend, subscriptionWaits]);
 
   const probeUnresponsiveDevice = useCallback(
     async (client: PeerLinks, deviceId: string): Promise<void> => {
@@ -1641,6 +1656,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       clientRef.current?.stop();
       clientRef.current = null;
       registryRef.current.clear();
+      subscriptionWaits.clear();
       remoteSubscribedTopicsRef.current.clear();
       forcedPeerRecoveryIntentRef.current.clear();
       peerRecoverySchedulerRef.current?.clear();
@@ -1667,6 +1683,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     if (accountGenerationChanged) {
       clearPerAccountDeviceLinkState();
       registryRef.current.clear();
+      subscriptionWaits.clear();
       remoteSubscribedTopicsRef.current.clear();
       forcedPeerRecoveryIntentRef.current.clear();
     }
@@ -2657,6 +2674,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         const heavy = plan.topics.filter((topic) => topic.startsWith(SESSION_TOPIC_PREFIX));
         if (heavy.length === 0) continue;
         markRemoteTopicsUnsubscribed(remoteSubscribedTopicsRef.current, plan.deviceId, heavy);
+        subscriptionWaits.forget(plan.deviceId, heavy);
         noteSessionLiveStreamsInterrupted(heavy);
         if (client.connectionFor(plan.deviceId).getStatus() === 'online') {
           releases.push(sendUnsubscribe(client, plan.deviceId, heavy));
@@ -3248,6 +3266,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       isDeviceLinkTopic(topic) && !releasedSet.has(topic) && !registryRef.current.hasTopic(deviceId, topic));
     const toSend = normalizeDeviceLinkTopics([...new Set([...released, ...staleUnheld])]);
     remoteSubscribedTopicsRef.current.release(deviceId, released);
+    subscriptionWaits.forget(deviceId, released);
     suspendRemoteProjectAliasesForReleasedTopics(deviceId, toSend);
     markPluginResultCardCacheStaleForReleasedTopics(deviceId, toSend);
     noteSessionLiveStreamsInterrupted(toSend);
@@ -3259,7 +3278,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       send: topics => sendUnsubscribe(client, deviceId, topics,
         topic => clientRef.current === client && presenceAvailableByDeviceRef.current.get(deviceId) !== false && !registryRef.current.hasTopic(deviceId, topic)),
     });
-  }, [connectionEpochFor]);
+  }, [connectionEpochFor, subscriptionWaits]);
 
   const getPresenceAvailability = useCallback((deviceId: string): boolean | null => {
     if (isSharedTaskPeer(deviceId)) {
@@ -3324,6 +3343,26 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const trackSubscriptionWait = useCallback((deviceId: string, requested: readonly Topic[]) => {
+    const topics = sharedTaskTopics(deviceId, requested);
+    const retriesSinceStart = subscriptionWaits.track(deviceId, topics);
+    return (): SubscriptionWait | null => {
+      const missing = topicsMissingRemoteAck(remoteSubscribedTopicsRef.current, deviceId, topics);
+      const phase = subscriptionWaits.phase(
+        deviceId,
+        missing,
+        (topic) => registryRef.current.hasTopic(deviceId, topic),
+        () => ({
+          linkOpening: openLinkInFlightRef.current.get(deviceId)?.pending === true,
+          reconnecting: isPeerReconnecting(deviceId) && peerReconnectRemainingMs(deviceId) > 0,
+          unresponsive: unresponsiveDevicesStore.has(deviceId),
+          recovery: peerRecoverySchedulerRef.current?.getSnapshot(deviceId).phase ?? 'idle',
+        }),
+      );
+      return phase && { phase, retryCount: retriesSinceStart(missing) };
+    };
+  }, [isPeerReconnecting, peerReconnectRemainingMs, subscriptionWaits]);
+
   const getPeerLinkIdentity = useCallback(
     (deviceId: string): WolPeerLinkIdentity | null => readWolPeerLinkIdentity(clientRef.current, deviceId),
     [],
@@ -3343,6 +3382,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     getConnectionEpoch: connectionEpochFor,
     getPeerLinkIdentity,
     getSubscriptionIdentity,
+    trackSubscriptionWait,
     getPresenceAvailability,
     getPresenceSnapshots,
     getDevicePresenceEpoch,
@@ -3367,6 +3407,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     connectionEpochFor,
     getPeerLinkIdentity,
     getSubscriptionIdentity,
+    trackSubscriptionWait,
     getPresenceAvailability,
     getPresenceSnapshots,
     getDevicePresenceEpoch,
@@ -4113,6 +4154,7 @@ async function sendSubscribeWithAccessHandling(
   deviceId: string,
   topics: readonly string[],
   shouldSend?: () => boolean,
+  round?: Pick<SubscriptionRound, 'attempt'>,
 ): Promise<boolean> {
   if (!shouldSend) {
     await withAccessRevokedHandling(
@@ -4125,7 +4167,7 @@ async function sendSubscribeWithAccessHandling(
   const notSent = Symbol('subscribe-not-sent');
   try {
     await withAccessRevokedHandling(deviceId, async () => {
-      if (!await sendSubscribe(client, deviceId, topics, shouldSend)) throw notSent;
+      if (!await sendSubscribe(client, deviceId, topics, shouldSend, round)) throw notSent;
     });
     return true;
   } catch (err) {
@@ -4141,8 +4183,10 @@ async function sendSubscribe(
   deviceId: string,
   topics: readonly string[],
   shouldSend?: () => boolean,
+  round?: Pick<SubscriptionRound, 'attempt'>,
 ): Promise<boolean> {
   const attemptOnce = async (): Promise<boolean> => {
+    const progress = round?.attempt();
     const slot = acquireDeviceSendSlot(deviceId, undefined, { timeoutMs: SUBSCRIBE_INVOKE_TIMEOUT_MS });
     try {
       await ensureOnlineForRequest(client, deviceId, { requestTimeoutMs: SUBSCRIBE_INVOKE_TIMEOUT_MS });
@@ -4166,7 +4210,8 @@ async function sendSubscribe(
         }],
       }, SUBSCRIBE_INVOKE_TIMEOUT_MS, { preSend: () => {
         if (shouldSend && !shouldSend()) throw superseded;
-      } });
+        progress?.handedOff();
+      }, onRequestWritten: progress?.writeReported });
     } catch (err) {
       if (err === superseded) {
         settleDeviceSend(deviceId, slot, 'inconclusive');

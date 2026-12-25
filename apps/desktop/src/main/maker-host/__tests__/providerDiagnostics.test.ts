@@ -845,6 +845,35 @@ it.each(['billing', 'auth'] as const)('requires fresh direct success or an expli
   }
 }, 10_000);
 
+describe('ordinary Responses connection probes', () => {
+  it.each([
+    { name: 'invalid call', body: { error: { code: 'invalid_tool_call', message: 'private fixture detail' } }, ok: false },
+    { name: 'incomplete call', body: { error: { code: 'incomplete_tool_call', message: 'private fixture detail' } }, ok: false },
+    { name: 'failed Response', body: { object: 'response', status: 'failed', output: [], error: null }, ok: false },
+    { name: 'completed Response', body: { object: 'response', status: 'completed', error: null, output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'ok' }] },
+    ] }, ok: true },
+    { name: 'nested errors are not provider failures', body: { metadata: { error: { message: 'private fixture detail' } } }, ok: true },
+    { name: 'legacy empty response', body: {}, ok: true },
+  ])('checks $name after a JSON keepalive', async ({ body, ok }) => {
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toBe('http://127.0.0.1:38383/v1/responses');
+      expect(JSON.parse(String(init?.body))).toMatchObject({ input: 'ping', stream: false });
+      return new Response(' \r\n' + JSON.stringify(body), {
+        status: 200, headers: { 'content-type': 'application/json' },
+      });
+    });
+    const result = await testProviderConnection({ kind: 'adhoc', spec: {
+      agent: 'codex', baseUrl: 'http://127.0.0.1:38383/v1', modelId: 'probe-model',
+      wireProtocol: 'openai-responses', authMethod: 'none',
+    } }, fetchImpl);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ ok, modelId: 'probe-model',
+      ...(!ok ? { code: 'UPSTREAM_ERROR', status: 200 } : {}) });
+    expect(JSON.stringify([result, probeLog.warn.mock.calls])).not.toContain('private fixture detail');
+  });
+});
+
 describe('runProviderProbe（注入 fetch，不联网）', () => {
   it.each([
     ['budget_exceeded', 'insufficient_quota'],
@@ -1999,6 +2028,27 @@ describe('automatic Pi protocol connection test', () => {
   ])('stops on actionable upstream error %i', async (status, body, code) => {
     const fetcher = vi.fn<typeof fetch>(async () => new Response(JSON.stringify(body), { status }));
     expect(await probeProviderProtocols(spec, true, fetcher)).toMatchObject({ ok: false, decision: 'blocked', code });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['https://open.bigmodel.cn/api/paas/v4', undefined, 'QUOTA_EXCEEDED'],
+    ['https://open.bigmodel.cn/api/paas/v4', 'https://relay.example/api/chat/completions', 'RATE_LIMITED'],
+    ['https://relay.example/v1', undefined, 'RATE_LIMITED'],
+  ] as const)('classifies business code 1113 from automatic protocol probe on %s (final %s) as %s', async (baseUrl, finalUrl, code) => {
+    const fetcher = vi.fn<typeof fetch>(async () => {
+      const response = new Response(
+        JSON.stringify({ error: { code: '1113', message: 'fixture' } }), { status: 429 },
+      );
+      if (finalUrl) Object.defineProperty(response, 'url', { value: finalUrl });
+      return response;
+    });
+    const result = await testProviderConnection({
+      kind: 'adhoc',
+      requestId: 'zhipu-quota-probe',
+      spec: { ...spec, baseUrl },
+    }, fetcher);
+    expect(result).toMatchObject({ ok: false, decision: 'blocked', code });
     expect(fetcher).toHaveBeenCalledOnce();
   });
 

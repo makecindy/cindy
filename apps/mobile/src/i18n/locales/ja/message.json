@@ -434,6 +434,7 @@
     "attachmentMessage": "添付ファイルのメッセージ",
     "steeringLabel": "割り込み送信中:{{text}}",
     "queuedMessageLabel": "キュー内メッセージ {{index}}:{{text}}",
+    "letterSending": "送信中…",
     "editingInComposer": "下の入力欄で編集中…",
     "cancel": "キャンセル",
     "edit": "編集",

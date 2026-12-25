@@ -97,15 +97,39 @@ export function createProviderGroupSend(ports: ProviderGroupSendPorts) {
       const result = await owned.executor.execute<T>(turn, (route, beforeSend) => {
         const dispatch = async (): Promise<Settlement<T>> => {
           let reserved = false;
+          let sentCalled = false;
+          const beforeSendState: { failed: boolean; error: unknown } = { failed: false, error: undefined };
           let startup: unknown;
+          const callBeforeSend = () => {
+            if (sentCalled) return;
+            try {
+              beforeSend();
+              sentCalled = true;
+            } catch (error) {
+              beforeSendState.failed = true;
+              beforeSendState.error = error;
+              throw error;
+            }
+          };
           try {
-            const sent = await attempt.send(route, { beforeSend, reserved: () => { reserved = true; },
-              failedStart: error => { startup ??= error; } });
-            if (reserved || sent.accepted) return { kind: 'completed', result: sent };
+            const sent = await attempt.send(route, {
+              beforeSend: callBeforeSend,
+              reserved: () => {
+                callBeforeSend();
+                reserved = true;
+              },
+              failedStart: error => { startup ??= error; },
+            });
+            if (beforeSendState.failed) throw beforeSendState.error;
+            if (sent.accepted) {
+              callBeforeSend();
+              return { kind: 'completed', result: sent };
+            }
             const error = startup instanceof Error && !restored.has(startup) ? startup : outcomeError(sent);
             restored.set(error, sent);
             return { kind: 'not-started', error };
           } catch (error) {
+            if (beforeSendState.failed) throw beforeSendState.error;
             if (reserved) throw error;
             return { kind: 'not-started', error };
           }
