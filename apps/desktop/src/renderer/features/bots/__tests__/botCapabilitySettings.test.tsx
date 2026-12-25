@@ -568,3 +568,35 @@ it('does not call selected skills missing while the local shared skill catalog i
   await waitFor(() => expect(view.getAllByText('bots.capabilities.notOnThisComputer')).toHaveLength(1));
   expect(listAgentSkills).toHaveBeenCalledTimes(2);
 });
+
+it.each(['reject', 'failure'] as const)(
+  'does not call selected skills missing when one local skill engine fails and another succeeds (%s)',
+  async (mode) => {
+    h.session.mockResolvedValue({ agentKind: 'pi' });
+    const listAgentSkills = vi.fn(async (kind: string) => {
+      if (kind === 'acp') {
+        if (mode === 'reject') throw new Error('ACP skill catalog unavailable');
+        return { success: false, skills: [] };
+      }
+      return { success: true, skills: [] };
+    });
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      localDb: { sessionsPush: { onPatched: () => h.offPush }, bots: { listSkills: async () => [] } },
+      maker: { onMcpChanged: () => h.offMcp,
+        listCustomMcpServers: async () => ({ agentKind: 'pi', engineKind: 'acp', servers: [] }),
+        listAgentSkills, plugins: { list: async () => [] } },
+    } });
+    const view = render(<BotCapabilitySettings expanded
+      bot={{ id: 'bot-1', canonicalSessionId: 's1' } as BotProfile}
+      capabilities={{ modelChain: [], modelChainOverride: null, mcpMode: 'allowlist', toolsetMode: 'allowlist',
+        mcpServers: [], toolsets: [] } as unknown as BotProfile['capabilities']}
+      skills={['acp-only-skill']} onChange={vi.fn()} />);
+    const retry = await view.findByRole('button', { name: 'bots.retry' });
+    expect(view.queryAllByText('bots.capabilities.notOnThisComputer')).toHaveLength(0);
+    expect(listAgentSkills.mock.calls.map(([kind]) => kind).sort()).toEqual(['acp', 'pi']);
+    listAgentSkills.mockResolvedValue({ success: true, skills: [] });
+    await act(async () => { fireEvent.click(retry); });
+    await waitFor(() => expect(view.getAllByText('bots.capabilities.notOnThisComputer')).toHaveLength(1));
+    expect(listAgentSkills).toHaveBeenCalledTimes(4);
+  },
+);
