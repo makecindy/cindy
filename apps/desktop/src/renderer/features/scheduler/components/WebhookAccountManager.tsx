@@ -86,7 +86,7 @@ function AccountManager({ onChanged, allowOpenSchedule = true }: Props) {
       setPending(null);
       setNotice(t(`${K}.released`, { name: name(endpoint) }));
       onChanged?.();
-      await load();
+      void load();
     } catch {
       if (alive.current) setError('releaseFailed');
     } finally {
