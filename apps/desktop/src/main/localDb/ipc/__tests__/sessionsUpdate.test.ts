@@ -3168,50 +3168,161 @@ it('keeps a new local task in an existing visible project folder that is not reg
   const db = h.sqlite!;
   const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
   const projectDir = `${root}/existing-project`;
+  const fallbackDir = `${root}/legacy-project`;
+  const slashDir = `${root}/slash-project`;
   const plainDir = `${root}/plain-folder`;
   await mkdir(projectDir);
+  await mkdir(fallbackDir);
+  await mkdir(slashDir);
   await mkdir(plainDir);
   db.prepare(`
     INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, created_at, updated_at)
     VALUES (?, ?, ?, 'codex', 'project', 1, 1)
   `).run('existing-project-task', projectDir, projectDir);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, created_at, updated_at)
+    VALUES (?, ?, NULL, 'codex', 'project', 1, 1)
+  `).run('legacy-project-task', fallbackDir);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, created_at, updated_at)
+    VALUES (?, ?, ?, 'codex', 'project', 1, 1)
+  `).run('slash-project-task', `${slashDir}/`, `${slashDir}/`);
   expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
+  expect(await readNewTaskWorkspaceKind(projectDir)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(fallbackDir)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(`${slashDir}/`)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(plainDir)).toBe('dialogue');
   await expect(invokeCreate({
     id: 'from-existing-project', workingDir: projectDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
   })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: projectDir, projectDir });
   await expect(invokeCreate({
+    id: 'from-legacy-project', workingDir: fallbackDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: fallbackDir, projectDir: fallbackDir });
+  await expect(invokeCreate({
+    id: 'from-slash-project', workingDir: `${slashDir}/`, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: slashDir, projectDir: slashDir });
+  await expect(invokeCreate({
     id: 'from-plain-folder', workingDir: plainDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
   })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+  expect(await projectForNewTask(projectDir)).toEqual({ workspaceKind: 'dialogue', projectDir: null });
+  expect(await resolveSessionProject({ callerSessionId: 'from-existing-project' })).toEqual({ ok: true, projectDir });
+  expect(await resolveSessionProject({ callerSessionId: 'from-legacy-project' })).toEqual({ ok: true, projectDir: fallbackDir });
+  expect(await resolveSessionProject({ callerSessionId: 'from-existing-project', projectDir }))
+    .toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+  await writeFile(path.join(root, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${projectDir}`] }));
+  expect(await readNewTaskWorkspaceKind(projectDir)).toBe('dialogue');
+  await expect(invokeCreate({
+    id: 'from-hidden-existing-project', workingDir: projectDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+});
+
+it('excludes non-sidebar project sessions and non-ready or shared imports from the visible project fallback', async () => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  let sequence = 0;
+  const insertSession = async ({
+    source = 'desktop', status = 'active', hiddenAt = null, remoteHostId = null,
+    orcaRole = null, orcaRemoteLead = null,
+  }: {
+    source?: string; status?: string; hiddenAt?: number | null; remoteHostId?: string | null;
+    orcaRole?: string | null; orcaRemoteLead?: string | null;
+  }) => {
+    sequence += 1;
+    const dir = `${root}/excluded-${sequence}`;
+    await mkdir(dir);
+    db.prepare(`
+      INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, status,
+        hidden_at, remote_host_id, orca_role, orca_remote_lead, created_at, updated_at)
+      VALUES (?, ?, ?, 'codex', 'project', ?, ?, ?, ?, ?, ?, 1, 1)
+    `).run(`excluded-task-${sequence}`, dir, dir, source, status, hiddenAt, remoteHostId, orcaRole, orcaRemoteLead);
+    return { id: `excluded-task-${sequence}`, dir };
+  };
+  const addImport = (sessionId: string, source: string, status: string) => {
+    db.prepare(`
+      INSERT INTO session_imports (session_id, source, source_session_id, mode, status, imported_at, updated_at)
+      VALUES (?, ?, ?, 'handoff', ?, 1, 1)
+    `).run(sessionId, source, `${source}-${sessionId}`, status);
+  };
+  const expectDialogue = async ({ dir }: { dir: string }) => {
+    expect(await readNewTaskWorkspaceKind(dir)).toBe('dialogue');
+    await expect(invokeCreate({
+      id: `create-${path.basename(dir)}`, workingDir: dir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+    })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+  };
+  await expectDialogue(await insertSession({ hiddenAt: 1 }));
+  await expectDialogue(await insertSession({ status: 'archived' }));
+  await expectDialogue(await insertSession({ status: 'deleted' }));
+  await expectDialogue(await insertSession({ remoteHostId: 'remote-host' }));
+  await expectDialogue(await insertSession({ orcaRole: 'worker' }));
+  await expectDialogue(await insertSession({ orcaRemoteLead: '{"releasedAt":1}' }));
+  await expectDialogue(await insertSession({ source: 'review' }));
+  await expectDialogue(await insertSession({ source: 'side-chat' }));
+  await expectDialogue(await insertSession({ source: 'shared' }));
+  const failedImport = await insertSession({});
+  addImport(failedImport.id, 'codex', 'failed');
+  await expectDialogue(failedImport);
+  const importing = await insertSession({});
+  addImport(importing.id, 'codex', 'importing');
+  await expectDialogue(importing);
+  const sharedImport = await insertSession({ source: 'shared' });
+  addImport(sharedImport.id, 'shared', 'ready');
+  await expectDialogue(sharedImport);
+  db.prepare("INSERT INTO bot_profiles (id, status, hidden_at) VALUES ('bot-canonical', 'active', NULL)").run();
+  const botCanonical = await insertSession({ source: 'bot' });
+  db.prepare("INSERT INTO bot_session_links (session_id, bot_id, role) VALUES (?, 'bot-canonical', 'canonical')")
+    .run(botCanonical.id);
+  await expectDialogue(botCanonical);
+  db.prepare("INSERT INTO bot_profiles (id, status, hidden_at) VALUES ('bot-task', 'active', NULL)").run();
+  const botTaskDir = `${root}/bot-task-project`;
+  await mkdir(botTaskDir);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, source, created_at, updated_at)
+    VALUES ('bot-task', ?, ?, 'codex', 'project', 'bot', 1, 1)
+  `).run(botTaskDir, botTaskDir);
+  db.prepare("INSERT INTO bot_session_links (session_id, bot_id, role) VALUES ('bot-task', 'bot-task', 'routine')").run();
+  expect(await readNewTaskWorkspaceKind(botTaskDir)).toBe('project');
+  await expect(invokeCreate({
+    id: 'from-bot-task-project', workingDir: botTaskDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', projectDir: botTaskDir });
 });
 
 it('only infers visible, ready local imports and respects exact registration and explicit opt-out', async () => {
   const db = h.sqlite!;
-  const workingDir = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const workingDir = `${root}/imported-project`;
+  const registeredDir = `${root}/registered-project`;
+  await mkdir(workingDir);
+  await mkdir(registeredDir);
   db.prepare("UPDATE sessions SET working_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'").run(workingDir);
   runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, status, created_at, updated_at)
+    VALUES ('archived-import-parent', ?, ?, 'codex', 'project', 'archived', 1, 1)
+  `).run(workingDir, workingDir);
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('project');
   expect(await readNewTaskWorkspaceKind(workingDir + '/missing')).toBe('dialogue');
   const task = { workingDir, workspaceKind: 'project', agentKind: 'codex' };
   await expect(invokeCreate({ ...task, id: 'no-project', projectDir: null }))
     .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
-  db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(workingDir);
-  await expect(invokeCreate({ ...task, id: 'registered' }))
-    .resolves.toMatchObject({ workspaceKind: 'project', projectDir: workingDir });
-  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([{ path: workingDir }]);
+  db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(registeredDir);
+  await expect(invokeCreate({ workingDir: registeredDir, workspaceKind: 'project', agentKind: 'codex', id: 'registered' }))
+    .resolves.toMatchObject({ workspaceKind: 'project', projectDir: registeredDir });
+  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([{ path: registeredDir }]);
   db.prepare('DELETE FROM recent_workdirs').run();
-  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toEqual({ ok: true, projectDir: workingDir });
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toEqual({ ok: true, projectDir: registeredDir });
   db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'registered'").run();
   expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
   db.prepare("UPDATE sessions SET hidden_at = NULL WHERE id = 'registered'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'archived-import-parent' })).toEqual({ ok: true, projectDir: workingDir });
   db.prepare("UPDATE session_imports SET status = 'failed'").run();
-  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
+  expect(await resolveSessionProject({ callerSessionId: 'archived-import-parent' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
   db.prepare("UPDATE session_imports SET status = 'ready'").run();
   db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'codex-local'").run();
-  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
+  expect(await resolveSessionProject({ callerSessionId: 'archived-import-parent' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
   db.prepare("UPDATE sessions SET hidden_at = NULL, remote_host_id = 'remote' WHERE id = 'codex-local'").run();
-  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
+  expect(await resolveSessionProject({ callerSessionId: 'archived-import-parent' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
 });
 

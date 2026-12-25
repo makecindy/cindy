@@ -2,8 +2,9 @@ import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { homedir } from 'node:os';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
-import { and, eq, isNull, ne, or } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import { collapseWorktreeDirForGrouping } from '@cindy/maker-shared/worktree-paths';
+import { DESKTOP_TASK_LIST_SESSION_SOURCES } from '../../shared/sessionSource.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { getUserDataDir } from '../userDataPath.js';
@@ -121,7 +122,9 @@ async function requireProjectPath(
   const rows = await registeredProjectRows(context);
   context.assertCurrent();
   const match = rows.find((row) => identity(row.path) === identity(directory));
-  if (!match && mode === 'inherited' && await hasImportedProject(context, directory)) return directory;
+  if (!match && mode === 'inherited' && (
+    await hasImportedProject(context, directory) || await hasVisibleLocalProjectSession(context, directory)
+  )) return directory;
   if (!match)
     throwIpcError(
       'NOT_FOUND',
@@ -133,49 +136,56 @@ async function requireProjectPath(
 async function hasImportedProject(context: LocalProjectContext, directory: string) {
   const logical = validateLocalProjectDirectory(directory);
   if (!logical.ok || !workingDirEquals(logical.workingDir, directory)) return false;
-  const [match] = await context.client.drizzle
-    .select({ id: sessions.id })
+  const rows = await context.client.drizzle
+    .select({ workingDir: sessions.workingDir, projectDir: sessions.projectDir })
     .from(sessions)
     .innerJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
     .where(and(
-      eq(sessions.workingDir, directory),
-      or(isNull(sessions.projectDir), eq(sessions.projectDir, directory)),
       eq(sessions.workspaceKind, 'project'),
       isNull(sessions.remoteHostId),
       isNull(sessions.hiddenAt),
       ne(sessions.status, 'deleted'),
       ne(sessionImports.source, 'shared'),
       eq(sessionImports.status, 'ready'),
-    ))
-    .limit(1);
+    ));
   context.assertCurrent();
-  return !!match;
+  return rows.some((row) =>
+    workingDirEquals(row.workingDir, directory) &&
+    (row.projectDir === null || workingDirEquals(row.projectDir, directory)),
+  );
 }
 
 async function hasVisibleLocalProjectSession(context: LocalProjectContext, directory: string) {
   const logical = validateLocalProjectDirectory(directory);
   if (!logical.ok || !workingDirEquals(logical.workingDir, directory)) return false;
-  const [match] = await context.client.drizzle
-    .select({ id: sessions.id })
+  const teammateTask = sql`EXISTS (
+    SELECT 1 FROM bot_session_links task_link
+    JOIN bot_profiles task_bot ON task_bot.id = task_link.bot_id
+    WHERE task_link.session_id = ${sessions.id} AND task_link.role IN ('routine', 'channel', 'group')
+      AND task_bot.status <> 'deleting' AND (task_bot.hidden_at IS NULL OR task_bot.hidden_at = 0)
+  )`;
+  const rows = await context.client.drizzle
+    .select({ id: sessions.id, workingDir: sessions.workingDir, projectDir: sessions.projectDir })
     .from(sessions)
     .leftJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
     .where(and(
-      or(
-        eq(sessions.projectDir, directory),
-        and(isNull(sessions.projectDir), eq(sessions.workingDir, directory)),
-      ),
       eq(sessions.workspaceKind, 'project'),
       isNull(sessions.remoteHostId),
       isNull(sessions.hiddenAt),
-      ne(sessions.status, 'deleted'),
+      eq(sessions.status, 'active'),
+      or(isNull(sessions.orcaRole), ne(sessions.orcaRole, 'worker')),
+      isNull(sessions.orcaRemoteLead),
       or(
-        isNull(sessionImports.sessionId),
+        inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES),
+        and(eq(sessions.source, 'bot'), teammateTask),
+      ),
+      or(
+        and(isNull(sessionImports.sessionId), ne(sessions.source, 'shared')),
         and(ne(sessionImports.source, 'shared'), eq(sessionImports.status, 'ready')),
       ),
-    ))
-    .limit(1);
+    ));
   context.assertCurrent();
-  return !!match;
+  return rows.some((row) => workingDirEquals(row.projectDir ?? row.workingDir, directory));
 }
 
 async function nearestVisibleProject(
@@ -195,7 +205,7 @@ async function nearestVisibleProject(
     const existingProject = !match && mode !== 'registered' && directory === requested &&
       !hidden?.has(identity(workingDir)) && (
         await hasImportedProject(context, workingDir) ||
-        (mode === 'user' && await hasVisibleLocalProjectSession(context, workingDir))
+        await hasVisibleLocalProjectSession(context, workingDir)
       );
     if (match || existingProject) {
       if (!hidden) throwIpcError('PRECONDITION_FAILED', 'Sidebar project visibility is not available yet');
