@@ -121,6 +121,9 @@ describe('pi session tree adapter', () => {
 
   it.each([
     { spelling: 'the 400 InvalidParameter text form', errorMessage: '400 InvalidParameter: ' + itemLimitText, requestTooLarge: true },
+    { spelling: 'the API Error prefixed item limit', errorMessage: 'API Error: 400 Invalid input: Maximum of 256 items allowed in input.', requestTooLarge: true },
+    { spelling: 'the lowercase API Error prefixed item limit', errorMessage: 'API Error: 400 Invalid input: maximum of 32 items allowed in input.', requestTooLarge: true },
+    { spelling: 'a nested gateway JSON item limit', errorMessage: 'OpenAI API error (400): ' + JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }), requestTooLarge: true },
     { spelling: 'a nested input field', errorMessage: '400 Invalid input: Maximum of 1000 items allowed in input.images.', requestTooLarge: false },
     { spelling: 'a limit for input attachments', errorMessage: 'Invalid input: Maximum of 1000 items allowed in input attachments.', requestTooLarge: false },
     { spelling: 'the JSON input item limit', errorMessage: itemLimitJson, requestTooLarge: true },

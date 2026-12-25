@@ -2680,6 +2680,9 @@ describe('createContextOverflowRollover', () => {
     '400 InvalidParameter: ' + piItemLimitText,
     'OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
     'Azure OpenAI API error (400): ' + JSON.stringify({ message: piItemLimitText }),
+    'API Error: 400 Invalid input: Maximum of 256 items allowed in input.',
+    'API Error: 400 Invalid input: maximum of 32 items allowed in input.',
+    JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }),
   ])('hands off a Pi input item limit to the next fresh input once: %s', async sdkError => {
     const source = [
       msg('user', 'Continue the dense tool task', 'failed'),
