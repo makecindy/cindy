@@ -83,7 +83,7 @@ test('the share task executor stays dormant without production imports or regist
   const root = path.join(import.meta.dirname, '..');
   const files = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
-    /provider-share-task-executor|providerShareTaskExecutorCore|createProviderShareTaskExecutorCore|createHostShareTaskExecutor/.test(
+    /provider-share-task-executor|providerShareTaskExecutorCore|createProviderShareTaskExecutorCore|createHostShareTaskExecutor|provider-share-executor-outbound|createHostShareExecutorOutbound/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), ['agent/wave4/providerShareTaskExecutorCore.ts', 'assembly/provider-share-executor-outbound.ts',
     'assembly/provider-share-task-executor.ts']
@@ -210,13 +210,11 @@ test('cross-region assembly refuses when crossRegion is missing, uses the cross-
   });
   t.after(() => executor.dispose());
 
-  // Cross-region port missing at start: refuse without touching sameLink.
   assert.equal(executor.reachable(TARGET), false);
   await assert.rejects(executor.handoff('s1', TARGET, () => {}, new AbortController().signal, TASK), refused);
   assert.deepEqual(sameCalls, []);
   assert.deepEqual(crossCalls, []);
 
-  // Cross-region port drops mid-handoff (after owner connect, before allocate): must refuse without falling back to sameLink.
   crossAvailable = true;
   let dropAfterOwnerConnect = true;
   const origConnect = crossLink.connect;
@@ -233,7 +231,6 @@ test('cross-region assembly refuses when crossRegion is missing, uses the cross-
   crossLink.connect = origConnect;
   crossCalls.length = 0;
 
-  // Cross-region port comes online later: all ops route to crossLink, and onPeerClosed is dynamically bound.
   crossAvailable = true;
   assert.equal(executor.reachable(TARGET), true);
   await executor.handoff('s1', TARGET, () => {}, new AbortController().signal, TASK);
@@ -254,4 +251,80 @@ test('cross-region assembly refuses when crossRegion is missing, uses the cross-
   assert.equal(executor.authorization('s1', TARGET.memberKey), null);
   assert.throws(() => grant.assertCurrent(), refused);
   assert.deepEqual(sameCalls, []);
+});
+
+test('cross-region renewal stops before executor connect on region flip and rejects commit on mid-connect hold', { timeout: 40_000 }, async t => {
+  for (const mode of ['flip-during-allocate', 'hold-during-executor-connect'] as const) {
+    await t.test(mode, async st => {
+      const f = await shareDirectoryFixture(st, 'desktop', [['a', 'desk']]);
+      f.list.reply({ rows: [{ shareId: 'a' }] });
+      f.received.guest.start();
+      await until(() => f.received.guest.state() === 'confirmed');
+      f.release();
+      if (!f.trusted) return st.skip('profile directory identity unavailable');
+
+      let now = 2_000_000_000;
+      let mono = 10_000;
+      const timers = new Set<{ at: number; fire: () => void }>();
+      let same = false;
+      let allocCount = 0;
+      let execConnects = 0;
+      const crossLink: HostShareExecutorLink = {
+        connectionStamp: peer => (peer === OWNER || peer === EXEC ? 'cross-1' : null),
+        async connect(target) {
+          if (target.role === 'executor') {
+            execConnects += 1;
+            if (mode === 'hold-during-executor-connect' && execConnects === 2) f.hold();
+          }
+          return 'cross-1';
+        },
+        async send(_target, args, options) {
+          const request = args[0] as { op: string };
+          options.beforeDispatch();
+          options.preSend();
+          options.onRequestWritten();
+          if (request.op === 'allocate') {
+            allocCount += 1;
+            const generation = allocCount === 1 ? GEN : '00000002-0000-4000-8000-000000000000';
+            if (mode === 'flip-during-allocate' && allocCount === 2) same = true;
+            return { ok: true, result: { deviceId: 'exec-1', generation, leaseDurationMs: 30 * 60_000 } };
+          }
+          if (request.op === 'direct-release') return { ok: true, result: {} };
+          return { ok: true, result: CAPS };
+        },
+        onPeerClosed: () => () => {},
+      };
+      const executor = createHostShareTaskExecutor({
+        writable: () => !f.received.profileHold.held,
+        shareDirectory: () => f.directory,
+        link: () => null,
+        sameRegion: () => same,
+        crossRegion: () => crossLink,
+        setTimer(delayMs, fire) {
+          const timer = { at: mono + Math.max(0, delayMs), fire };
+          timers.add(timer);
+          return () => { timers.delete(timer); };
+        },
+        now: () => now,
+        monotonic: () => mono,
+      });
+      st.after(() => executor.dispose());
+
+      await executor.handoff('s1', TARGET, () => {}, new AbortController().signal, TASK);
+      assert.equal(execConnects, 1);
+      const ended: string[] = [];
+      executor.onEnded((_s, _m, reason) => ended.push(reason));
+
+      const targetAt = mono + 20 * 60_000;
+      const due = [...timers].filter(timer => timer.at <= targetAt).sort((a, b) => a.at - b.at)[0]!;
+      timers.delete(due);
+      now += due.at - mono;
+      mono = due.at;
+      due.fire();
+      await until(() => ended.length === 1);
+      assert.equal(executor.authorization('s1', TARGET.memberKey), null);
+      assert.equal(timers.size, 0);
+      if (mode === 'flip-during-allocate') assert.equal(execConnects, 1);
+    });
+  }
 });

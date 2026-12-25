@@ -136,15 +136,26 @@ export function createHostShareTaskExecutor(deps: HostShareTaskExecutorDeps) {
     connectionStamp: peer => linkForRegion(true)?.connectionStamp(peer) ?? null,
     sameRegion: shareId => deps.sameRegion(shareId),
     connect: (target, signal) => {
-      const { same, link } = selectLink(target.shareId);
-      if (!deps.writable() || deps.sameRegion(target.shareId) !== same || linkForRegion(same) !== link) unavailable();
+      if (!deps.writable() || !deps.sameRegion(target.shareId)) unavailable();
+      const link = linkForRegion(true) ?? unavailable();
       assertTarget(target);
       return link.connect(target, signal);
     },
     allocate: (target, request, signal) => invoke(target, [request], signal),
     release: async (target, request, signal) => { await invoke(target, [request], signal); },
     caps: (target, signal) => invoke(target, [{ op: 'caps' }], signal),
-    crossRegion: () => linkForRegion(false),
+    crossRegion() {
+      const link = linkForRegion(false);
+      if (!link) return null;
+      return {
+        connectionStamp: peer => (deps.writable() && linkForRegion(false) === link ? link.connectionStamp(peer) : null),
+        connect: (target, signal) => {
+          if (!deps.writable() || deps.sameRegion(target.shareId) || linkForRegion(false) !== link) unavailable();
+          assertTarget(target);
+          return link.connect(target, signal);
+        },
+      };
+    },
     onInvalidated(listener) {
       const offs = [
         ...(deps.changes ?? []).map(subscribe => subscribe(listener)),

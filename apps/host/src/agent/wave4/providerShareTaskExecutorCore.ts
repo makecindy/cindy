@@ -607,12 +607,17 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
         throw recoveryError('owner', 'denied', error);
       }
       if (access.hostDeviceId !== lease.hostDeviceId || access.accessEpoch !== previous.access.accessEpoch) throw revoked();
-      if (regionNow(lease.shareId) !== lease.region) throw linkChanged('owner');
+      const assertAccess = () => {
+        current();
+        access.assertCurrent();
+        if (regionNow(lease.shareId) !== lease.region) throw linkChanged('owner');
+      };
+      assertAccess();
       const ownerLink = regionLink(lease.region);
       if (!ownerLink) throw linkChanged('owner');
       const owner = ownerTarget(lease.shareId, lease.ownerPeer, access);
       const ownerStamp = await connectPinned('owner', signal, ownerLink, owner);
-      current();
+      assertAccess();
       const requestedAt = monotonic();
       const wallAt = now();
       const row = record(await ports.allocate(owner, {
@@ -620,7 +625,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
         preferredExecutorDeviceId: lease.executorDeviceId,
       }, signal));
       generation = generationOf(row);
-      current();
+      assertAccess();
       if (stampOf(lease.region, lease.ownerPeer) !== ownerStamp) throw linkChanged('owner');
       let allocation: Allocation;
       try {
@@ -637,15 +642,16 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       let executorStamp: string | null = null;
       const pendingView = makeView(lease, allocation, 'pending', () => {
         if (marker.done) throw revoked('replaced');
-        current();
-        access.assertCurrent();
+        assertAccess();
         if (stampOf(lease.region, lease.ownerPeer) !== ownerStamp) throw linkChanged('owner');
         if (executorStamp !== null && link.connectionStamp(lease.executorPeer) !== executorStamp) throw linkChanged('executor');
       });
       try {
         executorStamp = await connectPinned('executor', signal, link,
           Object.freeze({ role: 'executor', shareId: lease.shareId, wirePeer: lease.executorPeer, grant: pendingView }));
-        current();
+        assertAccess();
+        if (stampOf(lease.region, lease.ownerPeer) !== ownerStamp) throw linkChanged('owner');
+        if (stampOf(lease.region, lease.executorPeer) !== executorStamp) throw linkChanged('executor');
         if (monotonic() >= allocation.leaseDeadline) throw revoked('expired');
         lease.current = grantOf(lease, access, ownerStamp, executorStamp, allocation);
         lease.latest = null;

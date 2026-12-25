@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { AgentEvent } from '@cindy/maker-core';
 import { outboundPayload, waitFor } from '../test-support/share-guest-outbound-owner.js';
@@ -395,7 +393,6 @@ test('a cross-region executor reconnecting voids the turn without resending, and
   const sending = h.sys.outbound.send('s1', [{ type: 'user', content: 'once' }], { runId: one.runId });
   void sending.catch(() => undefined);
   await waitFor(() => h.writes('call', 'send', h.exec, 'cross').length === 1, 'cross-region send written');
-  // Cross-region peerClosed alone must void the turn immediately without an external changes tick.
   h.crossReconnect(h.exec);
   await waitFor(() => h.seen.closed.length === 1, 'turn ended via cross-region onPeerClosed');
   held.open();
@@ -430,11 +427,10 @@ test('when the cross-region port is missing, handoff, start, send and release re
   assert.equal(h.sys.executor.reachable(h.target), false);
   await assert.rejects(h.handoff());
   await assert.rejects(h.sys.outbound.start(h.start('s1')));
-  assert.deepEqual(h.wire.connects, []);
-  assert.deepEqual(h.wire.writes, []);
-  assert.deepEqual(h.wire.wrongRegion, []);
+  assert.equal(h.wire.connects.length, 0);
+  assert.equal(h.wire.writes.length, 0);
+  assert.equal(h.wire.wrongRegion.length, 0);
 
-  // Once cross-region comes online later, dynamic onPeerClosed and cross-region flow work, then losing it refuses without same-region fallback.
   h.region.crossAvailable = true;
   assert.equal(h.sys.executor.reachable(h.target), true);
   await h.handoff();
@@ -510,7 +506,6 @@ test('a region flip or replaced cross-region link voids the turn without cross-p
     const run2 = await h.sys.outbound.start(h.start('s1'));
     await h.sys.outbound.send('s1', [{ type: 'user', content: 'on new cross link' }], { runId: run2.runId });
     await waitFor(() => h.machines.get('exec-1')!.state.sends.length === 2, 'send on new cross link');
-    // New cross link peerClosed must also immediately end the turn.
     h.crossReconnect(h.exec);
     await waitFor(() => h.seen.closed.length === 2, 'new cross link onPeerClosed fires');
     assert.deepEqual(h.wire.writes.filter(w => w.region === 'same'), []);
@@ -533,7 +528,6 @@ test('same-region and cross-region sessions stay isolated across links and peer-
   await waitFor(() => h.machines.get('exec-1')!.state.sends.length === 1 && h.machines.get('exec-2')!.state.sends.length === 1,
     'both regions sent');
 
-  // Rebuilding the same-region link ends only the same-region session; cross-region keeps running.
   h.rebuild(h.peerOf('exec-1', SHARE));
   await waitFor(() => h.seen.closed.length === 1, 'same-region session ended');
   assert.equal(h.sys.executor.authorization('s-same', 'share:same'), null);
@@ -541,7 +535,6 @@ test('same-region and cross-region sessions stay isolated across links and peer-
   await h.sys.outbound.send('s-cross', [{ type: 'user', content: 'cross-still-alive' }], { runId: crossRun.runId });
   await waitFor(() => h.machines.get('exec-2')!.state.sends.length === 2, 'cross-region continues after same-region rebuild');
 
-  // Rebuilding the cross-region link ends the cross-region session immediately.
   h.crossReconnect(h.peerOf('exec-2', CROSS_SHARE));
   await waitFor(() => h.seen.closed.length === 2, 'cross-region session ended');
   assert.equal(h.sys.executor.authorization('s-cross', 'share:cross'), null);
@@ -550,15 +543,21 @@ test('same-region and cross-region sessions stay isolated across links and peer-
   assert.deepEqual(h.wire.wrongRegion, []);
 });
 
-test('createHostShareExecutorOutbound stays dormant and lazy at construction time', () => {
-  const root = path.join(import.meta.dirname, '..');
-  const files = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
-    /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
-    /provider-share-executor-outbound|createHostShareExecutorOutbound/.test(
-      fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(files.sort(), [path.normalize('assembly/provider-share-executor-outbound.ts')]);
-  assert.doesNotMatch(fs.readFileSync(path.join(root, 'assembly/provider-share-executor-outbound.ts'), 'utf8'),
-    /setInterval|registerHost|hostIpcEntries|hostIpcDomains|REMOTE_AGENT_CHANNEL|device-link\.js'/);
+test('restarting the same session and member on another share never reuses a cached executor connection', async t => {
+  const h = setup(t);
+  await h.handoff('s1');
+  await h.sys.outbound.start(h.start('s1'));
+  await h.sys.outbound.close('s1');
+  const opensBefore = h.writes('open').length;
+  await assert.rejects(
+    h.sys.outbound.start(h.startFor(CROSS_SHARE, 's1', outboundPayload('s1'), h.target.memberKey)),
+    /no current executor/,
+  );
+  assert.equal(h.writes('open').length, opensBefore);
+  assert.deepEqual(h.wire.wrongRegion, []);
+});
+
+test('createHostShareExecutorOutbound stays lazy at construction time', () => {
   assert.doesNotThrow(() => createHostShareExecutorOutbound({
     writable: () => { throw new Error('eager'); },
     shareDirectory: () => { throw new Error('eager'); },

@@ -197,18 +197,14 @@ test('跨区端口未接通时不可达，接通后可达并通过跨区端口�
   assert.deepEqual(state.opened, []);
   const grant = executor.authorization('s1', TARGET.memberKey)!;
   grant.assertCurrent();
-  // Changing the same-region stamp must not affect a cross-region grant.
   state.stamps.set(OWNER, 'same-owner-2');
   grant.assertCurrent();
-  // Changing the cross-region owner stamp voids the grant.
   crossStamps.set(OWNER, `${OWNER}~2`);
   assert.throws(() => grant.assertCurrent(), refused);
-  // Restore owner stamp, then test executor stamp change.
   crossStamps.set(OWNER, `${OWNER}~1`);
   grant.assertCurrent();
   crossStamps.set(exec('exec-2'), `${exec('exec-2')}~2`);
   assert.throws(() => grant.assertCurrent(), refused);
-  // Flipping from cross-region to same-region must skip release rather than cross-posting it.
   crossStamps.set(exec('exec-2'), `${exec('exec-2')}~1`);
   same = true;
   await executor.release('s1', TARGET);

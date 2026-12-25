@@ -131,9 +131,9 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
     if (executor && (typeof input.memberKey !== 'string' || !input.memberKey)) {
       throw outboundError(UNAVAILABLE, 'the shared conversation has no member');
     }
-    const cacheKey = executor ? JSON.stringify([input.sessionId, input.memberKey]) : shareId;
+    const cacheKey = executor ? JSON.stringify([input.sessionId, input.memberKey, shareId]) : shareId;
     const cached = connections.get(cacheKey);
-    if (cached?.alive()) return cached;
+    if (cached && cached.shareId === shareId && cached.alive()) return cached;
     if (!ports.current()) throw outboundError(UNAVAILABLE, 'shared provider access is unavailable on this computer');
     const access = ports.capture(shareId);
     if (access.shareId !== shareId) throw outboundError(UNAVAILABLE, 'shared provider access changed');
