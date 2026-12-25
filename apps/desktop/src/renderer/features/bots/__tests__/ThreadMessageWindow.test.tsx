@@ -162,3 +162,29 @@ it('preserves a live work form offscreen without mounting the intervening histor
   view.unmount();
   expect(screen.queryByTestId('input-handoff-dialog')).toBeNull();
 });
+
+it('retains a selection made before a growing topic starts windowing', async () => {
+  const view = render(<List messages={ids.slice(0, 16)} />);
+  const target = screen.getByText('reply-2');
+  const range = document.createRange(); range.selectNodeContents(target);
+  act(() => { document.getSelection()!.addRange(range); document.dispatchEvent(new Event('selectionchange')); });
+  view.rerender(<List messages={ids} />);
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  act(() => { scroller.scrollTop = 30000; fireEvent.scroll(scroller); });
+  await vi.waitFor(() => expect(screen.getByText('reply-199')).toBeTruthy());
+  expect(screen.getByText('reply-2')).toBe(target);
+  expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
+});
+
+it('retains a selection when windowed rows shift after earlier items are added', async () => {
+  const view = render(<List />);
+  const target = screen.getByText('reply-2');
+  const range = document.createRange(); range.selectNodeContents(target);
+  act(() => { document.getSelection()!.addRange(range); document.dispatchEvent(new Event('selectionchange')); });
+  view.rerender(<List messages={['earlier-1', ...ids]} />);
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  act(() => { scroller.scrollTop = 30000; fireEvent.scroll(scroller); });
+  await vi.waitFor(() => expect(screen.getByText('reply-190')).toBeTruthy());
+  expect(screen.getByText('reply-2')).toBe(target);
+  expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
+});
