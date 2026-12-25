@@ -156,7 +156,14 @@ describe('shared provider discovery', () => {
   });
 
   it('keeps coarse OpenCode media types while excluding document MIME from vision', () => {
-    for (const sourceUrl of ['https://opencode.ai/zen/go/v1/models', 'https://opencode.ai/zen/v1/models']) {
+    for (const sourceUrl of [
+      'https://opencode.ai/zen/go/v1/models',
+      'https://opencode.ai/inference/go/v1/models',
+      'https://opencode.ai/inference/go/openai/v1/models',
+      'https://opencode.ai/zen/v1/models',
+      'https://opencode.ai/inference/v1/models',
+      'https://opencode.ai/inference/openai/v1/models',
+    ]) {
       const [model] = parseModelsListResponse({ data: [{ id: 'media-model', modalities: {
         input: ['text', 'audio/wav', 'video/mp4', 'application/pdf'], output: ['image/png', 'image'],
       } }] }, sourceUrl)!;
