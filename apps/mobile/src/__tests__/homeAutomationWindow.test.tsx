@@ -819,7 +819,16 @@ it('preserves automation, orca lead, mute masking, and dot priority when collaps
   const errorRun = { ...base[2], scheduleInfo: { unreadCount: 1, hasUnreadFailedRun: true, running: false } as typeof base[2]['scheduleInfo'] };
   const automationParent = {
     ...makePlainSessions(1)[0],
-    automationGroup: { key: 'auto-g', items: [errorRun, base[2]], sessionCount: 2 },
+    automationGroup: {
+      key: 'auto-g',
+      baseKey: 'auto-g',
+      title: 'Automation',
+      sessionIds: [errorRun.session.id, base[2].session.id],
+      sessionCount: 2,
+      primarySessionId: base[2].session.id,
+      children: [],
+      items: [errorRun, base[2]],
+    },
   };
 
   const priorityHarness = createProjectRowHarness({ initialRunningIds: ['s0'] });
