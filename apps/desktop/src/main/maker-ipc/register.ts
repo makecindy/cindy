@@ -20462,6 +20462,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     create: async (pluginId, project, taskId, title, route, guard, autoTitle, permissionMode, worktree) => {
       guard();
       let worktreePath: string | undefined;
+      let staleBaseReason: string | undefined;
       let cleanupWorktree = false;
       try {
         if (worktree) {
@@ -20491,6 +20492,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 : prepared.message);
             }
             worktreePath = prepared.meta.path;
+            if (checked.value !== undefined) staleBaseReason = prepared.staleBaseReason;
             guard();
             if (!(await listPluginTargetCandidates('project')).some(item => item.id === project))
               throw new PluginTaskError('TARGET_UNAVAILABLE', 'The target project is no longer available');
@@ -20506,6 +20508,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrent: guard,
         });
         guard();
+        if (staleBaseReason) return { staleBaseReason };
       } catch (error) {
         if (cleanupWorktree) {
           await worktreeManager.removeWorktreeForSession(taskId).catch(() => {
