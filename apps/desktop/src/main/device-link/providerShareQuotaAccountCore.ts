@@ -221,7 +221,7 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     if (!isAntigravityProviderId(providerId)) return accounts;
     const models = [...new Set([
       ...accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])),
-      ...entries.flatMap((entry, index) => accounts[index]?.windows.some(window => window.models === undefined)
+      ...entries.flatMap((entry, index) => accounts[index]?.windows.some(window => !window.models?.length)
         ? entry.routing?.supportedModels ?? [] : []),
     ])];
     if (models.length > MAX_WINDOW_MODELS) return accounts;
@@ -230,9 +230,9 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
       if (!routing || account.state !== 'ready' || account.balance) return account;
       const eligible = routing.admissible ? models.filter(model =>
         (!routing.supportedModels || routing.supportedModels.includes(model))
-        && account.windows.some(window => window.models === undefined
-          ? !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, { id: model })
-          : window.models.includes(model))) : [];
+        && account.windows.some(window => window.models?.length
+          ? window.models.includes(model)
+          : !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, { id: model }))) : [];
       const scopes = new Set(['', ...eligible.map(model => coolingScope(model))]);
       const coolingScopes = Object.fromEntries(Object.entries(routing.coolingScopes).filter(([scope, until]) =>
         scopes.has(scope) && validTimestamp(until) && until > now));
