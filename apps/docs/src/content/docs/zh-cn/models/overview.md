@@ -4,6 +4,7 @@ description: "用 Cindy AI、订阅账号、API Key 或本机服务发出第一�
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/new-chat/ByokGroupQuota.tsx"
   - "apps/desktop/src/renderer/components/new-chat/useByokGroupQuota.ts"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
@@ -38,7 +39,7 @@ sources:
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
 verified: 2026-12-25
-verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
+verifiedRevision: 1e177824a50f7e1bd772e2373bed45a7baf6ba78
 ---
 
 打开 **设置 → 模型供应商**，选择你已经有权限使用的来源。
@@ -55,6 +56,8 @@ verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
 ## 在电脑上查看企业模型组额度
 
 登录企业账号，在新任务里打开模型选择器，点击模型旁的剩余额度或用尽提示。详情会列出你的已用金额、上限、剩余额度和可用的重置时间。
+
+企业里的 Cindy AI 模型和企业自带密钥（BYOK）模型都支持查看额度，包括只能通过插件使用的模型。如果模型还需申请、可通过不限额组使用，或使用的是你的个人 API Key，模型旁不会显示企业组额度。
 
 同一模型同时受日限额和月限额约束时，列表显示较小的余额，并标明是今日还是本月。点击可查看两个周期的明细。两项额度都用尽时，列表优先提示较晚重置的一项。两项都有余额后才能继续使用该模型。
 

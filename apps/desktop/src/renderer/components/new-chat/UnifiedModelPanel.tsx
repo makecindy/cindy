@@ -1,3 +1,4 @@
+import { isGroupQuotaProvider } from './byokGroupQuotaPresentation';
 import { useByokGroupQuota } from './useByokGroupQuota';
 import { getGroupedUpstreamAccess, upstreamApplicationForModel, UpstreamApplicationGuide, upstreamPluginPreparation, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { useRemoteModelFavorites, type FavoriteStore } from '@/state/useRemoteModelFavorites';
@@ -769,6 +770,12 @@ function UnifiedModelPanelContent({
       ).map(model => boundPluginDisplayEntry(provider.id, model.id, model));
     });
   }, [deferCatalog, deviceId, entries, hasPluginPicker, providers]);
+  const ownCatalog = !isSharedProvider && !remoteSources?.active;
+  const quotaProviderIds = useMemo(() => new Set(providers.filter(isGroupQuotaProvider).map(provider => provider.id)), [providers]);
+  const canShowQuota = (entry: ModelDisplayEntry) => quotaProviderIds.has(entry.providerId)
+    && entry.availability !== 'requires_payment' && !entry.upstreamAccess;
+  const groupQuota = useByokGroupQuota(panelRoot, quotaOpen && ownCatalog,
+    entries.some(canShowQuota) || boundPluginEntries.some(canShowQuota));
   const catalogProviderOrder = useMemo(() => boundPluginEntries.length
     ? [...(providerOrder ?? []), ...providers.map(provider => provider.id)]
     : providerOrder, [boundPluginEntries.length, providerOrder, providers]);
@@ -1816,6 +1823,7 @@ function UnifiedModelPanelContent({
   }, [
     deferCatalog,
     ensureSelectedVisible,
+    groupQuota,
     sections,
     viewKey,
     selected.modelId,
@@ -1998,15 +2006,9 @@ function UnifiedModelPanelContent({
     [priceOf, providers, t],
   );
 
-  const ownCatalog = !isSharedProvider && !remoteSources?.active;
-  const organizationProviders = useMemo(() => new Set(providers.filter(provider => provider.source === 'organization').map(provider => provider.id)), [providers]);
-  const groupQuota = useByokGroupQuota(panelRoot, quotaOpen && ownCatalog,
-    entries.some(entry => organizationProviders.has(entry.providerId)
-      && entry.availability !== 'requires_payment' && !entry.upstreamAccess));
-  const quotaFor = (entry: ModelDisplayEntry, config: UnifiedRowConfig) => {
-    if (!groupQuota || !organizationProviders.has(entry.providerId) || entry.upstreamAccess
-      || entry.availability === 'requires_payment') return undefined;
-    const id = config.wireModelId ?? entry.modelId;
+  const quotaFor = (entry: ModelDisplayEntry, config: UnifiedRowConfig | null) => {
+    if (!groupQuota || !canShowQuota(entry)) return undefined;
+    const id = config?.wireModelId ?? entry.modelId;
     const group = groupQuota.models.get(id);
     return group && { group, otherPeriod: groupQuota.otherPeriod.get(id), currency: groupQuota.currency, consoleUsageUrl: groupQuota.consoleUsageUrl };
   };
@@ -2102,6 +2104,7 @@ function UnifiedModelPanelContent({
       widthSizerActive
         ? buildUnifiedListSections({
             entries: resolvableEntries,
+            boundPluginEntries,
             favorites,
             recentModels,
             ...(resolveDeviceFavorite ? { resolveForeignFavorite: resolveDeviceFavorite } : {}),
@@ -2114,7 +2117,7 @@ function UnifiedModelPanelContent({
             ...(resolveStoredProviderAlias ? { resolveStoredProviderAlias } : {}),
           })
         : [],
-    [widthSizerActive, resolvableEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, effectiveEngineOf, providerOrder, listHiddenProviderIds],
+    [widthSizerActive, resolvableEntries, boundPluginEntries, resolveStoredProviderAlias, favorites, recentModels, resolveDeviceFavorite, resolvePluginFavorite, effectiveEngineOf, providerOrder, listHiddenProviderIds],
   );
   const widthSizerRef = useRef<HTMLDivElement>(null);
   const [sizingFont, setSizingFont] = useState(() => {
@@ -2272,7 +2275,7 @@ function UnifiedModelPanelContent({
   };
   const renderBoundOption = (row: Extract<UnifiedListRow, { boundPluginOnly: true }>, measurementOnly: boolean, navigation?: RowNavigationProps, grouped = false) => {
     const provider = providers.find(item => item.id === row.entry.providerId);
-    const options = measurementOnly ? [] : boundPluginOptions(row, provider);
+    const options = boundPluginOptions(row, provider);
     const mainOption = options.find(option => option.active) ?? options[0];
     const unavailable = !measurementOnly && provider
       ? findUnavailableBoundByokEngine(pluginEngines?.engines ?? [], provider, row.entry.modelId)
@@ -2301,13 +2304,12 @@ function UnifiedModelPanelContent({
         entry={row.entry}
         anchor={row.anchor}
         config={null}
+        groupQuota={quotaFor(row.entry, null)}
         {...lockedRowProps(row, !measurementOnly, grouped)}
-        pluginMark={measurementOnly ? <span className="h-3 w-3 shrink-0" /> : (
-          <>
-            <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />
-            {effort && <span className="truncate">{pluginEngineEffortLabel(effort)}</span>}
-          </>
-        )}
+        pluginMark={<>
+          {measurementOnly ? <span className="h-3 w-3 shrink-0" /> : <PluginEngineIcon iconDataUrl={iconDataUrl} size={12} />}
+          {effort && <span className="truncate">{pluginEngineEffortLabel(effort)}</span>}
+        </>}
         narrow={narrowRows}
         measurementOnly={measurementOnly}
         selected={!measurementOnly && !locked && boundSelected(row)}
