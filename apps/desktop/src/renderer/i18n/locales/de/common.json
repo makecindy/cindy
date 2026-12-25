@@ -3068,9 +3068,15 @@
         },
         "appearance": {
           "label": "Darstellung des Sichtschutzes",
-          "hint": "Standard zeigt Illustration, Logo und Status. Vollständig schwarz zeigt nur einen schwarzen Bildschirm.",
+          "hint": "Standard zeigt Illustration, Logo und Status. Vollständig schwarz zeigt nur einen schwarzen Bildschirm. Eigenes Bild zeigt das gewählte Bild auf allen Bildschirmen im Vollbild.",
           "default": "Standard",
-          "black": "Vollständig schwarz"
+          "black": "Vollständig schwarz",
+          "custom": "Eigenes Bild",
+          "customHint": "Wird während des Sichtschutzes auf allen Bildschirmen im Vollbild angezeigt.",
+          "customPreview": "Eigenes Sichtschutz-Bild",
+          "change": "Bild ändern",
+          "clear": "Bild entfernen",
+          "customImageInvalid": "Dieses Bild konnte nicht verwendet werden. Wähle ein PNG-, JPEG- oder WebP-Bild bis 20 MB und 40.000.000 Pixeln."
         },
         "hintWindows": "Cindy verhindert den Ruhezustand bei Inaktivität. Während Aufgaben auf diesem Computer laufen oder bald beginnen, bleibt der Bildschirm an. Ohne Aufgaben kann er sich trotzdem ausschalten oder gesperrt werden. In deiner Abwesenheit verdeckt ein Sichtschutz den Bildschirm, und die KI kann weiterarbeiten, solange er nicht gesperrt ist; ein Tastendruck oder Klick sperrt ihn.",
         "hintLinux": "Das System schaltet den Bildschirm nicht mehr selbst aus und sperrt ihn nicht. In deiner Abwesenheit verdeckt ihn ein Sichtschutz, damit die KI weiterarbeiten kann; ein Tastendruck oder Klick sperrt ihn.",
