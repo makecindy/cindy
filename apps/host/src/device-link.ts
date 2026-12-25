@@ -184,7 +184,6 @@ import {
   getHostComposerDraft,
   listHostComposerDrafts,
   mutateHostComposerDraft,
-  publishHostComposerDraftChanges,
 } from './agent/composer-drafts.js';
 import { getNewMakerWorktreeBranchPreference, applyNewMakerWorktreeBranchPreference } from './agent/worktree-branch-preferences.js';
 import { captureHostTaskWriteAdmission } from './agent/provisional-session-commit.js';
@@ -3694,7 +3693,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
-  const offComposerDrafts = publishHostComposerDraftChanges(event => deps.publish?.(event));
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
   function bindSharedTaskHandler(
@@ -4588,7 +4586,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       taskCopyPeerAttachments?.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offComposerDrafts(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
+      clearInterval(poll); pluginSync?.detach(); pluginSync = null; offSettings(); offEvents(); offPresence(); offPeerRoute(); offControllerFrames(); remotePushListeners.clear(); remoteLinkCloseListeners.clear(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind(); historyQuery.dispose();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
