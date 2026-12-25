@@ -37,6 +37,23 @@ export class MobileAgentNetEngine implements NativeEnginePort {
     if (typeof agentNetNative?.resolveHost !== 'function') return null;
     return agentNetNative.resolveHost(host);
   }
+  static supportsSha256File(): boolean { return typeof agentNetNative?.sha256File === 'function'; }
+  static async sha256File(uri: string, expectedSize: number): Promise<{ sha256: string; bytesRead: number } | null> {
+    if (typeof agentNetNative?.sha256File !== 'function') return null;
+    return agentNetNative.sha256File(uri, expectedSize);
+  }
+  static supportsSha256Bytes(): boolean { return typeof agentNetNative?.sha256Bytes === 'function'; }
+  static async sha256Bytes(data: Uint8Array): Promise<Uint8Array | null> {
+    if (typeof agentNetNative?.sha256Bytes !== 'function') return null;
+    const output: Uint8Array | ArrayBuffer = await agentNetNative.sha256Bytes(data);
+    return output instanceof Uint8Array ? output : new Uint8Array(output);
+  }
+  static supportsMd5Bytes(): boolean { return typeof agentNetNative?.md5Bytes === 'function'; }
+  static async md5Bytes(data: Uint8Array): Promise<Uint8Array | null> {
+    if (typeof agentNetNative?.md5Bytes !== 'function') return null;
+    const output: Uint8Array | ArrayBuffer = await agentNetNative.md5Bytes(data);
+    return output instanceof Uint8Array ? output : new Uint8Array(output);
+  }
   static async create(options: NativeAgentNetOptions, routeGuard: () => void): Promise<MobileAgentNetEngine> {
     if (!agentNetNative) throw new Error('AGENT_NET_NATIVE_BINARY_REQUIRED');
     const owner = getMobileAuthOwner();
@@ -85,6 +102,28 @@ export class MobileAgentNetEngine implements NativeEnginePort {
     if (this.destroyed) throw new Error('AGENT_NET_ENGINE_CLOSED');
     return output instanceof Uint8Array ? output : new Uint8Array(output);
   } : undefined;
+  mediaEncryptBytes = typeof agentNetNative?.mediaEncryptBytes === 'function'
+    ? async (sessionId: number, plain: Uint8Array): Promise<Uint8Array> => {
+      if (this.destroyed || typeof agentNetNative?.mediaEncryptBytes !== 'function') throw new Error('AGENT_NET_ENGINE_CLOSED');
+      this.assertCurrent();
+      const output: Uint8Array | ArrayBuffer = await agentNetNative.mediaEncryptBytes(this.handle, sessionId, plain);
+      try { this.assertCurrent(); }
+      catch (error) { void this.destroy(); throw error; }
+      if (this.destroyed) throw new Error('AGENT_NET_ENGINE_CLOSED');
+      return output instanceof Uint8Array ? output : new Uint8Array(output);
+    }
+    : undefined;
+  mediaEncryptFileChunk = typeof agentNetNative?.mediaEncryptFileChunk === 'function'
+    ? async (sessionId: number, fileUri: string, offset: number, length: number): Promise<Uint8Array> => {
+      if (this.destroyed || typeof agentNetNative?.mediaEncryptFileChunk !== 'function') throw new Error('AGENT_NET_ENGINE_CLOSED');
+      this.assertCurrent();
+      const output: Uint8Array | ArrayBuffer = await agentNetNative.mediaEncryptFileChunk(this.handle, sessionId, fileUri, offset, length);
+      try { this.assertCurrent(); }
+      catch (error) { void this.destroy(); throw error; }
+      if (this.destroyed) throw new Error('AGENT_NET_ENGINE_CLOSED');
+      return output instanceof Uint8Array ? output : new Uint8Array(output);
+    }
+    : undefined;
   kick = agentNetNative?.kick ? (): void => {
     if (!this.destroyed) agentNetNative?.kick?.(this.handle);
   } : undefined;

@@ -730,9 +730,13 @@ export async function uploadMobileAttachmentFromFile(
     let nativeEncryptedReadHandle: { offset: number | null; readBytes(length: number): Promise<Uint8Array>; close(): void } | undefined;
     let encrypted: { key: string; sha256: string } | null = null;
     let cloudFailure: unknown;
+    const nativeEncryptFileUri = !options.deps?.readFileChunk && !options.deps?.openFile && snapshot.uri.startsWith('file://')
+      ? snapshot.uri
+      : undefined;
     try {
       encrypted = await tryUploadEncryptedMobileMedia({ deviceId: options.deviceId,
-        size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType), signal: options.signal,
+        size: candidate.size, contentType: effectiveUploadMimeType(candidate.mimeType),
+        fileUri: nativeEncryptFileUri, signal: options.signal,
         assertCurrent,
         onProgress: reportProgress,
         read: async (offset, length) => {

@@ -147,6 +147,26 @@ function binarySocket(url: string, headers: Record<string, string>): BinarySocke
     options?: { headers: Record<string, string> }) => BinarySocket;
   return new Constructor(url, undefined, { headers });
 }
+const NATIVE_HASH_MIN_BYTES = 4096;
+const NATIVE_HASH_MAX_BYTES = 16 * 1024 * 1024;
+export function mobileAgentNetSha256Base64Url(value: Uint8Array): string | Promise<string> {
+  if (value.byteLength >= NATIVE_HASH_MIN_BYTES && value.byteLength <= NATIVE_HASH_MAX_BYTES
+    && typeof MobileAgentNetEngine.supportsSha256Bytes === 'function' && MobileAgentNetEngine.supportsSha256Bytes()
+    && typeof MobileAgentNetEngine.sha256Bytes === 'function') {
+    return MobileAgentNetEngine.sha256Bytes(value)
+      .then(native => toBase64Url(native ?? sha256(value)));
+  }
+  return toBase64Url(sha256(value));
+}
+export function mobileAgentNetMd5(value: Uint8Array): Uint8Array | Promise<Uint8Array> {
+  if (value.byteLength >= NATIVE_HASH_MIN_BYTES && value.byteLength <= NATIVE_HASH_MAX_BYTES
+    && typeof MobileAgentNetEngine.supportsMd5Bytes === 'function' && MobileAgentNetEngine.supportsMd5Bytes()
+    && typeof MobileAgentNetEngine.md5Bytes === 'function') {
+    return MobileAgentNetEngine.md5Bytes(value)
+      .then(native => native ?? md5(value));
+  }
+  return md5(value);
+}
 function prepared(scope: string, base: string, signer: MobileAgentNetEngine, native: NativeAgentNetOptions,
   certificate: DeviceCertificate, root: string, guard: () => void, privateHttp: boolean): PreparedMobileAgentNetIdentity {
   if (!verifyMobileAgentNetCertificate(root, certificate) || certificate.subject !== getMobileAuthOwner().accountId
@@ -154,7 +174,7 @@ function prepared(scope: string, base: string, signer: MobileAgentNetEngine, nat
   const existing = cached?.scope === scope && cached.api.base === base && cached.api.rootPublicKey === root ? cached.api : null;
   const api = existing ?? new PortableAgentNetClient(base, signer, certificate, root, {
     assertCurrent: guard, verifyCertificate: verifyMobileAgentNetCertificate, verifyDelegation: verifyMobileAgentNetDelegation,
-    sha256: value => toBase64Url(sha256(value)), md5: value => md5(value), createWebSocket: binarySocket, ownerPinnedHttp: privateHttp,
+    sha256: mobileAgentNetSha256Base64Url, md5: mobileAgentNetMd5, createWebSocket: binarySocket, ownerPinnedHttp: privateHttp,
     relayUdpEnabled: () => getMobileAgentNetPreferences().enabled,
     mediaRoute: mobileAgentNetMediaRoute(base),
     ...(isNativeBackgroundUploadSupported()

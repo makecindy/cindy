@@ -1,13 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
 import { pickDeferredLibraryPhotos } from '@/session/deferredPhotoLibrary';
+import { preprocessMobileImageForUpload } from '@/session/mobileImagePreprocess';
 import { createMobileLocalAttachmentUploadController } from '@/session/mobileLocalAttachmentUpload';
 import type { PendingLocalAttachmentUpload } from '@/session/mobileLocalAttachmentUpload';
 import type { RemoteSerializedAttachment } from '@/session/types';
 
 const mock = vi.hoisted(() => ({
   available: true,
-  native: { pick: vi.fn(), pickMedia: undefined as undefined | ReturnType<typeof vi.fn>, load: vi.fn(), cancel: vi.fn(), release: vi.fn() },
+  native: {
+    pick: vi.fn(),
+    pickMedia: undefined as undefined | ReturnType<typeof vi.fn>,
+    load: vi.fn(),
+    loadWithOptions: undefined as undefined | ReturnType<typeof vi.fn>,
+    cancel: vi.fn(),
+    release: vi.fn(),
+  },
   deleteAsync: vi.fn(),
 }));
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => mock.available ? mock.native : null }));
@@ -24,6 +32,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mock.available = true;
   mock.native.pickMedia = mock.native.pick;
+  mock.native.loadWithOptions = undefined;
   mock.native.pick.mockResolvedValue([selection('cloud'), selection('local')]);
   mock.native.load.mockImplementation(async (id: string) => file(id));
   mock.native.cancel.mockResolvedValue(undefined);
@@ -239,5 +248,151 @@ describe('deferred photo library', () => {
     mock.native.pick.mockResolvedValue([]);
     expect(await pickDeferredLibraryPhotos(1)).toEqual([]);
     expect(mock.native.load).not.toHaveBeenCalled();
+  });
+
+  it('uses native loadWithOptions for non-original photos and skips preprocess when native optimized', async () => {
+    const loadWithOptions = vi.fn(async (id: string) => ({
+      uri: `file:///cache/${id}-opt.jpg`,
+      fileName: `${id}.jpg`,
+      mimeType: 'image/jpeg',
+      fileSize: 180_000,
+      width: 2048,
+      height: 1536,
+      optimized: true,
+    }));
+    mock.native.loadWithOptions = loadWithOptions;
+    mock.native.pick.mockResolvedValue([
+      { ...selection('camera'), width: 4032, height: 3024 },
+      { ...selection('pano'), width: 1080, height: 10000 },
+      { id: 'movie', name: 'clip', previewUri: '', mediaType: 'video' },
+    ]);
+    mock.native.load.mockImplementation(async (id: string) => ({
+      uri: `file:///cache/${id}.mov`, fileName: 'clip.mov', mimeType: 'video/quicktime', fileSize: 500,
+    }));
+
+    const preprocess = vi.fn(async (source) => source);
+    const upload = vi.fn(async (candidate: { name: string }) => ({ id: candidate.name, name: candidate.name } as RemoteSerializedAttachment));
+    const controller = createMobileLocalAttachmentUploadController({
+      preprocess,
+      statSize: async () => 180_000,
+      assertSize: () => {},
+      upload,
+      discard: vi.fn(),
+      onPendingChange: () => {},
+      onUploaded: vi.fn(),
+      onFailed: vi.fn(),
+    });
+    try {
+      const candidates = (await pickDeferredLibraryPhotos(3))!;
+      controller.enqueue(candidates, { token: 'token' });
+      expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
+      expect(loadWithOptions).toHaveBeenCalledTimes(2);
+      expect(loadWithOptions).toHaveBeenNthCalledWith(1, 'camera', {
+        maxLongEdge: 2048,
+        minShortEdge: 800,
+        maxPixels: 12_000_000,
+        jpegQuality: 0.8,
+        transcodeJpegQuality: 0.9,
+      });
+      expect(loadWithOptions).toHaveBeenNthCalledWith(2, 'pano', {
+        maxLongEdge: 7407,
+        minShortEdge: 800,
+        maxPixels: 12_000_000,
+        jpegQuality: 0.8,
+        transcodeJpegQuality: 0.9,
+      });
+      expect(mock.native.load).toHaveBeenCalledExactlyOnceWith('movie');
+      expect(preprocess).not.toHaveBeenCalled();
+    } finally {
+      controller.dispose();
+    }
+  });
+
+  it('keeps transparent PNG preprocessing, original mode passthrough, and old-binary load(id) fallback', async () => {
+    const loadWithOptions = vi.fn(async () => ({
+      uri: 'file:///cache/transparent.png',
+      fileName: 'transparent.png',
+      mimeType: 'image/png',
+      fileSize: 600_000,
+      width: 3000,
+      height: 2000,
+    }));
+    mock.native.loadWithOptions = loadWithOptions;
+    mock.native.pick.mockResolvedValue([{ ...selection('transparent'), width: 3000, height: 2000 }]);
+
+    const preprocess = vi.fn(async (source) => source);
+    const controller = createMobileLocalAttachmentUploadController({
+      preprocess,
+      statSize: async () => 600_000,
+      assertSize: () => {},
+      upload: vi.fn(async (c: { name: string }) => ({ id: c.name, name: c.name } as RemoteSerializedAttachment)),
+      discard: vi.fn(),
+      onPendingChange: () => {},
+      onUploaded: vi.fn(),
+      onFailed: vi.fn(),
+    });
+    try {
+      controller.enqueue((await pickDeferredLibraryPhotos(1))!, { token: 'token' });
+      expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
+      expect(loadWithOptions).toHaveBeenCalledOnce();
+      expect(preprocess).toHaveBeenCalledOnce();
+    } finally {
+      controller.dispose();
+    }
+
+    mock.native.pick.mockResolvedValue([{ ...selection('orig'), width: 4032, height: 3024 }]);
+    const origCandidates = (await pickDeferredLibraryPhotos(1, { original: true }))!;
+    await origCandidates[0].resolve!();
+    expect(mock.native.load).toHaveBeenCalledWith('orig');
+    expect(loadWithOptions).toHaveBeenCalledOnce();
+
+    mock.native.loadWithOptions = undefined;
+    mock.native.load.mockClear();
+    mock.native.pick.mockResolvedValue([{ ...selection('legacy'), width: 4032, height: 3024 }]);
+    const legacyCandidates = (await pickDeferredLibraryPhotos(1))!;
+    await legacyCandidates[0].resolve!();
+    expect(mock.native.load).toHaveBeenCalledExactlyOnceWith('legacy');
+  });
+
+  it('preserves the original JPEG when native export declines a larger output and preprocess also produces a larger JPEG', async () => {
+    const originalUri = 'file:///cache/compact-3000x2000.jpg';
+    const largerUri = 'file:///cache/reencoded-larger.jpg';
+    const loadWithOptions = vi.fn(async () => ({
+      uri: originalUri,
+      fileName: 'compact.jpg',
+      mimeType: 'image/jpeg',
+      fileSize: 1_271_817,
+      width: 3000,
+      height: 2000,
+    }));
+    mock.native.loadWithOptions = loadWithOptions;
+    mock.native.pick.mockResolvedValue([{ ...selection('compact'), width: 3000, height: 2000 }]);
+
+    const upload = vi.fn(async (c: { name: string }) => ({ id: c.name, name: c.name } as RemoteSerializedAttachment));
+    const controller = createMobileLocalAttachmentUploadController({
+      preprocess: (img) => preprocessMobileImageForUpload(img, {
+        run: async () => ({ uri: largerUri }),
+        statSize: async () => 2_072_155,
+      }),
+      statSize: async () => 1_271_817,
+      assertSize: () => {},
+      upload,
+      discard: vi.fn(),
+      onPendingChange: () => {},
+      onUploaded: vi.fn(),
+      onFailed: vi.fn(),
+    });
+    try {
+      controller.enqueue((await pickDeferredLibraryPhotos(1))!, { token: 'token' });
+      expect(await controller.waitForIdle()).toEqual({ failedCount: 0 });
+      expect(upload).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'compact.jpg', size: 1_271_817, mimeType: 'image/jpeg' }),
+        originalUri,
+        expect.anything(),
+      );
+      expect(mock.deleteAsync).toHaveBeenCalledWith(largerUri, { idempotent: true });
+    } finally {
+      controller.dispose();
+    }
   });
 });
