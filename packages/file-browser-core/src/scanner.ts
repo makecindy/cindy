@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { promises as fs, type BigIntStats, type Stats, type Dirent } from 'node:fs';
 import path from 'node:path';
@@ -467,15 +468,12 @@ export async function writeFile(
     throw new Error(`content too large (>${MAX_FILE_BYTES} bytes)`);
   }
 
-  const probeHandle = await fs.open(realAbs, 'r');
-  try {
-    const probe = Buffer.alloc(Math.min(st.size, 4096));
-    if (probe.length > 0) await probeHandle.read(probe, 0, probe.length, 0);
-    if (isBinaryProbe(probe, sub)) {
-      throw new Error(`binary file: ${relPath}`);
-    }
-  } finally {
-    await probeHandle.close();
+  const existing = await fs.readFile(realAbs);
+  if (isBinaryProbe(existing.subarray(0, 4096), sub)) {
+    throw new Error(`binary file: ${relPath}`);
+  }
+  if (!isUtf8(existing)) {
+    throw new Error(`FILE_NOT_UTF8: not saved, only UTF-8 text files can be edited: ${relPath}`);
   }
 
   await publishFileBytes(realAbs, buf, st, assertTarget);

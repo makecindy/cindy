@@ -27,7 +27,7 @@ import {
   type PushOwnerStamp,
 } from '@cindy/device-link';
 import { REVEALABLE_IGNORE_DIR_NAMES } from '../../shared/ignoreNames';
-import { FileServiceRpcError, WorkdirWatchManager } from '@cindy/remote-file-service';
+import { WorkdirWatchManager } from '@cindy/remote-file-service';
 import type { FsRpcMethods } from '@cindy/remote-file-service/protocol';
 
 import { createLogger } from '../logger.js';
@@ -57,6 +57,7 @@ import { getSafeDataOwnerPushStamp } from '../device-link/broadcast-tap.js';
 import * as subscriptions from '../device-link/subscriptions.js';
 import { getRipgrepBinaryPath } from '../maker-host/runtime-configs.js';
 import { getRemoteFileBrowser } from './remote-deps.js';
+import { remoteWriteRefusal } from './deviceOpCore.js';
 import { generateFileThumbnail } from './thumbnail.js';
 import {
   createDirExportDeps,
@@ -464,13 +465,8 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
           });
           return { ok: true as const, ...r };
         } catch (err) {
-          if (
-            err instanceof FileServiceRpcError &&
-            err.code === 'OPERATION_FAILED' &&
-            err.message.startsWith('FILE_TARGET_CHANGED:')
-          ) {
-            return bad('FILE_TARGET_CHANGED');
-          }
+          const refusal = remoteWriteRefusal(err);
+          if (refusal) return bad(refusal);
           throw err;
         }
       }

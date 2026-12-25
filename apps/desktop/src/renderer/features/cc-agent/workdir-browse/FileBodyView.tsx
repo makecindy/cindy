@@ -181,6 +181,8 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const savingRef = useRef(false);
   const saveTargetRef = useRef({});
   const [saveError, setSaveError] = useState<string | null>(null);
+  const saveErrorRef = useRef(saveError);
+  saveErrorRef.current = saveError;
   const editorRef = useRef<PlaintextEditorHandle>(null);
   const getSelectedSourceText = useCallback(
     () => editorRef.current?.getSelectionText() ?? null,
@@ -438,10 +440,20 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     if (!relPath) return true;
     const editorValue = editorRef.current?.getValue();
     if (editorValue == null) return true;
+    const target = saveTargetRef.current;
+    const isCurrent = () => saveTargetRef.current === target;
+    const fail = (reason: string): false => {
+      const message = reason.includes('FILE_NOT_UTF8') ? t('ccAgent.workdirBrowse.fileBody.notUtf8') : reason;
+      const current = isCurrent();
+      if (current) setSaveError(message);
+      if (!opts?.silent || !current || message !== saveErrorRef.current) toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
+      return false;
+    };
     const normalize = (s: string) => s.replace(/\r\n/g, '\n');
     const original = initialContentRef.current;
     if (!savingRef.current && normalize(editorValue) === normalize(original)) {
       setDirty(false);
+      setSaveError(null);
       return true;
     }
     if (
@@ -451,22 +463,17 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       const targetChanged = initialResolvedPathRef.current !== undefined &&
         latestResolvedPathRef.current !== undefined &&
         initialResolvedPathRef.current !== latestResolvedPathRef.current;
-      const msg = targetChanged
+      return fail(targetChanged
         ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
-        : t('ccAgent.workdirBrowse.fileBody.externalChangeBlocked');
-      setSaveError(msg);
-      toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
-      return false;
+        : t('ccAgent.workdirBrowse.fileBody.externalChangeBlocked'));
     }
     const originalUsesCRLF = original.includes('\r\n');
     const next = originalUsesCRLF
       ? editorValue.replace(/\r?\n/g, '\r\n')
       : editorValue;
-    const target = saveTargetRef.current;
-    const isCurrent = () => saveTargetRef.current === target;
     setSaving(true);
     savingRef.current = true;
-    setSaveError(null);
+    if (!opts?.silent) setSaveError(null);
     try {
       const res = await fileBrowserApiFor(deviceId).writeFile({
         workdir,
@@ -476,13 +483,11 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         expectedResolvedPath: initialResolvedPathRef.current,
       });
       if (!res.ok) {
-        const message = res.message.includes('FILE_TARGET_CHANGED')
-          ? t('ccAgent.workdirBrowse.fileBody.targetChanged') : res.message;
-        if (isCurrent()) setSaveError(message);
-        toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
-        return false;
+        return fail(res.message.includes('FILE_TARGET_CHANGED')
+          ? t('ccAgent.workdirBrowse.fileBody.targetChanged') : res.message);
       }
       if (isCurrent()) {
+        setSaveError(null);
         setBaseline(next, res.resolvedPath ?? initialResolvedPathRef.current);
         latestDiskContentRef.current = next;
         onSaved?.({
@@ -498,10 +503,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       }
       return isCurrent() && !hasUnsavedEdits();
     } catch (err) {
-      const msg = String(err);
-      if (isCurrent()) setSaveError(msg);
-      toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
-      return false;
+      return fail(String(err));
     } finally {
       if (isCurrent()) {
         setDirty(hasUnsavedEdits());
@@ -1148,6 +1150,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                     ? (val) => {
                         const hasChange = savingRef.current || val !== initialContentNormalizedRef.current;
                         setDirty(hasChange);
+                        if (!hasChange) setSaveError(null);
                         if (isSvg) setSvgDraft(val);
                         if (isCsv) setCsvDraft(val);
                         if (isMarkdown) {

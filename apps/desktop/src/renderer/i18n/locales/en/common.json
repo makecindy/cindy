@@ -22655,6 +22655,7 @@
         "menuInsertTable": "Insert table",
         "externalChangeBlocked": "The file changed on disk. Autosave paused; save manually to overwrite.",
         "targetChanged": "The file now points to a different location. Your draft is still in the editor. Copy it before reopening the file.",
+        "notUtf8": "This file isn't UTF-8 encoded and can't be edited here. Your changes weren't saved, and the original file is unchanged.",
         "tableMenu": {
           "addRowAbove": "Add row above",
           "addRowBelow": "Add row below",

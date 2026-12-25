@@ -1324,15 +1324,13 @@ describe('file-browser device-op', () => {
     });
   });
 
-  it('nested SSH: returns target-change failures without rejecting the device invocation', async () => {
+  it.each([
+    'FILE_TARGET_CHANGED: file target changed; reopen the file before saving',
+    'FILE_NOT_UTF8: not saved, only UTF-8 text files can be edited: a.md',
+  ])('nested SSH: returns "%s" without rejecting the device invocation', async (reason) => {
     guardMock.mockResolvedValue({ allowed: false, reason: 'not-found' });
     dbRowsMock.mockReturnValue([{ remoteHostId: 'host-1' }]);
-    sshRequestMock.mockRejectedValueOnce(
-      new FileServiceRpcError(
-        'OPERATION_FAILED',
-        'FILE_TARGET_CHANGED: file target changed; reopen the file before saving',
-      ),
-    );
+    sshRequestMock.mockRejectedValueOnce(new FileServiceRpcError('OPERATION_FAILED', reason));
 
     await expect(
       handleRemoteOp({
@@ -1342,7 +1340,7 @@ describe('file-browser device-op', () => {
         contentGz: gzipSync(Buffer.from('retained draft')).toString('base64'),
         expectedResolvedPath: 'original/a.md',
       }),
-    ).resolves.toEqual({ ok: false, message: 'FILE_TARGET_CHANGED' });
+    ).resolves.toEqual({ ok: false, message: reason.split(':')[0] });
     expect(sshRequestMock).toHaveBeenCalledTimes(1);
     expect(sshRequestMock).toHaveBeenCalledWith('host-1', 'writeFile', {
       workdir: '/remote/proj',

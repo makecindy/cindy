@@ -460,6 +460,53 @@ describe('readFile binary detection', () => {
     }
   });
 
+  it.each([
+    ['GBK', Buffer.concat([Buffer.alloc(5000, 'a'), Buffer.from('d6d0cec4', 'hex')])],
+    ['UTF-16 without NUL bytes', Buffer.from('\ufeff中文说明', 'utf16le')],
+  ])('refuses to save over a %s file and leaves its bytes untouched', async (_name, original) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    try {
+      const file = path.join(root, 'notes.md');
+      await fsWriteFile(file, original);
+      const { content } = await readFile(root, 'notes.md');
+      await expect(writeFile(root, 'notes.md', `${content}!`)).rejects.toThrow(/^FILE_NOT_UTF8:/);
+      expect(await fsReadFile(file)).toEqual(original);
+      expect(await fsReaddir(root)).toEqual(['notes.md']);
+      await fsWriteFile(file, '中文');
+      await writeFile(root, 'notes.md', '中文!');
+      expect(await fsReadFile(file, 'utf8')).toBe('中文!');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([['with a BOM', '\ufeff中文\r\n'], ['empty', '']])('still saves a UTF-8 file that is %s', async (_name, original) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    try {
+      await createFile(root, 'notes.txt');
+      await fsWriteFile(path.join(root, 'notes.txt'), original);
+      const { content } = await readFile(root, 'notes.txt');
+      await writeFile(root, 'notes.txt', `${content}é`);
+      expect(await fsReadFile(path.join(root, 'notes.txt'))).toEqual(Buffer.from(`${original}é`));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to save over a file that grew past the edit limit, before looking at its bytes', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    try {
+      const file = path.join(root, 'app.log');
+      const size = 2 * 1024 * 1024 + 1;
+      await fsWriteFile(file, 'start');
+      await fsTruncate(file, size);
+      await expect(writeFile(root, 'app.log', 'edited')).rejects.toThrow(/^file too large to edit/);
+      expect((await fsStat(file)).size).toBe(size);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('refuses to overwrite a NUL-free PDF through the text editor path', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     try {
