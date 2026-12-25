@@ -124,7 +124,7 @@ async function probeRemoteDesktopNotificationSupport(
     let expired = false;
     try {
       const result = await Promise.race([
-        invoke(deviceId, 'maker:get-capabilities', [agentKind]),
+        invoke(deviceId, 'maker:get-capabilities', [agentKind], { background: false }),
         new Promise<undefined>((resolve) => {
           timer = setTimeout(() => {
             expired = true;

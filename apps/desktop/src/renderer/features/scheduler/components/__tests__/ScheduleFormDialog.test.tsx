@@ -184,7 +184,7 @@ it('creates an automation on a standalone Host without asking for desktop notifi
   fireEvent.click(screen.getByRole('button', { name: 'scheduler.editor.promptDialog.createAria' }));
   await waitFor(() => expect(created).toHaveLength(1));
   expect(created[0]).toMatchObject({ notify: { desktop: false } });
-  expect(invoke).toHaveBeenCalledWith(host, 'maker:get-capabilities', [expect.any(String)]);
+  expect(invoke).toHaveBeenCalledWith(host, 'maker:get-capabilities', [expect.any(String)], { background: false });
 });
 
 beforeEach(() => {

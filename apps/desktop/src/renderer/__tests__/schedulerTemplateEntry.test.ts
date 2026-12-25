@@ -534,7 +534,7 @@ it('creates an automation on a selected standalone Host without requesting deskt
 
   await waitFor(() => expect(created).toHaveLength(1));
   expect(created[0]).toMatchObject({ name: 'Host job', notify: { desktop: false } });
-  expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:get-capabilities', ['claude-code']);
+  expect(invoke).toHaveBeenCalledWith(deviceId, 'maker:get-capabilities', ['claude-code'], { background: false });
   expect(createSchedule).not.toHaveBeenCalled();
 });
 
