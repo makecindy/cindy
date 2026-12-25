@@ -248,6 +248,38 @@ describe('local history during clear', () => {
   const clearedAt = '2026-09-28T00:00:01.000Z';
   const afterClear = (s: string) => dbMessage(s, 'new', 'After clear', '2026-09-28T00:00:01.001Z', 'user');
 
+  it('retries the failed older page with the same cursor and stops at the clear boundary', async () => {
+    const s = sid();
+    await openSession(s);
+    try {
+      const read = vi.mocked(window.electronAPI.localDb.messages.historyView);
+      const latest = dbMessage(s, 'latest', 'Latest', '2026-09-28T00:00:02.000Z', 'user');
+      read.mockResolvedValueOnce({
+        version: 1, items: projectHistoryView([latest], false), hasMore: true, nextCursor: latest.id,
+      });
+      onPatchedCb?.({ sessionId: s, patch: { clearedAt } }, OWNER_STAMP);
+      await flush();
+      const failed = Promise.withResolvers<Awaited<ReturnType<typeof read>>>();
+      read.mockReturnValueOnce(failed.promise);
+      const pending = makerChatStore.loadOlderMessages(s);
+      expect(makerChatStore.getSnapshot(s).isLoadingMore).toBe(true);
+      failed.reject(new Error('temporary failure'));
+      await expect(pending).rejects.toThrow('temporary failure');
+      expect(makerChatStore.getSnapshot(s)).toMatchObject({ isLoadingMore: false, hasMoreMessages: true });
+      expect(renderedClientIds(s)).toEqual(['latest']);
+      read.mockResolvedValueOnce({
+        version: 1, items: projectHistoryView([...rowsBySession.get(s)!, afterClear(s)], false),
+        hasMore: true, nextCursor: 'hidden',
+      });
+      await expect(makerChatStore.loadOlderMessages(s)).resolves.toBe(true);
+      expect(read.mock.calls.slice(-2).map(call => call[1]?.before)).toEqual([latest.id, latest.id]);
+      expect(renderedClientIds(s)).toEqual(['new', 'latest']);
+      expect(makerChatStore.getSnapshot(s)).toMatchObject({ isLoadingMore: false, hasMoreMessages: false });
+    } finally {
+      makerChatStore.purgeSession(s);
+    }
+  });
+
   it.each(['patch-only', 'projection-first'])('applies another window’s clear to just its local history (%s)', async order => {
     const s = sid();
     const other = sid();

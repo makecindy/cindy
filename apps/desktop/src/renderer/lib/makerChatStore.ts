@@ -1,5 +1,6 @@
 import { omittedImageName } from './omittedImageName';
 import { isCompactingWorkingStatus } from '../../shared/workingStatus';
+import { hostRemoteTargetErrorI18nKey } from '../../shared/hostRemoteTargets';
 import { readSucceededBackgroundCommandIds } from './backgroundCommandWakeup';
 import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
@@ -446,6 +447,8 @@ export function remoteErrorI18nKey(msg: string): string | undefined {
   if (recovery) return `sharedTaskRecovery.reason.${recovery}`;
   const limitKey = remoteAgentLimitErrorKey(msg);
   if (limitKey) return limitKey;
+  const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
+  if (remoteTargetKey) return remoteTargetKey;
   const parsed = parseAgentErrorCode(msg);
   return parsed ? chatRemoteErrorGuidanceKey(parsed.code, null) : undefined;
 }
@@ -461,6 +464,8 @@ export function decodeRemoteErrorMessage(msg: string): string {
   if (recovery) return i18n.t(`sharedTaskRecovery.reason.${recovery}`);
   const limitKey = remoteAgentLimitErrorKey(msg);
   if (limitKey) return i18n.t(limitKey);
+  const remoteTargetKey = hostRemoteTargetErrorI18nKey(msg);
+  if (remoteTargetKey) return i18n.t(remoteTargetKey);
   const parsed = parseAgentErrorCode(msg);
   return parsed
     ? i18n.t(chatRemoteErrorGuidanceKey(parsed.code, null)!, { defaultValue: parsed.fallback })
@@ -6361,7 +6366,7 @@ export function handleStreamEvent(
   if (errorData) {
     const retryMessage = typeof errorData.message === 'string' ? errorData.message : '';
     const retryReason = typeof errorData.reason === 'string' ? errorData.reason : undefined;
-    const nativeRetry = readModelRequestRetry(errorData);
+    const nativeRetry = readModelRequestRetry(errorData, event.source);
     const legacyReconnect = !isTerminalErrorData(errorData) ? parseReconnectAttemptMessage(retryMessage) : null;
     const actionableReconnect = !!legacyReconnect && isCodexUserActionableRetryError(errorData);
     const reconnectAttempt = legacyReconnect

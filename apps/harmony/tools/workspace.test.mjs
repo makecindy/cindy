@@ -4778,6 +4778,346 @@ test('read the voice dictionary from its Host and reject a late reply after swit
   assert.equal(saved.size,1);
 });
 
+test('voiceDictionary reads an online non-scoped host when Home is filtered to another computer', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-read-non-scoped');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v) };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: [
+      { id: 'mac-a', title: 'Mac A', offline: false },
+      { id: 'mac-b', title: 'Mac B', offline: false },
+    ],
+  });
+  app.home.scope = 'mac-b';
+  app.home.peers.set('mac-b', {
+    id: 'mac-b',
+    call: async () => ({ ok: true, emittedAt: 1000, stateVector: {}, entries: [] }),
+  });
+  const opened = [];
+  const closed = [];
+  app.client = {
+    isLinkReady: () => false,
+    openLink: async (host) => { opened.push(host); return { capabilities: [] }; },
+    closeLink: (host, reason) => { closed.push([host, reason]); },
+    invoke: async (host, { channel }) => {
+      if (host === 'mac-a' && channel === 'device-link:voice:dictionary:get') {
+        return {
+          ok: true,
+          result: { ok: true, emittedAt: 2000, stateVector: { 'mac-a': '1' }, entries: [{ text: 'Alpha', frequency: 1, aliases: [] }] },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const view = await app.voiceDictionary();
+  assert.deepEqual(view.rows.map(r => r.text), ['Alpha']);
+  assert.equal(app.home.peers.has('mac-a'), false);
+  assert.deepEqual(opened, ['mac-a']);
+  assert.deepEqual(closed, []);
+});
+
+test('mutateVoiceDictionary applies returned desktop snapshots for add and delete under another Home scope', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-mutate-snapshot');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v) };
+  await app.cache.write(
+    ['u1', 'mac-a', '', 'voice-dictionary'],
+    { entries: [{ text: 'OldTerm', frequency: 1, aliases: [] }], stateVector: { 'mac-a': '1' }, emittedAt: 1000, fetchedAt: 1000 },
+  );
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: [
+      { id: 'mac-a', title: 'Mac A', offline: false },
+      { id: 'mac-b', title: 'Mac B', offline: false },
+    ],
+  });
+  app.home.scope = 'mac-b';
+  app.home.peers.set('mac-b', {
+    id: 'mac-b',
+    call: async () => ({ ok: true, emittedAt: 1000, stateVector: { 'mac-a': '1' }, entries: [{ text: 'OldTerm', frequency: 1, aliases: [] }] }),
+  });
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => ({ capabilities: [] }),
+    invoke: async (host, { channel, args }) => {
+      assert.equal(host, 'mac-a');
+      if (channel === 'device-link:voice:dictionary:mutate') {
+        const req = args[0];
+        if (req.action === 'add') {
+          return {
+            ok: true,
+            result: {
+              ok: true,
+              snapshot: {
+                ok: true, emittedAt: 2000, stateVector: { 'mac-a': '2' },
+                entries: [
+                  { text: 'OldTerm', frequency: 1, aliases: [] },
+                  { text: 'HarmonyOS', frequency: 1, aliases: [{ text: '鸿蒙', count: 1 }] },
+                ],
+              },
+            },
+          };
+        }
+        return {
+          ok: true,
+          result: {
+            ok: true,
+            snapshot: {
+              ok: true, emittedAt: 3000, stateVector: { 'mac-a': '3' },
+              entries: [{ text: 'OldTerm', frequency: 1, aliases: [] }],
+            },
+          },
+        };
+      }
+      throw new Error('unexpected follow-up read failure');
+    },
+  };
+
+  const added = await app.settings.mutateVoiceDictionary('mac-a', { action: 'add', text: 'HarmonyOS', aliases: ['鸿蒙'] });
+  assert.deepEqual(added.rows.map(r => r.text), ['HarmonyOS', 'OldTerm']);
+  assert.deepEqual(added.rows.find(r => r.text === 'HarmonyOS')?.aliases, ['鸿蒙']);
+  const removed = await app.settings.mutateVoiceDictionary('mac-a', { action: 'delete', originalText: 'HarmonyOS' });
+  assert.deepEqual(removed.rows.map(r => r.text), ['OldTerm']);
+});
+
+test('mutateVoiceDictionary falls back to voiceDictionary refresh when host reply omits snapshot', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-mutate-fallback');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v) };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: [{ id: 'mac-a', title: 'Mac A', offline: false }],
+  });
+  let gets = 0;
+  app.home.peers.set('mac-a', {
+    id: 'mac-a',
+    call: async (channel) => {
+      assert.equal(channel, 'device-link:voice:dictionary:get');
+      gets++;
+      return { ok: true, emittedAt: 2000, stateVector: { 'mac-a': '2' }, entries: [{ text: 'LegacySync', frequency: 1, aliases: [] }] };
+    },
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { channel }) => {
+      assert.equal(channel, 'device-link:voice:dictionary:mutate');
+      return { ok: true, result: { ok: true } };
+    },
+  };
+
+  const view = await app.settings.mutateVoiceDictionary('mac-a', { action: 'add', text: 'LegacySync' });
+  assert.equal(gets, 1);
+  assert.deepEqual(view.rows.map(r => r.text), ['LegacySync']);
+});
+
+test('voiceDictionary read keeps the reliable link open for concurrent settings requests on the same host', async t => {
+  let socket;
+  const seqByHost = new Map();
+  let releaseDict;
+  let releaseProviders;
+  const receive = (kind, payload, src, id, extra = {}) =>
+    socket.emit('message', JSON.stringify({ v: 1, kind, src, dst: 'phone', id, payload, ...extra }));
+  globalThis.harmonyPorts = {
+    relayUrl: 'ws://fixture.invalid',
+    accountUrl: 'https://fixture.invalid',
+    directoryUrl: '/devices',
+    request: async url => url === '/devices'
+      ? { devices: [
+        { deviceId: 'mac-a', name: 'Mac A', online: true, platform: 'darwin', remoteControlEnabled: true },
+        { deviceId: 'mac-b', name: 'Mac B', online: true, platform: 'darwin', remoteControlEnabled: true },
+      ] }
+      : [],
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          if (frame.kind === 'hello') {
+            return receive('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'u1' }, undefined, frame.id);
+          }
+          if (frame.kind === 'link-open') {
+            return receive('link-accept', {
+              appVersion: 'fixture',
+              allowlistHash: 'fixture',
+              capabilities: ['reliable-transport-v1'],
+              transportStreamId: 'stream-' + frame.dst,
+            }, frame.dst, frame.id);
+          }
+          if (frame.kind !== 'invoke') return;
+          const sendResult = (result) => {
+            const nextSeq = (seqByHost.get(frame.dst) || 0) + 1;
+            seqByHost.set(frame.dst, nextSeq);
+            receive(
+              'invoke-result',
+              {
+                __cindyDeviceLinkTransport: { version: 1, streamId: 'stream-' + frame.dst, seq: nextSeq },
+                data: JSON.stringify({ ok: true, result }),
+              },
+              frame.dst,
+              frame.id,
+            );
+          };
+          const inner = frame.payload?.__cindyDeviceLinkTransport
+            ? JSON.parse(frame.payload.data)
+            : frame.payload;
+          const { channel } = inner;
+          if (channel === 'device-link:voice:dictionary:get' && frame.dst === 'mac-a') {
+            releaseDict = () => sendResult({ ok: true, emittedAt: 2000, stateVector: { 'mac-a': '1' }, entries: [{ text: 'Alpha', frequency: 1, aliases: [] }] });
+            return;
+          }
+          if (channel === 'maker:provider:list' && frame.dst === 'mac-a') {
+            releaseProviders = () => sendResult([{ id: 'p-1', name: 'OpenAI', source: 'custom', connected: true, remoteInvocationEnabled: true }]);
+            return;
+          }
+          sendResult([]);
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-concurrent-settings');
+  const app = new Workspace(() => {}, true);
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v), forget: async () => {} };
+  app.session = { id: 'u1' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.home.scope = 'mac-b';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+  await until(() => app.state.relay === 'online' && app.state.devices.length === 2);
+  assert.equal(app.home.peers.has('mac-a'), false);
+
+  const dictRead = app.voiceDictionary();
+  await until(() => !!releaseDict);
+  const providersRead = app.settings.listShareableProviders('mac-a');
+  await until(() => !!releaseProviders);
+  releaseDict();
+  const dictView = await dictRead;
+  assert.deepEqual(dictView.rows.map(r => r.text), ['Alpha']);
+  releaseProviders();
+  const providers = await providersRead;
+  assert.deepEqual(providers, [{ id: 'p-1', name: 'OpenAI' }]);
+});
+
+test('computers that never answer do not hold up the voice dictionary, and their late replies are kept only while they belong', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-unresponsive');
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v) };
+  const saved = (host, owner = 'u1') => store.get(JSON.stringify([owner, host, '', 'voice-dictionary']))?.entries.map(entry => entry.text);
+  const snapshot = (text, emittedAt) => ({ ok: true, emittedAt, entries: [{ text, frequency: 1, aliases: [] }] });
+  const silent = ['back-later', 'removed', 'switched', 'never-a', 'never-b', 'never-c'];
+  await app.cache.write(['u1', 'back-later', '', 'voice-dictionary'], { ...snapshot('Cached', 1000), fetchedAt: 1000 });
+  app.show({ account: 'u1', relay: 'online', linked: true,
+    devices: [...silent, 'selected'].map(id => ({ id, title: id, offline: false })) });
+  app.home.scope = 'selected';
+  app.home.peers.set('selected', { id: 'selected', call: async () => snapshot('Selected', 1500) });
+  const answers = new Map();
+  app.client = {
+    isLinkReady: () => true,
+    invoke: (host, { channel }) => channel === 'device-link:voice:dictionary:mutate'
+      ? Promise.resolve({ ok: true, result: { ok: true, snapshot: snapshot('Added', 2000) } })
+      : new Promise(resolve => { answers.set(host, text => resolve({ ok: true, result: snapshot(text, 3000) })); }),
+  };
+
+  let view;
+  const reading = app.voiceDictionary().then(value => { view = value; });
+  await settle();
+  assert.deepEqual([...answers.keys()], silent);
+  assert.deepEqual(saved('selected'), ['Selected']);
+  assert.equal(view, undefined);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.deepEqual(view?.rows.map(row => row.text), ['Selected']);
+  await reading;
+  const added = await app.settings.mutateVoiceDictionary('selected', { action: 'add', text: 'Added' });
+  assert.deepEqual(added.rows.map(row => row.text), ['Added']);
+
+  answers.get('back-later')('Late');
+  await settle();
+  assert.deepEqual(saved('back-later'), ['Late']);
+  app.show({ devices: app.state.devices.filter(device => device.id !== 'removed') });
+  answers.get('removed')('Late');
+  await settle();
+  assert.equal(saved('removed'), undefined);
+  app.session = { id: 'u2' };
+  answers.get('switched')('Late');
+  await settle();
+  assert.equal(saved('switched'), undefined);
+  assert.equal(saved('switched', 'u2'), undefined);
+});
+
+test('a voice dictionary save survives an older read that finishes storing after it', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-save-order');
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  let finishOlder;
+  app.cache = {
+    read: async k => store.get(JSON.stringify(k)),
+    write: async (k, v) => {
+      if (v.entries[0].text === 'Older') await new Promise(resolve => { finishOlder = resolve; });
+      if (v.entries[0].text === 'Unwritable') throw new Error('disk full');
+      store.set(JSON.stringify(k), v);
+    },
+  };
+  app.show({ account: 'u1', relay: 'online', linked: true, devices: [{ id: 'mac-a', title: 'Mac A', offline: false }] });
+  const snapshot = (text, emittedAt) => ({ ok: true, emittedAt, entries: [{ text, frequency: 1, aliases: [] }] });
+  app.home.peers.set('mac-a', { id: 'mac-a', call: async () => snapshot('Older', 1000) });
+  let clock = 1000;
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { args }) => ({ ok: true, result: { ok: true, snapshot: snapshot(args[0].text, clock += 1000) } }),
+  };
+  const save = text => app.settings.mutateVoiceDictionary('mac-a', { action: 'add', text });
+  const texts = view => view.rows.map(row => row.text);
+
+  const reading = app.voiceDictionary();
+  await settle();
+  assert.equal(typeof finishOlder, 'function');
+  const saving = save('Newer');
+  await settle();
+  finishOlder();
+  await reading;
+  assert.deepEqual(texts(await saving), ['Newer']);
+  assert.deepEqual([...store.values()].map(value => value.entries[0].text), ['Newer']);
+
+  const [, next] = await Promise.all([save('Unwritable'), save('Next')]);
+  assert.deepEqual(texts(next), ['Next']);
+  assert.equal(app.home.dictionarySaves.size, 0);
+});
+
 test('admit an invited guest, read and send on its scoped link, then clear access on revocation', async t => {
   t.after(()=>{ delete globalThis.harmonyPorts; });
   const token='a'.repeat(43), log=[], messages=[];
@@ -6383,16 +6723,18 @@ test('taskPlugins reads effectiveEnabled with enabled fallback and pluginDetail 
   );
 
   const view = app.management.open('plugins', host);
-  view.plugins = { detail: async () => ({}) };
+  view.plugins = { detail: async (id) => (id === 'market-tools' ? { manifest: { tools: [{ name: 'search_issues' }, 'create_pr'] } } : {}) };
   view.snapshot = {
     ghosts: [{
       instanceKey: 'legacy-plugin', enabled: true, builtin: false,
       manifest: { id: 'legacy-plugin', name: 'Legacy', version: '1.0.0', permissions: ['network'], tools: [] },
     }],
-    market: { items: [] },
+    market: { items: [{ pluginId: 'market-tools' }, { pluginId: 'market-empty' }] },
   };
   const detail = await view.pluginDetail('installed:legacy-plugin');
   assert.deepEqual(detail.permissions, ['network']);
+  assert.deepEqual((await view.pluginDetail('market:market-tools')).tools, ['search_issues', 'create_pr']);
+  assert.deepEqual((await view.pluginDetail('market:market-empty')).tools, []);
   view.close();
 });
 
