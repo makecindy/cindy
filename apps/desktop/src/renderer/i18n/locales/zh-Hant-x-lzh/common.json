@@ -232,7 +232,9 @@
     "connectMessage": "許「{{app}}」用 Cindy 乎？",
     "connectDetail": "此應用程式可覽模型與供方之目錄、自立執行並供工具。原生執行可依今系統使用者之權柄讀寫檔案、執行命令；工作目錄不限其存取之範圍。供方憑證留於 Cindy。可於 規制 → 遠端連線 → 此機應用程式之連線 中逐一撤其連線。",
     "cancel": "罷",
-    "allow": "許連",
+    "allowAlways": "永許",
+    "allowOnce": "暫許一次",
+    "deny": "卻之",
     "revokeMessage": "撤所有此機應用程式之連線乎？",
     "revokeDetail": "此機應用程式之連線將盡失效，方行之接入差事將止。需時可再請連線。",
     "clientIdentity": "應用程式自報編號：{{id}}\n版本：{{version}}\n名與編號皆申請方自供，非 Cindy 已驗其發行者。",
@@ -17381,7 +17383,10 @@
           "dirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將其目錄增為一案，再遣一次。",
           "worktreeRetry": "獨立 worktree 未備，項目未改。可重發再試。",
           "preparingWorktree": "方備 worktree…",
-          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 之模型今不可用，此訊未行。請於 {{appName}} 之「規制 → 模型供方 → 智慧路由」為其另擇一模型，再遣一次。",
+          "companionNoModel": "{{name}} 尚無可用之模型，此訊未行。請於 {{appName}} 之「規制 → 模型供方 → 智慧路由」為其擇一模型，再遣一次。",
+          "companionUnavailable": "司答之同伴今不可用，此訊未行。請於 {{appName}} 之「規制 → IM 機器人」重擇「得訊之後」所付，再遣一次。"
         }
       },
       "wecom": {
@@ -22392,6 +22397,9 @@
           "reviewRequired": "待審"
         },
         "checksTotal": "凡 {{count}} 項",
+        "cancelled": "已撤",
+        "timedOut": "逾時",
+        "notPassed": "未過",
         "failed": "未成",
         "passed": "已過",
         "pending": "方行",
@@ -24755,6 +24763,7 @@
       "visibilityPublicTitle": "公",
       "visibilityPublicDesc": "凡使用者皆可見 · 預設",
       "versionLabel": "版號",
+      "numericVersionHint": "SKILL.md 版本號為數字，末尾零或失。發布前請核正版本號；於 SKILL.md 中為版本號加引號可保留原值。",
       "versionFormatHint": "格式：x.y.z (如 1.0.1)",
       "categoryLabel": "標籤",
       "categoryPlaceholder": "請擇標籤（可略）",

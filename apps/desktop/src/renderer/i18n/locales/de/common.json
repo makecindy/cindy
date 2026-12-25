@@ -232,7 +232,9 @@
     "connectMessage": "„{{app}}“ erlauben, Cindy zu verwenden?",
     "connectDetail": "Diese App kann Modelle und Anbieter auflisten, eigene Ausführungen erstellen und Tools bereitstellen. Die native Ausführung kann mit den Berechtigungen deines Systembenutzers Dateien lesen und schreiben sowie Befehle ausführen; das Arbeitsverzeichnis schränkt den Zugriff nicht ein. Die Zugangsdaten für Anbieter bleiben in Cindy. Widerrufe einzelne Verbindungen unter Einstellungen → Remote-Verbindungen → Lokale App-Verbindungen.",
     "cancel": "Abbrechen",
-    "allow": "Verbindung erlauben",
+    "allowAlways": "Immer erlauben",
+    "allowOnce": "Einmal erlauben",
+    "deny": "Ablehnen",
     "revokeMessage": "Alle lokalen App-Verbindungen widerrufen?",
     "revokeDetail": "Alle lokalen App-Verbindungen funktionieren nicht mehr und ihre laufenden Aufgaben werden gestoppt. Apps können bei Bedarf eine neue Verbindung anfordern.",
     "clientIdentity": "Von der App gemeldete ID: {{id}}\nVersion: {{version}}\nDie anfragende App stellt ihren Namen und ihre ID bereit; Cindy hat ihren Herausgeber nicht überprüft.",
@@ -17472,7 +17474,10 @@
           "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut.",
           "worktreeRetry": "Der isolierte Arbeitsbereich konnte nicht erstellt werden. Das Projekt blieb unverändert. Sende die Anfrage zum Wiederholen erneut.",
           "preparingWorktree": "Worktree wird vorbereitet…",
-          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…"
+          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…",
+          "companionModelUnavailable": "Das Modell von {{name}} ist gerade nicht verfügbar, daher wurde diese Nachricht nicht bearbeitet. Wähle in {{appName}} unter Einstellungen → Anbieter → Smartes Routing ein anderes Modell und sende die Nachricht dann erneut.",
+          "companionNoModel": "{{name}} hat noch kein nutzbares Modell, daher wurde diese Nachricht nicht bearbeitet. Wähle in {{appName}} unter Einstellungen → Anbieter → Smartes Routing ein Modell und sende die Nachricht dann erneut.",
+          "companionUnavailable": "Der zum Antworten festgelegte Freund ist gerade nicht verfügbar, daher wurde diese Nachricht nicht bearbeitet. Triff in {{appName}} unter Einstellungen → IM-Bots bei „Bei neuen Nachrichten“ eine neue Auswahl und sende die Nachricht dann erneut."
         }
       },
       "wecom": {
@@ -22534,6 +22539,9 @@
           "reviewRequired": "Review erforderlich"
         },
         "checksTotal": "Insgesamt {{count}}",
+        "cancelled": "Abgebrochen",
+        "timedOut": "Zeitüberschreitung",
+        "notPassed": "Nicht bestanden",
         "failed": "Fehlgeschlagen",
         "passed": "Bestanden",
         "pending": "Ausstehend",
@@ -24899,6 +24907,7 @@
       "visibilityPublicTitle": "Öffentlich",
       "visibilityPublicDesc": "Für alle Benutzer sichtbar · Standard",
       "versionLabel": "Version",
+      "numericVersionHint": "Die Version in SKILL.md ist eine Zahl; abschließende Nullen können verloren gehen. Prüfe und korrigiere die Version vor der Veröffentlichung. Anführungszeichen in SKILL.md erhalten den Originalwert.",
       "versionFormatHint": "Format: x.y.z (z. B. 1.0.1)",
       "categoryLabel": "Tags",
       "categoryPlaceholder": "Tags auswählen (optional)",

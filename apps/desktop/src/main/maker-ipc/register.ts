@@ -1679,6 +1679,7 @@ import {
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
+  type AcpMediaRecovery,
   canContinueContextRecovery,
   isBotChatContext,
   isContextOverflowErrorData,
@@ -7511,9 +7512,9 @@ export async function prepareUnhealthySessionForSend(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
-  continueAfterError = false,
+  acpMediaRecovery?: AcpMediaRecovery,
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, continueAfterError));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery));
 }
 
 async function prepareSessionAccountsAndHistory(
@@ -7521,7 +7522,7 @@ async function prepareSessionAccountsAndHistory(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
-  continueAfterError = false,
+  acpMediaRecovery?: AcpMediaRecovery,
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7545,9 +7546,10 @@ async function prepareSessionAccountsAndHistory(
       agentInputCoordinatorHolder?.cancelUsageLimitWait(id);
     },
   }) || await prepareSubscriptionAccountFailover(sessionId, accountRecovery);
-  const localInput = freshInputClientId && !hasLocalAgentVisibleRuntime(sessionId) ? freshInputClientId : undefined;
-  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput,
-    userInitiatedRecovery || !!freshInputClientId, undefined, continueAfterError && !hasLocalAgentVisibleRuntime(sessionId)) ?? false);
+  if (switched) return true;
+  const managed = hasLocalAgentVisibleRuntime(sessionId);
+  return await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, managed ? undefined : freshInputClientId,
+    userInitiatedRecovery || !!freshInputClientId, undefined, managed ? undefined : acpMediaRecovery) ?? false;
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;

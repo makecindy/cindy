@@ -222,8 +222,10 @@ export class HomeDevices {
         };
         peer.refreshProjects();
         peer.call = call;
-        peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale));
-        peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale));
+        peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale),
+          app.companions?.hosted.get(id)?.bots);
+        peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale),
+          app.companions?.hosted.get(id)?.groups);
         peer.recentCall = async sessionId => {
           const rows = await call('local-db:messages:list', [sessionId, { limit: 8 }]);
           const visible = rows.filter(row => row?.sessionId === sessionId && !row.rewindAt && !row.agentMeta?.autoResume &&
@@ -236,7 +238,10 @@ export class HomeDevices {
           primitives: BOT_GROUP_CLIENT_PRIMITIVES, locale: app.locale }, collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(groupId), input }]);
         peer.groupHistory = groupId => hostGroupHistory(call, groupId, app.locale);
         peer.bots.refresh();
-        peer.groups.refresh();
+        peer.groups.refresh().then(() => {
+          const room = app.companions?.open;
+          if (first && this.peers.get(id) === peer && room?.group && room.host === id) app.companions.readRoom();
+        });
       }
     }, id === app.state.device ? 'foreground' : 'background').catch(async error => {
       if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id);
@@ -287,8 +292,8 @@ export class HomeDevices {
       if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
     }).finally(() => { peer.activity = peer.activityFlight = null; });
   }
-  collectionReader(peer, guard, read) {
-    const list = { rows: [], error: false, dirty: false };
+  collectionReader(peer, guard, read, rows = []) {
+    const list = { rows, error: false, dirty: false };
     list.refresh = () => {
       if (list.flight) return list.flight;
       list.flight = this.pool.run(async () => {

@@ -232,7 +232,9 @@
     "connectMessage": "Autoriser « {{app}} » à utiliser Cindy ?",
     "connectDetail": "Cette app peut lister les modèles et les fournisseurs, créer ses propres exécutions et fournir des outils. L'exécution native peut lire et écrire des fichiers et exécuter des commandes avec les autorisations de votre utilisateur système ; le répertoire de travail ne restreint pas l'accès. Les identifiants des fournisseurs restent dans Cindy. Révoquez les connexions individuellement dans Paramètres → Connexion à distance → Connexions d'apps locales.",
     "cancel": "Annuler",
-    "allow": "Autoriser la connexion",
+    "allowAlways": "Toujours autoriser",
+    "allowOnce": "Autoriser une fois",
+    "deny": "Refuser",
     "revokeMessage": "Révoquer toutes les connexions d'apps locales ?",
     "revokeDetail": "Toutes les connexions d'apps locales cesseront de fonctionner et leurs tâches en cours d'exécution s'arrêteront. Les apps pourront demander une nouvelle connexion si nécessaire.",
     "clientIdentity": "ID déclaré par l'app : {{id}}\nVersion : {{version}}\nL'app demandeuse fournit son nom et son ID ; Cindy n'a pas vérifié son éditeur.",
@@ -17642,7 +17644,10 @@
           "dirUnmapped": "Le répertoire de cette tâche n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez son répertoire comme projet dans la barre latérale, puis renvoyez-le.",
           "worktreeRetry": "Impossible de préparer un espace de travail isolé. Le projet reste intact. Renvoyez la demande pour réessayer.",
           "preparingWorktree": "Préparation du worktree…",
-          "preparingWorktreeProgress": "Préparation du worktree ({{percent}} %)…"
+          "preparingWorktreeProgress": "Préparation du worktree ({{percent}} %)…",
+          "companionModelUnavailable": "Le modèle de {{name}} est indisponible pour le moment : ce message n'a pas été traité. Dans {{appName}}, allez dans Paramètres → Fournisseurs → Routage intelligent, choisissez un autre modèle, puis renvoyez le message.",
+          "companionNoModel": "{{name}} n'a pas encore de modèle utilisable : ce message n'a pas été traité. Dans {{appName}}, allez dans Paramètres → Fournisseurs → Routage intelligent, choisissez un modèle, puis renvoyez le message.",
+          "companionUnavailable": "L'ami chargé de répondre est indisponible pour le moment : ce message n'a pas été traité. Dans {{appName}}, allez dans Paramètres → Bots de messagerie, refaites votre choix sous « À la réception d’un message », puis renvoyez le message."
         }
       },
       "wecom": {
@@ -22799,6 +22804,9 @@
           "reviewRequired": "Revue requise"
         },
         "checksTotal": "{{count}} au total",
+        "cancelled": "Annulé",
+        "timedOut": "Délai dépassé",
+        "notPassed": "Non validés",
         "failed": "En échec",
         "passed": "Réussies",
         "pending": "En attente",
@@ -25183,6 +25191,7 @@
       "visibilityPublicTitle": "Public",
       "visibilityPublicDesc": "Visible par tous les utilisateurs · Par défaut",
       "versionLabel": "Version",
+      "numericVersionHint": "La version dans SKILL.md est un nombre : les zéros finaux peuvent être perdus. Vérifiez et corrigez la version avant publication ; mettez-la entre guillemets dans SKILL.md pour la conserver.",
       "versionFormatHint": "Format : x.y.z (ex. 1.0.1)",
       "categoryLabel": "Tags",
       "categoryPlaceholder": "Sélectionner des tags (facultatif)",

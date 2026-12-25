@@ -232,7 +232,9 @@
     "connectMessage": "Allow “{{app}}” to use Cindy?",
     "connectDetail": "This app can list models and providers, create its own executions, and supply tools. Native execution can read and write files and run commands with your system user permissions; the working directory does not restrict access. Provider credentials stay in Cindy. Revoke individual connections in Settings → Remote Connections → Local App Connections.",
     "cancel": "Cancel",
-    "allow": "Allow Connection",
+    "allowAlways": "Always Allow",
+    "allowOnce": "Allow Once",
+    "deny": "Deny",
     "revokeMessage": "Revoke all local app connections?",
     "revokeDetail": "All local app connections will stop working and their running sessions will stop. Apps can request a new connection when needed.",
     "clientIdentity": "App-reported ID: {{id}}\nVersion: {{version}}\nThe requesting app supplies its name and ID; Cindy has not verified its publisher.",
@@ -17471,7 +17473,10 @@
           "dirUnmapped": "This session's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again.",
           "worktreeRetry": "Could not prepare an isolated worktree. The project is unchanged. Send the request again to retry.",
           "preparingWorktree": "Preparing worktree…",
-          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…",
+          "companionModelUnavailable": "{{name}}'s model is unavailable right now, so this message wasn't handled. In {{appName}}, go to Settings → Providers → Smart routing, pick another model for it, then send the message again.",
+          "companionNoModel": "{{name}} doesn't have a usable model yet, so this message wasn't handled. In {{appName}}, go to Settings → Providers → Smart routing, choose a model for it, then send the message again.",
+          "companionUnavailable": "The buddy set to reply is unavailable right now, so this message wasn't handled. In {{appName}}, go to Settings → IM bots and choose again under “When messages arrive”, then send the message again."
         }
       },
       "wecom": {
@@ -22532,6 +22537,9 @@
           "reviewRequired": "Review required"
         },
         "checksTotal": "{{count}} total",
+        "cancelled": "Cancelled",
+        "timedOut": "Timed out",
+        "notPassed": "Not passed",
         "failed": "Failed",
         "passed": "Passed",
         "pending": "Pending",
@@ -24897,6 +24905,7 @@
       "visibilityPublicTitle": "Public",
       "visibilityPublicDesc": "Visible to all users · Default",
       "versionLabel": "Version",
+      "numericVersionHint": "The version in SKILL.md is a number, so trailing zeros may be lost. Check and correct the version before publishing; quote it in SKILL.md to preserve it.",
       "versionFormatHint": "Format: x.y.z (e.g. 1.0.1)",
       "categoryLabel": "Tags",
       "categoryPlaceholder": "Select tags (optional)",

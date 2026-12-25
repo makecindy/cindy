@@ -232,7 +232,9 @@
     "connectMessage": "允许「{{app}}」使用 Cindy？",
     "connectDetail": "此应用可以查看模型与供应商目录、创建自己的执行并提供工具。原生执行可以按当前系统用户的权限读写文件、运行命令；工作目录不限制访问范围。供应商凭证保留在 Cindy。可在设置 → 远程连接 → 本机应用连接中单独撤销连接。",
     "cancel": "取消",
-    "allow": "允许连接",
+    "allowAlways": "永久授权",
+    "allowOnce": "单次授权",
+    "deny": "拒绝授权",
     "revokeMessage": "撤销所有本机应用连接？",
     "revokeDetail": "所有本机应用的连接会失效，正在运行的接入任务会停止。需要使用时可重新申请连接。",
     "clientIdentity": "应用自报编号：{{id}}\n版本：{{version}}\n名称和编号由申请方提供，不代表 Cindy 已验证其发布者。",
@@ -17381,7 +17383,10 @@
           "dirUnmapped": "这个任务所在的目录已不属于任何项目，本条消息没有执行。在侧栏把它所在的目录添加为项目后再发一次。",
           "worktreeRetry": "独立 worktree 准备失败，项目未修改。可重新发送请求再试。",
           "preparingWorktree": "正在准备 worktree…",
-          "preparingWorktreeProgress": "正在准备 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "正在准备 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 的模型当前不可用，这条消息没有处理。请在 {{appName}} 的「设置 → 模型供应商 → 智能路由」里给它换一个模型，再发一次。",
+          "companionNoModel": "{{name}} 还没有可用的模型，这条消息没有处理。请在 {{appName}} 的「设置 → 模型供应商 → 智能路由」里给它选一个模型，再发一次。",
+          "companionUnavailable": "负责回复的伙伴当前不可用，这条消息没有处理。请在 {{appName}} 的「设置 → IM 机器人」里重新选择「收到消息后」交给谁，再发一次。"
         }
       },
       "wecom": {
@@ -22392,6 +22397,9 @@
           "reviewRequired": "等待审核"
         },
         "checksTotal": "共 {{count}} 项",
+        "cancelled": "已取消",
+        "timedOut": "超时",
+        "notPassed": "未通过",
         "failed": "失败",
         "passed": "通过",
         "pending": "进行中",
@@ -24755,6 +24763,7 @@
       "visibilityPublicTitle": "公开",
       "visibilityPublicDesc": "所有用户可见 · 默认",
       "versionLabel": "版本号",
+      "numericVersionHint": "SKILL.md 中的版本号是数字，末尾的零可能丢失。发布前请核对并修正版本号；在 SKILL.md 中为版本号加引号可保留原值。",
       "versionFormatHint": "格式：x.y.z（例如 1.0.1）",
       "categoryLabel": "标签",
       "categoryPlaceholder": "请选择标签（可选）",

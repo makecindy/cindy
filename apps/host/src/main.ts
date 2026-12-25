@@ -10,7 +10,8 @@ import { assembleHostStop, finishHostStop } from './assembly/host-stop.ts';
 import { remoteEdgeHandoffAllowed, type HostStopIntent, type HostStopOwner } from './agent/hostStopCore.ts';
 import { managedCutoverExitCode } from '../../desktop/src/main/profileHandoverRecoveryCore.js';
 import { hostFeishuCompanionPorts } from './feishu-companion-routes.js';
-import {confirmCloudGuestWhenOnline, readCloudGuest} from '@cindy/auth-client/linux-cloud';
+import { confirmCloudGuestWhenOnline, readCloudGuest } from '@cindy/auth-client/linux-cloud';
+import { createCloudGuestBinding } from './cloud-guest-binding.js';
 import { createCloudGuestCommands } from './cloud-guest-commands.js';
 import { resolveAutomaticProjectIcon } from '../../desktop/src/main/projectAutomaticIcon.js';
 import { assembleProjectAliases } from './assembly/project-aliases.js';
@@ -932,11 +933,7 @@ async function resolveAccountUser(
     mismatch: () => new HostAccountMismatchError(),
     setToken(token) {
       currentSessionToken = token;
-      if (process.platform === 'linux' && endpoints.modelAccessApiBaseUrl) {
-        const base = endpoints.modelAccessApiBaseUrl;
-        confirmCloudGuestWhenOnline(() => base, () => currentSessionToken, hostAuthFetch);
-        startCloudGuestCommands();
-      }
+      if (process.platform === 'linux' && endpoints.modelAccessApiBaseUrl) startCloudGuestCommands();
     },
     setDevice(id, canRegister) {
       currentDeviceId = id;
@@ -2827,6 +2824,23 @@ const projectSearch = assembleProjectSearch({
   logger: hostLog,
 });
 eventHub.subscribe(maintenance.onHostEvent);
+const cloudGuestBinding = process.platform === 'linux' ? createCloudGuestBinding(() => {
+  if (!deviceLink || !remoteIdentityReady || !account.authenticated || authClosed || shuttingDown ||
+    isAppSessionBoundaryPending() || isHostProfileHeldSync() || accountUser?.membershipKind !== 'org') return null;
+  const session = getActiveAppSession();
+  return {
+    runtime, databaseOwner: getCurrentDbClientSnapshot()?.userId,
+    sessionOwner: session.mode === 'cloud' ? session.dataOwnerId : null,
+    accountOwner: accountUser.id, realm: account.realm, deviceId: currentDeviceId,
+    link: deviceLink, token: currentSessionToken,
+  };
+}, (realm, access, signal) => {
+  confirmCloudGuestWhenOnline(() => readAuthEndpoints(realm).modelAccessApiBaseUrl ?? '', access, hostAuthFetch, signal);
+}) : null;
+if (cloudGuestBinding) {
+  eventHub.subscribe(cloudGuestBinding.onEvent);
+  profileWritableListeners.add(cloudGuestBinding.check);
+}
 const windowTerminalAssembly = assembleWindowTerminal({
   profileDir,
   assertNewWork: maintenance.assertAccepting,
@@ -4913,7 +4927,7 @@ const serverDeps = {
       thinking,
     });
   },
-  getSessionAgentSwitchIntent: (sessionId: string) => runtimeSelection.projectIntent(sessionId),
+  getSessionAgentSwitchIntent: (sessionId: string) => runtimeSelection.readIntent(sessionId),
   autoTitle: (input: { sessionId?: unknown; text?: unknown; isUserText?: unknown; agentKind?: unknown }) =>
     hostAutoTitle.runAutoTitle(input),
   getSession: async (sessionId: string, ordinaryOnly?: boolean) => {
@@ -6823,6 +6837,7 @@ function startDeviceLink(): void {
     }),
   }));
   maintenanceLifecycle.registerDeviceLink(deviceLink, getActiveDataOwnerPushStamp());
+  cloudGuestBinding?.check();
   unsubscribeCompanionAuth = subscribeHostCompanionAuth(eventHub, refreshCompanionAndDirectory);
   refreshCompanionRuntime?.();
   startupResume.start();
