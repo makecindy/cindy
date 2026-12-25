@@ -12,7 +12,7 @@ import type { UnifiedCommand } from '@/lib/slashCommands';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { getProviderModelThinking, setProviderModelThinking } from '@/state/providerModelMemory';
 import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, sharedTaskHostPeer } from '@cindy/device-link';
-import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
+import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { useAttachments } from '@/hooks/useAttachments';
@@ -2397,6 +2397,39 @@ it('reads the SSH Codex catalog only after the picker asks when another engine i
       initialModel="deepseek-v4" initialEffort="low" onSend={vi.fn()} />);
   });
   expect(h.sshCodex?.status).toBe('ready');
+});
+
+it('commits local provider Claude Code model switches in an SSH session even when remote Codex fails and no live window is reported yet', async () => {
+  h.remoteStatus = 'error';
+  h.localProviders = [{
+    ...sshProvider(
+      'codeagent',
+      [
+        sshModel('codeagent/maas-qwen4-max-aliyun-codeagent', { name: 'Qwen4 Max' }),
+        sshModel('codeagent/claude-sonnet-4-6', { name: 'Claude Sonnet 4.6' }),
+      ],
+      'claude-code',
+    ),
+    name: 'Remote Codeagent',
+    source: 'user',
+  }];
+  h.setModel.mockResolvedValueOnce({ deferred: false });
+  render(<ChatInput {...props} sessionId="ssh-cc-cold-switch" runtimeAgentKind="claude-code" vendorKey="cc"
+    deviceLinkDeviceId={null} remoteHostId="builder" hideRuntimeControls={false}
+    initialModel="codeagent/maas-qwen4-max-aliyun-codeagent" initialProviderId="codeagent"
+    initialEffort="high" onSend={vi.fn()} />);
+  await waitFor(() => expect(h.selectProvider).toBeTypeOf('function'));
+  let applied: void | boolean = false;
+  await act(async () => {
+    applied = await h.selectProvider!('codeagent', 'codeagent/claude-sonnet-4-6', 'high', false);
+  });
+  expect(applied).toBe(true);
+  expect(h.setModel).toHaveBeenCalledTimes(1);
+  expect(h.setModel.mock.calls[0].slice(0, 3)).toEqual([
+    'ssh-cc-cold-switch',
+    'codeagent/claude-sonnet-4-6',
+    'codeagent',
+  ]);
 });
 
 it('shares picker retry with the draft selection and sends the recovered host model', async () => {

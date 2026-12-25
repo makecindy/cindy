@@ -232,7 +232,9 @@
     "connectMessage": "許「{{app}}」用 Cindy 乎？",
     "connectDetail": "此應用程式可覽模型與供方之目錄、自立執行並供工具。原生執行可依今系統使用者之權柄讀寫檔案、執行命令；工作目錄不限其存取之範圍。供方憑證留於 Cindy。可於 規制 → 遠端連線 → 此機應用程式之連線 中逐一撤其連線。",
     "cancel": "罷",
-    "allow": "許連",
+    "allowAlways": "永許",
+    "allowOnce": "暫許一次",
+    "deny": "卻之",
     "revokeMessage": "撤所有此機應用程式之連線乎？",
     "revokeDetail": "此機應用程式之連線將盡失效，方行之接入差事將止。需時可再請連線。",
     "clientIdentity": "應用程式自報編號：{{id}}\n版本：{{version}}\n名與編號皆申請方自供，非 Cindy 已驗其發行者。",
@@ -1431,6 +1433,7 @@
     "disconnectRevokeHint": "撤之則彼不能再遠端連此機，須於「規制 → 遠端連線」中復之。",
     "back": "歸",
     "connect": "連",
+    "reconnect": "重連",
     "connecting": "方連…",
     "disconnected": "已斷",
     "compatibility": "相容之式 · 幀率稍低",
@@ -1705,7 +1708,7 @@
     "INVALID_PARAMS": "引數無效，請察之而後再試。",
     "PRECONDITION_FAILED": "今之狀態下不能行此操作，請稍後再試。",
     "PROVIDER_GROUP_CHANGED": "機組已於他處修改，此番操作未行。請察最新設定而後重為之",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：不能確知今差事已用之上下文。請留今模型，或新開差事後再擇",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：今差事已用上下文之長短未明，故不知所欲用者能否容之。請留今模型，或新開差事後再擇",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未易：不能確知今模型之上下文視窗。請察自訂模型之視窗設定；若不能改，請留今模型或新開差事",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未易：不能確知目標模型之上下文視窗。若為自訂模型，請於設此連接之機，往「規制 → 模型供方」，擇其連接，於該模型之「進階之設」中，以模型實有之視窗填「上下文上限」，再擇該模型。若不能改，請另擇模型或新開差事",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未易：遠端差事不能為較小之上下文視窗安全整理上下文。請留今模型，或新開差事後擇目標模型",
@@ -8741,6 +8744,11 @@
         "modelLabel": "模型",
         "effortLabel": "思之深淺",
         "permissionLabel": "權柄模式",
+        "worktreeModeLabel": "Git 別院隔離",
+        "worktreeModeOnDemand": "按需闢院",
+        "worktreeModeOnDemandHint": "初啟唯讀，俟須改撰程式碼或行本機令策時，乃另闢 Git worktree。",
+        "worktreeModeDirect": "直入正院",
+        "worktreeModeDirectHint": "略唯讀與別院之隔，IM 新務直於專案目錄中行之。",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9130,6 +9138,7 @@
         },
         "officialHint": "毋庸自建應用，徑與閣下 Cindy 帳號相繫。",
         "added": "已添",
+        "wechatOnlyOne": "此機一次僅可連一微信號。既連，退回上頁，開「{{bot}}」，於「{{target}}」擇一同伴代答。",
         "personalOnlyOne": "今每平台暫只可連一自有之機器人。欲更添，可於同伴之「訊息平台」為同伴添之。"
       },
       "rows": {
@@ -10984,6 +10993,11 @@
         "uiHost": "於 Cindy 提供介面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "點法器時，讀此答。",
+            "append": "點法器時，讀此答，旁附新文。",
+            "transform": "點法器時，讀此答，可暫隱其文、易其次序或改其所示。"
+          },
           "composerPet": "置寵於輸入框上，知指針相移、錄入動靜、游標所在與任務之態，不取文辭。",
           "viewScope": "提供法器頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
@@ -13754,6 +13768,22 @@
         "disabledWriteGate": "當前之態不許提交或推送。",
         "disabledWriteGateWithReasons": "此時暫不能提交或推送：{{reasons}}。"
       },
+      "localMerge": {
+        "target": "合併到本機分支",
+        "preview": "預覽合併",
+        "confirm": "確認快轉",
+        "summary": "{{commits}} 個提交 · {{files}} 個檔案",
+        "excluded": "未提交的變更不會合併。",
+        "merged": "已在本機合併，未推送到遠端，已保留 worktree。",
+        "stale": "狀態已變更，請重新預覽。",
+        "blocked": "請檢查分支和讀寫權限後重新預覽。",
+        "dirty": "請先處理目標工作區的變更，再重新預覽。",
+        "operation": "請先結束進行中的 Git 操作，再重新預覽。",
+        "diverged": "分支已分岔，未偵測到衝突。請手動變基或合併。",
+        "conflict": "請先手動解決以下衝突再重試。",
+        "current": "沒有新提交需要合併。",
+        "running": "請等待任務結束。"
+      },
       "push": {
         "submit": "推送",
         "ready_one": "將推送 {{count}} 個本地提交。",
@@ -15012,6 +15042,13 @@
         "lockTopic": "封此話題",
         "unlockTopic": "啟此話題",
         "lockTopicFailed": "封啟話題未果。",
+        "topicMoreActions": "更多事宜",
+        "renameTopic": "更易話題名",
+        "renameTopicTitle": "更易話題名",
+        "renameTopicHint": "僅更其題名，原言、答覆與舊錄皆如故。",
+        "renameTopicPlaceholder": "輸入話題名",
+        "renameTopicEmpty": "話題名不可為空。",
+        "renameTopicFailed": "更易話題名未果。",
         "chatModeSwitchedToTopic": "自此始行話題之制",
         "chatModeSwitchedToStandard": "自此復歸常言",
         "chatModeSwitchedToTopicBy": "{{name}} 啟話題之式 · 嗣後新言以話題陳列",
@@ -15157,7 +15194,9 @@
         "messageDeleteForbidden": "無權刪此一言。",
         "slowmodeLimited": "緩發之制已啟，須俟冷卻畢再發。",
         "topicLocked": "此話題已封，不可復答。",
-        "topicLockForbidden": "唯群主與執事可封啟話題。"
+        "topicLockForbidden": "唯群主與執事可封啟話題。",
+        "topicRenameForbidden": "唯話題發起者、群主與執事可更易此話題名。",
+        "topicTitleRequired": "話題名不可為空。"
       },
       "organizer": "主事",
       "plan": {
@@ -15517,7 +15556,7 @@
           "manageHintOwner": "接話之式、主事、分工、封存與解散",
           "manageHintAdmin": "接話之式、主事、分工、封存",
           "manageCaption": "此頁唯群主與執事可見。",
-          "hideHint": "不退出群議，但不顯於君之列表",
+          "hideHint": "不退出群議，然自諸機之錄移除",
           "leaveRowHint": "君之同伴將隨君退出",
           "leaveRowHintAlone": "退出後不復收新訊，亦不能覽群中舊錄",
           "leaveBlocked": "須先將群主轉讓他人，方可退出",
@@ -17370,7 +17409,10 @@
           "dirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將其目錄增為一案，再遣一次。",
           "worktreeRetry": "獨立 worktree 未備，項目未改。可重發再試。",
           "preparingWorktree": "方備 worktree…",
-          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 之模型今不可用，此訊未行。請於 {{appName}} 之「規制 → 模型供方 → 智慧路由」為其另擇一模型，再遣一次。",
+          "companionNoModel": "{{name}} 尚無可用之模型，此訊未行。請於 {{appName}} 之「規制 → 模型供方 → 智慧路由」為其擇一模型，再遣一次。",
+          "companionUnavailable": "司答之同伴今不可用，此訊未行。請於 {{appName}} 之「規制 → IM 機器人」重擇「得訊之後」所付，再遣一次。"
         }
       },
       "wecom": {
@@ -19693,6 +19735,8 @@
       "failed": "圖生成未成，請再試"
     },
     "errorBanner": {
+      "currentModelLabel": "今用模型：{{model}}",
+      "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "請為此言談擇可用模型，或於主力電腦「規制 → 模型供方 → 智能路由 → 同伴之模型」設定後，重試原訊息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之預設模型，可於「模型供方 → 智慧路由」復其原模型。若仍不能易，可至同伴之設置擇「重啟同伴」以重構上下文（言談錄與待發之訊皆存，敗而待易之選則清），重啟後再擇可用或窗更小之模而發。",
       "companionRequestTooLarge": "此同伴之往來已逾本機 Proxy 所限。可壓縮或重建當前對話，以留文字進度與待發佇列而續之。",
@@ -22381,6 +22425,9 @@
           "reviewRequired": "待審"
         },
         "checksTotal": "凡 {{count}} 項",
+        "cancelled": "已撤",
+        "timedOut": "逾時",
+        "notPassed": "未過",
         "failed": "未成",
         "passed": "已過",
         "pending": "方行",
@@ -22538,6 +22585,7 @@
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已為外部所改，自動儲存已暫停。確認後可親手存之以覆蓋。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
+        "notUtf8": "檔案並非 UTF-8 編碼，保存將損壞原文，故未寫入。請只複製新增之文，再用支援原編碼的編輯器修改",
         "tableMenu": {
           "addRowAbove": "上增一行",
           "addRowBelow": "下增一行",
@@ -24744,6 +24792,7 @@
       "visibilityPublicTitle": "公",
       "visibilityPublicDesc": "凡使用者皆可見 · 預設",
       "versionLabel": "版號",
+      "numericVersionHint": "SKILL.md 版本號為數字，末尾零或失。發布前請核正版本號；於 SKILL.md 中為版本號加引號可保留原值。",
       "versionFormatHint": "格式：x.y.z (如 1.0.1)",
       "categoryLabel": "標籤",
       "categoryPlaceholder": "請擇標籤（可略）",
@@ -26198,8 +26247,9 @@
         "description": "請將下列資訊寄至客服信箱 {{email}}，以請開立發票。",
         "requiredInfo": "郵件中請具下列資訊：",
         "emailSubject": "請開訂單 {{orderId}} 之發票",
-        "personalInvoicePolicy": "Cindy 個人版儲值，預設開立<strong>個人抬頭發票</strong>，抬頭可書姓名或「個人」。如需企業抬頭發票以供公司報銷，請具<strong>加蓋公司公章之報銷說明</strong>，並於說明中註明開票抬頭。",
-        "invoiceTitleHint": "填寫說明：個人抬頭請書姓名或「個人」；如需企業抬頭以供公司報銷，請隨郵件附加蓋公司公章、註明開票抬頭之報銷說明。",
+        "personalApplication": "Cindy 個人版",
+        "invoiceTitleHint": "個人抬頭，書姓名或「個人」；企業抬頭，書企業名及稅號。",
+        "overseasTitleHint": "個人抬頭，書姓名或「個人」；企業抬頭，書企業名、登記地址及稅號（如有）。",
         "emailBody": "敬啟者：\n\n欲請開立下列訂單之發票：\n\n────────────────────\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n開票金額：{{amount}}\n發票抬頭：\n{{invoiceTitleHint}}\n\n聯絡人：\n聯絡電話：\n信箱：\n────────────────────\n\n謹謝。",
         "sendAction": "寄開票之請",
         "emailCopied": "客服信箱已錄",
@@ -26215,6 +26265,8 @@
           "application": "應用程式",
           "paymentMethod": "付款方式",
           "amount": "開票金額",
+          "companyAddress": "登記地址",
+          "taxId": "稅號",
           "invoiceTitle": "發票抬頭",
           "contact": "聯絡人",
           "phone": "聯絡電話",
@@ -26234,7 +26286,9 @@
           "phoneOptional": "電話（可略）",
           "phonePlaceholder": "電話號碼",
           "holdHint": "付款滿七日，自呈司庫開具，成則發至上列郵址。",
-          "companyMailHint": "請以鈐蓋公章之報銷說明並單據寄至",
+          "companyName": "企業名稱",
+          "taxIdOptional": "稅號（可不填）",
+          "domesticInvoiceOnly": "惟開增值稅普通發票。",
           "submitAction": "呈遞開票",
           "submitting": "呈遞中…",
           "detailTitle": "開票進度",
@@ -26255,7 +26309,7 @@
           },
           "statusHints": {
             "REQUESTED": "付款滿七日自呈司庫，未呈之前皆可撤回更易。",
-            "SENT": "已呈司庫開具，成則徑發至收票郵址。",
+            "SENT": "已交財務，預計三工作日內開具，寄至所指定之信箱。",
             "ISSUED": "發票既成，已發至收票郵址。",
             "VOID_REQUESTED": "方候司庫紅沖作廢。",
             "VOIDED": "此票已作廢。",
@@ -26269,6 +26323,7 @@
             "numberCopyFailed": "謄錄編號未成，請重試"
           },
           "errors": {
+            "taxIdInvalid": "請書十五至二十位字母或數字之納稅人識別號。",
             "titleRequired": "請填發票抬頭",
             "emailInvalid": "請填有效之收票郵址",
             "invalidParams": "請核抬頭與郵址後再試",
@@ -27662,6 +27717,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "復原文",
     "settings": "法器設定",
     "save": "存定",
     "settingsFailed": "法器設定未能讀取或存定，請重開此頁。",

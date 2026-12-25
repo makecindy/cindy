@@ -70,7 +70,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
   const [files, setFiles] = useState<LlamaCppFile[]>([]);
   const [file, setFile] = useState('');
   const [busy, setBusy] = useState<'install' | 'start' | 'files' | 'download' | 'stop'>();
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [pollError, setPollError] = useState(false);
   const [pending, setPending] = useState<LlamaCppDownloadInput>();
   const [failed, setFailed] = useState<{ input: LlamaCppDownloadInput; errorKey: string }>();
@@ -110,7 +110,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(kind);
-    setError(false);
+    setError(null);
     try {
       await fn();
       await refresh();
@@ -118,8 +118,12 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
     } catch (cause) {
       if (extractIpcError(cause)?.message === 'OPERATION_CANCELLED') return;
       if (alive.current) {
-        setError(true);
-        toast.error(t(kind === 'download' ? downloadErrorKey(cause) : operationErrorKey(cause)));
+        const key =
+          kind === 'download' || kind === 'files'
+            ? downloadErrorKey(cause)
+            : operationErrorKey(cause);
+        setError(key);
+        toast.error(t(key));
       }
     } finally {
       inFlight.current = false;
@@ -147,7 +151,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
     void api
       .llamaCppCancel(action)
       .then(refresh)
-      .catch(() => setError(true));
+      .catch(() => setError('settings.providers.llamacpp.failed'));
   };
   const cancel = () => controlDownload('cancel');
   const operation = state?.operation;
@@ -189,7 +193,10 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
         </p>
       )}
       {(error || pollError) && !failed && (
-        <ErrorNotice role="alert" message={t('settings.providers.llamacpp.failed')} />
+        <ErrorNotice
+          role="alert"
+          message={t(error ?? 'settings.providers.llamacpp.failed')}
+        />
       )}
       {(!state?.installed || installing) && (
         <LocalRuntimeInstallView
@@ -243,7 +250,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
             if (alive.current) {
               setFiles(found);
               setFile(found[0]?.name ?? '');
-              if (!found.length) setError(true);
+              if (!found.length) setError('settings.providers.llamacpp.failed');
             }
           })
         }

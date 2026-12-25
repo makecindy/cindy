@@ -296,6 +296,8 @@ export interface OrcaMcpSessionCtx {
 export interface OrcaMcpServerOptions {
   progressiveDisclosure?: boolean;
   workerOnly?: boolean;
+  directTools?: readonly string[];
+  batchDiscoveryMaxBytes?: number;
 }
 
 type OrcaToolCategory = 'team' | 'workers' | 'messaging' | 'diagnostics';
@@ -334,6 +336,82 @@ const ORCA_TOOL_CATEGORY_BY_NAME: Readonly<Record<string, OrcaToolCategory>> = {
 };
 
 const WORKER_ONLY_TOOL_NAME = 'steer_queued_message';
+
+const ORCA_COMMON_COLLAB_TOOL_NAMES = [
+  'start_team',
+  'get_workspace_info',
+  'list_workers',
+  'create_workers',
+  'send_to_worker',
+] as const;
+
+const ORCA_BATCH_DISCOVERY_MAX_BYTES = 9_500;
+const ORCA_MAX_REFLECTED_UNKNOWN_NAME_JSON_BYTES = 64;
+
+function utf8ByteLength(value: string): number {
+  return Buffer.byteLength(value, 'utf8');
+}
+
+function summarizeOrcaToolDescription(description: string): string {
+  const firstLine = description.split(/\r?\n/, 1)[0]?.trim() ?? '';
+  const sentence = firstLine.match(/^.+?[。.]/)?.[0] ?? firstLine;
+  return sentence.length <= 160 ? sentence : `${sentence.slice(0, 159)}…`;
+}
+
+function compactOrcaToolDescription(entry: CollectedOrcaTool): string {
+  if (utf8ByteLength(entry.description) <= 240) {
+    return entry.description;
+  }
+  const base = summarizeOrcaToolDescription(entry.description);
+  const hasSavedTeamParam = 'saved_team_id' in entry.schema.shape;
+  switch (entry.name) {
+    case 'create_workers':
+      return [
+        base,
+        '一次需建多个 Worker 时必须使用本工具，不要并行或连续调用 create_worker。',
+        ...(hasSavedTeamParam
+          ? ['workers 和 saved_team_id 必须且只能传一个；传 saved_team_id 会将模板成员全部作为新成员追加，且只创建不派发任务。']
+          : []),
+        '返回后必须向用户逐字转告 user_report 并补充逐项结果；触及 hard limit 时一并转告 suggestions。',
+      ].join(' ');
+    case 'create_worker':
+      return [
+        base,
+        '建的是持久 UI 可见 Orca worker，勿替代原生 subagent；一次需建 2 个及以上 Worker 时改用 create_workers，不要并行或连续调用本工具。',
+      ].join(' ');
+    case 'send_to_worker':
+      return [
+        base,
+        '消息正文必须自包含（目标目录或跨电脑不可见本机未提交文件），文件仅作补充并给绝对路径；纠错或追问可用 delivery=steer。',
+      ].join(' ');
+    case 'start_team':
+      return [
+        base,
+        '开启的是持久 UI 可见多 worker 协同，勿替代原生 subagent；已是 Lead 时须显式传 worker_permission_mode 才更新默认权限。',
+        ...(hasSavedTeamParam ? ['可传 saved_team_id 从常用团队启动。'] : []),
+      ].join(' ');
+    case 'get_workspace_info':
+      return `${base} working_dir is authoritative; pass execution_device_id only when supported=true.`;
+    default:
+      return base;
+  }
+}
+
+function boundUnknownToolName(raw: string): string {
+  const serializedBytes = utf8ByteLength(JSON.stringify(raw));
+  if (serializedBytes <= ORCA_MAX_REFLECTED_UNKNOWN_NAME_JSON_BYTES) {
+    return raw;
+  }
+  let preview = '';
+  for (const ch of raw) {
+    const next = preview + ch;
+    if (utf8ByteLength(JSON.stringify(next)) > ORCA_MAX_REFLECTED_UNKNOWN_NAME_JSON_BYTES - 16) {
+      break;
+    }
+    preview = next;
+  }
+  return `${preview}…(${utf8ByteLength(raw)}B)`;
+}
 
 function resolveOrcaToolCategory(name: string): OrcaToolCategory {
   const category = ORCA_TOOL_CATEGORY_BY_NAME[name];
@@ -717,21 +795,28 @@ export function createOrcaMcpServer(
   }
 
   if (progressiveDisclosure) {
+    const directSet = new Set(options?.directTools ?? []);
+    const directEntries = shared.entries.filter((entry) => directSet.has(entry.name));
+    const progressiveEntries = shared.entries.filter((entry) => !directSet.has(entry.name));
     const listInput = z.strictObject({
       category: z.enum(ORCA_TOOL_CATEGORIES).optional(),
       query: z.string().optional(),
       name: z.string().optional(),
+      names: z.array(z.string().min(1)).min(1).max(8).optional(),
     });
     const callInput = z.strictObject({
       name: z.string().min(1),
       args: z.record(z.string(), z.unknown()).optional(),
     });
-    const findEntry = (name: string) => shared.entries.find((entry) => entry.name === name);
+    const findEntry = (name: string) => progressiveEntries.find((entry) => entry.name === name);
+    const batchMaxBytes = options?.batchDiscoveryMaxBytes && options.batchDiscoveryMaxBytes > 0
+      ? options.batchDiscoveryMaxBytes
+      : ORCA_BATCH_DISCOVERY_MAX_BYTES;
 
     server.registerTool(
       'list_tools',
       {
-        description: 'List available Orca tools by category, query, or exact name.',
+        description: 'Discover Orca tools. Call with {} once to get all progressive tool names plus full schemas for common collaboration tools (start_team, get_workspace_info, list_workers, create_workers, send_to_worker), or filter by name, names, category, or query.',
         inputSchema: listInput,
         annotations: {
           readOnlyHint: true,
@@ -740,7 +825,7 @@ export function createOrcaMcpServer(
           openWorldHint: false,
         },
       },
-      async ({ category, query, name }) => {
+      async ({ category, query, name, names }) => {
         if (name !== undefined) {
           const entry = findEntry(name);
           if (!entry) {
@@ -765,38 +850,157 @@ export function createOrcaMcpServer(
             },
           });
         }
+        if (names !== undefined) {
+          const uniqueNames = Array.from(new Set(names));
+          const foundEntries: CollectedOrcaTool[] = [];
+          const notFound: string[] = [];
+          for (const requested of uniqueNames) {
+            const entry = findEntry(requested);
+            if (entry) foundEntries.push(entry);
+            else notFound.push(boundUnknownToolName(requested));
+          }
+          if (foundEntries.length === 0) {
+            return jsonTextResult(
+              {
+                ok: false,
+                errorCode: 'NOT_FOUND',
+                message: `Unknown Orca tools: ${notFound.join(', ')}`,
+                not_found: notFound,
+                availableCategories: ORCA_TOOL_CATEGORIES,
+              },
+              true,
+            );
+          }
+          const formatBatchEntry = (entry: CollectedOrcaTool, compact: boolean) => ({
+            name: entry.name,
+            category: entry.category,
+            description: compact ? compactOrcaToolDescription(entry) : entry.description,
+            inputSchema: schemaToJson(entry.schema),
+            ...(entry.annotations ? { annotations: entry.annotations } : {}),
+          });
+          const buildOversizedError = (oversized: string[]) => jsonTextResult(
+            {
+              ok: false,
+              errorCode: 'SCHEMA_TOO_LARGE',
+              message: `Requested Orca tool schema exceeds batch discovery byte budget (${batchMaxBytes} B): ${oversized.join(', ')}`,
+              oversized_tools: oversized,
+              max_bytes: batchMaxBytes,
+              ...(notFound.length > 0 ? { not_found: notFound } : {}),
+            },
+            true,
+          );
+          if (foundEntries.length === 1) {
+            const singleEntry = foundEntries[0]!;
+            const fullPayload = {
+              ok: true,
+              tools: [formatBatchEntry(singleEntry, false)],
+              ...(notFound.length > 0 ? { not_found: notFound } : {}),
+            };
+            if (utf8ByteLength(JSON.stringify(fullPayload)) <= batchMaxBytes) {
+              return jsonTextResult(fullPayload);
+            }
+            const compactPayload = {
+              ok: true,
+              tools: [formatBatchEntry(singleEntry, true)],
+              ...(notFound.length > 0 ? { not_found: notFound } : {}),
+            };
+            if (utf8ByteLength(JSON.stringify(compactPayload)) <= batchMaxBytes) {
+              return jsonTextResult(compactPayload);
+            }
+            return buildOversizedError([singleEntry.name]);
+          }
+          const packedTools: Array<ReturnType<typeof formatBatchEntry>> = [];
+          const remainingNames: string[] = [];
+          const oversizedTools: string[] = [];
+          const buildBatchPayload = (
+            tools: typeof packedTools,
+            remaining: string[],
+            oversized: string[],
+          ) => ({
+            ok: true,
+            tools,
+            ...(notFound.length > 0 ? { not_found: notFound } : {}),
+            ...(oversized.length > 0 ? { oversized_tools: oversized } : {}),
+            ...(remaining.length > 0
+              ? {
+                truncated: true,
+                remaining_names: remaining,
+                next: 'Call list_tools({names: remaining_names}) to inspect the remaining tool schemas.',
+              }
+              : {}),
+          });
+          for (let i = 0; i < foundEntries.length; i += 1) {
+            const entry = foundEntries[i]!;
+            const formatted = formatBatchEntry(entry, true);
+            const candidateTools = [...packedTools, formatted];
+            const candidateRemaining = foundEntries.slice(i + 1).map((entry) => entry.name);
+            const candidateBytes = utf8ByteLength(
+              JSON.stringify(buildBatchPayload(candidateTools, candidateRemaining, oversizedTools)),
+            );
+            if (candidateBytes <= batchMaxBytes) {
+              packedTools.push(formatted);
+            } else if (packedTools.length > 0) {
+              remainingNames.push(...foundEntries.slice(i).map((entry) => entry.name));
+              break;
+            } else {
+              oversizedTools.push(entry.name);
+            }
+          }
+          if (packedTools.length === 0) {
+            return buildOversizedError(oversizedTools);
+          }
+          return jsonTextResult(buildBatchPayload(packedTools, remainingNames, oversizedTools));
+        }
         if (query !== undefined) {
           const needle = query.toLowerCase();
           return jsonTextResult({
             ok: true,
-            tools: shared.entries
+            tools: progressiveEntries
               .filter((entry) => (!category || entry.category === category)
                 && `${entry.name} ${entry.description}`.toLowerCase().includes(needle))
               .map((entry) => ({
                 name: entry.name,
                 category: entry.category,
-                description: entry.description,
+                description: summarizeOrcaToolDescription(entry.description),
               })),
+            next: 'Call list_tools({names:[...]}) or list_tools({name}) to inspect full inputSchema before call_tool.',
           });
         }
         if (category !== undefined) {
           return jsonTextResult({
             ok: true,
-            tools: shared.entries
+            tools: progressiveEntries
               .filter((entry) => entry.category === category)
               .map((entry) => ({
                 name: entry.name,
-                description: entry.description,
+                description: summarizeOrcaToolDescription(entry.description),
               })),
+            next: 'Call list_tools({names:[...]}) or list_tools({name}) to inspect full inputSchema before call_tool.',
           });
         }
         return jsonTextResult({
           ok: true,
           categories: ORCA_TOOL_CATEGORIES.map((item) => ({
             name: item,
-            tool_count: shared.entries.filter((entry) => entry.category === item).length,
+            tool_count: progressiveEntries.filter((entry) => entry.category === item).length,
           })),
-          next: 'Use category, query, or name to discover a tool, then call_tool with its name and args.',
+          tool_names_by_category: Object.fromEntries(
+            ORCA_TOOL_CATEGORIES.map((item) => [
+              item,
+              progressiveEntries.filter((entry) => entry.category === item).map((entry) => entry.name),
+            ]),
+          ),
+          common_tools: ORCA_COMMON_COLLAB_TOOL_NAMES
+            .map((toolName) => findEntry(toolName))
+            .filter((entry): entry is CollectedOrcaTool => entry !== undefined)
+            .map((entry) => ({
+              name: entry.name,
+              category: entry.category,
+              description: compactOrcaToolDescription(entry),
+              inputSchema: schemaToJson(entry.schema),
+              ...(entry.annotations ? { annotations: entry.annotations } : {}),
+            })),
+          next: 'Call any tool in common_tools via call_tool({name, args}) without another list_tools call. For other tools in tool_names_by_category, call list_tools({names:[...]}) or list_tools({name}) once.',
         });
       },
     );
@@ -836,6 +1040,18 @@ export function createOrcaMcpServer(
         return invokeEntry(entry, parsed.data as Record<string, unknown>, extra);
       },
     );
+
+    for (const entry of directEntries) {
+      server.registerTool(
+        entry.name,
+        {
+          description: entry.description,
+          inputSchema: entry.schema,
+          ...(entry.annotations ? { annotations: entry.annotations } : {}),
+        },
+        (args: Record<string, unknown>, extra?: SavedTeamRequestIdentity) => invokeEntry(entry, args, extra),
+      );
+    }
 
     return server;
   }

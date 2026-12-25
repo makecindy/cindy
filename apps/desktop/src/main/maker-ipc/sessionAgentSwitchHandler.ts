@@ -13,6 +13,7 @@ import {
   parseProviderSharePeer,
 } from '@cindy/device-link';
 import { createIpcError, isIpcError } from '../../shared/ipc-errors.js';
+import { modelSwitchNamesSuffix, readModelSwitchNames } from '../../shared/modelSwitchNames.js';
 import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { deviceLinkInvokeControllerSupports, getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, runOutsideDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
@@ -458,6 +459,7 @@ export interface PendingAgentSwitchIntent {
   sameAgentSelection?: boolean;
   reselectBuiltinCodexSource?: true;
   requiresModelReselection?: true;
+  reselectionModelNames?: ReturnType<typeof readModelSwitchNames>;
   reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_CONTEXT_USAGE_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
   credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
   localAutomationSwitch?: true;
@@ -529,6 +531,7 @@ export interface PendingAgentSwitchRegistry {
   clearDeferredRoute?(sessionId: string): Promise<boolean>;
   forget?(sessionId: string): void;
   restore?(sessionId: string): Promise<void>;
+  canRememberLocalModel?(task: Pick<AgentSwitchSessionRow, 'source' | 'orcaRole' | 'scheduledModelBaseline'>): boolean;
   canRememberRemoteSelection?(): boolean;
   revision?(sessionId: string): number;
   clearIfRevision?(sessionId: string, expectedRevision: number): number | null | Promise<number | null>;
@@ -623,12 +626,14 @@ function linkPendingModelGroupPick(sessionId: string, intent: PendingAgentSwitch
 export function createPendingAgentSwitchRegistry(
   persistence?: Pick<ReturnType<typeof createSessionModelChoiceStore>, 'read' | 'write' | 'clear'> & {
     scopeKey(): string | null;
+    limitToLocalModels?: PendingAgentSwitchRegistry['canRememberLocalModel'];
     onDeferredRouteCleared?(sessionId: string): void;
   },
 ): PendingAgentSwitchRegistry & {
   markModelGroupPick(sessionId: string, pickedKey: string): void;
   forget(sessionId: string): void;
 } {
+  const supportsRemotePersistence = !!persistence && !persistence.limitToLocalModels;
   const newState = (scope: string | null) => ({
     scope,
     pending: new Map<string, PendingAgentSwitchIntent>(),
@@ -699,12 +704,11 @@ export function createPendingAgentSwitchRegistry(
       if (expectedRevision !== undefined && (snapshot.revisions.get(sessionId) ?? 0) !== expectedRevision) return null;
       const current = snapshot.pending.get(sessionId);
       let clearedDeferredRoute = false;
-      if (intent?.rememberRemoteSelection || intent?.rememberLocalSelection || intent?.rememberAgentSelection) {
+      if (intent?.rememberLocalSelection ||
+          (supportsRemotePersistence && (intent?.rememberRemoteSelection || intent?.rememberAgentSelection))) {
         const previous = !intent.persistedModelChoice ? await persistence.read(sessionId) : null;
-        if (intent.rememberAgentSelection) {
-          if (guard?.beforeMutation) await guard.beforeMutation();
-          guard?.assertSelectionCurrent?.();
-        }
+        if (intent.rememberAgentSelection && guard?.beforeMutation) await guard.beforeMutation();
+        guard?.assertSelectionCurrent?.();
         assertCurrent();
         clearedDeferredRoute = previous?.choice.kind === 'route';
         intent.persistedModelChoice = await persistence.write(
@@ -778,7 +782,8 @@ export function createPendingAgentSwitchRegistry(
   };
   return {
     restore: persistence ? restore : undefined,
-    canRememberRemoteSelection: persistence ? () => !!state().scope : undefined,
+    canRememberLocalModel: persistence ? task => !!state().scope && (persistence.limitToLocalModels?.(task) ?? true) : undefined,
+    canRememberRemoteSelection: supportsRemotePersistence ? () => !!state().scope : undefined,
     set: (sessionId, intent, guard) => { const result = change(sessionId, intent, undefined, guard); if (result instanceof Promise) return result.then(() => undefined); },
     get: (sessionId) => state().pending.get(sessionId),
     forget,
@@ -2505,7 +2510,9 @@ export function applyPendingAgentSwitchIfIdle(
         if (intent.requiresModelReselection) {
           const reselectionCode = intent.reselectionFailureCode ?? 'MODEL_SELECTION_UNAVAILABLE';
           if (reselectionCode === 'MODEL_CONTEXT_USAGE_UNKNOWN') {
-            throwIpcError(reselectionCode, 'Current context usage cannot be verified; choose the model again');
+            const names = intent.reselectionModelNames;
+            throwIpcError(reselectionCode, 'Current context usage cannot be verified; choose the model again'
+              + modelSwitchNamesSuffix(names?.current ?? undefined, names?.target ?? undefined));
           }
           throwIpcError(reselectionCode, reselectionCode === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'
             ? 'The target context window cannot be verified; choose the model again'
@@ -2627,6 +2634,9 @@ export function applyPendingAgentSwitchIfIdle(
       if (intent.sameAgentSelection && isUserPendingAgentSwitchIntent(intent) && requiresReselection) {
         intent.requiresModelReselection = true;
         intent.reselectionFailureCode = applyFailureCode;
+        if (applyFailureCode === 'MODEL_CONTEXT_USAGE_UNKNOWN' && err instanceof Error) {
+          intent.reselectionModelNames = readModelSwitchNames(err.message);
+        }
       }
       if (isUserPendingAgentSwitchIntent(intent) && intent.rememberLocalSelection && !opts?.scheduled
         && !opts?.signal?.aborted && opts?.inputClientId && applyFailureCode === 'MODEL_SELECTION_UNAVAILABLE') {

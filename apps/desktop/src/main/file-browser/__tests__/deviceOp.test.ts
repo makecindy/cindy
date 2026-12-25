@@ -243,6 +243,18 @@ describe('file-browser device-op', () => {
     });
   });
 
+  it('writeFile:另一台设备保存非 UTF-8 文件时拒绝，原字节不变', async () => {
+    const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
+    await fsWriteFile(path.join(workdir, 'src/gbk.txt'), gbk);
+    const opened = (await handleRemoteOp({ op: 'readFile', workdir, relPath: 'src/gbk.txt' })) as {
+      data: { content: string };
+    };
+    const saved = await handleRemoteOp({ op: 'writeFile', workdir, relPath: 'src/gbk.txt',
+      content: `${opened.data.content}edited\n` });
+    expect(await fsReadFile(path.join(workdir, 'src/gbk.txt'))).toEqual(gbk);
+    expect(saved).toMatchObject({ ok: false, message: expect.stringContaining('FILE_NOT_UTF8') });
+  });
+
   describe('shared task guest', () => {
     let current = true;
     const sharedTask = {
@@ -1322,6 +1334,17 @@ describe('file-browser device-op', () => {
       content: original,
       expectedResolvedPath: 'actual/a.md',
     });
+  });
+
+  it('nested SSH: returns the non-UTF-8 refusal without rejecting the device invocation', async () => {
+    guardMock.mockResolvedValue({ allowed: false, reason: 'not-found' });
+    dbRowsMock.mockReturnValue([{ remoteHostId: 'host-1' }]);
+    const message = 'FILE_NOT_UTF8: saving would corrupt non-UTF-8 file: a.md';
+    sshRequestMock.mockRejectedValueOnce(new FileServiceRpcError('OPERATION_FAILED', message));
+
+    await expect(
+      handleRemoteOp({ op: 'writeFile', workdir: '/remote/proj', relPath: 'a.md', content: 'x' }),
+    ).resolves.toEqual({ ok: false, message });
   });
 
   it('nested SSH: returns target-change failures without rejecting the device invocation', async () => {

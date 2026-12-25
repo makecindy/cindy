@@ -1000,7 +1000,8 @@ function localQuotaModels(state: RuntimeState, key: string, nowMs: number): read
 function hasDispatchedCurrentLogin(state: RuntimeState, key: string): boolean {
   const snapshot = state.status.get(key);
   if (!snapshot?.quotaLogin || snapshot.failed) return false;
-  return [...state.running.get(key)?.values() ?? []].some(dispatch => dispatch?.login === snapshot.quotaLogin);
+  return [...state.running.get(key)?.values() ?? []].some(dispatch =>
+    dispatch !== undefined && (dispatch.login === undefined || dispatch.login === snapshot.quotaLogin));
 }
 
 function reconcileCoolingWithUsage(

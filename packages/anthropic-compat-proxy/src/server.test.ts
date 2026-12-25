@@ -50,10 +50,11 @@ const TEST_PI_BINARY = path.join(
 
 function startFakeUpstream(
   handler: (reqIndex: number, body: string, res: ServerResponse) => void,
-): Promise<{ url: string; bodies: string[]; rawBodies: Buffer[]; headers: Array<Record<string, string>>; paths: string[]; close: () => Promise<void> }> {
+): Promise<{ url: string; bodies: string[]; rawBodies: Buffer[]; headers: Array<Record<string, string>>; rawHeaders: string[][]; paths: string[]; close: () => Promise<void> }> {
   const bodies: string[] = [];
   const rawBodies: Buffer[] = [];
   const headers: Array<Record<string, string>> = [];
+  const rawHeaders: string[][] = [];
   const paths: string[] = [];
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
@@ -67,6 +68,7 @@ function startFakeUpstream(
       const flat: Record<string, string> = {};
       for (const [k, v] of Object.entries(req.headers)) flat[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '');
       headers.push(flat);
+      rawHeaders.push([...req.rawHeaders]);
       paths.push(req.url ?? '');
       handler(idx, body, res);
     });
@@ -76,6 +78,7 @@ function startFakeUpstream(
     bodies,
     rawBodies,
     headers,
+    rawHeaders,
     paths,
     close: () => new Promise<void>((r) => server.close(() => r())),
   }));
@@ -337,7 +340,7 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     expect(json.error.message).toMatch(/local proxy or an SSH tunnel/);
   });
 
-  it('logs size, timing and connection reuse when the upstream drops the connection mid-upload', async () => {
+  it.each([false, true])('logs upstream upload failures safely (debug: %s)', async (debug) => {
     const server = createServer((req) => {
       req.once('data', () => req.socket.destroy());
     });
@@ -347,7 +350,7 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     proxy = await createAnthropicCompatProxy({
       upstream: `http://127.0.0.1:${port}/base?key=secret-in-query`,
       transformRequest: [],
-      logger: { error: (msg, ctx) => errors.push({ msg, ctx }) },
+      logger: { isDebugEnabled: () => debug, error: (msg, ctx) => errors.push({ msg, ctx }) },
     });
 
     const payload = { model: 'test-model', input: 'x'.repeat(4 * 1024 * 1024) };
@@ -356,6 +359,10 @@ describe('anthropic-compat-proxy loopback port guard', () => {
     expect(result.status).toBe(502);
     expect(JSON.parse(result.text).error.message).toMatch(/^upstream unreachable: /);
     const failure = errors.find((e) => e.msg === 'upstream request failed');
+    if (!debug) {
+      expect(errors).toEqual([{ msg: 'upstream request failed', ctx: { reason: 'request-error' } }]);
+      return;
+    }
     expect(failure?.ctx).toMatchObject({
       upstreamOrigin: `http://127.0.0.1:${port}`,
       bodyBytes: Buffer.byteLength(JSON.stringify(payload)),
@@ -2593,6 +2600,107 @@ describe('anthropic-compat-proxy routingTransform', () => {
     expect(gateway.headers.at(-1)?.['anthropic-beta']).toBe('oauth-2025-04-20');
   });
 
+  it('replaces inbound headers case-insensitively on headerOverride without emitting duplicate wire headers while preserving post-merge headerDelete', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = gateway.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      routingTransform: () => ({
+        headerOverride: {
+          Originator: 'codex_cli_rs',
+          'User-Agent': 'codex_cli_rs/0.118.0',
+          'Anthropic-Beta': 'must-still-delete',
+          Host: 'spoofed.invalid',
+          'Content-Length': '999999',
+          'Transfer-Encoding': 'chunked',
+          Connection: 'keep-alive',
+          'Keep-Alive': 'timeout=5',
+        },
+        headerDelete: ['anthropic-beta'],
+      }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        originator: 'cindy',
+        'user-agent': 'cindy/0.1.200',
+        'anthropic-beta': 'oauth-2025-04-20',
+      },
+      body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const raw = gateway.rawHeaders.at(-1) ?? [];
+    const wireEntries = (target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+
+    expect(wireEntries('originator')).toEqual(['Originator:codex_cli_rs']);
+    expect(wireEntries('user-agent')).toEqual(['User-Agent:codex_cli_rs/0.118.0']);
+    expect(wireEntries('anthropic-beta')).toEqual([]);
+    expect(wireEntries('transfer-encoding')).toEqual([]);
+    expect(wireEntries('keep-alive')).toEqual([]);
+    expect(wireEntries('host')).toHaveLength(1);
+    expect(gateway.headers.at(-1)?.host).not.toBe('spoofed.invalid');
+    expect(wireEntries('content-length')).toHaveLength(1);
+    expect(gateway.headers.at(-1)?.['content-length']).toBe(String(gateway.rawBodies.at(-1)!.length));
+  });
+
+  it('keeps requestGuard accept-encoding=identity even when headerOverride or headerDelete targets Accept-Encoding', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = gateway.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      requestGuard: () => ({
+        transformBody: (body) => body,
+        response: () => new Transform({ transform(chunk, _enc, cb) { cb(null, chunk); } }),
+      }),
+      routingTransform: () => ({
+        headerOverride: {
+          'Accept-Encoding': 'gzip, br',
+          Originator: 'codex_cli_rs',
+        },
+        headerDelete: ['Accept-Encoding'],
+      }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'accept-encoding': 'gzip' },
+      body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const raw = gateway.rawHeaders.at(-1) ?? [];
+    const wireEntries = (target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+    expect(wireEntries('accept-encoding')).toEqual(['accept-encoding:identity']);
+    expect(wireEntries('originator')).toEqual(['Originator:codex_cli_rs']);
+  });
+
   it('routes by the ORIGINAL body even when a transform rewrites model', async () => {
     const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
     const chatgpt = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
@@ -2685,6 +2793,35 @@ describe('anthropic-compat-proxy routingTransform', () => {
     debugs.length = 0;
     await post(proxy.url, { model: 'claude-opus-4-8', input: [] });
     expect(debugs.find((d) => d.msg.includes('inbound request'))?.ctx?.upstreamBase).toBe(gateway.url);
+  });
+
+  it.each([
+    ['limit', false], ['echo', false], ['text', false],
+    ['limit', true], ['echo', true], ['text', true],
+  ] as const)('logs safe default HTTP diagnostics (%s, buffered: %s)', async (kind, buffered) => {
+    const upstream = await startFakeUpstream((_idx, _body, res) => {
+      res.writeHead(400, { 'content-type': kind === 'text' ? 'text/plain; fixture=private' : 'application/json' });
+      res.end(kind === 'text' ? 'private echo' : JSON.stringify({ error: {
+        type: 'private-type', code: 'private-code',
+        message: kind === 'limit' ? 'Invalid input: Maximum of 2048 items allowed in input.' : 'private echo',
+      } }));
+    });
+    upstreamClose = upstream.close;
+    const warns: unknown[][] = [];
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url, transformRequest: [],
+      logger: { warn: (...args) => warns.push(args) },
+      recoveryRules: buffered ? [createEncryptedContentRecoveryRule({ enabled: () => true })] : [],
+    });
+    warns.length = 0;
+    const r = await post(proxy.url, { model: 'codex/gpt-5.5', input: ['private input'] });
+
+    expect(r.status).toBe(400);
+    expect(warns).toEqual([
+      ['anthropic passthrough upstream response rejected', {
+        status: 400, reason: kind === 'limit' ? 'input-item-limit' : 'unknown', inputItemCount: 1,
+      }],
+    ]);
   });
 
   it('decodes a gzip-encoded non-2xx error body for errorType + debug dump', async () => {
@@ -4216,7 +4353,7 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     expect(infoLogs.filter((m) => m.includes('client disconnected'))).toHaveLength(disconnectLogs);
   });
 
-  it('透明重试后的上游 2xx SSE 中断时,立即收口且旧 listener 不误报客户端断开', async () => {
+  it.each([false, true])('透明重试后的上游 2xx SSE 中断时立即收口 (debug: %s)', async (debug) => {
     const errorLogs: Array<{ msg: string; ctx?: Record<string, unknown> }> = [];
     const infoLogs: string[] = [];
     const observerErrors: string[] = [];
@@ -4237,6 +4374,7 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
       transformRequest: [],
       recoveryRules: [createEncryptedContentRecoveryRule({ enabled: () => true })],
       logger: {
+        isDebugEnabled: () => debug,
         info: (msg) => infoLogs.push(msg),
         error: (msg, ctx) => errorLogs.push({ msg, ctx }),
       },
@@ -4281,19 +4419,26 @@ describe('anthropic-compat-proxy 客户端中断传播', () => {
     expect(infoLogs.filter((m) => m.includes('client disconnected'))).toHaveLength(0);
     const responseFailures = errorLogs.filter((entry) => entry.msg === 'upstream response stream error');
     expect(responseFailures).toHaveLength(1);
-    expect(responseFailures[0].ctx).toMatchObject({
-      status: 200,
-      reason: expect.stringMatching(/^(error|aborted|close)$/),
-      bytes: expect.any(Number),
-      lastChunkBytes: expect.any(Number),
-      lastChunkAt: expect.any(Number),
-    });
-    expect(responseFailures[0].ctx?.path).toBe('/v1/messages');
-    expect(JSON.stringify(responseFailures[0].ctx)).not.toContain('must-not-appear-in-logs');
-    expect(Number(responseFailures[0].ctx?.bytes)).toBeGreaterThan(0);
-    expect(responseFailures[0].ctx).not.toHaveProperty('body');
-    expect(responseFailures[0].ctx).not.toHaveProperty('requestBody');
-    expect(responseFailures[0].ctx).not.toHaveProperty('chunk');
+    if (debug) {
+      expect(responseFailures[0].ctx).toMatchObject({
+        status: 200,
+        reason: expect.stringMatching(/^(error|aborted|close)$/),
+        bytes: expect.any(Number),
+        lastChunkBytes: expect.any(Number),
+        lastChunkAt: expect.any(Number),
+      });
+      expect(responseFailures[0].ctx?.path).toBe('/v1/messages');
+      expect(JSON.stringify(responseFailures[0].ctx)).not.toContain('must-not-appear-in-logs');
+      expect(Number(responseFailures[0].ctx?.bytes)).toBeGreaterThan(0);
+      expect(responseFailures[0].ctx).not.toHaveProperty('body');
+      expect(responseFailures[0].ctx).not.toHaveProperty('requestBody');
+      expect(responseFailures[0].ctx).not.toHaveProperty('chunk');
+    } else {
+      expect(errorLogs).toEqual([{
+        msg: 'upstream response stream error',
+        ctx: { reason: expect.stringMatching(/^(error|aborted|close)$/) },
+      }]);
+    }
     expect(observerErrors).toHaveLength(1);
     expect(observerEnds).toBe(0);
   });
