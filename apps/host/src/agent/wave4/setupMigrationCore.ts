@@ -3,7 +3,8 @@ import { SETUP_SNAPSHOT_CHANNEL, type SetupSnapshot } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { captureProfileDirectory } from '../../../../desktop/src/main/product-token-usage/revocationCore.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
-import { createSetupMigrationReader, type SetupDeviceFact } from '../../../../desktop/src/main/setup-migration/service.js';
+import { createSetupMigrationReader, unwrapSetupSnapshotReply, type SetupDeviceFact } from '../../../../desktop/src/main/setup-migration/service.js';
+import type { SetupPreviewSkill, TargetSkillFact } from '../../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { projectProvider, type SourceProviderFact } from '../../../../desktop/src/main/setup-migration/snapshot.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -55,6 +56,7 @@ export function createSetupMigrationHost(input: {
   device(): string | null;
   link?(): SetupLink | null;
   holdGeneration(): number;
+  previewSkills(wanted: readonly SetupPreviewSkill[]): Promise<ReadonlyMap<string, TargetSkillFact>>;
   execute?: SetupHostExecutor;
 }) {
   const running = new WeakMap<object, Plan>();
@@ -150,7 +152,7 @@ export function createSetupMigrationHost(input: {
       write();
       return reply as Record<string, unknown>;
     };
-    const { legacyMigrated, verifyPlan, proof, finish } = await windowCall('open');
+    const { legacyMigrated, verifyPlan, proof, finish, targetSkillsVersion, targetSkillsMaxVersion } = await windowCall('open');
     if (verifyPlan !== undefined) {
       const selected = running.get(registration) ?? expired();
       if (guide || selected.peer !== peer || selected.planId !== verifyPlan || selected.proof !== proof) expired();
@@ -217,13 +219,12 @@ export function createSetupMigrationHost(input: {
           admission();
           pin = link.captureRemoteAgentAccess(id, true);
         };
-        const reply = await link.invokeRemoteWorker(id, SETUP_SNAPSHOT_CHANNEL, [request], before, true);
+        const reply = await link.invokeRemoteWorker(id, SETUP_SNAPSHOT_CHANNEL, [request], before, true, registration.signal);
         const sent = pin ?? expired();
         if (request.action === 'caps') guards.set(id, sent);
         write();
         sent.assertDeliveryCurrent();
-        if (reply.ok) return reply.result;
-        throw Object.assign(new Error('Snapshot unavailable'), { code: reply.error.code });
+        return unwrapSetupSnapshotReply(reply);
       },
     });
     const scope = { document: registration, generation: req.owner.ownerGeneration, senderId,
@@ -236,7 +237,30 @@ export function createSetupMigrationHost(input: {
     }
     const { device, snapshot } = await reader.readPreview(peer ?? expired(), { forceRefresh: true }, scope);
     requirePortable(snapshot);
-    const { planId, proof: binding } = await windowCall('plan', { name: device.name, snapshot });
+    const target: {
+      targetSkillsV1?: (boolean | null)[] | null;
+      targetSkillsV2?: (boolean | 'conflict' | null)[] | null;
+    } = {};
+    const supportsTargetSkillsV2 = typeof targetSkillsMaxVersion === 'number' && targetSkillsMaxVersion >= 2;
+    if ((supportsTargetSkillsV2 || targetSkillsVersion === 1) && snapshot.skills.length) {
+      write();
+      const local = await input.previewSkills(snapshot.skills).catch(() => null);
+      write();
+      if (supportsTargetSkillsV2) {
+        target.targetSkillsV2 = local && snapshot.skills.map((skill) => {
+          const fact = local.get(skill.name);
+          if (!fact) return null;
+          return fact.conflict ? 'conflict' : fact.enabled;
+        });
+      } else {
+        target.targetSkillsV1 = local && snapshot.skills.map((skill) => {
+          const fact = local.get(skill.name);
+          if (!fact) return null;
+          return fact.conflict ? !skill.enabled : fact.enabled;
+        });
+      }
+    }
+    const { planId, proof: binding } = await windowCall('plan', { name: device.name, snapshot, ...target });
     if (typeof binding !== 'string' || binding.length !== 36) expired();
     if (typeof planId !== 'string' || !planId || planId.length > 64) expired();
     const list = (pending.get(registration) ?? []).filter(item => item.expires > Date.now()).slice(-3);

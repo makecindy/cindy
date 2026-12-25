@@ -336,6 +336,7 @@ describe('AskUserQuestionPrompt single-select answers without image attachments'
   });
 
   it.each([
+    { scenario: 'a Pi select with optional free text', delivery: undefined, answerConstraints: { required: false }, allowImageAttachments: false },
     { scenario: 'a blocking question with answer constraints', delivery: undefined, answerConstraints: { required: true }, allowImageAttachments: false },
     { scenario: 'an async question with answer constraints', delivery: 'async' as const, answerConstraints: { required: true }, allowImageAttachments: true },
   ])('immediately submits only the option for $scenario', ({ delivery, answerConstraints, allowImageAttachments }) => {
@@ -358,6 +359,23 @@ describe('AskUserQuestionPrompt single-select answers without image attachments'
 
     expect(onAnswer).toHaveBeenCalledTimes(1);
     expect(onAnswer).toHaveBeenCalledWith('req-option-only', { 'Which option?': 'Plan A' });
+  });
+
+  it.each(['send', 'cancel'])('keeps array-like text separate from Pi select options on %s', (action) => {
+    const { view, onAnswer } = renderPrompt({
+      requestId: 'req-pi-select',
+      questions: [{
+        question: 'Pick a color',
+        options: [{ label: 'Red' }, { label: 'Blue (Recommended)' }],
+        answerConstraints: { required: false },
+      }],
+    });
+    const text = '["Blue (Recommended)","note"]';
+    fireEvent.click(view.getByText('Type something else…'));
+    fireEvent.change(view.getByPlaceholderText('Type your answer…'), { target: { value: text } });
+    const name = action === 'send' ? 'Send answer' : i18n.t('newChat.permissionPrompt.mcpCancel');
+    fireEvent.click(view.getByRole('button', { name }));
+    expect(onAnswer).toHaveBeenCalledExactlyOnceWith('req-pi-select', action === 'send' ? { 'Pick a color': text } : {});
   });
 });
 

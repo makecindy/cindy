@@ -15,6 +15,7 @@ const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object',
 const string = { type: 'string' } as const;
 const nullable = { ...string, nullable: true } as const;
 const flag = { type: 'boolean' } as const;
+const integer = { type: 'number', integer: true } as const;
 const choice = (...values: string[]) => ({ type: 'string', enum: values } as const);
 const list = (items: HostIpcSchema) => ({ type: 'array', items } as const);
 const optional = (schema: HostIpcSchema): HostIpcSchema => ({ ...schema, optional: true });
@@ -75,6 +76,7 @@ const chatSettingsView = object({
   permissionMode: nullablePermission,
   members: flag,
   membersPaused: flag,
+  memberLimit: optional(integer),
 });
 
 const chatSettingsList = object({
@@ -92,7 +94,21 @@ const chatSettingsPatch = object({
   route: optional({ ...chatRouteInput, nullable: true }),
   permissionMode: optional(nullablePermission),
   members: optional(flag),
+  memberLimit: optional(integer),
 });
+
+const feishuChannel = choice('feishu');
+const feishuChatView = object({ ...chatSettingsView.properties, receiveTopicVideos: optional(flag) });
+const feishuChatList = object({ ...chatSettingsList.properties, chats: list(feishuChatView) });
+const feishuChatPatch = object({ ...chatSettingsPatch.properties, receiveTopicVideos: optional(flag) });
+const existingTasks = list(object({
+  sessionId: string,
+  title: string,
+  'channel': string,
+  personal: flag,
+  workspace: nullable,
+  followsDefault: flag,
+}));
 
 const lanesPayload = object({
   connectionId: string,
@@ -147,6 +163,12 @@ export const IM_COLD_SETTINGS_IPC = [
     result: chatSettingsList,
   },
   {
+    ...read,
+    channel: 'maker:im-chat-settings:list:v2',
+    params: [feishuChannel, object({ refresh: optional(flag), summary: optional(flag) })],
+    result: feishuChatList,
+  },
+  {
     ...write,
     channel: 'maker:im-chat-settings:resume-members',
     params: [imChannel, imChatKey, nullable],
@@ -154,9 +176,33 @@ export const IM_COLD_SETTINGS_IPC = [
   },
   {
     ...write,
+    channel: 'maker:im-chat-settings:resume-members:v2',
+    params: [feishuChannel, imChatKey, nullable],
+    result: feishuChatView,
+  },
+  {
+    ...write,
     channel: 'maker:im-chat-settings:set',
     params: [imChannel, imChatKey, chatSettingsPatch, nullable],
     result: chatSettingsView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-chat-settings:set:v2',
+    params: [feishuChannel, imChatKey, feishuChatPatch, nullable],
+    result: feishuChatView,
+  },
+  {
+    ...write,
+    channel: 'maker:im-existing-tasks:follow-default',
+    params: [object({ sessionIds: { ...list(sessionId), maxItems: 500 } })],
+    result: object({ tasks: existingTasks, changed: integer }),
+  },
+  {
+    ...read,
+    channel: 'maker:im-existing-tasks:list',
+    params: [],
+    result: object({ tasks: existingTasks }),
   },
   {
     ...write,

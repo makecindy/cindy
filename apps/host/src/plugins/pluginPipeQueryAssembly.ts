@@ -11,6 +11,7 @@ import {
   type HostPluginTaskControlPorts,
   type HostPluginTaskWindow,
 } from './pluginTaskControlsCore.js';
+import { preparePluginPageTask } from './pluginPageTasksCore.js';
 import type { RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
@@ -46,9 +47,10 @@ import { createCompanionLiveLocalCore } from '../../../desktop/src/main/maker-ip
 import { listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
-import type { PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
+import type { PluginPageBinding, PluginTaskReceipt } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import { createHostPluginPipeQueryCore, type HostPluginPipeQueries } from './pluginPipeQueryCore.js';
 import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
+import { createHostPluginCapabilityConsent, type HostPluginCapabilityConsentPorts } from './pluginCapabilityConsentCore.js';
 
 export interface HostPluginPipeQueryAssemblyDeps {
   taskOrigins?: PluginTaskOrigins;
@@ -66,6 +68,8 @@ export interface HostPluginPipeQueryAssemblyDeps {
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
   readOrgImLane?: typeof readRegisteredOrgImLane;
   hostRequests: HostPluginHostRequestPorts;
+  capabilityConsent?: Omit<HostPluginCapabilityConsentPorts, 'getGhost'>;
+  pageViews?(): ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
 }
 
 type StoredPluginTaskRun = PluginTaskRun & {
@@ -507,6 +511,9 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     readOrgImLane: deps.readOrgImLane ?? readRegisteredOrgImLane,
     sendToPlugin: deps.sendToPlugin,
     hostRequests: createHostPluginHostRequests(deps.hostRequests),
+    ...(deps.capabilityConsent
+      ? { consent: createHostPluginCapabilityConsent({ ...deps.capabilityConsent, getGhost: deps.getGhost }) }
+      : {}),
     observe: {
       async projectTasks(project, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
@@ -710,6 +717,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         };
       },
       canCreate: () => Boolean(availableExecution()),
+      canAutoTitle: () => Boolean(availableExecution()?.scheduleAutoTitle),
       canDispatch: () => Boolean(availableExecution()?.tasks && unbind),
       dispatch(pluginId, request, assertWritable) {
         const execution = deps.execution();
@@ -724,6 +732,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           request, pluginId, client, check, queue: execution.tasks.queue(),
           readSession: id => readPluginTaskSession(client, id, check),
           readLiveSession: deps.getSession, modelRouteSources: deps.modelRouteSources,
+          getGhost: deps.getGhost, scheduleAutoTitle: execution.scheduleAutoTitle,
         });
         return serializeWrite(async () => {
           const result = await run();
@@ -748,6 +757,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
           opened: request.callId ? permissions.begin(pluginId, request, check) : undefined,
           modelRouteSources: deps.modelRouteSources,
           readSession: id => readPluginTaskSession(client, id, check),
+          getGhost: deps.getGhost,
         });
         return serializeWrite(run);
       },
@@ -817,6 +827,28 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         const run = preparePluginTaskArchive({
           pluginId, taskId, client, check, archive, tasks: execution.tasks,
           readSession: id => readPluginTaskSession(client, id, check),
+        });
+        return serializeWrite(run);
+      },
+      canPage: () => Boolean(deps.pageViews?.() && availableExecution()?.sessionPatched),
+      page(pluginId, request, assertWritable) {
+        const execution = deps.execution();
+        const resolve = deps.pageViews?.();
+        const sessionPatched = execution?.sessionPatched;
+        if (!execution || !resolve || !sessionPatched) {
+          throw new PluginTaskError('HOST_NOT_READY', 'Plugin page tasks are unavailable', true);
+        }
+        const admit = execution.capture();
+        const { client, check } = captureTaskDb(() => {
+          assertWritable();
+          admit();
+          if (deps.execution() !== execution || deps.pageViews?.() !== resolve) {
+            throw new PluginTaskError('PERMISSION_DENIED', 'Plugin page owner changed');
+          }
+        });
+        const run = preparePluginPageTask({
+          pluginId, request, client, check,
+          pages: { resolve, sessionCreated: id => execution.sessionCreated(id), sessionPatched },
         });
         return serializeWrite(run);
       },

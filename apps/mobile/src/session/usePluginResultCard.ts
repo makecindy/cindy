@@ -302,6 +302,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
     let generation = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let statusTimer: ReturnType<typeof setTimeout> | undefined;
+    let missed = AppState.currentState !== 'active';
     const id = JSON.stringify([sessionId, callId]);
     const initialCached = peekPluginResourceCache(binding);
     let pollsPrStatus = initialCached?.pollsPrStatus ?? false;
@@ -346,7 +347,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
         : undefined;
     };
     const load = async (force: boolean) => {
-      if (AppState.currentState !== 'active') return;
+      if (AppState.currentState !== 'active') { missed = true; return; }
       const expected = ++generation;
       const inFlightPushes = new Map<string, PrStatusResult>();
       activeInFlightPushes = inFlightPushes;
@@ -462,6 +463,7 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       if (source !== deviceId || payload.collectionId !== collectionId) return;
       if (payload.resourceRefs?.length && !payload.resourceRefs.some((ref) => ref.kind === kind && (ref.id === id || ref.id === resolvedId))) return;
       invalidatePluginResourceCache(source, payload);
+      if (AppState.currentState !== 'active') missed = true;
       if (!timer) timer = setTimeout(() => { timer = undefined; void loadAndSchedule({ force: false }); }, 200);
     });
     const offPrStatus = collectionId === 'plugin-results' && kind === 'card'
@@ -474,8 +476,14 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
       : () => undefined;
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `${collectionId}:${id}:${subscriberId}`, topic: 'sessions', subscribe, unsubscribe });
     const listener = AppState.addEventListener('change', (next) => {
+      if (next === 'active' && !missed) return;
       generation += 1;
-      if (next === 'active') void loadAndSchedule({ force: collectionId !== 'plugin-identities' });
+      if (next !== 'active') {
+        if (next !== 'inactive' || activeInFlightPushes) missed = true;
+        return;
+      }
+      if (missed) void loadAndSchedule({ force: collectionId !== 'plugin-identities' });
+      missed = false;
     });
     const ageMs = initialCached ? Math.max(0, Date.now() - initialCached.fetchedAt) : Infinity;
     const outdatedOnMount =
@@ -527,5 +535,6 @@ export function useSessionPluginResource(deviceId: string | undefined, sessionId
     !deviceId ||
     status !== 'online' ||
     (localError?.binding === binding ? localError.error : resolved?.error === true);
-  return { callId: resolved?.callId, title: resolved?.title, blocks: resolved?.blocks, error, retry };
+  const offline = !deviceId || status !== 'online';
+  return { callId: resolved?.callId, title: resolved?.title, blocks: resolved?.blocks, error, offline, retry };
 }

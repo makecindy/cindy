@@ -74,6 +74,16 @@ describe('settings discoverability regressions', () => {
       }
     }
   });
+  it.each(['linux', 'darwin'])('indexes the privacy screen description shown on %s', (platform) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, ['general'], { ...searchContext, platform });
+    const found = (key: string, lng: string) =>
+      searchSettings(documents, searchI18n.t(key, { lng }))
+        .some(({ entry }) => entry.id === 'settings.windowBehavior.awayGuard.label');
+    for (const lng of ['zh-CN', 'en']) {
+      expect(found('settings.windowBehavior.awayGuard.hint', lng)).toBe(platform === 'darwin');
+      expect(found('settings.windowBehavior.awayGuard.hintLinux', lng)).toBe(platform === 'linux');
+    }
+  });
   it('finds the Google auxiliary compatibility explanation before opening settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const lng of ['zh-CN', 'en']) {
@@ -88,6 +98,24 @@ describe('settings discoverability regressions', () => {
       const query = searchI18n.t('settings.providers.custom.keySync.title', { lng });
       expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'providers.connectionKeys')?.entry)
         .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
+    }
+  });
+  it('advertises the task editor only on local macOS', () => {
+    const idsFor = (platform: string, hostClientMode?: boolean) => new Set(
+      buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform, hostClientMode })
+        .map(({ entry }) => entry.id),
+    );
+
+    expect(idsFor('darwin').has('general.taskEditor')).toBe(true);
+    expect(idsFor('darwin', true).has('general.taskEditor')).toBe(false);
+    expect(idsFor('win32').has('general.taskEditor')).toBe(false);
+  });
+  it('finds Add Provider from the localized first-use Pi notice before opening the dialog', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.providers.connection.piOnlyHint', { lng }).split(/[。.]/)[0]!;
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'settings.providers.addProvider')?.entry)
+        .toMatchObject({ tab: 'providers', targetId: 'settings-search-settings-providers-addProvider' });
     }
   });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {

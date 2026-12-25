@@ -2,22 +2,28 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { shouldAutoLoadEarlier } from '@/session/messageScroll';
+import { isMobileHistoryAnchorSettled, mobileHistoryAnchorCorrectionStatus } from '@/session/messageHistoryAnchor';
+import { MOBILE_ANCHOR_VERIFY_TOLERANCE, shouldAutoLoadEarlier } from '@/session/messageScroll';
 
 const source = ts.createSourceFile('renderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let callbackSource = '';
 let progressKeySource = '';
+let anchorRestoreSource = '';
 const pagingCallbacks = new Map<string, string>();
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)
-    && ['requestLoadEarlier', 'flushQueuedLoadEarlier', 'scheduleQueuedLoadEarlierFlush', 'handoffHistoryPrependToUser', 'scheduleHistoryPrependUserHandoffSettle', 'maybeFinishHistoryPrependTransaction', 'finishHistoryPrependTransaction'].includes(node.name.getText(source))) {
+    && ['requestLoadEarlier', 'flushQueuedLoadEarlier', 'scheduleQueuedLoadEarlierFlush', 'releaseAndroidPrependViewportOwnership', 'handoffHistoryPrependToUser', 'scheduleHistoryPrependUserHandoffSettle', 'maybeFinishHistoryPrependTransaction', 'finishHistoryPrependTransaction'].includes(node.name.getText(source))) {
     pagingCallbacks.set(node.name.getText(source), node.initializer.arguments[0].getText(source));
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'attemptAutoLoadEarlier'
     && node.initializer && ts.isCallExpression(node.initializer)) {
     callbackSource = node.initializer.arguments[0].getText(source);
+  }
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'scheduleHistoryAnchorRestore'
+    && node.initializer && ts.isCallExpression(node.initializer)) {
+    anchorRestoreSource = node.initializer.arguments[0].getText(source);
   }
   if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'historyProgressKey'
     && node.initializer) {
@@ -166,8 +172,6 @@ describe('history prefetch during a gesture', () => {
       isDraggingRef: { current: false },
       isMomentumScrollingRef: { current: false },
       historyTouchStartYRef: { current: null as number | null },
-      historyPrependNativeMvcpDisabledRef: { current: false },
-      setHistoryPrependNativeMvcpDisabled: vi.fn(),
       requestAnimationFrame: (fn: () => void) => frames.push(fn),
     };
     const compiled = ts.transpileModule([...pagingCallbacks].filter(([name]) => ['requestLoadEarlier', 'flushQueuedLoadEarlier', 'scheduleQueuedLoadEarlierFlush'].includes(name)).map(([name, body]) =>
@@ -188,25 +192,22 @@ return { requestLoadEarlier, flushQueuedLoadEarlier };`)(...Object.values(bindin
     h.callbacks.requestLoadEarlier();
     h.frame();
     expect(h.bindings.beginLoadEarlier).toHaveBeenCalledTimes(1);
-    expect(h.bindings.setHistoryPrependNativeMvcpDisabled).not.toHaveBeenCalled();
     h.callbacks.requestLoadEarlier();
     h.frame();
     expect(h.bindings.beginLoadEarlier).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps Android gesture and committed native-anchor handoff protection', () => {
+  it.each(['drag', 'momentum', 'touch'])('starts Android prefetch during %s while deferring MVCP handoff until commit', (gesture) => {
     const h = pagingFixture(true);
-    h.bindings.isDraggingRef.current = true;
+    h.bindings.isDraggingRef.current = gesture === 'drag';
+    h.bindings.isMomentumScrollingRef.current = gesture === 'momentum';
+    h.bindings.historyTouchStartYRef.current = gesture === 'touch' ? 100 : null;
+    h.callbacks.requestLoadEarlier();
     h.callbacks.requestLoadEarlier();
     h.frame();
-    expect(h.bindings.beginLoadEarlier).not.toHaveBeenCalled();
-    expect(h.bindings.setHistoryPrependNativeMvcpDisabled).not.toHaveBeenCalled();
-    h.bindings.isDraggingRef.current = false;
-    h.callbacks.flushQueuedLoadEarlier();
-    expect(h.bindings.setHistoryPrependNativeMvcpDisabled).toHaveBeenCalledWith(true);
-    expect(h.bindings.beginLoadEarlier).not.toHaveBeenCalled();
-    h.bindings.historyPrependNativeMvcpDisabledRef.current = true;
-    h.callbacks.flushQueuedLoadEarlier();
+    expect(h.bindings.beginLoadEarlier).toHaveBeenCalledTimes(1);
+    h.callbacks.requestLoadEarlier();
+    h.frame();
     expect(h.bindings.beginLoadEarlier).toHaveBeenCalledTimes(1);
   });
 
@@ -220,12 +221,13 @@ return { requestLoadEarlier, flushQueuedLoadEarlier };`)(...Object.values(bindin
 });
 
 describe('history pagination across interrupted gestures', () => {
-  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
   function fixture(pageCommitted: boolean, promiseSettled = true, eol = '\n') {
     vi.useFakeTimers();
     vi.stubGlobal('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16));
     vi.stubGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
-    const transaction = { generation: 1, pageCommitted, promiseSettled, userHandoffPending: false,
+    const transaction = { generation: 1, anchor: null as { key: string; viewportOffset: number } | null,
+      pageCommitted, promiseSettled, userHandoffPending: false,
       userControlledAfterCommit: false, userControlledDuringRequest: false, anchorStable: false,
       pendingCorrection: null, verifyDeadlineAt: 0, continueAfterRegroup: false, userInitiated: true };
     const bindings: Record<string, any> = {
@@ -239,11 +241,24 @@ describe('history pagination across interrupted gestures', () => {
       nearBottomRef: { current: false }, userScrollForOlderRef: { current: true },
       tailFollowerRef: { current: { reset: vi.fn() } }, getTailFollower: () => ({ reconcile: vi.fn() }),
       captureCurrentHistoryAnchor: () => ({ key: 'reading', viewportOffset: 15 }), clearProgrammaticScroll: vi.fn(),
-      regroupedHistoryContinuationRef: { current: false }, setHistoryPrependNativeMvcpDisabled: vi.fn(),
+      regroupedHistoryContinuationRef: { current: false },
+      androidPrependStageRef: {
+        current: pageCommitted ? { generation: 1, phase: 'committing' as const } : null as { generation: number; phase: 'disabling-mvcp' | 'committing' } | null,
+      },
+      holdingAndroidHistoryPrependRef: { current: false },
+      clearAndroidPrependDrainCapTimer: vi.fn(),
+      advanceAndroidHistoryPrependCommitRef: { current: vi.fn() },
       setLoadEarlierEvaluationVersion: vi.fn(), scheduleHistoryAnchorRestore: vi.fn(),
       queuedLoadEarlierRef: { current: false }, queuedLoadEarlierFlushFrameRef: { current: null },
-      historyPrependNativeMvcpDisabledRef: { current: true }, onLoadEarlier: vi.fn(), beginLoadEarlier: vi.fn(),
+      historyPrependNativeMvcpDisabledRef: { current: pageCommitted }, onLoadEarlier: vi.fn(), beginLoadEarlier: vi.fn(),
     };
+    bindings.setAndroidPrependStage = vi.fn((update: unknown) => {
+      const next = typeof update === 'function'
+        ? (update as (prev: unknown) => unknown)(bindings.androidPrependStageRef.current)
+        : update;
+      bindings.androidPrependStageRef.current = next;
+      bindings.historyPrependNativeMvcpDisabledRef.current = next !== null;
+    });
     const visibilitySource = ts.createSourceFile('renderer.tsx', source.text.replace(/\r?\n/g, eol),
       ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     let visibility = '';
@@ -269,10 +284,73 @@ describe('history pagination across interrupted gestures', () => {
     };
     return { bindings, transaction, callbacks, setVisible };
   }
+  function correctionFixture() {
+    const h = fixture(true);
+    const screen = { offsetY: 0, target: 700 };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    h.bindings.isDraggingRef.current = false;
+    h.bindings.historyTouchStartYRef.current = null;
+    if (!anchorRestoreSource) throw new Error('Missing production anchor restore');
+    const nativeScrollEventSequenceRef = { current: 0 };
+    const environment = {
+      historyPositioningRef: h.bindings.historyPositioningRef,
+      historyPrependTransactionRef: h.bindings.historyPrependTransactionRef,
+      historyAnchorVerifyFrameRef: h.bindings.historyAnchorVerifyFrameRef,
+      MOBILE_HISTORY_PREPEND_USES_APP_OWNED_ANCHOR: true,
+      MOBILE_HISTORY_ANCHOR_VERIFY_MAX_MS: 3000,
+      MOBILE_HISTORY_ANCHOR_VERIFY_MAX_FRAMES: 180,
+      MOBILE_HISTORY_ANCHOR_STABLE_FRAMES: 2,
+      MOBILE_ANCHOR_VERIFY_TOLERANCE,
+      isMobileHistoryAnchorSettled,
+      mobileHistoryAnchorCorrectionStatus,
+      markMobileMvcpSettle: vi.fn(),
+      getCurrentHistoryTopOffsetAdjustment: () => 0,
+      listRef: { current: { getState: () => ({}) } },
+      resolveMobileMessageHistoryAnchorOffset: () => screen.target,
+      scrollMetricsRef: { current: screen },
+      nativeScrollEventSequenceRef,
+      scrollToOffsetProgrammatically: (offset: number) => {
+        screen.offsetY = offset;
+        nativeScrollEventSequenceRef.current += 1;
+      },
+      maybeFinishHistoryPrependTransaction: (generation: number) => (
+        h.callbacks().maybeFinishHistoryPrependTransaction(generation)
+      ),
+    };
+    h.transaction.anchor = { key: 'reading', viewportOffset: 15 };
+    h.bindings.scheduleHistoryAnchorRestore = new Function(...Object.keys(environment),
+      ts.transpileModule(`return ${anchorRestoreSource};`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText)(...Object.values(environment));
+    return { ...h, screen, warn };
+  }
+  it('keeps correcting the reading position when the arriving page replaces the paging callbacks', () => {
+    const h = correctionFixture();
+    h.bindings.scheduleHistoryAnchorRestore(1);
+    expect(h.screen.offsetY).toBe(700);
+    h.setVisible(true);
+    h.screen.target = 1025;
+    vi.advanceTimersByTime(16 * 6);
+    expect(h.screen.offsetY).toBe(1025);
+    expect(h.bindings.readingOlderRef.current).toBe(false);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
+  it('gives the correction a fresh time limit after the task was hidden past the old one', () => {
+    const h = correctionFixture();
+    h.bindings.scheduleHistoryAnchorRestore(1);
+    h.setVisible(false);
+    vi.advanceTimersByTime(10_000);
+    h.screen.target = 1025;
+    h.setVisible(true);
+    vi.advanceTimersByTime(16 * 6);
+    expect(h.screen.offsetY).toBe(1025);
+    expect(h.bindings.readingOlderRef.current).toBe(false);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
   it.each([true, false].flatMap(committed => ['\n', '\r\n'].map(eol => ({ committed, eol }))))(
     'resumes a handed-off page after hiding (committed=$committed, eol=$eol)', ({ committed, eol }) => {
     const h = fixture(committed, true, eol);
-    h.callbacks().handoffHistoryPrependToUser();
+    h.callbacks().handoffHistoryPrependToUser(false);
     h.setVisible(false);
     h.callbacks().scheduleHistoryPrependUserHandoffSettle();
     vi.advanceTimersByTime(64);
@@ -288,7 +366,7 @@ describe('history pagination across interrupted gestures', () => {
     }
     expect(h.bindings.readingOlderRef.current).toBe(false);
     expect(h.bindings.nearBottomRef.current).toBe(false);
-    expect(h.bindings.setHistoryPrependNativeMvcpDisabled).toHaveBeenCalledOnce();
+    expect(h.bindings.androidPrependStageRef.current).toBeNull();
   });
   it('resumes a committed page whose anchor frame was suspended without a gesture handoff', () => {
     const h = fixture(true);
@@ -328,5 +406,19 @@ describe('history pagination across interrupted gestures', () => {
     h.setVisible(true); h.setVisible(true);
     vi.advanceTimersByTime(64);
     expect(h.bindings.beginLoadEarlier).toHaveBeenCalledOnce();
+  });
+  it('releases Android MVCP ownership immediately on drag takeover without fighting the user on reentry', () => {
+    const h = fixture(true, true);
+    h.callbacks().handoffHistoryPrependToUser(true);
+    expect(h.transaction.anchorStable).toBe(true);
+    expect(h.bindings.androidPrependStageRef.current).toBeNull();
+    expect(h.bindings.clearProgrammaticScroll).toHaveBeenCalledTimes(1);
+    h.callbacks().handoffHistoryPrependToUser(false);
+    expect(h.transaction.anchorStable).toBe(true);
+    h.setVisible(false);
+    h.setVisible(true);
+    vi.advanceTimersByTime(64);
+    expect(h.bindings.scheduleHistoryAnchorRestore).not.toHaveBeenCalled();
+    expect(h.bindings.readingOlderRef.current).toBe(false);
   });
 });

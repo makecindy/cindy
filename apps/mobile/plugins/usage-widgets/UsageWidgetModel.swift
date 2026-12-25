@@ -17,6 +17,14 @@ func widgetDisplayLogo(id: String, name: String, logo: String?, detailTitle: Str
   return knownId || legacy ? "google" : logo
 }
 
+struct WidgetQuotaWindows: Equatable {
+  let shortFill: Double
+  let weekFill: Double
+
+  var shortPercent: Int { Int((shortFill * 100).rounded()) }
+  var weekPercent: Int { Int((weekFill * 100).rounded()) }
+}
+
 struct WidgetSource: Decodable, Identifiable {
   let id: String
   let kind: String
@@ -30,6 +38,8 @@ struct WidgetSource: Decodable, Identifiable {
   let level: String
   let fill: Double
   var cycleFill: Double? = nil
+  var shortFill: Double? = nil
+  var weekFill: Double? = nil
   let reserve: Bool
   let emphasized: Bool
   let when: String
@@ -45,6 +55,13 @@ struct WidgetSource: Decodable, Identifiable {
     return "×\(count)"
   }
   var expandable: Bool { !(children ?? []).isEmpty }
+  var quotaWindows: WidgetQuotaWindows? {
+    guard !reserve, let shortFill, let weekFill, shortFill.isFinite, weekFill.isFinite else { return nil }
+    return WidgetQuotaWindows(
+      shortFill: min(1, max(0, shortFill)),
+      weekFill: min(1, max(0, weekFill))
+    )
+  }
   var pickerSubtitle: String? {
     let names = (children ?? []).map(\.name).filter { !$0.isEmpty }
     return names.isEmpty ? countLabel : names.joined(separator: " · ")
@@ -59,6 +76,12 @@ extension WidgetSource {
   var hasStableIdentity: Bool {
     !(children ?? []).isEmpty || (sourceId ?? id).hasPrefix("share:")
   }
+
+  var leafSources: Set<String> {
+    Set(nodes { ($0.children ?? []).isEmpty }.map { $0.sourceId ?? $0.id })
+  }
+
+  var leafCount: Int { leafSources.count }
 
   func pruned(hiding hidden: Set<String>) -> WidgetSource? {
     guard !hidden.contains(id) else { return nil }
@@ -178,6 +201,17 @@ struct WidgetSnapshot: Decodable {
     guard row.detail == nil, (row.children ?? []).isEmpty, let id = row.sourceId,
           let account = sources.first(where: { $0.id == id }), account.detail != nil else { return row }
     return account
+  }
+
+  func hiddenNote(_ row: WidgetSource) -> HiddenNote? {
+    guard !(row.children ?? []).isEmpty,
+          let original = overviewSources?.lazy.flatMap({ $0.nodes { $0.id == row.id } }).first else { return nil }
+    let listed = original.leafSources
+    let hidden = listed.subtracting(row.leafSources)
+    guard !hidden.isEmpty else { return nil }
+    let isShare = { (id: String) in id.hasPrefix("share:") }
+    return HiddenNote(total: listed.contains(where: isShare) ? nil : max(row.accountCount ?? 0, listed.count),
+                      hidden: hidden.contains(where: isShare) ? nil : hidden.count)
   }
 
   func key(for row: WidgetSource) -> AccountKey {
@@ -314,11 +348,51 @@ struct AccountKey {
   }
 }
 
+enum QuotaColumns {
+  static let small = 4
+  static let medium = 6
+  static let large = 7
+}
+
+struct WidgetPage {
+  let rows: [WidgetSource]
+  let index: Int
+  let count: Int
+
+  init(_ sources: [WidgetSource], capacity: Int, page: Int) {
+    let size = max(1, capacity)
+    count = max(1, (sources.count + size - 1) / size)
+    index = min(max(0, page), count - 1)
+    rows = Array(sources.dropFirst(index * size).prefix(size))
+  }
+
+  var next: Int? { count > 1 ? (index + 1) % count : nil }
+  var label: String? { count > 1 ? "\(index + 1)/\(count)" : nil }
+}
+
+extension WidgetPage {
+  func action(_ format: WidgetFormat) -> String { format.s(next == 0 ? "pageFirst" : "pageNext") }
+  func progress(_ format: WidgetFormat) -> String { format.s("pageProgress", ["page": "\(index + 1)", "count": "\(count)"]) }
+}
+
+struct HiddenNote: Equatable {
+  let total: Int?
+  let hidden: Int?
+
+  func text(_ format: WidgetFormat, short: Bool = false) -> String {
+    guard let hidden else { return format.s("hiddenSome") }
+    let form = hidden == 1 ? "one" : "other"
+    guard !short, let total else { return format.s("hiddenShort." + form, ["hidden": "\(hidden)"]) }
+    return format.s("hiddenFull." + form, ["total": "\(total)", "hidden": "\(hidden)"])
+  }
+}
+
 struct WidgetExpansion {
   static let lifetime: TimeInterval = 10 * 60
   private static let key = "usageWidgetExpansion"
 
   let path: [String]
+  var page = 0
   let until: Date
 
   static func scope(computer: String, family: String, pinned: [String]?, hidden: [String]?) -> String {
@@ -330,11 +404,16 @@ struct WidgetExpansion {
     return live(defaults.dictionary(forKey: key) ?? [:], now: now)[scope]
   }
 
-  static func set(_ path: [String], scope: String, now: Date = Date()) {
+  static func set(_ path: [String], page: Int = 0, scope: String, now: Date = Date()) {
     guard let group = WidgetStore.group, let defaults = UserDefaults(suiteName: group) else { return }
-    var stored = (defaults.dictionary(forKey: key) ?? [:]).filter { live([$0.key: $0.value], now: now)[$0.key] != nil }
-    stored[scope] = path.isEmpty ? nil : ["path": path, "at": now.timeIntervalSince1970]
+    let stored = updated(defaults.dictionary(forKey: key) ?? [:], path: path, page: page, scope: scope, now: now)
     if stored.isEmpty { defaults.removeObject(forKey: key) } else { defaults.set(stored, forKey: key) }
+  }
+
+  static func updated(_ stored: [String: Any], path: [String], page: Int, scope: String, now: Date) -> [String: Any] {
+    var next = stored.filter { live([$0.key: $0.value], now: now)[$0.key] != nil }
+    next[scope] = path.isEmpty ? nil : ["path": path, "at": now.timeIntervalSince1970, "page": max(0, page)]
+    return next
   }
 
   static func live(_ stored: [String: Any], now: Date) -> [String: WidgetExpansion] {
@@ -342,7 +421,7 @@ struct WidgetExpansion {
       guard let entry = value as? [String: Any], let path = entry["path"] as? [String], !path.isEmpty,
             let at = entry["at"] as? Double else { return nil }
       let until = Date(timeIntervalSince1970: at + lifetime)
-      return until > now ? WidgetExpansion(path: path, until: until) : nil
+      return until > now ? WidgetExpansion(path: path, page: entry["page"] as? Int ?? 0, until: until) : nil
     }
   }
 }
@@ -353,9 +432,27 @@ struct WidgetStore: Decodable {
     let name: String
   }
 
+  struct Automatic: Decodable {
+    let deviceId: String
+  }
+
   let autoDeviceId: String?
+  let automatic: Automatic?
   let computers: [Computer]
   let states: [String: WidgetState]
+
+  var automaticName: String? { name(of: autoDeviceId) }
+
+  var automaticStandsInFor: String? {
+    autoDeviceId == nil || automatic?.deviceId == autoDeviceId ? nil : name(of: automatic?.deviceId)
+  }
+
+  private func name(of id: String?) -> String? {
+    guard let id else { return nil }
+    if let listed = computers.first(where: { $0.id == id }) { return listed.name }
+    guard case .snapshot(_, let deviceName, _)? = states[id] else { return nil }
+    return deviceName
+  }
 
   static var group: String? {
     Bundle.main.object(forInfoDictionaryKey: "CindyAppGroupId") as? String
@@ -499,6 +596,9 @@ struct WidgetFormat {
 enum WidgetText {
   private static let table: [String: [String: String]] = [
     "zh-Hans": [
+      "pageNext": "下一页", "pageFirst": "回到第一页", "pageProgress": "第 {{page}} 页，共 {{count}} 页", "pageBack": "返回",
+      "hiddenFull.one": "共 {{total}} 个，含 {{hidden}} 个隐藏账号", "hiddenFull.other": "共 {{total}} 个，含 {{hidden}} 个隐藏账号",
+      "hiddenShort.one": "含 {{hidden}} 隐藏", "hiddenShort.other": "含 {{hidden}} 隐藏", "hiddenSome": "隐藏的账号",
       "estimateUnavailable": "暂无估值", "partialEstimate": "部分用量暂无估值",
       "quotaName": "订阅余量", "quotaDescription": "每个订阅还剩多少、什么时候回满。",
       "usageName": "每日用量", "usageDescription": "今天用了多少，和最近每天的走势。",
@@ -509,6 +609,9 @@ enum WidgetText {
       "todayNone": "今天还没有用量", "resetsIn": "{{duration}}后重置", "other": "其他",
     ],
     "zh-Hant": [
+      "pageNext": "下一頁", "pageFirst": "回到第一頁", "pageProgress": "第 {{page}} 頁，共 {{count}} 頁", "pageBack": "返回",
+      "hiddenFull.one": "共 {{total}} 個，含 {{hidden}} 個隱藏帳號", "hiddenFull.other": "共 {{total}} 個，含 {{hidden}} 個隱藏帳號",
+      "hiddenShort.one": "含 {{hidden}} 隱藏", "hiddenShort.other": "含 {{hidden}} 隱藏", "hiddenSome": "隱藏的帳號",
       "estimateUnavailable": "暫無估值", "partialEstimate": "部分用量暫無估值",
       "quotaName": "訂閱餘量", "quotaDescription": "每個訂閱還剩多少、什麼時候回滿。",
       "usageName": "每日用量", "usageDescription": "今天用了多少，和最近每天的走勢。",
@@ -519,6 +622,9 @@ enum WidgetText {
       "todayNone": "今天還沒有用量", "resetsIn": "{{duration}}後重置", "other": "其他",
     ],
     "ja": [
+      "pageNext": "次のページ", "pageFirst": "最初のページに戻る", "pageProgress": "{{count}} ページ中 {{page}} ページ目", "pageBack": "戻る",
+      "hiddenFull.one": "全 {{total}} 件、うち非表示のアカウント {{hidden}} 件", "hiddenFull.other": "全 {{total}} 件、うち非表示のアカウント {{hidden}} 件",
+      "hiddenShort.one": "非表示 {{hidden}}", "hiddenShort.other": "非表示 {{hidden}}", "hiddenSome": "非表示のアカウント",
       "estimateUnavailable": "推定額なし", "partialEstimate": "一部の利用量は未推定",
       "quotaName": "サブスクの残り", "quotaDescription": "各サブスクリプションの残りと、いつ満タンに戻るか。",
       "usageName": "毎日の使用量", "usageDescription": "今日の使用量と、最近の日ごとの推移。",
@@ -537,6 +643,9 @@ enum WidgetText {
       "durationShort.hours": "{{h}}時間", "durationShort.minutes": "{{m}}分",
     ],
     "ko": [
+      "pageNext": "다음 페이지", "pageFirst": "첫 페이지로 돌아가기", "pageProgress": "{{count}}페이지 중 {{page}}페이지", "pageBack": "뒤로",
+      "hiddenFull.one": "총 {{total}}개, 숨긴 계정 {{hidden}}개 포함", "hiddenFull.other": "총 {{total}}개, 숨긴 계정 {{hidden}}개 포함",
+      "hiddenShort.one": "숨김 {{hidden}}", "hiddenShort.other": "숨김 {{hidden}}", "hiddenSome": "숨긴 계정",
       "estimateUnavailable": "추정액 없음", "partialEstimate": "일부 사용량 추정 불가",
       "quotaName": "구독 남은 양", "quotaDescription": "구독마다 얼마나 남았는지, 언제 다시 채워지는지.",
       "usageName": "일일 사용량", "usageDescription": "오늘 사용량과 최근 며칠의 추이.",
@@ -555,6 +664,9 @@ enum WidgetText {
       "durationShort.hours": "{{h}}시간", "durationShort.minutes": "{{m}}분",
     ],
     "de": [
+      "pageNext": "Nächste Seite", "pageFirst": "Zurück zur ersten Seite", "pageProgress": "Seite {{page}} von {{count}}", "pageBack": "Zurück",
+      "hiddenFull.one": "{{total}} Konten, davon {{hidden}} ausgeblendet", "hiddenFull.other": "{{total}} Konten, davon {{hidden}} ausgeblendet",
+      "hiddenShort.one": "{{hidden}} ausgeblendet", "hiddenShort.other": "{{hidden}} ausgeblendet", "hiddenSome": "Ausgeblendete Konten",
       "estimateUnavailable": "Keine Schätzung", "partialEstimate": "Teilweise ohne Schätzung",
       "quotaName": "Abo-Kontingent",
       "quotaDescription": "Wie viel jedes Abo noch hat und wann es sich wieder auffüllt.",
@@ -595,6 +707,9 @@ enum WidgetText {
       "durationShort.minutes": "{{m}} Min.",
     ],
     "es": [
+      "pageNext": "Página siguiente", "pageFirst": "Volver a la primera página", "pageProgress": "Página {{page}} de {{count}}", "pageBack": "Atrás",
+      "hiddenFull.one": "{{total}} cuentas, incluida {{hidden}} oculta", "hiddenFull.other": "{{total}} cuentas, incluidas {{hidden}} ocultas",
+      "hiddenShort.one": "{{hidden}} oculta", "hiddenShort.other": "{{hidden}} ocultas", "hiddenSome": "Cuentas ocultas",
       "estimateUnavailable": "Sin estimación", "partialEstimate": "Parte del uso sin estimar",
       "quotaName": "Cuota de suscripciones",
       "quotaDescription": "Cuánto le queda a cada suscripción y cuándo se recarga.",
@@ -635,6 +750,9 @@ enum WidgetText {
       "durationShort.minutes": "{{m}}m",
     ],
     "fr": [
+      "pageNext": "Page suivante", "pageFirst": "Revenir à la première page", "pageProgress": "Page {{page}} sur {{count}}", "pageBack": "Retour",
+      "hiddenFull.one": "{{total}} comptes, dont {{hidden}} masqué", "hiddenFull.other": "{{total}} comptes, dont {{hidden}} masqués",
+      "hiddenShort.one": "{{hidden}} masqué", "hiddenShort.other": "{{hidden}} masqués", "hiddenSome": "Comptes masqués",
       "estimateUnavailable": "Estimation indisponible", "partialEstimate": "Utilisation partiellement estimée",
       "quotaName": "Quota des abonnements",
       "quotaDescription": "Ce qu'il reste à chaque abonnement et quand il se recharge.",
@@ -675,6 +793,9 @@ enum WidgetText {
       "durationShort.minutes": "{{m}} min",
     ],
     "pt-BR": [
+      "pageNext": "Próxima página", "pageFirst": "Voltar à primeira página", "pageProgress": "Página {{page}} de {{count}}", "pageBack": "Voltar",
+      "hiddenFull.one": "{{total}} contas, incluindo {{hidden}} oculta", "hiddenFull.other": "{{total}} contas, incluindo {{hidden}} ocultas",
+      "hiddenShort.one": "{{hidden}} oculta", "hiddenShort.other": "{{hidden}} ocultas", "hiddenSome": "Contas ocultas",
       "estimateUnavailable": "Sem estimativa", "partialEstimate": "Parte do uso sem estimativa",
       "quotaName": "Cota das assinaturas",
       "quotaDescription": "Quanto resta em cada assinatura e quando ela renova.",
@@ -715,6 +836,9 @@ enum WidgetText {
       "durationShort.minutes": "{{m}}m",
     ],
     "pt-PT": [
+      "pageNext": "Página seguinte", "pageFirst": "Voltar à primeira página", "pageProgress": "Página {{page}} de {{count}}", "pageBack": "Voltar",
+      "hiddenFull.one": "{{total}} contas, incluindo {{hidden}} oculta", "hiddenFull.other": "{{total}} contas, incluindo {{hidden}} ocultas",
+      "hiddenShort.one": "{{hidden}} oculta", "hiddenShort.other": "{{hidden}} ocultas", "hiddenSome": "Contas ocultas",
       "estimateUnavailable": "Sem estimativa", "partialEstimate": "Parte da utilização sem estimativa",
       "quotaName": "Quota das subscrições",
       "quotaDescription": "Quanto resta em cada subscrição e quando volta a encher.",
@@ -755,6 +879,9 @@ enum WidgetText {
       "durationShort.minutes": "{{m}}m",
     ],
     "en": [
+      "pageNext": "Next page", "pageFirst": "Back to first page", "pageProgress": "Page {{page}} of {{count}}", "pageBack": "Back",
+      "hiddenFull.one": "{{total}} accounts, including {{hidden}} hidden", "hiddenFull.other": "{{total}} accounts, including {{hidden}} hidden",
+      "hiddenShort.one": "{{hidden}} hidden", "hiddenShort.other": "{{hidden}} hidden", "hiddenSome": "Hidden accounts",
       "estimateUnavailable": "No estimate", "partialEstimate": "Some usage has no estimate",
       "quotaName": "Subscription quota", "quotaDescription": "What each subscription has left and when it refills.",
       "usageName": "Daily usage", "usageDescription": "Today's usage and the trend of recent days.",
@@ -773,6 +900,9 @@ enum WidgetText {
       "durationShort.hours": "{{h}}h", "durationShort.minutes": "{{m}}m",
     ],
     "id": [
+      "pageNext": "Halaman berikutnya", "pageFirst": "Kembali ke halaman pertama", "pageProgress": "Halaman {{page}} dari {{count}}", "pageBack": "Kembali",
+      "hiddenFull.one": "{{total}} akun, termasuk {{hidden}} tersembunyi", "hiddenFull.other": "{{total}} akun, termasuk {{hidden}} tersembunyi",
+      "hiddenShort.one": "{{hidden}} tersembunyi", "hiddenShort.other": "{{hidden}} tersembunyi", "hiddenSome": "Akun tersembunyi",
       "quotaName": "Kuota langganan", "quotaDescription": "Sisa kuota tiap langganan dan waktu pengisian ulangnya.", "usageName": "Penggunaan harian", "usageDescription": "Penggunaan hari ini dan tren beberapa hari terakhir.",
       "emptyTitle": "Belum ada kuota", "emptyBody": "Buka Cindy dan hubungkan komputer untuk melihat sisa kuota tiap langganan.", "emptyUsageTitle": "Belum ada penggunaan", "emptyUsageBody": "Buka Cindy dan hubungkan komputer untuk melihat penggunaan harian Anda.",
       "updateTitle": "Perbarui Cindy di komputer Anda", "updateBody": "Kuota dan penggunaan harian akan muncul di sini setelah pembaruan.", "noSources": "Belum ada akun dengan kuota", "valueBasis": "Nilai langganan",

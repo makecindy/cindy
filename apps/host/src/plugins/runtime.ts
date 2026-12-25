@@ -5,7 +5,7 @@ import type { HostPluginWindowOpens } from '../agent/wave4/pluginWindowOpensCore
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
 import { projectGhostRoster } from './roster-changed.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
-import { PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
+import { PluginLifecycleInvalidated, PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { holdError, holdRefusal, releaseFailure, type ProfileHold } from '../agent/profile-hold.js';
 import { createRequire } from 'node:module';
@@ -101,6 +101,8 @@ import type {
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
 import { createHostPluginDeviceSync } from './pluginDeviceSyncCore.js';
+import { createPluginAutomationHostAccess } from '../../../desktop/src/main/cindy-brain/pluginAutomationHostAccessCore.js';
+import type { PluginAutomationAccountFactory } from '../../../desktop/src/main/device-link/pluginAutomationHostCore.js';
 import { attachHostPluginDeviceSync } from './pluginDeviceSyncAssembly.js';
 import { DEVICE_SYNC_KEY_FILE_NAME } from '../../../desktop/src/main/device-sync-keys/keyStoreCore.js';
 import { createHostPluginIdentity } from './identity.js';
@@ -146,9 +148,11 @@ import { createHostForgeInstallService } from './forgeInstallCore.js';
 import { marketSeedRoots } from '../plugins-installed.js';
 import { createHostPluginNativeUi } from './pluginNativeUiCore.js';
 import type { HostPluginTaskExecutionPorts } from './pluginTaskCreationCore.js';
+import type { PluginPageBinding } from '../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import type { HostPluginTaskControlPorts } from './pluginTaskControlsCore.js';
 import type { HostPluginTaskFocus } from '../agent/wave4/pluginTaskFocusCore.js';
 import { createHostPluginPipeQueries } from './pluginPipeQueryAssembly.js';
+import { pluginTaskApprovalGate } from './pluginTaskApprovalGates.js';
 import { readLocalMachineStatusCore } from '../../../desktop/src/main/machines/localStatusCore.js';
 import { getCurrentDbClientSnapshot, getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { sniffMediaMime } from '../../../desktop/src/main/cindy-media/sniffMediaMime.js';
@@ -186,6 +190,7 @@ interface PluginRuntimeOptions {
     readonly taskFocus?: HostPluginTaskFocus;
   };
   taskControls?: HostPluginTaskControlPorts;
+  automationAccount?: PluginAutomationAccountFactory;
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -641,7 +646,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const signal = delivery.signal;
     noteInteractiveActivity(id);
     hostToolsInFlight.set(id, (hostToolsInFlight.get(id) ?? 0) + 1);
-    return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).finally(() => {
+    return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).catch(error => {
+      if (!(error instanceof PluginLifecycleInvalidated)) throw error;
+      return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, errorCode: 'PERMISSION_DENIED' }) }] };
+    }).finally(() => {
       noteInteractiveActivity(id);
       const left = (hostToolsInFlight.get(id) ?? 1) - 1;
       if (left > 0) hostToolsInFlight.set(id, left);
@@ -798,6 +806,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     log,
   });
   let taskExecution: HostPluginTaskExecutionPorts | undefined;
+  let pageViews: ((pluginId: string, viewId: string) => PluginPageBinding) | undefined;
   const agentRequests = createHostPluginAgentRequests({
     getGhost: id => (current() ? getGhost(id) ?? null : null),
     userActions: cardDelivery.userActions,
@@ -828,11 +837,27 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     getSession: sessionId => options.getSession(sessionId),
     setSessionHidden: input => setSessionHidden(input),
-    sendToPlugin: (id, payload) => sandbox.acceptGatewayDelivery(id, payload),
+    sendToPlugin: (id, payload) => {
+      try {
+        return sandbox.acceptGatewayDelivery(id, payload);
+      } catch (error) {
+        if (error instanceof Error && error.message === 'PLUGIN_PAGE_UNAVAILABLE') return false;
+        throw error;
+      }
+    },
+    pageViews: () => (current() ? pageViews : undefined),
     hostRequests: {
       media: type => (type === 'image' ? options.cindyImages : options.cindyVideos) ?? null,
       machineStatus: () => readLocalMachineStatusCore({ readRunningTasks: () => null }),
       warn: (message, meta) => log.warn(message, meta),
+    },
+    capabilityConsent: {
+      owner: getActiveDataOwnerPushStamp,
+      gate: () => pluginTaskApprovalGate(options.manager),
+      canPrompt: id => options.pluginWindowPrompts?.canRequestTaskCapability?.(id) ?? false,
+      prompt: (id, facts, isCurrent) => options.pluginWindowPrompts?.requestTaskCapability?.(id, facts, isCurrent) ?? Promise.resolve('withdrawn' as const),
+      approve: (id, revision, isCurrent, capability) => options.manager.approveTaskCapability(id, revision, isCurrent, capability),
+      approved: () => refreshRoster(() => {}),
     },
   });
   const changeChecks = createHostPluginChangeChecks({
@@ -866,7 +891,17 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     startResident: ghost => startResident(ghost),
   });
   const { encrypt, decrypt } = options.credentials;
+  const automationAccount = options.automationAccount;
+  const accessAutomationHost = automationAccount && createPluginAutomationHostAccess({
+    account: automationAccount,
+    confirm: (ghost, dialog, isCurrent) => options.pluginWindowPrompts?.confirmInMainWindow(ghost, dialog, isCurrent) ?? Promise.resolve(null),
+    t: authorization.i18n.t,
+  });
   const deviceSync = createHostPluginDeviceSync({
+    ...(accessAutomationHost ? {
+      automationHost: (ghost, key, choice, isCurrent) =>
+        accessAutomationHost(ghost, key, choice, () => isCurrent() && canWritePluginProjection(), true),
+    } : {}),
     scope: activeOwnerScopeKey,
     active: canWritePluginProjection,
     keyFile: () => root(DEVICE_SYNC_KEY_FILE_NAME),
@@ -929,9 +964,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         if (isMailCurrent()) noteAutonomousActivity(id);
         return mailCards.handleRecords(id, payload, isMailCurrent);
       },
-      handle: (id, payload, isMailCurrent) => {
+      handle: async (ghost, payload, isMailCurrent) => {
+        const id = installedGhostStoragePart(ghost);
         if (isMailCurrent()) noteAutonomousActivity(id);
-        return mailCards.handle(id, payload, isMailCurrent);
+        const confirm = cardDelivery.captureMailUpdate(ghost, payload);
+        const result = await mailCards.handle(id, payload, isMailCurrent);
+        if (confirm && result.ok && isMailCurrent()) {
+          await confirm().catch(() => log.warn('mail attachment confirmation read failed'));
+        }
+        return result;
       },
     },
     cards: {
@@ -1042,7 +1083,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             isCurrent: input.isCurrent, fetch: hostOutbound.outboundFetch }),
           vault: { saved: secret.ghostSecretSaved, tail: secret.readGhostSecretTail,
             store: (id, key, value) => { const saved = secret.storeGhostSecret(id, key, value); if (saved) authorization.changed(id, 'secret', key); return saved; },
-            remove: (id, key) => { secret.removeGhostSecret(id, key); authorization.changed(id, 'secret', key); } }, log });
+            remove: (id, key) => { secret.removeGhostSecret(id, key, { strict: true }); authorization.changed(id, 'secret', key); } }, log });
       },
       ghostOauthHandler: input => {
         const ghost = getGhost(input.ghostId); if (!ghost) return Promise.resolve({ status: 404 });
@@ -1200,7 +1241,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const response = await node.handleRequest(ghostId, {
         type: 'node-request', method, params, ...timing,
       });
-      return response.ok && current() ? response.result : null;
+      if (!current()) return null;
+      if (response.ok) return response.result;
+      if (method === 'accountLogin' && response.errorCode === 'TIMEOUT') return { ok: false, error: 'timeout' };
+      return null;
     },
     accountRoot: (ghostId, harnessId) => (current() ? pluginEngineAccountRoot(ghostId, harnessId) : null),
     ownerScopeKey: activeOwnerScopeKey,
@@ -2212,6 +2256,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       pipeQueries.bindTaskQueue(ports);
       taskExecution = ports;
     },
+    bindPluginPageViews(resolve: (pluginId: string, viewId: string) => PluginPageBinding) {
+      assertCurrent();
+      pageViews = resolve;
+      return () => { if (pageViews === resolve) pageViews = undefined; };
+    },
     manager: options.manager, getGhost, getGhostReadOnly, readOnlyGhostLookup, readOnlyRoster, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     verifySkillSnapshot: async (expected: ApprovedPluginSkillSnapshot) => (await listApprovedPluginSkills(expected)).length === 1,
@@ -2337,7 +2386,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       stop: (id: string) => stopInstallation(id, 'plugin-update'),
       resume: (ghost: InstalledGhost) => suspended.delete(installedGhostStoragePart(ghost)),
     },
-    marketInstalls, forgeInstall, setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, localUpdateSource, assertLocalPackageUpdate, updateLocalPackage,
+    marketInstalls, forgeInstall, setEnabled, uninstall, prepareAgentPluginUninstall, captureManagementMutation, localUpdateSource, assertLocalPackageUpdate, updateLocalPackage, setSessionHidden,
     close() { return closing ??= dispose(); },
   };
 }

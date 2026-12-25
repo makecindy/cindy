@@ -188,6 +188,7 @@ const fixture = vi.hoisted(() => ({
   backPress: null as null | (() => boolean),
   keyboardListeners: {} as Record<string, (event: unknown) => void>,
   views: {} as Record<string, any>,
+  viewStyles: new WeakMap<HTMLElement, unknown>(),
   invoke: vi.fn(),
   finishBackgroundTransition: vi.fn(),
   beginBackgroundTransition: vi.fn(),
@@ -222,6 +223,9 @@ vi.mock("react-native", async () => {
     return createElement(
       tag,
       {
+        ref: (node: HTMLElement | null) => {
+          if (node && p.style) fixture.viewStyles.set(node, p.style);
+        },
         onClick: p.onPress,
         disabled: p.disabled,
         "aria-label": p.accessibilityLabel,
@@ -310,7 +314,8 @@ vi.mock("react-native", async () => {
   };
 });
 vi.mock("@/components/AppText", () => ({
-  Text: (p: any) => createElement("span", {}, p.children),
+  Text: (p: any) =>
+    createElement("span", { "aria-label": p.accessibilityLabel }, p.children),
   TextInput: () => createElement("input"),
 }));
 vi.mock("expo-router", () => ({
@@ -443,6 +448,7 @@ vi.mock("lucide-react-native", () => ({
   LockKeyhole: () => null,
   ScanFace: () => null,
   Keyboard: () => null,
+  Globe: () => null,
   SlidersHorizontal: () => null,
   X: () => null,
   Camera: () => null,
@@ -5935,6 +5941,46 @@ describe("remote desktop controls", () => {
     ).toMatchObject({ audio: true });
     expect(host.textContent).not.toContain("remoteDesktop.audioUnavailable");
   });
+  it("keeps the Android landscape toolbar and Controls outside the system navigation area", async () => {
+    fixture.platform = "android";
+    fixture.size = { width: 914, height: 411 };
+    fixture.safe = { top: 0, bottom: 0, left: 50, right: 48 };
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    const toolbarWidth = 68;
+    act(() => {
+      fixture.views["remoteDesktop.toolbarPosition"].onLayout({
+        nativeEvent: { layout: { width: toolbarWidth, height: 411 } },
+      });
+      button("operations").click();
+    });
+
+    for (const { left, right, bottom } of [
+      { left: 50, right: 48, bottom: 0 },
+      { left: 48, right: 50, bottom: 0 },
+      { left: 50, right: 0, bottom: 24 },
+      { left: 0, right: 0, bottom: 0 },
+    ]) {
+      fixture.safe = { top: 0, left, right, bottom };
+      act(() => root.render(<RemoteDesktopScreen />));
+      const style = Object.assign(
+        {},
+        ...fixture.views["remoteDesktop.toolbarPosition"].style
+          .flat(Infinity)
+          .filter(Boolean),
+      );
+      expect(style).toMatchObject({ right, bottom, paddingBottom: 0 });
+      const panelWrapper = host.querySelector(
+        '[data-testid="remoteDesktop.operationsPanel"]',
+      )?.parentElement;
+      expect(panelWrapper).toBeTruthy();
+      const panelStyle = Object.assign(
+        {},
+        ...[fixture.viewStyles.get(panelWrapper!)].flat(Infinity).filter(Boolean),
+      );
+      expect(panelStyle).toMatchObject({ right: toolbarWidth + right, bottom });
+    }
+  });
   it("moves the centered rail opposite the island in both landscape directions", async () => {
     fixture.size = { width: 874, height: 402 };
     for (const islandRight of [false, true, false]) {
@@ -6675,6 +6721,119 @@ describe("remote desktop controls", () => {
     ).toMatchObject({ bottomInset: 280, keyboardOpen: true });
   });
 
+  it("shows floating IME preedit during phone keyboard composition and clears on mode switch", async () => {
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    act(() => button("keyboard").click());
+
+    await viewerMessage({
+      type: "composition",
+      active: true,
+      text: "fang dong",
+    });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).not.toBeNull();
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]')
+        ?.textContent,
+    ).toBe("fang dong");
+
+    await viewerMessage({ type: "composition", active: false, text: "" });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).toBeNull();
+
+    await viewerMessage({ type: "composition", active: true, text: "ni hao" });
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).not.toBeNull();
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.imePreedit"]'),
+    ).toBeNull();
+  });
+
+  it("switches remote input source via capability op and falls back to shortcut on legacy hosts", async () => {
+    const original = fixture.invoke.getMockImplementation()!;
+    let hostSwitchCap = true;
+    let hostPlatform: "darwin" | "win32" = "darwin";
+    let switchOps = 0;
+    fixture.invoke.mockImplementation((...args) => {
+      const op = args[2][0];
+      if (op.op === "capabilities") {
+        return Promise.resolve({
+          version: 1,
+          enabled: true,
+          canControl: true,
+          autoControl: true,
+          platform: hostPlatform,
+          extendedKeys: hostSwitchCap,
+          switchInputSource: hostSwitchCap,
+          displays: [{ id: "main", name: "Main", width: 1920, height: 1080 }],
+        });
+      }
+      if (op.op === "switchInputSource") {
+        switchOps++;
+        return Promise.resolve({ switched: true });
+      }
+      return original(...args);
+    });
+
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    expect(sent().find((m) => m.type === "init")).toMatchObject({
+      extendedKeys: true,
+      macKeyboard: true,
+    });
+    act(() => button("keyboard").click());
+    act(() => fixture.views["remoteDesktop.keyboardMode"].onPress());
+    act(() =>
+      fixture.views["remoteDesktop.keys"].onLayout({
+        nativeEvent: { layout: { width: 370, height: 220 } },
+      }),
+    );
+    await act(async () => {
+      fixture.views["remoteDesktop.key.switchInputSource"].onAccessibilityAction();
+    });
+    expect(switchOps).toBe(1);
+
+    act(() => root.unmount());
+    hostSwitchCap = false;
+    hostPlatform = "win32";
+    fixture.platform = "android";
+    fixture.size = { width: 844, height: 390 };
+    root = createRoot(host);
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    await connect();
+    expect(
+      sent()
+        .filter((m) => m.type === "init")
+        .at(-1),
+    ).toMatchObject({
+      extendedKeys: false,
+      macKeyboard: false,
+    });
+    act(() => button("keyboard").click());
+    act(() =>
+      fixture.views["remoteDesktop.keys"].onLayout({
+        nativeEvent: { layout: { width: 780, height: 44 } },
+      }),
+    );
+    await act(async () => {
+      fixture.views["remoteDesktop.key.switchInputSource"].onAccessibilityAction();
+    });
+    expect(sent()).toContainEqual({
+      type: "events",
+      events: [
+        { kind: "key", code: "MetaLeft", down: true },
+        { kind: "key", code: "Space", down: true },
+        { kind: "key", code: "Space", down: false },
+        { kind: "key", code: "MetaLeft", down: false },
+      ],
+    });
+  });
+
   it("keeps a video answer arriving after control initialization and ignores it after exit", async () => {
     const original = fixture.invoke.getMockImplementation()!;
     let control!: (value: object) => void;
@@ -7035,6 +7194,143 @@ describe("remote desktop controls", () => {
     await act(async () => vi.advanceTimersByTimeAsync(6000));
     expect(badge()).toContain("0 KB/s");
     expect(badge()).not.toContain("remoteDesktop.frameTime");
+  });
+  describe("the network tick", () => {
+    const commits: string[] = [];
+    const page = (
+      <Profiler
+        id="remoteDesktopSession"
+        onRender={(_id, phase) => {
+          commits.push(phase);
+        }}
+      >
+        <RemoteDesktopScreen />
+      </Profiler>
+    );
+    const posts = () => sent().filter((m) => m.type === "networkStatus");
+    const badge = () => posts().at(-1)?.text;
+    const observe = async (run: () => Promise<unknown>) => {
+      const since = commits.length;
+      const view = fixture.webViewProps;
+      await act(run);
+      return {
+        commits: commits.slice(since),
+        rendered: fixture.webViewProps !== view,
+      };
+    };
+    const settle = (ms: number) =>
+      observe(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    const tick = (data: object) =>
+      observe(async () => {
+        fixture.message!({
+          nativeEvent: { data: JSON.stringify({ epoch: "lease", ...data }) },
+        });
+      });
+    const starts = () => requests().filter((r) => r.op === "start").length;
+    const open = async (size = { width: 390, height: 844 }) => {
+      act(() => root.unmount());
+      fixture.size = size;
+      root = createRoot(host);
+      act(() => root.render(page));
+      const before = starts();
+      await viewerMessage({ type: "ready" });
+      for (let waited = 0; starts() === before && waited < 50; waited++)
+        await settle(100);
+      expect(starts()).toBe(before + 1);
+      await viewerMessage({ type: "framePresented" });
+    };
+    const goLive = async (size?: { width: number; height: number }) => {
+      await open(size);
+      await viewerMessage({ type: "streaming" });
+      await settle(2000);
+    };
+    const reading = (latencyMs: number) => ({
+      type: "network",
+      transport: "direct",
+      bytesPerSecond: 125000,
+      latencyMs,
+    });
+
+    it("does not render again while the network tick repeats its readings", async () => {
+      await goLive();
+      expect((await tick(reading(40))).commits.length).toBeGreaterThan(0);
+      expect(badge()).toContain("125 KB/s · 40 ms");
+      expect(await tick(reading(40))).toEqual({ commits: [], rendered: false });
+      expect(await tick(reading(40))).toEqual({ commits: [], rendered: false });
+      expect(badge()).toContain("125 KB/s · 40 ms");
+    });
+
+    it("keeps steady readings fresh so the five second staleness rule leaves them alone", async () => {
+      await goLive();
+      await tick(reading(40));
+      for (let second = 0; second < 8; second++) {
+        await settle(1000);
+        expect(badge()).toContain("125 KB/s · 40 ms");
+        await tick(reading(40));
+      }
+      expect(badge()).toContain("125 KB/s · 40 ms");
+      await settle(6000);
+      expect(badge()).toBe("remoteDesktop.directConnection\n— KB/s");
+    });
+
+    it("keeps the badge honest when the latency changes without rendering the session", async () => {
+      await goLive();
+      await tick(reading(40));
+      expect(badge()).toContain("40 ms");
+      const changed = await tick(reading(90));
+      expect(changed).toEqual({ commits: ["update"], rendered: false });
+      expect(badge()).toContain("125 KB/s · 90 ms");
+    });
+
+    it("does not render for a network tick while the badge has nothing to show in landscape", async () => {
+      await goLive({ width: 844, height: 390 });
+      expect(posts()).toEqual([]);
+      expect(
+        await tick({ type: "network", transport: "relay", bytesPerSecond: 1000, latencyMs: 40 }),
+      ).toEqual({ commits: [], rendered: false });
+      expect(
+        await tick({ type: "network", transport: "relay", bytesPerSecond: 9000, latencyMs: 70 }),
+      ).toEqual({ commits: [], rendered: false });
+      expect(posts()).toEqual([]);
+    });
+
+    it("opens the landscape badge for receive quality and then leaves the session alone", async () => {
+      await goLive({ width: 844, height: 390 });
+      const quality = (decodedFps: number, packetLossPercent: number) => ({
+        type: "network",
+        transport: "direct",
+        bytesPerSecond: 1000,
+        latencyMs: 40,
+        decodedFps,
+        packetLossPercent,
+      });
+      expect(posts()).toEqual([]);
+      expect((await tick(quality(30, 0))).commits.length).toBeGreaterThan(0);
+      expect(badge()).toContain("30 FPS");
+      expect(await tick(quality(31, 0.5))).toEqual({ commits: ["update"], rendered: false });
+      expect(badge()).toContain("31 FPS · remoteDesktop.packetLoss 0.5%");
+    });
+
+    it("does not render again for an idle screenshot relay once its readings settle", async () => {
+      const original = fixture.invoke.getMockImplementation()!;
+      let jpeg: string | null = "a".repeat(4000);
+      fixture.invoke.mockImplementation((...args) =>
+        args[2][0].op === "frame"
+          ? Promise.resolve({ jpeg, cursor: null })
+          : original(...args),
+      );
+      await open();
+      await settle(3000);
+      expect(badge()).toContain("KB/s · 0 ms");
+      jpeg = null;
+      await settle(6000);
+      expect(badge()).toBe("remoteDesktop.screenshotRelay\n0 KB/s");
+      expect(await settle(1000)).toEqual({ commits: [], rendered: false });
+      expect(await settle(1000)).toEqual({ commits: [], rendered: false });
+      expect(badge()).toBe("remoteDesktop.screenshotRelay\n0 KB/s");
+    });
   });
   it("asks for a secure connection rather than an upgrade when the channel requires encryption", async () => {
     fixture.invoke.mockRejectedValue(
@@ -9802,6 +10098,87 @@ describe("live screen controls", () => {
       type: "events",
       events: [{ kind: "press", button: "posture-flat" }],
     });
+  });
+
+  it("shows the latency of a live screen in its status line", async () => {
+    await open();
+    openPanel();
+    await viewerMessage({ type: "streaming" });
+    expect(host.textContent).toContain("remoteDesktop.live");
+    const tick = async (latencyMs: number) => {
+      const view = fixture.webViewProps;
+      await viewerMessage({ type: "network", transport: "direct", bytesPerSecond: 1000, latencyMs });
+      return fixture.webViewProps !== view;
+    };
+    expect(await tick(40.4)).toBe(true);
+    expect(host.textContent).toContain("remoteDesktop.live · 40 ms");
+    expect(await tick(40.49)).toBe(false);
+    expect(host.textContent).toContain("remoteDesktop.live · 40 ms");
+    expect(await tick(90)).toBe(true);
+    expect(host.textContent).toContain("remoteDesktop.live · 90 ms");
+    expect(host.textContent).not.toContain("40 ms");
+  });
+
+  it("names a live screen's video latency as a network round trip for screen readers", async () => {
+    await open();
+    openPanel();
+    const named = () =>
+      [...host.querySelectorAll("[aria-label]")].filter((element) =>
+        element.getAttribute("aria-label")!.includes("remoteDesktop.networkRoundTrip"),
+      );
+    await viewerMessage({ type: "streaming" });
+    expect(named()).toHaveLength(0);
+    for (const transport of ["video", "direct", "relay"]) {
+      await viewerMessage({ type: "network", transport, latencyMs: 40 });
+      expect(named()).toHaveLength(1);
+      expect(named()[0].getAttribute("aria-label")).toBe(
+        "remoteDesktop.live · remoteDesktop.networkRoundTrip",
+      );
+      expect(named()[0].textContent).toBe("remoteDesktop.live · 40 ms");
+    }
+    await viewerMessage({ type: "network", transport: "direct" });
+    expect(named()).toHaveLength(0);
+    await viewerMessage({ type: "network", transport: "direct", latencyMs: 40 });
+    await viewerMessage({ type: "fallback" });
+    expect(named()).toHaveLength(0);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    expect(named()).toHaveLength(0);
+  });
+
+  it("names screenshot latency as frame fetch time while a quality change falls back to screenshots", async () => {
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const op = args[2][0].op;
+      if (op === "frame")
+        return new Promise((resolve) => setTimeout(() => resolve({ jpeg: "QUJD" }), 40));
+      const result = await original(...args);
+      return op === "capabilities" ? { ...result, videoSettings: true } : result;
+    });
+    await open();
+    openPanel();
+    const names = () =>
+      [...host.querySelectorAll("[aria-label]")]
+        .map((element) => element.getAttribute("aria-label")!)
+        .filter((label) => label.startsWith("remoteDesktop.live ·"));
+    await viewerMessage({ type: "streaming" });
+    await viewerMessage({ type: "network", transport: "direct", latencyMs: 40 });
+    expect(names()).toEqual(["remoteDesktop.live · remoteDesktop.networkRoundTrip"]);
+    await act(async () => control("liveScreen.settings")!.click());
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>('[aria-label="remoteDesktop.hd"]')!
+        .click(),
+    );
+    expect(sent().findLast((m) => m.type === "videoSettings")).toBeTruthy();
+    expect(names()).toEqual([]);
+    await act(async () => vi.advanceTimersByTimeAsync(2000));
+    await act(async () => button("close").click());
+    openPanel();
+    expect(host.textContent).toContain("remoteDesktop.live · 40 ms");
+    expect(names()).toEqual(["remoteDesktop.live · remoteDesktop.frameFetchTime"]);
+    await viewerMessage({ type: "streaming" });
+    await viewerMessage({ type: "network", transport: "relay", latencyMs: 40 });
+    expect(names()).toEqual(["remoteDesktop.live · remoteDesktop.networkRoundTrip"]);
   });
 
   describe("the device shape in a heartbeat", () => {

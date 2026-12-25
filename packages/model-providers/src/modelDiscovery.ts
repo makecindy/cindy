@@ -1,3 +1,4 @@
+import { categorize } from './classification.js';
 import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
 import { MODEL_ACCESS_EFFORTS, type ModelEffort } from './modelAccessBean.js';
@@ -128,33 +129,60 @@ export function isOpenHubsModelsUrl(value: string): boolean {
   } catch { return false; }
 }
 
+const openCodeModelGroups = new Map([
+  ['decision', 'decision'],
+  ['embedding', 'embedding'],
+  ['image', 'image'],
+  ['realtime', 'realtime'],
+  ['speech', 'tts'],
+  ['transcription', 'stt'],
+  ['video', 'video'],
+]);
+
 function openCodeModelsChannel(value: string | undefined): "zen" | "go" | undefined {
   if (!value) return;
   try {
     const url = new URL(value);
     if (url.origin !== 'https://opencode.ai' || url.username || url.password) return;
     const path = url.pathname.replace(/\/+$/, '');
-    if (path === '/zen/go/v1/models' || path === '/inference/go/v1/models') return 'go';
-    if (path === '/zen/v1/models' || path === '/inference/v1/models') return 'zen';
+    if (path === '/zen/go/v1/models' || path === '/inference/go/v1/models' || path === '/inference/go/openai/v1/models') return 'go';
+    if (path === '/zen/v1/models' || path === '/inference/v1/models' || path === '/inference/openai/v1/models') return 'zen';
   } catch { return undefined; }
 }
 
-function openCodeModalities(value: unknown, declaredImageInput: unknown): unknown {
+const MAX_OPENCODE_RAW_MODALITIES = 128;
+
+function openCodeModalities(
+  value: unknown,
+  declaredImageInput: unknown,
+  declaredAudioInput?: unknown,
+): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const normalize = (list: unknown) => {
-    if (!Array.isArray(list) || list.length > 16 || !list.every(item => typeof item === 'string')) return list;
-    return [...new Set(list.flatMap((item: string) => {
+    if (
+      !Array.isArray(list) ||
+      list.length > MAX_OPENCODE_RAW_MODALITIES ||
+      !list.every(item => typeof item === 'string')
+    ) {
+      return undefined;
+    }
+    const folded = [...new Set(list.flatMap((item: string) => {
       const mime = /^(image|audio|video)\/[a-z0-9.+-]+$/.exec(item);
       if (mime) return [mime[1]];
       return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(item) ? [] : [item];
     }))];
+    return folded.length <= 16 ? folded : undefined;
   };
   const record = value as Record<string, unknown>;
-  const input = normalize(record.input);
+  const normalizedInput = normalize(record.input);
+  const input = Array.isArray(normalizedInput)
+    ? normalizedInput.filter(modality =>
+      !(declaredImageInput === false && modality === 'image')
+      && !(declaredAudioInput === false && modality === 'audio'))
+    : normalizedInput;
   return {
     ...record,
-    input: declaredImageInput === false && Array.isArray(input)
-      ? input.filter(modality => modality !== 'image') : input,
+    input,
     output: normalize(record.output),
   };
 }
@@ -185,6 +213,13 @@ function declaredReasoningEfforts(value: unknown, key: "effort" | "value") {
   return [...new Set(supported)];
 }
 
+function declaredStringEfforts(value: unknown) {
+  if (!Array.isArray(value) || !value.every((level): level is string => typeof level === "string")) return undefined;
+  const supported = value.filter((level): level is ModelEffort => knownEfforts.has(level));
+  if (value.length && !supported.length && !value.includes("none")) return undefined;
+  return [...new Set(supported)];
+}
+
 export function parseModelsListResponse(
   json: unknown,
   sourceUrl?: string,
@@ -210,6 +245,7 @@ export function parseModelsListResponse(
   if (!list) return null;
   const glmModels = /^https:\/\/open\.bigmodel\.cn\/api\/paas\/v4\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const anthropicModels = /^https:\/\/api\.anthropic\.com\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
+  const tokenHub = /^https:\/\/tokenhub\.tencentmaas\.(?:com|cn)\/v1\/models\/?(?:\?[^#]*)?$/.test(sourceUrl ?? '');
   const isOpenRouter = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl);
   const imageCatalog = isOpenRouter && new URL(sourceUrl).searchParams.get('output_modalities') === 'image';
   const copilot = sourceUrl && copilotModelsUrl(sourceUrl);
@@ -252,6 +288,11 @@ export function parseModelsListResponse(
                     : google ? google.name.slice('models/'.length) : null
           : null;
     if (!id || seen.has(id)) continue;
+    if (tokenHub) {
+      const row = item as { status?: unknown; max_output_tokens?: unknown };
+      if ((row.status !== undefined && row.status !== 'online') || typeof row.max_output_tokens !== 'number' ||
+          !Number.isFinite(row.max_output_tokens) || row.max_output_tokens <= 0) continue;
+    }
     onCatalogId?.(id);
     if (isOpenRouter && item && typeof item === 'object') {
       const endpoints = (item as { endpoints?: unknown }).endpoints;
@@ -337,8 +378,19 @@ export function parseModelsListResponse(
         ? { input: architecture.input_modalities, output: architecture.output_modalities } : undefined);
     const declaredImageInput = record.supports_image_input ?? info.supports_vision ?? capabilities.vision ??
       (typeof anthropicImageInput === 'boolean' ? anthropicImageInput : undefined);
-    const modalities = openCode ? openCodeModalities(rawModalities, declaredImageInput) : rawModalities;
-    const inputModalities = (modalities as { input?: unknown } | undefined)?.input ?? record.input_modalities;
+    const declaredAudioInput = record.supports_audio_input ?? info.supports_audio_input;
+    const modalities = openCode
+      ? openCodeModalities(rawModalities, declaredImageInput, declaredAudioInput)
+      : rawModalities;
+    const hasRawModalitiesInput = Boolean(
+      rawModalities &&
+      typeof rawModalities === 'object' &&
+      !Array.isArray(rawModalities) &&
+      (rawModalities as { input?: unknown }).input !== undefined,
+    );
+    const inputModalities = hasRawModalitiesInput
+      ? (modalities as { input?: unknown }).input
+      : record.input_modalities;
     const contextWindowMax = contextTokens(record.max_context_window ?? record.contextWindowMax) ??
       (openCode ? nestedLimits.contextWindow : anthropicModels ? contextTokens(rec?.max_input_tokens) : undefined);
     const serviceTiers = Array.isArray(record.service_tiers) && record.service_tiers.every(tier =>
@@ -364,6 +416,35 @@ export function parseModelsListResponse(
     const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
     const liveRealtime = glmRealtime || googleLive;
+    const openCodeGroup = openCode && typeof record.type === 'string'
+      ? record.type === 'chat' ? categorize(id) : openCodeModelGroups.get(record.type)
+      : undefined;
+    let declaredEfforts: ModelEffort[] | undefined;
+    if (goEfforts !== undefined) {
+      declaredEfforts = goEfforts;
+    } else if (reasoning?.supportedEfforts !== undefined && reasoning.supportedEfforts !== null) {
+      declaredEfforts = declaredStringEfforts(reasoning.supportedEfforts);
+    } else if (Array.isArray(reasoning?.supported_efforts)) {
+      declaredEfforts = declaredStringEfforts(reasoning.supported_efforts);
+    } else if (record.supported_efforts !== undefined && record.supported_efforts !== null) {
+      declaredEfforts = declaredStringEfforts(record.supported_efforts);
+    } else {
+      declaredEfforts = declaredReasoningEfforts(record.supported_reasoning_levels, "effort")
+        ?? (record.supportsReasoningEffort === false
+          ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value"));
+      if (declaredEfforts === undefined && isVercel && Array.isArray(record.reasoning_options)) {
+        const effortOption = record.reasoning_options.find((option: unknown) =>
+          option && typeof option === 'object' && (option as { type?: unknown }).type === 'effort');
+        const values = (effortOption as { values?: unknown } | undefined)?.values;
+        if (values !== undefined && values !== null) {
+          declaredEfforts = declaredStringEfforts(values);
+        } else if (record.reasoning === false || info.supports_reasoning === false) {
+          declaredEfforts = [];
+        }
+      } else if (declaredEfforts === undefined && (record.reasoning === false || info.supports_reasoning === false)) {
+        declaredEfforts = [];
+      }
+    }
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -378,7 +459,7 @@ export function parseModelsListResponse(
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
       officialDocs: record.officialDocs,
       description: record.description,
-      group: record.group,
+      group: record.group ?? openCodeGroup,
       contextWindow:
         rawWindow ?? contextTokens(info.max_input_tokens) ?? contextTokens(record.contextWindow),
       contextWindowMax,
@@ -391,22 +472,7 @@ export function parseModelsListResponse(
       supportsReasoning: goReasoning?.supported,
       reasoningOffEffort: goReasoning?.supported === true && goEfforts !== undefined &&
         Array.isArray(goReasoning.effort) && goReasoning.effort.includes("none") ? "none" : undefined,
-      efforts:
-        goEfforts ??
-        reasoning?.supportedEfforts ??
-        (Array.isArray(reasoning?.supported_efforts)
-          ? reasoning.supported_efforts.filter((value) => value !== "none")
-          : undefined) ??
-        record.supported_efforts ??
-        declaredReasoningEfforts(record.supported_reasoning_levels, "effort") ??
-        (record.supportsReasoningEffort === false
-          ? [] : declaredReasoningEfforts(record.reasoningEfforts, "value")) ??
-        (isVercel && Array.isArray(record.reasoning_options)
-          ? record.reasoning_options.find((option: unknown) =>
-              option && typeof option === 'object' && (option as { type?: unknown }).type === 'effort')?.values
-          : undefined) ??
-        (record.reasoning === false || info.supports_reasoning === false
-          ? [] : undefined),
+      efforts: declaredEfforts,
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")
         : info.supports_function_calling ?? capabilities.trained_for_tool_use ??
@@ -424,8 +490,7 @@ export function parseModelsListResponse(
           ? inputModalities.includes("image")
           : undefined),
       supportsAudioInput:
-        record.supports_audio_input ??
-        info.supports_audio_input ??
+        declaredAudioInput ??
         (Array.isArray(inputModalities) && inputModalities.every(value => typeof value === 'string')
           ? inputModalities.includes("audio")
           : undefined),

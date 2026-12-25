@@ -1772,7 +1772,12 @@ export class CompanionCallDialogue {
       });
   }
 
-  async submit(id: string, text: string, forceHandoff: boolean): Promise<boolean> {
+  async submit(
+    id: string,
+    text: string,
+    forceHandoff: boolean,
+    reportUnsupportedSpeech = false,
+  ): Promise<boolean> {
     this.assertCurrent();
     if (this.ended || !this.context || !text.trim() || this.context.record.turns.length >= 2_000)
       return false;
@@ -1780,7 +1785,16 @@ export class CompanionCallDialogue {
     if (previous !== undefined && previous !== text) return false;
     this.knownInputs.set(id, text);
     const result = this.context.submit(id, text, forceHandoff);
-    return forceHandoff ? result : true;
+    if (forceHandoff) return result;
+    if (reportUnsupportedSpeech && this.input.botId && this.input.mode !== 'realtime') {
+      const binding = await withReadTimeout(
+        readVoiceCompanionBinding(this.input.botId, this.input.sessionId),
+        LIVE_CONTEXT_READ_TIMEOUT_MS,
+      ).catch(() => null);
+      if (binding === 'realtime-only' && !this.ended && this.current())
+        throw new CompanionSpeechUnsupportedError();
+    }
+    return true;
   }
 
   promote(id: string): Promise<boolean> {

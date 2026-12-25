@@ -16,6 +16,7 @@ import {
 
 export type { ModelGroupRecovery } from './botCandidateRecovery.js';
 import { hasExplicitSessionTaskModel } from './botDelegationHistory.js';
+import { isContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { isRemoteModelSwitchRouteChangeError } from './runtimeSetModel.js';
 import type { MakerSessionAgentSwitchHandlerDeps } from './sessionAgentSwitchHandler.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
@@ -518,6 +519,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
               return { session: runtimeSession, outcome: 'exhausted' };
             }
           } catch (error) {
+            if (isContextUsageUnknownError(error)) throw error;
             const errMessage = error instanceof Error ? error.message : String(error);
             const errCode = errorCodeOf(error, errMessage);
             if (offerIsCurrent() && !isWindowGateCode(errCode)) {
@@ -575,6 +577,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
         try {
           result = await applyCandidate();
         } catch (error) {
+          if (isContextUsageUnknownError(error)) throw error;
           const errMessage = error instanceof Error ? error.message : String(error);
           const errCode = errorCodeOf(error, errMessage);
           if (isWindowGateCode(errCode)) {

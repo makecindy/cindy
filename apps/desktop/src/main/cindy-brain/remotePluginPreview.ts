@@ -35,7 +35,6 @@ export const REMOTE_PLUGIN_PREVIEW_CSP = [
 ].join('; ');
 
 const ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-const MAX_RESOURCE_BYTES = 8 * 1024 * 1024;
 const MAX_CONCURRENT_READS = 3;
 const IDLE_CLOSE_MS = 30 * 60 * 1000;
 const MAX_LIFETIME_MS = 2 * 60 * 60 * 1000;
@@ -137,7 +136,6 @@ export async function readRemotePluginPreviewResource(
   const wait = deps.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const parts: Buffer[] = [];
   let offset = 0;
-  let size = 0;
   let revision: string | undefined;
   let mime = '';
   let status = 200;
@@ -173,8 +171,6 @@ export async function readRemotePluginPreviewResource(
     mime = chunk.mime;
     status = chunk.status;
     const bytes = Buffer.from(chunk.base64, 'base64');
-    size += bytes.length;
-    if (size > MAX_RESOURCE_BYTES) throw new Error('PREVIEW_TOO_LARGE');
     parts.push(bytes);
     if (chunk.nextOffset === undefined) break;
     if (!bytes.length || chunk.nextOffset !== offset + bytes.length) throw new Error('INVALID_PREVIEW_RESPONSE');
@@ -349,7 +345,6 @@ async function startRemotePluginPreview(
       .catch((error: unknown) => {
         if (res.destroyed) return;
         const message = error instanceof Error ? error.message : '';
-        if (message === 'PREVIEW_TOO_LARGE') return deny(413);
         if (!current() || message === 'PREVIEW_UNAVAILABLE' || message === 'PREVIEW_CLOSED') return expired();
         const code = message === 'INVALID_PREVIEW_RESPONSE' || message === 'PREVIEW_CHANGED' ? message : 'PREVIEW_FAILED';
         if (!reportedReadFailures.has(code)) {

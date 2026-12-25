@@ -189,6 +189,11 @@ export function InlineQueueSection({
     : usageLimitResumeAt && !minuteLimit && onChangeModel
       ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
       : undefined;
+  const queueErrorChangeModel = !autoContinue && !modelGroupSwitchOffer && !pluginLoginMessage && !localizedAgentError
+    && (projectionErrorKey === 'message.queue.targetModelWindowUnverified' || projectionErrorKey === 'models.unified.draftModelUnavailable')
+    && onChangeModel
+    ? { label: t('session.screen.changeModel'), onPress: onChangeModel, testID: 'queue.inline.changeModelButton' }
+    : undefined;
   const suggestion = usageLimitResumeAt && onChangeModel && !modelGroupSwitchOffer && retryable
     && projection.errorRetryText && thirdPartyLimitKind(projection.error ?? '', projection.errorReason) === 'gemini-suggested'
     ? t('session.tail.geminiSwitchSuggestion') : undefined;
@@ -208,6 +213,15 @@ export function InlineQueueSection({
       onPress={modelGroupSwitchOffer.onPress}
       testID="queue.inline.modelGroupSwitchButton"
     /> : null}
+    {queueErrorChangeModel ? <ErrorNoticeAction
+      primary
+      disabled={!!errorDisabledReason}
+      busy={busy}
+      hint={errorDisabledReason ?? undefined}
+      label={queueErrorChangeModel.label}
+      onPress={queueErrorChangeModel.onPress}
+      testID={queueErrorChangeModel.testID}
+    /> : null}
     {showSwitchModelAndRetry && onSwitchModelAndRetry ? <ErrorNoticeAction
       primary={!modelGroupSwitchOffer}
       disabled={!!errorDisabledReason}
@@ -218,11 +232,12 @@ export function InlineQueueSection({
       testID="queue.inline.switchModelAndRetryButton"
     /> : null}
     {retryable ? <ErrorNoticeAction
-      primary={!autoContinue && !modelGroupSwitchOffer}
+      primary={!autoContinue && !modelGroupSwitchOffer && !queueErrorChangeModel}
       disabled={!!retryDisabledReason}
       busy={busy}
       hint={retryDisabledReason ?? undefined}
-      label={t(projection.errorReason === 'codex_reconnect_stalled' ? 'session.tail.continueTask' : 'message.queue.retrySend')}
+      label={t(projection.errorReason === 'codex_reconnect_stalled' || (!projection.errorRetryText && !!onContinueAfterError)
+        ? 'session.tail.continueTask' : 'message.queue.retrySend')}
       onPress={projection.errorRetryText ? onRetryError : (onContinueAfterError ?? onRetryError)}
       testID="queue.inline.retryButton"
     /> : null}
