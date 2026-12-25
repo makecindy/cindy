@@ -1,3 +1,5 @@
+import { PagedTextDocument } from '@/session/PagedTextDocument';
+import { isBinaryPreviewText, localTextPages, openTextPages, type TextPreviewPages } from '@/session/textPreviewPages';
 import { TextDocumentPreview } from "@/session/TextDocumentPreview";
 import { ModelDocumentPreview } from "@/session/ModelDocumentPreview";
 import { DiagramDocumentPreview } from "@/session/DiagramDocumentPreview";
@@ -14,6 +16,7 @@ import { ArrowDownToLine, Database, File as FileIcon, Info } from 'lucide-react-
 import {
   ActivityIndicator,
   Alert,
+  AppState,
   FlatList,
   Platform,
   Pressable,
@@ -89,7 +92,7 @@ import { ImageLightbox } from '@/session/ImageLightbox';
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
 import type { MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
-import { downloadRemoteMediaShareTemp, retainRemoteFilePreview } from '@/session/remoteMediaDiskCacheExpo';
+import { downloadRemoteMediaShareTemp, retainRemoteFilePreview, withDownloadedRemoteMediaFile } from '@/session/remoteMediaDiskCacheExpo';
 import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionStore';
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
@@ -104,6 +107,7 @@ const MARKDOWN_BACK_GESTURE_DISTANCE = { end: 44 };
 
 type TextPreviewState =
   | { status: 'loading' }
+  | { status: 'paged'; pages: TextPreviewPages }
   | { status: 'ready'; lines: string[]; truncated: boolean; totalLines: number; content?: string;
     }
   | { status: 'unavailable'; reason: string; oversize?: boolean; retryable?: boolean;
@@ -121,6 +125,7 @@ interface SiblingListing {
 
 interface ExportToUrlOptions {
   stream?: boolean;
+  latest?: boolean;
   onProgress?: (uploaded: number, total: number) => void;
   isCancelled?: () => boolean;
 }
@@ -454,7 +459,17 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           singleAbsPath ??
           `${workdir.replace(/\/$/, '')}/${relPath.replace(/^\//, '')}`;
         return fetchRemoteAbsFileToUrl(
-          { maker, deviceId, openLink, presignGet, stream, isCancelled, deleteOssObject: deleteResourceOssObject },
+          {
+            maker,
+            deviceId,
+            openLink,
+            presignGet,
+            stream,
+            latest: options?.latest,
+            isCancelled,
+            onProgress: options?.onProgress,
+            deleteOssObject: deleteResourceOssObject,
+          },
           absPath,
           sshMediaContext,
         );
@@ -466,6 +481,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           openLink,
           presignGet,
           stream,
+          latest: options?.latest,
           isCancelled,
           onProgress: options?.onProgress,
           deleteOssObject: deleteResourceOssObject,
@@ -558,6 +574,27 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
                 : { chars: res.data.content.length }
               : { code: res.code }),
           });
+          if (!singleAbsPath && signal && (res.ok ? res.data.truncated : res.code === 'OVERSIZE')) {
+            const stat = res.ok ? res.data : res.stat;
+            if (signal.aborted) throw new Error('PREVIEW_CANCELLED');
+            try {
+              const url = await exportToUrl(relPath, stat?.mtimeMs ?? 0, { stream: false, isCancelled: () => signal.aborted });
+              const pages = await withDownloadedRemoteMediaFile(
+                url, 'text/plain', undefined, openTextPages, signal, undefined,
+                { expectedBytes: stat?.size, retainUntil: value => isBinaryPreviewText(value.first) ? undefined : signal },
+              );
+              if (signal.aborted) throw new Error('PREVIEW_CANCELLED');
+              if (pages && isBinaryPreviewText(pages.first)) return { ok: false as const, code: 'BINARY_FILE' as const };
+              if (pages) return {
+                ok: true as const,
+                data: { relPath, size: pages.file.size, mtimeMs: stat?.mtimeMs ?? 0,
+                  content: pages.first, [localTextPages]: pages },
+              };
+              if (!res.ok) throw new Error('PREVIEW_READ_FAILED');
+            } catch (error) {
+              if (signal.aborted || !res.ok) throw error;
+            }
+          }
           return res;
         } catch (error) {
           mobileDebugLog('debug', 'files', 'preview text read failed', {
@@ -568,7 +605,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
           throw error;
         }
       }),
-    [deviceId, maker, openLink, singleAbsPath, sshMediaContext, workdir],
+    [deviceId, exportToUrl, maker, openLink, singleAbsPath, sshMediaContext, workdir],
   );
 
   const exportRunRef = useRef<{ cancelled: boolean; abort: AbortController;
@@ -593,6 +630,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
       if (preview?.isAvailable?.()) release = preview.protectLocalFile?.();
       const url = preview && release ? preview.url : await exportToUrl(item.relPath, item.mtimeMs, {
         stream: false,
+        latest: true,
         isCancelled: () => run.cancelled,
       });
       const mime = shareMimeForFileName(item.name);
@@ -1302,6 +1340,8 @@ function PdfPreviewPage({
           shareMimeForFileName(item.name),
           item.name,
           abort.signal,
+          undefined,
+          { preview: true },
         );
         if (!uri) throw new Error("PREVIEW_DOWNLOAD_FAILED");
         return {
@@ -1480,6 +1520,11 @@ function TextPreviewPage({
           }
           return;
         }
+        const pages = res.data[localTextPages];
+        if (pages) {
+          setState({ status: 'paged', pages });
+          return;
+        }
         const content = res.data.contentEncoding === 'gzip'
           ? decodeGzipBase64Text(res.data.content)
           : res.data.content;
@@ -1490,7 +1535,7 @@ function TextPreviewPage({
           truncated: res.data.truncated === true,
           content: richKind ? content : undefined,
         };
-        if (cacheable) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, item.sizeBytes);
+        if (cacheable && !ready.truncated) storeCachedPreviewText(cacheScope, workdir, item.relPath, res.data.mtimeMs, ready, deviceId, item.sizeBytes);
         completedTextVersion.current = textVersion;
         setState({ status: 'ready', ...ready });
       })
@@ -1502,6 +1547,7 @@ function TextPreviewPage({
     return () => {
       cancelled = true;
       abort.abort();
+      setState(previous => previous.status === 'paged' ? { status: 'loading' } : previous);
     };
   }, [active, wantsText, cacheable, cacheScope, deviceId, item.relPath, item.mtimeMs, textVersion, richKind, readTextFile, t, workdir, textReloadEpoch]);
 
@@ -1570,7 +1616,7 @@ function TextPreviewPage({
   const targetIndex = targetLine !== null && targetLine <= (ready?.lines.length ?? 0) ? targetLine - 1 : null;
   const lineNumWidth = String(ready?.lines.length ?? 0).length;
   const clipped = ready && (ready.truncated || ready.totalLines > ready.lines.length) && !(richKind === 'html' && richView === 'rendered');
-  const canRenderRich = richKind === 'html' || (richKind !== null && typeof ready?.content === 'string');
+  const canRenderRich = richKind === 'html' || (richKind !== null && (state.status === 'paged' || typeof ready?.content === 'string'));
   const showRendered = canRenderRich && richView === 'rendered';
   const navigation = htmlPanWanted && browserNavigation && browserNavigation.preview === htmlSnapshot.preview ? browserNavigation.state : null;
   return (
@@ -1584,7 +1630,19 @@ function TextPreviewPage({
           </Text>
         </View>
       ) : null}
-      {showRendered ? (
+      {state.status === 'paged' && !(richKind === 'html' && showRendered) ? (
+        <View style={{ flex: 1, paddingTop: browserContentInset.top, paddingBottom: browserContentInset.bottom }}>
+          {active && wantsText ? <PagedTextDocument
+            key={state.pages.file.uri}
+            name={item.relPath}
+            pages={state.pages}
+            rendered={showRendered && richKind && richKind !== 'html' ? richKind : undefined}
+            showSource={() => setRichView('source')}
+            onFailure={() => setState({ status: 'unavailable', reason: t('files.preview.readFailed'), retryable: true })}
+            testID={visible ? 'filePreview.sourceReady' : undefined}
+          /> : null}
+        </View>
+      ) : showRendered ? (
         richKind === 'html' ? (
           !visible ? (
             <View style={styles.centerFill} testID="filePreview.htmlOffscreen" />
@@ -1650,7 +1708,7 @@ function TextPreviewPage({
           >
             <TextDocumentPreview
               text={previewText}
-              lines={state.lines}
+              lines={previewLines ?? undefined}
               initialLine={targetLine}
               testID={visible ? 'filePreview.sourceReady' : undefined}
             />
@@ -1741,8 +1799,10 @@ function ImagePreviewPage({
   const [fullUrl, setFullUrl] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [progress, setProgress] = useState<TransferProgress | null>(null);
   const requestedRef = useRef(false);
   const releaseSourceRef = useRef<(() => void) | undefined>(undefined);
+  const appStateRef = useRef(AppState.currentState);
   useEffect(() => () => releaseSourceRef.current?.(), []);
 
   useEffect(() => {
@@ -1750,19 +1810,29 @@ function ImagePreviewPage({
     requestedRef.current = true;
     let cancelled = false;
     let completed = false;
+    const measure = createTransferProgressMeter();
     setFailure(null);
-    void exportToUrl(item.relPath, item.mtimeMs, { stream: false, isCancelled: () => cancelled })
+    setProgress(null);
+    void exportToUrl(item.relPath, item.mtimeMs, {
+      stream: false,
+      isCancelled: () => cancelled,
+      onProgress: (uploaded, total) => {
+        if (!cancelled) setProgress(measure(uploaded, total));
+      },
+    })
       .then((url) => retainRemoteFilePreview(url, shareMimeForFileName(item.name), item.name))
       .then((source) => {
         if (cancelled) { source.release(); return; }
         completed = true;
         releaseSourceRef.current?.();
         releaseSourceRef.current = source.release;
+        setProgress(null);
         setFullUrl(source.uri);
       })
       .catch((err) => {
         if (cancelled) return;
         requestedRef.current = false;
+        setProgress(null);
         setFailure(filePreviewFailureText(err));
       });
     return () => {
@@ -1773,10 +1843,34 @@ function ImagePreviewPage({
   ]);
 
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      const previous = appStateRef.current;
+      appStateRef.current = next;
+      if (next !== 'active' || (previous !== 'background' && previous !== 'inactive')) return;
+      if (!active || !visible || fullUrl || !workdir) return;
+      if (!requestedRef.current && failure === null) return;
+      setAttempt((value) => value + 1);
+    });
+    return () => subscription.remove();
+  }, [active, visible, fullUrl, failure, workdir]);
+
+  useEffect(() => {
     if (visible && fullUrl) onOpenLightbox(fullUrl);
   }, [visible, fullUrl, onOpenLightbox]);
 
   const displayUri = fullUrl ?? thumbUri;
+  const progressView = progress ? (
+    <View style={styles.fetchProgress} testID="filePreview.imageProgress">
+      <View
+        accessibilityRole="progressbar"
+        accessibilityValue={{ min: 0, max: 100, now: transferPercent(progress) }}
+        style={styles.fetchProgressTrack}
+      >
+        <View style={[styles.fetchProgressFill, { width: `${transferPercent(progress)}%` }]} />
+      </View>
+      <Text style={styles.fetchProgressText}>{formatTransferProgress(progress)}</Text>
+    </View>
+  ) : null;
   const retryAction = {
     accessibilityLabel: t('files.preview.a11yRetryOriginal'),
     label: t('files.preview.retry'),
@@ -1807,6 +1901,7 @@ function ImagePreviewPage({
         <View style={styles.imageStateWrap} testID="filePreview.imageLoading">
           <ActivityIndicator color={colors.textTertiary} />
           <Text style={styles.hintText}>{t('files.preview.fetchingOriginal')}</Text>
+          {progressView}
         </View>
       )}
       {displayUri && !fullUrl ? (
@@ -1816,6 +1911,7 @@ function ImagePreviewPage({
               {failure ? t('files.preview.originalFailedThumb') : t('files.preview.fetchingOriginalHint')}
             </Text>
           </View>
+          {progressView}
           {failure || attempt > 0 ? (
             <View>
               <MainWindowActionButton action={{ ...retryAction, busy: !failure }} />

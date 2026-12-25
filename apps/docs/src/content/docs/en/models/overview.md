@@ -10,6 +10,8 @@ sources:
   - "packages/model-providers/src/providerPresetOAuth.ts"
   - "apps/desktop/src/main/local-model-runtime/localConnectDetect.ts"
   - "apps/desktop/src/renderer/components/settings/ProvidersSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/OwnRemoteProviders.tsx"
+  - "apps/desktop/src/renderer/components/settings/ReadOnlyProviderModels.tsx"
   - "apps/desktop/src/renderer/components/settings/SubscriptionAccountsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/subscriptionAccountErrors.ts"
   - "apps/desktop/src/renderer/components/settings/ExistingSubscriptionLogins.tsx"
@@ -46,6 +48,8 @@ Open **Settings → Model Providers** and choose a source you have access to.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
 
+To see the latest models from another computer signed in to your account, select its provider in **Settings → Model Providers**. In **Available Models**, click **Refresh Model List**. If the refresh fails, select **Retry** in the notification.
+
 ## Why don’t I see a year in review card?
 
 From December 15 through January 7, Cindy shows an invitation on the desktop new task page and mobile home screen if you had token usage on at least seven days in the year being reviewed. The days can be spread out. Using multiple computers on the same day counts once.
@@ -77,6 +81,9 @@ If the task is already waiting for the network to return, Cindy rechecks any unc
 
 - **Codex component unavailable**: Restart Cindy, then try again in **Settings → Model Providers → OpenAI**.
 - **ChatGPT sign-in could not be verified**: Check that Codex is signed in with the intended ChatGPT account. An API key alone does not confirm a ChatGPT sign-in. This message does not mean your subscription has expired.
+- **Codex is using an API key**: Sign in to Codex with ChatGPT, or choose **Sign in to another account** to use a separate configuration.
+- **Codex configuration or account request error**: Check the Codex configuration and your ChatGPT sign-in, then try again. If the Codex process exited, restart Cindy and retry.
+- **Account service unreachable**: Check your network connection and try again.
 
 ## Reuse an existing Codex login
 

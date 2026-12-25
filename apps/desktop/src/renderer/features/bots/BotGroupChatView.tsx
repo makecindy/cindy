@@ -46,12 +46,12 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
-import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
-import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
+import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
 import { discardDraftTree, getDraftPresence } from '@/lib/composerDraftStore';
 import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type {
   BotGroupAttachment,
@@ -65,7 +65,7 @@ import type {
 } from '../../../shared/botGroupChat';
 import { botGroupQuoteFromMessage, isBotGroupMessageEditable, isBotGroupMessageQuotable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
-import { canMentionAllInBotGroup } from './botGroupPresentation';
+import { canMentionAllInBotGroup, type BotGroupMentionContextInput } from './botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { BotChatContentActions } from './BotChatContentActions';
 import { useRegisterContentHeader } from '../feature-context';
@@ -116,7 +116,7 @@ import {
   type BotGroupFollowUpAction,
   type BotGroupPlanCardAction,
 } from './BotGroupPlan';
-import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupRichAnswerMentions, canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
 import { useBotProfiles } from './botStore';
 import { BotGroupChatModeDivider, BotGroupDateDivider, BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
@@ -224,6 +224,50 @@ function useStableRows<T extends { id: string }>(rows: T[]): T[] {
   return ref.current;
 }
 
+const TRANSIENT_READ_ERRORS: readonly string[] = ['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL'];
+
+class UnreadPageError extends Error {
+  constructor(readonly code: string, readonly group?: BotGroupDetail) {
+    super(code);
+  }
+}
+
+const REFUSED_READ_ERRORS: readonly string[] = ['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'OWNER_CHANGED',
+  'AUTH_REQUIRED', 'ACCOUNT_REAUTH_REQUIRED', 'INVALID_TOKEN', 'TOKEN_EXPIRED'];
+
+function isRefusedRead(error: unknown): boolean {
+  const code = error instanceof UnreadPageError ? error.code
+    : nonRetryableChatAuthErrorCode(error) ?? extractIpcError(error)?.code ?? (error instanceof Error ? error.message : undefined);
+  return code !== undefined && REFUSED_READ_ERRORS.includes(code);
+}
+
+const HOST_READ_TIMEOUT = /^Error invoking remote method 'maker:bot-group:get': Error: \[CONNECTION_TIMEOUT\](?:\s|$)/;
+
+function isHostReadTimeout(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = (error as { code?: unknown }).code;
+  return code === undefined ? HOST_READ_TIMEOUT.test(error.message) : code === 'CONNECTION_TIMEOUT';
+}
+
+const refusedReads = new Map<string, number>();
+const refusedReadListeners = new Set<() => void>();
+const subscribeRefusedReads = (listener: () => void) => {
+  refusedReadListeners.add(listener);
+  return () => { refusedReadListeners.delete(listener); };
+};
+const refusedReadScope = (owner: ReturnType<typeof getDataOwnerGeneration>, groupId: string, direct: boolean, revision: string | undefined) =>
+  JSON.stringify([owner.dataOwnerId, groupId, direct, revision ?? null]);
+function refuseRead(scope: string) {
+  refusedReads.set(scope, beginBotGroupTimelineRead());
+  refusedReadListeners.forEach(listener => listener());
+}
+function confirmRead(scope: string, startedAt: number) {
+  const refusedAt = refusedReads.get(scope);
+  if (refusedAt === undefined || startedAt <= refusedAt) return;
+  refusedReads.delete(scope);
+  refusedReadListeners.forEach(listener => listener());
+}
+
 export function BotGroupChatView() {
   const { groupId } = useParams();
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
@@ -250,7 +294,6 @@ export function BotGroupChatView() {
 function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boolean }) {
   const pluginUi = usePluginUiMessageCandidates();
   const { t, i18n } = useTranslation();
-  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const locale = i18n.language;
   const shareScope = `bot-group:${groupId}`;
   const focused = useSplitPaneFocus();
@@ -371,6 +414,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const jumpDown = useJumpToBottomVisibility();
   const indicatorBottomOffset = resolveMessageStreamIndicatorBottomOffset({ bottomCenterClearanceOffset: 0 });
   const jumpToBottom = () => {
+    if (accessRefused) return;
     entryScroll.current.settled = true;
     const element = scrollRef.current;
     if (!element) return;
@@ -587,13 +631,22 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const api = botGroupApi();
       const isCurrent = () => !cancelled && current === version && isDataOwnerGenerationCurrent(owner);
       const isApplicable = () => !cancelled && isDataOwnerGenerationCurrent(owner) && current <= version;
+      const displayed = stateRef.current;
+      let refused = false;
+      let cachedDetail: BotGroupDetail | undefined;
+      const refuseDetail = () => {
+        if (direct || !isDataOwnerGenerationCurrent(owner)) return;
+        refused = true;
+        const shown = cancelled ? displayed : stateRef.current;
+        const detail = shown.kind === 'ready' ? shown.group : cachedDetail;
+        if (detail) refuseRead(refusedReadScope(owner, groupId, direct, detail.historyRevision));
+      };
       try {
         if (!api || !groupId) {
           if (isApplicable()) setState({ kind: groupId ? 'error' : 'missing' });
           return;
         }
         const cacheDetail = beginBotGroupDetailRead(owner, groupId, direct);
-        const displayed = stateRef.current;
         const readAttachmentSeq = attachmentSeqRef.current;
         const listedGroup = !direct
           ? getBotGroupListSnapshot().groups.find((item) => item.id === groupId)
@@ -603,6 +656,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           if (!cached || hasTimeline || !isCurrent()) return;
           hasTimeline = true;
           const cachedGroup = applyBufferedAttachmentsToGroup(cached, readAttachmentSeq);
+          cachedDetail = cachedGroup;
+          if (refused) refuseDetail();
           cacheDetail(cachedGroup);
           syncBotGroupSummaryFromDetail(cachedGroup, 'cache');
           setState({ kind: 'ready', group: cachedGroup, older: [], olderPlans: [], olderHasMore: cachedGroup.hasMoreBefore, readToken: 0 });
@@ -626,6 +681,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               ...(shownShares.length ? { shownShares } : {}),
             })
           : await api.getBotGroup(groupId, direct ? { conversationKind: 'direct' } : undefined);
+        if (!result.ok && REFUSED_READ_ERRORS.includes(result.errorCode)) refuseDetail();
         if (!isApplicable()) return;
         if (result.ok && readDeltaVersion !== deltaVersion) return;
         if (result.ok) {
@@ -647,6 +703,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             merged.older = applyBufferedAttachments(applyBotGroupThreadShareUpdates(merged.older, nextGroup), readAttachmentSeq);
             return { kind: 'ready', ...merged, readToken };
           });
+          confirmRead(refusedReadScope(owner, groupId, direct, nextGroup.historyRevision), readToken);
           const refreshedUpdates = new Map<string, BotGroupMessageView>();
           for (const message of nextGroup.messages) refreshedUpdates.set(message.id, message);
           for (const message of nextGroup.messageUpdates ?? []) refreshedUpdates.set(message.id, message);
@@ -666,7 +723,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const changed = shown.older.filter((message) => changedIds.includes(message.id)
               && !latestIds.has(message.id) && !quoted.some((target) => target.id === message.id));
             const targets = [...quoted, ...changed].sort((a, b) => b.sequence - a.sequence);
-            if (targets.length > 0) void recheckOlderCopies(api, targets, nextGroup.historyRevision, isCurrent);
+            if (targets.length > 0) void recheckOlderCopies(api, targets, nextGroup.historyRevision, isCurrent, settleAuthFailure);
           }
           if (displayed.kind === 'ready' && displayed.group.id === groupId && nextGroup.messages.length > 0) {
             const latestFrom = Math.min(...nextGroup.messages.map((message) => message.sequence));
@@ -677,6 +734,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
               const page = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: before });
               if (!isCurrent()) return null;
               if (!page.ok) {
+                if (REFUSED_READ_ERRORS.includes(page.errorCode)) refuseDetail();
                 if (isRecoverableOnAuthStateChange(page.errorCode)) settleAuthFailure(page.errorCode);
                 return null;
               }
@@ -706,7 +764,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         } else {
           setServerDetailFailed(true);
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
-          if (['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL'].includes(result.errorCode)) {
+          if (TRANSIENT_READ_ERRORS.includes(result.errorCode)) {
             haltedAuthCode = null;
             retryRead(owner, additionalSources, changedIds, result.retryAt);
           } else if (isRecoverableOnAuthStateChange(result.errorCode)) {
@@ -716,6 +774,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           }
         }
       } catch (error) {
+        if (isRefusedRead(error)) refuseDetail();
         if (isApplicable()) {
           setServerDetailFailed(true);
           setState((previous) => (previous.kind === 'ready' ? previous : { kind: 'error' }));
@@ -749,7 +808,14 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       targets: BotGroupMessageView[],
       historyRevision: string | undefined,
       isCurrent: () => boolean,
+      settleAuthFailure: (code: string) => void,
     ) => {
+      const owner = getDataOwnerGeneration();
+      const refuseRecheck = (code: string | undefined) => {
+        if (direct || !isDataOwnerGenerationCurrent(owner)) return;
+        refuseRead(refusedReadScope(owner, groupId, direct, historyRevision));
+        if (code !== undefined && isRecoverableOnAuthStateChange(code) && isCurrent()) settleAuthFailure(code);
+      };
       setUnverifiedOriginals((previous) => new Set([...previous, ...targets.map((target) => target.id)]));
       let remaining = targets;
       for (let page = 0; remaining.length > 0 && page < targets.length; page += 1) {
@@ -758,10 +824,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           const pageSeq = attachmentSeqRef.current;
           const settlePage = reactionReads.beginRead();
           const read = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: remaining[0]!.sequence + 1 });
+          if (!read.ok && REFUSED_READ_ERRORS.includes(read.errorCode)) refuseRecheck(read.errorCode);
           messages = read.ok && isCurrent() && acceptHistoryPage(read.group, historyRevision)
             ? applyBufferedAttachments(read.group.messages, pageSeq) : null;
           if (messages) settlePage(messages);
-        } catch {
+        } catch (error) {
+          if (isRefusedRead(error)) refuseRecheck(nonRetryableChatAuthErrorCode(error));
           messages = null;
         }
         if (!isCurrent() || !messages) return;
@@ -884,7 +952,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         haltedAuthCode = null;
         authRecoveryEpoch += 1;
         load();
-      } else if (inFlight) {
+      } else {
         authRecoveryEpoch += 1;
       }
     }) ?? (() => {});
@@ -946,16 +1014,29 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     : state.group.pageOldestSequence;
   const start = direct || notificationTarget ? null : reading.start(group, group?.readSequence, verified, tailFloor);
   const separate = start !== null && !reading.reachesTail(tailMessages, tailFloor);
+  const refusalScope = refusedReadScope(owner, groupId, direct, historyRevision);
+  const accessRefused = useSyncExternalStore(subscribeRefusedReads, () => refusedReads.has(refusalScope));
   const fetchForward = useCallback(async (afterSequence: string) => {
+      const startedAt = beginBotGroupTimelineRead();
       const readAttachmentSeq = attachmentSeqRef.current;
       const readMessageSeq = messageUpdateSeqRef.current;
-      const result = await botGroupApi()?.getBotGroup(groupId, { afterSequence, limit: GROUP_READING_PAGE_SIZE });
+      const result = await botGroupApi()?.getBotGroup(groupId, { afterSequence, limit: GROUP_READING_PAGE_SIZE }).catch((error: unknown) => {
+        if (isDataOwnerGenerationCurrent(owner) && isRefusedRead(error)) refuseRead(refusalScope);
+        throw error;
+      });
+      if (result && isDataOwnerGenerationCurrent(owner)) {
+        if (!result.ok && REFUSED_READ_ERRORS.includes(result.errorCode)) refuseRead(refusalScope);
+        else if (result.ok && result.group.historyRevision === historyRevision) confirmRead(refusalScope, startedAt);
+      }
       if (result?.ok && result.group.forwardCursor === undefined) {
         reading.showLatest();
         return { messages: [], plans: [], next: null };
       }
       if (!result?.ok || result.group.forwardCursor === undefined || result.group.historyRevision !== historyRevision
-        || !isDataOwnerGenerationCurrent(owner)) throw new Error('STALE_HISTORY');
+        || !isDataOwnerGenerationCurrent(owner)) {
+        throw new UnreadPageError(result?.ok === false ? result.errorCode : 'STALE_HISTORY',
+          result?.ok ? result.group : undefined);
+      }
       const patched = applyBufferedAttachments(
         applyBufferedMessageUpdates(result.group.messages, readMessageSeq, historyRevision),
         readAttachmentSeq,
@@ -966,18 +1047,49 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         executionFailures: result.group.executionFailures,
         next: result.group.forwardCursor,
       };
-  }, [groupId, historyRevision, owner, reading, applyBufferedAttachments, applyBufferedMessageUpdates]);
+  }, [groupId, historyRevision, owner, reading, refusalScope, applyBufferedAttachments, applyBufferedMessageUpdates]);
+  const [tailFallback, setTailFallback] = useState<{ reading: BotGroupUnreadWindow; allowed: boolean } | null>(null);
+  const reloadedHistoryRef = useRef<string | null>(null);
   const loadForward = useCallback(() => {
     if (start === null) return;
-    if (verified) void reading.load(start, fetchForward);
-    else reading.prefetch(start, fetchForward);
-  }, [reading, start, verified, fetchForward]);
+    if (!verified) {
+      reading.prefetch(start, fetchForward);
+      return;
+    }
+    void reading.load(start, async (after) => {
+      try {
+        const next = await fetchForward(after);
+        if (readingRef.current === reading) reloadedHistoryRef.current = null;
+        return next;
+      } catch (error) {
+        if (readingRef.current === reading && isDataOwnerGenerationCurrent(owner)) {
+          const code = error instanceof UnreadPageError ? error.code : nonRetryableChatAuthErrorCode(error);
+          const transient = code !== undefined ? TRANSIENT_READ_ERRORS.includes(code)
+            : isHostReadTimeout(error);
+          setTailFallback(previous => ({ reading, allowed: isRefusedRead(error)
+            || transient && (previous?.reading !== reading || previous.allowed) }));
+          if (code === 'NOT_FOUND' || code === 'PERMISSION_DENIED') loadRef.current();
+          else if (error instanceof UnreadPageError && error.group && reloadedHistoryRef.current !== groupId) {
+            reloadedHistoryRef.current = groupId;
+            acceptHistoryPage(error.group, historyRevision);
+          }
+        }
+        throw error;
+      }
+    });
+  }, [groupId, historyRevision, owner, reading, start, verified, fetchForward, acceptHistoryPage]);
+  const retryForward = () => {
+    reloadedHistoryRef.current = null;
+    if (accessRefused && (start === null || !verified || page.loaded && page.next === null)) loadRef.current();
+    else loadForward();
+  };
+  const showTail = separate && page.failed && !page.loaded && tailFallback?.reading === reading && tailFallback.allowed;
   useEffect(() => {
     if (separate && !page.failed && !page.messages.length) loadForward();
   }, [separate, page, loadForward]);
-  const realMessages = useMemo(() => separate ? page.messages
+  const realMessages = useMemo(() => accessRefused ? [] : showTail ? tailMessages : separate ? page.messages
     : start !== null ? mergeReadingMessages(page.messages, tailMessages) : tailMessages,
-  [separate, page.messages, start, tailMessages]);
+  [accessRefused, showTail, separate, page.messages, start, tailMessages]);
   const selfActorId = useMemo(
     () => members.find(member => member.isSelf === true)?.actorId ?? members.find(member => member.isSelf === true)?.botId,
     [members],
@@ -1003,7 +1115,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const blockedIds = useMemo(() => outbox.length > 1 ? getBotGroupOutboxBlockedIds(outboxGroupId) : NO_IDS, [outboxGroupId, outbox]);
   const adoptedKeysRef = useRef(new Map<string, string>());
   for (const [messageId, clientId] of replacements) adoptedKeysRef.current.set(messageId, pendingBotGroupMessageId(clientId));
-  const activePendingShares = useMemo(() => pendingShares.filter(item => {
+  const pendingShareEntries = useMemo(() => pendingShares.filter(item => {
     if (!isDataOwnerGenerationCurrent(item.owner) || state.kind !== 'ready' || item.revision !== state.group.historyRevision) return false;
     const real = realMessages.find(message => message.id === item.receiptId || (message.isSelf !== false && message.authorKind === 'user'
       && message.threadShare?.status === 'available' && message.threadShare.messageId === item.sourceId));
@@ -1011,12 +1123,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return !real;
   }), [pendingShares, realMessages, state]);
   useEffect(() => {
-    const active = new Set(activePendingShares);
+    const active = new Set(pendingShareEntries);
     const retired = new Set(pendingShares.filter(item => !active.has(item)));
     if (retired.size) setPendingShares(previous => previous.filter(item => !retired.has(item)));
-  }, [activePendingShares, pendingShares]);
+  }, [pendingShareEntries, pendingShares]);
+  const showLocalRows = !separate && !accessRefused;
   const rows = useStableRows(useMemo<BotGroupTimelineMessage[]>(
-    () => [...interleaveBotGroupOutbox(realMessages, separate ? [] : pending).map((row) => {
+    () => [...interleaveBotGroupOutbox(realMessages, showLocalRows ? pending : []).map((row) => {
       if (row.entry) {
         const entry = row.entry;
         return { ...pendingBotGroupMessage({
@@ -1029,8 +1142,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       return local && row.message.isSelf !== false && !row.message.deleted
         ? { ...row.message, attachments: mergeBotGroupLocalAttachments(row.message.attachments, local) }
         : row.message;
-    }), ...(separate ? [] : activePendingShares.map(item => item.row))],
-    [realMessages, pending, blockedIds, localAttachments, activePendingShares, separate],
+    }), ...(showLocalRows ? pendingShareEntries.map(item => item.row) : [])],
+    [realMessages, pending, blockedIds, localAttachments, pendingShareEntries, showLocalRows],
   ));
   const unreadReceipts = pending.flatMap((entry) => entry.status === 'sent' && entry.messageId ? [entry.messageId] : []).join(',');
   useEffect(() => { if (unreadReceipts) loadRef.current(); }, [unreadReceipts]);
@@ -1100,11 +1213,11 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       : { kind: 'sequence', sequence: cachedReadSequence, throughSequence: BigInt(latestSequence) }, undefined, start !== null && start !== '0'),
     [rows, unreadBoundary, cachedReadSequence, latestSequence, start],
   );
-  const messageNavigationVisible = !sharing && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
+  const messageNavigationVisible = !sharing && !accessRefused && (separate || !nearBottom && (newMessageCount > 0 || jumpDown.visible));
   const readRequest = useRef<{ groupId: string; messageId: string } | null>(null);
   const readMessages = useRef(realMessages); readMessages.current = realMessages;
   const acknowledge = useCallback(() => {
-    if (separate || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    if (separate || accessRefused || waitingForServerRead || !isDataOwnerGenerationCurrent(readOwner.current) || !stickToBottomRef.current || document.visibilityState !== 'visible' || !document.hasFocus()) return;
     const element = scrollRef.current;
     if (!element || element.scrollHeight - element.scrollTop - element.clientHeight >= STICK_TO_BOTTOM_PX) return;
     setSeenThrough(latestSequenceRef.current);
@@ -1134,7 +1247,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           if (readRequest.current === next) readRequest.current = null;
         });
     }
-  }, [groupId, direct, waitingForServerRead, separate]);
+  }, [groupId, direct, waitingForServerRead, separate, accessRefused]);
   const lastAcknowledgeRef = useRef(0);
   const acknowledgeTimerRef = useRef<number | null>(null);
   const acknowledgeSoon = useCallback(() => {
@@ -1273,7 +1386,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       setThreadOpenedFromList(false);
     }, () => {});
   }, []);
+  const refuseThreadEntry = useCallback(() => {
+    if (accessRefused) toast.info(t('bots.groupChat.quote.unavailable'));
+    return accessRefused;
+  }, [accessRefused, t]);
   const openThreadList = useCallback((filter?: BotGroupThreadFilter) => {
+    if (refuseThreadEntry()) return;
     const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
     if (nativeGroupId) {
       void settleUserSidebarOpen(openGroupThreadListTab({ groupId: nativeGroupId, filter }));
@@ -1292,21 +1410,26 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadRootId(null);
     setThreadOpenedFromList(false);
     setThreadListOpen(true);
-  }, [nativeSidebarSessionId, threadListOpen]);
+  }, [nativeSidebarSessionId, refuseThreadEntry, threadListOpen]);
   const toggleThreadList = useCallback(() => {
     const nativeGroupId = groupIdFromBotGroupSidebarSessionId(nativeSidebarSessionId);
     if (nativeGroupId && rightSidebarHost) {
+      if (!nativeThreadListActive && refuseThreadEntry()) return;
       void settleUserSidebarOpen(toggleGroupThreadListTab(nativeGroupId, rightSidebarHost.isCollapsed()));
       return;
     }
     if (threadListOpen && !threadRootIdRef.current) closeThread();
     else openThreadList();
-  }, [closeThread, nativeSidebarSessionId, openThreadList, rightSidebarHost, threadListOpen]);
+  }, [closeThread, nativeSidebarSessionId, nativeThreadListActive, openThreadList, refuseThreadEntry, rightSidebarHost, threadListOpen]);
   const backToThreadList = useCallback(() => {
+    if (accessRefused) {
+      closeThread();
+      return;
+    }
     setThreadRootId(null);
     setThreadOpenedFromList(false);
     setThreadListOpen(true);
-  }, []);
+  }, [accessRefused, closeThread]);
   const threadListPageCacheRef = useRef<Map<string, ServerThreadListPageCache>>(new Map());
   const threadListHydratedGroupRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1380,6 +1503,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const mentionHistory = useGroupMentionHistory(groupId);
   const showInviteMenu = !!headerGroup?.serverBacked && !direct && !headerGroup.dissolvedAt && !headerGroup.archived;
   const onOpenThread = useCallback((messageId: string, focusMessageId?: string, personalMention = false) => {
+    if (refuseThreadEntry()) return;
     if (useNativeSidebar && stateRef.current.kind === 'ready' && stateRef.current.group.serverBacked) {
       const currentGroup = stateRef.current.group;
       const rootMsg =
@@ -1415,7 +1539,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     setThreadOpenedFromList(false);
     setThreadRootId(messageId);
     setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current, personalMention, readingIntent: captureGroupMentionReadingIntent() } : null);
-  }, [t, useNativeSidebar]);
+  }, [t, refuseThreadEntry, useNativeSidebar]);
   const locateMention = useCallback((entry: GroupMaskMention) => {
     pauseMentionReading();
     const generation = ++quoteLocateGeneration.current;
@@ -1431,7 +1555,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     }
   }, [onOpenThread, pauseMentionReading]);
   const threadsLabel = t('bots.groupChat.server.thread.openIndex');
-  const hasUnreadThreads = hasActionableGroupThreads(group?.threads, effectiveThreadRootId);
+  const hasUnreadThreads = !accessRefused && hasActionableGroupThreads(group?.threads, effectiveThreadRootId);
   const actionsInContent = !direct && window.electronAPI?.platform === 'win32';
   const { header, contentActions } = useMemo(() => {
     if (!headerGroup) return { header: null, contentActions: null };
@@ -1577,11 +1701,18 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     return () => observer.disconnect();
   }, [ready, separate, pinToBottom]);
 
+  const refuseEarlierPage = (readOwner: ReturnType<typeof getDataOwnerGeneration>, revision: string | undefined) => {
+    if (!direct && isDataOwnerGenerationCurrent(readOwner)) refuseRead(refusedReadScope(readOwner, groupId, direct, revision));
+  };
   const loadReadingHistory = () => reading.loadBefore(async before => {
     const beforeSequence = Number(before);
     const readAttachmentSeq = attachmentSeqRef.current;
     const readMessageSeq = messageUpdateSeqRef.current;
-    const result = await botGroupApi()?.getBotGroup(groupId, { beforeSequence, limit: GROUP_READING_PAGE_SIZE });
+    const result = await botGroupApi()?.getBotGroup(groupId, { beforeSequence, limit: GROUP_READING_PAGE_SIZE }).catch((error: unknown) => {
+      if (isRefusedRead(error)) refuseEarlierPage(owner, historyRevision);
+      throw error;
+    });
+    if (result?.ok === false && REFUSED_READ_ERRORS.includes(result.errorCode)) refuseEarlierPage(owner, historyRevision);
     if (!result?.ok || !isDataOwnerGenerationCurrent(owner) || !acceptHistoryPage(result.group, historyRevision)) throw new Error('STALE_HISTORY');
     const { messages, plans, executionFailures, hasMoreBefore, pageOldestSequence } = result.group;
     const oldest = pageOldestSequence ?? messages[0]?.sequence;
@@ -1615,6 +1746,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       const result = await api.getBotGroup(groupId, { ...(direct ? { conversationKind: 'direct' as const } : {}), beforeSequence: before, sourceMessageIds });
       if (!isDataOwnerGenerationCurrent(owner)) return null;
       if (!result.ok) {
+        if (REFUSED_READ_ERRORS.includes(result.errorCode)) refuseEarlierPage(owner, base.group.historyRevision);
         if (isCurrent()) toast.error(t('bots.groupChat.timeline.loadEarlierFailed'));
         return null;
       }
@@ -1658,7 +1790,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       });
       if (newerRefresh) loadRef.current(nextGroup.messages.map(message => message.id));
       return { messages: nextGroup.messages, nextBefore };
-    } catch {
+    } catch (error) {
+      if (isRefusedRead(error)) refuseEarlierPage(owner, base.group.historyRevision);
       if (isCurrent()) toast.error(t('bots.groupChat.timeline.loadEarlierFailed'));
       return null;
     } finally {
@@ -1672,6 +1805,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     quote: Pick<BotGroupQuoteView, 'messageId' | 'sequence'>,
     personalMention?: { generation: number; readingIntent: number },
   ): Promise<boolean> => {
+    if (accessRefused) {
+      toast.info(t('bots.groupChat.quote.unavailable'));
+      return false;
+    }
     entryScroll.current.settled = true;
     if (!personalMention && locatingRef.current) return false;
     const generation = personalMention?.generation ?? quoteLocateGeneration.current;
@@ -1901,11 +2038,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     composerRef.current?.mentionReplyAuthor(message.authorBotId);
   }, [pauseMentionReading]);
   const openThreadFromList = useCallback((messageId: string, focusMessageId?: string) => {
+    if (refuseThreadEntry()) return;
     setThreadListOpen(false);
     setThreadOpenedFromList(true);
     setThreadRootId(messageId);
     setThreadFocus(focusMessageId ? { messageId: focusMessageId, nonce: ++threadFocusNonce.current, readingIntent: captureGroupMentionReadingIntent() } : null);
-  }, []);
+  }, [refuseThreadEntry]);
   const locateThreadRoot = useCallback((rootId: string) => {
     void actionsRef.current.locateQuoted({ messageId: rootId, sequence: null });
   }, []);
@@ -1913,12 +2051,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (start !== null) reading.showLatest();
     resumeBottomFollow();
   };
-  const sendRichAnswer = useCallback(async (text: string) => {
+  const sendRichAnswer = useCallback(async (text: string, sourceMessage?: Pick<BotGroupMessageView, 'authorKind' | 'authorBotId'>) => {
     const current = stateRef.current;
     if (current.kind !== 'ready' || current.group.archived || current.group.dissolvedAt
       || !isDataOwnerGenerationCurrent(readOwner.current)) return false;
     const input = { groupId: current.group.id, ...(direct ? { conversationKind: 'direct' as const } : {}),
-      text, clientId: crypto.randomUUID(), mentions: { all: false, botIds: [] } };
+      text, clientId: crypto.randomUUID(),
+      mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: current.group.members }) };
     await enqueueBotGroupSend({ input, signature: botGroupSendSignature(input, ''), draft: text,
       tracked: [], quote: null, files: [], attachmentScope: botGroupAttachmentScope(current.group.id) });
     resumeBottomFollow();
@@ -1934,12 +2073,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       handledNotification.current = null;
       return;
     }
+    if (accessRefused) return;
     handledNotification.current = location.key;
     jumpingToBottomRef.current = false;
     stickToBottomRef.current = false;
     if (notificationTarget.threadRootId) onOpenThread(notificationTarget.threadRootId, notificationTarget.messageId);
     else void locateNotification.current({ messageId: notificationTarget.messageId, sequence: null });
-  }, [state.kind, notificationTarget, location.key, location.search, onOpenThread, closeThread]);
+  }, [state.kind, accessRefused, notificationTarget, location.key, location.search, onOpenThread, closeThread]);
 
   const planById = useMemo(() => new Map(plans.map((plan) => [plan.id, plan])), [plans]);
   const { messages: displayRows, joinedNamesByMessageId } = useMemo(
@@ -2006,9 +2146,20 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           executor: runsOn ? { deviceName, ...(runsOn.here ? { here: true } : {}), ...(runsOn.model ? { model: runsOn.model } : {}) } : undefined }] : [];
       })
     : []), [group, memberById, workTargets, remoteDevices]);
-  const speakers = allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId));
+  const speakers = useMemo(
+    () => allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId)),
+    [allSpeakers],
+  );
+  const mentionContext = useMemo<BotGroupMentionContextInput>(() => ({
+    mode: 'group',
+    messages: group?.messages ?? [],
+    quoteMessageId: quoteDraft?.messageId ?? null,
+    quoteAuthorName: quoteDraft?.authorName ?? null,
+    activeSpeakerIds: speakers.map(speaker => speaker.member.botId),
+    topicText: [group?.name, group?.topic].filter(Boolean).join(' '),
+  }), [group?.messages, group?.name, group?.topic, quoteDraft?.authorName, quoteDraft?.messageId, speakers]);
   const liveEntries = interleaveBotGroupWork(displayRows.map(row => row.outbox?.messageId
-    ? { ...row, serverMessageId: row.outbox.messageId } : row), !separate && !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
+    ? { ...row, serverMessageId: row.outbox.messageId } : row), !separate && !accessRefused && !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
   const viewportEntries = liveEntries.map(entry => {
     if (entry.kind === 'work') return { key: `work:${entry.value.executionId ?? `${entry.value.member.botId}:${entry.value.activity}`}`, retain: true };
     const message = entry.value;
@@ -2144,11 +2295,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     <div ref={threadLayoutRef} className={cn('flex h-full min-w-0 overflow-hidden', threadResize.isDragging && 'select-none [&_*]:cursor-col-resize')}>
     <BotGroupChatMain
       data-pet-bounds=""
-      className={cn(christmasActive && 'winter-panel', 'relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]')}
+      className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]"
       {...dropHandlers}
     >
-      {christmasActive && <WinterSnow />}
       {contentActions && <BotChatContentActions>{contentActions}</BotChatContentActions>}
+      {!direct && !sharing && !group.archived && !group.dissolvedAt && canPostTopic ? (
+        <BotGroupSelectionQuoteButton draftKey={attachmentScope} containerRef={scrollRef} onAdd={pauseMentionReading} />
+      ) : null}
       <div
         ref={scrollRef}
         data-testid="bot-group-timeline"
@@ -2198,8 +2351,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         className="min-h-0 flex-1 overflow-y-auto pb-4 pt-4 [scrollbar-gutter:stable_both-edges]"
       >
         <div ref={contentRef} className="mx-auto flex w-full max-w-[var(--cindy-message-width)] flex-col">
-          {separate && page.failed ? <Button onClick={loadForward}>{t('bots.retry')}</Button> : null}
-          {(start !== null ? reading.before !== null : hasMoreBefore) ? (
+          {separate && page.failed || accessRefused ? <Button onClick={retryForward}>{t('bots.retry')}</Button> : null}
+          {!accessRefused && (start !== null && !showTail ? reading.before !== null : hasMoreBefore) ? (
             <div className="mb-2 flex justify-center">
               <Button
                 variant="secondary"
@@ -2207,13 +2360,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 compact
                 type="button"
                 loading={loadingOlder || page.loadingBefore}
-                onClick={() => start === null ? void loadOlder() : void loadReadingHistory()}
+                onClick={() => start === null || showTail ? void loadOlder() : void loadReadingHistory()}
               >
                 {t('bots.groupChat.timeline.loadEarlier')}
               </Button>
             </div>
           ) : null}
-          {rows.length === 0 && !running && !separate ? (
+          {rows.length === 0 && !running && !separate && !accessRefused ? (
             <div className={cn('pb-12 text-center', onlySelfAndAssistant ? 'pt-32' : 'pt-12')}>
               <p className="text-13 font-medium text-[var(--text-secondary)]">
                 {t('bots.groupChat.timeline.emptyTitle')}
@@ -2325,6 +2478,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   selfActorId={group.selfActorId}
                   locale={locale}
                   shareScope={shareScope}
+                  sidebarSessionId={rightSidebarHost && !direct && group.serverBacked ? botGroupSidebarSessionId(group.id) : undefined}
                   sharing={sharing}
                   reactionGroupId={group.serverBacked && !direct ? group.id : undefined}
                   attachmentGroupId={group.serverBacked ? group.id : undefined}
@@ -2332,7 +2486,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   reactionReads={reactionReads}
                   reactionRevision={messageReactionRevision(group, message.id)}
                   readOnly={Boolean(group.archived || group.dissolvedAt)}
-                  onRichSend={sendRichAnswer}
+                  onRichSend={text => sendRichAnswer(text, message)}
                   quoteDisplay={quoteDisplays.get(message.id)?.display}
                   onLocateQuote={onLocateQuote}
                   onQuote={quotable ? onQuote : undefined}
@@ -2385,8 +2539,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         </div>
       </div>
       <div className="relative shrink-0">
-        <div data-group-bottom-bubbles inert={messageNavigationVisible}
-          className={cn('shrink-0', messageNavigationVisible && 'invisible')}>
+        <div data-group-bottom-bubbles inert={messageNavigationVisible || accessRefused}
+          className={cn('shrink-0', (messageNavigationVisible || accessRefused) && 'invisible')}>
           {(group.threads?.length || mentionHistory) && !sharing && !group.archived ? (
             <div className="relative h-0 shrink-0">
               <div className="pointer-events-none relative mx-auto h-0 w-full max-w-[var(--cindy-message-width)] px-2">
@@ -2404,8 +2558,8 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             <NewMessageIndicator visible={!separate && !nearBottom && newMessageCount > 0} count={newMessageCount}
               bottomOffset={indicatorBottomOffset} onClick={jumpToBottom} />
           </div>
-          <div inert={!separate && (nearBottom || newMessageCount > 0 || !jumpDown.visible)}>
-            <JumpToBottomChip visible={separate || !nearBottom && newMessageCount === 0 && jumpDown.visible}
+          <div inert={accessRefused || !separate && (nearBottom || newMessageCount > 0 || !jumpDown.visible)}>
+            <JumpToBottomChip visible={!accessRefused && (separate || !nearBottom && newMessageCount === 0 && jumpDown.visible)}
               bottomOffset={indicatorBottomOffset} onClick={jumpToBottom} />
           </div>
         </div>}
@@ -2424,6 +2578,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 />
               </div>
             ) : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            mentionContext={mentionContext}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
             topicMode={topicMode}

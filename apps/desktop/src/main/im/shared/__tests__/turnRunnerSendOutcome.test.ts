@@ -559,6 +559,29 @@ async function waitForAssertion(assertion: () => void): Promise<void> {
   throw lastError;
 }
 
+type StartupDiagnosticEvent = {
+  kind: string;
+  sessionId?: string;
+  stage: string;
+  outcome: 'success' | 'failure' | 'cancelled';
+  at: number;
+  errorCode?: string;
+};
+
+function startupDiagnosticEvents(): StartupDiagnosticEvent[] {
+  const events: StartupDiagnosticEvent[] = [];
+  for (const call of mocks.logger.debug.mock.calls) {
+    const line = call[0];
+    if (typeof line !== 'string' || !line.startsWith('im-session-startup ')) continue;
+    events.push(JSON.parse(line.slice('im-session-startup '.length)) as StartupDiagnosticEvent);
+  }
+  return events;
+}
+
+function expectNoStartupDiagnosticsAtInfo(): void {
+  expect(JSON.stringify(mocks.logger.info.mock.calls)).not.toContain('im-session-startup');
+}
+
 function expectSafeSendOutcomeLog(expected: { source: string; reason: string }): void {
   expect(mocks.logger.error).toHaveBeenCalledWith(
     'feishu session send failed before dispatch',
@@ -776,6 +799,74 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
     } finally {
       record.mockRestore();
     }
+  });
+
+  it('records IM wire success stages with only the hashed session id', async () => {
+    const h = setupSession(async () => ({ accepted: true }));
+    await runDefaultTurn();
+    await flushMicrotasks();
+
+    const events = startupDiagnosticEvents().filter(event => event.stage.startsWith('im.wire.'));
+    expect(events.map(event => [event.stage, event.outcome])).toEqual([
+      ['im.wire.before-create-session', 'success'],
+      ['im.wire.create-session', 'success'],
+      ['im.wire.after-create-session', 'success'],
+    ]);
+    for (const event of events) {
+      expect(event.kind).toBe('im-session-startup');
+      expect(event.sessionId).toMatch(/^session:[a-f0-9]{12}$/);
+      expect(Number.isFinite(event.at)).toBe(true);
+      expect(event.errorCode).toBeUndefined();
+    }
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain('feishu-session');
+    expect(serialized).not.toContain('ou_user');
+    expectNoStartupDiagnosticsAtInfo();
+    h.emit({ type: 'done', data: {} });
+    await flushMicrotasks();
+  });
+
+  it('records the first failed IM wire stage and sanitized rejection without leaking the raw error', async () => {
+    mocks.getMaker.mockReturnValue({
+      ...createMakerCreateSessionFailureHarness(
+        new Error('PRIVATE_EXCEPTION startup body raw-session-id account-alice'),
+      ),
+      getSession: () => undefined,
+    });
+    const opener = vi.fn(() => true);
+
+    await getRunner().runAgentTurn({
+      botContextId: 'cli_bot',
+      userId: 'ou_user',
+      userMessageId: 'om_wire_diagnostic',
+      text: 'PROMPT_SECRET test question',
+      attachments: [],
+      onEarlyReject: opener,
+    });
+    await flushMicrotasks();
+
+    const events = startupDiagnosticEvents().filter(event => event.stage.startsWith('im.wire.'));
+    expect(events.map(event => [event.stage, event.outcome])).toEqual([
+      ['im.wire.before-create-session', 'success'],
+      ['im.wire.create-session', 'failure'],
+      ['im.wire.reject', 'failure'],
+    ]);
+    const firstFailure = events.find(event => event.outcome === 'failure');
+    expect(firstFailure).toEqual(expect.objectContaining({
+      stage: 'im.wire.create-session',
+      errorCode: 'unknown_startup_failure',
+      sessionId: expect.stringMatching(/^session:[a-f0-9]{12}$/),
+      at: expect.any(Number),
+    }));
+    expect(events.find(event => event.stage === 'im.wire.reject')?.errorCode).toBe('unknown_startup_failure');
+    const serialized = JSON.stringify(events);
+    expect(serialized).not.toContain('PRIVATE_EXCEPTION');
+    expect(serialized).not.toContain('raw-session-id');
+    expect(serialized).not.toContain('account-alice');
+    expect(serialized).not.toContain('PROMPT_SECRET');
+    expect(serialized).not.toContain('feishu-session');
+    expect(serialized).not.toContain('ou_user');
+    expectNoStartupDiagnosticsAtInfo();
   });
 
   it('explains an iMessage image budget rejection, retains input and accepts the next small image', async () => {
@@ -4534,6 +4625,117 @@ describe('turnRunner send outcome policy (feishu adapter characterization)', () 
         mediaAbsPaths: ['C:\\cindy-media\\generated.png'],
         allowedFileRoots: ['F:\\XDMaker'],
       });
+    } finally {
+      fakeAdapter.output = previousOutput;
+    }
+  });
+
+  it.each([
+    ['collected-then-marked', false],
+    ['marked-then-collected', true],
+  ] as const)('excludes an explicitly delivered original image from final attachments (%s)', async (mode, markerFirst) => {
+    const previousOutput = fakeAdapter.output;
+    const commitFinal = vi.fn(async (_payload: { mediaAbsPaths?: string[] }) => undefined);
+    fakeAdapter.output = {
+      kind: 'chunked-text',
+      im: mocks.feishuIm as unknown as ChannelIM,
+      commitFinal,
+    };
+    const original = '/media/original.png';
+    const other = '/media/other.png';
+    mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({
+      absPath: url.includes('original') ? original : other,
+    }));
+    try {
+      const h = setupSession(async () => ({ accepted: true }));
+      const { turnPromise } = await startDefaultTurn();
+      await turnPromise;
+      const imageEvent = {
+        type: 'tool_result_full' as const,
+        data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://original', xdt_image_urls: ['xdt-image://other'] }) },
+      };
+      const markerEvent = {
+        type: 'tool_result_full' as const,
+        data: {
+          fullText: JSON.stringify({
+            ok: true,
+            messageId: 'media-1',
+            deliveredArtifacts: mode === 'marked-then-collected' ? ['xdt-image://original'] : [original],
+          }),
+        },
+      };
+      if (markerFirst) {
+        h.emit(markerEvent);
+        h.emit(imageEvent);
+      } else {
+        h.emit(imageEvent);
+        h.emit(markerEvent);
+      }
+      h.emit({ type: 'text', data: { text: '成品已单独发送', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await flushMicrotasks();
+      await waitForAssertion(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const payload = commitFinal.mock.calls[0]![0];
+      expect(payload.mediaAbsPaths).toEqual([other]);
+    } finally {
+      fakeAdapter.output = previousOutput;
+    }
+  });
+
+  it('does not attach an explicitly delivered original image to the streaming final card', async () => {
+    const handle = {
+      messageId: 'stream-marker',
+      append: vi.fn(),
+      replace: vi.fn(),
+      finalize: vi.fn(),
+      addExtraImageAbsPath: vi.fn(),
+      close: vi.fn(),
+    };
+    mocks.feishuIm.startStreamingText.mockResolvedValue(handle);
+    const original = '/media/original.png';
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: original });
+    const h = setupSession(async () => ({ accepted: true }));
+    const { turnPromise } = await startDefaultTurn();
+    await turnPromise;
+    h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://original' }) } });
+    h.emit({
+      type: 'tool_result_full',
+      data: { fullText: JSON.stringify({ ok: true, messageId: 'media-marker', deliveredArtifacts: [original] }) },
+    });
+    h.emit({ type: 'text', data: { text: '成品已单独发送', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    await waitForAssertion(() => expect(handle.finalize).toHaveBeenCalledWith('成品已单独发送'));
+    expect(handle.addExtraImageAbsPath).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['unmarked', JSON.stringify({ ok: true, messageId: 'media-1', sent: { displayName: 'compressed.png' } })],
+    ['failed send marker', JSON.stringify({ ok: false, errorCode: 'SEND_FAILED', deliveredArtifacts: ['/media/original.png'] })],
+    ['failed send marker without ok', JSON.stringify({ errorCode: 'SEND_FAILED', deliveredArtifacts: ['/media/original.png'] })],
+    ['non-true ok marker', JSON.stringify({ ok: 'true', messageId: 'media-1', deliveredArtifacts: ['/media/original.png'] })],
+    ['compressed copy only', JSON.stringify({ ok: true, messageId: 'media-1', deliveredArtifacts: ['/media/compressed.png'] })],
+  ] as const)('keeps automatic original image attachment for %s', async (_name, receipt) => {
+    const previousOutput = fakeAdapter.output;
+    const commitFinal = vi.fn(async (_payload: { mediaAbsPaths?: string[] }) => undefined);
+    fakeAdapter.output = {
+      kind: 'chunked-text',
+      im: mocks.feishuIm as unknown as ChannelIM,
+      commitFinal,
+    };
+    const original = '/media/original.png';
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: original });
+    try {
+      const h = setupSession(async () => ({ accepted: true }));
+      const { turnPromise } = await startDefaultTurn();
+      await turnPromise;
+      h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://original' }) } });
+      h.emit({ type: 'tool_result_full', data: { fullText: receipt } });
+      h.emit({ type: 'text', data: { text: 'done body', isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await flushMicrotasks();
+      await waitForAssertion(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const payload = commitFinal.mock.calls[0]![0];
+      expect(payload.mediaAbsPaths).toEqual([original]);
     } finally {
       fakeAdapter.output = previousOutput;
     }
@@ -9283,9 +9485,10 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
     });
 
     it.each([
-      { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined) },
-      { path: 'pre-wire', prepareUnhealthySession: undefined },
-    ])('checks cold IM authorization after the $path route switch and before wiring', async ({ prepareUnhealthySession }) => {
+      { path: 'prepared', prepareUnhealthySession: vi.fn(async () => undefined), hardDisabled: false },
+      { path: 'pre-wire', prepareUnhealthySession: undefined, hardDisabled: false },
+      { path: 'explicit stop', prepareUnhealthySession: undefined, hardDisabled: true },
+    ])('checks cold IM authorization after the $path route switch and before wiring', async ({ prepareUnhealthySession, hardDisabled }) => {
       const deadRow: ImSessionRow = {
         id: SESSION_ID,
         workingDir: '/tmp/workspace',
@@ -9307,6 +9510,7 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       };
       let currentRow = deadRow;
       let switchSucceeds = true;
+      let landing = healthyRow;
       const sentMessages: unknown[] = [];
       const createdOpts: Array<{ providerId?: string | null }> = [];
       const harness = createSessionHarness(async (msg) => {
@@ -9349,13 +9553,14 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
 
       const releaseSwitch = vi.fn();
       const acquirePendingAgentSwitch = vi.fn(async () => {
-        if (switchSucceeds) currentRow = healthyRow;
+        if (switchSucceeds) currentRow = landing;
         return releaseSwitch;
       });
       const localRunner = createTurnRunner(fakeAdapter, fakeRepo, fakeCards, {
         acquirePendingAgentSwitch,
         prepareUnhealthySession,
-        canUseModelGroupOverloadFallback: vi.fn(async () => true),
+        canUseModelGroupOverloadFallback: vi.fn(async () => !hardDisabled),
+        isChannelBoundSourceDisabled: vi.fn(async () => hardDisabled && currentRow === deadRow),
       });
 
       const okDispatch = await localRunner.dispatchAgentTurn({
@@ -9374,6 +9579,16 @@ describe('初始流式输出面创建失败的收口降级(#2164)', () => {
       harness.emit({ type: 'text', data: { text: '切源回复成功', isFinal: true } });
       harness.emit({ type: 'done', data: {} });
       if (okDispatch.kind === 'accepted') await okDispatch.terminal;
+      if (hardDisabled) {
+        landing = deadRow;
+        const unauthorizedLanding = await localRunner.dispatchAgentTurn({
+          botContextId: BOT_ID, userId: USER_ID, text: 'Switch after authorization',
+          attachments: [], userMessageId: 'msg-smart-auth-warm', queueMode: 'external',
+          beforeProviderStart: async () => {},
+        });
+        expect(unauthorizedLanding).toEqual({ kind: 'rejected', reason: 'missing_auth' });
+        expect(sentMessages).toHaveLength(1);
+      }
       await localRunner.disposeAllSessions();
 
       currentRow = deadRow;

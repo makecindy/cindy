@@ -54,6 +54,8 @@ export const {
   sampleInstallProcessTree,
   runProcessWithActivityTimeout,
   installIdleTimeoutForPlatform,
+  installHardTimeoutForPlatform,
+  getInstallCommand,
   buildCuaInstallerProxyEnv,
   listComputerWindowsForAtMention,
   resetAtMentionWindowCacheForTests,
