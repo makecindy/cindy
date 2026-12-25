@@ -8,6 +8,12 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 伙伴会话活动通知
+
+`maker:remote-resources:changed` 可附带 `activity`。桌面端仅在单个伙伴主会话新增消息时发送 `{ kind: 'message', sessionId }`，仅更新已读位置时发送 `{ kind: 'read-position' }`。与其他变更合并时省略该字段。旧手机忽略新字段，旧电脑与仅发集合通知的 Host 沿用通用失效流程。中转无需升级。
+
+手机仅对单个匹配的 `teammates/bot` 主会话保留已经核验的停止能力，消息还须匹配当前会话 ID。活动通知不能证明绑定有效，发送与已读仍等刷新完成。其他变更立即使原核验失效，即使同一批次已排定刷新也要处理。
+
 ## 远程桌面文件传输
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。
@@ -491,3 +497,7 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 
 - `RemoteDesktopCapabilities` 追加可选 append-only 字段 `extendedKeys?: boolean` 与 `switchInputSource?: boolean`；`DESKTOP_KEY_CODES` 追加 `DESKTOP_EXTENDED_KEY_CODES`（`CapsLock`、`ShiftRight`、`ControlRight`、`AltRight`、`MetaRight`）；`RemoteDesktopRequest` 与 `REMOTE_DESKTOP_CHANNEL_OPS` 追加 `{ op: "switchInputSource", lease }`（归入既有 `device-link:remote-desktop:v1` 通道与数据通道，不进入原始 `DesktopInput` 事件联合类型，不新增 relay 帧）。`handoffWindowCapabilities` 透传两项能力，`liveScreenCapabilities` 不声明这两项。
 - 新控制端连接旧被控端（未声明 `extendedKeys: true`）时：桌面物理键直通仅发送原有基础键位，仍将 `*Right` 折叠为 `*Left` 且不发送 `CapsLock`；未声明 `switchInputSource: true` 时，「切换远端输入法」动作按被控端平台回退发送标准快捷键（Windows 为 `MetaLeft+Space`，macOS/Linux 为 `ControlLeft+Space`），不发新 op。旧控制端安全忽略新增能力字段，行为不变。
+
+## 记忆整理运行记录（`maker:memory:tidy-status:v2`）
+
+本机 Host 通道按合同指纹精确匹配，`maker:memory:tidy-status` 与 `maker:memory:tidy-set-cadence` 的 v1 返回结构不变。v2 只追加可选 `recentRuns`，最多 20 条，每条只含触发方式、起止时间、结果和固定的原因分类。Desktop 仅在 Host 声明的 v2 指纹一致时改用 v2，否则回到 v1，整理设置照常可用，只是不显示运行记录。旧 Desktop 继续读取 v1，Host 在 v1 返回前去掉 `recentRuns`。

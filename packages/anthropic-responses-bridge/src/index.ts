@@ -8,6 +8,7 @@ export { mapUsage } from './usage.js';
 export type {
   BridgeHandleArgs,
   BridgeSessionPrefs,
+  ResponsesBridgeDiagnostic,
   ResponsesBridgeHandler,
   ResponsesHandlerOptions,
 } from './handler.js';
