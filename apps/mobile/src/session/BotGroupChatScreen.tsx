@@ -1050,7 +1050,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [highlight, floatingHeader, headerHeight, latestOriginals, readingOriginals]);
   const cancelPendingLocate = useCallback((mentionOnly = false) => {
     mentionPositionLocked.current = false;
-    if (mentionOnly ? !locatingMention.current : !pendingLocateTarget.current) return;
+    if (mentionOnly ? !locatingMention.current : !pendingLocateTarget.current && !locatingMention.current) return;
     personalLocate.current = null;
     locatingMention.current = false;
     if (!mentionOnly) restoreOffset.current = null;
