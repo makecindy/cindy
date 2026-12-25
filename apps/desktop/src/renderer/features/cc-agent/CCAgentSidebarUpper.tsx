@@ -1701,10 +1701,17 @@ function ExpandedView({
     includeEmptyLocalProjects,
   );
   const inboxProjectSessions = useMemo(
-    () => hideEmptyProjectRows && taskListMode === 'inbox' ? pinnedProjectDisplaySessions(inboxSourceSessions, 'inbox') : null,
+    () =>
+      hideEmptyProjectRows && taskListMode === 'inbox'
+        ? inboxSourceSessions.filter(
+            (session) =>
+              isTaskListSession(session) &&
+              (session.pinnedAt != null || session.status === 'active'),
+          )
+        : null,
     [hideEmptyProjectRows, inboxSourceSessions, taskListMode],
   );
-  const reusableProjectGroups = hideEmptyProjectRows ? groups : canReuseAllGroups ? allProjectGroups : undefined;
+  const reusableProjectGroups = canReuseAllGroups ? allProjectGroups : undefined;
   const groupsWithPinnedProjects = useProjectGroups(
     inboxProjectSessions ?? activityFilteredSessions,
     projectAliases.aliases,
@@ -1842,25 +1849,6 @@ function ExpandedView({
     taskListMode,
     hideEmptyProjectRows,
   ]);
-
-  const focusableProjects = useMemo(
-    () =>
-      mergeSidebarFocusProjects(
-        groupsWithPinnedProjects.projects,
-        visiblePinnedProjects.map(({ project }) => project),
-        projectKeyScope,
-      ),
-    [groupsWithPinnedProjects.projects, visiblePinnedProjects, projectKeyScope],
-  );
-  useSidebarProjectFocus({
-    projects: focusableProjects,
-    projectKeyScope,
-    expand: collapse.expand,
-    sidebarScrollRef,
-    selectedMachineId,
-    isLoadingSessions: sessionsHook.isLoading,
-    isLoadingSidebarSessions,
-  });
 
   const visiblePinnedEntries = useMemo<PinnedSidebarEntry[]>(() => {
     const entries: PinnedSidebarEntry[] = [
@@ -2102,6 +2090,25 @@ function ExpandedView({
     hostProjectSort,
     projectPriorityContext,
   ]);
+
+  const focusableProjects = useMemo(
+    () =>
+      mergeSidebarFocusProjects(
+        visibleProjectsWithVendor,
+        visiblePinnedProjects.map(({ project }) => project),
+        projectKeyScope,
+      ),
+    [visibleProjectsWithVendor, visiblePinnedProjects, projectKeyScope],
+  );
+  useSidebarProjectFocus({
+    projects: focusableProjects,
+    projectKeyScope,
+    expand: collapse.expand,
+    sidebarScrollRef,
+    selectedMachineId,
+    isLoadingSessions: sessionsHook.isLoading,
+    isLoadingSidebarSessions,
+  });
 
   const inboxProjectComparisonKeys = useMemo(
     () => inboxFilter.projectsAsSet === null ? null : buildProjectKeyComparisonSet(
