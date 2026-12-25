@@ -262,6 +262,18 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(duringPaste()).toBe(false);
   });
 
+  it('still sees an attachment added during speech after an earlier paste placeholder fails', async () => {
+    const harness = mount('session-a');
+    act(() => harness.latest().beginPastePlaceholders(1));
+    const watch = harness.latest().watchForNewAttachments(() => []);
+    expect(watch()).toBe(false);
+
+    act(() => harness.latest().enqueueUploads([imageCandidate('late.png', vi.fn())], { token: 'token' }));
+    act(() => harness.latest().failPastePlaceholders());
+    expect(harness.latest().hasPastePlaceholders()).toBe(false);
+    expect(watch()).toBe(true);
+  });
+
   it('puts selected photos in the tray and closes the context panel before their originals load', async () => {
     const harness = mount('session-a');
     runtime.pickPhotos.mockResolvedValue([{

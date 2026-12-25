@@ -128,6 +128,10 @@ export function useMobileLocalAttachments(
   const [pastePlaceholderCount, setPastePlaceholderCount] = useState(0);
   const [imageSelectionRevision, setImageSelectionRevision] = useState(0);
   const pastePlaceholderBatchesRef = useRef<number[]>([]);
+  // 只增不减：占位后来失败、超时或被拒绝也不会抵消「说话期间新增过」的判断。
+  const pastePlaceholdersBegunRef = useRef(0);
+  // 只在占位被粘贴图片真正接手时增加，用来抵消该占位变成的那一个附件。
+  const pastePlaceholdersFulfilledRef = useRef(0);
   const pastePlaceholderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pastePlaceholderWaitersRef = useRef<(() => void)[]>([]);
   const optionsRef = useRef(options);
@@ -179,6 +183,7 @@ export function useMobileLocalAttachments(
   const beginPastePlaceholders = (count: number) => {
     if (count <= 0 || !isAttachmentScopeActive()) return;
     pastePlaceholderBatchesRef.current.push(count);
+    pastePlaceholdersBegunRef.current += count;
     setImageSelectionRevision((revision) => revision + 1);
     syncPastePlaceholders();
   };
@@ -545,6 +550,7 @@ export function useMobileLocalAttachments(
     }
     for (const uri of ownedUris) pastedImageLocalUrisRef.current.add(uri);
     const replacesPastePlaceholder = getPastePlaceholderTotal() > 0;
+    pastePlaceholdersFulfilledRef.current += pastePlaceholderBatchesRef.current[0] ?? 0;
     shiftPastePlaceholderBatch();
     const claimed = claimAttachmentSlots();
     if (!claimed) {
@@ -660,9 +666,13 @@ export function useMobileLocalAttachments(
       ]);
       const initialKeys = currentKeys();
       const initialPlaceholders = getPastePlaceholderTotal();
+      const initialBegun = pastePlaceholdersBegunRef.current;
+      const initialFulfilled = pastePlaceholdersFulfilledRef.current;
       return () => {
+        // 开始说话前就在等的占位，被粘贴图片接手后变成的附件不算新增；失败或超时的占位不抵消任何新附件。
+        const expected = Math.min(initialPlaceholders, pastePlaceholdersFulfilledRef.current - initialFulfilled);
         const added = [...currentKeys()].filter((key) => !initialKeys.has(key)).length;
-        return added + getPastePlaceholderTotal() > initialPlaceholders;
+        return added > expected || pastePlaceholdersBegunRef.current > initialBegun;
       };
     },
   };
