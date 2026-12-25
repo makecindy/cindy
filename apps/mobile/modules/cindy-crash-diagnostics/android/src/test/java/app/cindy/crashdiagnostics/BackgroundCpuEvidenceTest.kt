@@ -64,7 +64,8 @@ class BackgroundCpuEvidenceTest {
     assertNull(ThreadCpu.parseStat("garbage"))
     val names = mapOf(
       "mqt_v_js" to "js", "mqt_js" to "js", "mqt_v_native" to "modules", "mqt_native_modu" to "modules",
-      "RenderThread" to "render", "HeapTaskDaemon" to "gc", "OkHttp https://" to "net", "Chrome_IOThread" to "webview",
+      "RenderThread" to "render", "HeapTaskDaemon" to "gc", "OkHttp https://" to "net",
+      "cindy-agent-net" to "net", "agent-net-dns" to "net", "Chrome_IOThread" to "webview",
       "ThreadPoolForeg" to "webview", "AudioTrack" to "media", "binder:1234_2" to "binder", "Jit thread pool" to "other",
     )
     names.forEach { (comm, kind) -> assertEquals(comm, kind, ThreadCpu.kinds[ThreadCpu.classify(2, 1, comm)]) }
