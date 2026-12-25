@@ -1,4 +1,5 @@
 import { makerApiForSticky } from '@/lib/makerTransport';
+import { getBotProfiles } from '@/features/bots/botStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -224,9 +225,20 @@ export function sideChatUnavailableKey(
     return 'chat.sideChat.sharedTaskUnavailable';
   }
   if (!session) return 'chat.sideChat.failed';
-  if (session.source === 'side-chat' || session.source === 'review'
-    || (session.source === 'bot' && (session.companion?.role !== 'canonical' || session.companion.channel))) {
+  if (session.source === 'side-chat' || session.source === 'review') {
     return 'chat.sideChat.mainTaskOnly';
+  }
+  if (session.source === 'bot') {
+    const companion = session.companion;
+    if (!companion || companion.role !== 'canonical' || companion.channel) {
+      return 'chat.sideChat.mainTaskOnly';
+    }
+    if (!deviceId && !session.deviceLinkDeviceId) {
+      const profile = getBotProfiles().find(bot => bot.id === companion.id);
+      if (profile && (profile.status !== 'active' || Boolean(profile.hiddenAt))) {
+        return 'chat.sideChat.mainTaskOnly';
+      }
+    }
   }
   if (session.status === 'archived') return 'chat.sideChat.archivedTask';
   return session.status === 'active' ? null : 'chat.sideChat.failed';

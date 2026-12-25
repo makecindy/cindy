@@ -27,6 +27,8 @@ import type { AgentInputProjection } from '../../shared/agentInputQueue';
 import type { ModelGroupSwitchOffer } from '../../shared/modelGroups';
 import type { ProviderView } from '@cindy/model-providers';
 import type { Session } from '@/lib/ccAgent.types';
+import type { BotProfile } from '@/features/bots/botStore';
+import { toast } from '@/lib/toast';
 import i18n from '@/i18n';
 
 const h = vi.hoisted(() => ({
@@ -34,6 +36,7 @@ const h = vi.hoisted(() => ({
   capabilities: { availableModels: [{ id: 'fixture-model', displayName: 'Fixture', contextWindow: 200000 }],
     permissionModes: [{ id: 'auto', displayName: 'Auto' }], effortLevels: [], hasFastMode: false },
   providers: [] as ProviderView[],
+  botProfiles: [] as BotProfile[],
   devices: [{ deviceId: 'new-home', name: 'New home', online: true, remoteControlEnabled: true, controlEnabled: true }],
 }));
 vi.mock('@/contexts/AuthContext', async original => ({
@@ -55,6 +58,11 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', async original => ({
   ...await original<typeof import('@/features/device-link/useDeviceLinkDeviceList')>(),
   useDeviceLinkDeviceList: () => h.devices,
 }));
+vi.mock('@/features/bots/botStore', async original => ({
+  ...await original<typeof import('@/features/bots/botStore')>(),
+  getBotProfiles: () => h.botProfiles,
+  useBotProfiles: () => h.botProfiles,
+}));
 
 function session(title: string): Session {
   return { id: 'migrated-canonical', userId: h.owner, title, source: 'bot', status: 'active',
@@ -72,6 +80,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   h.providers = [];
+  h.botProfiles = [];
   remoteProjectsStore.clear();
   remoteProjectsStore.__resetPinnedOriginsForTest();
   setDataOwnerGeneration(null);
@@ -316,6 +325,70 @@ it.each(['selection', '/side'])('opens a companion follow-up via %s while the ma
   }
   expect(enqueue).not.toHaveBeenCalled();
   expect(screen.getByText(message.content)).toBe(reply);
+});
+
+it.each(['selection', '/side'])('does not offer a side chat from a hidden companion main chat via %s', async entry => {
+  h.botProfiles = [{ id: 'companion', name: 'Companion', enabled: true, status: 'active', hiddenAt: 123 } as BotProfile];
+  const row: Session = {
+    ...session('Hidden companion chat'), id: entry === 'selection' ? 'hidden-companion-selection' : 'hidden-companion-command',
+    providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
+  };
+  const message = {
+    id: 'reply', sessionId: row.id, clientId: 'prior-reply', role: 'assistant',
+    content: 'Select these words only', createdAt: row.createdAt,
+  };
+  const { createSideChat } = installSessionViewApi({
+    platform: 'linux', row, detail: Promise.resolve(row), message, turnInProgress: true,
+  });
+  h.providers = [{
+    id: 'fixture-provider', name: 'Fixture', source: 'user', connected: true, agents: ['codex'], auth: { method: 'none' },
+    routing: { codex: { upstream: 'https://example.test', authStrategy: 'api-key-header' } },
+    models: { codex: [{ id: row.model, name: 'Fixture', mode: 'chat', contextWindow: 200000, efforts: [], defaultEffort: null, effortsUnknown: false }] },
+  }];
+  await i18n.changeLanguage('en');
+  const info = vi.spyOn(toast, 'info').mockImplementation(() => '');
+  try {
+    const view = render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+      <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+        <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+      </MemoryRouter></FeatureSidebarSlotProvider>
+    </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+    const reply = await screen.findByText(message.content);
+    const user = userEvent.setup();
+    if (entry === 'selection') {
+      const rects = vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue(
+        [new DOMRect(20, 50, 90, 16)] as unknown as DOMRectList,
+      );
+      try {
+        const range = document.createRange();
+        range.setStart(reply.firstChild!, 7);
+        range.setEnd(reply.firstChild!, 18);
+        const selection = window.getSelection()!;
+        selection.removeAllRanges();
+        selection.addRange(range);
+        fireEvent.mouseUp(reply);
+        await screen.findByRole('button', { name: 'Add to chat' });
+        expect(screen.queryByRole('button', { name: 'Side chat' })).toBeNull();
+      } finally {
+        window.getSelection()!.removeAllRanges();
+        rects.mockRestore();
+      }
+    } else {
+      const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+      Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });
+      try {
+        const editor = view.container.querySelector<HTMLElement>('[contenteditable="true"]')!;
+        await user.type(editor, '/side Explain further{Enter}');
+        await waitFor(() => expect(info).toHaveBeenCalledWith('Open a side chat from the main session.'));
+      } finally {
+        if (originalScroll) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalScroll);
+        else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+      }
+    }
+    expect(createSideChat).not.toHaveBeenCalled();
+  } finally {
+    info.mockRestore();
+  }
 });
 
 const remoteLead = {
