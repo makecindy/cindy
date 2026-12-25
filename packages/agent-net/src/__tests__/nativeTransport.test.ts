@@ -6388,3 +6388,60 @@ it.each([
     expect(run.attempts.map((item) => item.address)).toEqual(['100.96.0.1', 'fd7a:115c:a1e0::1', '203.0.113.5', '192.168.1.25']);
   } finally { await run.close(); }
 });
+
+it.each([true, false])('keeps point-to-point VPN addresses in the first round (path routing %s)', async (pathRouting) => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: [
+      { address: '100.64.0.2', interfaceName: 'tailscale0', netmask: '255.255.255.255' },
+      { address: 'fd7a:115c:a1e0::2', interfaceName: 'tailscale0', netmask: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' },
+    ],
+    candidates: [
+      ...Array.from({ length: 4 }, (_, i) => ({ address: `172.${16 + i}.0.1`, port: 42000 })),
+      { address: '100.100.0.1', port: 42000 },
+      { address: 'fd7a:115c:a1e0::7', port: 42000 },
+    ],
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.map((item) => item.address)).toEqual(expect.arrayContaining(['100.100.0.1', 'fd7a:115c:a1e0::7']));
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('does not let local docker bridges outrank public candidates (path routing %s)', async (pathRouting) => {
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: [
+      { address: '10.0.0.5', interfaceName: 'en0', netmask: '255.255.255.0' },
+      { address: '172.17.0.1', interfaceName: 'docker0', netmask: '255.255.0.0' },
+      ...[1, 2, 3].map((i) => ({ address: `172.${17 + i}.0.1`, interfaceName: `br-${i}`, netmask: '255.255.0.0' })),
+    ],
+    candidates: ['203.0.113.5', '172.17.0.1', '172.18.0.1', '172.19.0.1', '172.20.0.1'].map((address) => ({ address, port: 42000 })),
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts[0].address).toBe('203.0.113.5');
+  } finally { await run.close(); }
+});
+
+it.each([true, false])('reranks stored peer candidates after network change refreshes local addresses (path routing %s)', async (pathRouting) => {
+  let addresses = [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
+  const run = await receiverProbeRun({
+    pathRouting,
+    addresses: async () => addresses,
+    candidates: [
+      ...Array.from({ length: 4 }, (_, i) => ({ address: `172.${16 + i}.0.1`, port: 42000 })),
+      { address: '100.100.0.1', port: 42000 },
+    ],
+  });
+  try {
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.map((item) => item.address)).not.toContain('100.100.0.1');
+    run.attempts.length = 0;
+    addresses = [...addresses, { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' }];
+    run.transport.networkChanged();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(run.attempts).toHaveLength(4);
+    expect(run.attempts.map((item) => item.address)).toContain('100.100.0.1');
+  } finally { await run.close(); }
+});

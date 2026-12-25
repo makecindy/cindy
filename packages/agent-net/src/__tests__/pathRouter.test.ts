@@ -58,7 +58,7 @@ it('keeps the third and fourth VPN ULAs in the first four probes across publicat
   expect(probes).toEqual(expect.arrayContaining(vpn));
 });
 
-function localRouter(localNetwork?: LocalNetworkInput) {
+function localRouter(localNetwork?: LocalNetworkInput | (() => LocalNetworkInput | undefined)) {
   const probes: DirectAddress[] = [];
   const router = new PathRouter<never>({
     closed: () => false, path: () => 'relay', directAddress: () => null,
@@ -131,4 +131,83 @@ it('sends Tailscale and NetBird addresses in the first batch ahead of system utu
   expect(normalized.slice(0, 2).map((item) => item.address)).toEqual(['fd7a:115c:a1e0::7', 'fd00:100::9']);
   const first = new CandidateExchange().start(normalized);
   expect(first.slice(0, 4).map((item) => item.address)).toEqual(expect.arrayContaining(['fd7a:115c:a1e0::7', 'fd00:100::9']));
+});
+
+it('keeps point-to-point VPN addresses reachable with /32 and /128 masks', () => {
+  const { probes, router } = localRouter({ interfaces: [
+    { address: '100.64.0.2', interfaceName: 'tailscale0', netmask: '255.255.255.255' },
+    { address: 'fd7a:115c:a1e0::2', interfaceName: 'tailscale0', netmask: 'ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' },
+  ] });
+  const vpn = [target('100.100.0.1'), target('fd7a:115c:a1e0::7')];
+  router.setCandidates([...bridges.slice(0, 4), ...vpn]);
+  expect(probes).toHaveLength(4);
+  expect(probes).toEqual(expect.arrayContaining(vpn));
+});
+
+it('does not let local docker and bridge interfaces outrank public candidates', () => {
+  const { probes, router } = localRouter({ interfaces: [
+    { address: '10.0.0.5', interfaceName: 'en0', netmask: '255.255.255.0' },
+    { address: '172.17.0.1', interfaceName: 'docker0', netmask: '255.255.0.0' },
+    ...[1, 2, 3].map((i) => ({ address: `172.${17 + i}.0.1`, interfaceName: `br-${i}`, netmask: '255.255.0.0' })),
+  ] });
+  router.setCandidates([
+    target('203.0.113.5'),
+    target('172.17.0.1'), target('172.18.0.1'), target('172.19.0.1'), target('172.20.0.1'),
+  ]);
+  expect(probes).toHaveLength(4);
+  expect(probes.map((item) => item.address)).toEqual(['203.0.113.5', '172.17.0.1', '172.18.0.1', '172.19.0.1']);
+});
+
+it('uses explicit routes for private non-VPN candidates', () => {
+  const { probes, router } = localRouter({ routes: ['10.147.20.0/24'] });
+  const routed = target('10.147.20.5');
+  router.setCandidates([...bridges.slice(0, 4), routed]);
+  expect(probes).toHaveLength(4);
+  expect(probes).toContainEqual(routed);
+});
+
+it('ignores default routes and zero masks when deciding reachability', () => {
+  const { probes, router } = localRouter({
+    interfaces: [
+      { address: '10.0.0.5', interfaceName: 'en0', netmask: '255.255.255.0' },
+      { address: '192.0.2.5', interfaceName: 'eth1', netmask: '0.0.0.0' },
+    ],
+    routes: ['0.0.0.0/0', '::/0'],
+  });
+  const vpn = [target('100.96.0.1'), target('fd7a:115c:a1e0::1')];
+  const lan = target('10.0.0.25');
+  const pub = target('203.0.113.5');
+  router.setCandidates([...vpn, lan, pub]);
+  expect(probes).toHaveLength(4);
+  expect(probes.slice(0, 2)).toEqual([lan, pub]);
+});
+
+it('treats default-only routes and zero masks as having no reachable VPN route', () => {
+  const defaultRoute = localRouter({ routes: ['0.0.0.0/0'] });
+  const vpn = target('100.96.0.1');
+  const pub = target('203.0.113.5');
+  defaultRoute.router.setCandidates([vpn, pub]);
+  expect(defaultRoute.probes).toEqual([pub, vpn]);
+
+  const zeroMask = localRouter({ interfaces: [{ address: '10.0.0.5', interfaceName: 'en0', netmask: '0.0.0.0' }] });
+  zeroMask.router.setCandidates([vpn, pub]);
+  expect(zeroMask.probes).toEqual([pub, vpn]);
+});
+
+it('reranks stored candidates when the local network changes', () => {
+  vi.useFakeTimers();
+  let interfaces = [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
+  const { probes, router } = localRouter(() => ({ interfaces }));
+  const vpn = target('100.100.0.1');
+  try {
+    router.start();
+    router.setCandidates([...bridges.slice(0, 4), vpn]);
+    expect(probes).toHaveLength(4);
+    expect(probes).not.toContainEqual(vpn);
+    probes.length = 0;
+    interfaces = [...interfaces, { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' }];
+    router.onLocalNetworkChanged();
+    expect(probes).toHaveLength(4);
+    expect(probes).toContainEqual(vpn);
+  } finally { router.stop(); vi.useRealTimers(); }
 });

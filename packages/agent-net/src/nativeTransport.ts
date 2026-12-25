@@ -617,7 +617,9 @@ export class NativeTransport implements Transport {
       void migrate.catch(() => undefined);
       if (this.identity.udpPort) this.refreshPortMap(this.identity.udpPort, true);
     }
-    for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
+    if (!this.readAddresses) {
+      for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
+    }
     this.wake();
     void this.refreshUdpServer(true);
     this.refreshLocalCandidates();
@@ -625,11 +627,17 @@ export class NativeTransport implements Transport {
   refreshLocalCandidates(): void {
     if (this.closed || !this.readAddresses) return;
     const generation = ++this.addressRefreshGeneration;
+    const notify = () => {
+      for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
+    };
     void this.readAddresses().then(addresses => {
       if (this.closed || generation !== this.addressRefreshGeneration) return;
       this.localAddresses = addresses;
       this.updateCandidates();
-    }).catch(() => undefined);
+      notify();
+    }).catch(() => {
+      if (!this.closed && generation === this.addressRefreshGeneration) notify();
+    });
   }
   reserve(bytes: number): void {
     if (this.pendingBytes + bytes > MAX_PENDING) throw new Error('NATIVE_TRANSPORT_BACKPRESSURE');
@@ -1210,7 +1218,16 @@ class NativeChannel implements PeerChannel {
     this.control.push(utf8(JSON.stringify({ candidates: this.exchange.start(this.owner.candidates()) }) + '\n'));
     this.owner.wake();
   }
-  onLocalNetworkChanged(): void { this.router?.onLocalNetworkChanged(); }
+  onLocalNetworkChanged(): void {
+    if (this.router) {
+      this.router.onLocalNetworkChanged();
+      return;
+    }
+    if (this.candidates.length === 0) return;
+    this.candidates = prioritizeVpn(this.candidates, this.owner.localNetworkInfo());
+    this.candidateCursor = 0;
+    this.nextProbe = 0;
+  }
   directStalled(): void {
     if (this.events.closed || this.disposed) return;
     this.router?.onDirectStalled();

@@ -132,17 +132,22 @@ export function isUsableIpv6Candidate(address: string): boolean {
 const EXPLICIT_VPN_ADDRESS = /^(100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|fd7a:115c:a1e0:)/i;
 const EXPLICIT_VPN_INTERFACE = /^(tailscale|wg|wireguard|zerotier|zt|wt\d+|vpn)/i;
 const GENERIC_TUNNEL_INTERFACE = /^(utun|tun|tap)/i;
+const VIRTUAL_BRIDGE_INTERFACE = /^(docker|br-|br\d|veth|vboxnet|vmnet|virbr|bridge|vEthernet)/i;
+export function isVpnInterfaceName(interfaceName: string): boolean {
+  return EXPLICIT_VPN_INTERFACE.test(interfaceName) || GENERIC_TUNNEL_INTERFACE.test(interfaceName);
+}
+export function isVirtualBridgeInterfaceName(interfaceName: string): boolean {
+  return VIRTUAL_BRIDGE_INTERFACE.test(interfaceName);
+}
 export function isVpnCandidate(address: string, interfaceName = ''): boolean {
-  return EXPLICIT_VPN_ADDRESS.test(address)
-    || EXPLICIT_VPN_INTERFACE.test(interfaceName)
-    || GENERIC_TUNNEL_INTERFACE.test(interfaceName);
+  return EXPLICIT_VPN_ADDRESS.test(address) || isVpnInterfaceName(interfaceName);
 }
 export function candidatePriorityRank(address: string, interfaceName = ''): number {
   if (EXPLICIT_VPN_ADDRESS.test(address) || EXPLICIT_VPN_INTERFACE.test(interfaceName)) return -2;
   if (GENERIC_TUNNEL_INTERFACE.test(interfaceName)) return -1;
   const priv = isPrivateCandidateAddress(address);
   const v6 = address.includes(':');
-  if (priv && /^(docker|br-|br\d|veth|vboxnet|vmnet|virbr|bridge|vEthernet)/i.test(interfaceName)) return 4;
+  if (priv && isVirtualBridgeInterfaceName(interfaceName)) return 4;
   if (!priv && !v6) return 0;
   if (!priv && v6) return 1;
   if (priv && !v6) return 2;
