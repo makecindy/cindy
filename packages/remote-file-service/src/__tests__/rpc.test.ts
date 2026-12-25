@@ -207,6 +207,17 @@ describe('remote-file-service RPC end-to-end', () => {
     ).rejects.toMatchObject({ code: 'OPERATION_FAILED' });
   });
 
+  it('refuses over RPC to save text over a non-UTF-8 file, leaving its bytes unchanged', async () => {
+    await client.connect();
+    const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
+    await fsWriteFile(path.join(workdir, 'gbk.txt'), gbk);
+    const data = await client.request('readFile', { workdir, relPath: 'gbk.txt' });
+    const error = await client.request('writeFile', { workdir, relPath: 'gbk.txt',
+      content: `${data.content}edited\n` }).then(() => null, (reason: unknown) => reason);
+    expect(await fsReadFile(path.join(workdir, 'gbk.txt'))).toEqual(gbk);
+    expect(String(error)).toContain('FILE_NOT_UTF8');
+  });
+
   it('write path: writeFile / createFile / createFolder / renameEntry / deleteEntry', async () => {
     await client.connect();
 

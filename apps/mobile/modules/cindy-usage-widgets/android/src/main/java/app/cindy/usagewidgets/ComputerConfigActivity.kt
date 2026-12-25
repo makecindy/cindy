@@ -59,9 +59,10 @@ class ComputerConfigActivity : Activity() {
       .show()
   }
 
-  private fun done(computer: String, pinned: List<String>? = null, hidden: List<String>? = null) {
+  private fun done(computer: String, pinned: List<String>? = null, hidden: List<String>? = null, allSubscriptions: Boolean? = null) {
     WidgetStore.setComputer(this, appWidgetId, computer)
     if (pinned != null && hidden != null) WidgetStore.setAccounts(this, appWidgetId, pinned, hidden)
+    if (allSubscriptions != null) WidgetStore.setAllSubscriptions(this, appWidgetId, allSubscriptions)
     UsageWidgetProviderBase.updateAsync(this, intArrayOf(appWidgetId), kindOf(AppWidgetManager.getInstance(this), appWidgetId))
     setResult(RESULT_OK, Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId))
     finish()
@@ -99,6 +100,7 @@ class ComputerConfigActivity : Activity() {
       .takeIf { id -> id == WidgetStore.AUTO || computers.any { it.id == id } } ?: WidgetStore.AUTO
     private val pinned = WidgetStore.pinnedOf(context, appWidgetId).toMutableList()
     private val hidden = WidgetStore.hiddenOf(context, appWidgetId).toMutableList()
+    private var allSubscriptions = WidgetStore.allSubscriptionsOf(context, appWidgetId)
     private val accountsBox = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
 
     private val pal = WidgetPalette(night)
@@ -115,12 +117,13 @@ class ComputerConfigActivity : Activity() {
         })
         addView(header(text("configComputer")))
         addView(computerChoice())
+        addView(allSubscriptionsChoice())
         addView(accountsBox)
       }
       renderAccounts()
       val dialog = AlertDialog.Builder(ui)
         .setView(ScrollView(ui).apply { addView(content) })
-        .setPositiveButton(text("configDone")) { _, _ -> done(computer, pinned.toList(), hidden.toList()) }
+        .setPositiveButton(text("configDone")) { _, _ -> done(computer, pinned.toList(), hidden.toList(), allSubscriptions) }
         .setNegativeButton(text("configCancel")) { _, _ -> finish() }
         .setOnCancelListener { finish() }
         .create()
@@ -180,6 +183,34 @@ class ComputerConfigActivity : Activity() {
       }
       render()
       return box
+    }
+
+    private fun allSubscriptionsChoice(): View {
+      val toggle = Switch(ui).apply {
+        isChecked = allSubscriptions
+        contentDescription = text("configAllSubscriptions")
+        thumbTintList = ColorStateList(
+          arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(pal.plenty, pal.ink3),
+        )
+        trackTintList = ColorStateList(
+          arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(withAlpha(pal.plenty, 0.35f), pal.ink4),
+        )
+        setOnCheckedChangeListener { _, checked -> allSubscriptions = checked }
+      }
+      return LinearLayout(ui).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(46)
+        setPadding(dp(14), 0, dp(14), 0)
+        background = shape(pal.tile, pal.line, 14, 1)
+        addView(TextView(ui).apply {
+          text = text("configAllSubscriptions")
+          textSize = 15f
+          setTextColor(pal.ink)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        addView(toggle)
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(14) }
+      }
     }
 
     private fun snapshot(): WidgetSnapshot? = WidgetStore.loadState(ui, computer).snapshotOrNull

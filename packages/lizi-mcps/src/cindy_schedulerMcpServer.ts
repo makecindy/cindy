@@ -36,19 +36,25 @@ export interface SchedulerMcpSessionCtx {
   hostCaller?: LiziMcpSessionContext['hostCaller'];
 }
 
-const D_LIST_TOOLS =
+const SCHEDULER_LOCAL_ONLY =
+  '定时任务工具仅作用于本机：当前宿主尚不支持作为发起端查询或操作其它电脑上的定时任务，重连或升级其它电脑均无效';
+
+const describeListTools = (crossDevice: boolean): string =>
   '只读查询 cindy_scheduler 的工具元数据，不创建或运行调度、不发送通知。工具发现本身不需要创建调度的授权。' +
-  '定时任务保存在各自的电脑上：工具默认只作用于本机，查询与管理其它电脑上的定时任务须传 device。' +
+  (crossDevice
+    ? '定时任务保存在各自的电脑上：工具默认只作用于本机，查询与管理其它电脑上的定时任务须传 device。'
+    : `${SCHEDULER_LOCAL_ONLY}。`) +
   '不传 category → 返回类目、用途与作用范围、工具数量。' +
   '传 category=scheduler → 返回该类目下每个工具的名称和简介。' +
   '获取工具名后用 call_tool({name, args}) 执行；用 list_tools({name}) 可读取完整参数 schema。';
 
-const D_CALL_TOOL =
+const describeCallTool = (crossDevice: boolean): string =>
   '调用 cindy_scheduler 中的某个具体工具。先用 list_tools 拿工具名 + 简介，再用本工具执行。' +
   '错误码：' +
   '`SCHEDULER_NOT_READY` = scheduler 未启动（用户登出或切账号窗口期），可重试或提示用户登录；' +
   '`NOT_FOUND` = 指定 schedule id 在所查的电脑上不存在；' +
-  '`REMOTE_*` / `DEVICE_*` = 目标电脑离线、未开启远程控制、版本不支持或超时，按 code 如实报告；`REMOTE_TIMEOUT` / `REMOTE_RESULT_UNKNOWN` 的写操作可能已生效，先查询再决定是否重试；' +
+  (crossDevice ? '`REMOTE_*` / `DEVICE_*` = 目标电脑离线、未开启远程控制、版本不支持或超时，按 code 如实报告；`REMOTE_TIMEOUT` / `REMOTE_RESULT_UNKNOWN` 的写操作可能已生效，先查询再决定是否重试；'
+    : '`REMOTE_UNSUPPORTED` = 当前宿主尚不支持作为发起端操作其它电脑，重连或升级目标电脑均无效；') +
   '`INVALID_PARAMS` = 参数格式错（cron / timezone / 字段缺失等），按 message 修正；' +
   '`INVALID_ARGS` = zod schema 校验失败（首次返回参数 schema）；' +
   '`INTERNAL` = 其他底层错。';
@@ -65,10 +71,11 @@ function registerListToolsEntry(
   getRegistry: () => SchedulerToolRegistry,
   access: AccountDataAccess | undefined,
   getSessionContext: () => LiziMcpSessionContext,
+  crossDevice: boolean,
 ): void {
   server.tool(
     'list_tools',
-    D_LIST_TOOLS,
+    describeListTools(crossDevice),
     {
       name: z.string().optional().describe('已发现的工具名；只读返回完整参数 schema，不执行操作。'),
       category: z
@@ -117,7 +124,7 @@ function registerListToolsEntry(
               categories: getRegistry().listCategories().map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
-                description: SCHEDULER_CATEGORY_DESCRIPTIONS[c],
+                description: (crossDevice ? '' : `【仅本机】${SCHEDULER_LOCAL_ONLY}。`) + SCHEDULER_CATEGORY_DESCRIPTIONS[c],
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -149,10 +156,11 @@ function createSchedulerCallHandler(
 function registerCallToolEntry(
   server: McpServer,
   call: HostToolRuntime['call'],
+  crossDevice: boolean,
 ): void {
   server.tool(
     'call_tool',
-    D_CALL_TOOL,
+    describeCallTool(crossDevice),
     {
       name: z
         .string()
@@ -245,8 +253,8 @@ export function createSchedulerMcpServer(
   });
   const { getRegistry, getSessionContext, call } = createSchedulerCore(deps, sessionCtx);
 
-  registerListToolsEntry(server, getRegistry, deps.withAccountDataAccess, getSessionContext);
-  registerCallToolEntry(server, call);
+  registerListToolsEntry(server, getRegistry, deps.withAccountDataAccess, getSessionContext, !!deps.remote);
+  registerCallToolEntry(server, call, !!deps.remote);
 
   return Object.assign(server, { hostTools: buildSchedulerHostTools(getRegistry, call, () => server.close()) });
 }

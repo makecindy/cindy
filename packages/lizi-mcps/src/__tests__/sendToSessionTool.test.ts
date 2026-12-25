@@ -983,6 +983,11 @@ describe('send_to_session → 另一台电脑上的任务', () => {
     const tool = s.registry.list('handoff')[0]!;
     expect(tool.description).toContain('当前宿主尚不支持');
     expect(tool.description).toContain('重连或升级目标电脑均无效');
+    const deviceText = (registry: typeof s.registry) =>
+      (registry.get('send_to_session')!.inputShape.device as { description?: string }).description;
+    expect(deviceText(s.registry)).toContain('当前宿主尚不支持');
+    expect(deviceText(s.registry)).not.toContain('list_machines');
+    expect(deviceText(remoteSetup().registry)).toContain('list_machines');
     expect(tool.description).not.toContain('需要对方升级');
     const local = parse(await s.registry.call('send_to_session', { target_session_id: 'local-1', message: 'hi' }));
     expect(local).toMatchObject({ ok: true, target_session_id: 'local-1' });
