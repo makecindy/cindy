@@ -125,13 +125,15 @@ export default {
       await ui.capture('selected-1m', { locator: card });
     } else if (ui.data.shared) {
       const rows = page.getByRole('radio');
-      assert.match(await rows.first().innerText(), /268K/);
-      assert.match(await rows.last().innerText(), /536K/);
-      assert.equal(await rows.last().getAttribute('aria-checked'), 'true');
-      await rows.first().click();
-      await page.locator('[data-token="268000"][aria-checked="true"]').waitFor();
-      await ui.capture('selected-268k', { locator: card });
+      assert.match(await rows.first().innerText(), /536K/);
+      assert.match(await rows.last().innerText(), /1\.05M/);
+      assert.equal(await rows.first().getAttribute('aria-checked'), 'true');
       await rows.last().click();
+      await page.locator('[data-token="1050000"][aria-checked="true"]').waitFor();
+      assert.equal(await ring.textContent(), '12%');
+      assert.equal(await card.getByRole('progressbar').getAttribute('aria-valuenow'), '12');
+      await ui.capture('selected-1050k', { locator: card });
+      await rows.first().click();
       await page.locator('[data-token="536000"][aria-checked="true"]').waitFor();
     }
     if (ui.data.claude) {
