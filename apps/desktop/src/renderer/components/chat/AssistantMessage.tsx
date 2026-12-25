@@ -258,8 +258,6 @@ export const AssistantMessage = memo(function AssistantMessage({
 
   const botBubble = simplifiedBotConversation
     && Boolean(content.trim() || failedSamplingAttempt || ghostRenderCard);
-  const buddyReplyPreview = richAnswerText(displayContent)
-    .split('\n').find((line) => line.trim())?.trim() ?? '';
   const buddyReplyCapsule = simplifiedBotConversation
     && Boolean(buddyLetterReplyTarget)
     && !isStreaming
@@ -268,6 +266,12 @@ export const AssistantMessage = memo(function AssistantMessage({
     && !replyAccess?.length
     && !(botStarterOptions && botStarterOptions.length > 0)
     && Boolean(displayContent.trim());
+  const buddyReplyPreview = useMemo(
+    () => (buddyReplyCapsule
+      ? richAnswerText(displayContent).split('\n').find((line) => line.trim())?.trim() ?? ''
+      : ''),
+    [buddyReplyCapsule, displayContent],
+  );
   const buddyReplyPill = buddyReplyCapsule && buddyLetterReplyTarget ? (
     <BotBuddyReplyPill
       senderSessionId={buddyLetterReplyTarget.senderSessionId}

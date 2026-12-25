@@ -5,9 +5,10 @@ import { useTranslation } from 'react-i18next';
 
 import type { ChatMessage } from '@/hooks/useCCAgentChat';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { usePrActions, usePrStatuses } from '@/contexts/PrRefsContext';
+import { usePrActions, usePrRefsForSession, usePrStatuses } from '@/contexts/PrRefsContext';
 import { prStatusColor } from '@/features/cc-agent/gitContextPrVisuals';
-import type { PrStatusResult } from '@/lib/gitContext.types';
+import { prStatusKey } from '@/lib/prStatus';
+import type { PrStatusResult, SessionPrRef } from '@/lib/gitContext.types';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { useRemoteDevices, useRemoteSessionTitle } from '@/features/device-link/remoteProjectsStore';
@@ -694,9 +695,12 @@ export interface SessionPrLinkInfo {
 
 export function pickSessionPrLink(
   statuses: ReadonlyMap<string, PrStatusResult>,
+  refs?: readonly SessionPrRef[],
 ): SessionPrLinkInfo | null {
+  const linkedKeys = refs ? new Set(refs.map((ref) => prStatusKey(ref))) : null;
   const successful = [...statuses.values()].filter(
-    (status): status is Extract<PrStatusResult, { ok: true }> => status.ok,
+    (status): status is Extract<PrStatusResult, { ok: true }> =>
+      status.ok && (!linkedKeys || linkedKeys.has(prStatusKey(status))),
   );
   successful.sort((a, b) => a.prNumber - b.prNumber);
   const first = successful[0];
@@ -704,17 +708,20 @@ export function pickSessionPrLink(
 }
 
 function SessionPrChip({ sessionId, hostSessionId }: { sessionId?: string; hostSessionId?: string }) {
+  const selfDeviceId = useOptionalAuthDeviceId();
   const target = parseLinkedSessionTarget(sessionId);
   const bareSessionId = target?.sessionId ?? sessionId ?? '';
   const stickyDeviceId = target?.deviceId ?? getStickySessionDeviceId(hostSessionId);
-  const deviceId = stickyDeviceId && stickyDeviceId !== 'local' ? stickyDeviceId : undefined;
+  const deviceId = stickyDeviceId && stickyDeviceId !== 'local' && stickyDeviceId !== selfDeviceId
+    ? stickyDeviceId : undefined;
   const { successfulStatuses } = usePrStatuses(bareSessionId);
+  const linkedRefs = usePrRefsForSession(bareSessionId);
   const { registerPrConsumer } = usePrActions();
   useEffect(() => {
     if (!bareSessionId) return;
     return registerPrConsumer(bareSessionId, deviceId);
   }, [bareSessionId, deviceId, registerPrConsumer]);
-  const pr = pickSessionPrLink(successfulStatuses);
+  const pr = pickSessionPrLink(successfulStatuses, linkedRefs);
   if (!pr) return null;
   return (
     <a

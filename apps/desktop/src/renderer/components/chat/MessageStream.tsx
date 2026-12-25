@@ -3648,10 +3648,16 @@ export function MessageStream({
     () => (simplifiedBotConversation ? tailReplyClientIds(displayMessages) : undefined),
     [displayMessages, simplifiedBotConversation],
   );
-  const buddyReplyTargets = useMemo(
-    () => (simplifiedBotConversation ? buddyLetterReplyTargets(displayMessages) : undefined),
-    [displayMessages, simplifiedBotConversation],
-  );
+  const buddyReplyTargets = useMemo(() => {
+    if (!simplifiedBotConversation) return undefined;
+    const historyRows = historySnapshot
+      ? [
+          ...historyViewLeaves(historySnapshot.items).flatMap((item) => item.type === 'messages' ? item.messages : []),
+          ...[...historySnapshot.details.values()].flatMap((detail) => detail.messages),
+        ]
+      : [];
+    return buddyLetterReplyTargets(displayMessages, historyRows);
+  }, [displayMessages, historySnapshot, simplifiedBotConversation]);
   const allRenderItems = useMemo(() => {
     const grouped = insertForkOriginItem(
       workGroupProjection(

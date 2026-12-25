@@ -987,6 +987,31 @@ describe('buddy letter reply capsule targets', () => {
     expect(buddyLetterReplyTargets(messages).has('reply-1')).toBe(true);
   });
 
+  it('does not collapse a reply whose turn opener is outside the loaded window', () => {
+    const messages = [
+      letter('letter-1', { delivery: 'steer' }),
+      reply('reply-1', 'letter-1'),
+    ];
+    expect(buddyLetterReplyTargets(messages).size).toBe(0);
+  });
+
+  it('resolves the turn opener and target from history rows outside the loaded window', () => {
+    const history = [
+      letter('letter-1'),
+      reply('reply-1', 'letter-1'),
+      raw('owner-1', 'user'),
+      reply('reply-owner', 'owner-1'),
+    ];
+    const live = [
+      letter('letter-2'),
+      reply('reply-2', 'letter-2'),
+    ];
+    const targets = buddyLetterReplyTargets(live, history);
+    expect([...targets.keys()]).toEqual(['reply-1', 'reply-2']);
+    expect(targets.get('reply-1')).toEqual({ senderSessionId: 'sender-1', senderTitle: 'Sender task' });
+    expect(targets.has('reply-owner')).toBe(false);
+  });
+
   it('does not mark replies that still need reply access from the owner', () => {
     const messages = [
       letter('letter-1'),

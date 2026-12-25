@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const prMocks = vi.hoisted(() => ({
   successfulStatuses: new Map<string, unknown>(),
+  linkedRefs: [] as { provider?: string; host?: string; owner: string; repo: string; prNumber: number }[],
+  selfDeviceId: undefined as string | undefined,
   registerPrConsumer: vi.fn((_sessionId: string, _deviceId?: string) => () => undefined),
   usePrStatuses: vi.fn((_sessionId?: string) => ({
     successfulStatuses: prMocks.successfulStatuses,
@@ -16,10 +18,11 @@ const prMocks = vi.hoisted(() => ({
 
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ user: { id: 'pr-chip-test' } }),
-  useOptionalAuthDeviceId: () => undefined,
+  useOptionalAuthDeviceId: () => prMocks.selfDeviceId,
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrStatuses: prMocks.usePrStatuses,
+  usePrRefsForSession: () => prMocks.linkedRefs,
   usePrActions: () => ({
     registerPrConsumer: prMocks.registerPrConsumer,
     fetchStatusesForSession: vi.fn(),
@@ -58,9 +61,13 @@ function renderPill(sessionId: string, hostSessionId?: string) {
 beforeEach(() => {
   prMocks.usePrStatuses.mockClear();
   prMocks.successfulStatuses = new Map();
+  prMocks.linkedRefs = [];
+  prMocks.selfDeviceId = undefined;
   prMocks.registerPrConsumer.mockReset();
   prMocks.registerPrConsumer.mockImplementation(() => () => undefined);
 });
+
+const linkedRef = (prNumber: number) => ({ provider: 'github', host: 'github.com', owner: 'cyancity', repo: 'cindy', prNumber });
 
 afterEach(() => {
   cleanup();
@@ -68,6 +75,7 @@ afterEach(() => {
 
 describe('SessionPrChip', () => {
   it('registers a PR consumer for the bare sender session and shows the chip once statuses load late', () => {
+    prMocks.linkedRefs = [linkedRef(42)];
     const { rerender } = renderPill('device-9::sender-1');
     expect(prMocks.usePrStatuses).toHaveBeenCalledWith('sender-1');
     expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-1', 'device-9');
@@ -116,5 +124,49 @@ describe('SessionPrChip', () => {
     expect(prMocks.usePrStatuses).toHaveBeenCalledWith('sender-3');
     expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-3', undefined);
     expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('hides a cached PR status once the sender task no longer links that PR', () => {
+    prMocks.successfulStatuses = new Map<string, PrStatusResult>([
+      ['github:github.com/cyancity/cindy#42', {
+        ok: true, owner: 'cyancity', repo: 'cindy', prNumber: 42, status: 'open',
+        title: 'PR 42', htmlUrl: 'https://github.com/cyancity/cindy/pull/42',
+        branch: 'feat/x', unresolvedCount: 0,
+      }],
+    ]);
+    const { rerender } = renderPill('sender-4');
+    expect(screen.queryByRole('link')).toBeNull();
+    prMocks.linkedRefs = [linkedRef(42)];
+    rerender(
+      <MemoryRouter>
+        <BotBuddyReplyPill
+          senderSessionId="sender-4"
+          senderTitle="Sender task"
+          preview="回信第一行"
+          expanded={false}
+          onToggle={() => undefined}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('link').getAttribute('href')).toBe('https://github.com/cyancity/cindy/pull/42');
+    prMocks.linkedRefs = [];
+    rerender(
+      <MemoryRouter>
+        <BotBuddyReplyPill
+          senderSessionId="sender-4"
+          senderTitle="Sender task"
+          preview="回信第一行"
+          expanded={false}
+          onToggle={() => undefined}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
+  it('treats the authenticated device id as this computer when registering the sender', () => {
+    prMocks.selfDeviceId = 'device-self';
+    renderPill('device-self::sender-5');
+    expect(prMocks.registerPrConsumer).toHaveBeenCalledWith('sender-5', undefined);
   });
 });
