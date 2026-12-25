@@ -3514,6 +3514,37 @@ describe('db worker tx handlers', () => {
     }, { useInlineWorker });
   });
 
+  it.each([false, true])('session.agentSwitchWithBoundary commits the route row and the boundary together (inline=%s)', async (useInlineWorker) => {
+    await withClient(async (client) => {
+      await seedSession(client, 's1');
+      await client.exec("UPDATE sessions SET sdk_session_id = 'native-old', agent_device_id = 'old-pc', list_message_count = 2 WHERE id = 's1'");
+      const row = { sql: 'update "sessions" set "agent_device_id" = ?, "sdk_session_id" = ? where "sessions"."id" = ?', params: ['mini', null, 's1'] };
+      const boundary = { id: 'b1', clientId: 'agent-switch:b1', content: '{"handoff":"SUMMARY","consumed":false}', createdAt: 900 };
+      await client.tx('session.agentSwitchWithBoundary', { sessionId: 's1', row, boundary });
+      await expect(client.queryOne('SELECT agent_device_id, sdk_session_id, list_message_count FROM sessions WHERE id = ?', ['s1']))
+        .resolves.toEqual({ agent_device_id: 'mini', sdk_session_id: null, list_message_count: 3 });
+      await expect(client.queryOne('SELECT role, content, created_at FROM messages WHERE client_id = ?', ['agent-switch:b1']))
+        .resolves.toEqual({ role: 'agent_switch', content: boundary.content, created_at: 900 });
+
+      await client.exec("UPDATE sessions SET agent_device_id = 'old-pc', sdk_session_id = 'native-old' WHERE id = 's1'");
+      await expect(client.tx('session.agentSwitchWithBoundary', { sessionId: 's1', row, boundary: { ...boundary, id: 'b2' } })).rejects.toThrow();
+      await expect(client.queryOne('SELECT agent_device_id, sdk_session_id, list_message_count FROM sessions WHERE id = ?', ['s1']))
+        .resolves.toEqual({ agent_device_id: 'old-pc', sdk_session_id: 'native-old', list_message_count: 3 });
+      await expect(client.query('SELECT id FROM messages WHERE role = ?', ['agent_switch'])).resolves.toEqual([{ id: 'b1' }]);
+
+      for (const foreign of [
+        { ...row, params: ['mini', null, 's2'] },
+        { sql: 'update "messages" set "content" = ? where "sessions"."id" = ?', params: ['x', 's1'] },
+        { sql: 'update "sessions" set "agent_device_id" = ? where 1 = 1 or "sessions"."id" = ?', params: ['mini', 's1'] },
+      ]) {
+        await expect(client.tx('session.agentSwitchWithBoundary', { sessionId: 's1', row: foreign, boundary: { ...boundary, id: 'b3', clientId: 'agent-switch:b3' } }))
+          .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+      }
+      await expect(client.queryOne('SELECT agent_device_id FROM sessions WHERE id = ?', ['s1'])).resolves.toEqual({ agent_device_id: 'old-pc' });
+      await expect(client.query('SELECT id FROM messages WHERE role = ?', ['agent_switch'])).resolves.toEqual([{ id: 'b1' }]);
+    }, { useInlineWorker });
+  });
+
   it('session.agentSwitchFallback missing boundary rolls back sdk id clear', async () => {
     await withClient(async (client) => {
       await seedSession(client, 's1');
@@ -3852,6 +3883,159 @@ describe('db worker tx handlers', () => {
         }, { useInlineWorker: inline });
       });
     }
+  }
+
+  for (const inline of [false, true]) {
+    const addRun = async (client: DbClient, id: string, parentToolUseId: string | null, startedAt: number) => {
+      await client.exec(
+        `INSERT INTO subagent_runs
+          (id, session_id, provider, logical_agent_id, parent_tool_use_id, title, description, summary, activity, started_at, updated_at)
+         VALUES (?, 's1', 'pi', ?, ?, ?, ?, ?, '[{"sequence":1,"summary":"activity"}]', ?, ?)`,
+        [id, 'logical-' + id, parentToolUseId, id + ' title', id + ' prompt', id + ' result', startedAt, startedAt + 10],
+      );
+      await client.exec(
+        "INSERT INTO subagent_transcript_entries (run_id, event_id, revision, entry) VALUES (?, 'entry', 1, 'private output')",
+        [id],
+      );
+    };
+    const seedMessages = async (client: DbClient, rows: Array<[string, string, number, string | null, string | null]>) => {
+      for (const [id, role, createdAt, toolUseId, agentMeta] of rows) {
+        await client.exec(
+          'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, created_at, agent_meta, rewind_at) VALUES (?,?,?,?,?,?,?,?,?)',
+          [id, id, 's1', role, role === 'message_tombstone' ? 'null' : JSON.stringify('text-' + id), toolUseId, createdAt, agentMeta, role === 'message_tombstone' ? createdAt + 10 : null],
+        );
+      }
+    };
+    const eraseScoped = (client: DbClient, id: string) => client.tx('message.delete', {
+      sessionId: 's1', requestedClientId: id, clientIds: [id], updatedAt: 900,
+      contextMarker: { id: 'ctx', clientId: 'ctx', content: '{}', createdAt: 900 },
+    });
+    const runState = (client: DbClient) => client.query<{
+      id: string; title: string | null; description: string | null; summary: string | null; deleted_at: number | null;
+    }>('SELECT id, title, description, summary, deleted_at FROM subagent_runs ORDER BY id');
+
+    it(`Host deletion scrubs target round Subagents after an earlier invalid tombstone, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['A1', 'assistant', 200, null, null],
+          ['legacy', 'message_tombstone', 300, null, null],
+          ['U2', 'user', 400, null, null],
+          ['A2', 'assistant', 500, 'spawn-tool', null],
+          ['U3', 'user', 600, null, null],
+          ['A3', 'assistant', 700, 'next-tool', null],
+        ]);
+        for (const [id, parent, startedAt] of [
+          ['target-linked', 'spawn-tool', 500],
+          ['target-parentless-at-head', null, 400],
+          ['target-parentless-mid', null, 550],
+          ['earlier-parentless', null, 350],
+          ['next-parentless-at-head', null, 600],
+          ['next-linked', 'next-tool', 700],
+        ] as const) await addRun(client, id, parent, startedAt);
+
+        const target = await client.tx('message.deleteTarget', { sessionId: 's1', clientId: 'A2' });
+        expect(target?.deletedClientIds).toEqual(['A2']);
+        await expect(eraseScoped(client, 'A2')).resolves.toMatchObject({
+          subagentRunIds: ['target-linked', 'target-parentless-at-head', 'target-parentless-mid'],
+        });
+        expect(await runState(client)).toEqual([
+          { id: 'earlier-parentless', title: 'earlier-parentless title', description: 'earlier-parentless prompt', summary: 'earlier-parentless result', deleted_at: null },
+          { id: 'next-linked', title: 'next-linked title', description: 'next-linked prompt', summary: 'next-linked result', deleted_at: null },
+          { id: 'next-parentless-at-head', title: 'next-parentless-at-head title', description: 'next-parentless-at-head prompt', summary: 'next-parentless-at-head result', deleted_at: null },
+          { id: 'target-linked', title: null, description: null, summary: null, deleted_at: 900 },
+          { id: 'target-parentless-at-head', title: null, description: null, summary: null, deleted_at: 900 },
+          { id: 'target-parentless-mid', title: null, description: null, summary: null, deleted_at: 900 },
+        ]);
+        expect(await client.query('SELECT run_id FROM subagent_transcript_entries ORDER BY run_id')).toEqual([
+          { run_id: 'earlier-parentless' },
+          { run_id: 'next-linked' },
+          { run_id: 'next-parentless-at-head' },
+        ]);
+      }, { useInlineWorker: inline });
+    });
+
+    it(`Host deletion ignores an invalid tombstone in a later round, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['A1', 'assistant', 200, null, null],
+          ['U2', 'user', 300, null, null],
+          ['A2', 'assistant', 400, 'spawn-tool', null],
+          ['U3', 'user', 500, null, null],
+          ['broken', 'message_tombstone', 550, null, null],
+          ['A3', 'assistant', 600, null, null],
+        ]);
+        await addRun(client, 'target-linked', 'spawn-tool', 400);
+        await addRun(client, 'target-parentless', null, 450);
+        await addRun(client, 'earlier-linked', 'old-tool', 150);
+
+        await expect(eraseScoped(client, 'A2')).resolves.toMatchObject({
+          subagentRunIds: ['target-linked', 'target-parentless'],
+        });
+        expect(await runState(client)).toEqual([
+          { id: 'earlier-linked', title: 'earlier-linked title', description: 'earlier-linked prompt', summary: 'earlier-linked result', deleted_at: null },
+          { id: 'target-linked', title: null, description: null, summary: null, deleted_at: 900 },
+          { id: 'target-parentless', title: null, description: null, summary: null, deleted_at: 900 },
+        ]);
+      }, { useInlineWorker: inline });
+    });
+
+    it(`Host deletion refuses and leaves Subagents untouched when the target round boundary is broken, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['A1', 'assistant', 200, null, null],
+          ['U2', 'user', 300, null, null],
+          ['broken', 'message_tombstone', 350, null, null],
+          ['A2', 'assistant', 400, 'spawn-tool', null],
+          ['U3', 'user', 500, null, null],
+        ]);
+        await addRun(client, 'target-linked', 'spawn-tool', 400);
+        await addRun(client, 'target-parentless', null, 450);
+
+        await expect(client.tx('message.deleteTarget', { sessionId: 's1', clientId: 'A2' })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        await expect(eraseScoped(client, 'A2')).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+        expect(await runState(client)).toEqual([
+          { id: 'target-linked', title: 'target-linked title', description: 'target-linked prompt', summary: 'target-linked result', deleted_at: null },
+          { id: 'target-parentless', title: 'target-parentless title', description: 'target-parentless prompt', summary: 'target-parentless result', deleted_at: null },
+        ]);
+        expect(await client.query('SELECT run_id FROM subagent_transcript_entries ORDER BY run_id')).toEqual([
+          { run_id: 'target-linked' },
+          { run_id: 'target-parentless' },
+        ]);
+      }, { useInlineWorker: inline });
+    });
+
+    it(`Host deletion keeps reused tool ids ambiguous while scrubbing parentless runs in the proven round, inline=${inline}`, async () => {
+      await withClient(async (client) => {
+        await seedSession(client, 's1');
+        await seedMessages(client, [
+          ['U1', 'user', 100, null, null],
+          ['A1', 'assistant', 200, 'reused', null],
+          ['U2', 'user', 300, null, null],
+          ['A2', 'assistant', 400, 'reused', null],
+          ['U3', 'user', 500, null, null],
+        ]);
+        for (const [id, parent, startedAt] of [
+          ['first-linked', 'reused', 200],
+          ['target-linked-ambiguous', 'reused', 400],
+          ['target-parentless', null, 450],
+          ['next-parentless', null, 550],
+        ] as const) await addRun(client, id, parent, startedAt);
+
+        await expect(eraseScoped(client, 'A2')).resolves.toMatchObject({ subagentRunIds: ['target-parentless'] });
+        expect(await runState(client)).toEqual([
+          { id: 'first-linked', title: 'first-linked title', description: 'first-linked prompt', summary: 'first-linked result', deleted_at: null },
+          { id: 'next-parentless', title: 'next-parentless title', description: 'next-parentless prompt', summary: 'next-parentless result', deleted_at: null },
+          { id: 'target-linked-ambiguous', title: 'target-linked-ambiguous title', description: 'target-linked-ambiguous prompt', summary: 'target-linked-ambiguous result', deleted_at: null },
+          { id: 'target-parentless', title: null, description: null, summary: null, deleted_at: 900 },
+        ]);
+      }, { useInlineWorker: inline });
+    });
   }
 
   it('message.delete rejects non-deletable rows without clearing the sdk binding', async () => {

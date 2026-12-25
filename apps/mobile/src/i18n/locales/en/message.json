@@ -751,6 +751,8 @@
     "redo": "Redo",
     "wrap": "Wrap lines",
     "lineNumbers": "Line numbers",
+    "copyCurrentPage": "Copy current page",
+    "copyCurrentPageDone": "Copied current page ({{page}} of {{count}})",
     "rendered": "View document"
   },
   "modelMismatch": {

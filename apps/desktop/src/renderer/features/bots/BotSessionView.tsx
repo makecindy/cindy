@@ -303,7 +303,9 @@ function BotSessionGateView() {
     return <SessionEntryError reason={gate.kind === 'error' ? gate.reason : 'missing'}
       onRetry={() => setReloadVersion((value) => value + 1)} />;
   }
-  const readOnly = !gate.verified || shadowed;
+  const threadId = new URLSearchParams(location.search).get('thread');
+  const threadJump = threadId && location.state?.searchJump?.sessionId === threadId;
+  const readOnly = !gate.verified || (shadowed && gate.isCanonical);
   return (
     <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
       <BotDmThreadHost key={JSON.stringify([botId, sessionId])} enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
@@ -311,6 +313,7 @@ function BotSessionGateView() {
         {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}
         <div className="min-h-0 flex-1">
           <CCAgentSessionView
+            searchJumpProp={threadJump ? null : undefined}
             shortcutFocusKey={!readOnly && gate.isCanonical && location.state?.companionShortcut === true
               ? location.key : undefined}
             botMentions={mentions}

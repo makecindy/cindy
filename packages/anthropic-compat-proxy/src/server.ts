@@ -31,7 +31,8 @@ import {
 } from './request-body-decoding.js';
 import { Socks5HttpAgent, Socks5HttpsAgent } from './socks5.js';
 import { describeUpstreamRequestFailure } from './upstream-failure.js';
-import { stripNonAnthropicFields, stripToolUseProviderSpecificFields } from './transform.js';
+import { stripNonAnthropicFields, stripToolUseProviderSpecificFields, stripUnparsedToolInput } from './transform.js';
+import { createUnparsedToolInputStreamSanitizer } from './unparsed-tool-input-stream.js';
 import {
   collectToolUseIdsForResponseRewrite,
   ToolUseIdDedupeRewriter,
@@ -885,6 +886,14 @@ function forward(
   const queryIndex = routedPath.indexOf('?');
   const routedPathname = queryIndex === -1 ? routedPath : routedPath.slice(0, queryIndex);
   const routedQuery = queryIndex === -1 ? '' : routedPath.slice(queryIndex + 1);
+  const sanitizeToolInputStream = requestDeclaredStream && /(?:^|\/)messages\/?$/.test(routedPathname);
+  if (sanitizeToolInputStream) {
+    if (actualHeaders === headers) actualHeaders = { ...headers };
+    for (const key of Object.keys(actualHeaders)) {
+      if (key.toLowerCase() === 'accept-encoding') delete actualHeaders[key];
+    }
+    actualHeaders['accept-encoding'] = 'identity';
+  }
   const upstreamBasePath =
     routedPathname === '/v1' || routedPathname.startsWith('/v1/')
       ? actualTarget.basePath.replace(/\/v1$/, '')
@@ -1512,8 +1521,11 @@ function forward(
     const STREAM_GATE_PENDING_CAP_BYTES = 64 * 1024;
     const STREAM_GATE_INFERRED_EVENT_CAP_BYTES = 8 * 1024 * 1024;
     const SSE_EVENT_MARKER_RE = /(^|\r?\n)(event|data):/;
-    const SSE_PREFIX_RE = /^\uFEFF?(?:(?:|:[^\r\n]*)\r?\n)*(?:event|data):/;
-    const SSE_DATA_FIELD_RE = /(?:^\uFEFF?|\r?\n)data:/;
+    const SSE_PREFIX_RE = /^(?:(?:|:[^\r\n]*)\r?\n)*(?:event|data):/;
+    const SSE_DATA_FIELD_RE = /(?:^|\r?\n)data:/;
+    const streamGateDecoder = gateStreamValidity && !isCompressed && (isSse || canInferSse)
+      ? new TextDecoder()
+      : null;
     let streamGateCommitted = false;
     const pendingChunks: Buffer[] = [];
     let pendingBytes = 0;
@@ -1551,13 +1563,19 @@ function forward(
           return;
         }
       }
+      let toolInputSanitizer: Transform | null = null;
+      if (sanitizeToolInputStream && status >= 200 && status < 300 && (isSse || canInferSse) && !isCompressed) {
+        toolInputSanitizer = createUnparsedToolInputStreamSanitizer();
+        delete respHeaders['content-length'];
+        toolInputSanitizer.on('error', (err) => failStreamingResponse('error', err));
+      }
       if (responseBodyTransform) {
         delete respHeaders['content-length'];
         responseBodyTransform.on('error', (err) => failStreamingResponse('error', err));
       }
       streamGateCommitted = true;
       clientRes.writeHead(status, upstreamRes.statusMessage, respHeaders);
-      const responseTransforms = [responseBodyTransform, toolUseIdRewrite]
+      const responseTransforms = [responseBodyTransform, toolInputSanitizer, toolUseIdRewrite]
         .filter((value): value is Transform => value !== null);
       for (const transform of responseTransforms) {
         pendingResponseTransforms.add(transform);
@@ -1662,9 +1680,9 @@ function forward(
       if (!streamGateCommitted) {
         pendingChunks.push(chunk);
         pendingBytes += chunk.length;
+        if (streamGateDecoder) pendingText += streamGateDecoder.decode(chunk, { stream: true });
         if (!isSse) {
           if (canInferSse) {
-            pendingText += chunk.toString('utf8');
             const hasSsePrefix = pendingText.startsWith('event:')
               || pendingText.startsWith('data:')
               || SSE_PREFIX_RE.test(pendingText);
@@ -1721,7 +1739,6 @@ function forward(
           commitStreamResponse();
           return;
         }
-        pendingText += chunk.toString('utf8');
         if (SSE_EVENT_MARKER_RE.test(pendingText)) {
           commitStreamResponse();
         } else if (pendingBytes > STREAM_GATE_PENDING_CAP_BYTES) {
@@ -2123,7 +2140,7 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return cachedTarget;
     };
   })();
-  const transforms = opts.transformRequest ?? [stripToolUseProviderSpecificFields, stripNonAnthropicFields];
+  const transforms = opts.transformRequest ?? [stripUnparsedToolInput, stripToolUseProviderSpecificFields, stripNonAnthropicFields];
   const logger = opts.logger ?? {};
   const host = opts.host ?? '127.0.0.1';
   const maxBodyBytes = opts.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;

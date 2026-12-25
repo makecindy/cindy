@@ -2,7 +2,11 @@
 import { createElement, forwardRef, act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TextDocumentPreview } from '@/session/TextDocumentPreview';
+import {
+  TextDocumentPreview,
+  type TextDocumentFindController,
+  type TextDocumentPage,
+} from '@/session/TextDocumentPreview';
 
 const state = vi.hoisted(() => ({
   list: null as { data?: readonly string[] } | null,
@@ -18,12 +22,16 @@ vi.mock('@legendapp/list/react-native', () => ({
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
-  const View = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
-    createElement('div', { 'data-testid': testID }, children);
+  const View = ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: { backgroundColor?: string } }) =>
+    createElement('div', { 'data-testid': testID, 'data-bg': style?.backgroundColor }, children);
   return {
     View,
     Text: View,
-    TextInput: View,
+    TextInput: ({ value, onChangeText }: { value?: string; onChangeText?: (value: string) => void }) =>
+      createElement('input', {
+        value,
+        onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value),
+      }),
     ScrollView: View,
     Alert: {},
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -81,7 +89,13 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); });
 
-async function renderPreview(props: { text: string; lines?: readonly string[] }) {
+async function renderPreview(props: {
+  text: string;
+  lines?: readonly string[];
+  lineNumbers?: readonly (number | null)[];
+  find?: TextDocumentFindController;
+  page?: TextDocumentPage;
+}) {
   await act(async () => { root.render(createElement(TextDocumentPreview, props)); });
 }
 
@@ -111,5 +125,60 @@ describe('TextDocumentPreview lines contract', () => {
     const copy = host.querySelector<HTMLButtonElement>('button[aria-label="message.renderer.copyDetailContent"]');
     await act(async () => { copy!.click(); });
     expect(state.clipboard).toHaveBeenCalledExactlyOnceWith(joined);
+  });
+
+  it('renders provided file line numbers instead of row indexes', async () => {
+    await renderPreview({ text: joined, lines: ['first', 'second', 'third'], lineNumbers: [10, null, 11] });
+    expect(host.textContent).toBe('10firstsecond11third');
+  });
+
+  it('lets a paged document drive find state and highlights the active row', async () => {
+    const onToggle = vi.fn();
+    const onQueryChange = vi.fn();
+    const onPrevious = vi.fn();
+    const onNext = vi.fn();
+    const onClose = vi.fn();
+    const find: TextDocumentFindController = {
+      open: true,
+      query: 'needle',
+      total: 3,
+      current: 2,
+      activeRow: 1,
+      onToggle,
+      onQueryChange,
+      onPrevious,
+      onNext,
+      onClose,
+    };
+    await renderPreview({ text: joined, lines: LINES, find });
+    expect(host.textContent).toContain('2/3');
+    expect(host.querySelectorAll('[data-bg]')).toHaveLength(1);
+    const field = host.querySelector<HTMLInputElement>('input')!;
+    expect(field.value).toBe('needle');
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'other');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(onQueryChange).toHaveBeenCalledWith('other');
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="message.attachmentPreview.next"]')!.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="message.attachmentPreview.previous"]')!.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="message.attachmentPreview.close"]')!.click();
+      host.querySelector<HTMLButtonElement>('button[aria-label="message.attachmentPreview.find"]')!.click();
+    });
+    expect(onNext).toHaveBeenCalledOnce();
+    expect(onPrevious).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+  it('labels paged copy as current page and confirms which page was copied', async () => {
+    await renderPreview({ text: joined, lines: LINES, page: { number: 2, count: 40 } });
+    expect(host.querySelector('button[aria-label="message.renderer.copyDetailContent"]')).toBeNull();
+    const copy = host.querySelector<HTMLButtonElement>('button[aria-label="message.attachmentPreview.copyCurrentPage"]');
+    expect(copy).not.toBeNull();
+    await act(async () => { copy!.click(); });
+    expect(state.clipboard).toHaveBeenCalledExactlyOnceWith(joined);
+    expect(host.textContent).toContain('message.attachmentPreview.copyCurrentPageDone');
   });
 });

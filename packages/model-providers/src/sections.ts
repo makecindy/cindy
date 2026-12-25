@@ -1,5 +1,5 @@
 import type { AgentKind, CatalogModel, Effort } from './types.js';
-import { isProviderConnectionIcon, isProviderConnectionImage } from './providerBranding.js';
+import { isProviderConnectionIcon } from './providerBranding.js';
 import type { ProviderView } from './registry.js';
 import { isAgentSelectableModel } from './classification.js';
 import { deriveModelList, deriveModelSections } from './modelList.js';
@@ -38,8 +38,8 @@ export interface ProviderSection {
 
 export type ModelIconKind = 'claude' | 'codex' | 'cindy';
 
-export function resolveModelIconKind(icon: string | undefined, providerLogoKind?: string, artwork?: string): ModelIconKind | null {
-  if (!icon || isProviderConnectionIcon(providerLogoKind) || isProviderConnectionImage(artwork)) return null;
+export function resolveModelIconKind(icon: string | undefined, providerLogoKind?: string): ModelIconKind | null {
+  if (!icon || isProviderConnectionIcon(providerLogoKind)) return null;
   switch (icon.trim().toLowerCase()) {
     case 'claude':
     case 'anthropic':

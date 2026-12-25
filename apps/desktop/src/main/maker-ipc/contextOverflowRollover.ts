@@ -47,7 +47,7 @@ import {
 import { buildVoiceDictationInputNote, readMessageSourceDevice } from '@cindy/maker-shared/message-source';
 import { buildClientEnvironmentNote } from './mobileClientPromptNote.js';
 import { buildWireMessageSourceNote } from './messageSourceNote.js';
-import { isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
+import { isAcpInlineMediaLimit, isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import { isInputItemLimitRejection, isRequestBodyTooLargeErrorMessage, isRequestBodyTooLargeRejection } from '@cindy/maker-shared/context-overflow-error';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
@@ -191,6 +191,13 @@ export function readPiRequestBodyRejectionError(
     createdAt: latest.createdAt,
     ...(latest.rowid !== undefined ? { rowid: latest.rowid } : {}),
   };
+}
+
+function acpMediaFailureId(messages: OverflowSourceMessage[]): string | undefined {
+  const last = messages.at(-1);
+  if (last?.role !== 'error') return;
+  const data = errorContentToData(last.content) as { message?: unknown; reason?: unknown; diagnosticOnly?: unknown } | null;
+  if (!data?.diagnosticOnly && isAcpInlineMediaLimit(data?.message, data?.reason)) return last.clientId;
 }
 
 export function shouldRebuildPiNativeSession(data: unknown): boolean {
@@ -652,6 +659,7 @@ interface ModelWindowSwitchTarget {
   verifiedHandoffWindow?: number | null;
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
+  rebuildFreshSwitchHandoff?: boolean;
   confirmedTargetPressure?: boolean;
   allowPersistedColdPiHandoff?: boolean;
   forceRebuildWhenUsageUnknown?: boolean;
@@ -675,6 +683,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
+    continueAfterError?: boolean,
     dailyInput?: { signal?: AbortSignal },
   ): Promise<boolean>;
   prepareNativeSessionRecovery(
@@ -1017,14 +1026,15 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     target.signal?.throwIfAborted();
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
-    if (!sessionRow || sessionRow.status === 'deleted' || !sessionRow.sdkSessionId) {
+    if (!sessionRow || sessionRow.status === 'deleted' ||
+        (!sessionRow.sdkSessionId && (!target.rebuildFreshSwitchHandoff || target.replacementRoute))) {
       return 'not-needed';
     }
     const forceMissingSourceRebuild =
       target.forceRebuildWhenUsageUnknown === true &&
       target.confirmedTargetPressure === true &&
       !sessionRow.remoteHostId;
-    if (sessionRow.agentKind === 'codex' && !forceMissingSourceRebuild) return 'not-needed';
+    if (sessionRow.agentKind === 'codex' && !forceMissingSourceRebuild && !target.rebuildFreshSwitchHandoff) return 'not-needed';
     const persistedContextTokens =
       typeof sessionRow.contextTokens === 'number' &&
       Number.isFinite(sessionRow.contextTokens) &&
@@ -1037,7 +1047,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       target.allowPersistedColdPiHandoff === true &&
       sessionRow.agentKind === 'pi' &&
       !sessionRow.remoteHostId;
-    if (sessionRow.agentKind === 'pi' && !live && !allowPersistedColdPiHandoff) {
+    if (sessionRow.agentKind === 'pi' && !live && !allowPersistedColdPiHandoff && !target.rebuildFreshSwitchHandoff) {
       if (sessionRow.remoteHostId) {
         if (persistedContextTokens === 0 &&
             !modelSwitchPreservesContextWindow(sessionRow.contextWindow, target.contextWindow)) {
@@ -1081,6 +1091,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       liveContextTokens !== null && (liveContextTokens > 0 || persistedContextTokens === 0)
         ? liveContextTokens
         : persistedContextTokens;
+    if (target.rebuildFreshSwitchHandoff && contextTokens !== 0) return 'unknown-context';
     const reportedCurrentWindow =
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
@@ -1113,6 +1124,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       contextTokens === 0 &&
       !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow);
     if (
+      !target.rebuildFreshSwitchHandoff &&
       contextTokens === 0 &&
       !forceUnknownUsageRebuild &&
       !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)
@@ -1129,9 +1141,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
           }),
         ));
-    if (currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
+    if (!target.rebuildFreshSwitchHandoff && currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
     if (
-      !targetPressureRequiresRebuild &&
+      !target.rebuildFreshSwitchHandoff && !targetPressureRequiresRebuild &&
       !shouldRebuildForModelWindowSwitch({
         contextTokens,
         currentContextWindow,
@@ -1187,7 +1199,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       sourceModel: sessionRow.model ?? null,
       sourceProviderId: sessionRow.providerId ?? null,
       expectedClearedAt: sessionRow.clearedAt,
-      ...(target.replacementRoute ? {
+      ...(target.rebuildFreshSwitchHandoff && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
+      ...(target.replacementRoute && sessionRow.sdkSessionId ? {
         replacementRoute: { ...target.replacementRoute, expectedSdkSessionId: sessionRow.sdkSessionId },
       } : {}),
     }, ...(target.signal ? [target.signal] : []));
@@ -1209,6 +1222,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     freshInputClientId?: string,
     userInitiatedRecovery = false,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
+    continueAfterError = false,
     dailyInput?: { signal?: AbortSignal },
   ): Promise<boolean> => {
     await deps.drainPersistQueue();
@@ -1306,6 +1320,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const window = effectiveContextWindow(sessionRow.model, reportedWindow, verified);
     const pressure = sessionRow.agentKind !== 'codex' && shouldRebuildForContextPressure(usedTokens, window);
     const compactFailed = liveUsage?.needsRollover === true;
+    const mediaFailureId = continueAfterError && pluginEngine && sessionRow.source === 'desktop' &&
+      !sessionRow.agentDeviceId && sessionRow.sdkSessionId && !deps.hasExternalRecoveryOwner?.(sessionId)
+      ? acpMediaFailureId(source) : undefined;
     const piBodySourceAllowed =
       (sessionRow.source === 'desktop' && !!freshInputClientId) ||
       (botChat && (userInitiatedRecovery || !!freshInputClientId));
@@ -1326,7 +1343,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       : undefined;
     const action = decideCindyCompression({
       local: true,
-      bytes: claudeInvalidImage || piByteRecoveryFailed || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
+      bytes: mediaFailureId || claudeInvalidImage || piByteRecoveryFailed || historyHealth === 'oversized' || (oversized && historyHealth !== 'healthy') ? 'violated' : 'unknown',
       tokens: tokenViolated ? 'violated' : 'unknown',
     });
     if (action !== 'rebuild' && !forcedHandoff) return false;
@@ -1357,17 +1374,20 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       });
       return true;
     }
-    const rebuildReason: ContextRebuildReason = forcedHandoff || claudeInvalidImage ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
+    const rebuildReason: ContextRebuildReason = forcedHandoff || claudeInvalidImage || mediaFailureId ? 'native-session-recovery' : isPiPromptRpcTimeoutError(lastError)
       ? 'pi-prompt-timeout'
       : 'context-overflow';
     const pendingOutbound =
-      lastUserIndex >= 0 &&
+      !mediaFailureId && lastUserIndex >= 0 &&
       (!(piBodyRejected || claudeInvalidImage) || lastUser?.clientId === freshInputClientId) &&
       source.slice(lastUserIndex + 1).every((message) => message.role === 'error');
     const handoffGeneration = deps.readPendingHandoffGeneration?.(sessionId);
     const page = await readReplay(sessionId, source);
     const replaySource = page.messages;
     if (lastUser && replaySource.some(message => message.historyOnly && message.clientId === lastUser?.clientId)) return false;
+    if (mediaFailureId && (acpMediaFailureId(replaySource) !== mediaFailureId || deps.hasExternalRecoveryOwner?.(sessionId))) {
+      return false;
+    }
     const pendingIndex = pendingOutbound
       ? replaySource.findIndex((message) => message.clientId === lastUser?.clientId)
       : -1;
@@ -1402,6 +1422,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     signal.throwIfAborted();
     await deps.commitRebuild(sessionId, handoff, {
       reason: rebuildReason,
+      ...(mediaFailureId ? { expectedSdkSessionId: sessionRow.sdkSessionId! } : {}),
       handoffCoverage,
       sourceUserClientId: lastUser?.clientId ?? null,
       sourceAgentKind: normalizeOverflowDbAgentKind(sessionRow.agentKind),
@@ -1600,6 +1621,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       freshInputClientId?: string,
       userInitiatedRecovery = false,
       afterCommitBeforeOnRebuilt?: () => Promise<void>,
+      continueAfterError = false,
       dailyInput?: { signal?: AbortSignal },
     ): Promise<boolean> {
       const daily = preparingDaily.get(sessionId);
@@ -1621,7 +1643,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       inFlight.set(sessionId, controller);
       try {
         const pending = deps.withCloseSuppressed(sessionId, () => runPrepare(
-          sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, dailyInput,
+          sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, continueAfterError, dailyInput,
         ));
         if (dailyInput) preparingDaily.set(sessionId, pending);
         return await pending;
