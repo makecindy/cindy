@@ -1662,7 +1662,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         authAdmission: beforeDispatch && (() => { beforeDispatch(); return true; }) });
     },
     publish: status => {
-      eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status });
+      eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status,
+        ownerStamp: getActiveDataOwnerPushStamp() });
       listProviders.noteCredentialStatus(status);
       plugins?.noteModelAccessChanged();
     },
@@ -2027,7 +2028,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindyVideos: createHostPluginCindyVideoPorts({ modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
-    cindyTextModels: createHostPluginCindyTextModelPorts({ graph: () => agentGraph, gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess, auxiliaryModels: () => hostAuxiliaryModels, pricing: () => usagePricing.getGatewayModelPricing(), holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
+    cindyTextModels: createHostPluginCindyTextModelPorts({ graph: () => agentGraph, gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess, auxiliaryModels: () => hostAuxiliaryModels, readCustomProviderKey: (providerId, agentKind) => providerConfig?.readKey(providerId, agentKind) ?? null, pricing: () => usagePricing.getGatewayModelPricing(), holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     cindySearch: createHostPluginCindySearchPorts({ gatewayMedia: () => modelServices.gatewayMedia, modelAccess: () => modelAccess,
       holdGeneration: () => inputQueue.profileHoldGeneration(), assertWritable: () => assertHostIpcWritable() }),
     agentTaskHandoff: () => groupTaskHandoff,
@@ -2112,7 +2113,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   pluginEngines = createHostPluginEngines({
     availabilityPolicy: availabilityPolicy!,
     remoteAccessStore: remoteProviderAccessStore!,
-    publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
+    publish: (channel, payload, ownerStamp) => eventHub.publish({ type: 'plugin_push', channel, payload, ...(ownerStamp && { ownerStamp }) }),
   });
 
   if (!plugins.pluginPauseFailure() && pluginManager.hasPendingMutationRecovery()) await pluginManager.retryInterruptedMutationsAfterDbReady();
@@ -2323,7 +2324,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       activeCodexBinaryPath = codexBinary;
       codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
       sshCodex: hostSsh.codex,
-      config: providerConfig, modelAccess: modelAccess!, availabilityPolicy: availabilityPolicy!, mcp: mcpRuntime,
+      config: providerConfig, modelAccess: modelAccess!, groupStorage: { groups: hostProviderGroups, bindings: hostProviderBindings }, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
       runtimeModelRequestPolicy: hostModelRequestPolicy,
@@ -2332,7 +2333,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (claudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
-        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies(availabilityPolicy!).requestPolicy,
+        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings }).requestPolicy,
         runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
@@ -2356,6 +2357,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     });
     refreshHostMakerMemorySettings(makerMemory, dataDir, ownerId);
     agentGraph = createHostAgentGraph({
+      onWorktreeChanged: hibernation.onWorktreeChanged,
       llamaCppPreflight: localModels.forGraph(),
       deviceLink: () => deviceLink,
       readProviderGroupBinding: id => hostProviderBindings.readProviderGroupBinding(id),

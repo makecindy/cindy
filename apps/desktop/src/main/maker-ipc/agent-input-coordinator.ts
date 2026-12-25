@@ -13,7 +13,7 @@ import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
-import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { FORWARDED_REQUEST_RECEIPT, readForwardedRequestSource, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -129,6 +129,7 @@ import {
   acpTransientRebuildMaxAttemptsForReason,
   autoResumeReasonForSignals,
   codexReconnectRecoveryNote,
+  isAcpUnreadableMediaError,
   isContinuationOnlyAutoResumeReason,
   isInterruptedTurnError,
   isUnexpectedWorkerStreamEnd,
@@ -242,6 +243,23 @@ function hasVerifiedAutoReviewInput(item: AgentInputQueuedMessage): boolean {
     && (item.autoReviewUserText.trim().length > 0 || isAttachmentOnlyContent(item.persistedContent));
 }
 
+function isSessionAgentRequestReceipt(item: AgentInputQueuedMessage, sessionId: string): boolean {
+  const receipt = item.autoReviewUserText;
+  const origin = item.origin;
+  if (!receipt || typeof receipt !== 'object'
+    || receipt.kind !== 'agent-request'
+    || origin?.kind !== 'session'
+    || !origin.dispatchReceipt
+    || isUntrustedInputSource(item)
+    || verifiedOwnerRequestText(receipt) !== undefined) return false;
+  const request = readForwardedRequestSource(receipt.request);
+  return !!request?.plainBody
+    && request.delegatedText === undefined
+    && request.sessionId === sessionId
+    && typeof request.clientId === 'string'
+    && request.clientId.length > 0;
+}
+
 function isMakerImageAttachment(file: Pick<QueuedAttachment, 'category' | 'ext'>): boolean {
   return getAgentInputAttachmentBlockType(file.category, file.ext) === 'image';
 }
@@ -313,6 +331,34 @@ function stripQueuedMessageImages(item: AgentInputQueuedMessage): AgentInputQueu
   else delete stripped.files;
   if (remainingContextFiles && remainingContextFiles.length > 0) stripped.contextFiles = remainingContextFiles;
   else delete stripped.contextFiles;
+  return stripped;
+}
+
+function stripQueuedMessageAttachments(item: AgentInputQueuedMessage): AgentInputQueuedMessage {
+  const chatMessage = { ...item.chatMessage };
+  delete chatMessage.images;
+  delete chatMessage.files;
+  const compatibleChatMessage = chatMessage as typeof chatMessage & {
+    retryFiles?: QueuedAttachment[];
+  };
+  delete compatibleChatMessage.retryFiles;
+  let persistedContent = item.persistedContent;
+  try {
+    const parsed = JSON.parse(persistedContent) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const { images: _images, files: _files, ...rest } = record;
+      persistedContent = JSON.stringify(rest);
+    }
+  } catch {
+  }
+  const stripped: AgentInputQueuedMessage = {
+    ...item,
+    persistedContent,
+    chatMessage,
+  };
+  delete stripped.files;
+  delete stripped.contextFiles;
   return stripped;
 }
 
@@ -1512,6 +1558,7 @@ export class AgentInputCoordinator {
     { runtimeSession: object | null; freshFirstBeatCatalog?: true; excluded?: true }
   >();
   private readonly poisonedAcpRuntimeSessions = new WeakSet<object>();
+  private readonly acpUnreadableMediaRecoveries = new WeakSet<NonNullable<AgentInputRecovery>>();
   private readonly safetyRefusalRecoveries = new WeakSet<NonNullable<AgentInputRecovery>>();
   private readonly codexSharedLinkErrorSessions = new WeakSet<SessionInputState>();
   private readonly codexSharedLinkRetryItems = new WeakSet<AgentInputQueuedMessage>();
@@ -3320,6 +3367,7 @@ export class AgentInputCoordinator {
           };
         }
       }
+      const taskReceiptContinuation = isSessionAgentRequestReceipt(item, sessionId);
       await this.deps.steerToAgent(sessionId, buildMakerUserMessage(item, referenceContexts, {
         sendToSession,
         sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
@@ -3339,8 +3387,9 @@ export class AgentInputCoordinator {
         ...(verifiedOwnerRequestText(item.autoReviewUserText) !== undefined ? {
           [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(item.autoReviewUserText),
           [FORWARDED_REQUEST_RECEIPT]: item.autoReviewUserText,
-        } : {}),
-        ...(item.autoReviewUserText && typeof item.autoReviewUserText === 'object' && item.autoReviewUserText.kind === 'delegated-continuation'
+        } : taskReceiptContinuation ? { [FORWARDED_REQUEST_RECEIPT]: item.autoReviewUserText } : {}),
+        ...(item.autoReviewUserText && typeof item.autoReviewUserText === 'object'
+          && (item.autoReviewUserText.kind === 'delegated-continuation' || taskReceiptContinuation)
           ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
         ...(typeof item.autoReviewUserText !== 'object' && readAutoReviewUserText(item.persistedContent) === null
           && !hasVerifiedAutoReviewInput(item)
@@ -4337,6 +4386,14 @@ export class AgentInputCoordinator {
     const quotaOrigin = (usageWait || networkWait) ? this.scheduledQuotaOrigin(sessionId) : undefined;
     let retryItem = recovery.kind === 'active-turn' ? recovery.item : null;
     if (retryItem && groupRecovery) retryItem = { ...retryItem, text: groupRecoveryText };
+    const stripUnreadableMedia = !continueItem && !automatic && this.acpUnreadableMediaRecoveries.has(recovery);
+    if (stripUnreadableMedia && retryItem) {
+      retryItem = stripQueuedMessageAttachments(retryItem);
+      if (!hasRetryableQueuedContent(retryItem)) {
+        log.debug('attachment-only retry skipped for unreadable media rejection', { sessionId });
+        return { projection: this.getProjection(sessionId), outcome: 'no-progress' };
+      }
+    }
     const stripUnsupportedImages = !continueItem && retryItem !== null &&
       isUnsupportedResponsesImageErrorPayload(state.error ?? state.stickyError, { includeAnthropicFeature: false });
     if (stripUnsupportedImages && retryItem) {
@@ -4524,15 +4581,16 @@ export class AgentInputCoordinator {
         const batch = this.persistedBatchFollowers.get(recovery.item);
         replayFollowers = (batch?.followers ?? []).flatMap((member) => {
           const source = stripUnsupportedImages ? stripQueuedMessageImages(member) : member;
-          if (stripUnsupportedImages && !hasRetryableQueuedContent(source)) return [];
+          const replaySource = stripUnreadableMedia ? stripQueuedMessageAttachments(source) : source;
+          if ((stripUnsupportedImages || stripUnreadableMedia) && !hasRetryableQueuedContent(replaySource)) return [];
           const followerClientId = crypto.randomUUID();
           return [acceptTaskActionRecoveryCopy(member, {
-            ...source,
+            ...replaySource,
             clientId: followerClientId,
             autoResume: automatic ? true : undefined,
             autoResumeInfo: automatic ? (automaticResumeInfo ?? undefined) : undefined,
             ...replayIdentity(member, automatic),
-            chatMessage: { ...source.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
+            chatMessage: { ...replaySource.chatMessage, clientId: followerClientId, createdAt: new Date().toISOString() },
           })];
         });
         if (batch && replayFollowers.length) {
@@ -5651,6 +5709,7 @@ export class AgentInputCoordinator {
         setErrorProjectionSignals(state, signals);
         const { item } = directAcpLeadReceipt;
         this.setActiveTurnRecovery(state, item, { persistedFailure: true, failure: { ...signals, message } });
+        this.recordAcpTransientFailure(sessionId, item, { ...signals, message }, state.recovery);
         if (state.recovery) this.directAcpLeadRecoveries.set(state.recovery, { runtime, receipt: directAcpLeadReceipt });
         this.markPendingExternalTerminalDone(sessionId, state);
         this.emit(sessionId);
@@ -7492,6 +7551,7 @@ export class AgentInputCoordinator {
       const retryToken = head.autoResume ? head.autoResumeInfo?.sessionTotal : queueHeadAttemptToken;
       const retryRun = head.origin?.kind === 'scheduler' ? head.origin.runId : undefined;
       const codexReadRetryIdentity = this.codexAccountReadRetries.get(head);
+      const taskReceiptContinuation = isSessionAgentRequestReceipt(head, sessionId);
       const send = () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(retryRun && retryToken !== undefined && this.deps.bindSchedulerRetryDispatch ? {
           onSchedulerRetryDispatching: turn => this.deps.bindSchedulerRetryDispatch?.(
@@ -7552,10 +7612,11 @@ export class AgentInputCoordinator {
         } : {}),
         ...(verifiedOwnerRequestText(head.autoReviewUserText) !== undefined
           ? { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(head.autoReviewUserText) } : {}),
-        ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object' && head.autoReviewUserText.kind === 'delegated-continuation'
+        ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object'
+          && (head.autoReviewUserText.kind === 'delegated-continuation' || taskReceiptContinuation)
           ? {
               [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
-              ...(head.autoReviewUserText.interrupted === true
+              ...(head.autoReviewUserText.kind === 'delegated-continuation' && head.autoReviewUserText.interrupted === true
                 ? { [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true as const }
                 : {}),
             }
@@ -10004,6 +10065,15 @@ export class AgentInputCoordinator {
       ...failure,
       providerId: failure.providerId ?? item?.createOpts.providerId,
     };
+    if (isAcpUnreadableMediaError(enrichedFailure)) {
+      const runtimeSession = this.deps.getTurnSessionIdentity?.(sessionId) ?? null;
+      if (runtimeSession) this.poisonedAcpRuntimeSessions.add(runtimeSession);
+      if (recovery) {
+        this.acpTransientRebuildRecoveries.set(recovery, { runtimeSession });
+        this.acpUnreadableMediaRecoveries.add(recovery);
+      }
+      return;
+    }
     const reason = autoResumeReasonForSignals(enrichedFailure);
     const isCatalogError = reason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
     const isPoisonedAcpError =
@@ -10081,7 +10151,7 @@ export class AgentInputCoordinator {
       ...(observedError?.sdkError ? { sdkError: observedError.sdkError } : {}),
       ...(typeof observedError?.errorStatus === 'number' ? { errorStatus: observedError.errorStatus } : {}),
     };
-    return (
+    return isAcpUnreadableMediaError(fallbackSignals) || (
       isInterruptedTurnError(fallbackSignals) &&
       acpTransientRebuildMaxAttemptsForReason(autoResumeReasonForSignals(fallbackSignals)) !== undefined
     );

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
-import { beginOutboxBackgroundSend, endOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
+import { beginOutboxBackgroundSend, endOutboxBackgroundSend, hasOutboxBackgroundSend } from '@/session/outboxBackgroundSend';
 
 type HeadlessTaskFactory = () => (data: { id: number }) => Promise<void>;
 
@@ -165,6 +165,29 @@ describe('backgroundWork native adapter', () => {
     expect(foreground.budgetMs).toBe(25_000);
     foreground.end();
     expect(native.end.mock.calls).toEqual([[9], [10]]);
+  });
+
+  it('releases an outbox background send immediately when the iOS grant has no remaining budget', async () => {
+    vi.useFakeTimers();
+    const native: MockNativeModule = {
+      begin: vi.fn(async () => ({ id: 12, remainingMs: 1_500 })),
+      end: vi.fn(async () => undefined),
+    };
+    const adapter = createTestAdapter({ platform: 'ios', native });
+    const release = vi.fn();
+    const record = {
+      accountId: 'alice:cn',
+      deviceId: 'desktop',
+      state: 'queued',
+      uploads: [],
+      item: { sessionId: 'session-1', clientId: 'client-1', attachmentSlots: [] },
+    } as unknown as DurableOutboxRecord;
+
+    beginOutboxBackgroundSend(record, () => release, adapter.beginBackgroundWork);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(hasOutboxBackgroundSend(record)).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(native.end).toHaveBeenCalledExactlyOnceWith(12);
   });
 
   it('releases a late Android native grant when outbox background send already finished', async () => {

@@ -124,6 +124,25 @@ export function createTextPageLineStarts(pages: TextPreviewPages): TextPageLineS
   };
 }
 
+function lowerSearchParts(parts: string[]): string[] {
+  const folded = parts.map(part => part.toLocaleLowerCase());
+  if (parts.length === 1 || parts.every((part, i) => part === folded[i])) return folded;
+  if (parts.every(part => !/[^\x00-\x7f]/.test(part))) return folded;
+  const marker = '\u0334';
+  const marked = parts.join(marker).toLocaleLowerCase();
+  let start = 0;
+  return parts.map((part, i) => {
+    if (i === parts.length - 1) return marked.slice(start);
+    let cut = marked.indexOf(marker, start);
+    for (let at = part.indexOf(marker); at !== -1; at = part.indexOf(marker, at + 1)) {
+      cut = marked.indexOf(marker, cut + 1);
+    }
+    const result = marked.slice(start, cut);
+    start = cut + 1;
+    return result;
+  });
+}
+
 export async function searchTextPages(
   pages: TextPreviewPages,
   query: string,
@@ -139,9 +158,20 @@ export async function searchTextPages(
     if (options.signal?.aborted) throw new Error('SEARCH_ABORTED');
     const rows = textPageRows(text);
     for (let row = 0; row < rows.length; row++) {
-      if (!rows[row]!.text.toLocaleLowerCase().includes(needle)) continue;
-      if (matches.length >= limit) return { matches, truncated: true };
-      matches.push({ page, row });
+      const first = row;
+      while (row + 1 < rows.length && rows[row + 1]!.continued) row += 1;
+      const lowered = lowerSearchParts(rows.slice(first, row + 1).map(part => part.text));
+      const joined = lowered.join('');
+      let start = 0;
+      for (let segment = 0; segment < lowered.length; segment++) {
+        const hit = joined.indexOf(needle, start);
+        if (hit === -1) break;
+        if (hit < start + lowered[segment]!.length) {
+          if (matches.length >= limit) return { matches, truncated: true };
+          matches.push({ page, row: first + segment });
+        }
+        start += lowered[segment]!.length;
+      }
     }
   }
   return { matches, truncated: false };

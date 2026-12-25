@@ -7,6 +7,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import type { Stream } from 'node:stream';
 import { hasProxyEnvConfig, parseOutboundProxyUrl } from '@cindy/anthropic-compat-proxy';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import type { ComputerToolErrorCode } from '@cindy/maker-shared/tool-result-compaction';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { JsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/index.js';
@@ -30,6 +31,8 @@ import {
   selectAdvertisedComputerDriverArgs,
   type ComputerDriverToolSchema,
 } from './computer-contract.js';
+import { buildDesktopOverview, isVerifiedComputerDriverVersion, resolveComputerDriverRequest } from './computer-driver-compat.js';
+import { cropZoomRegion, mapZoomPoints, type ZoomFrame, type ZoomRegion } from './computer-zoom.js';
 import {
   computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget,
   isTextEntryStep, readManagedPng, isUnavailableDesktopObservation, isUnavailableWindowObservation, SECURE_FIELD_MESSAGES,
@@ -498,7 +501,7 @@ function clearProcessSnapshotCache(): void {
 }
 
 class ComputerDriverError extends Error {
-  constructor(message: string, readonly code = 'COMPUTER_DRIVER_ERROR', readonly outcomeUnknown = false) {
+  constructor(message: string, readonly code: ComputerToolErrorCode = 'COMPUTER_DRIVER_ERROR', readonly outcomeUnknown = false) {
     super(message);
     this.name = 'ComputerDriverError';
   }
@@ -1296,8 +1299,12 @@ async function readDriverJsonCommand(args: string[], timeoutMs: number): Promise
   return parseJsonOutput(res.stdout);
 }
 
-async function callCuaCliTool(name: ComputerMcpToolName): Promise<unknown> {
-  const res = await runDriver(['call', name], CLI_FALLBACK_TIMEOUT_MS, { stdin: '{}\n' });
+async function callCuaCliTool(
+  name: ComputerMcpToolName,
+  schemas: ReadonlyMap<string, ComputerDriverToolSchema>,
+): Promise<unknown> {
+  const request = resolveComputerDriverRequest(name, {}, schemas);
+  const res = await runDriver(['call', request.name], CLI_FALLBACK_TIMEOUT_MS, { stdin: `${JSON.stringify(request.args)}\n` });
   if (res.exitCode !== 0) {
     throw new ComputerDriverError(res.stderr.trim() || `cua-driver call ${name} exited ${res.exitCode}`);
   }
@@ -2133,6 +2140,12 @@ const STALE_WINDOW_SCREENSHOT_SWEEP_LIMIT = 256;
 const HOST_TEMP_SCREENSHOT_NAME_RE = /^get_(?:window|desktop)_state-[^-]+-\d+-[a-z0-9]+\.png$/;
 
 const windowScreenshots = new Map<string, string[]>();
+const MAX_ZOOM_WINDOWS_PER_SESSION = 64;
+const zoomContexts = new Map<string, {
+  driverSessionId: string;
+  windows: Map<number, { pid: number; width: number; height: number }>;
+  frame?: ZoomFrame & { pid: number; windowId: number };
+}>();
 let staleWindowScreenshotsSwept = false;
 
 function unlinkHostWindowScreenshot(filePath: string): void {
@@ -2335,6 +2348,14 @@ function hasNonTextMcpContent(result: unknown): boolean {
     && typeof item === 'object'
     && (item as { type?: unknown }).type !== 'text'
   ));
+}
+
+function imageFromMcpResult(result: unknown): { data: string; mimeType: string } | undefined {
+  const content = (result as { content?: unknown } | null)?.content;
+  if (!Array.isArray(content)) return undefined;
+  const image = content.map(objectValue).find((item) => item?.type === 'image'
+    && typeof item.data === 'string' && (item.mimeType === 'image/jpeg' || item.mimeType === 'image/png'));
+  return image ? { data: image.data as string, mimeType: image.mimeType as string } : undefined;
 }
 
 function parseMcpToolResult(result: unknown): unknown {
@@ -2697,7 +2718,12 @@ const STALE_DRIVER_ELEMENT_TOKEN_RE = /\belement_token is stale\b/i;
 const MENU_WINDOW_NOT_KEY_RE = /did not become stably key and frontmost/i;
 const MENU_WINDOW_NOT_KEY_ADVICE = 'Next: The app did not bring this window to the front in time. It may be busy or waiting on a sheet or dialog, so the menu path can still be right. Read the window with get_window_state, finish any sheet or dialog first, then retry the same path once.';
 
+const SYSTEM_DIALOG_REFUSAL_RE = /^That window is a system security or consent prompt\b/i;
+
 function normalizeDriverFailure(name: string, message: string, code: string): { message: string; code: string } {
+  if (code === 'COMPUTER_DRIVER_ERROR' && SYSTEM_DIALOG_REFUSAL_RE.test(message)) {
+    return { message, code: 'SYSTEM_DIALOG_REQUIRES_PERSON' };
+  }
   if (code === 'COMPUTER_DRIVER_ERROR' && STALE_DRIVER_ELEMENT_TOKEN_RE.test(message)) {
     return { message, code: 'STALE_SNAPSHOT' };
   }
@@ -2713,6 +2739,7 @@ async function callCuaMcpTool(
   args: Record<string, unknown>,
   timeoutMs: number,
   signal?: AbortSignal,
+  onImage?: (data: string) => void,
 ): Promise<unknown> {
   signal?.throwIfAborted();
   if (
@@ -2723,17 +2750,18 @@ async function callCuaMcpTool(
   ) {
     args = { ...args, delivery_mode: 'background' };
   }
-  const driverArgs = adaptComputerDriverArgs(name, args, entry.toolSchemas, {
+  const request = resolveComputerDriverRequest(name, args, entry.toolSchemas);
+  const driverArgs = adaptComputerDriverArgs(request.name, request.args, entry.toolSchemas, {
     desktopCaptureValidated: name === 'drag' && isDesktopComputerTarget(args),
   });
   const result = await withTimeout(
     callComputerToolWithOutputValidation(
       entry.client,
       {
-        name,
+        name: request.name,
         arguments: driverArgs,
       },
-      entry.outputValidators.get(name),
+      entry.outputValidators.get(request.name),
       getComputerTool(name)?.readOnly === true,
       signal,
     ),
@@ -2759,7 +2787,7 @@ async function callCuaMcpTool(
         ? 'APP_NOT_INSTALLED'
         : reportedCode === 'tool_invocation_failed' && MISSING_WINDOW_RE.test(message)
           ? 'window_id_not_found'
-          : reportedCode,
+          : reportedCode as ComputerToolErrorCode,
       getComputerTool(name)?.readOnly !== true && (
         details?.effect === 'partial' || details?.effect === 'unverifiable' ||
         details?.code === 'type_text_incomplete' ||
@@ -2767,11 +2795,112 @@ async function callCuaMcpTool(
       ),
     );
   }
-  const parsed = parseMcpToolResult(result);
+  const image = name === 'zoom' ? imageFromMcpResult(result) : undefined;
+  if (image && !signal?.aborted) onImage?.(image.data);
+  const parsed = image && structuredContentFromMcpResult(result) === undefined
+    ? { mime_type: image.mimeType }
+    : parseMcpToolResult(result);
   if (typeof parsed === 'string' && STALE_CUA_SESSION_MARKER_RE.test(parsed)) {
     throw new ComputerDriverError(parsed);
   }
   return parsed;
+}
+
+function rememberZoomSource(sessionId: string, entry: CuaMcpSessionEntry, args: Record<string, unknown>, result: unknown): void {
+  const { pid, window_id: windowId } = args;
+  if (entry.toolSchemas.has('zoom') || typeof pid !== 'number' || typeof windowId !== 'number') return;
+  let context = zoomContexts.get(sessionId);
+  if (context?.driverSessionId !== entry.driverSessionId) {
+    context = { driverSessionId: entry.driverSessionId, windows: new Map() };
+    zoomContexts.set(sessionId, context);
+  }
+  if (context.frame?.windowId === windowId) context.frame = undefined;
+  context.windows.delete(windowId);
+  const state = objectValue(result);
+  const width = state?.screenshot_width;
+  const height = state?.screenshot_height;
+  if (typeof width !== 'number' || typeof height !== 'number' || !(width > 0) || !(height > 0)
+    || state?.screenshot_frame_valid === false) return;
+  context.windows.set(windowId, { pid, width, height });
+  const oldest = context.windows.keys().next().value;
+  if (context.windows.size > MAX_ZOOM_WINDOWS_PER_SESSION && oldest !== undefined) context.windows.delete(oldest);
+}
+
+async function zoomWindow(
+  entry: CuaMcpSessionEntry,
+  sessionId: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  onImage: ((data: string) => void) | undefined,
+): Promise<unknown> {
+  const windowStateProps = entry.toolSchemas.get('get_window_state')?.properties ?? {};
+  if (entry.toolSchemas.has('zoom')
+    || !Object.hasOwn(windowStateProps, 'display_only') || !Object.hasOwn(windowStateProps, 'max_image_dimension')) {
+    return callCuaMcpTool(entry, 'zoom', args, timeoutMs, signal, onImage);
+  }
+  const context = zoomContexts.get(sessionId);
+  const windowId = args.window_id as number;
+  const source = context?.driverSessionId === entry.driverSessionId ? context.windows.get(windowId) : undefined;
+  if (!context || !source || (args.pid !== undefined && args.pid !== source.pid)) {
+    throw new ComputerDriverError('No current screenshot of this window belongs to this session.', 'screenshot_context_missing');
+  }
+  const directory = mkdtempSync(path.join(app.getPath('temp'), 'xdt-maker-cua-zoom-'));
+  try {
+    const file = path.join(directory, 'window.png');
+    const captureArgs = applyDriverSessionArgs('get_window_state', {
+      pid: source.pid,
+      window_id: windowId,
+      include_screenshot: true,
+      include_accessibility_tree: false,
+      display_only: true,
+      max_image_dimension: 0,
+      screenshot_out_file: file,
+    }, entry.driverSessionId, entry.toolSchemas);
+    const capture = await callCuaMcpTool(entry, 'get_window_state', captureArgs, timeoutMs, signal);
+    if (isUnavailableWindowObservation(capture, captureArgs)) {
+      throw new ComputerDriverError('The window could not be captured for zooming.', 'CUA_UNAVAILABLE');
+    }
+    const image = await cropZoomRegion(file, args as unknown as ZoomRegion, source);
+    signal?.throwIfAborted();
+    if (context.windows.get(windowId) !== source) {
+      throw new ComputerDriverError('A newer screenshot of this window replaced the one being zoomed.', 'screenshot_context_missing');
+    }
+    context.frame = { ...image.frame, pid: source.pid, windowId };
+    onImage?.(image.data);
+    return { width: image.width, height: image.height, format: 'jpeg', mime_type: 'image/jpeg' };
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+function resolveZoomCoordinates(
+  name: ComputerMcpToolName,
+  args: Record<string, unknown>,
+  sessionId: string,
+  entry: CuaMcpSessionEntry,
+): Record<string, unknown> {
+  if ((name !== 'click' && name !== 'drag') || args.from_zoom === undefined || entry.toolSchemas.has('zoom')) return args;
+  const { from_zoom: fromZoom, ...rest } = args;
+  if (fromZoom !== true) return rest;
+  const context = zoomContexts.get(sessionId);
+  const frame = context?.driverSessionId === entry.driverSessionId ? context.frame : undefined;
+  if (!frame || frame.pid !== args.pid || (args.window_id !== undefined && args.window_id !== frame.windowId)) {
+    throw new ComputerDriverError(
+      'from_zoom needs the latest zoom of this window. Read it with get_window_state and include_screenshot:true, zoom again, then act. No input was sent.',
+      'zoom_context_missing',
+    );
+  }
+  return mapZoomPoints({ ...rest, window_id: frame.windowId }, frame);
+}
+
+async function readDesktopOverview(entry: CuaMcpSessionEntry, timeoutMs: number, signal?: AbortSignal): Promise<unknown> {
+  const windowArgs = applyDriverSessionArgs('list_windows', { on_screen_only: true }, entry.driverSessionId, entry.toolSchemas);
+  const windows = await callCuaMcpTool(entry, 'list_windows', windowArgs, timeoutMs, signal);
+  const apps = await callCuaMcpTool(entry, 'list_apps', {}, timeoutMs, signal);
+  const overview = buildDesktopOverview(apps, windows);
+  if (!overview) throw new ComputerDriverError('The driver did not return its app and window lists.');
+  return overview;
 }
 
 function isWindowsTextEntry(name: ComputerMcpToolName, args: Record<string, unknown>): boolean {
@@ -2821,6 +2950,7 @@ async function callCuaMcpToolWithTypeTextChunks(
   assertActive: () => void | Promise<void> = () => {},
   settleFailedInput: () => Promise<void> = async () => {},
   onDispatch: () => void = () => {},
+  onImage?: (data: string) => void,
 ): Promise<unknown> {
   signal?.throwIfAborted();
   const initialActive = assertActive();
@@ -2837,7 +2967,11 @@ async function callCuaMcpToolWithTypeTextChunks(
       : args.window_id;
     signal?.throwIfAborted();
     if (windowId === 'ambiguous') {
-      return { ok: false, code: 'ambiguous_window_target', message: 'Multiple windows match this pid. Specify window_id.' };
+      return {
+        ok: false,
+        code: 'ambiguous_window_target' satisfies ComputerToolErrorCode,
+        message: 'Multiple windows match this pid. Specify window_id.',
+      };
     }
     if (typeof windowId !== 'number') return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE');
     target = { pid: args.pid, windowId };
@@ -2856,7 +2990,13 @@ async function callCuaMcpToolWithTypeTextChunks(
     markAttempted?.();
     onDispatch();
     try {
-      return await callCuaMcpTool(entry, name, input, timeoutMs, signal);
+      if (name === 'zoom') return await zoomWindow(entry, entry.logicalSessionId, input, timeoutMs, signal, onImage);
+      if (name === 'get_accessibility_tree' && !entry.toolSchemas.has(name)) {
+        return await readDesktopOverview(entry, timeoutMs, signal);
+      }
+      const result = await callCuaMcpTool(entry, name, input, timeoutMs, signal);
+      if (name === 'get_window_state') rememberZoomSource(entry.logicalSessionId, entry, input, result);
+      return result;
     } catch (error) {
       if (getComputerTool(name)?.readOnly !== true
         && (signal?.aborted || shouldCleanupCuaMcpSessionAfterError(error))) {
@@ -2960,7 +3100,9 @@ async function initializeDefaultCursorStyle(
     stateKey: keyof CuaMcpSessionEntry['cursorSetup'];
     tool: string;
     args: Record<string, unknown>;
-  }> = [
+  }> = !motionSchema && entry.toolSchemas.has('set_agent_cursor') ? [
+    { stateKey: 'motion', tool: 'set_agent_cursor', args: { session, motion: CINDY_CURSOR_MOTION_V2 } },
+  ] : [
     {
       stateKey: 'motion',
       tool: 'set_agent_cursor_motion',
@@ -3892,6 +4034,10 @@ async function autoUpdateComputerDriver(options: {
   try {
     target = await fetchAutoUpdateCuaDriverVersion(mirrorBase, fetchImpl);
     if (compareSemver(currentVersion, target) >= 0) return { kind: 'current', version: currentVersion };
+    if (!isVerifiedComputerDriverVersion(target)) {
+      logger.info('background cua-driver update waits for a Cindy version verified with it', { currentVersion, version: target });
+      return { kind: 'skipped', version: target };
+    }
     if (options.shouldSkip?.(target)) return { kind: 'skipped', version: target };
     asset = await probeCuaDriverReleaseAsset(target, fetchImpl, false);
   } catch (err) {
@@ -4363,7 +4509,8 @@ async function callComputerDriverToolImpl(
   }
   let driverArgs: Record<string, unknown>;
   try {
-    driverArgs = applyDriverSessionArgs(name, normalizedArgs, entry.driverSessionId, entry.toolSchemas);
+    driverArgs = applyDriverSessionArgs(
+      name, resolveZoomCoordinates(name, normalizedArgs, sessionId, entry), entry.driverSessionId, entry.toolSchemas);
   } catch (err) {
     cleanupManagedWindowScreenshot();
     throw err;
@@ -4377,7 +4524,7 @@ async function callComputerDriverToolImpl(
     const activeBeforeDispatch = assertActive();
     if (activeBeforeDispatch) await activeBeforeDispatch;
     const invoke = () => callCuaMcpToolWithTypeTextChunks(entry, name, driverArgs, timeoutMs, signal, assertActive,
-      () => cleanupCuaMcpSessionAfterError(sessionId, entry), () => { inputDispatched = true; });
+      () => cleanupCuaMcpSessionAfterError(sessionId, entry), () => { inputDispatched = true; }, context?.onManagedScreenshot);
     const result = getComputerTool(name)?.readOnly === true ? await invoke()
       : await withAgentDesktopInput(async () => {
         for (const [otherSessionId, observation] of inputObservations) {
@@ -4435,7 +4582,7 @@ async function callComputerDriverToolImpl(
       if (isMissingListWindowsToolError(err)) await cleanup.catch(() => undefined);
       if (shouldUseCliFallbackAfterError(name, err)) {
         try {
-          return await callCuaCliTool(name);
+          return await callCuaCliTool(name, entry.toolSchemas);
         } catch (fallbackErr) {
           logger.warn('cua-driver CLI fallback failed', {
             tool: name,
@@ -4473,7 +4620,8 @@ async function callComputerDriverToolImpl(
             sessionCloseVersion, signal, assertActive);
           const activeBeforeRetryDispatch = assertActive();
           if (activeBeforeRetryDispatch) await activeBeforeRetryDispatch;
-          retryResult = await callCuaMcpToolWithTypeTextChunks(freshEntry, name, freshArgs, timeoutMs, signal, assertActive);
+          retryResult = await callCuaMcpToolWithTypeTextChunks(
+            freshEntry, name, freshArgs, timeoutMs, signal, assertActive, undefined, undefined, context?.onManagedScreenshot);
         } catch (retryErr) {
           cleanupManagedWindowScreenshot();
           if (signal?.aborted || getCuaMcpSessionCloseVersion(sessionId) !== sessionCloseVersion
@@ -4536,6 +4684,7 @@ async function cleanupComputerDriverSessionEntry(sessionId: string, entry: CuaMc
 function cleanupComputerDriverSession(sessionId: string): Promise<void> {
   retireDesktopScreenshots(sessionId);
   retireWindowScreenshots(sessionId);
+  zoomContexts.delete(sessionId);
   inputObservations.delete(sessionId);
   cuaMcpSessionCursorCapabilities.delete(sessionId);
   markCuaMcpSessionClosed(sessionId);
@@ -4578,6 +4727,7 @@ async function cleanupActiveComputerDriverSessions(): Promise<void> {
 
 async function cleanupAllComputerDriverSessions(): Promise<void> {
   inputObservations.clear();
+  zoomContexts.clear();
   staleWindowScreenshotsSwept = false;
   stopPermissionGrantFlow('cleanup');
   clearProcessSnapshotCache();

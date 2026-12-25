@@ -459,3 +459,66 @@ test('the allowlist is exactly the in-domain actions and never includes share li
   ]);
   assert.deepEqual([...PROVIDER_GROUP_INBOUND_MANAGEMENT_ACTIONS], ['candidates', 'delete-if-current', 'get', 'save-if-current']);
 });
+
+test('committed management writes and rebalance choices survive post-commit lifetime abort while peer loss and pre-commit abort still refuse', async () => {
+  const save = { action: 'manage-group', command: { action: 'save-if-current', providerId: 'anthropic', expectedConfig: GROUP, config: { ...GROUP, autoSwitch: false } } };
+  const pref = { action: 'rebalance-preference', sessionId: 's1', enabled: false };
+
+  const f1 = fixture();
+  const inbound1 = createProviderGroupInbound({
+    ...f1.sources,
+    management: {
+      ...f1.sources.management,
+      async write(link) {
+        link.assertBeforeCommit();
+        f1.lifetime.abort();
+        return { providerId: 'anthropic', config: { ...GROUP, autoSwitch: false }, members: [] };
+      },
+    },
+  });
+  const ctx = { controllerDeviceId: CONTROLLER, channel: PROVIDER_GROUP_REMOTE_CHANNEL };
+  const saved = await runDeviceLinkInvokeContext(ctx, () => inbound1.handler.handle(CONTROLLER, save)) as { result: { config: ProviderGroupConfig } };
+  assert.equal(saved.result.config.autoSwitch, false);
+
+  const f2 = fixture();
+  const inbound2 = createProviderGroupInbound({
+    ...f2.sources,
+    executeRebalance: async (link) => {
+      link.assertBeforeCommit();
+      f2.lifetime.abort();
+      return { ok: true };
+    },
+  });
+  assert.deepEqual(await runDeviceLinkInvokeContext(ctx, () => inbound2.handler.handle(CONTROLLER, pref)), { ok: true });
+
+  const f3 = fixture();
+  let wrote = 0;
+  const inbound3 = createProviderGroupInbound({
+    ...f3.sources,
+    management: {
+      ...f3.sources.management,
+      async write(link) {
+        f3.lifetime.abort();
+        link.assertBeforeCommit();
+        wrote++;
+        return { providerId: 'anthropic', config: GROUP, members: [] };
+      },
+    },
+  });
+  await assert.rejects(runDeviceLinkInvokeContext(ctx, () => inbound3.handler.handle(CONTROLLER, save)), refused('PRECONDITION_FAILED'));
+  assert.equal(wrote, 0);
+
+  const f4 = fixture();
+  const inbound4 = createProviderGroupInbound({
+    ...f4.sources,
+    management: {
+      ...f4.sources.management,
+      async write(link) {
+        link.assertBeforeCommit();
+        f4.state.alive = false;
+        return { providerId: 'anthropic', config: GROUP, members: [] };
+      },
+    },
+  });
+  await assert.rejects(runDeviceLinkInvokeContext(ctx, () => inbound4.handler.handle(CONTROLLER, save)), refused('PRECONDITION_FAILED'));
+});

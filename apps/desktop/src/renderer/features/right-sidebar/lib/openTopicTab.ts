@@ -296,10 +296,25 @@ export async function openDmThreadTab(opts: {
   rootClientId: string;
   threadSessionId?: string | null;
   title?: string;
+  deviceId?: string;
+  deviceName?: string;
+  botName?: string;
 }): Promise<string> {
   const sessionId = opts.sidebarSessionId ?? opts.rootSessionId;
   const focusPatch = opts.focusMessageId ? { focusMessageId: opts.focusMessageId, focusNonce: nextFocusNonce() } : undefined;
-  const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId);
+  const initialState = {
+    botId: opts.botId,
+    ...focusPatch,
+    rootSessionId: opts.rootSessionId,
+    rootClientId: opts.rootClientId,
+    ...(opts.threadSessionId ? { threadSessionId: opts.threadSessionId } : {}),
+    ...(opts.title ? { title: opts.title } : {}),
+    ...(opts.deviceId ? { deviceId: opts.deviceId } : {}),
+    ...(opts.deviceName ? { deviceName: opts.deviceName } : {}),
+    ...(opts.botName ? { botName: opts.botName } : {}),
+  };
+
+  const topicKey = dmThreadTopicKey(opts.rootSessionId, opts.rootClientId, opts.deviceId);
 
   await ensureSidebarTabWindowsStateReady();
   const poppedTabId = findPoppedOutTabIdByTopicKey(topicKey);
@@ -318,19 +333,23 @@ export async function openDmThreadTab(opts: {
   const existing = bucket.tabs.find((tab) => {
     if (tab.kind !== 'dm-thread') return false;
     const state = hydrateDmThreadTabState(tab.state);
+    if (isTabPoppedOut(tab.id) && state.deviceId !== initialState.deviceId) return false;
     return (state.rootSessionId || sessionId) === opts.rootSessionId && state.rootClientId === opts.rootClientId;
   });
 
   if (existing) {
-    if (focusPatch || opts.threadSessionId || opts.title) {
+    const existingState = hydrateDmThreadTabState(existing.state);
+    const deviceChanged = existingState.deviceId !== initialState.deviceId;
+    if (focusPatch || opts.threadSessionId || opts.title || deviceChanged) {
       await patchTabState(sessionId, existing.id, (current) => {
         const prev = hydrateDmThreadTabState(current);
+        if (prev.deviceId !== initialState.deviceId) return initialState;
         return {
           ...prev,
           ...focusPatch,
-          ...(opts.threadSessionId && !prev.threadSessionId
-            ? { threadSessionId: opts.threadSessionId }
-            : {}),
+          ...(opts.deviceName && !prev.deviceName ? { deviceName: opts.deviceName } : {}),
+          ...(opts.botName && !prev.botName ? { botName: opts.botName } : {}),
+          ...(opts.threadSessionId && !prev.threadSessionId ? { threadSessionId: opts.threadSessionId } : {}),
           ...(opts.title && !prev.title ? { title: opts.title } : {}),
         };
       });
@@ -356,15 +375,6 @@ export async function openDmThreadTab(opts: {
     requestRightSidebarVisibility('open', { sessionId, userInitiated: true });
     return existing.id;
   }
-
-  const initialState = {
-    botId: opts.botId,
-    ...focusPatch,
-    rootSessionId: opts.rootSessionId,
-    rootClientId: opts.rootClientId,
-    ...(opts.threadSessionId ? { threadSessionId: opts.threadSessionId } : {}),
-    ...(opts.title ? { title: opts.title } : {}),
-  };
 
   if (isSidebarTabWindow()) {
     const tab = await addTab(sessionId, 'dm-thread', initialState, {

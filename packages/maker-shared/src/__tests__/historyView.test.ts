@@ -743,6 +743,35 @@ describe('shared history view lifecycle', () => {
     expect(cursors).toHaveLength(2);
   });
 
+  it.each([true, false])('keeps loaded details across unrelated page revisions when the Host tracks content (%s)', async (tracked) => {
+    const rows = [row(1, 'thinking', 'body')];
+    let revision = 'page-1', contentRevision = 'content-1';
+    const loading: boolean[] = [];
+    const details = vi.fn(async () => ({ version: 1 as const, messages: rows, hasMore: false, nextCursor: null }));
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => {
+        const items = projectHistoryView(rows, false);
+        for (const summary of historyWorkSummaries(items)) Object.assign(summary, { revision }, tracked ? { contentRevision } : {});
+        return { version: 1, items, hasMore: false, nextCursor: null };
+      },
+      details, expanded: async () => undefined,
+    });
+    await view.refresh();
+    const key = view.getSnapshot().items[0].key;
+    view.setExpanded(key, true);
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(key)?.complete).toBe(true));
+    view.subscribe(() => { loading.push(view.getSnapshot().details.get(key)?.loading === true); });
+    revision = 'page-2';
+    await view.refresh();
+    await vi.waitFor(() => expect(view.getSnapshot().details.get(key)?.complete).toBe(true));
+    expect(details).toHaveBeenCalledTimes(tracked ? 1 : 2);
+    expect(loading.includes(true)).toBe(!tracked);
+    revision = 'page-3'; contentRevision = 'content-2';
+    await view.refresh();
+    await vi.waitFor(() => expect(details).toHaveBeenCalledTimes(tracked ? 2 : 3));
+    view.setActive(false);
+  });
+
   it('keeps an in-flight first read valid across repeated activation and releases collapsed intent', async () => {
     let resolve!: (page: HistoryViewPage<HistoryMessageSource>) => void;
     const intents: string[][] = [];
