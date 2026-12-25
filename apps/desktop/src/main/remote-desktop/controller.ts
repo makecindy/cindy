@@ -74,6 +74,13 @@ const RESUMABLE_AFTER_COVER: ReadonlySet<DesktopStopReason> = new Set([
   'signaling-lost',
   'privacy-failed',
 ]);
+const FORCED_REVOCATION_REASONS: ReadonlySet<DesktopStopReason> = new Set([
+  'authorization-lost',
+  'authentication-changed',
+  'disabled',
+  'shutdown',
+  'takeover',
+]);
 
 export interface DesktopHandoffWindow {
   requestId: string;
@@ -419,6 +426,15 @@ export class RemoteDesktopController {
   private get lockingForExit(): boolean {
     return this.locking && this.stoppingMode !== 'remote-force-stop';
   }
+  private isForcedRevocation(reason: DesktopStopReason | null | undefined): boolean {
+    return reason !== null && reason !== undefined && FORCED_REVOCATION_REASONS.has(reason);
+  }
+  private accessRevoked(active: ActiveLease): boolean {
+    return !this.deps.authorized(active.peer)
+      || !this.authenticationCurrent(active.peer, active.authenticationSession)
+      || this.isForcedRevocation(this.deferredStopReason)
+      || this.isForcedRevocation(this.stoppingReason);
+  }
   private stoppingReason: DesktopStopReason | null = null;
   private deferredStopReason: DesktopStopReason | null = null;
   private deferredStopPeer: string | undefined;
@@ -496,6 +512,27 @@ export class RemoteDesktopController {
     }
     this.deps.changed();
     return restoring;
+  }
+  private revokeControlForForcedStop(): void {
+    const all = [...this.leases.values()];
+    if (all.length === 0) return;
+    const hadPrivacy = all.some((item) => item.privacyActive);
+    for (const item of all) {
+      item.controlling = false;
+      item.windowSequence = undefined;
+      item.windowTarget = undefined;
+      item.controlGeneration++;
+      item.controlRevocation++;
+    }
+    this.controlRevocation++;
+    this.controlGeneration++;
+    this.clipboardTransfer.reset();
+    this.deps.files?.reset(true);
+    this.stopClipboardSync();
+    this.settleInputRecovery('cancelled');
+    this.deps.stopInput();
+    if (hadPrivacy) this.deps.stopVideo();
+    this.deps.changed();
   }
   private trackSafetyRestoration(restoring: Promise<void>): void {
     const settled = restoring.catch(() => {});
@@ -651,7 +688,7 @@ export class RemoteDesktopController {
   hasLease(lease: string): boolean {
     this.tick();
     const active = this.leases.get(lease);
-    return Boolean(active && !(this.lockingForExit && active.privacyActive));
+    return Boolean(active && !this.accessRevoked(active) && !(this.lockingForExit && active.privacyActive));
   }
   handoffWindow(lease: string): DesktopHandoffWindow | null {
     return this.leases.get(lease)?.handoff ?? null;
@@ -927,6 +964,7 @@ export class RemoteDesktopController {
     }
     if (this.stopping) {
       if (this.stoppingReason !== 'remote-force-stop') return this.stopping;
+      if (FORCED_REVOCATION_REASONS.has(reason)) this.revokeControlForForcedStop();
       const currentPriority = this.deferredStopReason === 'privacy-exit'
         ? 3
         : this.deferredStopReason
@@ -1547,7 +1585,8 @@ export class RemoteDesktopController {
     if (this.isUserStoppedLease(peer, lease))
       throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
     const active = this.leases.get(lease);
-    if (!active || active.peer !== peer || (this.lockingForExit && active.privacyActive))
+    if (!active || active.peer !== peer || this.accessRevoked(active) ||
+      (this.lockingForExit && active.privacyActive))
       throw new Error('DESKTOP_LEASE_EXPIRED');
     return active;
   }

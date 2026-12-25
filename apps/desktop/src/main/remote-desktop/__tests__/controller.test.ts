@@ -4289,24 +4289,36 @@ describe('multi-display concurrent leases', () => {
     ).rejects.toThrow('DESKTOP_STOPPED');
   });
 
-  it('honors authorization cleanup requested while remote forceStop lock is pending', async () => {
+  it.each(['authorization-lost', 'authentication-changed'] as const)(
+    'blocks %s access while remote forceStop lock is pending',
+    async (reason) => {
     const h = harness();
+    let authentication = 'original';
     let rejectLock!: (error: Error) => void;
     let entered!: () => void;
     const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.authenticationSession = () => authentication;
     h.deps.lockScreen = vi.fn(async () => {
       entered();
       return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
     });
-    await h.start();
+    const lease = await h.controller.request('phone', {
+      op: 'start', displayId: '1', control: true,
+    }) as RemoteDesktopLease;
     const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
     await enteredPromise;
-    h.revoke();
+    if (reason === 'authorization-lost') h.revoke();
+    else authentication = 'replacement';
     h.controller.tick();
+    expect(h.controller.hasLease(lease.lease)).toBe(false);
+    expect(() => h.controller.input(lease.lease, 1, [{ kind: 'release' }])).toThrow();
+    expect(h.deps.input).not.toHaveBeenCalled();
+    await expect(h.controller.request('phone', { op: 'heartbeat', lease: lease.lease })).rejects.toThrow();
     rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
     await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
     expect(h.controller.activeLeases).toEqual([]);
-  });
+    },
+  );
 
   it('keeps the local privacy exit protection when remote lock fails first', async () => {
     const h = harness();
