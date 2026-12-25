@@ -11,7 +11,6 @@ import { cloudWindowBridges } from './cloudBridges';
 import type { VoiceConversationApi } from '../shared/voiceConversation';
 import { PERFORMANCE_TRACE_CHANNEL, PERFORMANCE_TRACE_EVENTS_CHANNEL, PERFORMANCE_TRACE_STATE_CHANNEL, type PerformanceTraceAPI, type PerformanceTraceState } from '../shared/performanceTrace';
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
-import { createSoftwareCompositingSubscription } from './softwareCompositing';
 import { createLiveScreenEmbedBridge, createLiveScreenRelayBridge } from './liveScreenEmbed';
 import { createIpcFanOut, type IpcCallback } from './ipcFanOut';
 import { createVoiceInputBridge } from './voiceInputBridge';
@@ -175,10 +174,14 @@ import {
   type MenubarState,
 } from '../shared/menubarQuota';
 import {
+  AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL,
+  AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL,
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
+  AWAY_GUARD_SET_APPEARANCE_CHANNEL,
   AWAY_GUARD_SET_DELAY_CHANNEL,
   AWAY_GUARD_SET_ENABLED_CHANNEL,
+  type AwayGuardAppearance,
   type AwayGuardDelaySeconds,
   type AwayGuardPreviewResult,
   type AwayGuardState,
@@ -1223,7 +1226,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   supportsBetaUpdateChannel: supportsBetaUpdateChannel(process.platform, process.arch),
   windowBackdropMaterial: readWindowBackdropMaterialFromArgv(process.argv),
   gpuFallback: readGpuFallbackFromArgv(process.argv),
-  onSoftwareCompositingChanged: createSoftwareCompositingSubscription(),
   onWindowBackdropMaterialChanged: (
     cb: (material: import('../shared/windowBackdrop').WindowsBackdropMaterial) => void,
   ) =>
@@ -2049,6 +2051,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(AWAY_GUARD_SET_ENABLED_CHANNEL, enabled),
     setAwayGuardDelay: (delaySeconds: AwayGuardDelaySeconds | null): Promise<AwayGuardState> =>
       ipcRenderer.invoke(AWAY_GUARD_SET_DELAY_CHANNEL, delaySeconds),
+    setAwayGuardAppearance: (appearance: AwayGuardAppearance): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_SET_APPEARANCE_CHANNEL, appearance),
+    chooseAwayGuardCustomImage: (): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL),
+    clearAwayGuardCustomImage: (): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL),
     previewAwayGuard: (): Promise<AwayGuardPreviewResult> => ipcRenderer.invoke(AWAY_GUARD_PREVIEW_CHANNEL),
     setSwallowActivationClick: (enabled: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke(WINDOW_BEHAVIOR_SET_SWALLOW_ACTIVATION_CLICK_CHANNEL, enabled),
@@ -4417,8 +4425,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
   openWithPlugin: (filePath: string, instanceId: string) =>
     ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
-  openPath: (filePathOrUrl: string) =>
-    invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl),
+  openPath: (filePathOrUrl: string, editor?: import('../shared/openPathResult').TaskEditor) =>
+    invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl, editor),
 
   listOpenWithApps: (params: {
     filePath: string;

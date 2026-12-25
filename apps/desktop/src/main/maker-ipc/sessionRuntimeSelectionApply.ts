@@ -3,6 +3,7 @@ import { acpHarnessKeyFromProviderId, acpHostProviderIdFromProviderId, type Agen
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { throwContextUsageUnknownError } from './contextUsageUnknownError.js';
 import { sessions } from '../localDb/schema.js';
+import { hasFreshCrossEngineHandoff } from '../localDb/agentHandoffPendingQueries.js';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, readDeviceLinkModelSelectionOrigin, deviceLinkInvokeControllerSupports } from '../device-link/invoke-context.js';
 import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, setSessionProvider, hydrateSessionProvider, clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
@@ -409,6 +410,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           contextTokens: sessions.contextTokens,
           contextWindow: sessions.contextWindow,
           lastTurnEndedAt: sessions.lastTurnEndedAt,
+          clearedAt: sessions.clearedAt,
           scheduledModelBaseline: sessions.scheduledModelBaseline,
         })
         .from(sessions)
@@ -1398,6 +1400,21 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             : 'Switch back to the previous model or switch models on the computer running this task.';
           throwIpcError('PRECONDITION_FAILED', `${message}. ${recoveryGuidance}`);
         }
+        const shrinkingWithUnknownUsage = runtimeRouteChanged && (runtimeStatus.lastTurnEndedAt ?? 0) > 0 &&
+          contextTokens <= 0 && !modelSwitchPreservesContextWindow(
+            budgetCompareWindow ?? runtimeStatus.contextWindow, targetContextWindow,
+          );
+        let rebuildFreshSwitchHandoff = false;
+        if (shrinkingWithUnknownUsage && verifiedTargetWindow && !runtimeStatus.remoteHostId &&
+            !runtimeStatus.agentDeviceId && !runtimeStatus.orcaRole && !parseOrcaRemoteLead(runtimeStatus.orcaRemoteLead)) {
+          rebuildFreshSwitchHandoff = await hasFreshCrossEngineHandoff(
+            sessionId,
+            runtimeStatus.agentKind,
+            Math.max(runtimeStatus.lastTurnEndedAt ?? 0, runtimeStatus.clearedAt ?? 0),
+          );
+          assertRuntimeOwnerCurrent();
+          if (isSessionInTurn(sessionId)) return deferLockedSelection();
+        }
         const modelSwitchPlan = planUserRuntimeModelSwitch({
           agentKind: runtimeAgentKind ?? 'claude-code',
           model,
@@ -1460,11 +1477,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           );
         }
         let forceMissingCustomConnectionRebuild = false;
-        if (zeroUsageWindowUnverified) {
-          if (runtimeAgentKind === 'pi' && internalOptions.applyingUserSelectionOnSend &&
+        if (zeroUsageWindowUnverified && !rebuildFreshSwitchHandoff) {
+          const canProbePiLiveUsage =
+            internalOptions.applyingUserSelectionOnSend === true ||
+            internalOptions.source === 'fallback' ||
+            internalOptions.configStaged === true;
+          if (runtimeAgentKind === 'pi' && canProbePiLiveUsage &&
               (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
               localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
-              contextTokensKnown && liveContextTokens === 0 && verifiedTargetWindow &&
+              contextTokensKnown && contextTokens === 0 && liveContextTokens === 0 && verifiedTargetWindow &&
               liveSessionBeforeRouteChange?.getContextUsage) {
             const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
               const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
@@ -1474,7 +1495,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage &&
+                Number.isFinite(usage.totalTokens) && usage.totalTokens > 0 &&
                 shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
               verifiedPiContextTokens = usage.totalTokens;
             }
@@ -1498,7 +1520,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         if (
           !ownerPiFinalWindow &&
-          (!modelSwitchPlan.skipRebuild || forceMissingCustomConnectionRebuild) &&
+          (rebuildFreshSwitchHandoff || !modelSwitchPlan.skipRebuild || forceMissingCustomConnectionRebuild) &&
           typeof targetContextWindow === 'number' &&
           targetContextWindow > 0
         ) {
@@ -1514,11 +1536,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           try {
             preparation = await contextOverflowRolloverHolder.prepareModelWindowSwitch(sessionId, {
               contextWindow: targetContextWindow!,
-              verifiedHandoffWindow: runtimeAgentKind ? resolveWindowForRoute(
+              verifiedHandoffWindow: resolveWindowForRoute(
                 runtimeAgentKind, model, targetRouteProviderId, 'required',
-              ) : null,
+              ),
               nextInputChars: internalOptions.nextInputChars,
               recheckTargetPressure: true,
+              ...(rebuildFreshSwitchHandoff ? { rebuildFreshSwitchHandoff: true } : {}),
               confirmedTargetPressure:
                 (internalOptions.source === 'user' &&
                   (ownerWindowRebuild || localWindowRebuild)) || unattendedWindowRebuild ||

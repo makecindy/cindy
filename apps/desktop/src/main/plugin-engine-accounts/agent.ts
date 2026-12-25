@@ -70,10 +70,12 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
     lease.assertDispatchable(selection.model);
     lease.prepareQuotaDispatch();
   };
-  if (handle.negotiatedCapabilities) lease.observeModels(handle.negotiatedCapabilities.availableModels);
+  if (handle.negotiatedCapabilities && handle.negotiatedCapabilities.availableModelsOmitted !== true) {
+    lease.observeModels(handle.negotiatedCapabilities.availableModels);
+  }
   const stopModelUpdates = handle.onCapabilitiesChange?.(capabilities => {
     if (closing) return;
-    if (capabilities) lease.observeModels(capabilities.availableModels);
+    if (capabilities && capabilities.availableModelsOmitted !== true) lease.observeModels(capabilities.availableModels);
     lease.updateRunningModel(handle.model ?? '');
   });
   return new Proxy(handle, {

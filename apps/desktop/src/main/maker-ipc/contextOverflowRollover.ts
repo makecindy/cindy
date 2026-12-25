@@ -653,6 +653,7 @@ interface ModelWindowSwitchTarget {
   verifiedHandoffWindow?: number | null;
   nextInputChars?: number;
   recheckTargetPressure?: boolean;
+  rebuildFreshSwitchHandoff?: boolean;
   confirmedTargetPressure?: boolean;
   allowPersistedColdPiHandoff?: boolean;
   forceRebuildWhenUsageUnknown?: boolean;
@@ -1027,14 +1028,15 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     target.signal?.throwIfAborted();
     await deps.drainPersistQueue();
     const sessionRow = await deps.getSessionRow(sessionId);
-    if (!sessionRow || sessionRow.status === 'deleted' || !sessionRow.sdkSessionId) {
+    if (!sessionRow || sessionRow.status === 'deleted' ||
+        (!sessionRow.sdkSessionId && (!target.rebuildFreshSwitchHandoff || target.replacementRoute))) {
       return 'not-needed';
     }
     const forceMissingSourceRebuild =
       target.forceRebuildWhenUsageUnknown === true &&
       target.confirmedTargetPressure === true &&
       !sessionRow.remoteHostId;
-    if (sessionRow.agentKind === 'codex' && !forceMissingSourceRebuild) return 'not-needed';
+    if (sessionRow.agentKind === 'codex' && !forceMissingSourceRebuild && !target.rebuildFreshSwitchHandoff) return 'not-needed';
     const persistedContextTokens =
       typeof sessionRow.contextTokens === 'number' &&
       Number.isFinite(sessionRow.contextTokens) &&
@@ -1047,7 +1049,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       target.allowPersistedColdPiHandoff === true &&
       sessionRow.agentKind === 'pi' &&
       !sessionRow.remoteHostId;
-    if (sessionRow.agentKind === 'pi' && !live && !allowPersistedColdPiHandoff) {
+    if (sessionRow.agentKind === 'pi' && !live && !allowPersistedColdPiHandoff && !target.rebuildFreshSwitchHandoff) {
       if (sessionRow.remoteHostId) {
         if (persistedContextTokens === 0 &&
             !modelSwitchPreservesContextWindow(sessionRow.contextWindow, target.contextWindow)) {
@@ -1091,6 +1093,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       liveContextTokens !== null && (liveContextTokens > 0 || persistedContextTokens === 0)
         ? liveContextTokens
         : persistedContextTokens;
+    if (target.rebuildFreshSwitchHandoff && contextTokens !== 0) return 'unknown-context';
     const reportedCurrentWindow =
       liveUsage && Number.isFinite(liveUsage.contextWindow) && liveUsage.contextWindow > 0
         ? liveUsage.contextWindow
@@ -1123,6 +1126,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       contextTokens === 0 &&
       !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow);
     if (
+      !target.rebuildFreshSwitchHandoff &&
       contextTokens === 0 &&
       !forceUnknownUsageRebuild &&
       !modelSwitchPreservesContextWindow(currentContextWindow, target.contextWindow)
@@ -1139,9 +1143,9 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
             autoCompactThresholdPct: MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
           }),
         ));
-    if (currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
+    if (!target.rebuildFreshSwitchHandoff && currentContextWindow <= 0 && !targetPressureRequiresRebuild) return 'not-needed';
     if (
-      !targetPressureRequiresRebuild &&
+      !target.rebuildFreshSwitchHandoff && !targetPressureRequiresRebuild &&
       !shouldRebuildForModelWindowSwitch({
         contextTokens,
         currentContextWindow,
@@ -1197,7 +1201,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       sourceModel: sessionRow.model ?? null,
       sourceProviderId: sessionRow.providerId ?? null,
       expectedClearedAt: sessionRow.clearedAt,
-      ...(target.replacementRoute ? {
+      ...(target.rebuildFreshSwitchHandoff && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
+      ...(target.replacementRoute && sessionRow.sdkSessionId ? {
         replacementRoute: { ...target.replacementRoute, expectedSdkSessionId: sessionRow.sdkSessionId },
       } : {}),
     }, ...(target.signal ? [target.signal] : []));

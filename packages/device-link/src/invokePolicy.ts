@@ -1,4 +1,4 @@
-import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
+import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, DL_HISTORY_QUERY_CHANNEL, DL_SESSION_HANDOFF_CHANNEL, INVOKE_TIMEOUT_OVERRIDES_MS } from './allowlist.js';
 import { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS } from './remoteDesktop.js';
 import { REMOTE_DESKTOP_ICE_CONFIG_TIMEOUT_MS } from './remoteDesktopIce.js';
 import {
@@ -12,7 +12,7 @@ import { REMOTE_AGENT_CHANNEL, isRemoteAgentReadInvoke, remoteAgentInvokeHoldMs 
 import { FILE_PEER_CHANNEL, FILE_PEER_STREAM_RPC_MAX_TIMEOUT_MS } from './filePeer.js';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { PROVIDER_SHARE_GROUP_STATUS_REQUEST } from './providerShareCatalog.js';
-import { REMOTE_RESOURCE_LIST_CHANNEL } from './remoteResources.js';
+import { REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_MANIFEST_CHANNEL } from './remoteResources.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { isSshTunnelCloseInvoke, isSshTunnelReadInvoke, isSshTunnelUnscheduledInvoke, sshTunnelInvokeHoldMs } from './sshTunnel.js';
 import {
@@ -327,6 +327,31 @@ export function resolveRemoteInvokeTimeoutMs(
 }
 
 const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
+  REMOTE_RESOURCE_MANIFEST_CHANNEL,
+  REMOTE_RESOURCE_LIST_CHANNEL,
+  'local-db:project-aliases:list',
+  'local-db:sessions:interrupted-pending',
+  'sidebar-settings:get-project-aliases',
+  'sidebar-settings:get-project-order',
+  'sidebar-settings:get-project-icon-image',
+  'sidebar-settings:list-project-imports',
+  'maker:get-capabilities',
+  'maker:list-available-agents',
+  'maker:any-session-in-turn',
+  'maker:session-in-turn',
+  'maker:session-background-activity',
+  'maker:session-background-tasks:list',
+  'maker:background-task:output-tail',
+  'maker:get-workflow-progress',
+  'maker:schedule:list',
+  'maker:schedule:get',
+  'maker:schedule:list-runs',
+  'maker:schedule:list-sidebar-index-runs',
+  'maker:schedule:list-cost-summaries',
+  'maker:schedule:get-runtime-state',
+  'maker:schedule:get-inflight-count',
+  'maker:schedule:get-unread-count',
+  'maker:schedule:list-templates',
   'worktree:restore-status',
   'local-db:sessions:list',
   'local-db:sessions:get',
@@ -352,6 +377,8 @@ const PEER_RESET_RETRYABLE_READ_CHANNELS = new Set([
 ]);
 
 export function isPeerResetRetryableInvoke(channel: string, args?: unknown[]): boolean {
+  if (channel === DL_HISTORY_QUERY_CHANNEL) return true;
+  if (channel === 'maker:provider:list' || channel === 'maker:list-plugin-engines') return !args?.length;
   return (channel === ORCA_REMOTE_WORKER_WORKTREE_CHANNEL && isOrcaRemoteWorkerWorktreeStatus(args?.[0]))
     || isPeerResetRetryableReadChannel(channel) || isRemoteAgentReadInvoke(channel, args) || isSshTunnelReadInvoke(channel, args);
 }

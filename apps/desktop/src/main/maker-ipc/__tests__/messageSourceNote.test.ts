@@ -142,12 +142,71 @@ describe('buildWireMessageSourceNote', () => {
     } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
     expect(group).not.toContain('需要回复时再用');
     expect(group).not.toContain('send_to_session');
+    expect(group).not.toContain('reply_group_thread');
 
     const remote = buildWireMessageSourceNote({ origin: {
       kind: 'session', senderSessionId: 'studio::s-1', senderSessionTitle: 'Remote',
     } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: false } });
     expect(remote).toContain('不能直接给另一台电脑上的这个任务发消息');
     expect(remote).not.toContain('name="send_to_session"');
+  });
+
+  it('routes a group-thread partner back through reply_group_thread and mentions its group actor', () => {
+    const origin = {
+      kind: 'session', senderSessionId: 'group-lane-a', senderSessionTitle: '群话题 A',
+      senderBotId: 'bot-a', senderBotName: 'A',
+      groupThread: { groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-a', speakerName: 'A',
+        threadRootId: 'root-1', replyAsTeammate: true },
+    };
+    const claude = buildWireMessageSourceNote({ origin }, {
+      sendToSession: { agentKind: 'claude-code', supportsRemote: true },
+    });
+    expect(claude).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
+    expect(claude).toContain('reply_group_thread');
+    expect(claude).toContain('group_id="g-1"');
+    expect(claude).toContain('target_message_id="root-1"');
+    expect(claude).toContain('as_teammate=true');
+    expect(claude).toContain('mention_actor_ids=["actor-a"]');
+    expect(claude).not.toContain('send_to_session');
+
+    const pi = buildWireMessageSourceNote({ origin }, {
+      sendToSession: { agentKind: 'pi', supportsRemote: true },
+    });
+    expect(pi).toContain('cindy_mcp_call_tool');
+    expect(pi).toContain('"name":"reply_group_thread"');
+    expect(pi).toContain('"group_id":"g-1"');
+    expect(pi).toContain('"target_message_id":"root-1"');
+    expect(pi).toContain('"as_teammate":true');
+    expect(pi).toContain('"mention_actor_ids":["actor-a"]');
+    expect(pi).not.toContain('send_to_session');
+  });
+
+  it('does not invent a group-thread reply route when authorization or actor info is missing', () => {
+    const unavailable = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'group-lane-a', senderSessionTitle: 'Group',
+      senderBotId: 'bot-a', senderBotName: 'A', groupReplyUnavailable: true,
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(unavailable).toContain('回复不到原会话');
+    expect(unavailable).toContain('把结果留在当前任务里');
+    expect(unavailable).not.toContain('send_to_session');
+    expect(unavailable).not.toContain('reply_group_thread');
+
+    const missingRoot = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'group-lane-a', senderSessionTitle: 'Group',
+      senderBotId: 'bot-a', senderBotName: 'A',
+      groupThread: { groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-a', speakerName: 'A', replyAsTeammate: true },
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(missingRoot).not.toContain('send_to_session');
+    expect(missingRoot).not.toContain('reply_group_thread');
+    expect(missingRoot).toContain('把结果留在当前任务里');
+
+    const notTeammateTarget = buildWireMessageSourceNote({ origin: {
+      kind: 'session', senderSessionId: 'group-lane-a', senderSessionTitle: 'Group',
+      senderBotId: 'bot-a', senderBotName: 'A',
+      groupThread: { groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-a', speakerName: 'A', threadRootId: 'root-1' },
+    } }, { sendToSession: { agentKind: 'claude-code', supportsRemote: true } });
+    expect(notTeammateTarget).not.toContain('send_to_session');
+    expect(notTeammateTarget).not.toContain('reply_group_thread');
   });
 
   it('tells the target not to reply when the sending computer does not accept replies', () => {
