@@ -115,7 +115,7 @@ import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { keepUnavailableOrHiddenRemoteKeys, type RemoteProjectCatalogs } from '@/features/device-link/remoteRecentWorkdirs';
 import { projectKeyForDeepLink } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { pendingFocusMatchesSession, usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import { useSectionLocateReveal } from '../useSectionLocateReveal';
 import { buildSessionSourceLabelMap } from '../../lib/sessionSourceLabel';
 import { aggregateSessionLamps, type SessionLampAggregate } from '../../lib/sessionLampAggregation';
@@ -711,8 +711,8 @@ export function ProjectsSection({
   const locateHasTarget = (() => {
     if (!pendingFocus) return false;
     if (pendingFocus.sessionId) {
-      return mixedEntries.some((entry) => entrySessions(entry).some((session) => session.id === pendingFocus.sessionId))
-        || renderedOrdinaryUnclassified.some((session) => session.id === pendingFocus.sessionId);
+      return mixedEntries.some((entry) => entrySessions(entry).some((session) => pendingFocusMatchesSession(pendingFocus, session)))
+        || renderedOrdinaryUnclassified.some((session) => pendingFocusMatchesSession(pendingFocus, session));
     }
     const target = pendingFocus.workingDir;
     const targetComparisonKey = projectComparisonKey(projectKeyForDeepLink(target, selfDeviceId) ?? `local:${target}`);
@@ -898,13 +898,19 @@ export function ProjectsSection({
     setInstantRevealDeviceKey(key);
   };
   const locating = useContext(SidebarSessionLocationContext);
-  if (deviceGroupingActive && locating && !locating.pinned) {
-    const section = deviceSections.find((item) =>
-      item.entries.some((entry) =>
-        entrySessions(entry).some((session) => sessionRowKey(session) === locating.rowKey),
-      ),
-    );
-    if (section) revealDeviceSection(section);
+  if (locating && !locating.pinned) {
+    if (deviceGroupingActive) {
+      const section = deviceSections.find((item) =>
+        item.entries.some((entry) =>
+          entrySessions(entry).some((session) => sessionRowKey(session) === locating.rowKey),
+        ),
+      );
+      if (section) revealDeviceSection(section);
+    }
+    if (mainListCollapsed && !locateReveal) {
+      setInstantReveal(true);
+      setLocateReveal(true);
+    }
   }
   if (
     deviceGroupingActive &&
@@ -914,11 +920,14 @@ export function ProjectsSection({
   ) {
     const { comparisonKey } = revealedProject;
     const { sessionId } = pendingFocus;
+    const matchesSession = (session: Parameters<typeof pendingFocusMatchesSession>[1]) =>
+      pendingFocusMatchesSession(pendingFocus, session);
     const targetSection = deviceSections.find((section) =>
       section.entries.some((entry) =>
         entry.kind === 'project'
           ? projectComparisonKey(entry.project.projectKey) === comparisonKey
-          : sessionId != null && entrySessions(entry).some((session) => session.id === sessionId),
+            || (sessionId != null && entrySessions(entry).some(matchesSession))
+          : sessionId != null && entrySessions(entry).some(matchesSession),
       ),
     );
     if (targetSection) {

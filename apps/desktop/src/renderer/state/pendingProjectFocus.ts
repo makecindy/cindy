@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from 'react';
 
 export type ProjectFocusOptions =
-  | { sessionId: string; onlyIfVisible?: never }
-  | { sessionId?: never; onlyIfVisible?: boolean };
+  | { sessionId: string; deviceId?: string; onlyIfVisible?: never }
+  | { sessionId?: never; deviceId?: never; onlyIfVisible?: boolean };
 
 type PendingFocus = ProjectFocusOptions & {
   workingDir: string;
@@ -19,7 +19,12 @@ function emit(): void {
 
 export function requestProjectFocus(workingDir: string, options?: ProjectFocusOptions): void {
   if (!workingDir && !options?.sessionId) return;
-  pending = { ...options, workingDir, nonce: nextNonce++ };
+  const rawDeviceId = options?.deviceId;
+  const deviceId = rawDeviceId === 'local' ? undefined : rawDeviceId;
+  const focus: ProjectFocusOptions = options?.sessionId !== undefined
+    ? { sessionId: options.sessionId, ...(deviceId === undefined ? {} : { deviceId }) }
+    : { ...(options?.onlyIfVisible === undefined ? {} : { onlyIfVisible: options.onlyIfVisible }) };
+  pending = { ...focus, workingDir, nonce: nextNonce++ };
   emit();
 }
 
@@ -40,6 +45,72 @@ function subscribe(cb: () => void): () => void {
 
 export function usePendingProjectFocus(): PendingFocus | null {
   return useSyncExternalStore(subscribe, getPendingProjectFocus, getPendingProjectFocus);
+}
+
+const RESERVED_SESSION_ROUTE_SEGMENTS = new Set(['boot', 'new', 'new-dialogue', 'scheduled', 'files']);
+
+export interface OrdinarySessionRouteTarget {
+  sessionId: string;
+  deviceId?: string;
+}
+
+function decodeRouteSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+export function ordinarySessionTargetFromRoute(committedPath: string): OrdinarySessionRouteTarget | null {
+  const url = new URL(committedPath, 'https://cindy.invalid');
+  const match = /^\/cc-agent\/(?:orca\/)?([^/]+)\/?$/.exec(url.pathname);
+  if (!match?.[1]) return null;
+  const leaderId = decodeRouteSegment(match[1]);
+  if (!leaderId || RESERVED_SESSION_ROUTE_SEGMENTS.has(leaderId)) return null;
+  const rawWorkerId = url.searchParams.get('worker');
+  const sessionId = rawWorkerId ? decodeRouteSegment(rawWorkerId) : leaderId;
+  if (!sessionId || RESERVED_SESSION_ROUTE_SEGMENTS.has(sessionId)) return null;
+  const rawDevice = url.searchParams.get('device');
+  const deviceId = rawDevice && rawDevice !== 'local' ? rawDevice : undefined;
+  return deviceId === undefined ? { sessionId } : { sessionId, deviceId };
+}
+
+export function pendingFocusMatchesSession(
+  focus: { sessionId?: string; deviceId?: string } | null | undefined,
+  session: { id: string; deviceLinkDeviceId?: string | null },
+): boolean {
+  if (!focus?.sessionId) return false;
+  return session.id === focus.sessionId
+    && (session.deviceLinkDeviceId ?? undefined) === (focus.deviceId ?? undefined);
+}
+
+function isSessionOnlyPending(focus: PendingFocus | null): focus is PendingFocus & { sessionId: string } {
+  return Boolean(focus && focus.sessionId && !focus.workingDir);
+}
+
+export function cancelSupersededSessionLocate(committedPath: string): void {
+  if (!isSessionOnlyPending(pending)) return;
+  const target = ordinarySessionTargetFromRoute(committedPath);
+  if (!target) {
+    pending = null;
+    emit();
+    return;
+  }
+  if (target.sessionId !== pending.sessionId
+    || (target.deviceId ?? undefined) !== (pending.deviceId ?? undefined)) {
+    pending = null;
+    emit();
+  }
+}
+
+export function locateDirectSessionRoute(committedPath: string): void {
+  if (pending) return;
+  const target = ordinarySessionTargetFromRoute(committedPath);
+  if (!target) return;
+  requestProjectFocus('', target.deviceId === undefined
+    ? { sessionId: target.sessionId }
+    : { sessionId: target.sessionId, deviceId: target.deviceId });
 }
 
 const LOCATE_HIGHLIGHT_MS = 1200;
@@ -71,4 +142,3 @@ export function useProjectLocated(projectKey: string): boolean {
   const getSnapshot = () => locatedProjectKey === projectKey;
   return useSyncExternalStore(subscribeLocated, getSnapshot, getSnapshot);
 }
-

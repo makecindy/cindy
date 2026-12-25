@@ -134,7 +134,7 @@ export interface SessionEntryNavigatorDeps {
   captureOwner?: () => () => boolean;
   consumeAlert: (sessionId: string, islandEntryId: string) => void;
   openOrdinary: (sessionId: string, messageClientId: string | undefined, isLatest: () => boolean, deviceId?: string) => void;
-  locateOrdinarySession?: (sessionId: string) => void;
+  locateOrdinarySession?: (sessionId: string, deviceId?: string) => void;
 }
 
 export interface SessionEntryNavigator {
@@ -164,8 +164,12 @@ export function createSessionEntryNavigator(
       throw error;
     }
   };
+  const locateOrdinary = (sessionId: string, deviceId?: string) => {
+    if (deviceId === undefined || deviceId === 'local') deps.locateOrdinarySession?.(sessionId);
+    else deps.locateOrdinarySession?.(sessionId, deviceId);
+  };
   const openOrdinaryLocated = (sessionId: string, messageClientId: string | undefined, isLatest: () => boolean, deviceId?: string) => {
-    deps.locateOrdinarySession?.(sessionId);
+    locateOrdinary(sessionId, deviceId);
     if (deviceId === undefined) deps.openOrdinary(sessionId, messageClientId, isLatest);
     else deps.openOrdinary(sessionId, messageClientId, isLatest, deviceId);
   };
@@ -175,6 +179,7 @@ export function createSessionEntryNavigator(
     committedSinceOpen = new Set();
     const ownerCurrent = deps.captureOwner?.() ?? (() => true);
     const isLatest = () => sequence === entry && ownerCurrent();
+    let locateDeviceId = deviceId === 'local' ? undefined : deviceId;
     if (deviceId === 'local') {
       openOrdinaryLocated(sessionId, messageClientId, isLatest, deviceId);
       return;
@@ -183,7 +188,10 @@ export function createSessionEntryNavigator(
       void deps.isRemoteDevice(deviceId).then((remote) => {
         if (!isLatest() || committedSinceOpen.size > 0) return;
         if (remote) openOrdinaryLocated(sessionId, messageClientId, isLatest, deviceId);
-        else openLocal();
+        else {
+          locateDeviceId = undefined;
+          openLocal();
+        }
       }).catch(() => undefined);
       return;
     }
@@ -195,17 +203,37 @@ export function createSessionEntryNavigator(
         return;
       }
       let movedToBotPage = false;
-      openOrdinaryLocated(sessionId, messageClientId, () => isLatest() && !movedToBotPage && committedSinceOpen.size === 0);
-      if (known) return;
+      const ordinaryIsLatest = () => isLatest() && !movedToBotPage && committedSinceOpen.size === 0;
+      if (known) {
+        locateOrdinary(sessionId, locateDeviceId);
+        if (deviceId === undefined) deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
+        else deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest, deviceId);
+        return;
+      }
+      if (deviceId === undefined) deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
+      else deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest, deviceId);
       const ordinaryRoute = `/cc-agent/${encodeURIComponent(sessionId)}`;
+      const locateSettledOrdinary = () => {
+        if (!isLatest() || movedToBotPage) return;
+        for (const path of committedSinceOpen) {
+          if (path !== ordinaryRoute) return;
+        }
+        locateOrdinary(sessionId, locateDeviceId);
+      };
       void deps.resolveBotRoute(sessionId).then((target) => {
-        if (!isLatest() || !target || target.route.startsWith('/cc-agent/')) return;
+        if (!isLatest()) return;
+        if (!target || target.route.startsWith('/cc-agent/')) {
+          locateSettledOrdinary();
+          return;
+        }
         for (const path of committedSinceOpen) {
           if (path !== ordinaryRoute && path !== target.route) return;
         }
         movedToBotPage = true;
         openBotTarget(entry, sessionId, target, islandEntryId, messageClientId);
-      }).catch(() => undefined);
+      }).catch(() => {
+        locateSettledOrdinary();
+      });
     }
   };
   return Object.assign(open, {

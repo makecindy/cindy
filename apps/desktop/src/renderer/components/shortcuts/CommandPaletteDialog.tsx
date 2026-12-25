@@ -838,7 +838,10 @@ function CommandPaletteContent({
                 requestProjectFocus(project.projectKey, { onlyIfVisible: true });
               }
             } else {
-              requestProjectFocus(project.projectKey, { sessionId: session.id });
+              requestProjectFocus(project.projectKey, {
+                sessionId: session.id,
+                ...(session.deviceLinkDeviceId ? { deviceId: session.deviceLinkDeviceId } : {}),
+              });
             }
           });
         },

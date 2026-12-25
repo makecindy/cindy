@@ -13,7 +13,7 @@ describe('useSectionLocateReveal', () => {
     consumePendingProjectFocus();
   });
 
-  it('keeps judging until the target appears, then expands once and clears the request', () => {
+  it('keeps judging until the target appears and the section is loaded, then expands once and clears the request', () => {
     const onExpand = vi.fn();
     act(() => {
       requestProjectFocus('', { sessionId: 's1' });
@@ -24,6 +24,9 @@ describe('useSectionLocateReveal', () => {
     expect(onExpand).not.toHaveBeenCalled();
     expect(getPendingProjectFocus()).not.toBeNull();
     rerender({ loaded: false, hasTarget: true, shouldExpand: true, onExpand });
+    expect(onExpand).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()).not.toBeNull();
+    rerender({ loaded: true, hasTarget: true, shouldExpand: true, onExpand });
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(getPendingProjectFocus()).toBeNull();
   });
@@ -100,6 +103,36 @@ describe('useSectionLocateReveal', () => {
     });
     expect(onExpand).not.toHaveBeenCalled();
     expect(getPendingProjectFocus()).not.toBeNull();
+    rerender({ loaded: true, hasTarget: true, shouldExpand: true, onExpand });
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('keeps a matched working-directory request pending until the section finishes loading', () => {
+    const onExpand = vi.fn();
+    act(() => {
+      requestProjectFocus('/some/project');
+    });
+    const { rerender } = renderHook((props: SectionLocateRevealArgs) => useSectionLocateReveal(props), {
+      initialProps: { loaded: false, hasTarget: true, shouldExpand: true, onExpand },
+    });
+    expect(onExpand).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()?.workingDir).toBe('/some/project');
+    rerender({ loaded: true, hasTarget: true, shouldExpand: true, onExpand });
+    expect(onExpand).toHaveBeenCalledTimes(1);
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('keeps a matched session locate pending until the section finishes loading', () => {
+    const onExpand = vi.fn();
+    act(() => {
+      requestProjectFocus('', { sessionId: 's1' });
+    });
+    const { rerender } = renderHook((props: SectionLocateRevealArgs) => useSectionLocateReveal(props), {
+      initialProps: { loaded: false, hasTarget: true, shouldExpand: true, onExpand },
+    });
+    expect(onExpand).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()?.sessionId).toBe('s1');
     rerender({ loaded: true, hasTarget: true, shouldExpand: true, onExpand });
     expect(onExpand).toHaveBeenCalledTimes(1);
     expect(getPendingProjectFocus()).toBeNull();

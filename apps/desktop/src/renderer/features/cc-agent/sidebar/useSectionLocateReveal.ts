@@ -15,12 +15,12 @@ export interface SectionLocateRevealArgs {
 export function useSectionLocateReveal({ loaded, hasTarget, shouldExpand, onExpand }: SectionLocateRevealArgs): void {
   const pendingFocus = usePendingProjectFocus();
   const [recordedNonce, setRecordedNonce] = useState<number | null>(null);
-  if (pendingFocus && pendingFocus.nonce !== recordedNonce && hasTarget) {
+  if (pendingFocus && loaded && pendingFocus.nonce !== recordedNonce && hasTarget) {
     setRecordedNonce(pendingFocus.nonce);
     if (shouldExpand) onExpand();
   }
   useEffect(() => {
-    if (!pendingFocus) return;
+    if (!pendingFocus || !loaded) return;
     const recorded = recordedNonce === pendingFocus.nonce;
     if (!recorded) {
       const sessionOnlyRequest = Boolean(pendingFocus.sessionId) && !pendingFocus.workingDir;

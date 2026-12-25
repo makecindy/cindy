@@ -64,7 +64,7 @@ import type { PinnedSidebarEntry } from '../../lib/pinnedSidebarOrder';
 import { projectKeyComparisonKey } from '../../lib/projectGrouping';
 import { projectKeyForDeepLink, type ProjectKeyComparisonScope } from '../../../../../shared/projectKeys';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
-import { usePendingProjectFocus } from '@/state/pendingProjectFocus';
+import { pendingFocusMatchesSession, usePendingProjectFocus } from '@/state/pendingProjectFocus';
 import type { PinnedSortBy } from '../../hooks/helpers/sidebarFilterCore';
 import { SidebarScrollAnchorProbe, type SidebarScrollAnchorTracker } from '../SidebarScrollAnchor';
 export type { PinnedSidebarEntry } from '../../lib/pinnedSidebarOrder';
@@ -256,7 +256,8 @@ export function PinnedSection({
     return (entry: PinnedSidebarEntry) =>
       entry.kind === 'project'
         ? comparisonKey(entry.project.projectKey) === target
-        : entry.session.id === pendingFocus.sessionId;
+          || entry.displaySessions.some((session) => pendingFocusMatchesSession(pendingFocus, session))
+        : pendingFocusMatchesSession(pendingFocus, entry.session);
   })();
   const pinnedHasTarget = pinnedLocateIsTarget ? entries.some(pinnedLocateIsTarget) : false;
   useSectionLocateReveal({

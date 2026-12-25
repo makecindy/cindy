@@ -3,8 +3,12 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  cancelSupersededSessionLocate,
   consumePendingProjectFocus,
   getPendingProjectFocus,
+  locateDirectSessionRoute,
+  ordinarySessionTargetFromRoute,
+  pendingFocusMatchesSession,
   requestProjectFocus,
   usePendingProjectFocus,
 } from '@/state/pendingProjectFocus';
@@ -58,5 +62,97 @@ describe('session-only project focus requests', () => {
     requestProjectFocus('/some/project', { sessionId: 'session-2' });
     expect(getPendingProjectFocus()?.workingDir).toBe('/some/project');
     expect(getPendingProjectFocus()?.sessionId).toBe('session-2');
+  });
+});
+
+describe('device-aware session locate requests', () => {
+  it('records a remote device identity and normalizes an explicit local device away', () => {
+    requestProjectFocus('', { sessionId: 'session-1', deviceId: 'device-1' });
+    expect(getPendingProjectFocus()).toMatchObject({ sessionId: 'session-1', deviceId: 'device-1' });
+    requestProjectFocus('', { sessionId: 'session-1', deviceId: 'local' });
+    expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+    requestProjectFocus('/some/project');
+    expect(getPendingProjectFocus()?.deviceId).toBeUndefined();
+  });
+
+  it('matches a session only when both its id and its device identity agree', () => {
+    expect(pendingFocusMatchesSession({ sessionId: 's1' }, { id: 's1', deviceLinkDeviceId: null })).toBe(true);
+    expect(pendingFocusMatchesSession({ sessionId: 's1' }, { id: 's1' })).toBe(true);
+    expect(pendingFocusMatchesSession({ sessionId: 's1', deviceId: 'dev' }, { id: 's1', deviceLinkDeviceId: 'dev' })).toBe(true);
+    expect(pendingFocusMatchesSession({ sessionId: 's1', deviceId: 'dev' }, { id: 's1', deviceLinkDeviceId: null })).toBe(false);
+    expect(pendingFocusMatchesSession({ sessionId: 's1' }, { id: 's1', deviceLinkDeviceId: 'dev' })).toBe(false);
+    expect(pendingFocusMatchesSession({ sessionId: 's1', deviceId: 'dev' }, { id: 's1', deviceLinkDeviceId: 'other' })).toBe(false);
+    expect(pendingFocusMatchesSession({ sessionId: 's1', deviceId: 'dev' }, { id: 's2', deviceLinkDeviceId: 'dev' })).toBe(false);
+    const directoryFocus: { sessionId?: string; deviceId?: string } = {};
+    expect(pendingFocusMatchesSession(directoryFocus, { id: 's1' })).toBe(false);
+    expect(pendingFocusMatchesSession(null, { id: 's1' })).toBe(false);
+  });
+
+  it('reads the target session and device from ordinary session routes', () => {
+    expect(ordinarySessionTargetFromRoute('/cc-agent/session-1')).toEqual({ sessionId: 'session-1' });
+    expect(ordinarySessionTargetFromRoute('/cc-agent/orca/session-1')).toEqual({ sessionId: 'session-1' });
+    expect(ordinarySessionTargetFromRoute('/cc-agent/lead-1?worker=worker-1')).toEqual({ sessionId: 'worker-1' });
+    expect(ordinarySessionTargetFromRoute('/cc-agent/session-1?device=device-1')).toEqual({
+      sessionId: 'session-1',
+      deviceId: 'device-1',
+    });
+    expect(ordinarySessionTargetFromRoute('/cc-agent/session-1?device=local')).toEqual({ sessionId: 'session-1' });
+    expect(ordinarySessionTargetFromRoute('/cc-agent/new')).toBeNull();
+    expect(ordinarySessionTargetFromRoute('/cc-agent/scheduled')).toBeNull();
+    expect(ordinarySessionTargetFromRoute('/cc-agent/files/session-1')).toBeNull();
+    expect(ordinarySessionTargetFromRoute('/cc-agent/orca/new')).toBeNull();
+    expect(ordinarySessionTargetFromRoute('/bots/bot-a')).toBeNull();
+    expect(ordinarySessionTargetFromRoute('/settings')).toBeNull();
+  });
+
+  it('cancels a superseded session locate when another route or device commits', () => {
+    requestProjectFocus('', { sessionId: 'session-1', deviceId: 'device-1' });
+    cancelSupersededSessionLocate('/cc-agent/session-1?device=device-1');
+    expect(getPendingProjectFocus()?.sessionId).toBe('session-1');
+    cancelSupersededSessionLocate('/cc-agent/session-2?device=device-1');
+    expect(getPendingProjectFocus()).toBeNull();
+
+    requestProjectFocus('', { sessionId: 'session-1', deviceId: 'device-1' });
+    cancelSupersededSessionLocate('/cc-agent/session-1');
+    expect(getPendingProjectFocus()).toBeNull();
+
+    requestProjectFocus('', { sessionId: 'session-1', deviceId: 'device-1' });
+    cancelSupersededSessionLocate('/cc-agent/session-1?device=device-2');
+    expect(getPendingProjectFocus()).toBeNull();
+
+    requestProjectFocus('', { sessionId: 'session-1' });
+    cancelSupersededSessionLocate('/cc-agent/session-1?device=local');
+    expect(getPendingProjectFocus()?.sessionId).toBe('session-1');
+    cancelSupersededSessionLocate('/settings');
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
+  it('keeps a worker session locate when its lead route with worker query commits', () => {
+    requestProjectFocus('', { sessionId: 'worker-1' });
+    cancelSupersededSessionLocate('/cc-agent/lead-1?worker=worker-1');
+    expect(getPendingProjectFocus()?.sessionId).toBe('worker-1');
+  });
+
+  it('leaves working-directory requests untouched when the route changes', () => {
+    requestProjectFocus('/some/project');
+    cancelSupersededSessionLocate('/settings');
+    expect(getPendingProjectFocus()?.workingDir).toBe('/some/project');
+  });
+
+  it('locates a direct session route only when no other focus request is pending', () => {
+    locateDirectSessionRoute('/cc-agent/session-1?device=device-1');
+    expect(getPendingProjectFocus()).toMatchObject({
+      workingDir: '',
+      sessionId: 'session-1',
+      deviceId: 'device-1',
+    });
+    locateDirectSessionRoute('/cc-agent/session-2');
+    expect(getPendingProjectFocus()?.sessionId).toBe('session-1');
+    consumePendingProjectFocus();
+    locateDirectSessionRoute('/cc-agent/new');
+    expect(getPendingProjectFocus()).toBeNull();
+    requestProjectFocus('/some/project');
+    locateDirectSessionRoute('/cc-agent/session-1');
+    expect(getPendingProjectFocus()?.workingDir).toBe('/some/project');
   });
 });

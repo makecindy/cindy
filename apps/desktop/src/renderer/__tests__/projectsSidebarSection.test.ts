@@ -32,6 +32,9 @@ describe('Projects sidebar section', () => {
       projectsSectionSource.indexOf('useSectionLocateReveal({'),
     );
     expect(locateBlock).toContain('renderedOrdinaryUnclassified.some');
+    expect(locateBlock).toContain('pendingFocusMatchesSession');
+    expect(projectsSectionSource).toContain('locating && !locating.pinned');
+    expect(projectsSectionSource).toContain('setInstantReveal(true);\n      setLocateReveal(true);');
   });
 
   it('leaves session-only requests for the section locate hook', () => {
@@ -50,8 +53,10 @@ describe('Projects sidebar section', () => {
     expect(mainLayoutSource).toContain('onNotificationFocusSession((sessionId)');
     expect(mainLayoutSource).toContain('navigateToSession(sessionId)');
     expect(mainLayoutSource).toContain(
-      "locateOrdinarySession: (sessionId) => requestProjectFocus('', { sessionId })",
+      "locateOrdinarySession: (sessionId, deviceId) => requestProjectFocus('', deviceId && deviceId !== 'local'",
     );
+    expect(mainLayoutSource).toContain('cancelSupersededSessionLocate(committedPath)');
+    expect(mainLayoutSource).toContain('locateDirectSessionRoute(committedPath)');
     expect(mainLayoutSource).not.toContain('requestMainListSectionExpand');
   });
 
