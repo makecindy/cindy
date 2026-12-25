@@ -52,6 +52,7 @@ import {
 import type { InputHandoffSnapshot } from "@cindy/device-link";
 import { iconSize, radius, spacing, useTheme } from "@/theme";
 import {
+  INPUT_HANDOFF_COMPACT_HEIGHT,
   inputHandoffSheetMode,
   inputHandoffWarnings,
   type InputHandoffQrSheet,
@@ -73,7 +74,6 @@ const sheetRow = (colors: { sheetActionSurface: string; sheetActionBorder: strin
   strokeBorder({ color: colors.sheetActionBorder, shape: "roundedRectangle", cornerRadius, style: { lineWidth: 1 } }),
 ];
 const FIELD_HEIGHT = 50;
-const COMPACT_HEIGHT = 760;
 const BUTTON_HEIGHT = 52;
 
 export function InputHandoffSheet(props: InputHandoffSheetProps) {
@@ -100,7 +100,7 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
   const localHeight = (size: { width: number; height: number }) =>
     size.height *
     (bodySize.width && size.width ? bodySize.width / size.width : 1);
-  const inlineQrActions = mode === "qr" && Platform.OS === "ios" && Platform.isPad;
+  const inlineQrActions = mode === "qr" && Platform.OS === "ios" && (Platform.isPad || height < INPUT_HANDOFF_COMPACT_HEIGHT);
   const contentHeight =
     bodySize.height +
     localHeight(headerSize) +
@@ -204,7 +204,7 @@ export function InputHandoffSheet(props: InputHandoffSheetProps) {
         <Group key={`${width}:${fontScale}`} modifiers={[presentationDragIndicator("visible"), presentationDetents([{ height: sheetHeight }])]}>
           <VStack spacing={spacing.lg} modifiers={[padding({ top: 28, leading: SIDE, trailing: SIDE, bottom: spacing.md })]}>
             <VStack modifiers={[frame({ maxWidth: Infinity }), layoutPriority(1), onGeometryChange(setHeaderSize)]}>
-              <SheetHeader snapshot={snapshot} compact={inlineQrActions || fields.length > 3 || width > height || height < COMPACT_HEIGHT || fontScale > 1.3} />
+              <SheetHeader snapshot={snapshot} compact={inlineQrActions || fields.length > 3 || width > height || height < INPUT_HANDOFF_COMPACT_HEIGHT || fontScale > 1.3} />
             </VStack>
             <ScrollView modifiers={[frame({ maxHeight: bodySize.height || Infinity }), scrollDismissesKeyboard("interactively"), ...(geometry ? [geometry] : [])]}>
               <VStack spacing={spacing.lg} modifiers={[frame({ maxWidth: Infinity }), padding({ bottom: spacing.sm })]}>

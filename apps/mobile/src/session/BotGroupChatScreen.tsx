@@ -1030,6 +1030,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       void revealNativeGroupOriginal(list, node, top, estimate, () => previewVisibility.layoutFor(personalMentionVisibilityKey(id)),
         active).then(finish, () => finish(false));
     } else {
+      if (!active()) return;
       personalLocate.current = null;
       locatingMention.current = false;
       mentionPositionLocked.current = false;
@@ -1052,16 +1053,17 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     }, 2000);
     return () => clearTimeout(timer);
   }, [highlight, floatingHeader, headerHeight, latestOriginals, readingOriginals]);
-  const cancelPendingMentionLocate = useCallback(() => {
+  const cancelPendingLocate = useCallback((mentionOnly = false) => {
     mentionPositionLocked.current = false;
-    if (!locatingMention.current) return;
+    if (mentionOnly ? !locatingMention.current : !pendingLocateTarget.current && !locatingMention.current) return;
     personalLocate.current = null;
     locatingMention.current = false;
+    if (!mentionOnly) restoreOffset.current = null;
     setJumpTarget('');
   }, [setJumpTarget]);
   useEffect(() => {
-    if (!focused) cancelPendingMentionLocate();
-  }, [focused, viewportOwner, cancelPendingMentionLocate]);
+    if (!focused) cancelPendingLocate(true);
+  }, [focused, viewportOwner, cancelPendingLocate]);
   useEffect(() => () => { locateGeneration.current++; }, []);
   const timelineCovered = drawerCoveringChat || settings || threadsOpen || maskSettings || !!catchup || inlineFailures !== null || (diagramAvailable && diagram?.owner === viewportOwner);
   const nativeModalActive = useHasActiveNativeModal();
@@ -1776,7 +1778,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     onScrollBeginDrag: () => {
       if (readingModeRef.current) return;
       viewportIntent.current++;
-      cancelPendingMentionLocate();
+      cancelPendingLocate();
       processUserScrolling.current = true;
       jumpingToBottom.current = false;
       stickToBottom.current = !processViewport.inspecting.current && viewport.current.contentHeight - viewport.current.offsetY - viewport.current.viewportHeight < STICK_TO_BOTTOM_PX;
@@ -1829,7 +1831,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       viewport.current.measuredGroup = group;
       if (!separate && focused && stickToBottom.current && !processUserScrolling.current) {
         followLatestLayout();
-      } else if (jumpTarget && !messagePositions.current.has(jumpTarget)) {
+      } else if (jumpTarget && pendingLocateTarget.current === jumpTarget && !messagePositions.current.has(jumpTarget)) {
         if (personalLocate.current !== jumpTarget) scrollToGroupMessage(scrollRef.current, jumpTarget);
       }
       updateAwayFromBottom(processViewport.inspecting.current || !stickToBottom.current && height - viewport.current.offsetY - viewport.current.viewportHeight >= STICK_TO_BOTTOM_PX);
@@ -1928,7 +1930,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
         onMomentumScrollEnd: event => { onScroll(event); processUserScrolling.current = false; },
         onScrollBeginDrag: () => {
           viewportIntent.current++;
-          cancelPendingMentionLocate();
+          cancelPendingLocate();
           processUserScrolling.current = true;
           jumpingToBottom.current = false;
           stickToBottom.current = !processViewport.inspecting.current && viewport.current.contentHeight - viewport.current.offsetY - viewport.current.viewportHeight < STICK_TO_BOTTOM_PX;
@@ -1964,7 +1966,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           if (!separate && focused && stickToBottom.current && !processUserScrolling.current) {
             jumpingToBottom.current = true;
             readingScrollRef.current?.scrollToEnd({ animated: false });
-          } else if (jumpTarget && !messagePositions.current.has(jumpTarget)) {
+          } else if (jumpTarget && pendingLocateTarget.current === jumpTarget && !messagePositions.current.has(jumpTarget)) {
             if (personalLocate.current !== jumpTarget) scrollToGroupMessage(readingScrollRef.current, jumpTarget);
           }
           updateAwayFromBottom(processViewport.inspecting.current || !stickToBottom.current && height - viewport.current.offsetY - viewport.current.viewportHeight >= STICK_TO_BOTTOM_PX);
