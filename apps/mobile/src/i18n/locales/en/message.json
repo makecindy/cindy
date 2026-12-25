@@ -235,6 +235,7 @@
     "statusCompleted": "Completed",
     "statusFailed": "Failed",
     "statusStopped": "Stopped",
+    "statusBackgroundTaskFailed": "Background task failed",
     "toolUseCount": "{{n}} tool calls",
     "subagentTaskTitle": "Subagent task",
     "subagentRequestedCount_one": "{{count}} item requested",
