@@ -807,6 +807,23 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           throw daemonLockFailure.error ?? error;
         }
       }
+      if (wantLock && !locked && embeddedLockFailure.error &&
+        service?.isDesktopStandby && !daemonCandidate) {
+        try {
+          const reply = await service.requestDesktop(peer, { op: 'lockScreen' });
+          if (!reply || typeof reply !== 'object' ||
+            (reply as { locked?: unknown }).locked !== true) {
+            throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+          }
+          locked = true;
+        } catch (error) {
+          if (isDesktopLockUnavailable(error) || isLegacyUnsupportedDaemonOpError(error)) {
+            daemonLockFailure.error = new Error('DESKTOP_LOCK_UNAVAILABLE');
+          } else {
+            throw error;
+          }
+        }
+      }
       if (wantLock && !locked) {
         throw embeddedLockFailure.error ?? daemonLockFailure.error ?? new Error('DESKTOP_LOCK_UNAVAILABLE');
       }

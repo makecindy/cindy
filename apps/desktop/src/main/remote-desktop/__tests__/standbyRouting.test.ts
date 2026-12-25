@@ -1244,6 +1244,63 @@ describe('multi-display standby routing', () => {
     ]);
   });
 
+  it.each([
+    { name: 'daemon idle', daemonPeer: null as string | null },
+    { name: 'daemon serving another device', daemonPeer: 'other-peer' },
+  ])('borrows an independent daemon lock for an embedded target when $name', async ({ daemonPeer }) => {
+    const h = createStandbyHarness({ platform: 'darwin', standbyConnected: false });
+    const daemon = createEmbeddedHarness({ platform: 'darwin' });
+    await h.route('phone', { op: 'start', displayId: '1', control: true }, 'relay');
+    h.setStandbyConnected(true);
+    let daemonLease: { lease: string } | null = null;
+    if (daemonPeer) {
+      daemonLease = await daemon.controller.request(daemonPeer, {
+        op: 'start', displayId: '1', control: true,
+      }) as { lease: string };
+      h.setDaemonActive({ lease: daemonLease.lease, peer: daemonPeer });
+    }
+    h.embedded.lockScreen.mockRejectedValue(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    h.requestDesktop.mockImplementation((requestPeer, request) =>
+      daemon.controller.request(requestPeer, request));
+
+    await expect(h.route('admin', {
+      op: 'forceStop', peerDeviceId: 'phone', lockScreen: true,
+    }, 'relay')).resolves.toEqual({ stopped: 1, locked: true });
+    expect(h.embedded.controller.activeLeases).toEqual([]);
+    expect(daemon.lockScreen).toHaveBeenCalledOnce();
+    expect(h.requestDesktop.mock.calls.map(([, request]) => request)).toEqual([
+      { op: 'lockScreen' },
+    ]);
+    if (daemonLease) {
+      expect(daemon.controller.hasLease(daemonLease.lease)).toBe(true);
+      await expect(daemon.controller.request(daemonPeer!, {
+        op: 'heartbeat', lease: daemonLease.lease,
+      })).resolves.toMatchObject({ controlling: true });
+    }
+  });
+
+  it.each(['DESKTOP_LOCK_UNAVAILABLE', 'INVALID_REQUEST'])
+  ('preserves both sessions when an embedded target and the independent daemon lock returns %s', async (lockError) => {
+    const h = createStandbyHarness({ platform: 'darwin', standbyConnected: false });
+    const daemon = createEmbeddedHarness({ platform: 'darwin' });
+    await h.route('phone', { op: 'start', displayId: '1', control: true }, 'relay');
+    h.setStandbyConnected(true);
+    const daemonLease = await daemon.controller.request('other-peer', {
+      op: 'start', displayId: '1', control: true,
+    }) as { lease: string };
+    h.setDaemonActive({ lease: daemonLease.lease, peer: 'other-peer' });
+    h.embedded.lockScreen.mockRejectedValue(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    daemon.lockScreen.mockRejectedValue(new Error(lockError));
+    h.requestDesktop.mockImplementation((requestPeer, request) =>
+      daemon.controller.request(requestPeer, request));
+
+    await expect(h.route('admin', {
+      op: 'forceStop', peerDeviceId: 'phone', lockScreen: true,
+    }, 'relay')).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    expect(h.embedded.controller.state).toMatchObject({ peer: 'phone' });
+    expect(daemon.controller.hasLease(daemonLease.lease)).toBe(true);
+  });
+
   it('keeps both sessions intact when daemon and embedded lock capability are unavailable', async () => {
     const h = createStandbyHarness({ platform: 'darwin' });
     const daemonLease = (await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay')) as { lease: string };
