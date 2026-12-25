@@ -5662,6 +5662,71 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   assert.ok(apiCalls.some(([m, u]) => m === 'POST' && u.endsWith('/st-1/leave')));
 });
 
+test('provider shares mark computers that reject the share command as needing an update', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#provider-shares-old-host');
+  const app = new Workspace(() => {});
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const messages = {
+    'mac-old-action': '[INVALID_PARAMS] unknown provider group action',
+    'mac-old-command': '[INVALID_PARAMS] Unknown command',
+    'mac-no-capability': '[UNSUPPORTED_CAPABILITY] provider groups are not supported',
+  };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: Object.keys(messages).map(id => ({ id, title: id, offline: false })),
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async host => ({ ok: false, error: { code: 'IPC_ERROR', message: messages[host] } }),
+  };
+
+  const groups = await app.settings.listProviderShares();
+  assert.deepEqual(
+    groups.map(g => [g.deviceId, g.unsupported, g.error]),
+    Object.keys(messages).map(id => [id, true, '']),
+  );
+});
+
+test('provider shares name each computer that failed to load and keep the healthy ones', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#provider-shares-partial-failure');
+  const app = new Workspace(() => {});
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const share = { shareId: 'sh-1', providerId: 'prov-1', providerLabel: 'OpenAI', members: [], requests: [] };
+  const replies = {
+    'Healthy Mac': { ok: true, result: { result: { ready: true, shares: [share] } } },
+    'Unshared Mac': { ok: true, result: { result: { ready: true, shares: [] } } },
+    'Slow Mac': { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'request timed out' } },
+    'Booting Mac': { ok: true, result: { result: { ready: false, shares: [] } } },
+    'Blank Mac': { ok: true, result: { result: null } },
+    'Invalid Mac': { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid command' } },
+    'Headless Host': { ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] Share management is not available' } },
+  };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: Object.keys(replies).map(title => ({ id: title, title, offline: false })),
+  });
+  const calls = [];
+  app.client = { isLinkReady: () => true, invoke: async host => { calls.push(host); return replies[host]; } };
+
+  const groups = await app.settings.listProviderShares();
+  assert.deepEqual(groups.map(g => [g.deviceName, g.shares.map(s => s.shareId), g.unsupported, g.error || '']), [
+    ['Healthy Mac', ['sh-1'], false, ''],
+    ['Unshared Mac', [], false, ''],
+    ['Slow Mac', [], false, '连接失败，请重试'],
+    ['Booting Mac', [], false, '连接失败，请重试'],
+    ['Blank Mac', [], false, '连接失败，请重试'],
+    ['Invalid Mac', [], false, '连接失败，请重试'],
+    ['Headless Host', [], false, '当前电脑或任务无法使用此操作'],
+  ]);
+  assert.deepEqual(calls, Object.keys(replies));
+});
+
 test('settings service handles voice dictionary CRUD, provider shares, gift cards and account deletion', async t => {
   const httpCalls = [];
   const peerCalls = [];
