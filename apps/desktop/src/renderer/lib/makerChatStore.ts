@@ -15584,6 +15584,7 @@ function cleanupAcceptedQueueEditReplacements(
   const originalFilesById = new Map(originalFiles.map((file) => [file.id, file]));
   const removedUrls = [
     ...originalFiles
+      .filter((file) => file.cacheUrlShared !== true)
       .map((file) => file.url)
       .filter(
         (url): url is string => Boolean(url?.startsWith('xdt-image://')) && !acceptedUrls.has(url),
@@ -15751,7 +15752,11 @@ async function updateQueueItemContent(
     }
     const queuedFile = queuedFilesById.get(file.id);
     if (!queuedFile || queuedFile.url !== file.url || queuedFile.path !== file.path) return file;
-    return { ...file, cacheUrlShared: undefined, stagedPathShared: undefined };
+    return {
+      ...file,
+      cacheUrlShared: queuedFile.cacheUrlShared === true ? true : undefined,
+      stagedPathShared: queuedFile.stagedPathShared === true ? true : undefined,
+    };
   });
   const remoteMediaSession = isRemoteMediaSession(sessionId);
   const preparedFiles =
