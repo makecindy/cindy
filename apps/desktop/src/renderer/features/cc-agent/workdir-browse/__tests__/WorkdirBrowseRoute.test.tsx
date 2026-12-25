@@ -12,7 +12,9 @@ import { loadActiveBoundSchedules } from '@/features/scheduler/lib/archiveSchedu
 
 const state = vi.hoisted(() => ({
   onClose: null as null | ((id: string, neighbor: string | null) => Promise<void>),
+  confirmSwitchAway: vi.fn(async () => true),
   onCreateNew: null as null | ((agentKind: 'cc') => Promise<void>),
+  tabSessions: [] as Session[],
   createSession: vi.fn(),
   confirm: vi.fn(), confirmWithCheckboxes: vi.fn(), worktreeRemovalPreview: vi.fn(),
   setStatus: vi.fn(), navigate: vi.fn(), cleanupAttachments: vi.fn(),
@@ -42,12 +44,12 @@ vi.mock('@/components/interaction-portal', () => ({ InteractionPromptSlot: () =>
 vi.mock('../hooks/useFileContent', () => ({ useFileContent: () => ({ content: null, setLocal: vi.fn() }) }));
 vi.mock('../hooks/useChatRailResize', () => ({ useChatRailResize: () => ({ width: 400 }) }));
 vi.mock('../hooks/useChatRailCollapsed', () => ({ useChatRailCollapsed: () => ({ collapsed: false }) }));
-vi.mock('../hooks/useConfirmSwitchAwayIfDirty', () => ({ useConfirmSwitchAwayIfDirty: () => vi.fn() }));
+vi.mock('../hooks/useConfirmSwitchAwayIfDirty', () => ({ useConfirmSwitchAwayIfDirty: () => state.confirmSwitchAway }));
 vi.mock('../FileBodyView', () => ({ FileBodyView: () => null }));
 vi.mock('../FileTabsBar', () => ({ FileTabsBar: () => null }));
-vi.mock('../SessionTabsBar', () => ({ SessionTabsBar: ({ onClose, onCreateNew }: {
-  onClose: typeof state.onClose; onCreateNew: typeof state.onCreateNew;
-}) => { state.onClose = onClose; state.onCreateNew = onCreateNew; return null; } }));
+vi.mock('../SessionTabsBar', () => ({ SessionTabsBar: ({ sessions, onClose, onCreateNew }: {
+  sessions: Session[]; onClose: typeof state.onClose; onCreateNew: typeof state.onCreateNew;
+}) => { state.tabSessions = sessions; state.onClose = onClose; state.onCreateNew = onCreateNew; return null; } }));
 const draft = { text: plainTextToTiptapDoc('unsent file-view text'), attachments: [{
   id: 'attachment', name: 'notes.txt', path: 'synthetic-9794-files.bin', ext: 'txt', size: 5,
   category: 'text' as const, mimeType: 'text/plain',
@@ -65,7 +67,7 @@ beforeEach(() => {
     worktreeRemovalPreview: state.worktreeRemovalPreview,
     cleanupStagedChatAttachments: state.cleanupAttachments.mockResolvedValue(undefined),
   } });
-  discardDraft('file-task'); state.cleanupAttachments.mockClear(); state.onClose = null;
+  discardDraft('file-task'); state.cleanupAttachments.mockClear(); state.onClose = null; state.tabSessions = [];
 });
 afterEach(() => { discardDraft('file-task'); setDataOwnerGeneration(null); cleanup(); });
 
@@ -97,6 +99,29 @@ it.each(['unchanged', 'changed', 'returned'] as const)(
   },
 );
 describe('file-view session tab archive', () => {
+  it('keeps the task when unsaved edits block moving to a neighbor in another folder', async () => {
+    const [current] = state.sessions;
+    state.sessions = [
+      current!,
+      { ...current!, id: 'same-folder' },
+      { ...current!, id: 'worktree', workingDir: `${current!.workingDir}-worktree`, projectDir: current!.workingDir },
+    ];
+    state.confirmSwitchAway.mockResolvedValue(false);
+    try {
+      render(<WorkdirBrowseRoute />);
+      await act(async () => { await state.onClose!('file-task', 'worktree'); });
+      expect(state.confirmSwitchAway).toHaveBeenCalledOnce();
+      expect(state.setStatus).not.toHaveBeenCalled();
+      expect(state.navigate).not.toHaveBeenCalled();
+
+      await act(async () => { await state.onClose!('file-task', 'same-folder'); });
+      expect(state.confirmSwitchAway).toHaveBeenCalledOnce();
+      expect(state.setStatus).toHaveBeenCalledWith('file-task', 'archived');
+    } finally {
+      state.confirmSwitchAway.mockReset().mockResolvedValue(true);
+    }
+  });
+
   it('stops a linked automation before closing its tab and deletes it only after archiving', async () => {
     const linked = { id: 'daily', name: 'Daily', deviceId: null, targetSessionId: 'file-task', deletable: true };
     const active = { ...linked, source: 'user', status: 'active', createdAt: 10, updatedAt: 10 };
@@ -155,5 +180,28 @@ describe('file-view session tab archive', () => {
     else expect(state.setStatus).toHaveBeenCalledWith('file-task', 'archived');
     if (outcome.startsWith('archive')) expect(state.navigate).toHaveBeenCalledWith('/cc-agent/files/neighbor', { replace: true });
     else expect(state.navigate).not.toHaveBeenCalled();
+  });
+});
+
+describe('file-view same-project session tabs on Windows path casing', () => {
+  it('lists tasks with different folder casings together on Windows', () => {
+    Object.assign(window.electronAPI, { platform: 'win32' });
+    state.sessions = [
+      { id: 'file-task', title: 'lower', status: 'active', workingDir: 'd:/ai/project', workspaceKind: 'project', updatedAt: '2026-06-15T00:00:02.000Z' } as Session,
+      { id: 'upper-task', title: 'upper', status: 'active', workingDir: 'D:/AI/Project', workspaceKind: 'project', updatedAt: '2026-06-15T00:00:01.000Z' } as Session,
+      { id: 'other-task', title: 'other', status: 'active', workingDir: 'D:/AI/Other', workspaceKind: 'project', updatedAt: '2026-06-15T00:00:03.000Z' } as Session,
+    ];
+    render(<WorkdirBrowseRoute />);
+    expect(state.tabSessions.map((s) => s.id)).toEqual(['file-task', 'upper-task']);
+  });
+
+  it.each(['darwin', 'linux'] as const)('keeps folder casings separate in session tabs on %s', (platform) => {
+    Object.assign(window.electronAPI, { platform });
+    state.sessions = [
+      { id: 'file-task', title: 'lower', status: 'active', workingDir: 'd:/ai/project', workspaceKind: 'project', updatedAt: '2026-06-15T00:00:02.000Z' } as Session,
+      { id: 'upper-task', title: 'upper', status: 'active', workingDir: 'D:/AI/Project', workspaceKind: 'project', updatedAt: '2026-06-15T00:00:01.000Z' } as Session,
+    ];
+    render(<WorkdirBrowseRoute />);
+    expect(state.tabSessions.map((s) => s.id)).toEqual(['file-task']);
   });
 });
