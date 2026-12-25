@@ -7442,7 +7442,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(registerCodexSystemPromptForThread).toHaveBeenCalledWith({
       sessionId: 'session-websocket-start',
       threadId: 'start-thread-id',
-      text: expect.stringContaining('HOST PRODUCT PROMPT'),
+      text: '',
       subagentRoute: {
         providerId: 'xd',
         catalogModel: 'codex/gpt-5.6-terra',
@@ -7553,7 +7553,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(registerCodexSystemPromptForThread).toHaveBeenCalledWith({
       sessionId: 'session-websocket-daemon-recovery',
       threadId: 'start-thread-id',
-      text: expect.stringContaining('HOST PRODUCT PROMPT'),
+      text: '',
     });
     await handle.close();
   });
@@ -7645,7 +7645,7 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(registerCodexSystemPromptForThread).toHaveBeenCalledWith({
       sessionId: 'session-websocket-resume',
       threadId: 'resume-thread-id',
-      text: expect.stringContaining('HOST PRODUCT PROMPT'),
+      text: '',
     });
     expect(handle.codexProductPromptDelivery).toEqual({
       threadId: 'resume-thread-id',
@@ -7685,13 +7685,163 @@ describe('CodexAgent.startSession developerInstructions', () => {
     expect(registerCodexSystemPromptForThread).toHaveBeenCalledWith({
       sessionId: 'session-websocket-resume-existing-prompt',
       threadId: 'resume-thread-id',
-      text: expect.stringContaining('HOST PRODUCT PROMPT'),
+      text: '',
     });
     expect(handle.codexProductPromptDelivery).toEqual({
       threadId: 'resume-thread-id',
       historyHasProductPrompt: true,
     });
     await handle.close();
+  });
+
+  it('keeps proxy prompt text empty while preserving route updates across effort changes and rewind fork on websocket threads', async () => {
+    const registerCodexSystemPromptForThread = vi.fn();
+    const largeSystemPrompt = 'HOST PRODUCT PROMPT\n' + 'a'.repeat(20_000);
+    const smartRoute = { providerId: 'custom', catalogModel: 'gpt-5.6-sol' };
+    const agent = new CodexAgent(createDeps(
+      { systemPrompt: largeSystemPrompt },
+      { registerCodexSystemPromptForThread },
+    ));
+    const host = installFakeHost(agent, (method) => {
+      if (method === Method.ThreadSettingsUpdate) return {};
+      if (method === Method.ThreadRollback) {
+        throw Object.assign(
+          new Error('codex app-server thread/rollback error -32600: Invalid request: unknown variant `thread/rollback`'),
+          { code: -32600 },
+        );
+      }
+      if (method === Method.ThreadFork) {
+        return { thread: { id: 'rewind-ws-thread-id' }, model: 'gpt-5.4', modelProvider: 'cindy_openai' };
+      }
+      return undefined;
+    }, {
+      codexProxyActive: true,
+      remoteCompactionProviderId: 'cindy_openai',
+      smartSubagentRoutes: [smartRoute],
+    });
+
+    const handle = await agent.startSession({
+      sessionId: 'session-websocket-route-only',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      workingDir: '/repo',
+      userPrompt: 'USER PROMPT',
+    });
+    try {
+      const startParams = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1] as {
+        developerInstructions?: string;
+      };
+      expect(Buffer.byteLength(startParams.developerInstructions ?? '', 'utf8')).toBeGreaterThan(20_000);
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-route-only',
+        threadId: 'start-thread-id',
+        text: '',
+        smartSubagentRoutes: [smartRoute],
+      });
+
+      await handle.setEffort?.('low');
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-route-only',
+        threadId: 'start-thread-id',
+        text: '',
+        smartSubagentRoutes: [smartRoute],
+        reasoningEffort: 'low',
+      });
+
+      host.getThreadHandlers()?.threadSettingsUpdated?.({
+        threadId: 'start-thread-id',
+        threadSettings: { effort: 'high' },
+      });
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-route-only',
+        threadId: 'start-thread-id',
+        text: '',
+        smartSubagentRoutes: [smartRoute],
+        reasoningEffort: 'high',
+      });
+
+      await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 1, lastTurnId: 'turn-boundary-1' });
+      const forkParams = host.request.mock.calls.find(([method]) => method === Method.ThreadFork)?.[1] as {
+        developerInstructions?: string;
+      };
+      expect(forkParams.developerInstructions).toBe(startParams.developerInstructions);
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-route-only',
+        threadId: 'rewind-ws-thread-id',
+        text: '',
+        smartSubagentRoutes: [smartRoute],
+        reasoningEffort: 'high',
+      });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps proxy prompt text empty when websocket summary recovery forks onto the local HTTP summary provider', async () => {
+    const registerCodexSystemPromptForThread = vi.fn();
+    const nativeThreadId = '0199ae4e-d6b0-7755-a755-66754cd7a847';
+    let turns = 0;
+    const agent = new CodexAgent(createDeps(
+      { systemPrompt: 'HOST PRODUCT PROMPT' },
+      { registerCodexSystemPromptForThread },
+    ));
+    const host = installFakeHost(agent, (method, raw) => {
+      const params = raw as { modelProvider?: string };
+      if (method === Method.ThreadStart) {
+        return { thread: { id: nativeThreadId }, model: 'gpt-5.4', modelProvider: params.modelProvider };
+      }
+      if (method === Method.TurnStart) return { turn: { id: 'turn-' + (++turns) } };
+      if (method === Method.ThreadFork) {
+        return { thread: { id: 'summary-fork-thread-id' }, model: 'gpt-5.4', modelProvider: params.modelProvider };
+      }
+      return undefined;
+    }, {
+      codexProxyActive: true,
+      remoteCompactionProviderId: 'cindy_openai',
+      localCompactionProviderId: 'cindy_summary',
+      subagentRoute: {
+        providerId: 'xd',
+        catalogModel: 'codex/gpt-5.6-terra',
+        reasoningEffort: 'high',
+      },
+    });
+
+    const handle = await agent.startSession({
+      sessionId: 'session-websocket-summary-recovery',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      workingDir: '/repo',
+      userPrompt: 'USER PROMPT',
+    });
+    try {
+      void (async () => { for await (const _ of handle.events()) {} })();
+      await handle.send({ type: 'user', content: 'Continue work.' });
+      const handlers = host.getThreadHandlers();
+      handlers?.itemStarted?.({ threadId: nativeThreadId, turnId: 'turn-1', item: { id: 'compact', type: 'contextCompaction' } });
+      const failure = { message: 'unexpected status 502 Bad Gateway', codexErrorInfo: 'other' as const };
+      handlers?.error?.({ threadId: nativeThreadId, turnId: 'turn-1', willRetry: false, error: failure });
+      handlers?.turnCompleted?.({ threadId: nativeThreadId, turn: { id: 'turn-1', status: 'failed', error: failure } });
+      await waitForExpectation(() => expect(handle.getCurrentTurnId?.()).toBe('turn-2'));
+
+      const forkParams = host.request.mock.calls.find(([method]) => method === Method.ThreadFork)?.[1] as {
+        developerInstructions?: string;
+        modelProvider?: string;
+      };
+      expect(forkParams.modelProvider).toBe('cindy_summary');
+      expect(forkParams.developerInstructions).toContain('HOST PRODUCT PROMPT');
+      expect(registerCodexSystemPromptForThread).toHaveBeenLastCalledWith({
+        sessionId: 'session-websocket-summary-recovery',
+        threadId: 'summary-fork-thread-id',
+        text: '',
+        subagentRoute: {
+          providerId: 'xd',
+          catalogModel: 'codex/gpt-5.6-terra',
+          reasoningEffort: 'high',
+        },
+      });
+    } finally {
+      await handle.close();
+    }
   });
 
   it('omits developerInstructions from thread/resume params when codex proxy is inactive and history already has product prompt', async () => {
