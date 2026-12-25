@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AwayFromComputerSection } from '@/components/settings/AwayFromComputerSection';
+import { toast } from '@/lib/toast';
 import type { AwayGuardState } from '../../shared/awayGuard';
 import type { KeepAwakePowerSource } from '../../shared/deviceLinkIpc';
 
@@ -24,14 +25,37 @@ function deferred() {
 
 function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false, hasBattery = false) {
   let enabled = initiallyEnabled;
+  let appearance: AwayGuardState['appearance'] = 'default';
+  let customImageDataUrl: string | undefined;
   let keepAwake = false;
   let keepAwakeOnBattery = false;
-  const state = (): AwayGuardState => ({ available: true, enabled, delaySeconds: null, permission: 'granted' });
+  const state = (): AwayGuardState => ({
+    available: true,
+    enabled,
+    delaySeconds: null,
+    appearance,
+    permission: 'granted',
+    ...(customImageDataUrl ? { customImageDataUrl } : {}),
+  });
   const privacyGate = deferred();
   const awakeGate = deferred();
   const setAwayGuardEnabled = vi.fn(async (next: boolean) => {
     await privacyGate.promise;
     enabled = next;
+    return state();
+  });
+  const setAwayGuardAppearance = vi.fn(async (next: AwayGuardState['appearance']) => {
+    appearance = next;
+    return state();
+  });
+  const chooseAwayGuardCustomImage = vi.fn(async () => {
+    customImageDataUrl = 'data:image/webp;base64,AAAA';
+    appearance = 'custom';
+    return state();
+  });
+  const clearAwayGuardCustomImage = vi.fn(async () => {
+    customImageDataUrl = undefined;
+    appearance = 'default';
     return state();
   });
   const setKeepAwake = vi.fn(async (next: boolean, source?: KeepAwakePowerSource) => {
@@ -43,7 +67,13 @@ function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false, hasB
     configurable: true,
     value: {
       platform,
-      windowBehavior: { getAwayGuardState: vi.fn(async () => state()), setAwayGuardEnabled },
+      windowBehavior: {
+        getAwayGuardState: vi.fn(async () => state()),
+        setAwayGuardEnabled,
+        setAwayGuardAppearance,
+        chooseAwayGuardCustomImage,
+        clearAwayGuardCustomImage,
+      },
       deviceLink: {
         getState: vi.fn(async () => ({ keepAwake, keepAwakeOnBattery, hasBattery })),
         setKeepAwake,
@@ -51,7 +81,21 @@ function installApi(platform: 'darwin' | 'linux', initiallyEnabled = false, hasB
       },
     } as unknown as Window['electronAPI'],
   });
-  return { privacyGate, awakeGate, setAwayGuardEnabled, setKeepAwake, state, keepAwake: () => keepAwake };
+  return {
+    privacyGate,
+    awakeGate,
+    setAwayGuardEnabled,
+    setAwayGuardAppearance,
+    chooseAwayGuardCustomImage,
+    clearAwayGuardCustomImage,
+    setKeepAwake,
+    state,
+    setCustomImage: (dataUrl: string, nextAppearance: AwayGuardState['appearance']) => {
+      customImageDataUrl = dataUrl;
+      appearance = nextAppearance;
+    },
+    keepAwake: () => keepAwake,
+  };
 }
 
 function options() {
@@ -101,6 +145,81 @@ it('hides the battery switch when the system reports no battery capability', asy
   installApi('linux');
   await renderReady();
   expect(screen.queryByRole('switch', { name: 'settings.awayFromComputer.keepAwakeOnBattery' })).toBeNull();
+});
+
+it('saves the privacy screen appearance and switches back to the default screen', async () => {
+  const api = installApi('darwin', true);
+  await renderReady();
+  const control = screen.getByRole('radiogroup', { name: 'settings.windowBehavior.awayGuard.appearance.label' });
+  const black = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.black' });
+  const standard = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.default' });
+  expect(standard.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(black);
+  await waitFor(() => expect(black.getAttribute('aria-checked')).toBe('true'));
+  expect(api.setAwayGuardAppearance.mock.calls).toEqual([['black']]);
+  expect(api.state().appearance).toBe('black');
+  fireEvent.click(standard);
+  await waitFor(() => expect(standard.getAttribute('aria-checked')).toBe('true'));
+  expect(api.setAwayGuardAppearance.mock.calls).toEqual([['black'], ['default']]);
+  expect(api.state().appearance).toBe('default');
+});
+
+it('opens the image picker for the custom appearance, previews the chosen image, and clears it back to default', async () => {
+  const api = installApi('darwin', true);
+  await renderReady();
+  const control = screen.getByRole('radiogroup', { name: 'settings.windowBehavior.awayGuard.appearance.label' });
+  const custom = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.custom' });
+  expect(custom.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(custom);
+  await waitFor(() => expect(api.chooseAwayGuardCustomImage).toHaveBeenCalledOnce());
+  expect(api.setAwayGuardAppearance).not.toHaveBeenCalled();
+  await waitFor(() => expect(custom.getAttribute('aria-checked')).toBe('true'));
+  const preview = screen.getByRole('img', { name: 'settings.windowBehavior.awayGuard.appearance.customPreview' }) as HTMLImageElement;
+  expect(preview.getAttribute('src')).toBe('data:image/webp;base64,AAAA');
+
+  fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.appearance.change' }));
+  await waitFor(() => expect(api.chooseAwayGuardCustomImage).toHaveBeenCalledTimes(2));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.windowBehavior.awayGuard.appearance.clear' }));
+  await waitFor(() => expect(api.clearAwayGuardCustomImage).toHaveBeenCalledOnce());
+  await waitFor(() => expect(
+    screen.queryByRole('img', { name: 'settings.windowBehavior.awayGuard.appearance.customPreview' }),
+  ).toBeNull());
+  const standard = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.default' });
+  expect(standard.getAttribute('aria-checked')).toBe('true');
+});
+
+it('returns to a remembered custom image without reopening the picker', async () => {
+  const api = installApi('darwin', true);
+  api.setCustomImage('data:image/webp;base64,BBBB', 'default');
+  await renderReady();
+  const control = screen.getByRole('radiogroup', { name: 'settings.windowBehavior.awayGuard.appearance.label' });
+  const custom = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.custom' });
+  fireEvent.click(custom);
+  await waitFor(() => expect(api.setAwayGuardAppearance.mock.calls).toEqual([['custom']]));
+  expect(api.chooseAwayGuardCustomImage).not.toHaveBeenCalled();
+  await waitFor(() => expect(custom.getAttribute('aria-checked')).toBe('true'));
+  expect(
+    screen.getByRole('img', { name: 'settings.windowBehavior.awayGuard.appearance.customPreview' }).getAttribute('src'),
+  ).toBe('data:image/webp;base64,BBBB');
+});
+
+it('reports an unusable custom image without changing the appearance', async () => {
+  const api = installApi('darwin', true);
+  vi.mocked(toast.error).mockClear();
+  api.chooseAwayGuardCustomImage.mockRejectedValueOnce(
+    Object.assign(new Error('invalid image'), { code: 'INVALID_PARAMS' }),
+  );
+  await renderReady();
+  const control = screen.getByRole('radiogroup', { name: 'settings.windowBehavior.awayGuard.appearance.label' });
+  const custom = within(control).getByRole('radio', { name: 'settings.windowBehavior.awayGuard.appearance.custom' });
+  fireEvent.click(custom);
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    'settings.windowBehavior.awayGuard.appearance.customImageInvalid',
+  ));
+  expect(api.setAwayGuardAppearance).not.toHaveBeenCalled();
+  expect(within(control).getByRole('radio', {
+    name: 'settings.windowBehavior.awayGuard.appearance.default',
+  }).getAttribute('aria-checked')).toBe('true');
 });
 
 describe.each(['darwin', 'linux'] as const)('away mode switching on %s', (platform) => {

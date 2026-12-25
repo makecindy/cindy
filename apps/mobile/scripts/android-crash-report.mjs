@@ -21,7 +21,18 @@ export async function reportAndroidExits(lines, resolveFrame) {
     counts.records++;
     const stack = typeof event.stack === 'string' ? event.stack.split('\n') : [];
     if (group === 'java_crash' || group === 'anr') {
-      if (stack.some(line => /^at \S+\(.*\)$/.test(line))) counts.withFrames++;
+      if (stack.some(line => /^(?:owner: )?at \S+\(.*\)$/.test(line))) {
+        counts.withFrames++;
+        continue;
+      }
+      if (group === 'anr') {
+        const frames = stack.map(line => frame.exec(line)).filter(Boolean);
+        if (frames.length) counts.withFrames++;
+        if (frames.some(match => match[3] !== '-')) counts.withBuildId++;
+        if (resolveFrame) {
+          for (const [, index, pc, id] of frames) resolveFrame(counts.records, group, index, id, pc);
+        }
+      }
       continue;
     }
     if (group !== 'native_crash' && group !== 'SIGSEGV') continue;
