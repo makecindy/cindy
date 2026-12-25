@@ -229,7 +229,12 @@ export function createHostShareGuestJointCore<TTarget extends ShareCatalogWiring
     return {
       start: () => client.start(),
       stop: () => client.stop(),
+      ...(client.connectNow ? { connectNow: (reason, opts) => client.connectNow!(reason, opts) } : {}),
       getStatus: () => client.getStatus(),
+      ...(client.getConnectionEpoch ? { getConnectionEpoch: () => client.getConnectionEpoch!() } : {}),
+      ...(client.getPeerLinkGeneration ? { getPeerLinkGeneration: dst => client.getPeerLinkGeneration!(dst) } : {}),
+      ...(client.isOutboundExplicitlyClosed ? { isOutboundExplicitlyClosed: dst => client.isOutboundExplicitlyClosed!(dst) } : {}),
+      ...(client.onStatusChange ? { onStatusChange: cb => client.onStatusChange!(cb) } : {}),
       onFrame: cb => client.onFrame(frame => {
         const payload = frame.payload as { channel?: unknown } | undefined;
         const frameId = typeof frame.id === 'string' && frame.id.length > 0 ? frame.id : null;

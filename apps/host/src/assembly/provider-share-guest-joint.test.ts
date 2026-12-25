@@ -26,6 +26,7 @@ import { DEVICE_LINK_PUSH } from '../../../desktop/src/shared/deviceLinkIpc.js';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
 import type { HostCrossRegionClientConfig, HostCrossRegionLinkClient } from '../agent/wave4/providerShareCrossRegionLiveCore.ts';
 import type { createHostServerApi } from '../server-api.js';
+import { createCrossRegionShareExecutorLink } from '../agent/wave4/providerShareCrossRegionExecutorLinkCore.ts';
 import type { HostCrossRegionEndpoints } from './provider-share-guest-cross-region.ts';
 import { createHostShareGuestJoint } from './provider-share-guest-joint.ts';
 import { createSharePeerPushRouter } from '../device-link/sharePeerPushCore.ts';
@@ -42,13 +43,33 @@ class SyntheticClient implements HostCrossRegionLinkClient {
   status = 'idle';
   stopped = 0;
   invokeCalls = 0;
+  connectionEpoch = 1;
+  peerLinkGeneration = 1;
+  outboundClosed = false;
+  connectNowCalls: Array<{ reason?: string; keepInFlightAttempt?: boolean }> = [];
   nextInvoke?: (options?: { onRequestWritten?: () => void }) => Promise<InvokeResultPayload>;
   private readonly frames = new Set<(frame: Envelope) => void>();
   private readonly streams = new Set<(peer: string, streamId: string) => void>();
+  private readonly statuses = new Set<(status: string) => void>();
   constructor(readonly config: HostCrossRegionClientConfig) {}
   start(): void { this.status = 'online'; }
   stop(): void { this.stopped += 1; this.status = 'stopped'; }
   getStatus(): string { return this.status; }
+  connectNow(reason?: string, opts?: { overrideCongestionCooldown?: boolean; keepInFlightAttempt?: boolean }): void {
+    this.connectNowCalls.push({ reason, keepInFlightAttempt: opts?.keepInFlightAttempt });
+    if (this.status !== 'online') this.start();
+  }
+  getConnectionEpoch(): number { return this.connectionEpoch; }
+  getPeerLinkGeneration(): number { return this.peerLinkGeneration; }
+  isOutboundExplicitlyClosed(): boolean { return this.outboundClosed; }
+  onStatusChange(cb: (status: string) => void): () => void {
+    this.statuses.add(cb);
+    return () => this.statuses.delete(cb);
+  }
+  emitStatus(status: string): void {
+    this.status = status;
+    for (const cb of [...this.statuses]) cb(status);
+  }
   onFrame(cb: (frame: Envelope) => void): () => void {
     this.frames.add(cb);
     return () => this.frames.delete(cb);
@@ -354,6 +375,32 @@ test('full-chain joint assembly wires single subscription, same/cross-region ded
   assert.equal(f.remotePushes.length, 3);
   assert.equal(inbound(localPeer, MAKER_PUSH.PROVIDER_CHANGED, 'env-same-after-reconnect'), true);
   assert.equal(f.remotePushes.length, 4);
+});
+
+test('joint assembly keeps cross-region link status notifications and executor link capabilities across its client wrapper', async t => {
+  const f = createJointFixture(t);
+  assert.equal(await f.joint.start(), true);
+  await waitForReceivedReady(f.joint);
+  const crossPeer = providerShareHostPeer('share-cn-1', 'owner-pc');
+
+  const link = createCrossRegionShareExecutorLink({
+    session: f.joint.crossRegionLive.live,
+    invokePorts: {
+      isCrossRegionProviderShareTarget: () => true,
+      canCancelCrossRegionInvokeBeforeWrite: () => true,
+    } as never,
+    current: () => true,
+    assertWritable: () => {},
+    ownerScopeKey: () => 'owner-scope',
+    holdGeneration: () => f.state.holdGeneration,
+  });
+  assert.notEqual(link.connectionStamp(crossPeer), null);
+
+  const closed: Array<string | null> = [];
+  const off = f.joint.crossRegionLive.live.onPeerClosed(peer => closed.push(peer));
+  t.after(off);
+  f.clients[0].emitStatus('offline');
+  assert.deepEqual(closed, [null]);
 });
 
 test('owner switch, hold, and write-loss fence old callbacks and disk writes while new owner recovers cleanly under slowfs', async t => {
