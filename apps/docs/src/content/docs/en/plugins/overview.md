@@ -6,6 +6,7 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/cindy-brain/PluginSessionBadge.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/SidebarFilterPopover.tsx"
+  - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/audienceEmailImport.ts"
@@ -28,6 +29,9 @@ If the capability does not appear, check the extension type, current project, en
 When an enabled plugin supports badges, pinned cards and both list layouts can show a short status next to each local task’s time. Hover over a badge to see the plugin name and what the status means. A cache countdown uses the plugin’s estimate and disappears when it expires.
 
 To hide badges, open the sidebar filter menu and clear **Session info → Plugin badges**. Badges also hide when **Time** is off or there is too little space for the title and time.
+## Sign in to a custom MCP service
+
+On the computer that runs the tools, open **Settings → External tools**. Add or edit an HTTP or SSE service. Leave the token and headers blank and choose **Save and sign in with OAuth**. Complete authorization in your browser. The service must advertise OAuth resource metadata and support dynamic client registration. If access is revoked, repeat these steps.
 
 ## Import email addresses for an organization plugin
 
