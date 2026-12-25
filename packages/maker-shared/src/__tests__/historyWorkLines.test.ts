@@ -9,7 +9,7 @@ import { HISTORY_WORK_LINE_LIMIT, HISTORY_WORK_LINE_MAX_BYTES, HISTORY_WORK_LINE
 
 import {
   buildWorkRhythm, mergeWorkPhaseSummaries, pickLiveWorkPreview, projectLiveWorkPreview, projectWorkActivities,
-  projectWorkTimeline, summarizeWorkPhase, workBeatForStep, WORK_RHYTHM_MAX_BEATS, type WorkActivityMessageLike,
+  projectWorkTimeline, resolveWorkStepState, summarizeWorkPhase, workBeatForStep, WORK_RHYTHM_MAX_BEATS, type WorkActivityMessageLike, type WorkStep, type WorkStepState,
 } from '../workActivityProjection.js';
 
 let n = 0;
@@ -279,6 +279,102 @@ describe('projectHistoryWorkLines', () => {
       const next = poll(right);
       expect(projectHistoryWorkLines([first, result(first, ''), next], true))
         .toMatchObject([{ key: next.clientId, status: 'running', repeatCount: 2 }]);
+    }
+  });
+
+  const explicitWaitCases: Array<{
+    title: string;
+    streaming: boolean;
+    polls: Array<{ body: string | undefined; error: boolean | undefined; receiver: string; read?: boolean }>;
+    expected: Array<[number, WorkStepState, number]>;
+  }> = [
+    { title: 'empty explicit failure before successful wait', streaming: false,
+      polls: [{ body: '', error: true, receiver: 'a' }, { body: 'done', error: false, receiver: 'a' }],
+      expected: [[0, 'error', 1], [1, 'completed', 1]] },
+    { title: 'empty explicit failure after successful wait', streaming: false,
+      polls: [{ body: 'done', error: false, receiver: 'a' }, { body: '', error: true, receiver: 'a' }],
+      expected: [[0, 'completed', 1], [1, 'error', 1]] },
+    { title: 'empty explicit failure between successful waits', streaming: false,
+      polls: [{ body: 'done', error: false, receiver: 'a' }, { body: '', error: true, receiver: 'a' },
+        { body: 'done', error: false, receiver: 'a' }],
+      expected: [[0, 'completed', 1], [1, 'error', 1], [2, 'completed', 1]] },
+    { title: 'two empty explicit failures', streaming: false,
+      polls: [{ body: '', error: true, receiver: 'a' }, { body: '', error: true, receiver: 'a' }],
+      expected: [[0, 'error', 1], [1, 'error', 1]] },
+    { title: 'empty explicit failure before running wait', streaming: true,
+      polls: [{ body: '', error: true, receiver: 'a' }, { body: undefined, error: undefined, receiver: 'a' }],
+      expected: [[0, 'error', 1], [1, 'running', 1]] },
+    { title: 'empty explicit success permits collapse', streaming: false,
+      polls: [{ body: '', error: false, receiver: 'a' }, { body: 'done', error: false, receiver: 'a' }],
+      expected: [[1, 'completed', 2]] },
+    { title: 'empty legacy result permits collapse', streaming: false,
+      polls: [{ body: '', error: undefined, receiver: 'a' }, { body: 'done', error: undefined, receiver: 'a' }],
+      expected: [[1, 'completed', 2]] },
+    { title: 'unknown running waits retain collapse', streaming: true,
+      polls: [{ body: undefined, error: undefined, receiver: 'a' }, { body: undefined, error: undefined, receiver: 'a' }],
+      expected: [[1, 'running', 2]] },
+    { title: 'legacy textual failure remains separate', streaming: false,
+      polls: [{ body: 'failed', error: undefined, receiver: 'a' }, { body: 'done', error: undefined, receiver: 'a' }],
+      expected: [[0, 'error', 1], [1, 'completed', 1]] },
+    { title: 'explicit success with literal failure text permits collapse', streaming: false,
+      polls: [{ body: 'failed', error: false, receiver: 'a' }, { body: 'done', error: false, receiver: 'a' }],
+      expected: [[1, 'completed', 2]] },
+    { title: 'different receivers remain separate', streaming: false,
+      polls: [{ body: '', error: false, receiver: 'a' }, { body: 'done', error: false, receiver: 'b' }],
+      expected: [[0, 'empty', 1], [1, 'completed', 1]] },
+    { title: 'ordinary failed non-wait tool remains separate', streaming: false,
+      polls: [{ body: '', error: true, receiver: 'a', read: true }, { body: 'done', error: false, receiver: 'a' }],
+      expected: [[0, 'error', 1], [1, 'completed', 1]] },
+  ];
+
+  it.each(explicitWaitCases)('$title across full, live, and history projections', ({ polls, streaming, expected }) => {
+    const uses = polls.map((poll) => poll.read
+      ? tool('Read', { file_path: 'synthetic.txt' })
+      : tool('collab:wait', { targets: ['fixture'], targetCount: 1, receiverThreadIds: [poll.receiver] }));
+    const resultMap = new Map<string, string>();
+    const resultIsErrorMap = new Map<string, boolean>();
+    const rows = uses.flatMap((use, index) => {
+      const { body, error } = polls[index];
+      if (body === undefined) return [use];
+      resultMap.set(use.clientId, body);
+      if (error !== undefined) resultIsErrorMap.set(use.clientId, error);
+      return [use, { ...result(use, body), ...(error === undefined ? {} : { agentMeta: { toolResultIsError: error } }) }];
+    });
+    const child = {
+      kind: 'tools', key: 'waits', resultMap, resultIsErrorMap,
+      toolCalls: uses.map(use => {
+        const parsed = parseMessageToolUse(use);
+        return { clientId: use.clientId, content: '', toolName: parsed.toolName, toolInput: parsed.input };
+      }),
+    };
+    const expectedRows = expected.map(([index, state, repeat]) => [uses[index].clientId, state, repeat]);
+    const view = (steps: readonly WorkStep[]) => steps.flatMap(step =>
+      step.kind === 'tool' ? [[step.key, resolveWorkStepState(step), step.repeatCount ?? 1]] : []);
+    for (const steps of [
+      projectWorkActivities([child], streaming, true).activities,
+      projectLiveWorkPreview([child], streaming, 20).activities,
+      projectHistoryWorkLines(rows, streaming, 20),
+    ]) {
+      expect(view(steps)).toEqual(expectedRows);
+      expect(summarizeWorkPhase(steps).failedCount).toBe(expected.filter(([, state]) => state === 'error').length);
+    }
+  });
+
+  it('keeps an explicitly failed settled wait with no visible result distinct from a running wait', () => {
+    const input = { targets: ['fixture'], targetCount: 1, receiverThreadIds: ['synthetic-wait'] };
+    const child = {
+      kind: 'tools', key: 'waits',
+      toolCalls: [
+        { clientId: 'first', content: '', toolName: 'collab:wait', toolInput: input },
+        { clientId: 'next', content: '', toolName: 'collab:wait', toolInput: input },
+      ],
+      resultIsErrorMap: new Map([['first', true]]),
+      settledIds: new Set(['first']),
+    };
+    for (const steps of [projectWorkActivities([child], true, true).activities, projectLiveWorkPreview([child], true, 20).activities]) {
+      expect(steps.map(step => [step.key, resolveWorkStepState(step)])).toEqual([
+        ['first', 'error'], ['next', 'running'],
+      ]);
     }
   });
 

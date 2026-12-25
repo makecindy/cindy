@@ -4724,6 +4724,28 @@ test('keep a silently completed home task out of Pending from its persisted poli
   assert.deepEqual(pending.sort(), ['corrupt', 'older-host', 'ordinary']);
 });
 
+test('keep a home result in Pending at the same place while an automatic follow-up runs', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#background-run');
+  const now = Date.UTC(2026, 11, 24, 12);
+  const ago = minutes => new Date(now - minutes * 60_000).toISOString();
+  const row = (id, patch, signal, schedule) => homeTask({ id, title: id, status: 'active', workingDir: '/repo',
+    createdAt: ago(600), userSendAt: ago(500), updatedAt: ago(0), ...patch }, signal, schedule);
+  const sections = (signal, schedule, patch) => Object.fromEntries(inboxGroups([
+    row('silent', { createdAt: ago(300), userSendAt: null, lastActivityAt: null }),
+    row('second', { lastActivityAt: ago(60), ...patch }, signal, schedule),
+    row('first', { lastActivityAt: ago(30) }),
+  ], now).map(section => [section.key, section.rows.map(item => item.id)]));
+  const running = { isTurnRunning: true, activityPhase: 'running' };
+  const settled = ['first', 'second', 'silent'];
+  assert.deepEqual(sections()['inbox-inbox'], settled);
+  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now })['inbox-inbox'], settled);
+  assert.deepEqual(sections(undefined, { running: true, latestRunAt: now })['inbox-inbox'], settled);
+  assert.deepEqual(sections(running)['inbox-working'], ['second']);
+  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now }, undefined, { orcaRole: 'lead' })['inbox-working'], ['second']);
+});
+
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -5638,6 +5660,71 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   await app.guestTasks.leave('st-1');
   assert.equal(app.guestTasks.active, undefined);
   assert.ok(apiCalls.some(([m, u]) => m === 'POST' && u.endsWith('/st-1/leave')));
+});
+
+test('provider shares mark computers that reject the share command as needing an update', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#provider-shares-old-host');
+  const app = new Workspace(() => {});
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const messages = {
+    'mac-old-action': '[INVALID_PARAMS] unknown provider group action',
+    'mac-old-command': '[INVALID_PARAMS] Unknown command',
+    'mac-no-capability': '[UNSUPPORTED_CAPABILITY] provider groups are not supported',
+  };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: Object.keys(messages).map(id => ({ id, title: id, offline: false })),
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async host => ({ ok: false, error: { code: 'IPC_ERROR', message: messages[host] } }),
+  };
+
+  const groups = await app.settings.listProviderShares();
+  assert.deepEqual(
+    groups.map(g => [g.deviceId, g.unsupported, g.error]),
+    Object.keys(messages).map(id => [id, true, '']),
+  );
+});
+
+test('provider shares name each computer that failed to load and keep the healthy ones', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#provider-shares-partial-failure');
+  const app = new Workspace(() => {});
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const share = { shareId: 'sh-1', providerId: 'prov-1', providerLabel: 'OpenAI', members: [], requests: [] };
+  const replies = {
+    'Healthy Mac': { ok: true, result: { result: { ready: true, shares: [share] } } },
+    'Unshared Mac': { ok: true, result: { result: { ready: true, shares: [] } } },
+    'Slow Mac': { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'request timed out' } },
+    'Booting Mac': { ok: true, result: { result: { ready: false, shares: [] } } },
+    'Blank Mac': { ok: true, result: { result: null } },
+    'Invalid Mac': { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid command' } },
+    'Headless Host': { ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] Share management is not available' } },
+  };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: Object.keys(replies).map(title => ({ id: title, title, offline: false })),
+  });
+  const calls = [];
+  app.client = { isLinkReady: () => true, invoke: async host => { calls.push(host); return replies[host]; } };
+
+  const groups = await app.settings.listProviderShares();
+  assert.deepEqual(groups.map(g => [g.deviceName, g.shares.map(s => s.shareId), g.unsupported, g.error || '']), [
+    ['Healthy Mac', ['sh-1'], false, ''],
+    ['Unshared Mac', [], false, ''],
+    ['Slow Mac', [], false, '连接失败，请重试'],
+    ['Booting Mac', [], false, '连接失败，请重试'],
+    ['Blank Mac', [], false, '连接失败，请重试'],
+    ['Invalid Mac', [], false, '连接失败，请重试'],
+    ['Headless Host', [], false, '当前电脑或任务无法使用此操作'],
+  ]);
+  assert.deepEqual(calls, Object.keys(replies));
 });
 
 test('settings service handles voice dictionary CRUD, provider shares, gift cards and account deletion', async t => {
@@ -6637,7 +6724,8 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
     { id: 'side-chat-row', title: 'Side Chat', source: 'side-chat', status: 'active', updatedAt: '2026-12-06T08:00:00.000Z' },
     { id: 'muted-idle', title: 'Muted Idle', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T08:50:00.000Z', updatedAt: '2026-12-06T08:50:00.000Z' },
     { id: 'muted-error', title: 'Muted Error', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:15:00.000Z', updatedAt: '2026-12-06T09:15:00.000Z' },
-    { id: 'silent-turn', title: 'Silent Turn', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:10:00.000Z', updatedAt: '2026-12-06T09:10:00.000Z' },
+    { id: 'silent-turn', title: 'Silent Turn', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: null, updatedAt: '2026-12-06T09:10:00.000Z' },
+    { id: 'silent-after-delivery', title: 'Pending Result', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:10:00.000Z', updatedAt: '2026-12-06T09:10:00.000Z' },
     { id: 'pin-unhandled', title: 'Pinned Pending', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T09:20:00.000Z', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:20:00.000Z', updatedAt: '2026-12-06T09:20:00.000Z' },
     { id: 'pin-handled', title: 'Pinned Settled', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T07:00:00.000Z', inboxHandledAt: '2026-12-06T09:30:00.000Z', lastActivityAt: '2026-12-06T09:00:00.000Z', updatedAt: '2026-12-06T09:00:00.000Z' },
     { id: 'arch-old-just-done', title: 'Old Just Done', status: 'archived', workingDir: '/repo', lastActivityAt: '2026-12-01T00:00:00.000Z', archivedAt: '2026-12-06T10:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
@@ -6692,7 +6780,11 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
     return cron?.rightStatus === 'error' && muted?.projectMuted === true && lead?.followingSchedule === true;
   });
 
-  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'silent-turn', phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  for (const sessionId of ['silent-turn', 'silent-after-delivery']) {
+    app.home.push(host, 'local-db:sessions:activity', { sessionId, phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  }
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'bound-unhandled', phase: 'running', attention: false,
+    autoRunStartedAtMs: Date.parse('2026-12-06T10:00:00.000Z') });
 
   const byId = id => app.state.homeIndex.find(r => r.id === id);
   assert.equal(byId('orca-worker-follow'), undefined);
@@ -6709,7 +6801,7 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   const sections = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
   const ids = key => sections.find(s => s.key === key).rows.map(r => r.id);
   assert.deepEqual(ids('pinned'), ['pin-unhandled', 'pin-handled']);
-  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'cron-failed', 'cron-run', 'bound-unhandled']);
+  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'silent-after-delivery', 'cron-failed', 'cron-run', 'bound-unhandled']);
   assert.deepEqual(ids('inbox-working'), ['bound-handled', 'orca-lead']);
   assert.deepEqual(ids('inbox-snoozed'), []);
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
