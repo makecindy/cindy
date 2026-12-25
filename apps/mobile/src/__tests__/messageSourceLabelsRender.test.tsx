@@ -2213,6 +2213,59 @@ it('opens managed audio on tap and reflects the viewer states on the message car
   }
 });
 
+it.each(['while hidden', 'after reopening', 'after a newer tap'] as const)(
+  'cancels preparation when the retained Android history changes (%s)', async (when) => {
+    const previous = Platform.OS;
+    Platform.OS = 'android';
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const rootHost = document.createElement('div');
+    const root = createRoot(rootHost);
+    const url = `cindy-media://blobs/${'b'.repeat(64)}.wav`;
+    const call = { ...msg('retained-voice-tool', { toolName: 'mcp:cindy:ghost_call', toolUseId: 'retained-voice-call' }, null),
+      role: 'tool_use' as const };
+    const result = { ...msg('retained-voice-result', { xdt_audio_tracks: [{ title: 'Retained audio', xdt_audio_url: url }] }, null),
+      role: 'tool_result' as const, toolUseId: 'retained-voice-call' };
+    const items = buildMobileMessageRenderItems([call, result]);
+    const first = Promise.withResolvers<{ url: string }>();
+    const retry = Promise.withResolvers<{ url: string }>();
+    const resolve = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
+    const show = (active: boolean) => act(() => root.render(
+      <MessageHistoryActive.Provider value={active}>
+        <MessageRenderer items={items} companion onResolveRemoteMedia={resolve} />
+      </MessageHistoryActive.Provider>,
+    ));
+    const card = () => rootHost.querySelector<HTMLElement>('[data-testid="message.audioAttachmentCard"]')!;
+    mockAudioViewer.mockClear();
+    try {
+      show(true);
+      act(() => card().click());
+      const firstSignal = resolve.mock.calls[0]![1].signal as AbortSignal;
+      show(false);
+      if (when !== 'while hidden') show(true);
+      if (when === 'after a newer tap') act(() => card().click());
+      await act(async () => first.resolve({ url: 'https://fixture.invalid/previous.wav' }));
+      if (when === 'while hidden') show(true);
+
+      expect(mockAudioViewer).not.toHaveBeenCalled();
+      expect(firstSignal.aborted).toBe(true);
+      if (when !== 'after a newer tap') {
+        expect(card().getAttribute('aria-disabled')).toBeNull();
+        expect(resolve).toHaveBeenCalledTimes(1);
+        act(() => card().click());
+      }
+      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(card().getAttribute('aria-disabled')).toBe('true');
+      await act(async () => retry.resolve({ url: 'https://fixture.invalid/current.wav' }));
+      const viewer = mockAudioViewer.mock.lastCall?.[0]!;
+      await expect(viewer.resolve(new AbortController().signal)).resolves.toEqual({ url: 'https://fixture.invalid/current.wav' });
+      expect(resolve).toHaveBeenCalledTimes(2);
+    } finally {
+      act(() => root.unmount());
+      Platform.OS = previous;
+    }
+  },
+);
+
 it.each([
   ['generate_image', true],
   ['Read', false],
