@@ -269,6 +269,8 @@ import { scheduleNativeHistoryBackup } from '../remote-agent/controller/nativeHi
 import { RemoteAgentRemoteError, remoteAgentInvoker } from '../remote-agent/controller/runClient.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { providerGroupBindingMatchesLocation } from '../../shared/providerGroup.js';
+import { desktopCloudComputerClient } from '../device-link/cloudComputerClient.js';
+import { recoverCloudModelBeforeStart } from './cloudModelResumeCore.js';
 import { withSharedSessionResumeRecovery } from './sharedSessionResumeRecovery.js';
 import {
   isProviderGroupReleased,
@@ -560,7 +562,7 @@ import {
   isControllerAccessAllowed,
   remoteControlAccessGeneration,
 } from '../device-link/remoteControlAccess.js';
-import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceLinkPeerOnline, refreshDeviceLinkTaskActivity, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
+import { captureOrcaCatalogAuthority, getDeviceLinkStatus, getMobileNotifyGeneration, getPeerAccessRevision, isAccessRevokedByPeer, isDeviceDataPathAvailable, isPeerControlAvailable, isDeviceLinkPeerOnline, refreshDeviceLinkTaskActivity, sendMobileBotGroupNotify, sendMobileSessionNotify } from '../device-link/index.js';
 import { notifyRelayAccountPreferenceChanged } from '../device-link/selfHostedRelayRuntime.js';
 import { desktopAccountPreferenceChanges } from '../account-preferences/accountPreferences.desktop.js';
 import { createDesktopPeerInboxHolder } from '../peer-inbox/peerInbox.desktop.js';
@@ -11678,6 +11680,41 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       maker, ghostTaskSystemPrompt, readSessionRuntimeProfiles: id => readSessionRuntimeProfiles(id),
     });
 
+  async function restorePersonalModelRoute(o: CreateOpts, assertCurrent: () => void) {
+    if (!o.id || !o.agentDeviceId || o[LOCAL_AGENT_CLIENT] || isProviderShareAgentDeviceId(o.agentDeviceId)) return;
+    const original = o.agentDeviceId;
+    const context = getDeviceLinkInvokeContext();
+    if (context?.sharedTask || (context && isScopedPeer(context.controllerDeviceId))) return;
+    const endpoint = getClientEndpoint('modelAccessApiBaseUrl');
+    const generation = getSessionRuntimeControlSnapshot(o.id).generation;
+    await recoverCloudModelBeforeStart(o, {
+      assertCurrent,
+      eligible: id => getClientEndpoint('modelAccessApiBaseUrl') === endpoint && !isSessionSharedTaskActive(id)
+        && getSessionRuntimeControlSnapshot(id).generation === generation
+        && !readProviderGroupBinding(id) && !readModelGroupSessionBinding(id, { repair: false }),
+      selfId: getSelfDeviceId,
+      accessRevision: getPeerAccessRevision,
+      denied: peer => isAccessRevokedByPeer(peer) || isPeerRestarting(peer)
+        || readDeviceLinkSettings().disabledControlDeviceIds.includes(peer)
+        || (peer !== original && !isPeerControlAvailable(peer)),
+      reachable: peer => isDeviceLinkPeerOnline(peer) || isDeviceDataPathAvailable(peer),
+      readGeneration: id => agentHandoffPending.readGeneration(id),
+      readRow: async id => {
+        await drainPersistQueue();
+        assertCurrent();
+        const [row] = await getDbClient().drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
+        return row;
+      },
+      findDevice: async peer => (await desktopCloudComputerClient.restoredModel(peer)).deviceId,
+      checkModel: (peer, agent, model, provider) => assertAgentDeviceRouteUsable(peer, agent, model, provider, { live: true }),
+      resolveHandoffWindow: resolveDesktopHandoffWindow,
+      listMessages: id => readReplayHistoryPage(id),
+      commit: commitContextRebuild,
+      setPending: (id, handoff, epoch) => agentHandoffPending.set(id, handoff, epoch),
+      publish: (id, device) => broadcastSessionPatched(id, { agentDeviceId: device, sdkSessionId: null, contextTokens: 0 }),
+    });
+  }
+
   async function bootstrapSession(o: CreateOpts, assertAccess?: () => void, nativeHistoryResume = false,
     reconnect?: SharedReconnectRecovery, inheritDesktopPrompt = false,
     onSessionAllocated?: (sessionId: string) => void): Promise<{
@@ -11867,6 +11904,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (!agentOnOtherDevice && providerGroupStart?.agentKind !== 'acp') await admitLocalRoute();
     startTimer.lap('admit');
     assertAccess?.();
+    if (agentOnOtherDevice && o.resumeSessionId && !nativeHistoryResume && !reconnect &&
+        !providerGroupStart && !modelGroupStart && !runtimeOverride) {
+      await restorePersonalModelRoute(o, assertResumeRecoveryCurrent);
+      assertResumeRecoveryCurrent();
+    }
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
     while (!session) {
       assertAccess?.();
@@ -20503,10 +20545,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               throw new PluginTaskError('WORKTREE_UNAVAILABLE', checked.value
                 ? `Could not create the worktree from base_ref "${checked.value}": ${prepared.message}`
                 : prepared.message);
-            }
-            if (prepared.staleBaseReason) {
-              throw new PluginTaskError('WORKTREE_UNAVAILABLE',
-                `Could not refresh the worktree base${checked.value ? ` "${checked.value}"` : ''}: ${prepared.staleBaseReason}`);
             }
             worktreePath = prepared.meta.path;
             if (checked.value !== undefined) staleBaseReason = prepared.staleBaseReason;
