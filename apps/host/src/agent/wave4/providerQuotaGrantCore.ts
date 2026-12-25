@@ -74,19 +74,27 @@ export function createQuotaGrantCore(ports: Wave4ModelProvidersServices, life: A
       oauthReader: () => config.oauth.readCachedGenericOAuthAccessToken(id, current.auth.oauth),
     };
     const oauth = current.auth.method === 'oauth' ? current.auth.oauth : undefined;
-    if (route === 'credential' && oauth && isKimiCodingProvider(current, agent)) {
-      scope.assertCurrent();
-      try {
-        await config.oauth.refreshGenericOAuthIfNeeded(id, oauth);
-      } catch {
-        scope.assertCurrent();
-        return { kind: 'usage', value: { status: 'unavailable', error: 'auth' } };
-      }
-      scope.assertCurrent();
+    const assertRouteCurrent = () => {
       if (provider() !== current || isProviderRouteMutationInProgress(providerId)) denied();
+    };
+    if (route === 'credential') {
+      if (receipt) denied();
+      if (oauth && isKimiCodingProvider(current, agent)) {
+        scope.assertCurrent();
+        assertRouteCurrent();
+        try {
+          await config.oauth.refreshGenericOAuthIfNeeded(id, oauth);
+        } catch {
+          scope.assertCurrent();
+          assertRouteCurrent();
+          return { kind: 'usage', value: { status: 'unavailable', error: 'auth' } };
+        }
+        scope.assertCurrent();
+        assertRouteCurrent();
+      }
     }
     const revision = () => {
-      if (provider() !== current || isProviderRouteMutationInProgress(providerId)) denied();
+      assertRouteCurrent();
       const keys = plan === 'coding' ? routes.map(a => config.readKey(providerId, a))
         : route === 'credential' ? [resolveProviderAccountUsage(providerId, agent, readers)]
         : current.auth.method === 'apiKey' ? PROVIDER_ACCOUNT_USAGE_AGENTS.map(a => config.readKey(providerId, a)) : [];
@@ -102,7 +110,6 @@ export function createQuotaGrantCore(ports: Wave4ModelProvidersServices, life: A
       try { scope.assertDelivery(); return revision() === binding; } catch { return false; }
     });
     if (route === 'credential') {
-      if (receipt) denied();
       const value = await readScopedProviderUsage(input, readers, {
         identity: binding, current: check,
         outbound: (url, init) => {
