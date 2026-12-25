@@ -6,15 +6,14 @@
     "loading": "Chargement…",
     "conflict": "La visibilité du groupe a changé. Réessayez."
   },
-  "assistant": {
-    "actingFor": "{{name}} · pour {{person}}"
-  },
   "progress": {
     "stop": "Arrêter",
     "stopMine": "Arrêter les miennes",
     "stopAll": "Tout arrêter",
     "stopAllHint": "Inclut les demandes des autres participants",
-    "step": "Étape {{step}}/{{total}}"
+    "step": "Étape {{step}}/{{total}}",
+    "replyTo": "Réponse à {{person}}",
+    "replyingTo": "Répond à {{person}}"
   },
   "newMessagesBoundary": "NOUVEAU",
   "title": "Conversations de groupe",
@@ -75,7 +74,10 @@
     "avatarHint": "Ouvre le menu du membre. Appuyez longuement pour le mentionner.",
     "allBots": "Tous les amis",
     "groupBuddyTag": "Ami du groupe",
-    "allBotsHint": "Amis uniquement"
+    "allBotsHint": "Amis uniquement",
+    "myBuddyTag": "Mon ami",
+    "inThreadHint": "Ce fil",
+    "recentHint": "Récent"
   },
   "composer": {
     "label": "Message de la conversation de groupe",
@@ -468,7 +470,7 @@
     "attachmentFailed": "Impossible d'ouvrir la pièce jointe. Réessayez.",
     "attachmentPreviewLoading": "Chargement de la pièce jointe…",
     "attachmentPreviewFailed": "Impossible de prévisualiser cette pièce jointe. Réessayez.",
-    "attachmentPreviewTooLarge": "Ce fichier dépasse 10 Mo et ne peut pas être prévisualisé ici.",
+    "attachmentPreviewNoSpace": "L’espace libre sur cet appareil est insuffisant pour afficher un aperçu de la pièce jointe.",
     "attachmentPreviewBinary": "Cette pièce jointe n'est pas du texte lisible et ne peut pas être prévisualisée ici.",
     "attachmentPreviewTruncated": "Aperçu limité à 10 000 lignes et 100 000 caractères.",
     "attachmentPreviewEmpty": "Ce fichier est vide.",
@@ -692,6 +694,9 @@
     "edit": "Modifier",
     "add": "Ajouter",
     "aboutEmpty": "Ajoutez un sujet et une description pour que les nouveaux membres comprennent l’objectif de ce groupe.",
+    "info": "Informations du groupe",
+    "infoEmpty": "Vous pouvez modifier le nom, le sujet et la description du groupe.",
+    "infoTopicHint": "Affiché en premier dans la section Informations du groupe",
     "me": "Vous dans ce groupe",
     "myProfile": "Mon profil dans ce groupe",
     "maskHint": "Votre ami répond lorsque quelqu’un vous @mentionne",
@@ -751,6 +756,11 @@
     "accessChatHint": "Répond uniquement à partir des messages du groupe. Aucun accès à votre mémoire ni à vos informations privées, et aucun outil.",
     "accessToolsTitle": "Outils et informations",
     "accessToolsHint": "Peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées.",
+    "ownedMemberAccessChatHint": "Lorsque d’autres membres posent une question, répond uniquement à partir des messages du groupe. Aucun accès à votre mémoire ni à vos informations privées, et aucun outil.",
+    "ownedMemberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées.",
+    "memberAccessNoneHint": "Seul son propriétaire peut lui demander de répondre ici.",
+    "memberAccessChatHint": "Lorsque d’autres membres posent une question, répond uniquement à partir des messages du groupe. Aucun accès à la mémoire ni aux informations privées de son propriétaire, et aucun outil.",
+    "memberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser ses outils existants et les informations privées de son propriétaire. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer.",
     "capabilitiesRow": "Outils et accès de {{name}}",
     "capabilityScope": "Il s’agit des outils et accès propres à {{name}}, et non de paramètres spécifiques à ce groupe.",
     "accessMenu": "Autorisations ici",

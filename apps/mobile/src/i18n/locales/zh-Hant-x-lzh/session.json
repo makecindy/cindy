@@ -165,6 +165,7 @@
   "recovery": {
     "partial": "部分選項未能載入",
     "listFailed": "列表未能載入",
+    "projectFolderRequired": "手機不可搜此目錄。請於已添之專案目錄中啟差事，再鍵入 @。",
     "checking": "正核重試之況…",
     "followingPaused": "後續訊息暫緩傳送",
     "retained": "未發，訊息已留",
@@ -871,6 +872,7 @@
     "inputNotSupported": "此機尚不能向此差事傳此類之訊。",
     "invalidInput": "此訊有誤，此機未收。",
     "taskClearedBeforeSend": "差事已清或方清，訊猶存於此機。",
+    "pluginEngineLeadOnly": "彼機唯受 Lead 所在之機傳於此法器引擎差事之訊。",
     "taskCleared": "遣出之後，此差事已遭清空。訊仍存於手機，請核對後處置。",
     "restoreFailed": "待遣之訊暫不能復原，已存之內容未刪。請重啟 App 後再試。",
     "recoveryTarget": "復原此差事時，請保留原機；後續諸訊仍存於手機。",

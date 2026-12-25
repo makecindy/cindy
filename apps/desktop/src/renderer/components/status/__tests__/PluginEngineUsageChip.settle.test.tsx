@@ -118,6 +118,7 @@ async function setup(props: ChipProps = {}) {
     resources: { en: { translation: {
       'todaySpend.claude.windowSegment': '{{label}} {{remaining}}',
       'quotaCard.usageTitle': 'Usage',
+      'providerShare.insights.updated': 'Updated {{time}}',
     } } },
   });
   vi.stubGlobal('electronAPI', {
@@ -380,7 +381,8 @@ describe('PluginEngineUsageChip while the native window is hidden and the docume
     }
     await advance(53_000);
     expect(read).toHaveBeenCalledTimes(1);
-    expect(chipText()).toBe('Gemini 90%');
+    expect(chipText()).toContain('Gemini 90%');
+    expect(chipText()).toContain('Updated ');
     await advance(1_100);
     expect(read.mock.calls).toEqual(Array(2).fill(['agy:agy', { sessionId: 'task-a' }]));
   });

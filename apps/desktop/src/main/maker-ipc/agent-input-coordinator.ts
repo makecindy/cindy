@@ -13,7 +13,7 @@ import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
-import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { FORWARDED_REQUEST_RECEIPT, readForwardedRequestSource, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -240,6 +240,23 @@ function hasVerifiedAutoReviewInput(item: AgentInputQueuedMessage): boolean {
   return !isUntrustedInputSource(item)
     && typeof item.autoReviewUserText === 'string'
     && (item.autoReviewUserText.trim().length > 0 || isAttachmentOnlyContent(item.persistedContent));
+}
+
+function isSessionAgentRequestReceipt(item: AgentInputQueuedMessage, sessionId: string): boolean {
+  const receipt = item.autoReviewUserText;
+  const origin = item.origin;
+  if (!receipt || typeof receipt !== 'object'
+    || receipt.kind !== 'agent-request'
+    || origin?.kind !== 'session'
+    || !origin.dispatchReceipt
+    || isUntrustedInputSource(item)
+    || verifiedOwnerRequestText(receipt) !== undefined) return false;
+  const request = readForwardedRequestSource(receipt.request);
+  return !!request?.plainBody
+    && request.delegatedText === undefined
+    && request.sessionId === sessionId
+    && typeof request.clientId === 'string'
+    && request.clientId.length > 0;
 }
 
 function isMakerImageAttachment(file: Pick<QueuedAttachment, 'category' | 'ext'>): boolean {
@@ -1445,6 +1462,8 @@ export class AgentInputCoordinator {
   private readonly states = new Map<string, SessionInputState>();
   private readonly closedSessionLru = new Set<string>();
   private static readonly MAX_CLOSED_SESSION_STATES = 256;
+  private static readonly DRAIN_BLOCKED_INFO_INTERVAL_MS = 30_000;
+  private readonly lastDrainBlockedInfo = new Map<string, { gate: string; headClientId: string | null; atMs: number }>();
   private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
   private readonly codexAccountReadRetries = new WeakMap<AgentInputQueuedMessage, CodexAccountReadRetryIdentity>();
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
@@ -2303,6 +2322,15 @@ export class AgentInputCoordinator {
   isQueuePaused(sessionId: string): boolean {
     const state = this.getState(sessionId);
     return state.queuePaused || state.queueInteractionLocks.includes('execution-pause');
+  }
+
+  hasPendingInterruptionContinuation(sessionId: string, isWorker = false): boolean {
+    const state = this.states.get(sessionId);
+    const active = state?.activeTurn?.item;
+    return !!(active && isUiContinuationItem(active))
+      || !!state && state.pendingQueue.some(isUiContinuationItem) && (!state.queuePaused || (isWorker
+        ? this.canResumeStartupInterruptedWorker(sessionId)
+        : this.canResumeStartupInterruptedTurn(sessionId)));
   }
 
   canResumeStartupInterruptedTurn(sessionId: string): boolean {
@@ -3309,6 +3337,7 @@ export class AgentInputCoordinator {
           };
         }
       }
+      const taskReceiptContinuation = isSessionAgentRequestReceipt(item, sessionId);
       await this.deps.steerToAgent(sessionId, buildMakerUserMessage(item, referenceContexts, {
         sendToSession,
         sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
@@ -3328,8 +3357,9 @@ export class AgentInputCoordinator {
         ...(verifiedOwnerRequestText(item.autoReviewUserText) !== undefined ? {
           [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(item.autoReviewUserText),
           [FORWARDED_REQUEST_RECEIPT]: item.autoReviewUserText,
-        } : {}),
-        ...(item.autoReviewUserText && typeof item.autoReviewUserText === 'object' && item.autoReviewUserText.kind === 'delegated-continuation'
+        } : taskReceiptContinuation ? { [FORWARDED_REQUEST_RECEIPT]: item.autoReviewUserText } : {}),
+        ...(item.autoReviewUserText && typeof item.autoReviewUserText === 'object'
+          && (item.autoReviewUserText.kind === 'delegated-continuation' || taskReceiptContinuation)
           ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
         ...(typeof item.autoReviewUserText !== 'object' && readAutoReviewUserText(item.persistedContent) === null
           && !hasVerifiedAutoReviewInput(item)
@@ -3764,6 +3794,7 @@ export class AgentInputCoordinator {
     if (activeWorkerSteer) this.deps.workerInputs?.delete(activeWorkerSteer.createOpts);
     this.abortInputBoundary(sessionId);
     this.abortSteerTransactions(sessionId);
+    this.lastDrainBlockedInfo.delete(sessionId);
     this.clearAbortReconcileRetry(state);
     this.clearCredentialSwitchWait(state);
     if (!preserveQueue) {
@@ -5345,6 +5376,7 @@ export class AgentInputCoordinator {
     this.clearPendingExternalTerminalDone(prev);
     this.abortInputBoundary(sessionId);
     this.abortSteerTransactions(sessionId);
+    this.lastDrainBlockedInfo.delete(sessionId);
     for (const item of prev.pendingQueue) {
       this.discardQueuedMessage(sessionId, item);
     }
@@ -5911,6 +5943,7 @@ export class AgentInputCoordinator {
       wakeQueuedInput?: boolean;
     },
   ): void {
+    this.lastDrainBlockedInfo.delete(sessionId);
     const state = this.getState(sessionId);
     if (!opts?.preserveInputBoundary && !opts?.preserveAutoResumeIntent && !opts?.wakeQueuedInput) {
       this.releaseRemoteAutoBridgeWait(sessionId);
@@ -6052,6 +6085,7 @@ export class AgentInputCoordinator {
       this.restoredQueueSessions.delete(candidateId);
       this.restoreAttempted.delete(candidateId);
       this.lastQueueSnapshotJson.delete(candidateId);
+      this.lastDrainBlockedInfo.delete(candidateId);
     }
   }
 
@@ -7061,13 +7095,13 @@ export class AgentInputCoordinator {
       }
       const gate = this.explainDrainBlockGate(sessionId, state);
       if (gate !== null && gate !== 'queue-empty') {
-        const logAt = gate === 'queue-restore-failed' ? log.info : log.debug;
-        logAt('drain blocked', {
+        const headClientId = state.pendingQueue[0]?.clientId ?? null;
+        const details = {
           sessionId,
           reason,
           gate,
           queueLength: state.pendingQueue.length,
-          headClientId: state.pendingQueue[0]?.clientId ?? null,
+          headClientId,
           queuePaused: state.queuePaused,
           queuePausedByRestore: state.queuePausedByRestore,
           queueRestoreInProgress: this.queueRestorePromises.has(sessionId),
@@ -7075,11 +7109,30 @@ export class AgentInputCoordinator {
           hasActiveTurn: state.activeTurn !== null,
           turnRunning: this.deps.isTurnRunning(sessionId),
           credentialSwitchGate: this.deps.hasPendingCredentialSwitch?.(sessionId) === true,
-        });
+        };
+        if (gate === 'queue-restore-failed') {
+          log.info('drain blocked', details);
+        } else {
+          log.debug('drain blocked', details);
+          const now = Date.now();
+          const prev = this.lastDrainBlockedInfo.get(sessionId);
+          if (
+            !prev ||
+            prev.gate !== gate ||
+            prev.headClientId !== headClientId ||
+            now - prev.atMs >= AgentInputCoordinator.DRAIN_BLOCKED_INFO_INTERVAL_MS
+          ) {
+            this.lastDrainBlockedInfo.set(sessionId, { gate, headClientId, atMs: now });
+            log.info('drain blocked', details);
+          }
+        }
+      } else {
+        this.lastDrainBlockedInfo.delete(sessionId);
       }
       this.scheduleExternalTurnRetryIfNeeded(sessionId, state, `drain-blocked:${reason}`);
       return;
     }
+    this.lastDrainBlockedInfo.delete(sessionId);
     if (this.expirePendingSessionInput(sessionId, drainHead)) return;
     this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
@@ -7458,6 +7511,7 @@ export class AgentInputCoordinator {
       const retryToken = head.autoResume ? head.autoResumeInfo?.sessionTotal : queueHeadAttemptToken;
       const retryRun = head.origin?.kind === 'scheduler' ? head.origin.runId : undefined;
       const codexReadRetryIdentity = this.codexAccountReadRetries.get(head);
+      const taskReceiptContinuation = isSessionAgentRequestReceipt(head, sessionId);
       const send = () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(retryRun && retryToken !== undefined && this.deps.bindSchedulerRetryDispatch ? {
           onSchedulerRetryDispatching: turn => this.deps.bindSchedulerRetryDispatch?.(
@@ -7518,10 +7572,11 @@ export class AgentInputCoordinator {
         } : {}),
         ...(verifiedOwnerRequestText(head.autoReviewUserText) !== undefined
           ? { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(head.autoReviewUserText) } : {}),
-        ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object' && head.autoReviewUserText.kind === 'delegated-continuation'
+        ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object'
+          && (head.autoReviewUserText.kind === 'delegated-continuation' || taskReceiptContinuation)
           ? {
               [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
-              ...(head.autoReviewUserText.interrupted === true
+              ...(head.autoReviewUserText.kind === 'delegated-continuation' && head.autoReviewUserText.interrupted === true
                 ? { [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true as const }
                 : {}),
             }

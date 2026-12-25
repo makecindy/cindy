@@ -36,7 +36,6 @@ const GRADIENT_REGISTRY: Record<string, { count: number; reason: string }> = {
   'components/settings/WorkLouderCodexKeyboardLayout.tsx': { count: 1, reason: '硬件示意图的旋钮高光' },
   'components/status/MixedBalanceCard.tsx': { count: 1, reason: '「恢复到多少」的斜纹：单色硬边斜线图案，不是视觉渐变（§2 Recovery hatch，2026-12-05 用户裁决）' },
   'components/status/QuotaBar.tsx': { count: 1, reason: '「恢复到多少」的斜纹：单色硬边斜线图案，不是视觉渐变（§2 Recovery hatch，2026-12-05 用户裁决）' },
-  'components/xmas/winter-send.css': { count: 2, reason: '圣诞限定外观：发送按钮礼物插画的绿色盒身与开盒暖光（DESIGN.md 限定外观插画例外，2026-12-09 用户交接）' },
   'features/cc-agent/CCAgentSessionView.tsx': { count: 1, reason: '输入框上方的边缘渐隐' },
   'features/cc-agent/CCAgentSidebarUpper.tsx': { count: 1, reason: '侧栏列表的边缘渐隐遮罩' },
   'features/cc-agent/sidebar/ProjectSettingsDialog.tsx': { count: 1, reason: '项目内置图标的渐变色样（DESIGN.md 渐变与环状动效例外；用户已确认）' },
