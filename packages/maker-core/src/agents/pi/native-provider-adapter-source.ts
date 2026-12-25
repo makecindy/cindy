@@ -184,33 +184,6 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       void reader?.cancel().catch(() => {});
     }
   }
-  function withoutUnpairedToolCallIds(input: any[], removed: Set<any>) {
-    if (!removed.size) return input;
-    const assistantOutput = (item: any) => item?.type === 'reasoning' || item?.type === 'function_call'
-      || item?.type === 'custom_tool_call' || (item?.type === 'message' && item?.role === 'assistant');
-    const output: any[] = [];
-    let changed = false;
-    for (let start = 0; start < input.length;) {
-      if (!assistantOutput(input[start])) { output.push(input[start++]); continue; }
-      let end = start;
-      let affected = false;
-      while (end < input.length && assistantOutput(input[end])) {
-        if (removed.has(input[end])) affected = true;
-        end++;
-      }
-      for (let index = start; index < end; index++) {
-        const item = input[index];
-        if (removed.has(item)) { changed = true; continue; }
-        if (affected && (item?.type === 'function_call' || item?.type === 'custom_tool_call') && item.id !== undefined) {
-          const { id: _id, ...rest } = item;
-          output.push(rest);
-          changed = true;
-        } else output.push(item);
-      }
-      start = end;
-    }
-    return changed ? output : input;
-  }
   function withMissingReasoningRecovery(options: any, routeSignal: AbortSignal) {
     const fetchRequest: typeof fetch = options?.fetch ?? globalThis.fetch;
     let attempted = false;
@@ -240,7 +213,7 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
           ? new Set(currentInput.filter((item: any) => item?.type === 'reasoning'
             && (item.encrypted_content == null || item.encrypted_content === '')))
           : new Set([matches[0]]);
-        const nextInput = withoutUnpairedToolCallIds(currentInput, removedItems);
+        const nextInput = currentInput.filter((item: any) => !removedItems.has(item));
         const headers = new Headers(init.headers);
         headers.delete('content-length');
         const routeCancellation = new AbortController();

@@ -152,11 +152,8 @@ describe('Cindy native provider refresh bridge', () => {
       { type: 'function_call_output', call_id: 'call_completed', output: 'fixture result' },
       { type: 'message', role: 'user', content: 'Continue with the collaboration report' },
     ];
-    const unpairedCall = { type: 'function_call', call_id: 'call_completed', name: 'lookup', arguments: '{}' };
     const input = [first, retained[0], second, sealed, ...retained.slice(1)];
-    const expected = (removed: Set<unknown>) => input
-      .filter(item => !removed.has(item))
-      .map(item => item === retained[1] ? unpairedCall : item);
+    const expected = (removed: Set<unknown>) => input.filter(item => !removed.has(item));
     await expect(transport.fetch(responsesUrl, { method: 'POST',
       body: JSON.stringify({ store: false, model: 'old', input }), signal: new AbortController().signal,
       headers: { 'x-fixture-route': 'fixed' } })).resolves.toMatchObject({ status: 200 });
@@ -200,7 +197,7 @@ describe('Cindy native provider refresh bridge', () => {
       history.filter(item => item.type !== 'reasoning'));
   });
 
-  it('unpairs tool-call ids when removing stateless reasoning from the same output', async () => {
+  it('preserves tool-call ids and other protocol fields when removing stateless reasoning', async () => {
     const input = [
       { type: 'message', role: 'user', content: 'older request' },
       { type: 'reasoning', id: 'rs_paired' },
@@ -208,16 +205,10 @@ describe('Cindy native provider refresh bridge', () => {
       { type: 'function_call_output', call_id: 'call_paired', output: 'fixture result' },
       { type: 'message', role: 'user', content: 'continue after worker report' },
     ];
-    const wireFetch = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
-      const items = JSON.parse(String(init?.body)).input as Array<Record<string, unknown>>;
-      const staleReasoning = items.find(item => item?.type === 'reasoning' && !item.encrypted_content);
-      if (staleReasoning) return Response.json({ error: { code: 'item_not_found',
-        message: `Item with id '${String(staleReasoning.id)}' not found. Items are not persisted when \`store\` is set to false.` } }, { status: 404 });
-      const pairedCall = items.find(item => item?.type === 'function_call' && item.id);
-      if (pairedCall) return Response.json({ error: { code: 'item_not_found',
-        message: `Item with id '${String(pairedCall.id)}' not found.` } }, { status: 404 });
-      return new Response('ok');
-    });
+    const wireFetch = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ error: { code: 'item_not_found',
+        message: "Item with id 'rs_paired' not found. Items are not persisted when `store` is set to false." } }, { status: 404 }))
+      .mockResolvedValueOnce(new Response('ok'));
     const transport = await responsesTransport(wireFetch);
     await expect(transport.fetch(responsesUrl, { method: 'POST',
       body: JSON.stringify({ store: false, model: 'old', input }),
@@ -225,7 +216,7 @@ describe('Cindy native provider refresh bridge', () => {
     expect(wireFetch).toHaveBeenCalledTimes(2);
     expect(JSON.parse(String(wireFetch.mock.calls[1]?.[1]?.body)).input).toEqual([
       input[0],
-      { type: 'function_call', call_id: 'call_paired', name: 'lookup', arguments: '{"q":"x"}' },
+      input[2],
       input[3],
       input[4],
     ]);
