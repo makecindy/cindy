@@ -1031,7 +1031,7 @@ export function createComposerDraftSyncBridge(adapter: DraftSyncAdapter) {
         sessionKey,
         revision,
         clearedAt,
-        ...(clearedRemovedIds?.length
+        ...(clearedRemoved && clearedRemovedIds?.length
           ? { clearedRemovedIds, clearedRemovedAt: clearedRemoved.persistedAt }
           : {}),
       });
