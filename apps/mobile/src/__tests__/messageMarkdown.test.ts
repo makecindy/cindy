@@ -333,6 +333,133 @@ describe('messageMarkdown', () => {
     ]);
   });
 
+  it.each([['Old plan', ' Use the revision.'], ['旧方案', ' 改用新方案。'], ['Old x=4', ' Use x=5.']])(
+    'keeps the leading strikethrough %s and the following code and diagram while streaming and on reopen', (previous, revision) => {
+      const prefix = '~~' + previous;
+      const source = [prefix + '~~' + revision, '', '```js', 'const total = 4;', '```',
+        '', '```mermaid', 'graph TD; A-->B', '```'].join('\n');
+      const reopened = parseMobileMarkdownDocument(source);
+      const streamed = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(prefix));
+      expect(streamed.blocks).toEqual(reopened.blocks);
+      expect(reopened.blocks.map(block => block.type)).toEqual(['paragraph', 'code', 'mermaid']);
+      expect(reopened.blocks[0]).toMatchObject({ inlines: [
+        { type: 'strikethrough', text: previous }, { type: 'text', text: revision },
+      ] });
+      expect(reopened.blocks[1]).toMatchObject({ language: 'js', text: 'const total = 4;' });
+      expect(reopened.blocks[2]).toMatchObject({ text: 'graph TD; A-->B' });
+  });
+
+  it('keeps legacy two-tilde fences and ordinary three-tilde fences with tildes in their info', () => {
+    for (const [open, close] of [['~~sh', '~~'], ['~~sh title="~~old~~"', '~~'], ['~~~sh data=~~old~~', '~~~']]) {
+      expect(parseMobileMarkdown([open, 'echo ready', close].join('\n'))).toMatchObject([
+        { type: 'code', language: 'sh', text: 'echo ready' },
+      ]);
+    }
+  });
+
+  it.each(['~~sh title="~~"', "~~sh title='~~'", '~~sh title="one ~~ two ~~ three"', '~~sh title=4~~'])(
+    'keeps the explicit two-tilde terminator for the legacy info string %s', open => {
+      const draft = [open, 'echo YES', ''].join('\n');
+      const text = draft + '\n~~';
+      expect(parseMobileMarkdown(text)).toMatchObject([{ type: 'code', language: 'sh', text: 'echo YES\n' }]);
+      expect(parseMobileMarkdownIncremental(text, parseMobileMarkdownIncremental(draft)).blocks).toEqual(parseMobileMarkdown(text));
+    },
+  );
+
+  it.each(['~~旧版本 tag=v1~~，~~备用设置~~ 都停用', '~~Old tag=v1~~, ~~backup~~ retired'])(
+    'preserves both struck spans in %s, then renders the real code', line => {
+      const source = [line, '', '```js', 'test()', '```'].join('\n');
+      const [paragraph, code] = parseMobileMarkdown(source);
+      expect(paragraph?.type).toBe('paragraph');
+      if (paragraph?.type !== 'paragraph') throw Error('missing paragraph');
+      expect(paragraph.inlines.filter(inline => inline.type === 'strikethrough')).toHaveLength(2);
+      expect(code).toMatchObject({ type: 'code', language: 'js', text: 'test()' });
+      expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(line + '\n\n')).blocks).toEqual(parseMobileMarkdown(source));
+    },
+  );
+
+  it('restores opaque legacy fence info after its closer arrives beyond an inner backtick fence and blank checkpoints', () => {
+    const prefix = ['~~custom opaque words~~', '```js', 'example()', '```', '', 'tail', ''].join('\n');
+    const partial = parseMobileMarkdownIncremental(prefix);
+    const continued = parseMobileMarkdownIncremental(prefix + '\n~', partial);
+    const text = prefix + '\n~~';
+    const full = parseMobileMarkdownDocument(text);
+    expect(full.blocks).toMatchObject([{ type: 'code', language: 'custom', text: '```js\nexample()\n```\n\ntail\n' }]);
+    expect(parseMobileMarkdownIncremental(text, continued).blocks).toEqual(full.blocks);
+  });
+
+  it.each([
+    ['~~Old plan~~ Use the revision.', '~~sh', '~~'],
+    ['~~旧方案~~ 改用新版本', '~~js', '~~'],
+    ['~~Old~~', '~~sh', '~~'],
+    ['~~旧版本 tag=v1~~，~~备用设置~~ 都停用', '~~~sh', '~~~'],
+  ])('gives the %s paragraph and its following %s fence distinct boundaries', (strike, opener, closer) => {
+    const beforeClose = [strike, '', opener, 'echo ready', ''].join('\n');
+    const source = beforeClose + closer;
+    const reopened = parseMobileMarkdownDocument(source);
+    expect(reopened.blocks.map(block => block.type)).toEqual(['paragraph', 'code']);
+    const first = reopened.blocks[0];
+    expect(first.type === 'paragraph' && first.inlines[0]?.type).toBe('strikethrough');
+    expect(reopened.blocks[1]).toMatchObject({ language: opener.replace(/^~+/, ''), text: 'echo ready' });
+    const before = parseMobileMarkdownIncremental(beforeClose);
+    expect(before.blocks.map(block => block.type)).toEqual(['paragraph', 'code']);
+    expect(parseMobileMarkdownIncremental(source, before).blocks).toEqual(reopened.blocks);
+  });
+
+  it('gives only the nearest ambiguous header the available legacy closer', () => {
+    const source = ['~~a~~ first', '~~legacy opaque words~~', 'payload', '~~'].join('\n');
+    const result = parseMobileMarkdownDocument(source);
+    expect(result.blocks.map(block => block.type)).toEqual(['paragraph', 'code']);
+    expect(result.blocks[1]).toMatchObject({ language: 'legacy', text: 'payload' });
+    expect(parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(source.slice(0, -1))).blocks).toEqual(result.blocks);
+  });
+
+  it.each(['~~js', '```js'])('ignores %s inside a preceding display math block when pairing later fences', literal => {
+    const source = ['$$', literal, '$$', '', '~~custom opaque words~~', 'payload', '~~', 'the end'].join('\n');
+    const reopened = parseMobileMarkdownDocument(source);
+    expect(reopened.blocks).toMatchObject([
+      { type: 'math', text: literal }, { type: 'code', language: 'custom', text: 'payload' },
+      { type: 'paragraph', inlines: [{ type: 'text', text: 'the end' }] },
+    ]);
+    let state = parseMobileMarkdownIncremental('');
+    for (let i = 1; i <= source.length; i += 1) state = parseMobileMarkdownIncremental(source.slice(0, i), state);
+    expect(state.blocks).toEqual(reopened.blocks);
+  });
+
+  it.each(['~~', '~~~'])('keeps a separate bare %s fenced block after leading strike prose', marker => {
+    const source = ['~~Old~~ updated.', '', marker, 'js', 'let a=1;', marker, 'the end'].join('\n');
+    const reopened = parseMobileMarkdownDocument(source);
+    expect(reopened.blocks).toMatchObject([
+      { type: 'paragraph', inlines: [{ type: 'strikethrough', text: 'Old' }, { type: 'text', text: ' updated.' }] },
+      { type: 'code', text: marker === '~~' ? 'let a=1;' : 'js\nlet a=1;' },
+      { type: 'paragraph', inlines: [{ type: 'text', text: 'the end' }] },
+    ]);
+    let state = parseMobileMarkdownIncremental('');
+    for (let i = 1; i <= source.length; i += 1) state = parseMobileMarkdownIncremental(source.slice(0, i), state);
+    expect(state.blocks).toEqual(reopened.blocks);
+  });
+
+  it.each([
+    ['```js', 'example()', '```'],
+    ['text', '~~', 'after'],
+  ])('keeps %s and narrower or different markers inside a four-tilde fence', (...payload) => {
+    const source = ['~~Old~~ revised.', '', '~~~~', ...payload, '~~~~', 'end'].join('\n');
+    const reopened = parseMobileMarkdownDocument(source);
+    expect(reopened.blocks).toMatchObject([
+      { type: 'paragraph', inlines: [{ type: 'strikethrough', text: 'Old' }, { type: 'text', text: ' revised.' }] },
+      { type: 'code', text: payload.join('\n') }, { type: 'paragraph', inlines: [{ type: 'text', text: 'end' }] },
+    ]);
+    let state = parseMobileMarkdownIncremental('');
+    for (let i = 1; i <= source.length; i += 1) state = parseMobileMarkdownIncremental(source.slice(0, i), state);
+    expect(state.blocks).toEqual(reopened.blocks);
+  });
+
+  it('keeps a legacy two-tilde diagram fence with the language on a separate line', () => {
+    expect(parseMobileMarkdown(['~~', 'mermaid', 'graph TD; A-->B', '~~'].join('\n'))).toMatchObject([
+      { type: 'mermaid', text: 'graph TD; A-->B' },
+    ]);
+  });
+
   it('parses tilde fenced code blocks with info strings', () => {
     expect(parseMobileMarkdown([
       '~~~bash title="cleanup"',
