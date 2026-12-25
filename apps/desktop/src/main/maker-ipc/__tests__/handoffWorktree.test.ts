@@ -273,6 +273,28 @@ describe('prepareHandoffWorktree', () => {
     const res = await prepareHandoffWorktree(deps, undefined, BASE);
     expect(res).toMatchObject({ ok: false, message: 'git-crypt 未解锁' });
   });
+
+  it('createWorktree 失败 → 保留脱敏后的 Git 摘要与提示', async () => {
+    const deps = makeDeps({
+      createWorktree: vi.fn(async () => ({
+        ok: false as const,
+        error: {
+          kind: 'unknown' as const,
+          message: '操作失败',
+          rawStderr: 'fatal: unable to read sha1 file of /Users/alice/private/secret.ts token=secret123',
+          hint: '请检查仓库完整性或部分克隆远端连接后重试',
+        },
+      })),
+    });
+    const res = await prepareHandoffWorktree(deps, undefined, BASE);
+    expect(res.ok).toBe(false);
+    const message = res.ok === false ? res.message : '';
+    expect(message).toContain('操作失败');
+    expect(message).toContain('fatal: unable to read sha1 file of <path>');
+    expect(message).toContain('请检查仓库完整性或部分克隆远端连接后重试');
+    expect(message).not.toContain('/Users/alice/private/secret.ts');
+    expect(message).not.toContain('secret123');
+  });
 });
 
 describe('shouldRecycleHandoffWorktreeOnFailure', () => {

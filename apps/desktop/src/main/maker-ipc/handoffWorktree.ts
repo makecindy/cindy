@@ -3,6 +3,7 @@ import path from 'node:path';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
 import { checkWorktreeSourceRef } from '../worktree/sourceRef.js';
+import { formatWorktreeError } from '../worktree/errorClassifier.js';
 
 import type {
   CreateWorktreeReq,
@@ -336,7 +337,7 @@ export async function prepareHandoffWorktree(
       hint = explicitSourceFailureHint(staleBaseReason)
         || ' If the branch only exists on the remote, pass it as "origin/<branch>".';
     }
-    return { ok: false, message: (resp.error.message || resp.error.kind) + hint };
+    return { ok: false, message: formatWorktreeError(resp.error) + hint };
   }
   return { ok: true, sessionId, meta: resp.meta, ...(staleBaseReason ? { staleBaseReason } : {}) };
 }

@@ -12,6 +12,7 @@ import { parseOrcaRemoteLead, serializeOrcaRemoteLead } from '../../shared/orcaR
 import { workingDirEquals } from '../../shared/workingDir.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import { cancelPrecreatedWorktree, createWorktree } from '../worktree/WorktreeManager.js';
+import { formatWorktreeError } from '../worktree/errorClassifier.js';
 import { getForRead } from '../worktree/worktreeStore.js';
 import { gitExec, withWorktreeGitAdmission } from '../worktree/gitExec.js';
 import { readOnlyGitExec } from '../worktree/readOnlyGit.js';
@@ -382,7 +383,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
           onRollbackConfirmed: () => { rollbackConfirmed = true; } });
         write();
         if (!result.ok) {
-          const failure = [result.error.message, result.error.hint].filter(Boolean).join('。');
+          const failure = formatWorktreeError(result.error);
           if (rollbackConfirmed) {
             const row = await read(entry.sessionId);
             write();
