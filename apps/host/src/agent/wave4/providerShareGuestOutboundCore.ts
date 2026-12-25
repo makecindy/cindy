@@ -3,6 +3,7 @@ import { RemoteAgentPoller, type RemoteAgentInvoke } from '../../../../desktop/s
 import {
   RemoteAgentRunClient, remoteAgentLinkError, type RemoteAgentRunHandlers,
 } from '../../../../desktop/src/main/remote-agent/controller/runClient.js';
+import type { ShareExecutorGrant, ShareExecutorLinkTarget } from './providerShareExecutorLinkContract.js';
 
 type Unsubscribe = () => void;
 type EngineKind = Parameters<RemoteAgentRunClient['open']>[0];
@@ -28,12 +29,18 @@ export interface ShareOutboundSendOptions {
   onRequestWritten(): void;
 }
 
+export interface ShareOutboundExecutorPort {
+  authorization(sessionId: string, memberKey: string): ShareExecutorGrant | null;
+  send(target: ShareExecutorLinkTarget, args: unknown[], options: ShareOutboundSendOptions): Promise<ShareOutboundReply>;
+}
+
 export interface ShareOutboundPorts {
   current(): boolean;
   capture(shareId: string): ShareOutboundAccess;
   connectionStamp(wirePeer: string): string | null;
   send(wirePeer: string, args: unknown[], options: ShareOutboundSendOptions): Promise<ShareOutboundReply>;
   onInvalidated(listener: () => void): Unsubscribe;
+  readonly executor?: ShareOutboundExecutorPort;
   newId(): string;
   readonly log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
@@ -41,6 +48,7 @@ export interface ShareOutboundPorts {
 export interface ShareOutboundStart {
   readonly shareId: string;
   readonly sessionId: string;
+  readonly memberKey?: string;
   readonly agentKind: EngineKind;
   readonly payload: unknown;
   readonly handlers: Pick<RemoteAgentRunHandlers, 'onEvent' | 'onState' | 'onClosed' | 'onWs' | 'onRequest'>;
@@ -57,8 +65,13 @@ const UNAVAILABLE = 'PROVIDER_SHARE_OUTBOUND_UNAVAILABLE';
 const REPLAY = 'PROVIDER_SHARE_OUTBOUND_REPLAY_REFUSED';
 const CONTRACT = 'PROVIDER_SHARE_OUTBOUND_LINK_CONTRACT';
 
-function outboundError(code: string, message: string): Error {
-  return Object.assign(new Error(`[REMOTE_AGENT_UNAVAILABLE] ${message}`), { code });
+function outboundError(code: string, message: string, closeReason?: string): Error {
+  return Object.assign(new Error(`[REMOTE_AGENT_UNAVAILABLE] ${message}`), { code, ...(closeReason ? { closeReason } : {}) });
+}
+
+function closeReasonOf(error: unknown): string {
+  const reason = (error as { closeReason?: unknown } | null)?.closeReason;
+  return typeof reason === 'string' && reason ? reason : 'share-access-changed';
 }
 
 function stoppedError(): Error {
@@ -111,14 +124,26 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
   const connections = new Map<string, Connection>();
   const entries = new Map<string, Entry>();
 
-  function connect(shareId: string): Connection {
+  function connect(input: Pick<ShareOutboundStart, 'shareId' | 'sessionId' | 'memberKey'>): Connection {
+    const { shareId } = input;
     if (disposed) throw outboundError(UNAVAILABLE, 'shared provider outbound was disposed');
-    const cached = connections.get(shareId);
+    const executor = ports.executor;
+    if (executor && (typeof input.memberKey !== 'string' || !input.memberKey)) {
+      throw outboundError(UNAVAILABLE, 'the shared conversation has no member');
+    }
+    const cacheKey = executor ? JSON.stringify([input.sessionId, input.memberKey]) : shareId;
+    const cached = connections.get(cacheKey);
     if (cached?.alive()) return cached;
     if (!ports.current()) throw outboundError(UNAVAILABLE, 'shared provider access is unavailable on this computer');
     const access = ports.capture(shareId);
     if (access.shareId !== shareId) throw outboundError(UNAVAILABLE, 'shared provider access changed');
-    const wirePeer = providerShareHostPeer(shareId, access.hostDeviceId);
+    const grant = executor ? executor.authorization(input.sessionId, input.memberKey!) : null;
+    if (executor && (!grant || grant.phase !== 'granted' || grant.shareId !== shareId || grant.sessionId !== input.sessionId
+      || grant.memberKey !== input.memberKey || grant.hostDeviceId !== access.hostDeviceId
+      || grant.executorPeer !== providerShareHostPeer(shareId, grant.executorDeviceId))) {
+      throw outboundError(UNAVAILABLE, 'the shared task has no current executor on this computer', 'share-access-changed');
+    }
+    const wirePeer = grant ? grant.executorPeer : providerShareHostPeer(shareId, access.hostDeviceId);
     const generation = ++generations;
     const abort = new AbortController();
     const listeners = new Set<(reason: Error) => void>();
@@ -129,7 +154,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
     const invalidate = (reason: Error) => {
       if (abort.signal.aborted) return;
       abort.abort(reason);
-      if (connection && connections.get(shareId) === connection) connections.delete(shareId);
+      if (connection && connections.get(cacheKey) === connection) connections.delete(cacheKey);
       offInvalidated?.();
       for (const listener of [...listeners]) {
         try { listener(reason); } catch { }
@@ -141,12 +166,15 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       let failure: unknown = null;
       try {
         if (!ports.current()) failure = outboundError(UNAVAILABLE, 'shared provider access is unavailable on this computer');
-        else access.assertCurrent();
+        else {
+          access.assertCurrent();
+          grant?.assertCurrent();
+        }
       } catch (error) {
         failure = error;
       }
       if (failure) {
-        const reason = outboundError(UNAVAILABLE, 'shared provider access changed');
+        const reason = outboundError(UNAVAILABLE, 'shared provider access changed', closeReasonOf(failure));
         invalidate(reason);
         throw reason;
       }
@@ -177,7 +205,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
         return reason;
       };
       try {
-        reply = await ports.send(wirePeer, args, {
+        const sendOptions: ShareOutboundSendOptions = {
           beforeDispatch() {
             options?.beforeDispatch?.();
             check();
@@ -199,7 +227,10 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
             if (writes > 1) return;
             options?.onRequestWritten?.();
           },
-        });
+        };
+        reply = await (grant && executor
+          ? executor.send(Object.freeze({ role: 'executor', shareId, wirePeer, grant }), args, sendOptions)
+          : ports.send(wirePeer, args, sendOptions));
       } catch (error) {
         if (writes > 1 || (writes > 0 && presented === 0)) throw breach();
         if (abort.signal.aborted) throw abort.signal.reason as Error;
@@ -252,7 +283,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
     if (abort.signal.aborted) off();
     else offInvalidated = off;
     check();
-    connections.set(shareId, created);
+    connections.set(cacheKey, created);
     return created;
   }
 
@@ -279,7 +310,7 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
 
   async function start(input: ShareOutboundStart): Promise<ShareOutboundRun> {
     if (entries.has(input.sessionId)) throw outboundError(UNAVAILABLE, 'the shared conversation is already running');
-    const connection = connect(input.shareId);
+    const connection = connect(input);
     const runId = ports.newId();
     const stop = new AbortController();
     let entry: Entry | undefined;
@@ -304,9 +335,10 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
       state: 'opening', stopping: null, closedNotified: false, unwritten: new Set(), release: () => {},
     };
     entry = created;
-    created.release = connection.onInvalid(() => {
-      notifyClosed(created, input.handlers, 'share-access-changed', { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'shared provider access changed' });
-      finish(created, 'share-access-changed');
+    created.release = connection.onInvalid(reason => {
+      const closeReason = closeReasonOf(reason);
+      notifyClosed(created, input.handlers, closeReason, { code: 'REMOTE_AGENT_UNAVAILABLE', message: 'shared provider access changed' });
+      finish(created, closeReason);
     });
     entries.set(input.sessionId, created);
     const requireActive = () => {
@@ -418,6 +450,10 @@ export function createProviderShareGuestOutboundCore(ports: ShareOutboundPorts) 
   return {
     start, send, stop, close, dispose,
     running: (sessionId: string) => entries.get(sessionId)?.state === 'open',
+    active: (sessionId: string) => {
+      const state = entries.get(sessionId)?.state;
+      return state === 'opening' || state === 'open' || state === 'stopping';
+    },
     connectionGeneration: (shareId: string) => connections.get(shareId)?.generation ?? null,
   };
 }

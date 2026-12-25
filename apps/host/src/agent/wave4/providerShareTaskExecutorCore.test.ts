@@ -170,32 +170,49 @@ test('跨区未接时不可达，交接直接拒绝且不申请名额', async t 
   assert.deepEqual(state.allocations, []);
 });
 
-test('跨区端口未接通时不可达，接通后可达并通过跨区端口连接执行电脑，戳也取跨区链路的', async t => {
+test('跨区端口未接通时不可达，接通后可达并通过跨区端口连接属主和执行电脑，戳也取跨区链路的', async t => {
   const crossOpened: string[] = [];
   const crossStamps = new Map<string, string>();
   let wired = false;
+  let same = false;
+  const crossLink = {
+    connectionStamp: (peer: string) => crossStamps.get(peer) ?? null,
+    async connect(target: ShareLinkTarget) {
+      crossOpened.push(target.wirePeer);
+      crossStamps.set(target.wirePeer, `${target.wirePeer}~1`);
+      return `${target.wirePeer}~1`;
+    },
+  };
   const { state, executor } = harness(t, {
-    sameRegion: () => false,
-    crossRegion: () => wired ? {
-      connectionStamp: peer => crossStamps.get(peer) ?? null,
-      async connect(target: ShareLinkTarget) {
-        crossOpened.push(target.wirePeer);
-        crossStamps.set(target.wirePeer, 'cross-1');
-        return 'cross-1';
-      },
-    } : null,
+    sameRegion: () => same,
+    crossRegion: () => wired ? crossLink : null,
   });
   state.replies.push(granted('exec-2', GEN(2)));
   assert.equal(executor.reachable(TARGET), false);
   wired = true;
   assert.equal(executor.reachable(TARGET), true);
   await executor.handoff('s1', TARGET, noop, new AbortController().signal, TASK);
-  assert.deepEqual(crossOpened, [exec('exec-2')]);
+  assert.deepEqual(crossOpened, [OWNER, exec('exec-2')]);
+  assert.equal(state.ownerConnects, 0);
   assert.deepEqual(state.opened, []);
   const grant = executor.authorization('s1', TARGET.memberKey)!;
   grant.assertCurrent();
-  crossStamps.set(exec('exec-2'), 'cross-2');
+  // Changing the same-region stamp must not affect a cross-region grant.
+  state.stamps.set(OWNER, 'same-owner-2');
+  grant.assertCurrent();
+  // Changing the cross-region owner stamp voids the grant.
+  crossStamps.set(OWNER, `${OWNER}~2`);
   assert.throws(() => grant.assertCurrent(), refused);
+  // Restore owner stamp, then test executor stamp change.
+  crossStamps.set(OWNER, `${OWNER}~1`);
+  grant.assertCurrent();
+  crossStamps.set(exec('exec-2'), `${exec('exec-2')}~2`);
+  assert.throws(() => grant.assertCurrent(), refused);
+  // Flipping from cross-region to same-region must skip release rather than cross-posting it.
+  crossStamps.set(exec('exec-2'), `${exec('exec-2')}~1`);
+  same = true;
+  await executor.release('s1', TARGET);
+  assert.deepEqual(state.releases, []);
 });
 
 test('跨区端口本身抛错时 reachable 返回 false，不向上抛', async t => {

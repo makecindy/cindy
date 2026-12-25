@@ -85,7 +85,8 @@ test('the share task executor stays dormant without production imports or regist
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-task-executor|providerShareTaskExecutorCore|createProviderShareTaskExecutorCore|createHostShareTaskExecutor/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(files.sort(), ['agent/wave4/providerShareTaskExecutorCore.ts', 'assembly/provider-share-task-executor.ts']
+  assert.deepEqual(files.sort(), ['agent/wave4/providerShareTaskExecutorCore.ts', 'assembly/provider-share-executor-outbound.ts',
+    'assembly/provider-share-task-executor.ts']
     .map(file => path.normalize(file)));
   for (const file of files) assert.doesNotMatch(fs.readFileSync(path.join(root, file), 'utf8'),
     /setInterval|registerHost|hostIpcEntries|hostIpcDomains|REMOTE_AGENT_CHANNEL|device-link\.js'/);
@@ -158,4 +159,99 @@ test('a hold that lands while the owner allocates writes nothing, not even the r
   assert.deepEqual(seen.opened, []);
   assert.deepEqual(seen.releases, []);
   assert.equal(executor.authorization('s1', TARGET.memberKey), null);
+});
+
+test('cross-region assembly refuses when crossRegion is missing, uses the cross-region link for all ops, and reacts to its peerClosed', { timeout: 40_000 }, async t => {
+  const f = await shareDirectoryFixture(t, 'desktop', [['a', 'desk']]);
+  f.list.reply({ rows: [{ shareId: 'a' }] });
+  f.received.guest.start();
+  await until(() => f.received.guest.state() === 'confirmed');
+  f.release();
+  if (!f.trusted) return t.skip('profile directory identity unavailable');
+
+  const sameCalls: string[] = [];
+  const crossCalls: string[] = [];
+  let crossAvailable = false;
+  let crossGen = 1;
+  const crossClosed = new Set<(wirePeer: string | null) => void>();
+  const sameLink: HostShareExecutorLink = {
+    connectionStamp: () => null,
+    connect: async () => { sameCalls.push('connect'); throw new Error('wrong region: same connect'); },
+    send: async () => { sameCalls.push('send'); throw new Error('wrong region: same send'); },
+    onPeerClosed: () => () => {},
+  };
+  const crossLink: HostShareExecutorLink = {
+    connectionStamp: peer => (peer === OWNER || peer === EXEC ? `cross-${crossGen}` : null),
+    async connect(target) {
+      crossCalls.push(`connect:${target.role}:${target.wirePeer}`);
+      return `cross-${crossGen}`;
+    },
+    async send(target, args, options) {
+      const request = args[0] as { op: string };
+      options.beforeDispatch();
+      options.preSend();
+      options.onRequestWritten();
+      crossCalls.push(`send:${request.op}:${target.wirePeer}`);
+      if (request.op === 'allocate') return { ok: true, result: { deviceId: 'exec-1', generation: GEN, leaseDurationMs: 30 * 60_000 } };
+      if (request.op === 'direct-release') return { ok: true, result: {} };
+      return { ok: true, result: CAPS };
+    },
+    onPeerClosed(listener) {
+      crossClosed.add(listener);
+      return () => { crossClosed.delete(listener); };
+    },
+  };
+  const executor = createHostShareTaskExecutor({
+    writable: () => !f.received.profileHold.held,
+    shareDirectory: () => f.directory,
+    link: () => sameLink,
+    sameRegion: () => false,
+    crossRegion: () => (crossAvailable ? crossLink : null),
+  });
+  t.after(() => executor.dispose());
+
+  // Cross-region port missing at start: refuse without touching sameLink.
+  assert.equal(executor.reachable(TARGET), false);
+  await assert.rejects(executor.handoff('s1', TARGET, () => {}, new AbortController().signal, TASK), refused);
+  assert.deepEqual(sameCalls, []);
+  assert.deepEqual(crossCalls, []);
+
+  // Cross-region port drops mid-handoff (after owner connect, before allocate): must refuse without falling back to sameLink.
+  crossAvailable = true;
+  let dropAfterOwnerConnect = true;
+  const origConnect = crossLink.connect;
+  crossLink.connect = async (target, signal) => {
+    const stamp = await origConnect(target, signal);
+    if (dropAfterOwnerConnect && target.role === 'owner') {
+      dropAfterOwnerConnect = false;
+      crossAvailable = false;
+    }
+    return stamp;
+  };
+  await assert.rejects(executor.handoff('s0', TARGET, () => {}, new AbortController().signal, TASK), refused);
+  assert.deepEqual(sameCalls, []);
+  crossLink.connect = origConnect;
+  crossCalls.length = 0;
+
+  // Cross-region port comes online later: all ops route to crossLink, and onPeerClosed is dynamically bound.
+  crossAvailable = true;
+  assert.equal(executor.reachable(TARGET), true);
+  await executor.handoff('s1', TARGET, () => {}, new AbortController().signal, TASK);
+  const grant = executor.authorization('s1', TARGET.memberKey)!;
+  assert.equal(grant.executorPeer, EXEC);
+  assert.deepEqual(sameCalls, []);
+  assert.deepEqual(crossCalls, [
+    `connect:owner:${OWNER}`,
+    `send:allocate:${OWNER}`,
+    `connect:executor:${EXEC}`,
+    `send:caps:${EXEC}`,
+  ]);
+  const ended: string[] = [];
+  executor.onEnded((_s, _m, reason) => ended.push(reason));
+  crossGen += 1;
+  for (const listener of [...crossClosed]) listener(EXEC);
+  await until(() => ended.length === 1);
+  assert.equal(executor.authorization('s1', TARGET.memberKey), null);
+  assert.throws(() => grant.assertCurrent(), refused);
+  assert.deepEqual(sameCalls, []);
 });
