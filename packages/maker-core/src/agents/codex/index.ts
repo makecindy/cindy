@@ -8551,6 +8551,14 @@ assertRouteCurrent();
       onSystemDenied?: (reason: string) => void;
     }
     const pendingApprovals = new Map<string, PendingEntry>();
+    interface PendingSnapshotCheckout {
+      requestId: string;
+      turnId: string;
+      serverRequestId: string;
+      settled: boolean;
+      resolve: (decision: InteractionDecision) => void;
+    }
+    const pendingSnapshotCheckouts = new Map<string, PendingSnapshotCheckout>();
     const seenGuardianReviewIds = new Set<string>();
     const userInputBroker = new CodexInteractionBroker<ToolRequestUserInputResponse>();
     const dynamicToolBroker = new CodexInteractionBroker<DynamicToolCallResponse>();
@@ -8614,6 +8622,35 @@ assertRouteCurrent();
         log.error('interactionResolver threw → deny', { kind: req.kind, message: (e as Error).message });
         return defaultInteractionDecision(req, 'interaction_resolver_error');
       }
+    }
+
+    function dispatchSnapshotCheckoutInteraction(
+      request: InteractionRequest,
+      meta: { turnId: string; serverRequestId: string },
+    ): Promise<InteractionDecision> {
+      return new Promise<InteractionDecision>((resolve) => {
+        const entry: PendingSnapshotCheckout = {
+          requestId: request.requestId,
+          turnId: meta.turnId,
+          serverRequestId: meta.serverRequestId,
+          settled: false,
+          resolve,
+        };
+        pendingSnapshotCheckouts.set(request.requestId, entry);
+        const finalize = (decision: InteractionDecision) => {
+          if (entry.settled) return;
+          entry.settled = true;
+          pendingSnapshotCheckouts.delete(request.requestId);
+          resolve(decision);
+        };
+        dispatchInteraction(request).then(finalize, (error: unknown) => {
+          log.error('snapshot checkout interaction failed → deny', {
+            requestId: request.requestId,
+            message: (error as Error).message,
+          });
+          finalize(defaultInteractionDecision(request, 'interaction_resolver_error'));
+        });
+      });
     }
 
     async function withCodexGenerationPaused<T>(
@@ -8955,7 +8992,28 @@ assertRouteCurrent();
       return { decision, ...(decision === 'decline' && denialReason ? { reason: denialReason } : {}) };
     }
 
+    function dismissPendingSnapshotCheckouts(
+      reason: string,
+      predicate: (entry: PendingSnapshotCheckout) => boolean = () => true,
+    ): boolean {
+      let dismissed = false;
+      for (const entry of Array.from(pendingSnapshotCheckouts.values())) {
+        if (entry.settled || !predicate(entry)) continue;
+        entry.settled = true;
+        pendingSnapshotCheckouts.delete(entry.requestId);
+        entry.resolve({ kind: 'permission', behavior: 'deny', reason });
+        eventQueue.push({
+          type: 'interaction_dismissed',
+          data: { requestId: entry.requestId, reason, resolvedAs: 'deny' },
+          source: 'codex',
+        });
+        dismissed = true;
+      }
+      return dismissed;
+    }
+
     function dismissAllPending(reason: string, resolveAs: 'allow' | 'deny', preserveReviewing = false): void {
+      dismissPendingSnapshotCheckouts(reason);
       if (pendingApprovals.size === 0) return;
       const entries = Array.from(pendingApprovals.entries());
       for (const [requestId, entry] of entries) {
@@ -8994,6 +9052,7 @@ assertRouteCurrent();
       reason: string,
       predicate: (meta: { threadId?: string; turnId?: string | null }) => boolean,
     ): void {
+      dismissPendingSnapshotCheckouts(reason, (entry) => predicate({ threadId, turnId: entry.turnId }));
       const dismissed = new Set<string>();
       for (const meta of elicitationBroker.cancelWhere(predicate, cancelledElicitation())) {
         dismissLiveAskUser(serverInteractionId(meta.requestId), reason);
@@ -9025,6 +9084,7 @@ assertRouteCurrent();
     }
 
     function detachPendingAskUserForSuccessfulTurn(turnId: string): void {
+      dismissPendingSnapshotCheckouts('turn_completed', (entry) => entry.turnId === turnId);
       for (const meta of elicitationBroker.cancelWhere((meta) => meta.turnId === turnId, cancelledElicitation())) {
         dismissLiveAskUser(serverInteractionId(meta.requestId), 'turn_completed');
       }
@@ -10884,20 +10944,19 @@ assertRouteCurrent();
             const externalRead = purpose === 'external_read';
             const inputForApproval = externalRead ? { purpose: 'external_read' } : {};
             const generation = sendGeneration;
-            const policy = activeTurnPermissionPolicy;
             const current = () => readIsActive()
               && sendGeneration === generation
               && isTurnInFlight
               && !completedTurnIds.has(params.turnId)
               && !terminalErroredTurnIds.has(params.turnId)
               && !activeToolsDisabled
-              && activeTurnPermissionPolicy === policy
+              && activeTurnPermissionPolicy === null
               && !imQuery.requested
               && snapshot.activated !== true
               && snapshot.isOwnerTurn?.() === true;
             if (snapshotCheckoutConfirmationGeneration === generation || !current()) return denied;
             snapshotCheckoutConfirmationGeneration = generation;
-            const decision = await dispatchInteraction({
+            const decision = await dispatchSnapshotCheckoutInteraction({
               kind: 'permission',
               requestId: 'project-checkout-' + randomUUID(),
               toolName: 'cindy_request_worktree',
@@ -10905,7 +10964,7 @@ assertRouteCurrent();
               description: externalRead
                 ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
                 : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
-            });
+            }, { turnId: params.turnId, serverRequestId: String(meta.requestId) });
             if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current()
               || (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) {
               return denied;
@@ -11012,6 +11071,10 @@ assertRouteCurrent();
           success: false,
         },
       );
+      const snapshotCheckoutCancelled = dismissPendingSnapshotCheckouts(
+        'server_request_resolved',
+        (entry) => entry.serverRequestId === requestId,
+      );
       if (approvalCancelled) {
         eventQueue.push({
           type: 'interaction_dismissed',
@@ -11019,7 +11082,8 @@ assertRouteCurrent();
           source: 'codex',
         });
       }
-      if (!approvalCancelled && !userInputCancelled && !dynamicCancelled && !elicitationCancelled && bufferedOrphanTurnIds.size > 0) {
+      if (!approvalCancelled && !userInputCancelled && !dynamicCancelled && !elicitationCancelled
+        && !snapshotCheckoutCancelled && bufferedOrphanTurnIds.size > 0) {
         resolvedWhileBufferedRequestIds.add(requestId);
       }
     }

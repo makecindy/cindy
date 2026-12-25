@@ -2351,6 +2351,7 @@ async function startCodexSnapshotSession(options: {
   sessionId?: string;
   turnId?: string;
   sendOptions?: SendOptions;
+  permissionMode?: StartSessionOptions['permissionMode'];
 } = {}) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-snapshot-checkout-'));
   tempRoots.push(workspace);
@@ -2381,7 +2382,7 @@ async function startCodexSnapshotSession(options: {
     sessionInstanceId: 'snapshot-checkout-instance',
     model: 'gpt-5.5',
     workingDir: workspace,
-    permissionMode: 'bypassPermissions',
+    permissionMode: options.permissionMode ?? 'bypassPermissions',
     readOnlyTools: true,
     imProjectQuery: query,
   });
@@ -3277,14 +3278,52 @@ describe('CodexAgent permissions', () => {
     }
   });
 
-  it.each(['abort', 'turn end'] as const)('keeps the snapshot read-only when a pending snapshot checkout is invalidated by %s', async mode => {
+  it.each([
+    { purpose: undefined, label: 'task' },
+    { purpose: 'external_read', label: 'external_read' },
+  ])('does not prompt or request checkout for restricted snapshot $label turns', async ({ purpose }) => {
+    const policy: TurnPermissionPolicy = {
+      origin: { kind: 'im', channel: 'feishu' },
+      confirmationSurface: 'channel',
+      forceConfirmToolCall: () => true,
+    };
+    const session = await startCodexSnapshotSession({
+      permissionMode: 'ask',
+      sendOptions: { turnPermissionPolicy: policy },
+    });
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      await expect(session.callTool('cindy_request_worktree', purpose ? { purpose } : {})).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(resolve).not.toHaveBeenCalled();
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    { mode: 'abort', reason: 'turn_interrupted' },
+    { mode: 'turn end', reason: 'turn_completed' },
+  ] as const)('keeps the snapshot read-only when a pending snapshot checkout is invalidated by $mode', async ({ mode, reason }) => {
     const session = await startCodexSnapshotSession();
     try {
       const decision = deferred<InteractionDecision>();
-      const resolve = vi.fn(() => decision.promise);
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
       session.handle.setInteractionResolver(resolve);
+      const iterator = session.handle.events()[Symbol.asyncIterator]();
       const pending = session.callTool('cindy_request_worktree', { purpose: 'external_read' });
       await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      const requestId = resolve.mock.calls[0]?.[0].requestId;
       if (mode === 'abort') {
         await session.handle.abort();
       } else {
@@ -3292,7 +3331,6 @@ describe('CodexAgent permissions', () => {
           threadId: 'start-thread-id', turn: { id: session.turnId, status: 'completed' },
         });
       }
-      decision.resolve({ kind: 'permission', behavior: 'allow' });
       await expect(pending).resolves.toMatchObject({
         success: false,
         contentItems: [{
@@ -3300,11 +3338,68 @@ describe('CodexAgent permissions', () => {
           text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
         }],
       });
+      let event = await nextEvent(iterator);
+      while (event.type !== 'interaction_dismissed' || event.data?.requestId !== requestId) {
+        event = await nextEvent(iterator);
+      }
+      expect(event).toMatchObject({
+        type: 'interaction_dismissed',
+        data: { requestId, reason, resolvedAs: 'deny' },
+        source: 'codex',
+      });
       expect(session.query.requested).toBe(false);
       expect(session.snapshot?.activate).not.toHaveBeenCalled();
+      decision.resolve({ kind: 'permission', behavior: 'allow' });
       await expect(session.callTool('cindy_request_worktree', {})).resolves.toMatchObject({ success: false });
       expect(resolve).toHaveBeenCalledTimes(1);
       expect(session.query.requested).toBe(false);
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    { mode: 'graceful stop', reason: 'turn_interrupted' },
+    { mode: 'server resolved', reason: 'server_request_resolved' },
+    { mode: 'close', reason: 'session_closed' },
+    { mode: 'host forced retire', reason: 'app_server_force_retired' },
+  ] as const)('dismisses a pending snapshot checkout confirmation on $mode', async ({ mode, reason }) => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn((_request: InteractionRequest) => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const iterator = session.handle.events()[Symbol.asyncIterator]();
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'external_read' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      const requestId = resolve.mock.calls[0]?.[0].requestId;
+      if (mode === 'graceful stop') {
+        await session.handle.requestGracefulStop?.();
+      } else if (mode === 'server resolved') {
+        session.handlers.serverRequestResolved!({ threadId: 'start-thread-id', requestId: 'tool-request' });
+      } else if (mode === 'close') {
+        await session.handle.close();
+      } else {
+        session.handlers.hostForcedRetire!({ reason: 'account switched' });
+      }
+      await expect(pending).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      let event = await nextEvent(iterator);
+      while (event.type !== 'interaction_dismissed' || event.data?.requestId !== requestId) {
+        event = await nextEvent(iterator);
+      }
+      expect(event).toMatchObject({
+        type: 'interaction_dismissed',
+        data: { requestId, reason, resolvedAs: 'deny' },
+        source: 'codex',
+      });
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
     } finally {
       await session.handle.close();
     }
