@@ -57,6 +57,7 @@ let clearedInterruptedUploads = false;
 let debugBatch: string[] = [];
 let debugBytes = 0;
 let dropped = 0;
+const MAX_SNAPSHOT_CHARS = 256_000;
 const MAX_PENDING_BYTES = 512 * 1024;
 const JANK_METRICS_EVERY_TICKS = 15;
 const SNAPSHOT_PERSIST_INTERVAL_MS = 30_000;
@@ -115,7 +116,7 @@ export function hydrateDiagnostics(): Promise<void> {
     try {
       const raw = await AsyncStorage.getItem(KEY);
       if (raw !== null) {
-        if (raw.length > 256_000) throw new Error("oversized diagnostics");
+        if (raw.length > MAX_SNAPSHOT_CHARS) throw new Error("oversized diagnostics");
         const saved = JSON.parse(raw);
         if (
           !saved ||
@@ -248,6 +249,19 @@ export function recordDiagnostic(...args: unknown[]): void {
   dirty = true;
 }
 
+function serializeSnapshot(settings: Record<string, unknown>): string {
+  const snapshot = JSON.stringify({ ...settings, events });
+  let excess = snapshot.length - MAX_SNAPSHOT_CHARS;
+  if (excess <= 0) return snapshot;
+  let evicted = 0;
+  while (excess > 0 && evicted < events.length) {
+    excess -= JSON.stringify(events[evicted]).length + 1;
+    evicted += 1;
+  }
+  events.splice(0, evicted);
+  return JSON.stringify({ ...settings, events });
+}
+
 function flushDiagnosticsInternal(forceSnapshot: boolean): Promise<void> {
   if (flushing) return writes.then(() => flushDiagnosticsInternal(forceSnapshot));
   const retained = retainedEvents(events);
@@ -285,7 +299,7 @@ function flushDiagnosticsInternal(forceSnapshot: boolean): Promise<void> {
   const snapshotRequestId = cardRequestId;
   const snapshotCloseAt = autoCloseAt;
   const snapshot = needsSnapshotWrite
-    ? JSON.stringify({ enabled: snapshotOverride, events, cardOpenedAt: snapshotOpenedAt, cardRequestId: snapshotRequestId, autoCloseAt: snapshotCloseAt })
+    ? serializeSnapshot({ enabled: snapshotOverride, cardOpenedAt: snapshotOpenedAt, cardRequestId: snapshotRequestId, autoCloseAt: snapshotCloseAt })
     : undefined;
   let snapshotPersisted = !needsSnapshotWrite;
   const pending = writes.then(async () => {

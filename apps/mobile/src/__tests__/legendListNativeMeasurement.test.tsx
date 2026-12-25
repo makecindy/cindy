@@ -1,27 +1,34 @@
 // @vitest-environment jsdom
-import { act, createElement as el, useImperativeHandle, useLayoutEffect, useRef, type ReactNode } from 'react';
+import { act, createElement as el, Fragment, StrictMode, useImperativeHandle, useLayoutEffect, useRef, type ElementType, type ReactNode } from 'react';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { LegendListProps, LegendListRef } from '@legendapp/list/react-native';
 
 const native = vi.hoisted(() => {
   (globalThis as { nativeFabricUIManager?: unknown }).nativeFabricUIManager = {};
-  return { rowHeight: 60, viewport: 480, invalidRow: '', invalidReads: 0, layouts: new Map<Element, (event: unknown) => void>() };
+  return { viewport: 480, offset: 0, heldReads: [] as (() => void)[], holdRetries: false, invalidRow: '', invalidReads: 0, reads: new Map<string, number>(), layouts: new Map<Element, (event: unknown) => void>() };
 });
-const rowHeight = (node: Element) => node.querySelectorAll('[data-row]').length * native.rowHeight;
+const heightOf = (row: string) => row === 'b' ? 100 : 60;
+const rowHeight = (node: Element) => [...node.querySelectorAll('[data-row]')].reduce((sum, row) => sum + heightOf(row.getAttribute('data-row')!), 0);
 
 vi.mock('react-native', () => {
   function View({ children, onLayout, ref, style }: { children?: ReactNode; style?: unknown; onLayout?: (event: unknown) => void; ref?: React.Ref<unknown> }) {
     const node = useRef<HTMLDivElement>(null);
     useImperativeHandle(ref, () => ({
       measure: (done: (...frame: number[]) => void) => {
-        const row = node.current!.querySelector('[data-row]')?.getAttribute('data-row');
+        const row = node.current!.querySelector('[data-row]')?.getAttribute('data-row') ?? '';
+        native.reads.set(row, (native.reads.get(row) ?? 0) + 1);
         if (row === native.invalidRow && native.invalidReads > 0) {
           native.invalidReads -= 1;
           done(NaN, NaN, NaN, NaN, NaN, NaN);
-        } else done(0, 0, 390, rowHeight(node.current!), 0, 0);
+        } else {
+          const height = rowHeight(node.current!);
+          if (native.holdRetries && row === native.invalidRow) native.heldReads.push(() => done(0, 0, 390, height, 0, 0));
+          else done(0, 0, 390, height, 0, 0);
+        }
       },
     }));
     useLayoutEffect(() => {
@@ -32,13 +39,20 @@ vi.mock('react-native', () => {
     const { height, opacity } = Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) as { height?: number; opacity?: number };
     return el('div', { ref: node, 'data-height': height, 'data-opacity': opacity }, children);
   }
-  function ScrollView({ children, onLayout, ref }: { children?: ReactNode; onLayout?: (event: unknown) => void; ref?: React.Ref<unknown> }) {
+  function ScrollView({ children, onLayout, onScroll, contentOffset, ref }: { children?: ReactNode; onLayout?: (event: unknown) => void; onScroll?: (event: unknown) => void; contentOffset?: { y: number }; ref?: React.Ref<unknown> }) {
     const layout = useRef(onLayout);
+    const scroll = useRef(onScroll);
+    scroll.current = onScroll;
+    const scrollTo = ({ y = 0 }: { y?: number }) => {
+      native.offset = y;
+      scroll.current?.({ nativeEvent: { contentOffset: { x: 0, y }, contentSize: { width: 390, height: 10_000 }, layoutMeasurement: { width: 390, height: native.viewport } } });
+    };
     useImperativeHandle(ref, () => ({
       measure: (done: (...frame: number[]) => void) => done(0, 0, 390, native.viewport, 0, 0),
-      scrollTo: () => {}, scrollToEnd: () => {},
+      scrollTo, scrollToEnd: () => {},
     }));
     useLayoutEffect(() => {
+      native.offset = contentOffset?.y ?? 0;
       layout.current?.({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: native.viewport } } });
     }, []);
     return el('div', null, children);
@@ -69,32 +83,199 @@ let failures: unknown[];
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  native.invalidRow = ''; native.invalidReads = 0; native.layouts.clear(); failures = [];
+  native.invalidRow = ''; native.invalidReads = 0; native.layouts.clear(); native.reads.clear(); failures = [];
+  native.offset = 0; native.heldReads = []; native.holdRetries = false;
+  vi.useFakeTimers();
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   container = document.createElement('div'); document.body.append(container);
   root = createRoot(container, { onUncaughtError: error => { failures.push(error); } });
 });
 afterEach(async () => {
   await act(async () => { root.unmount(); });
-  container.remove(); vi.restoreAllMocks();
+  container.remove(); vi.restoreAllMocks(); vi.useRealTimers();
 });
 
-it.each([0, 1])('settles a bottom-aligned list after %i invalid native row measurements', async invalidReads => {
+type ListProps = Partial<LegendListProps<string>>;
+const list: { current: LegendListRef | null } = { current: null };
+const opacity = () => container.querySelector('[data-opacity]')?.getAttribute('data-opacity');
+const sizeOfB = () => {
+  const { positionAtIndex } = list.current!.getState();
+  return positionAtIndex(2)! - positionAtIndex(1)!;
+};
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+async function renderList(props: ListProps = {}, Wrapper: ElementType = Fragment) {
   const { LegendList } = await vi.importActual<typeof import('@legendapp/list/react-native')>(nativeEntry);
+  await act(async () => {
+    root.render(el(Wrapper, null, el(LegendList<string>, {
+      ref: list, data: ['a', 'b', 'c'], keyExtractor: (item: string) => item, estimatedItemSize: 180, recycleItems: false,
+      renderItem: ({ item }: { item: string }) => el('p', { 'data-row': item }, item),
+      ...props,
+    })));
+  });
+}
+
+async function layoutRows(rows: string[], height?: number) {
+  await act(async () => {
+    for (const [node, onLayout] of [...native.layouts]) {
+      const row = node.querySelector('[data-row]')?.getAttribute('data-row') ?? '';
+      if (rows.includes(row)) {
+        onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: height ?? heightOf(row) } } });
+      }
+    }
+  });
+}
+
+it.each([0, 1])('settles a bottom-aligned list after %i invalid native row measurements', async invalidReads => {
   native.invalidRow = 'b'; native.invalidReads = invalidReads;
-  await act(async () => {
-    root.render(el(LegendList<string>, {
-      data: ['a', 'b', 'c'], keyExtractor: item => item, estimatedItemSize: 180, alignItemsAtEnd: true, recycleItems: false,
-      renderItem: ({ item }) => el('p', { 'data-row': item }, item),
-    }));
-  });
-  await act(async () => {
-    for (const [node, onLayout] of [...native.layouts]) onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: rowHeight(node) } } });
-  });
+  await renderList({ alignItemsAtEnd: true });
+  await layoutRows(['a', 'b', 'c']);
   expect(failures).toEqual([]);
   expect(native.invalidReads).toBe(0);
   expect([...container.querySelectorAll('[data-row]')].map(row => row.textContent).sort()).toEqual(['a', 'b', 'c']);
-  const bottomAlignedGap = native.viewport - 3 * native.rowHeight;
+  const bottomAlignedGap = native.viewport - 60 - 100 - 60;
   expect(container.querySelector(`[data-height="${bottomAlignedGap}"]`)).not.toBeNull();
-  expect(container.querySelector('[data-opacity]')?.getAttribute('data-opacity')).toBe('1');
+  expect(opacity()).toBe('1');
+});
+
+const placements: [string, ListProps][] = [
+  ['top-aligned', {}],
+  ['bottom-aligned', { alignItemsAtEnd: true }],
+  ['opened at the end', { alignItemsAtEnd: true, initialScrollAtEnd: true }],
+  ['opened at a row', { initialScrollIndex: 1 }],
+];
+
+it.each(placements)('re-measures one invalid row of a %s list without another layout event', async (_name, props) => {
+  native.invalidRow = 'b'; native.invalidReads = 1;
+  await renderList(props);
+  await layoutRows(['a', 'c']);
+  await advance(500);
+  expect(failures).toEqual([]);
+  expect(opacity()).toBe('1');
+  expect(native.reads.get('b')).toBe(2);
+  expect(sizeOfB()).toBe(100);
+});
+
+it.each(placements)('shows a %s list at the estimated size when a row never measures, then corrects it', async (_name, props) => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList(props);
+  await layoutRows(['a', 'c']);
+  await layoutRows(['b'], NaN);
+  await advance(500);
+  expect(failures).toEqual([]);
+  expect(opacity()).toBe('1');
+  expect(sizeOfB()).toBe(60);
+  expect(list.current!.getState().sizes.has('b')).toBe(false);
+  expect(native.reads.get('b')).toBe(4);
+  await layoutRows(['b'], NaN);
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(4);
+  await layoutRows(['b']);
+  await advance(500);
+  expect(sizeOfB()).toBe(100);
+  expect(opacity()).toBe('1');
+  expect(failures).toEqual([]);
+});
+
+it.each(placements)('does not re-measure valid rows of a %s list', async (_name, props) => {
+  await renderList(props);
+  await layoutRows(['a', 'b', 'c']);
+  await advance(60_000);
+  expect(opacity()).toBe('1');
+  expect([...native.reads]).toEqual([['a', 1], ['b', 1], ['c', 1]]);
+});
+
+it('shows the list when the native re-measurement never answers', async () => {
+  native.invalidRow = 'b'; native.invalidReads = 1; native.holdRetries = true;
+  await renderList();
+  await advance(60_000);
+  expect(opacity()).toBe('1');
+  expect(native.reads.get('b')).toBe(2);
+  await act(async () => { native.heldReads.forEach(answer => { answer(); }); });
+  expect(sizeOfB()).toBe(100);
+});
+
+it('cancels the re-measurement once a valid layout event arrives', async () => {
+  native.invalidRow = 'b'; native.invalidReads = 1;
+  await renderList();
+  await layoutRows(['b']);
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(1);
+  expect(sizeOfB()).toBe(100);
+});
+
+it('shows the list under StrictMode when a row never measures', async () => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({}, StrictMode);
+  await advance(60_000);
+  expect(opacity()).toBe('1');
+  const reads = native.reads.get('b');
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(reads);
+  expect(failures).toEqual([]);
+});
+
+it.each([false, true])('re-measures a row that returns to the data with a fresh budget (recycled: %s)', async recycleItems => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({ recycleItems });
+  await advance(500);
+  expect(native.reads.get('b')).toBe(4);
+  await renderList({ recycleItems, data: ['a', 'x', 'c'] });
+  await advance(500);
+  expect(native.reads.get('x')).toBe(1);
+  native.reads.clear(); native.invalidReads = 1;
+  await renderList({ recycleItems, data: ['a', 'b', 'c'] });
+  await advance(500);
+  expect(native.reads.get('b')).toBe(2);
+  expect(sizeOfB()).toBe(100);
+  expect(opacity()).toBe('1');
+});
+
+it('stays visible after its size caches are cleared while a row is invalid', async () => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList();
+  await advance(500);
+  await act(async () => { list.current!.clearCaches({ mode: 'full' }); });
+  await advance(500);
+  expect(opacity()).toBe('1');
+  await layoutRows(['a', 'b', 'c']);
+  expect(sizeOfB()).toBe(100);
+  expect(failures).toEqual([]);
+});
+
+const longList = [...Array.from({ length: 20 }, (_, index) => `r${index}`), 'b', ...Array.from({ length: 5 }, (_, index) => `s${index}`)];
+it.each([
+  ['after one invalid read', false, 1],
+  ['of a bottom-aligned list after one invalid read', true, 1],
+  ['while a row never measures', false, Infinity],
+  ['of a bottom-aligned list while a row never measures', true, Infinity],
+])('opens a long list at the end %s', async (_name, alignItemsAtEnd, invalidReads) => {
+  const distanceFromEnd = () => list.current!.getState().contentLength - native.viewport - native.offset;
+  native.invalidRow = 'b'; native.invalidReads = invalidReads;
+  await renderList({ data: longList, initialScrollAtEnd: true, alignItemsAtEnd });
+  await advance(1_000);
+  expect(opacity()).toBe('1');
+  expect(native.offset).toBeGreaterThan(0);
+  expect(distanceFromEnd()).toBe(0);
+  await layoutRows(['b']);
+  expect(list.current!.getState().sizes.get('b')).toBe(100);
+  expect(failures).toEqual([]);
+});
+
+it.each([
+  ['the list unmounts', async () => { await act(async () => { root.render(null); }); }],
+  ['the row leaves the data', async () => {
+    await renderList({ data: ['a', 'x', 'c'], recycleItems: true });
+    await advance(500);
+    expect(native.reads.get('x')).toBe(1);
+    expect(opacity()).toBe('1');
+  }],
+] as const)('stops re-measuring an invalid row when %s', async (_name, leave) => {
+  native.invalidRow = 'b'; native.invalidReads = Infinity;
+  await renderList({ recycleItems: true });
+  const reads = native.reads.get('b');
+  await leave();
+  await advance(60_000);
+  expect(native.reads.get('b')).toBe(reads);
+  expect(failures).toEqual([]);
 });
