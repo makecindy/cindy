@@ -19,6 +19,7 @@ import {
   subscribeWorkspaceMigrationStartupProgress,
 } from '../startupState.js';
 import * as processIdentity from '../../desktopProcessIdentity.js';
+import { configureUserDataDir, getUserDataDir } from '../../userDataPath.js';
 
 let temporary: string;
 let owner: string;
@@ -843,6 +844,29 @@ describe('offline workspace relocation', () => {
       expect(events.at(-1)).toBeNull();
     } finally {
       unsubscribe();
+    }
+  });
+
+  it('writes workspace migration journals under a startup-approved linked userData root', async () => {
+    const previousUserDataDir = getUserDataDir();
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+    const physicalRoot = path.join(temporary, 'linked-physical');
+    const linkedRoot = path.join(temporary, 'linked-userdata');
+    const linkedOwner = path.join(linkedRoot, 'owners', 'linked-owner');
+    const linkedTarget = path.join(temporary, 'data-disk', 'linked-buddy');
+    await fs.mkdir(path.join(physicalRoot, 'owners', 'linked-owner', 'bots', bot, 'workspace'), { recursive: true });
+    await fs.writeFile(path.join(physicalRoot, 'owners', 'linked-owner', 'bots', bot, 'workspace', 'script.js'), 'linked-script');
+    await fs.symlink(physicalRoot, linkedRoot, linkType);
+    configureUserDataDir(linkedRoot);
+    try {
+      const requested = await requestWorkspaceMove(linkedOwner, bot, linkedTarget, current);
+      expect(requested.phase).toBe('pending');
+      expect((await workspaceMoveStatus(linkedOwner, bot)).phase).toBe('pending');
+      const journalDir = path.join(physicalRoot, 'owners', 'linked-owner', 'workspace-migrations');
+      const files = (await fs.readdir(journalDir)).filter((name) => name.endsWith('.json'));
+      expect(files).toHaveLength(1);
+    } finally {
+      configureUserDataDir(previousUserDataDir);
     }
   });
 });
