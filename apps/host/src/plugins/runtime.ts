@@ -1522,8 +1522,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         }
         restoring = null;
         taskOrigins.reset(true);
-        pipeQueries.resume();
         options.cindyVideos?.settlement.start();
+        pipeQueries.resume();
         deviceSync.refresh();
         for (const push of recoveryCleanupPushes.splice(0)) {
           if (!isInstanceInstalled(push.id)) publish(push.channel, push.payload);
@@ -2066,11 +2066,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   });
   async function dispose() {
     closed = true;
+    options.cindyVideos?.settlement.stop();
     releaseTargetReview?.();
     const errors: unknown[] = [];
     const finish = async (work: () => Promise<unknown>) => { try { await work(); } catch (error) { errors.push(error); } };
     const invocationsClosed = finish(() => invocations.close());
-    options.cindyVideos?.settlement.stop();
     taskOrigins.reset(false);
     changeChecks.dispose();
     detachDeviceSync();
@@ -2180,9 +2180,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   routineEvents.start();
-  options.cindyVideos?.settlement.start();
   const targetReview = { attach: () => pipeQueries.targetReview.attach() };
   releaseTargetReview = provideHostPluginTargetReview(targetReview);
+  options.cindyVideos?.settlement.start();
   return {
     noteDocumentFocus,
     nativeUi: { subscribe: nativeUi.subscribe },

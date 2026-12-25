@@ -313,9 +313,9 @@ test('the plugin delivery chain binds from the plugin domain, never through main
   assert.match(runtime, /\n {4}invocations,\n {4}confirmCompanionAllow:/);
   assert.match(runtime, /\n {6}invocations\.runtimeState\(id, state\);\n/);
   assert.match(runtime, /\n {4}prepareUsage: invocations\.prepareTool,\n/);
-  assert.match(runtime, /closed = true;\n {4}releaseTargetReview\?\.\(\);\n(?: {4}const (?:errors|finish)\b.+\n){2} {4}const invocationsClosed = finish\(\(\) => invocations\.close\(\)\);\n/);
+  assert.match(runtime, /closed = true;\n {4}options\.cindyVideos\?\.settlement\.stop\(\);\n {4}releaseTargetReview\?\.\(\);\n(?: {4}const (?:errors|finish)\b.+\n){2} {4}const invocationsClosed = finish\(\(\) => invocations\.close\(\)\);\n/);
   assert.match(runtime, /await finish\(\(\) => retiring\);\n {4}await invocationsClosed;\n/);
-  assert.match(runtime, /\n {2}const targetReview = \{ attach: \(\) => pipeQueries\.targetReview\.attach\(\) \};\n {2}releaseTargetReview = provideHostPluginTargetReview\(targetReview\);\n {2}return \{\n/);
+  assert.match(runtime, /\n {2}const targetReview = \{ attach: \(\) => pipeQueries\.targetReview\.attach\(\) \};\n {2}releaseTargetReview = provideHostPluginTargetReview\(targetReview\);\n {2}options\.cindyVideos\?\.settlement\.start\(\);\n {2}return \{\n/);
   assert.match(runtime, /\n {4}targetReview,\n {4}bindInvocations: \(carrier: HostPluginInvocationRuntimeCarrier\) => current\(\) && invocations\.bind\(carrier\),\n/);
   assert.match(read(host + 'plugins/pluginPipeQueryAssembly.ts'),
     /invocationsCarried: \(\) => deps\.invocations !== undefined && deps\.invocations\.carried\?\.\(\) !== false,/);
