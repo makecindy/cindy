@@ -297,11 +297,13 @@ function narrowBubbleMessages() {
     message({
       id: 'nm6', sequence: 6, isSelf: true, createdAt: T0 + 7 * MINUTE,
       content: '收到',
+      readByOthers: true,
       reactions: [{ emoji: '❤️', count: 1, me: false }],
     }),
     message({
       id: 'nm7', sequence: 7, isSelf: true, createdAt: T0 + 8 * MINUTE,
       content: '窄屏下发一条普通本人消息，确认右上外角悬停浮层贴合且不溢出窗口边界。',
+      readByOthers: true,
     }),
   ];
 }

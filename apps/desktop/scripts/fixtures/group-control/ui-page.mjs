@@ -1477,9 +1477,13 @@ export default {
           const bar = barEl.getBoundingClientRect();
           const hit = document.elementFromPoint(bar.left + bar.width / 2, bar.top + bar.height / 2);
           const react = r.querySelector('[data-message-reactions]')?.getBoundingClientRect() ?? null;
+          const receipt = r.querySelector('[data-testid="read-receipt"]')?.getBoundingClientRect() ?? null;
           const timeline = document.querySelector('[data-testid="bot-group-timeline"]').getBoundingClientRect();
           const overlapReact = react
             ? !(bar.right <= react.left || bar.left >= react.right || bar.bottom <= react.top || bar.top >= react.bottom)
+            : false;
+          const overlapReceipt = receipt
+            ? !(bar.right <= receipt.left || bar.left >= receipt.right || bar.bottom <= receipt.top || bar.top >= receipt.bottom)
             : false;
           return {
             narrow: layout.width <= 480,
@@ -1494,6 +1498,7 @@ export default {
             barBottomRelBubble: Math.round(bar.bottom - b.bottom),
             barRightRelLayout: Math.round(bar.right - layout.right),
             overlapReact,
+            overlapReceipt,
           };
         }, id);
         assert.ok(geo.insideX, `${id} hover toolbar stays within timeline horizontally: ${JSON.stringify(geo)}`);
@@ -1539,11 +1544,13 @@ export default {
       if (gSelfReact.narrow) {
         assert.ok(gSelfReact.insideRowY, `nm6 toolbar stays inside its own row without invading neighbors: ${JSON.stringify(gSelfReact)}`);
         assert.equal(gSelfReact.overlapReact, false, `nm6 toolbar avoids corner reaction badge: ${JSON.stringify(gSelfReact)}`);
+        assert.equal(gSelfReact.overlapReceipt, false, `nm6 toolbar avoids the read receipt: ${JSON.stringify(gSelfReact)}`);
       }
 
       const gSelf = await inspectHover('nm7', 'hover-self');
       if (gSelf.narrow) {
         assert.ok(gSelf.insideRowY, `nm7 self toolbar stays inside its own bubble vertically: ${JSON.stringify(gSelf)}`);
+        assert.equal(gSelf.overlapReceipt, false, `nm7 toolbar avoids the read receipt: ${JSON.stringify(gSelf)}`);
       }
       return;
     }

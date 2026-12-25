@@ -42,6 +42,11 @@
       position: static;
     }
 
+    [data-bot-group-message-id] > .chat-bubble-layout[data-narrow-toolbar="corner-row"]
+      :is(.chat-bubble-stack, .chat-bubble-anchor):not(:where(.thread-panel *)) {
+      position: relative;
+    }
+
     .chat-bubble-layout[data-narrow-toolbar="side"] .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) {
       top: 6px;
       bottom: auto;
@@ -69,6 +74,11 @@
       box-shadow: var(--shadow-menu);
     }
 
+    [data-bot-group-message-id] > .chat-bubble-layout[data-narrow-toolbar="corner-row"]
+      .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) {
+      max-width: none;
+    }
+
     .chat-bubble-layout:is([data-narrow-toolbar="author"], :not([data-narrow-toolbar]):has(> .chat-bubble-author))
       .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) {
       top: -6px;
@@ -90,6 +100,11 @@
     .chat-bubble-layout[data-narrow-toolbar="corner-row"]:has([data-message-reactions]:not([data-inline]))
       .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) {
       bottom: 0;
+    }
+
+    .chat-bubble-layout:is([data-narrow-toolbar="corner"], [data-narrow-toolbar="corner-row"], :not([data-narrow-toolbar]):not(:has(> .chat-bubble-author))):has([data-testid="read-receipt"])
+      .chat-bubble-toolbar:not(.chat-thread-hover-toolbar):not(:where(.thread-panel *)) {
+      right: 34px;
     }
 
     .chat-bubble-layout:has([data-message-reactions]:not([data-inline]):hover)
