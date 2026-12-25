@@ -196,6 +196,8 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     modelChoiceStore: { read: async () => null },
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     handoffProvisioningHolder: null,
+    agentInputCoordinatorHolder: null,
+    botGroupChatServiceHolder: null,
     withSendToSessionLock,
     withSendToSessionLockAndWake,
     scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
