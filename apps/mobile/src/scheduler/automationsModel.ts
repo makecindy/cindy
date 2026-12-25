@@ -223,7 +223,9 @@ export function deriveAutomationCadenceState(schedule?: RemoteSchedule | null): 
     };
   }
   if (typeof schedule.intervalMs === 'number' && schedule.intervalMs > 0) {
-    const minutes = Math.round(schedule.intervalMs / 60_000);
+    const minutes = schedule.intervalMs % 60_000 === 0
+      ? schedule.intervalMs / 60_000
+      : Number.NaN;
     const isSupportedMinute = (SUPPORTED_INTERVAL_MINUTES as readonly number[]).includes(minutes);
     const isWholeHour = schedule.intervalMs % 3_600_000 === 0 && minutes >= 60 && minutes <= 23 * 60;
     if (isSupportedMinute || isWholeHour) {
