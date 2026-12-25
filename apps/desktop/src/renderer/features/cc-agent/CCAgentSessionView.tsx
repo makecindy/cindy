@@ -207,7 +207,9 @@ import { CindyMakeEditingActions } from '@/components/cindy-make/CindyMakeEditin
 import { useCindyMakeEditing } from '@/components/cindy-make/useCindyMakeEditing';
 import { useCindyMakeState } from '@/lib/cindyMakeState';
 import { resolveLearnDesktopCommandFeedback } from '@/features/learn/desktopCommandFeedback';
-import { openSideChatTab, sideChatUnavailableKey, watchSideChatTabs } from '@/features/right-sidebar/lib/openSideChatTab';
+import {
+  openSideChatTab, sideChatRestoreUnavailableKey, sideChatUnavailableKey, watchSideChatTabs,
+} from '@/features/right-sidebar/lib/openSideChatTab';
 import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
@@ -1413,10 +1415,11 @@ function CCAgentSessionContent({
     botMentions,
   );
   const sideChatUnavailable = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId);
+  const sideChatRestoreUnavailable = sideChatRestoreUnavailableKey(session, rightSidebarDeviceLinkDeviceId);
   const sideChatBlockedKey = sideChatUnavailable
     ?? (canNavigateSession ? null : 'chat.sideChat.mainTaskOnly');
   const canRestoreSideChats = canNavigateSession && !readOnly
-    && (sideChatUnavailable === null || sideChatUnavailable === 'chat.sideChat.archivedTask');
+    && (sideChatRestoreUnavailable === null || sideChatRestoreUnavailable === 'chat.sideChat.archivedTask');
   useEffect(() => {
     if (!sessionId || !canRestoreSideChats) return;
     return watchSideChatTabs(sessionId);
@@ -2683,6 +2686,9 @@ function CCAgentSessionContent({
         session?.remoteHostId, providers.find(provider => provider.id === usageChipProviderId),
         !agentSwitchIntent && session?.providerId == null, {
           modelId: session?.model,
+          probeLocalClaude: !!session?.sdkSessionId && session.providerId == null
+            && !agentSwitchIntent && !pluginEngineSwitchIntent && pendingAgentDeviceId === undefined
+            && !taskAccountDeviceId && !remoteDeviceId && !session.deviceLinkDeviceId,
           providers: taskAccountDeviceId ? taskAccountCatalog.providers : localProviders,
           catalogReady: taskAccountDeviceId
             ? !taskAccountCatalog.loading && !taskAccountCatalog.error
@@ -8419,6 +8425,7 @@ function CCAgentSessionContent({
             sessionId={confirmedSessionId}
             nativeSessionId={session?.sdkSessionId}
             refreshKey={agentStatus.isRunning}
+            viewVisible={viewVisible}
           >
             <TopRightChipStackProvider>{content}</TopRightChipStackProvider>
           </SessionSubscriptionAccountProvider>
