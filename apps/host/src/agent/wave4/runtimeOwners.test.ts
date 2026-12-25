@@ -1192,7 +1192,7 @@ const wave4Keys = {
     'maker:hook-control:set-provider-enabled', 'telegramBot:disconnect', 'telegramBot:set-config',
     'telegramBot:set-online', 'botImConnection:add', 'botImConnection:adopt',
     'botImConnection:get-imessage-config', 'botImConnection:list-adoptable', 'botImConnection:list-discord-channels',
-    'botImConnection:list-groups', 'botImConnection:update-imessage-config', 'botImConnection:wecom-registration-begin',
+    'botImConnection:list-groups', 'botImConnection:set-group-activation', 'botImConnection:update-imessage-config', 'botImConnection:wecom-registration-begin',
     'botImConnection:wecom-registration-cancel', 'discordBot:check-session-auth', 'feishuBot:registration-begin',
     'feishuBot:registration-cancel', 'maker:hook-control:cancel-pending-bind', 'maker:hook-control:provider-bind-cancel',
     'maker:hook-control:provider-bind-select', 'maker:hook-control:provider-bind-start', 'maker:hook-control:provider-open-action',
@@ -1268,7 +1268,7 @@ async function secondFixture(t: TestContext) {
   return { ...f, second, channel, trace, hold };
 }
 
-test('batch two binds only the 71 named operations and preserves the original batch', async t => {
+test('batch two binds only the 72 named operations and preserves the original batch', async t => {
   const f = await secondFixture(t);
   const window = f.page('bindings');
   const access = window.captureWave4();
@@ -1280,7 +1280,7 @@ test('batch two binds only the 71 named operations and preserves the original ba
       keys.add(name);
     }
   }
-  assert.equal(keys.size, 71);
+  assert.equal(keys.size, 72);
   assert.ok(access.operation('accountMarket', 'auth:account-deletion:confirm'));
   for (const key of ['wechatBot:authorize', 'discordBot:list-channels', 'constructor', 'telegramBot:start'])
     assert.ok(!access.operation('im', key));

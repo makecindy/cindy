@@ -40,6 +40,28 @@ function llamaCppProgress(operation: NonNullable<LlamaCppSnapshot['operation']>)
     : progress;
 }
 
+const DOWNLOAD_ERROR_KEYS = new Map([
+  ['DISK_SPACE', 'bots.import.diskFull'],
+  ['MODEL_INCOMPLETE', 'settings.providers.llamacpp.downloadError.incomplete'],
+  ['DOWNLOAD_CHECKSUM', 'settings.providers.llamacpp.downloadError.checksum'],
+  ['MODEL_NOT_FOUND', 'settings.providers.llamacpp.downloadError.unavailable'],
+]);
+
+function operationErrorKey(cause: unknown): string {
+  const parsed = extractIpcError(cause);
+  if (parsed?.message === 'RUNTIME_OWNED_ELSEWHERE')
+    return 'settings.providers.llamacpp.ownedElsewhere';
+  return parsed?.code === 'INVALID_PARAMS'
+    ? 'settings.providers.llamacpp.invalid'
+    : 'settings.providers.llamacpp.failed';
+}
+
+function downloadErrorKey(cause: unknown): string {
+  return (
+    DOWNLOAD_ERROR_KEYS.get(extractIpcError(cause)?.message ?? '') ?? operationErrorKey(cause)
+  );
+}
+
 export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void }) {
   const pageApi = useProvidersPageApi();
   const { t } = useTranslation();
@@ -51,7 +73,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
   const [error, setError] = useState(false);
   const [pollError, setPollError] = useState(false);
   const [pending, setPending] = useState<LlamaCppDownloadInput>();
-  const [failed, setFailed] = useState<LlamaCppDownloadInput>();
+  const [failed, setFailed] = useState<{ input: LlamaCppDownloadInput; errorKey: string }>();
   const alive = useRef(true);
   const inFlight = useRef(false);
   const revision = useRef(0);
@@ -94,19 +116,10 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
       await refresh();
       if (alive.current) onChanged();
     } catch (cause) {
-      const parsed = extractIpcError(cause);
-      if (parsed?.message === 'OPERATION_CANCELLED') return;
+      if (extractIpcError(cause)?.message === 'OPERATION_CANCELLED') return;
       if (alive.current) {
         setError(true);
-        toast.error(
-          t(
-            parsed?.message === 'RUNTIME_OWNED_ELSEWHERE'
-              ? 'settings.providers.llamacpp.ownedElsewhere'
-              : parsed?.code === 'INVALID_PARAMS'
-                ? 'settings.providers.llamacpp.invalid'
-                : 'settings.providers.llamacpp.failed',
-          ),
-        );
+        toast.error(t(kind === 'download' ? downloadErrorKey(cause) : operationErrorKey(cause)));
       }
     } finally {
       inFlight.current = false;
@@ -123,7 +136,7 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
         if (alive.current) toast.success(t('settings.providers.local.added'));
       } catch (cause) {
         if (alive.current && extractIpcError(cause)?.message !== 'OPERATION_CANCELLED')
-          setFailed(input);
+          setFailed({ input, errorKey: downloadErrorKey(cause) });
         throw cause;
       } finally {
         if (alive.current) setPending(undefined);
@@ -149,10 +162,10 @@ export function LlamaCppProviderDetail({ onChanged }: { onChanged: () => void })
       }
     : failed
       ? {
-          input: failed,
+          input: failed.input,
           failed: true,
           progress: initialDownloadProgress('failed'),
-          error: t('settings.providers.llamacpp.failed'),
+          error: t(failed.errorKey),
         }
       : undefined;
   const locked = !!busy || !!operation || state?.canConfigure === false;

@@ -1,4 +1,5 @@
 import { classifyModel } from '@cindy/model-providers';
+import { stripFlattenedVendor } from '@cindy/model-providers/model-identity';
 
 const families: ReadonlyArray<readonly [RegExp, string]> = [
   [/^gpt-.*\[1m\]$/, 'longContext'],
@@ -74,8 +75,8 @@ export function modelDescriptionKey(model: { id: string; group?: string; mode?: 
   if (Object.hasOwn(categoryKeys, category)) return categoryKeys[category];
   if (category === 'other' || category === 'audio' || category === 'decision') return undefined;
   let id = model.id.toLowerCase().split('/').at(-1) ?? '';
-  if (model.id.startsWith('xd/')) {
-    id = id.replace(/^(?:codex|z-ai|moonshotai|deepseek|tencent|meta)-(?=gpt-|glm-|kimi-|deepseek-|hy\d|muse-)/, '');
-  }
-  return families.find(([pattern]) => pattern.test(id))?.[1];
+  const exact = families.find(([pattern]) => pattern.test(id))?.[1];
+  if (exact || !model.id.startsWith('xd/')) return exact;
+  const unflattened = stripFlattenedVendor(id);
+  return families.find(([pattern]) => pattern.test(unflattened))?.[1];
 }

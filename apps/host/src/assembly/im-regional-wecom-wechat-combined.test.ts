@@ -75,6 +75,7 @@ import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
 import { createHostAssemblyContext } from './context.js';
 import type { ImRegionalAssemblyOffer } from './im-regional.js';
+import { imColdSettingsFamily } from './im-cold-settings.js';
 import { createImRegionalMount } from './im-regional-mount.js';
 import { createHostImRegionalProduction } from './im-regional-production.js';
 import { startHostProductionOwner } from './production-owner-startup.js';
@@ -82,6 +83,7 @@ import { wave4ImPairingFamily } from './wave4-im-pairing.js';
 import { wave4ImRegionalFamily } from './wave4-im-regional.js';
 import { wave4ImRegionalRegistrationFamily } from './wave4-im-regional-registration.js';
 import { wave4ImWindowRegistrationFamily } from './wave4-im-window-registration.js';
+import { wireImConnections } from './wiring/im-connections.js';
 import { wireWave4ImPairing } from './wiring/wave4-im-pairing.js';
 import { wireWave4ImRegional } from './wiring/wave4-im-regional.js';
 import { wireWave4ImSettings } from './wiring/wave4-im-settings.js';
@@ -99,6 +101,8 @@ const COMBINED_CHANNELS = new Set<string>([
   ...Object.keys(wave4ImRegionalRegistrationFamily.resultFields),
   ...Object.keys(wave4ImWindowRegistrationFamily.resultFields),
 ]);
+const PROD_CHANNELS = new Set<string>([...COMBINED_CHANNELS, ...Object.keys(imColdSettingsFamily.resultFields)]);
+const PROD_ENTRIES: readonly HostIpcEntry[] = HOST_IPC_ENTRIES.filter(item => PROD_CHANNELS.has(item.channel));
 const COMBINED_ENTRIES: readonly HostIpcEntry[] = HOST_IPC_ENTRIES.filter(item =>
   COMBINED_CHANNELS.has(item.channel),
 );
@@ -1215,8 +1219,8 @@ async function createCombinedRegistrationFixture(context: TestContext) {
   };
 }
 
-test('combined 49-channel mount yields Desktop writers, hands over WeCom 9 + WeChat 3 + Feishu 2 with single listener and controlled main-process QR', async t => {
-  assert.equal(COMBINED_ENTRIES.length, 49);
+test('combined 50-channel mount yields Desktop writers, hands over WeCom 9 + WeChat 3 + Feishu 2 with single listener and controlled main-process QR', async t => {
+  assert.equal(COMBINED_ENTRIES.length, 50);
   const f = await createCombinedRegistrationFixture(t);
   const ctrl = await f.openControlWindow();
   const desktop = await f.openDesktopClient();
@@ -1927,6 +1931,7 @@ async function createProductionFactoryFixture(
     profileDir: profile,
     profileHolds,
     readSessionOwnerStamp: readOwnerStamp,
+    hostWriteRefusal: () => state.held,
     requireRegionalHandover: regionalIm.isAttachedHost,
     sessionControlAdmission: undefined,
     targetedConfirmations: confirmations,
@@ -1948,6 +1953,7 @@ async function createProductionFactoryFixture(
     settleMs: 10,
   });
   const settingsSources = wireWave4ImSettings(wiringBase as never);
+  const connectionSources = wireImConnections(wiringBase as never);
 
   const assemblyCtx = createHostAssemblyContext({
     admission: occupancy.admission,
@@ -1962,23 +1968,26 @@ async function createProductionFactoryFixture(
     ...pairingSources,
     ...regionalSources,
     ...settingsSources,
+    ...connectionSources,
   } as never, [
     wave4ImPairingFamily,
     wave4ImRegionalFamily,
     wave4ImRegionalRegistrationFamily,
     wave4ImWindowRegistrationFamily,
+    imColdSettingsFamily,
   ]);
 
   const route = createHostIpcRoute({
     instanceId,
     readOwnerStamp,
-    entries: COMBINED_ENTRIES,
+    entries: PROD_ENTRIES,
     assertWritable,
     bindings: {
       ...wave4ImPairingFamily.bind(assemblyCtx),
       ...wave4ImRegionalFamily.bind(assemblyCtx),
       ...wave4ImRegionalRegistrationFamily.bind(assemblyCtx),
       ...wave4ImWindowRegistrationFamily.bind(assemblyCtx),
+      ...imColdSettingsFamily.bind(assemblyCtx),
     },
   });
 
@@ -2550,8 +2559,18 @@ test('real production factories: pure hold + auto-recovery, SSE disconnect fenci
   assert.equal(f.state.regionalPersonalWecomLive, 0);
   assert.equal(isRegionalImHandoffActive(f.profile, f.readOwnerStamp()), false);
   await assert.rejects(() => winA.invoke('wecomBot:set-config', [{ botId: 'during-hold', secret: 'sec' }]), /PRECONDITION_FAILED/);
+  await assert.rejects(() => winA.invoke('maker:im-chat-settings:set', ['wecom', 'wrDuringHold', { members: true }, null]), /PRECONDITION_FAILED/);
 
   assert.equal(await f.holdControl.releaseDesktopHold(), true);
+  type WecomChatList = { channel: string; connected: boolean; chats: Array<{ chatId: string }> };
+  const settingsAfterHold = await winA.invoke<WecomChatList>('maker:im-chat-settings:list', ['wecom', { refresh: false, summary: false }]);
+  assert.equal(settingsAfterHold.channel, 'wecom');
+  assert.equal(f.coordinator.activeEpoch(), 3);
+  assert.equal(isRegionalImHandoffActive(f.profile, f.readOwnerStamp()), true);
+  assert.equal(settingsAfterHold.chats.some(chat => chat.chatId === 'wrDuringHold'), false);
+  await winA.invoke('maker:im-chat-settings:set', ['wecom', 'wrAfterHold', { members: true }, null]);
+  const settingsReread = await winA.invoke<WecomChatList>('maker:im-chat-settings:list', ['wecom', { refresh: false, summary: false }]);
+  assert.ok(settingsReread.chats.some(chat => chat.chatId === 'wrAfterHold'));
   const afterHold = await winA.invoke<{ botId: string | null }>('wecomBot:get-status', []);
   assert.equal(afterHold.botId, 'prod-hold-1');
   assert.equal(f.coordinator.activeEpoch(), 3);

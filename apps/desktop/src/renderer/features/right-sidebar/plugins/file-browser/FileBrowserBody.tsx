@@ -13,6 +13,7 @@ import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { toast } from '@/lib/toast';
 import { ImageLightbox } from '@/components/chat/ImageLightbox';
+import { DisableAutoSidebarPreviewProvider } from '@/components/chat/SidebarPreviewAction';
 import {
   useSessionScopedTreeWidth,
   TREE_MIN_WIDTH,
@@ -41,6 +42,7 @@ import {
   filterFiles,
 } from '@/features/cc-agent/workdir-browse/lib/filterFiles';
 import { basename, dirname, toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { setFileTabUnsaved } from '@/features/right-sidebar/lib/unsavedFileTabs';
 import { addTab, ensureHydrated } from '@/features/right-sidebar/store';
 import { toWorkdirRel } from '../../../../../shared/workdirPath';
 
@@ -125,7 +127,11 @@ function FileBrowserBodyWithWorkdir({
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const fileBodyRef = useRef<FileBodyHandle>(null);
+  const fileBodyRef = useRef<FileBodyHandle | null>(null);
+  const attachFileBody = useCallback((handle: FileBodyHandle | null) => {
+    fileBodyRef.current = handle;
+    queueMicrotask(() => setFileTabUnsaved(ctx.tabId, fileBodyRef.current?.isDirty() ?? false));
+  }, [ctx.tabId]);
   const confirmSwitchAway = useConfirmSwitchAwayIfDirty(fileBodyRef);
   useEffect(() => {
     if (!state.selectedFilePath || externalFile || renderingHtml) return;
@@ -581,20 +587,22 @@ function FileBrowserBodyWithWorkdir({
               workdir={workdir} relPath={activeRelPath} remoteHostId={remoteHostId}
               deviceId={deviceId}
               sessionId={ctx.sessionId} tabId={ctx.tabId} active={visible}
-            /> : <FileBodyView
-              ref={fileBodyRef}
-              key={externalFile?.absPath ?? 'project-file-browser'}
-              visible={visible}
-              autosaveReady={fileContent.autosaveReady}
-              workdir={activeWorkdir}
-              remoteHostId={externalFile ? null : remoteHostId}
-              deviceId={externalFile ? null : deviceId}
-              sessionId={externalFile ? undefined : ctx.sessionId}
-              relPath={activeRelPath}
-              content={activeContent}
-              allowEdit={!externalFile}
-              onSaved={externalFile ? undefined : fileContent.setLocal}
-            />}
+            /> : <DisableAutoSidebarPreviewProvider>
+              <FileBodyView
+                ref={attachFileBody}
+                key={externalFile?.absPath ?? 'project-file-browser'}
+                visible={visible}
+                autosaveReady={fileContent.autosaveReady}
+                workdir={activeWorkdir}
+                remoteHostId={externalFile ? null : remoteHostId}
+                deviceId={externalFile ? null : deviceId}
+                sessionId={externalFile ? undefined : ctx.sessionId}
+                relPath={activeRelPath}
+                content={activeContent}
+                allowEdit={!externalFile}
+                onSaved={externalFile ? undefined : fileContent.setLocal}
+              />
+            </DisableAutoSidebarPreviewProvider>}
           </div>
         )}
         <div
@@ -695,6 +703,7 @@ function FileBrowserBodyWithWorkdir({
         <ImageLightbox
           src={imageLightboxSrc}
           sessionId={ctx.sessionId}
+          forceModal
           onClose={() => setImageLightboxSrc(null)}
         />
       ) : null}
@@ -745,7 +754,7 @@ function TreeLoadErrorPlaceholder({
   kind,
   onRetry,
 }: {
-  kind: 'device-too-old' | 'load-failed';
+  kind: 'channel-not-allowed' | 'load-failed';
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
@@ -753,8 +762,8 @@ function TreeLoadErrorPlaceholder({
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
       <span className="text-12 text-[var(--text-tertiary)]">
         {t(
-          kind === 'device-too-old'
-            ? 'rightSidebar.fileBrowser.deviceTooOld'
+          kind === 'channel-not-allowed'
+            ? 'rightSidebar.fileBrowser.channelNotAllowed'
             : 'rightSidebar.fileBrowser.loadFailed',
         )}
       </span>

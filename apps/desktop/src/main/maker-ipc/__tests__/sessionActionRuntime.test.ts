@@ -119,6 +119,7 @@ describe('history action runtime preparation', () => {
   it.each([
     ['codex', 'share:original'], ['codex', 'device-2'],
     ['pi', 'share:original'], ['pi', 'device-2'],
+    ['acp', 'share:original'], ['acp', 'device-2'],
   ])('restores and releases %s on %s for compaction', async (agentKind, agentDeviceId) => {
     const h = harness({ agentKind, agentDeviceId, remoteHostId: null });
     await expect(h.prepare('s', 'compact')).resolves.toBe(h.row);
@@ -139,7 +140,7 @@ describe('history action runtime preparation', () => {
     expect(h.resume).not.toHaveBeenCalled();
   });
   it.each([
-    ['compact', 'acp', 'share:original', 'native-1'],
+    ['compact', 'acp', 'share:', 'native-1'],
     ['rewind', 'unknown', 'device-2', 'native-1'],
     ['rewind', 'codex', 'share:', 'native-1'],
     ['rewind', 'codex', 'share:original', '<failed>'],

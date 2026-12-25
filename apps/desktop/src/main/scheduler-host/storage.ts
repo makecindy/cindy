@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { deleteExpiredScheduleBatch } from './expiredScheduleCleanupCore.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { currentTemplateWrite, assertTemplateDelivery } from '../maker-ipc/scheduleTemplateCreateCore.js';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -8,6 +9,7 @@ import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 import { type SQL, asc, eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql, getTableColumns } from 'drizzle-orm';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
+import { DB_TRANSPORT_NOT_SENT } from '../localDb/client/DbTransport.js';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type { broadcastSessionPatched as BroadcastSessionPatched } from '../localDb/ipc/sessions.js';
 
@@ -63,7 +65,7 @@ import {
   failureKindSql,
   failureRecoveredSql,
   latestUnresolvedFailureId,
-  mergedPrFollowEndedRunSql,
+  healthyPrecheckSourceSql,
   publicSchedule,
   quietPrecheckFailureSql,
   recentUnreadRunIds,
@@ -71,6 +73,28 @@ import {
 } from './scheduleUnread.js';
 
 export type SchedulerDrizzleDb = BetterSQLite3Database<typeof schema>;
+
+const QUEUE_OVERLOAD_RETRY_DELAYS_MS = [100, 400] as const;
+
+function isRetryableQueueOverload(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error as { code?: unknown }).code === DB_TRANSPORT_NOT_SENT &&
+    error.message.startsWith('db worker RPC queue overloaded:')
+  );
+}
+
+const TERMINAL_RUN_STATUSES: ReadonlySet<ScheduleRun['status']> = new Set([
+  'success',
+  'failed',
+  'aborted',
+  'interrupted',
+  'skipped',
+]);
+
+function isTerminalRunPatch(patch: Partial<ScheduleRun>): boolean {
+  return patch.status !== undefined && TERMINAL_RUN_STATUSES.has(patch.status);
+}
 
 function missingPluginField(raw: string | null): { missingPlugin?: ScheduleMissingPlugin } {
   if (!raw) return {};
@@ -481,6 +505,25 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     this.assertWrite?.();
   }
 
+  private async withQueueOverloadRetry<T>(
+    db: SchedulerDrizzleDb,
+    operation: (db: SchedulerDrizzleDb) => PromiseLike<T> | T,
+    beforeRetry?: () => void,
+  ): Promise<T> {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await operation(db);
+      } catch (error) {
+        const delayMs = QUEUE_OVERLOAD_RETRY_DELAYS_MS[attempt];
+        if (delayMs === undefined || !isRetryableQueueOverload(error)) throw error;
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, delayMs);
+        });
+        beforeRetry?.();
+      }
+    }
+  }
+
   private sidebarIndexGeneration = 0;
   private sidebarIndexCaches: Partial<Record<'full' | 'compact', {
     generation: number;
@@ -498,71 +541,14 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     this.sidebarIndexInFlights = {};
   }
 
-  private async readSidebarIndexRevision(compact = false): Promise<string> {
-    const db = this.getDb();
-    let latestRevision: string;
-    if (compact) {
-      const [latest] = await db
-        .select({
-          n: sql<number>`count(*)`.mapWith(Number),
-          activeN: sql<number>`coalesce(sum(case when ${sessions.status} = 'active' then 1 else 0 end), 0)`.mapWith(Number),
-          archivedN: sql<number>`coalesce(sum(case when ${sessions.status} = 'archived' then 1 else 0 end), 0)`.mapWith(Number),
-          activeFiredSum: sql<number>`coalesce(sum(case when ${sessions.status} = 'active' then ${scheduleSessionLatestRuns.firedAt} else 0 end), 0)`.mapWith(Number),
-          archivedFiredSum: sql<number>`coalesce(sum(case when ${sessions.status} = 'archived' then ${scheduleSessionLatestRuns.firedAt} else 0 end), 0)`.mapWith(Number),
-          maxSessionUpdatedAt: sql<number>`coalesce(max(${sessions.updatedAt}), 0)`.mapWith(Number),
-        })
-        .from(scheduleSessionLatestRuns)
-        .leftJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id));
-      latestRevision = [
-        latest?.n ?? 0,
-        latest?.activeN ?? 0,
-        latest?.archivedN ?? 0,
-        latest?.activeFiredSum ?? 0,
-        latest?.archivedFiredSum ?? 0,
-        latest?.maxSessionUpdatedAt ?? 0,
-      ].join(',');
-    } else {
-      const [latest] = await db
-        .select({ n: sql<number>`count(*)`.mapWith(Number) })
-        .from(scheduleSessionLatestRuns);
-      latestRevision = String(latest?.n ?? 0);
-    }
-    const [runStats] = await db
+  private async readSidebarIndexRevision(): Promise<string> {
+    const [revision] = await this.getDb()
       .select({
-        n: sql<number>`count(*)`.mapWith(Number),
-        maxFired: sql<number>`coalesce(max(${scheduleRuns.firedAt}), 0)`.mapWith(Number),
-        maxRead: sql<number>`coalesce(max(${scheduleRuns.readAt}), 0)`.mapWith(Number),
-        maxFinished: sql<number>`coalesce(max(${scheduleRuns.finishedAt}), 0)`.mapWith(Number),
-        running: sql<number>`coalesce(sum(case when ${scheduleRuns.status} = 'running' then 1 else 0 end), 0)`.mapWith(Number),
+        dataVersion: sql<number>`data_version`.mapWith(Number),
+        totalChanges: sql<number>`total_changes()`.mapWith(Number),
       })
-      .from(scheduleRuns);
-    const [scheduleStats] = await db
-      .select({
-        n: sql<number>`count(*)`.mapWith(Number),
-        nextFireSum: sql<number>`coalesce(sum(${schedules.nextFireAt}), 0)`.mapWith(Number),
-        nextFireN: sql<number>`coalesce(sum(case when ${schedules.nextFireAt} is not null then 1 else 0 end), 0)`.mapWith(Number),
-        activeN: sql<number>`coalesce(sum(case when ${schedules.status} = 'active' then 1 else 0 end), 0)`.mapWith(Number),
-        boundTasks: sql<string>`(SELECT json_group_array(bound.target_session_id) FROM (
-          SELECT DISTINCT target_session_id FROM schedules
-          WHERE target_session_id IS NOT NULL
-            AND (persistent_session = 1 OR COALESCE(source, 'user') = 'bot')
-          ORDER BY target_session_id
-        ) AS bound)`,
-      })
-      .from(schedules);
-    return [
-      latestRevision,
-      runStats?.n ?? 0,
-      runStats?.maxFired ?? 0,
-      runStats?.maxRead ?? 0,
-      runStats?.maxFinished ?? 0,
-      runStats?.running ?? 0,
-      scheduleStats?.n ?? 0,
-      scheduleStats?.nextFireSum ?? 0,
-      scheduleStats?.nextFireN ?? 0,
-      scheduleStats?.activeN ?? 0,
-      scheduleStats?.boundTasks ?? '[]',
-    ].join(':');
+      .from(sql`pragma_data_version`);
+    return `${revision?.dataVersion ?? 0}:${revision?.totalChanges ?? 0}`;
   }
 
   async list(filter?: ListFilter): Promise<Schedule[]> {
@@ -583,7 +569,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   async get(id: string): Promise<Schedule | null> {
-    return this.readSchedule(this.getDb(), id);
+    const db = this.getDb();
+    return this.withQueueOverloadRetry(db, (current) => this.readSchedule(current, id));
   }
 
   private async readSchedule(db: SchedulerDrizzleDb, id: string): Promise<Schedule | null> {
@@ -688,11 +675,21 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       ) : undefined,
     );
     if (Object.keys(setObj).length === 0) {
-      const [current] = await db.select().from(schedules).where(where).limit(1);
+      const [current] = expected
+        ? await this.withQueueOverloadRetry(db, (queryDb) =>
+            queryDb.select().from(schedules).where(where).limit(1),
+          )
+        : await db.select().from(schedules).where(where).limit(1);
       return current ? scheduleToCamel(current) : null;
     }
     this.admitWrite();
-    const [updated] = await db.update(schedules).set(setObj).where(where).returning();
+    const [updated] = expected
+      ? await this.withQueueOverloadRetry(
+          db,
+          (current) => current.update(schedules).set(setObj).where(where).returning(),
+          () => this.admitWrite(),
+        )
+      : await db.update(schedules).set(setObj).where(where).returning();
     if (!updated) return null;
     this.bumpSidebarIndexCache();
     await commitReplyOrigin?.();
@@ -746,8 +743,16 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
     const db = this.getDb();
     this.admitWrite();
-    await db.insert(scheduleRuns).values(scheduleRunCreateToRow(run));
-    const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, run.id)).limit(1);
+    await this.withQueueOverloadRetry(
+      db,
+      async (current) => {
+        await current.insert(scheduleRuns).values(scheduleRunCreateToRow(run));
+      },
+      () => this.admitWrite(),
+    );
+    const [row] = await this.withQueueOverloadRetry(db, (current) =>
+      current.select().from(scheduleRuns).where(eq(scheduleRuns.id, run.id)).limit(1),
+    );
     if (!row) {
       throw new Error(`DrizzleScheduleStorage: insertRun verify failed for id=${run.id}`);
     }
@@ -758,22 +763,41 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async updateRun(id: string, patch: Partial<ScheduleRun>): Promise<ScheduleRun | null> {
     const db = this.getDb();
     const setObj = scheduleRunPatchToRow(patch);
+    const retry = isTerminalRunPatch(patch);
+    const readRow = (current: SchedulerDrizzleDb) =>
+      current.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
     if (Object.keys(setObj).length === 0) {
-      const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
+      const [row] = await readRow(db);
       return row ? scheduleRunToCamel(row) : null;
     }
     this.admitWrite();
-    await db.update(scheduleRuns).set(setObj).where(eq(scheduleRuns.id, id));
-    const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
+    const writeRow = async (current: SchedulerDrizzleDb) => {
+      await current.update(scheduleRuns).set(setObj).where(eq(scheduleRuns.id, id));
+    };
+    if (retry) {
+      await this.withQueueOverloadRetry(db, writeRow, () => this.admitWrite());
+    } else {
+      await writeRow(db);
+    }
+    const [row] = retry ? await this.withQueueOverloadRetry(db, readRow) : await readRow(db);
     const skipSessionTouch = patch.status === 'failed' && patch.readAt !== undefined;
     if (patch.finishedAt !== undefined && row?.sessionId && !skipSessionTouch) {
+      const finishedAt = patch.finishedAt;
+      const sessionId = row.sessionId;
       this.admitWrite();
-      await db
-        .update(sessions)
-        .set({ updatedAt: sql`MAX(${sessions.updatedAt}, ${patch.finishedAt})` })
-        .where(eq(sessions.id, row.sessionId));
-      this.broadcastSessionPatched(row.sessionId, {
-        updatedAt: new Date(patch.finishedAt).toISOString(),
+      const touchSession = async (current: SchedulerDrizzleDb) => {
+        await current
+          .update(sessions)
+          .set({ updatedAt: sql`MAX(${sessions.updatedAt}, ${finishedAt})` })
+          .where(eq(sessions.id, sessionId));
+      };
+      if (retry) {
+        await this.withQueueOverloadRetry(db, touchSession, () => this.admitWrite());
+      } else {
+        await touchSession(db);
+      }
+      this.broadcastSessionPatched(sessionId, {
+        updatedAt: new Date(finishedAt).toISOString(),
       });
     }
     if (row) this.bumpSidebarIndexCache();
@@ -862,6 +886,14 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       AND NOT ${failureRecoveredSql('schedule_runs')}
     `).limit(1);
     return rows.length > 0;
+  }
+
+  async hasFailureSinceSuccess(scheduleId: string, firedAt: number): Promise<boolean> {
+    const [row] = await this.getDb().select({ status: scheduleRuns.status }).from(scheduleRuns).where(sql`
+      schedule_id = ${scheduleId} AND fired_at <= ${firedAt}
+      AND status IN ('success', 'failed', 'interrupted')
+    `).orderBy(desc(scheduleRuns.firedAt), desc(scheduleRuns.finishedAt), desc(scheduleRuns.id)).limit(1);
+    return row?.status === 'failed' || row?.status === 'interrupted';
   }
 
   async previousPrecheckFailures(scheduleId: string, firedAt: number): Promise<number | undefined> {
@@ -1102,7 +1134,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     const promise = runAsBackgroundDbRpc(async () => {
     const db = this.getDb();
     const compactLegacySessions = compact ? await selectLegacySidebarSessions(db, true) : undefined;
-    const revision = JSON.stringify([await this.readSidebarIndexRevision(compact), compactLegacySessions]);
+    const revision = JSON.stringify([await this.readSidebarIndexRevision(), compactLegacySessions]);
     const cached = this.sidebarIndexCaches[mode];
     if (
       generation === this.sidebarIndexGeneration &&
@@ -1768,6 +1800,14 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     return typeof changes === 'number' ? changes : 0;
   }
 
+  async pruneExpiredSchedules(cutoff: number, limit: number, excludeIds: readonly string[]): Promise<string[]> {
+    const db = this.getDb();
+    this.admitWrite();
+    const ids = await deleteExpiredScheduleBatch(db, cutoff, limit, excludeIds);
+    if (ids.length) this.bumpSidebarIndexCache();
+    return ids;
+  }
+
   async pruneOldSkippedRuns(olderThanMs: number, keepPerSchedule = 50): Promise<number> {
     const db = this.getDb();
     const keep = Math.max(0, Math.floor(keepPerSchedule));
@@ -1801,11 +1841,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
           const batchIds = JSON.stringify([...new Set([...retained, ...skipped.map(row => row.id)])]);
           const batch = sql`
             WITH batch AS MATERIALIZED (
-              SELECT r.id, r.fired_at, CASE WHEN (
-                (CASE WHEN json_valid(r.pre_run_hook_result)
-                  THEN json_extract(r.pre_run_hook_result, '$.checkSucceeded') = 1 ELSE 0 END)
-                OR ${mergedPrFollowEndedRunSql('r')}
-              ) THEN 1 ELSE 0 END AS healthy
+              SELECT r.id, r.fired_at, ${healthyPrecheckSourceSql('r')} AS recovery_source
               FROM json_each(${batchIds}) AS ids
               CROSS JOIN schedule_runs AS r ON r.id = ids.value
               WHERE r.schedule_id = ${scheduleId} AND r.status = 'skipped'
@@ -1814,8 +1850,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
             SELECT id FROM (SELECT id FROM batch ORDER BY fired_at DESC, id DESC LIMIT ${keep})
             UNION
             SELECT id FROM (
-              SELECT id FROM batch WHERE healthy ORDER BY fired_at DESC, id DESC LIMIT 1
-            )`;
+              SELECT id, ROW_NUMBER() OVER (PARTITION BY recovery_source ORDER BY fired_at DESC, id DESC) AS rank
+              FROM batch WHERE recovery_source IS NOT NULL
+            ) WHERE rank = 1`;
           if (skipped.some(row => row.firedAt < olderThanMs)) {
             this.admitWrite();
             const result = await db.delete(scheduleRuns).where(sql`${scheduleRuns.id} IN (
@@ -2137,24 +2174,29 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         .where(and(inArray(scheduleSessionLatestRuns.sessionId, ids), publicSchedule));
       for (const row of rows) bindings.set(row.sessionId, { id: row.id, name: row.name });
     }
-    const unmatched = page.filter(row => !bindings.has(row.id) && row.source === 'scheduler'
-      && row.title?.startsWith(LEGACY_SCHEDULE_TITLE_PREFIX));
-    for (const batch of chunkArray(unmatched, 100)) {
-      const keys = batch.flatMap(row => {
-        const name = legacyScheduleNameFromSessionTitle(row.title ?? '');
-        return name ? [{ ...row, name }] : [];
-      });
-      if (!keys.length) continue;
-      const scope = (alias: boolean) => or(...keys.map(key => {
+    const unmatchedByKey = new Map<string, { key: LegacyScheduleSessionAlias; sessionIds: string[] }>();
+    for (const row of page) {
+      if (bindings.has(row.id) || row.source !== 'scheduler') continue;
+      const name = legacyScheduleNameFromSessionTitle(row.title ?? '');
+      if (!name) continue;
+      const key = { name, workspaceKind: row.workspaceKind, workingDir: row.workingDir };
+      const legacyKey = legacyScheduleKey(key);
+      const entry = unmatchedByKey.get(legacyKey);
+      if (entry) entry.sessionIds.push(row.id);
+      else unmatchedByKey.set(legacyKey, { key, sessionIds: [row.id] });
+    }
+    for (const batch of chunkArray([...unmatchedByKey], 100)) {
+      const scope = (alias: boolean) => or(...batch.map(([, { key }]) => {
         const table = alias ? sessions : schedules;
         const name = alias ? sql`trim(substr(${sessions.title}, ${LEGACY_SCHEDULE_TITLE_PREFIX.length + 1}), ${LEGACY_TITLE_WHITESPACE})` : schedules.name;
         return and(eq(table.workspaceKind, key.workspaceKind), sql`${name} = ${key.name}`,
           key.workspaceKind === 'dialogue' ? undefined : sql`coalesce(${table.workingDir}, '__no_working_dir__') = ${key.workingDir ?? '__no_working_dir__'}`);
       }));
       const legacy = await DrizzleScheduleStorage.listSchedulesByLegacyKey(db, { direct: scope(false), alias: scope(true) });
-      for (const key of keys) {
-        const schedule = legacy.get(legacyScheduleKey(key));
-        if (schedule && schedule.source !== 'bot') bindings.set(key.id, { id: schedule.id, name: schedule.name });
+      for (const [legacyKey, { sessionIds }] of batch) {
+        const schedule = legacy.get(legacyKey);
+        if (!schedule || schedule.source === 'bot') continue;
+        for (const sessionId of sessionIds) bindings.set(sessionId, { id: schedule.id, name: schedule.name });
       }
     }
     return bindings;
@@ -2164,12 +2206,18 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     db: SchedulerDrizzleDb,
     scope?: { direct?: SQL; alias?: SQL },
   ): Promise<Map<string, LegacyScheduleLookupEntry>> {
-    const directScheduleIdByLegacyKey = await DrizzleScheduleStorage.listDirectScheduleIdsByLegacyKey(db, scope?.direct);
+    const scheduleByLegacyKey = new Map<string, LegacyScheduleLookupEntry>();
+    const [anyFallback] = await db
+      .select({ id: schedules.id })
+      .from(schedules)
+      .where(eq(schedules.legacySessionFallback, true))
+      .limit(1);
+    if (!anyFallback) return scheduleByLegacyKey;
+
     const scheduleRows = await db
       .select({
         id: schedules.id,
         name: schedules.name,
-        legacySessionFallback: schedules.legacySessionFallback,
         status: schedules.status,
         source: schedules.source,
         nextFireAt: schedules.nextFireAt,
@@ -2179,17 +2227,16 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         updatedAt: schedules.updatedAt,
       })
       .from(schedules)
-      .where(scope?.direct)
+      .where(and(eq(schedules.legacySessionFallback, true), scope?.direct))
       .orderBy(desc(schedules.updatedAt));
+    const directScheduleIdByLegacyKey = directScheduleIdsByLegacyKey(scheduleRows);
 
-    const scheduleByLegacyKey = new Map<string, LegacyScheduleLookupEntry>();
     for (const schedule of scheduleRows) {
       const key = legacyScheduleKey({
         name: schedule.name,
         workspaceKind: schedule.workspaceKind,
         workingDir: schedule.workingDir,
       });
-      if (!schedule.legacySessionFallback) continue;
       if (directScheduleIdByLegacyKey.get(key) !== schedule.id) continue;
       if (scheduleByLegacyKey.has(key)) continue;
       scheduleByLegacyKey.set(key, {
@@ -2208,7 +2255,6 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .select({
         id: schedules.id,
         name: schedules.name,
-        legacySessionFallback: schedules.legacySessionFallback,
         status: schedules.status,
         source: schedules.source,
         nextFireAt: schedules.nextFireAt,
@@ -2225,12 +2271,11 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       .innerJoin(scheduleRuns, eq(scheduleSessionLatestRuns.runId, scheduleRuns.id))
       .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
       .innerJoin(sessions, eq(scheduleSessionLatestRuns.sessionId, sessions.id))
-      .where(and(legacyTitleWhere(), scope?.alias))
+      .where(and(legacyTitleWhere(), eq(schedules.legacySessionFallback, true), scope?.alias))
       .orderBy(desc(scheduleSessionLatestRuns.firedAt), desc(schedules.updatedAt));
 
     const linkedKeys = new Set<string>();
     for (const row of linkedLegacyRows) {
-      if (!row.legacySessionFallback) continue;
       const legacyName = legacyScheduleNameFromSessionTitle(row.sessionTitle);
       if (!legacyName) continue;
       const key = legacyScheduleKey({
@@ -2261,33 +2306,34 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   private static async listDirectScheduleIdsByLegacyKey(
     db: SchedulerDrizzleDb,
-    directScope?: SQL,
   ): Promise<Map<string, string>> {
     const scheduleRows = await db
       .select({
         id: schedules.id,
         name: schedules.name,
-        legacySessionFallback: schedules.legacySessionFallback,
         workspaceKind: schedules.workspaceKind,
         workingDir: schedules.workingDir,
         updatedAt: schedules.updatedAt,
       })
       .from(schedules)
-      .where(directScope)
+      .where(eq(schedules.legacySessionFallback, true))
       .orderBy(desc(schedules.updatedAt));
-
-    const directScheduleIdByLegacyKey = new Map<string, string>();
-    for (const schedule of scheduleRows) {
-      if (!schedule.legacySessionFallback) continue;
-      const key = legacyScheduleKey({
-        name: schedule.name,
-        workspaceKind: schedule.workspaceKind,
-        workingDir: schedule.workingDir,
-      });
-      if (!directScheduleIdByLegacyKey.has(key)) {
-        directScheduleIdByLegacyKey.set(key, schedule.id);
-      }
-    }
-    return directScheduleIdByLegacyKey;
+    return directScheduleIdsByLegacyKey(scheduleRows);
   }
+}
+
+function directScheduleIdsByLegacyKey(
+  fallbackSchedulesByRecency: ReadonlyArray<{
+    id: string;
+    name: string;
+    workspaceKind: Schedule['workspaceKind'];
+    workingDir: string | null;
+  }>,
+): Map<string, string> {
+  const directScheduleIdByLegacyKey = new Map<string, string>();
+  for (const schedule of fallbackSchedulesByRecency) {
+    const key = legacyScheduleKey(schedule);
+    if (!directScheduleIdByLegacyKey.has(key)) directScheduleIdByLegacyKey.set(key, schedule.id);
+  }
+  return directScheduleIdByLegacyKey;
 }

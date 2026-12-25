@@ -11,7 +11,7 @@ import androidx.annotation.RequiresApi
 internal object Api30ExitReasonReader {
   private const val TAG = "CindyCrashDiag"
   private const val MAX_EXIT_REASONS = CrashDiagnosticsLogic.MAX_STORED_RECORDS
-  private const val MAX_RAW_TRACE_BYTES = 192 * 1024
+  private const val MAX_ANR_SCAN_BYTES = 1024 * 1024
 
   fun publishScene(context: Context, value: String?) {
     try {
@@ -43,11 +43,22 @@ internal object Api30ExitReasonReader {
         it.source == "exit_info" && it.timestampMs == info.timestamp && it.pid == info.pid
       }
       if (cached != null) continue
-      val trace = if (info.reason == ApplicationExitInfo.REASON_ANR || info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
-        AnrReader.read(MAX_RAW_TRACE_BYTES) { info.traceInputStream }
-      } else TraceRead(null, "missing")
       val description = try { info.description } catch (_: RuntimeException) { null }
-      val anr = if (info.reason == ApplicationExitInfo.REASON_ANR) AnrReader.extract(trace, description, info.pid) else null
+      val anr = if (info.reason == ApplicationExitInfo.REASON_ANR) {
+        AnrReader.readAndExtract(MAX_ANR_SCAN_BYTES, description, info.pid) { info.traceInputStream }
+      } else null
+      val summary = when {
+        anr != null -> anr.trace
+        NativeTombstone.shouldRead(info.reason, info.status) -> {
+          val expected = info.status.takeIf { info.reason == ApplicationExitInfo.REASON_SIGNALED }
+          NativeTombstone.read(info.pid, expected) { info.traceInputStream }
+        }
+        else -> CrashDiagnosticsLogic.extractExitTraceSummary(null, description, info.reason)
+      }
+      val resource = if (info.reason == ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE) {
+        val process = try { info.processName } catch (_: RuntimeException) { null }
+        CrashDiagnosticsLogic.summarizeExcessiveResource(description, process, context.packageName)
+      } else null
       val scene = try {
         CrashScene.decode(info.processStateSummary?.let { String(it, Charsets.US_ASCII) }, info.timestamp)
       } catch (_: RuntimeException) {
@@ -62,13 +73,12 @@ internal object Api30ExitReasonReader {
           importance = info.importance,
           pssKb = info.pss,
           rssKb = info.rss,
-          traceSummary = anr?.trace ?: if (anr != null) null else CrashDiagnosticsLogic.extractExitTraceSummary(
-            trace.bytes, description, info.reason,
-          ),
+          traceSummary = summary,
           scene = scene?.scene,
           origin = scene?.origin,
           work = scene?.work,
           anr = anr?.summary,
+          resource = resource,
         ),
       )
     }

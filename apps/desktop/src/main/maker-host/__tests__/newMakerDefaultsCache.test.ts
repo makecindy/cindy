@@ -571,6 +571,18 @@ describe('getRemoteNewMakerDefaults (device-link 远程草稿镜像)', () => {
     expect(getThinkingEnabledFromMemory('pi', 'cindy-local-ollama', 'qwen3.8:27b-mxfp8')).toBe(true);
   });
 
+  it('providerModelMemory 中该模型记住的 effort 优先于旧草稿 effort', () => {
+    seed({
+      lastByVendor: { cc: { model: 'claude-opus-4-8', effort: 'medium', providerId: 'anthropic' } },
+      fastModeByModel: {},
+      effortByModel: { 'claude-opus-4-8': 'medium' },
+    });
+    setProviderModelMemoryCache({
+      'claude-code:anthropic': { effortByModel: { 'claude-opus-4-8': 'high' }, fastByModel: {} },
+    });
+    expect(getRemoteNewMakerDefaults('claude-code').effort).toBe('high');
+  });
+
   it('providerModelMemory 镜像就绪时随返回(device-link 草稿列表行的真实读源)', () => {
     setProviderModelMemoryCache({
       'claude-code:anthropic': { effortByModel: { 'claude-opus-4-8': 'low' }, fastByModel: { 'claude-opus-4-8': true } },
@@ -745,6 +757,50 @@ it('reads a shared ACP app default without a separate plugin draft', () => {
     lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'C:2', false)).toBe(true);
   expect(getGroupAssistantPluginSelection('C:2')).toEqual({
     providerId: route.providerId, model: route.model, effort: route.effort, permissionMode: 'plan', agentDeviceId: route.agentDeviceId,
+  });
+});
+
+it('preserves local modelGroup when reconstructing an ACP app default route from selectedPluginEngine', () => {
+  const owner = { dataOwnerId: 'C', ownerGeneration: 2 };
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    },
+    selectedModelGroup: { type: 'route', id: 'acp-first' },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
+    modelGroup: 'acp-first',
+  });
+
+  expect(syncNewMakerDraftCache({
+    ownerStamp: owner,
+    selectedPluginEngine: {
+      providerId: 'acp-plugin:agy:agy',
+      modelId: 'gemini-3-pro',
+      effort: 'high',
+    },
+    selectedModelGroup: { type: 'route', id: 'remote-route', deviceId: 'other-mac' },
+    lastByVendor: {},
+    effortByModel: {},
+    fastModeByModel: {},
+  }, owner, 'C:2', false)).toBe(true);
+  expect(getSelectedAppDefaultRoute('C:2')).toEqual({
+    harness: 'acp',
+    providerId: 'acp-plugin:agy:agy',
+    model: 'gemini-3-pro',
+    effort: 'high',
+    fastMode: false,
   });
 });
 

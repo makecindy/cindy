@@ -11,7 +11,7 @@ import { BOT_TEMPLATE_PRESET_AVATARS, CINDY_DEFAULT_IDENTITY } from '../../../sh
 import { companionHomes, inactiveCompanionCopyIds } from '../../companion-cloud/homes.js';
 import { watchCompanionRemoteSessionProjection } from '../../companion-cloud/remoteSessionProjection.js';
 import fs from 'node:fs/promises';
-import { chooseAvatarSource } from '../../profileEdit.js';
+import { chooseAvatarSource, COMPANION_AVATAR_FILE_EXTENSIONS } from '../../profileEdit.js';
 import { toSdrAvatarImage } from '../../hdrAvatarToSdr.js';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -991,7 +991,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       showAvatarOpenDialog: async () => {
         const options: OpenDialogOptions = {
           properties: ['openFile'],
-          filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+          filters: [{ name: 'Images', extensions: COMPANION_AVATAR_FILE_EXTENSIONS }],
         };
         const selection = owner
           ? await dialog.showOpenDialog(owner, options)
@@ -1000,7 +1000,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       },
       readFile: (filePath) => fs.readFile(filePath),
       toSdrAvatar: toSdrAvatarImage,
-    });
+    }, undefined, { allowGif: true });
     boundary.assertCurrent();
     return source;
   });
@@ -1028,7 +1028,7 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
       const owner = BrowserWindow.fromWebContents(event.sender);
       const options: OpenDialogOptions = {
         properties: ['openFile'],
-        filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }],
+        filters: [{ name: 'Images', extensions: COMPANION_AVATAR_FILE_EXTENSIONS }],
       };
       const selection = owner
         ? await dialog.showOpenDialog(owner, options)

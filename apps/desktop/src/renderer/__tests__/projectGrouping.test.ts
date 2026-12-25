@@ -26,6 +26,7 @@ import {
   pinnedSidebarEntryComparisonKey,
 } from '@/features/cc-agent/lib/pinnedSidebarOrder';
 import type { Session } from '@/lib/ccAgent.types';
+import { isTaskListSession } from '@/lib/orcaSessionIdentity';
 import { findProjectRepresentativeKey, visibleSidebarProjects } from '@/features/cc-agent/lib/sidebarProjectVisibility';
 
 let id = 0;
@@ -61,6 +62,7 @@ function s(partial: Partial<Session>): Session {
     deviceLinkDeviceName: partial.deviceLinkDeviceName,
     deviceLinkConnectionStatus: partial.deviceLinkConnectionStatus,
     createdBySession: partial.createdBySession,
+    orcaRemoteLead: partial.orcaRemoteLead,
     extraDirs: partial.extraDirs ?? [],
     createdAt: partial.createdAt ?? '2026-01-01T00:00:00.000Z',
     updatedAt,
@@ -1450,7 +1452,7 @@ it('excludes active and archived Orca workers from projects, dialogues, unclassi
   expect(result.pinned).toHaveLength(0);
 });
 
-it('attaches archived Orca worker IDs to existing local projects for scoped search without creating standalone projects', () => {
+it('attaches archived Worker IDs to existing local projects for scoped search without creating standalone projects', () => {
   const lead = s({ id: 'lead-1', workingDir: 'C:/Repos/App', orcaRole: 'lead' });
   const archivedProjectWorker = s({
     id: 'worker-archived-in-project',
@@ -1459,11 +1461,37 @@ it('attaches archived Orca worker IDs to existing local projects for scoped sear
     orcaRole: 'worker',
     status: 'archived',
   });
+  const archivedRemoteWorker = s({
+    id: 'worker-archived-remote-in-project',
+    workingDir: 'c:/repos/app',
+    projectDir: 'c:/repos/app',
+    status: 'archived',
+    orcaRemoteLead: {
+      leadDeviceId: 'lead-device',
+      leadDeviceName: 'Lead device',
+      leadSessionId: 'lead-session',
+      leadTitle: 'Lead',
+      workerLabel: 'developer',
+    },
+  });
   const activeProjectWorker = s({
     id: 'worker-active-in-project',
     workingDir: 'c:/repos/app',
     orcaRole: 'worker',
     status: 'active',
+  });
+  const activeRemoteWorker = s({
+    id: 'worker-active-remote-in-project',
+    workingDir: 'c:/repos/app',
+    projectDir: 'c:/repos/app',
+    status: 'active',
+    orcaRemoteLead: {
+      leadDeviceId: 'lead-device',
+      leadDeviceName: 'Lead device',
+      leadSessionId: 'lead-session',
+      leadTitle: 'Lead',
+      workerLabel: 'developer',
+    },
   });
   const archivedOrphanWorker = s({
     id: 'worker-archived-orphan',
@@ -1478,13 +1506,25 @@ it('attaches archived Orca worker IDs to existing local projects for scoped sear
     orcaRole: 'worker',
     status: 'archived',
   });
-  const all = [lead, archivedProjectWorker, activeProjectWorker, archivedOrphanWorker, archivedDialogueWorker];
-  const grouped = groupSessions(all, { localPlatform: 'win32' });
+  const all = [
+    lead,
+    archivedProjectWorker,
+    archivedRemoteWorker,
+    activeProjectWorker,
+    activeRemoteWorker,
+    archivedOrphanWorker,
+    archivedDialogueWorker,
+  ];
+  const grouped = groupSessions(all.filter(isTaskListSession), { localPlatform: 'win32' });
   const searchable = attachArchivedWorkerSearchSessionIds(grouped.projects, all, 'win32');
 
   expect(searchable).toHaveLength(1);
   expect(searchable[0].sessions.map(item => item.id)).toEqual(['lead-1']);
-  expect(projectSearchSessionIds(searchable[0])).toEqual(['lead-1', 'worker-archived-in-project']);
+  expect(projectSearchSessionIds(searchable[0])).toEqual([
+    'lead-1',
+    'worker-archived-in-project',
+    'worker-archived-remote-in-project',
+  ]);
 });
 
 describe('hideEmptyProjects view filtering', () => {

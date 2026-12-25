@@ -20,7 +20,7 @@ const channels = [
   'cindy-files:open',
   'maker:android:prepare-adb', 'maker:android:set-adb-path', 'maker:android:set-default-device', 'maker:android:status',
   'setup-migration:dismiss', 'setup-migration:first-run-guide', 'setup-migration:preview', 'setup-migration:sources',
-  'task-export-directory:reset', 'task-management:request',
+  'task-copy:request', 'task-export-directory:reset', 'task-management:request',
 ] as const;
 const settings = savedSettingsFamily.resultFields['maker:android:get-config'];
 const preparation = {

@@ -14,6 +14,7 @@ import {
   createMessage as createDbMessage,
   findVisibleToolUseMessageByAliases,
   patchMessageAgentMetaWithResult,
+  reconcilePendingAsyncAskUserByRequestId,
   rewindPersistedUserMessageAfterClear,
   updateMessageContent as updateDbMessageContent,
 } from './localDb/ipc/messages.js';
@@ -30,6 +31,7 @@ const persistence = createMessagePersistence({
   findVisibleToolUseMessageByAliases: (...args) => findVisibleToolUseMessageByAliases(...args),
   patchMessageAgentMetaWithResult: (...args) => patchMessageAgentMetaWithResult(...args),
   updateDbMessageContent: (...args) => updateDbMessageContent(...args),
+  reconcilePendingAsyncQuestionInDb: (...args) => reconcilePendingAsyncAskUserByRequestId(...args),
   materializeToolProcessMedia: (...args) => materializeToolProcessMedia(...args),
   onErrorPersisted(sessionId, persistId, ownerScope) {
     const ownerStamp = ownerScope ? ownerScope.ownerStamp : broadcastTap.getSafeDataOwnerPushStamp?.();
@@ -84,6 +86,7 @@ export const {
   preserveTurnPersistStateForBackground,
   onToolUseEvent,
   persistAcpPlanTerminal,
+  markPiToolResultsUnconfirmed,
   persistCodexPlanOnDone,
   persistCodexPlanOnTerminalError,
   prepareSyntheticToolEventForBroadcast,
@@ -93,6 +96,7 @@ export const {
   onToolResultFullEvent,
   onInteractionMessage,
   onInteractionResolved,
+  reconcileAsyncQuestionNotPending,
   flushOrphanToolResults,
   resetTurnPersistState,
   onStandaloneTextEvent,

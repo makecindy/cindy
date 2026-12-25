@@ -11,6 +11,7 @@ import {
   sessionSwipeReturnsToSource,
   stackBackMatchesTaskListReturn,
   switchDrawerSessionInPlace,
+  switchSideChatInPlace,
 } from '@/session/sessionDrawerNavigation';
 import {
   collectVisibleHomeSessionItems,
@@ -201,6 +202,24 @@ it('keeps legacy history normalization separate from selecting a task from the l
     { key: 'source', name: 'sessions/[sessionId]' },
     { key: 'history', name: 'sessions/[sessionId]', params: replaceParams.mock.calls[0][0] },
   ] }, 'history')).toBe(true);
+});
+
+it.each([
+  [{ sessionEntry: 'drillDown' }, false],
+  [{ sessionEntry: 'taskList' }, true],
+  [{ taskListEntry: 'sidebar' }, true],
+  [{}, false],
+])('switches between side chats without adding a level or changing where back leads: %j', (current, returnsToList) => {
+  const replaceParams = vi.fn();
+  switchSideChatInPlace({ replaceParams }, { ...current, focusClientId: 'old-message' } as typeof current, {
+    deviceId: 'pc', deviceName: 'Mac', sessionId: 'second', focusComposerRequestKey: 'second',
+  });
+  const next = replaceParams.mock.calls[0][0];
+  expect(next).toEqual({ ...current, deviceId: 'pc', deviceName: 'Mac', sessionId: 'second', focusComposerRequestKey: 'second' });
+  expect(sessionReturnsToTaskList(next, false, false)).toBe(returnsToList);
+  expect(sessionSwipeReturnsToSource({ routes: [
+    { key: 'main', name: 'sessions/[sessionId]' }, { key: 'side', name: 'sessions/[sessionId]', params: next },
+  ] }, 'side')).toBe(!returnsToList);
 });
 
 describe('new session handoff stack collapsing', () => {

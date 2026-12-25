@@ -546,7 +546,7 @@ describe('resolveSharedImProjectPluginRoute', () => {
           agentDeviceId,
         },
       });
-      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId);
+      expect(deps.readPluginEngines).toHaveBeenCalledExactlyOnceWith(agentDeviceId, { forAdmission: true });
     },
   );
 
