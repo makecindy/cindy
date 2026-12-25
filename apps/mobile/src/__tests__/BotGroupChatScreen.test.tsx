@@ -7334,6 +7334,31 @@ describe('main group timeline unread divider', () => {
     expect(summaries('msg202')).toEqual([]);
   });
 
+  it('drops deleted thread replies from responder avatars in the unread reading window', async () => {
+    const reply = (id: string, authorBotId: string, authorName: string, text: string) => ({ id, authorKind: 'user' as const, authorBotId, authorName, isSelf: false, text, attachments: [], createdAt: 5_000 });
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const readingRows = rows(201, 50);
+    const r1 = reply('r-1', 'u-alice', 'Alice', 'Oldest reply');
+    const r2 = reply('r-2', 'u-bob', 'Bob', 'Middle reply');
+    const r3 = reply('r-3', 'u-cara', 'Cara', 'Newest reply');
+    readingRows[0] = { ...readingRows[0]!, replyCount: 3, threadPreview: { replies: [r2, r3], responders: [r1, r2, r3] } };
+    const loadForward = vi.fn().mockResolvedValueOnce({ messages: readingRows, plans: [], next: '250' });
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, threadMeta: { shares: {}, readSeq: '200' } });
+    const data = (messageUpdates: BotGroupRemoteChatData['messages']) => group({
+      serverBacked: true, messages: rows(1101, 100), messageUpdates, hasMoreBefore: true, pageOldestSequence: 1101,
+    });
+    const avatars = () => byId('botGroup.thread.msg201')?.firstElementChild?.children.length ?? 0;
+    await render(data([]), 'ready', undefined, '');
+    expect(avatars()).toBe(3);
+
+    await render(data([message('r-3', 0, { threadRootId: 'msg201', deleted: true })]), 'ready', undefined, '');
+    expect(avatars()).toBe(2);
+
+    await render(data([message('r-1', 0, { threadRootId: 'msg201', deleted: true })]), 'ready', undefined, '');
+    expect(avatars()).toBe(1);
+  });
+
   it('shows the unread divider before the first unread main message on server groups and suppresses it for live arrivals after an already-read entry', async () => {
     const messages = [
       message('m1', 1, { serverSequence: '1', authorBotId: 'mimi', authorName: '咪咪', content: 'Already read', createdAt: 1_000 }),

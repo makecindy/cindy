@@ -478,9 +478,16 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             changed = true;
           }
         }
-        if (deletedIds.size && current.threadPreview?.replies.some(reply => deletedIds.has(reply.id))) {
-          const replies = current.threadPreview.replies.filter(reply => !deletedIds.has(reply.id));
-          current = { ...current, threadPreview: replies.length ? { ...current.threadPreview, replies } : undefined };
+        const preview = current.threadPreview;
+        if (deletedIds.size && preview && (
+          preview.replies.some(reply => deletedIds.has(reply.id))
+          || preview.responders?.some(reply => deletedIds.has(reply.id)))) {
+          const replies = preview.replies.filter(reply => !deletedIds.has(reply.id));
+          const responders = preview.responders?.filter(reply => !deletedIds.has(reply.id));
+          current = {
+            ...current,
+            threadPreview: replies.length ? { ...preview, replies, ...(responders ? { responders } : {}) } : undefined,
+          };
           changed = true;
         }
         if (current.quote && deletedIds.has(current.quote.messageId) && !current.quote.originalDeleted) {
