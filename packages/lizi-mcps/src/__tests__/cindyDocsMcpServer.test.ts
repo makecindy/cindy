@@ -55,6 +55,51 @@ it('preserves the authoritative root including trailing whitespace', async () =>
   await expect(fs.stat(path.join(root.trim(), 'result.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+it('rebases disk-case absolute output paths inside the same real root without accepting distinct case-sensitive directories or symlinked ancestors', async () => {
+  const upperRoot = path.join(workdir, 'Projects', 'MyApp');
+  const lowerRoot = path.join(workdir, 'projects', 'myapp');
+  await fs.mkdir(upperRoot, { recursive: true });
+  const caseInsensitive = await fs
+    .stat(lowerRoot)
+    .then(() => true)
+    .catch(() => false);
+
+  if (caseInsensitive) {
+    const prepared = await prepareOutputPath(lowerRoot, path.join(upperRoot, 'docs', 'out.pdf'), false);
+    expect(prepared.authorizedOutsideWorkdir).toBe(false);
+    // Windows 的 path.relative 不区分大小写，绝对路径原样保留；macOS 会改写到任务目录下。
+    const expectedRoot = process.platform === 'win32' ? upperRoot : lowerRoot;
+    expect(prepared.abs).toBe(path.join(path.resolve(expectedRoot), 'docs', 'out.pdf'));
+
+    if (process.platform !== 'win32') {
+      const outsideAlias = path.join(workdir, 'OutsideAlias');
+      const linkedRoot = path.join(workdir, 'LinkedRoot');
+      await fs.symlink(path.join(workdir, 'Projects'), outsideAlias, 'dir');
+      await fs.symlink(upperRoot, linkedRoot, 'dir');
+      await expect(
+        prepareOutputPath(lowerRoot, path.join(outsideAlias, 'MyApp', 'out.pdf'), false),
+      ).rejects.toMatchObject({ code: 'PATH_NOT_ALLOWED' });
+      await expect(
+        prepareOutputPath(lowerRoot, path.join(linkedRoot, 'out.pdf'), false),
+      ).rejects.toMatchObject({ code: 'PATH_NOT_ALLOWED' });
+    }
+  } else {
+    if (process.platform !== 'win32') {
+      const caseVariantLink = path.join(workdir, 'projects');
+      await fs.symlink(path.join(workdir, 'Projects'), caseVariantLink, 'dir');
+      await expect(
+        prepareOutputPath(upperRoot, path.join(caseVariantLink, 'MyApp', 'out.pdf'), false),
+      ).rejects.toMatchObject({ code: 'PATH_NOT_ALLOWED' });
+      await fs.unlink(caseVariantLink);
+    }
+
+    await fs.mkdir(lowerRoot, { recursive: true });
+    await expect(
+      prepareOutputPath(lowerRoot, path.join(upperRoot, 'cross.pdf'), false),
+    ).rejects.toMatchObject({ code: 'PATH_NOT_ALLOWED' });
+  }
+});
+
 beforeEach(async () => {
   workdir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-docs-test-'));
   created.push(workdir);

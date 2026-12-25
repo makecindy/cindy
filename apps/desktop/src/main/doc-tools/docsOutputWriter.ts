@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 
 // eslint-disable-next-line no-restricted-imports -- final writes need a one-shot cwd-bound process, not a database worker.
@@ -11,6 +11,7 @@ import {
 
 import {
   relativeOutputParentPath,
+  relativePathSegments,
   type DocsOutputWriteRequest,
   type DocsOutputWriteResult,
 } from './docsOutputWriterProtocol.js';
@@ -28,6 +29,123 @@ function isInside(parent: string, candidate: string): boolean {
   if (parent === candidate) return true;
   const relative = path.relative(parent, candidate);
   return relative.length > 0 && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function sameDirPath(left: string, right: string): boolean {
+  const normalize = (value: string) => {
+    const resolved = path.resolve(value);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(left) === normalize(right);
+}
+
+async function resolveCanonicalParentInsideRealRoot(
+  realRoot: string,
+  rootStat: BigIntStats,
+  lexicalParentRelative: string,
+): Promise<{
+  parentRelativePath: string;
+  expectedParent: DocsOutputWriteRequest['expectedParent'];
+}> {
+  if (lexicalParentRelative === '' || lexicalParentRelative === '.') {
+    return {
+      parentRelativePath: '',
+      expectedParent: {
+        realPath: realRoot,
+        dev: rootStat.dev,
+        ino: rootStat.ino,
+      },
+    };
+  }
+  const segments = relativePathSegments(lexicalParentRelative);
+  if (segments.some((segment) => segment === '.' || segment === '..' || segment.includes('\0'))) {
+    throw new DocsPathError(
+      'PATH_NOT_ALLOWED',
+      `输出目录相对路径不合法: ${lexicalParentRelative}`,
+      '请改用任务工作目录内的普通目录。',
+    );
+  }
+  let lastExistingReal = realRoot;
+  let lastExistingStat = rootStat;
+  let existingCount = 0;
+
+  for (let i = 0; i < segments.length; i += 1) {
+    const candidate = path.join(lastExistingReal, segments[i]!);
+    let stat: BigIntStats;
+    try {
+      stat = await fs.lstat(candidate, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        break;
+      }
+      throw error;
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink()) {
+      throw new DocsPathError(
+        'PATH_NOT_ALLOWED',
+        `输出目录包含符号链接或非目录成员: ${candidate}`,
+        '请改用任务工作目录内的普通目录。',
+      );
+    }
+    const realCandidate = await fs.realpath(candidate);
+    if (
+      !isInside(realRoot, realCandidate) ||
+      !isInside(lastExistingReal, realCandidate) ||
+      !sameDirPath(path.dirname(realCandidate), lastExistingReal)
+    ) {
+      throw new DocsPathError(
+        'PATH_NOT_ALLOWED',
+        `输出目录不在任务工作目录内: ${realCandidate}`,
+        '请改用任务工作目录内的输出路径。',
+      );
+    }
+    const realStat = await fs.lstat(realCandidate, { bigint: true });
+    if (
+      !realStat.isDirectory() ||
+      realStat.isSymbolicLink() ||
+      realStat.dev !== stat.dev ||
+      realStat.ino !== stat.ino
+    ) {
+      throw new DocsPathError(
+        'PATH_NOT_ALLOWED',
+        `输出目录不是可用的真实目录: ${realCandidate}`,
+        '请改用任务工作目录内的普通目录。',
+      );
+    }
+    lastExistingReal = realCandidate;
+    lastExistingStat = realStat;
+    existingCount = i + 1;
+  }
+
+  const existingRelative = path.relative(realRoot, lastExistingReal);
+  if (existingRelative.startsWith('..') || path.isAbsolute(existingRelative)) {
+    throw new DocsPathError(
+      'PATH_NOT_ALLOWED',
+      `输出目录不在任务工作目录内: ${lastExistingReal}`,
+      '请改用任务工作目录内的输出路径。',
+    );
+  }
+
+  if (existingCount === segments.length) {
+    return {
+      parentRelativePath: existingRelative,
+      expectedParent: {
+        realPath: lastExistingReal,
+        dev: lastExistingStat.dev,
+        ino: lastExistingStat.ino,
+      },
+    };
+  }
+
+  const missingSegments = segments.slice(existingCount);
+  const parentRelativePath =
+    existingRelative.length > 0
+      ? path.join(existingRelative, ...missingSegments)
+      : path.join(...missingSegments);
+  return {
+    parentRelativePath,
+    expectedParent: null,
+  };
 }
 
 function forkDocsOutputWriter(rootDir: string): DocsOutputWriterChildLike {
@@ -146,28 +264,11 @@ export const writeDocsOutput: WriteDocsOutputFn = async (input) => {
       '请改用任务工作目录内的输出路径。',
     );
   }
-  let expectedParent: DocsOutputWriteRequest['expectedParent'] = null;
-  try {
-    const realParent = await fs.realpath(parentDir);
-    if (!isInside(realRoot, realParent)) {
-      throw new DocsPathError(
-        'PATH_NOT_ALLOWED',
-        `输出目录不在任务工作目录内: ${realParent}`,
-        '请改用任务工作目录内的输出路径。',
-      );
-    }
-    const parentStat = await fs.lstat(realParent, { bigint: true });
-    if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) {
-      throw new DocsPathError(
-        'PATH_NOT_ALLOWED',
-        `输出目录不是可用的真实目录: ${realParent}`,
-        '请改用任务工作目录内的普通目录。',
-      );
-    }
-    expectedParent = { realPath: realParent, dev: parentStat.dev, ino: parentStat.ino };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-  }
+  const resolvedParent = await resolveCanonicalParentInsideRealRoot(
+    realRoot,
+    rootStat,
+    parentRelativePath,
+  );
 
   const request: DocsOutputWriteRequest = {
     expectedRoot: {
@@ -175,8 +276,8 @@ export const writeDocsOutput: WriteDocsOutputFn = async (input) => {
       dev: rootStat.dev,
       ino: rootStat.ino,
     },
-    expectedParent,
-    parentRelativePath,
+    expectedParent: resolvedParent.expectedParent,
+    parentRelativePath: resolvedParent.parentRelativePath,
     targetName: path.basename(input.path),
     data: new Uint8Array(input.data),
     overwrite: input.overwrite,

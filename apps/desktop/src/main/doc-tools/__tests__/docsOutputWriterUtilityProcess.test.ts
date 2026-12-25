@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -7,6 +8,96 @@ import { pathToFileURL } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const tsxLoader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+const utilityModuleUrl = pathToFileURL(
+  path.resolve(process.cwd(), 'src/main/doc-tools/docsOutputWriterUtilityProcess.ts'),
+).href;
+
+vi.mock('electron', () => ({
+  utilityProcess: {
+    fork: (_modulePath: string, _args: string[], options: { cwd: string; env?: NodeJS.ProcessEnv }) => {
+      const emitter = new EventEmitter();
+      const child = spawn(
+        process.execPath,
+        [
+          '--import',
+          tsxLoader,
+          '--input-type=module',
+          '-e',
+          `
+import readline from 'node:readline';
+const mod = await import(${JSON.stringify(utilityModuleUrl)});
+const { runDocsOutputWrite } = mod.default ?? mod;
+process.stdout.write(JSON.stringify({ type: 'ready' }) + '\\n');
+const rl = readline.createInterface({ input: process.stdin });
+rl.on('line', async (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type !== 'write') return;
+  const req = {
+    ...msg.request,
+    expectedRoot: { ...msg.request.expectedRoot, dev: BigInt(msg.request.expectedRoot.dev), ino: BigInt(msg.request.expectedRoot.ino) },
+    expectedParent: msg.request.expectedParent ? { ...msg.request.expectedParent, dev: BigInt(msg.request.expectedParent.dev), ino: BigInt(msg.request.expectedParent.ino) } : null,
+    data: new Uint8Array(Buffer.from(msg.request.dataBase64, 'base64')),
+  };
+  try {
+    await runDocsOutputWrite(req);
+    process.stdout.write(JSON.stringify({ ok: true }) + '\\n');
+  } catch (err) {
+    process.stdout.write(JSON.stringify({
+      ok: false,
+      errorCode: err && typeof err === 'object' && 'code' in err ? err.code : 'INTERNAL',
+      message: err instanceof Error ? err.message : String(err),
+    }) + '\\n');
+  }
+  rl.close();
+});
+          `,
+        ],
+        { cwd: options.cwd, env: options.env, stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+      let buf = '';
+      child.stdout.on('data', (chunk: Buffer) => {
+        buf += chunk.toString('utf8');
+        let idx = buf.indexOf('\n');
+        while (idx >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (line) emitter.emit('message', JSON.parse(line));
+          idx = buf.indexOf('\n');
+        }
+      });
+      child.on('exit', (code) => emitter.emit('exit', code ?? 0));
+      child.on('error', (err) => emitter.emit('error', err));
+      return {
+        stderr: child.stderr,
+        on: emitter.on.bind(emitter),
+        kill: () => child.kill(),
+        postMessage: (msg: { type: string; request?: DocsOutputWriteRequest }) => {
+          if (msg.type === 'write' && msg.request) {
+            const req = msg.request;
+            child.stdin.write(
+              JSON.stringify({
+                type: 'write',
+                request: {
+                  ...req,
+                  expectedRoot: { ...req.expectedRoot, dev: String(req.expectedRoot.dev), ino: String(req.expectedRoot.ino) },
+                  expectedParent: req.expectedParent
+                    ? { ...req.expectedParent, dev: String(req.expectedParent.dev), ino: String(req.expectedParent.ino) }
+                    : null,
+                  dataBase64: Buffer.from(req.data).toString('base64'),
+                },
+              }) + '\n',
+            );
+          }
+        },
+      };
+    },
+  },
+}));
+
+import { commitDocsOutput, prepareOutputPath } from '@cindy/mcps';
+
+import { writeDocsOutput } from '../docsOutputWriter.js';
 import {
   relativeOutputParentPath,
   type DocsOutputWriteRequest,
@@ -17,12 +108,20 @@ import {
   sameRelativePath,
 } from '../docsOutputWriterUtilityProcess.js';
 
+function probeTmpdirCaseInsensitive(): boolean {
+  const probeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-docs-case-probe-'));
+  try {
+    fs.mkdirSync(path.join(probeDir, 'CaseProbe'));
+    return fs.existsSync(path.join(probeDir, 'caseprobe'));
+  } finally {
+    fs.rmSync(probeDir, { recursive: true, force: true });
+  }
+}
+
+const isTmpdirCaseInsensitive = probeTmpdirCaseInsensitive();
+
 let root: string;
 const cleanup: string[] = [];
-const utilityModuleUrl = pathToFileURL(
-  path.resolve(process.cwd(), 'src/main/doc-tools/docsOutputWriterUtilityProcess.ts'),
-).href;
-const tsxLoader = createRequire(import.meta.url).resolve('tsx');
 
 beforeEach(async () => {
   root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cindy-docs-writer-'));
@@ -32,7 +131,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.restoreAllMocks();
   while (cleanup.length > 0) {
-    await fs.promises.rm(cleanup.pop()!, { recursive: true, force: true });
+    await fs.promises.rm(cleanup.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -300,7 +399,7 @@ process.stdout.write(JSON.stringify({ code, outsideExists, movedValue }));
     },
   );
 
-  it('anchors the final write at the session root when the parent inode moves away', async () => {
+  it('anchors the final write at the session root when the parent inode moves away without recreating an empty directory', async () => {
     const safe = path.join(root, 'safe');
     const moved = path.join(root, 'safe-original');
     await fs.promises.mkdir(safe);
@@ -311,5 +410,126 @@ process.stdout.write(JSON.stringify({ code, outsideExists, movedValue }));
       code: 'PATH_NOT_ALLOWED',
     });
     await expect(fs.promises.stat(path.join(moved, 'report.bin'))).rejects.toThrow();
+    await expect(fs.promises.lstat(safe)).rejects.toThrow();
   });
+
+  it.runIf(isTmpdirCaseInsensitive)(
+    'canonicalizes existing directory casing on case-insensitive volumes without relaxing strict child checks',
+    async () => {
+      const realProject = path.join(root, 'Projects', 'MyApp');
+      const realDocs = path.join(realProject, 'Docs', 'Reports');
+      await fs.promises.mkdir(realDocs, { recursive: true });
+      const lowerProject = path.join(root, 'projects', 'myapp');
+
+      const save = async (sessionRoot: string, outPath: string, data: string) => {
+        const prepared = await prepareOutputPath(sessionRoot, outPath, false);
+        await commitDocsOutput(writeDocsOutput, sessionRoot, prepared, Buffer.from(data), false);
+      };
+
+      await save(lowerProject, 'root-out.pdf', '1a');
+      await save(lowerProject, path.join(realProject, 'abs-out.pdf'), '1b');
+      await save(lowerProject, 'docs/reports/sub-out.pdf', '1c');
+      await save(realProject, 'docs/reports/sub2-out.pdf', '2a');
+      await save(realProject, 'docs/new-sub/nested-out.pdf', '2b');
+
+      expect(await fs.promises.readFile(path.join(realProject, 'root-out.pdf'), 'utf8')).toBe('1a');
+      expect(await fs.promises.readFile(path.join(realProject, 'abs-out.pdf'), 'utf8')).toBe('1b');
+      expect(await fs.promises.readFile(path.join(realDocs, 'sub-out.pdf'), 'utf8')).toBe('1c');
+      expect(await fs.promises.readFile(path.join(realDocs, 'sub2-out.pdf'), 'utf8')).toBe('2a');
+      expect(
+        await fs.promises.readFile(path.join(realProject, 'Docs', 'new-sub', 'nested-out.pdf'), 'utf8'),
+      ).toBe('2b');
+
+      if (process.platform !== 'win32') {
+        const workdirLink = path.join(root, 'alias-work');
+        await fs.promises.symlink(realProject, workdirLink, 'dir');
+        await save(workdirLink, 'docs/reports/sym-wrong.pdf', '3a');
+        expect(await fs.promises.readFile(path.join(realDocs, 'sym-wrong.pdf'), 'utf8')).toBe('3a');
+
+        const rootStat = await fs.promises.lstat(realProject, { bigint: true });
+        const rootRealPath = await fs.promises.realpath(realProject);
+        const uncanonicalized: DocsOutputWriteRequest = {
+          expectedRoot: { realPath: rootRealPath, dev: rootStat.dev, ino: rootStat.ino },
+          expectedParent: null,
+          parentRelativePath: 'docs/orphan-check',
+          targetName: 'report.pdf',
+          data: Buffer.from('rejected'),
+          overwrite: false,
+        };
+        await expect(runDocsOutputWriteForTest(uncanonicalized, realProject)).rejects.toMatchObject({
+          code: 'PATH_NOT_ALLOWED',
+        });
+        await expect(
+          fs.promises.lstat(path.join(realProject, 'Docs', 'orphan-check')),
+        ).rejects.toThrow();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== 'win32')(
+    'continues blocking outside and inside symlinks without creating empty subdirectories',
+    async () => {
+      const realProject = path.join(root, 'Projects', 'MyApp');
+      const realDocs = path.join(realProject, 'Docs', 'Reports');
+      const outsideDir = path.join(root, 'Outside');
+      await fs.promises.mkdir(realDocs, { recursive: true });
+      await fs.promises.mkdir(outsideDir, { recursive: true });
+      await fs.promises.symlink(outsideDir, path.join(realProject, 'escape-link'), 'dir');
+      await fs.promises.symlink(realDocs, path.join(realProject, 'inside-link'), 'dir');
+
+      const save = async (outPath: string) => {
+        const prepared = await prepareOutputPath(realProject, outPath, false);
+        await commitDocsOutput(writeDocsOutput, realProject, prepared, Buffer.from('blocked'), false);
+      };
+
+      await expect(save('escape-link/evil.pdf')).rejects.toMatchObject({ code: 'PATH_NOT_ALLOWED' });
+      await expect(save('escape-link/new-sub/evil.pdf')).rejects.toMatchObject({
+        code: 'PATH_NOT_ALLOWED',
+      });
+      await expect(save('inside-link/in.pdf')).rejects.toMatchObject({ code: 'PATH_NOT_ALLOWED' });
+      await expect(save('inside-link/new-sub/in.pdf')).rejects.toMatchObject({
+        code: 'PATH_NOT_ALLOWED',
+      });
+
+      await expect(fs.promises.lstat(path.join(outsideDir, 'evil.pdf'))).rejects.toThrow();
+      await expect(fs.promises.lstat(path.join(outsideDir, 'new-sub'))).rejects.toThrow();
+      await expect(fs.promises.lstat(path.join(realDocs, 'in.pdf'))).rejects.toThrow();
+      await expect(fs.promises.lstat(path.join(realDocs, 'new-sub'))).rejects.toThrow();
+    },
+  );
+
+  it.runIf(!isTmpdirCaseInsensitive)(
+    'keeps distinct case-differing directories isolated on case-sensitive volumes',
+    async () => {
+      const upperProject = path.join(root, 'Projects', 'MyApp');
+      const upperDocs = path.join(upperProject, 'Docs');
+      const lowerProject = path.join(root, 'projects', 'myapp');
+      await fs.promises.mkdir(upperDocs, { recursive: true });
+
+      const save = async (sessionRoot: string, outPath: string, data: string) => {
+        const prepared = await prepareOutputPath(sessionRoot, outPath, false);
+        await commitDocsOutput(writeDocsOutput, sessionRoot, prepared, Buffer.from(data), false);
+      };
+
+      await expect(save(lowerProject, 'out.pdf', '4a')).rejects.toMatchObject({
+        code: 'PATH_NOT_ALLOWED',
+      });
+
+      await fs.promises.mkdir(lowerProject, { recursive: true });
+      await expect(save(lowerProject, path.join(upperProject, 'cross.pdf'), '4b')).rejects.toMatchObject({
+        code: 'PATH_NOT_ALLOWED',
+      });
+      await expect(fs.promises.lstat(path.join(upperProject, 'cross.pdf'))).rejects.toThrow();
+
+      await save(upperProject, 'docs/cs-sub.pdf', '4c');
+      expect(await fs.promises.readFile(path.join(upperProject, 'docs', 'cs-sub.pdf'), 'utf8')).toBe(
+        '4c',
+      );
+      await expect(fs.promises.lstat(path.join(upperDocs, 'cs-sub.pdf'))).rejects.toThrow();
+
+      await save(upperProject, 'Docs/cs-upper.pdf', '4d');
+      expect(await fs.promises.readFile(path.join(upperDocs, 'cs-upper.pdf'), 'utf8')).toBe('4d');
+      await expect(fs.promises.lstat(path.join(upperProject, 'docs', 'cs-upper.pdf'))).rejects.toThrow();
+    },
+  );
 });
