@@ -704,10 +704,12 @@ export class WorktreeRecycleMaintenance {
         || record.retryPolicy?.state === 'kept' || record.reason === 'user-kept' || record.reason === 'keep-sentinel'
         || record.meta.sessionId !== meta.sessionId || record.meta.path !== meta.path || record.meta.baseRepo !== meta.baseRepo
         || record.meta.generation !== meta.generation || record.meta.pendingCommit !== meta.pendingCommit
+        || record.generation !== worktreeGeneration(meta)
         || record.meta.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId || record.meta.ephemeral
         || store.get(meta.sessionId) || await hasOtherGeneration(meta)) return false;
-      if (isPendingReservationRecycle(record, meta)) {
-        if ((!allowPaused && !this.eligible(record, true)) || !(await isReservationReleased(meta, check))) return false;
+      if (meta.pendingCommit) {
+        if (!isPendingReservationRecycle(record, meta)
+          || (!allowPaused && !this.eligible(record, true)) || !(await isReservationReleased(meta, check))) return false;
       } else {
         try {
           await fs.lstat(meta.path);
