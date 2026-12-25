@@ -16,7 +16,8 @@ import {
   unapprovedPlugin,
 } from './pluginCindyImage.fixture.js';
 
-const mediaFixture = (t: Parameters<typeof imageFixture>[0]) => imageFixture(t, { video: ['generate', 'edit'], mediaRequest: true });
+const mediaFixture = (t: Parameters<typeof imageFixture>[0], options: Parameters<typeof imageFixture>[1] = {}) =>
+  imageFixture(t, { video: ['generate', 'edit'], mediaRequest: true, ...options });
 type Fixture = Awaited<ReturnType<typeof mediaFixture>>;
 
 const direct = (f: Fixture, request: Record<string, unknown>, id = plugin) => f.sendAs(id, { kind: 'media_request', ...request });
@@ -74,6 +75,29 @@ test('an approved plugin draws a gateway image directly and the asking task is c
   assert.equal(f.a.charged(), 0.25);
   assert.equal(f.a.sessionCost('task-1'), 0.25);
   assert.equal(f.a.gallery(), 0);
+});
+
+test('cancelling a pending media request catalog wait ends the request without reaching the gateway', async t => {
+  const started = Promise.withResolvers<void>();
+  const prepared = Promise.withResolvers<void>();
+  const f = await mediaFixture(t, {
+    prepare: () => { started.resolve(); return prepared.promise; },
+  });
+  const controller = new AbortController();
+  const pending = f.sendAs(plugin, { kind: 'media_request', ...drawImage }, controller.signal);
+  try {
+    await started.promise;
+    controller.abort();
+    const result = await Promise.race([pending, new Promise<null>(resolve => setImmediate(() => resolve(null)))]);
+    assert.ok(result, 'the media request stayed waiting for the catalog after cancellation');
+    assert.equal(result.ok, false);
+    assert.equal(result.errorCode, 'UNAVAILABLE');
+    assert.match(String(result.message), /插件页面已不可用/);
+    nothingSent(f);
+  } finally {
+    prepared.resolve();
+    await pending;
+  }
 });
 
 test('a direct video is polled and downloaded through its job reference, and its final settlement is charged once', async t => {

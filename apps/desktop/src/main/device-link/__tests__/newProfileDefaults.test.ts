@@ -10,6 +10,7 @@ vi.mock('electron', () => ({ app: { getPath: () => userDataDir } }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => 'new-profile-test-owner',
   isAppSessionBoundaryPending: () => false,
+  peekCommittedAppSession: () => null,
   ownerScopedUserDataPath: (...parts: string[]) => path.join(userDataDir, ...parts),
 }));
 vi.mock('../providerShareAvailabilityTransport.js', () => ({ disableShareAvailability: vi.fn() }));

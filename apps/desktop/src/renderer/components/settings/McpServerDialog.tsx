@@ -276,7 +276,7 @@ export function McpServerDialog({ initial, proposal, embedded, teammate, existin
                 hasToken={hasToken}
                 placeholder={tokenPlaceholder}
               />
-              {!(tokenDraft ?? storedToken)?.trim() && !headers.some(h => h.name.trim()) && (
+              {!(tokenDraft ?? storedToken)?.trim() && !headers.some(h => h.name.trim().toLowerCase() === 'authorization') && (
                 <Button
                   variant="secondary"
                   disabled={saving}

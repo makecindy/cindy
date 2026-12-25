@@ -251,6 +251,22 @@ describe('execution devices', () => {
     ]);
   });
 
+  it('leaves out devices whose cap check is blocked by transport policy', async () => {
+    const { workers } = setup({
+      devices: [
+        device({}),
+        device({ deviceId: 'blocked', name: 'Blocked' }),
+      ],
+      handle: (deviceId, channel) =>
+        channel === 'maker:orca:remote-worker:caps' && deviceId === 'blocked'
+          ? fail('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy')
+          : undefined,
+    });
+    await expect(workers.listExecutionDevices()).resolves.toEqual([
+      { deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', supported: true },
+    ]);
+  });
+
   it('lists usable devices first in a stable order', async () => {
     const { workers } = setup({
       devices: [
@@ -1569,6 +1585,21 @@ describe('wrapTeamDeps', () => {
       expect(remoteInvoke.mock.calls.map(([, channel]) => channel)).toEqual([
         'maker:orca:remote-worker:archive', 'maker:orca:remote-worker:archive',
       ]);
+    } finally {
+      store.getRemoteWorkerByProxySession.mockResolvedValue(null);
+      workers.stop();
+    }
+  });
+
+  it('does not tell the user to update the Worker computer when transport policy blocks archive', async () => {
+    const { workers } = await trackedWorker({ handle: (_device, channel) =>
+      channel === 'maker:orca:remote-worker:archive'
+        ? fail('CHANNEL_NOT_ALLOWED', 'Transport disabled by current host policy')
+        : undefined });
+    store.getRemoteWorkerByProxySession.mockResolvedValue(restoredRow as never);
+    try {
+      const wrapped = workers.wrapTeamDeps(baseDeps());
+      await expect(wrapped.archiveWorkerSession('proxy-1')).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 暂时连不上 Worker 所在电脑/);
     } finally {
       store.getRemoteWorkerByProxySession.mockResolvedValue(null);
       workers.stop();

@@ -2777,6 +2777,28 @@ describe('interactive page declarations', () => {
         contributions: [{ id: 'settings', title: 'Settings', position: 'settings.section', view: 'page' }] },
     ]) expect(validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps, host } }).ok).toBe(false);
   });
+  it('limits message access to local assistant action tools and separates it from icon styling', () => {
+    const item = { id: 'explain', title: 'Explain', position: 'message.actions', tool: 'help' };
+    const parse = (fields: Record<string, unknown>) => validateGhostManifest({ ...base, mcpApps: { ...base.mcpApps,
+      host: { contributions: [{ ...item, ...fields }] } } });
+    const old = hostUiApprovalSubjects({ contributions: [item] });
+    for (const tools of [{}, { help: { visibility: ['model'] } }]) {
+      const mcpApps = { ui: { ...base.mcpApps.ui, tools },
+        host: { contributions: [{ ...item, messageAccess: 'read' }] } };
+      expect(validateGhostManifest({ ...base, mcpApps }).ok).toBe(false);
+      expect(validateGhostManifest({ ...base, mcpApps: { ...mcpApps, host: { contributions: [item] } } }).ok).toBe(true);
+    }
+    expect(hostUiApprovalSubjects({ contributions: [{ ...item, icon: 'languages', iconOnly: true }] })).toEqual(old);
+    for (const messageAccess of ['read', 'append', 'transform'] as const) {
+      expect(parse({ messageAccess, icon: 'languages', iconOnly: true }).ok).toBe(true);
+      expect(hostUiApprovalSubjects({ contributions: [{ ...item, messageAccess }] }))
+        .toContainEqual(expect.objectContaining({ key: 'messageAccess:' + messageAccess }));
+    }
+    for (const fields of [{ messageAccess: 'all' }, { messageAccess: 'read', position: 'composer.toolbar' },
+      { messageAccess: 'read', match: { roles: ['user'] } }, { messageAccess: 'append', remoteSessions: true },
+      { messageAccess: 'read', kind: 'select', options: [{ label: 'A', value: 'a' }] }, { iconOnly: true }])
+      expect(parse(fields).ok).toBe(false);
+  });
   it('approves attachment matching and a sidebar view as distinct contributions', () => {
     const host = { views: [{ id: 'section', title: 'Section', resourceUri: 'ui://planner' }], contributions: [
       { id: 'files', title: 'Parse files', position: 'composer.attachment', tool: 'help', accept: { extensions: ['.pdf'], mimeTypes: ['image/*'] } },

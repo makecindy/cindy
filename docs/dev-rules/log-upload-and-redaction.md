@@ -11,7 +11,7 @@
 ## 结构化诊断事件
 
 - **通道分离**：自动结构化事件走 `@cindy/maker-shared/diagnostic-events` 共享核心，经 `encodeDiagnosticBatchForSls` 以 `__topic__: 'cindy-diag-event'` 写入同一单区日志目标；崩溃补传与手动日志仍走 `cindy-client-log`，两者不得混用 topic。编码前必须满足 `target.region === region` 且上传编号前缀与 region 一致。
-- **只走共享核心的白名单与脱敏**：事件只经 `sanitizeStructuredDiagnosticEvent` 入队，`meta` 只收 `STRUCTURED_DIAGNOSTIC_META_KEYS` 与以 Count/Errors/Issues/Total/Ms 结尾的数值键；渲染进程上报只接受固定类别，主进程重新清洗并限流。CSP 只记指令、disposition 与固定清单的被拦来源分类（`reason`），不记 blockedURI 原文；媒体只记错误码与体积分档，不记文件名；桌面端附件上传失败另记固定清单内的 `reason`（清单外记 `OTHER`），能证明是发送方取消或同批首个失败连带取消的，分别记 `CANCELLED_BY_SENDER`、`CANCELLED_BY_SIBLING_FAILURE`；同步与 TURN 只记分类码。不得在客户端另开放行口子。
+- **只走共享核心的白名单与脱敏**：事件只经 `sanitizeStructuredDiagnosticEvent` 入队，`meta` 只收 `STRUCTURED_DIAGNOSTIC_META_KEYS` 与以 Count/Errors/Issues/Total/Ms 结尾的数值键；渲染进程上报只接受固定类别，主进程重新清洗并限流。CSP 只记指令、disposition 与固定清单的被拦来源分类（`reason`），不记 blockedURI 原文；媒体只记错误码与体积分档，不记文件名；桌面端附件上传失败另记固定清单内的 `reason`（清单外记 `OTHER`），能证明是发送方取消或同批首个失败连带取消的，分别记 `CANCELLED_BY_SENDER`、`CANCELLED_BY_SIBLING_FAILURE`；对端不可用（`UPLOAD_PEER_UNAVAILABLE`）按 `agentNetMediaFailure.ts` 的清单区分，`PEER_*` 是自己的设备，`SHARE_*` 是共享任务或供应商分享的对端；同步与 TURN 只记分类码。不得在客户端另开放行口子。
 - **开关与默认值**：正式版默认关闭，Beta、Canary 与预发布版本默认开启；用户显式设置永远优先，且始终以隐私同意为前提。手动日志上传与一次性「发送错误摘要」不读自动开关。
 - **清空与保留**：关闭开关、隐私同意明确为否、退出登录或切换账号时立即清空队列与落盘文件；隐私同意、设置文件或更新渠道与 Canary 标记不可读按 `unknown` 处理，保留队列与待补传标记，不新增记录也不上传。登录态未就绪时账号范围按 `auth-pending` 处理，不得删除上一轮事件；账号范围只用不可逆摘要，禁止直传原始账号 ID。
 - **重试**：崩溃补传断网时按 15s/60s/300s 退避，联网或唤醒立即重试，防重入并在退出时清理计时器；断网与上传限流只等待、不消耗重试次数，退出后不再排新重试。结构化事件尊重 413 与 `Retry-After`，失败不丢队列。
@@ -27,7 +27,7 @@
 | `JS_STALL_BURST` | 同一段前台活动中，60 秒内 3 次超期至少 1 秒且低于严重阈值，间隔至少 2 分钟再报 |
 | `MOBILE_HEAP_HIGH` | 前台每 30 秒最多采一次，连续两次 JS 已分配量达到 1 GiB 或单次达到 1.5 GiB，间隔至少 5 分钟再报。消息缓存为估算量，不能据此断言泄漏。计数都在释放缓存前取 |
 | `MOBILE_HEAP_GROWTH` | 同一段前台活动中，每 5 分钟取一次 JS 已分配量的最低值，比此前的最低值高出至少 400 MiB 且自身达到 700 MiB 时记录，每次 App 运行最多一条。`heapMiBTotal` 是这个最低值，不是当时的读数。`openedTaskCount` 是本段前台新打开的不同任务数。两个阈值没有线上分布数据，先按保守值设定 |
-| `MOBILE_RECOVERY_SLOW` | 页面获得焦点且在前台的累计同步等待达到 10 秒，仍在等待时也记录。`action` 是达到 10 秒时所在的阶段：`connect` 等连接（含电脑离线）、`subscribe` 等订阅确认、`content` 等首屏内容、`settle` 内容已就绪但已读确认等收尾未完成。`connectMs`、`subscribeMs`、`contentMs` 是前三个阶段各自的用时 |
+| `MOBILE_RECOVERY_SLOW` | 页面获得焦点且在前台的累计同步等待达到 10 秒，仍在等待时也记录。`action` 是达到 10 秒时所在的阶段：`connect` 等连接（含电脑离线）、`subscribe` 等订阅确认、`content` 等首屏内容、`settle` 内容已就绪但已读确认等收尾未完成。`connectMs`、`subscribeMs`、`contentMs` 是前三个阶段各自的用时。仅 `action=subscribe` 时另带 `phase` 和 `retryCount`，含义见下文「订阅确认在等什么」 |
 | `MOBILE_LINK_TIMEOUT` | 请求超时且等待至少 10 秒或设备已被判定为无响应，剔除跨前后台、网络状态切换和已撤权请求 |
 | `MOBILE_HISTORY_FALLBACK` | 页面正在用的历史窗口已有内容，因电脑端拒绝历史接口而整窗丢弃。`action` 为 `unsupported_capability`、`channel_not_allowed` 或 `not_registered`，`previousItemCount` 是丢弃前的条数 |
 | `MOBILE_HISTORY_CLEARED` | 同一任务在前台可见时，消息列表由有内容变空并持续 3 秒。用户清空、回退、删除、归档，以及换任务、换账号、关闭页面和切后台都不记录。被设置等其他页面盖住期间变空的，回到任务页后仍空满 3 秒才记录。`action` 是 3 秒后的列表状态：`loading` 仍在读取、`failed` 读取出错、`unavailable` 电脑端没有历史接口、`stale` 只有过期快照、`empty` 最新结果为空 |
@@ -42,14 +42,51 @@
 - 卡顿事件另带：`heapMiBTotal` 是 JS 已分配量，`gcCount` 是启动以来的回收次数，`mountedWebViewCount` 是消息里的网页视图数。
 - 内存事件另带：`historyMessageCount` 是所有历史窗口和展开详情里保留的消息条数，`detachedCount` 是没有页面在用的历史窗口数。
 
+#### 订阅确认在等什么
+
+`MOBILE_RECOVERY_SLOW` 的 `action=subscribe` 时，`phase` 是达到 10 秒那一刻，页面仍未确认的订阅走到了哪一步。它只取下表的固定值，不记主题、任务或设备。那一刻若已全部确认，两个字段都不带。
+
+| `phase` | 能说明什么 | 不能说明什么 |
+| --- | --- | --- |
+| `not_held` | 手机此刻没有登记这项订阅 | 为什么没登记 |
+| `superseded` | 只剩已作废的请求还没结束，没有新请求接替。一次请求会带多个主题，只要其中一个被释放，整次请求就作废，即使本页等的主题没变 | 电脑是否收到过旧请求 |
+| `no_activity` | 已登记，但没有请求在进行，也没有下面几种电脑状态 | 之前为什么停下 |
+| `peer_unresponsive` | 没有有效请求，电脑正被判定为无响应 | 电脑真的停了，或这就是等待的原因 |
+| `peer_reconnecting` | 没有有效请求，仍在等电脑重连的宽限时间内 | 同上 |
+| `peer_retry_wait` | 没有有效请求，恢复流程在等下一次重试 | 同上 |
+| `peer_recovering` | 没有有效请求，恢复流程在排队或运行 | 恢复流程卡在哪一步 |
+| `peer_link_opening` | 没有有效请求，正在与电脑握手 | 握手是否已送达 |
+| `round_inconclusive` | 有请求还没结束，但发起方眼下不能确认它，手机无法判断并入的其他等待方能否确认。例如被释放的主题早已确认、不在这次请求里 | 请求有效或作废，也不能说明它走到了哪一步 |
+| `link_recovery` | 请求已开始，还在等发送前的链路恢复 | 链路为什么要恢复 |
+| `before_handoff` | 链路恢复已结束，本次尝试还没通过连接层的发送前检查 | 是在等连接、排队还是被限流 |
+| `handed_off` | 本次尝试至少通过了一次发送前检查，还没收到写出回调 | 请求没有写出（Agent-Net 要到有结果时才回调），或后面不会再检查 |
+| `write_reported` | 收到过写出回调 | 请求已完整写出、已送达，或电脑欠一个回复。Agent-Net 会话被替换后等待重开时也是这个值 |
+
+- 只有发起方仍能确认的请求才报 `link_recovery`、`before_handoff`、`handed_off` 或 `write_reported`。判断条件与实际发送和确认相同：本次请求的主题全部仍被持有，发起方要的主题都没有失效，连接和后台释放批次也没有变。
+- `peer_*` 是电脑状态的快照，只在没有有效请求时才看，不是等待原因的结论。
+- 有多项订阅未确认时，只报表中排在最前的一项。
+- `retryCount` 从本次等待开始计，包括手机重新发起的轮次和订阅超时后的重发，链路恢复没完成就结束的轮次也算在内。它不是网络上的实际重发次数。各项订阅先分别计算再取最大值，所以可能与 `phase` 来自不同的订阅。确认、释放或换账号后从零计。
+- 不上报「电脑是否回过其他请求」。手机本地生成的错误和真实回复在这一层分不清，直连通道的回复也不经过这里。
+
 新增事件沿用原有开关、同意状态、账号隔离、脱敏及重试机制。同一错误码每分钟最多记录一次。事件只带受控码、固定说明和数值或状态摘要，排查时不补传聊天正文、设备名、文件名和媒体地址。
+
+手机的 `sync phase failed` 先看 `reason`，外层错误码会把多种原因并在一起：`SYNC_FAILED` 可能是 `SYNC_NOT_FOUND`（电脑上没有这个任务）、`SYNC_UNRESPONSIVE` 等，只有 `reason` 也是 `SYNC_FAILED` 才是未识别的错误。这类事件按错误码、阶段和 `reason` 的组合限频，通常每种组合每分钟最多一条；限频表只保留最近记录的 32 种组合，超出后最早的会被淘汰，同一分钟内可能再记一次。原因分得更细后，条数也会变，不能直接和旧版本比。外层为 `SYNC_CHANNEL_NOT_ALLOWED` 时，`reason` 只按固定文案区分来源：
+
+- `SYNC_ENCRYPTION_REQUIRED`：电脑要求使用加密连接，拒绝了从旧连接发来的请求；不代表加密连接已经建好。
+- `SYNC_UNTRUSTED_TRANSPORT`：建链时，手机未能核实电脑回执里的连接方式证明。
+- `SYNC_TRANSPORT_DISABLED`：手机当前的连接设置不允许使用这条连接，或发送时账号、线路已切换。
+- `SYNC_CHANNEL_NOT_ALLOWED`：没有细分的拒绝，包括电脑不支持该操作，以及文案对不上的情况。
 
 ### 排查 Android 进程退出
 
 在 `cindy-diag-event` 查 `NATIVE_*`，解析 `msg`。同一退出用 `meta.code` 关联手动 `cindy-client-log` 里的 `exitId`。这是单次退出标识，不能据此识别反馈人。用事件 `ts` 判断退出时间，上传批次、客户端会话和版本可能来自后一次启动。
 
-- `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。
-- `meta.kind` 区分 `java_frames`、`anr_frames`、`anr_native_frames`、`native_frames`、`native_tokens` 和 `unavailable`。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。
+- `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。新原生包在 `low_memory`、`signaled` 与 `native_crash` 的 `meta.stage` 附带固定枚举的进程分类 `process=main|webview|other|unknown`（`signaled` 含信号名时拼为 `SIGSEGV|process=main` / `SIGKILL|process=webview`）。
+- `meta.kind` 区分 `java_frames`、`anr_frames`、`anr_native_frames`、`native_frames`、`native_tokens`、`unavailable` 以及原生 trace 状态 `native_trace_<state>`（`missing`、`failed`、`truncated`、`mismatch`、`no_frames`、旧包 `invalid` 及细分枚举 `invalid_gzip`/`invalid_text`/`invalid_wire`/`invalid_pid`/`invalid_tid`/`invalid_signal`）。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。
+- `native_crash` 和 `signaled(11)` 首次为 `native_trace_missing` 时，原生在退出后 72 小时内最多补读 3 次，间隔至少 60 秒，每次刷新最多补读 4 条。Android 自动诊断已开启且隐私授权允许时，前台按原生返回的最近到期时间安排单次检查。后台暂停，回前台检查是否到期，换账号、关闭自动诊断、撤权或销毁控制器会取消检查。
+- 自动同步和手动上传只有成功读取原生记录后才更新到期时间，成功读到空列表会取消检查。前台检查遇到正在进行的同步时，等它结束后再判断是否需要重排。授权暂时未知或读取失败时保留已有到期时间，延后 60 秒复核一次，仍失败就等下次回前台或另一次同步。时钟回拨只重新计时，不重置复核次数。没有补报不能证明系统没有生成 trace。
+- 只有 JS 能保留的帧或白名单 token 才提前结束补读。只有失败标记时，本地保留最近一次具体原因，后续空流不会清掉它。原生返回的时间没有推进时，避免重复扫描，改在窗口结束后同步一次。前台定时器晚到或后台跨过截止时间后回前台，也能拿到保留的原因。已自动上报为 missing 的退出用同一 `meta.code` 补报一次 `level=info`、`code=NATIVE_EXIT_TRACE`，不增加自动上报的崩溃计数。手动上传仍可包含已报退出。
+- GZIP 压缩输入和解压输出各限 4 MiB，校验到流末尾后才使用结果。SIGSEGV 仅在同一 protobuf 记录里确认 PID 与退出进程匹配、信号为 11，且原始前缀没有 ANR 头、冲突 PID 或其他致命信号时允许 token 回退。纯文本、无 PID、无信号等未确认归属的情况只报固定失败标记。两种原生退出在提取 token 前都按完整可打印串检查凭证和边界，含凭证特征、超过 512 字符或被 8 KiB 前缀截断的串整段丢弃。库名和符号只能作排查线索。
 - `meta.action` 如 `active>background|home>session|heap=high|age=4s`，依次为最近三次应用状态、四个页面类别、Java 堆已用占上限比例和样本距退出秒数。内存分档 low、mid、high、critical 的下界分别为 0%、50%、75%、90%。状态和页面各自按时间排序，不能逐项配对。缺少字段表示无可用样本，不能用重启后的页面补齐。若墙钟回拨或时间无效，无法确定的年龄标为 age=u，无法确认的 start 或 sample 分别标 u；仍保留同一进程摘要中可验证的版本、OTA、现场和资源线索。
 - 自动诊断与隐私同意均开启后采样。前台每 30 秒刷新，页面变化合并到至少 5 秒一次，状态变化至少间隔 1 秒，后台停止周期采样，实际工作触发的刷新至少间隔 10 秒。Android 11 起通过系统进程摘要关联，Java 未捕获异常另随本进程待处理记录保存。系统查询与本地历史分别最多 24 条，本地保留 7 天，系统实际返回可能更少。
 
