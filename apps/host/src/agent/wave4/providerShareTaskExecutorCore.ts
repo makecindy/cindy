@@ -348,11 +348,11 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
   };
 
   const allocationOf = (row: Record<string, unknown> | null, generation: string | undefined, requestedAt: number,
-    wallAt: number, renewal = false): Allocation => {
+    wallAt: number): Allocation => {
     if (!row || !generation) {
       throw recoveryError('allocation', row?.standbyRetry === true || row?.canPrepareStandby === true ? 'capacity' : 'unknown');
     }
-    if ((row.standby === true && !renewal) || row.linkedShareExecutor === true) throw recoveryError('allocation', 'unsupported');
+    if (row.linkedShareExecutor === true) throw recoveryError('allocation', 'unsupported');
     if (typeof row.deviceId !== 'string' || !row.deviceId) throw recoveryError('allocation', 'unknown');
     const leaseDeadline = leaseDeadlineOf(row, requestedAt);
     const lifetime = leaseDeadline - requestedAt;
@@ -629,7 +629,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       if (stampOf(lease.region, lease.ownerPeer) !== ownerStamp) throw linkChanged('owner');
       let allocation: Allocation;
       try {
-        allocation = allocationOf(row, generation, requestedAt, wallAt, true);
+        allocation = allocationOf(row, generation, requestedAt, wallAt);
       } catch (error) {
         throw generation ? Object.assign(error as Error, { terminal: true }) : error;
       }

@@ -232,7 +232,6 @@ test('申请之后每一步失败都撤回同一代次的名额，不写授权',
     ['没有同类引擎', s => { s.caps = capsOf(true, 'codex'); }, granted('exec-1', GEN(1))],
     ['租约无效', () => {}, granted('exec-1', GEN(1), { leaseDurationMs: 31 * 60_000 })],
     ['执行电脑缺失', () => {}, { generation: GEN(1), leaseDurationMs: 60_000 }],
-    ['返回预备执行电脑', () => {}, granted('exec-1', GEN(1), { standby: true })],
     ['返回关联分享执行', () => {}, granted('exec-1', GEN(1), { linkedShareExecutor: true })],
     ['连接后分享授权变化', s => { s.openHook = () => { s.epoch++; }; }, granted('exec-1', GEN(1))],
     ['查能力时属主连接代次变化', s => { s.capsHook = () => { s.stamps.set(OWNER, 'owner-2'); }; }, granted('exec-1', GEN(1))],
@@ -744,6 +743,17 @@ test('续租回包带 standby 时照常续上（对照桌面续租）', async t 
   await settle();
   assert.equal(h.executor.authorization('s1', TARGET.memberKey)?.generation, GEN(2));
   assert.deepEqual(h.state.releases, []);
+});
+
+test('首次申请回包带 standby 时照常交接，不当作预备执行电脑拒绝', async t => {
+  const { state, executor } = harness(t);
+  state.replies.push(granted('exec-1', GEN(1), { standby: true, canPrepareStandby: true }));
+  await executor.handoff('s1', TARGET, noop, new AbortController().signal, TASK);
+  const grant = executor.authorization('s1', TARGET.memberKey);
+  assert.equal(grant?.executorDeviceId, 'exec-1');
+  assert.equal(grant?.generation, GEN(1));
+  grant!.assertCurrent();
+  assert.deepEqual(state.opened, [exec('exec-1')]);
 });
 
 test('续租回包结构不可用（关联分享执行）时结束租约并撤回新代次', async t => {
