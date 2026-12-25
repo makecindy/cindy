@@ -37,7 +37,7 @@ export interface HostStartOptionsPorts {
   assertWritable?: () => void;
   profileHoldGeneration?: () => number;
   beforeLocalCodexSessionStart?: () => Promise<unknown>;
-  onWorktreeChanged?: (sessionId: string) => void;
+  onWorktreeChanged?: (sessionId: string, workingDir?: string) => void | Promise<void>;
 }
 
 function providerNotReady(): Error {

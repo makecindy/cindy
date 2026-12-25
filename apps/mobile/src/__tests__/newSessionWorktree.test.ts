@@ -418,6 +418,17 @@ describe('on-demand worktree selection', () => {
       ...eager, sourceBranch: 'release', agentKind: 'claude-code', onDemand: true,
     });
   });
+
+  it('passes the project directory only for on-demand worktrees inside the repository', () => {
+    const props = { sessionId: 's', eligibility, sourceBranch: 'main', suggestedName: 'topic', recoveryKey: 'k' };
+    expect(buildWorktreeCreateRequest({
+      ...props, ...onDemandWorktreeRequest(true, 'codex'), projectDir: '/project/group-a/app',
+    })).toMatchObject({ onDemand: true, agentKind: 'codex', projectDir: '/project/group-a/app' });
+    expect(buildWorktreeCreateRequest({ ...props, projectDir: '/project/group-a/app' })).not.toHaveProperty('projectDir');
+    expect(buildWorktreeCreateRequest({
+      ...props, ...onDemandWorktreeRequest(true, 'codex'), projectDir: '/project',
+    })).not.toHaveProperty('projectDir');
+  });
 });
 
 describe('seedWorktreeEnabled', () => {

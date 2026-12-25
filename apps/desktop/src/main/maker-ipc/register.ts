@@ -9452,9 +9452,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       if (!row) return { state: 'missing' };
       if (row.status === 'deleted' || row.status === 'archived') return { state: 'terminal' };
+      const boundRelative = row.worktreePath && row.workingDir
+        ? path.relative(path.resolve(row.worktreePath), path.resolve(row.workingDir)) : null;
       return {
         state: 'active',
-        boundWorktreePath: row.worktreePath && row.workingDir === row.worktreePath ? row.worktreePath : null,
+        boundWorktreePath: row.worktreePath && boundRelative !== null && boundRelative !== '..'
+          && !boundRelative.startsWith('..' + path.sep) && !path.isAbsolute(boundRelative) ? row.worktreePath : null,
       };
     },
     getRegisteredWorktree: (sessionId) => worktreeManager.getForSession(sessionId),

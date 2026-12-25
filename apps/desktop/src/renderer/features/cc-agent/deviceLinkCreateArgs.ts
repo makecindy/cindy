@@ -24,6 +24,7 @@ export interface DeviceLinkCreateArgs {
   agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
   id?: string;
   workingDir?: string;
+  projectDir?: string;
   workspaceKind: WorkspaceKind;
   model: string;
   effort: Effort | '';

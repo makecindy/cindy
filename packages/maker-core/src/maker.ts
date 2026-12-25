@@ -854,7 +854,7 @@ export class Maker {
           });
           const initial = await startReadOnly();
           handle = withProjectCheckout(initial, query, async (previous, activationSignal, changes) => {
-            await runBeforeStartHook(launch.workingDir, launch.remoteHostId, activationSignal);
+            await runBeforeStartHook(changes.workingDir ?? launch.workingDir, launch.remoteHostId, activationSignal);
             activationSignal.throwIfAborted();
             return engine.startSession({
               ...launch, model: previous.model || launch.model, ...changes, readOnlyTools: undefined, imProjectQuery: undefined,

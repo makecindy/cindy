@@ -414,6 +414,7 @@ export async function prepareNewSessionCreation(
       }
       const createRequest = buildWorktreeCreateRequest({
         ...onDemandWorktreeRequest(worktreeIntent.onDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
+        projectDir: effectiveDraft.workingDir,
         sessionId,
         eligibility: worktreeIntent.eligibility,
         sourceBranch: worktreeIntent.sourceBranch,

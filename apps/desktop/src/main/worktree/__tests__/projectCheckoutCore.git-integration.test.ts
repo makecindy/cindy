@@ -176,6 +176,100 @@ it('reads the pinned project without a Git checkout until activation, even when 
   expect(git(repo, 'for-each-ref', 'refs/cindy/pending')).toBe('');
 }, 30_000);
 
+async function reserveSubdirProject(recordSubdir = true) {
+  const id = randomUUID();
+  const repo = path.join(root, 'repo-sub-' + id);
+  const projectDir = path.join(repo, 'group-a', 'project-a');
+  await fs.mkdir(projectDir, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.name', 'Test');
+  git(repo, 'config', 'user.email', 'test@example.invalid');
+  git(repo, 'config', 'commit.gpgsign', 'false');
+  await fs.writeFile(path.join(projectDir, 'project.txt'), 'original');
+  await fs.writeFile(path.join(repo, 'other.txt'), 'sibling');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-qm', 'original');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  const request = {
+    sessionId: id, baseRepo: repo, name: 'subdir-eager-newton', sourceBranch: 'refs/heads/main',
+    onDemand: true, agentKind: 'codex' as const, recoveryKey: randomUUID(),
+    ...(recordSubdir ? { projectDir } : {}),
+  };
+  const options = { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: guard };
+  const response = await createWorktree(request, options);
+  if (!response.ok) throw new Error(response.error.message);
+  return { id, repo, projectDir, meta: response.meta, head, request, options };
+}
+
+it('carries the project subdirectory and base branch into the snapshot and checks out into that subdirectory', async () => {
+  const { id, repo, projectDir, meta, head } = await reserveSubdirProject();
+  expect(meta.projectSubdir).toBe('group-a/project-a');
+  const opts = { workingDir: meta.path, projectDir, agentKind: 'codex' } as CreateSessionOptions;
+  const onCheckout = vi.fn();
+  await prepareProjectCheckout(id, opts, guard, onCheckout);
+  const snapshot = opts.imProjectQuery?.snapshot;
+  if (!snapshot) throw new Error('Missing project snapshot');
+  expect(snapshot).toMatchObject({
+    commit: head,
+    baseBranch: 'main',
+    subdir: 'group-a/project-a',
+    checkoutWorkingDir: path.join(meta.path, 'group-a', 'project-a'),
+  });
+  const listed = JSON.parse(await snapshot.read('snapshot_list', {}));
+  expect(listed.path).toBe('group-a/project-a');
+  expect(listed.items).toEqual([{ kind: 'file', path: 'group-a/project-a/project.txt' }]);
+  const searched = JSON.parse(await snapshot.read('snapshot_search', { query: 'sibling' }));
+  expect(searched.items).toEqual([]);
+  expect(await fs.readdir(meta.path)).toEqual(['.git']);
+  await snapshot.activate(new AbortController().signal);
+  expect(onCheckout).toHaveBeenCalledExactlyOnceWith(id, path.join(meta.path, 'group-a', 'project-a'));
+  expect(getForRead(id)?.projectSubdir).toBe('group-a/project-a');
+  expect(getForRead(id)?.pendingCommit).toBeUndefined();
+  expect(await fs.readFile(path.join(meta.path, 'group-a', 'project-a', 'project.txt'), 'utf8')).toBe('original');
+  expect(await fs.readFile(path.join(repo, 'group-a', 'project-a', 'project.txt'), 'utf8')).toBe('original');
+}, 30_000);
+
+it('keeps root project snapshots and checkout directory unchanged', async () => {
+  const { meta, snapshot } = await reserve();
+  expect(meta.projectSubdir).toBeUndefined();
+  expect(snapshot.baseBranch).toBe('main');
+  expect(snapshot.subdir).toBeUndefined();
+  expect(snapshot.checkoutWorkingDir).toBeUndefined();
+  const listed = JSON.parse(await snapshot.read('snapshot_list', {}));
+  expect(listed.path).toBe('');
+});
+
+it('starts a checked out on-demand worktree session in its project subdirectory after a restart', async () => {
+  const { id, projectDir, meta } = await reserveSubdirProject();
+  const first = { workingDir: meta.path, projectDir, agentKind: 'codex' } as CreateSessionOptions;
+  await prepareProjectCheckout(id, first, guard);
+  const snapshot = first.imProjectQuery?.snapshot;
+  if (!snapshot) throw new Error('Missing project snapshot');
+  await snapshot.activate(new AbortController().signal);
+  const expected = path.join(meta.path, 'group-a', 'project-a');
+  const restarted = { workingDir: meta.path, projectDir, agentKind: 'codex' } as CreateSessionOptions;
+  await prepareProjectCheckout(id, restarted, guard);
+  expect(restarted.workingDir).toBe(expected);
+  expect(restarted.imProjectQuery).toBeUndefined();
+  const alreadySubdir = { workingDir: expected, projectDir, agentKind: 'codex' } as CreateSessionOptions;
+  await prepareProjectCheckout(id, alreadySubdir, guard);
+  expect(alreadySubdir.workingDir).toBe(expected);
+}, 30_000);
+
+it('falls back to the session project directory when a pending worktree has no recorded subdirectory', async () => {
+  const { id, projectDir, meta } = await reserveSubdirProject(false);
+  expect(meta.projectSubdir).toBeUndefined();
+  const opts = { workingDir: meta.path, projectDir, agentKind: 'codex' } as CreateSessionOptions;
+  const onCheckout = vi.fn();
+  await prepareProjectCheckout(id, opts, guard, onCheckout);
+  const snapshot = opts.imProjectQuery?.snapshot;
+  if (!snapshot) throw new Error('Missing project snapshot');
+  expect(snapshot).toMatchObject({ subdir: 'group-a/project-a', baseBranch: 'main' });
+  await snapshot.activate(new AbortController().signal);
+  expect(onCheckout).toHaveBeenCalledExactlyOnceWith(id, path.join(meta.path, 'group-a', 'project-a'));
+  expect(getForRead(id)?.projectSubdir).toBe('group-a/project-a');
+}, 30_000);
+
 it.each(['.DS_Store', '._.git', 'keep.txt', 'during-unlink', 'during-rmdir'])(
   'reports a safe checkout conflict for %s and retries at the pinned commit',
   async entry => {

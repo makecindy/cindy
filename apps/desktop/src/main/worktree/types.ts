@@ -7,6 +7,7 @@ export type { ListSparseProfilesResp, WorktreeSparseProfileOption };
 
 export interface WorktreeMeta {
   pendingCommit?: string;
+  projectSubdir?: string;
   activatingBranch?: boolean;
   creationMs?: number;
   pendingSessionTransfer?: { sessionId: string; delegationId: string; requestingBotId: string };
@@ -57,6 +58,7 @@ export interface CreateWorktreeReq {
   recoveryKey?: string;
   ephemeral?: boolean;
   sparseProfile?: string;
+  projectDir?: string;
 }
 
 export type CreateWorktreeResp =
