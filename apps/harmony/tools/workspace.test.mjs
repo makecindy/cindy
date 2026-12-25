@@ -6659,7 +6659,8 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
     { id: 'side-chat-row', title: 'Side Chat', source: 'side-chat', status: 'active', updatedAt: '2026-12-06T08:00:00.000Z' },
     { id: 'muted-idle', title: 'Muted Idle', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T08:50:00.000Z', updatedAt: '2026-12-06T08:50:00.000Z' },
     { id: 'muted-error', title: 'Muted Error', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:15:00.000Z', updatedAt: '2026-12-06T09:15:00.000Z' },
-    { id: 'silent-turn', title: 'Silent Turn', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:10:00.000Z', updatedAt: '2026-12-06T09:10:00.000Z' },
+    { id: 'silent-turn', title: 'Silent Turn', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: null, updatedAt: '2026-12-06T09:10:00.000Z' },
+    { id: 'silent-after-delivery', title: 'Pending Result', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:10:00.000Z', updatedAt: '2026-12-06T09:10:00.000Z' },
     { id: 'pin-unhandled', title: 'Pinned Pending', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T09:20:00.000Z', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:20:00.000Z', updatedAt: '2026-12-06T09:20:00.000Z' },
     { id: 'pin-handled', title: 'Pinned Settled', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T07:00:00.000Z', inboxHandledAt: '2026-12-06T09:30:00.000Z', lastActivityAt: '2026-12-06T09:00:00.000Z', updatedAt: '2026-12-06T09:00:00.000Z' },
     { id: 'arch-old-just-done', title: 'Old Just Done', status: 'archived', workingDir: '/repo', lastActivityAt: '2026-12-01T00:00:00.000Z', archivedAt: '2026-12-06T10:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
@@ -6714,7 +6715,9 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
     return cron?.rightStatus === 'error' && muted?.projectMuted === true && lead?.followingSchedule === true;
   });
 
-  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'silent-turn', phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  for (const sessionId of ['silent-turn', 'silent-after-delivery']) {
+    app.home.push(host, 'local-db:sessions:activity', { sessionId, phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  }
   app.home.push(host, 'local-db:sessions:activity', { sessionId: 'bound-unhandled', phase: 'running', attention: false,
     autoRunStartedAtMs: Date.parse('2026-12-06T10:00:00.000Z') });
 
@@ -6733,7 +6736,7 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   const sections = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
   const ids = key => sections.find(s => s.key === key).rows.map(r => r.id);
   assert.deepEqual(ids('pinned'), ['pin-unhandled', 'pin-handled']);
-  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'cron-failed', 'cron-run', 'bound-unhandled']);
+  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'silent-after-delivery', 'cron-failed', 'cron-run', 'bound-unhandled']);
   assert.deepEqual(ids('inbox-working'), ['bound-handled', 'orca-lead']);
   assert.deepEqual(ids('inbox-snoozed'), []);
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
