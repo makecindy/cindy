@@ -541,6 +541,17 @@ describe('parseCatalog presets 容错', () => {
 
 describe('OpenCode bundled recommendations', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)(
+    'keeps new Zen models optional for %s', agent => {
+      const models = BUNDLED_CATALOG.presets!.find(preset => preset.id === 'opencode')!.runtimes[agent]!.models;
+      expect(models.filter(model => model.defaultEnabled !== false).map(model => model.id))
+        .toEqual(['amazon-ergo-1.0']);
+      for (const id of ['gemini-helium', 'muse-ember-1.1', 'glm-5.3-fast', 'kimi-k3.1-pro-fast']) {
+        expect(models.find(model => model.id === id)).toMatchObject({ defaultEnabled: false });
+      }
+    },
+  );
+
+  it.each(['claude-code', 'codex', 'pi'] as const)(
     'offers DeepSeek V4.1 Flash Fast on Zen Chat for %s',
     agent => {
       const catalog = mergeWithBundled(minimalCatalog({ modelRegistry: BUNDLED_CATALOG.modelRegistry }));

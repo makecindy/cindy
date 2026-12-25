@@ -2611,6 +2611,7 @@
           "supportsImageInput": true,
           "supportsToolCalls": true,
           "name": "Gemini Helium",
+          "defaultEnabled": false,
           "api": "google-generative-ai",
           "route": {
             "baseUrl": "https://opencode.ai/inference/google/v1beta"
@@ -2623,6 +2624,7 @@
           "supportsImageInput": true,
           "supportsToolCalls": true,
           "name": "Muse Ember 1.1",
+          "defaultEnabled": false,
           "api": "openai-responses",
           "route": {
             "baseUrl": "https://opencode.ai/inference/openai/v1",
@@ -2636,6 +2638,7 @@
           "supportsImageInput": false,
           "supportsToolCalls": true,
           "name": "GLM-5.3 Fast",
+          "defaultEnabled": false,
           "api": "openai-completions",
           "route": {
             "baseUrl": "https://opencode.ai/inference/openai/v1",
@@ -2654,6 +2657,7 @@
           "supportsImageInput": true,
           "supportsToolCalls": true,
           "name": "Kimi K3.1 Pro Fast",
+          "defaultEnabled": false,
           "api": "openai-completions",
           "route": {
             "baseUrl": "https://opencode.ai/inference/openai/v1",
