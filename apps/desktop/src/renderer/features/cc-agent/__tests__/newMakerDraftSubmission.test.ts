@@ -66,6 +66,7 @@ import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 import { DraftDirectoryRecovery, type DraftDirectoryRecoveryContext } from '../draftDirectoryRecovery';
 import { getRemoteCreateEngineErrorMessage } from '@/lib/remoteCapabilityNotices';
 import { isDraftRemoteAccessDenied } from '../draftRemoteAccessDenied';
+import { hostRemoteTargetErrorI18nKey } from '../../../../shared/hostRemoteTargets';
 import { getRemoteWorkingDirErrorMessage } from '../remoteWorkingDirErrors';
 import { applyDraftSourceRouteAttach } from '@/components/new-chat/modelSelectorSmartRouting';
 import { extractIpcError } from '@/utils/ipcError';
@@ -909,7 +910,7 @@ async function submit(options: {
     getRemoteWorktreeCleanupPendingMessage,
     onDemandWorktreeRequest, precreateRemoteDraftWorktree, makeRemoteWorktreeProgress: () => ({ start: noop, named: noop, end: noop }),
     showWorktreeError: (error: unknown) => errors.push(error),
-    isDraftRemoteAccessDenied, getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
+    isDraftRemoteAccessDenied, hostRemoteTargetErrorI18nKey, getRemoteWorkingDirErrorMessage, getRemoteCreateEngineErrorMessage,
     emitAutoTitlePreview: vi.fn(), emitAutoTitlePreviewCleared: noop, restoreRemoteOptimisticDraft: vi.fn(),
     normalizeAutoTitle: () => options.titlePreview ?? null,
     isLocalGoalWorktreeCleanupPendingError: () => false,
@@ -1014,6 +1015,7 @@ describe('draft remote creation failures', () => {
       createSessionErrorHandledRef: { current: handled },
       createSessionErrorRef: { current: error },
       isDraftRemoteAccessDenied,
+      hostRemoteTargetErrorI18nKey,
       t: (key: string) => key,
       toast: { error: toastError },
     });
@@ -1021,6 +1023,14 @@ describe('draft remote creation failures', () => {
     show();
     return toastError.mock.calls;
   }
+
+  it.each([
+    ['device', "Error invoking remote method 'maker:create-session': Error: [UNSUPPORTED_CAPABILITY] Remote target unavailable (device): Host does not yet support remote execution"],
+    ['ssh', '[UNSUPPORTED_CAPABILITY] Remote target unavailable (ssh): Remote SSH tasks are not yet supported in Host client mode'],
+  ])('names the %s target when the background service refuses the new task', (kind, message) => {
+    const key = `hostClient.remoteTarget.${kind}`;
+    expect(createFailureToast(new Error(message))).toEqual([[key], [key]]);
+  });
 
   function renderFailureAlert(creationPreview: { editAfterFailure: () => void; failureMessage?: string }) {
     const alert = runInNewContext(sessionExecutable('creationFailureAlert'), {

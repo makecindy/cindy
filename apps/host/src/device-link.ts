@@ -353,6 +353,7 @@ function assertDispatchPortsClassified(ports: object): void {
   if (wrong.length) throw new Error(`Host dispatch ports without a matching hold class: ${wrong.join(', ')}`);
 }
 import { normalizeDeviceLinkSetModelWireArgs } from '../../desktop/src/main/maker-ipc/setModelWireArgs.js';
+import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './agent/remoteTargetCore.js';
 
 type ServiceResult = { status: number; body: any };
 const TRANSPORT_STATEMENT_WAIT_MS = 2_000;
@@ -2035,7 +2036,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       if ('confirmedContextWindow' in options) {
         throw new Error('[PRECONDITION_FAILED] remote model-window confirmation is unsupported');
       }
-      if ('agentDeviceId' in options) throw new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support remote execution');
+      if ('agentDeviceId' in options) {
+        throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId: (options as { agentDeviceId?: unknown }).agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
+      }
     }
     if (typeof model !== 'string' || !model.trim() ||
         (providerId !== null && providerId !== undefined && typeof providerId !== 'string')) {
@@ -3339,7 +3342,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         }
         break;
       case 'interaction_dismissed': emit(MAKER_PUSH.INTERACTION_DISMISSED, { sessionId: id, requestId: event.requestId,
-        reason: event.reason, ...(event.resolvedAs ? { resolvedAs: event.resolvedAs } : {}) }); break;
+        reason: event.reason, ...(event.resolvedAs ? { resolvedAs: event.resolvedAs } : {}),
+        ...(typeof event.withdrawalReason === 'string' ? { withdrawalReason: event.withdrawalReason } : {}) }); break;
       case 'input_projection': emit(MAKER_PUSH.INPUT_PROJECTION, event.projection); break;
       case 'schedule_event': emit(MAKER_PUSH.SCHEDULE_EVENT, event.event); break;
       case 'message_created':

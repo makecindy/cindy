@@ -867,7 +867,8 @@ function loadQuestionTool(): { execute: (...args: any[]) => Promise<any> } {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('function registerCindyQuestionTool');
   const end = source.indexOf('export default async function cindyBridge');
-  const compiled = ts.transpileModule(source.slice(start, end), {
+  const permission = source.slice(source.indexOf('const PERMISSION_TITLE'), source.indexOf('const READONLY_BUILTINS'));
+  const compiled = ts.transpileModule(permission + source.slice(start, end), {
     compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   let tool: any;
@@ -1024,9 +1025,16 @@ describe('cindy-bridge extension source', () => {
     let answer!: (value: string) => void;
     let finished = false;
     const run = tool.execute('q', { questions: [{ question: 'Continue?', options: ['Yes', 'No'] }] }, undefined, undefined, {
-      ui: { select: () => new Promise<string>((resolve) => { answer = resolve; }) },
+      ui: {
+        input: async (title: string, payload: string) => {
+          expect(title).toBe('cindy:permission');
+          expect(JSON.parse(payload)).toEqual({ toolName: 'cindy:ask_user_question_preflight' });
+          return 'allow';
+        },
+        select: () => new Promise<string>((resolve) => { answer = resolve; }),
+      },
     }).then((result) => { finished = true; return result; });
-    await Promise.resolve();
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
     expect(finished).toBe(false);
     answer('No');
     expect((await run).details).toEqual({ answers: { 'Continue?': 'No' }, cancelled: false });
@@ -1048,10 +1056,11 @@ describe('cindy-bridge extension source', () => {
           calls.push([title, ...options]);
           return title === 'How?' ? reply : 'Tomorrow';
         },
-        async input(title: string) { calls.push([title]); return 'Central'; },
+        async input(title: string) { calls.push([title]); return title === 'cindy:permission' ? 'allow' : 'Central'; },
       },
     });
     expect(calls).toEqual([
+      ['cindy:permission'],
       ['cindy:question-select', 'travel'], ['How?', 'Train', 'Bus'],
       ['Where?'],
       ['cindy:question-select', 'travel'], ['When?', 'Today', 'Tomorrow'],
@@ -1067,14 +1076,14 @@ describe('cindy-bridge extension source', () => {
         { question: 'Which color?', options: ['Red', 'Blue'] },
       ],
     }, undefined, undefined, {
-      ui: { select: async (_title: string, options: string[]) => (options.includes('Yes') ? 'No' : 'teal') },
+      ui: { input: async () => 'allow', select: async (_title: string, options: string[]) => (options.includes('Yes') ? 'No' : 'teal') },
     });
     expect(result.details).toEqual({ answers: { 'Continue?': 'No', 'Which color?': 'teal' }, cancelled: false });
   });
 
   it('reports cancellation without fabricating a choice and validates all questions before showing UI', async () => {
     const tool = loadQuestionTool();
-    const ctx = { ui: { input: async () => undefined } };
+    const ctx = { ui: { input: async (title: string) => title === 'cindy:permission' ? 'allow' : undefined } };
     expect((await tool.execute('q', { questions: [{ question: 'Name?' }] }, undefined, undefined, ctx)).details)
       .toEqual({ answers: {}, cancelled: true });
     await expect(tool.execute('q', { questions: [{ question: 'Name?' }, { question: 'Name?' }] }, undefined, undefined, ctx))
