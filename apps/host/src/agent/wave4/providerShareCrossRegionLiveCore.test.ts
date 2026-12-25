@@ -1441,3 +1441,106 @@ test('local client start failure during proactive online credential rotation kee
   sockets[1]!.emitOpen();
   assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, true);
 });
+
+test('capturePeerHandle allowPendingSocket separates wait eligibility from credential dispatch gate and pins endpoint, expiry, hold, and credential generation', async t => {
+  const hostPeer = providerShareHostPeer('s1', 'host-s1');
+  const sockets: SyntheticWs[] = [];
+  let currentBase = 'https://link.cn.fixture.invalid/';
+  const h = createHarness({
+    peerBase: async () => currentBase,
+    createClient: config => {
+      let clientStatus: 'connecting' | 'online' | 'stopped' = 'connecting';
+      const openSocket = () => {
+        void config.getToken().then(token => {
+          if (!token || !config.createWebSocket) return;
+          void Promise.resolve(config.createWebSocket(config.wsUrl, { authorization: `ProviderShareGuest ${token}` })).then(ws => {
+            const syn = ws as SyntheticWs;
+            syn.on('open', () => { clientStatus = 'online'; });
+            syn.on('close', () => { if (clientStatus !== 'stopped') clientStatus = 'connecting'; });
+            sockets.push(syn);
+          });
+        });
+      };
+      return {
+        start: () => openSocket(),
+        stop() { clientStatus = 'stopped'; },
+        getStatus: () => clientStatus,
+        isLinkReady: () => clientStatus === 'online',
+        needsLinkRecovery: () => false,
+        hasOfflineDirectPath: () => false,
+        waitUntilOnline: async () => {},
+        openLink: async () => ({ accepted: true }),
+        invoke: async () => ({ ok: true, result: null }),
+        onFrame: () => () => {},
+        onPeerStreamAccepted: () => () => {},
+        connectNow: () => openSocket(),
+      };
+    },
+    createWebSocket: async (url, headers) => new SyntheticWs(url, headers),
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  h.start();
+  await waitFor(() => sockets.length === 1, 'ws1 created');
+
+  assert.throws(
+    () => h.core.capturePeerHandle(hostPeer, { expectedHostDeviceId: 'host-s1', requireCredential: true }),
+    /ACCESS_REVOKED|cross-region guest credential changed/,
+    'strict capture without allowPendingSocket rejects while socket is pending',
+  );
+  const waitHandle = h.core.capturePeerHandle(hostPeer, {
+    expectedHostDeviceId: 'host-s1',
+    requireCredential: true,
+    allowPendingSocket: true,
+  });
+  waitHandle.assertWaitable?.();
+  assert.throws(
+    () => waitHandle.assertActive(),
+    /ACCESS_REVOKED|cross-region guest credential changed/,
+    'assertActive still enforces activeSocketCredential match before open',
+  );
+
+  h.advance(60_001);
+  assert.throws(
+    () => waitHandle.assertWaitable?.(),
+    /ACCESS_REVOKED|cross-region guest credential changed/,
+    'expired credential fails wait gate immediately',
+  );
+  h.advance(-60_001);
+  waitHandle.assertWaitable?.();
+
+  sockets[0]!.emitOpen();
+  waitHandle.assertActive();
+  assert.equal(h.core.inspectExecutorPeer(hostPeer)?.credentialUsable, true);
+
+  currentBase = 'https://link-alt.cn.fixture.invalid/';
+  h.queue.push(async () => ({
+    shares: [makeShare('s1')],
+    credential: SECRET_A,
+    expiresAt: new Date(h.nowWall() + 60_000).toISOString(),
+    directoryReadSupported: false,
+  }));
+  await h.core.refresh('cn');
+  assert.throws(
+    () => waitHandle.assertWaitable?.(),
+    /ACCESS_REVOKED|not available/,
+    'endpoint apiBase change invalidates wait gate',
+  );
+
+  const handleAfterBaseSwap = h.core.capturePeerHandle(hostPeer, {
+    expectedHostDeviceId: 'host-s1',
+    requireCredential: true,
+    allowPendingSocket: true,
+  });
+  handleAfterBaseSwap.assertWaitable?.();
+  h.state.writable = false;
+  assert.throws(() => handleAfterBaseSwap.assertWaitable?.(), /ACCESS_REVOKED|not available/, 'hold/unwritable permanently fails wait gate');
+  h.state.writable = true;
+  assert.throws(() => handleAfterBaseSwap.assertWaitable?.(), /ACCESS_REVOKED|not available/, 'wait gate stays invalidated after hold teardown');
+});

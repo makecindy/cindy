@@ -70,7 +70,7 @@ export interface HostCrossRegionLinkClient {
   isLinkReady(dst: string): boolean;
   needsLinkRecovery(dst: string): boolean;
   hasOfflineDirectPath(dst: string): boolean;
-  waitUntilOnline(timeoutMs?: number): Promise<void>;
+  waitUntilOnline(timeoutMs?: number, signal?: AbortSignal): Promise<void>;
   openLink(dst: string, payload: unknown, timeoutMs?: number, options?: { preSend?: () => void }): Promise<unknown>;
   invoke(
     dst: string,
@@ -136,12 +136,14 @@ export interface HostCrossRegionPeerHandle {
   readonly appVersion: string;
   readonly onlineWaitMs: number;
   assertActive(): void;
+  assertWaitable?(): void;
   noteOnline(online: boolean): void;
 }
 
 export interface HostCrossRegionCapturePeerOptions {
   readonly expectedHostDeviceId?: string;
   readonly requireCredential?: boolean;
+  readonly allowPendingSocket?: boolean;
 }
 
 export interface HostCrossRegionPeerInspection {
@@ -1037,6 +1039,12 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     }
   }
 
+  function hasValidCredential(state: RegionState): boolean {
+    return state.credential !== null
+      && state.expiresAt > clock.wall()
+      && (!ports.createWebSocket || state.activeSocketCredential === null || state.activeSocketCredential === state.credential);
+  }
+
   function isCredentialUsable(state: RegionState): boolean {
     return state.credential !== null
       && state.expiresAt > clock.wall()
@@ -1077,12 +1085,17 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     }
     const epoch = shareEpoch(share);
     const credentialGeneration = state.credentialGeneration;
+    const apiBase = state.apiBase;
     const requireCredential = options?.requireCredential === true;
-    const assertActive = (): void => {
-      if (!current(rt) || stateForShare(rt, peer.shareId) !== state || state.client !== client || isClientStopped(client)) {
+    const assertBase = (allowPendingSocket: boolean): void => {
+      if (!current(rt) || stateForShare(rt, peer.shareId) !== state || state.apiBase !== apiBase
+        || state.client !== client || isClientStopped(client)) {
         throw new DeviceLinkError('ACCESS_REVOKED', 'cross-region provider share is not available');
       }
-      if (requireCredential && (state.credentialGeneration !== credentialGeneration || !isCredentialUsable(state))) {
+      if (requireCredential && (
+        state.credentialGeneration !== credentialGeneration
+        || !(allowPendingSocket ? hasValidCredential(state) : isCredentialUsable(state))
+      )) {
         throw new DeviceLinkError('ACCESS_REVOKED', 'cross-region guest credential changed');
       }
       const latest = shareStateForPeer(rt, peer);
@@ -1091,12 +1104,15 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
       }
       try { ports.assertWritable(); } catch { throw new DeviceLinkError('ACCESS_REVOKED', 'cross-region provider share is not available'); }
     };
-    assertActive();
+    const assertWaitable = (): void => assertBase(true);
+    const assertActive = (): void => assertBase(false);
+    if (options?.allowPendingSocket === true) assertWaitable();
+    else assertActive();
     const device = ports.device();
     return {
       peerKey, shareId: peer.shareId, hostDeviceId: share.hostDeviceId, permissionEpoch: epoch, credentialGeneration, client,
       deviceName: normalizeAgentNetReportedName(device?.name, PROVIDER_SHARE_NEUTRAL_DEVICE_NAME),
-      appVersion: ports.appVersion(), onlineWaitMs, assertActive,
+      appVersion: ports.appVersion(), onlineWaitMs, assertActive, assertWaitable,
       noteOnline: online => noteHostOnline(rt, state, client, peerKey, online, epoch),
     };
   }

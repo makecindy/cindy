@@ -214,8 +214,9 @@ export function createCrossRegionShareExecutorLink(
       const handle = ports.session.capturePeerHandle(resolved.wirePeer, {
         expectedHostDeviceId: resolved.hostDeviceId,
         requireCredential: true,
+        allowPendingSocket: true,
       });
-      handle.assertActive();
+      (handle.assertWaitable ?? handle.assertActive)();
       const baseClient = verifiedClient(handle.client);
       if (!baseClient) throw denied('Cross-region share link client lacks required identity controls');
       const owner = ports.ownerScopeKey();
@@ -224,7 +225,7 @@ export function createCrossRegionShareExecutorLink(
       const initialCredentialGeneration = handle.credentialGeneration;
       const combined = AbortSignal.any([signal, callAbort.signal]);
 
-      const checkConnect = () => {
+      const checkAccess = (allowPendingSocket: boolean) => {
         if (callAbort.signal.aborted) throw toError(callAbort.signal.reason, 'Cross-region share connect was stopped');
         signal.throwIfAborted();
         let failure: Error | null = null;
@@ -236,10 +237,12 @@ export function createCrossRegionShareExecutorLink(
           if (!failure && ports.isSameRegionShare?.(resolved.shareId)) failure = denied('Cross-region share route changed');
           if (!failure) resolved.assertCurrent();
           if (!failure) {
-            handle.assertActive();
+            if (allowPendingSocket) (handle.assertWaitable ?? handle.assertActive)();
+            else handle.assertActive();
             const latestHandle = ports.session.capturePeerHandle(resolved.wirePeer, {
               expectedHostDeviceId: resolved.hostDeviceId,
               requireCredential: true,
+              ...(allowPendingSocket ? { allowPendingSocket: true } : {}),
             });
             if (latestHandle.client !== baseClient
               || latestHandle.permissionEpoch !== initialPermissionEpoch
@@ -256,20 +259,27 @@ export function createCrossRegionShareExecutorLink(
         }
       };
 
-      activeCheck = checkConnect;
-      checkConnect();
+      const checkWait = () => checkAccess(true);
+      const checkReady = () => {
+        activeCheck = checkReady;
+        checkAccess(false);
+      };
+
+      activeCheck = checkWait;
+      checkWait();
 
       if (linkUsable(resolved.wirePeer, baseClient)) {
         const existing = captureUsableIdentity(resolved.wirePeer);
         if (existing && existing.client === baseClient && existing.credentialGeneration === initialCredentialGeneration
           && existing.permissionEpoch === initialPermissionEpoch && existing.owner === owner && existing.hold === hold) {
-          checkConnect();
+          checkReady();
           return formatStamp(resolved.wirePeer, existing);
         }
       }
 
       const renew = ports.invokePorts.renewCrossRegionProviderShareLink(resolved.wirePeer, {
-        preSend: checkConnect,
+        preWait: checkWait,
+        preSend: checkReady,
         signal: combined,
         expectedHostDeviceId: resolved.hostDeviceId,
         requireCredential: true,
@@ -277,7 +287,7 @@ export function createCrossRegionShareExecutorLink(
       void renew.catch(() => undefined);
       await raceSignal(renew, combined);
 
-      checkConnect();
+      checkReady();
       const connected = captureUsableIdentity(resolved.wirePeer);
       if (!connected || connected.client !== baseClient || connected.credentialGeneration !== initialCredentialGeneration
         || connected.permissionEpoch !== initialPermissionEpoch || connected.owner !== owner || connected.hold !== hold) {

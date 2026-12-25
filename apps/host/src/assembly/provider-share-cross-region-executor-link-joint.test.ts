@@ -21,6 +21,7 @@ import {
 } from '@cindy/device-link';
 import type { CrossRegion, CrossRegionMarkerFs } from '../../../desktop/src/main/device-link/providerShareCrossRegionCore.ts';
 import { createIpcError } from '../../../desktop/src/shared/ipc-errors.ts';
+import { createHostCrossRegionInvokePorts } from '../agent/wave4/providerShareCrossRegionInvokeCore.ts';
 import { createHostCrossRegionLiveCore } from '../agent/wave4/providerShareCrossRegionLiveCore.ts';
 import type {
   HostShareExecutorLink,
@@ -157,7 +158,7 @@ function makeSendOpts(onBeforeDispatch?: () => void, onPreSend?: () => void) {
   return { ac, counters, options };
 }
 
-async function createThreePartyHarness(t: TestContext) {
+async function createThreePartyHarness(t: TestContext, options?: { holdGuestWsOpen?: boolean }) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'share-xregion-exec-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -172,6 +173,7 @@ async function createThreePartyHarness(t: TestContext) {
     writable: true,
     current: true,
     sameRegion: false,
+    holdGuestWsOpen: options?.holdGuestWsOpen ?? false,
     shares: [makeShare()] as ProviderShareReceived[],
     activeCredential: SECRET_A as string | null,
     nextCredentials: [SECRET_A, SECRET_B, SECRET_C] as string[],
@@ -387,7 +389,7 @@ async function createThreePartyHarness(t: TestContext) {
       const ws = new RelayWs(guestSockets.length, url, headers, handleGuestFrame);
       guestSockets.push(ws);
       activeGuestWs = ws;
-      setImmediate(() => ws.emitOpen());
+      if (!state.holdGuestWsOpen) setImmediate(() => ws.emitOpen());
       return ws;
     },
     log: {
@@ -475,11 +477,27 @@ async function createThreePartyHarness(t: TestContext) {
   const countOn = (records: PeerInvokeRecord[], op: string, method?: string) =>
     records.filter(r => r.request.op === op && r.request.method === method).length;
 
+  const invokePorts = createHostCrossRegionInvokePorts(live);
+
+  const close = () => {
+    live.guestCrossRegion.stop();
+    ownerClient.stop();
+    execClient.stop();
+    for (const ws of guestSockets) {
+      if (ws.isOpen()) ws.serverClose(1000, 'test-cleanup');
+    }
+    for (const ws of hostSockets.values()) {
+      if (ws.isOpen()) ws.serverClose(1000, 'test-cleanup');
+    }
+  };
+
   return {
     root,
     state,
     live,
+    invokePorts,
     assembled,
+    close,
     getLink,
     ownerClient,
     execClient,
@@ -915,5 +933,157 @@ test('in-flight revocation, account switch, hold, 4401 credential renewal fence,
       op: 'call', runId, callId: randomUUID(), method: 'send', payload: { json: [[{ type: 'user', content: 'after-rotate' }]] },
     }], makeSendOpts().options)).ok, true);
     assert.equal(h.countOn(h.state.execInvokes, 'call', 'send'), 2);
+  });
+
+  await t.test('connect and renew wait in waitUntilOnline during pending startup and transient 1006 reconnect while keeping send and stamp gated', { timeout: 10_000 }, async t => {
+    const h = await createThreePartyHarness(t, { holdGuestWsOpen: true });
+    const track = <T>(promise: Promise<T>) => {
+      const box = { settled: false };
+      const settled = promise.then(
+        value => { box.settled = true; return { ok: true as const, value }; },
+        error => { box.settled = true; return { ok: false as const, error }; },
+      );
+      return { box, settled };
+    };
+    try {
+      const link = h.getLink();
+      const ownerTarget = h.makeOwnerTarget();
+
+      assert.equal(link.connectionStamp(OWNER_PEER), null, 'stamp must stay null before socket opens');
+      await assert.rejects(
+        link.send(ownerTarget, [{ op: 'caps' }], makeSendOpts().options),
+        refused,
+        'send must stay rejected before socket opens',
+      );
+      assert.equal(h.state.ownerInvokes.length, 0);
+
+      const connectTracked = track(link.connect(ownerTarget, new AbortController().signal));
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(connectTracked.box.settled, false, 'connect must wait for pending socket instead of failing early with ACCESS_REVOKED');
+      assert.equal(h.state.ownerLinkOpens, 0);
+
+      h.guestSockets[0]!.emitOpen();
+      const connectResult = await connectTracked.settled;
+      assert.equal(connectResult.ok, true, connectResult.ok ? '' : String(connectResult.error));
+      const stamp1 = connectResult.value;
+      assert.ok(stamp1.length > 0);
+      assert.equal(h.state.ownerLinkOpens, 1);
+      assert.equal(link.connectionStamp(OWNER_PEER), stamp1);
+      assert.equal((await link.send(ownerTarget, [{ op: 'caps' }], makeSendOpts().options)).ok, true);
+
+      h.state.holdGuestWsOpen = true;
+      h.guestSockets[0]!.serverClose(1006, 'transient ws drop');
+      await waitFor(() => h.guestSockets.length >= 2, 'reconnect ws created');
+      assert.equal(link.connectionStamp(OWNER_PEER), null, 'stamp must stay null while reconnecting socket is pending');
+
+      const renewTracked = track(h.invokePorts.renewCrossRegionProviderShareLink(OWNER_PEER, {
+        expectedHostDeviceId: OWNER_DEVICE_ID,
+        requireCredential: true,
+        signal: new AbortController().signal,
+      }));
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(renewTracked.box.settled, false, 'renew must wait for reconnecting socket instead of failing early with ACCESS_REVOKED');
+      assert.equal(h.state.ownerLinkOpens, 1);
+
+      h.guestSockets[1]!.emitOpen();
+      const renewResult = await renewTracked.settled;
+      assert.equal(renewResult.ok, true, renewResult.ok ? '' : String(renewResult.error));
+      assert.equal(h.state.ownerLinkOpens, 2);
+      const stamp2 = link.connectionStamp(OWNER_PEER);
+      assert.ok(stamp2 && stamp2 !== stamp1, 'reconnected link receives a fresh connection stamp');
+    } finally {
+      h.close();
+    }
+  });
+
+  await t.test('pending-socket connect and renew reject immediately with zero writes on mid-wait 4401, rotation, hold, revocation, account switch, or abort', { timeout: 15_000 }, async t => {
+    const track = <T>(promise: Promise<T>) => {
+      const box = { settled: false };
+      const settled = promise.then(
+        value => { box.settled = true; return { ok: true as const, value }; },
+        error => { box.settled = true; return { ok: false as const, error }; },
+      );
+      return { box, settled };
+    };
+    for (const kind of ['4401-kick', 'rotation', 'hold', 'revocation', 'account-switch', 'abort'] as const) {
+      await t.test(kind, { timeout: 10_000 }, async t => {
+        const h = await createThreePartyHarness(t, { holdGuestWsOpen: true });
+        const renewGate = Promise.withResolvers<void>();
+        try {
+          const link = h.getLink();
+          const ownerTarget = h.makeOwnerTarget();
+          const ac = new AbortController();
+
+          const connectTracked = track(link.connect(ownerTarget, ac.signal));
+          const renewTracked = track(h.invokePorts.renewCrossRegionProviderShareLink(OWNER_PEER, {
+            expectedHostDeviceId: OWNER_DEVICE_ID,
+            requireCredential: true,
+            signal: ac.signal,
+          }));
+          await new Promise(resolve => setImmediate(resolve));
+          await new Promise(resolve => setImmediate(resolve));
+          assert.equal(connectTracked.box.settled, false, `${kind}: connect must stay waiting before invalidation`);
+          assert.equal(renewTracked.box.settled, false, `${kind}: renew must stay waiting before invalidation`);
+
+          if (kind === '4401-kick') {
+            h.state.beforeSessionReply = () => renewGate.promise;
+            h.guestSockets[0]!.serverClose(4401, 'kicked before open');
+          } else if (kind === 'rotation') {
+            h.state.nowWall += 12 * 60 * 60_000;
+            h.state.nowMono += 12 * 60 * 60_000;
+            await h.live.refresh('cn');
+          } else if (kind === 'hold') {
+            h.state.hold += 1;
+            h.state.writable = false;
+            h.emitInvalidation();
+            h.emitExtra();
+          } else if (kind === 'revocation') {
+            h.state.shares = [];
+            await h.live.refresh('cn');
+          } else if (kind === 'account-switch') {
+            h.state.account = 'b'.repeat(64);
+            h.state.owner = 'owner-2';
+            h.emitInvalidation();
+            h.emitExtra();
+          } else {
+            ac.abort(new Error('caller aborted during wait'));
+          }
+
+          const connectRes = await connectTracked.settled;
+          const renewRes = await renewTracked.settled;
+          assert.equal(connectRes.ok, false, `${kind}: connect must reject immediately`);
+          assert.match(String(connectRes.error instanceof Error ? connectRes.error.message : connectRes.error), refused);
+          assert.equal(renewRes.ok, false, `${kind}: direct renew must reject immediately`);
+          assert.match(String(renewRes.error instanceof Error ? renewRes.error.message : renewRes.error), refused);
+
+          h.guestSockets[0]?.emitOpen();
+          await new Promise(resolve => setImmediate(resolve));
+          assert.equal(h.state.ownerLinkOpens, 0, `${kind}: must never open link after mid-wait invalidation`);
+          assert.equal(h.state.ownerInvokes.length, 0, `${kind}: must never write invoke after mid-wait invalidation`);
+
+          if (kind === '4401-kick') {
+            await assert.rejects(
+              link.connect(ownerTarget, new AbortController().signal),
+              refused,
+              '4401-kick: new connect while credential is null must reject immediately',
+            );
+            await assert.rejects(
+              h.invokePorts.renewCrossRegionProviderShareLink(OWNER_PEER, {
+                expectedHostDeviceId: OWNER_DEVICE_ID,
+                requireCredential: true,
+                signal: new AbortController().signal,
+              }),
+              refused,
+              '4401-kick: direct renew while credential is null must reject immediately',
+            );
+          }
+        } finally {
+          renewGate.resolve();
+          h.close();
+        }
+      });
+    }
   });
 });

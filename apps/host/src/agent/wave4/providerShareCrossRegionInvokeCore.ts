@@ -36,6 +36,7 @@ export interface HostCrossRegionInvokeOptions {
 }
 
 export interface HostCrossRegionRenewOptions {
+  preWait?: () => void;
   preSend?: () => void;
   signal?: AbortSignal;
   expectedHostDeviceId?: string;
@@ -60,6 +61,7 @@ export type HostCrossRegionContinuityWrapper = (
 export interface HostCrossRegionInvokeSession {
   hasShare(shareId: string): boolean;
   hasReadyLink(peerKey: string): boolean;
+  onStateChanged?(listener: () => void): () => void;
   capturePeerHandle(peerKey: string, options?: HostCrossRegionCapturePeerOptions): HostCrossRegionPeerHandle;
   captureAvailabilityContext(shareId: string): {
     signal: AbortSignal;
@@ -107,28 +109,43 @@ export function createHostCrossRegionInvokePorts(
     const captureOpts = options?.expectedHostDeviceId !== undefined || options?.requireCredential
       ? {
           ...(options.expectedHostDeviceId !== undefined ? { expectedHostDeviceId: options.expectedHostDeviceId } : {}),
-          ...(options.requireCredential ? { requireCredential: true } : {}),
+          ...(options.requireCredential ? { requireCredential: true, allowPendingSocket: true } : {}),
         }
       : undefined;
     const handle = captureOpts ? session.capturePeerHandle(peerKey, captureOpts) : session.capturePeerHandle(peerKey);
-    const check = options?.preSend || signal
-      ? () => {
-          signal?.throwIfAborted();
-          handle.assertActive();
-          options?.preSend?.();
-        }
-      : undefined;
-    if (check) check();
-    else handle.assertActive();
-    await raceAbort(handle.client.waitUntilOnline(handle.onlineWaitMs), signal);
-    if (check) check();
-    else handle.assertActive();
+    const waitGuard = options?.preWait ?? options?.preSend;
+    const assertWaiting = () => {
+      signal?.throwIfAborted();
+      (handle.assertWaitable ?? handle.assertActive)();
+      waitGuard?.();
+    };
+    const assertReady = () => {
+      signal?.throwIfAborted();
+      handle.assertActive();
+      options?.preSend?.();
+    };
+    const waitAbort = new AbortController();
+    const waitSignal = signal ? AbortSignal.any([signal, waitAbort.signal]) : waitAbort.signal;
+    const offState = session.onStateChanged?.(() => {
+      if (waitAbort.signal.aborted) return;
+      try {
+        assertWaiting();
+      } catch (error) {
+        waitAbort.abort(error);
+      }
+    });
+    try {
+      assertWaiting();
+      await raceAbort(handle.client.waitUntilOnline(handle.onlineWaitMs, waitSignal), waitSignal);
+    } finally {
+      offState?.();
+    }
+    assertReady();
     await raceAbort(
-      handle.client.openLink(peerKey, linkOpenPayload(handle), undefined, { preSend: check ?? handle.assertActive }),
+      handle.client.openLink(peerKey, linkOpenPayload(handle), undefined, { preSend: assertReady }),
       signal,
     );
-    if (check) check();
-    else handle.assertActive();
+    assertReady();
   }
 
   async function invokeLive(
