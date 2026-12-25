@@ -23776,6 +23776,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   displayText: message,
                   ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
                   ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}),
+                  ...(remoteSender.groupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
                 },
               }),
           meta,

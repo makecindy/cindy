@@ -21,11 +21,12 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js
 import { createRemoteSessionControl } from '../sessionControlRemote.js';
 import { LEGACY_TARGET_NEEDS_INBOUND_MESSAGE } from '../sessionHandoffRemote.js';
 import { runSubscriptionUsageRequest } from '../subscriptionUsageRemote.js';
+import { buildWireMessageSourceNote } from '../../maker-ipc/messageSourceNote.js';
 
 function createRoundTripFixture(
   runSessionAction: NonNullable<SessionControlServiceDeps['runSessionAction']> = vi.fn(async ({ action }) => ({ ok: true as const, result: { action, done: true } })),
   extras: Partial<Pick<SessionControlServiceDeps, 'readSessionContextWindow' | 'commitSessionContextWindowBudget' | 'detachSessionModelGroup'>> = {},
-  sender: { inboundAccessBlock?: () => 'remote-control' | null; legacyPeer?: boolean } = {},
+  sender: { inboundAccessBlock?: () => 'remote-control' | null; legacyPeer?: boolean; resolveSender?: (callerSessionId?: string) => Promise<{ sessionId: string; title?: string; sessionRole?: 'group'; groupReplyUnavailable?: true }> } = {},
 ) {
   let queue: AgentInputQueuedMessage[] = [];
   let runtimeGeneration = 3;
@@ -104,7 +105,8 @@ function createRoundTripFixture(
         createOpts: { agentKind: 'codex', workingDir: '/repo', model: 'gpt-5', permissionMode: currentPermissionMode, userPrompt: '' },
         ...(remoteSender?.kind === 'session'
           ? { origin: { kind: 'session', senderSessionId: remoteSender.senderSessionId, displayText: message, senderSessionTitle: remoteSender.senderSessionTitle,
-            ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}) } }
+            ...(remoteSender.replyUnavailable ? { replyUnavailable: true } : {}),
+            ...(remoteSender.groupReplyUnavailable ? { groupReplyUnavailable: true } : {}) } }
           : remoteSender?.kind === 'plugin'
             ? { sourcePlugin: remoteSender.sourcePlugin }
             : {}),
@@ -210,7 +212,7 @@ function createRoundTripFixture(
   const remote = createRemoteSessionControl({
     captureAccess: () => () => {},
     ...(sender.inboundAccessBlock ? { inboundAccessBlock: sender.inboundAccessBlock } : {}),
-    resolveSender: async (callerSessionId) => ({ sessionId: callerSessionId ?? 'lead-1', title: 'Lead' }),
+    resolveSender: sender.resolveSender ?? (async (callerSessionId) => ({ sessionId: callerSessionId ?? 'lead-1', title: 'Lead' })),
     invoke,
   });
 
@@ -260,7 +262,7 @@ describe('createRemoteSessionControl', () => {
     }
   });
 
-  it('does not forward handoff-only group markers on steer or queue operations', async () => {
+  it('forwards the group reply marker only on strict steer and not on queue-only control operations', async () => {
     const wires: Array<Record<string, unknown>> = [];
     const remote = createRemoteSessionControl({
       captureAccess: () => () => {},
@@ -284,10 +286,33 @@ describe('createRemoteSessionControl', () => {
     expect(await remote.moveQueuedMessage({ ...base, queuedMessageId: 'q-1', position: 0 })).toMatchObject({ ok: true });
     expect(await remote.holdQueuedMessage({ ...base, queuedMessageId: 'q-1' })).toMatchObject({ ok: true });
     expect(wires.map(wire => wire.action)).toEqual(['steer', 'queue-update', 'queue-cancel', 'queue-steer', 'queue-move', 'queue-hold']);
+    expect(wires[0]!.sender).toMatchObject({ sessionId: 'group-lane', title: 'Group', groupReplyUnavailable: true });
     for (const wire of wires) {
       expect(wire.sender).toMatchObject({ sessionId: 'group-lane', title: 'Group' });
       expect(wire.sender).not.toHaveProperty('sessionRole');
-      expect(wire.sender).not.toHaveProperty('groupReplyUnavailable');
+    }
+    for (const wire of wires.slice(1)) expect(wire.sender).not.toHaveProperty('groupReplyUnavailable');
+  });
+
+  it('keeps a strict remote steer from a group session out of the group reply route', async () => {
+    setRemoteBotSessionLookup(async () => 'ordinary');
+    try {
+      const f = createRoundTripFixture(undefined, {}, {
+        resolveSender: async () => ({ sessionId: 'group-lane', title: 'Group', sessionRole: 'group' as const }),
+      });
+      expect(await f.remote.steerSession({
+        deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'group-lane', message: 'stop and check logs',
+      })).toMatchObject({ ok: true });
+      const origin = f.getSteeredItem()?.origin;
+      expect(origin).toMatchObject({ senderSessionId: 'macbook-1::group-lane', groupReplyUnavailable: true });
+      expect(origin).not.toHaveProperty('sessionRole');
+      const note = buildWireMessageSourceNote({ origin }, {
+        sendToSession: { agentKind: 'codex', supportsRemote: true },
+      });
+      expect(note).toContain('把结果留在当前任务里');
+      expect(note).not.toContain('send_to_session');
+    } finally {
+      setRemoteBotSessionLookup(null);
     }
   });
 
