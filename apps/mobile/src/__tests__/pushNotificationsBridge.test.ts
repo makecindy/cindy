@@ -22,6 +22,9 @@ const state = vi.hoisted(() => ({
   nativeToken: 'initial-token',
   unregisterAttempts: 0,
   pendingUnregister: false,
+  push: vi.fn(),
+  coldResponse: null as unknown,
+  responseListener: null as null | ((response: unknown) => void),
   foregroundListeners: new Set<(state: string) => void>(),
   auth: { initialized: true, isAuthenticated: true, accountGeneration: 1,
     user: { id: 'fixture-user' }, apiFetch: async () => ({}) },
@@ -33,7 +36,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
     removeItem: async (key: string) => { state.storage.delete(key); },
   },
 }));
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }),
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: state.push }),
   usePathname: () => '/', useGlobalSearchParams: () => ({}) }));
 vi.mock('react-native', () => ({ AppState: { addEventListener: (_: string, listener: (state: string) => void) => {
   state.foregroundListeners.add(listener); return { remove() { state.foregroundListeners.delete(listener); } };
@@ -46,8 +49,10 @@ vi.mock('@/notifications/nativeNotifications', () => ({ default: {
   addPushTokenListener: (listener: typeof state.listener) => {
     state.listener = listener; return { remove() { state.listener = null; } };
   },
-  addNotificationResponseReceivedListener: () => ({ remove() {} }),
-  getLastNotificationResponseAsync: async () => null,
+  addNotificationResponseReceivedListener: (listener: typeof state.responseListener) => {
+    state.responseListener = listener; return { remove() { state.responseListener = null; } };
+  },
+  getLastNotificationResponseAsync: async () => state.coldResponse,
 } }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ i18n: { language: 'en' } }) }));
 vi.mock('@/notifications/notificationActionRunner', () => ({ handleNotificationActionResponse: () => false }));
@@ -336,4 +341,26 @@ it('reconciles push registration immediately when Home filter preferences change
     await saveHomeViewPreferences({ hideAutomations: true });
   });
   expect(state.syncAttempts.length).toBeGreaterThan(attemptsBefore);
+});
+
+it.each(['cold start', 'foreground', 'background'])('opens the topic itself when its notification is tapped (%s)', async entry => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  state.push.mockClear();
+  const query = new URLSearchParams({ deviceId: 'mac', resourceCollectionId: 'teammates', resourceId: 'bot', resourceKind: 'bot',
+    resourceThreadRootSessionId: 'chat', resourceThreadRootClientId: 'root' });
+  const response = { notification: { request: { identifier: `topic ${entry}`, content: { data: { deepLink: `/sessions/topic?${query}` } } } } };
+  state.coldResponse = entry === 'foreground' ? null : response;
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  if (entry === 'background') state.coldResponse = null;
+  await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+  if (entry === 'foreground') await act(async () => { state.responseListener?.(response); });
+  if (entry === 'background') {
+    state.coldResponse = response;
+    await act(async () => { state.foregroundListeners.forEach(listener => listener('active')); });
+  }
+  state.coldResponse = null;
+  expect(state.push).toHaveBeenCalledOnce();
+  const [pathname, search] = String(state.push.mock.calls[0][0]).split('?');
+  expect(pathname).toBe('/sessions/topic');
+  expect(Object.fromEntries(new URLSearchParams(search))).toEqual({ ...Object.fromEntries(query), notificationResponse: `id:topic ${entry}` });
 });

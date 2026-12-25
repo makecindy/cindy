@@ -3,7 +3,7 @@ import { act, createContext, createElement as el, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const selection = createContext<'none' | 'custom'>('none');
-const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(),
+const h = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', mode: 'light' as 'dark' | 'light', awaiting: new Set<string>(), unread: new Set<string>(), realCache: false, user: 'owner',
   listeners: new Set<() => void>(), rowRenders: [] as string[] }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
@@ -76,9 +76,14 @@ vi.mock('@/theme', async () => {
 vi.mock('@/theme/wallpaper', async importOriginal => ({ ...await importOriginal<typeof import('@/theme/wallpaper')>(),
   useWallpaper: () => ({ selected: useContext(selection), appearance: { visibility: 100, blur: 0 } }) }));
 vi.mock('@/session/WorkingStatusText', () => ({ WorkingStatusText: ({ text }: any) => el('span', null, text) }));
-vi.mock('@/device-link/remoteResourceCache', () => ({ isRemoteResourceUnread: (_owner: string, _device: string, id: string) => h.unread.has(id),
-  subscribeRemoteResourceCache: () => () => {},
-}));
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: {
+  getItem: async () => null, setItem: async () => {}, removeItem: async () => {}, getAllKeys: async () => [], multiRemove: async () => {},
+} }));
+vi.mock('@/device-link/remoteResourceCache', async importOriginal => {
+  const real = await importOriginal<typeof import('@/device-link/remoteResourceCache')>();
+  return { ...real,
+    isRemoteResourceUnread: (...args: Parameters<typeof real.isRemoteResourceUnread>) => h.realCache ? real.isRemoteResourceUnread(...args) : h.unread.has(args[2]) };
+});
 vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => '' }));
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => Date.now() }));
 import { palettes } from '@/theme/tokens';
@@ -397,4 +402,85 @@ it('renders the pin mark and routes swipe-pin and long-press context menu on tea
   expect(onTogglePin).toHaveBeenCalledWith({ kind: 'bot', row: pinnedItem });
   await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="teammates.pin.host.bot"]')!.click());
   expect(onTogglePin).toHaveBeenCalledTimes(2);
+});
+
+const withDisplay = (id: string, display: Record<string, unknown>) => ({ ...item, key: `host:${id}`,
+  item: { ...item.item, ref: { ...item.item.ref, id }, display: { title: id, ...display } } });
+const renderRows = (items: any[]) => act(async () => root.render(el(Rows, { items, isOnline: () => true, onSelect: vi.fn() })));
+const rowOf = (id: string) => node.querySelector(`[data-testid="teammates.item.host.${id}"]`)!;
+const countOf = (id: string) => rowOf(id).querySelector('[data-testid="companion.row.unread"]');
+
+it('keeps the blue avatar dot without any number while the computer sends no counts', async () => {
+  h.unread.add('unread');
+  await renderRows([withDisplay('unread', {}), withDisplay('read', {})]);
+  expect(rowOf('unread').querySelector('[data-testid="teammate.status.unread"]')).not.toBeNull();
+  for (const id of ['unread', 'read']) expect(countOf(id)).toBeNull();
+  expect(rowOf('read').querySelector('[data-testid^="teammate.status."]')).toBeNull();
+});
+
+it.each([
+  { name: 'adds the main chat and topics', unread: true, display: { lastReadAt: 100, unreadCount: 3, topicUnreadCount: 2 }, shown: '5' },
+  { name: 'shows topics alone', display: { lastReadAt: 100, unreadCount: 0, topicUnreadCount: 2 }, shown: '2' },
+  { name: 'drops the main count once the latest reply was read here', display: { lastReadAt: 100, unreadCount: 7, topicUnreadCount: 1 }, shown: '1' },
+  { name: 'does not add a reply the computer already counts as read', unread: true, display: { lastReadAt: 100, unreadCount: 0, topicUnreadCount: 0 }, shown: undefined },
+  { name: 'counts one new reply while the computer has no read record', unread: true, display: { unreadCount: 0, topicUnreadCount: 0 }, shown: '1' },
+  { name: 'counts one new reply while the computer’s read record is zero', unread: true, display: { lastReadAt: 0, unreadCount: 0, topicUnreadCount: 2 }, shown: '3' },
+  { name: 'uses today’s main chat rule when only topics are counted', unread: true, display: { topicUnreadCount: 2 }, shown: '3' },
+  { name: 'caps large totals', unread: true, display: { lastReadAt: 100, unreadCount: 60, topicUnreadCount: 60 }, shown: '99+' },
+  { name: 'shows nothing at zero', display: { lastReadAt: 100, unreadCount: 0, topicUnreadCount: 0 }, shown: undefined },
+])('$name at the end of a counted row and drops the blue avatar dot', async ({ unread, display, shown }: { unread?: boolean; display: object; shown?: string }) => {
+  if (unread) h.unread.add('bot');
+  await renderRows([withDisplay('bot', { ...display, teammateActivity: { phase: 'completed' } })]);
+  expect(countOf('bot')?.textContent).toBe(shown);
+  expect(rowOf('bot').querySelector('[data-testid^="teammate.status."]')).toBeNull();
+  expect(rowOf('bot').getAttribute('aria-label')!.includes('devices.detail.badge.unread')).toBe(shown !== undefined);
+});
+
+it('counts from the saved teammates of a new phone, then drops only the main chat once its latest reply was read here', async () => {
+  const cache = await import('@/device-link/remoteResourceCache');
+  h.realCache = true;
+  const receive = async (display: Record<string, number>) => {
+    const row = withDisplay('bot', display);
+    const saved = { ...row, item: { ...row.item, ref: { collectionId: 'teammates', kind: 'bot', id: 'bot' }, revision: 'r', links: [] } };
+    await cache.cacheRemoteResourceItems(h.user, 'teammates', [saved as never]);
+    await renderRows((await cache.readRemoteResourceSnapshot(h.user)).items.teammates.map(item => ({ ...item, key: 'host:bot' })));
+    return countOf('bot')?.textContent;
+  };
+  try {
+    expect(await receive({ lastReadAt: 100, lastReplyAt: 200, unreadCount: 1, topicUnreadCount: 2 })).toBe('3');
+    await cache.markRemoteResourceRead(h.user, 'host', 'bot', 200);
+    expect(await receive({ lastReadAt: 100, lastReplyAt: 200, unreadCount: 1, topicUnreadCount: 2 })).toBe('2');
+    expect(await receive({ lastReadAt: 100, lastReplyAt: 300, unreadCount: 2, topicUnreadCount: 2 })).toBe('4');
+    expect(await receive({ lastReadAt: 300, lastReplyAt: 300, unreadCount: 0, topicUnreadCount: 0 })).toBeUndefined();
+  } finally {
+    h.realCache = false;
+    await cache.clearRemoteResourceCache();
+  }
+});
+
+it('keeps waiting, failed and running dots next to the count', async () => {
+  const counts = { lastReadAt: 100, unreadCount: 0, topicUnreadCount: 1 };
+  await renderRows([
+    withDisplay('awaiting', { ...counts, teammateActivity: { phase: 'needs-interaction' } }),
+    withDisplay('error', { ...counts, status: { label: 'Needs attention', tone: 'warning' } }),
+    withDisplay('running', { ...counts, generation: { phase: 'replying', startedAt: 1 } }),
+  ]);
+  for (const status of ['awaiting', 'error', 'running']) {
+    expect(rowOf(status).querySelector(`[data-testid="teammate.status.${status}"]`)).not.toBeNull();
+    expect(countOf(status)?.textContent).toBe('1');
+  }
+});
+
+it('takes the sentence, time and order from the topic whenever the computer sends one, with pinned rows first', async () => {
+  await renderRows([
+    withDisplay('topic', { preview: 'Old main', timestamp: 120, topicPreview: '**Draft** two', topicTimestamp: 110, topicUnreadCount: 1 }),
+    withDisplay('main', { preview: 'Main is newer', timestamp: 115, topicUnreadCount: 1 }),
+    withDisplay('pinned', { preview: 'Pinned', timestamp: 1, pinned: true, pinnedAt: 1 }),
+  ]);
+  expect([...node.querySelectorAll('[data-testid^="teammates.item."]')].map(row => row.getAttribute('data-testid')))
+    .toEqual(['pinned', 'main', 'topic'].map(id => `teammates.item.host.${id}`));
+  expect(rowOf('main').textContent).toContain('Main is newer');
+  expect(rowOf('topic').textContent).toContain('Draft two');
+  expect(rowOf('topic').textContent).not.toContain('Old main');
+  expect(rowOf('topic').getAttribute('aria-label')).toContain(new Date(110).toLocaleString('en'));
 });

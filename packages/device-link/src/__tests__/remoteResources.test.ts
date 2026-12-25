@@ -103,7 +103,7 @@ describe('remote resource request parsing', () => {
 
   it('only preserves recognized companion activity hints and falls back to ordinary invalidation', () => {
     const change = { collectionId: 'teammates', resourceRefs: [{ collectionId: 'teammates', kind: 'bot', id: 'bot-1' }] };
-    for (const activity of [{ kind: 'message', sessionId: 'task-1' }, { kind: 'read-position' }]) {
+    for (const activity of [{ kind: 'message', sessionId: 'task-1' }, { kind: 'topic-message' }, { kind: 'read-position' }]) {
       expect(parseRemoteResourceChangedPayload({ ...change, activity })).toEqual({ ...change, activity });
     }
     for (const activity of [true, { kind: 'message' }, { kind: 'message', sessionId: ' ' }, { kind: 'future' }]) {

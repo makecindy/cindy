@@ -93,6 +93,9 @@ function parseNotificationPayloadDeepLink(data: unknown): string | null {
   return parseNotificationDeepLink(record.body) ?? parseNotificationDeepLink(record.data);
 }
 
+const TOPIC_PARAMS = ['resourceThreadRootSessionId', 'resourceThreadRootClientId'];
+const TOPIC_TARGET_PARAMS = [...TOPIC_PARAMS, 'resourceCollectionId', 'resourceKind', 'resourceId'];
+
 export function notificationRecoveryRoute(deepLink: string, responseKey: string): string {
   const hashIndex = deepLink.indexOf('#');
   const path = hashIndex < 0 ? deepLink : deepLink.slice(0, hashIndex);
@@ -100,6 +103,7 @@ export function notificationRecoveryRoute(deepLink: string, responseKey: string)
   const queryIndex = path.indexOf('?');
   const pathname = queryIndex < 0 ? path : path.slice(0, queryIndex);
   const query = new URLSearchParams(queryIndex < 0 ? '' : path.slice(queryIndex + 1));
+  if (!TOPIC_TARGET_PARAMS.every(name => query.get(name))) TOPIC_PARAMS.forEach(name => query.delete(name));
   query.set('notificationResponse', responseKey);
   return `${pathname}?${query.toString()}${fragment}`;
 }
