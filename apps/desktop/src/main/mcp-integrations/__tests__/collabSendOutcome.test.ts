@@ -1603,12 +1603,19 @@ it('reads max delegation depth dynamically from agent resource settings for desk
     const readDepth = mockState.capturedBreakerConfig?.limits?.maxDelegationDepth;
     expect(typeof readDepth).toBe('function');
     const depth = readDepth as () => number;
+    const settingsFile = path.join(root, 'agent-resource-settings.json');
+    let stampSeconds = Math.floor(Date.now() / 1000) + 5;
+    const writeSettings = (value: unknown) => {
+      fs.writeFileSync(settingsFile, JSON.stringify(value));
+      const stamp = new Date(stampSeconds++ * 1000);
+      fs.utimesSync(settingsFile, stamp, stamp);
+    };
     expect(depth()).toBe(4);
-    fs.writeFileSync(path.join(root, 'agent-resource-settings.json'), JSON.stringify({ maxDelegationDepth: 7 }));
+    writeSettings({ maxDelegationDepth: 7 });
     expect(depth()).toBe(7);
-    fs.writeFileSync(path.join(root, 'agent-resource-settings.json'), JSON.stringify({ maxDelegationDepth: 0 }));
+    writeSettings({ maxDelegationDepth: 0 });
     expect(depth()).toBe(0);
-    fs.writeFileSync(path.join(root, 'agent-resource-settings.json'), JSON.stringify({ maxDelegationDepth: 'invalid' }));
+    writeSettings({ maxDelegationDepth: 'invalid' });
     expect(depth()).toBe(4);
   } finally {
     if (previous) userDataPath.configureUserDataDir(previous);
