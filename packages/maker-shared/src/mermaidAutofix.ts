@@ -87,10 +87,8 @@ function flowchartStartOffset(lines: string[]): number {
   }
   const declaration = /^(flowchart|graph)\b/;
   const offsetAt = (line: number) => lines.slice(0, line).reduce((offset, value) => offset + value.length + 1, 0);
-  let leadingComment = false;
   for (let i = start; i < lines.length; i++) {
     let t = lines[i].trimStart();
-    leadingComment ||= t.startsWith('//');
     let commented = false;
     while (commented || t.startsWith('%%') || t.startsWith('//')) {
       const begin = t.indexOf('%%{');
@@ -105,11 +103,9 @@ function flowchartStartOffset(lines: string[]): number {
       t = t.slice(end + 3).trimStart();
     }
     if (commented || !t || t.startsWith('%%') || t.startsWith('//')) continue;
-    if (!leadingComment) break;
     return declaration.test(t) ? offsetAt(i) + lines[i].length - t.length : -1;
   }
-  const first = lines.findIndex((line, i) => i >= start && line.trim() && !line.trimStart().startsWith('%%'));
-  return first >= 0 && declaration.test(lines[first].trimStart()) ? offsetAt(first) : -1;
+  return -1;
 }
 
 function quoteEdgeLabels(segment: string): string {
@@ -279,7 +275,8 @@ export function repairMermaidSource(source: string): string {
   if (lines.some((l) => l.length > MAX_REPAIR_LINE_LENGTH)) return source;
   const chartStart = flowchartStartOffset(lines);
   if (chartStart === -1) return repairLines(source, false);
-  if (chartStart === 0) return repairFlowchart(source);
+  const leadingComment = /^\s*\/\//m.test(source);
+  if (chartStart === 0) return repairFlowchart(source, leadingComment);
   const header = source.slice(0, chartStart);
-  return repairLines(header, false) + repairFlowchart(source.slice(chartStart), /^\s*\/\//m.test(header));
+  return repairLines(header, false) + repairFlowchart(source.slice(chartStart), leadingComment);
 }

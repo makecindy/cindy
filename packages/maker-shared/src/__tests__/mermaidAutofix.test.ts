@@ -252,6 +252,25 @@ describe('repairMermaidSource', () => {
     );
   });
 
+  it.each(['flowchart TD', 'graph TD'])('没有前置注释时跨过多行配置仍修复流程图连线 (%s)', (declaration) => {
+    const directive = '%%{init: {\n  "flowchart": { "curve": "linear" }\n}}%%\n';
+    const source = directive + declaration + '\nA → B';
+    expect(repairMermaidSource(source)).toBe(directive + declaration + '\nA --> B');
+  });
+
+  it('YAML 前置信息后跨过多行配置仍修复流程图连线', () => {
+    const frontmatter = '---\ntitle: demo\n---\n';
+    const directive = '%%{init: {\n  "flowchart": { "curve": "linear" }\n}}%%\n';
+    const source = frontmatter + directive + 'flowchart TD\nA → B';
+    expect(repairMermaidSource(source)).toBe(frontmatter + directive + 'flowchart TD\nA --> B');
+  });
+
+  it('没有前置注释时修复同行配置之后的流程图连线', () => {
+    expect(repairMermaidSource('%%{init: {"theme":"dark"}}%% flowchart TD\nA → B')).toBe(
+      '%%{init: {"theme":"dark"}}%% flowchart TD\nA --> B',
+    );
+  });
+
   it('同行图声明之前的配置和后续跨行标签都保留原文', () => {
     const body = 'flowchart TD; A -->|first\n→ second| B';
     const one = "%%{init: {'theme':'dark'}}%% ";
