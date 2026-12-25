@@ -124,6 +124,78 @@ precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "abc") == 1
 precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "pinyin") == 0)
 precondition(nextInputSourceIndex(ids: ["abc", "pinyin"], currentId: "other") == 0)
 print("native keyboard flags passed")
+do {
+  func layout(_ id: String) -> Data {
+    let filter = [kTISPropertyInputSourceID: id] as CFDictionary
+    let sources = TISCreateInputSourceList(filter, true).takeRetainedValue() as! [TISInputSource]
+    let raw = TISGetInputSourceProperty(sources[0], kTISPropertyUnicodeKeyLayoutData)!
+    return Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+  }
+  let us = textStrokes(layout: layout("com.apple.keylayout.US"), keyboardType: 40)
+  precondition(us["a"] == TextStroke(code: 0, modifiers: []))
+  precondition(us["Z"] == TextStroke(code: 6, modifiers: [56]))
+  precondition(us["1"] == TextStroke(code: 18, modifiers: []))
+  precondition(us["!"] == TextStroke(code: 18, modifiers: [56]))
+  precondition(us[" "] == TextStroke(code: 49, modifiers: []))
+  precondition(us["\n"]?.code == 36 && us["\r\n"]?.code == 36 && us["\t"]?.code == 48)
+  for scalar in 0x20...0x7e {
+    precondition(us[Character(UnicodeScalar(UInt8(scalar)))] != nil, "US layout must reach printable ASCII")
+  }
+  precondition(us["\u{8}"] == nil && us["\u{1b}"] == nil)
+
+  let french = textStrokes(layout: layout("com.apple.keylayout.French"), keyboardType: 41)
+  precondition(french["a"] == TextStroke(code: 12, modifiers: []))
+  precondition(french["1"] == TextStroke(code: 18, modifiers: [56]))
+  precondition(french["^"]?.code != 33, "Dead keys must not stand in for the finished character")
+
+  let steps = textKeySteps("aBCd", strokes: us)!
+  precondition(steps == [
+    TextKeyStep(code: 0, down: true), TextKeyStep(code: 0, down: false),
+    TextKeyStep(code: 56, down: true),
+    TextKeyStep(code: 11, down: true), TextKeyStep(code: 11, down: false),
+    TextKeyStep(code: 8, down: true), TextKeyStep(code: 8, down: false),
+    TextKeyStep(code: 56, down: false),
+    TextKeyStep(code: 2, down: true), TextKeyStep(code: 2, down: false),
+  ])
+  for text in ["ab中", "🚀ab", "a\u{8}"] {
+    precondition(textKeySteps(text, strokes: us) == nil, "Unreachable text must not be typed in part")
+  }
+  precondition(textKeySteps("", strokes: us) == [])
+
+  precondition(textKeyPauses(steps).allSatisfy { $0 == 8_000 })
+  precondition(textKeyPauses([]).isEmpty)
+  let longSteps = textKeySteps(String(repeating: "aB", count: 2048), strokes: us)!
+  let longPauses = textKeyPauses(longSteps)
+  precondition(longPauses.reduce(0, +) <= 8_000_000, "Long text must finish before the host stops waiting")
+  precondition(longPauses[1] > longPauses[0], "A key must settle before the next modifier change")
+
+  keys = [55]
+  capsLockActive = true
+  var posted: [(code: Int64, flags: CGEventFlags)] = []
+  postTextKeySteps(textKeySteps("aB", strokes: us)!) { event in
+    posted.append((event!.getIntegerValueField(.keyboardEventKeycode), event!.flags))
+  }
+  precondition(posted.map(\.code) == [55, 57, 0, 0, 56, 11, 11, 56, 57, 55])
+  for event in posted[2...3] {
+    precondition(event.flags.intersection([.maskCommand, .maskShift, .maskAlphaShift]).isEmpty)
+  }
+  for event in posted[5...6] {
+    precondition(event.flags.contains(.maskShift))
+    precondition(event.flags.intersection([.maskCommand, .maskAlphaShift]).isEmpty)
+  }
+  precondition(keys == [55] && capsLockActive, "Typing must restore held modifiers")
+  keys = []
+  capsLockActive = false
+
+  precondition(forwardsKeycodes(target: nil, candidates: [7], isFrontmost: { $0 == 7 }))
+  precondition(!forwardsKeycodes(target: nil, candidates: [7], isFrontmost: { _ in false }))
+  precondition(!forwardsKeycodes(target: nil, candidates: [], isFrontmost: { _ in true }))
+  precondition(forwardsKeycodes(target: 7, candidates: [7], isFrontmost: { _ in false }))
+  precondition(!forwardsKeycodes(target: 8, candidates: [7], isFrontmost: { _ in true }))
+  precondition(keycodeForwardingBundles == ["com.apple.ScreenSharing"])
+}
+print("native keycode text passed")
+
 
 for press: Int64 in [36, 100000] {
   var gate = PrivacyInputGate()

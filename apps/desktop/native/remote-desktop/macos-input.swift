@@ -356,6 +356,128 @@ func apply(_ event: [String: Any]) {
     applyEvent(event)
   }
 }
+let keycodeForwardingBundles: Set<String> = ["com.apple.ScreenSharing"]
+let physicalTextBudgetMicros = 8_000_000
+let physicalTextIntervalMicros = 8_000
+let physicalTextSettleWeight = 8
+struct TextStroke: Equatable {
+  let code: CGKeyCode
+  let modifiers: Set<CGKeyCode>
+}
+struct TextKeyStep: Equatable {
+  let code: CGKeyCode
+  let down: Bool
+}
+func currentKeyboardLayoutData() -> Data? {
+  CFRunLoopRunInMode(.defaultMode, 0.01, false)
+  guard let layout = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+    let raw = TISGetInputSourceProperty(layout, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+  return Unmanaged<CFData>.fromOpaque(raw).takeUnretainedValue() as Data
+}
+func textStrokes(layout: Data, keyboardType: UInt32 = UInt32(LMGetKbdType())) -> [Character: TextStroke] {
+  var result: [Character: TextStroke] = [
+    "\n": TextStroke(code: 36, modifiers: []), "\r": TextStroke(code: 36, modifiers: []),
+    "\r\n": TextStroke(code: 36, modifiers: []), "\t": TextStroke(code: 48, modifiers: []),
+  ]
+  let printable = keyCodes.values.filter { $0 <= 50 && ![36, 48].contains($0) }.sorted() + [10]
+  let combinations: [(state: Int, modifiers: Set<CGKeyCode>)] = [
+    (0, []), (shiftKey, [56]), (optionKey, [58]), (shiftKey | optionKey, [56, 58]),
+  ]
+  layout.withUnsafeBytes { buffer in
+    guard let keyboard = buffer.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return }
+    for combination in combinations {
+      for code in printable {
+        var dead: UInt32 = 0
+        var length = 0
+        var units = [UniChar](repeating: 0, count: 8)
+        guard UCKeyTranslate(keyboard, code, UInt16(kUCKeyActionDown), UInt32(combination.state >> 8) & 0xff,
+          keyboardType, 0, &dead, units.count, &length, &units) == noErr, dead == 0, length > 0 else { continue }
+        let text = String(decoding: units.prefix(length), as: UTF16.self)
+        guard text.count == 1, let character = text.first, result[character] == nil,
+          !character.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) else { continue }
+        result[character] = TextStroke(code: code, modifiers: combination.modifiers)
+      }
+    }
+  }
+  return result
+}
+func textKeySteps(_ text: String, strokes: [Character: TextStroke]) -> [TextKeyStep]? {
+  var steps: [TextKeyStep] = []
+  var held = Set<CGKeyCode>()
+  func hold(_ wanted: Set<CGKeyCode>) {
+    for code in held.subtracting(wanted).sorted() { steps.append(TextKeyStep(code: code, down: false)) }
+    for code in wanted.subtracting(held).sorted() { steps.append(TextKeyStep(code: code, down: true)) }
+    held = wanted
+  }
+  for character in text {
+    guard let stroke = strokes[character] else { return nil }
+    hold(stroke.modifiers)
+    steps.append(TextKeyStep(code: stroke.code, down: true))
+    steps.append(TextKeyStep(code: stroke.code, down: false))
+  }
+  hold([])
+  return steps
+}
+func textKeyPauses(_ steps: [TextKeyStep]) -> [Int] {
+  let settles = steps.indices.map { index in
+    index + 1 < steps.count && !modifierKeyCodes.contains(steps[index].code)
+      && modifierKeyCodes.contains(steps[index + 1].code)
+  }
+  let weight = settles.reduce(0) { $0 + ($1 ? physicalTextSettleWeight : 1) }
+  let unit = physicalTextBudgetMicros / max(1, weight)
+  return settles.map { min(physicalTextIntervalMicros, $0 ? unit * physicalTextSettleWeight : unit) }
+}
+func postTextKeySteps(_ steps: [TextKeyStep], post: (CGEvent?) -> Void = { deliver($0) }) {
+  let modifiers = keys.intersection(modifierKeyCodes).subtracting([57]).sorted()
+  let restoreCapsLock = capsLockActive
+  func press(_ code: CGKeyCode, _ down: Bool) {
+    if down { keys.insert(code) } else { keys.remove(code) }
+    post(makeKeyEvent(code, down))
+  }
+  func settle() { usleep(useconds_t(physicalTextIntervalMicros)) }
+  func setCapsLock(_ active: Bool) {
+    capsLockActive = active
+    post(makeKeyEvent(57, active))
+    settle()
+  }
+  for code in modifiers { press(code, false); settle() }
+  if restoreCapsLock { setCapsLock(false) }
+  var due = DispatchTime.now().uptimeNanoseconds
+  for (step, pause) in zip(steps, textKeyPauses(steps)) {
+    press(step.code, step.down)
+    due += UInt64(pause) * 1_000
+    let now = DispatchTime.now().uptimeNanoseconds
+    usleep(useconds_t(max(pause / 2, due > now ? Int((due - now) / 1_000) : 0)))
+  }
+  if restoreCapsLock { setCapsLock(true) }
+  for code in modifiers { press(code, true); settle() }
+}
+func forwardsKeycodes(
+  target: pid_t?,
+  candidates: [pid_t] = keycodeForwardingBundles.flatMap {
+    NSRunningApplication.runningApplications(withBundleIdentifier: $0).map(\.processIdentifier)
+  },
+  isFrontmost: (pid_t) -> Bool = targetIsFrontmost
+) -> Bool {
+  if let target = target { return candidates.contains(target) }
+  return candidates.contains(where: isFrontmost)
+}
+func typeText(_ text: String) {
+  if forwardsKeycodes(target: inputTargetPid) {
+    guard let layout = currentKeyboardLayoutData(),
+      let steps = textKeySteps(text, strokes: textStrokes(layout: layout)) else { return }
+    postTextKeySteps(steps)
+    return
+  }
+  for character in text {
+    var units = Array(String(character).utf16)
+    for down in [true, false] {
+      let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
+      e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+      deliver(e)
+    }
+  }
+}
 func applyEvent(_ event: [String: Any]) {
   guard let kind = event["kind"] as? String else { return }
   if kind == "release" { releaseAll(); return }
@@ -374,14 +496,7 @@ func applyEvent(_ event: [String: Any]) {
   } else if kind == "scroll", let dy = event["dy"] as? Double, let dx = event["dx"] as? Double {
     deliver(CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: -Int32(dy), wheel2: -Int32(dx), wheel3: 0))
   } else if kind == "text", let text = event["text"] as? String {
-    for character in text.prefix(4096) {
-      var units = Array(String(character).utf16)
-      for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-        e?.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
-        deliver(e)
-      }
-    }
+    typeText(String(text.prefix(4096)))
   }
 }
 
