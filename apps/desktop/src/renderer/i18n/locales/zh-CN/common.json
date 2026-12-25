@@ -14226,6 +14226,7 @@
       "items": {
         "automations": "自动化",
         "plugins": "插件",
+        "outputs": "最近成果",
         "bots": "伙伴",
         "search": "搜索"
       }
@@ -29330,6 +29331,7 @@
       "archiveTask": "归档当前任务",
       "openShortcutSettings": "自定义快捷键",
       "openAutomations": "前往自动化",
+      "openRecentOutputs": "前往最近成果",
       "openSkills": "前往技能",
       "projectTaskCount_one": "{{count}} 个任务",
       "projectTaskCount_other": "{{count}} 个任务",
@@ -29738,5 +29740,20 @@
     "pickUiUnsupported": "远程插件调用暂不支持在本机选择文件或目录，请到插件安装设备操作",
     "localControlDisabled": "本机已关闭对目标电脑的远程控制，请在当前设备的 Cindy 设置中重新开启。",
     "localRevoked": "本机已撤销与目标电脑的远程访问授权，请在当前设备的 Cindy 设置中重新授权。"
+  },
+  "recentOutputs": {
+    "title": "最近成果",
+    "searchPlaceholder": "搜索文件名",
+    "loading": "正在加载",
+    "lookingBack": "正在往前查找更早的文件",
+    "loadFailed": "没能加载最近成果",
+    "emptyTitle": "还没有成果",
+    "emptyDescription": "任务做出的文档、表格、网页和图片会列在这里，方便你找回文件和对应的任务。",
+    "noMatch": "没有文件名包含“{{query}}”的成果",
+    "missing": "已移走或删除",
+    "openTaskNamed": "打开任务：{{title}}",
+    "more": "更多操作",
+    "moreNamed": "{{name}} 的更多操作",
+    "openFailed": "打不开“{{name}}”"
   }
 }

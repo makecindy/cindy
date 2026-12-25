@@ -14226,6 +14226,7 @@
       "items": {
         "automations": "自動化",
         "plugins": "插件",
+        "outputs": "最近成果",
         "bots": "夥伴",
         "search": "搜尋"
       }
@@ -29327,6 +29328,7 @@
       "archiveTask": "歸檔目前任務",
       "openShortcutSettings": "自訂快速鍵",
       "openAutomations": "前往自動化",
+      "openRecentOutputs": "前往最近成果",
       "openSkills": "前往技能",
       "projectTaskCount_one": "{{count}} 個任務",
       "projectTaskCount_other": "{{count}} 個任務",
@@ -29735,5 +29737,20 @@
     "pickUiUnsupported": "遠端插件呼叫暫不支援在本機選擇檔案或目錄，請到插件安裝裝置操作",
     "localControlDisabled": "本機已關閉對目標電腦的遠端控制，請在目前裝置的 Cindy 設定中重新開啟。",
     "localRevoked": "本機已撤銷與目標電腦的遠端存取授權，請在目前裝置的 Cindy 設定中重新授權。"
+  },
+  "recentOutputs": {
+    "title": "最近成果",
+    "searchPlaceholder": "搜尋檔案名稱",
+    "loading": "正在載入",
+    "lookingBack": "正在往前尋找更早的檔案",
+    "loadFailed": "無法載入最近成果",
+    "emptyTitle": "還沒有成果",
+    "emptyDescription": "任務做出的文件、試算表、網頁和圖片會列在這裡，方便你找回檔案和對應的任務。",
+    "noMatch": "沒有檔案名稱包含「{{query}}」的成果",
+    "missing": "已移走或刪除",
+    "openTaskNamed": "開啟任務：{{title}}",
+    "more": "更多操作",
+    "moreNamed": "{{name}} 的更多操作",
+    "openFailed": "無法開啟「{{name}}」"
   }
 }

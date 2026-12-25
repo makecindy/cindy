@@ -6682,6 +6682,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
         opts?: { limit?: number; before?: { createdAt: number; rowid: number } | null; clearedAtMs?: number | null },
       ): Promise<unknown> =>
         ipcRenderer.invoke('local-db:messages:nav-index', sessionId, ...(opts !== undefined ? [opts] : [])),
+      recentOutputs: (
+        opts?: { limit?: number; before?: { createdAt: number; id: string } | null; query?: string },
+      ): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:messages:recent-outputs', ...(opts !== undefined ? [opts] : [])),
       estimatedSessionValue: (sessionId: string, options?: { includeBreakdown?: boolean; clientId?: string }): Promise<unknown> =>
         ipcRenderer.invoke('local-db:messages:estimatedSessionValue', sessionId, ...(options ? [options] : [])),
       around: (

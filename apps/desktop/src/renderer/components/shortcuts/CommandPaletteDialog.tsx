@@ -19,6 +19,7 @@ import {
   Columns2,
   Copy,
   FileCode2,
+  FileBox,
   FileText,
   Folder,
   FolderOpen,
@@ -674,6 +675,14 @@ function CommandPaletteContent({
         keywords: 'automations schedule cron',
         icon: Clock,
         run: () => navigate('/cc-agent/scheduled'),
+      },
+      {
+        id: 'cmd:open-recent-outputs',
+        section: 'commands',
+        label: t('shortcuts.palette.openRecentOutputs'),
+        keywords: 'recent outputs files results documents',
+        icon: FileBox,
+        run: () => navigate('/outputs'),
       },
       {
         id: 'cmd:open-skills',

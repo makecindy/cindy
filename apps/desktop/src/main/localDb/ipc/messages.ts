@@ -32,10 +32,11 @@ import { createId } from '@paralleldrive/cuid2';
 import { historyViewLeaves, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
-import { getDbClient } from '../client/current';
+import { getCurrentDbClientSnapshot, getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import { latestVisiblePreviewRow } from '../latestMessageText';
 import { parseNavIndexPageOptions, readSessionNavIndex } from '../messageNavIndex';
+import { parseRecentOutputsOptions, readRecentOutputs } from '../recentOutputsCore';
 import { finishMessageEdit, publishMessagePreview } from './messageEditExecutionCore.js';
 import { dailySessionUsage, messages, sessions } from '../schema';
 import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
@@ -388,6 +389,16 @@ export function registerMessageIpc(
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
     const sid = requireString(sessionId, 'sessionId');
     return readSessionNavIndex(sid, parseNavIndexPageOptions(opts));
+  });
+
+  ipcMain.handle('local-db:messages:recent-outputs', async (event, opts?: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const options = parseRecentOutputsOptions(opts);
+    const client = getDbClient();
+    const snapshot = getCurrentDbClientSnapshot();
+    return readRecentOutputs(client, options, {
+      isCurrent: () => getCurrentDbClientSnapshot() === snapshot,
+    });
   });
 
   ipcMain.handle('local-db:messages:estimatedSessionValue', async (_e, sessionId: unknown, options?: { includeBreakdown?: boolean; clientId?: unknown }) => {

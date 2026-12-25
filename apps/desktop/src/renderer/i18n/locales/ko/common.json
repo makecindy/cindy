@@ -14226,6 +14226,7 @@
       "items": {
         "automations": "자동화",
         "plugins": "플러그인",
+        "outputs": "최근 결과물",
         "bots": "동반자",
         "search": "검색"
       }
@@ -29332,6 +29333,7 @@
       "archiveTask": "현재 작업 보관",
       "openShortcutSettings": "키보드 단축키 사용자 지정",
       "openAutomations": "자동화 열기",
+      "openRecentOutputs": "최근 결과물로 이동",
       "openSkills": "스킬 열기",
       "projectTaskCount_one": "작업 {{count}}개",
       "projectTaskCount_other": "작업 {{count}}개",
@@ -29740,5 +29742,20 @@
     "pickUiUnsupported": "원격 플러그인 호출은 대상 컴퓨터에서 파일이나 폴더를 선택할 수 없습니다. 해당 컴퓨터에서 직접 진행하세요.",
     "localControlDisabled": "이 컴퓨터에서 대상 컴퓨터의 원격 제어가 비활성화되어 있습니다. 이 기기의 Cindy 설정에서 다시 켜 주세요.",
     "localRevoked": "이 컴퓨터에서 대상 컴퓨터의 원격 접근 권한이 취소되었습니다. 이 기기의 Cindy 설정에서 다시 승인해 주세요."
+  },
+  "recentOutputs": {
+    "title": "최근 결과물",
+    "searchPlaceholder": "파일 이름 검색",
+    "loading": "불러오는 중",
+    "lookingBack": "더 이전 파일을 찾는 중",
+    "loadFailed": "최근 결과물을 불러오지 못했습니다",
+    "emptyTitle": "아직 결과물이 없습니다",
+    "emptyDescription": "작업에서 만든 문서, 스프레드시트, 웹페이지, 이미지가 여기에 표시되어 파일과 해당 작업을 쉽게 찾을 수 있습니다.",
+    "noMatch": "파일 이름에 “{{query}}”이(가) 포함된 결과물이 없습니다",
+    "missing": "이동되었거나 삭제됨",
+    "openTaskNamed": "작업 열기: {{title}}",
+    "more": "추가 작업",
+    "moreNamed": "{{name}} 추가 작업",
+    "openFailed": "“{{name}}”을(를) 열 수 없습니다"
   }
 }

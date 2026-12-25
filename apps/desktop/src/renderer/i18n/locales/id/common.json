@@ -14277,6 +14277,7 @@
       "items": {
         "automations": "Otomasi",
         "plugins": "Plugin",
+        "outputs": "Output terbaru",
         "bots": "Rekan",
         "search": "Cari"
       }
@@ -29454,6 +29455,7 @@
       "archiveTask": "Arsipkan Tugas saat ini",
       "openShortcutSettings": "Sesuaikan pintasan keyboard",
       "openAutomations": "Buka Otomasi",
+      "openRecentOutputs": "Buka output terbaru",
       "openSkills": "Buka Skill",
       "projectTaskCount_one": "{{count}} Tugas",
       "projectTaskCount_other": "{{count}} Tugas",
@@ -29862,5 +29864,20 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Komputer ini menonaktifkan kendali jarak jauh untuk komputer target. Aktifkan kembali di pengaturan Cindy di perangkat ini.",
     "localRevoked": "Komputer ini mencabut akses jarak jauh untuk komputer target. Otorisasi ulang di pengaturan Cindy di perangkat ini."
+  },
+  "recentOutputs": {
+    "title": "Output terbaru",
+    "searchPlaceholder": "Cari nama file",
+    "loading": "Memuat",
+    "lookingBack": "Mencari file yang lebih lama",
+    "loadFailed": "Output terbaru tidak dapat dimuat",
+    "emptyTitle": "Belum ada output",
+    "emptyDescription": "Dokumen, lembar kerja, halaman web, dan gambar yang dibuat tugas Anda muncul di sini, sehingga file dan tugasnya mudah ditemukan.",
+    "noMatch": "Tidak ada output dengan “{{query}}” di nama file",
+    "missing": "Dipindahkan atau dihapus",
+    "openTaskNamed": "Buka tugas: {{title}}",
+    "more": "Tindakan lainnya",
+    "moreNamed": "Tindakan lainnya untuk {{name}}",
+    "openFailed": "“{{name}}” tidak dapat dibuka"
   }
 }

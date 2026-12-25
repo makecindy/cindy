@@ -41,6 +41,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
+  - "apps/desktop/src/renderer/features/recent-outputs/RecentOutputsPage.tsx"
+  - "apps/desktop/src/main/localDb/recentOutputsCore.ts"
   - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
   - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessageImageLink.tsx"
@@ -156,6 +158,14 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 ## 恢复已归档任务的 worktree
 
 打开已归档的任务，在回收提示中点 **恢复 worktree**。如果另一个任务仍在使用此 worktree，或无法核实是否有任务在用，恢复会暂停，归档时保存的草稿仍在快照中。如果 worktree 文件夹在保存快照后有了变化，Cindy 会保持原样、不覆盖其中内容，并在提示中说明。稍后可以从同一按钮重试。恢复成功后，打开原 worktree 即可继续编辑草稿。
+
+## 找回任务做出的文件
+
+记得做过一份表格，却想不起在哪个任务里时，在电脑端侧栏打开 **最近成果**。这里按时间列出本机任务做出的文档、表格、网页和图片，最新的在最前面，也可以按文件名搜索。
+
+点击文件名会用默认应用打开文件，点击下方的任务名会回到做出它的那条请求。文件被移走或删除后仍会列出并标明 **已移走或删除**，这时可以回到任务重新生成。
+
+列表包含已归档任务、自动化和伙伴派发的任务，不包含在其他电脑上运行的任务，也不会列出源代码和临时文件。
 
 ## 用插件打开文件
 

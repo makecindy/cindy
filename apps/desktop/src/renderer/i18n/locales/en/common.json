@@ -14294,6 +14294,7 @@
       "items": {
         "automations": "Automations",
         "plugins": "Plugins",
+        "outputs": "Recent outputs",
         "bots": "Buddies",
         "search": "Search"
       }
@@ -29507,6 +29508,7 @@
       "archiveTask": "Archive current session",
       "openShortcutSettings": "Customize keyboard shortcuts",
       "openAutomations": "Open Automations",
+      "openRecentOutputs": "Go to recent outputs",
       "openSkills": "Open Skills",
       "projectTaskCount_one": "{{count}} session",
       "projectTaskCount_other": "{{count}} sessions",
@@ -29915,5 +29917,20 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "This computer has disabled remote control for the target computer. Re-enable it in Cindy settings on this device.",
     "localRevoked": "This computer has revoked remote access for the target computer. Re-authorize it in Cindy settings on this device."
+  },
+  "recentOutputs": {
+    "title": "Recent outputs",
+    "searchPlaceholder": "Search file names",
+    "loading": "Loading",
+    "lookingBack": "Looking further back",
+    "loadFailed": "Couldn’t load recent outputs",
+    "emptyTitle": "No outputs yet",
+    "emptyDescription": "Documents, sheets, web pages, and images created in your sessions appear here, so you can find a file and the session behind it.",
+    "noMatch": "No outputs with “{{query}}” in the file name",
+    "missing": "Moved or deleted",
+    "openTaskNamed": "Open session: {{title}}",
+    "more": "More actions",
+    "moreNamed": "More actions for {{name}}",
+    "openFailed": "Couldn’t open “{{name}}”"
   }
 }

@@ -14295,6 +14295,7 @@
       "items": {
         "automations": "Automatisierungen",
         "plugins": "Plugins",
+        "outputs": "Letzte Ergebnisse",
         "bots": "Freunde",
         "search": "Suchen"
       }
@@ -29509,6 +29510,7 @@
       "archiveTask": "Aktuelle Aufgabe archivieren",
       "openShortcutSettings": "Tastenkürzel anpassen",
       "openAutomations": "Automatisierungen öffnen",
+      "openRecentOutputs": "Zu den letzten Ergebnissen",
       "openSkills": "Skills öffnen",
       "projectTaskCount_one": "{{count}} Aufgabe",
       "projectTaskCount_other": "{{count}} Aufgaben",
@@ -29917,5 +29919,20 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Dieser Computer hat die Fernsteuerung für den Zielcomputer deaktiviert. Aktiviere sie in den Cindy-Einstellungen auf diesem Gerät erneut.",
     "localRevoked": "Dieser Computer hat den Fernzugriff für den Zielcomputer widerrufen. Autorisiere ihn in den Cindy-Einstellungen auf diesem Gerät erneut."
+  },
+  "recentOutputs": {
+    "title": "Letzte Ergebnisse",
+    "searchPlaceholder": "Dateinamen suchen",
+    "loading": "Wird geladen",
+    "lookingBack": "Ältere Dateien werden gesucht",
+    "loadFailed": "Letzte Ergebnisse konnten nicht geladen werden",
+    "emptyTitle": "Noch keine Ergebnisse",
+    "emptyDescription": "Dokumente, Tabellen, Webseiten und Bilder aus deinen Aufgaben erscheinen hier. So findest du die Datei und die zugehörige Aufgabe wieder.",
+    "noMatch": "Keine Ergebnisse mit „{{query}}“ im Dateinamen",
+    "missing": "Verschoben oder gelöscht",
+    "openTaskNamed": "Aufgabe öffnen: {{title}}",
+    "more": "Weitere Aktionen",
+    "moreNamed": "Weitere Aktionen für {{name}}",
+    "openFailed": "„{{name}}“ konnte nicht geöffnet werden"
   }
 }

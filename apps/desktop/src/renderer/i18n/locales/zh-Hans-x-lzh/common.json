@@ -14226,6 +14226,7 @@
       "items": {
         "automations": "自运",
         "plugins": "法器",
+        "outputs": "近成",
         "bots": "同伴",
         "search": "寻"
       }
@@ -29332,6 +29333,7 @@
       "archiveTask": "归档当前差事",
       "openShortcutSettings": "自定捷径",
       "openAutomations": "往自动差事",
+      "openRecentOutputs": "往观近成",
       "openSkills": "往技艺",
       "projectTaskCount_one": "{{count}} 件差事",
       "projectTaskCount_other": "{{count}} 件差事",
@@ -29740,5 +29742,20 @@
     "pickUiUnsupported": "远程法器调用暂不支持在本机选择文件或目录，请到法器安装设备操作",
     "localControlDisabled": "本机已闭对彼电脑之遥制，请于本机 Cindy 设置复启。",
     "localRevoked": "本机已撤与彼电脑之遥访授命，请于本机 Cindy 设置重授。"
+  },
+  "recentOutputs": {
+    "title": "近成",
+    "searchPlaceholder": "寻文卷之名",
+    "loading": "方载",
+    "lookingBack": "方溯更早之文卷",
+    "loadFailed": "近成未能载",
+    "emptyTitle": "尚无所成",
+    "emptyDescription": "诸差事所成之文书、表册、网页、图画，皆列于此，便于寻其文卷与差事。",
+    "noMatch": "无文卷名含「{{query}}」者",
+    "missing": "已移或已删",
+    "openTaskNamed": "启差事：{{title}}",
+    "more": "他事",
+    "moreNamed": "{{name}} 之他事",
+    "openFailed": "不能启「{{name}}」"
   }
 }

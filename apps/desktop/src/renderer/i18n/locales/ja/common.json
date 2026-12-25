@@ -14226,6 +14226,7 @@
       "items": {
         "automations": "自動化",
         "plugins": "プラグイン",
+        "outputs": "最近の成果物",
         "bots": "仲間",
         "search": "検索"
       }
@@ -29332,6 +29333,7 @@
       "archiveTask": "現在のタスクをアーカイブ",
       "openShortcutSettings": "ショートカットをカスタマイズ",
       "openAutomations": "自動化を開く",
+      "openRecentOutputs": "最近の成果物へ移動",
       "openSkills": "スキルを開く",
       "projectTaskCount_one": "{{count}} 件のタスク",
       "projectTaskCount_other": "{{count}} 件のタスク",
@@ -29740,5 +29742,20 @@
     "pickUiUnsupported": "リモートプラグイン呼び出しでは対象コンピューターでファイルやフォルダーを選択できません。対象コンピューターで直接操作してください。",
     "localControlDisabled": "このコンピューターで対象コンピューターへのリモート操作が無効になっています。このデバイスの Cindy 設定で再度有効にしてください。",
     "localRevoked": "このコンピューターで対象コンピューターへのリモートアクセス権限が取り消されています。このデバイスの Cindy 設定で再承認してください。"
+  },
+  "recentOutputs": {
+    "title": "最近の成果物",
+    "searchPlaceholder": "ファイル名を検索",
+    "loading": "読み込み中",
+    "lookingBack": "さらに前のファイルを探しています",
+    "loadFailed": "最近の成果物を読み込めませんでした",
+    "emptyTitle": "成果物はまだありません",
+    "emptyDescription": "タスクで作成した文書、表、Webページ、画像がここに並びます。ファイルと元のタスクをすぐに見つけられます。",
+    "noMatch": "ファイル名に「{{query}}」を含む成果物はありません",
+    "missing": "移動または削除済み",
+    "openTaskNamed": "タスクを開く：{{title}}",
+    "more": "その他の操作",
+    "moreNamed": "{{name}} のその他の操作",
+    "openFailed": "「{{name}}」を開けませんでした"
   }
 }

@@ -14418,6 +14418,7 @@
       "items": {
         "automations": "Automatisations",
         "plugins": "Plugins",
+        "outputs": "Productions récentes",
         "bots": "Amis",
         "search": "Rechercher"
       }
@@ -29864,6 +29865,7 @@
       "archiveTask": "Archiver la tâche actuelle",
       "openShortcutSettings": "Personnaliser les raccourcis clavier",
       "openAutomations": "Ouvrir les automatisations",
+      "openRecentOutputs": "Aller aux productions récentes",
       "openSkills": "Ouvrir les skills",
       "projectTaskCount_one": "{{count}} tâche",
       "projectTaskCount_other": "{{count}} tâches",
@@ -30273,5 +30275,20 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Cet ordinateur a désactivé le contrôle à distance pour l’ordinateur cible. Réactivez-le dans les paramètres Cindy sur cet appareil.",
     "localRevoked": "Cet ordinateur a révoqué l’accès à distance pour l’ordinateur cible. Réautorisez-le dans les paramètres Cindy sur cet appareil."
+  },
+  "recentOutputs": {
+    "title": "Productions récentes",
+    "searchPlaceholder": "Rechercher un nom de fichier",
+    "loading": "Chargement",
+    "lookingBack": "Recherche de fichiers plus anciens",
+    "loadFailed": "Impossible de charger les productions récentes",
+    "emptyTitle": "Aucune production pour l’instant",
+    "emptyDescription": "Les documents, feuilles de calcul, pages web et images créés par vos tâches apparaissent ici, pour retrouver un fichier et sa tâche.",
+    "noMatch": "Aucune production avec « {{query}} » dans le nom",
+    "missing": "Déplacé ou supprimé",
+    "openTaskNamed": "Ouvrir la tâche : {{title}}",
+    "more": "Autres actions",
+    "moreNamed": "Autres actions pour {{name}}",
+    "openFailed": "Impossible d’ouvrir « {{name}} »"
   }
 }

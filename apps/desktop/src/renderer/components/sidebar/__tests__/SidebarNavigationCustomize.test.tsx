@@ -69,8 +69,8 @@ vi.mock('react-i18next', () => ({
 }));
 
 const defaults = () => ({
-  order: ['automations', 'plugins', 'search'] as const,
-  visible: ['automations', 'plugins', 'search'] as const,
+  order: ['automations', 'plugins', 'outputs', 'search'] as const,
+  visible: ['automations', 'plugins', 'outputs', 'search'] as const,
 });
 
 beforeEach(() => {
@@ -99,20 +99,22 @@ describe('sidebar navigation customization', () => {
   it('applies a finished drag and saves only explicit overrides', () => {
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     expect(sortableMock.props?.filter).toBe("input[type='checkbox']");
-    act(() => sortableMock.props!.onReorder(['plugins', 'search', 'automations']));
+    act(() => sortableMock.props!.onReorder(['plugins', 'outputs', 'search', 'automations']));
     expect(order()).toEqual([
       'sidebar.navigation.items.plugins',
+      'sidebar.navigation.items.outputs',
       'sidebar.navigation.items.search',
       'sidebar.navigation.items.automations',
     ]);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
       'plugins',
+      'outputs',
       'search',
       'automations',
     ]);
     expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({
-      order: ['plugins', 'search', 'automations'],
+      order: ['plugins', 'outputs', 'search', 'automations'],
     });
   });
 
@@ -126,14 +128,14 @@ describe('sidebar navigation customization', () => {
     act(() =>
       setSidebarNavigationPrefs(OWNER, {
         order: [...defaults().order],
-        visible: ['plugins', 'search'],
+        visible: ['plugins', 'outputs', 'search'],
       }),
     );
     expect(order()[0]).toBe('sidebar.navigation.items.plugins');
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER)).toEqual({
-      order: ['plugins', 'automations', 'search'],
-      visible: ['plugins'],
+      order: ['plugins', 'automations', 'outputs', 'search'],
+      visible: ['plugins', 'outputs'],
       appsAtTop: [],
     });
   });
@@ -200,8 +202,8 @@ describe('sidebar navigation customization', () => {
     );
     act(() => window.dispatchEvent(new StorageEvent('storage', { key: PREFS_KEY })));
     expect(getSidebarNavigationPrefs(OWNER)).toEqual({
-      order: ['plugins', 'automations', 'search'],
-      visible: ['automations', 'search'],
+      order: ['plugins', 'automations', 'outputs', 'search'],
+      visible: ['automations', 'outputs', 'search'],
       appsAtTop: [],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
@@ -220,7 +222,7 @@ describe('sidebar navigation customization', () => {
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER)).toEqual({
       order: [...defaults().order],
-      visible: ['automations', 'plugins'],
+      visible: ['automations', 'plugins', 'outputs'],
       appsAtTop: [],
     });
   });
@@ -228,14 +230,15 @@ describe('sidebar navigation customization', () => {
     mainViewsMock.routeCapable = [SITES];
     mainViewsMock.sidebarVisible = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
+      visible: ['automations', 'plugins', 'outputs', 'search'],
       appsAtTop: ['app:xd-sites'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     expect(order()).toEqual([
       'sidebar.navigation.items.automations',
       'sidebar.navigation.items.plugins',
+      'sidebar.navigation.items.outputs',
       'sidebar.navigation.items.search',
       '站点',
     ]);
@@ -253,6 +256,7 @@ describe('sidebar navigation customization', () => {
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
       'automations',
       'plugins',
+      'outputs',
       'app:xd-sites',
       'search',
     ]);
@@ -290,8 +294,8 @@ describe('sidebar navigation customization', () => {
   it('leaves out plugins switched off in their own settings and keeps their saved place', () => {
     mainViewsMock.routeCapable = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
+      visible: ['automations', 'plugins', 'outputs', 'search'],
       appsAtTop: ['app:xd-sites'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
@@ -306,7 +310,7 @@ describe('sidebar navigation customization', () => {
     mainViewsMock.routeCapable = [SITES, off];
     mainViewsMock.sidebarVisible = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['app:xd-sites', 'automations', 'plugins', 'search'],
+      order: ['app:xd-sites', 'automations', 'plugins', 'outputs', 'search'],
       visible: ['automations', 'plugins'],
       appsAtTop: ['app:xd-sites', 'app:off'],
     });
@@ -316,8 +320,8 @@ describe('sidebar navigation customization', () => {
     expect((screen.getByRole('checkbox', { name: '站点' }) as HTMLInputElement).checked).toBe(false);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER)).toEqual({
-      order: ['automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'plugins', 'outputs', 'search'],
+      visible: ['automations', 'plugins', 'outputs', 'search'],
       appsAtTop: [],
     });
     expect(JSON.parse(localStorage.getItem(PREFS_KEY)!)).toEqual({});
@@ -382,17 +386,18 @@ describe('sidebar navigation customization', () => {
   it('keeps a switched-off plugin at its place when other entries are reordered', () => {
     mainViewsMock.routeCapable = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['automations', 'app:xd-sites', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['automations', 'app:xd-sites', 'plugins', 'outputs', 'search'],
+      visible: ['automations', 'plugins', 'outputs', 'search'],
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     expect(order()).not.toContain('站点');
-    act(() => sortableMock.props!.onReorder(['plugins', 'automations', 'search']));
+    act(() => sortableMock.props!.onReorder(['plugins', 'automations', 'outputs', 'search']));
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
       'plugins',
       'automations',
       'app:xd-sites',
+      'outputs',
       'search',
     ]);
   });
@@ -401,8 +406,8 @@ describe('sidebar navigation customization', () => {
     mainViewsMock.routeCapable = [SITES];
     mainViewsMock.sidebarVisible = [SITES];
     setSidebarNavigationPrefs(OWNER, {
-      order: ['app:xd-sites', 'automations', 'plugins', 'search'],
-      visible: ['automations', 'plugins', 'search'],
+      order: ['app:xd-sites', 'automations', 'plugins', 'outputs', 'search'],
+      visible: ['automations', 'plugins', 'outputs', 'search'],
     });
     const view = render(<SidebarNavigationCustomize onDone={() => {}} />);
     mainViewsMock.sidebarVisible = [];
@@ -413,6 +418,7 @@ describe('sidebar navigation customization', () => {
       'app:xd-sites',
       'automations',
       'plugins',
+      'outputs',
       'search',
     ]);
   });
@@ -424,11 +430,12 @@ describe('sidebar navigation customization', () => {
     });
     render(<SidebarNavigationCustomize onDone={() => {}} />);
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.reset' }));
-    act(() => sortableMock.props!.onReorder(['plugins', 'automations', 'search']));
+    act(() => sortableMock.props!.onReorder(['plugins', 'automations', 'outputs', 'search']));
     fireEvent.click(screen.getByRole('button', { name: 'sidebar.navigation.customize.done' }));
     expect(getSidebarNavigationPrefs(OWNER).order).toEqual([
       'plugins',
       'automations',
+      'outputs',
       'search',
     ]);
   });

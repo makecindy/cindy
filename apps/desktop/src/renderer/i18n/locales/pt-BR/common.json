@@ -14418,6 +14418,7 @@
       "items": {
         "automations": "Automações",
         "plugins": "Plugins",
+        "outputs": "Resultados recentes",
         "bots": "Amigos",
         "search": "Pesquisar"
       }
@@ -29865,6 +29866,7 @@
       "archiveTask": "Arquivar tarefa atual",
       "openShortcutSettings": "Personalizar atalhos de teclado",
       "openAutomations": "Abrir automações",
+      "openRecentOutputs": "Ir para resultados recentes",
       "openSkills": "Abrir Skills",
       "projectTaskCount_one": "{{count}} tarefa",
       "projectTaskCount_other": "{{count}} tarefas",
@@ -30274,5 +30276,20 @@
     "pickUiUnsupported": "Remote plugin calls cannot open file or folder pickers on the plugin’s computer. Perform this action directly on that computer.",
     "localControlDisabled": "Este computador desativou o controle remoto para o computador de destino. Reative-o nas configurações da Cindy neste dispositivo.",
     "localRevoked": "Este computador revogou o acesso remoto para o computador de destino. Autorize novamente nas configurações da Cindy neste dispositivo."
+  },
+  "recentOutputs": {
+    "title": "Resultados recentes",
+    "searchPlaceholder": "Buscar nome do arquivo",
+    "loading": "Carregando",
+    "lookingBack": "Procurando arquivos mais antigos",
+    "loadFailed": "Não foi possível carregar os resultados recentes",
+    "emptyTitle": "Ainda não há resultados",
+    "emptyDescription": "Documentos, planilhas, páginas da web e imagens criados pelas suas tarefas aparecem aqui, para você encontrar o arquivo e a tarefa de origem.",
+    "noMatch": "Nenhum resultado com “{{query}}” no nome do arquivo",
+    "missing": "Movido ou excluído",
+    "openTaskNamed": "Abrir tarefa: {{title}}",
+    "more": "Mais ações",
+    "moreNamed": "Mais ações para {{name}}",
+    "openFailed": "Não foi possível abrir “{{name}}”"
   }
 }

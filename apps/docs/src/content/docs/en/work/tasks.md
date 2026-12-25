@@ -41,6 +41,8 @@ sources:
   - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessage.tsx"
   - "apps/desktop/src/renderer/components/chat/GeneratedFilesCard.tsx"
+  - "apps/desktop/src/renderer/features/recent-outputs/RecentOutputsPage.tsx"
+  - "apps/desktop/src/main/localDb/recentOutputsCore.ts"
   - "apps/desktop/src/renderer/components/chat/AgentActionRow.tsx"
   - "apps/desktop/src/renderer/components/chat/TurnChangesCard.tsx"
   - "apps/desktop/src/renderer/components/chat/UserMessageImageLink.tsx"
@@ -156,6 +158,14 @@ For an idle plugin-engine (ACP) task that uses a shared model or an engine runni
 ## Restore an archived task’s worktree
 
 Open the archived task and select **Restore worktree** in the banner. If another task is still using the worktree, or Cindy cannot verify whether one is, recovery pauses and the saved draft stays in the snapshot. If the worktree folder changed after the snapshot was saved, Cindy leaves it as is rather than overwrite it, and the banner says so. You can retry from the same button later. After recovery, open the original worktree to continue editing the draft.
+
+## Find a file a task made
+
+When you remember making a spreadsheet but not which task it came from, open **Recent outputs** in the desktop sidebar. It lists the documents, spreadsheets, web pages and images made by tasks on this computer, newest first. You can also search by file name.
+
+Select a file name to open it in its default app, or select the task name below it to return to the request that made it. A file that has been moved or deleted stays in the list, marked **Moved or deleted**, so you can go back to the task and make it again.
+
+The list includes archived tasks, automations and tasks assigned by a buddy. It does not include tasks that ran on another computer, source code or temporary files.
 
 ## Open a file with a plugin
 
