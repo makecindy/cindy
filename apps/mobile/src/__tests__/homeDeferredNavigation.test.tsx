@@ -1,4 +1,10 @@
-import { taskListScreenAnimation, inheritSessionEntry } from '@/session/taskListNavigationPolicy';
+import {
+  isRouteDirectlyAboveHome,
+  rootStackScreenAnimation,
+  shouldUseInstantAndroidHomeTransition,
+  taskListScreenAnimation,
+  inheritSessionEntry,
+} from '@/session/taskListNavigationPolicy';
 import { SessionDrawerNavigationContext, TaskListTransitionContext, useTaskListTransition } from '@/session/SessionDrawerNavigationContext';
 // @vitest-environment jsdom
 import { act, useContext, useEffect } from 'react';
@@ -242,4 +248,29 @@ it('does not acknowledge a deferred navigation after its real route owner loses 
   act(() => dispatch!());
   expect(state.push).not.toHaveBeenCalled();
   expect(accepted).not.toHaveBeenCalled();
+});
+
+it('disables Android stack animation directly above Home while keeping deeper routes and iOS intact', () => {
+  const aboveIndex = { routes: [{ key: 'home', name: 'index' }, { key: 'session-1', name: 'sessions/[sessionId]' }] } as any;
+  const aboveDevices = { routes: [{ key: 'home', name: 'devices' }, { key: 'settings-1', name: 'settings' }] } as any;
+  const aboveDevicesIndex = { routes: [{ key: 'home', name: 'devices/index' }, { key: 'new-1', name: 'sessions/new' }] } as any;
+  const deeper = { routes: [{ key: 'home', name: 'index' }, { key: 'session-1', name: 'sessions/[sessionId]' }, { key: 'files-1', name: 'files/[sessionId]' }] } as any;
+
+  expect(isRouteDirectlyAboveHome(aboveIndex, 'session-1')).toBe(true);
+  expect(isRouteDirectlyAboveHome(aboveDevices, 'settings-1')).toBe(true);
+  expect(isRouteDirectlyAboveHome(aboveDevicesIndex, 'new-1')).toBe(true);
+  expect(isRouteDirectlyAboveHome(aboveIndex, 'home')).toBe(false);
+  expect(isRouteDirectlyAboveHome(deeper, 'files-1')).toBe(false);
+  expect(isRouteDirectlyAboveHome(undefined, 'session-1')).toBe(false);
+  expect(isRouteDirectlyAboveHome(aboveIndex, undefined)).toBe(false);
+
+  expect(shouldUseInstantAndroidHomeTransition('android', aboveIndex, 'session-1')).toBe(true);
+  expect(shouldUseInstantAndroidHomeTransition('android', deeper, 'files-1')).toBe(false);
+  expect(shouldUseInstantAndroidHomeTransition('ios', aboveIndex, 'session-1')).toBe(false);
+
+  expect(rootStackScreenAnimation({ platform: 'android', params: {}, state: aboveIndex, routeKey: 'session-1' })).toBe('none');
+  expect(rootStackScreenAnimation({ platform: 'android', params: {}, state: deeper, routeKey: 'files-1' })).toBe('default');
+  expect(rootStackScreenAnimation({ platform: 'ios', params: {}, state: aboveIndex, routeKey: 'session-1' })).toBe('default');
+  expect(rootStackScreenAnimation({ platform: 'ios', params: { taskListEntry: 'sidebar' }, state: aboveIndex, routeKey: 'session-1' })).toBe('none');
+  expect(rootStackScreenAnimation({ platform: 'ios', params: {}, preparing: true, state: aboveIndex, routeKey: 'session-1' })).toBe('none');
 });

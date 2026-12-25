@@ -126,6 +126,8 @@ import {
 } from '@/session/useSyncedComposerDraft';
 import { takeRefinementContextTail } from '@cindy/voice-input-core';
 import { Stack, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import { useRoute } from 'expo-router/react-navigation';
+import { shouldUseInstantAndroidHomeTransition } from '@/session/taskListNavigationPolicy';
 import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
 import { ProjectListIncompleteNotice } from '@/session/ProjectListIncompleteNotice';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
@@ -707,13 +709,21 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const visualFocusComposer = MOBILE_VISUAL_MOCK_ENABLED && readRouteString(params.visualFocusComposer) === '1';
   const [entryMorph] = useState(() => readComposerEntry(readRouteString(params.composerMorph) ?? undefined));
   const navigation = useNavigation();
+  const route = useRoute();
   useEffect(() => {
     if (!entryMorph) return;
-    const restore = () => navigation.setOptions({ animation: 'default' });
+    const restore = () => {
+      const animation = shouldUseInstantAndroidHomeTransition(
+        Platform.OS,
+        navigation.getState?.(),
+        route.key,
+      ) ? 'none' : 'default';
+      navigation.setOptions({ animation });
+    };
     const unsubscribe = navigation.addListener('transitionEnd' as never, restore);
     const fallback = setTimeout(restore, 1600);
     return () => { unsubscribe(); clearTimeout(fallback); };
-  }, [entryMorph, navigation]);
+  }, [entryMorph, navigation, route.key]);
   const composerDock = useComposerDock();
   const visualInitialDraft = MOBILE_VISUAL_MOCK_ENABLED ? readRouteString(params.visualDraft) : null;
   const router = useRouter();
