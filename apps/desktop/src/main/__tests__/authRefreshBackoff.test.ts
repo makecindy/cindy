@@ -36,6 +36,7 @@ function recoveryHarness() {
     const getActiveAppSession = () => ({ mode: 'cloud' });
     // Not a managed instance, so refresh keeps the ordinary path.
     const getInstanceConfig = () => null;
+    const loginCommitPending = () => false;
     const log = { debug() {} };
     ${compiled}
     return { call: refreshUnderTest, backoff: refreshBackoff,

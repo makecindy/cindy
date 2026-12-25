@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   getAccessToken: vi.fn(),
   refresh: vi.fn(),
   invalidateSession: vi.fn(),
+  session: 1,
   ownerScope: 'cloud:account-a:1',
   authRealm: 'global',
   ownerInvalidations: new Set<() => void>(),
@@ -31,6 +32,10 @@ vi.mock('../authManager', () => ({
   getAccessToken: mocks.getAccessToken,
   refresh: mocks.refresh,
   invalidateSession: mocks.invalidateSession,
+  captureRequestSession: () => {
+    const session = mocks.session;
+    return () => mocks.session === session;
+  },
 }));
 vi.mock('../i18n.desktop.js', () => ({
   getResolvedMainLocale: () => 'zh-CN',
@@ -694,6 +699,30 @@ describe('serverApiFetch', () => {
 
     expect(mocks.refresh).not.toHaveBeenCalled();
     expect(mocks.invalidateSession).toHaveBeenCalledWith('account-unavailable');
+  });
+
+  it.each(['ACCOUNT_UNAVAILABLE', 'TOKEN_EXPIRED'])('a late %s cannot refresh, replay under, or sign out the next account', async (code) => {
+    mocks.getAccessToken.mockReturnValue('test-token');
+    mocks.netFetch.mockImplementationOnce(async () => {
+      mocks.session++;
+      return new Response(JSON.stringify({ error: { code } }), { status: 401 });
+    });
+    await expect(serverApiFetch('/api/resource', { method: 'POST', baseUrl: 'https://resource.example.test' }))
+      .rejects.toMatchObject({ code, statusCode: 401 });
+    expect(mocks.netFetch).toHaveBeenCalledOnce();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.invalidateSession).not.toHaveBeenCalled();
+  });
+
+  it('does not replay a request when the account changes while its token is refreshed', async () => {
+    mocks.getAccessToken.mockReturnValue('test-token');
+    mocks.refresh.mockImplementationOnce(async () => { mocks.session++; return true; });
+    mocks.netFetch.mockImplementation(async () =>
+      new Response(JSON.stringify({ error: { code: 'TOKEN_EXPIRED' } }), { status: 401 }));
+    await expect(serverApiFetch('/api/resource', { method: 'POST', baseUrl: 'https://resource.example.test' }))
+      .rejects.toMatchObject({ code: 'TOKEN_EXPIRED', statusCode: 401 });
+    expect(mocks.netFetch).toHaveBeenCalledOnce();
+    expect(mocks.invalidateSession).not.toHaveBeenCalled();
   });
 
   it.each(['ACCOUNT_UNAVAILABLE', 'TOKEN_EXPIRED'])('detached teardown %s cannot refresh or invalidate the next account', async (code) => {

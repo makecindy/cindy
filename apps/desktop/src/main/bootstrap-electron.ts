@@ -8631,6 +8631,7 @@ const registerIpcHandlers = () => {
       return image.isEmpty() ? null : image.getSize();
     },
     uploadAvatar: async ({ buffer, mimeType }) => {
+      const ownsSession = authManager.captureRequestSession();
       const result = await uploadPublicAsset(
         {
           fetchImpl: (input, init) => net.fetch(input, init),
@@ -8640,7 +8641,7 @@ const registerIpcHandlers = () => {
         },
         { scene: 'avatar', contentType: mimeType, body: buffer },
       );
-      if (!result.ok && result.status === 401 && result.code === 'ACCOUNT_UNAVAILABLE') {
+      if (!result.ok && result.status === 401 && result.code === 'ACCOUNT_UNAVAILABLE' && ownsSession()) {
         void authManager.invalidateSession('account-unavailable');
       }
       return result;

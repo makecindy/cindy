@@ -55,6 +55,10 @@ const source = ts.createSourceFile(
 const names = new Set([
   'assertNotClientModeLocalAuthWrite',
   'apiFetch',
+  'captureLifecycleSession',
+  'captureRequestSession',
+  'loginCommitPending',
+  'resumeRefreshIfUnscheduled',
   'clearAuth',
   'recoverAccountFreeOwnerAtStartup',
   'withAccountFreeOwnerCommit',
@@ -106,11 +110,11 @@ const names = new Set([
 ]);
 const compiled = ts.transpileModule(
   `
-let authStateEpoch = 0, loginFlowEpoch = 0, accessToken = null, currentUser = null;
+let authStateEpoch = 0, committedLoginEpoch = 0, loginFlowEpoch = 0, accessToken = null, currentUser = null;
 let activeAuthRealm = 'global', pendingAuthRealm = null, loginFlowState = null, providerConfig = null;
 let pendingAccountToken = null, pendingAccountRefreshToken = null, pendingAccountMemberships = [];
 let accountDeletionRestoredNoticePending = false, confirmedAccountDeletionCredential = null;
-let coldStartAuthInFlight = null, coldStartRetryWait = null, refreshTimer = null;
+let coldStartAuthInFlight = null, coldStartRetryWait = null, refreshTimer = null, managedAuthFlight = null;
 let enterpriseGuestSignIn = null, cloudGuestReconnectStarted = false;
 let coldStartRecoveryStopped = false, coldStartRetryState = null;
 let coldStartRecoveryActive = false, coldStartGateTimedOut = false, stopColdStartNetworkWatch = null;
@@ -843,7 +847,7 @@ describe('saved login recovery after startup network failure', () => {
     expect(h.request).toHaveBeenCalledTimes(3);
     expect(h.saved.session.refreshToken).toBe('test-replacement');
     await vi.advanceTimersByTimeAsync(1);
-    expect(h.request).toHaveBeenLastCalledWith('test-replacement', 'global');
+    expect(h.request).toHaveBeenLastCalledWith('test-replacement', 'global', expect.any(Function));
     expect(h.state()).toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
     expect(h.saved.session.refreshToken).toBe('test-rotated');
     expect(h.clear).not.toHaveBeenCalled();
@@ -1997,7 +2001,7 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
     expect(h.saved.session?.refreshToken).toBe('test-other-candidate');
     expect(h.deps.expireRuntimeAuth).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(250_000);
-    expect(h.request).toHaveBeenLastCalledWith('test-other-candidate', 'global');
+    expect(h.request).toHaveBeenLastCalledWith('test-other-candidate', 'global', expect.any(Function));
     expect(h.authClient.exchangeAccountMembership).not.toHaveBeenCalled();
     h.saved.session = { version: 1, realm: 'global', refreshToken: 'test-refresh' };
     await vi.advanceTimersByTimeAsync(600_000);
@@ -2142,7 +2146,7 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
     expect(h.deps.refreshPassportSessionSingleFlight).toHaveBeenCalledTimes(1);
     if (state === 'newer') {
       expect(h.request).toHaveBeenCalledTimes(count + 1);
-      expect(h.request).toHaveBeenLastCalledWith('test-newer-resource', 'global');
+      expect(h.request).toHaveBeenLastCalledWith('test-newer-resource', 'global', expect.any(Function));
       expect(h.state().isAuthenticated).toBe(true);
     } else {
       expect(h.request).toHaveBeenCalledTimes(count);
@@ -2292,7 +2296,7 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
     fresh.request.mockResolvedValue(fresh.ok);
     await fresh.start();
     expect(fresh.request).toHaveBeenCalledTimes(1);
-    expect(fresh.request).toHaveBeenCalledWith('test-newer-projection', 'global');
+    expect(fresh.request).toHaveBeenCalledWith('test-newer-projection', 'global', expect.any(Function));
     expect(fresh.state().isAuthenticated).toBe(true);
     expect(fresh.saved.session?.refreshToken).toBe('test-rotated');
   });

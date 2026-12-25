@@ -32,6 +32,7 @@ vi.mock('../../authManager.js', () => ({
   getAccessToken: () => null, getActiveAuthRealm: () => 'cn',
   getCurrentUserId: () => state.user,
   isLocalMode: () => false,
+  captureRequestSession: () => () => true,
 }));
 vi.mock('../../analytics-settings-store.js', () => ({ isAnalyticsAllowed: () => state.allowed }));
 vi.mock('../../clientEndpointsService.js', () => ({

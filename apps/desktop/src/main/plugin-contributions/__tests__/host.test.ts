@@ -65,6 +65,7 @@ vi.mock('../../authManager', () => ({
     user: { id: harness.owner.split(':')[0], membershipKind: harness.orgId ? 'org' : 'personal', orgId: harness.orgId },
   }),
   isPassiveSharedUserDataInstance: () => harness.passive,
+  captureRequestSession: () => () => true,
 }));
 vi.mock('../../serverApiClient.desktop', () => ({
   ServerApiError: class extends Error {

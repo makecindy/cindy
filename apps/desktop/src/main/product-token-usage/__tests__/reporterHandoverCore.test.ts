@@ -28,6 +28,7 @@ vi.mock('../../maker-host/logger-adapter.js', () => ({
 }));
 vi.mock('../../authManager', () => ({
   getAccessToken: () => null, getActiveAuthRealm: () => 'cn', getCurrentUserId: () => state.user, isLocalMode: () => false,
+  captureRequestSession: () => () => true,
   onAuthStateChange: (fn: () => void) => { state.change = fn; return () => { state.change = undefined; }; },
 }));
 vi.mock("../../maker-host/active-catalog.js", () => ({ getBaseOfficialCatalog: () => undefined, getMagpieDiscoveredProviderIds: () => new Map() }));

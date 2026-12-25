@@ -2443,8 +2443,11 @@ async function apiFetch<T>(
     token?: string | null;
     timeoutMs?: number;
     baseUrl?: string;
+    ownsSession?: () => boolean;
+    skipSessionInvalidation?: boolean;
   },
 ): Promise<{ ok: boolean; status: number; data: T; retryAt?: number }> {
+  const ownsSession = options?.ownsSession ?? captureRequestSession();
   const url = (options?.baseUrl ?? authServerUrl()) + apiPath;
   const method = options?.method ?? 'GET';
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -2477,7 +2480,10 @@ async function apiFetch<T>(
       return { ok: false, status: response.status, data: null as T, retryAt };
     }
     const errorCode = (data as AuthErrorResponse | null)?.error?.code;
-    if (response.status === 401 && errorCode === 'ACCOUNT_UNAVAILABLE' && currentUser) {
+    if (
+      response.status === 401 && errorCode === 'ACCOUNT_UNAVAILABLE' &&
+      !options?.skipSessionInvalidation && currentUser && ownsSession()
+    ) {
       void invalidateSession('account-unavailable');
     }
     return {
@@ -2496,13 +2502,15 @@ async function apiFetch<T>(
 
 function requestAuthRefresh(
   refreshToken: string,
-  realm = activeAuthRealm,
+  realm: AuthRegion,
+  ownsSession: () => boolean,
 ): Promise<AuthRefreshResult> {
   return apiFetch<RefreshResponse | AuthErrorResponse>('/api/auth/refresh', {
     method: 'POST',
     body: { refreshToken, deviceId },
     timeoutMs: 0,
     baseUrl: authServerUrl(realm),
+    ownsSession,
   });
 }
 
@@ -3194,7 +3202,10 @@ function scheduleRefresh(token: string): void {
     if (delay <= 0) {
       refresh();
     } else {
-      refreshTimer = setTimeout(() => refresh(), delay);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void refresh();
+      }, delay);
     }
   } catch {
   }
@@ -3212,6 +3223,7 @@ let replacementIntegrationReloadTimers: ReturnType<typeof setTimeout>[] = [];
 const COLD_START_AUTH_GATE_TIMEOUT_MS = 20_000;
 
 let authStateEpoch = 0;
+let committedLoginEpoch = 0;
 
 const coldStartTimeoutFallbacks = new ColdStartAuthFallbackRegistry();
 
@@ -3493,7 +3505,7 @@ function scheduleRefreshRetry(epoch: number): void {
     refreshTimer = null;
   }
   const retry = () => {
-    if (authStateEpoch !== epoch) return;
+    if (authStateEpoch !== epoch && !(accessToken && currentUser)) return;
     const remaining = refreshBackoff.runtimeRemaining(epoch);
     if (remaining > 0) refreshTimer = setTimeout(retry, Math.min(remaining, 2_147_483_647));
     else {
@@ -3502,6 +3514,11 @@ function scheduleRefreshRetry(epoch: number): void {
     }
   };
   refreshTimer = setTimeout(retry, Math.min(delay, 2_147_483_647));
+}
+
+function resumeRefreshIfUnscheduled(): void {
+  if (!accessToken || !currentUser || refreshTimer !== null || refreshPromise !== null || managedAuthFlight !== null) return;
+  scheduleRefreshRetryAfterTransientFailure(authStateEpoch);
 }
 
 function clearReplacementIntegrationReloadTimers(): void {
@@ -3598,6 +3615,7 @@ async function runAuthRefreshWithReplacementRetry(
     rejectedRefreshTokens?: Set<string>;
     rateLimitDelayMs?: number;
     onFailure?: (info: RefreshFailureInfo) => void;
+    ownsSession?: () => boolean;
   },
 ): Promise<{
   result: AuthRefreshResult;
@@ -3610,6 +3628,8 @@ async function runAuthRefreshWithReplacementRetry(
   expectedVaultRefreshToken?: string | null;
   expectedActiveVaultAccountKey?: string;
 }> {
+  const ownsSession = opts.ownsSession ?? captureRequestSession();
+  const abandoned = (): boolean => opts.ownsSession !== undefined && !opts.ownsSession();
   let expectedVaultRefreshToken: string | null | undefined;
   let expectedActiveVaultAccountKey = opts.expectedActiveVaultAccountKey;
   const invalidRefreshTokens = new Set<string>();
@@ -3648,7 +3668,7 @@ async function runAuthRefreshWithReplacementRetry(
         }
       }
       if (opts.phase === 'cold-start') log.info('cold-start auth stage', { stage: 'refresh-request-start' });
-      const result = await requestAuthRefresh(refreshToken, opts.realm);
+      const result = await requestAuthRefresh(refreshToken, opts.realm, ownsSession);
       if (opts.phase === 'cold-start') log.info('cold-start auth stage', { stage: 'refresh-response' });
       const code = getRefreshErrorCode(result);
       const terminal = isDefinitiveRefreshFailure(result) || isForeignDeviceRefreshFailure(result);
@@ -3701,6 +3721,7 @@ async function runAuthRefreshWithReplacementRetry(
       return result;
     },
     readLatestStoredTokens: () => {
+      if (abandoned()) return [];
       if (expectedActiveVaultAccountKey) {
         const vault = readAuthAccountVault();
         if (vault.activeAccountKey !== expectedActiveVaultAccountKey) return [];
@@ -3750,6 +3771,7 @@ async function runAuthRefreshWithReplacementRetry(
   );
   if (
     run.failureAction?.kind === 'definitive-failure' &&
+    !abandoned() &&
     uncertainRefreshToken &&
     (invalidRefreshTokens.has(uncertainRefreshToken) ||
       (!run.rejectedTokens.includes(uncertainRefreshToken) &&
@@ -4593,9 +4615,25 @@ function requireLifecycleSession(isCurrent: () => boolean): void {
 
 function captureLifecycleSession(): () => boolean {
   const epoch = authStateEpoch;
+  const committedEpoch = committedLoginEpoch;
   const realm = activeAuthRealm;
   const userId = currentUser?.id;
-  return () => authStateEpoch === epoch && activeAuthRealm === realm && currentUser?.id === userId;
+  return () => authStateEpoch === epoch && committedLoginEpoch === committedEpoch &&
+    activeAuthRealm === realm && currentUser?.id === userId;
+}
+
+function loginCommitPending(): boolean {
+  return sealedLoginFlowCommitDepths.size > 0 && committedLoginEpoch !== authStateEpoch;
+}
+
+export function captureRequestSession(): () => boolean {
+  if (!getInstanceConfig()) {
+    const isCurrent = captureLifecycleSession();
+    return () => !loginCommitPending() && isCurrent();
+  }
+  const realm = activeAuthRealm;
+  const userId = currentUser?.id;
+  return () => activeAuthRealm === realm && currentUser?.id === userId;
 }
 
 export async function createQrLoginHandoff(): Promise<DesktopQrHandoffResult> {
@@ -4902,9 +4940,6 @@ export async function updateServerProfile(
   });
   if (!result.ok) {
     const code = result.data?.error?.code;
-    if (result.status === 401 && code === 'ACCOUNT_UNAVAILABLE') {
-      void invalidateSession('account-unavailable');
-    }
     return { ok: false, status: result.status, ...(code !== undefined ? { code } : {}) };
   }
   const membership = result.data?.membership;
@@ -6097,6 +6132,7 @@ async function completeLogin(
                 pendingAccountMemberships = [];
                 pendingAccountDeletionRestored = false;
                 accessToken = outcome.accessToken;
+                committedLoginEpoch = loginEpoch;
                 persistedRefreshTokenNeedsIdentityCheck = false;
                 clearReplacementIntegrationReloadTimers();
                 const authRealmChanged = committedRealm !== activeAuthRealm;
@@ -6160,6 +6196,7 @@ async function completeLogin(
     return loginFlowState;
   } finally {
     releaseLoginFlowCommit();
+    resumeRefreshIfUnscheduled();
   }
 }
 
@@ -6746,6 +6783,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
     return false;
   }
   if (coldStartAuthInFlight !== null && (!accessToken || !currentUser)) return false;
+  if (loginCommitPending()) return false;
   if (options?.serverRejectedToken && refreshBackoff.serverRejectedToken(authStateEpoch)) {
     scheduleRefreshRetry(authStateEpoch);
   }
@@ -6757,8 +6795,9 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
   }
 
   refreshBackoff.startRuntimeAttempt(authStateEpoch);
+  const refreshEpoch = authStateEpoch;
+  const ownsSession = captureRequestSession();
   refreshPromise = (async () => {
-    const refreshEpoch = authStateEpoch;
     const refreshWasSuperseded = (point: string): boolean => {
       if (authStateEpoch === refreshEpoch) return false;
       log.warn(
@@ -6827,6 +6866,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
           phase: 'runtime',
           realm: refreshRealm,
           withTransientRetry: false,
+          ownsSession,
         });
       const credentialCommit = result.ok
         ? await commitDesktopRefreshCredentials(result.data as RefreshResponse, refreshRealm,
@@ -7028,6 +7068,7 @@ export async function refresh(options?: { serverRejectedToken?: boolean }): Prom
     return await refreshPromise;
   } finally {
     refreshPromise = null;
+    if (authStateEpoch !== refreshEpoch) resumeRefreshIfUnscheduled();
   }
 }
 
@@ -7072,6 +7113,7 @@ function revokeLoggedOutAccountBestEffort(input: {
         body: { deviceId },
         token: input.accessToken,
         baseUrl: input.authBaseUrl,
+        skipSessionInvalidation: true,
       }).catch(() => {});
     }
     if (input.passport) {

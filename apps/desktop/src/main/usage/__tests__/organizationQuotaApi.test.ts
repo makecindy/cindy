@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   auth: { mode: 'cloud', dataOwnerId: 'owner-a', ownerGeneration: 1, user: { id: 'member-a', membershipKind: 'org' } },
 }));
 vi.mock('electron', () => ({ net: { fetch: mocks.fetch }, BrowserWindow: { getAllWindows: () => [] } }));
-vi.mock('../../authManager', () => ({ getAuthState: () => mocks.auth, getAccessToken: () => 'fixture-token', refresh: mocks.refresh, invalidateSession: mocks.invalidate }));
+vi.mock('../../authManager', () => ({ getAuthState: () => mocks.auth, getAccessToken: () => 'fixture-token', refresh: mocks.refresh, invalidateSession: mocks.invalidate, captureRequestSession: () => () => true }));
 vi.mock('../../logger', () => ({ createLogger: () => ({ error: mocks.error, warn: mocks.warn, debug: mocks.debug }) }));
 vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'en' }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://models.example.test' }));

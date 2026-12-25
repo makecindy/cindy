@@ -54,7 +54,8 @@ export interface ApiFetchOptions {
 export interface ServerApiClientPorts {
   fetch: typeof globalThis.fetch;
   locale(): string;
-  auth: Pick<typeof import('./authManager.js'), 'getAccessToken' | 'refresh' | 'invalidateSession'>;
+  auth: Pick<typeof import('./authManager.js'), 'getAccessToken' | 'refresh' | 'invalidateSession'>
+    & Partial<Pick<typeof import('./authManager.js'), 'captureRequestSession'>>;
   log: Pick<ReturnType<typeof createLogger>, 'debug' | 'warn' | 'error'>;
   random?: () => number;
 }
@@ -341,6 +342,7 @@ function isTransientGatewayResponse<T>(result: RawResponse<T>): boolean {
 }
 
 async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promise<T> {
+  const ownsSession = ports.auth.captureRequestSession?.() ?? (() => true);
   const maxTransientRetries = Math.min(1, Math.max(0, Math.floor(opts.transientGatewayRetries ?? 0)));
   const totalTimeoutMs = opts.timeoutMs ?? 0;
   const deadlineAt = totalTimeoutMs > 0 ? Date.now() + totalTimeoutMs : undefined;
@@ -364,14 +366,15 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
       result.sentAuthorization &&
       !opts.skipAutoRefresh &&
       currentCode !== 'ACCOUNT_UNAVAILABLE' &&
-      isRefreshableUnauthorizedCode(currentCode)
+      isRefreshableUnauthorizedCode(currentCode) &&
+      ownsSession()
     ) {
       opts.signal?.throwIfAborted();
       const refreshStart = timing ? Date.now() : 0;
       const refreshed = await waitForRefresh(ports.auth.refresh({ serverRejectedToken: true }), opts.signal);
       if (timing) timing.refreshMs = Math.max(0, Date.now() - refreshStart);
       opts.signal?.throwIfAborted();
-      if (refreshed) {
+      if (refreshed && ownsSession()) {
         if (maxTransientRetries > 0 && deadlineAt !== undefined && remainingTimeoutMs() <= 0) {
           result = {
             ok: false,
@@ -428,7 +431,7 @@ async function serverApiFetch<T>(apiPath: string, opts: ApiFetchOptions): Promis
         ? statusToCode(result.status)
         : errCode;
     if (
-      !opts.skipSessionInvalidation && result.status === 401 &&
+      !opts.skipSessionInvalidation && result.status === 401 && ownsSession() &&
       (errCode === 'ACCOUNT_UNAVAILABLE' ||
         (refreshedAndRetried && isRefreshableUnauthorizedCode(errCode)))
     ) {

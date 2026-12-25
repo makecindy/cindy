@@ -15,7 +15,7 @@ const f = vi.hoisted(() => ({
 vi.mock('electron', () => ({ net: { fetch: (...args: any[]) => f.netFetch(...args) } }));
 vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'zh-CN' }));
 vi.mock('../../logger.js', () => ({ createLogger: () => f.log }));
-vi.mock('../../authManager.js', () => ({ getDeviceId: () => f.self, getAccessToken: () => null }));
+vi.mock('../../authManager.js', () => ({ getDeviceId: () => f.self, getAccessToken: () => null, captureRequestSession: () => () => true }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => f.root,
   isAppSessionBoundaryPending: () => false,
