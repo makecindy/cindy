@@ -70,12 +70,16 @@ function setupMain(options: {
   agents?: string[];
   modelEfforts?: string[];
   routeExists?: boolean;
+  failViews?: boolean;
 } = {}) {
   const config = routeConfig();
   if (options.routeExists === false) config.routes = [];
   const resolver = createModelGroupResolver({
     config: () => config,
-    views: async () => options.views ?? [view()],
+    views: async () => {
+      if (options.failViews) throw new Error('catalog read failed');
+      return options.views ?? [view()];
+    },
     agents: () => options.agents ?? ['claude-code'],
     harnessInstalled: async () => true,
     quotaWindows: async () => new Map(),
@@ -186,8 +190,39 @@ function routeWorkerRequest() {
   };
 }
 
+const FIXED_REASONS = new Set([
+  'route-missing-fallback',
+  'route-missing-failed',
+  'route-resolve-failed-fallback',
+  'route-resolve-failed-failed',
+  'route-unavailable-fallback',
+  'route-unavailable-failed',
+  'route-routed-explicit-effort',
+  'route-routed-without-effort',
+  'route-routed-effort-low',
+  'route-routed-effort-medium',
+  'route-routed-effort-high',
+  'route-routed-effort-other',
+]);
+
 function routeDiagnostics() {
-  return capturedLogs.filter(entry => entry.scope === 'orca-worker-route-effort' && entry.level === 'info');
+  return capturedLogs.filter(entry => entry.scope === 'orca-worker-route-effort' && entry.level === 'info' && entry.msg === 'Worker route resolution');
+}
+
+function existingLogs() {
+  const diagnostics = new Set(routeDiagnostics());
+  return capturedLogs.filter(entry => !diagnostics.has(entry));
+}
+
+function expectFixedDiagnostic(entry: (typeof capturedLogs)[number] | undefined, reason: string) {
+  expect(entry).toEqual({
+    scope: 'orca-worker-route-effort',
+    level: 'info',
+    msg: 'Worker route resolution',
+    meta: { stage: 'worker-create-route', reason },
+  });
+  expect(FIXED_REASONS.has(reason)).toBe(true);
+  expect(Object.keys(entry!.meta as object).sort()).toEqual(['reason', 'stage']);
 }
 
 beforeEach(() => {
@@ -299,5 +334,80 @@ describe('Worker route resolution diagnostic', () => {
       stage: 'worker-create-route',
       reason: 'route-missing-failed',
     });
+  });
+
+  it('logs a resolve-failed reason and keeps the existing prepare warning when the resolver throws', async () => {
+    const { service } = setupMain({ failViews: true });
+    const fallback = await service.createWorker(routeWorkerRequest());
+    expect(fallback).toMatchObject({ ok: true, resolved: { model: MODEL_ID, providerId: PROVIDER_ID, effort: 'low' } });
+    expect(existingLogs()).toEqual([{
+      scope: 'model-groups:session-start',
+      level: 'warn',
+      msg: 'model group prepare failed; creating the task on its saved model',
+      meta: { error: 'catalog read failed' },
+    }]);
+    expectFixedDiagnostic(routeDiagnostics()[0], 'route-resolve-failed-fallback');
+    expect(JSON.stringify(routeDiagnostics()[0]!.meta)).not.toContain('catalog read failed');
+
+    capturedLogs.length = 0;
+    const failed = await service.createWorker({
+      leadSessionId: 'lead-1',
+      role: 'reviewer',
+      label: 'reviewer-6',
+      modelGroup: ROUTE_ID,
+      routeTaskEffort: null,
+    });
+    expect(failed).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
+    expect(existingLogs()).toHaveLength(1);
+    expectFixedDiagnostic(routeDiagnostics()[0], 'route-resolve-failed-failed');
+  });
+
+  it('shows existing logs cannot distinguish the routed, unavailable, and missing paths', async () => {
+    const scenarios = [
+      {
+        name: 'routed-high',
+        setup: () => setupMain(),
+        reason: 'route-routed-effort-high',
+      },
+      {
+        name: 'routed-low',
+        setup: () => {
+          const prepared = setupMain();
+          prepared.config.routes[0]!.candidates[0] = { ...prepared.config.routes[0]!.candidates[0]!, effort: 'low' };
+          return prepared;
+        },
+        reason: 'route-routed-effort-low',
+      },
+      {
+        name: 'routed-without-effort',
+        setup: () => setupMain({ views: [view({ efforts: [] })], modelEfforts: [] }),
+        reason: 'route-routed-without-effort',
+      },
+      {
+        name: 'unavailable-fallback',
+        setup: () => setupMain({ views: [view({ suspended: true })] }),
+        reason: 'route-unavailable-fallback',
+      },
+      {
+        name: 'missing-fallback',
+        setup: () => setupMain({ routeExists: false }),
+        reason: 'route-missing-fallback',
+      },
+    ];
+    const baselines: Array<{ name: string; logs: typeof capturedLogs }> = [];
+    const reasons: string[] = [];
+    for (const scenario of scenarios) {
+      capturedLogs.length = 0;
+      const { service } = scenario.setup();
+      const result = await service.createWorker(routeWorkerRequest());
+      expect(result).toMatchObject({ ok: true });
+      baselines.push({ name: scenario.name, logs: existingLogs() });
+      expect(routeDiagnostics()).toHaveLength(1);
+      expectFixedDiagnostic(routeDiagnostics()[0], scenario.reason);
+      reasons.push((routeDiagnostics()[0]!.meta as { reason: string }).reason);
+    }
+    expect(baselines.every(item => item.logs.length === 0)).toBe(true);
+    expect(new Set(baselines.map(item => JSON.stringify(item.logs))).size).toBe(1);
+    expect(new Set(reasons).size).toBe(scenarios.length);
   });
 });

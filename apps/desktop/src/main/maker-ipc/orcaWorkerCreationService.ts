@@ -318,6 +318,8 @@ const routeEffortLog = createLogger('orca-worker-route-effort');
 type WorkerRouteResolutionReason =
   | 'route-missing-fallback'
   | 'route-missing-failed'
+  | 'route-resolve-failed-fallback'
+  | 'route-resolve-failed-failed'
   | 'route-unavailable-fallback'
   | 'route-unavailable-failed'
   | 'route-routed-explicit-effort'
@@ -329,6 +331,7 @@ type WorkerRouteResolutionReason =
 
 function workerRouteResolutionReason(params: {
   modelGroup: Awaited<ReturnType<ModelGroupSessionStart['prepare']>>;
+  resolveFailed: boolean;
   effort: string | undefined;
   hasExplicitFallbackAgent: boolean;
   explicitTaskEffort: boolean;
@@ -340,6 +343,9 @@ function workerRouteResolutionReason(params: {
     if (params.effort === 'medium') return 'route-routed-effort-medium';
     if (params.effort === 'high') return 'route-routed-effort-high';
     return 'route-routed-effort-other';
+  }
+  if (params.resolveFailed) {
+    return params.hasExplicitFallbackAgent ? 'route-resolve-failed-fallback' : 'route-resolve-failed-failed';
   }
   if (params.modelGroup === null) {
     return params.hasExplicitFallbackAgent ? 'route-missing-fallback' : 'route-missing-failed';
@@ -1331,10 +1337,12 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       && workingParams.effort !== undefined && (!hasExplicitFallbackAgent || (!workingParams.model && !workingParams.providerId))
       ? workingParams.effort : undefined;
     const callerExplicitModelGroupEffort = routeTaskEffort === null ? undefined : routeTaskEffort ?? legacyModelGroupEffort;
+    let routeResolveFailed = false;
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
       keptModelName: workingParams.model || (lead.agentKind === 'acp' ? '' : lead.model),
       ...(callerExplicitModelGroupEffort ? { context: { effort: callerExplicitModelGroupEffort, taskEffort: true } } : {}),
       ...(lead.remoteHostId ? { sshHostId: lead.remoteHostId } : {}),
+      onResolveError: () => { routeResolveFailed = true; },
     }) : null;
     const groupRoute = modelGroup?.route;
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined) {
@@ -1342,6 +1350,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
         stage: 'worker-create-route',
         reason: workerRouteResolutionReason({
           modelGroup,
+          resolveFailed: routeResolveFailed,
           effort: groupRoute?.effort,
           hasExplicitFallbackAgent,
           explicitTaskEffort: callerExplicitModelGroupEffort !== undefined,
