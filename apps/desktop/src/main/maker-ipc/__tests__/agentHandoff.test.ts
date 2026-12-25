@@ -1949,6 +1949,31 @@ describe('Pi to Codex handoff text', () => {
 });
 
 describe('createAgentHandoffPendingRegistry', () => {
+  it('reload drops a cached empty peek and makes an in-flight read query again', async () => {
+    let stored: string | null = null;
+    let release: (() => void) | undefined;
+    const query = vi.fn(async () => {
+      const seen = stored;
+      if (release === undefined) await new Promise<void>(resolve => { release = resolve; });
+      return seen;
+    });
+    const reg = createAgentHandoffPendingRegistry(query);
+    const inFlight = reg.peek('s1');
+    await vi.waitFor(() => expect(release).toBeDefined());
+    stored = 'COMMITTED';
+    reg.reload('s1');
+    release!();
+    expect(await inFlight).toBe('COMMITTED');
+    expect(query).toHaveBeenCalledTimes(2);
+
+    const generation = reg.readGeneration('s1');
+    reg.invalidate('s1');
+    expect(await reg.peek('s1')).toBeNull();
+    reg.reload('s1');
+    expect(await reg.peek('s1')).toBe('COMMITTED');
+    expect(reg.readGeneration('s1')).toBe(generation);
+  });
+
   it('set → peek 命中内存,consume 后不再注入且不回查 DB', async () => {
     const query = vi.fn(async () => 'from-db');
     const consumed = vi.fn();

@@ -79,11 +79,27 @@ export interface ProviderShareGroup {
   deviceName: string;
   shares: ProviderShareItem[];
   unsupported: boolean;
+  error?: string;
 }
 
 export interface ShareableProvider {
   id: string;
   name: string;
+}
+
+export interface ShareableProviderPickResult { current: boolean; providers: ShareableProvider[]; error: string; }
+export interface ShareableProviderLinkResult { current: boolean; link: string; error: string; }
+export interface ProviderShareLinkEffects {
+  onLink?: (link: string) => void;
+  copyLink?: (link: string) => Promise<void>;
+  onCopied?: () => void;
+  refresh?: () => Promise<void>;
+}
+export interface ProviderSharePicker {
+  load(deviceId: string): Promise<ShareableProviderPickResult>;
+  createLink(deviceId: string, providerId: string, effects?: ProviderShareLinkEffects): Promise<ShareableProviderLinkResult>;
+  cancel(): boolean;
+  dispose(): boolean;
 }
 
 export interface ShareLinkResult {
@@ -108,6 +124,7 @@ export class SettingsService {
   redeemGiftCard(code: string): Promise<GiftCardRedeemOutcome>;
   listProviderShares(): Promise<ProviderShareGroup[]>;
   listShareableProviders(deviceId: string): Promise<ShareableProvider[]>;
+  createProviderSharePicker(): ProviderSharePicker;
   createProviderShareLink(deviceId: string, providerId: string): Promise<ShareLinkResult>;
   decideProviderShareRequest(deviceId: string, requestId: string, decision: 'approve' | 'reject'): Promise<void>;
   updateProviderShareMember(deviceId: string, shareId: string, memberId: string, action: 'pause-member' | 'resume-member' | 'remove-member'): Promise<void>;

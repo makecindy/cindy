@@ -68,6 +68,7 @@ import { ASYNC_QUESTION_ANSWER, AgentNotAuthenticatedError, AgentStartupCleanupP
 import { isSupportedRuntimeEffort } from '../../maker-ipc/runtimeSelectionAxes.js';
 import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget.js';
 
+import { CINDY_EXEC_MCP_SERVER } from '../executor/ccMcp';
 import { EXEC_SERVER_WS_PATH } from '../controller/execServerRelay';
 import { RemoteAgentRemoteError, RemoteAgentRunClient, type RemoteAgentInvoke, type RemoteAgentPoller } from '../controller/runClient';
 import { EventLog, waitForAny } from '../eventLog';
@@ -145,6 +146,8 @@ import { createProviderToolResultsInterceptor } from './providerToolResults';
 import {
   createHostMemorySampler,
   evaluateMemoryPressure,
+  evaluateV8HeapPressure,
+  readValidProcessV8Pressure,
   resolveIdleResidentReclaimPolicy,
   type HostMemoryReader,
   type IdleResidentReclaimPolicy,
@@ -177,11 +180,45 @@ const MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024;
 const SWEEP_INTERVAL_MS = 5_000;
 const STATE_INTERVAL_MS = 2_000;
 const MAX_REMEMBERED_CALLS = 256;
-const MCP_SESSION_PATH_RE = /^\/mcp\/[A-Za-z0-9_-]{1,64}$/;
+const MCP_SESSION_PATH_RE = /^\/mcp\/([A-Za-z0-9_-]{1,64})$/;
+const MCP_WELL_KNOWN_PATH_RE = /^\/mcp\/([A-Za-z0-9_-]{1,64})\/\.well-known\/.+/;
 
 function isMcpSessionDeleteRequest(request: TunnelHttpRequest): boolean {
   if (request.method.toUpperCase() !== 'DELETE') return false;
   return MCP_SESSION_PATH_RE.test(request.path.split('?')[0]);
+}
+
+function localMcpGetResponse(
+  request: TunnelHttpRequest,
+  configuredServers: ReadonlySet<string>,
+  hostToolsOnly: boolean,
+): TunnelHttpResponse | null {
+  if (request.method.toUpperCase() !== 'GET') return null;
+  const pathname = request.path.split('?')[0];
+  const sessionMatch = MCP_SESSION_PATH_RE.exec(pathname);
+  if (sessionMatch) {
+    const serverName = sessionMatch[1];
+    if (serverName === CINDY_EXEC_MCP_SERVER) {
+      return hostToolsOnly ? null : { status: 405, headers: [['allow', 'POST']] };
+    }
+    if (configuredServers.has(serverName)) {
+      return { status: 405, headers: [['allow', 'POST, DELETE']] };
+    }
+    return null;
+  }
+  if (hostToolsOnly) return null;
+  const wellKnownMatch = MCP_WELL_KNOWN_PATH_RE.exec(pathname);
+  if (
+    pathname.startsWith('/.well-known/')
+    || (wellKnownMatch && (wellKnownMatch[1] === CINDY_EXEC_MCP_SERVER || configuredServers.has(wellKnownMatch[1])))
+  ) {
+    return {
+      status: 404,
+      headers: [['content-type', 'application/json']],
+      body: Buffer.from(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'unknown path' } })),
+    };
+  }
+  return null;
 }
 
 function isClosingRun(run: Pick<Run, 'closing' | 'closedAt'>): boolean {
@@ -825,6 +862,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   const memoryReclaimInFlight = new Set<Run>();
   let lruPressureActive = false;
   let memoryPressureActive = false;
+  let processV8PressureActive = false;
   let lastMemoryReclaimAt = -Infinity;
   let sweepTimer: ReturnType<typeof setInterval> | null = null;
   const key = (controller: string, id: string) => `${controller}\0${id}`;
@@ -1397,6 +1435,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (runs.size === 0) {
       lruPressureActive = false;
       memoryPressureActive = false;
+      processV8PressureActive = false;
       memoryReclaimInFlight.clear();
     }
     if (sweepTimer && runs.size === 0 && uploads.size === 0 && pendingStandbyCompletions.size === 0) {
@@ -1552,7 +1591,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     if (reclaimMs <= 0) {
       lruPressureActive = false;
       memoryPressureActive = false;
-    } else if (idleLocalCount > 0 || memoryPressureActive) {
+      processV8PressureActive = false;
+    } else if (idleLocalCount > 0 || memoryPressureActive || processV8PressureActive) {
       earlyCandidates.sort((a, b) => (a.activeAt - b.activeAt) || a.id.localeCompare(b.id));
       const evicted = new Set<Run>();
 
@@ -1588,44 +1628,60 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         );
         const cooldownElapsed = memoryReclaimInFlight.size === 0
           && t - lastMemoryReclaimAt >= idleReclaimPolicy.memoryPressureCooldownMs;
-        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive)) {
+        const usesProcessV8Fallback = () => !deps.readMemory && process.platform === 'darwin';
+        if (cooldownElapsed && (pressureEligible.length > 0 || memoryPressureActive || processV8PressureActive)) {
           const snapshot = memorySampler.sample(t);
+          let active = false;
+          let meta: Record<string, unknown> = {};
           if (snapshot) {
             const evaluation = evaluateMemoryPressure(snapshot, memoryPressureActive, idleReclaimPolicy);
             memoryPressureActive = evaluation.active;
-            if (memoryPressureActive && pressureEligible.length > 0) {
-              let taken = 0;
-              for (const run of pressureEligible) {
-                if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
-                memoryReclaimInFlight.add(run);
-                if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, {
-                  availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
-                  totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
-                  enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
-                  exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
-                  ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
-                  ...(snapshot.compressedBytes !== undefined
-                    ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
-                    : {}),
-                }, (reclaimed) => {
-                  memoryReclaimInFlight.delete(run);
-                  if (reclaimed) {
-                    lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
-                    memorySampler.invalidate();
-                  }
-                })) {
-                  memoryReclaimInFlight.delete(run);
-                  continue;
+            if (usesProcessV8Fallback()) {
+              processV8PressureActive = memoryPressureActive
+                && evaluateV8HeapPressure(snapshot, processV8PressureActive, idleReclaimPolicy);
+            }
+            active = memoryPressureActive;
+            meta = {
+              availableMiB: Math.round(snapshot.availableBytes / (1024 * 1024)),
+              totalMiB: Math.round(snapshot.totalBytes / (1024 * 1024)),
+              enterMiB: Math.round(evaluation.enterBytes / (1024 * 1024)),
+              exitMiB: Math.round(evaluation.exitBytes / (1024 * 1024)),
+              ...(snapshot.pressureLevel ? { pressureLevel: snapshot.pressureLevel } : {}),
+              ...(snapshot.compressedBytes !== undefined
+                ? { compressedMiB: Math.round(snapshot.compressedBytes / (1024 * 1024)) }
+                : {}),
+            };
+          } else if (usesProcessV8Fallback()) {
+            const v8Sample = readValidProcessV8Pressure();
+            processV8PressureActive = v8Sample
+              ? evaluateV8HeapPressure(v8Sample, processV8PressureActive, idleReclaimPolicy)
+              : false;
+            active = processV8PressureActive;
+          }
+          if (active && pressureEligible.length > 0) {
+            let taken = 0;
+            for (const run of pressureEligible) {
+              if (taken >= idleReclaimPolicy.memoryPressureEvictBatch) break;
+              memoryReclaimInFlight.add(run);
+              if (!reclaimColdRun(run, 'memory-pressure', idleReclaimPolicy.memoryPressureMinIdleMs, t, meta, (reclaimed) => {
+                memoryReclaimInFlight.delete(run);
+                if (reclaimed) {
+                  lastMemoryReclaimAt = Math.max(lastMemoryReclaimAt, now());
+                  memorySampler.invalidate();
                 }
-                evicted.add(run);
-                idleLocalCount -= 1;
-                taken += 1;
+              })) {
+                memoryReclaimInFlight.delete(run);
+                continue;
               }
+              evicted.add(run);
+              idleLocalCount -= 1;
+              taken += 1;
             }
           }
         }
       } else {
         memoryPressureActive = false;
+        processV8PressureActive = false;
       }
     }
     stopSweepIfIdle();
@@ -2207,6 +2263,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           })
         : null;
       const execConns = new Set<string>();
+      const configuredMcpServers = new Set(payload.mcpServers);
+      const hostToolsOnly = payload.options.localApplication?.hostToolsOnly === true;
       let mcpReplay: ReturnType<typeof createMcpPrewarmReplay> | null = null;
       const tunnel = await timing.measure('tunnel-prepare', () =>
         createRunTunnel({
@@ -2244,6 +2302,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             }
             const replayed = drainingCancelledStartup() ? null : mcpReplay?.(request, !startupComplete);
             if (replayed) return replayed;
+            if (!isClosingRun(run) && !signal.aborted) {
+              const localGet = localMcpGetResponse(request, configuredMcpServers, hostToolsOnly);
+              if (localGet) return localGet;
+            }
             return reverseHttp(run, request, signal);
           },
           wsOpen: (connId, wsPath) => {
@@ -3905,7 +3967,10 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const rawArgs = Array.isArray(raw) ? raw : [];
       const args = method === 'send' ? rawArgs : takeGroupNewRound(run, callId, method, rawArgs);
       const target = (handle as unknown as Record<string, unknown>)[method];
-      if (typeof target !== 'function') fail('REMOTE_AGENT_UNSUPPORTED', `${method} is not supported by this agent`);
+      if (typeof target !== 'function') {
+        fail(method === 'compactSession' ? 'UNSUPPORTED_CAPABILITY' : 'REMOTE_AGENT_UNSUPPORTED',
+          `${method} is not supported by this agent`);
+      }
       let callArgs: unknown[] = args;
       if (run.trust === 'guest') {
         if (method === 'setVendorOptions') callArgs = [sanitizeGuestVendorOptions(args[0])];
@@ -4085,6 +4150,16 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             applied = snapshotAppliedSelection(handle);
           }
           value = await confirmRuntimeSelection(run, handle, applied, model, nextProviderId, runtimeAxes, runtimeDeviceId);
+        } else if (method === 'compactSession' && run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+          const assertCurrent = () => {
+            if (run.closing || run.handle !== handle || !deps.isOwnerCurrent(run.owner)) {
+              fail('REMOTE_AGENT_EXPIRED', 'task has ended');
+            }
+            if (!deps.isControllerAuthorized(run.controller) || !delegatedRunAllowed(run)) fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
+          };
+          const beforeDispatch = Object.assign(async () => assertCurrent(), { assertCurrent });
+          assertCurrent();
+          value = await handle.compactSession!(callArgs[0] as string | undefined, beforeDispatch);
         } else if (method === 'requiresModelSwitchRebuild' && windowRequiresRebuild) {
           value = true;
         } else {
@@ -4124,7 +4199,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (runtimeSelectionMutated) run.runtimeSelectionPending = false;
     } catch (error) {
       const info = remoteAgentErrorInfo(error);
-      if (error instanceof TurnDispatchRejectedError) info.code = error.code;
+      if (error instanceof TurnDispatchRejectedError) {
+        info.code = error.code;
+        if ((method === 'send' || method === 'steer') && error.diagnostic === 'acp-image-prompt-too-large') {
+          info.dispatchDiagnostic = error.diagnostic;
+        }
+      }
       if (method === 'send' && run.lastSendCallId === callId) {
         const pluginSendFailure = run.pluginAccountSwitch ? pluginAccountSendFailureOf(error, info) : null;
         const sendFailure = isAccountSendFailure(info) ? info : pluginSendFailure;

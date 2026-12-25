@@ -161,7 +161,7 @@ describe('Bot conversation read position', () => {
     }
     const view = render(<BotSessionView />);
     if (first === 'home') {
-      await view.findByTestId('chat');
+      await waitFor(() => expect(view.getByTestId('chat').dataset.readonly).toBe('no'));
       await act(async () => hydrateDesktopRemoteOutbox('owner-1'));
       expect(getStickySessionDeviceId('session-1')).toBeUndefined();
     }

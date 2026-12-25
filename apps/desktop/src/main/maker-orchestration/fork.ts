@@ -1,5 +1,5 @@
 import { getUserDataDir } from '../userDataPath.js';
-import { bindHistoryDirectory, canRecoverLocalAcpRewind, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
+import { bindHistoryDirectory, canRecoverAcpRewind, claimSideChat, forkError, type ForkErrorCode } from './sessionBranchCreationCore.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
 import { randomFillSync } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
@@ -9,6 +9,7 @@ import { CodexResumePreparationBlockedError, NotSupportedError, isCodexHistoryRe
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { isClaudeSessionOwnerRefusedError } from '@cindy/maker-shared/error-redaction';
 
+import { isCompanionShadowed } from '../companion-cloud/homes.js';
 import { assertCindyMakeSessionAvailable } from '../cindy-make/featureGate.js';
 import { parseProviderShareAgentDeviceId } from '../device-link/providerShareGuestCore.js';
 import type { remoteBackgroundInvoke } from '../device-link/index.js';
@@ -23,7 +24,7 @@ import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { ForkSessionArgs } from '../localDb/client/tx/types.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
-import { sessions, messages } from '../localDb/schema';
+import { botProfiles, botSessionLinks, sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
 import { parseAgentMetaRecord } from '../localDb/messageMutations.js';
 import { computeForkSourceMessagesDigest } from '../localDb/forkRecoverySnapshot.js';
@@ -45,6 +46,7 @@ import {
   resolveClaudeForkAssistantAnchor,
 } from './claudeTranscriptAnchors';
 import { createLogger } from '../logger';
+import { assertCompanionMainChatEligible } from './sideChatEligibilityCore.js';
 
 const log = createLogger('maker-orchestration/fork');
 
@@ -190,9 +192,17 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
   if (!source || source.status !== 'active') {
     throw forkError('SOURCE_NOT_FOUND', 'Source task is unavailable');
   }
-  if ((source.source === 'side-chat' && !source.sideChatPromoted) || source.source === 'review' || source.source === 'bot') {
+  if ((source.source === 'side-chat' && !source.sideChatPromoted) || source.source === 'review') {
     throw forkError('UNSUPPORTED_HISTORY', 'Open a side chat from the main task');
   }
+  const assertCompanionMainChat = () => assertCompanionMainChatEligible({
+    db,
+    schema: { botProfiles, botSessionLinks, sessions },
+    owner,
+    isShadowed: isCompanionShadowed,
+    assertCurrent: check,
+  }, sourceSessionId);
+  if (source.source === 'bot') await assertCompanionMainChat();
   if (childId) {
     const [existing] = await db.select().from(sessions).where(eq(sessions.id, childId)).limit(1);
     if (existing) {
@@ -201,6 +211,7 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
       }
       const [history] = await db.select({ total: count() }).from(messages).where(eq(messages.sessionId, childId));
       await assertTaskActionCurrent();
+      if (source.source === 'bot') await assertCompanionMainChat();
       check();
       return sessionToCamel({ ...existing, messageCount: history.total });
     }
@@ -231,7 +242,11 @@ async function forkSideChat(ports: ForkOrchestrationPorts, sourceSessionId: stri
         claim = claimSideChat(profile, directory, childId, sourceSessionId, anchor.clientId!, snapshot, check);
       } : undefined,
       ...(childId ? { setSideChatRetryable: (value: boolean) => { canRetry = value; } } : {}),
-      beforeEffect, assertCurrent: async () => beforeEffect(),
+      beforeEffect,
+      assertCurrent: async () => {
+        if (source.source === 'bot') await assertCompanionMainChat();
+        beforeEffect();
+      },
     });
   } catch (error) {
     if (childId && claim && canRetry) {
@@ -637,29 +652,16 @@ async function resolveForkNativeSource(
       LIMIT 1`,
     positionParams,
   );
-  const rewoundAcpHistory = !historyTarget && invalidated && rebuildBoundary?.rewound &&
-    (source.agentKind === 'acp' || rebuildBoundary.sourceAgentKind === 'acp');
-  if (rewoundAcpHistory) {
-    const firstSwitchBeforeMarker = await client.queryOne<{ rewind_at: number | null }>(
-      `SELECT rewind_at FROM messages
-        WHERE session_id = ?
-          AND role = 'agent_switch'
-          AND (created_at > ? OR (created_at = ? AND rowid > ?))
-          AND (created_at < ? OR (created_at = ? AND rowid < ?))
-        ORDER BY created_at ASC, rowid ASC
-        LIMIT 1`,
-      [...positionParams, invalidated.created_at, invalidated.created_at, invalidated.rowid],
-    );
-    if (firstSwitchBeforeMarker
-      ? firstSwitchBeforeMarker.rewind_at !== null
-      : source.agentKind === 'acp' && !canRecoverLocalAcpRewind(source, invalidated)) {
-      throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
-    }
-  }
   const rewindMarker = !invalidated || rebuildBoundary?.rewound
     ? invalidated
-    : await client.queryOne<{ created_at: number; rowid: number }>(
-      `SELECT created_at, rowid FROM messages
+    : await client.queryOne<{
+      id: string;
+      content: string;
+      rewind_at: number | null;
+      created_at: number;
+      rowid: number;
+    }>(
+      `SELECT id, content, rewind_at, created_at, rowid FROM messages
         WHERE session_id = ?
           AND role = 'context_rebuild'
           AND (created_at > ? OR (created_at = ? AND rowid > ?))
@@ -669,6 +671,28 @@ async function resolveForkNativeSource(
         LIMIT 1`,
       positionParams,
     );
+  const rewindMarkerBoundary = rewindMarker
+    ? (rewindMarker === invalidated ? rebuildBoundary : parseContextRebuildBoundary(rewindMarker.content))
+    : null;
+  const rewoundAcpHistory = !historyTarget && rewindMarker && rewindMarkerBoundary?.rewound &&
+    (source.agentKind === 'acp' || rewindMarkerBoundary.sourceAgentKind === 'acp');
+  if (rewoundAcpHistory) {
+    const firstSwitchBeforeMarker = await client.queryOne<{ rewind_at: number | null }>(
+      `SELECT rewind_at FROM messages
+        WHERE session_id = ?
+          AND role = 'agent_switch'
+          AND (created_at > ? OR (created_at = ? AND rowid > ?))
+          AND (created_at < ? OR (created_at = ? AND rowid < ?))
+        ORDER BY created_at ASC, rowid ASC
+        LIMIT 1`,
+      [...positionParams, rewindMarker.created_at, rewindMarker.created_at, rewindMarker.rowid],
+    );
+    if (firstSwitchBeforeMarker
+      ? firstSwitchBeforeMarker.rewind_at !== null
+      : !canRecoverAcpRewind(rewindMarker)) {
+      throw forkError('UNSUPPORTED_HISTORY', '目标消息对应的历史引擎会话已因上下文重建失效');
+    }
+  }
   const rewindBoundary: MessagePosition | undefined = rewindMarker
     ? { createdAt: rewindMarker.created_at, rowid: rewindMarker.rowid }
     : undefined;
@@ -688,8 +712,9 @@ async function resolveForkNativeSource(
     ? parsePluginEngineSwitchExit(nextSwitch.content)
     : null;
   const exitBoundary = parsedNextSwitch ?? pluginEngineExit;
-  const agentDeviceId = exitBoundary && Object.hasOwn(exitBoundary, 'fromAgentDeviceId')
+  const rawAgentDeviceId = exitBoundary && Object.hasOwn(exitBoundary, 'fromAgentDeviceId')
     ? exitBoundary.fromAgentDeviceId ?? null : source.agentDeviceId ?? null;
+  const agentDeviceId = rawAgentDeviceId === '' ? null : rawAgentDeviceId;
   if (
     nextSwitch &&
     (!invalidated ||
@@ -1292,7 +1317,11 @@ async function forkSessionAtMessage(
     }
     if (
       forkSource.agentDeviceId
-      && (isSharedTaskPeer(forkSource.agentDeviceId) || Boolean(parseProviderSharePeer(forkSource.agentDeviceId)))
+      && (
+        isSharedTaskPeer(forkSource.agentDeviceId)
+        || Boolean(parseProviderSharePeer(forkSource.agentDeviceId))
+        || !/^[A-Za-z0-9_.:-]{1,128}$/.test(forkSource.agentDeviceId)
+      )
     ) {
       throw forkError('UNSUPPORTED_HISTORY', 'Invalid plugin engine target device');
     }

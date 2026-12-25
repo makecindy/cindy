@@ -61,6 +61,170 @@ describe('image paths named by a command step', () => {
   });
 });
 
+describe('Windows command image paths (platform-specific)', () => {
+  it('keeps raw backslash, drive and UNC candidates on Windows while preserving POSIX unescaping', () => {
+    const cases = [
+      ['python .\\out\\chart.png', '.\\out\\chart.png', '.outchart.png'],
+      ['python out\\chart.png', 'out\\chart.png', 'outchart.png'],
+      ['python save.py C:\\tmp\\shot\\a.png', 'C:\\tmp\\shot\\a.png', 'C:tmpshota.png'],
+      ['python save.py "\\\\server\\share\\pics\\a.png"', '\\\\server\\share\\pics\\a.png', '\\server\\share\\pics\\a.png'],
+    ] as const;
+    for (const [command, windows, posix] of cases) {
+      const paths = readCommandImageScope('PowerShell', { command })?.paths ?? [];
+      expect(paths).toContain(process.platform === 'win32' ? windows : posix);
+    }
+    expect(readCommandImageScope('PowerShell', { command: 'python .\\out\\chart.png' })?.paths).toEqual(
+      process.platform === 'win32' ? ['.\\out\\chart.png', '.outchart.png'] : ['.outchart.png'],
+    );
+    expect(readCommandImageScope('PowerShell', { command: 'python out\\chart.png' })?.paths).toEqual(
+      process.platform === 'win32' ? ['out\\chart.png', 'outchart.png'] : ['outchart.png'],
+    );
+    expect(pathsFor('shoot My\\ Pictures/a.png')).toContain('/work/My Pictures/a.png');
+  });
+
+  it.each([
+    ['outputs/images\\chart.png', 'outputs/imageschart.png'],
+    ['./out\\a.png', './outa.png'],
+    ['D:/data/out\\a.png', 'D:/data/outa.png'],
+  ])('reads %s with mixed separators only on Windows', (mixed, posix) => {
+    const command = readCommandImageScope('PowerShell', { command: `python save.py --out=${mixed}` });
+    const printed = commandImageSource({ paths: [], dirs: [] }, `saved ${mixed}`, STARTED_AT);
+    for (const paths of [command?.paths ?? [], printed?.paths ?? []]) {
+      expect(paths).toContain(posix);
+      if (process.platform === 'win32') expect(paths).toContain(mixed);
+      else expect(paths).not.toContain(mixed);
+    }
+  });
+
+  it('resolves a cd target with mixed separators by platform', () => {
+    expect(pathsFor('cd outputs/images\\sub && shoot a.png')).toContain(
+      process.platform === 'win32' ? '/work/outputs/images/sub/a.png' : '/work/outputs/imagessub/a.png',
+    );
+  });
+
+  it('does not turn a slash-first cd target into a network path', () => {
+    expect(readCommandImageScope('PowerShell', { command: 'cd /\\server\\share && shoot a.png' })?.dirs).toEqual(['/servershare']);
+  });
+
+  it('leaves paths written only with forward slashes unchanged', () => {
+    expect(readCommandImageScope('Bash', { command: 'shoot out/a.png /tmp/b.png --force' })?.paths).toEqual(['out/a.png', '/tmp/b.png']);
+  });
+
+  it('expands ~\\ only with Windows host path semantics', () => {
+    const command = 'python save.py ~\\Pictures\\a.png';
+    const paths = readCommandImageScope('PowerShell', { command })?.paths ?? [];
+    if (process.platform === 'win32') {
+      expect(paths).toContain(`${os.homedir()}\\Pictures\\a.png`);
+    } else {
+      expect(paths).toEqual(['~Picturesa.png']);
+    }
+  });
+
+  it('reads a drive path with spaces followed by output text', () => {
+    const drivePath = 'C:\\Users\\me\\My Pictures\\a.png';
+    const scope = readCommandImageScope('PowerShell', { command: 'python save.py' });
+    const source = scope && commandImageSource(scope, `saved ${drivePath} (1.2 MB)`, STARTED_AT);
+    if (process.platform === 'win32') {
+      expect(source?.paths).toContain(drivePath);
+    } else {
+      expect(source?.paths).not.toContain(drivePath);
+    }
+  });
+
+  it.each([
+    ['a JSON drive path', 'python save.py', JSON.stringify({ path: 'C:\\tmp\\shot\\a.png' }), 'C:\\\\tmp\\\\shot\\\\a.png'],
+    ['a double-backslash drive path in the command', 'python save.py "C:\\\\tmp\\\\shot\\\\a.png"', '', 'C:\\\\tmp\\\\shot\\\\a.png'],
+    ['an unquoted UNC path', 'shoot b.png', 'see \\\\server\\share\\a.png now', 'b.png'],
+    ['a UNC option value', 'shoot b.png', 'file=\\\\server\\share\\a.png', 'b.png'],
+    ['a quoted UNC path', 'shoot b.png', 'see "\\\\server\\share\\a.png" now', 'b.png'],
+    ['a printed URL', 'shoot b.png', 'see https://cindy-test.invalid/x/a.png now', 'b.png'],
+    ['a printed URL with a backslash', 'shoot b.png', 'see https://cindy-test.invalid/x\\a.png now', 'b.png'],
+    ['a slash-first network path with a backslash', 'shoot //server/share\\a.png b.png', 'see //server/share\\a.png', 'b.png'],
+    ['a URL in the command', 'curl https://cindy-test.invalid/x/a.png -o a.png', '', 'a.png'],
+  ])('does not derive a Windows network path from %s', (_name, command, output, expected) => {
+    const scope = readCommandImageScope('PowerShell', { command });
+    const paths = (scope && commandImageSource(scope, output, STARTED_AT))?.paths ?? [];
+    expect(paths).toContain(expected);
+    if (process.platform === 'win32') expect(paths.filter((value) => /^[\\/]{2}/.test(value))).toEqual([]);
+  });
+
+  it.each([
+    ['cd ..\\..', '/work/a.png', '/work/a/b/..../a.png'],
+    ['cd .\\out\\..', '/work/a/b/a.png', '/work/a/b/.out../a.png'],
+    ['cd .\\out\\', '/work/a/b/out/a.png', '/work/a/b/.out /a.png'],
+  ])('resolves the whole target of %s', (command, windows, posix) => {
+    const expected = process.platform === 'win32' ? windows : posix;
+    expect(pathsFor(`${command} && shoot a.png`, '', '/work/a/b')).toEqual([...new Set(['/work/a/b/a.png', expected])]);
+  });
+
+  it('resolves backslash cd targets and relative paths by platform', () => {
+    const workdir = path.resolve('/work');
+    const itemsFor = (command: string) => {
+      const scope = readCommandImageScope('PowerShell', { command });
+      const source = scope && commandImageSource(scope, '', STARTED_AT);
+      return source ? commandImageItems(source, workdir).map((item) => portable(item.path ?? '')) : [];
+    };
+    expect(itemsFor('cd My\\ Dir && shoot a.png')).toContain(portable(path.resolve(workdir, 'My Dir', 'a.png')));
+    expect(itemsFor('cd .\\out && shoot a.png')).toContain(
+      portable(path.resolve(workdir, process.platform === 'win32' ? '.\\out' : '.out', 'a.png')),
+    );
+    expect(itemsFor('cd .\\out && cd ..\\img && shoot a.png')).toContain(
+      process.platform === 'win32'
+        ? portable(path.resolve(workdir, 'img', 'a.png'))
+        : portable(path.resolve(workdir, '.out', '..img', 'a.png')),
+    );
+    expect(pathsFor('python .\\out\\chart.png', '', workdir)).toContain(
+      portable(path.resolve(workdir, process.platform === 'win32' ? '.\\out\\chart.png' : '.outchart.png')),
+    );
+  });
+
+  it('handles a Windows path after noisy image-like tokens by platform', () => {
+    const want = 'C:\\Users\\me\\My Pictures\\a.png';
+    const noise = Array.from({ length: 59 }, (_, index) => `noise-${index}.png`).join(' ');
+    const scope = readCommandImageScope('PowerShell', { command: 'python save.py' });
+    const source = scope && commandImageSource(scope, `${noise} ${want}`, STARTED_AT);
+    if (process.platform === 'win32') {
+      expect(source?.paths).toContain(want);
+    } else {
+      expect(source?.paths).not.toContain(want);
+    }
+  });
+
+  it('keeps My Pic.png within the 60-path cap on every platform', () => {
+    const workdir = path.resolve('/work');
+    const noise = Array.from({ length: 59 }, (_, index) => `noise-${index}.png`).join(' ');
+    const paths = pathsFor(`shoot ${noise} My\\ Pic.png`, '', workdir);
+    expect(paths).toHaveLength(60);
+    expect(paths).toContain(portable(path.resolve(workdir, 'My Pic.png')));
+    expect(paths).not.toContain(portable(path.resolve(workdir, 'My\\ Pic.png')));
+  });
+
+  it('maps Git Bash drive paths in command arguments only on Windows', () => {
+    const expected = process.platform === 'win32' ? '/Users/me/My Pictures/a.png' : '/c/Users/me/My Pictures/a.png';
+    expect(pathsFor('python save.py "/c/Users/me/My Pictures/a.png"')).toContain(expected);
+    expect(pathsFor('python save.py /c/Users/me/a.png')).toContain(
+      process.platform === 'win32' ? '/Users/me/a.png' : '/c/Users/me/a.png',
+    );
+  });
+
+  it('maps Git Bash drive cd directories only on Windows', () => {
+    const expected = process.platform === 'win32' ? '/Users/me/My Dir/a.png' : '/c/Users/me/My Dir/a.png';
+    expect(pathsFor('cd "/c/Users/me/My Dir" && shoot a.png')).toContain(expected);
+  });
+
+  it('does not treat abc:\\dir\\a.png as a relative Windows path', () => {
+    const paths = readCommandImageScope('PowerShell', { command: 'python save.py abc:\\dir\\a.png' })?.paths ?? [];
+    expect(paths).not.toContain('abc:\\dir\\a.png');
+  });
+
+  it('does not backtrack catastrophically on 64 KB of backslashes and spaces', () => {
+    const output = '\\ '.repeat(32_768);
+    const started = performance.now();
+    expect(pathsFor('node frame.mjs', output)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
 describe('images generated by a command step', () => {
   let dir: string;
   const ingestMedia = vi.fn(async ({ buffer }: { buffer: Buffer }) => ({

@@ -11,8 +11,12 @@ import {
   type PartnerTaskStatus,
   type PartnerTasksSummary,
 } from '@cindy/maker-shared/partner-workspace-tasks';
-import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
-import type { RemoteSessionLiveActivity } from '@cindy/maker-shared/session-list';
+import { getSessionInboxActivityAt } from '@cindy/maker-shared/session-activity';
+import {
+  inboxAutoRunStartedAt,
+  type RemoteSessionLiveActivity,
+  type RemoteSessionScheduleInfo,
+} from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
@@ -34,6 +38,7 @@ export interface MobileTeammateTaskSignals {
   isDeviceOnline?(deviceId: string): boolean;
   isFollowing?(session: RemoteSession): boolean;
   getAutoRuns?(session: RemoteSession): readonly AutoRunTiming[] | undefined;
+  getScheduleInfo?(session: RemoteSession): RemoteSessionScheduleInfo | undefined;
   isQuietRun?(session: RemoteSession): boolean;
   inboxContext?: MobileTaskInboxContext;
 }
@@ -82,7 +87,7 @@ export function mobileSessionIdentityKey(
 }
 
 function activityTimestampMs(session: RemoteSession): number {
-  const iso = getSessionListActivityAt(session);
+  const iso = getSessionInboxActivityAt(session);
   const parsed = iso ? Date.parse(iso) : NaN;
   if (Number.isFinite(parsed)) return parsed;
   const fallback = Date.parse(session.updatedAt ?? session.createdAt ?? '');
@@ -123,6 +128,7 @@ export function classifyMobileTeammateTasks(
         groupAssistant: options?.groupAssistant,
         turnInboxPolicy: activity?.turnInboxPolicy,
         autoRuns: signals.getAutoRuns?.(session),
+        autoRunStartedAtMs: inboxAutoRunStartedAt(signals.getScheduleInfo?.(session), activity),
       },
     };
   });
@@ -303,6 +309,39 @@ export function collectMobileGroupAssistantSessions(
   return { sessionsByGroupId, claimedByGroup };
 }
 
+function partitionGroupAssistantSessions(input: {
+  sessions: readonly RemoteSession[];
+  teammates: readonly HostedRemoteCollectionItem[];
+  groups: readonly HostedRemoteCollectionItem[];
+  cloudIds: ReadonlySet<string>;
+  cindyIds: ReadonlySet<string>;
+}) {
+  const { mainSessionKeys, resolveKey, isExplicitPartnerSession } = createMobileTeammateKeyResolver({
+    teammates: input.teammates,
+    cloudIds: input.cloudIds,
+    cindyIds: input.cindyIds,
+  });
+  const eligibleSessions = input.sessions.filter(session =>
+    session.status !== 'deleted' && isTaskListSession(session) &&
+    !mainSessionKeys.has(mobileSessionIdentityKey(session)),
+  );
+  return {
+    resolveKey,
+    eligibleSessions,
+    ...collectMobileGroupAssistantSessions(eligibleSessions, input.groups, isExplicitPartnerSession),
+  };
+}
+
+export function groupAssistantSessionKeysOf(input: {
+  sessions: readonly RemoteSession[];
+  teammates: readonly HostedRemoteCollectionItem[];
+  groups?: readonly HostedRemoteCollectionItem[];
+  cloudIds: ReadonlySet<string>;
+  cindyIds: ReadonlySet<string>;
+}): ReadonlySet<string> {
+  return partitionGroupAssistantSessions({ ...input, groups: input.groups ?? [] }).claimedByGroup;
+}
+
 export function groupHomeTeammateTasks(input: {
   sessions: readonly RemoteSession[];
   teammates: readonly HostedRemoteCollectionItem[];
@@ -313,19 +352,9 @@ export function groupHomeTeammateTasks(input: {
   nowMs: number;
 }): MobileHomeTeammateTasksGrouping {
   const { sessions, teammates, groups = [], cloudIds, cindyIds, signals, nowMs } = input;
-  const { mainSessionKeys, resolveKey, isExplicitPartnerSession } = createMobileTeammateKeyResolver({
-    teammates,
-    cloudIds,
-    cindyIds,
+  const { resolveKey, eligibleSessions, sessionsByGroupId, claimedByGroup } = partitionGroupAssistantSessions({
+    sessions, teammates, groups, cloudIds, cindyIds,
   });
-
-  const eligibleSessions = sessions.filter(session =>
-    session.status !== 'deleted' && isTaskListSession(session) &&
-    !mainSessionKeys.has(mobileSessionIdentityKey(session)),
-  );
-  const { sessionsByGroupId, claimedByGroup } = collectMobileGroupAssistantSessions(
-    eligibleSessions, groups, isExplicitPartnerSession,
-  );
 
   const sessionsByKey = new Map<string, RemoteSession[]>();
   for (const session of eligibleSessions) {
