@@ -310,6 +310,30 @@ export function GroupThreadTabBody({
     [groupId, reload, t],
   );
 
+  const handleRenameTopic = useCallback(
+    async (message: BotGroupMessageView, title: string): Promise<boolean> => {
+      if (!groupId) return false;
+      const owner = getDataOwnerGeneration();
+      try {
+        const result = await window.electronAPI?.maker?.chatServer?.manage?.({
+          groupId,
+          action: { type: 'renameTopic', messageId: message.id, title },
+        });
+        if (!isDataOwnerGenerationCurrent(owner)) return false;
+        if (!result?.ok) {
+          toast.error(t(result?.errorCode ? chatErrorKey(result.errorCode) : 'bots.groupChat.timeline.renameTopicFailed'));
+          return false;
+        }
+        void reload();
+        return true;
+      } catch {
+        if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.renameTopicFailed'));
+        return false;
+      }
+    },
+    [groupId, reload, t],
+  );
+
   const [resolvedRoot, setResolvedRoot] = useState<BotGroupMessageView | null>(null);
   const handleRootResolved = useCallback((root: BotGroupMessageView) => {
     setResolvedRoot(root);
@@ -384,6 +408,7 @@ export function GroupThreadTabBody({
           onRevealShare={handleRevealShare}
           onDeleteMessage={(messageId) => void handleDeleteMessage(messageId)}
           onToggleLockTopic={(message) => void handleToggleLockTopic(message)}
+          onRenameTopic={handleRenameTopic}
           onViewSession={isSidebarTabWindow() ? handleViewSession : undefined}
           onClose={handleClose}
           onRootResolved={handleRootResolved}

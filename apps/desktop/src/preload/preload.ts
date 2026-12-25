@@ -1132,8 +1132,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('local-agent:confirmation:dismissed', receive);
       return () => ipcRenderer.removeListener('local-agent:confirmation:dismissed', receive);
     },
-    answerConfirmation: (requestId: string, confirmed: boolean): Promise<boolean> =>
-      ipcRenderer.invoke('local-agent:confirmation:answer', requestId, confirmed),
+    answerConfirmation: (
+      requestId: string,
+      answer: import('../shared/localAgent').LocalAgentConfirmationAnswer,
+    ): Promise<boolean> =>
+      ipcRenderer.invoke('local-agent:confirmation:answer', requestId, answer),
     notifyConfirmationReady: (ready: boolean): void => {
       ipcRenderer.send('local-agent:confirmation:ready', ready);
     },
@@ -4698,9 +4701,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener(STRUCTURED_DIAGNOSTICS_STATUS_CHANGE_CHANNEL, handler);
   },
 
+  canRevealChatFile: (filePath: string): Promise<boolean> => ipcRenderer.invoke('shell:can-reveal-chat-file', filePath),
   showItemInFolder: (params: {
     url?: string;
     filePath?: string;
+    chatFile?: boolean;
   }): Promise<{ success: boolean; error?: string }> =>
     ipcRenderer.invoke('shell:show-item-in-folder', params),
 
@@ -5975,6 +5980,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:discard-all', params),
     commit: (params: ReviewCommitRequest): Promise<ReviewCommitResult> =>
       ipcRenderer.invoke('git-review:commit', params),
+    previewLocalMerge: (params: import('../shared/gitReviewWire').LocalMergeRequest): Promise<import('../shared/gitReviewWire').LocalMergeResult> =>
+      ipcRenderer.invoke('git-review:preview-local-merge', params),
+    localMerge: (params: import('../shared/gitReviewWire').LocalMergeRequest & { lease: string }): Promise<import('../shared/gitReviewWire').LocalMergeResult> =>
+      ipcRenderer.invoke('git-review:local-merge', params),
     push: (params: {
       sessionId: string;
       confirmForce?: ReviewPushConfirmForce;
@@ -6675,7 +6684,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     messages: {
       historyView: (
         sessionId: string,
-        opts?: { before?: string | null; lazyDetails?: boolean },
+        opts?: { before?: string | null; lazyDetails?: boolean; retryPending?: boolean },
       ): Promise<unknown> => ipcRenderer.invoke('local-db:messages:view', sessionId, opts),
       workDetails: (
         sessionId: string,

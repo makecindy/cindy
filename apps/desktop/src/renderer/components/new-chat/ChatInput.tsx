@@ -113,6 +113,7 @@ import { cn } from '@/lib/utils';
 import { clearComposerTypingActivity, markComposerTypingActivity } from '@/lib/composerTypingActivity';
 import { Spinner } from '@/components/ui/spinner';
 import { getToastSnapshot, toast } from '@/lib/toast';
+import { modelSwitchErrorText } from '@/utils/modelSwitchError';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { parseAttachmentSourceUnavailable } from '../../../shared/attachmentSafety';
 import { buildModelWindowRecoveryToast } from './modelWindowErrorToast';
@@ -721,6 +722,7 @@ interface ChatInputProps {
   onProviderDidChange?: (newProviderId: string | null) => void;
   attachmentState: {
     attachments: AttachedFile[];
+    pendingImages?: readonly { id: string; name: string }[];
     hasAttachments: boolean;
     addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
     addClipboardImage: (blob: Blob) => Promise<void>;
@@ -1004,7 +1006,7 @@ export function ChatInput({
   onFastModeChange,
   onWorkingDirChange,
   disabled: disabledProp,
-  sendBlocked = false,
+  sendBlocked: sendBlockedProp = false,
   draftModelStatus,
   draftModelUnavailable,
   preserveDraftModel = false,
@@ -1098,6 +1100,8 @@ export function ChatInput({
   const ownsHardwareComposerActions = hardwareActionsEnabled && !modelPickerOnly;
   const runtimeControlsDisabled = Boolean(disabledProp);
   const disabled = runtimeControlsDisabled || modelPickerOnly;
+  const pendingImages = attachmentState.pendingImages;
+  const sendBlocked = sendBlockedProp || Boolean(pendingImages?.length);
   const deviceLinkDeviceId = _deviceLinkDeviceId;
   const taskEngine = runtimeAgentKind ?? runtimeEffective?.agentKind;
   const usesDeferredCredentialCommit = taskEngine === 'claude-code' || taskEngine === 'codex';
@@ -4134,7 +4138,7 @@ export function ChatInput({
       latestAttachmentsRef.current = restoreFiles([file]);
     },
   });
-  const hasPreparedOrPendingAttachments = hasAttachments || folderTransfers.hasPending;
+  const hasPreparedOrPendingAttachments = hasAttachments || Boolean(pendingImages?.length) || folderTransfers.hasPending;
   const waitForFolders = useCallback(async () => {
     if (waitingForFoldersRef.current) return false;
     if (!folderTransfers.hasPending) return true;
@@ -6183,6 +6187,7 @@ export function ChatInput({
       editor.isDestroyed ||
       !queueEditingClientId ||
       !onQueueEditSubmit ||
+      sendBlocked ||
       disabled ||
       sendDispatchInFlight ||
       voiceBusyOnCurrentComposer
@@ -6217,6 +6222,7 @@ export function ChatInput({
     editor,
     onQueueEditSubmit,
     queueEditingClientId,
+    sendBlocked,
     sendDispatchInFlight,
     waitForFolders,
     folderTransfers.hasPending,
@@ -6627,7 +6633,7 @@ export function ChatInput({
         log.warn('fast mode change failed:', err);
         if (!options?.silent) {
           toast.error(
-            t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' })),
+            modelSwitchErrorText(err, t, 'newChat.chatInput.remoteSwitchFailed'),
           );
         }
         return false;
@@ -6706,8 +6712,34 @@ export function ChatInput({
       const contextTokens = requireDestructiveConfirmation
         ? verifiedContextTokens
         : (verifiedContextTokens ?? agentStatus.contextTokens);
-      const currentContextWindow = agentStatus.contextWindow;
       const remoteDeviceId = sourceRemoteDeviceId ?? getSessionDeviceId(sessionId) ?? undefined;
+      const currentRouteAgentKind = runtimeAgentKind ?? currentModelAgentKind;
+      const currentRouteProviderId =
+        activeModel && currentRouteAgentKind
+          ? effectiveSourceIdForModel(
+              providers,
+              effectiveSourceId,
+              activeModel,
+              currentRouteAgentKind,
+            )
+          : null;
+      const catalogCurrentContextWindow =
+        !(Number.isFinite(agentStatus.contextWindow) && agentStatus.contextWindow > 0) &&
+        activeModel &&
+        currentRouteAgentKind &&
+        currentRouteProviderId
+          ? resolveProviderModelContextWindow({
+              providers,
+              providerId: currentRouteProviderId,
+              modelId: activeModel,
+              agentKind: currentRouteAgentKind,
+              ...(remoteDeviceId || remoteHostId ? { effectiveWindow: false } : {}),
+            })
+          : undefined;
+      const currentContextWindow =
+        Number.isFinite(agentStatus.contextWindow) && agentStatus.contextWindow > 0
+          ? agentStatus.contextWindow
+          : (catalogCurrentContextWindow ?? agentStatus.contextWindow);
       const remotePiWindowGuardSupported =
         remoteDeviceId === deviceLinkDeviceId &&
         (piCaps.capabilities as { supportsModelWindowSwitchGuard?: unknown } | null)
@@ -6870,6 +6902,8 @@ export function ChatInput({
       remoteHostId,
       t,
       providers,
+      activeModel,
+      effectiveSourceId,
       currentModelAgentKind,
       runtimeAgentKind,
       deviceLinkDeviceId,
@@ -7215,7 +7249,7 @@ export function ChatInput({
         return true;
       } catch (err) {
         toast.error(
-          t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' })),
+          modelSwitchErrorText(err, t, 'newChat.chatInput.agentSwitch.failed'),
         );
         return false;
       } finally {
@@ -7480,7 +7514,7 @@ export function ChatInput({
         });
         return;
       }
-      toast.error(t(mapIpcErrorToI18nKey(error, { fallback: 'newChat.chatInput.switchFailed' })));
+      toast.error(modelSwitchErrorText(error, t, 'newChat.chatInput.switchFailed'));
     },
     [currentModelAgentKind, navigate, providers, t],
   );
@@ -7615,9 +7649,7 @@ export function ChatInput({
               if (isSourceSessionCurrent()) {
                 setPendingRemoteSwitch(null);
                 toast.error(
-                  t(
-                    mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' }),
-                  ),
+                  modelSwitchErrorText(err, t, 'newChat.chatInput.remoteSwitchFailed'),
                 );
               }
               return false;
@@ -7832,9 +7864,7 @@ export function ChatInput({
                   setPendingRemoteSwitch((current) => (current === optimisticSwitch ? null : current));
                 }
                 toast.error(
-                  t(
-                    mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' }),
-                  ),
+                  modelSwitchErrorText(err, t, 'newChat.chatInput.remoteSwitchFailed'),
                 );
               }
               return false;
@@ -8171,7 +8201,7 @@ export function ChatInput({
             setPendingRemoteSwitch(null);
             setSelectedProviderId(initialProviderId ?? null);
             toast.error(
-              t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.remoteSwitchFailed' })),
+              modelSwitchErrorText(err, t, 'newChat.chatInput.remoteSwitchFailed'),
             );
           }
           return false;
@@ -9368,9 +9398,10 @@ export function ChatInput({
             )}
 
             <ComposerFolderTransfers rows={folderTransfers.rows} onRemove={folderTransfers.remove} />
-            {hasAttachments && (
+            {(hasAttachments || Boolean(pendingImages?.length)) && (
               <ThumbnailStrip
                 attachments={attachments}
+                pendingImages={pendingImages}
                 onRemove={composerMutationLocked ? () => undefined : removeFile}
                 onUpdate={composerMutationLocked ? () => undefined : updateFile}
               />

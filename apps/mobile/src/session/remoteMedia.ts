@@ -1,8 +1,10 @@
 import type { MessageImageOpen } from './messageImageOpen';
 import { validFileVersion, type FilePeerPreview, type FilePeerVideoCompat } from "@cindy/device-link";
-import { peerMediaUri, peerMediaExpiry, releasePeerMedia } from "@/device-link/peerFileRegistry";
-import { peerMediaPlayback } from '@/device-link/peerFileRegistry';
+import { peerMediaUri, peerMediaExpiry, peerMediaPlayback, protectPeerMedia, releasePeerMedia } from "@/device-link/peerFileRegistry";
 import { isLocalAgentNetMediaReceipt } from '@/device-link/agentNetLocalMediaReceipt';
+import { inferAudioMimeType } from '@/device-link/localAudioMime';
+import type { LocalMediaPlaybackStreamOptions } from '@/device-link/localMediaStream';
+import type { NativeMediaStream } from '@cindy/agent-net/portable';
 import type { NormalizedToolMedia } from "@/session/messageNormalize";
 import type { RemoteMediaDiskCache } from "./remoteMediaDiskCache";
 import { isCanonicalBase64 } from "@cindy/maker-shared";
@@ -93,6 +95,7 @@ export interface MobileRemoteMediaFetchOptions {
 
 export interface MobileRemoteMediaResolverDeps {
   findLocalImage?(url: string): Promise<{ uri: string; mimeType: string; size: number } | null>;
+  openLocalAudioStream?(options: LocalMediaPlaybackStreamOptions): Promise<NativeMediaStream | null>;
   retainLocalVideo?(media: MobileResolvedRemoteMedia): Promise<MobileResolvedRemoteMedia>;
   retainLocalImage?(media: MobileResolvedRemoteMedia): Promise<MobileResolvedRemoteMedia>;
   retainLocalPreview?(media: MobileResolvedRemoteMedia): Promise<MobileResolvedRemoteMedia>;
@@ -211,6 +214,62 @@ export function isResolvedRemoteMediaFresh(
   );
 }
 
+export function wrapPlaybackStream(
+  playback: Pick<NativeMediaStream, 'url' | 'isOpen' | 'close' | 'retain'>,
+  fields: Pick<MobileResolvedRemoteMedia, 'ossKey' | 'size' | 'mimeType' | 'playbackPreview' | 'sourceVersion'>,
+): MobileResolvedRemoteMedia {
+  let consumers = 0;
+  let closed = false;
+  const closeIfIdle = () => {
+    if (consumers || closed) return;
+    closed = true;
+    void playback.close();
+  };
+  const source: MobileResolvedRemoteMedia = {
+    ...(fields.playbackPreview ? { playbackPreview: fields.playbackPreview } : {}),
+    url: playback.url,
+    ossKey: fields.ossKey,
+    size: fields.size,
+    mimeType: fields.mimeType,
+    previewable: true,
+    expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+    ...(fields.sourceVersion ? { sourceVersion: fields.sourceVersion } : {}),
+    isAvailable: () => !closed && playback.isOpen(),
+    closeUnusedStream: closeIfIdle,
+    protectLocalFile: () => {
+      const releaseIdleProtection = playback.retain?.();
+      consumers++;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        releaseIdleProtection?.();
+        consumers--;
+        closeIfIdle();
+      };
+    },
+    takeStream: () => {
+      consumers++;
+      let pending = true;
+      const finish = () => {
+        if (!pending) return;
+        pending = false;
+        consumers--;
+        closeIfIdle();
+      };
+      return {
+        ...source,
+        closeUnusedStream: finish,
+        protectLocalFile: () => {
+          try { return source.protectLocalFile!(); }
+          finally { finish(); }
+        },
+      };
+    },
+  };
+  return source;
+}
+
 export async function resolveMobileRemoteMedia(
   media: { kind: NormalizedToolMedia["kind"] | "file"; url: string },
   deps: MobileRemoteMediaResolverDeps,
@@ -279,60 +338,59 @@ export async function resolveMobileRemoteMedia(
     media.url,
     Object.keys(fetchOpts).length > 0 ? fetchOpts : undefined,
   );
+  const serveLocalAudio = async (
+    candidate: MobileResolvedRemoteMedia,
+    options: {
+      protectLocalFile?: () => (() => void) | null | undefined;
+      isPeerMedia?: boolean;
+      fallback?: MobileResolvedRemoteMedia;
+    },
+  ): Promise<MobileResolvedRemoteMedia> => {
+    const mimeType = inferAudioMimeType(candidate.mimeType, media.url);
+    const openStream = deps.openLocalAudioStream
+      ?? ((streamOptions: LocalMediaPlaybackStreamOptions) =>
+        import('@/device-link/localMediaStream').then((m) => m.openLocalMediaPlaybackStream(streamOptions)));
+    let streamHandle: NativeMediaStream | null;
+    try {
+      streamHandle = await openStream({
+        uri: candidate.url,
+        mimeType,
+        size: candidate.size,
+        signal: opts?.signal,
+        protectLocalFile: options.protectLocalFile,
+      });
+    } catch (error) {
+      if (options.isPeerMedia) releasePeerMedia(candidate.url);
+      if (options.fallback && !opts?.signal?.aborted) return options.fallback;
+      throw error;
+    }
+    if (!streamHandle) {
+      if (options.isPeerMedia) releasePeerMedia(candidate.url);
+      if (options.fallback) return options.fallback;
+      throw new Error('LOCAL_AUDIO_STREAM_UNAVAILABLE');
+    }
+    return wrapPlaybackStream(streamHandle, {
+      ossKey: candidate.ossKey,
+      size: streamHandle.size,
+      mimeType,
+      ...(candidate.sourceVersion ? { sourceVersion: candidate.sourceVersion } : {}),
+    });
+  };
   const playback = peerMediaPlayback(fetched);
   if (playback) {
-    let consumers = 0;
-    let closed = false;
-    const closeIfIdle = () => {
-      if (consumers || closed) return;
-      closed = true;
-      void playback.close();
-    };
-    const source: MobileResolvedRemoteMedia = {
+    return wrapPlaybackStream(playback, {
       ...(fetched.playbackPreview ? { playbackPreview: fetched.playbackPreview } : {}),
-      url: playback.url, ossKey: '', size: fetched.size, mimeType: fetched.mimeType,
-      previewable: true, expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-      isAvailable: () => !closed && playback.isOpen(),
-      closeUnusedStream: closeIfIdle,
-      protectLocalFile: () => {
-        const releaseIdleProtection = playback.retain?.();
-        consumers++;
-        let released = false;
-        return () => {
-          if (released) return;
-          released = true;
-          releaseIdleProtection?.();
-          consumers--;
-          closeIfIdle();
-        };
-      },
-      takeStream: () => {
-        consumers++;
-        let pending = true;
-        const finish = () => {
-          if (!pending) return;
-          pending = false;
-          consumers--;
-          closeIfIdle();
-        };
-        return {
-          ...source,
-          closeUnusedStream: finish,
-          protectLocalFile: () => {
-            try { return source.protectLocalFile!(); }
-            finally { finish(); }
-          },
-        };
-      },
-    };
-    return source;
+      ossKey: '',
+      size: fetched.size,
+      mimeType: fetched.mimeType,
+    });
   }
   const sourceVersion = media.kind === 'image' && !fetched.preview && validFileVersion(fetched.version)
     ? fetched.version
     : undefined;
   const local = peerMediaUri(fetched);
-  if (local)
-    return retain({
+  if (local) {
+    const candidate: MobileResolvedRemoteMedia = {
       url: local,
       ossKey: "",
       size: fetched.size,
@@ -341,7 +399,15 @@ export async function resolveMobileRemoteMedia(
       previewable: canPreviewResolvedRemoteMedia(media.kind, fetched.mimeType),
       ...(sourceVersion ? { sourceVersion } : {}),
       ...(fetched.preview ? { preview: true } : {}),
-    });
+    };
+    if (media.kind === 'audio' && local.startsWith('file://')) {
+      return serveLocalAudio(candidate, {
+        protectLocalFile: () => protectPeerMedia(local, true),
+        isPeerMedia: true,
+      });
+    }
+    return retain(candidate);
+  }
   if (isValidInlineResult(fetched)) {
     return {
       url: `data:${fetched.mimeType};base64,${fetched.inlineBase64}`,
@@ -385,12 +451,27 @@ export async function resolveMobileRemoteMedia(
   };
   const downloaded = await fetched.cacheDownload?.(signed.getUrl, ...(opts?.onDownloadProgress ? [opts.onDownloadProgress] : []));
   const downloadedUri = downloaded && peerMediaUri(downloaded);
-  if (downloadedUri) return retain({
-    url: downloadedUri, ossKey: fetched.ossKey, mimeType: fetched.mimeType, size: fetched.size,
-    expiresAt: peerMediaExpiry(downloaded!)!,
-    previewable: signedMedia.previewable,
-    ...(sourceVersion ? { sourceVersion } : {}),
-  }, signedMedia);
+  if (downloadedUri) {
+    const candidate: MobileResolvedRemoteMedia = {
+      url: downloadedUri, ossKey: fetched.ossKey, mimeType: fetched.mimeType, size: fetched.size,
+      expiresAt: peerMediaExpiry(downloaded!)!,
+      previewable: signedMedia.previewable,
+      ...(sourceVersion ? { sourceVersion } : {}),
+    };
+    if (media.kind === 'audio' && downloadedUri.startsWith('file://')) {
+      return serveLocalAudio(candidate, {
+        protectLocalFile: () => protectPeerMedia(downloadedUri, true),
+        isPeerMedia: true,
+        fallback: signedMedia.url.startsWith('http') ? signedMedia : undefined,
+      });
+    }
+    return retain(candidate, signedMedia);
+  }
+  if (media.kind === 'audio' && signedMedia.url.startsWith('file://')) {
+    return serveLocalAudio(signedMedia, {
+      protectLocalFile: signedMedia.protectLocalFile,
+    });
+  }
   if (media.kind !== "image")
     mobileDebugLog("debug", "files", "remote media presigned", {
       kind: media.kind,

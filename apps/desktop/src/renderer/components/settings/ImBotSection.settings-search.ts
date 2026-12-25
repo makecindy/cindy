@@ -41,6 +41,14 @@ export const imBotSettings = defineSettings({
     titleKey: 'settings.imBot.list.projects',
     descriptionKey: 'settings.imBot.list.projectsHint',
     sectionKey: 'settings.sections.imBot',
+    keywordKeys: [
+      'settings.tina.prefs.worktreeModeLabel',
+      'settings.tina.prefs.worktreeModeOnDemand',
+      'settings.tina.prefs.worktreeModeOnDemandHint',
+      'settings.tina.prefs.worktreeModeDirect',
+      'settings.tina.prefs.worktreeModeDirectHint',
+    ],
+    aliases: ['Git worktree', 'worktree', 'direct'],
   },
   changeAll: {
     id: 'imBot.changeAll',

@@ -1,6 +1,6 @@
 import type { SubagentTranscriptEntry } from './subagentWorkspace.js';
 import { formatWaitDuration } from './toolUseDescriptor.js';
-import { unwrapCindyCallTool } from './cindyCallTool.js';
+import { unwrapProgressiveCallTool } from './cindyCallTool.js';
 
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): RecordValue {
@@ -51,8 +51,8 @@ export function codexSubagentItem(
       output = item.aggregatedOutput ?? item.aggregated_output ?? item.formatted_output;
       break;
     case 'mcpToolCall': {
-      const unwrapped = unwrapCindyCallTool(item.server, item.tool, item.arguments);
-      name = unwrapped ? `mcp:cindy:${unwrapped.name}` : 'mcp:' + String(item.server ?? '') + ':' + String(item.tool ?? '');
+      const unwrapped = unwrapProgressiveCallTool(item.server, item.tool, item.arguments);
+      name = unwrapped ? `mcp:${unwrapped.server}:${unwrapped.name}` : 'mcp:' + String(item.server ?? '') + ':' + String(item.tool ?? '');
       input = unwrapped?.args ?? item.arguments;
       output =
         record(item.error).message ??

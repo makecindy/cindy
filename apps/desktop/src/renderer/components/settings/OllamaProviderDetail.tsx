@@ -168,6 +168,15 @@ function PullMeter({ pull }: { pull: LocalModelPullProgress }) {
   );
 }
 
+function PullFailure({ pull }: { pull: LocalModelPullProgress }) {
+  const { t } = useTranslation();
+  return (
+    <span role="status" className="text-11 leading-snug" style={{ color: 'var(--error-flat)' }}>
+      {t(pullErrorKey(classifyOllamaPullError(pull.error, pull.name)))}
+    </span>
+  );
+}
+
 export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
   const pageApi = useProvidersPageApi();
   const { t, i18n } = useTranslation();
@@ -468,9 +477,7 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
     const failed = !installed && pull?.phase === 'error';
     if (!searching && installed && !pulling) return null;
     const failure = pull && (failed || (!installed && pull.phase === 'paused' && pull.error)) ? (
-      <span role="status" className="text-11 leading-snug" style={{ color: 'var(--error-flat)' }}>
-        {t(pullErrorKey(classifyOllamaPullError(pull.error, pull.name)))}
-      </span>
+      <PullFailure pull={pull} />
     ) : null;
     const lowMemory = memoryGb > 0 && memoryGb < entry.minUnifiedMemoryGb;
     const badge =
@@ -608,12 +615,22 @@ export function OllamaProviderDetail({ onChanged }: { onChanged: () => void }) {
 
       {customPulls.map((customPull) => {
         const pending = cancelling[canonicalOllamaModelRef(customPull.name)];
+        const failure = customPull.phase === 'paused' && customPull.error ? (
+          <PullFailure pull={customPull} />
+        ) : null;
         return (
           <LocalModelCard
             key={customPull.name}
             name={pending ? customPull.name : t('settings.providers.local.pullingTitle', { name: customPull.name })}
             actions={renderPullActions(customPull, customPull.name)}
-            progress={pending ? undefined : <PullMeter pull={customPull} />}
+            progress={
+              pending ? undefined : (
+                <>
+                  <PullMeter pull={customPull} />
+                  {failure}
+                </>
+              )
+            }
           />
         );
       })}
