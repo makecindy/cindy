@@ -281,6 +281,71 @@ describe('WechatIM host boundary', () => {
     }
   });
 
+  it('connects when the initial queued count fails once and refreshes the count', async () => {
+    vi.useFakeTimers();
+    const queued = 2;
+    const { im, db } = restoredConnection(() => queued, false, Date.now);
+    const readOne = vi.mocked(db.queryOne).getMockImplementation()!;
+    let failures = 1;
+    vi.mocked(db.queryOne).mockImplementation((async (sql: string, params: unknown[]) => {
+      if (sql.includes('COUNT(*)') && failures > 0) {
+        failures -= 1;
+        throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' });
+      }
+      return readOne(sql, params);
+    }) as DbClient['queryOne']);
+    try {
+      await expect(im.init()).resolves.toBeUndefined();
+      expect(im.getState()).toMatchObject({ phase: 'connected' });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(im.getState()).toMatchObject({ phase: 'connected', queuedTasks: 2 });
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the connection when counting after received messages fails', async () => {
+    vi.useFakeTimers();
+    const { im, transport, db } = restoredConnection(() => 1, false, Date.now);
+    const readOne = vi.mocked(db.queryOne).getMockImplementation()!;
+    let failCounts = false;
+    let sendMessage = false;
+    vi.mocked(transport.poll).mockImplementation(async () => {
+      if (sendMessage) {
+        sendMessage = false;
+        failCounts = true;
+        return {
+          cursor: 'next',
+          messages: [{ messageId: 'm1', senderId: 'peer', contextToken: 'ctx', text: 'hi', media: [] }],
+        };
+      }
+      return { cursor: 'next', messages: [] };
+    });
+    vi.mocked(db.tx).mockImplementation((async (name: string) => name === 'wechatCommitPollBatch'
+      ? { committed: true, insertedTaskIds: ['m1'], duplicateTaskIds: [], rejectedTaskIds: [], history: [] } : null) as DbClient['tx']);
+    vi.mocked(db.queryOne).mockImplementation((async (sql: string, params: unknown[]) => {
+      if (sql.includes('COUNT(*)') && failCounts) {
+        throw Object.assign(new Error('busy'), { code: 'SQLITE_BUSY' });
+      }
+      return readOne(sql, params);
+    }) as DbClient['queryOne']);
+    im.attachTurnRuntime({ repo: { findActiveSession: async () => ({ id: 'session' }) }, runner: {} } as never);
+    try {
+      await im.init();
+      sendMessage = true;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(im.getState()).toMatchObject({ phase: 'connected', queuedTasks: 1 });
+      expect(im.getState().errorCode).toBeUndefined();
+      failCounts = false;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(im.getState()).toMatchObject({ phase: 'connected', queuedTasks: 1 });
+    } finally {
+      await im.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('clears reconnecting after an empty successful poll', async () => {
     vi.useFakeTimers();
     const { im, transport, db } = restoredConnection(() => 0);
