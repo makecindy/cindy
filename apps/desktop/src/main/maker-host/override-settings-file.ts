@@ -88,7 +88,7 @@ export interface OverrideSettingsFile<T> {
   reset(): T;
   resetAtomic(options?: { assertWritable?: () => void }): Promise<T>;
   invalidateIfChanged(maxAgeMs?: number): void;
-  isUnreadable(): boolean;
+  isUnreadable(options?: { ignoreMalformed?: boolean }): boolean;
 }
 
 interface CachedState<T> extends OverrideSettingsState<T> {
@@ -133,6 +133,14 @@ export function createOverrideSettingsFile<T>(options: {
   let cachedScopeKey: string | undefined;
   let lastIdentityCheckAt: number | null = null;
   let cachedFileIdentity: string | null = null;
+  let lastReadFailureLogKey: string | null = null;
+
+  function readFailureLogKey(file: string, err: unknown, malformed: boolean): string {
+    if (malformed) return `${file}\0malformed:${err instanceof SyntaxError ? 'syntax' : 'root'}`;
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (typeof code === 'string' && code.length > 0) return `${file}\0code:${code}`;
+    return `${file}\0error:${err instanceof Error ? `${err.name}:${err.message}` : String(err)}`;
+  }
 
   const defaults = (): T =>
     clone(typeof options.defaults === 'function' ? (options.defaults as () => T)() : options.defaults);
@@ -161,7 +169,7 @@ export function createOverrideSettingsFile<T>(options: {
     const preserveUnreadableFile = options.preserveUnreadableFile ?? preserveUnreadableFilesByDefault;
     try {
       let stat: fs.BigIntStats | null;
-      if (strict) {
+      if (strict || preserveUnreadableFile) {
         try { stat = fs.statSync(file, { bigint: true }); }
         catch (err) {
           if ((err as { code?: string })?.code !== 'ENOENT') throw err;
@@ -182,6 +190,7 @@ export function createOverrideSettingsFile<T>(options: {
         }
         const overrides = isLoggableObject(parsed) ? parsed : {};
         cachedFileIdentity = fileIdentity(stat);
+        lastReadFailureLogKey = null;
         cached = {
           value: options.normalize({ ...defaults(), ...overrides }),
           isCustomized: Object.keys(overrides).length > 0,
@@ -201,15 +210,20 @@ export function createOverrideSettingsFile<T>(options: {
         });
         return toPublicState(cached);
       }
+      lastReadFailureLogKey = null;
     } catch (err) {
       if (strict) throw new Error(`${options.label} settings file is unavailable`);
       if (preserveUnreadableFile) readStatus = 'unreadable';
-      options.log.warn(`${options.label} settings read failed; falling back to defaults`, {
-        ...(options.logReadErrorDetails === false
-          ? {}
-          : { error: err instanceof Error ? err.message : String(err) }),
-        path: file,
-      });
+      const failureKey = readFailureLogKey(file, err, malformed);
+      if (!preserveUnreadableFile || lastReadFailureLogKey !== failureKey) {
+        if (preserveUnreadableFile) lastReadFailureLogKey = failureKey;
+        options.log.warn(`${options.label} settings read failed; falling back to defaults`, {
+          ...(options.logReadErrorDetails === false
+            ? {}
+            : { error: err instanceof Error ? err.message : String(err) }),
+          path: file,
+        });
+      }
       if (!preserveUnreadableFile) {
         try {
           fs.unlinkSync(file);
@@ -262,6 +276,7 @@ export function createOverrideSettingsFile<T>(options: {
       };
       cached = state;
       cachedFileIdentity = null;
+      lastReadFailureLogKey = null;
       cachedResolvedPath = file;
       cachedScopeKey = options.scopeKey?.();
       lastIdentityCheckAt = Date.now();
@@ -380,7 +395,7 @@ export function createOverrideSettingsFile<T>(options: {
     const age = lastIdentityCheckAt === null ? Infinity : at - lastIdentityCheckAt;
     if (Number.isFinite(maxAgeMs) && age >= 0 && age < maxAgeMs) return;
     lastIdentityCheckAt = at;
-    if (statFileIdentity() !== cachedFileIdentity) {
+    if ((cached.readStatus === 'unreadable' && !cached.malformed) || statFileIdentity() !== cachedFileIdentity) {
       cached = null;
       cachedFileIdentity = null;
     }
@@ -594,6 +609,7 @@ export function createOverrideSettingsFile<T>(options: {
     cachedResolvedPath = file;
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = Date.now();
+    lastReadFailureLogKey = null;
     cached = prepared;
     notifyChanged();
   }
@@ -624,6 +640,7 @@ export function createOverrideSettingsFile<T>(options: {
       throw err;
     }
     cachedFileIdentity = null;
+    lastReadFailureLogKey = null;
     cached = {
       value: defaults(),
       isCustomized: false,
@@ -683,9 +700,9 @@ export function createOverrideSettingsFile<T>(options: {
     reset,
     resetAtomic,
     invalidateIfChanged,
-    isUnreadable: () => {
+    isUnreadable: (unreadableOptions) => {
       readState();
-      return cached?.readStatus === 'unreadable';
+      return cached?.readStatus === 'unreadable' && !(unreadableOptions?.ignoreMalformed && cached.malformed);
     },
   };
 
@@ -695,6 +712,7 @@ export function createOverrideSettingsFile<T>(options: {
     cachedResolvedPath = null;
     cachedScopeKey = undefined;
     lastIdentityCheckAt = null;
+    lastReadFailureLogKey = null;
   }
 
   function refreshLockedState(): void {
@@ -724,6 +742,7 @@ export function createOverrideSettingsFile<T>(options: {
     cachedResolvedPath = currentPath;
     cachedScopeKey = options.scopeKey?.();
     lastIdentityCheckAt = null;
+    lastReadFailureLogKey = null;
   }
 
   function readWritableState(repairMalformedFile = false): OverrideSettingsState<T> {
