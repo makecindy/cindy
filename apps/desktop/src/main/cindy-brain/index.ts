@@ -172,6 +172,7 @@ import { PluginDownloadSlot } from './downloadSlot.js';
 import { createDownloader } from '../downloader/index.js';
 import { handlePluginTaskRequest, type PluginTaskHandler } from './taskSlot.js';
 import { PluginTargetSlot, type PluginTargetAdapter } from './pluginTargetSlot.js';
+import { notePluginTargetFailure, pluginTargetRequestStage } from './pluginTargetDiagnostics.js';
 import { handlePluginObserveRequest, type PluginObserveAdapter } from './pluginObserveSlot.js';
 import { createCompanionWatchHub, handlePluginCompanionRequest, type CompanionWatchHub, type PluginCompanionAdapter } from './pluginCompanionSlot.js';
 import { ensurePluginTaskApproval, hasPluginCompanionsApproval, hasPluginTaskApproval, hasPluginTargetApproval, hasPluginDelegationApproval, hasPluginObserveApproval, hasPluginHostToolGroupApproval, pluginCapabilityApproval, PluginTaskApprovalGate, type PluginTaskCapability } from './taskCapability.js';
@@ -11000,14 +11001,19 @@ export function registerGhostIpc(
         return owner.dataOwnerId === current.dataOwnerId && owner.ownerGeneration === current.ownerGeneration &&
           !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id && (!pageCurrent || pageCurrent());
       };
-      if (type === 'targets-request' && pageId !== undefined) throw new Error('UNSUPPORTED_CAPABILITY');
+      if (type === 'targets-request' && pageId !== undefined) {
+        notePluginTargetFailure(pluginTargetRequestStage((payload as { kind?: unknown })?.kind), 'UNSUPPORTED_CAPABILITY', log);
+        throw new Error('UNSUPPORTED_CAPABILITY');
+      }
       if (type === 'targets-request' && findGhostForInstanceId(id)?.manifest.agent?.targets !== true) {
+        notePluginTargetFailure('capability', 'PERMISSION_DENIED', log);
         return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
       }
       const wantsDelegation = type === 'targets-request' &&
         (payload as { kind?: unknown })?.kind === 'send' &&
         (payload as { delegation?: unknown })?.delegation !== undefined;
       if (wantsDelegation && !pluginTargetSlot.supportsDelegationExecution()) {
+        notePluginTargetFailure('delegation', 'UNSUPPORTED_CAPABILITY', log);
         return { ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'UNSUPPORTED_CAPABILITY', retryable: false } };
       }
       const confirmCapability = (facts: GhostInstallConsentFacts) => {
@@ -11030,20 +11036,28 @@ export function registerGhostIpc(
         ensureAuthorized: () => requestPluginTaskApproval(id, isCurrent, confirmCapability),
         ensureTargetsAuthorized: () => requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'targets'),
       });
-      if (type !== 'targets-request' || !result.ok) return result;
+      if (type !== 'targets-request') return result;
+      if (!result.ok) {
+        notePluginTargetFailure('authorization', result.error.code, log);
+        return result;
+      }
       try {
         if (!await requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'targets')) {
+          notePluginTargetFailure('authorization', 'PERMISSION_DENIED', log);
           return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
         }
       } catch {
+        notePluginTargetFailure('authorization', 'PERMISSION_DENIED', log);
         return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
       }
       if (wantsDelegation) {
         try {
           if (!await requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'delegation')) {
+            notePluginTargetFailure('delegation', 'PERMISSION_DENIED', log);
             return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
           }
         } catch {
+          notePluginTargetFailure('delegation', 'PERMISSION_DENIED', log);
           return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
         }
       }
@@ -11056,6 +11070,7 @@ export function registerGhostIpc(
       catch (error) {
         const rawCode = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : '');
         const code = ['PERMISSION_DENIED', 'UNSUPPORTED_CAPABILITY', 'HOST_NOT_READY', 'INVALID_PARAMS', 'INVALID_ATTACHMENTS', 'INVALID_INVOCATION', 'TASK_BUSY', 'TARGET_UNAVAILABLE', 'SUPERSEDED', 'REQUEST_KEY_CONFLICT', 'DELIVERY_UNCERTAIN', 'DELIVERY_REJECTED', 'STALE_REVISION', 'ROUTE_UNAVAILABLE', 'WORKTREE_UNAVAILABLE'].includes(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
+        notePluginTargetFailure(pluginTargetRequestStage((payload as { kind?: unknown })?.kind), code, log);
         return { ok: false, error: { code, message: code, retryable: code === 'TASK_BUSY' } };
       }
     }
