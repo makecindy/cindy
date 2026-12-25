@@ -144,6 +144,56 @@ describe('eventLoopLagMonitorCore', () => {
     monitor.stop();
   });
 
+  it('does not carry stale tags from a previous report window into a later isolated stall', () => {
+    let now = 10_000;
+    let maxNs = 0;
+    const logger = { info: vi.fn(), warn: vi.fn() };
+    const monitor = createEventLoopLagMonitor({
+      logger,
+      sampleIntervalMs: 500,
+      warnThresholdMs: 500,
+      severeThresholdMs: 2_000,
+      reportCooldownMs: 30_000,
+      platform: 'win32',
+      now: () => now,
+      memoryUsage: () => ({ rss: 256 * 1024 * 1024, heapUsed: 64 * 1024 * 1024 }),
+      createHistogram: () => ({
+        enable: vi.fn(),
+        disable: vi.fn(),
+        reset: () => { maxNs = 0; },
+        get max() { return maxNs; },
+        percentile: () => 0,
+      }),
+    });
+
+    markMainLoopOperation('device-link:first', now);
+    now = 13_000;
+    maxNs = 31_020 * 1e6;
+    vi.advanceTimersByTime(500);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenLastCalledWith(
+      'main process event loop lag detected',
+      expect.objectContaining({ recentTags: ['device-link:first'] }),
+    );
+
+    markMainLoopOperation('device-link:stale-from-30m-ago', 13_100);
+    for (let i = 0; i < 3_600; i += 1) {
+      now += 500;
+      vi.advanceTimersByTime(500);
+    }
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+
+    markMainLoopOperation('device-link:second', now);
+    now += 1_500;
+    vi.advanceTimersByTime(500);
+
+    expect(logger.warn).toHaveBeenCalledTimes(2);
+    const meta = logger.warn.mock.calls[1]![1] as { recentTags?: string[] };
+    expect(meta.recentTags).toContain('device-link:second');
+    expect(meta.recentTags).not.toContain('device-link:stale-from-30m-ago');
+    monitor.stop();
+  });
+
   it('bounds and expires operation tags while rejecting unsafe characters', () => {
     for (let i = 0; i < 12; i += 1) {
       markMainLoopOperation(`op-${i}`, 10_000 + i * 100);

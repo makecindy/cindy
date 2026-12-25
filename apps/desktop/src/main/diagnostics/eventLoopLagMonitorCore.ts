@@ -104,6 +104,7 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
   let lastTickAt = nowFn();
   let lastReportAt = Number.NEGATIVE_INFINITY;
   let windowStartAt = lastTickAt;
+  let tagWindowStartAt = lastTickAt;
   let windowLagEvents = 0;
   let windowMaxLagMs = 0;
   let suppressedEvents = 0;
@@ -160,6 +161,7 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
 
     const lagMs = Math.max(driftMs, histogramMaxMs);
     if (lagMs >= warnThresholdMs) {
+      if (windowLagEvents === 0) tagWindowStartAt = previousTickAt;
       totalLagEvents += 1;
       windowLagEvents += 1;
       if (lagMs >= severeThresholdMs) severeLagEvents += 1;
@@ -177,13 +179,13 @@ export function createEventLoopLagMonitor(options: EventLoopLagMonitorOptions): 
           driftMs,
           histogramMaxMs,
           p99Ms,
-          lastReportAt === Number.NEGATIVE_INFINITY ? previousTickAt : windowStartAt,
+          tagWindowStartAt,
         );
       } else {
         suppressedEvents += 1;
       }
     } else if (suppressedEvents > 0 && nowMs - lastReportAt >= reportCooldownMs) {
-      flushReport(nowMs, windowMaxLagMs, driftMs, histogramMaxMs, p99Ms, windowStartAt);
+      flushReport(nowMs, windowMaxLagMs, driftMs, histogramMaxMs, p99Ms, tagWindowStartAt);
     }
   };
 

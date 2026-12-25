@@ -144,6 +144,74 @@ it('records sanitized device-link operation tags for inbound handler dispatch', 
   }
 });
 
+it('records tags for long allowlisted channels and skips unlisted, revoked or disabled invokes', async () => {
+  const longChannels = [
+    'local-db:messages:estimatedSessionValue',
+    'local-db:orca-workflows:get-by-worker-session',
+    'maker:schedule:list-sidebar-index-runs',
+    'sidebar-settings:list-project-imports',
+  ];
+  for (const channel of longChannels) registry.register(channel, () => 'ok');
+  try {
+    const seen = new Set<string>();
+    for (const channel of longChannels) {
+      resetMainLoopOperationsForTest();
+      await expect(runInvoke('ctrl-1', { channel, args: [] })).resolves.toEqual({ ok: true, result: 'ok' });
+      const tags = readRecentMainLoopOperations();
+      expect(tags).toHaveLength(1);
+      expect(tags[0]).toMatch(/^device-link:[a-zA-Z0-9._:-]+$/);
+      expect(tags[0]!.length).toBeLessThanOrEqual(48);
+      seen.add(tags[0]!);
+    }
+    expect(seen.size).toBe(longChannels.length);
+
+    resetMainLoopOperationsForTest();
+    await expect(runInvoke('ctrl-1', { channel: 'arbitrary-unlisted-channel', args: [] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+
+    resetMainLoopOperationsForTest();
+    deviceLinkSettings.value.revokedControllers = ['ctrl-revoked'];
+    await expect(runInvoke('ctrl-revoked', { channel: 'local-db:sessions:list', args: [] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+    deviceLinkSettings.value.revokedControllers = [];
+
+    resetMainLoopOperationsForTest();
+    deviceLinkSettings.value.remoteControlEnabled = false;
+    await expect(runInvoke('ctrl-1', { channel: 'local-db:sessions:list', args: [] }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'REMOTE_DISABLED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+    deviceLinkSettings.value.remoteControlEnabled = true;
+  } finally {
+    resetMainLoopOperationsForTest();
+  }
+});
+
+it('only records subscription tags after subscription admission succeeds', () => {
+  resetMainLoopOperationsForTest();
+  try {
+    const result = __testing.handleSubscriptionFrame('ctrl-sub', {
+      channel: DL_SUBSCRIBE_CHANNEL,
+      args: [{ topics: ['sessions'] }],
+    });
+    expect(result).toEqual({ ok: true, result: { ok: true } });
+    expect(readRecentMainLoopOperations()).toContain(`device-link:${DL_SUBSCRIBE_CHANNEL}`);
+
+    resetMainLoopOperationsForTest();
+    deviceLinkSettings.value.revokedControllers = ['ctrl-sub'];
+    const denied = __testing.handleSubscriptionFrame('ctrl-sub', {
+      channel: DL_SUBSCRIBE_CHANNEL,
+      args: [{ topics: ['sessions'] }],
+    });
+    expect(denied).toMatchObject({ ok: false, error: { code: 'ACCESS_REVOKED' } });
+    expect(readRecentMainLoopOperations()).toEqual([]);
+    deviceLinkSettings.value.revokedControllers = [];
+  } finally {
+    resetMainLoopOperationsForTest();
+  }
+});
+
 it.each([
   { name: 'current same-account device can opt into provider-share realtime', peer: 'phone', open: true, allowed: true },
   { name: 'unknown device without an accepted link cannot opt into provider-share realtime', peer: 'unknown' },
