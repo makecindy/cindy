@@ -7,7 +7,7 @@ import type { SourceSession } from '../../../../desktop/src/main/task-migration/
 import {
   captureTaskRepository, verifyTaskRepository, type RepositoryProof,
 } from '../../../../desktop/src/main/task-migration/copyReceiptCore.js';
-import { bindingsDigest, hasBindings, readTaskBindings, type TaskBindingOwners, type TaskBindings } from './taskBindingsCore.js';
+import { bindingsDigest, hasBindings, readTaskBindings, type GoalBeforeStop, type TaskBindingOwners, type TaskBindings } from './taskBindingsCore.js';
 import type { OutgoingCopy } from './taskSendCore.js';
 import { inventoryProject, openTaskProject } from './taskWorkspaceCore.js';
 
@@ -21,8 +21,9 @@ export function checkMoveSource(member: SourceSession) {
 
 export async function movableBindings(
   db: DbClient, sessionId: string, check: () => void, owners: TaskBindingOwners | null | undefined,
+  goalBeforeStop?: GoalBeforeStop,
 ): Promise<TaskBindings> {
-  const found = await readTaskBindings(db, sessionId, check);
+  const found = await readTaskBindings(db, sessionId, check, goalBeforeStop);
   if (!found.movable || ((hasBindings(found.bundle) || found.basis.schedules.length) && !owners))
     throw new Error('MIGRATION_TASK_BOUND');
   return found;
