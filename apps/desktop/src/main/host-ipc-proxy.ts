@@ -937,6 +937,13 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           lifetime.writableSelections = takeClientDirectorySelections({
             instance, document: document.wireId, sessionId: wireArgs[0], owner,
           }, caller.signal, wireArgs[1]);
+        } else if (entry.channel === 'local-db:session-import:relocate') {
+          const request = wireArgs[0] as { sessionId?: unknown; workingDir?: unknown } | null;
+          if (request && typeof request.sessionId === 'string' && typeof request.workingDir === 'string') {
+            lifetime.writableSelections = takeClientDirectorySelections({
+              instance, document: document.wireId, sessionId: request.sessionId, owner,
+            }, caller.signal, [request.workingDir]);
+          }
         }
       }
       const handoffCall: ContributionHandoffCall = async (channel, arg) => {

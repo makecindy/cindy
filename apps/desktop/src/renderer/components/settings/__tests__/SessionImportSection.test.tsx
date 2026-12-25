@@ -82,6 +82,32 @@ it('keeps the matching early terminal event on retry and ignores late running an
   expect(off).toHaveBeenCalledOnce();
 });
 
+it('relocates an action row with the folder picked under that session scope', async () => {
+  const view: ImportJobView = {
+    requestId: 'relocate', status: 'done', startedAt: 1, finishedAt: 2,
+    items: [{
+      key: 'gemini:example', title: 'Relocate', source: 'gemini', step: null, messagesWritten: 0,
+      status: 'action', mode: null, harness: null, issue: 'directory-unconfirmed', sessionId: 'session-1',
+    }],
+  };
+  const relocate = vi.fn(async () => ({ ok: true as const }));
+  const showOpenDirectory = vi.fn(async () => ({ success: true, path: '/picked/folder' }));
+  vi.stubGlobal('electronAPI', {
+    dialog: { showOpenDirectory },
+    localDb: { sessionImport: {
+      status: async () => view, start: vi.fn(), relocate,
+      scan: async () => ({ candidates: [], sources: [], sourceErrors: [],
+        hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 } }),
+      onProgress: () => vi.fn(),
+    } },
+  });
+  render(<MemoryRouter><SessionImportSection /></MemoryRouter>);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByText('settings.sessionImport.result.chooseFolder')); });
+  expect(showOpenDirectory).toHaveBeenCalledWith({ writableGrantScope: 'session-1' });
+  expect(relocate).toHaveBeenCalledWith('session-1', '/picked/folder');
+});
+
 it('keeps the result when progress overtakes the running status snapshot on re-entry', async () => {
   const snapshot = Promise.withResolvers<ImportJobView>();
   const { progress } = await showSection(() => snapshot.promise);

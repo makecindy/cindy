@@ -7,6 +7,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { recordProjectRoot } from '../../../desktop/src/main/projectDirectoryStore.js';
+import { recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { deepseekAdapter } from '../../../desktop/src/main/session-import/sources/deepseek.js';
 import { geminiAdapter } from '../../../desktop/src/main/session-import/sources/gemini.js';
 import type { SourceAdapter } from '../../../desktop/src/main/session-import/types.js';
@@ -159,11 +160,18 @@ async function fixture(context: TestContext, sources: readonly SourceAdapter[] =
     const opened = await post(lifetime, { operation: 'open', born: Date.now() });
     assert.equal(opened.status, 200);
     const ticket = (await opened.json()).result;
-    return { ticket, post, completed: completed.promise, call: (channel: string, args: unknown[], signal?: AbortSignal) =>
-      post(channel, { args, documentTicket: ticket }, signal),
+    async function pick(sessionId: string, directory: string) {
+      const scope = { instance: instanceId, document: doc, sessionId, owner };
+      const signal = new AbortController().signal;
+      await recordClientDirectorySelection(scope, signal, directory);
+      return takeClientDirectorySelections(scope, signal, [directory]);
+    }
+    return { ticket, doc, headers, pick, post, completed: completed.promise,
+      call: (channel: string, args: unknown[], signal?: AbortSignal) =>
+        post(channel, { args, documentTicket: ticket }, signal),
       retire: () => post(lifetime, { operation: 'retire', ticket }) };
   }
-  return { t, state, window, gate, entered, created, root, raw: db.db, client, release: occupancy.release,
+  return { t, state, route, window, gate, entered, created, root, raw: db.db, client, release: occupancy.release,
     grant: async (dir: string) => recordProjectRoot(await captureProjectRoot(dir), authority.assertWritable),
     hold() { state.held = true; state.generation++; }, file: path.join(dir, 'composer-drafts.json'),
     outbox: path.join(dir, 'desktop-remote-outbox.json') };
@@ -305,7 +313,7 @@ async function relocation(context: TestContext) {
     if (name === 'sessionImport.execute') { hooks.writes++; hooks.after?.(); }
     return receipt;
   }) as typeof f.client.tx;
-  return { ...f, a, workingDir, read, move, hooks };
+  return { ...f, a, sessionId, workingDir, read, move, hooks };
 }
 
 test('relocate requires an approved directory and delivers the committed change across hold', { timeout }, async t => {
@@ -318,6 +326,55 @@ test('relocate requires an approved directory and delivers the committed change 
   assert.equal(f.state.held, true);
   assert.equal(f.read(), normalizeWorkingDirForStorage(f.workingDir));
   assert.equal(f.hooks.writes, 1);
+});
+
+test('relocate accepts the folder just picked in the original window and consumes the selection once', { timeout }, async t => {
+  const f = await relocation(t);
+  const [selection] = await f.a.pick(f.sessionId, f.workingDir);
+  assert.equal(selection?.root.path, f.workingDir);
+  const body = { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],
+    documentTicket: f.a.ticket, writableSelections: [selection] };
+  assert.deepEqual(await result(f.a.post(prefix + 'relocate', body)), { ok: true });
+  assert.equal(f.read(), normalizeWorkingDirForStorage(f.workingDir));
+  assert.equal(f.hooks.writes, 1);
+  assert.notEqual((await f.a.post(prefix + 'relocate', body)).status, 200);
+  assert.equal(f.hooks.writes, 1);
+});
+
+test('relocate rejects a selection for another folder or another session', { timeout }, async t => {
+  const f = await relocation(t);
+  const otherDir = path.join(f.root, 'other-pick');
+  await mkdir(otherDir);
+  const [otherFolder] = await f.a.pick(f.sessionId, otherDir);
+  const [otherSession] = await f.a.pick('another-session', f.workingDir);
+  for (const selection of [otherFolder, otherSession]) {
+    const response = await f.a.post(prefix + 'relocate', { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],
+      documentTicket: f.a.ticket, writableSelections: [selection] });
+    assert.notEqual(response.status, 200);
+    assert.equal(f.read(), 'old');
+  }
+});
+
+test('relocate rejects an expired selection', { timeout }, async t => {
+  const f = await relocation(t);
+  const [expired] = await f.a.pick(f.sessionId, f.workingDir);
+  expired.expiresAt = Date.now() - 1;
+  const body = { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }],
+    documentTicket: f.a.ticket, writableSelections: [expired] };
+  assert.notEqual((await f.a.post(prefix + 'relocate', body)).status, 200);
+  assert.equal(f.read(), 'old');
+  assert.equal(f.hooks.writes, 0);
+});
+
+test('relocate rejects remote and non-native callers even with a valid selection', { timeout }, async t => {
+  const f = await relocation(t);
+  const [selection] = await f.a.pick(f.sessionId, f.workingDir);
+  const body = { args: [{ sessionId: f.sessionId, workingDir: f.workingDir }], documentTicket: f.a.ticket,
+    writableSelections: [selection], owner: getActiveDataOwnerPushStamp() };
+  assert.equal((await f.route.handle({ channel: prefix + 'relocate', caller: 'device', headers: f.a.headers, body })).status, 403);
+  assert.equal((await f.route.handle({ channel: prefix + 'relocate', caller: 'local-api:host', trustedNativeClient: false,
+    headers: f.a.headers, body })).status, 403);
+  assert.equal(f.read(), 'old');
 });
 
 for (const reason of ['hold', 'replacement', 'symlink', 'navigation'] as const) {
