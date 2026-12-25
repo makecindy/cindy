@@ -1352,6 +1352,8 @@ export class Session {
     const control = this.turnControlState;
     if (!control) return false;
     this.clearTurnControl(control.generation);
+    this.currentTurnOrigin = null;
+    this.currentTurnAttemptToken = null;
     this.clearTurnStallWatchdog();
     this.cancelAbortRecovery();
     this.clearTerminalErrorDrain();
