@@ -370,6 +370,7 @@ export function pendingTaskLetterOrigin(
   if (origin?.kind !== 'session') return undefined;
   if (readMessageSourceGroupRequest(origin) || readMessageSourceGroupThread(origin)) return undefined;
   if (readMessageSourcePlugin(item)) return undefined;
+  if (origin.pluginReply) return undefined;
   const senderSessionId = readNonEmptyString(origin.senderSessionId);
   const senderBotName = readNonEmptyString(origin.senderBotId)
     ? readNonEmptyString(origin.senderBotName) ?? readNonEmptyString(origin.senderBotId)

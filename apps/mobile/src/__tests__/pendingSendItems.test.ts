@@ -1293,6 +1293,18 @@ describe('pending bubble source labels', () => {
     expect(byId.plugin.taskLetter).toBeUndefined();
     expect(byId.mine.taskLetter).toBeUndefined();
   });
+
+  it('leaves plugin follow-ups that only carry origin.pluginReply unmarked', () => {
+    const items = build({
+      queue: [
+        withOrigin('plugin-follow-up', { kind: 'session', senderSessionId: 's1', pluginReply: { pluginId: 'pl-1', name: '日报' } }),
+        withOrigin('task', { kind: 'session', senderSessionId: 's1' }),
+      ],
+    });
+    const byId = Object.fromEntries(items.map((entry) => [entry.clientId, entry]));
+    expect(byId['plugin-follow-up'].taskLetter).toBeUndefined();
+    expect(byId.task.taskLetter).toEqual({ senderSessionId: 's1', senderTitle: null });
+  });
 });
 
 

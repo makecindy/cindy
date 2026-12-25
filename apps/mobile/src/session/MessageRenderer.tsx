@@ -4907,6 +4907,7 @@ const RenderItemView = memo(function RenderItemView({
   const alignWithReplies = !!actions.companionAvatar && actions.companion
     && ((item.type === 'message' && !!item.message.companion)
       || item.type === 'bot_started_tasks'
+      || (item.type === 'pending_send' && !!item.taskLetter)
       || (item.type === 'work_group' && actions.companionTurnContinuation));
   const aligned = processAvatar ? (
     <View style={styles.companionAvatarRow} testID="companion.processRow">
