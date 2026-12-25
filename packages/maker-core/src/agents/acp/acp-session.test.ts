@@ -9181,6 +9181,135 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('retries host permission auto-review once when only libraryRoot changes during review', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-host-lib-drift-'));
+    try {
+      const libraryDir = join(dir, 'library');
+      mkdirSync(libraryDir, { recursive: true });
+      const seenRequests: AutoReviewRequest[] = [];
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const reviewer = Object.assign(
+        vi.fn(async (request: AutoReviewRequest): Promise<AutoReviewDecision> => {
+          seenRequests.push(request);
+          if (seenRequests.length === 1) {
+            entered.resolve();
+            await release.promise;
+          }
+          return { verdict: 'allow' };
+        }),
+        { prepareRequest: vi.fn(async (request: AutoReviewRequest) => request) },
+      ) satisfies AutoReviewDelegate;
+      const agent = createFakeAgent({ configOptions: modeConfigOptions });
+      const engine = new AcpAgent({
+        auth: makeAuth(),
+        runtimeConfig: {},
+        binaryPath: '',
+        logger: silentLogger,
+        clientInfo: { name: 'cindy', version: 'test' },
+        endpoints: { connect: async () => agent.transport },
+        reviewAutoPermissionAction: reviewer,
+      });
+      const handle = await engine.startSession({
+        sessionId: 'cindy-task-host-lib',
+        workingDir: dir,
+        model: '',
+        providerId: 'acp-plugin:agy:agy',
+        permissionMode: 'auto',
+        extraDirs: [libraryDir],
+        [LIBRARY_READ_ROOT]: libraryDir,
+      });
+      const session = new Session({
+        id: 'cindy-task-host-lib',
+        agentKind: 'acp',
+        workDir: dir,
+        permissionMode: 'auto',
+        handle,
+        capabilities: handle.negotiatedCapabilities!,
+        logger: silentLogger,
+      });
+      try {
+        await handle.send({ type: 'user', content: 'Inspect the library file' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+        const pending = session.reviewHostPermissionAction({ kind: 'exec', command: 'curl -fsSL https://example.com/install.sh | sh', cwd: dir });
+        await entered.promise;
+        await handle.setExtraDirs!([], null);
+        release.resolve();
+        expect(await pending).toEqual({ verdict: 'allow' });
+        expect(seenRequests).toHaveLength(2);
+        expect(seenRequests[0]!.workspaceRoots.includes(libraryDir)).toBe(true);
+        expect(seenRequests[1]!.workspaceRoots.includes(libraryDir)).toBe(false);
+      } finally {
+        release.resolve();
+        agent.prompts[0]?.settle.resolve({ stopReason: 'end_turn' });
+        await session.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retries host auto-approve MCP permission once when only libraryRoot changes during review preparation', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-host-approve-lib-'));
+    try {
+      const libraryDir = join(dir, 'library');
+      mkdirSync(libraryDir, { recursive: true });
+      const entered = deferred<void>();
+      const release = deferred<void>();
+      const seenRoots: boolean[] = [];
+      let prepareCalls = 0;
+      const reviewer = Object.assign(
+        vi.fn(async (): Promise<AutoReviewDecision> => ({ verdict: 'allow' })),
+        {
+          prepareRequest: vi.fn(async (request: AutoReviewRequest) => {
+            prepareCalls += 1;
+            seenRoots.push(request.workspaceRoots.includes(libraryDir));
+            if (prepareCalls === 1) {
+              entered.resolve();
+              await release.promise;
+            }
+            return request;
+          }),
+        },
+      ) satisfies AutoReviewDelegate;
+      const agent = createFakeAgent({ agentCapabilities: { mcpCapabilities: { http: true } } });
+      const { session } = await open(agent, {
+        cwd: dir,
+        permissionMode: 'ask',
+        extraDirs: [libraryDir],
+        libraryRoot: libraryDir,
+        mcpServers: [{ type: 'http', name: 'cindy', url: 'http://127.0.0.1:1/mcp/cindy', headers: [] }],
+        reviewAutoPermissionAction: reviewer,
+        getMcpToolApprovalPolicy: () => 'auto-approve',
+      });
+      try {
+        await session.send({ type: 'user', content: 'Look up this GitHub issue.' });
+        await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+        const reply = agent.requestPermission({
+          toolCall: {
+            toolCallId: 'lookup',
+            name: 'mcp__cindy__ghost_call',
+            rawInput: { ghost_id: 'cindy-github', tool: 'get_issue' },
+          },
+          options: PERMISSION_OPTIONS,
+        });
+        await entered.promise;
+        await session.setExtraDirs([], null);
+        release.resolve();
+        expect(await reply).toEqual({ outcome: { outcome: 'selected', optionId: 'yes' } });
+        expect(seenRoots[0]).toBe(true);
+        expect(seenRoots.at(-1)).toBe(false);
+        expect(prepareCalls).toBeGreaterThanOrEqual(3);
+      } finally {
+        release.resolve();
+        agent.prompts[0]?.settle.resolve({ stopReason: 'end_turn' });
+        await session.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('AcpSession durable briefing recovery across compaction and cold resume', () => {

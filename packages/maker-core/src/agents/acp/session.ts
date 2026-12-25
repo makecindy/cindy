@@ -1368,7 +1368,14 @@ export class AcpSession {
   }
 
   async reviewAutoPermissionAction(action: ReviewableAction): Promise<AutoReviewDecision> {
-    const decision = await this.reviewAutoAction(action);
+    const contextGeneration = this.reviewContextGeneration;
+    let decision = await this.reviewAutoAction(action);
+    if (decision === DIRECTORY_REVIEW_EXPIRED
+      && contextGeneration === this.reviewContextGeneration
+      && this.selectedPermissionMode === 'auto'
+      && this.getPlanMode() !== true) {
+      decision = await this.reviewAutoAction(action);
+    }
     if (decision.unavailable) this.autoReviewUnavailableNotice.notify(decision);
     return decision;
   }
@@ -3552,7 +3559,7 @@ export class AcpSession {
       if (stopped()) return { outcome: 'cancelled' };
       if (
         decision === DIRECTORY_REVIEW_EXPIRED
-        && inAutoReview
+        && (inAutoReview || hostAutoApprove)
         && originalContext === this.reviewContextGeneration
         && !modeChangedNow()
       ) {
