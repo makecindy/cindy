@@ -5122,23 +5122,30 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     return delegatedHostAuth.state!;
   }
   log.info('cold-start auth stage', { stage: 'initialize-enter' });
+  const logInitializeReturn = () =>
+    log.info('cold-start auth stage', { stage: 'initialize-return' });
   const initializeStartEpoch = authStateEpoch;
   const settledLoginsAtInitialize = settledLoginCommitCount;
   if (isOwnerChangeShellPending()) {
+    logInitializeReturn();
     return snapshotLoggedOutAuthState(true);
   }
   if (getInstanceConfig()) {
     if (!instanceAuthReady(accessToken)) await authenticateManagedInstance();
+    logInitializeReturn();
     return snapshotAuthState();
   }
 
   if (getActiveAppSession().mode === 'local') {
     await recoverAccountFreeOwnerAtStartup('local', 'cold-start-local-recovery');
+    logInitializeReturn();
     return snapshotAuthState();
   }
   if (accessToken && currentUser) {
-    if (!isGhostSkillProjectionBoundaryStableForOwner(currentUser.id)) {
+    const ownerTransitionNeeded = !isGhostSkillProjectionBoundaryStableForOwner(currentUser.id);
+    if (ownerTransitionNeeded) {
       const previousSession = getActiveAppSession();
+      log.info('cold-start auth stage', { stage: 'owner-transition-start' });
       await withCloudOwnerCommit({
         previousOwnerId: previousSession.dataOwnerId,
         nextOwnerId: currentUser.id,
@@ -5159,8 +5166,12 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       }
       commitCloudAppSession(currentUser.id);
     }
+    if (ownerTransitionNeeded) {
+      log.info('cold-start auth stage', { stage: 'owner-transition-end' });
+    }
     await migrateLocalProviderBindingsAfterCloudCommit(currentUser.id);
     requestStableOwnerPostCommit('auth-initialize-stable-cloud');
+    logInitializeReturn();
     return snapshotAuthState();
   }
 
@@ -5168,14 +5179,19 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
   if (passiveLocalSignOut) {
     log.info('passive shared-userData instance stays signed out locally (tombstone)');
     commitVolatileAppSession('signed-out');
+    logInitializeReturn();
     return snapshotLoggedOutAuthState();
   }
   if (foreignDeviceLocalSignOut) {
     log.info('foreign-device instance stays signed out locally (tombstone)');
     commitVolatileAppSession('signed-out');
+    logInitializeReturn();
     return snapshotLoggedOutAuthState();
   }
-  if (coldStartRecoveryStopped) return snapshotLoggedOutAuthState();
+  if (coldStartRecoveryStopped) {
+    logInitializeReturn();
+    return snapshotLoggedOutAuthState();
+  }
 
   const reloginFlag = readReloginFlag();
   if (reloginFlag && reloginFlag.version === app.getVersion()) {
@@ -5186,6 +5202,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       );
       passiveLocalSignOut = true;
       commitVolatileAppSession('signed-out');
+      logInitializeReturn();
       return snapshotLoggedOutAuthState();
     }
     log.info('relogin marker hit for v%s — clearing persisted auth', reloginFlag.version);
@@ -5197,7 +5214,9 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
     removeSafe(LEGACY_REFRESH_TOKEN_KEY);
     clearReloginFlag();
-    return finishColdStartSignedOut('cold-start-relogin-required');
+    const reloginState = await finishColdStartSignedOut('cold-start-relogin-required');
+    logInitializeReturn();
+    return reloginState;
   }
 
   const awaitColdStartCompletion = async (coldStartCompletion: Promise<AuthState>): Promise<AuthState> => {
@@ -5247,6 +5266,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
 
   if (coldStartAuthInFlight !== null) {
     if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch) {
+      logInitializeReturn();
       return snapshotAuthState();
     }
     coldStartRecoveryActive = true;
@@ -5274,6 +5294,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
         loginFlowEpoch !== initializeStartLoginFlowEpoch ||
         accessToken !== null
       ) {
+        logInitializeReturn();
         return snapshotAuthState();
       }
       log.warn(
@@ -5283,6 +5304,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       const recoveredFromUnavailable = credentialStoreHealth.noteRecovered();
       const state = await finishColdStartSignedOut('cold-start-credential-undecryptable', false);
       if (recoveredFromUnavailable) notifyRenderer();
+      logInitializeReturn();
       return state;
     }
     log.warn(
@@ -5296,20 +5318,24 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       error.code === 'CREDENTIAL_STORE_UNAVAILABLE' &&
       hasCredentials;
     if (!backendUnavailable && hasCredentials) {
-      if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null)
+      if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null) {
+        logInitializeReturn();
         return snapshotAuthState();
+      }
       const recovery =
         coldStartAuthInFlight ??
         startColdStartRecoveryTask(() => runColdStartCredentialReconcileFlow());
       return awaitColdStartCompletion(recovery);
     }
-    return finishColdStartSignedOut(
+    const unavailableState = await finishColdStartSignedOut(
       'cold-start-credential-reconcile-unavailable',
       credentialEncryptionUnavailable &&
         error instanceof AuthApiError &&
         error.code === 'CREDENTIAL_STORE_UNAVAILABLE' &&
         hasPotentiallyPersistedAuthCredentials(),
     );
+    logInitializeReturn();
+    return unavailableState;
   }
   if (!persistedSession) {
     const legacyToken = readSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
@@ -5319,6 +5345,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       );
       passiveLocalSignOut = true;
       commitActiveAppSession('signed-out');
+      logInitializeReturn();
       return snapshotLoggedOutAuthState();
     }
     if (legacyToken) {
@@ -5326,7 +5353,12 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
         removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
         persistedSession = { version: 1, realm: AUTH_REGION, refreshToken: legacyToken };
       } else if (credentialEncryptionUnavailable) {
-        return finishColdStartSignedOut('cold-start-legacy-session-migration-unavailable', true);
+        const migrationUnavailableState = await finishColdStartSignedOut(
+          'cold-start-legacy-session-migration-unavailable',
+          true,
+        );
+        logInitializeReturn();
+        return migrationUnavailableState;
       } else {
         if (
           coldStartRecoveryStopped ||
@@ -5334,6 +5366,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           loginFlowEpoch !== initializeStartLoginFlowEpoch ||
           accessToken !== null
         ) {
+          logInitializeReturn();
           return snapshotAuthState();
         }
         const recovery =
@@ -5348,8 +5381,10 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       const guest=await readCloudGuest();
       if (guest && !await cloudGuestSaved(guest)) {
         if (!enterpriseGuestSignIn &&
-          (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || pendingAuthRealm || currentUser))
+          (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || pendingAuthRealm || currentUser)) {
+          logInitializeReturn();
           return snapshotAuthState();
+        }
         enterpriseGuestSignIn ??= (async () => {
           await finishColdStartSignedOut('cold-start-cloud-guest');
           if (coldStartRecoveryStopped || pendingAuthRealm || currentUser) return snapshotAuthState();
@@ -5385,7 +5420,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
           return snapshotAuthState();
         }).finally(() => { enterpriseGuestSignIn = null; });
         const completion = enterpriseGuestSignIn;
-        return awaitWithStartupTimeout(completion, {
+        const guestState = await awaitWithStartupTimeout(completion, {
           timeoutMs: COLD_START_AUTH_GATE_TIMEOUT_MS,
           onTimeout: () => {
             options.onColdStartPending?.(completion);
@@ -5394,6 +5429,8 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
             return snapshotAuthState();
           },
         });
+        logInitializeReturn();
+        return guestState;
       }
     }
     const socket = process.env.CINDY_CLOUD_DESKTOP_TEST_SOCKET;
@@ -5411,16 +5448,21 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       });
       try {
         await cloudDesktopTestEnrollment;
+        logInitializeReturn();
         return snapshotAuthState();
       } catch {
         log.warn('Cloud desktop test enrollment unavailable');
       }
     }
-    return finishColdStartSignedOut('cold-start-no-persisted-session');
+    const noSessionState = await finishColdStartSignedOut('cold-start-no-persisted-session');
+    logInitializeReturn();
+    return noSessionState;
   }
   const storedToken = persistedSession.refreshToken;
-  if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null)
+  if (coldStartRecoveryStopped || authStateEpoch !== initializeStartEpoch || accessToken !== null) {
+    logInitializeReturn();
     return snapshotAuthState();
+  }
 
   const coldStartCompletion =
     coldStartAuthInFlight ??
