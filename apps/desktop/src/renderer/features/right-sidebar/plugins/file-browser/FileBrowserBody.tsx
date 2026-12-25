@@ -665,6 +665,7 @@ function FileBrowserBodyWithWorkdir({
                   selectedPath={state.selectedFilePath ?? directory}
                   onSelectFolder={browseDirectory}
                   onSelectFile={openFile}
+                  onRetry={handleRefresh}
                   onPreviewImage={handlePreviewImage}
                   onCopyFilePath={!isRemote ? handleCopyFilePath : undefined}
                   onRevealInFolder={!isRemote ? handleRevealInFolder : undefined}

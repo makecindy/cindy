@@ -121,6 +121,7 @@ describe('FileTreeView 横向滚动契约', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
 
@@ -136,6 +137,7 @@ describe('FileTreeView 横向滚动契约', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
         renamingPath="cat.png"
         onRenameSubmit={vi.fn()}
         onRenameCancel={vi.fn()}
@@ -164,6 +166,7 @@ describe('FileTreeView 横向滚动契约', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
 
@@ -189,6 +192,7 @@ describe('FileTreeView 横向滚动契约', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     const scroll = container.firstElementChild as HTMLElement;
@@ -219,6 +223,7 @@ describe('FileTreeView 横向滚动契约', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     const scroll = container.firstElementChild as HTMLElement;
@@ -248,6 +253,7 @@ describe('FileTreeView 横向滚动契约', () => {
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     const scroll = container.firstElementChild as HTMLElement;
@@ -285,7 +291,7 @@ describe('globals.css 里的 .tree-hscroll 规则', () => {
   it('回收宽行不缩小横向范围；换 storeKey 当轮不测量，旧占位宽不写回', () => {
     let contentWidth = 200;
     const { container, rerender } = render(
-      <FileTreeView tree={makeTree()} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={makeTree()} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     const inner = container.querySelector<HTMLElement>('div.relative.w-full')!;
     Object.defineProperty(inner, 'scrollWidth', {
@@ -299,7 +305,7 @@ describe('globals.css 里的 .tree-hscroll 规则', () => {
 
     contentWidth = 500;
     rerender(
-      <FileTreeView tree={makeTree()} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={makeTree()} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     expect(
       container.querySelector<HTMLElement>('[data-testid="tree-horizontal-extent"]')?.style.width,
@@ -307,7 +313,7 @@ describe('globals.css 里的 .tree-hscroll 规则', () => {
 
     contentWidth = 200;
     rerender(
-      <FileTreeView tree={makeTree()} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={makeTree()} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     expect(
       container.querySelector<HTMLElement>('[data-testid="tree-horizontal-extent"]')?.style.width,
@@ -316,7 +322,7 @@ describe('globals.css 里的 .tree-hscroll 规则', () => {
     contentWidth = 200;
     const toggledTree = { ...makeTree(), storeKey: 'test-store::reveal', treeIdentityKey: 'test-store' };
     rerender(
-      <FileTreeView tree={toggledTree} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={toggledTree} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     expect(
       container.querySelector<HTMLElement>('[data-testid="tree-horizontal-extent"]')?.style.width,
@@ -325,7 +331,7 @@ describe('globals.css 里的 .tree-hscroll 规则', () => {
     contentWidth = 800;
     const switchedTree = { ...makeFarTargetsTree(), storeKey: 'test-store-2', treeIdentityKey: 'test-store-2' };
     rerender(
-      <FileTreeView tree={switchedTree} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={switchedTree} scrollScope="tab-1" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     expect(
       container.querySelector<HTMLElement>('[data-testid="tree-horizontal-extent"]')?.style.width,
@@ -334,26 +340,26 @@ describe('globals.css 里的 .tree-hscroll 规则', () => {
 
   it('视口宽度不算内容宽：短名不产生占位，缩窄面板后没有空白横滚', () => {
     const { container, rerender } = render(
-      <FileTreeView tree={makeTree()} scrollScope="tab-vw" selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={makeTree()} scrollScope="tab-vw" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     const inner = container.querySelector<HTMLElement>('div.relative.w-full')!;
     Object.defineProperty(inner, 'scrollWidth', { configurable: true, value: 400 });
     Object.defineProperty(inner, 'clientWidth', { configurable: true, value: 400 });
     rerender(
-      <FileTreeView tree={makeTree()} scrollScope="tab-vw" selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={makeTree()} scrollScope="tab-vw" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     expect(container.querySelector('[data-testid="tree-horizontal-extent"]')).toBeNull();
 
     Object.defineProperty(inner, 'scrollWidth', { configurable: true, value: 200 });
     Object.defineProperty(inner, 'clientWidth', { configurable: true, value: 200 });
     rerender(
-      <FileTreeView tree={makeTree()} scrollScope="tab-vw" selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={makeTree()} scrollScope="tab-vw" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     expect(container.querySelector('[data-testid="tree-horizontal-extent"]')).toBeNull();
 
     Object.defineProperty(inner, 'scrollWidth', { configurable: true, value: 500 });
     rerender(
-      <FileTreeView tree={makeTree()} scrollScope="tab-vw" selectedPath={null} onSelectFile={vi.fn()} />,
+      <FileTreeView tree={makeTree()} scrollScope="tab-vw" selectedPath={null} onSelectFile={vi.fn()} onRetry={vi.fn()} />,
     );
     expect(
       container.querySelector<HTMLElement>('[data-testid="tree-horizontal-extent"]')?.style.width,

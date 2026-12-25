@@ -53,6 +53,7 @@ describe('FileTreeView active prop（隐藏 tab 不渲染行，容器保留）',
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     const scroller = container.querySelector('.tree-hscroll') as HTMLElement;
@@ -66,6 +67,7 @@ describe('FileTreeView active prop（隐藏 tab 不渲染行，容器保留）',
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     const hiddenScroller = container.querySelector('.tree-hscroll') as HTMLElement;
@@ -80,6 +82,7 @@ describe('FileTreeView active prop（隐藏 tab 不渲染行，容器保留）',
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     expect(container.querySelectorAll('[data-relpath]')).toHaveLength(2);
@@ -93,6 +96,7 @@ describe('FileTreeView active prop（隐藏 tab 不渲染行，容器保留）',
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     expect(defaulted.container.querySelectorAll('[data-relpath]')).toHaveLength(2);
@@ -105,6 +109,7 @@ describe('FileTreeView active prop（隐藏 tab 不渲染行，容器保留）',
         scrollScope="test-tab"
         selectedPath={null}
         onSelectFile={vi.fn()}
+        onRetry={vi.fn()}
       />,
     );
     expect(explicit.container.querySelectorAll('[data-relpath]')).toHaveLength(2);

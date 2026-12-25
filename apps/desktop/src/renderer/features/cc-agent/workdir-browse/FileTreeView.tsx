@@ -74,6 +74,7 @@ export interface FileTreeViewProps {
   active?: boolean;
   selectedPath: string | null;
   onSelectFile: (relPath: string) => void;
+  onRetry: () => void;
   onSelectFolder?: (relPath: string) => void;
   onPreviewImage?: (entry: DirEntry) => void;
   onNewFile?: (parentRel: string) => void;
@@ -154,6 +155,7 @@ export const FileTreeView = forwardRef<FileTreeViewHandle, FileTreeViewProps>(fu
     active = true,
     selectedPath,
     onSelectFile,
+    onRetry,
     onSelectFolder,
     onPreviewImage,
     onNewFile,
@@ -464,7 +466,7 @@ export const FileTreeView = forwardRef<FileTreeViewHandle, FileTreeViewProps>(fu
 
   const emptyState = rootUnread ? (
     <div className="flex h-full w-full">
-      <TreeLoadErrorPlaceholder kind={tree.loadError ?? 'load-failed'} onRetry={() => void tree.refresh()} />
+      <TreeLoadErrorPlaceholder kind={tree.loadError ?? 'load-failed'} onRetry={onRetry} />
     </div>
   ) : treeLoading ? (
     <div className="flex h-full w-full flex-col items-center justify-center gap-2">

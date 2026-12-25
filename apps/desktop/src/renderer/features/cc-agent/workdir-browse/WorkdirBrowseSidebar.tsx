@@ -610,6 +610,7 @@ export function WorkdirBrowseSidebar({
               scrollScope="doc"
               selectedPath={selectedPath}
               onSelectFile={handleSelectFile}
+              onRetry={handleRefresh}
               onNewFile={handleNewFile}
               onNewFolder={handleNewFolder}
               onDeleteFile={handleDeleteFile}

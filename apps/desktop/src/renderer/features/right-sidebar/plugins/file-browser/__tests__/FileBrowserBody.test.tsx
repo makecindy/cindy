@@ -2,7 +2,9 @@
 import { act, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { useState } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { i18n } from '@/i18n';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
@@ -13,6 +15,7 @@ import type { FileBrowserState } from '../index';
 import '../index';
 import { getTabKind } from '../../../registry';
 import { saveExpandedSet } from '@/features/cc-agent/workdir-browse/lib/expandedStore';
+import { WorkdirBrowseSidebar } from '@/features/cc-agent/workdir-browse/WorkdirBrowseSidebar';
 
 vi.mock('@/components/chat/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/features/cc-agent/workdir-browse/hooks/useConfirmSwitchAwayIfDirty', () => ({
@@ -121,6 +124,57 @@ it('keeps an open subfolder visible when access is revoked before the root was r
     act(() => revokedDevicesStore.clearRevoked('peer'));
     expect(view.queryByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toBeNull();
     expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.treeEmpty'))).toBeNull();
+  } finally {
+    view.unmount();
+    height.mockRestore();
+  }
+});
+
+it.each(['file panel', 'document sidebar'])('searches files again after retrying a failed tree in the %s', async surface => {
+  const workdir = `/ssh/${surface}`;
+  let online = false;
+  const listDir = vi.fn(async () => {
+    if (!online) throw new Error('offline');
+    return [{ name: 'readme.txt', relPath: 'readme.txt', type: 'file', size: 1, mtimeMs: 1 }];
+  });
+  const listAllFiles = vi.fn(async () => online
+    ? { files: ['docs/guide.txt'], truncated: false, elapsedMs: 0 }
+    : { files: [], truncated: false, elapsedMs: 0, error: 'offline' });
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { listDir, listAllFiles, onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+  const panel = surface === 'file panel';
+  const view = render(panel
+    ? <FileBrowserBody
+      ctx={{ sessionId: 's', tabId: 'ssh-retry', remoteHostId: 'ssh', deviceLinkDeviceId: null, workdir,
+        patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }}
+      state={{ selectedFilePath: null }}
+    />
+    : <ConfirmDialogProvider>
+      <MemoryRouter>
+        <WorkdirBrowseSidebar sessionId="s" workdir={workdir} remoteHostId="ssh" displayName="SSH"
+          projectKey={null} switchProjects={[]} />
+      </MemoryRouter>
+    </ConfirmDialogProvider>);
+  try {
+    if (panel) fireEvent.click(view.getByRole('button', { name: i18n.t('ccAgent.workdirBrowse.projectTree'), expanded: false }));
+    const tree = within(panel ? view.container.querySelector<HTMLElement>('.rsb-fbody-tree-pane')! : view.container);
+    const failed = i18n.t('rightSidebar.fileBrowser.loadFailed');
+    await tree.findByText(failed);
+    const filter = tree.getByPlaceholderText(i18n.t('rightSidebar.fileBrowser.filterPlaceholder'));
+    fireEvent.change(filter, { target: { value: 'guide' } });
+    await tree.findByText(i18n.t('rightSidebar.fileBrowser.filterIndexFailed'));
+    fireEvent.change(filter, { target: { value: '' } });
+    online = true;
+    fireEvent.click(within((await tree.findByText(failed)).parentElement!).getByRole('button'));
+    await tree.findByText('readme.txt');
+    expect(listAllFiles).toHaveBeenCalledTimes(1);
+    fireEvent.change(filter, { target: { value: 'guide' } });
+    expect(await tree.findByText('guide.txt')).toBeTruthy();
+    expect(listAllFiles).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
     height.mockRestore();
