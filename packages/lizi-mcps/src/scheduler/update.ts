@@ -123,7 +123,7 @@ export function registerScheduleUpdateTool(
             .array(z.string().min(1).max(100))
             .max(32)
             .optional()
-            .describe('只响应这些事件，每项为 event 或 event.action，例 "check_suite"、"pull_request.closed"；省略 = 保留原有筛选（新建时为全部），传 [] = 响应全部'),
+            .describe('只响应这些事件，每项为 event 或 event.action，例 "check_suite"、"pull_request.closed"；省略 = 保留原有筛选（新建或更换发送方类型时为全部），传 [] = 响应全部'),
           source: webhookSourceSchema,
           maxRuns: z
             .number()

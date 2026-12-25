@@ -51,7 +51,13 @@ import type {
 import type { Clock } from '../interfaces/clock.js';
 import type { Logger } from '../interfaces/logger.js';
 import { nextCronOrMonthlyFire } from './monthlyClamp.js';
-import { GITHUB_APP_EVENTS, isManagedWebhookSource, normalizeScheduleWebhookSource, sameManagedWebhookScope } from '../webhook-formats.js';
+import {
+  DEFAULT_SCHEDULE_WEBHOOK_PRESET,
+  GITHUB_APP_EVENTS,
+  isManagedWebhookSource,
+  normalizeScheduleWebhookSource,
+  sameManagedWebhookScope,
+} from '../webhook-formats.js';
 
 function nextIntervalFire(baseMs: number, intervalMs: number, now: number): number {
   const planned = baseMs + intervalMs;
@@ -211,11 +217,15 @@ function normalizeWebhookTrigger(
   generateId: () => string,
 ): ScheduleWebhookTrigger | undefined {
   if (!input) return undefined;
-  const events = Array.from(new Set((input.events ?? existing?.events ?? []).map((name) => name.trim()).filter(Boolean)));
+  const source = input.source === undefined ? existing?.source : normalizeScheduleWebhookSource(input.source);
+  const senderChanged = existing !== undefined && input.source !== undefined
+    && (existing.source?.preset ?? DEFAULT_SCHEDULE_WEBHOOK_PRESET) !== (source?.preset ?? DEFAULT_SCHEDULE_WEBHOOK_PRESET);
+  const events = Array.from(new Set(
+    (input.events ?? (senderChanged ? [] : existing?.events ?? [])).map((name) => name.trim()).filter(Boolean),
+  ));
   if (events.length > 32 || events.some((name) => !WEBHOOK_EVENT_NAME.test(name))) {
     throw new Error('invalid webhook event filter');
   }
-  const source = input.source === undefined ? existing?.source : normalizeScheduleWebhookSource(input.source);
   if (source?.preset === 'github-app' && events.some(name =>
     !(GITHUB_APP_EVENTS as readonly string[]).includes(name.split('.')[0]!))) {
     throw new Error('unsupported GitHub App event filter');
