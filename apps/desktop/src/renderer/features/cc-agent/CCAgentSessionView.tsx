@@ -26,6 +26,7 @@ import { useMessageReadAloud } from '../bots/voice/useMessageReadAloud';
 import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudContext';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { workingDirEquals } from '../../../shared/workingDir';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import {
   hasBlockingQueueInteractionLock,
@@ -1332,7 +1333,8 @@ function CCAgentSessionContent({
   const officialWorktree = useWorktreeForSession(sessionId);
   const registeredWorktree = useWorktreeForSession(sessionId, { includeInvalid: true });
   const readOnlySnapshot = Boolean(
-    registeredWorktree?.pendingCommit && session && session.workingDir === registeredWorktree.path &&
+    registeredWorktree?.pendingCommit && session &&
+    workingDirEquals(session.workingDir, registeredWorktree.path, { windows: window.electronAPI?.platform === 'win32' }) &&
     !session.deviceLinkDeviceId && !session.remoteHostId && !session.agentDeviceId && !session.orcaRole &&
     session.source !== 'bot' && session.source !== 'review' &&
     ['cc', 'codex', 'pi'].includes(session.agentKind ?? ''),
