@@ -2871,6 +2871,9 @@ describe('Chat Server result delivery and refresh', () => {
     const proof = service.captureTaskReturn!('task-1', 'lane', 'local-bot');
     expect(proof).not.toBeNull();
     await proof!.validate();
+    expect(service.hasTaskReturnAuthorization?.('task-1')).toBe(true);
+    expect(service.taskReturnTarget?.('task-1', 'lane')).toMatchObject({ roomId, botId });
+    expect(service.taskReturnTarget?.('task-1', 'other-opener')).toBeNull();
     expect(service.captureTaskReturn!('unrelated', 'lane', 'local-bot')).toBeNull();
     expect(service.captureTaskReturn!('task-1', 'other-opener', 'local-bot')).toBeNull();
     expect(service.captureTaskReturn!('task-1', 'lane', 'other-bot')).toBeNull();
@@ -10541,6 +10544,56 @@ describe('Chat Server result delivery and refresh', () => {
         await expect(lock).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'TOPIC_LOCK_FORBIDDEN' });
         expect(lockCalls()).toHaveLength(0);
       }
+    });
+
+    it('projects topic rename permission and enforces creator/manager authority and empty-title rejection', async () => {
+      const members = [makeMember(selfId, 'human', 'CreatorSelf', 'member'), makeMember(peerId, 'human', 'OwnerPeer', 'owner')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const ownUntitledTopic = makeMessage(rootMsgId, 1, selfId, { entry_mode: 'topic', title: null });
+      const peerTopic = makeMessage(ownerMsgId, 2, peerId, { entry_mode: 'topic', title: '他人话题' });
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupTopicRename: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [peerTopic, ownUntitledTopic], cursor: '2' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [peerTopic, ownUntitledTopic] };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}/title` && method === 'PATCH') return { body: { id: rootMsgId, title: '2026-正式合同' } };
+        return response(route);
+      });
+
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error('Expected group detail');
+      expect(detail.group.supportsTopicRename).toBe(true);
+      const byId = new Map(detail.group.messages.map(m => [m.id, m]));
+      expect(byId.get(rootMsgId)?.canRenameTopic).toBe(true);
+      expect(byId.get(ownerMsgId)?.canRenameTopic).toBeUndefined();
+
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: rootMsgId, title: '   ' } })).toMatchObject({ ok: false, errorCode: 'TOPIC_TITLE_REQUIRED' });
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: ownerMsgId, title: '越权修改' } })).toMatchObject({ ok: false, errorCode: 'TOPIC_RENAME_FORBIDDEN' });
+
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: rootMsgId, title: '  2026-正式合同  ' } })).toEqual({ ok: true });
+      const renameCall = fixture.handle.mock.calls.find(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/title` && m === 'PATCH');
+      expect(renameCall?.[2]).toMatchObject({ title: '2026-正式合同' });
+      expect(renameCall?.[3]).toBeUndefined();
+    });
+
+    it('blocks renameTopic when server lacks groupTopicRename capability', async () => {
+      const members = [makeMember(selfId, 'human', 'AdminSelf', 'admin')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const topicRoot = makeMessage(rootMsgId, 1, selfId, { entry_mode: 'topic', title: '原标题' });
+      fixture.handle.mockImplementation((route) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [topicRoot], cursor: '1' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [topicRoot] };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error('Expected group detail');
+      expect(detail.group.supportsTopicRename).toBeUndefined();
+      expect(detail.group.messages[0]?.canRenameTopic).toBeUndefined();
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: rootMsgId, title: '旧服拒绝' } })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
     });
 
     it('isolates 429 SLOWMODE_LIMITED from global rate-limit retry and surfaces TOPIC_LOCKED on thread replies', async () => {

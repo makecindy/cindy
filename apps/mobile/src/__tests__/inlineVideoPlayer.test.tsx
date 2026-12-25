@@ -195,7 +195,7 @@ it.each(['swap', 'caught up', 'left', 'unavailable'])('moves a stalled start to 
     .mockImplementationOnce(() => new Promise(done => { deliver = done; })).mockResolvedValue(result);
   await act(async () => render(resolve));
   await click();
-  const slow = { needed: () => mode !== 'caught up', playRequested: () => true };
+  const slow = { needed: () => mode !== 'caught up', playRequested: () => true, startAt: () => 41.5 };
   act(() => { h.player.onSlowStart(slow); h.player.onSlowStart(slow); });
   expect(resolve).toHaveBeenCalledTimes(2);
   expect(resolve.mock.calls[1][0]).toMatchObject({ url, adaptivePlayback: 'stalled' });
@@ -209,12 +209,15 @@ it.each(['swap', 'caught up', 'left', 'unavailable'])('moves a stalled start to 
     expect(original).toBeNull();
     expect(closeUnusedStream).toHaveBeenCalledOnce();
     expect(release).not.toHaveBeenCalled();
+    if (mode === 'left') return;
+    await act(async () => { await h.player.onSlowStart({ ...slow, needed: () => true }); });
+    expect(resolve).toHaveBeenCalledTimes(mode === 'caught up' ? 3 : 2);
     return;
   }
-  expect(h.player).toMatchObject({ url: 'http://127.0.0.1/small', autoPlay: true });
+  expect(h.player).toMatchObject({ url: 'http://127.0.0.1/small', autoPlay: true, startAt: 41.5 });
   expect(release).toHaveBeenCalledOnce();
   await act(async () => original!.click());
-  expect(h.player).toMatchObject({ url: result.url, autoPlay: true });
+  expect(h.player).toMatchObject({ url: result.url, autoPlay: true, startAt: 0 });
   act(() => h.player.onSlowStart(slow));
   expect(resolve).toHaveBeenCalledTimes(3);
 });

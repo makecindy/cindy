@@ -379,6 +379,51 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(more.textContent).toBe(`${i18n.t('devices.glance.showMore')} (19)`);
   });
 
+  it.each(['list', 'icons'] as const)('labels group-dispatched partner tasks with their source group in %s mode', async mode => {
+    const north = makeSession({
+      id: 'north-task',
+      title: 'Review launch plan',
+      updatedAt: '2026-12-06T09:50:00Z',
+      createdBySession: { kind: 'session', sessionId: 'north-group', botId: 'cindy-default', groupName: '  North Team  ' },
+    });
+    const south = makeSession({
+      id: 'south-task',
+      title: 'Review launch plan',
+      updatedAt: '2026-12-06T09:40:00Z',
+      createdBySession: { kind: 'session', sessionId: 'south-group', botId: 'cindy-default', groupName: 'South Team' },
+    });
+    const plain = makeSession({
+      id: 'plain-task',
+      title: 'Review launch plan',
+      updatedAt: '2026-12-06T09:30:00Z',
+    });
+    const summary = classifyMobileTeammateTasks(
+      [north, south, plain],
+      { runningSessionIds: new Set<string>(), getLiveActivity: () => null },
+      Date.parse('2026-12-06T10:00:00Z'),
+    );
+    const onOpenTask = vi.fn();
+    await act(async () => root.render(mode === 'list'
+      ? el(HomeTeammateNestedTasks, {
+          teammateKey: 'cindy', summary, expanded: true, lastPartner: true, onOpenTask,
+        })
+      : el(HomeTeammatesStripActiveTasks, {
+          entries: summary.sidebarTasks.map(item => ({
+            teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1',
+            avatar: undefined, online: true, item,
+          })),
+          expanded: true, onToggleExpand: vi.fn(), onOpenTask,
+        })));
+    const rowPrefix = mode === 'list' ? 'home.teammateTask.' : 'home.teammatesStripTask.';
+    const row = (id: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${rowPrefix}${id}"]`)!;
+    expect(row('north-task').textContent).toContain('North Team');
+    expect(row('south-task').textContent).toContain('South Team');
+    expect(row('plain-task').textContent).not.toContain('North Team');
+    expect(row('plain-task').textContent).not.toContain('South Team');
+    expect(row('north-task').getAttribute('aria-label')).toContain('North Team');
+    expect(row('south-task').getAttribute('aria-label')).toContain('South Team');
+  });
+
   it.each([
     ['zh-CN', 0, 0, null],
     ['zh-CN', 1, 0, '1 个任务'],

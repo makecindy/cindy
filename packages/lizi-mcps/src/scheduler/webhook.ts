@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { SchedulerMcpDeps } from '../types.js';
 import type { SchedulerToolRegistry } from '../cindy_schedulerToolRegistry.js';
 import { withScheduler } from './_shared.js';
-import { runOnDevice, writeDeviceShape } from './_devices.js';
+import { deviceScope, runOnDevice, writeDeviceShape } from './_devices.js';
 
 export function registerScheduleWebhookTools(registry: SchedulerToolRegistry, deps: SchedulerMcpDeps): void {
   const service = deps.webhookManagement;
@@ -20,8 +20,8 @@ export function registerScheduleWebhookTools(registry: SchedulerToolRegistry, de
   });
   registry.register({
     name: 'schedule_webhook_restore', category: 'scheduler',
-    description: '为已释放地址的自动化重新连接 Webhook，需有剩余名额。生成新地址后要在界面配置密钥并更新发送方；不读取或返回密钥。默认本机，其它电脑传 device，目标电脑需在线。',
-    inputShape: { id: z.string().min(1).max(128).describe('自动化的 schedule id'), ...writeDeviceShape },
+    description: '为已释放地址的自动化重新连接 Webhook，需有剩余名额。生成新地址后要在界面配置密钥并更新发送方；不读取或返回密钥。' + deviceScope(deps, '默认本机，其它电脑传 device，目标电脑需在线') + '。',
+    inputShape: { id: z.string().min(1).max(128).describe('自动化的 schedule id'), ...writeDeviceShape(deps) },
     handler: ({ id, device }) => runOnDevice(deps, device, async () => {
       await service.restore(id); return { restored: id };
     }, { op: 'webhook-restore', args: [id], map: () => ({ restored: id }) }),
