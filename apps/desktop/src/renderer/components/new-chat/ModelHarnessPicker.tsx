@@ -15,8 +15,10 @@ import { agentKindOfEngine, engineOfAgentKind, type UnifiedEngine } from './unif
 
 export interface HostRoutedPluginHarnessOption {
   engine: PluginEngineChoice;
+  providerId?: string;
+  modelId?: string;
   active: boolean;
-  onSelect: () => void;
+  onSelect(effort?: PluginEngineEffort | null): void;
   byokEffort?: NonNullable<ReturnType<typeof boundByokPluginEffort>>;
   onSelectEffort?: (effort: PluginEngineEffort) => EffortWriteResult;
 }

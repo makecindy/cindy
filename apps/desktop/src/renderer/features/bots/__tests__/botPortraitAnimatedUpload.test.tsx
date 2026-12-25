@@ -433,3 +433,148 @@ describe('diagnosing an animation that could not be kept', () => {
     expect(onChange.mock.calls).toEqual(action === 'replaced' ? [['cindy://avatar/live/blackcat']] : []);
   });
 });
+
+describe('an animated GIF buddy portrait', () => {
+  async function gifBytes(frames = 3) {
+    const pixels = Buffer.alloc(8 * 8 * 4 * frames);
+    for (let frame = 0; frame < frames; frame += 1) {
+      const color = frame % 3 === 0 ? [255, 40, 10, 255] : frame % 3 === 1 ? [10, 220, 60, 255] : [20, 60, 240, 255];
+      for (let pixel = 0; pixel < 8 * 8; pixel += 1) {
+        pixels.set(color, (frame * 8 * 8 + pixel) * 4);
+      }
+    }
+    const pipeline = sharp(pixels, { raw: { width: 8, height: 8 * frames, pageHeight: 8, channels: 4 } });
+    return (frames > 1 ? pipeline.gif({ loop: 0, delay: Array<number>(frames).fill(100) }) : pipeline.gif()).toBuffer();
+  }
+
+  function gifWithComment(gif: Buffer, minimumSize: number): Buffer {
+    const blocks: Buffer[] = [Buffer.from([0x21, 0xfe])];
+    let remaining = Math.max(1, minimumSize - gif.length - 4);
+    while (remaining > 0) {
+      const size = Math.min(255, remaining);
+      blocks.push(Buffer.from([size]), Buffer.alloc(size, 0x41));
+      remaining -= size;
+    }
+    blocks.push(Buffer.from([0]));
+    return Buffer.concat([gif.subarray(0, gif.length - 1), ...blocks, gif.subarray(gif.length - 1)]);
+  }
+
+  function stubGifDecoder(frameCount: number) {
+    const close = vi.fn();
+    const types: string[] = [];
+    vi.stubGlobal('ImageDecoder', class {
+      tracks: { ready: Promise<void>; selectedTrack: { frameCount: number } };
+      decode = decodeFrame;
+      close = close;
+      constructor(options: ImageDecoderInit) {
+        types.push(options.type);
+        this.tracks = { ready: Promise.resolve(), selectedTrack: { frameCount } };
+      }
+    });
+    return { close, types };
+  }
+
+  const uploadGif = async (bytes: Buffer, value?: string) => {
+    chooseAvatar.mockResolvedValue({ canceled: false, previewDataUrl: `data:image/gif;base64,${bytes.toString('base64')}` });
+    const onChange = vi.fn();
+    render(<BotPortraitPicker allowAnimatedUpload value={value} onChange={onChange} />);
+    fireEvent.click(screen.getByRole('button', { name: 'bots.profile.changeAvatar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.guided.upload' }));
+    return { onChange, dialog: within(await screen.findByRole('alertdialog')) };
+  };
+
+  it('keeps the original GIF bytes when saving', async () => {
+    const bytes = await gifBytes(3);
+    const { close, types } = stubGifDecoder(3);
+    const { onChange, dialog } = await uploadGif(bytes);
+    expect(dialog.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+    expect(dialog.getByText('bots.profile.avatarOriginal')).toBeTruthy();
+    expect(types).toEqual(['image/gif']);
+    expect(decodeFrame.mock.calls).toEqual([0, 1, 2].map(frameIndex => [{ frameIndex }]));
+    expect(close).toHaveBeenCalledOnce();
+    fireEvent.click(dialog.getByRole('button', { name: 'common.save' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith(`data:image/gif;base64,${bytes.toString('base64')}`));
+  });
+
+  it('falls back to a still crop when animation is turned off and allows cancelling', async () => {
+    const bytes = await gifBytes(3);
+    stubGifDecoder(3);
+    const { onChange, dialog } = await uploadGif(bytes, 'old-portrait.png');
+    fireEvent.click(dialog.getByRole('switch'));
+    expect(dialog.getByRole('switch').getAttribute('aria-checked')).toBe('false');
+    expect(dialog.getByText('bots.profile.avatarStaticCrop')).toBeTruthy();
+    expect(dialog.getByRole('group')).toBeTruthy();
+    fireEvent.click(dialog.getByRole('button', { name: 'settings.userProfile.edit.cancel' }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('exports a still crop when animation is turned off', async () => {
+    const bytes = await gifBytes(3);
+    stubGifDecoder(3);
+    const getContext = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      clearRect: vi.fn(),
+      drawImage: vi.fn(),
+      getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(4) })),
+      imageSmoothingEnabled: true,
+      imageSmoothingQuality: 'high',
+    } as unknown as CanvasRenderingContext2D);
+    const toBlob = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback, type) {
+      callback(new Blob([new Uint8Array([1, 2, 3])], { type }));
+    });
+    try {
+      const { onChange, dialog } = await uploadGif(bytes);
+      fireEvent.click(dialog.getByRole('switch'));
+      fireEvent.click(dialog.getByRole('button', { name: 'settings.userProfile.edit.crop.done' }));
+      await waitFor(() => expect(onChange).toHaveBeenCalledOnce());
+      expect(onChange.mock.calls[0][0]).toMatch(/^data:image\/png;base64,/);
+    } finally {
+      getContext.mockRestore();
+      toBlob.mockRestore();
+    }
+  });
+
+  it('only offers a still crop for a single-frame GIF', async () => {
+    const { onChange, dialog } = await uploadGif(await gifBytes(1));
+    expect(dialog.queryByRole('switch')).toBeNull();
+    expect(dialog.getByRole('group')).toBeTruthy();
+    expect(dialog.getByText('settings.userProfile.edit.crop.description')).toBeTruthy();
+    expect(decoders).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('only offers a still crop when a GIF frame cannot be decoded', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const bytes = await gifBytes(3);
+      const { close } = stubGifDecoder(3);
+      decodeFrame.mockResolvedValueOnce(frame).mockRejectedValueOnce(new DOMException('damaged frame', 'EncodingError'));
+      const { onChange, dialog } = await uploadGif(bytes);
+      expect(dialog.queryByRole('switch')).toBeNull();
+      expect(dialog.getByRole('group')).toBeTruthy();
+      expect(onChange).not.toHaveBeenCalled();
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('explains the size limit and only offers a still crop for a GIF over 5 MB', async () => {
+    const bytes = gifWithComment(await gifBytes(3), 5 * 1024 * 1024 + 1);
+    const { onChange, dialog } = await uploadGif(bytes);
+    expect(dialog.getByText('bots.profile.avatarAnimationTooLarge')).toBeTruthy();
+    expect(dialog.queryByRole('switch')).toBeNull();
+    expect(dialog.getByRole('group')).toBeTruthy();
+    expect(decoders).not.toHaveBeenCalled();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps the regular crop for an oversized GIF when the decoder is unavailable', async () => {
+    vi.stubGlobal('ImageDecoder', undefined);
+    const bytes = gifWithComment(await gifBytes(3), 5 * 1024 * 1024 + 1);
+    const { dialog } = await uploadGif(bytes);
+    expect(dialog.getByText('settings.userProfile.edit.crop.description')).toBeTruthy();
+    expect(dialog.queryByRole('switch')).toBeNull();
+    expect(dialog.getByRole('group')).toBeTruthy();
+  });
+});

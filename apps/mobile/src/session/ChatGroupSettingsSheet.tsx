@@ -51,6 +51,16 @@ const ACCESS: readonly Access[] = ['none', 'chat', 'tools'];
 const ACCESS_LABEL = { none: 'accessNone', chat: 'accessChat', tools: 'accessTools' } as const;
 const ACCESS_TITLE = { none: 'accessNoneTitle', chat: 'accessChatTitle', tools: 'accessToolsTitle' } as const;
 const ACCESS_HINT = { none: 'accessNoneHint', chat: 'accessChatHint', tools: 'accessToolsHint' } as const;
+const OWNED_MEMBER_ACCESS_HINT = {
+  none: 'accessNoneHint',
+  chat: 'ownedMemberAccessChatHint',
+  tools: 'ownedMemberAccessToolsHint',
+} as const;
+const MEMBER_ACCESS_HINT = {
+  none: 'memberAccessNoneHint',
+  chat: 'memberAccessChatHint',
+  tools: 'memberAccessToolsHint',
+} as const;
 const AVATAR_LARGE = 72;
 
 type Page = { kind: 'home' | 'manage' | 'edit' | 'profile' | 'inviteBots' | 'transferLeave' | 'joinRequests' } | { kind: 'companion'; actorId: string };
@@ -457,15 +467,15 @@ function About({ k, group, canEdit, canFill, onEdit }: { k: Translate; group: Bo
   const topic = group.topic?.trim() ?? '';
   const description = group.description?.trim() ?? '';
   if (!topic && !description && !(canEdit && canFill)) return null;
-  const action = canEdit ? <Pressable accessibilityRole="button" accessibilityLabel={k(topic || description ? 'edit' : 'add')} onPress={onEdit}
-    hitSlop={12} testID="botGroup.settings.editAbout"><Text style={styles.groupAction}>{k(topic || description ? 'edit' : 'add')}</Text></Pressable> : undefined;
+  const action = canEdit ? <Pressable accessibilityRole="button" accessibilityLabel={k('edit')} onPress={onEdit}
+    hitSlop={12} testID="botGroup.settings.editAbout"><Text style={styles.groupAction}>{k('edit')}</Text></Pressable> : undefined;
   return <View style={styles.section} testID="botGroup.settings.about">
-    <View style={styles.sectionHead}><Text accessibilityRole="header" style={styles.sectionTitle}>{k('about')}</Text>{action}</View>
+    <View style={styles.sectionHead}><Text accessibilityRole="header" style={styles.sectionTitle}>{k(canFill ? 'info' : 'about')}</Text>{action}</View>
     <View style={styles.card}>
       {topic || description ? <>
         {topic ? <Text selectable style={styles.aboutTopic}>{topic}</Text> : null}
         {description ? <Text selectable style={styles.aboutText}>{description}</Text> : null}
-      </> : <Text style={styles.aboutText}>{k('aboutEmpty')}</Text>}
+      </> : <Text style={styles.aboutText}>{k('infoEmpty')}</Text>}
     </View>
   </View>;
 }
@@ -499,12 +509,19 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
           ...((manageable && (direct || group.supportsMemberRemoval) || mine && ownRemoval) ? [{ id: 'remove', title: t('groupChat.settings.remove'), destructive: true }] : []),
         ];
         const paused = !isActiveBotGroupMember(member);
+        const owned = bot && member.isOwned === true && member.assistant !== true;
+        const guestAccess = member.guestAccess ?? 'chat';
         const orgInfo = !bot ? (member.departmentPath || member.department || (member.nickname && member.orgName ? member.orgName : null)) : null;
         const botOwner = bot && member.assistant !== true ? member.ownerName?.trim() : '';
         const meta = bot && member.assistant === true ? k(paused ? 'paused' : 'assistantHint') : bot
           ? `${botOwner ? k('companionOf', { name: botOwner }) : k('teammateTag')} · ${k(paused ? 'paused' : ACCESS_LABEL[member.guestAccess ?? 'chat'])}`
           : [t(`groupChat.settings.roles.${member.role ?? 'member'}`), orgInfo].filter(Boolean).join(' · ');
-        const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={[displayName, member.external ? t('groupChat.externalBadge') : '', meta].filter(Boolean).join(', ')}
+        const accessHint = bot && member.assistant !== true && !paused
+          ? (owned ? k(OWNED_MEMBER_ACCESS_HINT[guestAccess], { name: member.name }) : k(MEMBER_ACCESS_HINT[guestAccess]))
+          : null;
+        const rowLabel = [displayName, member.external ? t('groupChat.externalBadge') : '', meta].filter(Boolean).join(', ');
+        const row = (menu: boolean, open?: () => void) => <Pressable accessibilityRole={menu ? 'button' : undefined} accessibilityLabel={rowLabel}
+          accessibilityHint={accessHint ?? undefined}
           disabled={!menu || busy} onPress={open} style={({ pressed }) => [styles.memberRow, pressed && menu && mobileInteractionStyles.pressed]}
           testID={`botGroup.settings.member.${member.botId}`}>
           <View style={paused ? styles.inactive : undefined}>{avatar(identityOf(member))}</View>
@@ -515,6 +532,7 @@ function MembersTab({ k, group, owner, manager, direct, busy, ownRemoval, identi
               {member.isSelf ? <Text style={styles.tag}>{k('you')}</Text> : null}
             </View>
             <Text numberOfLines={1} style={styles.rowMeta}>{meta}</Text>
+            {accessHint ? <Text style={styles.rowHint}>{accessHint}</Text> : null}
           </View>
           {menu ? <Ellipsis size={iconSize.lg} color={colors.textTertiary} /> : null}
           {index < shown.length - 1 ? <View style={styles.memberDivider} /> : null}
@@ -898,7 +916,7 @@ function EditPage({ k, draft, full, editable, onChange }: {
     {field(k('name'), <TextInput accessibilityLabel={k('name')} value={draft.name} maxLength={BOT_GROUP_NAME_MAX_CHARS} editable={editable}
       onChangeText={name => onChange({ name })} placeholderTextColor={colors.textPlaceholder} style={styles.input} testID="botGroup.settings.name" />)}
     {full ? field(k('topic'), <TextInput accessibilityLabel={k('topic')} value={draft.topic} maxLength={250} editable={editable}
-      onChangeText={value => onChange({ topic: value })} placeholderTextColor={colors.textPlaceholder} style={styles.input} testID="botGroup.settings.topic" />, k('topicHint')) : null}
+      onChangeText={value => onChange({ topic: value })} placeholderTextColor={colors.textPlaceholder} style={styles.input} testID="botGroup.settings.topic" />, k('infoTopicHint')) : null}
     {full ? field(k('description'), <TextInput accessibilityLabel={k('description')} value={draft.description} maxLength={2000} multiline editable={editable}
       onChangeText={description => onChange({ description })} style={[styles.input, styles.multiline]} testID="botGroup.settings.description" />, k('descriptionHint')) : null}
   </>;
@@ -969,7 +987,7 @@ function InviteBotsPage({ k, group, host, direct, visible, online, busy, avatar,
   k: Translate; group: BotGroupRemoteChatData; host: RemoteResourceHostTarget; direct: boolean; visible: boolean; online: boolean; busy: boolean;
   avatar(identity: BotGroupIdentity): ReactNode; add(id: string, name: string): void;
 }) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
@@ -989,13 +1007,24 @@ function InviteBotsPage({ k, group, host, direct, visible, online, busy, avatar,
   const needle = query.trim().toLocaleLowerCase();
   const shown = needle ? addable.filter(row => row.name.toLocaleLowerCase().includes(needle)) : addable;
   const loading = cloud.loading || (!direct && computer.loading);
-  const failed = cloud.failed || (!direct && computer.failed);
+  const failed = cloud.failed || (!direct && computer.readFailed);
+  const [retryRequested, setRetryRequested] = useState(false);
+  useEffect(() => { if (!loading) setRetryRequested(false); }, [loading]);
+  const retrying = retryRequested && loading;
+  const retry = () => {
+    setRetryRequested(true);
+    if (cloud.failed) cloud.retry();
+    if (!direct && computer.readFailed) computer.retry();
+  };
   return <>
     <TextInput value={query} onChangeText={setQuery} accessibilityLabel={k('searchTeammates')} placeholder={k('searchTeammates')}
       placeholderTextColor={colors.textPlaceholder} autoCorrect={false} returnKeyType="search" style={styles.search} testID="botGroup.settings.inviteSearch" />
-    {loading && !addable.length ? <ActivityIndicator color={colors.textSecondary} style={styles.spinner} /> : null}
-    {!loading && !shown.length ? <Text style={styles.empty}>{failed ? k('saveFailed')
-      : needle && addable.length ? k('inviteBotsNoMatch', { query: query.trim() }) : rows.length ? k('inviteBotsAllIn') : k('noTeammates')}</Text> : null}
+    {retrying || (failed && (!loading || rows.length > 0)) ? <View style={styles.status} accessibilityLiveRegion="polite">
+      <Text style={[styles.statusText, styles.flex]}>{t(rows.length ? 'session.recovery.partial' : 'session.recovery.listFailed')}</Text>
+      {retrying ? <ActivityIndicator size="small" color={colors.textSecondary} /> : <Pressable accessibilityRole="button" onPress={retry} style={styles.retry} testID="botGroup.settings.inviteRetry">
+        <Text style={styles.retryText}>{t('groupChat.settings.retry')}</Text></Pressable>}
+    </View> : loading && !addable.length ? <ActivityIndicator color={colors.textSecondary} style={styles.spinner} /> : null}
+    {!loading && !failed && !shown.length ? <Text style={styles.empty}>{needle && addable.length ? k('inviteBotsNoMatch', { query: query.trim() }) : rows.length ? k('inviteBotsAllIn') : k('noTeammates')}</Text> : null}
     {shown.length ? <View style={styles.card} testID="botGroup.settings.inviteBots">
       {shown.map((row, index) => <Pressable key={row.id} accessibilityRole="button" accessibilityLabel={row.name} disabled={!online || busy}
         onPress={() => add(row.id, row.name)} style={({ pressed }) => [styles.memberRow, pressed && mobileInteractionStyles.pressed]}
@@ -1054,6 +1083,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   rowTitle: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.medium },
   tag: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
   rowMeta: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
+  rowHint: { color: colors.textSecondary, fontSize: typeScale.caption, lineHeight: lineHeight.caption, marginTop: spacing.xs },
   rowIcon: { width: BOT_GROUP_ROW_AVATAR_SIZE, height: BOT_GROUP_ROW_AVATAR_SIZE, borderRadius: radius.pill, backgroundColor: colors.surfaceChip,
     alignItems: 'center', justifyContent: 'center' },
   choiceRow: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.md },

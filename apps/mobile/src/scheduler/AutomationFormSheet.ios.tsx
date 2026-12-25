@@ -42,6 +42,7 @@ import {
   tint,
 } from '@expo/ui/swift-ui/modifiers';
 import { useTranslation } from 'react-i18next';
+import { resolveSystemTimezone } from '@cindy/maker-shared/schedule-form';
 import { NativeErrorNotice } from '@/components/NativeErrorNotice.ios';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useNativeGlassButtonStyle } from '@/platform/chrome/nativeGlassButtonStyle.ios';
@@ -243,14 +244,15 @@ export function AutomationFormSheet({
       : [...ALL_INTERVAL_OPTION_MINUTES];
   }, [cadence.intervalMinutes]);
 
+  const activeTimezone = draft.timezone.trim() || resolveSystemTimezone();
   const timezoneOptions = useMemo(() => {
     const set = new Set<string>(COMMON_TIMEZONES);
-    if (draft.timezone.trim()) set.add(draft.timezone.trim());
+    set.add(activeTimezone);
     return Array.from(set);
-  }, [draft.timezone]);
+  }, [activeTimezone]);
 
   const handleSave = async () => {
-    if (saving) return;
+    if (saving || !visible) return;
     if (!selectedDeviceId || selectedMissing) {
       setErrorText(t('automations.form.selectComputerRequired'));
       return;
@@ -588,7 +590,7 @@ export function AutomationFormSheet({
                 {showTimezonePicker ? (
                   <Picker<string>
                     label={t('automations.form.timezone')}
-                    selection={draft.timezone || 'Asia/Shanghai'}
+                    selection={activeTimezone}
                     onSelectionChange={(timezone) => setDraft((prev) => ({ ...prev, timezone }))}
                     modifiers={[pickerStyle('menu'), disabled(saving)]}
                     testID="automations.form.timezone"

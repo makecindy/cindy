@@ -142,5 +142,6 @@ export function SelectionMenuText({ onLayout, ...props }: TextProps) {
     onLayout?.(event);
   }, [measureText, onLayout, syncAttachment]);
 
-  return <Text {...props} ref={textRef} onLayout={native || onLayout ? handleLayout : undefined} />;
+  const selectable = Platform.OS === 'android' && !historyActive ? false : props.selectable;
+  return <Text {...props} selectable={selectable} ref={textRef} onLayout={native || onLayout ? handleLayout : undefined} />;
 }
