@@ -334,6 +334,14 @@ describe('NativeVideoPlayer', () => {
     },
   );
 
+  it('requests a smaller preview promptly for a 97s 92MB video on a slow relay instead of waiting 40s', () => {
+    const slow = vi.fn();
+    const { deliver } = openStream(91.53 * MB, 97, { autoPlay: true, onSlowStart: slow });
+    for (const second of [1, 2, 3, 4]) deliver(second, second * 0.78);
+    expect(slow).toHaveBeenCalledOnce();
+    expect(slow.mock.calls[0][0].needed()).toBe(true);
+  });
+
   it.each(['loading', 'left', 'playing', 'suspended'])('reports prolonged foreground video startup only (%s)', mode => {
     const props = { url: 'http://127.0.0.1:5678/' + 'x'.repeat(43), visible: true, autoPlay: true };
     const player = render(props);
