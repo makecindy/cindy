@@ -21,6 +21,152 @@ interface McpServer {
 type McpServerMap = Record<string, McpServer>;
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const EXACT_ENV_VAR_RE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
+const BEARER_ENV_VAR_RE = /^Bearer\s+\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/i;
+const UNEXPANDED_ENV_SYNTAX_RE = /\$\{[^}]+\}/;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function readStringMap(value: unknown): Record<string, string> {
+  if (!isPlainRecord(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === 'string') out[k] = v;
+  }
+  return out;
+}
+
+function deleteHeaderCaseInsensitive(headers: Record<string, string>, name: string): void {
+  const lower = name.toLowerCase();
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === lower) {
+      delete headers[key];
+    }
+  }
+}
+
+function setHeaderCaseInsensitive(headers: Record<string, string>, name: string, value: string): void {
+  deleteHeaderCaseInsensitive(headers, name);
+  headers[name] = value;
+}
+
+function hasAuthHeader(headers: Record<string, string>): boolean {
+  return Object.keys(headers).some((k) => k.toLowerCase() === 'authorization');
+}
+
+function isRemoteMcpServer(server: McpServer): boolean {
+  return (
+    typeof server.url === 'string' &&
+    server.url.trim().length > 0 &&
+    !(typeof server.command === 'string' && server.command.trim().length > 0)
+  );
+}
+
+function convertClaudeServerToCodex(server: McpServer): { server: McpServer; manualHeaders: string[] } {
+  if (!isRemoteMcpServer(server)) return { server, manualHeaders: [] };
+  const out: McpServer = { ...server };
+  if (out.type === 'http' || out.type === 'streamable-http') {
+    delete out.type;
+  }
+  const manualHeaderByLower = new Map<string, string>();
+  if (isPlainRecord(out.headers)) {
+    const httpHeaders = readStringMap(out.http_headers);
+    const envHttpHeaders = readStringMap(out.env_http_headers);
+    let bearerTokenEnvVar =
+      typeof out.bearer_token_env_var === 'string' && out.bearer_token_env_var.trim()
+        ? out.bearer_token_env_var.trim()
+        : undefined;
+
+    for (const [headerName, rawValue] of Object.entries(out.headers)) {
+      if (typeof rawValue !== 'string') continue;
+      const lower = headerName.toLowerCase();
+      const isAuth = lower === 'authorization';
+      if (isAuth) {
+        const bearerMatch = BEARER_ENV_VAR_RE.exec(rawValue.trim());
+        if (bearerMatch) {
+          deleteHeaderCaseInsensitive(httpHeaders, headerName);
+          deleteHeaderCaseInsensitive(envHttpHeaders, headerName);
+          manualHeaderByLower.delete(lower);
+          bearerTokenEnvVar = bearerMatch[1];
+          continue;
+        }
+      }
+      const envMatch = EXACT_ENV_VAR_RE.exec(rawValue.trim());
+      if (envMatch) {
+        deleteHeaderCaseInsensitive(httpHeaders, headerName);
+        manualHeaderByLower.delete(lower);
+        if (isAuth) bearerTokenEnvVar = undefined;
+        setHeaderCaseInsensitive(envHttpHeaders, headerName, envMatch[1]);
+        continue;
+      }
+      deleteHeaderCaseInsensitive(envHttpHeaders, headerName);
+      if (isAuth) bearerTokenEnvVar = undefined;
+      setHeaderCaseInsensitive(httpHeaders, headerName, rawValue);
+      if (UNEXPANDED_ENV_SYNTAX_RE.test(rawValue)) {
+        manualHeaderByLower.set(lower, headerName);
+      } else {
+        manualHeaderByLower.delete(lower);
+      }
+    }
+
+    delete out.headers;
+    if (bearerTokenEnvVar) {
+      out.bearer_token_env_var = bearerTokenEnvVar;
+    } else {
+      delete out.bearer_token_env_var;
+    }
+    if (Object.keys(httpHeaders).length > 0) {
+      out.http_headers = httpHeaders;
+    } else {
+      delete out.http_headers;
+    }
+    if (Object.keys(envHttpHeaders).length > 0) {
+      out.env_http_headers = envHttpHeaders;
+    } else {
+      delete out.env_http_headers;
+    }
+  }
+  return { server: out, manualHeaders: Array.from(manualHeaderByLower.values()) };
+}
+
+function convertCodexServerToClaude(server: McpServer): McpServer {
+  if (!isRemoteMcpServer(server)) return server;
+  const out: McpServer = { ...server };
+  if (typeof out.type !== 'string' || !out.type.trim()) {
+    out.type = 'http';
+  }
+  const headers: Record<string, string> = {};
+  for (const [headerName, value] of Object.entries(readStringMap(out.headers))) {
+    setHeaderCaseInsensitive(headers, headerName, value);
+  }
+  if (isPlainRecord(out.http_headers)) {
+    for (const [headerName, value] of Object.entries(out.http_headers)) {
+      if (typeof value === 'string') setHeaderCaseInsensitive(headers, headerName, value);
+    }
+    delete out.http_headers;
+  }
+  if (isPlainRecord(out.env_http_headers)) {
+    for (const [headerName, envVar] of Object.entries(out.env_http_headers)) {
+      if (typeof envVar === 'string' && envVar.trim()) {
+        setHeaderCaseInsensitive(headers, headerName, `\${${envVar.trim()}}`);
+      }
+    }
+    delete out.env_http_headers;
+  }
+  if (typeof out.bearer_token_env_var === 'string') {
+    const envVar = out.bearer_token_env_var.trim();
+    if (envVar && !hasAuthHeader(headers)) {
+      headers.Authorization = `Bearer \${${envVar}}`;
+    }
+    delete out.bearer_token_env_var;
+  }
+  if (Object.keys(headers).length > 0) {
+    out.headers = headers;
+  }
+  return out;
+}
 
 async function readJsonIfExists(p: string): Promise<unknown | null> {
   try {
@@ -123,13 +269,19 @@ async function importJsonIntoToml(item: MigrationItem, assertBeforeWrite?: () =>
 
   let added = 0;
   let skippedDisabled = 0;
+  const manualHeaders: string[] = [];
   for (const [name, server] of Object.entries(sourceServers)) {
+    if (!isPlainRecord(server)) continue;
     if (isDisabled(server)) {
       skippedDisabled += 1;
       continue;
     }
     if (Object.hasOwn(existing, name)) continue;
-    addedServers[name] = server;
+    const converted = convertClaudeServerToCodex(server);
+    addedServers[name] = converted.server;
+    for (const headerName of converted.manualHeaders) {
+      manualHeaders.push(`${name}.${headerName}`);
+    }
     added += 1;
   }
 
@@ -146,7 +298,11 @@ async function importJsonIntoToml(item: MigrationItem, assertBeforeWrite?: () =>
   await fs.mkdir(path.dirname(item.target), { recursive: true });
   assertBeforeWrite?.();
   await fs.writeFile(item.target, nextToml, 'utf8');
-  return { status: 'success', detail: `新增 ${added} 个 server` };
+  const detail =
+    manualHeaders.length > 0
+      ? `新增 ${added} 个 server（以下请求头需要手动处理: ${manualHeaders.join(', ')}）`
+      : `新增 ${added} 个 server`;
+  return { status: 'success', detail };
 }
 
 async function importTomlIntoJson(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
@@ -171,8 +327,9 @@ async function importTomlIntoJson(item: MigrationItem, assertBeforeWrite?: () =>
 
   let added = 0;
   for (const [name, server] of Object.entries(sourceServers)) {
-    if (name in mergedServers) continue;
-    mergedServers[name] = server;
+    if (!isPlainRecord(server)) continue;
+    if (Object.hasOwn(mergedServers, name)) continue;
+    mergedServers[name] = convertCodexServerToClaude(server);
     added += 1;
   }
 
