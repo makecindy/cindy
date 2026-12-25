@@ -42,7 +42,7 @@ export function installScheduleIndexWriteCounters(db: Database.Database): void {
     AFTER UPDATE OF updated_at ON main.schedules
     WHEN NEW.legacy_session_fallback = 1 AND OLD.updated_at IS NOT NEW.updated_at ${bump}
     CREATE TEMP TRIGGER IF NOT EXISTS schedule_index_writes_sessions_insert
-    AFTER INSERT ON main.sessions WHEN NEW.source = 'scheduler' ${bump}
+    AFTER INSERT ON main.sessions ${bump}
     CREATE TEMP TRIGGER IF NOT EXISTS schedule_index_writes_sessions_delete
     AFTER DELETE ON main.sessions ${bump}
     CREATE TEMP TRIGGER IF NOT EXISTS schedule_index_writes_sessions_legacy_read_at

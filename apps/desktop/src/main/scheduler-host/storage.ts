@@ -6,7 +6,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { supplementalConversationEstimates } from '@cindy/maker-shared/usage-cost-details';
 import type { ScheduleReplyOriginPersistence } from './replyOrigin';
 
-import { type SQL, type SQLWrapper, asc, eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql, getTableColumns } from 'drizzle-orm';
+import { type SQL, asc, eq, gte, lt, desc, and, isNull, isNotNull, inArray, notInArray, or, sql, getTableColumns } from 'drizzle-orm';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
 import { runAsBackgroundDbRpc } from '../localDb/client/rpcAdmission.js';
 import { SCHEDULE_INDEX_WRITES_TABLE } from '../localDb/scheduleIndexWrites.js';
@@ -473,30 +473,19 @@ function publicScheduleRunWhere() {
   return sql`${scheduleRuns.scheduleId} NOT IN (SELECT id FROM schedules WHERE NOT (${publicSchedule}))`;
 }
 
-async function selectUnresolvedFailureIds(db: SchedulerDrizzleDb, activeOnly: boolean): Promise<string[]> {
-  const find = (kind: 'failed' | 'failed-or-interrupted', within?: SQL) => db
-    .select({ runId: scheduleRuns.id, sessionId: scheduleSessionLatestRuns.sessionId, status: scheduleRuns.status })
-    .from(scheduleSessionLatestRuns)
-    .innerJoin(scheduleRuns, eq(scheduleRuns.id, latestUnresolvedFailureId(scheduleSessionLatestRuns.sessionId, kind)))
-    .where(and(within, activeOnly
-      ? sql`${scheduleSessionLatestRuns.sessionId} IN (SELECT id FROM sessions WHERE status = 'active')`
-      : undefined))
-    .orderBy(asc(scheduleSessionLatestRuns.sessionId));
-  const latest = await find('failed-or-interrupted');
-  const interrupted = latest.filter((row) => row.status === 'interrupted').map((row) => row.sessionId);
-  const failed = interrupted.length === 0
-    ? []
-    : await find('failed', inJsonArray(scheduleSessionLatestRuns.sessionId, interrupted));
-  return [...latest, ...failed].map((row) => row.runId);
-}
-
-function inJsonArray(column: SQLWrapper, values: string[]) {
-  return sql`${column} IN (SELECT value FROM json_each(${JSON.stringify(values)}))`;
-}
-
-function pickInOrder<T extends { runId: string }>(rows: T[], ids: string[]): T[] {
-  const byId = new Map(rows.map((row) => [row.runId, row]));
-  return ids.flatMap((id) => byId.get(id) ?? []);
+function unresolvedFailures(activeOnly: boolean) {
+  const session = sql.raw('latest.session_id');
+  return sql`(WITH latest AS MATERIALIZED (
+      SELECT latest.session_id, ${latestUnresolvedFailureId(session)} AS run_id
+      FROM schedule_session_latest_runs AS latest
+      ${activeOnly ? sql`WHERE latest.session_id IN (SELECT id FROM sessions WHERE status = 'active')` : sql``}
+    )
+    SELECT 0 AS position, latest.session_id, latest.run_id FROM latest WHERE latest.run_id IS NOT NULL
+    UNION ALL
+    SELECT 1, latest.session_id, ${latestUnresolvedFailureId(session, 'failed')}
+    FROM latest CROSS JOIN schedule_runs AS newest ON newest.id = latest.run_id
+    WHERE newest.status = 'interrupted'
+  ) AS failure`;
 }
 
 function canSwitchRunPluginEngine() {
@@ -1246,12 +1235,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
         .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()))
         .orderBy(asc(scheduleRuns.id));
-      const failureIds = await selectUnresolvedFailureIds(db, compact);
-      const failureRows = failureIds.length === 0 ? [] : pickInOrder(await db
+      const failureRows = await db
         .select(compactProjection)
-        .from(scheduleRuns)
+        .from(unresolvedFailures(compact))
+        .crossJoin(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(and(inJsonArray(scheduleRuns.id, failureIds), publicScheduleRunWhere())), failureIds);
+        .where(and(sql`${scheduleRuns.id} = failure.run_id`, publicScheduleRunWhere()))
+        .orderBy(sql`failure.position`, sql`failure.session_id`);
 
       const latestRunIds = new Set([
         ...activeLatestRows.map((row) => row.runId),
@@ -1373,12 +1363,13 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
         .from(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
         .where(and(eq(scheduleRuns.status, 'running'), publicScheduleRunWhere()));
-      const failureIds = await selectUnresolvedFailureIds(db, compact);
-      const failureRows = failureIds.length === 0 ? [] : pickInOrder(await db
+      const failureRows = await db
         .select(projection)
-        .from(scheduleRuns)
+        .from(unresolvedFailures(compact))
+        .crossJoin(scheduleRuns)
         .innerJoin(schedules, eq(scheduleRuns.scheduleId, schedules.id))
-        .where(and(inJsonArray(scheduleRuns.id, failureIds), publicScheduleRunWhere())), failureIds);
+        .where(and(sql`${scheduleRuns.id} = failure.run_id`, publicScheduleRunWhere()))
+        .orderBy(sql`failure.position`, sql`failure.session_id`);
       const latestRunIds = new Set(latestSessionRows.map((row) => row.runId));
       const unreadOldestFirst = unreadRows.slice().reverse();
       const unreadRunIds = new Set(unreadOldestFirst.map((row) => row.runId));

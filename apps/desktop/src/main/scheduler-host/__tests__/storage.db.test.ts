@@ -4006,7 +4006,7 @@ it('excludes internal routine rows in SQLite before materializing the public sid
       const rows = harness.sqlite.prepare(query).all(...params) as { source: string | null }[];
       expect(rows.every((row) => row.source !== 'bot')).toBe(true);
     }
-    expect(await harness.storage.listRuns('routine-owned', 131)).toHaveLength(131);
+    expect(await harness.storage.listRuns('routine-owned', 133)).toHaveLength(132);
   } finally {
     harness.close();
   }
@@ -4851,6 +4851,8 @@ it('rebuilds both sidebar index views after every write that can change them', a
     for (const write of [
       legacyTask('task'),
       "UPDATE sessions SET updated_at = 2 WHERE id = 'task'",
+      "INSERT OR REPLACE INTO sessions (id, title, source) VALUES ('task', 'Chat', 'desktop')",
+      legacyTask('task').replace('INSERT', 'INSERT OR REPLACE'),
       run('public-run', 'legacy', 'task', 'success', 10),
       run('bot-run', 'bot', 'task', 'success', 20),
       "UPDATE sessions SET updated_at = 3 WHERE id = 'task'",
@@ -4944,7 +4946,36 @@ it('runs the queued sidebar index read after the one before it fails', async () 
   }
 });
 
-it('looks up older failures only for tasks whose latest unresolved failure was interrupted', async () => {
+it.each([undefined, { compact: true }])('never lists a settled interruption as history when it settles between index queries: %o', async (options) => {
+  for (let settleAfter = 1, queries = Infinity; settleAfter <= queries; settleAfter++) {
+    const h = createStorageHarness();
+    try {
+      await h.storage.insert(baseSchedule());
+      h.sqlite.exec("INSERT INTO sessions (id, title, source) VALUES ('task', 'task', 'scheduler')");
+      for (const [id, status, firedAt] of [['settling', 'interrupted', 1], ['latest', 'aborted', 2]] as const) {
+        await h.storage.insertRun({ id, scheduleId: 'sch-1', sessionId: 'task', status, firedAt, finishedAt: firedAt, readAt: firedAt });
+      }
+      let sent = 0;
+      const db = createDrizzleProxy({
+        async send<R>(_op: string, args: unknown): Promise<R> {
+          const { sql: text, params } = args as { sql: string; params: unknown[] };
+          const rows = h.sqlite.prepare(text).raw().all(...params);
+          if (++sent === settleAfter) h.sqlite.exec("UPDATE schedule_runs SET status = 'success' WHERE id = 'settling'");
+          return rows as R;
+        },
+      }) as SchedulerDrizzleDb;
+      const storage = new DrizzleScheduleStorage(() => db);
+      const during = (await storage.listSidebarIndexRuns(options)).map(({ runId, status }) => `${runId}:${status}`);
+      queries = sent;
+      expect(during, `settled after query ${settleAfter}`).not.toContain('settling:success');
+      expect((await storage.listSidebarIndexRuns(options)).map((run) => run.runId)).toEqual(['latest']);
+    } finally {
+      h.close();
+    }
+  }
+});
+
+it('keeps the failure behind an interruption visible, in task order, without reading internal rows', async () => {
   const queries: { query: string; params: unknown[] }[] = [];
   const h = createStorageHarness(queries);
   try {
@@ -4965,15 +4996,14 @@ it('looks up older failures only for tasks whose latest unresolved failure was i
     for (const options of [undefined, { compact: true }]) {
       queries.length = 0;
       const ids = (await h.storage.listSidebarIndexRuns(options)).map((run) => run.runId);
-      expect([...ids].sort()).toEqual(['a-failed', 'a-latest', 'b-failed', 'b-interrupted', 'b-latest', 'c-failed']);
-      const narrowed = queries.filter(({ query }) => query.includes('json_each(?)'));
-      expect(narrowed.map(({ params }) => params.filter((param) => typeof param === 'string' && param.startsWith('[')))).toEqual([
-        [JSON.stringify(['bot-interrupted', 'interrupted'])],
-        [JSON.stringify(['c-bot', 'a-failed', 'b-interrupted', 'c-failed', 'b-failed'])],
-      ]);
+      expect(ids).toEqual(['a-failed', 'b-interrupted', 'c-failed', 'b-failed', 'a-latest', 'b-latest']);
       for (const { query, params } of queries.filter(({ query }) => query.includes('"schedule_runs"."error_msg"'))) {
         const rows = h.sqlite.prepare(query).raw().all(...params) as unknown[][];
         expect(rows.some((row) => row.includes('c-bot'))).toBe(false);
+      }
+      for (const { query, params } of queries.filter(({ query }) => query.includes('AS failure'))) {
+        const plan = h.sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params) as { detail: string }[];
+        expect(plan.map(({ detail }) => detail).filter((detail) => /^SCAN (schedule_runs|newest)/.test(detail))).toEqual([]);
       }
     }
   } finally {
