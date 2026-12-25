@@ -8627,7 +8627,7 @@ describe('AgentInputCoordinator send transaction', () => {
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'error', 'Tool loop detected', {
       reason: 'tool_use_loop_detected',
-      toolLoop: { toolName: 'bash', repeatCount: 5 },
+      toolLoop: { kind: 'consecutive', count: 5 },
     });
     await flush();
 

@@ -142,7 +142,6 @@ async function selectPoolModel(
     },
     needsSubscriptionAccountHandoff,
     agentSwitchPending: pendingSwitches, agentSwitchDeps: {}, log,
-    canApplyAutomaticRuntimeSelection: createCanApplyAutomaticRuntimeSelection({ agentSwitchPending: pendingSwitches }),
     assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
     canApplyAutomaticRuntimeSelection: () => true,
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
