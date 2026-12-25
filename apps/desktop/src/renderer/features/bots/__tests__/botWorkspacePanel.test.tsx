@@ -1713,6 +1713,9 @@ describe('BotSidebarNestedTasks', () => {
     expect(rows[2].textContent).toContain('Review launch plan');
     expect(rows[2].textContent).not.toContain('North Team Group');
     expect(rows[2].textContent).not.toContain('South Team Group');
+    expect(rows[0].querySelector('button')?.getAttribute('aria-label')).toBe('Review launch plan, North Team Group');
+    expect(rows[1].querySelector('button')?.getAttribute('aria-label')).toBe('Review launch plan, South Team Group');
+    expect(rows[2].querySelector('button')?.getAttribute('aria-label')).toBe('Review launch plan');
   });
 
   it.each(['title', 'panel', 'scrim', 'blur'] as const)('does not commit the modal rename draft on %s', async (gesture) => {

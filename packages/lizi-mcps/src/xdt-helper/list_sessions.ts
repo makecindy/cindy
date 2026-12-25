@@ -8,10 +8,10 @@ import { okPayload, errorPayload } from './_payload.js';
 import { parseIsoMs } from './_history_time.js';
 import { encodeCursor, decodeCursor } from './_history_cursor.js';
 import { resolveHistoryScope } from './_history_scope.js';
-import { historyDeviceShape, HISTORY_DEVICE_DESCRIPTION, queryHistoryDevices } from './_history_devices.js';
+import { historyDeviceShape, historyDeviceDescription, queryHistoryDevices } from './_history_devices.js';
 
-const DESCRIPTION = [
-  HISTORY_DEVICE_DESCRIPTION,
+const describe = (history: XdtHelperHistoryDeps): string => [
+  historyDeviceDescription(history),
   'sessionUrl 是可直接引用的任务链接；用 [任务标题](sessionUrl) 返回给用户。',
   '需要链接到某条用户消息时，用返回的任务 id 调用 get_chat_history({session_ids: [id], roles: ["user"]})，取目标行的 clientId，按 get_chat_history 的说明在原 sessionUrl 上设置消息锚点。',
   '列出所选电脑数据库里的 session 元数据(id / title / workingDir / agentKind / model /',
@@ -51,9 +51,9 @@ export function registerListSessionsTool(
   registry.register({
     name: 'list_sessions',
     category: 'history',
-    description: DESCRIPTION,
+    description: describe(deps.history),
     inputShape: {
-      ...historyDeviceShape,
+      ...historyDeviceShape(deps.history),
       teammate_id: z.string().min(1).max(256).optional().describe('按已保存的伙伴归属筛选，使用 get_teammate_state 的 profile.id；包含历史、话题和渠道专线，不按工作目录猜归属。'),
       source: z.string().min(1).max(64).optional().describe('精确匹配任务的原始 source，如 telegram（旧独立机器人）或 bot（伙伴）；不是伙伴归属证明。'),
       time_field: z.enum(['created', 'activity']).optional().describe('from/to 与排序使用的时间：created（默认，创建时间）；activity（最近活动，含旧建但近期聊天的任务）。'),

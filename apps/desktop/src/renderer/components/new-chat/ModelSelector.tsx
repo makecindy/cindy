@@ -154,6 +154,7 @@ import {
 } from '@/hooks/useAgentCapabilities';
 import { useApiKey } from '@/hooks/useApiKey';
 import { useConnectedSource } from '@/hooks/useConnectedSource';
+import { useHostClientTargets } from '@/hooks/useHostClientTargets';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import {
   getDataOwnerGeneration,
@@ -712,6 +713,7 @@ export interface RemoteAgentSelectorOptions {
   catalogHostDeviceId?: string;
   homeDeviceName?: string;
   selfDeviceId?: string | null;
+  currentAgentDeviceId?: string | null;
   localModelMemory?: ModelMemoryAccessors;
   deviceModelMemory?: (deviceId: string) => ModelMemoryAccessors;
   onRelocate?: (selection: RemoteAgentRelocation) => Promise<boolean>;
@@ -1868,6 +1870,22 @@ function ModelSelectorContentView({
     [remoteAgentDevices, remoteAgentGroups, remoteProviderGroups, t],
   );
   const selfDeviceId = remoteAgent?.selfDeviceId ?? null;
+  const currentAgentDeviceId = remoteAgent?.currentAgentDeviceId ?? null;
+  const { clientMode: hostClientMode, agentDeviceUnavailable, providerGroupsUnavailable } = useHostClientTargets();
+  const sourceBlockedReason = useCallback(
+    (targetDeviceId: string | null, providerId: string): string | undefined => {
+      if (homeDeviceId) return undefined;
+      if (targetDeviceId) {
+        return targetDeviceId === selfDeviceId || targetDeviceId === currentAgentDeviceId
+          ? undefined
+          : agentDeviceUnavailable(targetDeviceId) ?? undefined;
+      }
+      return providerGroupsUnavailable && localGroupsApply && localProviderGroups[providerId]
+        ? providerGroupsUnavailable
+        : undefined;
+    },
+    [selfDeviceId, homeDeviceId, currentAgentDeviceId, agentDeviceUnavailable, providerGroupsUnavailable, localGroupsApply, localProviderGroups],
+  );
   const providerGroupUsage = useCallback<ProviderGroupUsageOf>(
     (directoryDeviceId, providerId) => {
       if (mixedCatalog) return null;
@@ -3182,8 +3200,13 @@ function ModelSelectorContentView({
   if (providersOverrideState && providersOverrideState.status !== 'ready') {
     return <RemoteModelLoadNotice status={providersOverrideState.status} onRetry={providersOverrideState.refresh} />;
   }
+  const sshCodexApplicable = unifiedPanel
+    ? (!unifiedAgents || unifiedAgents.includes('codex'))
+    : currentAgentKind === 'codex';
   const sshCodexPending =
-    sshCodex?.status === 'loading' || sshCodex?.status === 'error' ? sshCodex.status : null;
+    sshCodexApplicable && (sshCodex?.status === 'loading' || sshCodex?.status === 'error')
+      ? sshCodex.status
+      : null;
   const sshCodexMessage = sshCodex?.readinessError ? t(sshCodexReadinessErrorKeys[sshCodex.readinessError]) : undefined;
   if (sshCodex && sshCodexPending && !unifiedPanel && currentAgentKind === 'codex') {
     return <RemoteModelLoadNotice status={sshCodexPending} message={sshCodexMessage} onRetry={sshCodex.refresh} />;
@@ -3580,6 +3603,7 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
+            {...(hostClientMode && purpose === 'chat' ? { sourceBlockedReason } : {})}
             sizeFromCatalog={purpose !== 'chat' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
             selected={followSession?.active || pluginModels?.active
@@ -4344,6 +4368,9 @@ export function ModelSelector({
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
   const sshCodexRefresh = sshCodex?.refresh;
+  const sshCodexSelectable = useUnifiedPanel
+    ? (!unifiedAgents || unifiedAgents.includes('codex'))
+    : vendorKeyToAgentKind(agentIdentity?.vendorKey ?? vendorKey) === 'codex';
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
   const localByokPluginSession = !pluginEngineSession?.agentDeviceId
     && parsePluginEngineProviderId(pluginEngineSession?.providerId)?.hostProviderId?.startsWith('byok-') === true;
@@ -4428,7 +4455,7 @@ export function ModelSelector({
           ]);
         }
       } else if (nextOpen && !wasOpen && !deviceId && !providersOverride && !pluginEngineSessionActive) {
-        sshCodexRefresh?.();
+        if (sshCodexSelectable) sshCodexRefresh?.();
         discovery.begin(() =>
           window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
         );
@@ -4443,7 +4470,7 @@ export function ModelSelector({
       setOpen(nextOpen);
     },
     [deviceId, disabled, discovery, resetDiscoveryPresentation, providersOverride, providersOverrideState, sshCodexRefresh,
-      pluginEngineSessionActive, localByokPluginSession],
+      sshCodexSelectable, pluginEngineSessionActive, localByokPluginSession],
   );
 
   const consumedOpenRequest = useRef(0);

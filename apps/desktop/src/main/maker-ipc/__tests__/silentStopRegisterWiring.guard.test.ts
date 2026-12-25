@@ -134,6 +134,7 @@ it.each([
     sessionTurnLeaseTracker: { markTurnEnded: noop },
     notifyGoalIdleAfterTurnSettled: noop,
     hasPendingAgentInteractionForSession: () => false,
+    attemptBotCompactRuntimeRefresh: noop,
     noteClaudeSessionTurnState: noop, settlePendingCredentialSwitch: noop,
     settlePendingSessionRuntimeControlHolder: null, deferredCodexRestartHolder: null,
     gatewayCodexRestartHolder: null, refreshRemoteCodexMcpOnTurnSettledHolder: null,
@@ -195,6 +196,9 @@ it.each([
       if (replacesTurn) persistBarrier = history.promise;
       try {
         expect(register.reconcileSessionTurnIdle(id, 'fixture')).toBe(true);
+        if (boundary === 'live idle without terminal' || replacesTurn) {
+          expect(runtime.getTurnControlSnapshot().active).toBe(false);
+        }
         if (replacesTurn) {
           wallClock.mockReturnValue(now + 50);
           await runtime.send('next input');

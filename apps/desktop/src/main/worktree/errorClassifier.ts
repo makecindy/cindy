@@ -144,7 +144,12 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  if (/(?:unable to read sha1 file|unable to read tree|fatal:\s*bad object|missing blob|object\s+[0-9a-f]+\s+is\s+(?:missing|corrupt)|did not return object|failed to read object)/i.test(stderr)) {
+  const unreadableCheckoutFile =
+    /^error: unable to read sha1 file of .+ \((?:[0-9a-f]{40}|[0-9a-f]{64})\)$/im.test(stderr);
+  if (
+    !unreadableCheckoutFile &&
+    /(?:unable to read sha1 file|unable to read tree|fatal:\s*bad object|missing blob|object\s+[0-9a-f]+\s+is\s+(?:missing|corrupt)|did not return object|failed to read object)/i.test(stderr)
+  ) {
     return {
       kind: 'unknown',
       message: 'Git 对象读取失败或缺失',
@@ -163,6 +168,17 @@ export function classifyError(input: ClassifyInput): WorktreeError {
       kind: 'permission-denied',
       message: '文件或目录权限不足或被占用',
       hint: '请关闭可能占用文件的程序(编辑器/终端/杀毒软件)后重试',
+    };
+  }
+
+  if (
+    unreadableCheckoutFile ||
+    /^fatal: could not fetch (?:[0-9a-f]{40}|[0-9a-f]{64}) from promisor remote$/im.test(stderr)
+  ) {
+    return {
+      kind: 'unknown',
+      message: 'Git 无法读取检出所需的对象，请先补全本地仓库再重试',
+      hint: '如果使用了部分克隆，请确认目标分支的文件内容已下载到本地',
     };
   }
 
