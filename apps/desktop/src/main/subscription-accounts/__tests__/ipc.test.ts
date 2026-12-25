@@ -660,33 +660,36 @@ describe('subscription management boundary', () => {
     h.execute.mockRejectedValue(new PluginAccountLoginError(stage));
     for (const input of [command, { ...command, action: 'create' }, { ...command, action: 'login', accountId: 'default' }])
       await expect(invoke(input)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${detail}`);
-    expect(h.warn).toHaveBeenLastCalledWith('subscription account command failed',
-      { action: 'login', providerId: command.providerId, reason: 'login_failed', stage });
+    expect(h.warn).toHaveBeenLastCalledWith('plugin account login failed',
+      { stage, reason: detail });
     await expect(invoke({ action: 'read', providerId: command.providerId })).rejects.toThrow(generic);
     await expect(invoke({ ...command, providerId: 'anthropic' })).rejects.toThrow(generic);
     h.context = {};
     await expect(invoke(command)).rejects.toThrow(generic);
   });
 
-  it('logs a fixed stage so plugin sign-in failures before and after the browser step remain distinguishable', async () => {
+  it('logs fixed plugin sign-in stage fields without repeating generic command fields', async () => {
     const command = { action: 'add', providerId: 'acp-plugin:sample:engine', loginKey: 'test' };
-    h.warn.mockClear();
-    h.execute.mockRejectedValueOnce(new PluginAccountLoginError('login'));
-    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] plugin_login_failed');
-    const loginLog = h.warn.mock.calls.at(-1);
-    h.execute.mockRejectedValueOnce(new PluginAccountLoginError('confirmation'));
-    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] plugin_login_unconfirmed');
-    const confirmationLog = h.warn.mock.calls.at(-1);
-    expect(loginLog).toEqual(['subscription account command failed',
-      { action: 'add', providerId: command.providerId, reason: 'login_failed', stage: 'login' }]);
-    expect(confirmationLog).toEqual(['subscription account command failed',
-      { action: 'add', providerId: command.providerId, reason: 'login_failed', stage: 'confirmation' }]);
-    expect(loginLog).not.toEqual(confirmationLog);
-    for (const call of [loginLog, confirmationLog]) {
-      const meta = call![1] as Record<string, unknown>;
-      expect(Object.keys(meta)).toEqual(['action', 'providerId', 'reason', 'stage']);
-      expect(meta.stage === 'login' || meta.stage === 'confirmation').toBe(true);
+    for (const [stage, reason] of [
+      ['login', 'plugin_login_failed'],
+      ['confirmation', 'plugin_login_unconfirmed'],
+    ] as const) {
+      h.warn.mockClear();
+      h.execute.mockRejectedValueOnce(new PluginAccountLoginError(stage));
+      await expect(invoke(command)).rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+      expect(h.warn).toHaveBeenCalledExactlyOnceWith('plugin account login failed', { stage, reason });
+      expect(h.warn).not.toHaveBeenCalledWith('subscription account command failed', expect.anything());
+      const meta = h.warn.mock.calls[0][1] as Record<string, unknown>;
+      expect(Object.keys(meta)).toEqual(['stage', 'reason']);
+      expect(meta.stage).toBe(stage);
+      expect(meta.reason).toBe(reason);
     }
+    h.warn.mockClear();
+    h.execute.mockRejectedValueOnce(new Error('login_failed'));
+    await expect(invoke(command)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update the subscription account');
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith('subscription account command failed',
+      { action: 'add', providerId: command.providerId, reason: 'login_failed' });
+    expect(h.warn).not.toHaveBeenCalledWith('plugin account login failed', expect.anything());
   });
 
   it('logs the fixed plugin reason and limits the detailed hint to local account management', async () => {
