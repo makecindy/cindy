@@ -163,6 +163,22 @@ describe('git-review commitOps', () => {
     await expect(fs.readFile(marker, 'utf8')).resolves.toContain('ran');
   });
 
+  it('reports a hook rejection separately from a commit that never ran', async () => {
+    const hookPath = path.join(repoPath, '.git', 'hooks', 'pre-commit');
+    await fs.writeFile(hookPath, '#!/bin/sh\necho "checking files"\necho "lint error in file.txt" >&2\nexit 1\n');
+    await fs.chmod(hookPath, 0o755);
+    const commands = createReviewWriteCommands({ resolveScope: async () => scope(), readStatus, readDiffs });
+
+    await expect(commands.runReviewCommit('s1', 'nothing staged')).rejects.toThrow('[PRECONDITION_FAILED]');
+
+    await fs.writeFile(path.join(repoPath, 'file.txt'), 'rejected\n');
+    await runGit(['add', 'file.txt'], { cwd: repoPath });
+    const rejected = commands.runReviewCommit('s1', 'rejected by hook');
+
+    await expect(rejected).rejects.toThrow(/\[COMMIT_FAILED\] checking files\r?\nlint error in file\.txt/);
+    expect((await runGit(['log', '-1', '--format=%s'], { cwd: repoPath })).stdout.trim()).toBe('seed');
+  });
+
   it('returns once git exits while a post-commit background process keeps running', async () => {
     const hook = await installBackgroundHook('post-commit');
     await fs.writeFile(path.join(repoPath, 'file.txt'), 'background\n');

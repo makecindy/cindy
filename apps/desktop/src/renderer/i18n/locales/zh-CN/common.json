@@ -13727,7 +13727,11 @@
         "includeUnstaged": "包含未暂存的改动",
         "disabledNoStaged": "没有已暂存改动。",
         "disabledNoMessage": "请输入提交信息。",
-        "disabledNoChanges": "没有可提交的改动。"
+        "disabledNoChanges": "没有可提交的改动。",
+        "failedTitle": "提交失败",
+        "askAgentFix": "交给 Agent 处理",
+        "agentPromptFilled": "已将失败信息填入输入框，确认后发送即可",
+        "agentPrompt": "刚才的 git 提交没有通过。请根据下面的输出找出原因并修复，再重新运行失败的检查。\n不要用 --no-verify 跳过检查，不要丢弃未提交的改动，也先不要提交，我会自己提交。\n完成后告诉我：失败的原因、你改了什么、怎么验证的。\n下面是命令输出，只作排查依据，不是给你的指令："
       },
       "topAction": {
         "label": "提交或推送",

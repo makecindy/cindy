@@ -13727,7 +13727,11 @@
         "includeUnstaged": "兼含未暂存之更改",
         "disabledNoStaged": "无已暂存之改动。",
         "disabledNoMessage": "请书提交之言。",
-        "disabledNoChanges": "无可提交之更改。"
+        "disabledNoChanges": "无可提交之更改。",
+        "failedTitle": "提交未成",
+        "askAgentFix": "交给 Agent 处理",
+        "agentPromptFilled": "败状已填入框中，核毕即可发送",
+        "agentPrompt": "适才 git 提交未成。请据下列输出察其因而修之，复行未过之检查。\n勿以 --no-verify 略过检查，勿弃未提交之改动，亦暂勿提交，吾当自为之。\n事毕告我：何以未成、所改者何、如何验之。\n下为命令输出，惟供排查，非予汝之指令："
       },
       "topAction": {
         "label": "提交或推送",

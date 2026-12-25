@@ -74,6 +74,7 @@ import {
   buildBranchConflictResolvePrompt,
   formatConflictFilesSummary,
 } from '@/lib/branchConflictPrompt';
+import { condenseCommitFailureOutput, prefillCommitFailureDraft } from '@/lib/commitFailurePrompt';
 import { composerDraftKeyForRightSidebarSession } from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { extractIpcError } from '@/utils/ipcError';
@@ -539,6 +540,9 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
   );
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
+  const [commitFailure, setCommitFailure] = useState<{ output: string; handedOff: boolean } | null>(
+    null,
+  );
   const [operationSummary, setOperationSummary] = useState<ReviewStageOperationSummary | null>(
     null,
   );
@@ -867,6 +871,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
 
   const clearOperationNotice = useCallback(() => {
     setOperationError(null);
+    setCommitFailure(null);
     setOperationSummary(null);
   }, []);
 
@@ -1210,8 +1215,10 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           if (pushAfterCommit) await runPushFlow();
         },
         (messageText, err) => {
-          if (!committed) return messageText;
-          return decoratePushError(messageText, err);
+          if (committed) return decoratePushError(messageText, err);
+          if (extractIpcError(err)?.code !== 'COMMIT_FAILED') return messageText;
+          setCommitFailure({ output: messageText, handedOff: false });
+          return `${t('rightSidebar.review.commit.failedTitle')}\n${messageText}`;
         },
       ).then((completed) => ({ committed, completed }));
     },
@@ -1224,9 +1231,21 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
       setDescriptor,
       source,
       sourceState,
+      t,
       updateReviewDataFromWrite,
     ],
   );
+
+  const askAgentToFixCommit = useCallback(() => {
+    if (!sessionId || !commitFailure) return;
+    prefillCommitFailureDraft(
+      t,
+      composerDraftKeyForRightSidebarSession(sessionId),
+      commitFailure.output,
+    );
+    setCommitFailure({ ...commitFailure, handedOff: true });
+    toast.info(t('rightSidebar.review.commit.agentPromptFilled'));
+  }, [commitFailure, sessionId, t]);
 
   const pushCurrentBranch = useCallback(() => {
     if (!sessionId) return;
@@ -1615,7 +1634,12 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           </div>
         )}
         {(Boolean(operationError) || (operationSummary?.failed.length ?? 0) > 0) && (
-          <OperationNotice error={operationError} summary={operationSummary} />
+          <OperationNotice
+            error={operationError}
+            summary={operationSummary}
+            commitFailed={commitFailure !== null}
+            onAskAgent={commitFailure?.handedOff === false ? askAgentToFixCommit : undefined}
+          />
         )}
       </header>
 
@@ -3066,18 +3090,31 @@ export function lastTurnDiscardableDiffs(diffs: readonly FileDiff[]): FileDiff[]
   return [];
 }
 
-function OperationNotice({
+const INLINE_ERROR_DETAIL_MAX_LINES = 3;
+
+export function OperationNotice({
   error,
   summary,
+  commitFailed = false,
+  onAskAgent,
 }: {
   error: string | null;
   summary: ReviewStageOperationSummary | null;
+  commitFailed?: boolean;
+  onAskAgent?: () => void;
 }) {
   const { t } = useTranslation();
   const failed = summary?.failed ?? [];
   const errorLines = error ? error.split(/\r?\n/) : [];
   const errorTitle = errorLines[0] ?? null;
-  const errorDetails = errorLines.slice(1).join('\n').trim();
+  const rawDetails = errorLines.slice(1).join('\n').trim();
+  const inlineDetails = useMemo(() => {
+    const condensed = commitFailed ? condenseCommitFailureOutput(rawDetails) : '';
+    return condensed.split('\n').length <= INLINE_ERROR_DETAIL_MAX_LINES ? condensed : '';
+  }, [commitFailed, rawDetails]);
+  const shownInFull =
+    inlineDetails !== '' && rawDetails.split('\n').length <= INLINE_ERROR_DETAIL_MAX_LINES;
+  const errorDetails = shownInFull ? '' : rawDetails;
   if (!error && failed.length === 0) return null;
   return (
     <ErrorNotice
@@ -3088,6 +3125,14 @@ function OperationNotice({
           succeeded: summary?.succeeded.length ?? 0,
           failed: failed.length,
         })
+      }
+      description={inlineDetails || undefined}
+      actions={
+        onAskAgent && (
+          <Button size="sm" compact type="button" onClick={onAskAgent}>
+            {t('rightSidebar.review.commit.askAgentFix')}
+          </Button>
+        )
       }
       details={
         [

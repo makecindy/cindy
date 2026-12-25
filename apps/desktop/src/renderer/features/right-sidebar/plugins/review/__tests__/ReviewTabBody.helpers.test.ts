@@ -36,6 +36,7 @@ import {
   getReviewToolbarLayout,
   getTurnReviewPartialNotice,
   LastTurnEmptyState,
+  OperationNotice,
   lastTurnDiscardableDiffs,
   lastTurnStageableTargets,
   partialAllowed,
@@ -869,6 +870,26 @@ describe('ReviewTabBody operation notices', () => {
 
     rerender(createElement(OperationNoticeHarness, { source: 'staged' }));
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows a short commit failure in full and folds a long one behind its details', () => {
+    const onAskAgent = vi.fn();
+    const props = { summary: null, commitFailed: true, onAskAgent };
+    const { rerender } = render(
+      createElement(OperationNotice, { ...props, error: 'Commit failed\nmessage needs a type' }),
+    );
+
+    expect(screen.getByText('message needs a type')).toBeTruthy();
+    expect(screen.queryByRole('button', { expanded: false })).toBeNull();
+
+    const longOutput = Array.from({ length: 6 }, (_, index) => `lint error ${index}`).join('\n');
+    rerender(createElement(OperationNotice, { ...props, error: `Commit failed\n${longOutput}` }));
+
+    expect(screen.queryByText(/lint error 0/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(screen.getByText(/lint error 0/)).toBeTruthy();
+    fireEvent.click(screen.getByText('rightSidebar.review.commit.askAgentFix'));
+    expect(onAskAgent).toHaveBeenCalledOnce();
   });
 });
 
