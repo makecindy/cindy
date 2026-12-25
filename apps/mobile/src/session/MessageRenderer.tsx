@@ -569,7 +569,7 @@ import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
-import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
+import { isFirstHistoryDetailLoad, type HistoryReadingTail, type HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
 const PiSubagentControlSheet = lazy(async () => ({
   default: (await import('./PiSubagentControlSheet')).PiSubagentControlSheet,
@@ -6752,9 +6752,9 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
   );
 }
 
-function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
+function buildAgentTaskMeta(model: AgentTaskCardModel, modelLabel: string): string[] {
   const reported = subagentActivityLabelKey(model.reportedActivity);
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status), modelLabel];
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
@@ -6806,10 +6806,22 @@ function AgentTaskCard({
     [item.toolCall, item.update, tool],
   );
   const requestedTaskCount = piRequestedTaskCount(item, tool);
+  const reportedModel = item.update?.model;
+  const input = tool?.input;
+  const collabReceivers = item.update?.provider === 'codex' && tool?.toolName.startsWith('collab:')
+    && !tool.acp && !tool.mcpToolName && input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>).receiverThreadIds : undefined;
+  const hasMultipleReceivers = (item.update?.receiverThreadIds?.length ?? 0) > 1
+    || (Array.isArray(collabReceivers) && new Set(collabReceivers.filter(
+      (id): id is string => typeof id === 'string' && !!id.trim(),
+    ).map(id => id.trim())).size > 1);
+  const modelName = !requestedTaskCount && !hasMultipleReceivers
+    && typeof reportedModel === 'string' ? reportedModel.trim() : '';
+  const modelLabel = modelName ? `${t('message.systemCard.modelLabel')}: ${modelName}` : t('message.usageCost.unknownModel');
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
     : t('message.renderer.subagentTaskTitle');
-  const subtitle = buildAgentTaskMeta(model).join(' · ');
+  const subtitle = buildAgentTaskMeta(model, modelLabel).join(' · ');
   const layout = useMemo(
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
@@ -6871,6 +6883,7 @@ function AgentTaskCard({
       ) : null}
       testID="message.agentTaskToggle"
     >
+      <Text selectable style={styles.detailText} testID="message.agentTaskModel">{modelLabel}</Text>
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
           {requestedTaskCount ? (
@@ -6968,7 +6981,7 @@ function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem;
           <TeammateProcessActivities key={segment.key} id={`${item.key}:${segment.key}`} items={segment.items} actions={childActions}
           streaming={item.isStreaming === true && index === segments.length - 1} last={index === segments.length - 1} />),
       )}
-    {!item.isStreaming && flattened.loaders.some((loader) => loader.loading) && (
+    {!item.isStreaming && flattened.loaders.some(isFirstHistoryDetailLoad) && (
           <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
         )}
     {flattened.loaders.filter((loader) => loader.failed).map((loader) => (
@@ -7178,7 +7191,7 @@ function WorkGroupCard({
           ]}>
             {overview && !holdLines && <WorkOverviewLine {...overview} />}
             {holdLines && lineRows}
-            {item.deferred?.loading && (
+            {isFirstHistoryDetailLoad(item.deferred) && (
               <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
             )}
             {item.deferred?.failed && (
@@ -7432,7 +7445,7 @@ function SubagentCard({
             style={styles.payloadOpenButton}>
             <Text style={styles.payloadOpenButtonText}>{t('message.payloadPresentation.viewDetails')}</Text>
           </MessageListActionButton> : null}
-          {deferred?.loading ? (
+          {isFirstHistoryDetailLoad(deferred) ? (
             <CompactActivityIndicator color={colors.textTertiary} size={iconSize.md} />
           ) : null}
           {deferred?.failed ? (
