@@ -1876,6 +1876,7 @@ function ModelSelectorContentView({
     (targetDeviceId: string | null, providerId: string): string | undefined => {
       if (homeDeviceId) return undefined;
       if (targetDeviceId) {
+        if (purpose === 'task-config') return undefined;
         return targetDeviceId === selfDeviceId || targetDeviceId === currentAgentDeviceId
           ? undefined
           : agentDeviceUnavailable(targetDeviceId) ?? undefined;
@@ -1884,7 +1885,7 @@ function ModelSelectorContentView({
         ? providerGroupsUnavailable
         : undefined;
     },
-    [selfDeviceId, homeDeviceId, currentAgentDeviceId, agentDeviceUnavailable, providerGroupsUnavailable, localGroupsApply, localProviderGroups],
+    [selfDeviceId, homeDeviceId, currentAgentDeviceId, purpose, agentDeviceUnavailable, providerGroupsUnavailable, localGroupsApply, localProviderGroups],
   );
   const providerGroupUsage = useCallback<ProviderGroupUsageOf>(
     (directoryDeviceId, providerId) => {
@@ -3598,7 +3599,7 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
-            {...(hostClientMode && purpose === 'chat' ? { sourceBlockedReason } : {})}
+            {...(hostClientMode ? { sourceBlockedReason } : {})}
             sizeFromCatalog={purpose !== 'chat' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
             selected={followSession?.active || pluginModels?.active

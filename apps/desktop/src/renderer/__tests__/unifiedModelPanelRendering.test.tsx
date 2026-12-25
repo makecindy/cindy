@@ -258,6 +258,7 @@ vi.mock('@/hooks/useRemoteClaudeSubscriptionUsage', () => ({
 
 import { ModelSelector, ModelSelectorContent } from '@/components/new-chat/ModelSelector';
 import { resetHostClientTargetsForTests } from '@/hooks/useHostClientTargets';
+import { __testing as providerGroupsTesting } from '@/features/provider-group/useLocalProviderGroups';
 import {
   __resetForTest as resetEnginePrefs,
   getModelEngineOverride,
@@ -6939,7 +6940,7 @@ it('requires a default model before copying it to a buddy', () => {
 describe('another computer in background service mode', () => {
   function renderRemoteDevice(
     capabilities: readonly string[] | null,
-    purpose: 'chat' | 'task-config' = 'chat',
+    purpose: 'chat' | 'task-config' | 'im-config' = 'chat',
     extra: { homeDeviceId?: string; currentAgentDeviceId?: string } = {},
   ) {
     const baseOpenAi = providersRef.providers.find((provider) => (provider as ProviderView).id === 'openai') as ProviderView;
@@ -7039,5 +7040,64 @@ describe('another computer in background service mode', () => {
     expect(document.querySelector('[data-rail-item="remote:desk-2:openai"]')?.hasAttribute('data-blocked')).toBe(false);
     expect(document.querySelector('[data-remote-target-blocked]')).toBeNull();
     expect(row.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('blocks another computer in IM default model settings too', async () => {
+    const onUnifiedSelect = renderRemoteDevice([], 'im-config');
+    await within(screen.getByRole('listbox')).findByText('GPT-5.7');
+    const row = rowFor('GPT-5.7');
+    const rail = document.querySelector('[data-rail-item="remote:desk-2:openai"]')!;
+    expect(rail.getAttribute('data-blocked')).toBe('true');
+    expect(rail.getAttribute('aria-description')).toContain('hostClient.remoteTarget.device');
+    expect(document.querySelector('[data-remote-target-blocked]')?.textContent).toBe('hostClient.remoteTarget.device');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(row.textContent).toContain('hostClient.remoteTarget.device');
+    fireEvent.click(row);
+    expect(onUnifiedSelect).not.toHaveBeenCalled();
+  });
+
+  it('blocks computer groups in non-chat model pickers too', async () => {
+    providerGroupsTesting.reset();
+    const command = vi.fn(async ({ action }: { action?: string }) => action === 'list' ? {
+      openai: { strategy: 'balanced', autoSwitch: true, members: [
+        { kind: 'local', key: 'local', providerId: 'openai', agentDeviceId: null, limit: 4, weight: 1, paused: false },
+      ] },
+    } : {});
+    vi.stubGlobal('electronAPI', {
+      ...window.electronAPI,
+      hostClientMode: true,
+      hostConnection: {
+        client: 'desktop',
+        onStateChanged: (listener: (state: { status: string; connection: number; recovery: number; capabilities: readonly string[] }) => void) => {
+          listener({ status: 'connected', connection: 1, recovery: 0, capabilities: [] });
+          return () => {};
+        },
+        retry: () => {},
+      },
+      providerGroup: { command, onChanged: () => () => {} },
+    });
+    onTestFinished(() => {
+      providerGroupsTesting.reset();
+      resetHostClientTargetsForTests();
+    });
+    const onUnifiedSelect = vi.fn();
+    render(<ModelSelectorContent
+      purpose="task-config"
+      remoteAgent={undefined}
+      modelId="gpt-5.6" currentProviderId="openai" vendorKey="codex" effort="medium"
+      onModelChange={vi.fn()} onEffortChange={vi.fn()} onProviderChange={onProviderChange}
+      onFastModeChange={vi.fn()} onUnifiedSelect={onUnifiedSelect}
+    />);
+    await waitFor(() => expect(command).toHaveBeenCalled());
+    await act(async () => {});
+    await within(screen.getByRole('listbox')).findByText('GPT-5.6');
+    const row = rowFor('GPT-5.6');
+    const rail = document.querySelector('[data-rail-item="provider:openai"]')!;
+    expect(rail.getAttribute('data-blocked')).toBe('true');
+    expect(rail.getAttribute('aria-description')).toContain('hostClient.providerGroup');
+    expect(row.getAttribute('aria-disabled')).toBe('true');
+    expect(row.textContent).toContain('hostClient.providerGroup');
+    fireEvent.click(row);
+    expect(onUnifiedSelect).not.toHaveBeenCalled();
   });
 });
