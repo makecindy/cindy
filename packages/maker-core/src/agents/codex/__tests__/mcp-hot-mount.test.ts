@@ -175,6 +175,31 @@ afterEach(async () => {
 });
 
 describe('CodexAgent MCP hot-mount', () => {
+  it.each([true, false])('registers only dedicated hosts with a session (isolated=%s)', async (isolated) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-registration-'));
+    tempDirs.push(home);
+    const registrations: Array<{ role: string; sessionId?: string }> = [];
+    const agent = new CodexAgent({
+      binaryPath: process.execPath,
+      logger: createNoopLogger(),
+      runtimeConfig: {},
+      auth: createAuth(home),
+      isolateCodexAccountSessions: isolated,
+      registerLocalCodexAppServerProcess: (info) => { registrations.push(info); },
+    });
+    try {
+      const handle = await agent.startSession({
+        sessionId: 'task-a', sessionInstanceId: 'instance-a', workingDir: home, model: 'gpt-5.4',
+      });
+      expect(registrations.find(item => item.role === 'task-host')?.sessionId)
+        .toBe(isolated ? 'task-a' : undefined);
+      expect(registrations.some(item => item.role === 'task-host')).toBe(true);
+      await handle.close();
+    } finally {
+      await agent.dispose();
+    }
+  });
+
   it('syncs thread-level toggles in place via thread/resume and requests recycle on host provider changes', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-mcp-hot-mount-'));
     tempDirs.push(root);

@@ -11,6 +11,30 @@ import {
 
 const SELF_PID = 100;
 
+it('tracks the registered task and all its children while reading current activity each sample', async () => {
+  let busy = false;
+  const { sampler } = makeHarness({
+    snapshot: snapshotOf([
+      osRow({ pid: 801, ppid: SELF_PID, cmdLineLower: 'codex-marker', memoryKb: 200 }),
+      osRow({ pid: 802, ppid: 801, memoryKb: 150, cpuPercent: 43 }),
+    ]),
+    deps: {
+      resolveAgentProcessRegistration: () => ({
+        kind: 'codex', role: 'task-host', sessionId: 'a', instanceId: 'one', registeredAtMs: 2000,
+      }),
+      resolveSessionLabel: () => 'Build',
+      isSessionBusy: () => busy,
+    },
+  });
+  await sampler.sample();
+  expect(entryByPid(await sampler.sample(), 801)).toMatchObject({
+    sessionId: 'a', sessionLabel: 'Build', busy: false, registeredAtMs: 2000,
+    cpuPercent: 43, memoryKb: 350, processCount: 2,
+  });
+  busy = true;
+  expect(entryByPid(await sampler.sample(), 801)?.busy).toBe(true);
+});
+
 function osRow(partial: Partial<OsProcessRow> & { pid: number; ppid: number }): OsProcessRow {
   return {
     state: null,

@@ -15,6 +15,14 @@ beforeEach(() => {
 });
 
 describe('codex process registry', () => {
+  it('keeps the dedicated session and registration time, protecting shared hosts', () => {
+    registerCodexProcessRole(102, 'task-host', undefined, 'a');
+    expect(resolveAgentProcessRegistration(102)).toMatchObject({
+      sessionId: 'a', registeredAtMs: expect.any(Number), role: 'task-host',
+    });
+    registerCodexProcessRole(103, 'task-host', undefined, null);
+    expect(resolveAgentProcessRegistration(103)).toMatchObject({ role: 'shared', sessionId: null });
+  });
   it('登记角色并在 disposer 时清理', () => {
     const dispose = registerCodexProcessRole(101, 'task-host');
     expect(resolveCodexProcessRole(101)).toBe('task-host');

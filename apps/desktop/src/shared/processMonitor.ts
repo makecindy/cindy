@@ -13,7 +13,7 @@ export type ProcessUsageKind =
   | 'agent-pi'
   | 'agent-acp';
 
-export type AgentProcessRole = 'task-host' | 'control-plane-service';
+export type AgentProcessRole = 'task-host' | 'control-plane-service' | 'shared';
 
 export interface ProcessUsageEntry {
   pid: number;
@@ -26,6 +26,9 @@ export interface ProcessUsageEntry {
   processInstanceId?: string;
   agentRole?: AgentProcessRole;
   sessionLabel?: string;
+  sessionId?: string;
+  registeredAtMs?: number;
+  busy?: boolean;
 }
 
 export interface ProcessMonitorSample {

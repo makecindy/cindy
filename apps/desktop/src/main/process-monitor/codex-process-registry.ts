@@ -138,6 +138,7 @@ interface Registration {
   sessionId: string | null;
   label: string | null;
   instanceId: string;
+  registeredAtMs: number;
   identity: symbol;
   osIdentity: RegisteredProcessIdentity | null;
   codexChild?: ChildProcess;
@@ -152,6 +153,7 @@ export interface AgentProcessRegistration {
   label?: string | null;
   osIdentity?: RegisteredProcessIdentity | null;
   instanceId: string;
+  registeredAtMs?: number;
 }
 
 function normalizeProcessLabel(label: string | null | undefined): string | null {
@@ -197,6 +199,7 @@ export function registerAgentProcess(
     sessionId: sessionId ?? null,
     label: normalizeProcessLabel(label),
     instanceId: randomUUID(),
+    registeredAtMs: Date.now(),
     identity,
     osIdentity,
     codexChild,
@@ -209,8 +212,14 @@ export function registerAgentProcess(
   };
 }
 
-export function registerCodexProcessRole(pid: number, role: AgentProcessRole, child?: ChildProcess): () => void {
-  return registerAgentProcess(pid, 'codex', role, null, child);
+export function registerCodexProcessRole(
+  pid: number,
+  role: AgentProcessRole,
+  child?: ChildProcess,
+  sessionId?: string | null,
+): () => void {
+  const effectiveRole = role === 'task-host' && sessionId === null ? 'shared' : role;
+  return registerAgentProcess(pid, 'codex', effectiveRole, role === 'task-host' ? sessionId : null, child);
 }
 
 export function resolveAgentProcessRegistration(pid: number): AgentProcessRegistration | null {
@@ -222,6 +231,7 @@ export function resolveAgentProcessRegistration(pid: number): AgentProcessRegist
     sessionId: registration.sessionId,
     ...(registration.label ? { label: registration.label } : {}),
     instanceId: registration.instanceId,
+    registeredAtMs: registration.registeredAtMs,
     ...(registration.osIdentity ? { osIdentity: { ...registration.osIdentity } } : {}),
   };
 }

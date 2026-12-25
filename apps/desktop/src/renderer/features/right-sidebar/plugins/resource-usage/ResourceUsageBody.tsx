@@ -1,6 +1,6 @@
 import { Button } from '@/components/ui/button';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import {
@@ -8,6 +8,8 @@ import {
   ArrowDown,
   ArrowUp,
   Bot,
+  ChevronDown,
+  ChevronRight,
   Cog,
   Cpu,
   PanelsTopLeft,
@@ -28,6 +30,7 @@ import {
   acquireProcessMonitorSubscription,
   releaseProcessMonitorSubscription,
 } from './subscription';
+import { processKey, readTrend, recordSample, sessionRows, type Reading, type Trends, type UsageRow } from './sessionUsage';
 import './resource-usage.css';
 
 type SortKey = 'name' | 'cpu' | 'memory' | 'pid';
@@ -68,6 +71,7 @@ function formatMemory(memoryKb: number): string {
 }
 
 function entryName(entry: ProcessUsageEntry, t: TFunction): string {
+  if (entry.sessionId && entry.sessionLabel) return entry.sessionLabel;
   if (entry.kind === 'agent-codex') {
     if (entry.agentRole === 'task-host') {
       return t('rightSidebar.resourceUsage.agentRoles.codexTask');
@@ -85,12 +89,24 @@ function entryName(entry: ProcessUsageEntry, t: TFunction): string {
   return entry.label ?? t(`rightSidebar.resourceUsage.kinds.${entry.kind}`);
 }
 
-function entryDetails(entry: ProcessUsageEntry, t: TFunction): string | null {
+function entryDetails(entry: UsageRow, t: TFunction, now: number): string | null {
   if (entry.kind.startsWith('agent-')) {
     const processCount = entry.processCount > 1
       ? t('rightSidebar.resourceUsage.processCount', { count: entry.processCount })
       : null;
+    if (entry.sessionId) {
+      const seconds = Math.max(0, Math.floor((now - (entry.registeredAtMs ?? now)) / 1000));
+      const elapsed = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(value => String(value).padStart(2, '0')).join(':');
+      return [
+        entry.busy == null ? null : t(entry.busy ? 'rightSidebar.resourceUsage.running' : 'rightSidebar.resourceUsage.idle'),
+        entry.registeredAtMs != null ? elapsed : null,
+        entry.members ? null : entry.label ?? AGENT_NAME[entry.kind],
+        processCount,
+      ].filter(Boolean).join(' · ');
+    }
     const parts = [
+      entry.agentRole === 'shared' ? t('rightSidebar.resourceUsage.shared') : null,
       entry.sessionLabel
         ? t('rightSidebar.resourceUsage.sessionDetail', { title: entry.sessionLabel })
         : null,
@@ -164,44 +180,111 @@ function SectionHeader({ label }: { label: string }) {
   return <div className="resource-usage-section">{label}</div>;
 }
 
-function EntryRow({
-  entry,
+function Trend({ points }: { points: Reading[] }) {
+  const { t } = useTranslation();
+  const start = points[0].time;
+  const span = Math.max(1, points[points.length - 1].time - start);
+  return (
+    <div className="resource-usage-trend">
+      <span>{t('rightSidebar.resourceUsage.trend')}</span>
+      {(['cpuPercent', 'memoryKb'] as const).map(key => {
+        const peak = Math.max(...points.map(point => point[key]));
+        const path = points.map(point =>
+          `${100 * (point.time - start) / span},${24 - 22 * point[key] / Math.max(1, peak)}`,
+        ).join(' ');
+        const label = key === 'cpuPercent' ? t('rightSidebar.resourceUsage.columns.cpu') : t('rightSidebar.resourceUsage.columns.memory');
+        return (
+          <div key={key}>
+            <span>{label} ↑ {key === 'cpuPercent' ? formatCpu(peak) : formatMemory(peak)}</span>
+            <svg viewBox="0 0 100 26" preserveAspectRatio="none" aria-hidden>
+              <polyline points={path} stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" fill="none" />
+            </svg>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const EntryRow = memo(function EntryRow({
+  rowId,
   selected,
+  now,
+  expanded,
+  child,
   onSelect,
-}: {
-  entry: ProcessUsageEntry;
+  onExpand,
+  ...entry
+}: UsageRow & {
+  rowId: string;
+  now: number;
+  expanded?: boolean;
+  child?: boolean;
   selected: boolean;
-  onSelect: (entry: ProcessUsageEntry) => void;
+  onSelect: (key: string) => void;
+  onExpand?: (id: string | null) => void;
 }) {
   const { t } = useTranslation();
-  const Icon = KIND_ICON[entry.kind];
-  const name = entryName(entry, t);
-  const details = entryDetails(entry, t);
-  const select = () => onSelect(entry);
+  const Icon = entry.members ? (expanded ? ChevronDown : ChevronRight) : KIND_ICON[entry.kind];
+  const name = child ? `${entry.label ?? AGENT_NAME[entry.kind]} · PID ${entry.pid}` : entryName(entry, t);
+  const details = entryDetails(entry, t, now);
+  const select = () => onSelect(rowId);
+  const openSession = async () => {
+    if (!entry.processInstanceId) return;
+    try {
+      await window.electronAPI.processMonitor.openSession({
+        pid: entry.pid, processInstanceId: entry.processInstanceId,
+      });
+    } catch {
+      toast.error(t('rightSidebar.resourceUsage.unavailable'));
+    }
+  };
   return (
     <div
       role="row"
       tabIndex={0}
       aria-selected={selected}
+      data-child={child}
       className="resource-usage-row resource-usage-grid"
       data-selected={selected ? 'true' : 'false'}
       data-kind={entry.kind}
       data-agent-role={entry.agentRole}
       onClick={select}
       onKeyDown={(event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return;
+        if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
         event.preventDefault();
         select();
       }}
     >
       <div role="cell" className="resource-usage-name-cell">
-        <Icon className="resource-usage-icon" aria-hidden size={14} strokeWidth={1.6} />
+        {entry.members ? (
+          <button
+            type="button"
+            className="resource-usage-expand"
+            aria-label={name}
+            aria-expanded={!!expanded}
+            onClick={() => onExpand?.(expanded ? null : entry.sessionId!)}
+          >
+            <Icon className="resource-usage-icon" aria-hidden size={14} strokeWidth={1.6} />
+          </button>
+        ) : <Icon className="resource-usage-icon" aria-hidden size={14} strokeWidth={1.6} />}
         <div className="resource-usage-name-copy">
-          <div className="resource-usage-name" title={name}>{name}</div>
+          {!child && entry.sessionId && entry.sessionLabel && entry.processInstanceId ? (
+            <button
+              type="button"
+              className="resource-usage-name resource-usage-session"
+              title={name}
+              aria-description={t('rightSidebar.resourceUsage.openSession')}
+              onClick={(event) => {
+                event.stopPropagation();
+                void openSession();
+              }}
+            >{name}</button>
+          ) : <div className="resource-usage-name" title={name}>{name}</div>}
           {details ? (
             <div className="resource-usage-details" title={details}>
               <span>{details}</span>
-              <span className="resource-usage-pid-inline"> · PID {entry.pid}</span>
+              {!entry.members && !child && <span className="resource-usage-pid-inline"> · PID {entry.pid}</span>}
             </div>
           ) : (
             <div className="resource-usage-details resource-usage-pid-only">
@@ -212,10 +295,10 @@ function EntryRow({
       </div>
       <div role="cell" className="resource-usage-number">{formatCpu(entry.cpuPercent)}</div>
       <div role="cell" className="resource-usage-number">{formatMemory(entry.memoryKb)}</div>
-      <div role="cell" className="resource-usage-number resource-usage-pid">{entry.pid}</div>
+      <div role="cell" className="resource-usage-number resource-usage-pid">{entry.members ? '—' : entry.pid}</div>
     </div>
   );
-}
+});
 
 function LocalResourceUsageBody({
   active,
@@ -230,8 +313,12 @@ function LocalResourceUsageBody({
   const { t } = useTranslation();
   const visible = (active ?? true) && (shellVisible ?? true);
   const firstSampleReportedRef = useRef(false);
-  const [sample, setSample] = useState<ProcessMonitorSample | null>(null);
-  const [selectedPid, setSelectedPid] = useState<number | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    sample: ProcessMonitorSample; rows: UsageRow[]; trends: Trends;
+  } | null>(null);
+  const sample = snapshot?.sample ?? null;
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [pendingKill, setPendingKill] = useState<ProcessUsageEntry | null>(null);
   const [killing, setKilling] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; direction: SortDirection }>({
@@ -242,8 +329,12 @@ function LocalResourceUsageBody({
   useEffect(() => {
     if (!visible) return;
     let disposed = false;
+    let trends: Trends = new Map();
     const offSample = window.electronAPI.processMonitor.onSample((next) => {
-      if (!disposed) setSample(next);
+      if (disposed) return;
+      const rows = sessionRows(next.entries);
+      trends = recordSample(trends, next.capturedAtMs, rows);
+      setSnapshot({ sample: next, rows, trends });
     });
     acquireProcessMonitorSubscription();
     return () => {
@@ -255,7 +346,9 @@ function LocalResourceUsageBody({
 
   useEffect(() => {
     if (visible) return;
-    setSelectedPid(null);
+    setSnapshot(null);
+    setSelectedKey(null);
+    setExpandedId(null);
     setPendingKill(null);
   }, [visible]);
 
@@ -265,23 +358,57 @@ function LocalResourceUsageBody({
     onFirstSample?.();
   }, [onFirstSample, sample]);
 
-  useEffect(() => {
-    if (selectedPid == null || !sample) return;
-    if (!sample.entries.some((entry) => entry.pid === selectedPid)) setSelectedPid(null);
-  }, [sample, selectedPid]);
-
   const sortedEntries = useMemo(() => {
-    const entries = sample?.entries ?? [];
+    const entries = snapshot?.rows ?? [];
     const sorter = (a: ProcessUsageEntry, b: ProcessUsageEntry) =>
       compareEntries(a, b, sort.key, sort.direction, t);
     return {
-      agents: entries.filter((entry) => entry.kind.startsWith('agent-')).sort(sorter),
+      agents: entries.filter(entry => entry.kind.startsWith('agent-') &&
+        entry.agentRole !== 'shared' && entry.agentRole !== 'control-plane-service').sort(sorter),
+      shared: entries.filter(entry => entry.agentRole === 'shared' || entry.agentRole === 'control-plane-service').sort(sorter),
       app: entries.filter((entry) => !entry.kind.startsWith('agent-')).sort(sorter),
     };
-  }, [sample, sort, t]);
+  }, [snapshot, sort, t]);
 
-  const selected = sample?.entries.find((entry) => entry.pid === selectedPid) ?? null;
-  const confirmTarget = pendingKill ? entryName(pendingKill, t) : '';
+  const rowKey = (row: UsageRow) => row.sessionId ? 'session:' + row.sessionId : processKey(row);
+  const selectedRow = selectedKey === null ? undefined : snapshot?.rows.find(row =>
+    rowKey(row) === selectedKey || (!row.members && processKey(row) === selectedKey),
+  );
+  const selected = selectedRow ?? (expandedId && selectedKey
+    ? snapshot?.rows.find(row => row.sessionId === expandedId)?.members?.find(member => processKey(member) === selectedKey)
+    : undefined);
+  const trendKey = selectedRow ? rowKey(selectedRow) : selectedKey;
+  const series = trendKey && selected ? snapshot?.trends.get(trendKey) : undefined;
+  const points = series ? readTrend(series) : undefined;
+  const renderRow = (entry: UsageRow) => {
+    const key = rowKey(entry);
+    const expanded = !!entry.members && expandedId === entry.sessionId;
+    return (
+      <Fragment key={key}>
+        <EntryRow
+          {...entry}
+          rowId={key}
+          selected={selected === entry}
+          expanded={expanded}
+          now={entry.sessionId && entry.registeredAtMs != null ? sample!.capturedAtMs : 0}
+          onSelect={setSelectedKey}
+          onExpand={setExpandedId}
+        />
+        {expanded && entry.members?.map(member => (
+          <EntryRow
+            key={processKey(member)}
+            {...member}
+            rowId={processKey(member)}
+            child
+            selected={selected === member}
+            now={sample!.capturedAtMs}
+            onSelect={setSelectedKey}
+          />
+        ))}
+      </Fragment>
+    );
+  };
+  const confirmTarget = pendingKill ? `${entryName(pendingKill, t)} · PID ${pendingKill.pid}` : '';
 
   const handleSort = (key: SortKey) => {
     setSort((current) => ({
@@ -366,29 +493,21 @@ function LocalResourceUsageBody({
         ) : (
           <>
             <SectionHeader label={t('rightSidebar.resourceUsage.sections.agents')} />
-            {sortedEntries.agents.length > 0 ? sortedEntries.agents.map((entry) => (
-              <EntryRow
-                key={entry.pid}
-                entry={entry}
-                selected={selectedPid === entry.pid}
-                onSelect={(next) => setSelectedPid(next.pid)}
-              />
-            )) : (
+            {sortedEntries.agents.length > 0 ? sortedEntries.agents.map(renderRow) : (
               <div className="resource-usage-empty">
                 {t('rightSidebar.resourceUsage.agentsEmpty')}
               </div>
             )}
+            {sortedEntries.shared.length > 0 && (
+              <>
+                <SectionHeader label={t('rightSidebar.resourceUsage.shared')} />
+                {sortedEntries.shared.map(renderRow)}
+              </>
+            )}
             {sortedEntries.app.length > 0 ? (
               <>
                 <SectionHeader label={t('rightSidebar.resourceUsage.sections.app')} />
-                {sortedEntries.app.map((entry) => (
-                  <EntryRow
-                    key={entry.pid}
-                    entry={entry}
-                    selected={selectedPid === entry.pid}
-                    onSelect={(next) => setSelectedPid(next.pid)}
-                  />
-                ))}
+                {sortedEntries.app.map(renderRow)}
               </>
             ) : null}
           </>
@@ -396,6 +515,7 @@ function LocalResourceUsageBody({
         </div>
       </div>
 
+      {points && points.length > 1 ? <Trend points={points} /> : null}
       <div className="resource-usage-footer">
         <div className="resource-usage-action-hint" title={actionHint}>{actionHint}</div>
         <Button
