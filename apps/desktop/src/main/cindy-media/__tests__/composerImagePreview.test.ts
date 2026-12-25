@@ -54,6 +54,17 @@ it('serves a bounded transparent composer preview and keeps the original bytes a
   expect((await handler(new Request(preview + '&extra=1'))).status).toBe(403);
 });
 
+it('serves an SVG original without scripts or network access', async () => {
+  const buffer = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+  const { url } = await store.writeBlob({ buffer, mimeType: 'image/svg+xml', vector: true });
+  for (const request of [new Request(url), new Request(url, { headers: { range: 'bytes=0-3' } })]) {
+    const policy = (await handler(request)).headers.get('Content-Security-Policy');
+    expect(policy).toMatch(/^sandbox; default-src 'none';/);
+    expect(policy).not.toMatch(/script-src|https?:|allow-/);
+  }
+  expect((await handler(new Request((await fixture()).url))).headers.has('Content-Security-Policy')).toBe(false);
+});
+
 it('leaves small images alone and keeps images viewable when resizing fails', async () => {
   const render = vi.spyOn(thumbnails, 'renderChatThumbnailSharp').mockRejectedValue(new Error('decode'));
   for (const width of [96, 960]) {

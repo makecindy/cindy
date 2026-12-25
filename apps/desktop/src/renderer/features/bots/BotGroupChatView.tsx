@@ -21,7 +21,8 @@ import { chatErrorKey } from './chatError';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { cn } from '@/lib/utils';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
-import { ArrowLeft, CircleAlert, Lock, MessagesSquare, RefreshCcw, Settings2, Trash2, Unlock } from 'lucide-react';
+import { ArrowLeft, CircleAlert, Lock, MessagesSquare, Pencil, RefreshCcw, Settings2, Trash2, Unlock } from 'lucide-react';
+import { RenameTopicDialog } from './RenameTopicDialog';
 import { useBotGroupWorkTargets } from './useBotGroupWorkTargets';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { useTranslation } from 'react-i18next';
@@ -485,6 +486,25 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       }
     } catch {
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.lockTopicFailed'));
+    }
+  }, [groupId, t]);
+  const [renameTarget, setRenameTarget] = useState<BotGroupMessageView | null>(null);
+  const onRenameTopic = useCallback(async (message: BotGroupMessageView, title: string): Promise<boolean> => {
+    const owner = getDataOwnerGeneration();
+    try {
+      const result = await window.electronAPI.maker.chatServer.manage({
+        groupId,
+        action: { type: 'renameTopic', messageId: message.id, title },
+      });
+      if (!isDataOwnerGenerationCurrent(owner)) return false;
+      if (!result.ok) {
+        toast.error(t(result.errorCode ? chatErrorKey(result.errorCode) : 'bots.groupChat.timeline.renameTopicFailed'));
+        return false;
+      }
+      return true;
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.renameTopicFailed'));
+      return false;
     }
   }, [groupId, t]);
   const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
@@ -1452,7 +1472,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (!scroller || !target) return false;
     jumpingToBottomRef.current = false;
     stickToBottomRef.current = false;
-    return locateGroupMessage(scroller, target, { align: 'center' });
+    return locateGroupMessage(scroller, target, { align: 'center', isFollowing: () => stickToBottomRef.current || jumpingToBottomRef.current });
   }, []);
   useEffect(() => {
     if (!useNativeSidebar || !groupId) return;
@@ -1885,7 +1905,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     mentionJump.current = null;
     if (personalMention && request.generation !== quoteLocateGeneration.current) return;
     mentionPositionLocked.current = personalMention;
-    if (!locateGroupMessage(scroller, target, { align: personalMention ? 'nearest' : 'center' })) {
+    if (!locateGroupMessage(scroller, target, {
+      align: personalMention ? 'nearest' : 'center', isFollowing: () => stickToBottomRef.current || jumpingToBottomRef.current,
+    })) {
       mentionPositionLocked.current = false;
       return;
     }
@@ -2424,6 +2446,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const quotable = canQuote && messageEntryMode !== 'topic' && isBotGroupMessageQuotable(message);
             const editable = canQuote && !direct && isBotGroupMessageEditable(message);
             const rowMenuActions = !group.archived && !group.dissolvedAt && !message.pending && !message.deleted ? [
+              ...(message.canRenameTopic ? [{
+                key: 'rename-topic',
+                label: t('bots.groupChat.timeline.renameTopic'),
+                icon: <Pencil size={14} strokeWidth={2} className="shrink-0 text-[var(--text-secondary)]" />,
+                onSelect: () => setRenameTarget(message),
+              }] : []),
               ...(message.canLock ? [{
                 key: 'lock-topic',
                 label: t(message.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic'),
@@ -2635,7 +2663,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     </BotGroupChatMain>
     {!useNativeSidebar && group.serverBacked && !direct && threadRootId ? (
       <ChatThreadPanel key={`${group.id}:${threadRootId}`} timelineDay={timelineDay} group={group} rootId={threadRootId} speakers={allSpeakers.filter(speaker => speaker.threadRootId === threadRootId)} onStop={scope => void stopRound(scope)} stopping={stopping} quoteSources={quoteSources}
-        focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage} onDeleteMessage={onDeleteMessage} onToggleLockTopic={onToggleLockTopic}
+        focus={threadFocus} sharedReplies={sharedReplies} onPostPending={beginPendingShare} onRevealShare={revealMainMessage} onDeleteMessage={onDeleteMessage} onToggleLockTopic={onToggleLockTopic} onRenameTopic={onRenameTopic}
         onOpenBotChat={openMemberDirectChat} canOpenBotChat={canOpenMemberDirectChat}
         onBack={threadOpenedFromList ? backToThreadList : undefined} onClose={closeThread} resize={threadResize} />
     ) : !useNativeSidebar && group.serverBacked && !direct && threadListOpen ? (
@@ -2653,6 +2681,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         onOpenThread={openThreadFromList} onLocateRoot={locateThreadRoot}
         onRefresh={() => loadRef.current()} onClose={closeThread} resize={threadResize} />
     ) : null}
+    <RenameTopicDialog
+      open={renameTarget !== null}
+      initialTitle={renameTarget?.title}
+      onOpenChange={(open) => { if (!open) setRenameTarget(null); }}
+      onConfirm={async (nextTitle) => {
+        if (!renameTarget) return false;
+        return onRenameTopic(renameTarget, nextTitle);
+      }}
+    />
     </div>
   );
 }
