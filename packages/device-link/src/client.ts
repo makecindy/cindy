@@ -703,7 +703,7 @@ interface PeerTransportState {
   reliable: boolean;
   sendPhase: ReliableSendPhase;
   sendPhaseSince: number;
-  downReason: LinkDownReason;
+  linkDown?: { reason: LinkDownReason; since: number };
   relayPeerWentOffline?: boolean;
   receiveReady: boolean;
   stalledRecovery?: {
@@ -6893,13 +6893,16 @@ export class DeviceLinkClient {
   }
 
   private setSendPhase(peer: PeerTransportState, phase: ReliableSendPhase): void {
-    if (peer.sendPhase !== phase) peer.sendPhaseSince = this.monotonicNow();
+    if (peer.sendPhase !== phase) {
+      peer.sendPhaseSince = phase === 'down' && peer.linkDown ? peer.linkDown.since : this.monotonicNow();
+    }
+    if (phase === 'ready') peer.linkDown = undefined;
     peer.sendPhase = phase;
   }
 
   private markPeerLinkDown(peer: PeerTransportState, reason: LinkDownReason,
     mode: 'full' | 'crossed-timeout' = 'full'): void {
-    peer.downReason = reason;
+    peer.linkDown ??= { reason, since: this.monotonicNow() };
     peer.controllerOpen = undefined;
     if (peer.sendPhase !== 'down') this.cancelStalledPeerTimer(peer);
     let dst: string | undefined;
@@ -6942,7 +6945,7 @@ export class DeviceLinkClient {
         reliable: false,
         sendPhase: 'down',
         sendPhaseSince: this.monotonicNow(),
-        downReason: 'new',
+        linkDown: { reason: 'new', since: this.monotonicNow() },
         receiveReady: false,
         pendingLinkConfirmation: null,
         outboundLinkConfirmationAck: null,
@@ -8291,8 +8294,8 @@ export class DeviceLinkClient {
     return { stream: diagnosticRef(peer?.streamId), relay: this.status, relayRttMs: this.getRelayRttMs(), socketBytes: this.ws?.bufferedAmount ?? 0, directBytes: this.directPaths.get(dst)?.bufferedAmount ?? null,
       peerKind: isProviderSharePeer(dst) ? 'provider-share' : isSharedTaskPeer(dst) ? 'shared-task' : 'device',
       sendPhase: peer?.sendPhase ?? 'absent', phaseMs: ageMs(peer?.sendPhaseSince),
-      ...(peer && peer.sendPhase !== 'ready' ? { downReason: peer.downReason } : {}),
-      inboundMs: ageMs(peer?.lastFrameReceivedAt), peerOnlineMs: ageMs(this.presenceOnlineAt.get(peerDevice)),
+      ...(peer?.linkDown ? { downReason: peer.linkDown.reason } : {}),
+      relayInboundMs: ageMs(peer?.lastFrameReceivedAt), presenceAgeMs: ageMs(this.presenceOnlineAt.get(peerDevice)),
       relayOnlineMs: ageMs(this.statusOnlineAt),
       ack: peer?.highestAckSeq ?? null, next: peer?.nextSeq ?? null,
       pending: peer?.pending.size ?? 0, bytes: peer?.pendingBytes ?? 0,
