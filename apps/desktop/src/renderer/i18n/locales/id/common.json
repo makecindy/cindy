@@ -28057,6 +28057,7 @@
       "SETUP_TRANSFER_BUSY": "Komputer itu sedang menangani permintaan pemindahan lain. Coba lagi nanti",
       "SETUP_TRANSFER_INVALID": "Balasan dari komputer itu tidak bisa dibaca",
       "SETUP_SOURCE_OUTDATED": "Versi Cindy di komputer itu terlalu lama. Perbarui dulu untuk menyalin",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Komputer ini tidak dapat terhubung. Periksa koneksi komputer ini, lalu coba lagi.",
       "SETUP_SOURCE_UNAVAILABLE": "Komputer itu tidak merespons saat ini",
       "SSH_AUTHORIZE_FAILED": "Komputer itu gagal menambahkan kunci baru ke server ini",
       "SSH_KEYGEN_FAILED": "Komputer ini gagal membuat kunci SSH (perlu ssh-keygen bawaan sistem)",

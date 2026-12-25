@@ -27943,6 +27943,7 @@
       "SETUP_TRANSFER_BUSY": "もう一方のパソコンが別の移行リクエストを処理中です。しばらくしてから再試行してください",
       "SETUP_TRANSFER_INVALID": "もう一方のパソコンの応答を読み取れません",
       "SETUP_SOURCE_OUTDATED": "コピーするには、もう一方のパソコンの Cindy を更新してください",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "このコンピューターは接続できませんでした。このコンピューターの接続を確認して、もう一度お試しください。",
       "SETUP_SOURCE_UNAVAILABLE": "もう一方のパソコンが応答していません",
       "SSH_AUTHORIZE_FAILED": "もう一方のパソコンが新しいキーをこのサーバーに追加できませんでした",
       "SSH_KEYGEN_FAILED": "このパソコンで SSH キーを作成できませんでした（ssh-keygen が必要です）",

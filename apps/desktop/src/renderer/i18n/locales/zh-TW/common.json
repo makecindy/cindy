@@ -27943,6 +27943,7 @@
       "SETUP_TRANSFER_BUSY": "那台電腦正在處理另一個遷移請求，請稍後再試",
       "SETUP_TRANSFER_INVALID": "無法辨識那台電腦的回覆",
       "SETUP_SOURCE_OUTDATED": "那台電腦的 Cindy 版本過舊，更新後才能複製",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本機未能連線。請檢查本機連線後再試。",
       "SETUP_SOURCE_UNAVAILABLE": "那台電腦現在沒有回應",
       "SSH_AUTHORIZE_FAILED": "那台電腦沒能把新金鑰加到這台伺服器上",
       "SSH_KEYGEN_FAILED": "這台電腦沒能產生 SSH 金鑰（需要系統內建的 ssh-keygen）",

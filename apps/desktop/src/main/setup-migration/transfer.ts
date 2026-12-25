@@ -421,6 +421,7 @@ export async function requestSetupTransfer(
   const failed = (error: unknown, fallback: string): never => {
     const code = (error as { code?: unknown } | null)?.code;
     if (code === 'CHANNEL_NOT_ALLOWED' || code === 'UNSUPPORTED_CAPABILITY') throw transferError('SETUP_SOURCE_OUTDATED');
+    if (code === 'NOT_CONNECTED') throw transferError('SETUP_LOCAL_CONNECTION_UNAVAILABLE');
     if (typeof code === 'string' && /^(SETUP|SKILL|SSH)_[A-Z0-9_]+$/.test(code)) throw transferError(code);
     const message = error instanceof Error ? error.message : '';
     throw transferError(/\b(SETUP|SKILL|SSH)_[A-Z0-9_]+\b/.exec(message)?.[0] ?? fallback);

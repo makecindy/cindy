@@ -28073,6 +28073,7 @@
       "SETUP_TRANSFER_BUSY": "那台电脑正在处理另一个迁移请求，请稍后重试",
       "SETUP_TRANSFER_INVALID": "那台电脑的回复无法识别",
       "SETUP_SOURCE_OUTDATED": "那台电脑的 Cindy 版本过旧，更新后才能复制",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "本机未能连上。请察本机之连接，而后再试。",
       "SETUP_SOURCE_UNAVAILABLE": "那台电脑现在没有回应",
       "SSH_AUTHORIZE_FAILED": "那台电脑没能把新密钥加到这台服务器上",
       "SSH_KEYGEN_FAILED": "这台电脑没能生成 SSH 密钥（需要系统自带的 ssh-keygen）",

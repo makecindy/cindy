@@ -27943,6 +27943,7 @@
       "SETUP_TRANSFER_BUSY": "다른 컴퓨터가 다른 마이그레이션 요청을 처리 중입니다. 잠시 후 다시 시도하세요",
       "SETUP_TRANSFER_INVALID": "다른 컴퓨터의 응답을 읽을 수 없습니다",
       "SETUP_SOURCE_OUTDATED": "복사하려면 다른 컴퓨터의 Cindy를 업데이트하세요",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "이 컴퓨터가 연결하지 못했습니다. 이 컴퓨터의 연결을 확인한 후 다시 시도하세요.",
       "SETUP_SOURCE_UNAVAILABLE": "다른 컴퓨터가 응답하지 않습니다",
       "SSH_AUTHORIZE_FAILED": "다른 컴퓨터가 새 키를 이 서버에 추가하지 못했습니다",
       "SSH_KEYGEN_FAILED": "이 컴퓨터에서 SSH 키를 만들지 못했습니다(ssh-keygen 필요)",

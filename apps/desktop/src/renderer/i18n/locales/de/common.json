@@ -28104,6 +28104,7 @@
       "SETUP_TRANSFER_BUSY": "Der andere Computer bearbeitet gerade eine andere Anfrage. Versuche es gleich noch einmal",
       "SETUP_TRANSFER_INVALID": "Die Antwort des anderen Computers konnte nicht gelesen werden",
       "SETUP_SOURCE_OUTDATED": "Aktualisiere Cindy auf dem anderen Computer, um dies zu kopieren",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Dieser Computer konnte keine Verbindung herstellen. Prüfe die Verbindung dieses Computers und versuche es erneut.",
       "SETUP_SOURCE_UNAVAILABLE": "Der andere Computer antwortet nicht",
       "SSH_AUTHORIZE_FAILED": "Der andere Computer konnte den neuen Schlüssel nicht zu diesem Server hinzufügen",
       "SSH_KEYGEN_FAILED": "Dieser Computer konnte keinen SSH-Schlüssel erstellen (ssh-keygen wird benötigt)",

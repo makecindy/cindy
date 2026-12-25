@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  DeviceLinkError,
   SETUP_TRANSFER_SKILL_CHUNK_BYTES,
   SETUP_TRANSFER_SKILL_MAX_BYTES,
+  SETUP_TRANSFER_VERSION,
   type SetupSecretBundle,
   type SetupTransferRequest,
 } from '@cindy/device-link';
@@ -88,6 +90,19 @@ describe('setup transfer', () => {
       }),
     ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
     expect(collectSecrets).not.toHaveBeenCalled();
+  });
+
+  it.each(['caps', 'transfer'])('reports a local connection failure during %s without blaming the other computer', async (action) => {
+    const invoke = vi.fn(async (_deviceId: string, request: SetupTransferRequest) => {
+      if (request.action === 'caps' && action === 'transfer') return { setupTransfer: SETUP_TRANSFER_VERSION };
+      throw new DeviceLinkError('NOT_CONNECTED', '[DEVICE_LINK_NOT_CONNECTED] device-link client not initialized');
+    });
+    await expect(requestSetupTransfer({ invoke, randomId: () => 'request-0001' }, {
+      deviceId: 'dev-old',
+      secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+      ssh: null,
+      onCode: () => {},
+    })).rejects.toThrow('SETUP_LOCAL_CONNECTION_UNAVAILABLE');
   });
 
   it('rejects a reply that was changed on the way', async () => {

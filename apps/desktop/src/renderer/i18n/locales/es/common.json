@@ -28425,6 +28425,7 @@
       "SETUP_TRANSFER_BUSY": "La otra computadora está atendiendo otra solicitud de configuración. Vuelve a intentarlo en un momento",
       "SETUP_TRANSFER_INVALID": "La respuesta de la otra computadora no se puede leer",
       "SETUP_SOURCE_OUTDATED": "Actualiza Cindy en la otra computadora para copiar esto",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "Este equipo no pudo conectarse. Comprueba la conexión de este equipo e inténtalo de nuevo.",
       "SETUP_SOURCE_UNAVAILABLE": "La otra computadora no responde",
       "SSH_AUTHORIZE_FAILED": "La otra computadora no pudo agregar la nueva clave a este servidor",
       "SSH_KEYGEN_FAILED": "Esta computadora no pudo crear una clave SSH (se necesita ssh-keygen)",
