@@ -2,6 +2,7 @@
 
 import { createElement, useMemo, useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('react-i18next', () => ({
@@ -343,5 +344,34 @@ describe('计划审阅逐段批注', () => {
     const entry = screen.getByTestId('plan-selection-comment-entry');
     const quote = entry.querySelector('blockquote')?.textContent ?? '';
     expect(quote).toBe(`${'甲'.repeat(400)}…`);
+  });
+
+  it('点击编辑批注后输入框获得焦点，可直接继续输入', async () => {
+    const user = userEvent.setup();
+    render(<PlanReviewHarness />);
+    addCommentOnText('First paragraph text', '原批注');
+
+    await user.click(screen.getByLabelText('newChat.planReview.editComment'));
+    const editInput = screen.getByLabelText('newChat.planReview.editCommentPlaceholder');
+    expect(document.activeElement).toBe(editInput);
+
+    await user.keyboard('补充');
+    expect((editInput as HTMLTextAreaElement).value).toContain('补充');
+  });
+
+  it('点击编辑批注后按 Escape 只退出编辑，不会取消计划', async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+    const onRespond = vi.fn();
+    render(<PlanReviewHarness onRespond={onRespond} onCancel={onCancel} />);
+    addCommentOnText('First paragraph text', '原批注');
+
+    await user.click(screen.getByLabelText('newChat.planReview.editComment'));
+    await user.keyboard('{Escape}');
+
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(onRespond).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('newChat.planReview.editCommentPlaceholder')).toBeNull();
+    expect(screen.getByText('原批注')).toBeTruthy();
   });
 });
