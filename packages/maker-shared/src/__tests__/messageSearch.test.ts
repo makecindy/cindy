@@ -7,6 +7,7 @@ import {
 import {
   answeredQuestionPreview,
   findMessageSearchHits,
+  findTextSearchHit,
   NAV_RAIL_PROMPT_MAX_CHARS,
   nextMessageSearchIndex,
   normalizeMessageSearchIndex,
@@ -89,6 +90,62 @@ function at(seconds: number): string {
 }
 
 describe('messageSearch', () => {
+  it('keeps matches visible when lowercasing expands a source character', () => {
+    const hit = findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `${'İ'.repeat(40)}needle`,
+    }, 'needle');
+
+    expect(hit?.preview).toContain('needle');
+    expect(findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `${'x'.repeat(40)}İtail`,
+    }, 'i')).toMatchObject({ preview: expect.stringContaining('İtail') });
+    expect(findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `${'x'.repeat(40)}İtail`,
+    }, '\u0307')).toMatchObject({ preview: expect.stringContaining('İtail') });
+  });
+
+  it('keeps preview windows on UTF-16 character boundaries', () => {
+    const startBoundaryHit = findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `😀${'a'.repeat(31)}needle`,
+    }, 'needle');
+    const endBoundaryHit = findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `needle${'a'.repeat(47)}😀tail`,
+    }, 'needle');
+
+    expect(startBoundaryHit?.preview).toBe(`😀${'a'.repeat(31)}needle`);
+    expect(endBoundaryHit?.preview).toBe(`needle${'a'.repeat(47)}😀...`);
+  });
+
+  it('preserves the existing ASCII preview window and normalization behavior', () => {
+    expect(findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: `${'a'.repeat(40)}Needle${'b'.repeat(60)}`,
+    }, 'needle')?.preview).toBe(`...${'a'.repeat(32)}Needle${'b'.repeat(48)}...`);
+    expect(findTextSearchHit({
+      itemKey: 'synthetic',
+      sourceKey: 'synthetic',
+      label: 'synthetic',
+      text: 'ΟΣ',
+    }, 'οσ')?.preview).toBe('ΟΣ');
+  });
+
   it('finds message body and attachment path matches in rendered items', () => {
     const items = buildMessageRenderItems([
       message({
