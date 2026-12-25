@@ -1794,6 +1794,13 @@ export function normalizeBotGroupTopicTitle(raw: string | null | undefined): str
     : collapsed;
 }
 
+export function limitBotGroupTopicTitleInput(value: string): string {
+  const chars = Array.from(value);
+  return chars.length > BOT_GROUP_TOPIC_TITLE_MAX_CHARS
+    ? chars.slice(0, BOT_GROUP_TOPIC_TITLE_MAX_CHARS).join('')
+    : value;
+}
+
 export function resolveBotGroupEffectiveThreadRootId(input: {
   chatMode?: BotGroupChatMode | null;
   sourceMessageId: string;

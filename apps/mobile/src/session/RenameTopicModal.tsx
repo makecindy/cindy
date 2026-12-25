@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Modal, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { BOT_GROUP_TOPIC_TITLE_MAX_CHARS, normalizeBotGroupTopicTitle } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_TOPIC_TITLE_MAX_CHARS, limitBotGroupTopicTitleInput, normalizeBotGroupTopicTitle } from '@cindy/maker-shared/botGroupChat';
 import { ModalContentArea } from '@/platform/ModalContentArea';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionGroup } from '@/components/MobilePrimitives';
@@ -83,9 +83,8 @@ export function RenameTopicModal({
               <TextInput
                 autoFocus
                 editable={!saving}
-                maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
                 onChangeText={(value) => {
-                  setDraft(value);
+                  setDraft(limitBotGroupTopicTitleInput(value));
                   if (!touched) setTouched(true);
                 }}
                 onSubmitEditing={submit}

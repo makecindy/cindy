@@ -56,8 +56,8 @@ import {
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
   BOT_GROUP_MESSAGE_MAX_CHARS,
-  BOT_GROUP_TOPIC_TITLE_MAX_CHARS,
   formatBotGroupSelectionQuotes,
+  limitBotGroupTopicTitleInput,
   normalizeBotGroupTopicTitle,
   type BotGroupAttachment,
   type BotGroupMemberView,
@@ -288,6 +288,7 @@ export function BotGroupComposer({
   const topicTitleRef = useRef(topicTitle);
   topicTitleRef.current = topicTitle;
   const topicTitleInputRef = useRef<HTMLInputElement>(null);
+  const topicTitleComposingRef = useRef(false);
   const savedEdit = thread ? undefined : savedDraft?.botGroupEdit;
   const groupAttemptRef = useRef<{ clientId: string; signature: string; enqueueOperationId?: string;
     editSource?: { groupId: string; clientId: string; revision: number } } | null>(
@@ -990,7 +991,6 @@ export function BotGroupComposer({
                 type="text"
                 data-testid="bot-group-topic-title-input"
                 value={topicTitle}
-                maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
                 disabled={disabled || sending}
                 placeholder={t('bots.groupChat.composer.topicTitlePlaceholder')}
                 aria-label={t('bots.groupChat.composer.topicTitleLabel')}
@@ -1001,7 +1001,17 @@ export function BotGroupComposer({
                   }
                 }}
                 onChange={event => {
-                  const next = event.currentTarget.value;
+                  const raw = event.currentTarget.value;
+                  const next = topicTitleComposingRef.current ? raw : limitBotGroupTopicTitleInput(raw);
+                  topicTitleRef.current = next;
+                  setTopicTitle(next);
+                }}
+                onCompositionStart={() => {
+                  topicTitleComposingRef.current = true;
+                }}
+                onCompositionEnd={event => {
+                  topicTitleComposingRef.current = false;
+                  const next = limitBotGroupTopicTitleInput(event.currentTarget.value);
                   topicTitleRef.current = next;
                   setTopicTitle(next);
                 }}

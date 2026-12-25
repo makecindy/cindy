@@ -2188,6 +2188,43 @@ describe('chat interaction controls', () => {
       expect(screen.queryByTestId('bot-group-thread-more-menu')).toBeNull();
     });
 
+    it('limits topic rename input by codepoint count and defers clamping during IME composition', async () => {
+      const replyMsg: BotGroupMessageView = { ...message, id: 'reply-1', sequence: 2, threadRootId: 'root', content: 'Contract note' };
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, title: '合同草稿', canRenameTopic: true }, replies: [replyMsg], hasMore: false });
+      const onRenameTopic = vi.fn(async () => true);
+      const topicGroup = { ...group, chatMode: 'topic' as const, supportsTopicMode: true, supportsTopicRename: true };
+      render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} onRenameTopic={onRenameTopic} />);
+      await screen.findByText('Contract note');
+
+      const moreBtn = screen.getByTestId('bot-group-thread-more-menu');
+      fireEvent.pointerDown(moreBtn);
+      fireEvent.click(moreBtn);
+      fireEvent.click(await screen.findByTestId('bot-group-thread-rename-item'));
+
+      const input = await screen.findByTestId('bot-group-rename-topic-input') as HTMLInputElement;
+      expect(input.getAttribute('maxlength')).toBeNull();
+
+      const fortyOneEmoji = '😀'.repeat(41);
+      fireEvent.change(input, { target: { value: fortyOneEmoji } });
+      expect(input.value).toBe(fortyOneEmoji);
+      expect(screen.getByText('41/80')).toBeTruthy();
+
+      fireEvent.change(input, { target: { value: '😀'.repeat(81) } });
+      expect(input.value).toBe('😀'.repeat(80));
+      expect(screen.getByText('80/80')).toBeTruthy();
+
+      const eightyOneAscii = 'a'.repeat(81);
+      fireEvent.compositionStart(input);
+      fireEvent.change(input, { target: { value: eightyOneAscii } });
+      expect(input.value).toBe(eightyOneAscii);
+      fireEvent.compositionEnd(input);
+      expect(input.value).toBe('a'.repeat(80));
+
+      fireEvent.change(input, { target: { value: '😀'.repeat(81) } });
+      fireEvent.click(screen.getByTestId('bot-group-rename-topic-save'));
+      await waitFor(() => expect(onRenameTopic).toHaveBeenCalledWith(expect.objectContaining({ id: 'root' }), '😀'.repeat(80)));
+    });
+
     it('renders the root message immediately from loaded group messages while replies are still loading', async () => {
       let resolveThread!: (value: unknown) => void;
       mocks.thread.mockReturnValue(new Promise(resolve => { resolveThread = resolve; }));

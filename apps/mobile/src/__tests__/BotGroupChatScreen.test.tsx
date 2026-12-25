@@ -8940,6 +8940,31 @@ describe('Topic Mode interactive UI flows', () => {
     expect(byId('botGroup.composer.newTopic')).not.toBeNull();
   });
 
+  it('limits new topic title input by codepoint count without a native maxLength', async () => {
+    h.chat.server = true;
+    await render(group({
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-ada', actorId: 'u-ada', actorKind: 'human', role: 'owner', name: 'Ada', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('tm-1', 1, { authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', content: '请汇总阻塞项' }),
+      ],
+    }), 'ready', undefined, '');
+
+    await click('botGroup.composer.newTopic');
+    expect(h.inputs['botGroup.composer.titleInput'].maxLength).toBeUndefined();
+    const boundaryTitle = `${'汉'.repeat(79)}😀`;
+    await act(async () => { h.inputs['botGroup.composer.titleInput'].onChangeText(boundaryTitle); });
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe(boundaryTitle);
+    await act(async () => { h.inputs['botGroup.composer.titleInput'].onChangeText('a'.repeat(81)); });
+    expect(h.inputs['botGroup.composer.titleInput'].value).toBe('a'.repeat(80));
+  });
+
   it('shows read-only managers-only notice to ordinary members in topic mode', async () => {
     h.chat.server = true;
     await render(group({
@@ -9197,6 +9222,25 @@ describe('Topic Mode interactive UI flows', () => {
       await act(async () => { h.inputs['botGroup.renameTopic.input'].onChangeText('历史无标题补名'); });
       await click('botGroup.renameTopic.save');
       expect(h.chat.act).toHaveBeenCalledWith('renameTopic', { messageId: 'topic-root', title: '历史无标题补名' });
+    });
+
+    it('limits topic rename input by codepoint count without a native maxLength', async () => {
+      h.chat.server = true;
+      await render(renameGroup(), 'ready', 'topic-root', '');
+      await click('nativeToolbar.action.pencil');
+
+      expect(h.inputs['botGroup.renameTopic.input'].maxLength).toBeUndefined();
+      const fortyOneEmoji = '😀'.repeat(41);
+      await act(async () => { h.inputs['botGroup.renameTopic.input'].onChangeText(fortyOneEmoji); });
+      expect(h.inputs['botGroup.renameTopic.input'].value).toBe(fortyOneEmoji);
+      expect(byId('botGroup.renameTopic.modal')?.textContent).toContain('41/80');
+
+      await act(async () => { h.inputs['botGroup.renameTopic.input'].onChangeText('😀'.repeat(81)); });
+      expect(h.inputs['botGroup.renameTopic.input'].value).toBe('😀'.repeat(80));
+      expect(byId('botGroup.renameTopic.modal')?.textContent).toContain('80/80');
+
+      await click('botGroup.renameTopic.save');
+      expect(h.chat.act).toHaveBeenCalledWith('renameTopic', { messageId: 'topic-root', title: '😀'.repeat(80) });
     });
 
     it('hides the thread detail more menu and long-press rename option when unauthorized', async () => {

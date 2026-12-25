@@ -3043,6 +3043,30 @@ describe('BotGroupChatView', () => {
     expect((screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement).value).toBe('Draft headline');
   });
 
+  it('limits the topic title by codepoint count and defers clamping during IME composition', async () => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all' }) });
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    const input = screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement;
+    expect(input.getAttribute('maxlength')).toBeNull();
+
+    const boundaryTitle = `${'汉'.repeat(79)}😀`;
+    fireEvent.change(input, { target: { value: boundaryTitle } });
+    expect(input.value).toBe(boundaryTitle);
+
+    fireEvent.change(input, { target: { value: 'a'.repeat(81) } });
+    expect(input.value).toBe('a'.repeat(80));
+
+    const eightyOneAscii = 'b'.repeat(81);
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: eightyOneAscii } });
+    expect(input.value).toBe(eightyOneAscii);
+    await waitFor(() => expect(getDraft(botGroupAttachmentScope('g1'))?.botGroupTopicTitle).toBe(eightyOneAscii));
+    fireEvent.compositionEnd(input);
+    expect(input.value).toBe('b'.repeat(80));
+    await waitFor(() => expect(getDraft(botGroupAttachmentScope('g1'))?.botGroupTopicTitle).toBe('b'.repeat(80)));
+  });
+
   it('keeps surrounding text and restores the complete folded draft', async () => {
     const view = renderView();
     const input = await screen.findByRole('textbox') as HTMLTextAreaElement;

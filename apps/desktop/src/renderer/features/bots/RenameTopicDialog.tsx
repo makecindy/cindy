@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { useTranslation } from 'react-i18next';
-import { BOT_GROUP_TOPIC_TITLE_MAX_CHARS, normalizeBotGroupTopicTitle } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_TOPIC_TITLE_MAX_CHARS, limitBotGroupTopicTitleInput, normalizeBotGroupTopicTitle } from '@cindy/maker-shared/botGroupChat';
 import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { useHeldWhileBlockingPrompt } from '@/components/ui/blocking-prompt-hold';
 import { Button } from '@/components/ui/button';
@@ -25,6 +25,7 @@ export function RenameTopicDialog({
   const open = useHeldWhileBlockingPrompt(requestedOpen);
   const inputId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
+  const composingRef = useRef(false);
   const [draft, setDraft] = useState(initialTitle ?? '');
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -114,13 +115,20 @@ export function RenameTopicDialog({
                 inputRef={inputRef}
                 value={draft}
                 disabled={saving}
-                maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
                 aria-label={t('bots.groupChat.timeline.renameTopicTitle')}
                 aria-invalid={emptyError || undefined}
                 placeholder={t('bots.groupChat.timeline.renameTopicPlaceholder')}
                 data-testid="bot-group-rename-topic-input"
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={(event) => {
+                  composingRef.current = false;
+                  setDraft(limitBotGroupTopicTitleInput(event.currentTarget.value));
+                }}
                 onChange={(value) => {
-                  setDraft(value);
+                  const next = composingRef.current ? value : limitBotGroupTopicTitleInput(value);
+                  setDraft(next);
                   if (!touched) setTouched(true);
                 }}
               />

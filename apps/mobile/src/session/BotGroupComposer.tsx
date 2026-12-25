@@ -19,7 +19,7 @@ import { randomUUID } from 'expo-crypto';
 import { Camera, Circle, CircleCheck, Folder, Image as ImageIcon, Plus, Square, Users, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { useConfirmLeaveWhileUploading } from '@/session/useConfirmLeaveWhileUploading';
-import { BOT_GROUP_MESSAGE_MAX_CHARS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, formatBotGroupSelectionQuotes, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import { BOT_GROUP_MESSAGE_MAX_CHARS, formatBotGroupSelectionQuotes, limitBotGroupTopicTitleInput, normalizeBotGroupTopicTitle, type BotGroupMemberView, type BotGroupMention, type BotGroupSelectionQuote, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import { formatMobileBotGroupSlowmodeDuration, useMobileBotGroupSlowmodeCooldown } from './botGroupSlowmode';
 import {
   ambiguousBotGroupMentionLabels,
@@ -183,8 +183,9 @@ export function BotGroupComposer({
     setText(value);
   };
   const updateTitle = (value: string) => {
-    titleRef.current = value;
-    setTitle(value);
+    const next = limitBotGroupTopicTitleInput(value);
+    titleRef.current = next;
+    setTitle(next);
   };
   const showTopicTitleControls = topicMode && !topic;
   useEffect(() => {
@@ -774,7 +775,6 @@ export function BotGroupComposer({
           <TextInput
             value={title}
             onChangeText={updateTitle}
-            maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
             editable={online && hasMembers && !sending}
             placeholder={t('groupChat.composer.titlePlaceholder')}
             placeholderTextColor={colors.textPlaceholder}

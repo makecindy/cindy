@@ -60,7 +60,7 @@ import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, canRenameBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, canRenameBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, limitBotGroupTopicTitleInput, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 it('keeps plugin IM permissions in the policy used by the inline database worker', () => {
   const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
@@ -1511,8 +1511,69 @@ describe('topic mode pure rules and permissions', () => {
     ['   \n\t  ', null],
     ['  Q4\n\nLaunch   Plan  ', 'Q4 Launch Plan'],
     ['🚀'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS + 5), '🚀'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS)],
+    ['😀'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS), '😀'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS)],
+    [`${'汉'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS - 1)}😀`, `${'汉'.repeat(BOT_GROUP_TOPIC_TITLE_MAX_CHARS - 1)}😀`],
   ] as const)('normalizes topic title %j to %j', (raw, expected) => {
     expect(normalizeBotGroupTopicTitle(raw)).toBe(expected);
+  });
+
+  const asciiText = (count: number) => 'a'.repeat(count);
+  const hanText = (count: number) => '汉'.repeat(count);
+  const emojiText = (count: number) => '😀'.repeat(count);
+  const familyEmoji = '👨‍👩‍👧‍👦';
+  const mixedOverLimit = `${'汉字abc'.repeat(15)}${emojiText(6)}`;
+
+  it.each([
+    ['79 ASCII', asciiText(79), asciiText(79)],
+    ['80 ASCII', asciiText(80), asciiText(80)],
+    ['81 ASCII', asciiText(81), asciiText(80)],
+    ['80 Han', hanText(80), hanText(80)],
+    ['81 Han', hanText(81), hanText(80)],
+    ['40 emoji', emojiText(40), emojiText(40)],
+    ['41 emoji', emojiText(41), emojiText(41)],
+    ['79 emoji', emojiText(79), emojiText(79)],
+    ['80 emoji', emojiText(80), emojiText(80)],
+    ['81 emoji', emojiText(81), emojiText(80)],
+    ['79 Han and 1 emoji', `${hanText(79)}😀`, `${hanText(79)}😀`],
+    ['78 Han and 2 emoji', `${hanText(78)}😀😀`, `${hanText(78)}😀😀`],
+    ['mixed Han, English, and emoji over limit', mixedOverLimit, `${'汉字abc'.repeat(15)}${emojiText(5)}`],
+    ['200 character paste', asciiText(200), asciiText(80)],
+    ['consecutive mixed emoji', '🎉🚀😀'.repeat(27), `${'🎉🚀😀'.repeat(26)}🎉🚀`],
+    ['40 skin tone modifiers', '👍🏽'.repeat(40), '👍🏽'.repeat(40)],
+    ['41 skin tone modifiers', '👍🏽'.repeat(41), '👍🏽'.repeat(40)],
+    ['40 combining sequences', 'e\u0301'.repeat(40), 'e\u0301'.repeat(40)],
+    ['41 combining sequences', 'e\u0301'.repeat(41), 'e\u0301'.repeat(40)],
+  ])('limits topic title input for %s', (_case, raw, expected) => {
+    const limited = limitBotGroupTopicTitleInput(raw);
+    expect(limited).toBe(expected);
+    expect(Array.from(limited)).toHaveLength(Math.min(Array.from(raw).length, BOT_GROUP_TOPIC_TITLE_MAX_CHARS));
+    expect(() => encodeURIComponent(limited)).not.toThrow();
+  });
+
+  it('limits repeated ZWJ family emoji by codepoints without splitting surrogate pairs', () => {
+    expect(Array.from(familyEmoji)).toHaveLength(7);
+    expect(limitBotGroupTopicTitleInput(familyEmoji.repeat(11))).toBe(familyEmoji.repeat(11));
+    const limited = limitBotGroupTopicTitleInput(familyEmoji.repeat(12));
+    expect(Array.from(limited)).toHaveLength(BOT_GROUP_TOPIC_TITLE_MAX_CHARS);
+    expect(limited).toBe(`${familyEmoji.repeat(11)}${Array.from(familyEmoji).slice(0, 3).join('')}`);
+    expect(() => encodeURIComponent(limited)).not.toThrow();
+  });
+
+  it('truncates a surrogate-pair boundary on a complete emoji', () => {
+    const limited = limitBotGroupTopicTitleInput(`${asciiText(79)}😀x`);
+    expect(limited).toBe(`${asciiText(79)}😀`);
+    expect(limited.endsWith('😀')).toBe(true);
+    expect(Array.from(limited)).toHaveLength(BOT_GROUP_TOPIC_TITLE_MAX_CHARS);
+    expect(() => encodeURIComponent(limited)).not.toThrow();
+  });
+
+  it('preserves whitespace while limiting topic title input', () => {
+    const surroundingWhitespace = `  ${asciiText(76)}  `;
+    expect(Array.from(surroundingWhitespace)).toHaveLength(BOT_GROUP_TOPIC_TITLE_MAX_CHARS);
+    expect(limitBotGroupTopicTitleInput(surroundingWhitespace)).toBe(surroundingWhitespace);
+    expect(limitBotGroupTopicTitleInput('topic  title')).toBe('topic  title');
+    expect(limitBotGroupTopicTitleInput(`\n\t${asciiText(78)}`)).toBe(`\n\t${asciiText(78)}`);
+    expect(limitBotGroupTopicTitleInput(`  ${asciiText(79)}`)).toBe(`  ${asciiText(78)}`);
   });
 
   it.each([
