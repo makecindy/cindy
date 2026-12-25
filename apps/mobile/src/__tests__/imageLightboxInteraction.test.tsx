@@ -2415,7 +2415,7 @@ describe("chrome toggle, loading and video pages", () => {
     await act(async () => { mount({ images: [video], initialUrl: url, onResolveRemoteMedia: resolve as never, resolveOpaqueSource: mode === 'opaque' }); });
     const player = () => runtime.nodes.get('message.imageLightboxVideoPlayer');
     const menu = () => (runtime.nodes.get('preview.menu').actions as Array<{ id: string }>).map(action => action.id);
-    const slow = { needed: () => mode !== 'caught up', playRequested: () => true };
+    const slow = { needed: () => mode !== 'caught up', playRequested: () => true, startAt: () => 41.5 };
     const asked = () => resolve.mock.calls.filter(([request]) => request.adaptivePlayback === 'stalled').length;
     expect(menu()).not.toContain('original');
     await act(async () => { player().onSlowStart(slow); player().onSlowStart(slow); });
@@ -2423,9 +2423,12 @@ describe("chrome toggle, loading and video pages", () => {
     if (mode !== 'swap') {
       expect(player().url).toContain('original.mp4');
       expect(small.closeUnusedStream).toHaveBeenCalledTimes(mode === 'opaque' ? 0 : 1);
+      await act(async () => { await player().onSlowStart({ ...slow, needed: () => true }); });
+      if (mode === 'caught up') expect(player()).toMatchObject({ url: small.url, startAt: 41.5 });
+      else expect(asked()).toBe(0);
       return;
     }
-    expect(player()).toMatchObject({ url: small.url, autoPlay: true });
+    expect(player()).toMatchObject({ url: small.url, autoPlay: true, startAt: 41.5 });
     expect([...open]).toEqual(['small.mp4']);
     expect((await runtime.nodes.get('message.videoDownload').resolveOriginal(new AbortController().signal)).url).toContain('original.mp4');
     open.clear();

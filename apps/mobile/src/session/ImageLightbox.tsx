@@ -116,7 +116,7 @@ type PageResolveState = (
   | { status: 'loading'; media?: MobileResolvedRemoteMedia }
   | { status: 'ready'; media: MobileResolvedRemoteMedia }
   | { status: 'error'; error?: unknown; media?: MobileResolvedRemoteMedia }
-) & { sourceUnavailable?: boolean; autoPlay?: boolean };
+) & { sourceUnavailable?: boolean; autoPlay?: boolean; startAt?: number };
 
 export interface ImageLightboxAction {
   key: string;
@@ -532,14 +532,16 @@ export const ImageLightbox = memo(function ImageLightbox({
     const request = new AbortController();
     smallerVideosRef.current.get(key)?.request.abort();
     smallerVideosRef.current.set(key, { original: waiting, request });
-    void onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
+    return onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
       .then((smaller) => {
         if (request.signal.aborted || selectedUrlRef.current !== key || resolveMapRef.current[key]?.media !== waiting
           || !smaller.playbackPreview || !smaller.previewable || !slow.needed()) {
           smaller.closeUnusedStream?.();
+          if (smaller.playbackPreview && smallerVideosRef.current.get(key)?.request === request) smallerVideosRef.current.delete(key);
           return;
         }
-        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller, autoPlay: slow.playRequested() } }));
+        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller,
+          autoPlay: slow.playRequested(), startAt: slow.startAt() } }));
       })
       .catch(() => undefined);
   }, [onResolveRemoteMedia, resolveOpaqueSource]);
@@ -2043,7 +2045,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetTop: number;
   onPlayOriginal(image: MobileMessageGalleryImage): void;
   onRetry(image: MobileMessageGalleryImage): void;
-  onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): void;
+  onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): Promise<void> | void;
   timing?: MessageImageOpen;
   onControlsVisible(visible: boolean): void;
   onSourceUnavailable(image: MobileMessageGalleryImage, source: MobileResolvedRemoteMedia, error: unknown): void;
@@ -2143,6 +2145,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
         style={StyleSheet.absoluteFill}
         preview={{ onControlsVisible }}
         autoPlay={resolveState?.autoPlay}
+        startAt={resolveState?.startAt}
         onSlowStart={(slow) => onSlowStart(image, slow)}
         onError={handleNativeError}
         testID="message.imageLightboxVideoPlayer"
