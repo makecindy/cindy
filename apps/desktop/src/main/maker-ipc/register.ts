@@ -110,7 +110,7 @@ import { getCindyGhostsMcpDeps } from '../mcp-integrations/ghost.desktop.js';
 import { pluginAppResult } from '../mcp-apps/pluginCards.js';
 import { createPluginPageColdRestorer } from './pluginPageColdRestore.js';
 import { getSchedulerIfInitialized, getScheduleStorageIfInitialized, resumeInterruptedScheduleRun } from '../scheduler-host/index.desktop.js';
-import { archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
+import { archiveQuietScheduledTarget, archiveQuietSilentTask } from '../scheduler-host/quietRunArchive.desktop.js';
 import {
   createTurnNotificationRegistry,
   setTurnSilenceProbe,
@@ -2257,6 +2257,8 @@ import {
   type ChildTaskFailureExecutionKey,
   type ChildTaskTerminalFailureKind,
 } from './childTaskFailureReceiptCore.js';
+import { prepareDispatcherReply, type DispatcherReply } from './archivedDispatcherRestoreCore.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { getDeepLinkMainWindow, openMainWindowSession } from '../deepLink.js';
 import { handleSessionEvent, type SessionEventDependencies } from './sessionEventPipeline.js';
 import { createAutoResumeTurnEnd } from './autoResumeTurnEnd.js';
@@ -3828,6 +3830,7 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
   const rows = await listInterruptedPendingRows({ includeBotTasks: true });
   const questions = await findInterruptedAwaitingAnswerCards(rows);
   const groups = new Map<string, StartupInterruptedTask>();
+  const asked = new Map<string, StartupInterruptedTask>();
   const unresolved = new Set(rows.map(({ sessionId, startedAt }) => JSON.stringify([sessionId, startedAt])));
   const leads = new Map<string, Awaited<ReturnType<typeof readLead>>>();
   const canOpen = async (id: string) => ['ordinary', 'visible'].includes(await readRemoteBotSessionAccess(id, 'active-session'));
@@ -3844,12 +3847,13 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
       unresolved.delete(key);
       continue;
     }
-    if (questions.has(sessionId) || hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
+    if (hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
       || agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) continue;
-    if (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
+    const asking = questions.has(sessionId);
+    if (!asking && (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
       || hasSavedOrActiveNetworkRecoveryWait(sessionId) || hasSavedOrActiveUsageLimitWait(sessionId)
       || goalStartupResumeObserver?.isCovering(sessionId)
-      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker')) {
+      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker'))) {
       waiting = true;
       continue;
     }
@@ -3866,17 +3870,20 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
     if (targetId === sessionId && !await canOpen(sessionId)) continue;
     const target = targetId === sessionId ? row : lead;
     const direct = row.orcaRole !== 'worker' && row.source !== 'scheduler' && row.userSendAt != null;
-    const task = groups.get(targetId) ?? {
+    const bucket = asking ? asked : groups;
+    const task = bucket.get(targetId) ?? {
       sessionId: targetId, title: target?.title ?? '', startedAt, direct, interruptions: [],
     };
     task.startedAt = Math.max(task.startedAt, startedAt);
     task.direct ||= direct;
     task.interruptions.push([sessionId, startedAt]);
-    groups.set(targetId, task);
+    bucket.set(targetId, task);
   }
-  const tasks = [...groups.values()].sort((a, b) =>
+  const sorted = (list: Map<string, StartupInterruptedTask>) => [...list.values()].sort((a, b) =>
     Number(b.direct) - Number(a.direct) || b.startedAt - a.startedAt || a.sessionId.localeCompare(b.sessionId));
-  return current() ? { waiting, unresolved: [...unresolved], tasks, exhausted: rows.length === 0 } : pending;
+  return current()
+    ? { waiting, unresolved: [...unresolved], tasks: sorted(groups), awaitingAnswer: sorted(asked), exhausted: rows.length === 0 }
+    : pending;
 }
 
 export async function listStartupAutoResumeCoveredSessionIds(
@@ -4890,6 +4897,7 @@ type SendToSessionInternalResult =
       fastMode?: boolean | 'ultrafast';
       providerId?: string | null;
       modelGroup?: string;
+      restoredFromArchive?: true;
     }
   | {
       ok: false;
@@ -15768,6 +15776,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     dispatcherSessionTitle?: string | null;
     dispatcherBot?: { id: string; name: string } | null;
     dispatcherMessageClientId?: string;
+    dispatcherRole?: string | null;
     dispatcherGroupThread?: MessageSourceGroupThread;
     dispatcherGroupReplyUnavailable?: true;
   }> {
@@ -15796,8 +15805,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row) return {};
       let dispatcherGroupThread: MessageSourceGroupThread | undefined;
       let dispatcherGroupReplyUnavailable: true | undefined;
-      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null) {
-        const parsed = parseBotGroupThreadRouteKey(row.botRouteKey);
+      const parsed = row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        ? parseBotGroupThreadRouteKey(row.botRouteKey) : null;
+      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        && (parsed !== null || row.botRouteKey?.includes(':thread:') === true)) {
         const sourceGroup = readGroupToolSource(sessionId);
         if (parsed && sourceGroup && sourceGroup.groupId === parsed.groupId && sourceGroup.threadRootId === parsed.threadRootId) {
           try {
@@ -15855,6 +15866,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return {
         dispatcherSessionTitle: row.title,
         dispatcherBot: row.botId ? { id: row.botId, name: row.botName || row.botId } : null,
+        ...(row.botRole ? { dispatcherRole: row.botRole } : {}),
         ...(dispatcherMessageClientId ? { dispatcherMessageClientId } : {}),
         ...(dispatcherGroupThread ? { dispatcherGroupThread } : {}),
         ...(dispatcherGroupReplyUnavailable ? { dispatcherGroupReplyUnavailable } : {}),
@@ -15962,13 +15974,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inheritSourcePermissionMode,
     } = params;
     const dispatchReceipt = readTaskActionDispatchReceipt(targetSessionId, dispatcherSessionId);
+    const senderIdentity = await readSenderIdentity(origin ? undefined : dispatcherSessionId, undefined, targetSessionId);
+    const { dispatcherRole, ...senderFields } = senderIdentity;
+    const groupTaskReturnUnavailable = !origin && !params.sourcePlugin && dispatcherRole === 'group'
+      && !!targetSessionId && !!dispatcherSessionId
+      && botGroupChatServiceHolder?.hasTaskReturnAuthorization?.(targetSessionId) === true
+      && botGroupChatServiceHolder?.taskReturnTarget?.(targetSessionId, dispatcherSessionId) === null;
     const queuedOrigin = sessionQueueOriginForDispatcher({
       dispatcherSessionId,
-      ...(await readSenderIdentity(origin ? undefined : dispatcherSessionId, undefined, targetSessionId)),
+      ...senderFields,
       message,
       explicitOrigin: origin,
       ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
       ...(dispatchReceipt ? { dispatchReceipt } : {}),
+      ...(groupTaskReturnUnavailable ? { groupTaskReturnUnavailable: true } : {}),
     });
     const inputAgentMeta: AgentMeta | undefined = queuedOrigin || params.sourcePlugin || params.autoReviewUserText !== undefined
       ? {
@@ -16976,11 +16995,44 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     let lockStage = 'resolve-session-meta+row';
     let admissionLock: string | undefined;
-    return withSendToSessionLockAndWake(targetSessionId, async () => {
+    let dispatcherReply: DispatcherReply | null = null;
+    const rearchiveUndeliveredDispatcher = async () => {
+      if (!dispatcherReply?.restored) return;
+      const { startedAtMs, priorArchivedAt } = dispatcherReply.quietArchive;
+      await archiveQuietScheduledTarget(targetSessionId, startedAtMs, priorArchivedAt).catch((error) => {
+        log.warn('archived dispatcher stayed open after an undelivered reply', {
+          targetSessionId, error: describeErrorChain(error),
+        });
+      });
+    };
+    return withSendToSessionLockAndWake(targetSessionId, async (): Promise<SendToSessionInternalResult> => {
       await assertTaskActionCurrent();
       assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
+      lockStage = 'restore-archived-dispatcher';
+      await inputCoordinator.ensureQueueRestored(targetSessionId).catch(() => undefined);
+      dispatcherReply = await prepareDispatcherReply({
+        senderSessionId: dispatcherSessionId, targetSessionId,
+        answersCurrentDispatch: dispatchReceipt !== undefined, senderVerified: localSessionTool,
+      }, {
+        db: getDbClient,
+        readTarget: getSessionRowSnapshot,
+        pendingQuietArchive: id => [
+          turnNotificationRegistry.getActiveRecord(id)?.quietArchive,
+          ...inputCoordinator.getQueueControlSnapshot(id).pendingQueue.map(item => item.quietArchiveOnSilentComplete),
+        ].find(policy => policy?.priorArchivedAt != null),
+        restoreArchived: id => restoreArchivedSessionForSend(id, { routeLockHeld: true }),
+        onRestoreFailed: error => log.warn('archived dispatcher could not be restored for a reply', {
+          targetSessionId, dispatcherSessionId, error: describeErrorChain(error),
+        }),
+        now: Date.now,
+      });
+      if (dispatcherReply) {
+        params = { ...params, silent: true, quietArchiveOnSilentComplete: dispatcherReply.quietArchive };
+        if (dispatcherReply.restored) log.info('archived dispatcher restored for a reply', { targetSessionId, dispatcherSessionId });
+      }
+      lockStage = 'resolve-session-meta+row';
       await scheduledModelScope.restoreBeforeSend(targetSessionId, { hasImages: params.files?.some(f => f?.category === 'image') });
       const savedChoice = await modelChoiceStore.read(targetSessionId);
       let deferredRouteUntilIdle = deferredBeforeSendUntilIdle
@@ -17015,14 +17067,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return {
           ok: false as const,
           errorCode: 'ARCHIVED' as const,
-          message: `session ${targetSessionId} is archived`,
+          message: `session ${targetSessionId} is archived; the message was not delivered`,
         };
       }
       if (dbRow.status === 'deleted') {
         return {
           ok: false as const,
           errorCode: 'DELETED' as const,
-          message: `session ${targetSessionId} is deleted`,
+          message: `session ${targetSessionId} is deleted; the message was not delivered`,
         };
       }
 
@@ -17210,6 +17262,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(sharedReconnectTarget ? { sharedReconnectTarget } : {}),
           ...((durableDelivery || params.sourceFiles?.length || params.requireQueuePersistence) ? { requireQueuePersistence: true } : {}),
         });
+        await awaitAgentInputQueueSnapshotPersistence(targetSessionId);
         return {
           ok: true as const,
           targetSessionId,
@@ -17567,7 +17620,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }, () => {
       if (admissionLock) inputCoordinator.setInteractionLock(targetSessionId, admissionLock, false);
       inputCoordinator.wakeSession(targetSessionId, 'send-to-session-lock-released');
-    }, () => lockStage).catch(refuseBeforeSend);
+    }, () => lockStage).catch(refuseBeforeSend).then(async (sent) => {
+      if (!sent.ok) await rearchiveUndeliveredDispatcher();
+      return sent.ok && dispatcherReply?.restored ? { ...sent, restoredFromArchive: true as const } : sent;
+    }, async (error) => {
+      await rearchiveUndeliveredDispatcher();
+      throw error;
+    });
   }
 
   const dispatchBotSessionMessage = async (params: {
@@ -26812,6 +26871,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return null;
       }
     },
+    isAwaitingBackgroundTasks: (sessionId) =>
+      getPendingSessionRuntimeMutation(sessionId) === null &&
+      getStableSessionForTurnBoundary(sessionId)?.isAwaitingBackgroundTasks() === true,
     isLiveTurnRunning: (sessionId) => {
       const lookup = lookupStableSessionForTurnBoundary(sessionId);
       if (lookup.status === 'unavailable') return undefined;

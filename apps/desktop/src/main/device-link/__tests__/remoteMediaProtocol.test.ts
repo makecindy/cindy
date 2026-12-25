@@ -78,7 +78,8 @@ vi.mock('../../lightboxMediaActions', async (importOriginal) => {
   return { ...orig, REMOTE_IMAGE_MAX_BYTES: 16 };
 });
 
-import { __testing, fetchRemoteMediaImageBytes, openRemoteMediaForSave } from '../remoteMediaProtocol';
+import { protocol } from 'electron';
+import { __testing, fetchRemoteMediaImageBytes, openRemoteMediaForSave, registerRemoteMediaProtocolHandler } from '../remoteMediaProtocol';
 import {
   buildRemoteMediaUrl,
   parseRemoteMediaManualRetry,
@@ -387,6 +388,25 @@ describe('handleRemoteMedia', () => {
       expect(r.headers.get('content-range')).toBe('bytes 1-2/4');
       expect([...new Uint8Array(await r.arrayBuffer())]).toEqual([20, 30]);
       expect(remoteInvoke).not.toHaveBeenCalled();
+    });
+
+    it('媒体库里的 SVG 不论来自本机还是对端都禁用脚本和外部请求', async () => {
+      registerRemoteMediaProtocolHandler();
+      const serve = vi.mocked(protocol.handle).mock.lastCall![1];
+      const open = (url: string) => serve(new Request(buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, url)) as never);
+      const svg = `cindy-media://blobs/${'b'.repeat(64)}.svg`;
+      fsReadFile.mockResolvedValueOnce(Buffer.from('<svg/>'));
+      blobResolveSafe.mockReturnValueOnce({ absPath: '/blobs/original.svg', mimeType: 'image/svg+xml', hash: 'b'.repeat(64) });
+      const local = await open(svg);
+      expect(local.headers.get('content-security-policy')).toMatch(/^sandbox; default-src 'none';/);
+      expect(remoteInvoke).not.toHaveBeenCalled();
+
+      const remote = { bytes: Buffer.from('<svg/>'), mimeType: 'image/svg+xml' };
+      remoteInvoke.mockResolvedValue({ ok: true, result: { ossKey: 'oss/b.svg', mimeType: remote.mimeType, size: 6 } });
+      downloadToBuffer.mockResolvedValue({ bytes: remote.bytes, contentType: remote.mimeType });
+      recordLocal.mockReturnValue({ kind: 'local', ...remote });
+      expect((await open(svg)).headers.get('content-security-policy')).toMatch(/^sandbox; default-src 'none';/);
+      expect((await open('xdt-file://local/?path=%2Fwork%2Fown.svg')).headers.has('content-security-policy')).toBe(false);
     });
 
     it('本机无此 blob(ENOENT)→ 照常远程取件(发送端竞态之外的正常远端图)', async () => {

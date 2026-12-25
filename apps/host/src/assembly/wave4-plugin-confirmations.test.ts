@@ -886,6 +886,31 @@ test('two first-use requests sent together each get their own prompt instead of 
   assert.deepEqual([ghost()?.observeCapabilityApproved, ghost()?.taskCapabilityApproved], [true, true]);
 });
 
+test('a companion answer asks for companions, tasks and targets in Desktop order and never answers past a decline', async context => {
+  const { f, id, ghost, errorCode, prompt, prompts } = await consentFixture(context);
+  const main = await f.openWindow('main');
+  const answer = {
+    type: 'companions-request', kind: 'answer', companionId: 'companion', interactionRef: 'ref',
+    answer: { kind: 'permission', decision: 'deny' },
+  };
+  const answering = f.sendFrom(id, answer);
+  const asked: string[] = [];
+  for (const confirmed of [true, true, false]) {
+    const next = await prompt(main, answering);
+    asked.push(...next.added);
+    assert.deepEqual((await main.resolveInstallConsent({ requestId: next.requestId, confirmed })).body, { handled: true });
+  }
+  assert.deepEqual(asked, ['agent:companions', 'agent:tasks', 'agent:targets']);
+  assert.equal(errorCode(await answering), 'PERMISSION_DENIED');
+  assert.deepEqual(
+    [ghost()?.companionsCapabilityApproved, ghost()?.taskCapabilityApproved, ghost()?.targetCapabilityApproved],
+    [true, true, undefined],
+  );
+  const shown = prompts(main);
+  assert.equal(errorCode(await f.sendFrom(id, answer)), 'PERMISSION_DENIED');
+  assert.equal(prompts(main), shown);
+});
+
 test('stopping a plugin does not wait for a capability approval that is still queued for the plugin store', async context => {
   const { f, id, ghost, errorCode, prompt } = await consentFixture(context);
   const main = await f.openWindow('main');

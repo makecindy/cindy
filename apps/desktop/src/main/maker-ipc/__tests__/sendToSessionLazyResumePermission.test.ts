@@ -21,6 +21,7 @@ import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
 import { assertTaskActionCurrent, hasTaskActionAuthorization, readTaskActionDispatchReceipt } from '../taskActionAuthorization.js';
+import { prepareDispatcherReply } from '../archivedDispatcherRestoreCore.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
 import { deliverRemotePluginTaskReturn } from '../remotePluginTaskReturn.js';
 import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
@@ -363,6 +364,7 @@ function botTaskDispatchHarness(
     sessions: {},
     botSessionLinks: {},
     botProfiles: {},
+    botGroupChatServiceHolder: null,
     isShadowedCompanionSession: () => false,
     isCompanionShadowed: () => false,
     SHADOWED_COMPANION_INPUT_MESSAGE: 'shadowed',
@@ -388,17 +390,21 @@ function botTaskDispatchHarness(
     modelChoiceStore: { read: async () => null },
     refreshBotCapabilityEpochBeforeSend: asyncNoop,
     assertSessionNotRestarting: noop,
+    prepareDispatcherReply,
+    turnNotificationRegistry: { getActiveRecord: () => undefined },
     withSendToSessionLock: defaultSendLock,
     withSendToSessionLockAndWake: (id: string, run: () => Promise<unknown>, onReleased: () => void) => injectedSendLock(id, run).finally(onReleased),
     handoffProvisioningHolder: null,
     inputCoordinator: {
       ensureQueueRestored: asyncNoop,
       shouldQueueNewTurn: () => false,
+      getQueueControlSnapshot: () => ({ pendingQueue: [], steeringQueueClientIds: [] }),
       getInputAbortSignal: () => new AbortController().signal,
       rememberDirectSessionInput: () => noop,
       wakeSession: noop,
     },
     enqueueSendToSessionMessage: vi.fn(asyncNoop),
+    awaitAgentInputQueueSnapshotPersistence: asyncNoop,
     BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     agentSwitchPending: new Map(),
     notifyAgentIslandUserPrompt: noop,
@@ -722,6 +728,29 @@ it('releases the remote follow-up receipt when the real send path fails to read 
   expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
 });
 
+it('awaits queue snapshot persistence before acknowledging a plain queued delivery', async () => {
+  let release!: () => void;
+  const persisted = new Promise<void>(resolve => { release = resolve; });
+  const awaitPersistence = vi.fn(() => persisted);
+  const enqueue = vi.fn(async () => undefined);
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true },
+    captureSessionAgentRequest: async (_sessionId: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
+    enqueueSendToSessionMessage: enqueue,
+    awaitAgentInputQueueSnapshotPersistence: awaitPersistence,
+  });
+  let settled = false;
+  const pending = h.sendToSession({ targetSessionId: 'child', message: 'Follow up' }).then(result => {
+    settled = true;
+    return result;
+  });
+  await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+  expect(awaitPersistence).toHaveBeenCalledWith('child');
+  expect(settled).toBe(false);
+  release();
+  await expect(pending).resolves.toMatchObject({ ok: true, wakeKind: 'queued' });
+});
+
 it('stamps plugin Host input without a dispatcher task and preserves target permissions', async () => {
   const enqueue = vi.fn(async (_input: Record<string, unknown>) => undefined);
   const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: true } }, {}, {
@@ -957,6 +986,98 @@ describe('scheduled session delegation', () => {
       }));
       expect(h.sentTo).toEqual([]);
     });
+});
+
+describe('a child task answering its archived dispatcher', () => {
+  const PRIOR_ARCHIVED_AT = 1_000;
+
+  function archivedDispatcher(options: { enqueue?: () => Promise<void>; queued?: Array<Record<string, unknown>> } = {}) {
+    const row = { status: 'archived', archivedAt: PRIOR_ARCHIVED_AT as number | null, permissionMode: 'ask', planModeEnabled: false };
+    const order: string[] = [];
+    let queueRestored = false;
+    const chain = { from: () => chain, innerJoin: () => chain, where: () => chain, limit: async () => [] };
+    const enqueue = vi.fn(async (_input: Record<string, unknown>) => {
+      order.push(`enqueue:${row.status}`);
+      await options.enqueue?.();
+    });
+    const restore = vi.fn(async () => { order.push('restore'); Object.assign(row, { status: 'active', archivedAt: null }); });
+    const rearchive = vi.fn(async (_id: string, _since: number, archivedAt: number | null) => {
+      order.push('rearchive');
+      Object.assign(row, { status: 'archived', archivedAt });
+    });
+    const h = botTaskDispatchHarness({ dispatcher: row }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => chain },
+        queryOne: async (_sql: string, params: unknown[]) => params.includes('child') ? { hit: 1 } : undefined }),
+      restoreArchivedSessionForSend: restore,
+      archiveQuietScheduledTarget: rearchive,
+      enqueueSendToSessionMessage: enqueue,
+      scheduledModelScope: { restoreBeforeSend: async () => { order.push(`model:${row.status}`); } },
+      withSendToSessionLock: async (_id: string, run: () => Promise<unknown>) => {
+        try { return await run(); } finally { order.push('unlock'); }
+      },
+      inputCoordinator: {
+        ensureQueueRestored: async () => { queueRestored = true; },
+        shouldQueueNewTurn: () => false, wakeSession: () => undefined,
+        getQueueControlSnapshot: () => ({ pendingQueue: queueRestored ? options.queued ?? [] : [], steeringQueueClientIds: [] }),
+      },
+      isDeviceLinkInvoke: () => false,
+      maker: {
+        getSession: (id: string) => id === 'dispatcher' ? undefined : { getStatus: () => 'active' },
+        getSessionMeta: async (id: string) => ({ id, agentKind: 'claude-code', workDir: '/fixture', model: 'fixture' }),
+      },
+      captureSessionAgentRequest: async (_id: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
+    });
+    const sendAs = (sender: string) => h.sendToSession({
+      targetSessionId: 'dispatcher', dispatcherSessionId: sender, message: 'Review passed',
+    }, true);
+    return { row, order, enqueue, restore, rearchive, sendAs };
+  }
+
+  it('restores the dispatcher before preparing it, then delivers quietly', async () => {
+    const h = archivedDispatcher();
+    expect(await h.sendAs('child')).toMatchObject({ ok: true, wakeKind: 'queued', restoredFromArchive: true });
+    expect(h.order).toEqual(['restore', 'model:active', 'enqueue:active', 'unlock']);
+    expect(h.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetSessionId: 'dispatcher', message: 'Review passed', silent: true,
+      quietArchiveOnSilentComplete: {
+        startedAtMs: expect.any(Number), createdForSilentDispatch: false, priorArchivedAt: PRIOR_ARCHIVED_AT,
+      },
+    }));
+    expect(h.rearchive).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a task the archived one never gave work to', async () => {
+    const h = archivedDispatcher();
+    expect(await h.sendAs('stranger')).toMatchObject({ ok: false, errorCode: 'ARCHIVED' });
+    expect(h.row.status).toBe('archived');
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('never brings back a deleted dispatcher', async () => {
+    const h = archivedDispatcher();
+    h.row.status = 'deleted';
+    expect(await h.sendAs('child')).toMatchObject({ ok: false, errorCode: 'DELETED' });
+    expect(h.restore).not.toHaveBeenCalled();
+    expect(h.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('puts the dispatcher back in the archive when delivery fails after the restore', async () => {
+    const h = archivedDispatcher({ enqueue: async () => { throw new Error('authorization expired'); } });
+    await expect(h.sendAs('child')).rejects.toThrow('authorization expired');
+    expect(h.order.slice(-2)).toEqual(['unlock', 'rearchive']);
+    expect(h.row).toMatchObject({ status: 'archived', archivedAt: PRIOR_ARCHIVED_AT });
+  });
+
+  it('keeps a second child result quiet while the first, saved before a restart, is still queued', async () => {
+    const quietArchive = { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: PRIOR_ARCHIVED_AT };
+    const h = archivedDispatcher({ queued: [{ clientId: 'first', silent: true, quietArchiveOnSilentComplete: quietArchive }] });
+    Object.assign(h.row, { status: 'active', archivedAt: null });
+    const sent = await h.sendAs('child');
+    expect(sent).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(sent).not.toHaveProperty('restoredFromArchive');
+    expect(h.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ silent: true, quietArchiveOnSilentComplete: quietArchive }));
+    expect(h.restore).not.toHaveBeenCalled();
+  });
 });
 
 describe('delivery to a private topic with an unavailable root', () => {
@@ -1831,6 +1952,42 @@ describe('external handoff to hidden group lanes', () => {
       clientId: 'input-handoff-result:request', onAccepted: h.accepted })).toMatchObject({ ok: true });
     expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
     expect(h.accepted).toHaveBeenCalledOnce();
+  });
+});
+
+describe('local group task reuse return hints', () => {
+  it.each([
+    ['an unbound task', false, null, true],
+    ['a task already returned to this opener', true, { roomId: 'room', botId: 'bot', requesterId: 'user' }, true],
+    ['a task already returned to another opener', true, null, false],
+  ] as const)('keeps or suppresses the send_to_session hint for %s', async (_label, authorized, target, keepsHint) => {
+    const enqueue = vi.fn(async (_input: Record<string, unknown>) => undefined);
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      sessionQueueOriginForDispatcher,
+      readSenderIdentity: async () => ({ dispatcherSessionTitle: 'Group B',
+        dispatcherBot: { id: 'bot-b', name: 'Buddy' }, dispatcherRole: 'group' }),
+      botGroupChatServiceHolder: {
+        hasTaskReturnAuthorization: vi.fn(() => authorized),
+        taskReturnTarget: vi.fn(() => target),
+      },
+      enqueueSendToSessionMessage: enqueue,
+    });
+    expect(await h.sendToSessionInternal({ targetSessionId: 'child', dispatcherSessionId: 'group-b',
+      message: 'Follow up', forceQueue: true })).toMatchObject({ ok: true, wakeKind: 'queued' });
+    const origin = (enqueue.mock.calls[0]?.[0] as { origin?: Record<string, unknown> } | undefined)?.origin;
+    expect(origin).toMatchObject({ kind: 'session', senderSessionId: 'group-b', senderBotId: 'bot-b' });
+    expect(origin?.groupTaskReturnUnavailable === true).toBe(!keepsHint);
+    const note = buildWireMessageSourceNote({ origin }, {
+      sendToSession: { agentKind: 'claude-code', supportsRemote: true },
+    });
+    if (keepsHint) {
+      expect(note).toContain('name="send_to_session"');
+      expect(note).toContain('target_session_id="group-b"');
+    } else {
+      expect(note).toContain('把结果留在当前任务里');
+      expect(note).not.toContain('send_to_session');
+      expect(note).not.toContain('target_session_id');
+    }
   });
 });
 
@@ -3941,6 +4098,9 @@ describe('group-thread dispatcher reply guidance', () => {
     authorized?: boolean;
     actorTarget?: Record<string, unknown>;
     groupMemberBotIds?: readonly string[];
+    dispatchSessionId?: string;
+    routeKey?: string;
+    sourceGroup?: { groupId: string; name?: string; messageId?: string; threadRootId?: string };
   } = {}) {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -3948,21 +4108,23 @@ describe('group-thread dispatcher reply guidance', () => {
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, display_name TEXT, status TEXT);
       CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
     `);
+    const dispatchSessionId = options.dispatchSessionId ?? 'a-group-thread';
     const insertSession = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)');
     const insertProfile = sqlite.prepare('INSERT INTO bot_profiles VALUES (?, ?, ?)');
     const insertLink = sqlite.prepare('INSERT INTO bot_session_links VALUES (?, ?, ?, ?, ?, ?)');
-    insertSession.run('a-group-thread', '群话题 A', 'bot', 'active');
+    insertSession.run(dispatchSessionId, '群话题 A', 'bot', 'active');
     insertSession.run('b-private', 'B 私聊', 'bot', 'active');
     insertSession.run('ordinary-target', '普通任务', 'maker', 'active');
     insertProfile.run('bot-a', 'A', 'active');
     insertProfile.run('bot-b', 'B', 'active');
-    insertLink.run('link-a', 'bot-a', 'a-group-thread', 'group', 'group:g-1:access:owner:1:thread:root-1', null);
+    insertLink.run('link-a', 'bot-a', dispatchSessionId, 'group', options.routeKey ?? 'group:g-1:access:owner:1:thread:root-1', null);
     insertLink.run('link-b', 'bot-b', 'b-private', 'canonical', null, null);
     const db = { drizzle: drizzle(sqlite) };
     onTestFinished(() => { sqlite.close(); });
     let sourceGroup: { groupId: string; name?: string; messageId?: string; threadRootId?: string } | undefined =
-      options.authorized === false ? undefined
-        : { groupId: 'g-1', name: 'Launch', messageId: 'trigger-1', threadRootId: 'root-1' };
+      options.sourceGroup !== undefined ? options.sourceGroup
+        : options.authorized === false ? undefined
+          : { groupId: 'g-1', name: 'Launch', messageId: 'trigger-1', threadRootId: 'root-1' };
     const groupMemberBotIds = options.groupMemberBotIds ?? ['bot-a', 'bot-b'];
     const resolveGroupActorTarget = vi.fn(async (input: { botId?: string }) => {
       if (options.actorTarget) return options.actorTarget;
@@ -4119,5 +4281,26 @@ describe('group-thread dispatcher reply guidance', () => {
     expect(ordinary.wireMessages[0]).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
     expect(ordinary.wireMessages[0]).not.toContain('send_to_session');
     expect(ordinary.wireMessages[0]).not.toContain('reply_group_thread');
+  });
+
+  it('keeps the ordinary reply route for a main-group lane dispatch', async () => {
+    const setup = setupGroupThreadDispatch({
+      dispatchSessionId: 'a-group-main',
+      routeKey: 'group:g-1:access:owner:1',
+      sourceGroup: { groupId: 'g-1', name: 'Launch', messageId: 'trigger-1' },
+    });
+    expect(await setup.h.sendToSessionInternal({
+      targetSessionId: 'ordinary-target', dispatcherSessionId: 'a-group-main', message: '请帮我检查发布', clientId: 'group-main-dispatch-1',
+    })).toMatchObject({ ok: true, targetSessionId: 'ordinary-target' });
+    expect(setup.wireMessages).toHaveLength(1);
+    expect(setup.wireMessages[0]).toContain('需要回复时再用');
+    expect(setup.wireMessages[0]).toContain('send_to_session');
+    expect(setup.wireMessages[0]).toContain('target_session_id="a-group-main"');
+    expect(setup.wireMessages[0]).not.toContain('回复不到原会话');
+    expect(setup.wireMessages[0]).not.toContain('reply_group_thread');
+    expect(setup.resolveGroupActorTarget).not.toHaveBeenCalled();
+    const identity = await setup.actualReadSenderIdentity('a-group-main', undefined, 'ordinary-target');
+    expect(identity).not.toHaveProperty('dispatcherGroupThread');
+    expect(identity).not.toHaveProperty('dispatcherGroupReplyUnavailable');
   });
 });
