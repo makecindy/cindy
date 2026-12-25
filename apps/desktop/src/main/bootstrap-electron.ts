@@ -7859,24 +7859,22 @@ const registerIpcHandlers = () => {
     }
   }
   if (hostClientMode) nativeOAuthWindow = createNativeOAuthWindow(nativeOAuth);
-  else {
-    const providerIpc = cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) });
-    providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGIN, (event, key) =>
-      loginNativeProvider(event, 'claude', typeof key === 'string' ? key : undefined));
-    providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGOUT, (event, owner) =>
-      nativeOAuth.logout('claude', captureWindowAction(event, owner)));
-    ipcMain.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_CANCEL, (event, key?: string) =>
-      nativeOAuth.captureCancel('claude', captureWindowAction(event), key)());
-    providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGIN, (event, method) => {
-      if (method !== undefined && method !== 'browser' && method !== 'device')
-        throwIpcError('INVALID_ARGUMENT', 'Invalid xAI login method');
-      return loginNativeProvider(event, 'xai', undefined, method);
-    });
-    providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGOUT, (event, owner) =>
-      nativeOAuth.logout('xai', captureWindowAction(event, owner)));
-    ipcMain.handle(MAKER_IPC_INVOKE.XAI_OAUTH_CANCEL, event =>
-      nativeOAuth.captureCancel('xai', captureWindowAction(event))());
-  }
+  const providerIpc = cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) });
+  providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGIN, (event, key) =>
+    loginNativeProvider(event, 'claude', typeof key === 'string' ? key : undefined));
+  providerIpc.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_LOGOUT, (event, owner) =>
+    nativeOAuth.logout('claude', captureWindowAction(event, owner)));
+  ipcMain.handle(MAKER_IPC_INVOKE.CLAUDE_OAUTH_CANCEL, (event, key?: string) =>
+    nativeOAuth.captureCancel('claude', captureWindowAction(event), key)());
+  providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGIN, (event, method) => {
+    if (method !== undefined && method !== 'browser' && method !== 'device')
+      throwIpcError('INVALID_ARGUMENT', 'Invalid xAI login method');
+    return loginNativeProvider(event, 'xai', undefined, method);
+  });
+  providerIpc.handle(MAKER_IPC_INVOKE.XAI_OAUTH_LOGOUT, (event, owner) =>
+    nativeOAuth.logout('xai', captureWindowAction(event, owner)));
+  ipcMain.handle(MAKER_IPC_INVOKE.XAI_OAUTH_CANCEL, event =>
+    nativeOAuth.captureCancel('xai', captureWindowAction(event))());
 
   setSubscriptionAccountInvalidatedHandler((providerId) => {
     const scope = activeOwnerScopeKey();
