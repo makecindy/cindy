@@ -587,6 +587,28 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       let totalStopped = 0;
       let locked = false;
       const embeddedBeforePeer = deps.embeddedPeer();
+      const service = deps.getStandbyService();
+      const daemonBefore = service?.isDesktopStandby ? activeDaemonSession(service) : null;
+      const embeddedTargeted = Boolean(
+        embeddedBeforePeer && (!targetPeer || embeddedBeforePeer === targetPeer),
+      );
+      const daemonTargeted = Boolean(
+        daemonBefore && (!targetPeer || daemonBefore.peer === targetPeer),
+      );
+
+      if (wantLock && daemonTargeted && service?.isDesktopStandby) {
+        try {
+          await service.requestDesktop(peer, { op: 'lockScreen' });
+          locked = true;
+        } catch (error) {
+          if (!isLegacyUnsupportedDaemonOpError(error)) throw error;
+        }
+      }
+      if (wantLock && embeddedTargeted) {
+        await deps.requestEmbedded(peer, { op: 'lockScreen' }, source);
+        locked = true;
+      }
+
       const embeddedReply = parseRemoteDesktopForceStopReply(
         await deps.requestEmbedded(peer, stopPayload, source),
       );
@@ -596,9 +618,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           rememberBounded(displacedPeers, embeddedBeforePeer);
         }
       }
-      const service = deps.getStandbyService();
       if (service?.isDesktopStandby) {
-        const daemonBefore = activeDaemonSession(service);
         const recordDaemonDisplaced = (
           active: { lease: string; peer: string; leases?: string[] } | null,
         ) => {
@@ -611,13 +631,9 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           removePendingDaemonLeases(service, leases);
           rememberBounded(displacedPeers, active.peer);
         };
-        const daemonPayload = {
-          ...stopPayload,
-          ...(wantLock ? { lockScreen: true as const } : {}),
-        };
         try {
           const daemonReply = parseRemoteDesktopForceStopReply(
-            await service.requestDesktop(peer, daemonPayload),
+            await service.requestDesktop(peer, stopPayload),
           );
           if (daemonReply) {
             totalStopped += daemonReply.stopped;
@@ -625,14 +641,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           }
           recordDaemonDisplaced(daemonBefore ?? activeDaemonSession(service));
         } catch (error) {
-          const message = error instanceof Error ? error.message : '';
-          if (wantLock && message === 'DESKTOP_LOCK_UNAVAILABLE') {
-            const retryReply = parseRemoteDesktopForceStopReply(
-              await service.requestDesktop(peer, stopPayload),
-            );
-            if (retryReply) totalStopped += retryReply.stopped;
-            recordDaemonDisplaced(daemonBefore ?? activeDaemonSession(service));
-          } else if (isLegacyUnsupportedDaemonOpError(error)) {
+          if (isLegacyUnsupportedDaemonOpError(error)) {
             const active = await resolveActiveDaemonSession(service).catch(() => null);
             if (active && (!targetPeer || active.peer === targetPeer)) {
               await stopDaemonForTakeover(service, active);
