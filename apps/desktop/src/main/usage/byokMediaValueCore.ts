@@ -45,6 +45,7 @@ export interface ByokMediaValuePorts {
   broadcastTurnCostPayload(payload: MessageTurnCostPayload, scope: OwnerBroadcastScope): void;
   priceQuote(providerId: string, modelId: string): ModelPriceQuote | undefined;
   providerName(providerId: string): string | undefined;
+  refreshUserTurnCost?(db: DbClient, sessionId: string, userClientId: string, preSend?: () => void): Promise<MessageTurnCostPayload | null>;
 }
 
 export interface ByokMediaValueInput {
@@ -98,8 +99,12 @@ export async function recordByokMediaValueWith(ports: ByokMediaValuePorts, input
       [JSON.stringify({ [MEDIA_VALUE_ESTIMATES_KEY]: estimates, [MEDIA_VALUE_DETAILS_KEY]: details }), sessionId, clientId],
       input.preSend,
     );
-    return estimates;
+    const turnCost = ports.refreshUserTurnCost
+      ? await ports.refreshUserTurnCost(input.db, sessionId, clientId, input.preSend).catch(() => null)
+      : null;
+    return { estimates, turnCost };
   });
   if (!recorded || !isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
-  ports.broadcastTurnCostPayload({ sessionId, clientId, mediaValueEstimates: recorded }, ownerScope);
+  ports.broadcastTurnCostPayload({ sessionId, clientId, mediaValueEstimates: recorded.estimates }, ownerScope);
+  if (recorded.turnCost) ports.broadcastTurnCostPayload(recorded.turnCost, ownerScope);
 }

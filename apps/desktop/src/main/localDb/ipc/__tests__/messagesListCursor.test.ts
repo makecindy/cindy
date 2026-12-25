@@ -4172,6 +4172,57 @@ describe('media user-round costs', () => {
     expect(await read({}, 's1')).toMatchObject({ totalValueMoney: null });
   });
 
+  it('adds enterprise media value to the owning round cost when it completes and on history hydration', async () => {
+    const { sqlite, db } = fixture();
+    const cny = (amount: number) => ({ amount, currency: 'CNY', approximate: true, kind: 'value-estimate' });
+    insertCostMessage(sqlite, { id: 'user', role: 'user', createdAt: 1 });
+    insertCostMessage(sqlite, { id: 'answer', role: 'assistant', createdAt: 2,
+      agentMeta: { turnCost: cny(1.52), turnCostIsEstimate: true } });
+    const broadcast = vi.fn();
+    const ports: ByokMediaValuePorts = {
+      enqueueDurableWrite: async (_label, write) => write(),
+      captureMediaUserTurn: (client, sessionId) => captureMediaUserTurn(client, sessionId),
+      broadcastTurnCostPayload: broadcast,
+      refreshUserTurnCost: (client, sessionId, clientId, preSend) => refreshMediaUserTurnCost(client, sessionId, clientId, preSend),
+      priceQuote: () => ({ providerId: 'byok-acme', modelId: 'byok-acme/gn', currency: 'CNY', source: 'provider-reference',
+        approximate: true, inputPerMtok: 10, outputPerMtok: 10 }),
+      providerName: () => '腾讯云 TokenHub',
+    };
+    await recordByokMediaValueWith(ports, {
+      db, target: { sessionId: 's1', clientId: 'user', key: 'invocation-1', modelName: 'Google 生图 v4' },
+      providerId: 'byok-acme', modelId: 'byok-acme/gn', tokens: 26_000,
+    });
+    const meta = (id: string) => JSON.parse(String(sqlite.prepare('SELECT agent_meta FROM messages WHERE id = ?').pluck().get(id) ?? 'null'));
+    expect(meta('answer')).toMatchObject({
+      userTurnCost: { amount: 1.78, currency: 'CNY' },
+      userTurnCostIsEstimate: true,
+      turnUsageDetails: { additionalCosts: [cny(0.26)] },
+    });
+    expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 's1', clientId: 'user',
+      mediaValueEstimates: [expect.objectContaining({ amount: 0.26, currency: 'CNY', kind: 'value-estimate' })],
+    }), expect.anything());
+    expect(broadcast).toHaveBeenCalledWith(expect.objectContaining({
+      sessionId: 's1', clientId: 'answer',
+      userTurnMoney: expect.objectContaining({ amount: 1.78, currency: 'CNY' }),
+      turnUsageDetails: expect.objectContaining({
+        additionalCosts: [expect.objectContaining({ amount: 0.26, currency: 'CNY', kind: 'value-estimate' })],
+      }),
+    }), expect.anything());
+
+    insertCostMessage(sqlite, { id: 'legacy-user', role: 'user', createdAt: 10,
+      agentMeta: { mediaValueEstimates: [cny(0.26)] } });
+    insertCostMessage(sqlite, { id: 'legacy-answer', role: 'assistant', createdAt: 11,
+      agentMeta: { turnCost: cny(1.52), turnCostIsEstimate: true } });
+    registerMessageIpc();
+    const rows = await h.handlers.get('local-db:messages:list')!({}, 's1', { limit: 10 }) as Array<{ id: string; agentMeta: unknown }>;
+    expect(rows.find(row => row.id === 'legacy-answer')?.agentMeta).toMatchObject({
+      userTurnCost: { amount: 1.78, currency: 'CNY' },
+      userTurnCostIsEstimate: true,
+      turnUsageDetails: { additionalCosts: [cny(0.26)] },
+    });
+  });
+
   it('returns the recorded task token total only for the task breakdown', async () => {
     const { sqlite } = fixture();
     sqlite.exec(`

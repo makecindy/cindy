@@ -15,6 +15,7 @@ import { throwIpcError, requireString } from '../../utils/ipcValidate';
 import { recoverGeneratedImagesForHistory } from '../../cindy-media/generatedImageRecovery';
 import type { restoreTaskImageRows } from '../../cindy-media/taskImageDelivery';
 import { buildTurnUsageDetails, normalizeTurnUsageDetails } from '../../../shared/turnUsageDetails.js';
+import { mediaValueEstimates } from '../../../shared/mediaValueEstimates.js';
 import {
   addCompatibleRegionalMoney,
   asValueEstimateMoney,
@@ -496,12 +497,14 @@ export async function hydrateLegacyUserTurnCosts(
       hasRealUserBoundary = true;
       videoSettlements = normalizeVideoSettlementDisplays(row.meta?.videoSettlements);
       const recorded = row.meta?.mediaCosts;
-      additionalCosts = Array.isArray(recorded) ? recorded.map(normalizeRegionalMoney)
+      const mediaCosts = Array.isArray(recorded) ? recorded.map(normalizeRegionalMoney)
         .filter((value): value is RegionalMoney => !!value && value.amount > 0) : [];
+      const mediaEstimates = mediaValueEstimates(row.meta);
+      additionalCosts = [...mediaCosts, ...mediaEstimates];
       roundValues = [...additionalCosts];
       roundAmounts = sumUsageAmounts(additionalCosts);
       costUsd = additionalCosts.filter(value => value.currency === 'USD').reduce((sum, value) => sum + value.amount, 0);
-      hasEstimatedValue = false;
+      hasEstimatedValue = mediaEstimates.some(value => value.currency === 'USD');
       continue;
     }
     if (row.role !== 'assistant') continue;
@@ -721,6 +724,11 @@ export async function readPriorUserRoundCost(
     }
   }
   const estimatedCurrencies = new Set<RegionalMoney['currency']>();
+  for (const value of mediaValueEstimates(boundary.meta)) {
+    values.push(value);
+    additionalCosts.push(value);
+    estimatedCurrencies.add(value.currency);
+  }
   for (const row of assistantRows) {
     const meta = parseAgentMetaRecord(row.agentMeta);
     const structured = normalizeRegionalMoney(meta?.turnCost);
