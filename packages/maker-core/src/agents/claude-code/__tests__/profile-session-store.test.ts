@@ -146,4 +146,117 @@ describe("official SDK fork in a custom Claude profile", () => {
       claudeProfileSessionStore("/unused", "../credentials"),
     ).rejects.toThrow("Invalid Claude session id");
   });
+
+  it("streams append writes in chunks instead of calling fs.appendFile with one joined string", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "cindy-profile-fork-"),
+    );
+    roots.push(root);
+    const cwd = path.join(root, "work");
+    const sourceId = randomUUID();
+    const childId = randomUUID();
+    const project = path.join(root, "projects", sanitizeClaudeProjectKey(cwd));
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(
+      path.join(project, `${sourceId}.jsonl`),
+      `${JSON.stringify({ type: "user", uuid: randomUUID(), sessionId: sourceId })}\n`,
+    );
+    const store = await claudeProfileSessionStore(
+      path.dirname(project),
+      sourceId,
+      cwd,
+    );
+    const appendFileSpy = vi.spyOn(fs, "appendFile");
+    const payload = "x".repeat(64 * 1024);
+    const entries = Array.from({ length: 6 }, (_, index) => ({
+      type: "user",
+      uuid: randomUUID(),
+      sessionId: childId,
+      index,
+      payload,
+    }));
+    try {
+      await store.append({ projectKey: "unused", sessionId: childId }, entries);
+      expect(appendFileSpy).not.toHaveBeenCalled();
+    } finally {
+      appendFileSpy.mockRestore();
+    }
+    const written = await fs.readFile(
+      path.join(project, `${childId}.jsonl`),
+      "utf8",
+    );
+    const parsed = written
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(parsed).toEqual(entries);
+  });
+
+  it("rejects oversized transcripts in load before parsing JSON entries", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "cindy-profile-fork-"),
+    );
+    roots.push(root);
+    const cwd = path.join(root, "work");
+    const sourceId = randomUUID();
+    const project = path.join(root, "projects", sanitizeClaudeProjectKey(cwd));
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(
+      path.join(project, `${sourceId}.jsonl`),
+      `{invalid-json-${"a".repeat(2048)}\n`,
+    );
+    const store = await claudeProfileSessionStore(
+      path.dirname(project),
+      sourceId,
+      cwd,
+      { maxLoadBytes: 1024 },
+    );
+    await expect(
+      store.load({ projectKey: "unused", sessionId: sourceId }),
+    ).rejects.toMatchObject({
+      name: "ClaudeSessionTooLargeError",
+      code: "CLAUDE_SESSION_TOO_LARGE",
+    });
+  });
+
+  it("rejects transcripts whose streamed bytes grow past maxLoadBytes after stat", async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), "cindy-profile-fork-"),
+    );
+    roots.push(root);
+    const cwd = path.join(root, "work");
+    const sourceId = randomUUID();
+    const project = path.join(root, "projects", sanitizeClaudeProjectKey(cwd));
+    await fs.mkdir(project, { recursive: true });
+    await fs.writeFile(
+      path.join(project, `${sourceId}.jsonl`),
+      `${JSON.stringify({ type: "user", uuid: randomUUID(), text: "a".repeat(1500) })}\n`,
+    );
+    const store = await claudeProfileSessionStore(
+      path.dirname(project),
+      sourceId,
+      cwd,
+      { maxLoadBytes: 1024 },
+    );
+    const realOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
+      const handle = await realOpen(...args);
+      const realStat = handle.stat.bind(handle);
+      vi.spyOn(handle, "stat").mockImplementationOnce(async () => {
+        const stats = await realStat();
+        return Object.assign(stats, { size: 128 });
+      });
+      return handle;
+    });
+    try {
+      await expect(
+        store.load({ projectKey: "unused", sessionId: sourceId }),
+      ).rejects.toMatchObject({
+        name: "ClaudeSessionTooLargeError",
+        code: "CLAUDE_SESSION_TOO_LARGE",
+      });
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
 });

@@ -15,7 +15,7 @@ import { createDbTransportError, DB_TRANSPORT_OUTCOME_UNKNOWN } from '../localDb
 import { buildDbWorkerBundle } from '../localDb/__tests__/dbWorkerTestUtils';
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { CodexResumePreparationBlockedError } from '@cindy/maker-core';
+import { ClaudeSessionTooLargeError, CodexResumePreparationBlockedError } from '@cindy/maker-core';
 import { providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import { createRemoteAgentHost } from '../remote-agent/host/runHost';
 import { RemoteAgentPoller, RemoteAgentRunClient } from '../remote-agent/controller/runClient';
@@ -1443,6 +1443,31 @@ describe('forkSessionAtMessage', () => {
     expect(transaction.newSession).toMatchObject({ source: 'side-chat', parentSessionId: 'src-session', permissionMode: 'ask', providerId: 'xd', workingDir: '/work' });
     expect(forkSdkSessionMock).toHaveBeenCalledWith('claude-code', expect.objectContaining({ sourceSdkSessionId: 'sdk-uuid-source', upToMessageId: 'prior-uuid' }));
     expect(txCalls).toHaveLength(1);
+  });
+
+  it('hands a local Claude side chat over from chat history when native JSONL exceeds fork size limit', async () => {
+    const source = makeSourceRow({ source: 'desktop', activeTurnStartedAt: null, lastTurnEndedAt: 2501 });
+    const question = makeMessageRow({ id: 'q-1', clientId: 'q-1', role: 'user', createdAt: 2000, content: '"hello"' });
+    const reply = makeMessageRow({ id: 'r-1', clientId: 'r-1', role: 'assistant', createdAt: 2500, content: '"hi"', agentMeta: JSON.stringify({ uuid: 'prior-uuid' }) });
+    const oversizedError = new ClaudeSessionTooLargeError(1_363_148_800, 134_217_728);
+    forkSdkSessionMock.mockRejectedValueOnce(oversizedError);
+    selectQueue.push(
+      [source],
+      [{ clientId: reply.clientId }],
+      [source],
+      [reply],
+      [],
+      [question, reply],
+      [makeSourceRow({ id: 'child', source: 'side-chat', sdkSessionId: null })],
+    );
+
+    const child = await createSideChat('src-session');
+
+    expect(child.id).toBe('child');
+    expect(forkSdkSessionMock).toHaveBeenCalledWith('claude-code', expect.objectContaining({ sourceSdkSessionId: 'sdk-uuid-source', upToMessageId: 'prior-uuid' }));
+    const transaction = txCalls.find(call => call.name === 'fork.session')?.args as { newSession: Record<string, unknown> };
+    expect(transaction.newSession).toMatchObject({ source: 'side-chat', parentSessionId: 'src-session', sdkSessionId: null });
+    expect(forkRecoveryContentFromTx()).toMatchObject({ reason: 'native-session-recovery', sourceAgentKind: 'cc' });
   });
 
   it.each([

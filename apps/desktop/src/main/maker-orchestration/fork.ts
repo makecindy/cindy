@@ -5,7 +5,7 @@ import { randomFillSync } from 'node:crypto';
 import type { ForkTarget, ForkOutcome } from '@cindy/maker-shared/fork-request';
 import { eq, and, lt, gt, asc, desc, isNull, or, sql, count, type SQL } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
-import { CodexResumePreparationBlockedError, NotSupportedError, isCodexHistoryRecoveryRequired, type Maker } from '@cindy/maker-core';
+import { CodexResumePreparationBlockedError, NotSupportedError, isClaudeSessionTooLargeError, isCodexHistoryRecoveryRequired, type Maker } from '@cindy/maker-core';
 import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { isClaudeSessionOwnerRefusedError } from '@cindy/maker-shared/error-redaction';
 
@@ -1394,6 +1394,7 @@ async function forkSessionAtMessage(
   let tailTurnsToDrop: number | undefined;
   let claudeAnchorIndex: ClaudeTranscriptAnchorIndex | null = null;
   let claudeHistoryHandoff = false;
+  let claudeHistoryHandoffReason: 'anchor-unavailable' | 'remote-fork-failed' | 'oversized-transcript' | undefined;
   const firstUserSwitchBoundary = findFirstUserAfterSwitchBoundary(
     sourceMessages,
     target.role,
@@ -1524,8 +1525,29 @@ async function forkSessionAtMessage(
         return await maker.forkSdkSession(agentKind, localForkOptions);
       } catch (error) {
         if (error instanceof NotSupportedError || error instanceof CodexResumePreparationBlockedError ||
+            isClaudeSessionTooLargeError(error) ||
             (error instanceof Error && agentKind === 'pi' && /^(pi fork: session load failed:|pi get_fork_messages failed:)/.test(error.message)))
           options.setSideChatRetryable?.(true);
+        if (forkSource.agentKind === 'cc' && isClaudeSessionTooLargeError(error)) {
+          await assertTaskActionCurrent();
+          await options.assertCurrent?.();
+          if (sourceMessages.length > 0 || target.role === 'user') {
+            claudeHistoryHandoff = true;
+            claudeHistoryHandoffReason = 'oversized-transcript';
+            log.warn('fork: Claude native history exceeds fork size limit, handing off from chat history', {
+              sourceSessionId,
+              sizeBytes: error.sizeBytes,
+              maxBytes: error.maxBytes,
+            });
+            return {
+              newSdkSessionId: null,
+              uuidMap: new Map<string, string>(),
+              initialContextTokens: undefined,
+              usedNativeForkAnchor: false,
+            };
+          }
+          throw forkError('UNSUPPORTED_HISTORY', error.message);
+        }
         if (!isCodex) throw error;
         await assertTaskActionCurrent();
         await options.assertCurrent?.();
@@ -1671,7 +1693,7 @@ async function forkSessionAtMessage(
   if (!row) {
     throw new Error('Fork session 创建后查询失败');
   }
-  if (claudeHistoryHandoff) {
+  if (claudeHistoryHandoff && claudeHistoryHandoffReason !== 'oversized-transcript') {
     log.warn('fork: Claude native anchor unavailable, handing off from chat history', {
       sourceSessionId,
       remote: Boolean(forkSource.agentDeviceId),
