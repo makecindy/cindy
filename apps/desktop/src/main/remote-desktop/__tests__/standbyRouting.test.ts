@@ -1244,6 +1244,94 @@ describe('multi-display standby routing', () => {
     ]);
   });
 
+  it('does not lock-stop a new embedded device created during a global forceStop status wait', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', standbyConnected: false });
+    const old = await h.route('old-peer', { op: 'start', displayId: '1', control: true }, 'relay') as { lease: string };
+    h.setStandbyConnected(true);
+    let releaseStatus!: (status: { activeRemoteDesktop: null }) => void;
+    h.fetchStatus.mockImplementationOnce(() => new Promise((resolve) => {
+      releaseStatus = resolve;
+    }));
+
+    const forceStop = h.route('admin', { op: 'forceStop', lockScreen: true }, 'relay');
+    await vi.waitFor(() => expect(releaseStatus).toBeDefined());
+    await h.embedded.controller.request('old-peer', { op: 'stop', lease: old.lease }, 'relay');
+    const replacement = await h.embedded.controller.request('new-peer', {
+      op: 'start', displayId: '1', control: true,
+    }, 'relay') as { lease: string };
+    releaseStatus({ activeRemoteDesktop: null });
+
+    await expect(forceStop).resolves.toEqual({ stopped: 0, locked: true });
+    await expect(h.embedded.controller.request('new-peer', {
+      op: 'heartbeat', lease: replacement.lease,
+    }, 'relay')).resolves.toMatchObject({ controlling: true });
+    expect(h.embedded.lockScreen).toHaveBeenCalledOnce();
+  });
+
+  it('does not lock-stop a same-peer reconnect created during a targeted forceStop status wait', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', standbyConnected: false });
+    const old = await h.route('same-peer', { op: 'start', displayId: '1', control: true }, 'relay') as { lease: string };
+    h.setStandbyConnected(true);
+    let releaseStatus!: (status: { activeRemoteDesktop: null }) => void;
+    h.fetchStatus.mockImplementationOnce(() => new Promise((resolve) => {
+      releaseStatus = resolve;
+    }));
+
+    const forceStop = h.route('admin', {
+      op: 'forceStop', peerDeviceId: 'same-peer', lockScreen: true,
+    }, 'relay');
+    await vi.waitFor(() => expect(releaseStatus).toBeDefined());
+    await h.embedded.controller.request('same-peer', { op: 'stop', lease: old.lease }, 'relay');
+    const replacement = await h.embedded.controller.request('same-peer', {
+      op: 'start', displayId: '1', control: true,
+    }, 'relay') as { lease: string };
+    releaseStatus({ activeRemoteDesktop: null });
+
+    await expect(forceStop).resolves.toEqual({ stopped: 0, locked: true });
+    await expect(h.embedded.controller.request('same-peer', {
+      op: 'heartbeat', lease: replacement.lease,
+    }, 'relay')).resolves.toMatchObject({ controlling: true });
+    expect(h.embedded.lockScreen).toHaveBeenCalledOnce();
+  });
+
+  it('borrows a daemon lock when its target is replaced while the embedded lock is pending', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', standbyConnected: false });
+    await h.route('embedded-peer', { op: 'start', displayId: '1', control: true }, 'relay');
+    h.setStandbyConnected(true);
+    const daemon = createEmbeddedHarness({ platform: 'darwin' });
+    const oldDaemon = await daemon.controller.request('daemon-peer', {
+      op: 'start', displayId: '1', control: true,
+    }) as { lease: string };
+    h.setDaemonActive({ lease: oldDaemon.lease, peer: 'daemon-peer' });
+    h.requestDesktop.mockImplementation((requestPeer, request) =>
+      daemon.controller.request(requestPeer, request));
+
+    let entered!: () => void;
+    let release!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    const releasePromise = new Promise<void>((resolve) => { release = resolve; });
+    h.embedded.lockScreen.mockImplementationOnce(async () => {
+      entered();
+      await releasePromise;
+      throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+    });
+
+    const forceStop = h.route('admin', { op: 'forceStop', lockScreen: true }, 'relay');
+    await enteredPromise;
+    await daemon.controller.request('daemon-peer', { op: 'stop', lease: oldDaemon.lease }, 'relay');
+    const replacement = await daemon.controller.request('new-daemon-peer', {
+      op: 'start', displayId: '1', control: true,
+    }) as { lease: string };
+    h.setDaemonActive({ lease: replacement.lease, peer: 'new-daemon-peer' });
+    release();
+
+    await expect(forceStop).resolves.toEqual({ stopped: 1, locked: true });
+    await expect(daemon.controller.request('new-daemon-peer', {
+      op: 'heartbeat', lease: replacement.lease,
+    })).resolves.toMatchObject({ controlling: true });
+    expect(daemon.lockScreen).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { name: 'daemon idle', daemonPeer: null as string | null },
     { name: 'daemon serving another device', daemonPeer: 'other-peer' },
