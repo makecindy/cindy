@@ -1,4 +1,4 @@
-import { useContext } from "react";
+import { memo, useContext, useMemo } from "react";
 import { Section, Text } from "@expo/ui/swift-ui";
 import {
   font,
@@ -8,13 +8,24 @@ import {
 import { useTheme } from "@/theme";
 import type { ComposerNativeSectionProps } from "./ComposerNativeSection";
 import { ComposerSectionSettingsHeader } from "./composerSectionHeader";
-export function ComposerNativeSection({
+export const ComposerNativeSection = memo(function ComposerNativeSection({
   title,
   header,
   ...props
 }: ComposerNativeSectionProps) {
   const { colors } = useTheme();
   const smallHeader = useContext(ComposerSectionSettingsHeader) && !!title;
+  const sectionModifiers = useMemo(
+    () => [listRowBackground(colors.surfaceTranslucent)],
+    [colors.surfaceTranslucent],
+  );
+  const smallHeaderModifiers = useMemo(
+    () => [
+      font({ textStyle: "footnote", weight: "semibold" }),
+      foregroundStyle(colors.textTertiary),
+    ],
+    [colors.textTertiary],
+  );
   return (
     <Section
       {...props}
@@ -22,17 +33,12 @@ export function ComposerNativeSection({
       header={
         header ??
         (smallHeader ? (
-          <Text
-            modifiers={[
-              font({ textStyle: "footnote", weight: "semibold" }),
-              foregroundStyle(colors.textTertiary),
-            ]}
-          >
+          <Text modifiers={smallHeaderModifiers}>
             {title}
           </Text>
         ) : undefined)
       }
-      modifiers={[listRowBackground(colors.surfaceTranslucent)]}
+      modifiers={sectionModifiers}
     />
   );
-}
+});
