@@ -4898,7 +4898,37 @@ describe('streaming response validity gate (#2242)', () => {
   });
 
   it.each([
+    { kind: 'declared', headers: SSE_HEADERS, splitAt: 3 },
+    { kind: 'inferred', headers: undefined, splitAt: 1 },
+    { kind: 'inferred', headers: undefined, splitAt: 2 },
+  ])('forwards $kind SSE when the first chunk ends at UTF-8 BOM byte $splitAt', async ({ headers, splitAt }) => {
+    const body = Buffer.from('\uFEFFdata: {"type":"response.completed"}\n\n');
+    const firstChunk = Promise.withResolvers<void>();
+    const upstream = await startFakeUpstream(async (_idx, _body, res) => {
+      res.writeHead(200, headers);
+      res.write(body.subarray(0, splitAt));
+      await firstChunk.promise;
+      res.end(body.subarray(splitAt));
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      responseObserver: () => ({ onData: () => firstChunk.resolve() }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'test-model', stream: true }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe(headers?.['content-type'] ?? 'text/event-stream');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(body);
+  });
+
+  it.each([
     { name: 'JSON without MIME', body: '{"ok":true}', headers: {} },
+    { name: 'two leading BOMs', body: '\uFEFF\uFEFFdata: {}\n\n', headers: {} },
     { name: 'HTML containing an SSE line', body: '<html>\ndata: fake\n</html>', headers: {} },
     { name: 'explicit HTML MIME with SSE bytes', body: SSE_BODY, headers: { 'content-type': 'text/html' } },
     { name: 'comment-only body without MIME', body: ': keepalive\n\n', headers: {} },

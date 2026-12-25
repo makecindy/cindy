@@ -53,12 +53,21 @@ import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
 import { AboutSection } from '../AboutSection';
 
 type StatusPayload = { status: string; version?: string; progress?: number; errorCode?: string };
+type DownloadPayload = {
+  phase: string;
+  loaded: number;
+  total: number | null;
+  percent: number | null;
+  speedBps: number;
+  etaSeconds: number | null;
+};
 type ProgressPayload = {
   progress: number;
   received: number;
   total: number;
   failed?: boolean;
   error?: string;
+  download?: DownloadPayload;
 };
 type StatusListener = (payload: StatusPayload) => void;
 type ProgressListener = (payload: ProgressPayload) => void;
@@ -143,6 +152,19 @@ describe('AboutSection app version check-for-updates control', () => {
 
     mainSnapshot = { status: 'downloading' };
     emitStatus({ status: 'downloading', version: '0.1.192', progress: 42 });
+    emitProgress({
+      progress: 42,
+      received: 42,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 42,
+        total: 100,
+        percent: 42,
+        speedBps: 0,
+        etaSeconds: null,
+      },
+    });
 
     await waitFor(() => {
       expect(toast.info).toHaveBeenCalledExactlyOnceWith(
@@ -228,6 +250,19 @@ describe('AboutSection app version check-for-updates control', () => {
 
     mainSnapshot = { status: 'downloading' };
     emitStatus({ status: 'downloading', version: '0.1.192', progress: 42 });
+    emitProgress({
+      progress: 42,
+      received: 42,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 42,
+        total: 100,
+        percent: 42,
+        speedBps: 0,
+        etaSeconds: null,
+      },
+    });
     expect(
       await screen.findByRole('button', {
         name: 'settings.about.checkForUpdates.downloadingProgress:42',
@@ -352,6 +387,19 @@ describe('AboutSection app version check-for-updates control', () => {
 
     render(<AboutSection />);
     emitStatus({ status: 'downloading', version: '0.1.192', progress: 35 });
+    emitProgress({
+      progress: 35,
+      received: 35,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 35,
+        total: 100,
+        percent: 35,
+        speedBps: 0,
+        etaSeconds: null,
+      },
+    });
 
     await act(async () => {
       resolveInitial({ status: 'idle' });
@@ -382,6 +430,84 @@ describe('AboutSection app version check-for-updates control', () => {
     });
     expect(requestUpdateBannerReveal).toHaveBeenCalledTimes(1);
     expect(relaunchToUpdate).not.toHaveBeenCalled();
+  });
+
+  it('shows the trusted download percent instead of the status progress estimate', async () => {
+    render(<AboutSection />);
+    await screen.findByRole('button', { name: 'settings.about.checkForUpdates.button' });
+
+    emitStatus({ status: 'downloading', version: '0.1.192', progress: 68 });
+    emitProgress({
+      progress: 68,
+      received: 20,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 20,
+        total: 100,
+        percent: 20,
+        speedBps: 10,
+        etaSeconds: 8,
+      },
+    });
+
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.downloadingProgress:20' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'settings.about.checkForUpdates.downloadingProgress:68' }),
+    ).toBeNull();
+  });
+
+  it('shows no percentage while downloading when the total size is unknown', async () => {
+    render(<AboutSection />);
+    await screen.findByRole('button', { name: 'settings.about.checkForUpdates.button' });
+
+    emitStatus({ status: 'downloading', version: '0.1.192', progress: 27 });
+    emitProgress({
+      progress: 27,
+      received: 12 * 1024 * 1024,
+      total: 0,
+      download: {
+        phase: 'downloading',
+        loaded: 12 * 1024 * 1024,
+        total: null,
+        percent: null,
+        speedBps: 1024,
+        etaSeconds: null,
+      },
+    });
+
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.downloading' }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: /downloadingProgress/ }),
+    ).toBeNull();
+  });
+
+  it('shows trusted download progress while a newer update supersedes a ready one', async () => {
+    mainSnapshot = { status: 'superseding', version: '0.1.192' };
+    render(<AboutSection />);
+    await screen.findByRole('button', { name: 'settings.about.checkForUpdates.downloading' });
+
+    emitProgress({
+      progress: 30,
+      received: 30,
+      total: 100,
+      download: {
+        phase: 'downloading',
+        loaded: 30,
+        total: 100,
+        percent: 30,
+        speedBps: 10,
+        etaSeconds: 7,
+      },
+    });
+
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.downloadingProgress:30' }),
+    ).toBeTruthy();
   });
 
   it('omits the check button when checkForUpdate API is unavailable', async () => {

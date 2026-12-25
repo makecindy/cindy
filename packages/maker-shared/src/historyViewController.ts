@@ -1,6 +1,6 @@
 import {
   HISTORY_VIEW_VERSION, nextHistoryCacheReceipt, type HistoryCacheReceipt,
-  historyNeedsGapFill, readHistoryWorkDetails, readContinuousHistoryPage, retainHistoryViewPrefix, isHistoryViewUnavailable, historyWorkSummaries, historyViewLeaves, type HistoryDetailPage, type HistoryMessageSource,
+  historyNeedsGapFill, readHistoryWorkDetails, readContinuousHistoryPage, retainHistoryViewPrefix, isHistoryViewUnavailable, historyDetailRevision, historyWorkSummaries, historyViewLeaves, type HistoryDetailPage, type HistoryMessageSource,
   type HistoryViewItem, type HistoryViewPage, type HistoryWorkPatch, type HistoryWorkReference, type HistoryWorkSummary,
   historyViewLimit, type HistoryViewLimit,
 } from './historyView.js';
@@ -509,7 +509,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       if (this.state.details.has(summary.key)) continue;
       const priorDetail = priorDetails.get(summary.key);
       if (!priorDetail || !priorDetail.complete || priorDetail.loading || priorDetail.error
-        || priorDetail.revision !== summary.revision) continue;
+        || priorDetail.revision !== historyDetailRevision(summary)) continue;
       (copied ??= new Map(this.state.details)).set(summary.key, priorDetail);
     }
     return copied ?? this.state.details;
@@ -998,7 +998,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         key, retainedWith: [...retainedWith], releases,
         itemCount: this.state.items.length, expandedCount: this.state.expanded.size,
         ...(summary ? { range: {
-          preview: !!owner, isStreaming: summary.isStreaming, revision: summary.revision,
+          preview: !!owner, isStreaming: summary.isStreaming, revision: historyDetailRevision(summary),
           firstMessageId: summary.firstMessageId, lastMessageId: summary.lastMessageId,
           messageCount: summary.messageCount, hasLines: !!summary.lines,
           ...(owner ? { fullExpanded: this.state.expanded.has(owner.key) } : {}),
@@ -1030,7 +1030,8 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const inFlight = this.detailRuns.get(summary.key);
     if (inFlight) return inFlight.promise;
     const existing = this.state.details.get(summary.key);
-    if (existing?.complete && existing.revision === summary.revision) return;
+    const revision = historyDetailRevision(summary);
+    if (existing?.complete && existing.revision === revision) return;
     const token = { promise: Promise.resolve() };
     const generation = this.generation;
     this.detailRuns.set(summary.key, token);
@@ -1040,13 +1041,13 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     let collected: T[] = [];
     const update = (patch: Partial<HistoryWorkDetailState<T>>) => {
       const completed = this.state.details.get(summary.key);
-      if (completed?.complete && completed.revision === summary.revision && !patch.complete) return;
+      if (completed?.complete && completed.revision === revision && !patch.complete) return;
       const details = new Map(this.state.details);
       const settled = patch.complete === true;
       const deferFirstBody = !!summary.preview && !summary.lines;
       const messages = !settled && (existing?.messages?.length || deferFirstBody) ? (existing?.messages ?? [])
         : collected.length ? collected : (existing?.messages ?? []);
-      details.set(summary.key, { messages, revision: summary.revision,
+      details.set(summary.key, { messages, revision,
         lastMessageId: summary.lastMessageId, loading: true, complete: false, error: null, ...patch });
       this.publish({ details }, settled ? 'details' : undefined);
     };
@@ -1070,7 +1071,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           const stillCurrent = current();
           this.detailRuns.delete(summary.key);
           const latest = historyWorkSummaries(this.state.items).find((item) => item.key === summary.key);
-          if (stillCurrent && latest && latest.revision !== summary.revision) await this.loadDetails(latest);
+          if (stillCurrent && latest && historyDetailRevision(latest) !== revision) await this.loadDetails(latest);
         }
       }
     })();
@@ -1153,11 +1154,12 @@ export class HistoryViewController<T extends HistoryMessageSource> {
         const summary = item.type === 'work' ? item.summary : item.deferred;
         if (summary && !tried.has(summary.key) && targetMs >= summary.startedAtMs && targetMs <= summary.endedAtMs) {
           tried.add(summary.key);
+          const revision = historyDetailRevision(summary);
           const current = () => this.active && generation === this.generation && isCurrent()
-            && historyWorkSummaries(this.state.items).some((value) => value.key === summary.key && value.revision === summary.revision
+            && historyWorkSummaries(this.state.items).some((value) => value.key === summary.key && historyDetailRevision(value) === revision
               && value.firstMessageId === summary.firstMessageId && value.lastMessageId === summary.lastMessageId);
           const cached = this.state.details.get(summary.key);
-          let messages = cached?.complete && cached.revision === summary.revision ? [...cached.messages] : [];
+          let messages = cached?.complete && cached.revision === revision ? [...cached.messages] : [];
           if (!messages.length && this.networkAvailable) {
             try {
               await readHistoryWorkDetails({
@@ -1171,7 +1173,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
             }
             if (!current()) return null;
             const details = new Map(this.state.details);
-            details.set(summary.key, { messages, revision: summary.revision, lastMessageId: summary.lastMessageId,
+            details.set(summary.key, { messages, revision, lastMessageId: summary.lastMessageId,
               loading: false, complete: true, error: null });
             this.publish({ details });
           }
