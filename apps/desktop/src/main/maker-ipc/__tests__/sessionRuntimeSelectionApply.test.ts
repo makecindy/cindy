@@ -270,6 +270,25 @@ describe('Pi model changes under the session lock', () => {
       by, reason, from: previousRoute, to: { model: target, providerId: 'openai' },
     });
   });
+
+  it('records a scheduled model selection as coming from the scheduler', async () => {
+    const { applyScheduledRuntimeModelSelection } = await import('../scheduledRuntimeModelSelection.js');
+    const { peekSessionRouteChange } = await import('../sessionRuntimeControl.js');
+    const { select, row, live, catalog } = await selectPoolModel('hot');
+    Object.assign(catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    const previousRoute = { model: current, providerId: 'openai' };
+    const applyRuntimeSelection = (sessionId: string, model: string, providerId: string | null | undefined,
+      selection: Parameters<typeof select>[4], options: Parameters<typeof select>[5]) =>
+      select(sessionId, model, providerId, undefined, selection, options);
+    const result = await applyScheduledRuntimeModelSelection(applyRuntimeSelection, row.id, {
+      agentKind: 'pi', model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    expect(result).toBeUndefined();
+    expect(live.model).toBe(target);
+    expect(peekSessionRouteChange(row.id)).toMatchObject({
+      by: 'scheduler', reason: 'scheduled', from: previousRoute, to: { model: target, providerId: 'openai' },
+    });
+  });
 });
 
 describe('remembering a local model', () => {
@@ -617,6 +636,19 @@ describe('Pi account-pool model window selection', () => {
     expect(f.log.warn.mock.calls).toEqual([['set-model: Pi context usage read failed', { diagnostic }]]);
     expect(f.live.setModel).not.toHaveBeenCalled();
     expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it('identifies the live and requested models without applying a staged choice on unknown usage', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local');
+    Object.assign(f.row, { model: target, contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, { getContextUsage: async () => { throw new Error('private RPC response'); } });
+    await expect(f.apply()).rejects.toMatchObject({
+      code: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+      message: expect.stringContaining('models=["Current","Pool target"]'),
+    });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.getSession()?.model).toBe(current);
   });
 
   it.each([0, Number.NaN, 220_000])('keeps Pi history protected when live usage is %s', async totalTokens => {
