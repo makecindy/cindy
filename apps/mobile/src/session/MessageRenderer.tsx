@@ -734,6 +734,7 @@ interface CompanionQuoteActions extends CompanionQuoteOptions {
 interface MessageActions {
   boundByokLoginEngine?: MobilePluginEngine | null;
   onOpenSubagent?: (provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => void;
+  sessionAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
   onRetryImageDelivery?: (imageId: string) => Promise<void>;
   companion?: boolean;
   intermediateProcess?: boolean;
@@ -815,6 +816,7 @@ export function MessageRenderer({
   modelCatalogDeviceId,
   sessionId,
   parentIsPi = false,
+  sessionAgentKind,
   companion = false,
   companionQuote,
   companionThreads,
@@ -2419,6 +2421,7 @@ export function MessageRenderer({
   const actions: MessageActions & { firstUserMessageClientId?: string } = useMemo(() => ({
     boundByokLoginEngine,
     onOpenSubagent: subagentOpenAction,
+    sessionAgentKind,
     companion,
     companionQuoteActions,
     companionThreads,
@@ -2476,6 +2479,7 @@ export function MessageRenderer({
   }), [
     boundByokLoginEngine,
     subagentOpenAction,
+    sessionAgentKind,
     companion,
     companionQuoteActions,
     companionThreads,
@@ -6778,8 +6782,9 @@ const PI_SUBAGENT_MAX_TASKS_PER_CALL = 8;
 function piRequestedTaskCount(
   item: MobileAgentTaskItem,
   tool: ReturnType<typeof parseMessageToolUse> | undefined,
+  sessionAgentKind: MessageActions['sessionAgentKind'],
 ): number | undefined {
-  if (item.update?.provider !== 'pi' || tool?.toolName !== 'subagent' || tool.acp || tool.mcpToolName) return;
+  if ((item.update?.provider ?? sessionAgentKind) !== 'pi' || tool?.toolName !== 'subagent' || tool.acp || tool.mcpToolName) return;
   const source = item.toolCall?.source;
   if (source?.agentMeta?.remoteContentTruncated === true) return;
   const isComplete = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object'
@@ -6817,7 +6822,7 @@ function AgentTaskCard({
     }),
     [item.toolCall, item.update, tool],
   );
-  const requestedTaskCount = piRequestedTaskCount(item, tool);
+  const requestedTaskCount = piRequestedTaskCount(item, tool, actions.sessionAgentKind);
   const reportedModel = item.update?.model;
   const input = tool?.input;
   const collabReceivers = item.update?.provider === 'codex' && tool?.toolName.startsWith('collab:')

@@ -1002,9 +1002,10 @@ const requestedTasks = [{ agent: 'worker', task: 'alpha-body', title: 'ALPHA' },
 type RequestCountCase = {
   input?: unknown; toolName?: string; provider?: 'pi' | 'claude-code' | 'codex' | 'acp' | null;
   content?: Record<string, unknown>; agentMeta?: Record<string, unknown>; streaming?: boolean;
+  sessionAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
 };
 
-async function subagentCardText({ input = { tasks: requestedTasks }, toolName = 'subagent', provider = 'pi', content, agentMeta, streaming = true }: RequestCountCase) {
+async function subagentCardText({ input = { tasks: requestedTasks }, toolName = 'subagent', provider = 'pi', content, agentMeta, streaming = true, sessionAgentKind }: RequestCountCase) {
   const { i18n } = await import('@/i18n');
   const previous = i18n.language;
   await i18n.changeLanguage('zh-CN');
@@ -1020,7 +1021,7 @@ async function subagentCardText({ input = { tasks: requestedTasks }, toolName = 
     const { createRoot } = await import('react-dom/client');
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const root = createRoot(host);
-    await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={streaming} />));
+    await act(async () => root.render(<MessageRenderer items={items} isSessionStreaming={streaming} sessionAgentKind={sessionAgentKind} />));
     expect(host.querySelector('[data-testid="message.agentTaskToggle"], [data-testid="message.subagentToggle"]')).not.toBeNull();
     const text = host.textContent!;
     act(() => root.unmount());
@@ -1044,8 +1045,17 @@ describe('Pi subagent requested task count', () => {
     expect(text).toContain('2 delegated tasks');
   });
 
+  it('adds the count to reloaded Pi history without live updates', async () => {
+    const text = await subagentCardText({ provider: null, streaming: false, sessionAgentKind: 'pi' });
+    expect(text).toContain('请求 2 项');
+  });
+
   it.each<[string, RequestCountCase]>([
     ['no live provider', { provider: null, streaming: false }],
+    ['a Codex session without live updates', { provider: null, streaming: false, sessionAgentKind: 'codex' }],
+    ['an ACP session without live updates', { provider: null, streaming: false, sessionAgentKind: 'acp' }],
+    ['a Claude session without live updates', { provider: null, streaming: false, sessionAgentKind: 'cc' }],
+    ['a live Codex update in a Pi session', { provider: 'codex', sessionAgentKind: 'pi' }],
     ['claude provider', { provider: 'claude-code' }],
     ['codex provider', { provider: 'codex' }],
     ['acp provider', { provider: 'acp' }],

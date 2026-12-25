@@ -97,6 +97,7 @@ export function CindyMakeTabBody({ ctx, active = true, shellVisible = true }: Ta
           workingDir={ctx.workdir}
           remoteHostId={ctx.remoteHostId}
           ownerDeviceId={ctx.deviceLinkDeviceId}
+          agentKind={chat.agentKind === 'acp' ? undefined : chat.agentKind === 'claude-code' ? 'cc' : chat.agentKind}
           messages={chat.messages}
           historyLoaded={chat.historyLoaded}
           historyReadSource={chat.historyReadSource}
