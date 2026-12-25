@@ -4,7 +4,7 @@ import net from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import type { Delegation } from '@cindy/agent-net-protocol';
-import { AgentNetWorkerSocket } from '../workerSocket.js';
+import { AgentNetWorkerSocket, workerClient } from '../workerSocket.js';
 
 const fakeWorker = new URL('data:text/javascript,' + encodeURIComponent(`
 import { parentPort } from 'node:worker_threads';
@@ -827,3 +827,262 @@ parentPort.once('message', () => parentPort.postMessage({ type: 'failed', code: 
     });
   },
 );
+
+it('delivers AGENT_NET_UPGRADE_401 to replaceClient before close, forwards upgrade relay-closed to onRelayClosed, and isolates stale old-grant WS close codes', async () => {
+  const { createDelegation, generateIdentity, issueCertificate } = await import('@cindy/agent-net-relay');
+  const root = generateIdentity('root-ren');
+  const host = generateIdentity('host-ren');
+  const guest = generateIdentity('guest-ren');
+  const cert = issueCertificate(root.signingPrivateKey, { networkId: 'account:ren', subject: 'ren-user', identity: host, role: 'owner' });
+  const g1 = createDelegation(host, cert, { kind: 'shared-task', resourceId: 'task-ren', guest, scope: { memberId: 'm1', guestSubject: 'sub', memberVersion: 1 }, lifetimeMs: 300_000 });
+  const g2 = createDelegation(host, cert, { kind: 'shared-task', resourceId: 'task-ren', guest, scope: { memberId: 'm1', guestSubject: 'sub', memberVersion: 1 }, lifetimeMs: 600_000 });
+
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+let pendingMode = null;
+parentPort.on('message', (m) => {
+  if (m.type === 'init') {
+    parentPort.postMessage({ type: 'ws-open', id: 1, url: 'ws://relay.invalid/ws', headers: {}, grant: { id: m.client.delegation.id, expiresAt: m.client.delegation.expiresAt } });
+    parentPort.postMessage({ type: 'ready' });
+    return;
+  }
+  if (m.type === 'frame') {
+    const cmd = JSON.parse(m.frame);
+    if (cmd.type === 'set-mode') pendingMode = cmd.mode;
+    if (cmd.type === 'emit-relay-closed') {
+      parentPort.postMessage({ type: 'relay-closed', code: 4401, localReason: 'AGENT_NET_UPGRADE_401', grant: cmd.grant });
+    }
+    parentPort.postMessage({ type: 'ack', bytes: m.bytes });
+    return;
+  }
+  if (m.type === 'renew') {
+    const g = m.client.delegation;
+    parentPort.postMessage({ type: 'ws-open', id: 2, url: 'ws://relay.invalid/ws', headers: {}, grant: { id: g.id, expiresAt: g.expiresAt } });
+    return;
+  }
+  if (m.type === 'ws-event' && m.id === 2 && m.event === 'unexpected-response' && pendingMode === 'upgrade-401-dispose') {
+    parentPort.postMessage({ type: 'closed', code: 1006 });
+    return;
+  }
+  if (m.type === 'ws-event' && m.id === 2 && m.event === 'close' && pendingMode === 'stale-g1-does-not-taint') {
+    parentPort.postMessage({ type: 'closed', code: 1006 });
+  }
+});
+`));
+  const sockets = new Map<number, EventEmitter & { readyState: number; bufferedAmount: number; close: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn> }>();
+  let nextWsId = 0;
+  const makeStub = () => {
+    const id = ++nextWsId;
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN as number,
+      bufferedAmount: 0,
+      close: vi.fn(),
+      terminate: vi.fn(),
+      send: vi.fn(),
+    });
+    sockets.set(id, ws);
+    if (id === 1) setImmediate(() => ws.emit('open'));
+    return ws;
+  };
+  const relayClosedCalls: Array<{ code: number; localReason?: string; grant?: { id: string; expiresAt: number } }> = [];
+  const baseClient = {
+    base: 'http://relay.invalid', path: (value: string) => value, rootPublicKey: root.signingKey,
+    identity: guest, certificate: cert,
+    transport: { ownerPinnedHttp: false, createWebSocket: () => makeStub() as unknown as WebSocket },
+  };
+  const s1 = await AgentNetWorkerSocket.open({
+    workerFile,
+    client: { ...baseClient, delegation: g1 } as unknown as AgentNetClient,
+    userId: 'sub',
+    onRelayClosed: (code, _serverReason, localReason, grant) => { relayClosedCalls.push({ code, localReason, grant }); },
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => s1.terminate());
+  await vi.waitFor(() => expect(sockets.has(1)).toBe(true));
+
+  s1.send(JSON.stringify({ type: 'emit-relay-closed', grant: { id: g1.id, expiresAt: g1.expiresAt } }));
+  await vi.waitFor(() => expect(relayClosedCalls).toContainEqual({
+    code: 4401, localReason: 'AGENT_NET_UPGRADE_401', grant: { id: g1.id, expiresAt: g1.expiresAt },
+  }));
+
+  s1.send(JSON.stringify({ type: 'set-mode', mode: 'upgrade-401-dispose' }));
+  while (s1.bufferedAmount > 0) await new Promise(resolve => setImmediate(resolve));
+  const order: string[] = [];
+  s1.once('close', () => order.push('socket-close'));
+  const replacing1 = s1.replaceClient({ ...baseClient, delegation: g2 } as unknown as AgentNetClient).catch((err: Error) => {
+    order.push('renew-reject:' + err.message);
+    return err;
+  });
+  await vi.waitFor(() => expect(sockets.has(2)).toBe(true));
+  sockets.get(2)!.emit('unexpected-response', {}, { statusCode: 401, resume() {} });
+  const err1 = await replacing1;
+  expect(err1).toBeInstanceOf(Error);
+  expect((err1 as Error).message).toBe('AGENT_NET_UPGRADE_401');
+  await vi.waitFor(() => expect(order).toEqual(['renew-reject:AGENT_NET_UPGRADE_401', 'socket-close']));
+
+  sockets.clear();
+  nextWsId = 0;
+  const s2 = await AgentNetWorkerSocket.open({
+    workerFile,
+    client: { ...baseClient, delegation: g1 } as unknown as AgentNetClient,
+    userId: 'sub',
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => s2.terminate());
+  await vi.waitFor(() => expect(sockets.has(1)).toBe(true));
+  s2.send(JSON.stringify({ type: 'set-mode', mode: 'stale-g1-does-not-taint' }));
+  while (s2.bufferedAmount > 0) await new Promise(resolve => setImmediate(resolve));
+  const replacing2 = s2.replaceClient({ ...baseClient, delegation: g2 } as unknown as AgentNetClient);
+  await vi.waitFor(() => expect(sockets.has(2)).toBe(true));
+  sockets.get(1)!.emit('close', 4401, Buffer.from('access revoked'));
+  sockets.get(2)!.emit('close', 1006, Buffer.alloc(0));
+  await expect(replacing2).rejects.toThrow('AGENT_NET_SOCKET_CLOSED');
+});
+
+it('forwards clockOffsetMs to worker and propagates Date headers from WS 401 and /api/agent-net/info control requests', async () => {
+  const serverDate = 'Wed, 23 Dec 2026 09:00:00 GMT';
+  const syncedDates: string[] = [];
+  let wsObservedDate: string | undefined;
+  let infoObservedDate: string | undefined;
+  let initClockOffset: number | undefined;
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', (message) => {
+  if (message.type === 'init') {
+    parentPort.postMessage({ type: 'log', level: 'info', message: 'offset:' + String(message.client.clockOffsetMs) });
+    parentPort.postMessage({ type: 'ready' });
+    parentPort.postMessage({ type: 'ws-open', id: 1, url: message.client.base.replace(/^http/, 'ws') + '/api/agent-net/ws', headers: {} });
+    parentPort.postMessage({ type: 'http-request', id: 2, method: 'GET', url: message.client.base + '/api/agent-net/info', headers: {} });
+  } else if (message.type === 'ws-event' && message.event === 'unexpected-response') {
+    parentPort.postMessage({ type: 'log', level: 'info', message: 'ws-date:' + String(message.date ?? '') });
+  } else if (message.type === 'http-result' && message.id === 2) {
+    parentPort.postMessage({ type: 'log', level: 'info', message: 'info-date:' + String(message.date ?? '') });
+  }
+});
+`));
+  const client = {
+    base: 'https://worker-clock.example.test',
+    path: (value: string) => '/api/agent-net' + value,
+    delegation: undefined,
+    rootPublicKey: 'root',
+    identity: { deviceId: 'unit-device' },
+    certificate: { subject: 'unit-user' },
+    clockOffsetMs: () => -135_000,
+    syncClockOffsetFromDate: (rawDate: string | null | undefined) => {
+      if (rawDate) syncedDates.push(rawDate);
+      return true;
+    },
+    transport: {
+      ownerPinnedHttp: false,
+      fetch: vi.fn(async () => new Response(JSON.stringify({ protocolVersion: 2 }), { status: 200, headers: { date: serverDate } })),
+      createWebSocket: () => {
+        const ws = Object.assign(new EventEmitter(), {
+          readyState: WebSocket.CONNECTING,
+          bufferedAmount: 0,
+          send() {},
+          close() {},
+          terminate() {},
+        });
+        ws.on('newListener', (event) => {
+          if (event !== 'unexpected-response') return;
+          queueMicrotask(() => ws.emit('unexpected-response', {}, { statusCode: 401, headers: { date: serverDate }, resume() {} }));
+        });
+        return ws as unknown as WebSocket;
+      },
+    },
+  } as unknown as AgentNetClient;
+
+  expect(workerClient(client).clockOffsetMs).toBe(-135_000);
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile,
+    client,
+    userId: 'unit-user',
+    log: {
+      info(line) {
+        if (line.startsWith('offset:')) initClockOffset = Number(line.slice('offset:'.length));
+        if (line.startsWith('ws-date:')) wsObservedDate = line.slice('ws-date:'.length);
+        if (line.startsWith('info-date:')) infoObservedDate = line.slice('info-date:'.length);
+      },
+      warn() {},
+    },
+  });
+  cleanup.push(() => socket.terminate());
+
+  await vi.waitFor(() => {
+    expect(initClockOffset).toBe(-135_000);
+    expect(wsObservedDate).toBe(serverDate);
+    expect(infoObservedDate).toBe(serverDate);
+  });
+  expect(syncedDates).toEqual([serverDate, serverDate]);
+});
+
+it('probes and terminates a wedged relay send queue after the bounded stall timeout instead of hanging', async () => {
+  let terminated = false;
+  let pings = 0;
+  const pending: Array<() => void> = [];
+  const uplink = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN as number,
+    bufferedAmount: 0,
+    ping() { pings += 1; },
+    send(data: Uint8Array, _options: unknown, done: () => void) {
+      const packet = Buffer.from(data);
+      this.bufferedAmount += packet.length;
+      pending.push(() => {
+        this.bufferedAmount -= packet.length;
+        done();
+      });
+    },
+    terminate() {
+      terminated = true;
+      this.readyState = WebSocket.CLOSED;
+      uplink.emit('close', 1006, Buffer.alloc(0));
+    },
+  });
+  const connected = once(uplink, 'open');
+  const client = {
+    base: 'http://relay.invalid',
+    path: (value: string) => value,
+    delegation: undefined,
+    rootPublicKey: 'root',
+    identity: { deviceId: 'unit-device' },
+    certificate: { subject: 'unit-user' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { setImmediate(() => uplink.emit('open')); return uplink; } },
+  } as unknown as AgentNetClient;
+  const warnings: string[] = [];
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile: datagramWorker,
+    client,
+    userId: 'unit-user',
+    uplinkMaxQueueDelayMs: 20,
+    uplinkStallReconnectMs: 80,
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+    log: { info: () => undefined, warn: (line: string) => { warnings.push(line); } },
+  } as Parameters<typeof AgentNetWorkerSocket.open>[0]);
+  cleanup.push(() => socket.terminate());
+  await connected;
+
+  let now = 5_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  cleanup.push(() => clock.mockRestore());
+
+  socket.send(JSON.stringify({ tag: 1, count: 1, size: 16 * 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
+  expect(pending).toHaveLength(1);
+  now += 25;
+  socket.send(JSON.stringify({ tag: 2, count: 2, size: 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
+  expect(pings).toBeGreaterThan(0);
+  pending.splice(0).forEach(flush => flush());
+
+  socket.send(JSON.stringify({ tag: 3, count: 1, size: 16 * 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
+  now += 25;
+  socket.send(JSON.stringify({ tag: 4, count: 2, size: 1024 }));
+  while (socket.bufferedAmount > 0) await tick();
+
+  await vi.waitFor(() => {
+    expect(terminated).toBe(true);
+  }, { timeout: 2_000 });
+  expect(warnings.some((line) => line.includes('remained stalled for 80ms'))).toBe(true);
+  expect(warnings.filter(line => line.includes('send queue has not moved'))).toHaveLength(1);
+});

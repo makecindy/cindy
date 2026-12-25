@@ -4,10 +4,10 @@ import { mkdtemp, mkdir, rename, rm } from 'node:fs/promises';
 import os from 'node:os';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { BUILTIN_TEMPLATES } from '@cindy/maker-scheduler';
 import { createFromScheduleTemplate } from '../scheduleOperationsCore';
-import { captureTemplateDocument, captureTemplatePeer, currentTemplateWrite, prepareTemplate, templateSender } from '../scheduleTemplateCreateCore';
+import { captureTemplateDocument, captureTemplatePeer, currentTemplateWrite, parseScheduleTemplate, prepareTemplate, templateSender } from '../scheduleTemplateCreateCore';
 
 const resources = { projects: async (): Promise<string[]> => [], session: async (id: string) => id === 'bound' };
 const trusted = { check: templateSender(false, undefined, () => true), deliver() {} };
@@ -161,3 +161,26 @@ it('keeps a pending device call on the admitted link when the same controller re
     await rm(home, { recursive: true, force: true });
   }
 });
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+it.each(['Asia/Seoul', 'America/New_York'])(
+  'resolves built-in template timezone to host runtime timezone %s unless overridden',
+  (hostTimezone) => {
+    vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({
+      locale: 'en-US',
+      calendar: 'gregory',
+      numberingSystem: 'latn',
+      timeZone: hostTimezone,
+    });
+    expect(parseScheduleTemplate({ templateId: 'pr-gatekeeper' }).timezone).toBe(hostTimezone);
+    expect(
+      parseScheduleTemplate({
+        templateId: 'pr-gatekeeper',
+        overrides: { timezone: 'Europe/Berlin' },
+      }).timezone,
+    ).toBe('Europe/Berlin');
+  },
+);

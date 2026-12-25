@@ -572,6 +572,23 @@ describe('task info and retained Home behavior', () => {
     expect(options.dialogueCount).toBe(5);
   });
 
+  it('names each computer once however many projects it has', async () => {
+    const { i18n } = await import('@/i18n');
+    const lookups = (projects: number) => {
+      const sessions = Array.from({ length: projects }, (_, i) => ({ ...item(String(i)).session, workingDir: `/p${i}`,
+        workspaceKind: 'project' as const, deviceLinkDeviceId: `d${i % 2}`, deviceLinkDeviceName: `Computer ${i % 2}` }));
+      const readLabel = vi.spyOn(i18n, 'getResource');
+      const names = buildMobileHomeFilterIndex({ sessions }).projects.map(project => project.deviceName);
+      const count = readLabel.mock.calls.length;
+      readLabel.mockRestore();
+      expect(names).toHaveLength(projects);
+      expect(new Set(names)).toEqual(new Set(['Computer 0', 'Computer 1']));
+      return count;
+    };
+    expect(lookups(2)).toBeGreaterThan(0);
+    expect(lookups(60)).toBe(lookups(2));
+  });
+
   it('keeps hidden project slots when applying the actual host-visible subset', () => {
     const visible = surfaceValue('visibleKeys', { visibleProjectKeys: ['A', 'C', 'read-only'], hostWritable: new Set(['A', 'B', 'C']) });
     expect(reorderVisibleProjectByDropIndex(['A', 'B', 'C'], visible, 'C', 0)).toEqual(['C', 'B', 'A']);
@@ -769,7 +786,7 @@ describe('task info and retained Home behavior', () => {
   });
 
   it('seeds viewer manual order from displayed sequence when an inferred host is unavailable', async () => {
-    const useCallback = (fn: unknown) => fn;
+    const useStableCallback = (fn: unknown) => fn;
     const baseProjects = [
       { kind: 'project', key: 'device:older-mac:/recency-first', deviceId: 'older-mac' },
       { kind: 'project', key: 'device:older-mac:/created-first', deviceId: 'older-mac' },
@@ -784,7 +801,7 @@ describe('task info and retained Home behavior', () => {
       const applyHostProjectOrder = vi.fn(async () => options.applyResult ?? { kind: 'unavailable' as const });
       const hostProjectOrders = new Map(options.snapshot ? [['older-mac', options.snapshot]] : []);
       const applyDisplayView = surfaceValue('applyDisplayView', {
-        useCallback,
+        useStableCallback,
         accountGeneration: 1,
         homeAccountGenerationRef: { current: 1 },
         viewPrefsTouchedRef: { current: false },
@@ -793,7 +810,7 @@ describe('task info and retained Home behavior', () => {
         manualProjectOrder: [],
         snapshotManualProjectOrder,
         visualProjectKeysRef: { current: ['device:older-mac:/created-first', 'device:older-mac:/recency-first'] },
-        home: { projects: baseProjects },
+        taskModeProjects: () => baseProjects,
         projectOrderWriteLedger,
         projectOrderScope: { kind: 'host', deviceId: 'older-mac' },
         selectedHostOrder: options.snapshot,
@@ -861,7 +878,7 @@ describe('task info and retained Home behavior', () => {
       workspaceKind: 'project', status: 'active', deviceLinkDeviceId: 'd', deviceLinkDeviceName: 'Computer',
       pinnedAt: name === 'A' ? new Date(NOW).toISOString() : null }));
     const result = surfaceValue('projectFilterUniverse', { useMemo, buildMobileHomeFilterIndex,
-      deviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
+      listDeviceModels: [], scheduleIndex: new Map(), selectedDeviceId: null, homeSessions: sessions,
       projectAliases: new Map([['device:d:/A', 'Customer Portal']]),
       t: (key: string) => key, searchQuery: 'no match', statusFilter: 'running', taskListMode: 'inbox' });
     expect(result.projects.map((project: { workingDir: string }) => project.workingDir).sort()).toEqual(['/A', '/B']);
@@ -875,7 +892,8 @@ describe('task info and retained Home behavior', () => {
         useHomeFilterClock: (active: boolean) => active })).toBe(enabled);
     }
     const input = home({ chats: [item('recent', { daysAgo: 0.5 })] });
-    const scope = { useMemo, sharedGroup: { home: input }, applyHomeContentFilters,
+    const scope = { listVisible: true, useVisibleMemo: (_visible: boolean, create: () => unknown) => create(),
+      sharedGroup: { home: input }, applyHomeContentFilters,
       contentFilters: { ...NO_FILTERS, lastActivity: '1d' } };
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW }).chats).toHaveLength(1);
     expect(surfaceValue('filteredHome', { ...scope, filterTick: NOW + DAY }).chats).toHaveLength(0);

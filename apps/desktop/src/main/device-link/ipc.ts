@@ -31,6 +31,7 @@ import { isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import { currentOauthIdentityScope, trustOauthPeer } from '../plugin-oauth/desktopIdentity.js';
 import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../plugin-oauth/identityResolver.js';
+import { deviceRejoinHints } from './rejoinHints.js';
 import { getDeviceId } from '../authManager.js';
 import { markStartupMilestone } from '../startupTimeline.js';
 import { copyPrivateDeviceCode } from '../plugin-oauth/deviceCodeClipboard.js';
@@ -72,12 +73,15 @@ import {
   type DeviceLinkDeviceView,
   type DeviceLinkPeerPathPreference,
   type DeviceLinkState,
+  type KeepAwakePowerSource,
+  type KeepAwakeState,
   type DeviceLinkPeerLinksSnapshot,
   type DeviceLinkWolPowerAction,
   type DeviceLinkWolPowerResult,
   type DeviceLinkWolStatusSnapshot,
   type DeviceLinkWolWakeResult,
 } from '../../shared/deviceLinkIpc';
+import { getKeepAwakeState } from './keepAwakePowerMonitor';
 import {
   buildWolRelayDirectoryScope,
   configureDesktopWolTransport,
@@ -90,7 +94,7 @@ import {
   type WolAccountDirectorySnapshot,
 } from './wolService.desktop';
 import { resolveWolExplicitlyDisabledOnline } from './controllerPresenceDirectory.js';
-import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
+import { AgentNetRejoinError, type AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
   getDeviceLinkStatus,
   getDirectDataDeviceIds,
@@ -106,6 +110,7 @@ import {
   replaceDeviceIdentityAndRestart,
   getUnresponsiveDeviceIds,
   getUntrustedTransportDeviceIds,
+  getRevokedByRemoteDeviceIds,
   clearPeerUntrustedTransport,
   clearDeviceResponsiveness,
   confirmMemberSettings,
@@ -241,7 +246,7 @@ export interface DeviceLinkIpcDeps {
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
   setEnabled(enabled: boolean): Promise<void | string>;
   setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
-  setKeepAwake(enabled: boolean): Promise<void>;
+  setKeepAwake(enabled: boolean, source?: KeepAwakePowerSource): Promise<void>;
   setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
   onDevicesListed?(
     devices: readonly WolAccountDevice[],
@@ -311,7 +316,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       return {
         remoteControlEnabled: s.remoteControlEnabled,
         remoteTerminalEnabled: s.remoteTerminalEnabled,
-        keepAwake: s.keepAwake,
+        ...getKeepAwakeState(s),
         ...(s.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
         linkStatus: getDeviceLinkStatus(),
         directDataDeviceIds: getDirectDataDeviceIds(),
@@ -321,6 +326,7 @@ export function defaultDeps(): DeviceLinkIpcDeps {
         controlledBy: getActiveControllers(),
         revokedControllers: s.revokedControllers,
         disabledControlDeviceIds: s.disabledControlDeviceIds,
+        revokedByRemoteDeviceIds: getRevokedByRemoteDeviceIds(),
         unresponsiveDeviceIds: getUnresponsiveDeviceIds(),
         untrustedTransportDeviceIds: getUntrustedTransportDeviceIds(),
       };
@@ -449,6 +455,8 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
     remoteControlEnabled: false,
     remoteTerminalEnabled: false,
     keepAwake: state.keepAwake,
+    ...(state.keepAwakeOnBattery !== undefined ? { keepAwakeOnBattery: state.keepAwakeOnBattery } : {}),
+    ...(state.hasBattery !== undefined ? { hasBattery: state.hasBattery } : {}),
     ...(state.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     linkStatus: 'stopped',
     connectionIssue: null,
@@ -456,6 +464,7 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
     controlledBy: [],
     revokedControllers: [],
     disabledControlDeviceIds: [],
+    revokedByRemoteDeviceIds: [],
     unresponsiveDeviceIds: [],
     untrustedTransportDeviceIds: [],
   };
@@ -489,11 +498,17 @@ export async function handleSetRemoteTerminalEnabled(
 export async function handleSetKeepAwake(
   deps: DeviceLinkIpcDeps,
   enabled: unknown,
-): Promise<{ keepAwake: boolean }> {
+  source?: unknown,
+): Promise<Partial<KeepAwakeState>> {
   if (typeof enabled !== 'boolean') {
     throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
   }
-  await deps.setKeepAwake(enabled);
+  if (source !== undefined && source !== 'ac' && source !== 'battery') {
+    throwIpcError('INVALID_PARAMS', 'source must be ac or battery');
+  }
+  if (source === undefined) await deps.setKeepAwake(enabled);
+  else await deps.setKeepAwake(enabled, source);
+  if (source === 'battery') return { keepAwakeOnBattery: enabled };
   return { keepAwake: enabled };
 }
 
@@ -572,8 +587,8 @@ export async function handleRemotePowerDevice(
   if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'targetDeviceId is required');
   }
-  if (action !== 'sleep' && action !== 'restart') {
-    throwIpcError('INVALID_PARAMS', 'action must be sleep or restart');
+  if (action !== 'sleep' && action !== 'restart' && action !== 'shutdown') {
+    throwIpcError('INVALID_PARAMS', 'action must be sleep, restart, or shutdown');
   }
   const result = await desktopWolService.requestRemotePowerFromController(
     targetDeviceId.trim(),
@@ -596,6 +611,9 @@ export async function handleRejoin(deps: DeviceLinkIpcDeps): Promise<{ agentNet:
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     if (message === 'DEVICE_REJOIN_UNSUPPORTED') throwIpcError('NOT_FOUND', message);
+    if (error instanceof AgentNetRejoinError && error.outcome === 'requires-approval') {
+      throwIpcError('AGENT_NET_REJOIN_REQUIRES_APPROVAL', message);
+    }
     if (message === 'AGENT_NET_REJOIN_FAILED') throwIpcError('PRECONDITION_FAILED', message);
     log.warn('rejoin failed', error);
     throwIpcError('INTERNAL', 'rejoin failed');
@@ -629,6 +647,7 @@ export async function handleSetDeviceControlEnabled(
 }
 
 type DeviceListResult = {
+  rejoinHints?: import('../../shared/deviceLinkIpc.js').DeviceRejoinHints;
   devices: DeviceLinkDeviceView[];
   accountDirectory?: true;
   stale?: true;
@@ -808,7 +827,7 @@ export function handleListDevices(
       const wolDirectoryScope = wolRowAuthoritative ? result.wolDirectoryScope : undefined;
       const wolPruneAuthoritative = Boolean(wolDirectoryScope);
       const wolDevices: WolAccountDevice[] = [];
-      const projected = {
+      const projected: DeviceListResult = {
         devices: reconciled.devices.map(device => {
           const deviceId = device.deviceId;
           const nonMobile = !isMobilePlatform(device.platform);
@@ -915,6 +934,10 @@ export function handleListDevices(
         displayBudget: { remainingMs: Math.max(0, remainingMs) },
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
+      if (authoritative && isLatestDirectorySnapshot && result.accountDirectory && remainingMs > 0
+        && projected.devices.some(row => row.isSelf) && activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
+        projected.rejoinHints = deviceRejoinHints(result.devices, projected.devices);
+      }
       wolDevicesByListResult.set(projected, {
         devices: wolDevices,
         authoritative: wolAccountAuthoritative,
@@ -2429,9 +2452,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     assertTrustedAppRendererEvent(e);
     return gated(handleSetRemoteTerminalEnabled)(deps, enabled);
   });
-  ipcMain.handle(DEVICE_LINK_INVOKE.SET_KEEP_AWAKE, (_e, enabled: unknown) =>
-    handleSetKeepAwake(deps, enabled),
-  );
+  ipcMain.handle(DEVICE_LINK_INVOKE.SET_KEEP_AWAKE, (e, enabled: unknown, source?: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    return handleSetKeepAwake(deps, enabled, source);
+  });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_DEVICE_CONTROL_ENABLED, (e, payload: unknown) => {
     assertTrustedAppRendererEvent(e);
     requireDeviceLinkCapability();
@@ -2445,6 +2469,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST, async (event) => {
     assertTrustedAppRendererEvent(event);
     return desktopCloudComputerClient.list();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RESTORED_MODEL, async (event, previous: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.restoredModel(previous);
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, async (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -2557,7 +2585,15 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       assertTrustedAppRendererEvent(e);
       if (!Array.isArray(p.args) || p.args.length !== 1) throwIpcError('INVALID_PARAMS', 'Invalid viewer probe');
       const probe = parseRemoteDesktopRequest(p.args[0]);
-      if (probe.op !== 'capabilities' && probe.op !== 'screens') throwIpcError('PERMISSION_DENIED', 'Viewer window required');
+      if (
+        probe.op !== 'capabilities'
+        && probe.op !== 'screens'
+        && probe.op !== 'sessions'
+        && probe.op !== 'forceStop'
+        && probe.op !== 'lockScreen'
+      ) {
+        throwIpcError('PERMISSION_DENIED', 'Viewer window required');
+      }
       const scoped = invokeDepsForWindow(e.sender);
       return handleInvoke({ ...scoped, invoke: (peer, _channel, _args, options) =>
         viewerRelay(e.sender, peer, probe, () => {
@@ -2809,7 +2845,8 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     getSelfDeviceId: () => getSelfDeviceId(),
     listAccountDevices: async () => readWolDirectorySnapshotForListResult(await handleListDevices(deps)),
     invokePeerWol: async (deviceId, request) => {
-      const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background: true });
+      const background = request.op === 'profile' || request.op === 'probe';
+      const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background });
       if (result.ok) return result.result;
       throw Object.assign(new Error(result.error.message || result.error.code), {
         code: result.error.code,

@@ -132,7 +132,7 @@ export type SessionRowWithCount = SessionRow & {
 
 const PREVIEW_MAX_CHARS = 140;
 const PREVIEW_CONTENT_BOUND_CHARS = 4096;
-const PREVIEW_CACHE_ENTRIES = 1024;
+const PREVIEW_CACHE_ENTRIES = 4096;
 const plainPreviewCache = new Map<string, string | null>();
 
 export function finalizePlainPreview(
@@ -330,27 +330,41 @@ function importedReplyText(content: unknown): unknown {
   return texts.join('');
 }
 
-export function messageToCamel(row: MessageRow): Message {
-  let content: unknown = row.content;
+function parseRawAgentMeta(raw: string | null | undefined): AgentMeta | null {
+  if (raw === null || raw === undefined) return null;
   try {
-    content = JSON.parse(row.content);
+    return JSON.parse(raw) as AgentMeta;
   } catch {
-    content = row.content;
+    return null;
   }
-  if (row.role === 'assistant' && row.clientId?.startsWith('cloud-history:')) {
+}
+
+export function projectStoredMessageContent(
+  role: string,
+  rawContent: string,
+  clientId?: string | null,
+  agentMeta?: AgentMeta | string | null,
+): unknown {
+  let content: unknown = rawContent;
+  try {
+    content = JSON.parse(rawContent);
+  } catch {
+    content = rawContent;
+  }
+  if (role === 'assistant' && clientId?.startsWith('cloud-history:')) {
     content = importedReplyText(content);
   }
-  if (row.role === 'assistant' && typeof content === 'string') {
+  if (role === 'assistant' && typeof content === 'string') {
     content = stripInternalWebCitations(content);
   }
-  let agentMeta: AgentMeta | null = null;
-  if (row.agentMeta !== null && row.agentMeta !== undefined) {
-    try {
-      agentMeta = JSON.parse(row.agentMeta) as AgentMeta;
-    } catch {
-      agentMeta = null;
-    }
-  }
+  const parsedMeta = typeof agentMeta === 'string' ? parseRawAgentMeta(agentMeta) : agentMeta ?? null;
+  return role === 'agent_switch'
+    ? projectHandoffPreview(content)
+    : projectMcpAppHistory(content, parsedMeta?.mcpApp === true);
+}
+
+export function messageToCamel(row: MessageRow): Message {
+  let agentMeta = parseRawAgentMeta(row.agentMeta);
   const rebuild = (agentMeta as (AgentMeta & { contextRebuild?: unknown }) | null)?.contextRebuild;
   if (rebuild) {
     const contextRebuild = projectHandoffPreview(rebuild);
@@ -361,9 +375,7 @@ export function messageToCamel(row: MessageRow): Message {
     clientId: row.clientId,
     sessionId: row.sessionId,
     role: row.role as MessageRole,
-    content: row.role === 'agent_switch'
-      ? projectHandoffPreview(content)
-      : projectMcpAppHistory(content, agentMeta?.mcpApp === true),
+    content: projectStoredMessageContent(row.role, row.content, row.clientId, agentMeta),
     toolUseId: row.toolUseId,
     agentMeta,
     agentKind: (row.agentKind as 'cc' | 'codex' | 'pi' | null) ?? null,
@@ -515,7 +527,11 @@ export function sessionPatchToRow(
     out.snoozedAt = patch.snoozedUntil === null ? null : Date.now();
   }
   if (patch.notificationsMuted !== undefined) out.notificationsMuted = !!patch.notificationsMuted;
-  if (patch.inboxHandled !== undefined) out.inboxHandledAt = patch.inboxHandled && typeof patch.inboxHandled === 'object' ? null : Date.now();
+  if (patch.inboxHandled !== undefined) {
+    const reopening = Boolean(patch.inboxHandled && typeof patch.inboxHandled === 'object');
+    out.inboxHandledAt = reopening ? null : Date.now();
+    if (reopening) out.lastTurnInboxPolicy = null;
+  }
   if (patch.status !== undefined) {
     out.status = patch.status;
     out.snoozedUntil = null;

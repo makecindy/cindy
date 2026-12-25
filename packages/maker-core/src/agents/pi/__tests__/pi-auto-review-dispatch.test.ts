@@ -1945,6 +1945,42 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
   });
 
+  it('allows a supplement only on the built-in question tool’s own select', async () => {
+    const handle = await start();
+    const title = 'Travel';
+    const options = ['Train', 'Bus'];
+    const combined = JSON.stringify(['Train', 'Window seat']);
+    const resolve = vi.fn(async (request: InteractionRequest): Promise<InteractionDecision> => ({
+      kind: 'ask_user_question', answers: { [title]: request.requestId === 'built-in' ? combined : 'Bus' },
+    }));
+    handle.setInteractionResolver(resolve);
+    const mark = (statusText: string) => captured.onEvent!({
+      type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:question-select', statusText,
+    });
+    const select = (id: string) => {
+      captured.onEvent!({ type: 'extension_ui_request', id, method: 'select', title, options });
+      return waitForResponse(id);
+    };
+    try {
+      captured.onEvent!({ type: 'agent_start' });
+      captured.onEvent!({ type: 'tool_execution_start', toolName: 'ask_user_question', toolCallId: 'travel' });
+      mark('travel');
+      expect(await select('built-in')).toEqual({ type: 'extension_ui_response', id: 'built-in', value: combined });
+      await select('extension');
+      mark('unrelated');
+      await select('unknown');
+      mark('travel');
+      captured.onEvent!({ type: 'tool_execution_end', toolName: 'ask_user_question', toolCallId: 'travel' });
+      await select('expired');
+      const question = { question: title, header: title, options: options.map(label => ({ label })) };
+      const constrained = { ...question, answerConstraints: { required: false } };
+      expect(resolve.mock.calls.map(([request]) => request.kind === 'ask_user_question' && request.questions[0]))
+        .toEqual([question, constrained, constrained, constrained]);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it.each([
     ['selected label', 'Blue (Recommended)'],
     ['custom text resembling a combined answer', '["Blue (Recommended)","note"]'],
@@ -4110,11 +4146,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       try {
         const index = captured.args.indexOf('--tools');
         const tools = index < 0 ? undefined : captured.args[index + 1];
-        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write');
+        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write,+read,+grep,+find,+ls');
         else if (mode === 'ordinary') expect(tools).toBeUndefined();
         else {
           expect(tools).toBeDefined();
-          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write']) expect(tools!.split(',')).not.toContain(name);
+          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write', '+read', '+grep', '+find', '+ls']) expect(tools!.split(',')).not.toContain(name);
         }
         expect(captured.requests).toContainEqual(expect.objectContaining({ type: 'switch_session', sessionPath: resumeFile }));
       } finally { await handle.close(); }
@@ -4711,6 +4747,18 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await systemHandle.close();
   });
 
+  it.each([
+    ['owner_changed', 'system-deny:owner_changed'],
+    ['session_replaced', 'system-deny:session_replaced'],
+    ['unknown_code', 'user-deny:unknown_code'],
+  ])('reports the Host denial %s with its source', async (reason, value) => {
+    const handle = await start('ask');
+    handle.setInteractionResolver?.(async () => ({ kind: 'permission', behavior: 'deny', reason }) as never);
+    firePermissionInputRequest('deny-host', 'write', { path: '/tmp/host-denied.txt' });
+    expect(await waitForResponse('deny-host')).toMatchObject({ value });
+    await handle.close();
+  });
+
   it('passes the actual Auto-review reason back to the Pi tool hook', async () => {
     const handle = await start('auto', async () => ({ verdict: 'block' as const, reason: 'User requested read-only analysis.' }));
     firePermissionInputRequest('deny-auto-reason', 'write', { path: '/tmp/blocked.txt' });
@@ -4878,7 +4926,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await handle.steer!({ type: 'user', content: 'Send this.' }, source('/tmp/attachment-b.txt'));
     expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
     expect(reviewer).toHaveBeenCalledTimes(2);
-    expect(reviewer.mock.calls[0][0].userIntent).toBe(reviewer.mock.calls[1][0].userIntent);
+    const currentUserReferences = { attachments: { images: 0, files: 1 } };
+    expect(reviewer.mock.calls.map(([request]) => request.userIntent)).toEqual([
+      { earlierUserMessages: [], currentUserMessage: 'Send this.', currentUserReferences },
+      { earlierUserMessages: ['Send this.'], currentUserMessage: 'Send this.', currentUserReferences },
+    ]);
     release({ verdict });
     expect(await old).toMatchObject({ verdict: 'block', reason: expect.stringContaining('User instructions changed') });
     await handle.close();

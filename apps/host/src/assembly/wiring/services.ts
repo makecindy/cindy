@@ -11,7 +11,11 @@ import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, 
 import { requireAppCapability } from '../../../../desktop/src/main/appCapabilities.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
-import { getKnownControllerIds } from '../../../../desktop/src/main/device-link/subscriptions.js';
+import {
+  getRemoteArchiveProtection,
+  onRemoteArchiveProtectionRelaxed,
+} from '../../../../desktop/src/main/device-link/subscriptions.js';
+import { getHostProtectedComposerDraftSessionKeysSync } from '../../agent/composer-drafts.js';
 import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
 import { pinDirectory } from '../../../../desktop/src/main/utils/pinnedDirectory.js';
 import { createChatInviteShares } from '../../../../desktop/src/main/maker-ipc/chatInviteSharesCore.js';
@@ -21,6 +25,7 @@ import {
   groupAssistantId, readChatActors, readChatMe, type ChatRequest,
 } from '../../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { readTeammateProjectMode } from '../../../../desktop/src/main/maker-ipc/botWorkspaceRuntime.js';
+import { groupBotModelRoute, groupBotModelRouteOverrideOf } from '../../../../desktop/src/shared/groupBotSettings.js';
 import { ownTeammateProjectPrimaryModel, readOwnTeammateProject } from '../../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { createHostGroupChatRequest } from '../../agent/group-chat-request.js';
@@ -74,6 +79,7 @@ import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeO
 import { hostWindowKey } from '../wave4-contribution-live.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
+import { taskBindingOwners, type TaskBindingSources } from '../task-bindings.js';
 import type { HostPluginWindowPrompts } from '../../agent/wave4/pluginConfirmationsCore.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
 import type { createHostModelAccess } from '../../agent/model-access.js';
@@ -100,6 +106,7 @@ import { assertNoSshSessionReferences, releasedSshLaunchFence } from '../ssh-loc
 import { hostSetupTransfer, type SetupTransferServices } from '../setup-transfer.js';
 import { hostSetupOwnerSettingsGroups } from '../setup-settings-groups.js';
 import type { MakerMemorySettingsDeps } from '../../ipc-bindings/maker-memory-settings.js';
+import { hostRefusesScriptCapabilities } from '../../agent/hostScriptCapabilitiesCore.js';
 
 
 type LivePorts = ReturnType<typeof createLiveRuntimePorts>['ports'];
@@ -638,6 +645,13 @@ export function batchOneSources(s: BatchSource, source: {
       return source.groupEntry?.()?.readProjectDir?.(groupId) ?? null;
     },
     readEffectiveBotModelChain: profilePorts.readEffectiveBotModelChain,
+    fillModelGroupRoute: async route => {
+      if (!source.current()) missing();
+      const [filled] = await profilePorts
+        .readEffectiveBotModelChain({ modelChainOverride: [groupBotModelRoute(route)] })
+        .catch(() => []);
+      return filled ? groupBotModelRouteOverrideOf(filled) : route;
+    },
   };
   let localDeviceId: string | undefined;
   const localIdentity = Object.freeze({
@@ -756,7 +770,7 @@ export function batchOneSources(s: BatchSource, source: {
   };
 }
 
-export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & SetupTransferServices & {
+export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & SetupTransferServices & TaskBindingSources & {
   readonly hostSessionStop?: {
     readonly busy?: {
       readonly forArchive?: (sessionId: string) => boolean;
@@ -786,6 +800,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     s.eventHub.publish({ ...event, ownerStamp: s.taskWriteAdmission.readOwnerStamp() });
   };
   const getMaker = () => { check(); return graph?.maker ?? missing(); };
+  const taskBindings = taskBindingOwners(s, check);
   const model = graph && { userDataDir: profileDir, getMaker, providerConfig: source.config,
     gateway: s.currentGateway(), auxiliary: source.auxiliary, logger: s.hostLog };
   const busy = (id: string) => queue.isTurnRunning(id) || queue.hasPendingQueuedWork(id)
@@ -828,7 +843,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
     setupLink: source.setupLink,
-    setupPreviewSkills: () => setupSources.previewSkills(),
+    setupPreviewSkills: wanted => setupSources.previewSkills(wanted),
     setupExecution: createSetupHostExecution({
       ...setupSources,
       transfer: hostSetupTransfer(s, () => source.config),
@@ -837,7 +852,8 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
     }),
     taskLink: source.taskLink, taskVersion: () => s.layout.version,
     drainTaskHistories() { check(); return queue.drainHistories(); },
-    taskArrival: taskArrival(queue, check, readHostDeviceName),
+    taskArrival: taskArrival(queue, check, readHostDeviceName, taskBindings),
+    taskBindings,
     taskTurns: taskTurns(queue, () => { check(); return graph?.maker; }),
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
@@ -877,7 +893,9 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'> & 
           pending: async id => isRunning(id) || isProtected(id),
         };
       },
-      remoteUnknown: () => getKnownControllerIds().length > 0,
+      remoteProtection: () => getRemoteArchiveProtection(),
+      hostDrafts: () => getHostProtectedComposerDraftSessionKeysSync(),
+      onRemoteProtectionRelaxed: listener => onRemoteArchiveProtectionRelaxed(listener),
       canRun: () => Boolean(s.layout?.packaged) || process.env.XDT_SCHEDULER_PASSIVE !== '1',
       publish,
       warn: message => s.hostLog.warn(message),
@@ -1251,7 +1269,7 @@ export function batchThreeSources(s: BatchSource, source: {
         if (plan.agentDeviceId || plan.modelAgentDeviceId || plan.agentKind === 'acp' || plan.modelAgentKind === 'acp' ||
             ((plan.targetSessionId || plan.persistentSession) && plan.modelAgentKind) || plan.preRunPlugin || plan.primaryHostKey ||
             plan.prTrigger || plan.webhookTrigger || plan.notify?.feishu || plan.notify?.wecomGroup ||
-            plan.scriptConfig?.capabilities.some(c => ['sessions.dispatch', 'settings.read', 'usage.read'].includes(c))) missing();
+            hostRefusesScriptCapabilities(plan.scriptConfig?.capabilities)) missing();
       },
     },
     groupEntry: source.groupEntry,

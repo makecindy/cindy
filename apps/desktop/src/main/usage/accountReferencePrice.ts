@@ -119,6 +119,17 @@ function verifiedPresets(provider: Provider) {
   return index;
 }
 
+export function isOfficialDeepSeekDirectTarget(
+  provider: Provider | undefined,
+  agent: AgentKind,
+  modelId: string,
+): boolean {
+  if (!provider || provider.id === 'xd' || provider.source !== 'user' || provider.auth.method !== 'apiKey') {
+    return false;
+  }
+  return verifiedPresets(provider).get(agent + '\0' + modelId) === 'deepseek';
+}
+
 const tariffProviders = new WeakMap<ModelRegistry, Set<string>>();
 
 function candidateCatalogIds(

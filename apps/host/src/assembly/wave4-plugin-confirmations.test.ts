@@ -201,6 +201,7 @@ async function createFixture(context: TestContext, options?: {
   confirmPlugin?: boolean;
   deviceSync?: true;
   automationAccount?: PluginAutomationAccountFactory;
+  consentPlugin?: boolean;
 }) {
   const t = lifoCleanup(context);
   const delayTrace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
@@ -373,6 +374,24 @@ async function createFixture(context: TestContext, options?: {
     assert.ok(!('rejection' in installedConfirm), JSON.stringify(installedConfirm));
     confirmId = installedGhostStoragePart(installedConfirm.ghost);
   }
+  let consentId = '';
+  if (options?.consentPlugin) {
+    const consentPkg = await writeTestCindyPackage(path.join(root, 'consent-demo.cindy'), {
+      schemaVersion: 3,
+      minCindyVersion: '0.1.61',
+      id: 'consent-demo',
+      name: 'Consent Demo',
+      kind: 'chip',
+      version: '1.0.0',
+      entry: 'main.js',
+      launch: 'resident',
+      agent: { tasks: true, targets: true, observe: true, companions: true, hiddenTasks: true },
+      tools: [{ name: 'noop', description: 'Noop', parameters: { type: 'object' } }],
+    }, { 'main.js': 'export default 1;' });
+    const installedConsent = await manager.install(consentPkg, { namespace: 'local' });
+    assert.ok(!('rejection' in installedConsent), JSON.stringify(installedConsent));
+    consentId = installedGhostStoragePart(installedConsent.ghost);
+  }
   const pages = new Map<string, (message: unknown) => Promise<unknown>>();
 
   const credentials = await createPreparedLinuxCredentialStore({
@@ -380,7 +399,7 @@ async function createFixture(context: TestContext, options?: {
     keyPromise: Promise.resolve(randomBytes(16)),
   });
   const runtime = await createHostPluginRuntime({
-    ...(options?.confirmPlugin ? {
+    ...(options?.confirmPlugin || options?.consentPlugin ? {
       createSandbox: (ports: Parameters<typeof createHeadlessPluginSandbox>[0]) => ({
         ...createHeadlessPluginSandbox(ports),
         adapter: {
@@ -403,7 +422,7 @@ async function createFixture(context: TestContext, options?: {
     getSession: () => undefined,
     requestFileConfirmation: async () => assert.fail('unexpected file confirmation'),
     invalidateFileConfirmations() {},
-    publish(event) { eventHub.publish(event); },
+    publish(channel, payload) { eventHub.publish({ type: 'plugin_push', channel, payload }); },
     modelRouteSources: () => ({
       localViews: async () => [{
         id: 'prov-1',
@@ -460,7 +479,7 @@ async function createFixture(context: TestContext, options?: {
     batch: batchOneSources(services as never, source as never),
   });
   t.after(owners.retire);
-  if (options?.confirmPlugin) await runtime.reconcile();
+  if (options?.confirmPlugin || options?.consentPlugin) await runtime.reconcile();
 
   const assembly = createHostAssemblyContext(hostAssemblySources(services as never));
   const bound = wave4PluginConfirmations.bind(assembly);
@@ -638,9 +657,15 @@ async function createFixture(context: TestContext, options?: {
     richId, richGhost: installedRich.ghost,
     plainId,
     confirmId,
+    consentId,
     sendFromPage(message: unknown) {
       const send = pages.get(confirmId);
       assert.ok(send, 'confirm plugin page is not running');
+      return send(message);
+    },
+    sendFrom(id: string, message: unknown) {
+      const send = pages.get(id);
+      assert.ok(send, `plugin page ${id} is not running`);
       return send(message);
     },
     delayTrace,
@@ -709,6 +734,180 @@ test('ghosts:request-task-approval enforces original-window ownership, one-shot 
   const heldReply = await winA.call('ghosts:request-task-approval', f.richId, 'observe');
   assert.notEqual(heldReply.status, 200);
   f.state.held = false;
+});
+
+async function consentFixture(context: TestContext) {
+  const f = await createFixture(context, { consentPlugin: true });
+  const id = f.consentId;
+  const seen = new Set<unknown>();
+  const ghost = () => f.manager.listReadOnly().find(item => installedGhostStoragePart(item) === id);
+  return {
+    f, id, ghost,
+    errorCode: (result: unknown) => (result as { error?: { code?: unknown } }).error?.code,
+    async prompt(win: Awaited<ReturnType<typeof f.openWindow>>, pending: Promise<unknown>) {
+      const next = await Promise.race([
+        win.waitPrompt('ghosts:install-consent:request', p => p.purpose === 'task-capability' && !seen.has(p.requestId)),
+        pending.then(result => assert.fail(`finished without a capability prompt: ${JSON.stringify(result)}`)),
+      ]);
+      seen.add(next.requestId);
+      return {
+        requestId: next.requestId as string,
+        added: ((next.facts as { added: Array<{ key: string }> }).added).map(item => item.key),
+      };
+    },
+    prompts: (win: Awaited<ReturnType<typeof f.openWindow>>) =>
+      win.events.filter(event => event.channel === 'ghosts:install-consent:request').length,
+  };
+}
+
+const observeTasks = { type: 'observe-request', kind: 'project-tasks', project: 'consent-project' };
+
+test('a plugin page asks the main window before first use of each agent capability, in Desktop order, and keeps a decline quiet', async context => {
+  const { f, id, ghost, errorCode, prompt, prompts } = await consentFixture(context);
+
+  assert.equal(errorCode(await f.sendFrom(id, observeTasks)), 'PERMISSION_DENIED');
+  const secondary = await f.openWindow('secondary');
+  assert.equal(errorCode(await f.sendFrom(id, observeTasks)), 'PERMISSION_DENIED');
+  assert.equal(prompts(secondary), 0);
+
+  const main = await f.openWindow('main');
+  const observing = f.sendFrom(id, observeTasks);
+  const observePrompt = await prompt(main, observing);
+  assert.deepEqual(observePrompt.added, ['agent:observe']);
+  assert.deepEqual((await secondary.resolveInstallConsent({ requestId: observePrompt.requestId, confirmed: true })).body, { handled: false });
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: observePrompt.requestId, confirmed: true })).body, { handled: true });
+  assert.equal(errorCode(await observing), 'TARGET_UNAVAILABLE');
+  assert.equal(ghost()?.observeCapabilityApproved, true);
+  assert.ok(f.publishedEvents.items.some(event => event.type === 'plugin_push' && event.channel === 'ghosts:changed'));
+  assert.equal(errorCode(await f.sendFrom(id, observeTasks)), 'TARGET_UNAVAILABLE');
+
+  const targeting = f.sendFrom(id, { type: 'targets-request', kind: 'capabilities' });
+  const tasksPrompt = await prompt(main, targeting);
+  assert.deepEqual(tasksPrompt.added, ['agent:tasks']);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: tasksPrompt.requestId, confirmed: true })).body, { handled: true });
+  const targetsPrompt = await prompt(main, targeting);
+  assert.deepEqual(targetsPrompt.added, ['agent:targets']);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: targetsPrompt.requestId, confirmed: true })).body, { handled: true });
+  assert.equal((await targeting as { ok?: unknown }).ok, true, JSON.stringify(await targeting));
+  assert.deepEqual([ghost()?.taskCapabilityApproved, ghost()?.targetCapabilityApproved], [true, true]);
+  assert.equal((await f.sendFrom(id, { type: 'tasks-request', kind: 'capabilities' }) as { ok?: unknown }).ok, true);
+  const host = await f.sendFrom(id, { type: 'host-request', kind: 'capabilities' }) as { features: Record<string, unknown> };
+  assert.equal(host.features['tasks.hiddenTasks'], true);
+
+  const promptsBeforeOpen = prompts(main);
+  assert.equal(errorCode(await f.sendFrom(id, { type: 'companions-request', kind: 'open', companionId: 'companion' })), 'PERMISSION_DENIED');
+  assert.equal(prompts(main), promptsBeforeOpen);
+  const listing = f.sendFrom(id, { type: 'companions-request', kind: 'list' });
+  const companionsPrompt = await prompt(main, listing);
+  assert.deepEqual(companionsPrompt.added, ['agent:companions']);
+  const shown = prompts(main);
+  const settingsDuringPrompt = await main.call('ghosts:request-task-approval', id, 'companions');
+  assert.deepEqual(settingsDuringPrompt.body.result, { granted: false });
+  assert.equal(prompts(main), shown);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: companionsPrompt.requestId, confirmed: false })).body, { handled: true });
+  assert.equal(errorCode(await listing), 'PERMISSION_DENIED');
+  assert.equal(errorCode(await f.sendFrom(id, { type: 'companions-request', kind: 'list' })), 'PERMISSION_DENIED');
+  assert.equal(prompts(main), shown);
+  assert.equal(ghost()?.companionsCapabilityApproved, undefined);
+
+  const settings = main.call('ghosts:request-task-approval', id, 'companions');
+  const settingsPrompt = await prompt(main, settings);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: settingsPrompt.requestId, confirmed: true })).body, { handled: true });
+  assert.deepEqual((await settings).body.result, { granted: true });
+  assert.notEqual(errorCode(await f.sendFrom(id, { type: 'companions-request', kind: 'list' })), 'PERMISSION_DENIED');
+  assert.equal(prompts(main), shown + 1);
+});
+
+test('a capability prompt withdrawn by a profile hold, a plugin disable, a closed window or a failed approval write is asked again', async context => {
+  const { f, id, ghost, errorCode, prompt } = await consentFixture(context);
+  const main = await f.openWindow('main');
+  const tasksCapabilities = { type: 'tasks-request', kind: 'capabilities' };
+
+  const observing = f.sendFrom(id, observeTasks);
+  const heldPrompt = await prompt(main, observing);
+  f.state.held = true;
+  f.state.generation += 1;
+  f.state.held = false;
+  await main.resolveInstallConsent({ requestId: heldPrompt.requestId, confirmed: true });
+  assert.equal(errorCode(await observing), 'PERMISSION_DENIED');
+  assert.equal(ghost()?.observeCapabilityApproved, undefined);
+  const observingAgain = f.sendFrom(id, observeTasks);
+  const askedAfterHold = await prompt(main, observingAgain);
+  assert.deepEqual(askedAfterHold.added, ['agent:observe']);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: askedAfterHold.requestId, confirmed: true })).body, { handled: true });
+  assert.equal(errorCode(await observingAgain), 'TARGET_UNAVAILABLE');
+  assert.equal(ghost()?.observeCapabilityApproved, true);
+
+  const tasking = f.sendFrom(id, tasksCapabilities);
+  const disabledPrompt = await prompt(main, tasking);
+  assert.deepEqual(await f.runtime.setEnabled(id, false), { ok: true });
+  await main.waitPrompt('ghosts:install-consent:dismissed', p => p.requestId === disabledPrompt.requestId);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: disabledPrompt.requestId, confirmed: true })).body, { handled: false });
+  assert.notEqual((await tasking as { ok?: unknown }).ok, true);
+  assert.equal(ghost()?.taskCapabilityApproved, undefined);
+
+  assert.deepEqual(await f.runtime.setEnabled(id, true), { ok: true });
+  const taskingAfterEnable = f.sendFrom(id, tasksCapabilities);
+  const askedAfterEnable = await prompt(main, taskingAfterEnable);
+  assert.deepEqual(askedAfterEnable.added, ['agent:tasks']);
+  main.disconnect();
+  assert.notEqual((await taskingAfterEnable as { ok?: unknown }).ok, true);
+  assert.equal(ghost()?.taskCapabilityApproved, undefined);
+
+  const reopened = await f.openWindow('main');
+  const approve = f.manager.approveTaskCapability.bind(f.manager);
+  f.manager.approveTaskCapability = async () => { throw new Error('plugin store unavailable'); };
+  const taskingDuringStoreFailure = f.sendFrom(id, tasksCapabilities);
+  const askedDuringStoreFailure = await prompt(reopened, taskingDuringStoreFailure);
+  assert.deepEqual((await reopened.resolveInstallConsent({ requestId: askedDuringStoreFailure.requestId, confirmed: true })).body, { handled: true });
+  assert.notEqual((await taskingDuringStoreFailure as { ok?: unknown }).ok, true);
+  f.manager.approveTaskCapability = approve;
+  const taskingAfterReopen = f.sendFrom(id, tasksCapabilities);
+  const askedAfterReopen = await prompt(reopened, taskingAfterReopen);
+  assert.deepEqual(askedAfterReopen.added, ['agent:tasks']);
+  assert.deepEqual((await reopened.resolveInstallConsent({ requestId: askedAfterReopen.requestId, confirmed: true })).body, { handled: true });
+  assert.equal((await taskingAfterReopen as { ok?: unknown }).ok, true, JSON.stringify(await taskingAfterReopen));
+  assert.equal(ghost()?.taskCapabilityApproved, true);
+});
+
+test('two first-use requests sent together each get their own prompt instead of a silent decline', async context => {
+  const { f, id, ghost, errorCode, prompt } = await consentFixture(context);
+  const main = await f.openWindow('main');
+  const observing = f.sendFrom(id, observeTasks);
+  const tasking = f.sendFrom(id, { type: 'tasks-request', kind: 'capabilities' });
+  const pending = Promise.race([observing, tasking]);
+  const first = await prompt(main, pending);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: first.requestId, confirmed: true })).body, { handled: true });
+  const second = await prompt(main, Promise.all([observing, tasking]));
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: second.requestId, confirmed: true })).body, { handled: true });
+  assert.deepEqual([...first.added, ...second.added].sort(), ['agent:observe', 'agent:tasks']);
+  assert.equal(errorCode(await observing), 'TARGET_UNAVAILABLE');
+  assert.equal((await tasking as { ok?: unknown }).ok, true, JSON.stringify(await tasking));
+  assert.deepEqual([ghost()?.observeCapabilityApproved, ghost()?.taskCapabilityApproved], [true, true]);
+});
+
+test('stopping a plugin does not wait for a capability approval that is still queued for the plugin store', async context => {
+  const { f, id, ghost, errorCode, prompt } = await consentFixture(context);
+  const main = await f.openWindow('main');
+  const store = Promise.withResolvers<void>();
+  const queued = Promise.withResolvers<void>();
+  const approve = f.manager.approveTaskCapability.bind(f.manager);
+  const writes: Array<Promise<boolean>> = [];
+  f.manager.approveTaskCapability = (...args) => {
+    queued.resolve();
+    const write = store.promise.then(() => approve(...args));
+    writes.push(write);
+    return write;
+  };
+  const observing = f.sendFrom(id, observeTasks);
+  const observePrompt = await prompt(main, observing);
+  await main.resolveInstallConsent({ requestId: observePrompt.requestId, confirmed: true });
+  await queued.promise;
+  assert.deepEqual(await f.runtime.setEnabled(id, false), { ok: true });
+  assert.equal(errorCode(await observing), 'PERMISSION_DENIED');
+  store.resolve();
+  assert.deepEqual(await Promise.all(writes), [false]);
+  assert.equal(ghost()?.observeCapabilityApproved, undefined);
 });
 
 test('ghosts:request-ui-approval distinguishes async cancel from explicit decline and persists approval under slow-fs', async context => {

@@ -6,7 +6,7 @@ import { createScheduleWebhooksCore } from '../agent/maintenance/scheduleWebhook
 import { createPluginEventReceiverKeeper } from '../agent/maintenance/pluginEventReceiverCore.js';
 
 type HostScheduler = CompanionScheduleSource & Pick<ReturnType<typeof createHostScheduler>, 'createFromTemplate' | 'getSchedulerIfInitialized'>
-  & Partial<Pick<ReturnType<typeof createHostScheduler>, 'onStarted'>>;
+  & Partial<Pick<ReturnType<typeof createHostScheduler>, 'onStarted' | 'taskMoveBindings'>>;
 type Provisioning = Pick<ReturnType<typeof createHandoffProvisioningService>, 'retryProvisioning'>;
 type WebhookResources = Parameters<typeof createScheduleWebhooksCore>[1];
 type Lease = WebhookResources['lifetime'] & { assertDeliveryCurrent?(): void };
@@ -79,6 +79,16 @@ export function createMaintenanceServices(ports: {
         });
         return track(work);
       }),
+      taskMoveBindings: scheduler && ports.scheduler.taskMoveBindings && ((owner: NonNullable<HostScheduler['taskMoveBindings']>) => ({
+        restore(input: Parameters<typeof owner.restore>[0], move: Parameters<typeof owner.restore>[1], check: () => void) {
+          checkScheduler();
+          return track(owner.restore(input, move, () => { checkScheduler(); check(); }));
+        },
+        settle(id: string, decide: Parameters<typeof owner.settle>[1], check: () => void) {
+          checkScheduler();
+          return track(owner.settle(id, decide, () => { checkScheduler(); check(); }));
+        },
+      }))(ports.scheduler.taskMoveBindings),
       retryProvisioning: provisioning && (async (sessionId: string) => {
         const check = () => {
           assertCurrent();

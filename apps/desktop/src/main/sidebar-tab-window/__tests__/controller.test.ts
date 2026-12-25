@@ -607,6 +607,34 @@ describe('SidebarTabWindowsController', () => {
     });
   });
 
+  it.each([
+    { before: false, moved: true, after: true },
+    { before: true, moved: false, after: true },
+    { before: false, moved: false, after: false },
+  ])('keeps a hosted Subagents tab reachable when a move-in reports $moved after $before', ({ before, moved, after }) => {
+    const h = makeHarness();
+    const withSubagents = (tabId: string, subagentsAvailable: boolean) => ({
+      ...request(tabId),
+      context: { ...request(tabId).context, subagentsAvailable },
+    });
+    h.controller.open(withSubagents('files', before));
+    const win = h.created[0];
+    h.controller.markRendererReady(h.wc(win));
+    h.controller.markPresentationReady(h.wc(win));
+
+    h.controller.open({ ...withSubagents('subagents', moved), targetWindowId: 'w1' });
+    const statePatch = { selectedRunId: 'child', selectedProvider: 'acp' };
+    h.controller.focus('subagents', { statePatch });
+
+    expect(h.created).toHaveLength(1);
+    expect(h.sends.filter((s) => s.channel === SIDEBAR_TAB_WINDOW_ASSIGNED_CHANNEL).at(-1)?.payload).toMatchObject({
+      sessionId: 's1',
+      context: { workdir: '/repo', subagentsAvailable: after },
+      revealTabId: 'subagents',
+      revealStatePatch: statePatch,
+    });
+  });
+
   it('drops returned snapshots that are not bound to the tab and its assigned session', () => {
     const h = makeHarness();
     h.controller.open(request('tab-a'));

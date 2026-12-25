@@ -29,6 +29,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     'settings.voiceInput.speakerFilter.strictness.label': 'Voice match strictness',
     'settings.agentIsland.skins.whitesnow.name': 'Apple Girl',
     'settings.agentIsland.soundOptions.startup-chime': 'Startup chime',
+    'settings.taskEditor.label': 'Task editor picker',
     'settings.language.classical.label': 'Classical script and style',
     'settings.appearance.wallpaper.motionDynamic': 'Dynamic wallpaper',
   }[key] ?? key) }),
@@ -111,6 +112,14 @@ vi.mock('../AwayFromComputerSection', () => ({ AwayFromComputerSection: Stub }))
 vi.mock('../ComposerSendShortcutSection', () => ({ ComposerSendShortcutSection: Stub }));
 vi.mock('../KeyboardShortcutsSection', () => ({ KeyboardShortcutsSection: Stub }));
 vi.mock('../AgentIslandSection', () => ({ AgentIslandSection: Stub }));
+const editorPage = vi.hoisted(() => ({ real: false }));
+vi.mock('../TaskEditorSection', async (importOriginal) => {
+  const { TaskEditorSection } = await importOriginal<typeof import('../TaskEditorSection')>();
+  return {
+    TaskEditorSection: (props: Parameters<typeof TaskEditorSection>[0]) =>
+      editorPage.real ? <TaskEditorSection {...props} /> : null,
+  };
+});
 vi.mock('../LanguageSection', () => ({ LanguageSection: Stub }));
 vi.mock('../LogoutSection', () => ({ LogoutSection: Stub }));
 vi.mock('../AboutSection', () => ({ AboutSection: Stub }));
@@ -243,6 +252,7 @@ function pressEscape() {
 const location = () => screen.getByTestId('location').textContent;
 
 beforeEach(() => {
+  editorPage.real = false;
   voicePage.real = false;
   memoryPanel.leave.mockReset();
   memoryPanel.back.mockReset();
@@ -290,8 +300,10 @@ describe('SettingsView Escape', () => {
   it.each(['escape', 'back'] as const)('preserves return state through an internal tab change (%s)', async action => {
     const returnState = { restoreOrcaTeam: { kind: 'new-task' }, retained: true };
     renderSettings({ pathname: '/settings', state: { returnTo: '/task/team?kept=1', returnState } });
+    const mounted = providersStub.mounts;
     fireEvent.click(screen.getByRole('tab', { name: 'settings.tabs.providers' }));
     await waitFor(() => expect(location()).toBe('/settings?tab=providers'));
+    await waitFor(() => expect(providersStub.mounts).toBe(mounted + 1));
     if (action === 'escape') pressEscape();
     else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
     await waitFor(() => expect(location()).toBe('/task/team?kept=1'));
@@ -313,6 +325,7 @@ describe('SettingsView Escape', () => {
     if (action === 'escape') pressEscape();
     else fireEvent.click(screen.getByRole('button', { name: 'Back to personalization' }));
     await waitFor(() => expect(location()).toBe('/settings?tab=personalization'));
+    expect(await screen.findByRole('button', { name: 'settings.memory.entries.open' })).toBeTruthy();
 
     if (action === 'escape') pressEscape();
     else fireEvent.click(screen.getByRole('button', { name: 'settings.back' }));
@@ -364,10 +377,20 @@ describe('SettingsView Escape', () => {
     } else await screen.findByText('PI packages');
     pressEscape();
     await waitFor(() => expect(location()).toBe(panel === 'memory' ? '/settings?tab=personalization' : '/settings'));
+    if (panel === 'memory') expect(await screen.findByRole('button', { name: 'settings.memory.entries.open' })).toBeTruthy();
     pressEscape();
     await waitFor(() => expect(location()).toBe('/task/team'));
   });
 
+  it('distinguishes the settings search from the task editor picker on macOS', async () => {
+    editorPage.real = true;
+    await act(async () => { renderSettings('/settings'); });
+    const search = screen.getByRole('combobox', { name: 'settings.search.ariaLabel' });
+    const editor = screen.getByRole('combobox', { name: 'Task editor picker' });
+    expect(search).not.toBe(editor);
+    fireEvent.change(search, { target: { value: 'Task editor picker' } });
+    expect(screen.getByRole('option').id).toBe('settings-search-result-general.taskEditor');
+  });
   it('refreshes voice credentials and refinement after returning from their settings tabs', async () => {
     voicePage.real = true;
     const snapshot = {
@@ -772,6 +795,7 @@ describe('SettingsView Escape', () => {
     pressEscape();
     await waitFor(() => expect(location()).toBe('/settings?tab=personalization'));
     expect(screen.queryByText(/Saved memories/)).toBeNull();
+    expect(await screen.findByRole('button', { name: 'settings.memory.entries.open' })).toBeTruthy();
 
     pressEscape();
     expect(location()).toBe('/');

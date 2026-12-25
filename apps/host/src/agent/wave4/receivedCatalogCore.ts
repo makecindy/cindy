@@ -7,7 +7,7 @@ import {
 } from '../../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
-import { controlledCatalogReader, type CatalogReader } from './providerCatalogReadCore.js';
+import { controlledCatalogReader, type CatalogReadScope } from './providerCatalogReadCore.js';
 import { captureCatalogPolicy } from './providerCatalogPolicyCore.js';
 import { openPeerDirectory } from './providerRegionCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
@@ -50,7 +50,7 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
   let lookup: ((id: string) => string | null) | undefined;
   let reading = false;
   const peer = realm === 'cn' ? 'global' : 'cn';
-  const read: CatalogReader = async (args, scope) => {
+  const read = async (args: readonly unknown[], scope: CatalogReadScope, shareDeviceId?: string) => {
     const link = deviceLink();
     const device = services.currentDeviceId;
     const control = services.sessionControlAdmission;
@@ -156,7 +156,8 @@ export function createReceivedDirectory(services: ProviderDirectoryServices, dev
         signal, assertAuthorized: check, accessEpoch: epoch, registerDelivery: verify => checks.push(verify),
       });
       const result = await receivedProviderCatalogs([...args], {
-        shares, find, epoch, running: true, ready: true,
+        shares: shareDeviceId ? shares.filter(row => `share:${row.shareId}` === shareDeviceId) : shares,
+        find, epoch, running: true, ready: true,
         invoke(target, channel, params, options) {
           const member = find(parseProviderShareAgentDeviceId(target) ?? refuse()) ?? refuse();
           if (member.status !== 'active' || channel !== 'maker:provider:list') refuse();

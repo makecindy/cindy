@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { useRef } from 'react';
+import { lazy, Suspense, useRef, useState, type ReactElement } from 'react';
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettingsSectionTarget } from '../useSettingsSectionTarget';
@@ -7,6 +7,8 @@ import { useSettingDefinition } from '../useSettingDefinition';
 import { additionalSettings } from '../AdditionalSettings.settings-search';
 import { LinkOpenSection } from '../LinkOpenSection';
 import { personalizationDetailsSettings } from '../PersonalizationDetails.settings-search';
+import { resolveSettingsSearchEntry } from '../settingsSearchCatalog';
+import { MEDIA_PREVIEW_OPEN_SETTINGS_SECTION } from '@/hooks/useMediaPreviewOpenPreference';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
@@ -71,15 +73,21 @@ afterEach(() => {
 });
 
 describe('settings definition and navigation', () => {
-  it('gives the two link preferences distinct targets while retaining their selected defaults', () => {
+  it('gives the link and preview preferences distinct targets while retaining their selected defaults', () => {
     render(<LinkOpenSection />);
     const web = document.getElementById(personalizationDetailsSettings.linkOpenWebLabel.targetId)!;
     const local = document.getElementById(personalizationDetailsSettings.linkOpenLocalLabel.targetId)!;
+    const preview = document.getElementById(personalizationDetailsSettings.linkOpenPreviewLabel.targetId)!;
     expect(web).not.toBeNull();
     expect(local).not.toBeNull();
-    expect(web).not.toBe(local);
+    expect(preview).not.toBeNull();
+    expect(new Set([web, local, preview]).size).toBe(3);
     expect(web.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.external');
     expect(local.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.options.sidebar');
+    expect(preview.querySelector('[aria-checked="true"]')?.textContent).toBe('settings.linkOpen.preview.options.modal');
+    expect(resolveSettingsSearchEntry('personalization', MEDIA_PREVIEW_OPEN_SETTINGS_SECTION)).toBe(
+      personalizationDetailsSettings.linkOpenPreviewLabel,
+    );
   });
   it('follows late layout growth but yields immediately to user scrolling', () => {
     const view = render(<Page ready />);
@@ -202,5 +210,65 @@ describe('settings definition and navigation', () => {
       vi.advanceTimersByTime(0);
     });
     expect(scrollTo).toHaveBeenLastCalledWith({ top: 400, behavior: 'auto' });
+  });
+
+  it('scrolls and highlights the target when the scroll container mounts after Suspense resolves', async () => {
+    let resolvePanel!: () => void;
+    const LazyPanel = lazy(
+      () =>
+        new Promise<{ default: () => ReactElement }>((resolve) => {
+          resolvePanel = () =>
+            resolve({
+              default: function LoadedPanel() {
+                return <LinkOpenSection />;
+              },
+            });
+        }),
+    );
+
+    function SuspendedSettingsPage() {
+      const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+      useSettingsSectionTarget(
+        personalizationDetailsSettings.linkOpenPreviewLabel.targetId,
+        scrollEl,
+        'tab=personalization&section=settings.linkOpen.preview.label:0',
+        personalizationDetailsSettings.linkOpenPreviewLabel.fallbackTargetId,
+      );
+      return (
+        <Suspense fallback={<div>Loading</div>}>
+          <div ref={setScrollEl}>
+            <LazyPanel />
+          </div>
+        </Suspense>
+      );
+    }
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.id === personalizationDetailsSettings.linkOpenPreviewLabel.targetId) {
+        return { top: 500, height: 72 } as DOMRect;
+      }
+      return { top: 0, height: 0 } as DOMRect;
+    });
+
+    render(<SuspendedSettingsPage />);
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(scrollTo).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolvePanel();
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+
+    const target = document.getElementById(personalizationDetailsSettings.linkOpenPreviewLabel.targetId);
+    expect(target).not.toBeNull();
+    expect(scrollTo).toHaveBeenLastCalledWith({ top: 492, behavior: 'auto' });
+    expect(target?.classList.contains('settings-search-target-highlight')).toBe(true);
   });
 });

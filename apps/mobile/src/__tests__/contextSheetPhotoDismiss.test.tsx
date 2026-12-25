@@ -43,15 +43,22 @@ vi.mock('@/theme', () => ({
   useTheme: () => ({ colors: {} }), useThemedStyles: (make: (colors: any) => any) => make({}),
 }));
 vi.mock('@/session/mobileImageAttachment', () => ({ buildMobileImageAttachmentCandidate: vi.fn() }));
-vi.mock('@/session/useContextSheetMediaAssets', () => ({
-  useContextSheetMediaAssets: () => ({ status: 'ready', assets: [
+const library = vi.hoisted(() => {
+  const photos = [
     { id: 'screenshot', uri: 'ph://screenshot', filename: 'screen.png' },
     { id: 'other', uri: 'ph://other', filename: 'other.png' },
-  ] }),
+  ];
+  return { photos, media: { status: 'ready', assets: photos } };
+});
+vi.mock('@/session/useContextSheetMediaAssets', () => ({
+  useContextSheetMediaAssets: () => library.media,
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const cleanups: (() => void)[] = [];
-afterEach(() => { cleanups.splice(0).forEach(cleanup => cleanup()); });
+afterEach(() => {
+  cleanups.splice(0).forEach(cleanup => cleanup());
+  library.media = { status: 'ready', assets: library.photos };
+});
 
 type AddAssets = React.ComponentProps<typeof ContextSheetMediaAddButton>['onAddAssets'];
 
@@ -218,4 +225,38 @@ it('keeps the centre of a thumbnail outside the select-ring hit area', () => {
   expect(thumbSize - hit.right - hit.width).toBeGreaterThan(thumbSize / 2);
   expect(hit.top + hit.height).toBeLessThan(thumbSize / 2);
   expect(selectHitClearsThumbCentre(thumbSize, hit.width)).toBe(true);
+});
+
+it('drops only the picked photos that a library refresh removed, and frees their slots', () => {
+  const screen = setup(18);
+  screen.pick('screenshot');
+  screen.pick('other');
+  library.media = { status: 'ready', assets: [
+    { id: 'added', uri: 'ph://added', filename: 'added.png' }, library.photos[1],
+  ] };
+  screen.render(true);
+  screen.pick('added');
+  screen.addPicked();
+  const [candidates] = screen.bindings.enqueueUploads.mock.calls[0];
+  expect(candidates.map((item: any) => item.sourceId)).toEqual(['other', 'added']);
+});
+
+it.each([
+  ['every picked photo was removed', { status: 'ready', assets: [] }],
+  ['photo access was revoked', { status: 'denied', assets: library.photos }],
+  ['the library became unavailable', { status: 'unavailable', assets: library.photos }],
+])('hides the add button when %s', (_label, media) => {
+  const screen = setup();
+  screen.pick('other');
+  library.media = media;
+  screen.render(true);
+  expect(screen.canAddPicked()).toBe(false);
+});
+
+it('keeps picked photos while the library is still loading', () => {
+  const screen = setup();
+  screen.pick('other');
+  library.media = { status: 'loading', assets: [] };
+  screen.render(true);
+  expect(screen.canAddPicked()).toBe(true);
 });
