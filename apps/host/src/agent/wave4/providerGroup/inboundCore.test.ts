@@ -684,3 +684,92 @@ test('committed usage reports survive post-commit hold or lifetime abort while p
   await assert.rejects(f4.send(report), refused('PRECONDITION_FAILED'));
   assert.equal(f4.calls.reported.length, 1);
 });
+
+test('concurrent usage reports from one controller keep newer snapshot when serialized port enforces per-controller seq (matching B9 acceptReport)', async () => {
+  const olderGate = Promise.withResolvers<void>();
+  const olderEntered = Promise.withResolvers<void>();
+  const appliedSeqByController = new Map<string, number>();
+  const persistedByController = new Map<string, ProviderGroupRemoteUsageRow[]>();
+  const persistWrites: Array<{ seq: number; costUsd: number }> = [];
+  let acceptCalls = 0;
+  let queue: Promise<void> = Promise.resolve();
+  const enqueueWrite = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = queue.then(work, work);
+    queue = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  const olderRow = ['2026-12-23', 'anthropic', 'remote-peer-a', 'claude-code', 'm', 1, 10, 5, 0, 0, 1.25, 1_766_000_000_000];
+  const newerRow = ['2026-12-23', 'anthropic', 'remote-peer-a', 'claude-code', 'm', 2, 20, 10, 0, 0, 4.5, 1_766_000_000_000];
+
+  const f = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        acceptCalls += 1;
+        if (payload.seq === 10) {
+          olderEntered.resolve();
+          await olderGate.promise;
+        }
+        return enqueueWrite(async () => {
+          admit();
+          const last = appliedSeqByController.get(controller) ?? 0;
+          if (payload.seq <= last) return false;
+          appliedSeqByController.set(controller, payload.seq);
+          persistedByController.set(controller, payload.rows);
+          persistWrites.push({ seq: payload.seq, costUsd: payload.rows[0]?.sdkCostUsd ?? 0 });
+          return true;
+        });
+      },
+    },
+  });
+
+  const olderReq = f.send({ action: 'usage', seq: 10, sinceDay: null, rows: [olderRow] });
+  await olderEntered.promise;
+  const newerReq = f.send({ action: 'usage', seq: 12, sinceDay: null, rows: [newerRow] });
+  assert.deepEqual(await newerReq, {});
+  assert.deepEqual(persistWrites, [{ seq: 12, costUsd: 4.5 }]);
+
+  olderGate.resolve();
+  assert.deepEqual(await olderReq, {});
+  assert.deepEqual(persistWrites, [{ seq: 12, costUsd: 4.5 }]);
+  assert.equal(persistedByController.get(CONTROLLER)?.[0]?.sdkCostUsd, 4.5);
+  assert.equal(persistedByController.get(CONTROLLER)?.[0]?.turns, 2);
+  assert.equal(acceptCalls, 2);
+
+  assert.deepEqual(await f.send({ action: 'usage', seq: 10, sinceDay: null, rows: [olderRow] }), {});
+  assert.equal(acceptCalls, 2);
+
+  const olderHeldGate = Promise.withResolvers<void>();
+  const olderHeldEntered = Promise.withResolvers<void>();
+  const appliedHeld = new Map<string, number>();
+  let heldQueue: Promise<void> = Promise.resolve();
+  const enqueueHeld = <T>(work: () => Promise<T>): Promise<T> => {
+    const run = heldQueue.then(work, work);
+    heldQueue = run.then(() => undefined, () => undefined);
+    return run;
+  };
+  const fHeld = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        if (payload.seq === 10) {
+          olderHeldEntered.resolve();
+          await olderHeldGate.promise;
+        }
+        return enqueueHeld(async () => {
+          admit();
+          const last = appliedHeld.get(controller) ?? 0;
+          if (payload.seq <= last) {
+            fHeld.state.held = true;
+            return false;
+          }
+          appliedHeld.set(controller, payload.seq);
+          return true;
+        });
+      },
+    },
+  });
+  const staleOlder = fHeld.send({ action: 'usage', seq: 10, sinceDay: null, rows: [olderRow] });
+  await olderHeldEntered.promise;
+  assert.deepEqual(await fHeld.send({ action: 'usage', seq: 12, sinceDay: null, rows: [newerRow] }), {});
+  olderHeldGate.resolve();
+  await assert.rejects(staleOlder, refused('PRECONDITION_FAILED'));
+});

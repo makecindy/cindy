@@ -27,7 +27,7 @@ export const PROVIDER_GROUP_INBOUND_NOTES = {
   writes: '只有两条持久化写路径：分组配置的条件写走 configWrites.captureLinked，改道选择走 accountActions.executeLinked。两者与窗口路径共用同一个写者，窗口路径照旧拒绝一切 Device Link 上下文。',
   refusals: '白名单之外、分享生命周期、插件分组和缺少端口的动作都明确拒绝，不返回假成功。',
   continuity: '续接授权：pick 只在本次请求过 assertBeforeCommit 时才去准备，并把同一道门禁交给准备端口，端口在每次真正写出前现核；回来后再核，不过就不带续接信息。pick 属于新挑选而非已提交写入回执，返回前仍按 MEMORY_ACTIONS 复核链接与 hold，装配侧也不标 committed。continuity-prepare / admit 前后都过 assertBeforeCommit，revoke / inspect 只要求链接当前。bound-reserve 只读本次控制端的会话，前后核链接，非布尔结果按未知处理。交出去的门禁在本次请求的异步上下文快照里执行，传输把写出排队到别的上下文时，核的仍是这次请求的链接，失权照样拒绝。',
-  usageAdmit: '成员报量交给 acceptReportedUsage 的 admit 在本次入站请求的 AsyncLocalStorage 快照里执行：写闸队列把落盘排到别的请求或队列自己的上下文里时，核的仍是这次请求的设备链接上下文、账号、控制端、hold 与写权，不会因换了上下文而误拒，也不会借用别的请求；仅当本次真正提交落盘（applied === true）时才按已提交回执走 assertReplyCurrent，重复无副作用调用仍过完整时效检查。',
+  usageAdmit: '成员报量交给 acceptReportedUsage 的 admit 在本次入站请求的 AsyncLocalStorage 快照里执行：写闸队列把落盘排到别的请求或队列自己的上下文里时，核的仍是这次请求的设备链接上下文、账号、控制端、hold 与写权，不会因换了上下文而误拒，也不会借用别的请求；契约要求实现必须在同一写队列内按控制端核序号，序号不大于已应用序号的旧报量或重复报量必须返回 false 且不写盘（与 B9 的 providerSharePartyUsageCore.acceptReport 一致）；仅当本次真正提交落盘（applied === true）时才按已提交回执走 assertReplyCurrent，重复或旧序号无副作用调用仍过完整时效检查。',
 } as const;
 
 const MANAGEMENT_READS = new Set(['get', 'candidates']);

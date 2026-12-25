@@ -20,7 +20,7 @@ export const HOST_PROVIDER_GROUP_REMOTE_NOTES = {
   stale: '请求开始时记下 bundle 与 hold 代次；未提交持久化写入的请求以及所有 pick 新挑选在返回前遇到 bundle 更换、hold 代次变化、正被 hold 或关闭时一律报 stale；仅真正提交落盘的条件写、改道选择和 applied===true 的成员报量不因事后 hold、bundle 更换或关闭被改写成失败。',
   gaps: 'prepareContinuity 与 continuity 默认留空：留空时 continuity-* 明确拒绝，pick 照常返回只是不带续接信息；接入时通过可选 continuity 注入。pick 的快速策略绑定走本 bundle commandCore 的 bindFastPolicy，但不标 committed，避免无副作用绑定或中止后跳过末尾时效检查。',
   reserve: 'bound-reserve 交给属主装配的那一份 D2 订阅池读取：会话 id 先按控制端换成本机会话 id（hostSessionIdFor，与桌面 remoteRegistration 和 runHost 同一换法），不带原生会话 id；undefined 原样返回，由桌面处理器回空结果，成员按缓存的保留额度判断。没有注入时不接，bound-reserve 一律回空。',
-  usage: '成员报量未注入 acceptReportedUsage 时在入站入口即以 UNSUPPORTED_CAPABILITY 拒绝（含分片首帧），不缓存分片、不记序号；注入后仅在真正落盘（applied === true）时经 markCommitted 保留已提交回执语义，重复无副作用调用与未落盘分片仍过末尾时效检查，断连与切属主照旧拒回。',
+  usage: '成员报量未注入 acceptReportedUsage 时在入站入口即以 UNSUPPORTED_CAPABILITY 拒绝（含分片首帧），不缓存分片、不记序号；注入实现必须遵守契约，在同一写队列内按控制端核序号，旧的或重复的报量返回 false 且不写盘（与 B9 的 providerSharePartyUsageCore.acceptReport 一致）；注入后仅在真正落盘（applied === true）时经 markCommitted 保留已提交回执语义，重复或旧序号无副作用调用与未落盘分片仍过末尾时效检查，断连与切属主照旧拒回。',
 } as const;
 
 export interface HostProviderGroupRemoteBundle {
