@@ -84,9 +84,10 @@ describe('outboundRichAnswer capability boundary', () => {
     const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
     const prefix = '[' + Array.from({ length: 2_600 }, (_, index) => `${line}_${index}`).join('\n');
     const text = `${prefix}\n[doc](./notes.txt)`;
-    const started = performance.now();
+    const started = process.cpuUsage();
     const result = projectOutboundImText(text, { final: true });
-    expect(performance.now() - started).toBeLessThan(1_500);
+    const cpu = process.cpuUsage(started);
+    expect((cpu.user + cpu.system) / 1_000).toBeLessThan(1_500);
     expect(result).toBe(`${prefix}\ndoc`);
   });
 });

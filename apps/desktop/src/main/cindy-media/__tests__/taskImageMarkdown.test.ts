@@ -4,20 +4,25 @@ import { hasLocalTaskImages, rewriteTaskImageReferences, taskImageReferences } f
 const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
 const oversized = '![preview ' + Array.from({ length: 2_600 }, (_, index) => `${line}_${index}`).join('\n');
 
+function cpuMillisecondsSince(start: ReturnType<typeof process.cpuUsage>): number {
+  const usage = process.cpuUsage(start);
+  return (usage.user + usage.system) / 1_000;
+}
+
 describe('taskImageMarkdown oversized input', () => {
   it('does not stall while scanning an unclosed oversized image reference', () => {
-    const firstStart = performance.now();
+    const firstStart = process.cpuUsage();
     expect(taskImageReferences(oversized)).toEqual([]);
-    expect(performance.now() - firstStart).toBeLessThan(1_500);
-    const secondStart = performance.now();
+    expect(cpuMillisecondsSince(firstStart)).toBeLessThan(1_500);
+    const secondStart = process.cpuUsage();
     expect(hasLocalTaskImages(oversized)).toBe(false);
-    expect(performance.now() - secondStart).toBeLessThan(1_500);
+    expect(cpuMillisecondsSince(secondStart)).toBeLessThan(1_500);
   });
 
   it('does not stall while rewriting oversized text with no image references', () => {
-    const started = performance.now();
+    const started = process.cpuUsage();
     expect(rewriteTaskImageReferences(oversized, new Map([['unused.png', 'cindy-media://blobs/x.png']])))
       .toBe(oversized);
-    expect(performance.now() - started).toBeLessThan(2_500);
+    expect(cpuMillisecondsSince(started)).toBeLessThan(2_500);
   });
 });
