@@ -83,6 +83,50 @@ describe('plugin visibility email import', () => {
     await expect(csv(' '.repeat(1024 * 1024 + 1))).rejects.toThrow();
   });
 
+  it('detects CSV separators outside quoted fields in the first nonempty logical row', async () => {
+    const draft = { members: [], emails: [] };
+    const paste = (text: string) => previewEmails(pastedTable(text) ?? text, draft);
+    const inputs = [
+      '\r\n"Last, ""First""";Email;Manager\r\nLee;a@example.test;lead@example.test',
+      '\n"Last,\r\nFirst";Email;Manager\r\nLee;a@example.test;lead@example.test',
+      '\r\n"Last,\tFirst";Email;Manager\r\nLee;a@example.test;lead@example.test',
+    ];
+    for (const input of inputs) {
+      expect(paste(input).added).toEqual(['a@example.test']);
+      expect(await readEmailFile(new File([input], 'quoted.csv'))).toBe('a@example.test');
+    }
+
+    const ambiguous = '"Last, First";Email;工作邮箱\r\nLee;a@example.test;lead@example.test';
+    expect(() => pastedTable(ambiguous)).toThrow();
+    await expect(readEmailFile(new File([ambiguous], 'ambiguous.csv'))).rejects.toThrow();
+  });
+
+  it('ignores delimiters in empty leading rows while keeping leading tabs on the header row', async () => {
+    const inputs = [
+      '\t\t\r\n \t \nName,Email\nLee,value1',
+      '\t\t\r\n \t \nName;Email\nLee;value1',
+      '\tName\tEmail\r\n\tLee\tvalue1',
+    ];
+    for (const input of inputs) {
+      expect(pastedTable(input)).toBe('value1');
+      expect(await readEmailFile(new File([input], 'leading.csv'))).toBe('value1');
+    }
+  });
+
+  it('ignores empty quoted records, including quoted line breaks, before the header', async () => {
+    const inputs = [
+      '""\r\nName;Email\r\nLee;value1',
+      '"   "\r\nName\tEmail\r\nLee\tvalue1',
+      ';""\r\nName;Email\r\nLee;value1',
+      '\t"   "\r\nName\tEmail\r\nLee\tvalue1',
+      ';"  \r\n "\r\nName;Email\r\nLee;value1',
+    ];
+    for (const input of inputs) {
+      expect(pastedTable(input)).toBe('value1');
+      expect(await readEmailFile(new File([input], 'quoted-empty.csv'))).toBe('value1');
+    }
+  });
+
   it('reads only the email column in the first Excel worksheet', async () => {
     const workbook = new ExcelJS.Workbook();
     workbook.addWorksheet('Contacts').addRows([['Manager', 'Email'], ['lead@example.test', 'a@example.test']]);
