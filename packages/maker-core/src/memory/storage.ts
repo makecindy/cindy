@@ -313,11 +313,12 @@ export class MemoryStorage {
     return matches.length === 1 ? matches[0] : null;
   }
 
-  async write(opts: WriteOptions, replacing: readonly string[] = []): Promise<WriteResult> {
+  async write(opts: WriteOptions, replacing: readonly string[] = [], expectedUpdatedAt?: string): Promise<WriteResult> {
     const normalized: WriteOptions = { ...opts, name: normalizeShardName(opts.name) };
     this.validateOpts(normalized);
     return this.mutate(async () => {
       const filename = await this.resolveFilename(normalized.type, opts.name);
+      if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
       return this.writeFile(normalized, filename, replacing);
     });
   }
@@ -541,12 +542,23 @@ export class MemoryStorage {
 
   async delete(filename: string, expectedUpdatedAt?: string, canIndex?: () => boolean): Promise<void> {
     return this.mutate(async () => {
-      if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
-      await this.deleteFile(filename, canIndex);
+      await this.unlinkFile(filename, expectedUpdatedAt);
+      await this.finishMutation(canIndex);
     });
   }
 
-  private async deleteFile(filename: string, canIndex?: () => boolean): Promise<void> {
+  async deleteConsolidationSource(filename: string, expectedUpdatedAt?: string): Promise<void> {
+    return this.mutate(async () => {
+      try {
+        await this.unlinkFile(filename, expectedUpdatedAt);
+      } finally {
+        if (!this.nativeFileEdits) this.markIndexDirty();
+      }
+    });
+  }
+
+  private async unlinkFile(filename: string, expectedUpdatedAt?: string): Promise<void> {
+    if (expectedUpdatedAt !== undefined) await this.checkVersion(filename, expectedUpdatedAt);
     this.assertSafeFilename(filename);
     const fullPath = path.join(this.dir, filename);
     this.beforeFileWrite?.();
@@ -557,7 +569,6 @@ export class MemoryStorage {
       throw new MemoryError('io-error', `unlink failed: ${(e as Error).message}`);
     }
     if (this.nativeFileEdits && filename === INDEX_FILENAME) this.indexCache = '';
-    await this.finishMutation(canIndex);
   }
 
   private async finishMutation(canIndex?: () => boolean): Promise<void> {
@@ -598,9 +609,8 @@ export class MemoryStorage {
   }
 
   async repairIndexIfDirty(): Promise<void> {
-    if (!this.derivedIndexDirty) return;
-    await this.rebuildIndex();
-    this.derivedIndexDirty = false;
+    if (this.nativeFileEdits || !this.derivedIndexDirty) return;
+    await this.mutate(() => this.finishMutation());
   }
 
   async getIndex(): Promise<string> {
@@ -774,11 +784,11 @@ export class MemoryStorage {
 
   async assessWarning(filename: string): Promise<WriteWarningDetail | undefined> {
     const rec = await this.read(filename);
-    await this.getIndex();
-    return this.computeWarning(rec.body);
+    const index = await this.getIndex();
+    return this.computeWarning(rec.body, this.derivedIndexDirty ? index : this.indexCache);
   }
 
-  private computeWarning(body: string): WriteWarningDetail | undefined {
+  private computeWarning(body: string, index = this.indexCache): WriteWarningDetail | undefined {
     const bodyBytes = Buffer.byteLength(body, 'utf8');
     if (bodyBytes > this.config.maxShardBytes) {
       return {
@@ -788,8 +798,7 @@ export class MemoryStorage {
         hardLimitBytes: this.config.hardShardBytes,
       };
     }
-    const indexBytes =
-      this.indexCache !== null ? Buffer.byteLength(this.indexCache, 'utf8') : 0;
+    const indexBytes = index !== null ? Buffer.byteLength(index, 'utf8') : 0;
     if (indexBytes > this.config.maxIndexBytes) {
       return {
         kind: 'index-size-exceeded',

@@ -194,6 +194,11 @@ const CONTEXT_LIMIT_V2_CHANNELS = new Set([
   'maker:model-context-limit:set',
 ]);
 
+const SHARED_PREFS_V2_CHANNELS = [
+  'maker:hook-control:shared-prefs-get',
+  'maker:hook-control:shared-prefs-set',
+];
+
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
 
@@ -852,6 +857,20 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         const target = args[0];
         if (target && typeof target === 'object' && 'agentDeviceId' in target && target.agentDeviceId != null && target.agentDeviceId !== '') {
           throw unsupported(extended ?? entry);
+        }
+      }
+    }
+    if (SHARED_PREFS_V2_CHANNELS.includes(entry.channel)) {
+      const supportsSharedPrefsV2 = SHARED_PREFS_V2_CHANNELS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v2`);
+        return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+      });
+      if (supportsSharedPrefsV2) {
+        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+      } else if (entry.channel === 'maker:hook-control:shared-prefs-set') {
+        const patch = (args[0] as { patch?: unknown } | undefined)?.patch;
+        if (patch && typeof patch === 'object' && 'worktreeMode' in patch && patch.worktreeMode !== undefined) {
+          throw unsupported(findHostIpcEntry(`${entry.channel}:v2`) ?? entry);
         }
       }
     }

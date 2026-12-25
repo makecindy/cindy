@@ -1,7 +1,6 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
-import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
 import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead, parseAutoRunStartedAt } from './protocol.generated';
-import { hostGroups, hostGroupHistory } from './groupChats';
+import { hostGroups, hostGroupHistory, hostGroupSend } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
 import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon, resolveProjectNotificationsMuted } from './protocol.generated';
@@ -222,8 +221,10 @@ export class HomeDevices {
         };
         peer.refreshProjects();
         peer.call = call;
-        peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale));
-        peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale));
+        peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale),
+          app.companions?.hosted.get(id)?.bots);
+        peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale),
+          app.companions?.hosted.get(id)?.groups);
         peer.recentCall = async sessionId => {
           const rows = await call('local-db:messages:list', [sessionId, { limit: 8 }]);
           const visible = rows.filter(row => row?.sessionId === sessionId && !row.rewindAt && !row.agentMeta?.autoResume &&
@@ -232,11 +233,13 @@ export class HomeDevices {
           const last = taskPage(visible, sessionId).reverse().find(hasMessageContent);
           return !!last?.voiceCall;
         };
-        peer.groupSend = (groupId, input) => call('maker:remote-resources:invoke', [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
-          primitives: BOT_GROUP_CLIENT_PRIMITIVES, locale: app.locale }, collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(groupId), input }]);
+        peer.groupSend = (groupId, input) => hostGroupSend(call, groupId, input, app.locale);
         peer.groupHistory = groupId => hostGroupHistory(call, groupId, app.locale);
         peer.bots.refresh();
-        peer.groups.refresh();
+        peer.groups.refresh().then(() => {
+          const room = app.companions?.open;
+          if (first && this.peers.get(id) === peer && room?.group && room.host === id) app.companions.readRoom();
+        });
       }
     }, id === app.state.device ? 'foreground' : 'background').catch(async error => {
       if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id);
@@ -287,8 +290,8 @@ export class HomeDevices {
       if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
     }).finally(() => { peer.activity = peer.activityFlight = null; });
   }
-  collectionReader(peer, guard, read) {
-    const list = { rows: [], error: false, dirty: false };
+  collectionReader(peer, guard, read, rows = []) {
+    const list = { rows, error: false, dirty: false };
     list.refresh = () => {
       if (list.flight) return list.flight;
       list.flight = this.pool.run(async () => {
@@ -362,11 +365,18 @@ export class HomeDevices {
           for (const ref of payload.resourceRefs) peer.callReads.delete(JSON.stringify([peer.id, ref.id]));
         } else peer.callReads.clear();
       }
+      const room = this.app.companions?.open;
+      if (list && list === peer.groups && room?.group && room.host === host &&
+          (!payload.resourceRefs?.length || payload.resourceRefs.some(ref => ref?.id === room.id))) list.changedRoom = room;
       if (list && !list.timer) list.timer = setTimeout(() => {
+        const changed = list.changedRoom;
+        list.changedRoom = undefined;
         list.timer = null;
         if (this.peers.get(host) !== peer) return;
         if (list.flight) list.dirty = true;
         else list.refresh();
+        const roster = this.app.companions;
+        if (changed && roster?.open === changed && !this.app.backgrounded) roster.readRoom(false, true);
       }, 250);
     } else if (channel === 'local-db:sessions:activity' && id && ['running','needs-interaction','completed','error','idle'].includes(payload.phase)) {
       const phase = payload.phase;

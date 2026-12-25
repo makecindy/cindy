@@ -1,5 +1,6 @@
 import { isMiniMaxPlanProvider } from '../../shared/minimaxPlanUsage';
 import { isVercelGatewayProvider } from '../../shared/vercelGatewayUsage';
+import { localDeviceControl, useLocalControlEpoch } from '../features/device-link/localDeviceControl';
 import { isDeviceLinkRemotePushCurrent } from '../lib/remoteDataOwnerPushFence';
 import { createOwnerScopedLruCache } from '../lib/ownerScopedCache';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '../contexts/dataOwnerGeneration';
@@ -123,6 +124,9 @@ export function useProviderAccountUsage(
   const qianfan = !deviceId && !reader && isQianfanPersonalProviderView(provider, agent);
   const bailianCoding = isBailianCodingProviderView(provider, agent);
   const sharedTaskGuest = !reader && isSharedTaskPeer(deviceId);
+  const controlledRemote = !!deviceId && !reader && !sharedTaskGuest && !!window.electronAPI?.deviceLink;
+  const controlEpoch = useLocalControlEpoch(controlledRemote ? deviceId : null);
+  const controlKey = controlledRemote ? controlEpoch : undefined;
   const bailian = !deviceId && !reader && (isBailianPersonalProviderView(provider, agent) || bailianCoding);
   const structuredQuota = kimi || opencodeGo;
   const stepFun = !reader && !deviceId && isStepFunPlanProvider(provider, agent);
@@ -150,8 +154,8 @@ export function useProviderAccountUsage(
   ]);
   const identity = JSON.stringify([queryIdentity, revision]);
   const reuseCached = supported && !sharedTaskGuest && !vercel;
-  const currentQuery = useRef({ queryIdentity, supported, live });
-  currentQuery.current = { queryIdentity, supported, live };
+  const currentQuery = useRef({ queryIdentity, supported, live, controlKey });
+  currentQuery.current = { queryIdentity, supported, live, controlKey };
   const [state, setState] = useState<{
     identity: string;
     result: ProviderAccountUsageResult | null;
@@ -181,7 +185,7 @@ export function useProviderAccountUsage(
     liveRefreshes: new Set<object>(),
     recovery: null as object | null,
     sharedRead: null as PendingOpenCodeRead | null,
-  }), [identity, supported, live]);
+  }), [identity, supported, live, controlKey]);
 
   const load = useCallback(
     async (forceRefresh: boolean, scheduling?: { background?: boolean }): Promise<void> => {
@@ -193,6 +197,9 @@ export function useProviderAccountUsage(
             : { identity, result: { status: 'unavailable', error: 'unknown' }, busy: false });
         return;
       }
+      const control = controlledRemote ? localDeviceControl() : null;
+      const controlEpochAtRequest = control && deviceId ? control.epoch(deviceId) : null;
+      if (control && controlEpochAtRequest === null) return;
       if (!forceRefresh && lifecycle.pending > 0 && (live || (deepSeek && scheduling?.background))) return;
       if (forceRefresh) lifecycle.liveRefreshes.clear();
       const id = ++requestId.current;
@@ -213,16 +220,23 @@ export function useProviderAccountUsage(
         };
         const parseResult = opencodeGo ? parseOpenCodeGoAccountUsageResult : parseKimiAccountUsageResult;
         const channel = opencodeGo ? 'maker:usage:opencode-go' : 'maker:usage:kimi-coding';
-        const read = async () => reader
-          ? await reader({ providerId: input.providerId, forceRefresh: input.forceRefresh })
-          : deviceId
-            ? parseResult(await (scheduling
-                ? window.electronAPI.deviceLink.invoke(deviceId, channel, [input], scheduling)
-                : window.electronAPI.deviceLink.invoke(deviceId, channel, [input])))
-            : await window.electronAPI.maker.fetchProviderAccountUsage(input);
+        const read = async () => {
+          if (control && deviceId && control.epoch(deviceId) !== controlEpochAtRequest)
+            throw new Error('device control changed');
+          return reader
+            ? await reader({ providerId: input.providerId, forceRefresh: input.forceRefresh })
+            : deviceId
+              ? parseResult(await (scheduling
+                  ? window.electronAPI.deviceLink.invoke(deviceId, channel, [input], scheduling)
+                  : window.electronAPI.deviceLink.invoke(deviceId, channel, [input])))
+              : await window.electronAPI.maker.fetchProviderAccountUsage(input);
+        };
         let next: ProviderAccountUsageResult;
         if (live && opencodeGo && !forceRefresh) {
-          const observed = observePendingOpenCodeRead(owner, queryIdentity, lifecycle, read, invalidate => {
+          const pendingReadKey = control && controlEpochAtRequest !== null
+            ? JSON.stringify([queryIdentity, controlEpochAtRequest])
+            : queryIdentity;
+          const observed = observePendingOpenCodeRead(owner, pendingReadKey, lifecycle, read, invalidate => {
             if (deviceId) return observeRemoteUsageInvalidation(deviceId, owner, invalidate);
             return window.electronAPI?.maker?.onProvidersChanged?.(invalidate);
           });
@@ -243,7 +257,8 @@ export function useProviderAccountUsage(
             }
           }
         }
-        if (!sharedRead?.invalidated && id === requestId.current && isDataOwnerGenerationCurrent(owner)) {
+        const controlCurrent = !control || (deviceId !== null && control.epoch(deviceId) === controlEpochAtRequest);
+        if (!sharedRead?.invalidated && controlCurrent && id === requestId.current && isDataOwnerGenerationCurrent(owner)) {
           if (next.status === 'ready' && !vercel) {
             providerUsageCache.set(queryIdentity, next, owner);
           } else if (next.status === 'unavailable' && (next.error === 'auth' || next.error === 'no-credentials')) {
@@ -251,7 +266,28 @@ export function useProviderAccountUsage(
           }
           setState({ identity, result: next, busy: false });
         }
-      } catch {
+      } catch (error) {
+        const controlCurrent = !control || (deviceId !== null && control.epoch(deviceId) === controlEpochAtRequest);
+        const denied = control && deviceId ? control.denied(deviceId, controlEpochAtRequest, error) : false;
+        if (!controlCurrent) {
+          if (id === requestId.current && isDataOwnerGenerationCurrent(owner))
+            setState(previous => previous.identity === identity && previous.busy ? { ...previous, busy: false } : previous);
+          return;
+        }
+        if (denied) {
+          if (id === requestId.current && isDataOwnerGenerationCurrent(owner))
+            setState((previous) => ({
+              identity,
+              result:
+                previous.identity === identity && previous.result?.status === 'ready'
+                  ? previous.result
+                  : previous.identity === identity && previous.result?.status === 'unavailable' && previous.result.usageKind
+                    ? { status: 'unavailable', error: 'unknown', usageKind: previous.result.usageKind, dashboardUrl: previous.result.dashboardUrl }
+                    : { status: 'unavailable', error: 'unknown' },
+              busy: false,
+            }));
+          return;
+        }
         if (!sharedRead?.invalidated && id === requestId.current && isDataOwnerGenerationCurrent(owner))
           setState((previous) => ({
             identity,
@@ -271,8 +307,12 @@ export function useProviderAccountUsage(
         }
       }
     },
-    [provider?.id, agent, identity, queryIdentity, revision, supported, deviceId, owner, opencodeGo, deepSeek, vercel, reuseCached, live, lifecycle, reader, fallbackAgents, sharedTaskGuest],
+    [provider?.id, agent, identity, queryIdentity, revision, supported, deviceId, owner, opencodeGo, deepSeek, vercel, reuseCached, live, lifecycle, reader, fallbackAgents, sharedTaskGuest, controlledRemote],
   );
+
+  useEffect(() => {
+    setState(previous => previous.busy ? { ...previous, busy: false } : previous);
+  }, [controlKey]);
 
   useEffect(() => {
     lifecycle.mounted = true;
@@ -281,11 +321,12 @@ export function useProviderAccountUsage(
       lifecycle.liveRefreshes.clear();
       const shared = lifecycle.sharedRead;
       if (shared?.observers.size === 1 && (currentQuery.current.queryIdentity !== queryIdentity ||
+        currentQuery.current.controlKey !== controlKey ||
         !currentQuery.current.supported || !currentQuery.current.live)) shared.invalidate();
       shared?.observers.delete(lifecycle);
       requestId.current += 1;
     };
-  }, [lifecycle, queryIdentity]);
+  }, [lifecycle, queryIdentity, controlKey]);
 
   useEffect(() => {
     if (!vercel) return;
@@ -295,6 +336,7 @@ export function useProviderAccountUsage(
   useEffect(() => {
     if (!watchProviderChanges || sharedTaskGuest) return;
     const changed = () => {
+      if (controlledRemote && deviceId && localDeviceControl().epoch(deviceId) === null) return;
       providerUsageCache.delete(queryIdentity, owner);
       lifecycle.liveRefreshes.clear();
       requestId.current += 1;
@@ -307,7 +349,7 @@ export function useProviderAccountUsage(
     }) : undefined;
     const stopQianfan = qianfan ? window.electronAPI?.maker?.onQianfanQuotaChanged?.(changed) : undefined;
     return () => { stop?.(); stopBailian?.(); stopQianfan?.(); };
-  }, [watchProviderChanges, sharedTaskGuest, deviceId, lifecycle, owner, queryIdentity, bailian, qianfan, provider?.id, bailianCoding]);
+  }, [watchProviderChanges, sharedTaskGuest, deviceId, lifecycle, owner, queryIdentity, bailian, qianfan, provider?.id, bailianCoding, controlledRemote]);
 
   useEffect(() => {
     if (!supported || !observing) return;
@@ -315,6 +357,7 @@ export function useProviderAccountUsage(
       void load(false);
       return;
     }
+    if (controlledRemote && controlEpoch === null) return;
     const recovery = {};
     lifecycle.recovery = recovery;
     if (live && lifecycle.observed && lifecycle.pending > 0) lifecycle.liveRefreshes.add(recovery);
@@ -338,7 +381,7 @@ export function useProviderAccountUsage(
       if (lifecycle.recovery === recovery) lifecycle.recovery = null;
       if (!live) requestId.current += 1;
     };
-  }, [supported, provider?.id, load, live, observing, refreshEpoch, lifecycle, sharedTaskGuest]);
+  }, [supported, provider?.id, load, live, observing, refreshEpoch, lifecycle, sharedTaskGuest, controlledRemote, controlEpoch]);
 
   return {
     supported: supported && active,

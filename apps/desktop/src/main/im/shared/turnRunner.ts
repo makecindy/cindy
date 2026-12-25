@@ -102,7 +102,7 @@ import type {
   StreamingFinalizeOptions,
   StreamingTextHandle,
 } from '@cindy/im';
-import { decodeFeishuLaneUserId, reactToMessageAutomatically, transformXdtRefs } from '@cindy/im';
+import { decodeFeishuLaneUserId, markdownToBlueBubblesText, reactToMessageAutomatically, transformXdtRefs } from '@cindy/im';
 import type { AutoReviewUserReferences } from '@cindy/maker-shared/auto-review-intent';
 
 import { readImPluginEngine } from './pluginEngineCatalog';
@@ -4467,7 +4467,7 @@ export function createTurnRunner(
       };
       if (!await routeStillCurrent()) return;
       if (output.kind === 'chunked-text') {
-        const trimmedBody = body.trim();
+        const trimmedBody = (channel === 'imessage' ? markdownToBlueBubblesText(body) : body).trim();
         if (trimmedBody && !(channel === 'imessage' && trimmedBody === 'NO_REPLY')) {
           const sent = await im.sendMarkdownText(state.userId, body, { threadTs: state.scopeKey });
           if (sent && typeof sent === 'object' && 'ok' in sent && sent.ok === false) return;

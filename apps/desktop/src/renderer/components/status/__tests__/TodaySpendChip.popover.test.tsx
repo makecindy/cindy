@@ -104,6 +104,12 @@ vi.mock('react-i18next', () => ({
         'quotaCard.timeAndRateValue': '{{duration}} 速度：{{rate}} token/秒',
         'quotaCard.modelLabel': '模型',
         'providerAccountUsage.commandCode.creditsLine': '剩余 {{remaining}} / {{total}} credits',
+        'providerAccountUsage.vercel.balance': '团队 API 余额 {{amount}}',
+        'providerAccountUsage.vercel.passRemaining': 'Token Pass 剩余 {{amount}}',
+        'providerAccountUsage.vercel.passUnreadable': 'Token Pass 余额暂时无法读取',
+        'providerAccountUsage.vercel.passResetsAt': 'Token Pass 恢复时间 {{at}}',
+        'providerAccountUsage.vercel.windowUsed': '5 小时窗口已用 {{used}} / {{limit}}',
+        'providerAccountUsage.vercel.windowResetsAt': '5 小时窗口恢复时间 {{at}}',
         'quotaCard.waiting': '等待额度数据',
         'quotaCard.latestMessageTitle': '最近一轮',
         'chat.messageActionBar.userTurnCostDetailsTitle': '本轮明细',
@@ -2171,4 +2177,243 @@ it('keeps API token usage for a MiniMax pay-as-you-go connection', async () => {
   expect(screen.getByTestId('task-usage-trigger').textContent).toContain('123.0k');
   const { card } = openCardFromHover();
   expect(within(card).queryByText('providerAccountUsage.minimax.title')).toBeNull();
+});
+
+describe('TodaySpendChip Vercel AI Gateway balance', () => {
+  const upstream = 'https://ai-gateway.vercel.sh/v1';
+  const providerId = 'vercel-ai-gateway';
+  const vercelProvider = (extra: Record<string, unknown> = {}) => ({
+    id: providerId,
+    name: 'Vercel AI Gateway',
+    source: 'user',
+    connected: true,
+    auth: { method: 'apiKey' },
+    access: { kind: 'api' },
+    agents: ['pi'],
+    models: {},
+    routing: {
+      pi: { upstream, authStrategy: 'api-key-header', catalogPresetId: 'vercel-ai-gateway' },
+    },
+    ...extra,
+  }) as unknown as ProviderView;
+  const ready = (snapshot: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({
+    status: 'ready',
+    stale: false,
+    agent: 'pi',
+    ...extra,
+    snapshot: {
+      kind: 'vercel-gateway-credits',
+      balance: '95.50',
+      tokenPass: null,
+      fetchedAt: Date.now(),
+      ...snapshot,
+    },
+  });
+  const renderVercelChip = async (props: Record<string, unknown> = {}) => {
+    render(
+      <TodaySpendChip
+        vendorKey="pi"
+        providerId={providerId}
+        sessionId="session-1"
+        {...props}
+      />,
+    );
+    await act(async () => {});
+  };
+
+  it('shows the team balance in the task chip and the pass and window details in the card', async () => {
+    mocks.providers = [vercelProvider()];
+    mocks.sessionUsage = { actualMoney: usdMoney(0.46), estimatedValueMoney: null, totalMoney: usdMoney(0.46) };
+    const now = Date.now();
+    mocks.fetchProviderAccountUsage.mockResolvedValue(ready({
+      balance: '95.50',
+      tokenPass: {
+        remaining: '0',
+        resetsAt: now + 86_400_000,
+        window: { used: '0.0042', limit: '20', resetsAt: now + 3_600_000 },
+      },
+    }));
+
+    await renderVercelChip();
+
+    expect(mocks.fetchProviderAccountUsage).toHaveBeenCalledWith({
+      providerId,
+      agent: 'pi',
+      forceRefresh: false,
+    });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('团队 API 余额 US$95.50');
+    expect(trigger.textContent).toContain('本任务 $0.46');
+    expect(trigger.textContent).not.toContain('95.96');
+    const { card } = openCardFromHover();
+    expect(within(card).getByText('团队 API 余额 US$95.50')).toBeTruthy();
+    expect(within(card).getByText('Token Pass 剩余 US$0.00')).toBeTruthy();
+    expect(within(card).getByText('5 小时窗口已用 US$0.0042 / US$20.00')).toBeTruthy();
+    expect(within(card).getByText(/^Token Pass 恢复时间 /)).toBeTruthy();
+    expect(within(card).getByText(/^5 小时窗口恢复时间 /)).toBeTruthy();
+  });
+
+  it.each([
+    ['0', '团队 API 余额 US$0.00'],
+    ['-0.02', '团队 API 余额 -US$0.02'],
+    ['0.000001', '团队 API 余额 US$0.000001'],
+  ])('shows balance %s without rounding it away and hides an absent pass', async (balance, expected) => {
+    mocks.providers = [vercelProvider()];
+    mocks.fetchProviderAccountUsage.mockResolvedValue(ready({ balance, tokenPass: null }));
+
+    await renderVercelChip();
+
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain(expected);
+    const { card } = openCardFromHover();
+    expect(within(card).getByText(expected)).toBeTruthy();
+    expect(card.textContent).not.toContain('Token Pass');
+    expect(card.textContent).not.toContain('5 小时窗口');
+  });
+
+  it('marks an unreadable pass as unknown instead of zero', async () => {
+    mocks.providers = [vercelProvider()];
+    mocks.fetchProviderAccountUsage.mockResolvedValue(ready({
+      balance: '95.50',
+      tokenPass: { remaining: null, resetsAt: null, window: null },
+    }));
+
+    await renderVercelChip();
+
+    const { card } = openCardFromHover();
+    expect(within(card).getByText('Token Pass 余额暂时无法读取')).toBeTruthy();
+    expect(within(card).getByText('团队 API 余额 US$95.50')).toBeTruthy();
+    expect(card.textContent).not.toContain('Token Pass 剩余');
+    expect(card.textContent).not.toContain('US$0.00');
+  });
+
+  it('marks an elapsed pass as unreadable and hides its stale window', async () => {
+    mocks.providers = [vercelProvider()];
+    const now = Date.now();
+    mocks.fetchProviderAccountUsage.mockResolvedValue(ready({
+      balance: '95.50',
+      tokenPass: {
+        remaining: '3',
+        resetsAt: now - 1_000,
+        window: { used: '1', limit: '2', resetsAt: now - 1_000 },
+      },
+    }));
+
+    await renderVercelChip();
+
+    const { card } = openCardFromHover();
+    expect(within(card).getByText('Token Pass 余额暂时无法读取')).toBeTruthy();
+    expect(card.textContent).not.toContain('US$3.00');
+    expect(card.textContent).not.toContain('5 小时窗口');
+    expect(card.textContent).not.toContain('恢复时间');
+  });
+
+  it('hides an elapsed window while keeping the current pass', async () => {
+    mocks.providers = [vercelProvider()];
+    const now = Date.now();
+    mocks.fetchProviderAccountUsage.mockResolvedValue(ready({
+      balance: '95.50',
+      tokenPass: {
+        remaining: '3',
+        resetsAt: now + 86_400_000,
+        window: { used: '1', limit: '2', resetsAt: now - 1_000 },
+      },
+    }));
+
+    await renderVercelChip();
+
+    const { card } = openCardFromHover();
+    expect(within(card).getByText('Token Pass 剩余 US$3.00')).toBeTruthy();
+    expect(within(card).getByText(/^Token Pass 恢复时间 /)).toBeTruthy();
+    expect(card.textContent).not.toContain('5 小时窗口');
+  });
+
+  it.each(['server', 'auth'] as const)('shows the %s failure without inventing a zero balance', async (error) => {
+    mocks.providers = [vercelProvider()];
+    mocks.fetchProviderAccountUsage.mockResolvedValue({
+      status: 'unavailable',
+      error,
+      usageKind: 'vercel-gateway-credits',
+    });
+
+    await renderVercelChip();
+
+    expect(mocks.fetchProviderAccountUsage).toHaveBeenCalledOnce();
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).not.toContain('$0');
+    const { card } = openCardFromHover();
+    expect(within(card).getByText(`providerAccountUsage.error.${error}`)).toBeTruthy();
+    expect(card.textContent).not.toContain('团队 API 余额');
+    expect(card.textContent).not.toContain('US$0');
+    expect(within(card).queryByText('等待额度数据')).toBeNull();
+  });
+
+  it('marks a stale balance as stale while keeping the last amount', async () => {
+    mocks.providers = [vercelProvider()];
+    mocks.fetchProviderAccountUsage.mockResolvedValue(
+      ready({ balance: '95.50' }, { stale: true, error: 'server' }),
+    );
+
+    await renderVercelChip();
+
+    expect(screen.getByTestId('task-usage-trigger').textContent).toContain('团队 API 余额 US$95.50');
+    const { card } = openCardFromHover();
+    expect(within(card).getByText('团队 API 余额 US$95.50')).toBeTruthy();
+    expect(within(card).getByTestId('quota-status').textContent).toContain(
+      'providerAccountUsage.kimi.stale',
+    );
+  });
+
+  it.each([
+    ['a custom upstream', {}, { routing: { pi: { upstream: 'https://example.invalid/v1', authStrategy: 'api-key-header', catalogPresetId: 'vercel-ai-gateway' } } }],
+    ['a non-preset route', {}, { routing: { pi: { upstream, authStrategy: 'api-key-header' } } }],
+    ['a disabled route', {}, { routing: { pi: { upstream, authStrategy: 'api-key-header', catalogPresetId: 'vercel-ai-gateway', disabled: true } } }],
+    ['a disconnected connection', {}, { connected: false }],
+    ['a suspended connection', {}, { suspended: true }],
+    ['a removed connection', {}, { removed: true }],
+    ['a remote host session', { remoteHostId: 'ssh-host' }, {}],
+    ['a device-link session', { deviceLinkDeviceId: 'remote-device' }, {}],
+  ])('does not read the balance for %s', async (_name, props, extra) => {
+    mocks.providers = [vercelProvider(extra)];
+
+    await renderVercelChip(props);
+
+    expect(mocks.fetchProviderAccountUsage).not.toHaveBeenCalled();
+    expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('团队 API 余额');
+  });
+
+  it('keeps the DeepSeek balance chip and card unchanged', async () => {
+    mocks.providers = [{
+      id: 'deepseek',
+      source: 'user',
+      connected: true,
+      auth: { method: 'apiKey' },
+      routing: { pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' } },
+    } as ProviderView];
+    mocks.fetchProviderAccountUsage.mockResolvedValue({
+      status: 'ready',
+      stale: false,
+      agent: 'pi',
+      snapshot: {
+        kind: 'deepseek-balance',
+        isAvailable: true,
+        balances: [{ currency: 'USD', totalBalance: '12.5', grantedBalance: '2.5', toppedUpBalance: '10' }],
+        fetchedAt: Date.now(),
+      },
+    });
+
+    render(<TodaySpendChip vendorKey="pi" providerId="deepseek" sessionId="session-1" />);
+    await act(async () => {});
+
+    expect(mocks.fetchProviderAccountUsage).toHaveBeenCalledWith({
+      providerId: 'deepseek',
+      agent: 'pi',
+      forceRefresh: false,
+    });
+    const trigger = screen.getByTestId('task-usage-trigger');
+    expect(trigger.textContent).toContain('余额 US$12.50');
+    const { card } = openCardFromHover();
+    expect(within(card).getByText('总额 US$12.50（赠送 US$2.50 · 充值 US$10.00）')).toBeTruthy();
+    expect(card.textContent).not.toContain('团队 API 余额');
+    expect(card.textContent).not.toContain('Token Pass');
+  });
 });

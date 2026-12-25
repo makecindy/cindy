@@ -1,6 +1,7 @@
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
 import { describe, expect, it } from 'vitest';
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator';
+import { newCodexRuntimeState, translateErrorNotification } from '../../../../../../packages/maker-core/src/agents/codex/translator';
 import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue';
 import { createConsoleLogger } from '../../../../../../packages/maker-core/src/interfaces/logger';
 import type { AgentEvent } from '../../../../../../packages/maker-core/src/types/events';
@@ -45,6 +46,7 @@ it.each([
   [`HTTP 429: ${gatewayBody}`, switchTo('usage-limit')],
   ['400: upstream connection reset', switchTo('failed')],
   [`Connection reset after 400: ${gatewayBody}`, switchTo('failed')],
+  ['invalid_authentication_error: The API Key appears to be invalid or may have expired', switchTo('auth')],
 ] as const)('settles one Pi failure and routes it by cause (%s)', async (errorMessage, expected) => {
   const ctx = createPiTranslateContext(createConsoleLogger());
   const queue = createAsyncQueue<AgentEvent>();
@@ -69,7 +71,43 @@ it.each([
   }
 });
 
+it('switches source when Codex reports the selected model missing with HTTP 400', async () => {
+  const ctx = { rt: newCodexRuntimeState(), log: createConsoleLogger() };
+  const queue = createAsyncQueue<AgentEvent>();
+  translateErrorNotification({
+    threadId: 't1',
+    turnId: 'turn-1',
+    willRetry: false,
+    error: { message: 'unexpected status 400 Bad Request: {"error":{"code":"model_not_found"}}' },
+  }, queue, ctx);
+  queue.end();
+  const decisions = [];
+  for await (const event of queue) {
+    const data = event.data as { isTerminal?: unknown; reason?: unknown; errorStatus?: unknown } | null;
+    if (event.type === 'error' && data?.isTerminal === true) {
+      expect(data).toMatchObject({ reason: 'model_unavailable', errorStatus: 400 });
+      decisions.push(decideProviderGroupFailure(providerGroupFailureSignals(data), 'run'));
+    }
+  }
+  expect(decisions).toEqual([switchTo('failed')]);
+});
+
 describe('decideProviderGroupFailure — the account on that computer', () => {
+  it.each([
+    ['invalid_request_error: The API Key appears to be invalid or may have expired', 'failed'],
+    ['other_invalid_authentication_error: The API Key appears to be invalid or may have expired', 'failed'],
+  ])('classifies unstructured provider errors by their exact type (%s)', (message, cause) => {
+    expect(decideProviderGroupFailure({ message }, 'run')).toEqual(switchTo(cause));
+  });
+
+  it.each([
+    { sdkError: 'invalid_authentication_error', message: 'The API Key appears to be invalid or may have expired' },
+    { message: '{"error":{"type":"invalid_authentication_error","message":"The API Key appears to be invalid or may have expired"}}' },
+  ])('recognizes the provider authentication error type without an HTTP status', signals => {
+    expect(decideProviderGroupFailure(signals, 'run')).toEqual(switchTo('auth'));
+    expect(decideProviderGroupFailure({ ...signals, errorStatus: 503 }, 'run')).toEqual(switchTo('failed'));
+  });
+
   it.each([
     'Check settings',
     'Check quota or usage limit settings',

@@ -858,6 +858,17 @@ describe('direct Chat Server client', () => {
     expect(request.mock.calls.map(call => call[0])).toEqual(['/conversations?limit=100', `/conversations?limit=100&after=${id(100)}`]);
     expect(chatRoomRow(groups[0]).host.deviceId).toBe('');
   });
+  it('rejects a cyclic group list instead of paging forever', async () => {
+    const first = Array.from({ length: 100 }, (_, n) => room(n + 1));
+    const second = Array.from({ length: 100 }, (_, n) => room(101 + n));
+    let reads = 0;
+    const request = vi.fn(async () => {
+      if (++reads > 5) throw new Error('CHAT_LIST_PAGE_LOOP');
+      return reads % 2 ? first : second;
+    });
+    await expect(createChatServerClient(request as never).list()).rejects.toThrow('INVALID_CHAT_PAGE');
+    expect(reads).toBe(3);
+  });
   it('keeps empty success distinct from denied/failed list reads', async () => {
     const request = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(Object.assign(new Error('FORBIDDEN'), { status: 403 }));
     const client = createChatServerClient(request);
@@ -2584,6 +2595,24 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(newClient.lifecycleCapabilities()).toMatchObject({ supportsSlowmode: true, supportsTopicLock: true });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 }), adminId);
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
+
+    await expect(newClient.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '新名称' }, 'op-rn-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+    caps = { groupSlowmode: 1, groupTopicLock: 1, groupTopicRename: 1 };
+    const renameClient = createChatServerClient(request as never);
+    await expect(renameClient.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '   ' }, 'op-rn-empty')).rejects.toThrow('TOPIC_TITLE_REQUIRED');
+    await renameClient.manageGroup(id(1), adminId, { type: 'renameTopic', messageId: id(23), title: '  2026-正式合同  ' }, 'op-rn-2');
+    expect(renameClient.lifecycleCapabilities()).toMatchObject({ supportsTopicRename: true });
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/title`, 'PATCH', { title: '2026-正式合同', operationId: 'op-rn-2' }, adminId);
+
+    const renameView = chatGroupView(
+      { snapshot: snap, messages: [lockedRoot, switchMsg, oldMsg], before: null },
+      adminId,
+      [],
+      'group',
+      { supportsTopicRename: true },
+    );
+    expect(renameView.messages.find(m => m.id === id(23))?.canRenameTopic).toBe(true);
+    expect(renameView.messages.find(m => m.id === id(22))?.canRenameTopic).toBeUndefined();
   });
 
   it('supports join control capabilities, request-to-join, join request management, and canInviteBots gating', async () => {

@@ -1893,6 +1893,287 @@ describe('Provider pre-send link recovery', () => {
   const sentOn = (client: (typeof transport.clients)[number], channel: string) =>
     client.invoke.mock.calls.filter(([deviceId, payload]) => deviceId === 'host' && payload.channel === channel);
 
+  describe('what an unconfirmed subscription has reached', () => {
+    const topics = ['sessions', 'session:abc'] as const;
+    type Invoke = DeviceLinkClient['invoke'];
+    type Pending = { options: Parameters<Invoke>[3]; resolve(): void; reject(error: unknown): void };
+    const holdSubscribes = (client: (typeof transport.clients)[number]) => {
+      const pending: Pending[] = [];
+      client.invoke.mockImplementation((_deviceId, payload, _timeout, options) => payload.channel === 'device-link:subscribe'
+        ? new Promise((resolve, reject) => { pending.push({ options, resolve: () => resolve({ ok: true, result: null }), reject }); })
+        : Promise.resolve().then(() => { options?.preSend?.(); return { ok: true, result: 'history page' }; }));
+      return pending;
+    };
+    const subscribe = async (deviceId = 'host', wanted: readonly string[] = topics, owner = 'task') => {
+      let done!: Promise<unknown>;
+      await act(async () => { done = context.subscribe(owner, deviceId, [...wanted]).catch(error => error); });
+      return { done };
+    };
+
+    it('follows one subscription without extra requests or renders', async () => {
+      const client = transport.clients[0];
+      let recovering = true;
+      client.needsLinkRecovery = deviceId => deviceId === 'host' && recovering;
+      const open = deferredAccept();
+      client.openLink.mockReturnValue(open.promise);
+      const pending = holdSubscribes(client);
+      const read = context.trackSubscriptionWait!('host', topics);
+      expect(read()).toEqual({ phase: 'not_held', retryCount: 0 });
+      const { done } = await subscribe();
+      expect(read()).toEqual({ phase: 'link_recovery', retryCount: 0 });
+      await act(async () => { recovering = false; open.resolve(accepted(supported)); });
+      const rendered = context;
+      expect(read()).toEqual({ phase: 'before_handoff', retryCount: 0 });
+      await act(async () => pending[0].options?.preSend?.());
+      expect(read()).toEqual({ phase: 'handed_off', retryCount: 0 });
+      await act(async () => pending[0].options?.onRequestWritten?.());
+      expect(read()).toEqual({ phase: 'write_reported', retryCount: 0 });
+      expect(context).toBe(rendered);
+      expect(context.getSubscriptionIdentity!('host', topics)).toBeNull();
+      await act(async () => { pending[0].resolve(); await done; });
+      expect(read()).toBeNull();
+      expect(context.getSubscriptionIdentity!('host', topics)).not.toBeNull();
+      expect(client.openLink).toHaveBeenCalledTimes(1);
+      expect(sentOn(client, 'device-link:subscribe')).toHaveLength(1);
+    });
+
+    it('is not moved by a locally built error or a direct reply to other requests', async () => {
+      const client = transport.clients[0];
+      const pending = holdSubscribes(client);
+      client.openLink.mockResolvedValue(accepted(supported));
+      await act(async () => { await context.invoke('host', historyChannel); });
+      const read = context.trackSubscriptionWait!('host', topics);
+      const { done } = await subscribe();
+      await act(async () => pending[0].options?.preSend?.());
+      const before = { phase: 'handed_off', retryCount: 0 };
+      expect(read()).toEqual(before);
+      const held = client.invoke.getMockImplementation()!;
+      client.invoke.mockImplementation((deviceId, payload, timeout, options) => payload.channel === 'git-context:github-read'
+        ? Promise.resolve({ ok: false, error: { code: 'IPC_ERROR', message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } })
+        : held(deviceId, payload, timeout, options));
+      await act(async () => { await context.invoke('host', 'git-context:github-read', [{}]).catch(() => undefined); });
+      expect(read()).toEqual(before);
+      const { installPeerInvoke } = await import('../device-link/peerFileRegistry');
+      const uninstall = installPeerInvoke(async () => ({ ok: true, result: 'direct page' }));
+      const reachability = () => [context.getPresenceAvailability('host'), context.presenceVersion, context.availabilityVersion];
+      const reachable = reachability();
+      const sent = client.invoke.mock.calls.length;
+      try {
+        await act(async () => { expect(await context.invoke('host', historyChannel)).toBe('direct page'); });
+      } finally { uninstall(); }
+      expect(read()).toEqual(before);
+      expect(reachability()).toEqual(reachable);
+      expect(client.invoke).toHaveBeenCalledTimes(sent);
+      await act(async () => { await context.invoke('host', historyChannel); });
+      expect(read()).toEqual(before);
+      const ordinary = client.invoke.mock.calls.filter(([, payload]) => payload.channel !== 'device-link:subscribe');
+      expect(ordinary.length).toBeGreaterThan(1);
+      expect(ordinary.every(([, , , options]) => options?.onRequestWritten === undefined)).toBe(true);
+      await act(async () => { pending[0].resolve(); await done; });
+      expect(read()).toBeNull();
+    });
+
+    it('does not claim a write for a subscription refused on the phone', async () => {
+      const client = transport.clients[0];
+      const pending = holdSubscribes(client);
+      const read = context.trackSubscriptionWait!('host', topics);
+      const { done } = await subscribe();
+      await act(async () => pending[0].options?.preSend?.());
+      await act(async () => { pending[0].reject(new DeviceLinkError('BACKPRESSURE', 'queue is full')); await done; });
+      expect(read()).toEqual({ phase: 'no_activity', retryCount: 0 });
+      await subscribe();
+      expect(read()).toEqual({ phase: 'before_handoff', retryCount: 1 });
+      await act(async () => pending[1].resolve());
+      expect(read()).toBeNull();
+    });
+
+    it('counts the existing resend after a timeout', async () => {
+      const client = transport.clients[0];
+      const pending = holdSubscribes(client);
+      const read = context.trackSubscriptionWait!('host', topics);
+      await subscribe();
+      await act(async () => { pending[0].options?.preSend?.(); pending[0].options?.onRequestWritten?.(); });
+      expect(read()).toEqual({ phase: 'write_reported', retryCount: 0 });
+      await act(async () => pending[0].reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no reply')));
+      expect(read()).toEqual({ phase: 'before_handoff', retryCount: 1 });
+      await act(async () => pending[1].resolve());
+      expect(read()).toBeNull();
+      expect(sentOn(client, 'device-link:subscribe')).toHaveLength(2);
+    });
+
+    it('drops the count with the released topic and starts from zero when it is subscribed again', async () => {
+      const client = transport.clients[0];
+      const pending = holdSubscribes(client);
+      const read = context.trackSubscriptionWait!('host', topics);
+      const first = await subscribe();
+      await act(async () => { pending[0].reject(new DeviceLinkError('BACKPRESSURE', 'queue is full')); await first.done; });
+      await subscribe();
+      expect(read()).toEqual({ phase: 'before_handoff', retryCount: 1 });
+      await act(async () => { await context.unsubscribe('task', 'host', [...topics]); });
+      expect(read()).toEqual({ phase: 'not_held', retryCount: 0 });
+      await subscribe();
+      expect(read()).toEqual({ phase: 'before_handoff', retryCount: 0 });
+      await act(async () => { for (const request of pending.slice(1)) request.resolve(); });
+      expect(read()).toBeNull();
+    });
+
+    it('starts the released task topic from zero after a background trip and keeps counting the other one', async () => {
+      const client = transport.clients[0];
+      const pending = holdSubscribes(client);
+      await subscribe();
+      await act(async () => pending[0].options?.preSend?.());
+      const read = context.trackSubscriptionWait!('host', topics);
+      const readList = context.trackSubscriptionWait!('host', ['sessions']);
+      const readTask = context.trackSubscriptionWait!('host', ['session:abc']);
+      expect(read()).toEqual({ phase: 'handed_off', retryCount: 0 });
+      await act(async () => { networkEvents.state = 'background'; networkEvents.app('background'); });
+      expect(read()).toEqual({ phase: 'superseded', retryCount: 0 });
+      await act(async () => { networkEvents.state = 'active'; networkEvents.app('active'); });
+      await vi.waitFor(() => expect(pending.length).toBeGreaterThan(1));
+      expect(readTask()).toEqual({ phase: 'before_handoff', retryCount: 0 });
+      expect(readList()).toEqual({ phase: 'before_handoff', retryCount: 1 });
+      await act(async () => { for (const request of pending) request.resolve(); });
+      await vi.waitFor(() => expect(read()).toBeNull());
+    });
+
+    it('stops trusting a request for every topic once one of them was released', async () => {
+      const client = transport.clients[0];
+      const pending = holdSubscribes(client);
+      await subscribe();
+      await act(async () => pending[0].options?.preSend?.());
+      const readList = context.trackSubscriptionWait!('host', ['sessions']);
+      const readTask = context.trackSubscriptionWait!('host', ['session:abc']);
+      await act(async () => { await context.unsubscribe('task', 'host', ['session:abc']); });
+      expect(readTask()).toEqual({ phase: 'not_held', retryCount: 0 });
+      expect(readList()).toEqual({ phase: 'superseded', retryCount: 0 });
+      await subscribe('host', ['session:abc']);
+      expect(readTask()).toEqual({ phase: 'before_handoff', retryCount: 0 });
+      expect(readList()).toEqual({ phase: 'superseded', retryCount: 0 });
+      await act(async () => pending[0].resolve());
+      expect(readList()).toEqual({ phase: 'before_handoff', retryCount: 1 });
+      await act(async () => { for (const request of pending.slice(1)) request.resolve(); });
+      expect([readTask(), readList()]).toEqual([null, null]);
+    });
+
+    describe('when another task in the same request is released', () => {
+      const recovery = [...topics, 'session:old'];
+      const recoverThenOpen = async (client: (typeof transport.clients)[number]) => {
+        const pending = holdSubscribes(client);
+        await subscribe('host', recovery, 'recovery');
+        await subscribe();
+        expect(pending).toHaveLength(1);
+        return { pending, read: context.trackSubscriptionWait!('host', topics) };
+      };
+      const releaseOld = () => act(async () => { await context.unsubscribe('recovery', 'host', ['session:old']); });
+
+      it('does not call a queued request that will be refused a pending one', async () => {
+        const { pending, read } = await recoverThenOpen(transport.clients[0]);
+        expect(read()).toEqual({ phase: 'before_handoff', retryCount: 0 });
+        await releaseOld();
+        expect(read()).toEqual({ phase: 'superseded', retryCount: 0 });
+        let refusal: unknown;
+        try { pending[0].options?.preSend?.(); } catch (error) { refusal = error; }
+        expect(refusal).toBeDefined();
+        await act(async () => pending[0].reject(refusal));
+        expect(pending.length).toBeGreaterThan(1);
+        expect(read()).toMatchObject({ phase: 'before_handoff' });
+        await act(async () => { for (const request of pending.slice(1)) request.resolve(); });
+        expect(read()).toBeNull();
+      });
+
+      it('does not blame the computer for a written request whose reply will be dropped', async () => {
+        const { pending, read } = await recoverThenOpen(transport.clients[0]);
+        await act(async () => { pending[0].options?.preSend?.(); pending[0].options?.onRequestWritten?.(); });
+        expect(read()).toEqual({ phase: 'write_reported', retryCount: 0 });
+        await releaseOld();
+        expect(read()).toEqual({ phase: 'superseded', retryCount: 0 });
+        await act(async () => pending[0].resolve());
+        expect(context.getSubscriptionIdentity!('host', topics)).toBeNull();
+        expect(pending.length).toBeGreaterThan(1);
+        expect(read()).toMatchObject({ phase: 'before_handoff' });
+        await act(async () => { for (const request of pending.slice(1)) request.resolve(); });
+        expect(read()).toBeNull();
+      });
+
+      it('follows the request that replaces it while the old one is still open', async () => {
+        const { pending, read } = await recoverThenOpen(transport.clients[0]);
+        await act(async () => { pending[0].options?.preSend?.(); pending[0].options?.onRequestWritten?.(); });
+        await releaseOld();
+        await subscribe('host', recovery, 'recovery');
+        expect(pending).toHaveLength(2);
+        expect(read()).toEqual({ phase: 'before_handoff', retryCount: 1 });
+        await act(async () => pending[1].options?.preSend?.());
+        expect(read()).toEqual({ phase: 'handed_off', retryCount: 1 });
+        await act(async () => pending[1].resolve());
+        expect(read()).toBeNull();
+        await act(async () => pending[0].resolve());
+        expect(read()).toBeNull();
+      });
+
+      it.each([
+        ['a caller that joined can still confirm it', true],
+        ['nobody else can confirm it', false],
+      ])('draws no conclusion when the released task was already confirmed and %s', async (_name, joined) => {
+        const pending = holdSubscribes(transport.clients[0]);
+        await subscribe('host', ['session:old'], 'recovery');
+        await act(async () => pending[0].resolve());
+        await subscribe('host', recovery, 'recovery');
+        if (joined) await subscribe();
+        expect(pending).toHaveLength(2);
+        const read = context.trackSubscriptionWait!('host', topics);
+        await act(async () => { pending[1].options?.preSend?.(); pending[1].options?.onRequestWritten?.(); });
+        expect(read()).toEqual({ phase: 'write_reported', retryCount: 0 });
+        await releaseOld();
+        expect(read()).toEqual({ phase: 'round_inconclusive', retryCount: 0 });
+        await act(async () => pending[1].resolve());
+        expect(read()).toEqual(joined ? null : { phase: 'before_handoff', retryCount: 1 });
+        await act(async () => { for (const request of pending.slice(2)) request.resolve(); });
+        expect(read()).toBeNull();
+      });
+    });
+
+    it.each([
+      ['a direct reply is not evidence', 'direct', false],
+      ['a locally built error stays evidence', 'local', null],
+    ] as const)('leaves reachability as it was: %s', async (_name, reply, expected) => {
+      const client = transport.clients[0];
+      client.openLink.mockResolvedValue(accepted(supported));
+      await act(async () => { await context.invoke('host', historyChannel); });
+      const roster = deferredRoster();
+      auth.apiFetch.mockReturnValueOnce(roster.promise);
+      const devices = context.readDeviceList();
+      const { installPeerInvoke } = await import('../device-link/peerFileRegistry');
+      const uninstall = reply === 'direct' ? installPeerInvoke(async () => ({ ok: true, result: 'direct page' })) : () => undefined;
+      if (reply === 'local') client.invoke.mockResolvedValueOnce({ ok: false, error: { code: 'IPC_ERROR', message: 'GITHUB_READ_UNSUPPORTED' } });
+      try {
+        await act(async () => {
+          await context.invoke('host', reply === 'direct' ? historyChannel : 'git-context:github-read', [{}]).catch(() => undefined);
+        });
+      } finally { uninstall(); }
+      expect(context.getPresenceAvailability('host')).toBeNull();
+      await act(async () => {
+        roster.resolve({ devices: [{
+          deviceId: 'host', name: 'host', platform: 'darwin', appVersion: 'test', online: false,
+          remoteControlEnabled: true, busy: false, lastSeenAt: new Date(1).toISOString(), isSelf: false,
+        }] });
+        await devices;
+      });
+      expect(context.getPresenceAvailability('host')).toBe(expected);
+    });
+
+    it('ignores the task list topic that a shared task never subscribes to', async () => {
+      const client = transport.clients[0];
+      const shared = sharedTaskHostPeer('wait-task', 'host');
+      const pending = holdSubscribes(client);
+      const read = context.trackSubscriptionWait!(shared, topics);
+      await subscribe(shared);
+      await act(async () => pending[0].options?.preSend?.());
+      expect(read()).toEqual({ phase: 'handed_off', retryCount: 0 });
+      await act(async () => pending[0].resolve());
+      expect(read()).toBeNull();
+    });
+  });
+
   it('sends the request when a presence update lands between link-open and link-accept', async () => {
     const client = transport.clients[0];
     let recovering = true;
@@ -2688,7 +2969,7 @@ describe('goal status recovery', () => {
     const reconnect = await subscribe('host', read);
     await reconnect();
     expect(mobileDebugLog).toHaveBeenCalledWith('info', 'device-link', 'recovery phase',
-      expect.objectContaining({ phase: 'goal', outcome: 'failed', errorCode: 'SYNC_CHANNEL_NOT_ALLOWED' }));
+      expect.objectContaining({ phase: 'goal', outcome: 'failed', errorCode: 'SYNC_ENCRYPTION_REQUIRED' }));
     await expect(maker.goal.getStatus(sessionId)).rejects.toThrow('Encrypted transport required');
     expect(read).toHaveBeenCalledTimes(2);
   });

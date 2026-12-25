@@ -209,4 +209,108 @@ describe('instructions injection transform', () => {
 
     expect(result).toMatchObject({ instructions: 'PRODUCT_PROMPT' });
   });
+
+  it('skips injection when body.input already contains product instructions in a developer message array', () => {
+    const largePrompt = 'HOST PRODUCT PROMPT\n' + 'x'.repeat(20_000);
+    const registry = makeRegistry([['thread-ws', largePrompt]]);
+    const logger = makeLogger();
+    const transform = createInstructionsInjectionTransform({ registry, logger });
+    const body = {
+      model: 'gpt-5.4',
+      instructions: 'BASE_PROMPT',
+      input: [
+        {
+          type: 'message',
+          role: 'developer',
+          content: [{ type: 'input_text', text: largePrompt }],
+        },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+      ],
+    };
+
+    const result = transform(body, ctx({ 'thread-id': 'thread-ws' }));
+
+    expect(result).toBeNull();
+    expect(logger.debugEntries.at(-1)).toMatchObject({
+      event: 'codex_proxy_injection',
+      registryHit: true,
+      inputDeveloperCount: 1,
+      instructionsBeforeBytes: Buffer.byteLength('BASE_PROMPT', 'utf8'),
+      instructionsAfterBytes: Buffer.byteLength('BASE_PROMPT', 'utf8'),
+      appended: false,
+      alreadyPresent: true,
+    });
+  });
+
+  it('skips injection when body.input contains product instructions as developer string, wrapped text, or multi-part content', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+
+    expect(transform(
+      { instructions: 'BASE', input: [{ role: 'developer', content: 'PRODUCT_PROMPT' }] },
+      ctx({ 'thread-id': 'thread-1' }),
+    )).toBeNull();
+
+    expect(transform(
+      {
+        instructions: 'BASE',
+        input: [{
+          type: 'message',
+          role: 'developer',
+          content: [{ type: 'input_text', text: '<!-- marker -->\n\nPRODUCT_PROMPT' }],
+        }],
+      },
+      ctx({ 'thread-id': 'thread-1' }),
+    )).toBeNull();
+
+    expect(transform(
+      {
+        instructions: 'BASE',
+        input: [{
+          type: 'message',
+          role: 'developer',
+          content: [
+            { type: 'input_text', text: 'PRODUCT_' },
+            { type: 'text', text: 'PROMPT' },
+          ],
+        }],
+      },
+      ctx({ 'thread-id': 'thread-1' }),
+    )).toBeNull();
+  });
+
+  it('still injects when matching text only appears in user or assistant messages or when developer messages differ', () => {
+    const registry = makeRegistry([['thread-1', 'PRODUCT_PROMPT']]);
+    const transform = createInstructionsInjectionTransform({ registry });
+
+    const result = transform(
+      {
+        instructions: 'BASE',
+        input: [
+          { type: 'message', role: 'developer', content: [{ type: 'input_text', text: 'codex scaffolding' }] },
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'PRODUCT_PROMPT' }] },
+          { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'PRODUCT_PROMPT' }] },
+        ],
+      },
+      ctx({ 'thread-id': 'thread-1' }),
+    );
+
+    expect(result).toMatchObject({ instructions: 'BASE\n\nPRODUCT_PROMPT' });
+  });
+
+  it('treats empty string registry entries as route-only without mutating instructions or logging errors', () => {
+    const registry = makeRegistry([['thread-ws', '']]);
+    const logger = makeLogger();
+    const transform = createInstructionsInjectionTransform({ registry, logger });
+
+    expect(transform({ instructions: 'BASE', input: [] }, ctx({ 'thread-id': 'thread-ws' }))).toBeNull();
+    expect(transform({ instructions: ['not', 'a', 'string'], input: [] }, ctx({ 'thread-id': 'thread-ws' }))).toBeNull();
+    expect(logger.errorEntries).toHaveLength(0);
+    expect(logger.debugEntries.at(-1)).toMatchObject({
+      event: 'codex_proxy_injection',
+      registryHit: false,
+      appended: false,
+      alreadyPresent: false,
+    });
+  });
 });
