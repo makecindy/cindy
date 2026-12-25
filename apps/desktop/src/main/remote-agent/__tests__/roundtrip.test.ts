@@ -517,6 +517,62 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it('forwards configured remote custom MCP calls in imLazyWorktree while blocking local-fs args and non-custom MCP', async () => {
+    const query = { requested: false, imLazyWorktree: true };
+    const scratch = path.join(root, 'scratch-custom-mcp');
+    fs.mkdirSync(scratch);
+    const host = createHost();
+    const fetched: Array<{ url: string; body: string }> = [];
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const deps = makeDeps(host);
+      handle = await startRemoteAgentSession('claude-code', {
+        sessionId: 'readonly-custom-mcp', workingDir: scratch, extraDirs: [project], model: 'm',
+        permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery: query, projectDir: project,
+      }, {
+        ...deps,
+        prepareMcp: async () => ({
+          servers: new Map([
+            ['jira-mcp', { url: 'http://jira.invalid/mcp', headers: {} }],
+            ['local_stdio', { url: 'http://local.invalid/mcp', headers: {} }],
+          ]),
+          customMcpServerNames: new Set(['jira-mcp']),
+          dispose() {},
+        }),
+        fetchMcp: (async (input, init) => {
+          const body = init?.body ? Buffer.from(init.body as Uint8Array).toString('utf8') : '';
+          fetched.push({ url: String(input), body });
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'DING-123' }] } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }) as typeof fetch,
+      });
+      const tunnel = hostInputs[0].tunnel;
+      const callMcp = (server: string, tool: string, args: Record<string, unknown>) =>
+        fetch(`${tunnel.url}/mcp/${server}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
+        });
+
+      const ok = await callMcp('jira-mcp', 'createIssue', { project: 'DING', summary: 'test' });
+      expect(ok.status).toBe(200);
+      expect(fetched).toHaveLength(1);
+
+      const blockedFs = await callMcp('jira-mcp', 'exportIssue', { save_dir: scratch });
+      expect(blockedFs.status).toBe(403);
+      expect(fetched).toHaveLength(1);
+
+      const blockedOther = await callMcp('local_stdio', 'run', { cmd: 'echo hi' });
+      expect(blockedOther.status).toBe(403);
+      expect(fetched).toHaveLength(1);
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
   it.each(['account', 'link', 'memory'] as const)('stops before mounting project memory when %s changes during admission', async change => {
     const previous = getActiveAppSession();
     const memory = new MakerMemoryManager({
