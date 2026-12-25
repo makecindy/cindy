@@ -5004,6 +5004,108 @@ export class PiAgent extends BaseAgent {
       sessionRpcChain = run.then(() => undefined, () => undefined);
       return run.finally(() => { hostOperationsInFlight -= 1; });
     };
+    type ObservedPiModel = { provider: string; wireModel: string; contextWindow?: number };
+    const parseObservedPiModel = (data: unknown): ObservedPiModel | undefined => {
+      const model = (data as { model?: unknown } | null | undefined)?.model;
+      if (!model || typeof model !== 'object') return undefined;
+      const provider = (model as { provider?: unknown }).provider;
+      const id = (model as { id?: unknown }).id;
+      if (typeof provider !== 'string' || typeof id !== 'string') return undefined;
+      const observedProvider = provider.trim();
+      const wireModel = id.trim();
+      if (!observedProvider || !wireModel || observedProvider === PI_RUNTIME_ROUTER_PROVIDER_ID) return undefined;
+      if (observedProvider !== PI_PROVIDER_ID && !nativeProviderById.has(observedProvider)) return undefined;
+      const contextWindow = (model as { contextWindow?: unknown }).contextWindow;
+      return {
+        provider: observedProvider,
+        wireModel,
+        ...(typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0
+          ? { contextWindow }
+          : {}),
+      };
+    };
+    const catalogModelForObservedWire = (provider: string, wireModel: string): string => {
+      const native = nativeProviderById.get(provider);
+      if (!native) return wireModel;
+      const candidates = [
+        mutableModel,
+        ...Object.keys(native.modelIdAliases ?? {}),
+        ...native.models.map((candidate) => candidate.id),
+      ];
+      for (const candidate of candidates) {
+        const nativeModel = native.modelIdAliases?.[candidate] ?? candidate;
+        const spec = native.models.find((entry) => entry.id === nativeModel);
+        if (spec && (spec.wireId ?? spec.id) === wireModel) return candidate;
+      }
+      return wireModel;
+    };
+    const sourceProviderForObservedModel = (provider: string, model: string): string | null | undefined =>
+      provider !== PI_PROVIDER_ID
+        ? resolveSourceProvider(provider)
+        : opts.providerId ?? (model.startsWith('chatgpt/') ? 'openai' : model.startsWith('xai/') ? 'xai' : null);
+    const reconcileObservedPiModel = (observed: ObservedPiModel): boolean => {
+      if (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel) return false;
+      const previous = { model: mutableModel, wireModel: mutableWireModel, provider: mutablePiProviderId };
+      const model = catalogModelForObservedWire(observed.provider, observed.wireModel);
+      mutableModel = model;
+      mutableWireModel = observed.wireModel;
+      mutablePiProviderId = observed.provider;
+      if (observed.provider !== previous.provider) {
+        mutableProviderId = sourceProviderForObservedModel(observed.provider, model);
+      }
+      activeEffortSnapshot = resolveAppliedEffortSnapshot(observed.provider, model);
+      setPiTranslateModel(ctx, observed.wireModel);
+      if (observed.contextWindow !== undefined) {
+        ctx.contextWindow = observed.contextWindow;
+        ctx.workingContextWindow = effectiveWorkingContextWindow(mutableProviderId, model);
+      }
+      if (subagentRoutingEnabled) {
+        void writeSubagentRuntimeFile({ model: observed.wireModel, provider: observed.provider })
+          .catch(() => false)
+          .then((written) => {
+            if (!written) {
+              deps.logger.warn('pi: model reconciliation could not refresh subagent routing snapshot', {
+                model, provider: observed.provider,
+              });
+            }
+          });
+      }
+      deps.logger.warn('pi: reconciled model shadow state with the live runtime model', {
+        previous, model, wireModel: observed.wireModel, provider: observed.provider,
+      });
+      return true;
+    };
+    const readObservedLiveModel = async (): Promise<ObservedPiModel | undefined> => {
+      try {
+        const state = await proc.request({ type: 'get_state' });
+        return state.success ? parseObservedPiModel(state.data) : undefined;
+      } catch (error) {
+        deps.logger.debug('pi: live model state probe failed', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return undefined;
+      }
+    };
+    const reconcileObservedPiModelFromLiveState = (): void => {
+      if (closed || piProcessExited || proc.isClosed || accountBoundaryTeardown) return;
+      void runExclusivePiRpc(async () => {
+        if (closed || piProcessExited || proc.isClosed || accountBoundaryTeardown) return;
+        const observed = await readObservedLiveModel();
+        if (observed) reconcileObservedPiModel(observed);
+      }).catch((error: unknown) => {
+        deps.logger.warn('pi: live model reconciliation failed', {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    };
+    const observePiMessageModel = (message: unknown): void => {
+      if (activeModelRequestControl || ctx.activeCompaction) return;
+      const candidate = message as { role?: unknown; provider?: unknown; model?: unknown } | undefined;
+      if (!candidate || candidate.role !== 'assistant' ||
+          typeof candidate.provider !== 'string' || typeof candidate.model !== 'string') return;
+      const observed = parseObservedPiModel({ model: { provider: candidate.provider, id: candidate.model } });
+      if (observed) reconcileObservedPiModel(observed);
+    };
     const requestPiCompact = async (instructions?: string): Promise<ManualCompactResult> => {
       const command: Record<string, unknown> = { type: 'compact' };
       if (instructions && instructions.trim().length > 0) {
@@ -5822,10 +5924,16 @@ export class PiAgent extends BaseAgent {
               || event.type === 'turn_end' || event.type === 'auto_retry_start') {
             announcedPlanCalls.clear();
           }
+          if (event.type === 'message_start' || event.type === 'message_end') {
+            observePiMessageModel(event.message);
+          }
           translatePiEvent(event, queue, ctx,
             event.type === 'agent_settled' ? readResponsesCompletion() : undefined);
           if (event.type === 'compaction_end') {
-            if (!isFailedOrAbortedPiCompaction(event)) invalidateDirectoryContext();
+            if (!isFailedOrAbortedPiCompaction(event)) {
+              invalidateDirectoryContext();
+              reconcileObservedPiModelFromLiveState();
+            }
             const nativeAutomaticFailure =
               event.aborted !== true &&
               (event.reason === 'threshold' || event.reason === 'overflow') &&
@@ -7296,17 +7404,21 @@ export class PiAgent extends BaseAgent {
         await sessionTransport.ensureHostProxyForward(hostProxyForward);
       }
       if (routeUnchanged && preview.action === 'hot' && !pendingCurrentDescriptorRefresh) {
-        if (!(await writeSubagentRuntimeFile({ model: wireModel, provider }))) {
-          deps.logger.warn('pi: same-route setModel could not refresh subagent snapshot', { model, provider });
+        const observed = await readObservedLiveModel();
+        if (!observed || (observed.provider === mutablePiProviderId && observed.wireModel === mutableWireModel)) {
+          if (!(await writeSubagentRuntimeFile({ model: wireModel, provider }))) {
+            deps.logger.warn('pi: same-route setModel could not refresh subagent snapshot', { model, provider });
+          }
+          const selectedEffort = nextEffortSnapshot?.length === 0 ? undefined : setOpts?.effort;
+          if (typeof setOpts?.thinkingEnabled === 'boolean') {
+            await applyThinkingEnabled(requiresThinking || setOpts.thinkingEnabled, selectedEffort);
+          } else if (selectedEffort) {
+            if (thinkingExplicitlyOff) mutableEffort = selectedEffort;
+            else await applyThinkingEnabled(true, selectedEffort);
+          }
+          return;
         }
-        const selectedEffort = nextEffortSnapshot?.length === 0 ? undefined : setOpts?.effort;
-        if (typeof setOpts?.thinkingEnabled === 'boolean') {
-          await applyThinkingEnabled(requiresThinking || setOpts.thinkingEnabled, selectedEffort);
-        } else if (selectedEffort) {
-          if (thinkingExplicitlyOff) mutableEffort = selectedEffort;
-          else await applyThinkingEnabled(true, selectedEffort);
-        }
-        return;
+        reconcileObservedPiModel(observed);
       }
       const previousSnapshot = {
         model: mutableWireModel,

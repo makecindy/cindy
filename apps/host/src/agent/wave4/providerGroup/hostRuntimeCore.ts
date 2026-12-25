@@ -263,6 +263,11 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
             reserveTarget: executionSources.reserveTarget,
             isMakerTurnRunning: executionSources.isMakerTurnRunning,
             ...(executionSources.relocate ? { relocate: executionSources.relocate } : {}),
+            ...(executionSources.sleep ? { sleep: executionSources.sleep } : {}),
+            ...(executionSources.recoveryLease ? { recoveryLease: executionSources.recoveryLease } : {}),
+            ...(executionSources.readBoundSubscriptionBelowReserve
+              ? { readBoundSubscriptionBelowReserve: executionSources.readBoundSubscriptionBelowReserve } : {}),
+            isEligible: (sessionId, context) => inputs.session.isEligible(sessionId, context),
             profileDir: sources.profileDir,
             admission: () => scope.admission(),
             held: () => scope.isHeldForDesktop(),

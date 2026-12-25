@@ -10,6 +10,7 @@ import { isFatalCrashReason } from './log-upload/crashTriggers';
 import { consumeLatchedStartupInterruptedResumeMarkerForRenderer } from './maker-host/startupInterruptedResume.js';
 
 const WINDOW_PROCESS_KILLED_SHUTDOWN_REASON = 'render-process-gone:killed';
+const RENDERER_CRASHED_SHUTDOWN_REASON = 'render-process-gone:crashed';
 
 function latestReport(rows: readonly PreviousRunReport[]): PreviousRunReport | undefined {
   let latest: PreviousRunReport | undefined;
@@ -26,9 +27,10 @@ function latestReport(rows: readonly PreviousRunReport[]): PreviousRunReport | u
 }
 
 function classifyCause(rows: readonly PreviousRunReport[]): CrashDiagnosisCause | undefined {
-  return latestReport(rows)?.marker?.shutdownReason === WINDOW_PROCESS_KILLED_SHUTDOWN_REASON
-    ? 'window-process-killed'
-    : undefined;
+  const reason = latestReport(rows)?.marker?.shutdownReason;
+  if (reason === WINDOW_PROCESS_KILLED_SHUTDOWN_REASON) return 'window-process-killed';
+  if (reason === RENDERER_CRASHED_SHUTDOWN_REASON) return 'renderer-crashed';
+  return undefined;
 }
 
 export function createCrashDiagnosisService(deps: {

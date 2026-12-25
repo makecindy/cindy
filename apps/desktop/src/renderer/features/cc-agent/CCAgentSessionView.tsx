@@ -5479,7 +5479,7 @@ function CCAgentSessionContent({
       const pluginEngineRoute = deliveryMode === 'steer'
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
-      const waitForAssignedCodex = deliveryMode !== 'steer' && authVendor === 'codex' &&
+      const assignedDeviceRoute = deliveryMode !== 'steer' &&
         !!session?.agentDeviceId && session.agentDeviceId === authCatalogDeviceId &&
         !agentSwitchIntent && !session.runtimePending && !session.remoteHostId &&
         dbToMakerAgentKind(session.agentKind) === authAgentKind &&
@@ -5487,7 +5487,10 @@ function CCAgentSessionContent({
       const passesVendorAuthGate = async () => pluginEngineRoute || managedNextTurn || (await vendorAuthGate.checkAndConfirm(authVendor, {
         ...(authCatalogDeviceId ? { deviceId: authCatalogDeviceId } : {}),
         existingSessionRoute: true,
-        ...(waitForAssignedCodex ? { allowRemoteRestartWait: true } : {}),
+        ...(assignedDeviceRoute && authVendor === 'codex' ? { allowRemoteRestartWait: true } : {}),
+        ...(assignedDeviceRoute && session?.sdkSessionId && session.providerId &&
+          session.status === 'active' && session.source === 'desktop' && !session.orcaRole
+          ? { checkRestoredModel: true } : {}),
         ...(session?.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
       })).proceed;
       const deferVendorAuthGate = Boolean(session?.workingDir) && !opts?.builtInSkillIntent &&
