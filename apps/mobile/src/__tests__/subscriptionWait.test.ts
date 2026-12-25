@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Topic } from '@cindy/device-link';
-import { SubscriptionWaits, type SubscriptionPeerState } from '../device-link/subscriptionWait';
+import { SubscriptionWaits, type SubscriptionPeerState, type SubscriptionRoundStanding } from '../device-link/subscriptionWait';
 
 const both: Topic[] = ['sessions', 'session:a'];
 const quiet: SubscriptionPeerState = { linkOpening: false, reconnecting: false, unresponsive: false, recovery: 'idle' };
-const current = () => true;
+const current = (): SubscriptionRoundStanding => 'confirmable';
+const replaced = (): SubscriptionRoundStanding => 'superseded';
 
 function setup() {
   const waits = new SubscriptionWaits();
@@ -60,25 +61,38 @@ describe('the step an unconfirmed subscription has reached', () => {
     expect(phase({}, both, topic => topic === 'sessions')).toBe('not_held');
   });
 
-  it('judges a superseded request topic by topic', () => {
+  it('judges a request as a whole and a replacement only for the topics it covers', () => {
     const { waits, phase } = setup();
-    const stale = new Set<Topic>();
-    const round = waits.begin('mac', both, topic => !stale.has(topic));
+    let standing = current();
+    const round = waits.begin('mac', both, () => standing);
     round.attempt().handedOff();
-    stale.add('session:a');
-    expect(phase({}, ['sessions'])).toBe('handed_off');
+    expect(phase()).toBe('handed_off');
+    standing = 'superseded';
+    expect(phase({}, ['sessions'])).toBe('superseded');
     expect(phase({}, ['session:a'])).toBe('superseded');
-    expect(phase()).toBe('superseded');
+    expect(phase({ recovery: 'running' })).toBe('peer_recovering');
     const replacement = waits.begin('mac', ['session:a'], current);
-    expect(phase()).toBe('link_recovery');
+    expect(phase({}, ['session:a'])).toBe('link_recovery');
+    expect(phase()).toBe('superseded');
     replacement.end();
     round.end();
     expect(phase()).toBe('no_activity');
   });
 
+  it('draws no conclusion from a request it cannot judge unless another one can still be confirmed', () => {
+    const { waits, phase } = setup();
+    const confirmable = waits.begin('mac', both, current);
+    waits.begin('mac', both, () => 'inconclusive').attempt().writeReported();
+    waits.begin('mac', both, replaced);
+    expect(phase()).toBe('link_recovery');
+    confirmable.end();
+    expect(phase()).toBe('round_inconclusive');
+    expect(phase({ recovery: 'running' })).toBe('round_inconclusive');
+  });
+
   it('does not blame a superseded request of one topic for another topic that nobody is sending', () => {
     const { waits, phase } = setup();
-    waits.begin('mac', ['sessions'], () => false);
+    waits.begin('mac', ['sessions'], replaced);
     waits.begin('mac', ['sessions'], current).attempt();
     expect(phase()).toBe('no_activity');
   });

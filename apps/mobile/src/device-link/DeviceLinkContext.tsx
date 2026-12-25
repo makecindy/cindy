@@ -1266,10 +1266,12 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         && !rehydrateSuppressedDeviceIds.has(deviceId)
         && !unresponsiveDevicesStore.has(deviceId)
       ));
+    const generation = (scope = topics) =>
+      `${releaseGeneration}:${connectionEpochFor(deviceId)}:${remoteSubscribedTopicsRef.current.generation(deviceId, scope)}`;
     await confirmTrackedSubscription({
       share: { scope: client, deviceId },
       isCurrent,
-      generation: () => `${releaseGeneration}:${connectionEpochFor(deviceId)}:${remoteSubscribedTopicsRef.current.generation(deviceId, topics)}`,
+      generation: () => generation(),
       missing: () => topicsMissingRemoteAck(remoteSubscribedTopicsRef.current, deviceId, topics)
         .filter((topic) => registryRef.current.hasTopic(deviceId, topic)),
       send: async (toSend) => {
@@ -1277,11 +1279,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           && toSend.every((topic) => registryRef.current.hasTopic(deviceId, topic));
         const superseded = Symbol('subscription superseded');
         let stage: 'link-open' | 'subscription' = 'link-open';
-        const topicGeneration = (topic: Topic) =>
-          `${backgroundReleaseGenerationRef.current}:${connectionEpochFor(deviceId)}:${remoteSubscribedTopicsRef.current.generation(deviceId, [topic])}`;
-        const sentGenerations = new Map(toSend.map((topic) => [topic, topicGeneration(topic)]));
-        const round = subscriptionWaits.begin(deviceId, toSend, (topic) =>
-          clientRef.current === client && topicGeneration(topic) === sentGenerations.get(topic));
+        const requestedGeneration = generation();
+        const sentGeneration = generation(toSend);
+        const round = subscriptionWaits.begin(deviceId, toSend, () => {
+          if (current() && generation() === requestedGeneration) return 'confirmable';
+          return clientRef.current === client && backgroundReleaseGenerationRef.current === releaseGeneration
+            && generation(toSend) === sentGeneration ? 'inconclusive' : 'superseded';
+        });
         try {
           await recoverLinkBeforeSend(client, deviceId, () => {
             if (!current()) throw superseded;
@@ -1300,8 +1304,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       acknowledge: (toSend) => {
         const held = markHeldRemoteTopicsSubscribed(remoteSubscribedTopicsRef.current, registryRef.current, deviceId, toSend);
-        subscriptionWaits.forget(deviceId, held);
         noteSessionLiveStreamsAcked(held);
+        subscriptionWaits.forget(deviceId, held);
         if (held.length > 0) record?.('subscription', 'applied', held.length);
         mobileDebugLog('debug', 'recovery', 'subscription acknowledged', { topicCount: held.length });
         if (held.includes('sessions')) {

@@ -9,6 +9,7 @@ const LEAST_ADVANCED_FIRST = [
   'peer_retry_wait',
   'peer_recovering',
   'peer_link_opening',
+  'round_inconclusive',
   'link_recovery',
   'before_handoff',
   'handed_off',
@@ -39,6 +40,8 @@ export interface SubscriptionRound {
   end(): void;
 }
 
+export type SubscriptionRoundStanding = 'confirmable' | 'inconclusive' | 'superseded';
+
 interface TopicRestarts {
   count: number;
 }
@@ -46,14 +49,14 @@ interface TopicRestarts {
 interface ActiveRound {
   restarts: ReadonlyMap<Topic, TopicRestarts>;
   attempt: { phase: SubscriptionWaitPhase } | null;
-  isCurrent(topic: Topic): boolean;
+  standing(): SubscriptionRoundStanding;
 }
 
 export class SubscriptionWaits {
   private readonly active = new Map<string, Set<ActiveRound>>();
   private readonly restarts = new Map<string, Map<Topic, TopicRestarts>>();
 
-  begin(deviceId: string, topics: readonly Topic[], isCurrent: (topic: Topic) => boolean): SubscriptionRound {
+  begin(deviceId: string, topics: readonly Topic[], standing: () => SubscriptionRoundStanding): SubscriptionRound {
     const known = this.restarts.get(deviceId) ?? new Map<Topic, TopicRestarts>();
     this.restarts.set(deviceId, known);
     const own = new Map<Topic, TopicRestarts>();
@@ -64,7 +67,7 @@ export class SubscriptionWaits {
       else known.set(topic, restarts);
       own.set(topic, restarts);
     }
-    const round: ActiveRound = { restarts: own, attempt: null, isCurrent };
+    const round: ActiveRound = { restarts: own, attempt: null, standing };
     const rounds = this.active.get(deviceId) ?? new Set<ActiveRound>();
     this.active.set(deviceId, rounds);
     rounds.add(round);
@@ -122,8 +125,9 @@ export class SubscriptionWaits {
     const phases = new Set(missing.map((topic): SubscriptionWaitPhase => {
       if (!isHeld(topic)) return 'not_held';
       const covering = newestFirst.filter((round) => round.restarts.has(topic));
-      const current = covering.find((round) => round.isCurrent(topic));
-      if (current) return current.attempt?.phase ?? 'link_recovery';
+      const confirmable = covering.find((round) => round.standing() === 'confirmable');
+      if (confirmable) return confirmable.attempt?.phase ?? 'link_recovery';
+      if (covering.some((round) => round.standing() === 'inconclusive')) return 'round_inconclusive';
       return peerPhase(readPeer()) ?? (covering.length > 0 ? 'superseded' : 'no_activity');
     }));
     return LEAST_ADVANCED_FIRST.find((phase) => phases.has(phase)) ?? null;
