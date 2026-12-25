@@ -1357,6 +1357,8 @@
     "doneCount_other": "{{count}} erledigt",
     "checkMeta": "In verbundenen E-Mails und Chats nach neuen To-dos suchen",
     "recentTasks": "Letzte Aufgaben",
+    "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
+    "canContinue": "Kann fortgesetzt werden",
     "unread": "Ungelesenes Ergebnis",
     "openFailed": "Dieser Link konnte nicht geöffnet werden",
     "outputs": "Ergebnisse",

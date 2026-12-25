@@ -1369,6 +1369,8 @@
     "doneCount_other": "{{count}} concluídas",
     "checkMeta": "Buscar novas pendências nos e-mails e conversas conectados",
     "recentTasks": "Tarefas recentes",
+    "activeTasksHint": "Ver o resultado não conclui a tarefa.",
+    "canContinue": "Pode continuar",
     "unread": "Resultado não lido",
     "openFailed": "Não foi possível abrir este link",
     "outputs": "Resultados",
