@@ -8,10 +8,12 @@ import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { withWorktreeGitAdmission } from '../../../../desktop/src/main/worktree/gitExec.js';
-import { readRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
+import { readRecycleRecord, writeRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
+import { isPendingReservationRecycle } from '../../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { createManagedRecycler } from '../../../../desktop/src/main/worktree/recycleMaintenanceCore.js';
 import { withWorktreeResourceLock } from '../../../../desktop/src/main/worktree/resourceLock.js';
-import { getForRead, readWorktreesForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
+import { del as delWorktree, getForRead, readWorktreesForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
+import { releaseReservedWorktreeCheckout } from '../../../../desktop/src/main/worktree/WorktreeManager.js';
 import { isManagedWorktreePath } from '../../../../desktop/src/main/worktree/safety.js';
 import type { WorktreeMeta } from '../../../../desktop/src/main/worktree/types.js';
 import type { RecordCaller, RecordOwner } from '../../assembly/account-record-operations-stage5.js';
@@ -126,6 +128,18 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
           check();
           if (!record || record.generation !== originalGeneration || record.meta.sessionId !== sessionId ||
             record.meta.ownerStamp?.dataOwnerId !== ownerId) refused('Missing original recycle request');
+          if (meta.pendingCommit) {
+            if (!isPendingReservationRecycle(record, meta)) refused('Missing original recycle request');
+            check();
+            const row = db.drizzle.select({ status: sessions.status }).from(sessions).where(eq(sessions.id, sessionId)).get();
+            check();
+            if (row?.status === 'archived') return true;
+            if (row && row.status !== 'deleted') return false;
+            await releaseReservedWorktreeCheckout(meta, check, { requireDirectoryAbsent: true, strictRef: true });
+            await writeRecycleRecord({ ...record, phase: 'removed', reason: undefined }, undefined, check, deliver);
+            await delWorktree(sessionId, { path: directory, generation: originalGeneration }, check, check);
+            return true;
+          }
           const canRemove = async () => {
             check();
             const row = db.drizzle.select({ status: sessions.status }).from(sessions).where(eq(sessions.id, sessionId)).get();

@@ -16,6 +16,7 @@ import { readRecycleRecord } from '../../../../desktop/src/main/worktree/recycle
 import { subscribeWorktreeRecycleEvents } from '../../../../desktop/src/main/worktree/recycleEvents.js';
 import { getForRead, set } from '../../../../desktop/src/main/worktree/worktreeStore.js';
 import { withWorktreeResourceLock } from '../../../../desktop/src/main/worktree/resourceLock.js';
+import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
 import { hostRuntimeLayout } from '../../runtime-layout.mjs';
 import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import { configureHostOwner } from '../claude-auth.mjs';
@@ -81,6 +82,19 @@ test('session record recycling keeps requests bound to the registered checkout u
     const op = capture().prepare(sessionId, [directory], () => {})!;
     return { op, directory, meta };
   }
+  async function reserve(sessionId: string, status: 'archived' | 'deleted') {
+    db.drizzle.insert(sessions).values({ id: sessionId, status, createdAt: 1, updatedAt: 1 }).run();
+    const name = 'r-' + sessionId;
+    const created = await lifecycle.createWorktree({
+      sessionId, baseRepo: repo, name, sourceBranch: 'main',
+      onDemand: true, agentKind: 'codex', recoveryKey: randomUUID(),
+    }, { awaitFullCheckout: true, deferDbSync: true, assertWriteAllowed: () => {} });
+    assert.equal(created.ok, true, created.ok ? '' : created.error.message);
+    const meta = created.meta;
+    assert.ok(meta.pendingCommit);
+    const op = capture().prepare(sessionId, [meta.path], () => {})!;
+    return { op, directory: meta.path, meta };
+  }
 
   await context.test('keep publishes once through a post-commit hold and preserves the files', async () => {
     const { op, directory } = await checkout('keep');
@@ -126,6 +140,31 @@ test('session record recycling keeps requests bound to the registered checkout u
     await lock;
     await rejected;
     assert.equal(await readRecycleRecord(directory), null);
+  });
+
+  await context.test('deletes an on-demand reservation and retires its recycle record', async () => {
+    const { op, directory, meta } = await reserve('reserved-delete', 'deleted');
+    await op.request();
+    assert.equal((await readRecycleRecord(directory))?.phase, 'pending');
+    assert.equal(await op.reclaim(), true, JSON.stringify(await readRecycleRecord(directory)));
+    assert.equal(fs.existsSync(directory), false);
+    assert.equal(getForRead(meta.sessionId), null);
+    assert.equal(git('for-each-ref', 'refs/cindy/pending/' + meta.generation).toString().trim(), '');
+    const record = await readRecycleRecord(directory);
+    assert.equal(record?.phase, 'removed');
+    assert.equal(record?.generation, meta.generation);
+  });
+
+  await context.test('archives an on-demand reservation without failing or removing its placeholder', async () => {
+    const { op, directory, meta } = await reserve('reserved-archive', 'archived');
+    await op.request();
+    assert.equal(await op.reclaim(), true, JSON.stringify(await readRecycleRecord(directory)));
+    const record = await readRecycleRecord(directory);
+    assert.equal(record?.phase, 'pending');
+    assert.equal(record?.reason, undefined);
+    assert.ok(fs.lstatSync(directory).isDirectory());
+    assert.equal(getForRead(meta.sessionId)?.generation, meta.generation);
+    assert.notEqual(git('for-each-ref', 'refs/cindy/pending/' + meta.generation).toString().trim(), '');
   });
 
   await context.test('registered resources are recycled once and the committed snapshot remains readable', async () => {

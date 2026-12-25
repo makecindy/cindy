@@ -2554,6 +2554,40 @@ async function removePrecreatedWorktreeWithReason(
   return preserveReason;
 }
 
+export async function releaseReservedWorktreeCheckout(
+  meta: WorktreeMeta,
+  guard: () => void,
+  options: { requireDirectoryAbsent?: boolean; strictRef?: boolean } = {},
+): Promise<void> {
+  if (!meta.pendingCommit) throw new Error('Invalid worktree reservation');
+  const hasValidReservation = (await pathExists(meta.path)) && (await isValidReservation(meta));
+  if (hasValidReservation) {
+    await releaseCheckout(meta, guard);
+  } else if (meta.activatingBranch) {
+    if ((await pathExists(meta.path)) || (await isRegisteredWorktreePath(meta.baseRepo, meta.path))) {
+      await assertActivationBranchRecoverable(meta);
+    }
+    if (!(await cleanupIncompleteWorktreeTarget(meta.baseRepo, meta.path, guard))) {
+      throw new Error('Failed to clean up incomplete checkout reservation');
+    }
+  } else if (await pathExists(meta.path)) {
+    await releaseCheckout(meta, guard);
+  }
+  if (
+    meta.activatingBranch
+    && !(await pathExists(meta.path))
+    && !(await isRegisteredWorktreePath(meta.baseRepo, meta.path))
+  ) {
+    await withdrawCreatedBranch(activationBranchOrigin(meta)).catch(() => undefined);
+  }
+  if (options.requireDirectoryAbsent && !(await isWorktreeDirectoryAbsentOnDisk(meta.path))) {
+    throw new Error('The reserved project directory changed');
+  }
+  await forgetReservationRef(meta, guard).catch(error => {
+    if (options.strictRef) throw error;
+  });
+}
+
 async function removeWorktreeForSessionInner(
   sessionId: string,
   options: RemoveWorktreeOptions,
@@ -2636,31 +2670,9 @@ async function removeWorktreeForSessionInner(
     if (!(await canRemoveWorktree(removalOptions, worktreePath, sessionId))) return 'claimed';
     const record = options.preserveDirty ? null : await readRecycleRecord(meta.path);
     const pending = isPendingReservationRecycle(record, meta) ? record : null;
-    const hasValidReservation = (await pathExists(meta.path)) && (await isValidReservation(meta));
-    if (hasValidReservation) {
-      await releaseCheckout(meta, () => assertWrite?.());
-    } else if (meta.activatingBranch) {
-      if ((await pathExists(meta.path)) || (await isRegisteredWorktreePath(meta.baseRepo, meta.path))) {
-        await assertActivationBranchRecoverable(meta);
-      }
-      if (!(await cleanupIncompleteWorktreeTarget(meta.baseRepo, meta.path, () => assertWrite?.()))) {
-        throw new Error('Failed to clean up incomplete checkout reservation');
-      }
-    } else if (await pathExists(meta.path)) {
-      await releaseCheckout(meta, () => assertWrite?.());
-    }
-    if (
-      meta.activatingBranch
-      && !(await pathExists(meta.path))
-      && !(await isRegisteredWorktreePath(meta.baseRepo, meta.path))
-    ) {
-      await withdrawCreatedBranch(activationBranchOrigin(meta)).catch(() => undefined);
-    }
-    if (pending && !(await isWorktreeDirectoryAbsentOnDisk(meta.path))) {
-      throw new Error('The reserved project directory changed');
-    }
-    await forgetReservationRef(meta, () => assertWrite?.()).catch(error => {
-      if (pending) throw error;
+    await releaseReservedWorktreeCheckout(meta, () => assertWrite?.(), {
+      requireDirectoryAbsent: pending !== null,
+      strictRef: pending !== null,
     });
     if (pending) {
       await writeRecycleRecord({ ...pending, phase: 'removed', reason: undefined }, undefined, assertWrite);
