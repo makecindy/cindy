@@ -1291,7 +1291,10 @@ export class ExecutorWorkspace {
             && (state.payloadDoubleQuote || state.innerQuote === 'none') && state.commentStart === undefined) {
             let slashes = 0;
             for (let cursor = i - 1; cursor >= 0 && command[cursor] === '\\'; cursor -= 1) slashes += 1;
-            if (slashes % 4 === 1) state.payloadDoubleQuote = !state.payloadDoubleQuote;
+            if (slashes % 4 === 1) {
+              state.payloadDoubleQuote = !state.payloadDoubleQuote;
+              if (!state.payloadDoubleQuote) state.innerQuote = 'none';
+            }
           }
           state.escaped = false;
           continue;
@@ -1491,7 +1494,7 @@ export class ExecutorWorkspace {
         return (index: number): number | undefined => {
           advanceState(scanner, index);
           const active = from
-            ? scanner.payloadStart === from && scanner.payloadScript && scanner.innerQuote === 'none'
+            ? scanner.payloadStart === from && scanner.payloadScript && scanner.innerQuote === 'none' && !scanner.payloadDoubleQuote
             : scanner.quote === 'none';
           if (!active || scanner.escaped) return undefined;
           if (scanner.commentStart !== undefined && text[index] !== '\n') return undefined;

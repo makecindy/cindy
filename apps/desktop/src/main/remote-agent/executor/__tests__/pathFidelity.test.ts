@@ -659,6 +659,57 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it.skipIf(resolveExecutorShell().dialect !== 'bash')('ignores assignments and unset inside a double-quoted Bash payload string', async () => {
+    const { parent, workingDir, workspace, executor } = setup(path.join(root, 'project'));
+    for (const dir of ['project', 'project/sub', 'project-backup', 'p', 'p/sub', 'p-backup']) {
+      fs.mkdirSync(path.join(parent, dir), { recursive: true });
+      fs.writeFileSync(path.join(parent, dir, 'file'), dir);
+    }
+    const localWorkspace = agentStyle(workingDir);
+    const localSibling = agentStyle(path.join(parent, 'p'));
+    const cases: Array<[string, string, string]> = [
+      [
+        `export suffix=/sub; bash -c "echo \\"a # b; suffix=-backup; c\\"\ncat '${SHADOW}'$suffix/file"`,
+        localWorkspace,
+        'a # b; suffix=-backup; c\nproject/sub',
+      ],
+      [
+        `export suffix=-backup; bash -c "echo \\"a # b; unset suffix; c\\"\ncat '${SHADOW}'$suffix/file"`,
+        localSibling,
+        'a # b; unset suffix; c\np-backup',
+      ],
+      [
+        `export suffix=/sub; bash -c "echo \\"a # b; suffix=-backup; c\\" >/dev/null; cat '${SHADOW}'$suffix/file"`,
+        localWorkspace,
+        'project/sub',
+      ],
+    ];
+    try {
+      for (const [command, target, output] of cases) {
+        expect.soft(workspace.mapCommand(command)).toBe(command.replace(SHADOW, target));
+        const result = await executor.handle('exec.run', { command }) as { output: string };
+        expect(Buffer.from(result.output, 'base64').toString('utf8')).toBe(output);
+      }
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it.skipIf(resolveExecutorShell().dialect !== 'bash')('keeps a single quote inside a double-quoted Bash payload string from leaking into quote state', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    fs.mkdirSync(path.join(parent, 'p'), { recursive: true });
+    fs.writeFileSync(path.join(workingDir, 'marker.txt'), 'PROJECT');
+    fs.writeFileSync(path.join(parent, 'p', 'marker.txt'), 'SIBLING');
+    try {
+      const command = `bash -c "echo \\"don't # worry\\" >/dev/null; cat '${SHADOW}'/marker.txt"`;
+      expect(workspace.mapCommand(command)).toBe(command.replace(SHADOW, agentStyle(workingDir)));
+      const result = await executor.handle('exec.run', { command }) as { output: string };
+      expect(Buffer.from(result.output, 'base64').toString('utf8')).toBe('PROJECT');
+    } finally {
+      await executor.close();
+    }
+  });
+
   it.skipIf(resolveExecutorShell().dialect !== 'bash')('runs variable suffixes with path or empty values against the workspace like resolve does', async () => {
     const { parent, workingDir, workspace, executor } = setup();
     fs.mkdirSync(path.join(parent, 'p', 'sub'), { recursive: true });
