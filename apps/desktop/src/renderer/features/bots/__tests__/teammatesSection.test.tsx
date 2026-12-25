@@ -38,6 +38,7 @@ vi.mock('react-i18next', () => ({
 const mocks = vi.hoisted(() => ({
   dataOwnerId: 'fixture-owner' as string | null,
   realStore: false,
+  profilesLoaded: true,
   navigate: vi.fn(),
   ensureInitialMessages: vi.fn(),
   observeSession: vi.fn(),
@@ -77,6 +78,8 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => mocks.islandActivity,
   useAgentIslandActivitiesFor: () => mocks.islandActivity,
   useLocalTurnInboxPolicies: () => new Map(),
+  useLocalAutoRunStarts: () => new Map(),
+  getLastLocalAutoRunStart: () => undefined,
 }));
 vi.mock('@/hooks/useSessionRunningStatus', () => ({
   useSessionRunningStatus: (sessionId: string | undefined) => {
@@ -102,8 +105,8 @@ vi.mock('../botStore', async importOriginal => {
   ...actual,
   getBotProfiles: () => mocks.realStore ? actual.getBotProfiles() : mocks.profiles,
   useBotProfiles: () => mocks.realStore ? actual.useBotProfiles() : mocks.profiles,
-  useBotProfilesLoadState: () => mocks.realStore ? actual.useBotProfilesLoadState() : 'ready',
-  hasLoadedBotProfiles: () => mocks.realStore ? actual.hasLoadedBotProfiles() : true,
+  useBotProfilesLoadState: () => mocks.realStore ? actual.useBotProfilesLoadState() : mocks.profilesLoaded ? 'ready' : 'pending',
+  hasLoadedBotProfiles: () => mocks.realStore ? actual.hasLoadedBotProfiles() : mocks.profilesLoaded,
   useBotUnreadCounts: () => mocks.unread,
   refreshBotProfiles: () => mocks.realStore ? actual.refreshBotProfiles() : mocks.refreshBotProfiles(),
   setBotHidden: mocks.setBotHidden,
@@ -131,17 +134,32 @@ import { BotModelSelectionRequiredError } from '../botStore';
 import { BotConnectionStatus } from '../BotConnectionStatus';
 import { markBotRead, resetBotReadStateForTests } from '../botReadState';
 import { resetPartnerTaskDoneAckForTests } from '../partnerTaskDoneAckStore';
-import { readCollapsedTeammateAvatars, readHiddenRemoteBotKeys, writeCollapsedTeammateAvatars, writeHiddenRemoteBotKeys, readTeammatesViewMode, readTeammatesSectionCollapsed, writeTeammatesSectionCollapsed, writeTeammatesViewMode } from '../teammatesSectionPrefs';
+import * as botGroupStore from '../botGroupStore';
+import type { BotGroupSummary } from '../../../../shared/botGroupChat';
+import {
+  readCollapsedTeammateAvatars,
+  readCollapsedTeammateAvatarsPreference,
+  readHiddenRemoteBotKeys,
+  writeCollapsedTeammateAvatars,
+  writeHiddenRemoteBotKeys,
+  writePinnedBotGroups,
+  readTeammatesViewMode,
+  readTeammatesSectionCollapsed,
+  writeTeammatesSectionCollapsed,
+  writeTeammatesViewMode,
+} from '../teammatesSectionPrefs';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sessionsStore } from '@/lib/sessionsStore';
 
 interface BotFixture {
   id: string;
   name: string;
+  templateId?: string;
   description?: string;
   lastMessagePreview?: string | null;
   lastMessageAt?: number | null;
   hiddenAt?: number | null;
+  pinnedAt?: number | null;
   needsAttention?: boolean;
 }
 
@@ -172,6 +190,7 @@ async function renderSidebar(props?: Parameters<typeof TeammatesSection>[0]) {
 
 beforeEach(() => {
   mocks.realStore = false;
+  mocks.profilesLoaded = true;
   mocks.search = '';
   mocks.cindyIds = new Set<string>();
   messageListeners = [];
@@ -1336,6 +1355,65 @@ describe('TeammatesSection rows', () => {
     fireEvent(hide, new MouseEvent('pointerup', primary));
     fireEvent.click(hide);
     expect(mocks.setBotHidden).toHaveBeenCalledExactlyOnceWith('bot-1', true);
+  });
+
+  it('logs fixed menu pointer decision codes without teammate details', async () => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    await renderSidebar();
+    const pointerLogs = () => mocks.logToMain.mock.calls
+      .filter(([, scope]) => scope === 'teammateMenuPointer')
+      .map(([, , message]) => String(message));
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    const open = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    const hide = screen.getByRole('menuitem', { name: 'bots.list.hide' });
+    const primary = { bubbles: true, cancelable: true, button: 0 };
+
+    fireEvent(open, new MouseEvent('pointerdown', primary));
+    fireEvent(hide, new MouseEvent('pointerup', primary));
+    expect(mocks.setBotHidden).not.toHaveBeenCalled();
+    expect(pointerLogs()).toEqual([
+      'Teammate menu pointer outcome {"phase":"menu-pointer","code":"cross-item-release"}',
+    ]);
+    expect(pointerLogs().join(' ')).not.toContain('bot-1');
+    expect(pointerLogs().join(' ')).not.toContain('PR steward');
+
+    fireEvent(hide, new MouseEvent('pointerdown', primary));
+    fireEvent(hide, new MouseEvent('pointerup', primary));
+    fireEvent.click(hide);
+    expect(pointerLogs()).toEqual([
+      'Teammate menu pointer outcome {"phase":"menu-pointer","code":"cross-item-release"}',
+      'Teammate menu pointer outcome {"phase":"menu-pointer","code":"same-item-release"}',
+    ]);
+  });
+
+  it('logs an unmatched opening release without selecting the item under it', async () => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    const hide = await screen.findByRole('menuitem', { name: 'bots.list.hide' });
+
+    fireEvent(hide, new MouseEvent('pointerup', { bubbles: true, cancelable: true, button: 2 }));
+    expect(mocks.setBotHidden).not.toHaveBeenCalled();
+    expect(mocks.logToMain.mock.calls
+      .filter(([, scope]) => scope === 'teammateMenuPointer')
+      .map(([, , message]) => String(message))).toEqual([
+      'Teammate menu pointer outcome {"phase":"menu-pointer","code":"no-item-press"}',
+    ]);
+  });
+
+  it('selects Open in New Window by keyboard without a pointer decision log', async () => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    const openWindow = vi.fn(async () => undefined);
+    Object.assign(window.electronAPI, { maker: { openSessionInNewWindow: openWindow } });
+    await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('PR steward'));
+    const open = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
+    open.focus();
+    fireEvent.keyDown(open, { key: 'Enter' });
+    expect(openWindow).toHaveBeenCalledWith('/bots/bot-1', undefined, undefined);
+    expect(mocks.setBotHidden).not.toHaveBeenCalled();
+    expect(mocks.logToMain.mock.calls
+      .filter(([, scope]) => scope === 'teammateMenuPointer')).toEqual([]);
   });
 
   it('supports keyboard selection and restores row focus when dismissed', async () => {
@@ -2688,4 +2766,317 @@ it('puts a pinned remote buddy above a more active local buddy and lets the user
   fireEvent.keyDown(remoteRow, { key: 'ContextMenu' });
   fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.pin' }), { key: 'Enter' });
   expect(mocks.setRemoteBotPinned).toHaveBeenLastCalledWith('mini', 'writer', true);
+});
+
+describe('pinned collapsed avatar strip linkage, style A indicators, and local strip context menu', () => {
+  const sampleGroup = (id = 'group-trip', name = '周末出游'): BotGroupSummary => ({
+    id,
+    name,
+    replyMode: 'all',
+    speakingMode: 'auto',
+    members: [
+      { botId: 'm1', name: 'Cindy', avatar: '🧭', avatarColor: 'violet', status: 'active' },
+      { botId: 'm2', name: 'Writer', avatar: '🧭', avatarColor: 'blue', status: 'active' },
+    ],
+    speakingBotIds: [],
+    organizerBotId: 'm1',
+    projectDir: null,
+    lastMessage: null,
+    planningBotId: null,
+    openPlan: null,
+    createdAt: 1,
+    updatedAt: 50,
+  });
+
+  const withMeasuredWidth = async (width: number, run: () => Promise<void>) => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe() { this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      await run();
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  };
+
+  it.each(['local', 'remote', 'group', 'merged-cindy'] as const)(
+    'auto-enables collapsed avatars on load for existing pinned %s when preference is unset',
+    async (kind) => {
+      const groupSpy = vi.spyOn(botGroupStore, 'useBotGroupList').mockReturnValue({
+        groups: kind === 'group' ? [sampleGroup()] : [],
+        loaded: true,
+      });
+      try {
+        if (kind === 'local') {
+          mocks.profiles = [bot({ id: 'pinned-local', name: '日程助手', pinnedAt: 100 })];
+        } else if (kind === 'remote') {
+          mocks.remoteBots = [{
+            id: 'pinned-remote', deviceId: 'mini', deviceName: 'Mini', name: 'Remote Mate',
+            avatar: '🧭', avatarColor: 'violet', description: '', preview: '', sessionId: null,
+            online: true, activityAt: 10, pinned: true, pinnedAt: 200,
+          }];
+        } else if (kind === 'group') {
+          writePinnedBotGroups('fixture-owner', { 'group-trip': 300 });
+        } else {
+          mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', templateId: 'cindy', pinnedAt: 100 })];
+          mocks.remoteBots = [{
+            id: 'cindy-default', deviceId: 'mini', deviceName: 'Mini', name: 'Cindy', templateId: 'cindy',
+            avatar: '🧭', avatarColor: 'violet', description: '', preview: '', sessionId: null,
+            online: true, activityAt: 10, pinned: false,
+          }];
+        }
+        writeTeammatesSectionCollapsed('fixture-owner', true);
+        expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBeNull();
+        const { container } = await renderSidebar();
+        await waitFor(() => expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBe(true));
+        expect(container.querySelector('[data-teammate-pinned]')).not.toBeNull();
+      } finally {
+        groupSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each(['local', 'remote', 'group'] as const)(
+    'auto-enables collapsed avatars when pinning a %s for the first time and leaves unset on failure',
+    async (kind) => {
+      const groupSpy = vi.spyOn(botGroupStore, 'useBotGroupList').mockReturnValue({
+        groups: kind === 'group' ? [sampleGroup()] : [],
+        loaded: true,
+      });
+      try {
+        if (kind === 'local') {
+          mocks.profiles = [bot({ id: 'mate-1', name: '日程助手' })];
+        } else if (kind === 'remote') {
+          mocks.remoteBots = [{
+            id: 'remote-1', deviceId: 'mini', deviceName: 'Mini', name: 'Remote Mate',
+            avatar: '🧭', avatarColor: 'violet', description: '', preview: '', sessionId: null,
+            online: true, activityAt: 10, pinned: false,
+          }];
+        }
+        await renderSidebar();
+        expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBeNull();
+
+        if (kind === 'local') {
+          mocks.setBotPinned.mockRejectedValueOnce(new Error('fail'));
+          fireEvent.contextMenu(screen.getByText('日程助手'));
+          fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+          await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith('bots.list.pinFailed'));
+          expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBeNull();
+
+          fireEvent.contextMenu(screen.getByText('日程助手'));
+          fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+          await waitFor(() => expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBe(true));
+        } else if (kind === 'remote') {
+          fireEvent.contextMenu(screen.getByText('Remote Mate'));
+          fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+          await waitFor(() => expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBe(true));
+        } else {
+          fireEvent.contextMenu(screen.getByRole('button', { name: '周末出游' }));
+          fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+          await waitFor(() => expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBe(true));
+        }
+      } finally {
+        groupSpy.mockRestore();
+      }
+    },
+  );
+
+  it('never re-enables collapsed avatars after the user explicitly disabled it', async () => {
+    mocks.profiles = [
+      bot({ id: 'pinned-bot', name: '日程助手', pinnedAt: 100 }),
+      bot({ id: 'other-bot', name: '写作伙伴' }),
+    ];
+    writeCollapsedTeammateAvatars('fixture-owner', false);
+    const view = await renderSidebar();
+    expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBe(false);
+
+    fireEvent.contextMenu(screen.getByText('写作伙伴'));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    await waitFor(() => expect(mocks.setBotPinned).toHaveBeenCalledWith('other-bot', true));
+    expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBe(false);
+
+    cleanup();
+    window.localStorage.clear();
+    const secondView = await renderSidebar();
+    await waitFor(() => expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBe(true));
+    fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' }));
+    expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBe(false);
+
+    secondView.rerender(<TeammatesSection />);
+    expect(readCollapsedTeammateAvatarsPreference('fixture-owner')).toBe(false);
+    void view;
+  });
+
+  it('does not leak auto-enable across account switches when previous owner pins or pending loads are present', async () => {
+    mocks.dataOwnerId = 'owner-a';
+    setDataOwnerGeneration('owner-a', 1);
+    mocks.profiles = [bot({ id: 'pinned-a', name: 'Owner A Pin', pinnedAt: 100 })];
+    const view = await renderSidebar();
+    await waitFor(() => expect(readCollapsedTeammateAvatarsPreference('owner-a')).toBe(true));
+
+    mocks.dataOwnerId = 'owner-b';
+    view.rerender(<TeammatesSection />);
+    expect(readCollapsedTeammateAvatarsPreference('owner-b')).toBeNull();
+
+    mocks.profilesLoaded = false;
+    act(() => {
+      setDataOwnerGeneration('owner-b', 2);
+    });
+    view.rerender(<TeammatesSection />);
+    expect(readCollapsedTeammateAvatarsPreference('owner-b')).toBeNull();
+
+    mocks.profiles = [bot({ id: 'unpinned-b', name: 'Owner B Bot' })];
+    mocks.profilesLoaded = true;
+    view.rerender(<TeammatesSection />);
+    expect(readCollapsedTeammateAvatarsPreference('owner-b')).toBeNull();
+  });
+
+  it('renders clean avatars without pin stickers, exposes pinned state/label, and shows divider only for mixed pins in a single-row strip', async () => {
+    mocks.profiles = [
+      bot({ id: 'p1', name: '日程助手', pinnedAt: 200, lastMessageAt: 10 }),
+      bot({ id: 'u1', name: '写作伙伴', lastMessageAt: 50 }),
+    ];
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    const view = await renderSidebar();
+    await waitFor(() => expect(readCollapsedTeammateAvatars('fixture-owner')).toBe(true));
+
+    const pinnedButton = screen.getByRole('button', { name: '日程助手 · bots.list.pinned' });
+    const unpinnedButton = screen.getByRole('button', { name: '写作伙伴' });
+    expect(pinnedButton.getAttribute('data-teammate-pinned')).toBe('true');
+    expect(pinnedButton.querySelector('svg.lucide-pin')).toBeNull();
+    expect(unpinnedButton.hasAttribute('data-teammate-pinned')).toBe(false);
+    expect(view.container.querySelectorAll('[data-teammate-pin-divider]')).toHaveLength(1);
+
+    mocks.profiles = [
+      bot({ id: 'p1', name: '日程助手', pinnedAt: 200 }),
+      bot({ id: 'p2', name: '写作伙伴', pinnedAt: 100 }),
+    ];
+    view.rerender(<TeammatesSection />);
+    expect(view.container.querySelectorAll('button[data-teammate-pinned]')).toHaveLength(2);
+    expect(view.container.querySelectorAll('[data-teammate-pin-divider]')).toHaveLength(0);
+
+    mocks.profiles = [
+      bot({ id: 'u1', name: '日程助手' }),
+      bot({ id: 'u2', name: '写作伙伴' }),
+    ];
+    view.rerender(<TeammatesSection />);
+    expect(view.container.querySelectorAll('button[data-teammate-pinned]')).toHaveLength(0);
+    expect(view.container.querySelectorAll('[data-teammate-pin-divider]')).toHaveLength(0);
+
+    mocks.profiles = [
+      bot({ id: 'p1', name: '日程助手', pinnedAt: 200 }),
+      bot({ id: 'u1', name: '写作伙伴' }),
+    ];
+    mocks.unread = { p1: 1, u1: 1 };
+    writeTeammatesViewMode('fixture-owner', 'icons');
+    cleanup();
+    const iconsCollapsed = await renderSidebar();
+    expect(iconsCollapsed.container.querySelectorAll('button[data-teammate-pinned]')).toHaveLength(1);
+    expect(iconsCollapsed.container.querySelectorAll('[data-teammate-pin-divider]')).toHaveLength(0);
+  });
+
+  it('accounts for pin divider width when computing strip overflow capacity to avoid clipping', async () => {
+    await withMeasuredWidth(216, async () => {
+      mocks.profiles = Array.from({ length: 5 }, (_, index) => bot({
+        id: `mate-${index}`,
+        name: `Mate ${index}`,
+        lastMessageAt: 500 - index,
+      }));
+      writeTeammatesViewMode('fixture-owner', 'icons');
+      const view = await renderSidebar();
+      expect(screen.queryByRole('button', { name: /bots\.list\.sectionExpand/ })).toBeNull();
+      expect(view.container.querySelectorAll('[data-teammate-pin-divider]')).toHaveLength(0);
+
+      mocks.profiles = Array.from({ length: 5 }, (_, index) => bot({
+        id: `mate-${index}`,
+        name: `Mate ${index}`,
+        pinnedAt: index < 2 ? 200 - index : null,
+        lastMessageAt: 500 - index,
+      }));
+      view.rerender(<TeammatesSection />);
+      expect(screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' })).toBeTruthy();
+      expect(view.container.querySelectorAll('button[data-teammate-pinned]')).toHaveLength(2);
+      expect(view.container.querySelectorAll('[data-teammate-pin-divider]')).toHaveLength(1);
+
+      mocks.profiles = Array.from({ length: 5 }, (_, index) => bot({
+        id: `mate-${index}`,
+        name: `Mate ${index}`,
+        pinnedAt: index < 3 ? 300 - index : null,
+        lastMessageAt: 500 - index,
+      }));
+      view.rerender(<TeammatesSection />);
+      expect(screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' })).toBeTruthy();
+      expect(view.container.querySelectorAll('button[data-teammate-pinned]')).toHaveLength(3);
+      expect(view.container.querySelectorAll('[data-teammate-pin-divider]')).toHaveLength(0);
+    });
+  });
+
+  it('opens the local companion context menu from the horizontal avatar strip and supports pinning/unpinning', async () => {
+    mocks.profiles = [
+      bot({ id: 'local-1', name: '日程助手', pinnedAt: 100 }),
+      bot({ id: 'local-2', name: '写作伙伴' }),
+    ];
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    await renderSidebar();
+    await waitFor(() => expect(readCollapsedTeammateAvatars('fixture-owner')).toBe(true));
+
+    const pinnedAvatar = screen.getByRole('button', { name: '日程助手 · bots.list.pinned' });
+    expect(pinnedAvatar.getAttribute('aria-haspopup')).toBe('menu');
+    fireEvent.contextMenu(pinnedAvatar);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }));
+    expect(mocks.setBotPinned).toHaveBeenCalledWith('local-1', false);
+
+    const unpinnedAvatar = screen.getByRole('button', { name: '写作伙伴' });
+    fireEvent.keyDown(unpinnedAvatar, { key: 'ContextMenu' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    expect(mocks.setBotPinned).toHaveBeenCalledWith('local-2', true);
+
+    cleanup();
+    mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', templateId: 'cindy' })];
+    mocks.remoteBots = [{
+      id: 'cindy-default', deviceId: 'mini', deviceName: 'Mini', name: 'Cindy', templateId: 'cindy',
+      avatar: '🧭', avatarColor: 'violet', description: '', preview: '', sessionId: null,
+      online: true, activityAt: 1, pinned: false,
+    }];
+    writeTeammatesViewMode('fixture-owner', 'icons');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+    await renderSidebar();
+    const cindyAvatar = screen.getByRole('button', { name: 'Cindy' });
+    fireEvent.contextMenu(cindyAvatar);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    expect(mocks.setBotPinned).toHaveBeenCalledWith('cindy-default', true);
+  });
+
+  it('syncs collapsed avatars preference across windows via storage events', async () => {
+    mocks.profiles = [
+      bot({ id: 'mate-1', name: '日程助手' }),
+      bot({ id: 'mate-2', name: '写作伙伴' }),
+    ];
+    writeTeammatesSectionCollapsed('fixture-owner', true);
+    await renderSidebar();
+    expect(screen.queryByRole('button', { name: '日程助手' })).toBeNull();
+
+    act(() => {
+      writeCollapsedTeammateAvatars('other-owner', true);
+      window.dispatchEvent(new StorageEvent('storage', { key: 'sidebar.teammatesCollapsedAvatars.v1.owner.other-owner' }));
+    });
+    expect(screen.queryByRole('button', { name: '日程助手' })).toBeNull();
+
+    act(() => {
+      writeCollapsedTeammateAvatars('fixture-owner', true);
+      window.dispatchEvent(new StorageEvent('storage', { key: 'sidebar.teammatesCollapsedAvatars.v1.owner.fixture-owner' }));
+    });
+    expect(screen.getByRole('button', { name: '日程助手' })).toBeTruthy();
+
+    act(() => {
+      writeCollapsedTeammateAvatars('fixture-owner', false);
+      window.dispatchEvent(new StorageEvent('storage', { key: 'sidebar.teammatesCollapsedAvatars.v1.owner.fixture-owner' }));
+    });
+    expect(screen.queryByRole('button', { name: '日程助手' })).toBeNull();
+  });
 });

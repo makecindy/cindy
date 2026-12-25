@@ -20,6 +20,15 @@
     "unavailable": "Asisten tidak dapat dibuka",
     "manual": "Pastikan terminal tersedia dan administrator telah memasang layanan latar belakang Cindy versi yang sama di /opt/cindy-host. Anda juga bisa menjalankan {{command}} dari folder instalasi yang terverifikasi."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Belum tersedia dalam mode layanan latar belakang: menjalankan di komputer lain",
+      "share": "Belum tersedia dalam mode layanan latar belakang: model bersama",
+      "shareCrossRegion": "Belum tersedia dalam mode layanan latar belakang: model bersama dari wilayah lain",
+      "ssh": "Belum tersedia dalam mode layanan latar belakang: proyek jarak jauh SSH"
+    },
+    "providerGroup": "Belum tersedia dalam mode layanan latar belakang: grup komputer"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Terhubung ke layanan Cindy di komputer ini",
     "SERVICE_HISTORY": "Desktop dan perangkat jarak jauh kini berbagi tugas yang sama. Tugas latar belakang terus berjalan saat aplikasi desktop ditutup. Riwayat lama disimpan terpisah. Untuk melihatnya, nonaktifkan layanan saat boot dan buka kembali Cindy.",
@@ -223,7 +232,9 @@
     "connectMessage": "Izinkan “{{app}}” memakai Cindy?",
     "connectDetail": "Aplikasi ini bisa melihat daftar model dan penyedia, membuat eksekusi sendiri, dan menyediakan alat. Eksekusi native bisa membaca dan menulis berkas serta menjalankan perintah dengan izin pengguna sistemmu; direktori kerja tidak membatasi akses. Kredensial penyedia tetap di Cindy. Cabut koneksi satu per satu di Pengaturan → Koneksi jarak jauh → Koneksi aplikasi lokal.",
     "cancel": "Batal",
-    "allow": "Izinkan koneksi",
+    "allowAlways": "Selalu Izinkan",
+    "allowOnce": "Izinkan Sekali",
+    "deny": "Tolak",
     "revokeMessage": "Cabut semua koneksi aplikasi lokal?",
     "revokeDetail": "Semua koneksi aplikasi lokal akan berhenti dan tugas yang sedang berjalan lewat koneksi itu ikut berhenti. Aplikasi bisa meminta koneksi baru saat dibutuhkan.",
     "clientIdentity": "ID yang dilaporkan aplikasi: {{id}}\nVersi: {{version}}\nNama dan ID diberikan oleh aplikasi peminta; Cindy belum memverifikasi penerbitnya.",
@@ -1385,8 +1396,12 @@
   "remoteDesktop": {
     "windowsTitle": "Kontrol layar kunci",
     "windowsready": "Aktif untuk proses Cindy saat ini. Setelah Cindy dimulai ulang, otorisasi admin diperlukan lagi.",
-    "windowsmissing": "Desktop biasa tidak memerlukan izin tambahan. Untuk mengontrol layar kunci atau perintah administrator, setujui di PC ini. Ulangi setelah Cindy dimulai ulang atau diperbarui.",
-    "windowsinstallRequired": "Cindy tidak menemukan lokasi pemasangannya. Mulai ulang Cindy lalu coba lagi.",
+    "windowsmissing": "Desktop biasa tidak memerlukan izin tambahan. Untuk mengontrol layar kunci atau perintah administrator, setujui di PC ini.",
+    "windowsstopped": "Layanan terdaftar tetapi berhenti.",
+    "windowsmismatch": "Layanan terdaftar tidak cocok dengan versi Cindy ini.",
+    "windowsrefused": "Layanan berjalan tetapi tidak menerima koneksi.",
+    "windowsinstallRequired": "Komponen layar kunci perlu disiapkan.",
+    "windowsSessionHint": "Persetujuan admin hanya berlaku selama Cindy berjalan. Berikan izin lagi setelah Cindy dimulai ulang atau diperbarui.",
     "windowsunavailable": "Kontrol layar kunci tidak dapat diverifikasi. Periksa lagi.",
     "windowsEnable": "Otorisasi",
     "windowsDisable": "Hapus layanan",
@@ -1430,6 +1445,7 @@
     "disconnectRevokeHint": "Setelah dicabut, perangkat itu tidak bisa lagi menyambung ke komputer ini sampai dipulihkan di “Pengaturan → Koneksi jarak jauh”.",
     "back": "Kembali",
     "connect": "Sambungkan",
+    "reconnect": "Sambungkan lagi",
     "connecting": "Menyambungkan…",
     "disconnected": "Terputus",
     "compatibility": "Mode kompatibilitas · frame rate lebih rendah",
@@ -3065,9 +3081,15 @@
         },
         "appearance": {
           "label": "Tampilan penutup layar",
-          "hint": "Default menampilkan ilustrasi, logo, dan status. Hitam pekat hanya menampilkan layar hitam.",
+          "hint": "Default menampilkan ilustrasi, logo, dan status. Hitam pekat hanya menampilkan layar hitam. Gambar khusus menampilkan gambar pilihan Anda layar penuh di semua layar.",
           "default": "Default",
-          "black": "Hitam pekat"
+          "black": "Hitam pekat",
+          "custom": "Gambar khusus",
+          "customHint": "Ditampilkan layar penuh di semua layar selama penutup layar aktif.",
+          "customPreview": "Gambar penutup layar khusus",
+          "change": "Ganti gambar",
+          "clear": "Hapus gambar",
+          "customImageInvalid": "Gambar tersebut tidak dapat digunakan. Pilih gambar PNG, JPEG, atau WebP hingga 20 MB dan 40.000.000 piksel."
         },
         "hintWindows": "Mencegah komputer tidur saat tidak dipakai. Layar tetap menyala saat tugas di komputer ini berjalan atau akan segera dimulai. Tanpa tugas, layar masih bisa mati atau terkunci. Saat kamu pergi, penutup layar menutupi layar dan AI bisa terus bekerja selama layar tidak terkunci; menekan tombol atau mengeklik akan menguncinya.",
         "hintLinux": "Sistem tidak lagi mematikan atau mengunci layar sendiri. Saat kamu pergi, penutup layar menutupinya agar AI tetap bekerja; menekan tombol atau mengeklik akan menguncinya.",
@@ -3541,6 +3563,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Ruang kerja obrolan",
         "dialogueDirectoryDescription": "Hanya untuk tugas baru, berkas yang sudah ada tetap di lokasinya.",
+        "engineRoot": "Folder unduhan Claude Code dan Codex",
+        "engineRootHint": "Perubahan berlaku setelah mulai ulang. File yang ada tetap di tempatnya.",
+        "engineRootUnavailable": "Mesin atau foldernya tidak dapat diverifikasi. Sambungkan kembali drive atau ubah folder di Pengaturan → Tentang, lalu mulai ulang aplikasi.",
+        "engineRootError": "Folder ini tidak dapat digunakan. Pilih folder kosong yang dapat ditulisi.",
         "projectsRootTitle": "Lokasi penyimpanan proyek baru",
         "projectsRootInferred": "Disarankan",
         "projectsRootDefault": "Default",
@@ -8765,6 +8791,11 @@
         "modelLabel": "Model",
         "effortLabel": "Tingkat penalaran",
         "permissionLabel": "Mode izin",
+        "worktreeModeLabel": "Mode worktree Git",
+        "worktreeModeOnDemand": "Worktree sesuai kebutuhan",
+        "worktreeModeOnDemandHint": "Mulai dalam mode baca-saja dan buat worktree Git terisolasi hanya saat pengeditan atau alat lokal diperlukan.",
+        "worktreeModeDirect": "Langsung di proyek",
+        "worktreeModeDirectHint": "Lewati mode baca-saja dan isolasi worktree; jalankan tugas IM langsung di direktori proyek.",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -8979,7 +9010,7 @@
           "reasonExpired": "Masa berbayar komputer cloud telah berakhir. Perpanjang untuk memperbaruinya.",
           "reasonReleaseUnavailable": "Versi baru belum tersedia saat ini. Coba lagi nanti.",
           "reasonUnsupported": "Komputer cloud ini belum dapat diperbarui di sini.",
-          "reasonHostOutdated": "Layanan latar belakang Cindy di komputer cloud ini terlalu lama untuk diperbarui secara online. Instal ulang sekali dari konsol web agar pembaruan online dapat digunakan. Instal ulang akan menghapus disk sistem.",
+          "reasonHostOutdated": "Layanan latar belakang Cindy di komputer cloud ini sudah terlalu lama untuk diperbarui secara online. Instal ulang sistem diperlukan dan akan menghapus isi disk sistem. Periksa data yang dapat dipulihkan di konsol web dan cadangkan data penting terlebih dahulu.",
           "outcomeUpdated": "Diperbarui ke {{version}}.",
           "outcomeAlreadyCurrent": "Sudah versi terbaru.",
           "outcomeBusy": "Ada tugas yang sedang berjalan, jadi tidak diperbarui.",
@@ -9154,6 +9185,7 @@
         },
         "officialHint": "Tidak perlu menyiapkan aplikasi — langsung terhubung ke akun Cindy-mu.",
         "added": "Ditambahkan",
+        "wechatOnlyOne": "Hanya satu akun WeChat pribadi yang bisa terhubung di komputer ini pada satu waktu. Setelah terhubung, kembali ke halaman sebelumnya, buka “{{bot}}”, lalu pilih rekan yang akan membalas di “{{target}}”.",
         "personalOnlyOne": "Untuk saat ini, setiap aplikasi hanya dapat menghubungkan satu bot milik kamu sendiri. Untuk menambahkan lebih banyak bot, tambahkan bot untuk rekan di bagian Platform perpesanan."
       },
       "rows": {
@@ -11042,6 +11074,11 @@
         "uiHost": "Menyediakan antarmuka dan aksi Host di Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Membaca balasan AI ini saat Anda mengeklik tombol plugin.",
+            "append": "Membaca balasan AI ini dan menambahkan konten di samping teks asli saat Anda mengeklik tombol plugin.",
+            "transform": "Membaca balasan AI ini dan menyembunyikan, menyusun ulang, atau mengganti tampilan teks untuk sementara saat Anda mengeklik tombol plugin."
+          },
           "composerPet": "Tampilkan hewan di atas kotak input. Hewan menerima gerakan relatif penunjuk dalam obrolan, aktivitas mengetik, posisi kursor, dan status tugas tanpa teks pesan.",
           "viewScope": "Tampilkan halaman Plugin ({{scope}})",
           "view": "Tampilkan halaman {{scope}} memakai sumber daya “{{name}}”",
@@ -12098,7 +12135,14 @@
         "saveFailed": "Tidak dapat menyimpan, koneksi mungkin sudah berubah. Pilih ulang berdasarkan daftar saat ini.",
         "keepThis": "Pertahankan koneksi ini",
         "keepThese": "Pertahankan semua koneksi ini"
-      }
+      },
+      "oauthNotAuthorized": "Belum diotorisasi",
+      "oauthNeedsRelogin": "Perlu masuk lagi",
+      "oauthAuthorize": "Otorisasi",
+      "oauthRelogin": "Masuk lagi",
+      "oauthDisconnect": "Putuskan",
+      "oauthDisconnected": "Otorisasi OAuth dihapus",
+      "oauthActionFailed": "Otorisasi OAuth gagal. Coba lagi."
     },
     "remotePermission": {
       "label": "Mode izin",
@@ -12955,10 +12999,10 @@
       "sessionValueLabel": "Nilai tugas {{cost}}",
       "planCreditsLine": "{{plan}} · sisa {{credits}} kredit",
       "planLine": "Paket {{plan}}",
-      "creditsLine": "Sisa {{credits}} kredit",
-      "balanceAvailable": "Saldo tersedia",
-      "balanceDepleted": "Saldo habis",
-      "balanceUnlimited": "Saldo tanpa batas",
+      "creditsLine": "Sisa kredit tambahan {{credits}}",
+      "balanceAvailable": "Kredit tambahan tersedia",
+      "balanceDepleted": "Tidak ada kredit tambahan yang tersedia",
+      "balanceUnlimited": "Kredit tambahan tanpa batas",
       "resetCreditsAvailableLine": "Reset tersedia: {{count}} kali",
       "resetCreditEarliestExpiryLine": "Kedaluwarsa paling awal: {{at}}",
       "windowLine": "Sisa {{label}} {{remaining}} (terpakai {{used}})",
@@ -13771,6 +13815,22 @@
         "disabledWriteGate": "Status saat ini tidak mengizinkan commit atau push.",
         "disabledWriteGateWithReasons": "Commit atau push untuk sementara tidak tersedia: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Gabungkan ke cabang lokal",
+        "preview": "Pratinjau",
+        "confirm": "Konfirmasi fast-forward",
+        "summary": "Commit: {{commits}} · Berkas: {{files}}",
+        "excluded": "Perubahan yang belum di-commit tidak disertakan.",
+        "merged": "Penggabungan lokal selesai. Tidak ada push. Worktree dipertahankan.",
+        "stale": "Status berubah. Pratinjau lagi.",
+        "blocked": "Periksa cabang dan izin, lalu pratinjau lagi.",
+        "dirty": "Bersihkan worktree tujuan lalu pratinjau lagi.",
+        "operation": "Selesaikan operasi Git lalu pratinjau lagi.",
+        "diverged": "Cabang menyimpang tanpa konflik. Lakukan rebase atau gabungkan secara manual.",
+        "conflict": "Selesaikan konflik ini secara manual sebelum mencoba lagi.",
+        "current": "Tidak ada commit baru.",
+        "running": "Tunggu tugas selesai."
+      },
       "push": {
         "submit": "Push",
         "ready_one": "Akan mem-push {{count}} commit lokal.",
@@ -14510,14 +14570,14 @@
     "profile": {
       "title": "Profil",
       "changeAvatar": "Ganti avatar",
-      "avatarFailed": "Avatar tidak dapat diubah. Pilih gambar PNG, JPEG, atau WebP di bawah 5 MB.",
+      "avatarFailed": "Avatar tidak dapat diubah. Pilih gambar PNG, JPEG, WebP, atau GIF di bawah 5 MB.",
       "summary": "Perkenalan diri",
       "summaryPlaceholder": "Contoh: novelis yang suka menulis fiksi berseri, sedikit humoris, dan gemar menelaah pikiran kecil para tokohnya.",
       "keepAnimation": "Pertahankan animasi",
-      "avatarOriginal": "Animasi lengkap akan disimpan tanpa dipotong. Metadata EXIF dan XMP akan dihapus.",
+      "avatarOriginal": "Animasi lengkap akan disimpan tanpa dipotong.",
       "avatarStaticCrop": "Pemotongan hanya menyimpan satu bingkai. Avatar tidak akan bergerak.",
       "avatarAnimationTooLarge": "Animasi melebihi 5 MB. Anda hanya dapat memotongnya menjadi gambar diam.",
-      "avatarSelectionFailed": "Gambar tidak dapat dibaca. Pilih gambar PNG, JPEG, atau WebP maksimal 5 MB",
+      "avatarSelectionFailed": "Gambar tidak dapat dibaca. Pilih gambar PNG, JPEG, WebP, atau GIF maksimal 5 MB",
       "personality": "Kepribadian & cara bicara",
       "sourceLength": "{{length}} / {{limit}} unit UTF-16 (tidak termasuk spasi di awal dan akhir).",
       "sourceExcess": "Melebihi {{excess}} unit; persingkat dulu sebelum bisa disimpan.",
@@ -15035,6 +15095,13 @@
         "lockTopic": "Kunci topik",
         "unlockTopic": "Buka kunci topik",
         "lockTopicFailed": "Gagal memperbarui status kunci topik.",
+        "topicMoreActions": "Tindakan topik",
+        "renameTopic": "Ganti nama topik",
+        "renameTopicTitle": "Ganti nama topik",
+        "renameTopicHint": "Hanya memperbarui nama tampilan topik. Pesan, balasan, dan riwayat tetap utuh.",
+        "renameTopicPlaceholder": "Masukkan nama topik",
+        "renameTopicEmpty": "Nama topik tidak boleh kosong.",
+        "renameTopicFailed": "Tidak dapat mengganti nama topik.",
         "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
         "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
         "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
@@ -15180,7 +15247,9 @@
         "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini.",
         "slowmodeLimited": "Mode lambat aktif. Tunggu jeda selesai sebelum mengirim lagi.",
         "topicLocked": "Topik ini dikunci dan tidak menerima balasan baru.",
-        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik."
+        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik.",
+        "topicRenameForbidden": "Hanya pembuat topik, pemilik grup, atau admin yang dapat mengganti nama topik ini.",
+        "topicTitleRequired": "Nama topik tidak boleh kosong."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -15554,7 +15623,7 @@
           "manageHintOwner": "Cara membalas, koordinator, pembagian kerja, arsip, dan pembubaran",
           "manageHintAdmin": "Cara membalas, koordinator, pembagian kerja, dan arsip",
           "manageCaption": "Halaman ini hanya bisa dilihat pemilik grup dan admin.",
-          "hideHint": "Tetap di grup, hanya disembunyikan dari daftarmu",
+          "hideHint": "Tetap di grup, tetapi hapus dari daftarmu di semua perangkat",
           "leaveRowHint": "Rekan-mu ikut keluar bersamamu",
           "leaveRowHintAlone": "Setelah keluar, kamu tidak lagi menerima pesan baru dan tidak bisa melihat riwayat grup",
           "leaveBlocked": "Alihkan dulu kepemilikan grup ke orang lain sebelum keluar",
@@ -15788,6 +15857,11 @@
         "dissolve": "Bubarkan grup",
         "dissolveNote": "Tindakan ini tidak dapat dibatalkan. Pengiriman pesan dan pekerjaan berjalan akan berhenti untuk semua orang, undangan kedaluwarsa, dan grup otomatis dihapus dari daftarmu. Riwayat tetap bisa ditemukan di grup tersembunyi atau pencarian.",
         "hide": "Hapus dari daftarku",
+        "hideLocally": "Sembunyikan di perangkat ini",
+        "hideOnAllDevices": "Hapus di semua perangkat",
+        "locallyHiddenGroups": "Chat grup yang disembunyikan di perangkat ini",
+        "locallyHiddenGroupsEmpty": "Tidak ada chat grup yang disembunyikan di perangkat ini",
+        "hideLocallyFailed": "Gagal mengubah status sembunyi chat grup di perangkat ini",
         "hiddenGroups": "Chat grup tersembunyi",
         "hiddenGroupsEmpty": "Tidak ada chat grup tersembunyi",
         "checkingRestore": "Obrolan grup mungkin sudah dipulihkan. Memeriksa daftar terbaru…",
@@ -17404,7 +17478,10 @@
           "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi.",
           "worktreeRetry": "Gagal menyiapkan ruang kerja terisolasi. Proyek tidak berubah. Kirim ulang permintaan untuk mencoba lagi.",
           "preparingWorktree": "Menyiapkan worktree…",
-          "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…",
+          "companionModelUnavailable": "Model {{name}} sedang tidak tersedia, jadi pesan ini tidak diproses. Di {{appName}}, buka Pengaturan → Penyedia model → Grup model, pilih model lain, lalu kirim pesan sekali lagi.",
+          "companionNoModel": "{{name}} belum punya model yang bisa dipakai, jadi pesan ini tidak diproses. Di {{appName}}, buka Pengaturan → Penyedia model → Grup model, pilih sebuah model, lalu kirim pesan sekali lagi.",
+          "companionUnavailable": "Rekan yang ditugaskan membalas sedang tidak tersedia, jadi pesan ini tidak diproses. Di {{appName}}, buka Pengaturan → Bot IM, pilih ulang di “Siapa yang membalas”, lalu kirim pesan sekali lagi."
         }
       },
       "wecom": {
@@ -18264,11 +18341,14 @@
         "action": "Lihat opsi pembayaran"
       },
       "groupQuota": {
-        "short": "Sisa {{amount}}",
+        "dailyExhausted": "Batas harian tercapai",
+        "dailyUsed": "Terpakai hari ini / Batas harian",
+        "dailyShared": "Model dalam grup ini berbagi kuota harian",
+        "dailyShort": "Sisa hari ini {{amount}}",
+        "short": "Sisa bulan ini {{amount}}",
         "exhausted": "Kuota bulan ini habis",
         "details": "Rincian kuota grup",
         "remainingAmount": "Tersisa {{amount}}",
-        "remainingPercent": "Tersisa {{percent}}",
         "usedTotal": "Terpakai bulan ini / total",
         "models": "Model dalam grup ini",
         "reset": "Diatur ulang pada {{at}}",
@@ -19778,6 +19858,7 @@
       "byokModelRelayRevoked": "Izin untuk menggunakan model BYOK perusahaan tidak lagi berlaku. Pastikan kamu masih memiliki akses, lalu coba lagi.",
       "byokPluginBindingRemoved": "Administrator menonaktifkan mesin plugin ini untuk model tersebut. Pilih model lain untuk melanjutkan.",
       "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih saat dimulai.",
+      "piModelUnavailable": "Model yang dipilih saat ini tidak ada di katalog model Pi. Pilih model lain, lalu coba lagi.",
       "turnPolicyUnsupported": "Mesin ini tidak mendukung konfirmasi izin per pesan yang diperlukan obrolan ini. Pilih mesin lain seperti Codex, lalu kirim ulang dari obrolan asal.",
       "chooseAnotherModel": "Pilih model lain",
       "imageOmitted": "Gambar “{{name}}” dilewati karena rusak. Teks Anda tetap disertakan. Kirim gambar lain jika perlu.",
@@ -22001,6 +22082,14 @@
         "hideProjectTitle": "Sembunyikan {{name}} dari daftar proyek?",
         "hideProjectDescription": "File di {{path}} dan riwayat tugas tetap tersimpan. Gunakan pencarian untuk membuka tugas sebelumnya, termasuk yang diarsipkan.",
         "hideProjectFailed": "Proyek tidak dapat disembunyikan.",
+        "emptyProjects": "Hapus proyek lokal kosong dari daftar",
+        "noProjectTasks": "Tanpa tugas",
+        "onlyArchived": "Hanya tugas yang diarsipkan",
+        "reviewEmpty": "Tinjau pilihan",
+        "checkingProjects": "Memeriksa tugas…",
+        "noneEmpty": "Tidak ada proyek lokal kosong.",
+        "emptyEffects": "Alias, ikon, sematan, dan entri folder terbaru setiap proyek terpilih akan dihapus. Tugas dan berkas tetap disimpan.",
+        "emptyFailed": "Proyek berikut berubah atau belum sepenuhnya dihapus dari daftar. Periksa pengaturan dan coba lagi.",
         "removeFromSidebar": "Hapus proyek dari sidebar",
         "removeFromSidebarConfirmTitle": "Hapus “{{name}}”?",
         "removeFromSidebarConfirmDescription": "Tugas aktif: {{count}}. Kamu bisa melanjutkannya di Obrolan.",
@@ -22017,6 +22106,7 @@
         "openInFinder": "Buka di Finder",
         "openInExplorer": "Buka di File Explorer",
         "openInFileManager": "Buka di pengelola berkas",
+        "showHiddenProject": "Tampilkan kembali proyek ini di bilah sisi?",
         "newInDirectory": "Tugas baru di direktori ini",
         "copyDeepLink": "Salin tautan proyek",
         "search": "Cari tugas"
@@ -22433,6 +22523,9 @@
           "reviewRequired": "Perlu ditinjau"
         },
         "checksTotal": "Total {{count}}",
+        "cancelled": "Dibatalkan",
+        "timedOut": "Waktu habis",
+        "notPassed": "Tidak lulus",
         "failed": "Gagal",
         "passed": "Lulus",
         "pending": "Sedang berjalan",
@@ -22590,6 +22683,7 @@
         "menuInsertTable": "Sisipkan tabel",
         "externalChangeBlocked": "Berkas diubah dari luar, simpan otomatis dijeda. Setelah dikonfirmasi, simpan manual untuk menimpa.",
         "targetChanged": "Lokasi berkas sudah berubah; draf saat ini tetap tersimpan di editor. Salin draf dulu, lalu buka ulang berkasnya",
+        "notUtf8": "Berkas ini tidak berenkode UTF-8, jadi tidak disimpan agar isinya tidak rusak. Salin hanya teks yang Anda tambahkan, lalu edit berkas dengan editor yang mendukung enkodenya",
         "tableMenu": {
           "addRowAbove": "Tambah baris di atas",
           "addRowBelow": "Tambah baris di bawah",
@@ -24797,6 +24891,7 @@
       "visibilityPublicTitle": "Publik",
       "visibilityPublicDesc": "Terlihat oleh semua pengguna · Default",
       "versionLabel": "Nomor versi",
+      "numericVersionHint": "Versi di SKILL.md berupa angka, sehingga nol di akhir dapat hilang. Periksa dan perbaiki versi sebelum menerbitkan; gunakan tanda kutip di SKILL.md untuk mempertahankannya.",
       "versionFormatHint": "Format: x.y.z (mis. 1.0.1)",
       "categoryLabel": "Tag",
       "categoryPlaceholder": "Pilih tag (opsional)",
@@ -26251,8 +26346,9 @@
         "description": "Silakan kirim informasi berikut ke email dukungan {{email}} untuk mengajukan faktur.",
         "requiredInfo": "Sertakan detail berikut di email:",
         "emailSubject": "Permintaan faktur untuk pesanan {{orderId}}",
-        "personalInvoicePolicy": "Untuk isi ulang di Cindy Versi pribadi, faktur secara default diterbitkan <strong>atas nama pribadi</strong>; kolom nama bisa diisi namamu atau “Pribadi”. Untuk faktur atas nama perusahaan sebagai penggantian biaya kantor, sertakan <strong>surat keterangan penggantian biaya yang dibubuhi cap resmi perusahaan</strong> dan cantumkan nama pada faktur di surat itu.",
-        "invoiceTitleHint": "Petunjuk pengisian: untuk faktur atas nama pribadi, isi namamu atau “Pribadi”; untuk faktur atas nama perusahaan sebagai penggantian biaya kantor, lampirkan surat keterangan penggantian biaya yang dibubuhi cap resmi perusahaan dan mencantumkan nama pada faktur.",
+        "personalApplication": "Cindy Personal",
+        "invoiceTitleHint": "Untuk faktur pribadi, masukkan nama Anda atau “Perorangan”. Untuk faktur perusahaan, masukkan nama perusahaan dan nomor identitas pajak.",
+        "overseasTitleHint": "Untuk faktur pribadi, masukkan nama Anda atau “Perorangan”. Untuk faktur perusahaan, masukkan nama perusahaan, alamat terdaftar, dan nomor identitas pajak jika ada.",
         "emailBody": "Halo,\n\nMohon dibuatkan faktur untuk pesanan berikut:\n\n────────────────────\nID pesanan: {{orderId}}\nID transaksi penyedia: {{providerTransactionId}}\nAplikasi: {{application}}\nMetode pembayaran: {{paymentMethod}}\nJumlah faktur: {{amount}}\nNama pada faktur: \n{{invoiceTitleHint}}\n\nKontak: \nNomor telepon: \nEmail: \n────────────────────\n\nTerima kasih.",
         "sendAction": "Kirim permintaan faktur",
         "emailCopied": "Email dukungan disalin",
@@ -26268,6 +26364,8 @@
           "application": "Aplikasi",
           "paymentMethod": "Metode pembayaran",
           "amount": "Jumlah faktur",
+          "companyAddress": "Alamat terdaftar",
+          "taxId": "Nomor identitas pajak",
           "invoiceTitle": "Nama pada faktur",
           "contact": "Kontak",
           "phone": "Nomor telepon",
@@ -26287,7 +26385,9 @@
           "phoneOptional": "Telepon (opsional)",
           "phonePlaceholder": "Nomor telepon",
           "holdHint": "Permintaan dikirim ke keuangan 7 hari setelah pembayaran dan faktur akan dikirim melalui email setelah terbit.",
-          "companyMailHint": "Kirim surat pernyataan penggantian biaya berstempel perusahaan dan detail pesanan ke",
+          "companyName": "Nama perusahaan",
+          "taxIdOptional": "Nomor identitas pajak (opsional)",
+          "domesticInvoiceOnly": "Hanya faktur PPN biasa yang tersedia.",
           "submitAction": "Kirim Permintaan",
           "submitting": "Mengirim…",
           "detailTitle": "Status Faktur",
@@ -26308,7 +26408,7 @@
           },
           "statusHints": {
             "REQUESTED": "Akan dikirim ke keuangan 7 hari setelah pembayaran. Anda dapat membatalkannya sebelum itu.",
-            "SENT": "Sudah dikirim ke keuangan. Faktur akan dikirim ke email Anda setelah terbit.",
+            "SENT": "Permintaan telah diteruskan ke bagian keuangan. Faktur diperkirakan terbit dan dikirim ke alamat email penerima dalam 3 hari kerja.",
             "ISSUED": "Faktur telah diterbitkan dan dikirim ke email penerima.",
             "VOID_REQUESTED": "Menunggu tim keuangan membatalkan faktur ini.",
             "VOIDED": "Faktur ini telah dibatalkan.",
@@ -26322,6 +26422,7 @@
             "numberCopyFailed": "Gagal menyalin nomor faktur"
           },
           "errors": {
+            "taxIdInvalid": "Masukkan nomor identitas pajak yang terdiri dari 15–20 huruf atau angka.",
             "titleRequired": "Masukkan nama faktur.",
             "emailInvalid": "Masukkan alamat email yang valid.",
             "invalidParams": "Periksa nama faktur dan email lalu coba lagi.",
@@ -27724,6 +27825,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Pulihkan teks asli",
     "settings": "Pengaturan Plugin",
     "save": "Simpan",
     "settingsFailed": "Pengaturan Plugin tidak bisa dibaca atau disimpan. Buka lagi halaman ini lalu coba lagi.",
@@ -27780,7 +27882,11 @@
     "customMcp": "MCP kustom",
     "sourceLabel": "Sumber",
     "signatureLabel": "Tanda tangan",
-    "fullscreen": "Layar penuh"
+    "fullscreen": "Layar penuh",
+    "unauthorized": "Server MCP memerlukan otorisasi (HTTP 401). Otorisasi di Pengaturan.",
+    "httpClientError": "Server MCP menolak permintaan. Periksa URL dan pengaturannya.",
+    "httpServerError": "Server MCP mengembalikan kesalahan server. Coba lagi nanti.",
+    "networkError": "Tidak dapat menjangkau server MCP. Periksa koneksi lalu coba lagi."
   },
   "richAnswer": {
     "rejection": {
@@ -28698,6 +28804,10 @@
       "title": "Proses jendela Cindy dihentikan dari luar",
       "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
     },
+    "rendererCrashed": {
+      "title": "Proses UI Cindy mengalami crash",
+      "description": "Proses UI jendela utama mengalami crash sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
+    },
     "diagnose": "Diagnosis masalah",
     "later": "Nanti saja",
     "logExcerpt": "Log terkait (kutipan, mungkin tidak lengkap)",
@@ -29371,7 +29481,8 @@
     "saveFailed": "Pengaturan tidak tersimpan. Coba lagi.",
     "archivedNotice": "{{count}} tugas menganggur diarsipkan otomatis",
     "undo": "Batalkan",
-    "undoFailed": "Tidak bisa dibatalkan. Pulihkan tugasnya dari Diarsipkan."
+    "undoFailed": "Tidak bisa dibatalkan. Pulihkan tugasnya dari Diarsipkan.",
+    "undoPartial": "Memulihkan {{restored}} dari {{total}} tugas. Periksa Diarsipkan untuk sisanya."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29565,7 +29676,7 @@
       "rebootTitle": "Mulai ulang “{{name}}”?",
       "rebootDescription": "Memulai ulang akan memutus sementara tugas berjalan dan koneksi jarak jauh. komputer cloud akan terhubung kembali secara otomatis.",
       "reinstallTitle": "Instal ulang OS di “{{name}}”?",
-      "reinstallDescription": "Instal ulang akan menghapus disk sistem dan mengembalikan citra awal. Lanjutkan untuk membuka konsol web guna konfirmasi.",
+      "reinstallDescription": "Instal ulang akan menghapus isi disk sistem. Meski Anda memilih untuk menyimpan data, file di luar folder pribadi dan volume Docker tidak akan dipulihkan. Cadangkan data penting sebelum mengonfirmasi di konsol web.",
       "reinstallAction": "Buka konsol untuk instal ulang"
     },
     "reconnect": {

@@ -28,6 +28,8 @@ const bridge = vi.hoisted(() => ({
   } as
     | {
       supported: boolean;
+      voiceKeyboardTrace?: boolean;
+      markVoiceKeyboard?: (round: string, stage: string) => void;
       externalOverlaySupported?: boolean;
       tapOverlaySupported?: boolean;
       tapOverlayMinimizeSupported?: boolean;
@@ -751,7 +753,7 @@ it.each(['send', 'edit'] as const)('shows the existing draft while recording and
   expect(state.current?.finishingEdit).toBe(false);
 });
 
-async function mountMinimizableTap(platform: 'ios' | 'android') {
+async function mountMinimizableTap(platform: 'ios' | 'android', markVoiceKeyboard?: (round: string, stage: string) => void) {
   bridge.platform = platform;
   const present = vi.fn(async (_id: string, _limit: number, _strings: object, _palette: object, _elapsed?: number) => true);
   const updateNative = vi.fn();
@@ -762,6 +764,8 @@ async function mountMinimizableTap(platform: 'ios' | 'android') {
       externalOverlaySupported: true,
       tapOverlaySupported: true,
       tapOverlayMinimizeSupported: true,
+      voiceKeyboardTrace: !!markVoiceKeyboard,
+      markVoiceKeyboard,
       availability: vi.fn(async () => 'ready'),
       presentExternalTapOverlay: present,
       updateExternalOverlay: updateNative,
@@ -914,7 +918,7 @@ it('returns to the minimized composer if a native overlay cannot reopen', async 
   expect(run.state.current?.minimized).toBeNull();
 });
 
-async function mountSessionVoice(capability: 'native' | 'fallback') {
+async function mountSessionVoice(capability: 'native' | 'fallback', markVoiceKeyboard?: (round: string, stage: string) => void) {
   bridge.platform = 'ios';
   const present = vi.fn(async () => true);
   const updateNative = vi.fn();
@@ -942,6 +946,7 @@ async function mountSessionVoice(capability: 'native' | 'fallback') {
       availability: vi.fn(async () => 'ready'),
     };
   }
+  Object.assign(bridge.module!, { voiceKeyboardTrace: !!markVoiceKeyboard, markVoiceKeyboard });
   // reset-modules: native capability flags are read once at module load
   vi.resetModules();
   const { useComposerHoldToTalk } = await import('@/session/useComposerHoldToTalk.ios');
@@ -1103,4 +1108,38 @@ it('dismisses only the late native window if recording stops during reopen', asy
   await act(async () => resolve(true));
   expect(run.dismissNative).toHaveBeenCalledExactlyOnceWith(reopenId);
   expect(run.state.current?.minimized).toBeNull();
+});
+
+it('keeps the native tap round across cleanup and sends only diagnostic markers', async () => {
+  const mark = vi.fn();
+  const run = await mountMinimizableTap('ios', mark);
+  const sessionId = run.sessionId();
+  await act(async () => {
+    bridge.overlayActionListeners.forEach(listener => listener({ sessionId, kind: 'edit' }));
+  });
+  const trace = run.onAction.mock.calls[0]![1];
+  expect(trace.round).toBe(sessionId);
+  trace.mark('edit');
+  expect(mark).toHaveBeenCalledExactlyOnceWith(sessionId, 'edit');
+});
+
+it.each(['native', 'fallback'] as const)('traces inline edit across keyboard dismissal and React commit with %s capability', async capability => {
+  const mark = vi.fn();
+  const run = await mountSessionVoice(capability, mark);
+  const { Keyboard } = await import('react-native');
+  vi.mocked(Keyboard.dismiss).mockClear();
+  await run.open();
+  expect(mark).toHaveBeenNthCalledWith(1, expect.stringMatching(/^ios-tap-\d+$/), 'beforeTap');
+  const round = mark.mock.calls[0]![0];
+  expect(mark.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(Keyboard.dismiss).mock.invocationCallOrder[0]!);
+  expect(mark.mock.invocationCallOrder[1]).toBeGreaterThan(vi.mocked(Keyboard.dismiss).mock.invocationCallOrder[0]!);
+  await run.update({ settled: '第一句。第二句', pending: '', level: 0.5, phase: 'listening' });
+  await act(async () => run.state.current!.minimized!.edit());
+  expect(run.present).not.toHaveBeenCalled();
+  expect(run.state.current?.minimized).toBeNull();
+  expect(run.onAction).toHaveBeenCalledExactlyOnceWith({ type: 'edit', text: '第一句。第二句' },
+    expect.objectContaining({ round }));
+  run.onAction.mock.calls[0]![1].mark('refocusRequested');
+  expect(mark.mock.calls).toEqual(['beforeTap', 'afterKeyboardDismiss', 'inlineDismissRequest',
+    'inlineDismissCommit', 'refocusRequested'].map(stage => [round, stage]));
 });

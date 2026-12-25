@@ -383,6 +383,13 @@ export interface ContextRebuildArgs {
   updatedAt: number;
   expectedClearedAt?: number | null;
   expectedSdkSessionId?: string;
+  restoredModelRoute?: {
+    from: string;
+    to: string;
+    agentKind: 'cc' | 'codex' | 'pi';
+    model: string;
+    providerId: string;
+  };
   replacementRoute?: {
     expectedSdkSessionId: string;
     model: string;

@@ -298,6 +298,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     readSessionWritableDirsFromDb: none,
     hydrateProviderIdBeforeSessionStart: noop,
     readSessionAgentDeviceId: none,
+    restorePersonalModelRoute: noop,
     assertTaskPromptCurrent: noop,
     agentHandoffPending: { readGeneration: () => 0 },
     resolveDesktopHandoffWindow: noop,

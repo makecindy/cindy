@@ -20,6 +20,15 @@
     "unavailable": "No se pudo abrir el asistente",
     "manual": "Verifica que haya una terminal disponible y que un administrador haya instalado la misma versión del servicio en segundo plano de Cindy en /opt/cindy-host. También puedes ejecutar {{command}} en la carpeta de instalación verificada."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Aún no disponible en el modo de servicio en segundo plano: ejecutar en otro equipo",
+      "share": "Aún no disponible en el modo de servicio en segundo plano: modelos compartidos",
+      "shareCrossRegion": "Aún no disponible en el modo de servicio en segundo plano: modelos compartidos de otra región",
+      "ssh": "Aún no disponible en el modo de servicio en segundo plano: proyectos remotos SSH"
+    },
+    "providerGroup": "Aún no disponible en el modo de servicio en segundo plano: grupos de equipos"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Conexión establecida con el servicio local de Cindy",
     "SERVICE_HISTORY": "La aplicación de escritorio y los dispositivos remotos comparten las tareas. Las tareas en segundo plano continúan al cerrar la aplicación. Tu historial anterior se guarda por separado. Para verlo, desactiva el servicio de arranque y vuelve a abrir Cindy.",
@@ -223,7 +232,9 @@
     "connectMessage": "¿Permitir que “{{app}}” utilice Cindy?",
     "connectDetail": "Esta aplicación puede enumerar modelos y proveedores, crear sus propias ejecuciones y suministrar herramientas. La ejecución nativa puede leer y escribir archivos y ejecutar comandos con los permisos de tu usuario del sistema; el directorio de trabajo no restringe el acceso. Las credenciales del proveedor permanecen en Cindy. Revoca conexiones individuales en Configuración → Conexiones remotas → Conexiones de aplicaciones locales.",
     "cancel": "Cancelar",
-    "allow": "Permitir conexión",
+    "allowAlways": "Permitir siempre",
+    "allowOnce": "Permitir una vez",
+    "deny": "Denegar",
     "revokeMessage": "¿Revocar todas las conexiones de aplicaciones locales?",
     "revokeDetail": "Todas las conexiones de aplicaciones locales dejarán de funcionar y se detendrán las tareas en ejecución. Las aplicaciones pueden solicitar una nueva conexión cuando sea necesario.",
     "clientIdentity": "ID informado por la aplicación: {{id}}\nVersión: {{version}}\nLa aplicación solicitante proporciona su nombre e ID; Cindy no ha verificado su editor.",
@@ -1403,8 +1414,12 @@
   "remoteDesktop": {
     "windowsTitle": "Control de pantalla de bloqueo",
     "windowsready": "Habilitado para este proceso de Cindy. Si reinicias Cindy, se volverá a necesitar la autorización de un administrador.",
-    "windowsmissing": "El escritorio normal no requiere permisos adicionales. Para controlar la pantalla de bloqueo o los avisos de administrador, autoriza la solicitud en este PC. Repite la autorización al reiniciar o actualizar Cindy.",
-    "windowsinstallRequired": "Cindy no pudo encontrar su directorio de instalación. Reinicia Cindy y vuelve a intentarlo.",
+    "windowsmissing": "El escritorio normal no requiere permisos adicionales. Para controlar la pantalla de bloqueo o los avisos de administrador, autoriza la solicitud en este PC.",
+    "windowsstopped": "El servicio está registrado pero detenido.",
+    "windowsmismatch": "El servicio registrado no coincide con esta versión de Cindy.",
+    "windowsrefused": "El servicio está en ejecución pero no aceptó la conexión.",
+    "windowsinstallRequired": "Hay que preparar los componentes de la pantalla de bloqueo.",
+    "windowsSessionHint": "La autorización del administrador solo es válida mientras Cindy esté en ejecución. Vuelve a autorizar tras reiniciar o actualizar Cindy.",
     "windowsunavailable": "No se pudo verificar el control de la pantalla de bloqueo. Vuelve a comprobarlo.",
     "windowsEnable": "Autorizar",
     "windowsDisable": "Quitar servicio",
@@ -1448,6 +1463,7 @@
     "disconnectRevokeHint": "Ya no podrá conectarse a esta computadora hasta que restaures el acceso en Configuración → Conexión remota.",
     "back": "Atrás",
     "connect": "Conectar",
+    "reconnect": "Reconectar",
     "connecting": "Conectando…",
     "disconnected": "Desconectado",
     "compatibility": "Modo de compatibilidad · velocidad de fotogramas más baja",
@@ -3116,9 +3132,15 @@
         },
         "appearance": {
           "label": "Apariencia de la pantalla de privacidad",
-          "hint": "De forma predeterminada se muestran la ilustración, el logotipo y el estado. Negro sólido solo muestra una pantalla negra.",
+          "hint": "De forma predeterminada se muestran la ilustración, el logotipo y el estado. Negro sólido solo muestra una pantalla negra. Imagen personalizada muestra la imagen elegida a pantalla completa en todas las pantallas.",
           "default": "Predeterminada",
-          "black": "Negro sólido"
+          "black": "Negro sólido",
+          "custom": "Imagen personalizada",
+          "customHint": "Se muestra a pantalla completa en todas las pantallas mientras la pantalla de privacidad está activa.",
+          "customPreview": "Imagen personalizada de la pantalla de privacidad",
+          "change": "Cambiar imagen",
+          "clear": "Quitar imagen",
+          "customImageInvalid": "No se pudo usar esa imagen. Elige una imagen PNG, JPEG o WebP de hasta 20 MB y 40.000.000 píxeles."
         },
         "hintWindows": "Evita que el equipo entre en suspensión por inactividad. La pantalla se mantiene encendida mientras hay tareas de este equipo en ejecución o a punto de empezar. Sin tareas, aún puede apagarse o bloquearse. Cuando no estás, una pantalla de privacidad cubre la pantalla y la IA puede seguir trabajando mientras no esté bloqueada; al pulsar una tecla o hacer clic se bloquea.",
         "hintLinux": "El sistema deja de apagar y bloquear la pantalla por su cuenta. Cuando no estás, una pantalla de privacidad la cubre para que la IA siga trabajando; al pulsar una tecla o hacer clic se bloquea.",
@@ -3592,6 +3614,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Espacio de conversación",
         "dialogueDirectoryDescription": "Solo para nuevas tareas. Los archivos existentes permanecen donde están.",
+        "engineRoot": "Carpeta de descarga de Claude Code y Codex",
+        "engineRootHint": "Los cambios se aplican al reiniciar. Los archivos existentes no se mueven.",
+        "engineRootUnavailable": "No se puede verificar el motor o su carpeta. Vuelve a conectar la unidad o cambia la carpeta en Ajustes → Acerca de y reinicia la aplicación.",
+        "engineRootError": "No se puede usar esta carpeta. Elige una carpeta vacía con permiso de escritura.",
         "projectsRootTitle": "Ubicación de nuevos proyectos",
         "projectsRootInferred": "Sugerida",
         "projectsRootDefault": "Predeterminada",
@@ -8870,6 +8896,11 @@
         "modelLabel": "Modelo",
         "effortLabel": "Intensidad de razonamiento",
         "permissionLabel": "Modo de permisos",
+        "worktreeModeLabel": "Modo de worktree de Git",
+        "worktreeModeOnDemand": "Worktree bajo demanda",
+        "worktreeModeOnDemandHint": "Inicia en solo lectura y crea un worktree de Git aislado solo cuando se necesiten ediciones o herramientas locales.",
+        "worktreeModeDirect": "Directo en el proyecto",
+        "worktreeModeDirectHint": "Omite el modo de solo lectura y el aislamiento de worktree; ejecuta las tareas de IM directamente en el directorio del proyecto.",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9086,7 +9117,7 @@
           "reasonExpired": "El periodo pagado del equipo en la nube ha terminado. Renuévalo para actualizarlo.",
           "reasonReleaseUnavailable": "La nueva versión no está disponible ahora. Inténtalo más tarde.",
           "reasonUnsupported": "Este equipo en la nube aún no se puede actualizar desde aquí.",
-          "reasonHostOutdated": "El servicio en segundo plano de Cindy de este equipo en la nube es demasiado antiguo para actualizarse en línea. Reinstálalo una vez desde la consola web para habilitar las actualizaciones en línea. Reinstalar borra el disco del sistema.",
+          "reasonHostOutdated": "El servicio en segundo plano de Cindy en este equipo en la nube requiere reinstalar el sistema para activar las actualizaciones en línea. Esto borra el disco del sistema. Revisa en la consola web qué se puede restaurar y haz una copia de los datos importantes antes de continuar.",
           "outcomeUpdated": "Actualizado a {{version}}.",
           "outcomeAlreadyCurrent": "Ya está actualizado.",
           "outcomeBusy": "Había una tarea en curso, así que no se actualizó.",
@@ -9262,6 +9293,7 @@
         },
         "officialHint": "Sin crear una app propia: se conecta directamente a tu cuenta de Cindy.",
         "added": "Añadido",
+        "wechatOnlyOne": "Solo puedes conectar una cuenta personal de WeChat a la vez en este equipo. Una vez conectada, vuelve atrás, abre «{{bot}}» y elige en «{{target}}» qué amigo responderá.",
         "personalOnlyOne": "Por ahora cada app solo puede conectar un bot tuyo. Para añadir más, añádelos a un amigo en Plataformas de mensajería."
       },
       "rows": {
@@ -11164,6 +11196,11 @@
         "uiHost": "Proporcionar interfaces y acciones del anfitrión en Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Leer esta respuesta de la IA al pulsar el botón del complemento.",
+            "append": "Leer esta respuesta de la IA y añadir contenido junto al original al pulsar el botón del complemento.",
+            "transform": "Leer esta respuesta de la IA y ocultar, reordenar o sustituir temporalmente el contenido mostrado al pulsar el botón del complemento."
+          },
           "composerPet": "Mostrar una mascota sobre el cuadro de texto. Recibe los movimientos relativos del puntero en el chat, la actividad de escritura, la posición del cursor y el estado de la tarea, sin el texto del mensaje.",
           "viewScope": "Mostrar una página del complemento ({{scope}})",
           "view": "Mostrar una página {{scope}} con «{{name}}»",
@@ -12223,7 +12260,14 @@
         "saveFailed": "No se pudo guardar. Las conexiones pueden haber cambiado. Elige de nuevo en la lista actual.",
         "keepThis": "Conservar esta conexión",
         "keepThese": "Conservar estas conexiones"
-      }
+      },
+      "oauthNotAuthorized": "No autorizado",
+      "oauthNeedsRelogin": "Hay que volver a iniciar sesión",
+      "oauthAuthorize": "Autorizar",
+      "oauthRelogin": "Volver a iniciar sesión",
+      "oauthDisconnect": "Desconectar",
+      "oauthDisconnected": "Se eliminó la autorización OAuth",
+      "oauthActionFailed": "Falló la autorización OAuth. Inténtalo de nuevo."
     },
     "remotePermission": {
       "label": "Modo de permisos",
@@ -13080,10 +13124,10 @@
       "sessionValueLabel": "Valor de la tarea: {{cost}}",
       "planCreditsLine": "{{plan}} · {{credits}} créditos restantes",
       "planLine": "Plan {{plan}}",
-      "creditsLine": "{{credits}} créditos restantes",
-      "balanceAvailable": "Saldo disponible",
-      "balanceDepleted": "Saldo agotado",
-      "balanceUnlimited": "Saldo ilimitado",
+      "creditsLine": "{{credits}} créditos adicionales restantes",
+      "balanceAvailable": "Créditos adicionales disponibles",
+      "balanceDepleted": "No hay créditos adicionales disponibles",
+      "balanceUnlimited": "Créditos adicionales ilimitados",
       "resetCreditsAvailableLine": "Restablecimientos disponibles: {{count}}",
       "resetCreditEarliestExpiryLine": "Vencimiento más próximo: {{at}}",
       "windowLine": "{{label}}: quedan {{remaining}} ({{used}} usados)",
@@ -13898,6 +13942,22 @@
         "disabledWriteGate": "El estado actual no permite crear commits ni enviar cambios.",
         "disabledWriteGateWithReasons": "Crear commits o enviar cambios no está disponible temporalmente: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Fusionar en rama local",
+        "preview": "Vista previa",
+        "confirm": "Confirmar avance rápido",
+        "summary": "Commits: {{commits}} · Archivos: {{files}}",
+        "excluded": "Se excluyen los cambios sin confirmar.",
+        "merged": "Fusión local completada. Sin envío remoto. Se conservó el árbol de trabajo.",
+        "stale": "El estado cambió. Actualiza la vista previa.",
+        "blocked": "Revisa la rama y los permisos y actualiza la vista previa.",
+        "dirty": "Limpia el árbol de destino y actualiza la vista previa.",
+        "operation": "Termina la operación Git y actualiza la vista previa.",
+        "diverged": "Las ramas divergieron sin conflictos. Haz rebase o fusiona manualmente.",
+        "conflict": "Resuelve estos conflictos manualmente antes de reintentar.",
+        "current": "No hay commits nuevos.",
+        "running": "Espera a que termine la tarea."
+      },
       "push": {
         "submit": "Enviar",
         "ready_one": "Enviar {{count}} commit local.",
@@ -14655,14 +14715,14 @@
     "profile": {
       "title": "Perfil",
       "changeAvatar": "Cambiar avatar",
-      "avatarFailed": "No se pudo cambiar el avatar. Elige una imagen PNG, JPEG o WebP de menos de 5 MB.",
+      "avatarFailed": "No se pudo cambiar el avatar. Elige una imagen PNG, JPEG, WebP o GIF de menos de 5 MB.",
       "summary": "Presentación personal",
       "summaryPlaceholder": "Por ejemplo: un novelista al que le encanta la ficción por entregas, tiene un humor seco y siente fascinación por lo que motiva a los personajes.",
       "keepAnimation": "Conservar animación",
-      "avatarOriginal": "Se guardará la animación completa, sin recortar y sin los metadatos EXIF ni XMP.",
+      "avatarOriginal": "Se guardará la animación completa sin recortar.",
       "avatarStaticCrop": "Al recortar se guardará un solo fotograma y el avatar no se animará.",
       "avatarAnimationTooLarge": "La animación supera los 5 MB. Solo puedes recortar una imagen fija.",
-      "avatarSelectionFailed": "No se pudo leer la imagen. Elige una imagen PNG, JPEG o WebP de hasta 5 MB.",
+      "avatarSelectionFailed": "No se pudo leer la imagen. Elige una imagen PNG, JPEG, WebP o GIF de hasta 5 MB.",
       "personality": "Personalidad y conversación",
       "sourceLength": "{{length}} / {{limit}} unidades UTF-16 (sin espacios iniciales ni finales).",
       "sourceExcess": "Supera el límite en {{excess}} unidades. Acorta el texto para guardarlo.",
@@ -15186,6 +15246,13 @@
         "lockTopic": "Bloquear tema",
         "unlockTopic": "Desbloquear tema",
         "lockTopicFailed": "No se pudo actualizar el bloqueo del tema.",
+        "topicMoreActions": "Acciones del tema",
+        "renameTopic": "Renombrar tema",
+        "renameTopicTitle": "Renombrar tema",
+        "renameTopicHint": "Solo actualiza el nombre visible del tema. Los mensajes, las respuestas y el historial permanecen intactos.",
+        "renameTopicPlaceholder": "Escribe el nombre del tema",
+        "renameTopicEmpty": "El nombre del tema no puede estar vacío.",
+        "renameTopicFailed": "No se pudo renombrar el tema.",
         "chatModeSwitchedToTopic": "El modo de temas comienza aquí",
         "chatModeSwitchedToStandard": "El chat estándar continúa aquí",
         "chatModeSwitchedToTopicBy": "{{name}} activó el modo de temas · los mensajes nuevos aparecen como temas",
@@ -15331,7 +15398,9 @@
         "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje.",
         "slowmodeLimited": "El modo lento está activo. Espera a que termine la pausa para enviar.",
         "topicLocked": "Este tema está bloqueado y no admite más respuestas.",
-        "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas."
+        "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas.",
+        "topicRenameForbidden": "Solo el creador del tema, el propietario o los administradores pueden renombrar este tema.",
+        "topicTitleRequired": "El nombre del tema no puede estar vacío."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15703,7 +15772,7 @@
           "manageHintOwner": "Respuestas, organizador, división del trabajo, archivar y disolver",
           "manageHintAdmin": "Respuestas, organizador, división del trabajo y archivar",
           "manageCaption": "Solo el propietario y los administradores pueden ver esta página.",
-          "hideHint": "Permanece en el grupo; solo se oculta de tu lista",
+          "hideHint": "Permanece en el grupo, pero se quita de tu lista en todos los dispositivos",
           "leaveRowHint": "Tus amigos se van contigo",
           "leaveRowHintAlone": "Dejarás de recibir mensajes y perderás el acceso al historial",
           "leaveBlocked": "Transfiere la propiedad antes de salir",
@@ -15954,6 +16023,11 @@
         "dissolve": "Disolver grupo",
         "dissolveNote": "Esta acción no se puede deshacer. Se detendrán los mensajes y el trabajo en curso para todos, caducarán las invitaciones y el grupo saldrá de tu lista. El historial seguirá disponible en grupos ocultos o mediante la búsqueda.",
         "hide": "Quitar de mi lista",
+        "hideLocally": "Ocultar en este dispositivo",
+        "hideOnAllDevices": "Quitar en todos los dispositivos",
+        "locallyHiddenGroups": "Chats de grupo ocultos en este dispositivo",
+        "locallyHiddenGroupsEmpty": "No hay chats de grupo ocultos en este dispositivo",
+        "hideLocallyFailed": "No se pudo ocultar ni mostrar el chat de grupo en este dispositivo.",
         "hiddenGroups": "Chats de grupo ocultos",
         "hiddenGroupsEmpty": "No hay chats de grupo ocultos",
         "checkingRestore": "Es posible que el chat de grupo ya se haya restaurado. Comprobando la lista actual…",
@@ -17596,7 +17670,10 @@
           "dirUnmapped": "El directorio de esta tarea ya no pertenece a ningún proyecto, así que este mensaje no se ejecutó. Añade su directorio como proyecto en la barra lateral y vuelve a enviarlo.",
           "worktreeRetry": "No se pudo preparar un espacio de trabajo aislado. El proyecto sigue intacto. Vuelve a enviar la solicitud para reintentarlo.",
           "preparingWorktree": "Preparando worktree…",
-          "preparingWorktreeProgress": "Preparando worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Preparando worktree ({{percent}}%)…",
+          "companionModelUnavailable": "El modelo de {{name}} no está disponible ahora, así que este mensaje no se procesó. En {{appName}}, ve a Configuración → Proveedores → Enrutamiento inteligente, elige otro modelo y vuelve a enviarlo.",
+          "companionNoModel": "{{name}} aún no tiene un modelo disponible, así que este mensaje no se procesó. En {{appName}}, ve a Configuración → Proveedores → Enrutamiento inteligente, elige un modelo y vuelve a enviarlo.",
+          "companionUnavailable": "El amigo que debe responder no está disponible ahora, así que este mensaje no se procesó. En {{appName}}, ve a Configuración → Bots de mensajería, vuelve a elegir en «Al recibir mensajes» y vuelve a enviarlo."
         }
       },
       "wecom": {
@@ -18461,11 +18538,14 @@
         "action": "Ver opciones de facturación"
       },
       "groupQuota": {
-        "short": "Quedan {{amount}}",
+        "dailyExhausted": "Límite diario alcanzado",
+        "dailyUsed": "Uso de hoy / Límite diario",
+        "dailyShared": "Los modelos del grupo comparten la cuota diaria",
+        "dailyShort": "Hoy quedan {{amount}}",
+        "short": "Este mes quedan {{amount}}",
         "exhausted": "Cuota mensual agotada",
         "details": "Detalles de la cuota del grupo",
         "remainingAmount": "Quedan {{amount}}",
-        "remainingPercent": "Queda el {{percent}}",
         "usedTotal": "Usado este mes / total",
         "models": "Modelos de este grupo",
         "reset": "Se restablece el {{at}}",
@@ -19962,6 +20042,7 @@
       "byokModelRelayRevoked": "La autorización para usar los modelos BYOK de la empresa ya no es válida. Comprueba que sigues teniendo acceso y vuelve a intentarlo.",
       "byokPluginBindingRemoved": "Tu administrador desactivó este motor de complemento para el modelo. Elige otro modelo para continuar.",
       "acpModelNotOffered": "El motor del complemento no ofrecía el modelo seleccionado al iniciarse.",
+      "piModelUnavailable": "El modelo seleccionado no está ahora en el catálogo de modelos de Pi. Elige otro modelo y vuelve a intentarlo.",
       "turnPolicyUnsupported": "Este motor no admite la confirmación de permisos por mensaje que requiere este chat. Elige otro motor, como Codex, y reenvía el mensaje desde el chat original.",
       "chooseAnotherModel": "Elegir otro modelo",
       "imageOmitted": "Se omitió la imagen «{{name}}» porque está dañada. Se conservó el texto. Si es necesario, envía otra imagen.",
@@ -22263,6 +22344,14 @@
         "hideProjectTitle": "¿Ocultar {{name}} de la lista de proyectos?",
         "hideProjectDescription": "Se conservarán los archivos en {{path}} y el historial de tareas. Puedes abrir las tareas anteriores, incluidas las archivadas, desde la búsqueda.",
         "hideProjectFailed": "No se pudo ocultar el proyecto.",
+        "emptyProjects": "Quitar proyectos locales vacíos",
+        "noProjectTasks": "Sin tareas",
+        "onlyArchived": "Solo tareas archivadas",
+        "reviewEmpty": "Revisar selección",
+        "checkingProjects": "Comprobando tareas…",
+        "noneEmpty": "No hay proyectos locales vacíos.",
+        "emptyEffects": "Se borrarán el alias, el icono, la fijación y la entrada de carpetas recientes de cada proyecto seleccionado. Se conservarán las tareas y los archivos.",
+        "emptyFailed": "Estos proyectos cambiaron o no se quitaron por completo. Revisa su configuración y vuelve a intentarlo.",
         "removeFromSidebar": "Quitar proyecto de Cindy…",
         "removeFromSidebarConfirmTitle": "¿Quitar {{name}} de Cindy?",
         "removeFromSidebarConfirmDescription": "Tareas activas: {{count}}. Podrás continuarlas en Conversaciones.",
@@ -22279,6 +22368,7 @@
         "openInFinder": "Abrir en Finder",
         "openInExplorer": "Abrir en el Explorador de archivos",
         "openInFileManager": "Abrir en el gestor de archivos",
+        "showHiddenProject": "¿Volver a mostrar este proyecto en la barra lateral?",
         "newInDirectory": "Nueva tarea en este directorio",
         "copyDeepLink": "Copiar enlace del proyecto",
         "search": "Buscar tareas"
@@ -22740,6 +22830,9 @@
           "reviewRequired": "Revisión necesaria"
         },
         "checksTotal": "{{count}} en total",
+        "cancelled": "Cancelada",
+        "timedOut": "Tiempo agotado",
+        "notPassed": "Sin superar",
         "failed": "Con errores",
         "passed": "Con éxito",
         "pending": "En espera",
@@ -22899,6 +22992,7 @@
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
+        "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
         "tableMenu": {
           "addRowAbove": "Agregar fila arriba",
           "addRowBelow": "Agregar fila abajo",
@@ -25124,6 +25218,7 @@
       "visibilityPublicTitle": "Público",
       "visibilityPublicDesc": "Visible para todos los usuarios · Predeterminado",
       "versionLabel": "Versión",
+      "numericVersionHint": "La versión en SKILL.md es un número, por lo que puede perder ceros finales. Revisa y corrige la versión antes de publicar; usa comillas en SKILL.md para conservarla.",
       "versionFormatHint": "Formato: x.y.z (p. ej., 1.0.1)",
       "categoryLabel": "Etiquetas",
       "categoryPlaceholder": "Selecciona etiquetas (opcional)",
@@ -26595,8 +26690,9 @@
         "description": "Envía la siguiente información a {{email}} para solicitar una factura.",
         "requiredInfo": "Incluye estos datos en tu correo:",
         "emailSubject": "Solicitud de factura para el pedido {{orderId}}",
-        "personalInvoicePolicy": "Las facturas de las recargas de Cindy Personal se emiten a <strong>nombre de una persona</strong> de forma predeterminada. Puedes usar tu nombre o “Persona física” como nombre de facturación. Si necesitas una factura a nombre de tu empresa para el reembolso de gastos, proporciona <strong>una declaración de reembolso con el sello oficial de la empresa</strong> que especifique el nombre de facturación.",
-        "invoiceTitleHint": "Instrucciones: Para una factura personal, ingresa tu nombre o “Persona física”. Para una factura a nombre de tu empresa para el reembolso de gastos, adjunta una declaración de reembolso con el sello oficial de la empresa que especifique el nombre de facturación.",
+        "personalApplication": "Cindy Personal",
+        "invoiceTitleHint": "Para una factura personal, indica tu nombre o «Particular». Para una factura de empresa, indica la razón social y el número de identificación fiscal.",
+        "overseasTitleHint": "Para una factura personal, indica tu nombre o «Particular». Para una factura de empresa, indica la razón social, el domicilio social y el número de identificación fiscal, si lo tienes.",
         "emailBody": "Hola:\n\nQuisiera solicitar una factura para el siguiente pedido:\n\n────────────────────\nID del pedido: {{orderId}}\nID de transacción del proveedor: {{providerTransactionId}}\nAplicación: {{application}}\nMétodo de pago: {{paymentMethod}}\nImporte de la factura: {{amount}}\nNombre de facturación: \n{{invoiceTitleHint}}\n\nPersona de contacto: \nNúmero de teléfono: \nCorreo electrónico: \n────────────────────\n\nGracias.",
         "sendAction": "Enviar solicitud de factura",
         "emailCopied": "Correo de soporte copiado",
@@ -26612,6 +26708,8 @@
           "application": "Aplicación",
           "paymentMethod": "Método de pago",
           "amount": "Importe de la factura",
+          "companyAddress": "Domicilio social",
+          "taxId": "Número de identificación fiscal",
           "invoiceTitle": "Nombre de facturación",
           "contact": "Persona de contacto",
           "phone": "Número de teléfono",
@@ -26631,7 +26729,9 @@
           "phoneOptional": "Teléfono (opcional)",
           "phonePlaceholder": "Número de teléfono",
           "holdHint": "La solicitud se enviará a finanzas 7 días después del pago y recibirás la factura por correo al emitirse.",
-          "companyMailHint": "Envía el justificante de reembolso sellado y los datos del pedido a",
+          "companyName": "Razón social",
+          "taxIdOptional": "Número de identificación fiscal (opcional)",
+          "domesticInvoiceOnly": "Solo se emiten facturas ordinarias de IVA.",
           "submitAction": "Enviar solicitud",
           "submitting": "Enviando…",
           "detailTitle": "Estado de la factura",
@@ -26652,7 +26752,7 @@
           },
           "statusHints": {
             "REQUESTED": "Se enviará a finanzas 7 días después del pago. Puedes retirarla antes.",
-            "SENT": "Enviada a finanzas. Recibirás la factura por correo en cuanto se emita.",
+            "SENT": "La solicitud se ha remitido a Finanzas. Se prevé emitir la factura y enviarla al correo indicado en un plazo de 3 días hábiles.",
             "ISSUED": "La factura se ha emitido y enviado al correo indicado.",
             "VOID_REQUESTED": "Esperando a que finanzas anule esta factura.",
             "VOIDED": "Esta factura ha sido anulada.",
@@ -26666,6 +26766,7 @@
             "numberCopyFailed": "No se pudo copiar el número de factura"
           },
           "errors": {
+            "taxIdInvalid": "Introduce un número de identificación fiscal de 15 a 20 caracteres alfanuméricos.",
             "titleRequired": "Introduce el titular de la factura.",
             "emailInvalid": "Introduce un correo electrónico válido.",
             "invalidParams": "Revisa el titular y el correo electrónico e inténtalo de nuevo.",
@@ -28080,6 +28181,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Restaurar original",
     "settings": "Ajustes de complementos",
     "save": "Guardar",
     "settingsFailed": "No se pudieron cargar o guardar los ajustes del complemento. Vuelve a abrir esta página.",
@@ -28136,7 +28238,11 @@
     "customMcp": "MCP personalizado",
     "sourceLabel": "Fuente",
     "signatureLabel": "Firma",
-    "fullscreen": "Pantalla completa"
+    "fullscreen": "Pantalla completa",
+    "unauthorized": "El servidor MCP requiere autorización (HTTP 401). Autorízalo en Ajustes.",
+    "httpClientError": "El servidor MCP rechazó la solicitud. Revisa su URL y configuración.",
+    "httpServerError": "El servidor MCP devolvió un error del servidor. Inténtalo de nuevo más tarde.",
+    "networkError": "No se pudo conectar con el servidor MCP. Revisa la conexión e inténtalo de nuevo."
   },
   "richAnswer": {
     "rejection": {
@@ -29081,6 +29187,10 @@
       "title": "El proceso de ventana de Cindy fue terminado externamente",
       "description": "Otro programa o el sistema finalizó por la fuerza el proceso de ventana, lo que cerró Cindy. ¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo."
     },
+    "rendererCrashed": {
+      "title": "El proceso de la interfaz de Cindy falló",
+      "description": "El proceso de la interfaz de la ventana principal falló, lo que cerró Cindy. ¿Quieres diagnosticar la causa? Prepararemos un borrador de tarea con los detalles del cierre y registros sin datos sensibles para que lo revises antes de enviarlo."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Ahora no",
     "logExcerpt": "Registros relevantes (extracto, puede estar incompleto)",
@@ -29781,7 +29891,8 @@
     "saveFailed": "No se guardaron los ajustes. Inténtalo de nuevo.",
     "archivedNotice": "Tareas inactivas archivadas automáticamente: {{count}}",
     "undo": "Deshacer",
-    "undoFailed": "No se pudo deshacer. Restaura las tareas desde Archivadas."
+    "undoFailed": "No se pudo deshacer. Restaura las tareas desde Archivadas.",
+    "undoPartial": "Se restauraron {{restored}} de {{total}} tareas. Revisa Archivadas para el resto."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29976,7 +30087,7 @@
       "rebootTitle": "¿Reiniciar «{{name}}»?",
       "rebootDescription": "Reiniciar interrumpirá brevemente las tareas en ejecución y las conexiones remotas. El equipo en la nube volverá a conectarse automáticamente.",
       "reinstallTitle": "¿Reinstalar el sistema en «{{name}}»?",
-      "reinstallDescription": "Reinstalar borra el disco del sistema y restaura la imagen inicial. Continúa para abrir la consola web y confirmar.",
+      "reinstallDescription": "La reinstalación borra el disco del sistema. Aunque elijas conservar los datos, no se restaurarán los archivos fuera de tu carpeta personal ni los volúmenes de Docker. Haz una copia de los datos importantes antes de confirmar en la consola web.",
       "reinstallAction": "Abrir consola para reinstalar"
     },
     "reconnect": {

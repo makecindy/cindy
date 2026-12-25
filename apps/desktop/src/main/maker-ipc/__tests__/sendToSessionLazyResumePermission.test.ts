@@ -429,6 +429,7 @@ function botTaskDispatchHarness(
     resolveSendToSessionCreateRoute,
     listPluginEngineViews: () => [],
     listPluginEngineViewsForAdmission: async () => (stubs.listPluginEngineViews as () => unknown[])(),
+    pluginEngineSettingsOf: () => ({}),
     readModelDisableOverrides: () => ({}),
     readOfferedRemotePluginEngines: async () => [],
     isBotGroupInTaskClientId,
