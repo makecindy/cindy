@@ -292,13 +292,13 @@ async function readRawCommitDiff(
   const whitespaceArgs = options.ignoreWhitespace ? IGNORE_WHITESPACE_PATCH_ARGS : [];
   if (identity.firstParentOid) {
     const { stdout } = await runGit(
-      ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M', identity.firstParentOid, identity.oid, '--', ...pathspecs],
+      ['diff', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short', '-z', '--no-color', '-M', identity.firstParentOid, identity.oid, '--', ...pathspecs],
       { cwd: repoRoot, maxStdoutBytes: COMMIT_DIFF_MAX_STDOUT_BYTES },
     );
     return stdout;
   }
   const { stdout } = await runGit(
-    ['diff-tree', '--root', '--no-commit-id', '-r', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '-z', '--no-color', '-M', identity.oid, '--', ...pathspecs],
+    ['diff-tree', '--root', '--no-commit-id', '-r', ...whitespaceArgs, '--no-ext-diff', '--patch-with-raw', '--submodule=short', '-z', '--no-color', '-M', identity.oid, '--', ...pathspecs],
     { cwd: repoRoot, maxStdoutBytes: COMMIT_DIFF_MAX_STDOUT_BYTES },
   );
   return stdout;

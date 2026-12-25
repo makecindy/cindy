@@ -577,6 +577,7 @@ async function readRawBranchDiff(
     ...whitespaceArgs,
     '--no-ext-diff',
     '--patch-with-raw',
+    '--submodule=short',
     '-z',
     '--no-color',
     '-M',
