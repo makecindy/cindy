@@ -10,6 +10,7 @@ import {
   richLinePlot,
   richVector,
   richVisualStyle,
+  richWrappedHeight,
   richColor,
   richOptions,
   richRange,
@@ -728,6 +729,10 @@ export function conversationShareRichHtml(
         : aside
           ? [0.7, 1.8]
           : [];
+      const wideColumns = Math.max(
+        1,
+        Math.round(weights.length || richNumber(node, "columns", 2)),
+      );
       const columns = Math.min(
         Math.max(1, node.children.length),
         Math.max(
@@ -737,10 +742,22 @@ export function conversationShareRichHtml(
               ? 1
               : mobile
                 ? richNumber(node, "mobileColumns", 1)
-                : weights.length || richNumber(node, "columns", 2),
+                : wideColumns,
           ),
         ),
       );
+      if (mobile) {
+        const wrappedHeight = richWrappedHeight(
+          visual,
+          node.children.length,
+          columns,
+          wideColumns,
+        );
+        if (wrappedHeight) {
+          style.height = wrappedHeight.height;
+          style.minHeight = wrappedHeight.minHeight;
+        }
+      }
       const gap = Number(visual.gap ?? spacing.sm);
       const tracks =
         !mobile && weights.length === columns

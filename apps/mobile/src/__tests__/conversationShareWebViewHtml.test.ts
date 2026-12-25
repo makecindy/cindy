@@ -445,4 +445,33 @@ describe("buildConversationShareHtml 与聊天气泡同款渲染", () => {
   it("段内换行像聊天里一样保留", () => {
     expect(html).toMatch(/#xdt-content p,[^{]*\{\s*white-space: pre-wrap;/);
   });
+
+  it("窄屏分享图片里固定高度的表头行随列数换成多行后增高，宽屏保留原高度", () => {
+    const body = [
+      "```cindy-ui",
+      JSON.stringify({ version: 1, seq: 1, op: "create", id: "header", kind: "row", props: { weights: [4, 1], style: { height: 28, gap: 4 } } }),
+      JSON.stringify({ seq: 2, op: "create", id: "title", parent: "header", kind: "text", props: { text: "Request" } }),
+      JSON.stringify({ seq: 3, op: "create", id: "status", parent: "header", kind: "badge", props: { text: "Approved" } }),
+      JSON.stringify({ seq: 4, op: "create", id: "amount", kind: "heading", props: { text: "¥128,000" } }),
+      "```",
+    ].join("\n");
+    const headerStyle = (contentWidth: number) => {
+      const shared = buildConversationShareHtml({
+        allShareableIds: ["rich-header"],
+        colors,
+        contentWidth,
+        selectedMessages: [{ clientId: "rich-header", kind: "assistant", body }],
+      });
+      return shared.match(/<div style="([^"]*display:grid[^"]*)">/)?.[1] ?? "";
+    };
+    const narrow = headerStyle(360);
+    expect(narrow).toContain("grid-template-columns:minmax(0,1fr)");
+    expect(narrow).toContain("height:auto");
+    expect(narrow).toContain("min-height:28px");
+    expect(narrow).not.toMatch(/(?:^|;)height:28px(?:;|$)/);
+    const wide = headerStyle(720);
+    expect(wide).toContain("grid-template-columns:minmax(0,4fr) minmax(0,1fr)");
+    expect(wide).toMatch(/(?:^|;)height:28px(?:;|$)/);
+    expect(wide).not.toContain("min-height:28px");
+  });
 });

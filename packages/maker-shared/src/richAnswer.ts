@@ -1,4 +1,4 @@
-export { RICH_COLOR_ROLES, richColor, richVisualStyle, richVector, type RichColorRole, type RichPalette } from "./richAnswerVisual";
+export { RICH_COLOR_ROLES, richColor, richVisualStyle, richVector, richWrappedHeight, type RichColorRole, type RichPalette } from "./richAnswerVisual";
 export { youtubeVideo } from "./youtubeVideo";
 export const RICH_ANSWER_LANGUAGE = "cindy-ui";
 export const RICH_ANSWER_KINDS = [

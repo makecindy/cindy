@@ -451,6 +451,31 @@ it('bounds fixed widths and leaves backgrounds and literal colors to the host', 
   expect(screen.getByText('Faint').style.color).toBe('');
 });
 
+it('lets a narrow fixed-height row grow when its columns stack, then restores it when widened', () => {
+  vi.useFakeTimers();
+  const source =
+    line(1, { op: 'create', id: 'header', kind: 'row', props: { weights: [4, 1], style: { height: 28, gap: 4 } } }) +
+    line(2, { op: 'create', id: 'title', parent: 'header', kind: 'text', props: { text: 'Request' } }) +
+    line(3, { op: 'create', id: 'status', parent: 'header', kind: 'badge', props: { text: 'Approved' } }) +
+    line(4, { op: 'create', id: 'amount', kind: 'heading', props: { text: '¥128,000' } });
+  const view = render(<RichAnswer stateKey="wrapped-header" source={source} complete renderMarkdown={(text) => <span>{text}</span>} />);
+  const root = view.container.querySelector('[data-rich-answer]')!;
+  const header = view.container.querySelector('[data-rich-node="header"]') as HTMLElement;
+  let width = 320;
+  Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => width });
+  const resize = () => act(() => {
+    resizeCallbacks.get(root)?.();
+    vi.advanceTimersToNextFrame();
+  });
+  resize();
+  expect(header.style.height).toBe('auto');
+  expect(header.style.minHeight).toBe('28px');
+  width = 720;
+  resize();
+  expect(header.style.height).toBe('28px');
+  expect(header.style.minHeight).toBe('');
+});
+
 
 it('submits visible edited values only on a click and survives remount', async () => {
   const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');

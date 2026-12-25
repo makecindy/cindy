@@ -78,6 +78,7 @@ import {
   richVisualStyle,
   richColor,
   richVector,
+  richWrappedHeight,
   RichAnswerStream,
   RichSubmissionController,
   RichCallController,
@@ -970,17 +971,9 @@ function AnswerLayout({
       : mobile
         ? Math.max(1, Math.round(richNumber(node, "mobileColumns", 1)))
         : wideColumns;
-  const addsRows =
-    width > 0 && mobile &&
-    visual.flexDirection !== "column" && visual.flexDirection !== "column-reverse" &&
-    visual.flexWrap !== "nowrap" &&
-    Math.ceil(node.children.length / columns) > Math.ceil(node.children.length / wideColumns);
-  const { height, minHeight = 0, maxHeight = Infinity } = visual;
   const wrappedHeight: ViewStyle | undefined =
-    addsRows && style && typeof height === "number" && height > 0 &&
-    typeof minHeight === "number" && typeof maxHeight === "number" &&
-    Math.max(height, minHeight) <= maxHeight
-      ? { height: "auto", minHeight: Math.max(height, minHeight) }
+    width > 0 && mobile && style
+      ? richWrappedHeight(visual, node.children.length, columns, wideColumns)
       : undefined;
   const gap = Number(visual.gap ?? spacing.sm);
   const horizontalPadding =
