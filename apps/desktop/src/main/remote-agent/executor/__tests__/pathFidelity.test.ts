@@ -644,6 +644,21 @@ describe('remote provider file paths', () => {
     }
   });
 
+  it.skipIf(resolveExecutorShell().dialect !== 'bash')('keeps a hash inside a double-quoted Bash payload string from hiding the next virtual path', async () => {
+    const { parent, workingDir, workspace, executor } = setup();
+    fs.mkdirSync(path.join(parent, 'p'), { recursive: true });
+    fs.writeFileSync(path.join(workingDir, 'marker.txt'), 'PROJECT');
+    fs.writeFileSync(path.join(parent, 'p', 'marker.txt'), 'SIBLING');
+    try {
+      const command = `bash -c "echo \\"a # b\\" >/dev/null; cat '${SHADOW}'/marker.txt"`;
+      expect(workspace.mapCommand(command)).toBe(command.replace(SHADOW, agentStyle(workingDir)));
+      const result = await executor.handle('exec.run', { command }) as { output: string };
+      expect(Buffer.from(result.output, 'base64').toString('utf8')).toBe('PROJECT');
+    } finally {
+      await executor.close();
+    }
+  });
+
   it.skipIf(resolveExecutorShell().dialect !== 'bash')('runs variable suffixes with path or empty values against the workspace like resolve does', async () => {
     const { parent, workingDir, workspace, executor } = setup();
     fs.mkdirSync(path.join(parent, 'p', 'sub'), { recursive: true });
