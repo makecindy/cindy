@@ -58,6 +58,81 @@ const chatStream = [
 
 describe('Claude Code custom provider translation', () => {
   it.each([
+    ['invalid_tool_call', true], ['incomplete_tool_call', true],
+    ['invalid_tool_call', false], ['incomplete_tool_call', false],
+  ] as const)('preserves the safe %s diagnostic through Claude Messages (stream=%s)', async (code, stream) => {
+    const body = { error: { code, type: 'server_error', message: 'private-provider-diagnostic-fixture' } };
+    const later = { choices: [{ delta: { tool_calls: [{ index: 0, id: 'late-tool', function: {
+      name: 'should_not_run', arguments: '{}' } }] } }] };
+    const frames = [body, later].map(value => 'data: ' + JSON.stringify(value) + '\n\n').join('') + 'data: [DONE]\n\n';
+    let requests = 0;
+    const result = await runBridge('openai-chat', stream, frames, () => { requests++; });
+    expect(requests).toBe(1);
+    expect(result.status).toBe(stream ? 200 : 502);
+    const error = stream ? result.body.split('\n').filter(line => line.startsWith('data: '))
+      .map(line => JSON.parse(line.slice(6))).find(event => event.type === 'error')?.error
+      : JSON.parse(result.body).error;
+    expect(error?.type).toBe('api_error');
+    expect(error?.message).toContain('[' + code + ']');
+    expect(error?.message).not.toContain('upstream_stream_error');
+    expect(result.body).not.toMatch(/private-provider-diagnostic-fixture|should_not_run|late-tool|tool_use|message_stop/);
+  });
+
+  it('does not recognize terminal error codes inside ordinary content or successful tool arguments', async () => {
+    const frames = [
+      { choices: [{ delta: { content: 'literal invalid_tool_call' } }] },
+      { choices: [{ delta: { tool_calls: [{ index: 0, id: 'lookup_1',
+        type: 'function', function: { name: 'lookup', arguments: '{"value":"incomplete_tool_call"}' } }] },
+        finish_reason: 'tool_calls' }] },
+    ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n';
+    let requests = 0;
+    const result = await runBridge('openai-chat', false, frames, () => { requests++; }, {}, 'high', false, {}, {
+      tools: [{ name: 'lookup', input_schema: { type: 'object', properties: { value: { type: 'string' } } } }],
+    });
+    expect(requests).toBe(1);
+    expect(result.status).toBe(200);
+    expect(JSON.parse(result.body)).toMatchObject({ stop_reason: 'tool_use', content: [
+      { type: 'text', text: 'literal invalid_tool_call' },
+      { type: 'tool_use', name: 'lookup', input: { value: 'incomplete_tool_call' } },
+    ] });
+  });
+
+  it.each([true, false])('does not replay an earlier valid tool on a terminal error (stream=%s)', async (stream) => {
+    const tool = { index: 0, id: 'earlier_call', type: 'function',
+      function: { name: 'lookup', arguments: '{"value":"one"}' } };
+    const frames = [
+      { choices: [{ delta: { tool_calls: [tool] }, finish_reason: 'tool_calls' }] },
+      { error: { code: 'incomplete_tool_call', message: 'private-provider-diagnostic-fixture' } },
+      { choices: [{ delta: { tool_calls: [tool] }, finish_reason: 'tool_calls' }] },
+    ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('') + 'data: [DONE]\n\n';
+    let requests = 0;
+    const result = await runBridge('openai-chat', stream, frames, () => { requests++; }, {}, 'high', false, {}, {
+      tools: [{ name: 'lookup', input_schema: { type: 'object', properties: { value: { type: 'string' } } } }],
+    });
+    expect(requests).toBe(1);
+    expect(result.body).toContain('[incomplete_tool_call]');
+    expect(result.body).not.toMatch(/private-provider-diagnostic-fixture|message_stop/);
+    if (!stream) {
+      expect(result.status).toBe(502);
+      expect(JSON.parse(result.body).type).toBe('error');
+      expect(result.body).not.toContain('earlier_call');
+      return;
+    }
+    const events = result.body.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    expect(events.filter(event => event.type === 'content_block_start' && event.content_block.type === 'tool_use'))
+      .toHaveLength(1);
+    expect(events.filter(event => event.type === 'error')).toHaveLength(1);
+    expect(events.at(-1).type).toBe('error');
+  });
+
+  it('does not expose unrecognized provider errors through Claude Messages', async () => {
+    const body = { error: { code: 'private-other-code', message: 'invalid_tool_call private-provider-diagnostic-fixture' } };
+    const result = await runBridge('openai-chat', true, 'data: ' + JSON.stringify(body) + '\n\n', () => {});
+    expect(result.body).toContain('Upstream chat stream failed');
+    expect(result.body).not.toMatch(/private-other-code|private-provider-diagnostic-fixture/);
+  });
+
+  it.each([
     ['aliyun-bailian-token-plan-cn', 'low'],
     ['aliyun-bailian-token-plan-cn', 'high'],
     ['aliyun-bailian-token-plan-cn', 'max'],
