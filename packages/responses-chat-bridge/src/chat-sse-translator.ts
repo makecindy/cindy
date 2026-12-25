@@ -259,7 +259,7 @@ export class ChatSseTranslator {
     const out: unknown[] = [];
     this.ensureStarted(out);
     this.flushInlineThinkAtBoundary(out);
-    this.closeOpenItems(out);
+    this.closeOpenContent(out);
     this.terminal = true;
     out.push({
       type: 'response.failed',
@@ -681,17 +681,17 @@ export class ChatSseTranslator {
     }
   }
 
-  private closeOpenItems(out: unknown[]): void {
+  private closeOpenContent(out: unknown[]): void {
     for (const reasoning of this.reasoningItems) this.closeReasoning(reasoning, out);
     this.closeMessage(out);
-    this.closeTools(out);
   }
 
   private complete(reason: string, out: unknown[]): void {
     if (this.terminal) return;
-    this.closeOpenItems(out);
-    this.terminal = true;
     const incomplete = reason === 'length' || reason === 'content_filter';
+    this.closeOpenContent(out);
+    if (!incomplete) this.closeTools(out);
+    this.terminal = true;
     out.push({
       type: incomplete ? 'response.incomplete' : 'response.completed',
       response: this.responseObject(

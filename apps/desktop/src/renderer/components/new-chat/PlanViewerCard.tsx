@@ -531,6 +531,7 @@ export function PlanViewerCard({
                       {isEditingAnnotation ? (
                         <div className="flex flex-col gap-1.5">
                           <textarea
+                            autoFocus
                             value={editingComment}
                             onChange={(e) => setEditingComment(e.target.value)}
                             onKeyDown={(e) => {
