@@ -7,6 +7,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { ConversationShareImage } from './conversationShareWebViewHtml';
 import { buildMermaidWebViewHtml } from '@/session/mermaidWebViewHtml';
+import { useWebViewLifetime } from '@/session/useWebViewLifetime';
 import { registerMobileMessageWebView } from '@/session/mobileMessageWebViewMetrics';
 import {
   getCachedMermaidRuntime,
@@ -71,11 +72,11 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     ? snapshot?.runtime === runtime && snapshot?.key === cacheKey ? snapshot.uri : cachedPreview
       : undefined;
   const mountWebView = useDeferredRichContent(active && !preview && (!previewEnabled || width > 0), cacheKey, previewEnabled);
-  const cachedMermaid = getCachedMermaidRuntime();
-  const [loadedMermaid, setLoadedMermaid] = useState<string | null>(null);
+  const [loadedMermaid, setLoadedMermaid] = useState<string | null>(() => (mountWebView ? getCachedMermaidRuntime() : null));
+  const cachedMermaid = mountWebView && loadedMermaid === null ? getCachedMermaidRuntime() : null;
   const [runtimeFailed, setRuntimeFailed] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
-  const mermaidJs = cachedMermaid ?? loadedMermaid;
+  const mermaidJs = loadedMermaid ?? cachedMermaid;
   const currentKeyRef = useRef(cacheKey);
   currentKeyRef.current = active ? cacheKey : '';
   const webViewRef = useRef<WebView | null>(null);
@@ -84,6 +85,10 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
 
   useEffect(() => {
     if (!mountWebView) return;
+    if (loadedMermaid !== null) {
+      setRuntimeFailed(false);
+      return;
+    }
     const cached = getCachedMermaidRuntime();
     if (cached !== null) {
       setRuntimeFailed(false);
@@ -108,9 +113,15 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     return () => {
       cancelled = true;
     };
-  }, [mountWebView, active, source, retryCount, onSnapshot]);
+  }, [mountWebView, loadedMermaid, active, source, retryCount, onSnapshot]);
 
   const webViewReady = mountWebView && mermaidJs !== null && !runtimeFailed;
+  const renderer = useWebViewLifetime(webViewReady ? cacheKey : null, retryCount);
+  const failRenderer = () => {
+    if (!renderer.finish()) return;
+    setRuntimeFailed(true);
+    onSnapshot?.(source, null);
+  };
 
   useEffect(() => {
     if (!webViewReady) return undefined;
@@ -149,7 +160,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
   }), []);
 
   const handleMessage = useCallback((event: WebViewMessageEvent) => {
-    if (!active || currentKeyRef.current !== cacheKey) return;
+    if (!active || currentKeyRef.current !== cacheKey || !renderer.isCurrent()) return;
     let message: unknown;
     try {
       message = JSON.parse(event.nativeEvent.data);
@@ -185,7 +196,7 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
     } else {
       pending.reject(new Error(typeof error === 'string' && error ? error : 'mermaid export failed'));
     }
-  }, [active, cacheKey, previewEnabled, runtime, onSnapshot, source]);
+  }, [active, cacheKey, previewEnabled, runtime, onSnapshot, source, renderer]);
 
   useEffect(() => () => {
     for (const pending of pendingExportsRef.current.values()) {
@@ -238,11 +249,9 @@ export const MermaidDiagramWebView = forwardRef<MermaidDiagramWebViewHandle, {
         javaScriptEnabled
         nestedScrollEnabled
         onMessage={handleMessage}
-        onError={onSnapshot ? () => onSnapshot(source, null) : undefined}
-        onRenderProcessGone={() => {
-          setRuntimeFailed(true);
-          onSnapshot?.(source, null);
-        }}
+        onError={onSnapshot ? () => { if (renderer.isCurrent()) onSnapshot(source, null); } : undefined}
+        onRenderProcessGone={failRenderer}
+        onContentProcessDidTerminate={failRenderer}
         originWhitelist={['*']}
         ref={webViewRef}
         scrollEnabled

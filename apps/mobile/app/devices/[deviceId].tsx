@@ -1,8 +1,10 @@
-import { useOrcaQuestionRows } from '@/session/orcaQuestionRows';
+import { useOrcaQuestionRows } from '@/session/useOrcaQuestionRows';
 import { TaskSnoozeSheet } from '@/session/TaskSnoozeSheet';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readHomeSessionList } from '@/session/homeDeviceSync';
 import { readTeammateTasks } from '@/session/readTeammateTasks';
+import { EarlierTasksFooter } from '@/session/EarlierTasksFooter';
+import { firstRemoteTaskPage, type RemoteTaskPages } from '@/session/remoteTaskPages';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { Redirect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
@@ -43,6 +45,7 @@ import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { useRemoteSyncTask } from '@/device-link/remoteSyncTask';
+import { useDeviceSessionListVersionSync } from '@/session/useDeviceSessionListVersionSync';
 import { useRemoteProjectAliases } from '@/session/remoteProjectAliases';
 import { resolveMobileProjectRouteTitle } from '@/session/projectAliasPresentation';
 import {
@@ -190,7 +193,11 @@ function DeviceDetailScreenContent() {
   const allSessions = useRemoteSessions();
   const projectAliases = useRemoteProjectAliases();
   const homeStatusVersion = useRemoteHomeStatusVersion();
-  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } = useOrcaQuestionRows(allSessions, homeStatusVersion);
+  const isOrcaLeadVisible = useCallback((row: RemoteSession) =>
+    (row.canonicalDeviceId ?? row.deviceLinkDeviceId) === deviceId
+    && (!projectWorkingDir || sessionMatchesProjectDir(row, projectWorkingDir)), [deviceId, projectWorkingDir]);
+  const { pendingInteractionIndex, visibleWorkerIds, workerTargets } =
+    useOrcaQuestionRows(allSessions, homeStatusVersion, isOrcaLeadVisible);
   const sessions = useMemo(
     () => selectVisibleDeviceSessions(allSessions, deviceId, projectWorkingDir, visibleWorkerIds),
     [allSessions, deviceId, projectWorkingDir, visibleWorkerIds],
@@ -249,6 +256,9 @@ function DeviceDetailScreenContent() {
   const effectiveError = resolveVisibleConnectionError(error, deviceUnresponsive);
   const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
     && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
+  const initialTaskPagesRef = useRef(projectWorkingDir && !automationScopeKey && status === 'online'
+    && localNetworkStatus !== 'unavailable' && !deviceUnresponsive && !showCachedHistoryNotice
+    ? remoteSessionStore.getDeviceTaskPages(deviceId) : undefined);
   const searchOrigins = useMemo(() => (deviceId ? [{
     deviceId,
     deviceName,
@@ -343,21 +353,29 @@ function DeviceDetailScreenContent() {
     setError(null);
     try {
       const mutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(deviceId);
-      const { list, subscription } = await withTransientRemoteRetry(async () => {
+      const initialPages = initialTaskPagesRef.current;
+      initialTaskPagesRef.current = undefined;
+      const { list, pages, subscription } = await withTransientRemoteRetry(async () => {
+        const previousSubscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
         await subscribe(`device:${deviceId}`, deviceId, ['sessions']);
         const subscription = getSubscriptionIdentity?.(deviceId, ['sessions']);
         const isCurrentList = () => isCurrentQuery() && getSubscriptionIdentity?.(deviceId, ['sessions']) === subscription;
+        if (initialPages?.expandedAt && initialPages.filter === requestedListFilter
+          && previousSubscription === subscription && isCurrentList()
+          && remoteSessionStore.getDeviceTaskPages(deviceId) === initialPages) {
+          return { list: null, pages: initialPages, subscription };
+        }
+        const pages: RemoteTaskPages = { filter: requestedListFilter, cursors: [], legacy: false };
         const sessions = await readHomeSessionList(requestedListFilter, async status => {
           if (!isCurrentList()) return [];
-          const rows = await invoke<RemoteSession[]>(deviceId, 'local-db:sessions:list', [
+          const rows = await invoke<unknown>(deviceId, 'local-db:sessions:list', [
             LIST_LIMIT,
             status,
-            { includePinned: true, fresh: true },
+            { includePinned: true, fresh: true, taskPage: true },
           ]);
-          if (!Array.isArray(rows)) throw new Error('INVALID_HOME_SESSION_LIST');
-          return rows;
+          return firstRemoteTaskPage(rows, status, pages, LIST_LIMIT);
         });
-        if (!isCurrentList()) return { list: [], subscription };
+        if (!isCurrentList()) return { list: null, pages, subscription };
         const list = await readTeammateTasks({ invoke, deviceId, deviceName, scope: JSON.stringify([owner, deviceId, listQueryScope]),
           sessions, previous: remoteSessionStore.getHomeSessions(),
           status: requestedListFilter, limit: LIST_LIMIT, current: isCurrentList,
@@ -367,7 +385,7 @@ function DeviceDetailScreenContent() {
             }
           },
         });
-        return { list, subscription };
+        return { list, pages, subscription };
       });
       if (!isCurrentQuery()) return;
       if (getSubscriptionIdentity?.(deviceId, ['sessions']) !== subscription
@@ -375,7 +393,7 @@ function DeviceDetailScreenContent() {
         remoteSessionStore.requestReseed(deviceId);
         return;
       }
-      remoteSessionStore.setDeviceSessions(deviceId, deviceName, list, { status: requestedListFilter, subscription });
+      if (list) remoteSessionStore.setDeviceSessions(deviceId, deviceName, list, { status: requestedListFilter, subscription }, pages);
       remoteScheduleEventStore.clearDeviceMirrorInvalidation(deviceId);
       invalidateOfflineScheduleIndexFailureFor(deviceId);
       void loadSharedSessionScheduleIndex(deviceId, maker, canLoadScheduleIndex, { includeHistory: includeScheduleHistory })
@@ -385,7 +403,7 @@ function DeviceDetailScreenContent() {
           setScheduleIndex(nextIndex);
         })
         .catch(() => undefined);
-      setLastSyncedAt(Date.now());
+      setLastSyncedAt(list ? Date.now() : initialPages?.expandedAt ?? null);
       setSyncedListQueryScope(listQueryScope);
     } catch (err) {
       if (isCurrentQuery()) setError(formatRemoteError(err));
@@ -407,9 +425,12 @@ function DeviceDetailScreenContent() {
     void loadSessions();
   }, [loadSessions, listQueryScope]);
 
-  useEffect(() => {
-    if (screenFocused && appStateActive && scheduleEventSnapshot.sessionListVersion > 0) void loadSessions();
-  }, [appStateActive, loadSessions, scheduleEventSnapshot.sessionListVersion, screenFocused]);
+  useDeviceSessionListVersionSync({
+    loadSessions,
+    screenFocused,
+    appStateActive,
+    sessionListVersion: scheduleEventSnapshot.sessionListVersion,
+  });
 
   useEffect(() => {
     if (!screenFocused || !appStateActive) return;
@@ -718,6 +739,12 @@ function DeviceDetailScreenContent() {
             renderSectionHeader={() => null}
             contentContainerStyle={[styles.listContent, { paddingBottom: spacing.xxl }]}
             testID="deviceDetail.projectSessionList"
+            ListFooterComponent={!automationScopeKey && projectWorkingDir && !searchQuery.trim() && !loading
+              && syncedListQueryScope === listQueryScope && status === 'online' && localNetworkStatus !== 'unavailable'
+              && !showConnectionBanner && !showCachedHistoryNotice ? (
+                <EarlierTasksFooter deviceId={deviceId} filter={requestedListFilter} invoke={invoke}
+                  projectWorkingDir={projectWorkingDir} limit={LIST_LIMIT} />
+              ) : undefined}
             ListHeaderComponent={<View style={styles.projectSearchChrome}>
               {searchVisible ? (
                 <HomeSearchBar

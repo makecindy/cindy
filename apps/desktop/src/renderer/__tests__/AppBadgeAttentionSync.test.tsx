@@ -117,7 +117,6 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => state.localActivities,
   useActionableAgentIslandActivities: () => state.localActivities,
 }));
-vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaWorkerSession: () => false }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: 'en' } }),
 }));
@@ -295,6 +294,45 @@ describe('app badge projection lifecycle', () => {
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
   });
 
+  it.each(['done', 'awaiting', 'error'] as const)('ignores %s from hosted Workers before and after release', (kind) => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const lead = {
+      leadDeviceId: 'other',
+      leadDeviceName: 'Other',
+      leadSessionId: 'lead',
+      leadTitle: 'Team',
+      workerLabel: 'Worker',
+    };
+    state.sessions = [
+      { id: 'ordinary', status: 'active' },
+      { id: 'hosted', status: 'active', orcaRole: null, orcaRemoteLead: lead },
+      { id: 'released', status: 'active', orcaRole: null, orcaRemoteLead: { ...lead, releasedAt: 1 } },
+    ];
+    state.attention = new Map();
+    const view = render(<AppBadgeAttentionSync />);
+    const navigation = renderHook(useNavigationAttention);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+      count: 0, sessionIds: ['ordinary', 'hosted', 'released'],
+    }));
+
+    state.publish.mockClear();
+    const workerAttention = new Map([['hosted', kind], ['released', kind]]);
+    state.attention = workerAttention;
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(navigation.result.current.tasks).toBe(0);
+    expect(state.publish).not.toHaveBeenCalled();
+
+    state.attention = new Map(workerAttention).set('ordinary', kind);
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(navigation.result.current.tasks).toBe(1);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1, windowsHasNewAttention: true }));
+
+    state.attention = workerAttention;
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(navigation.result.current.tasks).toBe(0);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0, windowsHasNewAttention: false }));
+  });
+
   it('tracks starting, background and worker activity through their transitions', () => {
     vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish });
     const view = render(<AppBadgeAttentionSync />);
@@ -361,6 +399,77 @@ describe('app badge projection lifecycle', () => {
     render(<AppBadgeAttentionSync />);
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 2 }));
     expect(state.publish).toHaveBeenCalledTimes(3);
+  });
+
+  it('resends a badge update that failed when the window regains focus, without repeating a delivered one', async () => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const view = render(<AppBadgeAttentionSync />);
+    state.publish.mockClear();
+    state.publish.mockRejectedValueOnce(new Error('synthetic failure'));
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    await act(async () => {});
+    expect(state.publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ count: 0 }));
+
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => {});
+    expect(state.publish).toHaveBeenCalledTimes(2);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0, windowsHasNewAttention: false }));
+
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(state.publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('resends a failed badge update even when an unchanged total was recalculated meanwhile', async () => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const view = render(<AppBadgeAttentionSync />);
+    state.publish.mockClear();
+    let fail!: (error: Error) => void;
+    state.publish.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenCalledTimes(1);
+    await act(async () => { fail(new Error('synthetic failure')); });
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(state.publish.mock.calls.map(([snapshot]) => snapshot.count)).toEqual([0, 0]);
+  });
+
+  it('does not resend a failed badge update once a newer one was delivered', async () => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const view = render(<AppBadgeAttentionSync />);
+    state.publish.mockClear();
+    let fail!: (error: Error) => void;
+    state.publish.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+    state.attention = new Map([['a', 'done']]);
+    view.rerender(<AppBadgeAttentionSync />);
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    await act(async () => { fail(new Error('synthetic failure')); });
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(state.publish.mock.calls.map(([snapshot]) => snapshot.count)).toEqual([1, 0]);
+  });
+
+  it('retries the current total after overlapping failures return to the same count', async () => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const view = render(<AppBadgeAttentionSync />);
+    state.publish.mockClear();
+    const rejects: ((error: Error) => void)[] = [];
+    const fail = () => new Promise<void>((_resolve, reject) => { rejects.push(reject); });
+    state.publish.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    state.attention = new Map([['a', 'done']]);
+    view.rerender(<AppBadgeAttentionSync />);
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(rejects).toHaveLength(2);
+    await act(async () => { for (const reject of rejects) reject(new Error('synthetic failure')); });
+    state.attention = new Map([['a', 'done']]);
+    view.rerender(<AppBadgeAttentionSync />);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => {});
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(state.publish.mock.calls.map(([snapshot]) => snapshot.count)).toEqual([1, 0, 1]);
   });
 
   it('waits for the initial task inventory instead of overwriting the badge while loading', () => {

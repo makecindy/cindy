@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import type { ScheduleBinding } from '@/features/scheduler/lib/scheduleBindingIndex';
 
-const { navigate, ensure, localSchedules } = vi.hoisted(() => ({
+const { navigate, ensure, localSchedules, localIndex } = vi.hoisted(() => ({
   navigate: vi.fn(),
+  localIndex: { value: new Map<string, unknown>() },
   ensure: vi.fn(async () => []),
   localSchedules: [
     {
@@ -23,6 +24,10 @@ const { navigate, ensure, localSchedules } = vi.hoisted(() => ({
 vi.mock('@/features/scheduler/lib/schedulesStore', () => ({
   useSchedulesSnapshot: () => localSchedules,
   schedulesStore: { ensure },
+}));
+vi.mock('@/features/cc-agent/hooks/useAutomationScheduleSessionIndex', async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  usePublishedAutomationScheduleSessionIndex: () => localIndex.value,
 }));
 vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
 vi.mock('react-i18next', () => ({
@@ -43,6 +48,7 @@ vi.mock('@/lib/logger', () => ({
 }));
 
 import { useActiveFollowUpSessions, useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
+import { useInboxAutoRuns } from '@/features/scheduler/lib/inboxAutoRuns';
 import { ScheduleBindingBadge } from '@/features/cc-agent/sidebar/ScheduleBindingBadge';
 import {
   remoteProjectsStore,
@@ -76,6 +82,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   invoke.mockReset();
   remoteProjectsStore.clear();
+  localIndex.value = new Map();
   window.electronAPI = { deviceLink: { invoke } } as unknown as typeof window.electronAPI;
 });
 afterEach(() => {
@@ -188,7 +195,7 @@ describe('remote schedule binding badges', () => {
       await vi.waitFor(() =>
         expect(invoke).toHaveBeenCalledWith('A', 'maker:schedule:list', [
           null,
-          { sessionBindings: true },
+          { summaryOnly: true },
         ]),
       );
       if (action === 'clear') remoteProjectsStore.clear();
@@ -198,6 +205,45 @@ describe('remote schedule binding badges', () => {
       expect(remoteProjectsStore.getSessionScheduleBindings('A', 'task')).toEqual([]);
     },
   );
+
+  it('gives the inbox local and remote next-run times and follows skipped checks', () => {
+    seed('A');
+    const nextFireAt = Date.now() + 300_000;
+    remoteProjectsStore.setDeviceScheduleBindings('A', parseScheduleBindings([
+      { ...binding(), nextFireAt },
+      { ...binding(), id: 'manual', manual: true, nextFireAt },
+      { ...binding(), id: 'paused', status: 'paused', nextFireAt },
+    ]));
+    const { result } = renderHook(() => useInboxAutoRuns());
+    const remote = () => result.current({ id: 'task', deviceLinkDeviceId: 'A' });
+    expect(remote()?.map((run) => run.nextFireAt)).toEqual([nextFireAt]);
+    expect(result.current({ id: 'task' })).toHaveLength(1);
+    expect(result.current({ id: 'other', deviceLinkDeviceId: 'A' })).toEqual([]);
+    act(() => { remoteProjectsStore.patchDeviceScheduleTiming('A', { scheduleId: 'remote', nextFireAt: nextFireAt + 60_000 }); });
+    expect(remote()?.map((run) => run.nextFireAt)).toEqual([nextFireAt + 60_000]);
+    act(() => { remoteProjectsStore.patchDeviceScheduleTiming('A', { scheduleId: 'remote', nextFireAt }); });
+    expect(remote()?.map((run) => run.nextFireAt)).toEqual([nextFireAt + 60_000]);
+    act(() => {
+      const read = remoteProjectsStore.beginDeviceScheduleIndexRead('A');
+      read.commit(new Map([['task', {
+        scheduleId: 'remote', scheduleName: 'Remote', unreadRunIds: [], hasUnreadRun: false,
+        unreadFailedRunIds: [], hasFailedRun: true, hasUnreadFailedRun: false,
+      }]]));
+      read.release();
+    });
+    expect(remote()).toBeUndefined();
+  });
+
+  it('does not hold a local task whose automation failure was read but is still unrecovered', () => {
+    const { result, rerender } = renderHook(() => useInboxAutoRuns());
+    expect(result.current({ id: 'task' })).toHaveLength(1);
+    localIndex.value = new Map([['task', {
+      scheduleId: 'local', scheduleName: 'Local', unreadRunIds: [], hasUnreadRun: false,
+      unreadFailedRunIds: [], hasFailedRun: true, hasUnreadFailedRun: false,
+    }]]);
+    rerender();
+    expect(result.current({ id: 'task' })).toBeUndefined();
+  });
 
   it('projects only display fields and rejects malformed responses', () => {
     expect(parseScheduleBindings([{ ...binding(), prompt: 'private execution prompt' }])).toEqual([

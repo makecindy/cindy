@@ -240,7 +240,10 @@ export function RunHistoryCard({
     host.attemptedDeviceId && t('scheduler.runs.automationHost.attemptedDevice', { id: host.attemptedDeviceId }),
   ].filter(Boolean).join(' · ') : resultText;
   const prStatusOnly = skippedResultText?.startsWith('[PR_HOOK_STATUS_ONLY] ') === true;
-  const prStatusOnlyCheck = prStatusOnly && run.preRunHookResult?.checkSource === 'pr-status';
+  const prStatusOnlyCheck =
+    run.status === 'skipped' &&
+    run.preRunHookResult?.checkSource === 'pr-status' &&
+    run.preRunHookResult.status === 'skipped';
   const showError =
     (run.status === 'failed' || run.status === 'aborted' || run.status === 'interrupted') &&
     !!run.errorMsg;

@@ -16,6 +16,7 @@ import { collabProjectUnavailableReason } from './collabProjectPolicy.js';
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import {
   knownNonOrcaSessionIds,
+  markOrcaMcpHydratedIfNeeded,
   readOrcaRoleFromVendorOptions,
   rememberOrcaSessionRole,
 } from './orcaMcpHydrationCache.js';
@@ -303,12 +304,15 @@ export async function applyLeadVendorOptions(
   input: { leadSessionId: string; teamId: string; newTeam?: true; admittedLeadAgentKind?: EngineKind;
     workerId?: string; workerSessionId?: string },
   live: { agentKind: EngineKind; workDir: string; agentDeviceId?: string | null;
+    hasAcceptedMcpServer?(name: string): boolean | undefined;
     setVendorOptions(patch: Record<string, unknown>): Promise<void> } | null | undefined,
   clearOrcaMcpHydrated: (sessionId: string) => void,
 ): Promise<void> {
   const { leadSessionId, teamId, workerId, workerSessionId } = input;
   const agentKind = live?.agentKind ?? input.admittedLeadAgentKind;
   if (agentKind === 'acp' && isAppSessionBoundaryPending()) return;
+  const liveAcpHasOrcaTools = live?.agentKind === 'acp' && !live.agentDeviceId
+    && live.hasAcceptedMcpServer?.('cindy_orca') === true;
   const patch: Record<string, unknown> = {
     orcaRole: 'lead', orcaWorkflowId: teamId, orcaLeadSessionId: leadSessionId,
     ...(workerId && workerSessionId ? { initialWorker: { workerId, sessionId: workerSessionId } } : {}),
@@ -320,7 +324,7 @@ export async function applyLeadVendorOptions(
     if (briefing) patch.pluginEngineRoleBriefing = briefing;
   } else if (agentKind === 'acp' && input.newTeam) {
     acpOrcaDiscoveryHandoff.consume(leadSessionId);
-    clearOrcaMcpHydrated(leadSessionId);
+    if (!liveAcpHasOrcaTools) clearOrcaMcpHydrated(leadSessionId);
     const briefing = live ? renderOrcaRoleInstructions({
       id: leadSessionId, agentKind: 'acp', workingDir: live.workDir, model: '', vendorOptions: patch,
     }) : undefined;
@@ -329,7 +333,8 @@ export async function applyLeadVendorOptions(
   }
   if (live) {
     await live.setVendorOptions(patch);
-    rememberOrcaSessionRole(leadSessionId, 'lead');
+    if (liveAcpHasOrcaTools) markOrcaMcpHydratedIfNeeded(leadSessionId, { vendorOptions: patch });
+    else rememberOrcaSessionRole(leadSessionId, 'lead');
   }
 }
 

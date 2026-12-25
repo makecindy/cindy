@@ -25,7 +25,15 @@ const optionalReads = new Set([
   'git-context:mr-status',
   'maker:session-background-activity',
   'maker:session-background-tasks:list',
+  'sidebar-settings:get-project-aliases',
 ]);
+
+const idListReads = new Set(['local-db:sessions:get-many']);
+
+function optionalReadKey(channel: string, args: unknown[]): string | null {
+  if (optionalReads.has(channel)) return channel;
+  return idListReads.has(channel) && Array.isArray(args?.[0]) ? `${channel}#ids` : null;
+}
 
 interface PeerReads {
   missing: Map<string, string>;
@@ -43,6 +51,7 @@ type ProbeOutcome =
 interface ActiveOp {
   readonly deviceId: string;
   readonly channel: string;
+  readonly readKey: string;
   readonly startedVersion: string | undefined;
   readonly startedOffer: string | undefined;
   readonly isProbe: boolean;
@@ -188,13 +197,13 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
       byChannel = new Map<string, ProbeEntry>();
       inFlightProbes.set(probe.deviceId, byChannel);
     }
-    byChannel.set(probe.channel, probe);
+    byChannel.set(probe.readKey, probe);
   }
 
   function removeInFlightProbe(probe: ProbeEntry): void {
     const byChannel = inFlightProbes.get(probe.deviceId);
-    if (!byChannel || byChannel.get(probe.channel) !== probe) return;
-    byChannel.delete(probe.channel);
+    if (!byChannel || byChannel.get(probe.readKey) !== probe) return;
+    byChannel.delete(probe.readKey);
     if (byChannel.size === 0) inFlightProbes.delete(probe.deviceId);
   }
 
@@ -351,23 +360,23 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
   }
 
   async function runConfirmedSend(
-    deviceId: string, channel: string, send: () => Promise<unknown>,
+    deviceId: string, channel: string, readKey: string, send: () => Promise<unknown>,
     startedVersion: string | undefined, startedOffer: string | undefined,
   ): Promise<unknown> {
     const op: ActiveOp = {
-      deviceId, channel, startedVersion, startedOffer, isProbe: false, invalidated: false,
+      deviceId, channel, readKey, startedVersion, startedOffer, isProbe: false, invalidated: false,
     };
     addToDeviceSet(activeOps, deviceId, op);
     try {
       const result = await send();
-      if (!op.invalidated) recordConfirmed(deviceId, channel, op.startedVersion, op.startedOffer);
+      if (!op.invalidated) recordConfirmed(deviceId, readKey, op.startedVersion, op.startedOffer);
       return result;
     } catch (error) {
       if (!op.invalidated) {
         const remembered = extractRemoteOptionalReadMiss(error, channel, {
           allowMissingHandler: missingHandlerReads.has(channel),
         });
-        if (remembered) recordMiss(deviceId, channel, remembered, op.startedVersion, op.startedOffer);
+        if (remembered) recordMiss(deviceId, readKey, remembered, op.startedVersion, op.startedOffer);
       }
       throw error;
     } finally {
@@ -376,12 +385,12 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
   }
 
   async function runProbeLeader(
-    deviceId: string, channel: string, send: (probeToken: string) => Promise<unknown>,
+    deviceId: string, channel: string, readKey: string, send: (probeToken: string) => Promise<unknown>,
     startedVersion: string | undefined, startedOffer: string | undefined,
   ): Promise<unknown> {
     const token = `${bridgeId}:${++probeSeq}`;
     const probe: ProbeEntry = {
-      deviceId, channel, startedVersion, startedOffer,
+      deviceId, channel, readKey, startedVersion, startedOffer,
       isProbe: true, token, invalidated: false, settled: false, outcome: null, waiters: new Set<Waiter>(),
     };
     addToDeviceSet(activeOps, deviceId, probe);
@@ -389,7 +398,7 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
     try {
       const result = await send(token);
       if (!probe.invalidated) {
-        recordConfirmed(deviceId, channel, probe.startedVersion, probe.startedOffer);
+        recordConfirmed(deviceId, readKey, probe.startedVersion, probe.startedOffer);
         settleProbe(probe, { kind: 'confirmed' });
       } else {
         settleProbe(probe, { kind: 'invalidated' });
@@ -401,7 +410,7 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
           allowMissingHandler: missingHandlerReads.has(channel),
         });
         if (remembered) {
-          recordMiss(deviceId, channel, remembered, probe.startedVersion, probe.startedOffer);
+          recordMiss(deviceId, readKey, remembered, probe.startedVersion, probe.startedOffer);
           settleProbe(probe, { kind: 'miss', message: remembered });
         } else {
           settleProbe(probe, { kind: 'transient' });
@@ -595,7 +604,8 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
         });
       };
       const key = normalizeDeviceId(deviceId);
-      if (!key || !optionalReads.has(channel)) return sendWithProbe();
+      const readKey = key ? optionalReadKey(channel, args) : null;
+      if (!key || !readKey) return sendWithProbe();
 
       let waiter: Waiter | null = null;
       try {
@@ -603,10 +613,10 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
           if (waiter?.cancelled) throw waiter.cancelError!;
 
           const peer = getPeer(key);
-          const missing = peer?.missing.get(channel);
+          const missing = peer?.missing.get(readKey);
           if (missing) throw new Error(missing);
 
-          if (peer?.confirmed.has(channel)) {
+          if (peer?.confirmed.has(readKey)) {
             const followToken = waiter?.originProbeToken;
             if (waiter) {
               unregisterWaiter(waiter);
@@ -615,13 +625,14 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
             return await runConfirmedSend(
               key,
               channel,
+              readKey,
               () => sendWithProbe(followToken ? { followToken } : undefined),
               peer.version,
               peer.offer,
             );
           }
 
-          const existingProbe = inFlightProbes.get(key)?.get(channel);
+          const existingProbe = inFlightProbes.get(key)?.get(readKey);
           if (existingProbe) {
             if (!waiter) {
               waiter = {
@@ -647,6 +658,7 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
               return await runConfirmedSend(
                 key,
                 channel,
+                readKey,
                 () => sendWithProbe({ followToken }),
                 startedVersion,
                 startedOffer,
@@ -665,6 +677,7 @@ export function createRemoteReadBridge(ipc: BridgeIpc) {
           return await runProbeLeader(
             key,
             channel,
+            readKey,
             (token) => sendWithProbe(followToken ? { token, followToken } : { token }),
             startedVersion,
             startedOffer,

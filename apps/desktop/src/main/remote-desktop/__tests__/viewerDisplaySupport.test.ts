@@ -205,3 +205,67 @@ it.each([false, true])(
     }
   },
 );
+
+it('restores a single-display headless replacement on desktop and refuses cross-display fallback on multi-display hosts', async () => {
+  vi.useFakeTimers();
+  const makeChild = (id: number) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(),
+    });
+    child.stdin.on('data', () =>
+      queueMicrotask(() =>
+        child.stdout.write(
+          `${JSON.stringify({
+            id,
+            width: 1600,
+            height: 900,
+            logicalWidth: 1600,
+            logicalHeight: 900,
+            headless: true,
+          })}\n`,
+        ),
+      ),
+    );
+    child.stdin.on('finish', () => queueMicrotask(() => child.emit('exit', 0)));
+    return child;
+  };
+
+  const singleChild = makeChild(51);
+  mocks.spawn.mockReturnValueOnce(singleChild);
+  let displays: Array<{ id: number; label?: string; size: { width: number; height: number } }> = [
+    { id: 50, label: 'Display 1', size: { width: 1920, height: 1080 } },
+  ];
+  mocks.displays.mockImplementation(() => displays);
+  const { createViewerDisplay } = await import('../viewerDisplay');
+  const singleHandle = await createViewerDisplay('50', () => true, vi.fn());
+  displays = [{ id: 51, label: 'Cindy Remote Desktop', size: { width: 1600, height: 900 } }];
+  await expect(singleHandle.resize(1600, 900, () => true)).resolves.toMatchObject({
+    id: '51',
+    width: 1600,
+    height: 900,
+  });
+  displays = [{ id: 52, label: 'Display 1', size: { width: 1920, height: 1080 } }];
+  const restored = singleHandle.restore!(() => true);
+  await vi.advanceTimersByTimeAsync(100);
+  await expect(restored).resolves.toMatchObject({ id: '52', width: 1920, height: 1080 });
+
+  const multiChild = makeChild(61);
+  mocks.spawn.mockReturnValueOnce(multiChild);
+  displays = [
+    { id: 1, label: 'Built-in', size: { width: 1440, height: 900 } },
+    { id: 2, label: 'External', size: { width: 1920, height: 1080 } },
+  ];
+  const multiHandle = await createViewerDisplay('2', () => true, vi.fn());
+  displays = [
+    { id: 1, label: 'Built-in', size: { width: 1440, height: 900 } },
+    { id: 61, label: 'Cindy Remote Desktop', size: { width: 1600, height: 900 } },
+  ];
+  await expect(multiHandle.resize(1600, 900, () => true)).resolves.toMatchObject({ id: '61' });
+  displays = [{ id: 1, label: 'Built-in', size: { width: 1440, height: 900 } }];
+  const multiRestore = multiHandle.restore!(() => true);
+  await vi.advanceTimersByTimeAsync(100);
+  await expect(multiRestore).resolves.toMatchObject({ id: '2' });
+});

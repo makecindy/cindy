@@ -4,6 +4,9 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
+const refusalReasons = ['focus-unconfirmed', 'password-property-unsupported', 'control-type-unsupported'] as const;
+export type WindowsInputRefusalReason = typeof refusalReasons[number] | 'unavailable';
+
 const focusProbe = String.raw`
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -28,6 +31,8 @@ public static class InputTarget {
   [DllImport("user32.dll")] static extern int GetWindowLongW(IntPtr window, int index);
   [DllImport("user32.dll")] static extern IntPtr SendMessageTimeoutW(IntPtr window, uint message, IntPtr wParam,
     IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 
   public static string NativeEdit(IntPtr window) {
     const int GWL_STYLE = -16, ES_PASSWORD = 0x20;
@@ -69,8 +74,31 @@ public static class InputTarget {
   }
 }
 '@
+function Read-FocusProperty($node, $property) {
+  $value = $node.GetCurrentPropertyValue($property, $true)
+  if ([object]::ReferenceEquals($value, [Windows.Automation.AutomationElement]::NotSupported)) { exit 1 }
+  return $value
+}
+
+function Read-VirtualFocus($node) {
+  $parent = [Windows.Automation.TreeWalker]::RawViewWalker.GetParent($node)
+  if (![Windows.Automation.Automation]::Compare($parent, $element)) { exit 1 }
+  $uia = [Windows.Automation.AutomationElement]
+  return @{
+    pid = Read-FocusProperty $node ($uia::ProcessIdProperty)
+    parentPid = Read-FocusProperty $parent ($uia::ProcessIdProperty)
+    parentHandle = Read-FocusProperty $parent ($uia::NativeWindowHandleProperty)
+    handle = Read-FocusProperty $node ($uia::NativeWindowHandleProperty)
+    edit = (Read-FocusProperty $node ($uia::ControlTypeProperty)) -eq [Windows.Automation.ControlType]::Edit
+    enabled = Read-FocusProperty $node ($uia::IsEnabledProperty)
+    focused = Read-FocusProperty $node ($uia::HasKeyboardFocusProperty)
+    password = Read-FocusProperty $node ($uia::IsPasswordProperty)
+    readOnly = Read-FocusProperty $node ([Windows.Automation.ValuePattern]::IsReadOnlyProperty)
+    id = $node.GetRuntimeId()
+  }
+}
 $focus = [InputTarget]::Resolve($targetPid, $window)
-if ($focus -eq [IntPtr]::Zero) { exit 1 }
+if ($focus -eq [IntPtr]::Zero) { 'focus-unconfirmed'; exit 1 }
 $native = [InputTarget]::NativeEdit($focus)
 if ($native -eq 'password') { 'password'; exit }
 if ($native -eq 'unavailable') { exit 1 }
@@ -79,19 +107,45 @@ if ($element.Current.ProcessId -ne $targetPid -or $element.Current.NativeWindowH
 $password = $element.GetCurrentPropertyValue([Windows.Automation.AutomationElement]::IsPasswordProperty, $true)
 if ($password -is [bool] -and $password) { 'password'; exit }
 if ($native -ne 'ordinary') {
-  if ($password -isnot [bool] -or !$element.Current.HasKeyboardFocus) { exit 1 }
+  if ($password -isnot [bool]) { 'password-property-unsupported'; exit 1 }
+  if ($focus -eq $window -and $element.Current.ControlType -eq [Windows.Automation.ControlType]::Window) {
+    if ([InputTarget]::GetForegroundWindow() -ne $window) { 'focus-unconfirmed'; exit 1 }
+    $first = [Windows.Automation.AutomationElement]::FocusedElement
+    $before = Read-VirtualFocus $first
+    $last = [Windows.Automation.AutomationElement]::FocusedElement
+    if (![Windows.Automation.Automation]::Compare($first, $last)) { 'focus-unconfirmed'; exit 1 }
+    $after = Read-VirtualFocus $last
+    if ([InputTarget]::Resolve($targetPid, $window) -ne $focus -or [InputTarget]::GetForegroundWindow() -ne $window) { 'focus-unconfirmed'; exit 1 }
+    if (![Windows.Automation.Automation]::Compare($last, [Windows.Automation.AutomationElement]::FocusedElement)) { 'focus-unconfirmed'; exit 1 }
+    ConvertTo-Json -InputObject @($before, $after) -Compress
+    exit
+  }
+  if (!$element.Current.HasKeyboardFocus) { 'focus-unconfirmed'; exit 1 }
   $type = $element.Current.ControlType
-  if ($type -ne [Windows.Automation.ControlType]::Edit -and $type -ne [Windows.Automation.ControlType]::Document) { exit 1 }
+  if ($type -ne [Windows.Automation.ControlType]::Edit -and $type -ne [Windows.Automation.ControlType]::Document) { 'control-type-unsupported'; exit 1 }
 }
-if ([InputTarget]::Resolve($targetPid, $window) -ne $focus) { exit 1 }
+if ([InputTarget]::Resolve($targetPid, $window) -ne $focus) { 'focus-unconfirmed'; exit 1 }
 'ordinary'
 `;
+
+function virtualFocusVerdict(result: string, pid: number, windowId: number) {
+  const samples: unknown = JSON.parse(result);
+  if (!Array.isArray(samples) || samples.length !== 2) return 'unavailable';
+  if (samples.some(sample => sample?.password === true)) return 'password';
+  if (!samples.every(sample =>
+    sample?.pid === pid && sample.parentPid === pid && sample.parentHandle === windowId &&
+    sample.handle === 0 && sample.edit === true && sample.enabled === true && sample.focused === true &&
+    sample.password === false && sample.readOnly === false &&
+    Array.isArray(sample.id) && sample.id.length > 0 && sample.id.every(Number.isSafeInteger)
+  )) return 'unavailable';
+  return JSON.stringify(samples[0].id) === JSON.stringify(samples[1].id) ? 'ordinary' : 'unavailable';
+}
 
 export async function probeWindowsInputTarget(
   pid: number,
   windowId: number,
   signal?: AbortSignal,
-): Promise<'password' | 'ordinary' | 'unavailable'> {
+): Promise<'password' | 'ordinary' | WindowsInputRefusalReason> {
   if (![pid, windowId].every(id => Number.isSafeInteger(id) && id > 0 && id <= 0xffff_ffff)) return 'unavailable';
   const powershell = path.win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const script = `$targetPid = ${pid}\n$window = [IntPtr]${windowId}\n${focusProbe}`;
@@ -101,8 +155,14 @@ export async function probeWindowsInputTarget(
     });
     const result = stdout.trim();
     if (result === 'password' || result === 'ordinary') return result;
-  } catch {
+    if (result.startsWith('[')) return virtualFocusVerdict(result, pid, windowId);
+  } catch (error) {
     signal?.throwIfAborted();
+    const failure = error as { code?: unknown; killed?: unknown; stdout?: unknown } | null;
+    if (failure?.code === 1 && failure.killed !== true && typeof failure.stdout === 'string') {
+      const output = failure.stdout.trim();
+      return refusalReasons.find(reason => reason === output) ?? 'unavailable';
+    }
   }
   return 'unavailable';
 }

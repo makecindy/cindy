@@ -175,7 +175,7 @@ function deliverSessionEventNotification(
     channels: {
       desktop: !remoteDevice && getNotificationsEnabled(),
       feishu: options.feishu !== false && getFeishuNotificationsEnabled(),
-      mobile: options.mobile !== false,
+      mobile: !remoteDevice && options.mobile !== false,
     },
   });
 }

@@ -513,7 +513,7 @@ export async function listResumableQueuedSessionIds(): Promise<string[]> {
            AND json_type(item.value, '$.chatMessage') = 'object'
            AND json_type(item.value, '$.createOpts') = 'object'
            AND json_extract(item.value, '$.createOpts.agentKind')
-               IN ('claude-code', 'codex', 'pi')
+               IN ('claude-code', 'codex', 'pi', 'acp')
            AND COALESCE(json_extract(item.value, '$.origin.kind'), '') <> 'scheduler'
          ELSE 0 END
        )
@@ -567,7 +567,7 @@ export async function loadAgentInputQueueSnapshotCounts(
                       AND json_type(snapshot_item.value, '$.chatMessage') = 'object'
                       AND json_type(snapshot_item.value, '$.createOpts') = 'object'
                       AND json_extract(snapshot_item.value, '$.createOpts.agentKind')
-                          IN ('claude-code', 'codex', 'pi')
+                          IN ('claude-code', 'codex', 'pi', 'acp')
                       AND COALESCE(
                         json_extract(snapshot_item.value, '$.origin.kind'),
                         ''

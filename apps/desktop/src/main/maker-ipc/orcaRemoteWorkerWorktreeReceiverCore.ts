@@ -165,7 +165,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
   stop(sessionId: string, guard: () => void): Promise<void>;
   runtimeIdentity(sessionId: string): object | undefined;
   isRuntimeAlive(sessionId: string): boolean;
-  publishArchive(sessionId: string): void;
+  publishArchive(sessionId: string, patch: { status: 'archived'; orcaRemoteLead?: null }): void;
 }) {
   return async (raw: unknown) => {
     const context = ports.caller();
@@ -458,7 +458,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
                 });
                 cleanupSessionRuntimeForTerminalStatus(entry.sessionId, 'archived');
                 invalidateSessionGetFlight(entry.sessionId);
-                ports.publishArchive(entry.sessionId);
+                ports.publishArchive(entry.sessionId, { status: 'archived' });
               }
               const canRemove = async () => {
                 const latest = await read(entry.sessionId);
@@ -486,7 +486,7 @@ export function createOwnedWorkerReceiverHandler(ports: {
               if (!result.changes) throw new Error('[PRECONDITION_FAILED] Archived Worker session changed');
             });
             invalidateSessionGetFlight(entry.sessionId);
-            ports.publishArchive(entry.sessionId);
+            ports.publishArchive(entry.sessionId, { status: 'archived', orcaRemoteLead: null });
             return 'settled';
           });
         } catch (error) {

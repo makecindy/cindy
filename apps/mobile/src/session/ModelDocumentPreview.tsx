@@ -3,7 +3,7 @@ import { File } from "expo-file-system";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from "react-native";
 import { WebView } from "react-native-webview";
 import {
-  documentChunkScript,
+  documentBlobScript,
   readDocumentPreview,
   useDocumentPreviewTransfer,
   type DocumentPreviewData,
@@ -26,23 +26,19 @@ export function ModelDocumentPreview({
   name: string;
 }) {
   const { colors } = useTheme();
-  const { t } = useTranslation();
-  const web = useRef<WebView>(null);
   const [data, setData] = useState<DocumentPreviewData | null>(null);
   const [modelJs, setModelJs] = useState<string | null>(() =>
     getCachedModelViewerRuntime(),
   );
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
-  const [ready, setReady] = useState(false);
   useEffect(() => {
     let canceled = false;
     setData(null);
     setFailed(false);
-    setReady(false);
     void Promise.all([
       Promise.resolve().then(() => {
-        return readDocumentPreview(new File(uri), Platform.OS, 50 * 1024 * 1024);
+        return readDocumentPreview(new File(uri), Platform.OS);
       }),
       loadModelViewerRuntime(),
     ])
@@ -63,8 +59,8 @@ export function ModelDocumentPreview({
     if (!data || modelJs === null) return null;
     const mime = name.toLowerCase().endsWith(".gltf") ? "model/gltf+json" : "model/gltf-binary";
     const source = typeof data === "string" ? ` src="data:${mime};base64,${data}"` : "";
-    const load = typeof data === "string" ? "" : `${documentChunkScript(data.size)}.then(bytes=>{
-      const url=URL.createObjectURL(new Blob([bytes],{type:'${mime}'}));
+    const load = typeof data === "string" ? "" : `${documentBlobScript(data.size, mime)}.then(blob=>{
+      const url=URL.createObjectURL(blob);
       addEventListener('pagehide',()=>URL.revokeObjectURL(url),{once:true});
       model.src=url;
     }).catch(modelError);`;
@@ -77,20 +73,41 @@ window.__cindyModelReset=()=>{model.cameraOrbit='0deg 75deg auto';model.cameraTa
 ${load}
 </script></body></html>`;
   }, [data, modelJs, name, colors.surface]);
-  const webViewKey = Platform.OS === "android"
-    ? JSON.stringify([uri, retry, name, colors.surface])
-    : `${uri}:${retry}`;
-  const renderer = useDocumentPreviewTransfer(data, html, web, webViewKey);
+  const webViewKey = JSON.stringify([uri, retry, name, colors.surface]);
+  return (
+    <ModelRenderer
+      key={webViewKey}
+      data={data}
+      html={html}
+      failed={failed}
+      onFailure={() => {
+        setFailed(true);
+        setData(null);
+      }}
+      onRetry={() => setRetry((value) => value + 1)}
+    />
+  );
+}
+
+function ModelRenderer({ data, html, failed, onFailure, onRetry }: {
+  data: DocumentPreviewData | null;
+  html: string | null;
+  failed: boolean;
+  onFailure(): void;
+  onRetry(): void;
+}) {
+  const { colors } = useTheme();
+  const { t } = useTranslation();
+  const web = useRef<WebView>(null);
+  const [ready, setReady] = useState(false);
+  const renderer = useDocumentPreviewTransfer(data, html, web);
   const fail = () => {
-    if (!renderer.finish()) return;
-    setFailed(true);
-    setData(null);
+    if (renderer.finish()) onFailure();
   };
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface }}>
       {html && !failed ? (
         <WebView
-          key={webViewKey}
           ref={web}
           source={{ html }}
           originWhitelist={["about:*"]}
@@ -104,7 +121,7 @@ ${load}
           }}
           onError={fail}
           onRenderProcessGone={fail}
-          onContentProcessDidTerminate={() => setFailed(true)}
+          onContentProcessDidTerminate={fail}
           allowFileAccess={false}
           allowUniversalAccessFromFileURLs={false}
           javaScriptCanOpenWindowsAutomatically={false}
@@ -133,7 +150,7 @@ ${load}
               </Text>
               <Pressable
                 style={{ minHeight: 48, justifyContent: "center" }}
-                onPress={() => setRetry((value) => value + 1)}
+                onPress={onRetry}
               >
                 <Text style={[textStyles.body, { color: colors.textPrimary }]}>
                   {t("message.attachmentPreview.retry")}
