@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
+  measurements: null as Array<() => void> | null,
   sheetParams: {} as Record<string, string> }));
 const paper = vi.hoisted(() => ({ selected: 'none', appearance: { visibility: 100 } }));
 vi.mock('@/theme/wallpaper', async importOriginal => ({
@@ -129,7 +130,11 @@ vi.mock('react-native', () => ({
     children: ReactNode; pointerEvents?: string; accessibilityElementsHidden?: boolean; ref: Ref<unknown>; style?: unknown; onLayout?: () => void;
   }) => {
     useImperativeHandle(ref, () => ({
-      measureInWindow: (fn: (...args: number[]) => void) => fn(0, 0, state.width, state.height),
+      measureInWindow: (fn: (...args: number[]) => void) => {
+        const { width, height } = state;
+        if (state.measurements) state.measurements.push(() => fn(0, 0, width, height));
+        else fn(0, 0, width, height);
+      },
       measureLayout: (_host: unknown, fn: (...args: number[]) => void) => fn(0, 0, state.width, state.height),
     }), []);
     useEffect(() => { onLayout?.(); }, [onLayout]);
@@ -193,12 +198,12 @@ describe('resident five-task message lists outside route lifetimes', () => {
       </ResidentHomeList> : <button data-inline-task-list="true">Inline tasks</button>}
     </div>;
   }
-  async function show(id: string | null, text = id ?? '', ready = true) {
+  async function show(id: string | null, text = id ?? '', ready = true, syncPaneWidth = false) {
     state.onTask = id !== null;
     await act(async () => {
       if (id) remember(id);
       root.render(<RecentMessageHistoriesProvider>{id ?
-        <RecentMessageHistories key={id} activeKey={key(id)} ready={ready} topInset={ready ? 90 : 0} bottomInset={ready ? 80 : 0}>
+        <RecentMessageHistories key={id} activeKey={key(id)} ready={ready} syncPaneWidth={syncPaneWidth} topInset={ready ? 90 : 0} bottomInset={ready ? 80 : 0}>
           <History id={id} text={text} />
         </RecentMessageHistories> : <p>Home</p>}
       </RecentMessageHistoriesProvider>);
@@ -208,6 +213,7 @@ describe('resident five-task message lists outside route lifetimes', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     setMobileAuthOwner(null); setMobileAuthOwner('one'); state.focused = true; state.onTask = true;
     state.width = 390; state.height = 844;
+    state.measurements = null;
     state.native = false; state.upgrade = false; paper.selected = 'none'; paper.appearance.visibility = 100;
     appLifecycle.currentState = 'active';
     trim.platform = 'android'; trim.available = false; trim.listener = undefined;
@@ -517,6 +523,23 @@ describe('resident five-task message lists outside route lifetimes', () => {
     state.focused = false;
     await show('a');
     expect(container.querySelector<HTMLButtonElement>('[data-task="a"]')!.dataset.positioning).toBe('false');
+  });
+  it('publishes the new sidebar state and its measured Android frame together', async () => {
+    state.width = 820;
+    await show('a', 'wide', true, true);
+    const original = container.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => original.click());
+    const measurements: Array<() => void> = [];
+    state.measurements = measurements;
+    state.width = 540;
+    await show('a', 'narrow', true, true);
+    expect(original.textContent).toBe('wide:420');
+    expect(original.closest('[data-layout*="820"]')).not.toBeNull();
+    state.measurements = null;
+    await act(async () => { measurements.forEach(measure => measure()); });
+    expect(container.querySelector('button')).toBe(original);
+    expect(original.textContent).toBe('narrow:420');
+    expect(original.closest('[data-layout*="540"]')).not.toBeNull();
   });
   it('resizes the same list on rotation without changing its state', async () => {
     await show('a');

@@ -702,6 +702,8 @@ export const CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON = 'codex_compaction_model
 export const CODEX_MODEL_UNAVAILABLE_REASON = 'model_unavailable';
 export const CODEX_MODEL_UNAVAILABLE_MESSAGE =
   '[MODEL_SELECTION_UNAVAILABLE] The selected model is unavailable for this connection. Choose another available model and retry.';
+export const CODEX_MODEL_ACCESS_DENIED_MESSAGE =
+  '[MODEL_SELECTION_UNAVAILABLE] Access denied: this connection cannot access the selected model. Choose another available model and retry.';
 
 export const CODEX_ACCOUNT_ACCESS_DENIED_REASON = 'account_access_denied';
 
@@ -806,6 +808,44 @@ export function codexErrorHttpStatus(info: CodexErrorInput['codexErrorInfo']): u
   return httpInfo?.httpStatusCode;
 }
 
+function codexModelUnavailableHttpStatus(
+  error: CodexErrorInput | null | undefined,
+): number | undefined {
+  const structured = codexErrorHttpStatus(error?.codexErrorInfo);
+  if (typeof structured === 'number') return structured;
+  const textStatus = /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?:\s+status)?|(?:unexpected|last)\s+status(?:\s+code)?)\s*:?\s*(\d{3})\b/i;
+  const message = typeof error?.message === 'string' ? error.message.slice(0, 8192) : '';
+  const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails.slice(0, 8192) : '';
+  const match = textStatus.exec(message) ?? textStatus.exec(details);
+  return match ? Number(match[1]) : undefined;
+}
+
+function hasExplicitModelAccessDenial(text: string): boolean {
+  if (/\buser not allowed to access model\b/i.test(text)) return true;
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end < start) return false;
+  try {
+    const body = JSON.parse(text.slice(start, end + 1)) as {
+      code?: unknown; type?: unknown; error?: { code?: unknown; type?: unknown };
+    } | null;
+    const error = body?.error ?? body;
+    return error?.code === 'user_model_access_denied' || error?.type === 'user_model_access_denied';
+  } catch {
+    return false;
+  }
+}
+
+function isExplicitCodexModelAccessDenied(
+  error: CodexErrorInput | null | undefined,
+  status: number | undefined,
+): boolean {
+  if (status !== 403) return false;
+  const message = typeof error?.message === 'string' ? error.message.slice(0, 8192) : '';
+  const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails.slice(0, 8192) : '';
+  return hasExplicitModelAccessDenial(message) || hasExplicitModelAccessDenial(details);
+}
+
 export function classifyCodexError(
   error: CodexErrorInput | null | undefined,
   previousCompactionModelRejection?: CodexDownshiftModelRejection,
@@ -835,11 +875,16 @@ export function classifyCodexError(
   }
   if (isCodexModelUnavailableError(error, previousCompactionModelRejection)) {
     const reason = previousCompactionModelRejection ? CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON : CODEX_MODEL_UNAVAILABLE_REASON;
+    const errorStatus = previousCompactionModelRejection
+      ? undefined : codexModelUnavailableHttpStatus(error);
     const message = previousCompactionModelRejection
       ? '[CONTEXT_COMPACTION_MODEL_UNAVAILABLE] Context compaction failed during the switch because this connection cannot use the previous model.'
-      : CODEX_MODEL_UNAVAILABLE_MESSAGE;
+      : isExplicitCodexModelAccessDenied(error, errorStatus)
+        ? CODEX_MODEL_ACCESS_DENIED_MESSAGE
+        : CODEX_MODEL_UNAVAILABLE_MESSAGE;
     return {
       message,
+      ...(errorStatus !== undefined ? { errorStatus } : {}),
       ...(errorInfoTag !== undefined ? { errorInfoTag } : {}),
       usageLimit: false,
       isCapacityError: false,
@@ -847,6 +892,7 @@ export function classifyCodexError(
       data: {
         message,
         reason,
+        ...(errorStatus !== undefined ? { errorStatus } : {}),
         ...(errorInfoTag !== undefined ? { codexErrorInfo: errorInfoTag } : {}),
       },
     };
