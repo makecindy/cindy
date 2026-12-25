@@ -5653,6 +5653,7 @@
         "manualAdd": "手動新增模型",
         "manualId": "模型 ID",
         "saveProvider": "儲存供應商",
+        "piOnlyHint": "此連線將先用於 Pi。儲存後，可在「{{edit}}」中設定 Claude Code 或 Codex。",
         "removeModel": "移除模型",
         "manualContextWindow": "上下文上限（選填）",
         "manualContextWindowHint": "依模型實際支援的容量填寫 token 數，或使用 K、M、萬；未知可留空。",
