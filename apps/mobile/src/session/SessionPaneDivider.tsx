@@ -131,7 +131,7 @@ export function useSessionPaneDivider({
     .activeOffsetX([-ACTIVE_OFFSET, ACTIVE_OFFSET]).failOffsetY([-ACTIVE_OFFSET, ACTIVE_OFFSET])
     .onStart(() => { 'worklet'; runOnJS(drag.start)(); })
     .onUpdate(event => { 'worklet'; runOnJS(drag.move)(event.translationX); })
-    .onEnd(event => { 'worklet'; runOnJS(drag.end)(event.translationX); })
+    .onEnd((event, successful) => { 'worklet'; if (successful) runOnJS(drag.end)(event.translationX); })
     .onFinalize((_event, successful) => { 'worklet'; if (!successful) runOnJS(drag.cancel)(); }),
   [active, band.bottom, band.left, band.top, drag, getLeft]);
   const fallback = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;

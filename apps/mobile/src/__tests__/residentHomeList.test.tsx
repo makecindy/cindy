@@ -262,7 +262,7 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(layout!.sidebarWidth).toBe(360);
   expect(layout!.detail.x).toBe(360);
   expect(state.pan.config.hitSlop.left).toBe(-(start - 24));
-  act(() => handlers.onEnd({ translationX: 1000 }));
+  act(() => handlers.onEnd({ translationX: 1000 }, true));
   act(() => handlers.onFinalize({}, true));
   expect(state.pan.config.hitSlop.left).toBe(-(420 - 24));
   expect(layout!.sidebarWidth).toBe(420);
@@ -300,7 +300,7 @@ it('shares one task-list width between the side column and the floating drawer',
   expect(preference!.width).toBeNull();
   const start = layout!.sidebarWidth;
   act(() => state.pan.handlers.onStart());
-  act(() => state.pan.handlers.onEnd({ translationX: 380 - start }));
+  act(() => state.pan.handlers.onEnd({ translationX: 380 - start }, true));
   expect(preference!.width).toBe(380);
   state.width = 744; render();
   act(() => preference!.setWidth(520));
