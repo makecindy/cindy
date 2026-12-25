@@ -12,6 +12,8 @@ import { __testing as authOwnerTesting } from '@/auth/authOwnerGeneration';
 import { clearAllDeviceProviders } from '@/device-link/deviceProvidersCache';
 import { resetDeviceResponsivenessTracking } from '@/device-link/unresponsiveDevicesStore';
 import { revokedDevicesStore, useRevokedDevices } from '@/device-link/revokedDevicesStore';
+import { resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
+import { modelSelectionCapabilityReader } from '@/session/modelSelectionCapabilities';
 import { parseHostModelGroupSwitchOffer, type HostModelGroupSwitchOffer } from '@/session/hostModelGroups';
 import * as remoteCatalogs from '@/session/remoteAgentCatalogs';
 import { resolveAgentLocationPick } from '@/session/sessionAgentSwitch';
@@ -139,6 +141,7 @@ function Screen() {
     currentSession: { id: state.sessionId, agentKind: 'codex', model: 'old-model', agentDeviceId: null },
     composerDeviceProviders: { providers: empty }, lastKnownCatalogProvidersRef: lastKnown,
     normalizeMobileAgentCapabilities: (value: unknown) => value, orcaRemoteAgentDeviceId: null,
+    modelSelectionCapabilityReader,
     executionMakerForDevice: () => ({ getCapabilities: readCapabilities }), maker,
     agentLocationMovable: state.movable, pluginEngineTask: false, sessionAgentKind: 'codex', sessionAgentSwitchSupported: true,
     modelSelectionUsesWindowIntent: false, orcaModelSelectionUsesIntent: false, canStageModelWindowSelection: () => true,
@@ -204,6 +207,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   revokedDevicesStore.clearAll();
+  resetAgentCapabilitiesCache();
   vi.clearAllMocks();
   readCapabilities.mockReset().mockResolvedValue({});
 });
@@ -219,6 +223,16 @@ it('switches and continues once from the suggestion while the model picker is cl
     effort: 'high', fastMode: false, agentDeviceId: 'studio' }, { preserveModelGroupBinding: true });
   expect(bind).toHaveBeenCalledExactlyOnceWith({ sessionId: 'task', selection: { type: 'route', id: 'route-1' },
     route: { agentKind: 'codex', providerId: 'backup', model: 'backup-model', agentDeviceId: 'studio' } });
+  expect(continueTail).toHaveBeenCalledOnce();
+});
+
+it('retries once when the target computer drops the capability read for a suggestion', async () => {
+  readCapabilities.mockRejectedValueOnce(new Error('NOT_CONNECTED')).mockResolvedValueOnce({});
+  await render();
+  await click();
+  expect(readCapabilities).toHaveBeenCalledTimes(2);
+  expect(write).toHaveBeenCalledOnce();
+  expect(bind).toHaveBeenCalledOnce();
   expect(continueTail).toHaveBeenCalledOnce();
 });
 
