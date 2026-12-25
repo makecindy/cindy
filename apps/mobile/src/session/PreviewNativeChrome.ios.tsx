@@ -25,6 +25,7 @@ import {
   menuIndicator,
   menuOrder,
   menuStyle,
+  monospacedDigit,
   padding,
   truncationMode,
 } from "@expo/ui/swift-ui/modifiers";
@@ -129,7 +130,7 @@ export function NativePreviewLoadingPill({
         ]}
       >
         <ProgressView />
-        <NativeText modifiers={[font({ size: typeScale.footnote }), lineLimit(1)]}>
+        <NativeText modifiers={[font({ size: typeScale.footnote }), monospacedDigit(), lineLimit(1)]}>
           {label}
         </NativeText>
       </HStack>

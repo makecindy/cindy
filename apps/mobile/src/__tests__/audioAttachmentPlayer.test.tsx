@@ -17,6 +17,7 @@ const runtime = vi.hoisted(() => ({
   statusBar: vi.fn(),
   share: vi.fn(),
   shareCopy: vi.fn(),
+  alert: vi.fn(),
 }));
 
 vi.mock('@/theme', async () => {
@@ -47,9 +48,10 @@ vi.mock('@/platform/chrome/AnchoredPullDownMenu', async () => ({
 vi.mock('react-native', () => {
   const view = (props: Record<string, any>) => {
     if (props.testID) runtime.nodes.set(props.testID, props);
-    return <div>{props.children as ReactNode}</div>;
+    if (props.onLayout) runtime.nodes.set('fixture.layout', props);
+    return <div data-testid={props.testID} aria-label={props.accessibilityLabel}>{props.children as ReactNode}</div>;
   };
-  return { ActivityIndicator: () => null, Pressable: view, ScrollView: view, View: view, Modal: view,
+  return { ActivityIndicator: () => <span data-fixture-spinner />, Pressable: view, ScrollView: view, View: view, Modal: view,
     StatusBar: (props: unknown) => { runtime.statusBar(props); return null; },
     Platform: { get OS() { return runtime.os; } },
     Alert: { alert: vi.fn() },
@@ -69,10 +71,21 @@ vi.mock('expo-file-system', () => ({ File: class { exists = false; } }));
 vi.mock('expo-sharing', () => ({ shareAsync: runtime.share }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: runtime.shareCopy }));
 vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ documentContentTop: 0 }) }));
-vi.mock('@/session/PreviewChrome', () => ({
-  PreviewFooter: () => null,
-  PreviewHeader: (props: Record<string, unknown>) => { runtime.nodes.set('preview.header', props); return null; },
+vi.mock('@/session/PreviewNativeChrome', () => ({
+  get NATIVE_PREVIEW_CHROME() { return runtime.os === 'ios'; },
+  NativePreviewButton: () => null, NativePreviewGroup: () => null, NativePreviewHeader: () => null,
+  NativePreviewLabel: () => null,
+  NativePreviewLoadingPill: ({ label, testID }: { label: string; testID?: string }) => <span data-testid={testID}>{label}</span>,
 }));
+vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
+vi.mock('@/session/PreviewChrome', async (load) => ({
+  ...await load<typeof import('@/session/PreviewChrome')>(),
+  PreviewHeader: (props: Record<string, unknown>) => {
+    runtime.nodes.set('preview.header', props);
+    return <div data-testid="fixture.header">{props.accessory as ReactNode}</div>;
+  },
+}));
+vi.mock('@/session/nativeInformationalAlert', () => ({ presentNativeInformationalAlert: runtime.alert }));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/session/BotGroupTextAttachmentPreview', () => ({
   BotGroupTextAttachmentPreview: () => null, botGroupTextAttachmentPreviewKind: () => null,
@@ -116,7 +129,10 @@ describe('full-screen audio attachment controls', () => {
     container = document.createElement('div');
     root = createRoot(container);
   });
-  afterEach(() => act(() => root.unmount()));
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
 
   it('waits for real readiness and follows play, buffering, pause and end events', () => {
     render({ source: null });
@@ -295,7 +311,7 @@ describe('full-screen audio attachment controls', () => {
     emit('ready', { duration: 5, canSeek: true });
     expect(node('audioToggle').disabled).toBe(false);
     await act(async () => runtime.nodes.get('preview.header')!.actions[0].onPress());
-    expect(runtime.shareCopy).toHaveBeenCalledWith(tone.url, tone.mimeType, name, expect.any(AbortSignal));
+    expect(runtime.shareCopy.mock.calls[0]?.slice(0, 4)).toEqual([tone.url, tone.mimeType, name, expect.any(AbortSignal)]);
     expect(runtime.share).toHaveBeenCalledWith('file:///fixture/Remote.wav', { mimeType: tone.mimeType });
   });
 
@@ -355,13 +371,174 @@ describe('full-screen audio attachment controls', () => {
     await act(async () => runtime.nodes.get('preview.header')!.actions[0].onPress());
 
     expect(resolveForShare).toHaveBeenCalledTimes(1);
-    expect(runtime.shareCopy).toHaveBeenCalledWith(
+    expect(runtime.shareCopy.mock.calls[0]?.slice(0, 4)).toEqual([
       'https://cdn.example/original.webm',
       'video/webm',
       'clip.webm',
       expect.any(AbortSignal),
-    );
+    ]);
     expect(runtime.share).toHaveBeenCalledWith('file:///tmp/clip.webm', { mimeType: 'video/webm' });
     expect(releaseOriginal).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['android', 'ios'])('reports the bytes copied for a generated document on %s without a second export', async os => {
+    vi.useFakeTimers();
+    runtime.os = os;
+    const preview = { url: 'https://fixture.invalid/preview.pdf', mimeType: 'application/pdf' };
+    const original = { url: 'https://fixture.invalid/original.pdf', mimeType: 'application/pdf' };
+    let resolvedOriginal!: (value: typeof original) => void;
+    const resolveForShare = vi.fn(() => new Promise<typeof original>(resolve => { resolvedOriginal = resolve; }));
+    let copied!: (value: string) => void;
+    runtime.shareCopy.mockImplementationOnce(() => new Promise<string>(resolve => { copied = resolve; }));
+    let leftShareSheet!: () => void;
+    runtime.share.mockImplementationOnce(() => new Promise<void>(resolve => { leftShareSheet = resolve; }));
+    await act(async () => root.render(<RemoteAttachmentPreview name="Generated.pdf"
+      resolve={async () => preview} resolveForShare={resolveForShare} onClose={vi.fn()} />));
+    const resize = (width: number) => act(() => runtime.nodes.get('fixture.layout')?.onLayout({ nativeEvent: { layout: { width } } }));
+    const headerStatus = () => container.querySelector('[data-testid="fixture.header"] [data-testid="message.attachmentPreviewShareProgress"]');
+    resize(768);
+    const share = runtime.nodes.get('preview.header')!.actions[0].onPress;
+    await act(async () => { share(); share(); });
+    expect(resolveForShare).toHaveBeenCalledOnce();
+    expect(runtime.shareCopy).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(179));
+    expect(container.textContent).not.toContain('message.renderer.loading');
+    act(() => vi.advanceTimersByTime(1));
+    expect(container.textContent).toContain('message.renderer.loading');
+    expect(container.textContent).not.toContain('%');
+    expect(runtime.nodes.get('preview.header')!.actions[0].disabled).toBe(true);
+
+    await act(async () => resolvedOriginal(original));
+    const download = runtime.shareCopy.mock.calls[0]!;
+    expect(download.slice(0, 4)).toEqual([original.url, original.mimeType, 'Generated.pdf', expect.any(AbortSignal)]);
+    const progress = download[4] as (loaded: number, total: number) => void;
+    expect(progress).toBeTypeOf('function');
+    act(() => progress(10, 0));
+    expect(container.textContent).not.toContain('%');
+    act(() => progress(0, 100));
+    expect(container.textContent).toContain('0%');
+    act(() => progress(25, 100));
+    expect(container.textContent).toContain('25%');
+    const wideStatus = headerStatus()?.textContent;
+    resize(320);
+    const narrowStatus = headerStatus()?.textContent;
+    const narrowLabel = headerStatus()?.getAttribute('aria-label');
+    act(() => progress(31, -1));
+    const compactSpinner = !!headerStatus()?.querySelector('[data-fixture-spinner]');
+    resize(768);
+    expect(container.textContent).toContain('message.renderer.loading');
+    expect(container.textContent).not.toContain('25%');
+    act(() => progress(100, 100));
+    expect(container.textContent).toContain('100%');
+    expect(runtime.shareCopy).toHaveBeenCalledOnce();
+    expect(runtime.share).not.toHaveBeenCalled();
+
+    await act(async () => copied('file:///fixture/generated-share.pdf'));
+    expect(container.textContent).not.toContain('100%');
+    expect(container.textContent).not.toContain('message.renderer.loading');
+    expect(runtime.share).toHaveBeenCalledExactlyOnceWith('file:///fixture/generated-share.pdf', { mimeType: original.mimeType });
+    expect(runtime.nodes.get('preview.header')!.actions[0].disabled).toBe(true);
+    await act(async () => leftShareSheet());
+    expect(runtime.nodes.get('preview.header')!.actions[0].disabled).toBe(false);
+    expect(wideStatus).toContain('25%');
+    expect(narrowStatus).toBe('25%');
+    expect(narrowLabel).toContain('25%');
+    expect(compactSpinner).toBe(true);
+    expect(headerStatus()).toBeNull();
+  });
+
+  it('closes an active share and ignores its late progress when another document is reopened', async () => {
+    vi.useFakeTimers();
+    runtime.os = 'android';
+    const fixture = (name: string) => ({ url: `https://fixture.invalid/${name}.pdf`, mimeType: 'application/pdf' });
+    let copiedFirst!: (value: string) => void;
+    let copiedSecond!: (value: string) => void;
+    runtime.shareCopy
+      .mockImplementationOnce(() => new Promise<string>(resolve => { copiedFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<string>(resolve => { copiedSecond = resolve; }));
+    const open = async (file: string) => act(async () => root.render(<RemoteAttachmentPreview name={file + '.pdf'}
+      resolve={async () => fixture(file)} onClose={() => root.render(null)} />));
+    await open('first');
+    await act(async () => runtime.nodes.get('preview.header')!.actions[0].onPress());
+    const [, , , firstSignal, firstProgress] = runtime.shareCopy.mock.calls[0]!;
+    expect(firstProgress).toBeTypeOf('function');
+    act(() => { firstProgress(43, 100); vi.advanceTimersByTime(180); });
+    expect(container.textContent).toContain('43%');
+    await act(async () => runtime.nodes.get('preview.header')!.onClose());
+    expect(firstSignal.aborted).toBe(true);
+    expect(container.textContent).toBe('');
+
+    await open('second');
+    await act(async () => runtime.nodes.get('preview.header')!.actions[0].onPress());
+    const [, , , secondSignal, secondProgress] = runtime.shareCopy.mock.calls[1]!;
+    act(() => { secondProgress(12, 100); vi.advanceTimersByTime(180); });
+    act(() => firstProgress(91, 100));
+    await act(async () => copiedFirst('file:///fixture/no-share.pdf'));
+    expect(secondSignal.aborted).toBe(false);
+    expect(container.textContent).toContain('12%');
+    expect(container.textContent).not.toContain('91%');
+    expect(runtime.share).not.toHaveBeenCalled();
+    expect(runtime.alert).not.toHaveBeenCalled();
+
+    await act(async () => copiedSecond('file:///fixture/second-share.pdf'));
+    expect(runtime.share).toHaveBeenCalledExactlyOnceWith('file:///fixture/second-share.pdf', { mimeType: 'application/pdf' });
+    expect(container.textContent).not.toContain('12%');
+  });
+
+  it('clears a failed progress sample and retries an unsupported document without inventing percentages', async () => {
+    vi.useFakeTimers();
+    runtime.os = 'android';
+    const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    let failed!: (value: null) => void;
+    let copiedSmall!: (value: string) => void;
+    runtime.shareCopy
+      .mockImplementationOnce(() => new Promise<null>(resolve => { failed = resolve; }))
+      .mockImplementationOnce(() => new Promise<string>(resolve => { copiedSmall = resolve; }));
+    await act(async () => root.render(<RemoteAttachmentPreview name="Generated.xlsx"
+      resolve={async () => ({ url: 'file:///fixture/Generated.xlsx', mimeType })} onClose={vi.fn()} />));
+    await act(async () => node('attachmentPreviewShare').onPress());
+    const onProgress = runtime.shareCopy.mock.calls[0]?.[4] as (loaded: number, total: number) => void;
+    expect(onProgress).toBeTypeOf('function');
+    act(() => { onProgress(55, 100); vi.advanceTimersByTime(180); });
+    expect(container.textContent).toContain('55%');
+    expect(container.querySelectorAll('[data-fixture-spinner]')).toHaveLength(1);
+    await act(async () => failed(null));
+    expect(runtime.alert).toHaveBeenCalledExactlyOnceWith('files.preview.downloadFailed');
+    expect(container.textContent).not.toContain('55%');
+    expect(runtime.share).not.toHaveBeenCalled();
+    expect(node('attachmentPreviewShare').disabled).toBe(false);
+    await act(async () => node('attachmentPreviewShare').onPress());
+    expect(runtime.shareCopy).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('message.renderer.loading');
+    expect(container.textContent).not.toContain('%');
+    act(() => onProgress(80, 100));
+    expect(container.textContent).not.toContain('80%');
+    await act(async () => copiedSmall('file:///fixture/small-share.xlsx'));
+    expect(runtime.share).toHaveBeenCalledExactlyOnceWith('file:///fixture/small-share.xlsx', { mimeType });
+    act(() => vi.advanceTimersByTime(180));
+    expect(container.textContent).not.toContain('message.renderer.loading');
+  });
+
+  it('removes download status before the system sheet rejects sharing', async () => {
+    vi.useFakeTimers();
+    runtime.os = 'ios';
+    let copied!: (value: string) => void;
+    let rejectShare!: (reason: Error) => void;
+    runtime.shareCopy.mockImplementationOnce(() => new Promise<string>(resolve => { copied = resolve; }));
+    runtime.share.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectShare = reject; }));
+    const resolve = async () => ({ url: 'https://fixture.invalid/preview.pdf', mimeType: 'application/pdf' });
+    await act(async () => root.render(<RemoteAttachmentPreview name="Generated.pdf" resolve={resolve} onClose={vi.fn()} />));
+    await act(async () => runtime.nodes.get('preview.header')!.actions[0].onPress());
+    const progress = runtime.shareCopy.mock.calls[0]?.[4] as (loaded: number, total: number) => void;
+    expect(progress).toBeTypeOf('function');
+    act(() => { progress(15, 100); vi.advanceTimersByTime(180); });
+    expect(container.textContent).toContain('15%');
+    await act(async () => copied('file:///fixture/share.pdf'));
+    act(() => progress(100, 100));
+    expect(container.textContent).not.toContain('%');
+    await act(async () => rejectShare(new Error('synthetic platform share failure')));
+    expect(runtime.alert).toHaveBeenCalledExactlyOnceWith('files.browser.shareFailed');
+    expect(runtime.nodes.get('preview.header')!.actions[0].disabled).toBe(false);
+    expect(container.textContent).not.toContain('message.renderer.loading');
   });
 });

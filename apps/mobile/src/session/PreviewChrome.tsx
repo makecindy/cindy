@@ -428,7 +428,7 @@ export function PreviewLoadingPill({
         testID={testID}
       >
         <ActivityIndicator color={colors.textSecondary} size="small" />
-        <Text style={styles.detail}>{label}</Text>
+        <Text style={[styles.detail, styles.loadingPillLabel]}>{label}</Text>
       </View>
     </View>
   );
@@ -548,6 +548,7 @@ const makeStyles = (colors: ThemeColors) =>
     },
     toolsGroup: { flexWrap: "wrap", justifyContent: "center", maxWidth: "100%" },
     loadingPill: { maxWidth: "100%" },
+    loadingPillLabel: { fontVariant: ["tabular-nums"] },
     loadingPillBody: {
       minHeight: 48,
       flexDirection: "row",

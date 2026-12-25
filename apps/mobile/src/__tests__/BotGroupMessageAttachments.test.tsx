@@ -626,7 +626,9 @@ describe('group attachments the computer has not fetched yet', () => {
     expect(shareAsync).not.toHaveBeenCalled();
     await act(async () => { action!.click(); action!.click(); });
     expect(download).toHaveBeenCalledTimes(2);
-    expect(download).toHaveBeenLastCalledWith(media.url, mimeType, 'sample.xlsx', expect.any(AbortSignal));
+    expect(download).toHaveBeenLastCalledWith(
+      media.url, mimeType, 'sample.xlsx', expect.any(AbortSignal), expect.any(Function),
+    );
     expect(resolveServerMedia.mock.calls.every(([id]) => id === 'report')).toBe(true);
     expect(shareAsync).toHaveBeenCalledExactlyOnceWith('file:///synthetic/sample.xlsx', { mimeType });
     expect(Alert.alert).toHaveBeenCalledTimes(4);
