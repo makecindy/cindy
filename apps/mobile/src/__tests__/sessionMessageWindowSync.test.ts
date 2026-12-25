@@ -237,6 +237,76 @@ describe('independent session history sync', () => {
     expect(input.commit).toHaveBeenCalledWith(session, null);
   });
 
+
+  it('reads latest history on explicit refresh even with unchanged metadata and a synced raw window', async () => {
+    const input = fixture(true);
+    input.isWindowSynced.mockReturnValue(true);
+    await syncSessionMessageWindow({ ...input, eager: false, forceLatest: true });
+    expect(input.readLatest).toHaveBeenCalledOnce();
+    expect(input.commit).toHaveBeenCalledWith(session, page);
+  });
+
+  it('preserves an explicit history failure instead of accepting the cached window', async () => {
+    const f = historyFixture();
+    f.input.isReopen = true;
+    f.input.isWindowSynced.mockReturnValue(true);
+    f.input.readLatest.mockRejectedValue(new Error('[INVOKE_TIMEOUT] history'));
+    await expect(syncSessionMessageWindow({ ...f.input, eager: false, forceLatest: true })).rejects.toThrow('history');
+    expect(f.state.historyRead).toBeNull();
+    expect(f.input.commit).not.toHaveBeenCalled();
+  });
+
+
+  it('does not read or certify history after an explicit metadata refresh fails', async () => {
+    const f = historyFixture();
+    f.input.isReopen = true;
+    f.input.isWindowSynced.mockReturnValue(true);
+    f.input.readMetadata.mockRejectedValue(new Error('[INVOKE_TIMEOUT] metadata'));
+    await expect(syncSessionMessageWindow({ ...f.input, eager: false, forceLatest: true })).rejects.toThrow('metadata');
+    expect(f.input.readLatest).not.toHaveBeenCalled();
+    expect(f.input.commit).not.toHaveBeenCalled();
+    expect(f.state.historyRead).toBeNull();
+  });
+
+  it('does not fetch or mark history from an explicit refresh after metadata loses authority', async () => {
+    const input = fixture(true);
+    input.isWindowSynced.mockReturnValue(true);
+    const metadata = deferred<RemoteSession>();
+    input.readMetadata.mockReturnValue(metadata.promise);
+    const result = syncSessionMessageWindow({ ...input, eager: false, forceLatest: true });
+    input.isCurrent.mockReturnValue(false);
+    metadata.resolve(session);
+    await result;
+    expect(input.readLatest).not.toHaveBeenCalled();
+    expect(input.commit).not.toHaveBeenCalled();
+  });
+
+  it('does not commit an explicit refresh that completed after losing authority', async () => {
+    const input = fixture(true);
+    input.isWindowSynced.mockReturnValue(true);
+    const started = deferred<void>();
+    const history = deferred<MessagePageRetryResult>();
+    input.readLatest.mockImplementation(() => {
+      started.resolve(undefined);
+      return history.promise;
+    });
+    const result = syncSessionMessageWindow({ ...input, eager: false, forceLatest: true });
+    await Promise.race([result, started.promise]);
+    expect(input.readLatest).toHaveBeenCalledOnce();
+    input.isCurrent.mockReturnValue(false);
+    history.resolve(page);
+    await result;
+    expect(input.commit).not.toHaveBeenCalled();
+  });
+
+  it('does not duplicate an already eager latest history read on explicit refresh', async () => {
+    const input = fixture(true);
+    input.isWindowSynced.mockReturnValue(true);
+    await syncSessionMessageWindow({ ...input, eager: true, forceLatest: true });
+    expect(input.readLatest).toHaveBeenCalledOnce();
+    expect(input.commit).toHaveBeenCalledWith(session, page);
+  });
+
   it('refreshes running history when the host metadata changes', async () => {
     const input = fixture(true);
     const updated = { ...session, updatedAt: '2026-09-05T00:01:00Z' };

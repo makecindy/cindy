@@ -4858,6 +4858,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         },
         readMetadata: () => retryRead(fetchSessionMetadata),
         isReopen,
+        forceLatest: syncRun.reasons.includes('manual'),
         storedSession: storedSessionAtStart,
         eager: !isReopen || pushRefresh || ackAtReadStart !== null || historyView.view.getSnapshot().ready
           || !remoteSessionStore.isSessionMessageWindowSynced(sessionId, storedSessionAtStart),
