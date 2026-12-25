@@ -168,11 +168,46 @@ describe('BackgroundTasksBody 历史中已有明确终态', () => {
     expect(text()).not.toContain(UNCONFIRMED);
   });
 
-  it('TaskStop 已停止的后台命令不算未确认', async () => {
-    h.rows.push(toolUse('q', 5, 'TaskStop', { task_id: 'job-a' }), result('q', 6, 'Successfully stopped task: job-a (run-a)'));
+  const STOPPED_TASK = (taskId: string, command = 'run-a') => JSON.stringify({
+    message: `Successfully stopped task: ${taskId} (${command})`,
+    task_id: taskId,
+    task_type: 'local_bash',
+    command,
+  });
+  const STOPPED_REMOTE = (taskId: string) => JSON.stringify({
+    message: `Successfully stopped background command ${taskId} on host`,
+    task_id: taskId,
+    task_type: 'local_bash',
+  });
+  const STOP_FAILED = (taskId: string) => JSON.stringify({
+    message: `No background command with ID ${taskId} is running on host for this session: it has already finished or been stopped, or it was never this session's.`,
+    task_id: taskId,
+    task_type: 'local_bash',
+  });
+
+  it.each([
+    ['TaskStop', 'task_id', STOPPED_TASK('job-a')],
+    ['TaskStop', 'shell_id', STOPPED_TASK('job-a')],
+    ['TaskStop', 'task_id', STOPPED_REMOTE('job-a')],
+    ['KillShell', 'task_id', STOPPED_TASK('job-a')],
+    ['KillShell', 'shell_id', STOPPED_TASK('job-a')],
+    ['KillBash', 'task_id', STOPPED_TASK('job-a')],
+    ['KillBash', 'shell_id', STOPPED_TASK('job-a')],
+  ])('%s 的 JSON 停止结果确认后台命令已结束（%s）', async (toolName, field, content) => {
+    h.rows.push(toolUse('q', 5, toolName, { [field]: 'job-a' }), result('q', 6, content));
     await mount();
     expect(row('tu-a').textContent).toContain('已完成');
     expect(text()).not.toContain(UNCONFIRMED);
+  });
+
+  it.each([
+    ['TaskStop', 'task_id', STOP_FAILED('job-a')],
+    ['KillShell', 'task_id', STOP_FAILED('job-a')],
+    ['KillBash', 'task_id', STOP_FAILED('job-a')],
+  ])('%s 的 JSON 失败结果不当作已停止（%s）', async (toolName, field, content) => {
+    h.rows.push(toolUse('q', 5, toolName, { [field]: 'job-a' }), result('q', 6, content));
+    await mount();
+    expect(row('tu-a').textContent).toContain(UNCONFIRMED);
   });
 
   it('只有带隐藏前缀的持久化唤醒时不改成未确认,也不显示隐藏内容或增加请求', async () => {

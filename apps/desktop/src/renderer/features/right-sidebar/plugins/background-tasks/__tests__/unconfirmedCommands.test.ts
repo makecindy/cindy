@@ -92,13 +92,49 @@ describe('findUnconfirmedCommands', () => {
       }
     });
 
-    it('TaskStop 按 task_id 优先于 shell_id 确认停止', () => {
-      const STOPPED = 'Successfully stopped task: job-a (pnpm dev)';
+    const STOPPED = JSON.stringify({
+      message: 'Successfully stopped task: job-a (pnpm dev)',
+      task_id: 'job-a',
+      task_type: 'local_bash',
+      command: 'pnpm dev',
+    });
+    const STOPPED_REMOTE = JSON.stringify({
+      message: 'Successfully stopped background command job-a on host',
+      task_id: 'job-a',
+      task_type: 'local_bash',
+    });
+    const STOP_FAILED = JSON.stringify({
+      message: "No background command with ID job-a is running on host for this session: it has already finished or been stopped, or it was never this session's.",
+      task_id: 'job-a',
+      task_type: 'local_bash',
+    });
+
+    it('TaskStop 按 task_id 优先于 shell_id 确认 SDK 的 JSON 停止结果', () => {
       expect(isUnconfirmed('TaskStop', { task_id: 'job-a' }, STOPPED)).toBe(false);
       expect(isUnconfirmed('TaskStop', { shell_id: 'job-a' }, STOPPED)).toBe(false);
       expect(isUnconfirmed('TaskStop', { shell_id: 'job-z', task_id: 'job-a' }, STOPPED)).toBe(false);
       expect(isUnconfirmed('TaskStop', { shell_id: 'job-a', task_id: 'job-z' }, STOPPED)).toBe(true);
+      expect(isUnconfirmed('TaskStop', { task_id: 'job-a' }, STOPPED_REMOTE)).toBe(false);
       expect(isUnconfirmed('TaskStop', { task_id: 'job-a' }, 'No task found with ID: job-a')).toBe(true);
+      expect(isUnconfirmed('TaskStop', { task_id: 'job-a' }, STOP_FAILED)).toBe(true);
+      expect(isUnconfirmed('TaskStop', { task_id: 'job-a' }, JSON.stringify({
+        message: 'Successfully stopped task: job-b (pnpm dev)',
+        task_id: 'job-b',
+        task_type: 'local_bash',
+        command: 'pnpm dev',
+      }))).toBe(true);
+    });
+
+    it.each(['KillShell', 'KillBash'])('%s 别名接受同样格式的 JSON 停止结果', (toolName) => {
+      expect(isUnconfirmed(toolName, { task_id: 'job-a' }, STOPPED)).toBe(false);
+      expect(isUnconfirmed(toolName, { shell_id: 'job-a' }, STOPPED)).toBe(false);
+      expect(isUnconfirmed(toolName, { task_id: 'job-a' }, STOPPED_REMOTE)).toBe(false);
+      expect(isUnconfirmed(toolName, { task_id: 'job-a' }, STOP_FAILED)).toBe(true);
+    });
+
+    it('KillBash 按 task_id 优先于 shell_id', () => {
+      expect(isUnconfirmed('KillBash', { shell_id: 'job-z', task_id: 'job-a' }, STOPPED)).toBe(false);
+      expect(isUnconfirmed('KillBash', { shell_id: 'job-a', task_id: 'job-z' }, STOPPED)).toBe(true);
     });
 
     it('TaskOutput 和无关工具不接受别名', () => {
