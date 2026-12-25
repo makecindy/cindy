@@ -218,6 +218,7 @@ export interface GhostHarnessUsage {
   updatedAt: number;
   windows?: { label: string; remainingPercent: number; resetsAt?: number; windowMinutes?: number; models?: string[] }[];
   balances?: { currency: string; amount: string }[];
+  readFailed?: true;
 }
 
 function validTimestamp(value: unknown): value is number {

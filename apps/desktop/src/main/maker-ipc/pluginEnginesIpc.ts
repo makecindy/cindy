@@ -533,7 +533,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     }
     requestPluginHarnessRefresh(Date.now(), targetGhostId);
   });
-  opts.handle(PLUGIN_ENGINES_INVOKE.USAGE, (event, key, task) => {
+  opts.handle(PLUGIN_ENGINES_INVOKE.USAGE, async (event, key, task) => {
     const isRemote = remote();
     if (!isRemote) opts.assertTrusted(event);
     if (typeof key !== 'string') return null;
@@ -565,11 +565,14 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
         });
       }
     }
-    return readPluginHarnessUsage(key, undefined, {
-      reportWorkerFailure: true,
+    let workerFailed = false;
+    const usage = await readPluginHarnessUsage(key, undefined, {
+      reportWorkerFailure: isRemote,
       ...(isRemote && !forceRefresh ? { staleWhileRevalidate: true } : {}),
       ...(forceRefresh ? { force: true } : {}),
+      ...(!isRemote ? { onWorkerFailure: () => { workerFailed = true; } } : {}),
     });
+    return !isRemote && workerFailed && usage ? { ...usage, readFailed: true as const } : usage;
   });
   opts.handle(PLUGIN_ENGINES_INVOKE.SET_REMOTE_USE, async (event, input) => {
     if (remote()) throw new Error('Remote use of a plugin engine can only be changed on the computer that has the plugin');
