@@ -173,7 +173,7 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
   }, [absPath, localUrl, origin, relPath, sessionId, tabId, webview, workdir]);
   const shown = httpFailed ? 'failed' : status;
   return <div className="relative min-h-0 flex-1" data-swipe-nav-ignore="">
-    <div ref={host} className="absolute inset-0" />
+    <div ref={host} className="absolute inset-0" data-browser-tab-slot={tabId} />
     <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
     {!browser.crash && shown !== 'ready' && <div role="status" className="absolute inset-0 z-raised grid place-items-center bg-content-area p-3 text-sm text-muted-foreground">
       {t(shown === 'failed' ? 'ccAgent.common.openFailed' : 'ccAgent.workdirBrowse.treeLoading')}

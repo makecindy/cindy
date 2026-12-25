@@ -165,7 +165,8 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     const obj = requireObject(payload, 'capture-screenshot payload');
     const tabId = requireString(obj.tabId, 'tabId');
 
-    const target = registry.getWebContentsByTabId(tabId);
+    const target =
+      registry.getWebContentsByTabId(tabId) ?? registry.getPreviewGuest(tabId);
     if (!target) {
       throwIpcError('NOT_FOUND', `no live webContents for tab ${tabId}`);
     }

@@ -23,9 +23,13 @@ import {
 import { registerRsbBrowserBridgeIpc, _resetRsbBrowserBridgeIpcForTests } from '../ipc.js';
 import type { TabRegistry } from '../registry.js';
 
-function fakeRegistry(overrides: { getWebContentsByTabId?: (tabId: string) => unknown }) {
+function fakeRegistry(overrides: {
+  getWebContentsByTabId?: (tabId: string) => unknown;
+  getPreviewGuest?: (tabId: string) => unknown;
+}) {
   return {
     getWebContentsByTabId: overrides.getWebContentsByTabId ?? (() => null),
+    getPreviewGuest: overrides.getPreviewGuest ?? (() => null),
     onPinChange: () => () => undefined,
   } as unknown as TabRegistry;
 }
@@ -226,6 +230,39 @@ describe('capture-screenshot-data handler', () => {
 
     expect(result).toEqual({ ok: true, data: png });
     expect(clipboard.writeImage).not.toHaveBeenCalled();
+  });
+
+  it('captures a file preview guest owned by the sender', async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const image: FakeImage = { isEmpty: () => false, toPNG: () => png };
+    register(
+      fakeRegistry({
+        getPreviewGuest: (tabId) =>
+          tabId === 'file-preview' ? fakeGuestWc({ hostId: 7, capture: async () => image }) : null,
+      }),
+    );
+
+    const result = await getHandler(RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_DATA_CHANNEL)(
+      senderEvent,
+      { tabId: 'file-preview' },
+    );
+
+    expect(result).toEqual({ ok: true, data: png });
+    expect(clipboard.writeImage).not.toHaveBeenCalled();
+  });
+
+  it('rejects a file preview guest hosted by another renderer', async () => {
+    register(
+      fakeRegistry({
+        getPreviewGuest: () => fakeGuestWc({ hostId: 999 }),
+      }),
+    );
+
+    await expect(
+      getHandler(RSB_BROWSER_BRIDGE_CAPTURE_SCREENSHOT_DATA_CHANNEL)(senderEvent, {
+        tabId: 'file-preview',
+      }),
+    ).rejects.toThrow(/\[INVALID_PARAMS\]/);
   });
 
   it('rejects with NOT_FOUND when the tab has no live webContents', async () => {
