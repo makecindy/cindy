@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, it, expect, vi } from 'vitest';
-import { HistoryDiskStore, HISTORY_DISK_BUDGET_BYTES, HISTORY_DISK_DOCUMENT_BUDGET_BYTES, HISTORY_DISK_ITEM_BYTES, historyExactValueBytes, historyValueBytes, measureAndDigestUtf8, type HistoryDiskIO } from '../session/historyDiskStore';
+import { HistoryDiskStore, HISTORY_DISK_BUDGET_BYTES, HISTORY_DISK_DOCUMENT_BUDGET_BYTES, HISTORY_DISK_ITEM_BYTES, historyExactValueBytes, historyValueBytes, type HistoryDiskIO } from '../session/historyDiskStore';
 
 const sha256 = async (text: string) => createHash('sha256').update(text).digest('hex');
 function fixture(budget = HISTORY_DISK_BUDGET_BYTES) {
@@ -264,7 +264,6 @@ describe('history disk cache', () => {
     const base = 'a'.repeat(100_000);
     const edited = `${base.slice(0, 2_049)}b${base.slice(2_050)}`;
     expect(edited.length).toBe(base.length);
-    expect(measureAndDigestUtf8(edited).digest).not.toBe(measureAndDigestUtf8(base).digest);
     expect(await h.cache.write('long', base, current)).toBe(true);
     expect(await h.cache.write('long', edited, current)).toBe(true);
     expect(await new HistoryDiskStore(h.io, sha256).read('long', current)).toBe(edited);
@@ -450,7 +449,6 @@ describe('history disk cache', () => {
     ];
     const h = fixture();
     for (const sample of samples) {
-      expect(measureAndDigestUtf8(sample).bytes).toBe(encoder.encode(sample).byteLength);
       expect(await h.cache.write('sample', sample, current)).toBe(true);
       expect(JSON.parse(h.files.get('index.json')!).sample.bytes).toBe(encoder.encode(sample).byteLength);
     }

@@ -21,6 +21,7 @@ import { useDeviceLinkFirstConnectionPending } from '@/features/device-link/devi
 import { useDelayedFlag } from '@/features/cc-agent/workdir-browse/hooks/useDelayedFlag';
 import { ensureBotProfilesLoaded, useBotProfilesLoadState } from './botStore';
 import { PartnerTaskDoneVisitScope } from './partnerTaskDoneAckStore';
+import { RemoteBotDmThreadHost } from './RemoteBotDmThreadHost';
 const CloudCompanionOfflineView = lazy(() => import('./CloudCompanionOfflineView')
   .then((module) => ({ default: module.CloudCompanionOfflineView })));
 
@@ -192,11 +193,11 @@ function RemoteBotSessionGate() {
           deviceId,
           currentMirror?.deviceLinkDeviceName ?? bot.deviceName,
           readIsCurrent ? isSessionReadCurrent.mergeActivity(session) : session,
-          { merge: readIsCurrent },
+          { merge: readIsCurrent, companionId: resolved.id },
         );
         if (rebound !== true) { setReady(null); throw new Error('Conflicting remote session owner'); }
       } else {
-        remoteProjectsStore.markCompanionSessionOrigin(deviceId, canonicalId);
+        remoteProjectsStore.markCompanionSessionOrigin(deviceId, canonicalId, resolved.id);
         if (readIsCurrent) {
           remoteProjectsStore.mergeDeviceSessions(deviceId, currentMirror?.deviceLinkDeviceName ?? bot.deviceName, [
             isSessionReadCurrent.mergeActivity(session),
@@ -324,14 +325,23 @@ function RemoteBotSessionGate() {
   }
   if (liveChat && bot && ready) {
     return (
-      <CCAgentSessionView
-        key={`${deviceId}:${ready.sessionId}`}
-        sessionIdProp={ready.sessionId}
-        routeOwner
-        botIdentity={identity!}
-        onBotReadThrough={acknowledge}
-        readOnly={readOnly}
-      />
+      <RemoteBotDmThreadHost
+        key={`${deviceId}:${botId}:${ready.sessionId}`}
+        enabled={!readOnly && bot.online}
+        deviceId={deviceId!}
+        deviceName={bot.deviceName}
+        bot={identity!}
+        rootSessionId={ready.sessionId}
+      >
+        <CCAgentSessionView
+          key={`${deviceId}:${ready.sessionId}`}
+          sessionIdProp={ready.sessionId}
+          routeOwner
+          botIdentity={identity!}
+          onBotReadThrough={acknowledge}
+          readOnly={readOnly}
+        />
+      </RemoteBotDmThreadHost>
     );
   }
   return (

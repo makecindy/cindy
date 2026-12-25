@@ -176,6 +176,34 @@ describe('projectHistoryWorkLines', () => {
     expect(JSON.stringify(lines)).not.toContain('exit code 2');
   });
 
+  it('prefers explicit tool result failure state over literal error tags and keeps legacy fallback', () => {
+    const literal = 'example output with <tool_use_error> mentioned in prose';
+    for (const explicitIsError of [false, true] as const) {
+      const use = tool('Inspect', {});
+      const resultRow = { ...result(use, literal), agentMeta: { toolResultIsError: explicitIsError } };
+      const reopened = projectHistoryWorkLines([use, resultRow], false);
+      expect(reopened[0]).toMatchObject({ kind: 'tool', key: use.clientId });
+      if (explicitIsError) expect(reopened[0]).toMatchObject({ hasError: true });
+      else expect(reopened[0]).not.toHaveProperty('hasError');
+      expect(summarizeWorkPhase(reopened).failedCount).toBe(explicitIsError ? 1 : 0);
+
+      const live = projectLiveWorkPreview([{
+        kind: 'tools',
+        key: 'seg',
+        resultMap: new Map([[use.clientId, literal]]),
+        resultIsErrorMap: new Map([[use.clientId, explicitIsError]]),
+        toolCalls: [{ clientId: use.clientId, content: '', toolName: 'Inspect', toolInput: {} }],
+      }], false).activities;
+      expect(live[0]).toMatchObject({ kind: 'tool', key: use.clientId, toolResultIsError: explicitIsError });
+      expect(projectWorkTimeline(live, false).get(use.clientId)?.state)
+        .toBe(explicitIsError ? 'error' : 'completed');
+    }
+
+    const legacyUse = tool('Inspect', {});
+    const legacy = projectHistoryWorkLines([legacyUse, result(legacyUse, literal)], false);
+    expect(legacy[0]).toMatchObject({ kind: 'tool', hasError: true });
+  });
+
   it('collapses and caps a thought, and drops older lines before exceeding the window budget', () => {
     const thought = row('thinking', `first\n\n   second ${'word '.repeat(100)}`);
     const [line] = projectHistoryWorkLines([thought], true);
@@ -223,6 +251,35 @@ describe('projectHistoryWorkLines', () => {
     expect(lines).toHaveLength(HISTORY_WORK_LINE_LIMIT);
     expect(Buffer.byteLength(JSON.stringify(lines), 'utf8')).toBeLessThanOrEqual(HISTORY_WORK_LINES_MAX_BYTES);
     expect(lines.at(-1)?.key).toBe(rows.at(-1)?.clientId);
+  });
+
+  it('keeps consecutive waits for different explicit receivers separate despite matching display names', () => {
+    const poll = (ids: string[]) => tool('collab:wait', {
+      targets: ['review'], targetCount: ids.length, receiverThreadIds: ids,
+    });
+    for (const [left, right] of [
+      [['a'], ['b']],
+      [['a', 'unnamed-b'], ['a', 'unnamed-c']],
+      [['a'], ['a', 'unnamed-b']],
+    ]) {
+      const first = poll(left);
+      const next = poll(right);
+      const lines = projectHistoryWorkLines([first, result(first, ''), next], true);
+      expect(lines).toMatchObject([
+        { key: first.clientId, status: 'done' }, { key: next.clientId, status: 'running' },
+      ]);
+      expect(lines.every(line => !('repeatCount' in line))).toBe(true);
+    }
+
+    for (const [left, right] of [
+      [['a', 'b'], ['b', 'a']],
+      [[], []],
+    ]) {
+      const first = poll(left);
+      const next = poll(right);
+      expect(projectHistoryWorkLines([first, result(first, ''), next], true))
+        .toMatchObject([{ key: next.clientId, status: 'running', repeatCount: 2 }]);
+    }
   });
 
   it('collapses contiguous non-error collab:wait polls with repeatCount without hiding errors or other steps', () => {

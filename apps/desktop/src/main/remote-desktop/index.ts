@@ -1854,6 +1854,7 @@ async function ice(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceRe
 
 const standbyRemoteDesktopRouter = createStandbyRemoteDesktopRouter({
   platform: () => process.platform,
+  readLockState: readDesktopLockState,
   isAuthorized: (peer) => {
     const settings = readDeviceLinkSettings();
     return (
@@ -2445,9 +2446,10 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     await setDesktopDisplayMode(displayId, modeId, beforeChange, true);
     if (nativeWayland()) await waitForLinuxDisplay(displayId, expected, beforeChange);
     else if (gnomeWayland()) await waitForGnomeDisplay(displayId, expected, beforeChange);
-    else if (process.platform === 'win32')
+    else if (process.platform === 'win32') {
       await waitForWindowsDisplay(displayId, expected, beforeChange);
-    else await waitForDisplayRestore(displayId, expected, beforeChange);
+      clearSavedWindowsDisplayMode(displayId);
+    } else await waitForDisplayRestore(displayId, expected, beforeChange);
   },
   ...viewerDisplayDeps,
   ...(process.platform === 'darwin' ? handoffWindowDeps() : {}),

@@ -1749,8 +1749,13 @@ async function visualMockInvoke<T = unknown>(
       return { success: true, commands: [{ kind: 'agent-builtin', name: 'status', description: 'Show status' }] } as T;
     case 'maker:list-agent-skills':
       return { success: true, skills: [{ kind: 'agent-skill', name: 'visual-check', source: 'skill' }] } as T;
-    case 'maker:scan-at-resources':
+    case 'maker:scan-at-resources': {
+      const { workingDir } = (args[1] ?? {}) as { workingDir?: string };
+      if (workingDir === '/Users/demo/Library/Application Support/Cindy/dialogues/visual-prompt-recommendation') {
+        return { success: false, error: 'Register this project directory to scan resources', items: [], truncated: false } as T;
+      }
       return { success: true, items: [{ type: 'file', name: 'README.md', relPath: 'README.md' }] } as T;
+    }
     case 'maker:goal:get-status':
       return null as T;
     case 'maker:plugins:get-state':
