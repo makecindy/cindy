@@ -2483,7 +2483,7 @@ function UnifiedModelPanelContent({
                         },
                         row.entry,
                       )
-                    : saveActiveHostRoutedFavorite(row.entry, config, key) || addFavorite(row.anchor, config)
+                    : addFavorite(row.anchor, config)
               : () =>
                   row.favorite
                     ? removeFavorite(row.anchor, row.entry)
