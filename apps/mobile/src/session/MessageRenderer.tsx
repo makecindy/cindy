@@ -6500,7 +6500,7 @@ function ToolActionRow({
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
       preview={failedBackgroundBash || processMedia.length ? [
         ...(failedBackgroundBash ? [<Text key="background-bash-failed"
-          style={[styles.toolRowDetailText, { color: colors.toolError }]}
+          style={[styles.toolRowDetailText, { color: colors.errorText }]}
           testID="message.backgroundBashFailed">{t('message.renderer.statusBackgroundTaskFailed')}</Text>] : []),
         ...processMedia.map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}

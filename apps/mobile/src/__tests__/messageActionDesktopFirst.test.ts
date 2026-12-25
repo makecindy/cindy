@@ -552,7 +552,7 @@ describe('persisted background Bash outcome presentation', () => {
       expect(toggle().getAttribute('aria-valuetext')).toBe(i18n.t('message.renderer.statusCompleted'));
       expect(h.host.textContent).toContain('Command running in background with ID: job-history.');
       await act(async () => { await i18n.changeLanguage('en'); });
-      expect(notice()?.textContent).toBe('Background task failed');
+      expect(notice()?.textContent).toBe('Background command failed');
       expect(toggle().getAttribute('aria-valuetext')).toBe(i18n.t('message.renderer.statusCompleted'));
     } finally { h.unmount(); }
   });
