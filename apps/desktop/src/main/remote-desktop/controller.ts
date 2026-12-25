@@ -77,6 +77,7 @@ const RESUMABLE_AFTER_COVER: ReadonlySet<DesktopStopReason> = new Set([
 const FORCED_REVOCATION_REASONS: ReadonlySet<DesktopStopReason> = new Set([
   'authorization-lost',
   'authentication-changed',
+  'handoff-ended',
   'disabled',
   'shutdown',
   'takeover',
@@ -869,7 +870,16 @@ export class RemoteDesktopController {
     lockScreen = false,
     reason: DesktopStopReason = 'remote-stop',
   ): Promise<void> {
-    if (this.locking) return this.stopping ?? Promise.resolve();
+    if (this.locking) {
+      const waiting = this.stopping;
+      if (!waiting) return Promise.resolve();
+      return waiting
+        .catch(() => {})
+        .then(() => {
+          if (!this.hasActiveLease(active)) return;
+          return this.stopLease(active, lockScreen, reason);
+        });
+    }
     if (!this.hasActiveLease(active)) return Promise.resolve();
     if (this.leases.size === 1) {
       return this.stop(active.peer, lockScreen, reason);

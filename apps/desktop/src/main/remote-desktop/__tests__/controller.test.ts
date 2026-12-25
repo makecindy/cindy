@@ -3749,6 +3749,43 @@ describe('multi-display concurrent leases', () => {
     expect(h.controller.hasLease(l3.lease)).toBe(false);
   });
 
+  it.each(['stopDisplay', 'stopLeaseById'] as const)(
+    'defers %s during remote forceStop lock and stops only the requested lease after lock failure',
+    async (operation) => {
+      const h = multiHarness();
+      const [lease1, lease2] = (await Promise.all([
+        h.controller.request('viewer', { op: 'start', displayId: '1', multiDisplay: true, control: true }),
+        h.controller.request('viewer', { op: 'start', displayId: '2', multiDisplay: true, control: true }),
+      ])) as [RemoteDesktopLease, RemoteDesktopLease];
+      let entered!: () => void;
+      let rejectLock!: (error: Error) => void;
+      const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+      h.deps.lockScreen = vi.fn(async () => {
+        entered();
+        return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+      });
+      const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+      await enteredPromise;
+      h.deps.changed = vi.fn(() => { void h.controller.state; });
+      if (operation === 'stopDisplay') h.controller.stopDisplay('1', 'display-changed');
+      else h.controller.stopLeaseById(lease1.lease, 'display-changed');
+      expect(h.controller.hasLease(lease1.lease)).toBe(true);
+      expect(h.controller.hasLease(lease2.lease)).toBe(true);
+      rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+      await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+      expect(h.controller.hasLease(lease1.lease)).toBe(false);
+      expect(h.controller.hasLease(lease2.lease)).toBe(true);
+      expect(() => h.controller.input(lease1.lease, 1, [{ kind: 'move', x: 0.5, y: 0.5 }])).toThrow();
+      h.controller.input(lease2.lease, 1, [{ kind: 'move', x: 0.5, y: 0.5 }]);
+      expect(h.deps.input).toHaveBeenCalledWith(
+        [{ kind: 'move', x: 0.5, y: 0.5 }],
+        undefined,
+        '2',
+        lease2.lease,
+      );
+    },
+  );
+
   it('restores host mute and non-protected privacy screen when the last controlling lease stops while a view-only lease survives', async () => {
     const h = multiHarness(twoDisplays);
     const stopHostMute = vi.fn(async () => {});

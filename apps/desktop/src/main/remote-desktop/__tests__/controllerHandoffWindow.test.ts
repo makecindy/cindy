@@ -164,6 +164,32 @@ describe('代输入 live view leases', () => {
     await h.controller.stop();
     expect(ended).toEqual(['req1']);
   });
+
+  it('revokes handoff access while remote forceStop lock is pending', async () => {
+    const h = harness();
+    let waiting = true;
+    h.deps.handoffCurrent = () => waiting;
+    const lease = await h.open({ control: true });
+    let entered!: () => void;
+    let rejectLock!: (error: Error) => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+    });
+    const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    await enteredPromise;
+    h.deps.changed = vi.fn(() => { void h.controller.state; });
+    waiting = false;
+    h.controller.tick();
+    expect(h.controller.hasLease(lease.lease)).toBe(false);
+    expect(() => h.controller.input(lease.lease, 1, [{ kind: 'move', x: 0.5, y: 0.5 }])).toThrow();
+    expect(h.deps.input).not.toHaveBeenCalled();
+    rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    expect(h.controller.hasLease(lease.lease)).toBe(false);
+    expect(h.controller.state).toBeNull();
+  });
 });
 
 it.each(['relay', 'media'] as const)('refuses desktop field detection from a restricted lease over %s', async (source) => {
