@@ -5,10 +5,11 @@ import { stackBackMatchesTaskListReturn } from '@/session/sessionDrawerNavigatio
 import { homeDismissCount } from '@/session/teammateNavigation';
 import { TaskListTransitionContext } from '@/session/SessionDrawerNavigationContext';
 
-export function useTaskListBack(): () => void {
+export function useTaskListBack(options: { singleLevelHomeBack?: () => void } = {}): () => void {
   const router = useRouter();
   const navigation = useNavigation();
   const transition = useContext(TaskListTransitionContext);
+  const singleLevelHomeBack = options.singleLevelHomeBack;
   return useCallback(() => {
     Keyboard.dismiss();
     const go = () => {
@@ -27,8 +28,16 @@ export function useTaskListBack(): () => void {
       } as never);
       else router.dismissTo('/devices');
     };
+    const state = navigation.getState();
+    const routes = state?.routes.slice(0, state.index + 1) ?? [];
+    const currentParams = routes[routes.length - 1]?.params as { taskListEntry?: unknown } | undefined;
+    if (singleLevelHomeBack && homeDismissCount(routes) === 1 && currentParams?.taskListEntry !== 'sidebar') {
+      if (navigation.isFocused?.() === false) return;
+      singleLevelHomeBack();
+      return;
+    }
     if (transition?.(go) !== true) go();
-  }, [navigation, router, transition]);
+  }, [navigation, router, singleLevelHomeBack, transition]);
 }
 
 export function useTaskListNativeBackMatchesHome(enabled = true): boolean {

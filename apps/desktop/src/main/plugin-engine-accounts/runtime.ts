@@ -1007,13 +1007,21 @@ function reconcileCoolingWithUsage(
     let matching: typeof liveWindows;
     if (scope.startsWith('model:')) {
       const modelId = scope.slice('model:'.length);
-      matching = liveWindows.filter(window => pluginWindowScopeAppliesToModel(window, { id: modelId }, hasResolvedModelScopes));
+      const scopedWindows = new Set(modelQuotaUsage(usage, modelId, engineKey)?.windows ?? []);
+      matching = liveWindows.filter(window => scopedWindows.has(window)
+        && pluginWindowScopeAppliesToModel(window, { id: modelId }, hasResolvedModelScopes));
     } else if (scope.startsWith('claude:')) {
       const family = scope.slice('claude:'.length);
+      const claudeModel = `claude-${family}`;
+      const labelScopedUsage = modelQuotaUsage(usage, claudeModel, engineKey);
+      const labelScoped = labelScopedUsage !== usage;
+      const labelScopedWindows = new Set(labelScopedUsage?.windows ?? []);
       matching = liveWindows.filter(window => !window.models
-        || (hasResolvedModelScopes || window.models.length > 0
+        ? !labelScoped || (labelScopedWindows.has(window)
+          && (!labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, { id: claudeModel })))
+        : (hasResolvedModelScopes || window.models.length > 0
           ? window.models.some(m => claudeModelFamily(m) === family)
-          : pluginWindowScopeAppliesToModel(window, { id: `claude-${family}` }, false)));
+          : pluginWindowScopeAppliesToModel(window, { id: claudeModel }, false)));
     } else {
       continue;
     }

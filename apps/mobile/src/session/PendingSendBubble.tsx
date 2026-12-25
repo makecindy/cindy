@@ -378,7 +378,7 @@ export function PendingSendBubble({
       ? current : { clientId: item.clientId, left });
   };
   const badgePosition = badgeAnchor?.clientId === item.clientId
-    ? { left: badgeAnchor.left } : { right: 0 };
+    ? { left: badgeAnchor.left } : { right: 0, opacity: 0 };
   const statusLabel = item.historyConfirmation
     ? `${bubbleLabel} · ${t('message.queue.deliveryUnconfirmed')}`
     : failed ? t('message.queue.sendFailedMessage', { text: bubbleLabel })

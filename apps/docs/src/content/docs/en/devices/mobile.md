@@ -4,6 +4,8 @@ description: "Scan to sign in, find the computer on your phone and continue a ta
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/RelayServicePanel.tsx"
+  - "apps/desktop/src/main/device-link/selfHostedRelayRuntime.ts"
   - "apps/harmony/entry/src/main/ets/pages/SettingsPage.ets"
   - "apps/harmony/entry/src/main/ets/services/nativeEntry.js"
   - "apps/harmony/entry/src/main/ets/services/workspace.js"
@@ -39,6 +41,10 @@ sources:
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
+  - "apps/mobile/plugins/with-carplay.js"
+  - "apps/mobile/modules/cindy-carplay/**"
+  - "apps/mobile/src/carplay/**"
+  - "apps/mobile/src/voice-call/MobileVoiceCallHost.tsx"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-22
@@ -55,6 +61,15 @@ If the computer is missing, check the account and edition on both devices and ma
 When controlling a Windows computer from your phone, tap a text field. If Cindy detects that you can edit it, the keyboard panel opens automatically. For password fields, or if the keyboard stays closed, check that the caret is in the right place and tap the keyboard icon on the remote desktop toolbar.
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
+
+## Continue a voice conversation in CarPlay
+
+You need iOS 26.4 or later, a compatible car, and a version of Cindy with CarPlay enabled. Before driving, sign in on your iPhone, connect to your computer, allow microphone access, and try a voice call with a buddy.
+
+- Open Cindy in CarPlay and tap the voice button. You can keep talking and hear the replies. To switch buddies, end the call and tap **Buddies**.
+- In **Recents**, choose a task or conversation. If you see **Continue talking**, tap it to resume the conversation on the original computer. Some tasks only support playback. Once the task finishes, tap **Hear result** to hear a short reply without opening the microphone.
+- CarPlay shows no transcript and offers no approval controls. Park safely before reviewing requests to send email, make payments, or delete items on your iPhone. Keep in mind that passengers can hear spoken replies.
+- Leaving Cindy on the car display or disconnecting CarPlay stops playback and calls started from that display. Tap to start again when you return.
 
 ## Continue a conversation on iPhone
 
@@ -94,7 +109,7 @@ Rotating your phone during a video preview keeps your playback position. When yo
 
 ## Get and share files on your phone
 
-In a task or a companion chat, ask Cindy to send the PDFs. Tap a file below the reply to preview a supported format. Swipe sideways to move between PDFs in the same group. When zoomed in, drag to pan the current page.
+In a task or a companion chat, ask Cindy to send the PDFs. Pictures in the file list below the reply show a thumbnail. Tap a file to preview a supported format. Swipe sideways to move between PDFs in the same group. When zoomed in, drag to pan the current page.
 
 Tap the share icon beside a file to save or forward it. For multiple files, tap **Share / Save All**. Once the downloads finish, choose a destination in the system share sheet. If the button says **ZIP**, extract the archive to get the individual originals.
 
@@ -115,3 +130,28 @@ If your iPhone build includes the watch app, sign in on iPhone and connect a com
 - Review the request in the notification. You can pick an ordinary single choice or tap **Allow Once** for a low-risk read. For email, payments, deletion, or any request marked for iPhone review, open the task on iPhone to check the full details first.
 - Use **Computers** to check connections or switch devices. **Wake** appears only when a wake route is available. Offline results may be cached. Check your network and open Cindy on the paired iPhone to sync again.
 - Connect headphones to hear the result from the task detail view. In **Morning Briefing**, tap **Add Health Data** and choose what to share. Task counts still work without health access. Sleep, resting heart rate, and steps stay on your watch.
+
+## Sign in to a Linux Host by phone
+
+Use the Host edition for your account region. If the account service offers phone login, run `./cindy-host login --method=phone --no-open` in an interactive terminal and enter your phone number. If prompted, open the link in your phone browser and complete the challenge. Copy the full resulting address, including `#cindy-captcha=` and everything after it, into the verification prompt. Enter the SMS code when prompted. Input stays hidden. Press Ctrl+C to cancel. Keep the resulting address and code private.
+
+Run `./cindy-host serve`. In another terminal, check `./cindy-host remote status` and run `./cindy-host remote enable` if you want to enable remote control. Run `./cindy-host stop`, then restart `./cindy-host serve` with the same OS user and profile. Sign in to the same account on your phone, refresh the computer list, select this Host and send a simple task. Check that the result arrives on your phone.
+
+## Add Agent-Net to an existing Device Link relay
+
+If an external Caddy already owns ports 80 and 443, sign in with the original account on the computer that deployed the relay. In relay management, select **Export Agent-Net bootstrap file** on the target server row. Save `agent-net-bootstrap.json`. Export requires no SSH or redeployment. Share the file only with your relay administrator because it identifies the network and device.
+
+Start Agent-Net with a separate data directory and `--bootstrap agent-net-bootstrap.json`. On a private container network shared with Caddy, use `--host 0.0.0.0 --port 3348` without publishing the port. Choose any available port and match it in Caddy. Substitute your domain and service names, keeping your existing Device Link upstream and other routes. Use `handle` to preserve the full path. Caddy forwards WebSocket upgrades.
+
+```caddyfile
+relay.example.com {
+    handle /api/agent-net/* {
+        reverse_proxy agent-net:3348
+    }
+    handle {
+        reverse_proxy device-link:47820
+    }
+}
+```
+
+Check that your original devices communicate over Device Link. Connect an authorized Agent-Net client and refresh the device list. Verify that `/api/agent-net/directory` returns 200 with the expected devices and `/api/agent-net/ws` upgrades with 101. Send a task between devices, then repeat with the original Device Link client.

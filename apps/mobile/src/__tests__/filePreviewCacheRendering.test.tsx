@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   scope: '',
   listDir: vi.fn(),
   readFile: vi.fn(),
+  exportFile: vi.fn(),
+  download: vi.fn(),
   scroll: vi.fn(),
   pager: null as any,
   renderCurrent: false,
@@ -97,7 +99,7 @@ vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
 vi.mock('@/session/remoteAbsFileFetch', () => ({}));
 vi.mock('@/session/pdfPreviewSource', () => ({}));
-vi.mock('@/session/fileBrowserExport', () => ({}));
+vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: state.exportFile }));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
 vi.mock('@/session/HtmlFileReader', () => ({}));
 vi.mock('@/session/HtmlPreviewLoading', () => ({}));
@@ -132,6 +134,7 @@ vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => state.thumb
 vi.mock('@/session/ImageLightbox', () => ({}));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
   retainRemoteFilePreview: async (uri: string) => ({ uri, release() {} }),
+  withDownloadedRemoteMediaFile: state.download,
 }));
 
 const entries = ['a.txt', 'b.txt', 'README.md', 's.txt', 't.txt', 'z.txt'].map(name => ({
@@ -154,6 +157,8 @@ beforeEach(() => {
   state.focused = true;
   state.screenOptions = null;
   state.thumbUri = 'file:///thumb.png';
+  state.exportFile.mockReset().mockResolvedValue('file:///cache/workdir.txt');
+  state.download.mockReset();
   state.scroll.mockClear();
   state.readFile.mockReset().mockResolvedValue({ ok: true, data: { content: '# Example', mtimeMs: 1 } });
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => { resolveListing = resolve; rejectListing = reject; }));
@@ -241,6 +246,44 @@ describe('cached file preview presentation', () => {
     const viewer = host.querySelector('[data-source]');
     expect(viewer?.getAttribute('data-lines-count')).toBe('3000');
     expect(viewer?.textContent).toContain('line-2999-');
+  });
+
+  it.each(['truncated', 'oversize'])('opens a %s workdir file in pages and drops its local copy on blur', async kind => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    const stat = { size: 15 * 1024 * 1024, mtimeMs: 1, relPath: 'a.txt' };
+    state.readFile.mockResolvedValue(kind === 'truncated'
+      ? { ok: true, data: { ...stat, content: 'partial', truncated: true } }
+      : { ok: false, code: 'OVERSIZE', stat });
+    state.download.mockImplementation(async (_url, _mime, _limit, _read, signal, _overflow, options) => {
+      expect(options.expectedBytes).toBe(stat.size);
+      const page = { file: { size: stat.size, uri: 'file:///cache/staged' }, count: 240, first: 'paged content' };
+      expect(options.retainUntil(page)).toBe(signal);
+      return page;
+    });
+    await open();
+    expect(state.exportFile).toHaveBeenCalledWith(expect.objectContaining({ stream: false }), '/repo', 'a.txt', 1);
+    expect(host.querySelector('[data-page]')?.textContent).toBe('paged content');
+    expect(host.querySelector('[data-source]')).toBeNull();
+    const signal = state.download.mock.calls[0]![4];
+    expect(signal.aborted).toBe(false);
+    await focus(false);
+    expect(signal.aborted).toBe(true);
+    expect(host.querySelector('[data-page]')).toBeNull();
+    await focus(true);
+    expect(state.download).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-page]')?.textContent).toBe('paged content');
+  });
+
+  it('keeps the readable prefix if the full export of a truncated file fails', async () => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    state.readFile.mockResolvedValue({ ok: true, data: { size: 4000000, content: 'partial', mtimeMs: 1, truncated: true } });
+    state.exportFile.mockRejectedValue(new Error('offline'));
+    await open();
+    expect(host.querySelector('[data-source]')?.textContent).toBe('partial');
+    expect(host.querySelector('[data-testid="filePreview.truncBanner"]')).not.toBeNull();
+    expect(state.download).not.toHaveBeenCalled();
   });
 
   it('restarts an interrupted read and ignores a late response from before blur', async () => {
@@ -486,6 +529,9 @@ describe('cached file preview presentation', () => {
 });
 
 vi.mock('expo-file-system', () => ({ File: class {} }));
+vi.mock('@/session/PagedTextDocument', () => ({
+  PagedTextDocument: ({ pages }: { pages: { first: string } }) => <span data-page>{pages.first}</span>,
+}));
 vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text, lines }: { text?: string; lines?: readonly string[] }) => <span data-source data-lines-count={lines ? String(lines.length) : undefined}>{text}</span> }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));

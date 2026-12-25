@@ -85,7 +85,10 @@ export function useScrollActiveRowIntoView(
     const focusedRow = row.ownerDocument.activeElement?.closest('[data-sidebar-session-row="true"]');
     if (focusedRow && focusedRow !== row &&
         focusedRow.getAttribute('data-session-id') === sessionId) return;
-    scrollIntoNearestView(row);
+    const frame = requestAnimationFrame(() => {
+      if (ref.current === row && row.isConnected) scrollIntoNearestView(row);
+    });
+    return () => cancelAnimationFrame(frame);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isActive]);
 }
