@@ -114,7 +114,7 @@ const {
     ['WorkGroupCard', 'WorkLineRow', 'ExpandedWorkThinkingRow', 'FoldablePanel']
       .map((name) => rendererFunction(name).getText(rendererSource))
       .join('\n'),
-    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }) {',
+    'function createReleaseTurnTopAnchor(anchoredTurnTopKeyRef, anchoredTurnTopTargetIndexRef, disclosureResizePendingRef = { current: new Map() }, disclosureUnmeasuredRef = { current: new Set() }) {',
     releaseTurnTopAnchorCode,
     '  return releaseTurnTopAnchor;',
     '}',
