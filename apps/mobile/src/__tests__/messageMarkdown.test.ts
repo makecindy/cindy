@@ -194,8 +194,8 @@ describe('incremental mobile Markdown parsing', () => {
       const originalGet = WeakMap.prototype.get;
       let lookups = 0;
       const spy = vi.spyOn(WeakMap.prototype, 'get').mockImplementation(function (
-        this: WeakMap<object, unknown>,
-        key: object,
+        this: ThisParameterType<typeof originalGet>,
+        key: Parameters<typeof originalGet>[0],
       ) {
         if (typeof key === 'object' && key !== null && tracked.has(key)) lookups += 1;
         return Reflect.apply(originalGet, this, [key]);
