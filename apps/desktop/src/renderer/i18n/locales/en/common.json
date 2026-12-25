@@ -9195,6 +9195,7 @@
         },
         "officialHint": "No app setup required — connects directly to your Cindy account.",
         "added": "Added",
+        "wechatOnlyOne": "You can connect one personal WeChat account at a time on this computer. Once connected, go back, open “{{bot}}” and choose a buddy under “{{target}}” to reply.",
         "personalOnlyOne": "For now, each app can connect only one bot of your own. To add more, add them for a buddy under Messaging platforms."
       },
       "rows": {

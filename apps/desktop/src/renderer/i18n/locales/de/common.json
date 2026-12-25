@@ -9196,6 +9196,7 @@
         },
         "officialHint": "Keine eigene App nötig — verbindet sich direkt mit deinem Cindy-Konto.",
         "added": "Hinzugefügt",
+        "wechatOnlyOne": "Auf diesem Computer kannst du nur ein privates WeChat-Konto gleichzeitig verbinden. Geh nach dem Verbinden zurück, öffne „{{bot}}“ und wähle unter „{{target}}“ einen Freund aus, der antworten soll.",
         "personalOnlyOne": "Vorerst kannst du pro App nur einen eigenen Bot verbinden. Weitere fügst du einem Freund unter Messaging-Plattformen hinzu."
       },
       "rows": {

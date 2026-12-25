@@ -9288,6 +9288,7 @@
         },
         "officialHint": "Sem criar aplicação própria — liga-se diretamente à sua conta Cindy.",
         "added": "Adicionado",
+        "wechatOnlyOne": "Só pode ligar uma conta pessoal do WeChat de cada vez neste computador. Após a ligação, volte atrás, abra «{{bot}}» e escolha em «{{target}}» o amigo que vai responder.",
         "personalOnlyOne": "Por agora, cada app liga apenas um bot seu. Para adicionar mais, adicione-os a um amigo em Plataformas de mensagens."
       },
       "rows": {
