@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   providerShareHostPeer,
@@ -1074,6 +1077,39 @@ test('in-flight /directory failure after >=3 rapid kicks never fires /session be
   await h.timers.fireNext();
   assert.equal(h.requests.filter(r => r.path === '/session').length, sessionsBeforeKick3 + 1);
   assert.equal(await configs[0]!.getToken(), SECRET_D);
+});
+
+test('after a local client start error the retry uses the accepted session for the directory without issuing another session', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cross-region-retry-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let attempts = 0;
+  const h = createHarness({
+    markerFile: () => join(dir, 'regions.json'),
+    markerFs: undefined,
+    createClient: config => {
+      const client = new FakeClient(config);
+      if (++attempts === 1) client.start = () => { throw new Error('local link startup failed'); };
+      return client;
+    },
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+  h.start();
+  assert.equal(await h.core.guestCrossRegion.waitForReceived(), false);
+  assert.deepEqual(h.requests.map(r => r.path), ['/session']);
+  assert.equal(attempts, 1);
+  assert.equal(h.core.activeClientCount(), 0);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), true);
+  assert.equal(h.timers.pending.size, 1);
+  const context = h.core.captureAvailabilityContext('s1');
+  assert.ok(context);
+  h.advance(60_000);
+  await h.timers.fireNext();
+  assert.equal(await h.core.guestCrossRegion.waitForReceived(), true);
+  assert.deepEqual(h.requests.map(r => r.path), ['/session', '/directory']);
+  assert.equal(h.requests[1]!.credential === SECRET_A, true);
+  context.assertSession();
+  assert.equal(h.core.activeClientCount(), 1);
+  assert.equal(h.core.guestCrossRegion.isShareListUnavailable('s1'), false);
 });
 
 test('live core drops superseded old credential after rejected /session response without stopping client or clearing shares', async t => {
