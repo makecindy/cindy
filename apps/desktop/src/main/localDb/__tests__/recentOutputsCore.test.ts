@@ -6,6 +6,7 @@ import { getTableColumns, getTableName } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { generatedFilePathKey } from '../../../shared/generatedFilePaths.js';
 import type { DbClient } from '../client/DbClient.js';
 import {
   parseRecentOutputsOptions,
@@ -198,7 +199,9 @@ describe('readRecentOutputs', () => {
 
     const page = await read();
     expect(names(page)).toEqual(['flyer.pdf']);
-    expect(page.supersededKeys).toEqual(expect.arrayContaining([at('layout.html'), at('draft.csv')]));
+    expect(page.supersededKeys).toEqual(expect.arrayContaining(
+      [at('layout.html'), at('draft.csv')].map(generatedFilePathKey),
+    ));
   });
 
   it('covers ordinary local tasks only', async () => {
