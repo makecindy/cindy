@@ -37,7 +37,7 @@ type TestPreRunHookWireResult = Pick<
   | 'status' | 'decision' | 'exitCode' | 'durationMs'
   | 'stdout' | 'stderr' | 'stdoutTruncated' | 'stderrTruncated'
   | 'timedOut' | 'aborted' | 'spawnError' | 'error'
-  | 'checkSucceeded' | 'nextCheckAt'
+  | 'checkSucceeded' | 'recheckPending' | 'nextCheckAt'
 > & {
   prCheckDiagnosis?: PrCheckDiagnosis;
 };
@@ -54,7 +54,7 @@ export const wave4WorkerLifecycleAssembly = {
         status: 'required', decision: 'required', exitCode: 'required', durationMs: 'required',
         stdout: 'required', stderr: 'required', stdoutTruncated: 'required', stderrTruncated: 'required',
         timedOut: 'required', aborted: 'required', spawnError: 'optional', error: 'optional',
-        checkSucceeded: 'optional', nextCheckAt: 'optional', prCheckDiagnosis: 'optional',
+        checkSucceeded: 'optional', recheckPending: 'optional', nextCheckAt: 'optional', prCheckDiagnosis: 'optional',
       } satisfies ResultFields<TestPreRunHookWireResult>,
       'result.prCheckDiagnosis': {
         kind: 'required', host: 'optional', device: 'required', failures: 'required', retryAt: 'required',

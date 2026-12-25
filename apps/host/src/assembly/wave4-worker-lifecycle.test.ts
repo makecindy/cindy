@@ -830,3 +830,48 @@ test('test-pre-run-hook proxy validates CINDY_PRECHECK_OK, skip nextCheckAt, prC
   );
   assert.equal(proxyAttempts, 1);
 });
+
+test('test-pre-run-hook proxy keeps recheckPending from a saved hook that asks for a recheck', async t => {
+  const f = await fixture(t);
+  const a = await f.openWindow();
+  const signal = new AbortController().signal;
+  const stream = { id: a.connection, instance: 'host', owner: f.owner, signal };
+  const doc = { id: randomUUID(), signal };
+  const proxy = createHostIpcProxy({
+    baseUrl: f.url, token: f.token, instanceId: stream.instance, modelConnection: () => stream,
+    readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
+  });
+  const testEntry = findHostIpcEntry(testHook)!;
+  const scheduleStorage = new DrizzleScheduleStorage(() => f.client.drizzle, () => {});
+  const file = path.join(f.workDir, 'recheck-next-run.mjs');
+  fs.writeFileSync(file, 'console.log("CINDY_RECHECK_PENDING=test");\nprocess.exit(0);\n');
+  const command = 'cindy-node-script "recheck-next-run.mjs"';
+  await scheduleStorage.insert({
+    id: 'recheck-hook',
+    name: 'recheck-hook',
+    prompt: 'p',
+    kind: 'cron',
+    cronExpr: '0 * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    manual: false,
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    workingDir: f.workDir,
+    useWorktree: false,
+    targetSessionId: 'lead',
+    source: 'user',
+    preRunHook: { command },
+    notify: { desktop: false, feishu: false },
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const result = await proxy.invoke(testEntry, [{ targetSessionId: 'lead', command }], doc) as {
+    status: string; decision: string; recheckPending?: true;
+  };
+  assert.equal(result.status, 'passed');
+  assert.equal(result.decision, 'run');
+  assert.equal(result.recheckPending, true);
+  assert.equal(checkHostIpcValue(testEntry.result, result), null);
+});

@@ -46,6 +46,7 @@ const testPreRunHookResult = object({
   spawnError: optional(text),
   error: optional(text),
   checkSucceeded: optional(ok),
+  recheckPending: optional(ok),
   nextCheckAt: optional(integer),
   prCheckDiagnosis: optional(prCheckDiagnosis),
 });
