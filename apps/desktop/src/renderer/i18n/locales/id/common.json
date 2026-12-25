@@ -8989,7 +8989,7 @@
           "reasonExpired": "Masa berbayar komputer cloud telah berakhir. Perpanjang untuk memperbaruinya.",
           "reasonReleaseUnavailable": "Versi baru belum tersedia saat ini. Coba lagi nanti.",
           "reasonUnsupported": "Komputer cloud ini belum dapat diperbarui di sini.",
-          "reasonHostOutdated": "Layanan latar belakang Cindy di komputer cloud ini terlalu lama untuk diperbarui secara online. Instal ulang sekali dari konsol web agar pembaruan online dapat digunakan. Instal ulang akan menghapus disk sistem.",
+          "reasonHostOutdated": "Layanan latar belakang Cindy di komputer cloud ini sudah terlalu lama untuk diperbarui secara online. Instal ulang sistem diperlukan dan akan menghapus isi disk sistem. Periksa data yang dapat dipulihkan di konsol web dan cadangkan data penting terlebih dahulu.",
           "outcomeUpdated": "Diperbarui ke {{version}}.",
           "outcomeAlreadyCurrent": "Sudah versi terbaru.",
           "outcomeBusy": "Ada tugas yang sedang berjalan, jadi tidak diperbarui.",
@@ -28732,6 +28732,10 @@
       "title": "Proses jendela Cindy dihentikan dari luar",
       "description": "Proses jendela dihentikan paksa oleh program lain atau sistem, sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
     },
+    "rendererCrashed": {
+      "title": "Proses UI Cindy mengalami crash",
+      "description": "Proses UI jendela utama mengalami crash sehingga Cindy tertutup. Mau mendiagnosis penyebabnya? Kami akan menyiapkan draf tugas berisi detail keluar dan log yang sudah disamarkan untuk kamu periksa sebelum dikirim."
+    },
     "diagnose": "Diagnosis masalah",
     "later": "Nanti saja",
     "logExcerpt": "Log terkait (kutipan, mungkin tidak lengkap)",
@@ -29600,7 +29604,7 @@
       "rebootTitle": "Mulai ulang “{{name}}”?",
       "rebootDescription": "Memulai ulang akan memutus sementara tugas berjalan dan koneksi jarak jauh. komputer cloud akan terhubung kembali secara otomatis.",
       "reinstallTitle": "Instal ulang OS di “{{name}}”?",
-      "reinstallDescription": "Instal ulang akan menghapus disk sistem dan mengembalikan citra awal. Lanjutkan untuk membuka konsol web guna konfirmasi.",
+      "reinstallDescription": "Instal ulang akan menghapus isi disk sistem. Meski Anda memilih untuk menyimpan data, file di luar folder pribadi dan volume Docker tidak akan dipulihkan. Cadangkan data penting sebelum mengonfirmasi di konsol web.",
       "reinstallAction": "Buka konsol untuk instal ulang"
     },
     "reconnect": {
