@@ -268,12 +268,194 @@ function literalUnsetNames(command: string): string[] | undefined {
   return names.length ? names : undefined;
 }
 
+type LiteralShellWord = { value: string; quoted: boolean };
+
+function unescapeDoubleQuotedPayload(segment: string): string | undefined {
+  let out = '';
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (ch === '$' || ch === '\x60') return undefined;
+    if (ch === '\\') {
+      const next = segment[i + 1];
+      if (next === undefined) return undefined;
+      if (next === '\n') {
+        i += 1;
+        continue;
+      }
+      if (next === '"' || next === '\\' || next === '$' || next === '\x60') {
+        out += next;
+        i += 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function parseLiteralShellWords(segment: string, outerDoubleQuoted = false): LiteralShellWord[] | undefined {
+  const source = outerDoubleQuoted ? unescapeDoubleQuotedPayload(segment) : segment;
+  if (source === undefined) return undefined;
+  const words: LiteralShellWord[] = [];
+  let i = 0;
+  while (i < source.length) {
+    while (i < source.length && (source[i] === ' ' || source[i] === '\t')) i += 1;
+    if (i >= source.length) break;
+    let value = '';
+    let quoted = false;
+    let hasBracket = false;
+    const start = i;
+    while (i < source.length) {
+      const ch = source[i];
+      if (ch === ' ' || ch === '\t') break;
+      if (ch === "'") {
+        quoted = true;
+        const close = source.indexOf("'", i + 1);
+        if (close < 0) return undefined;
+        value += source.slice(i + 1, close);
+        i = close + 1;
+        continue;
+      }
+      if (ch === '"') {
+        quoted = true;
+        i += 1;
+        let closed = false;
+        while (i < source.length) {
+          const inner = source[i];
+          if (inner === '"') {
+            i += 1;
+            closed = true;
+            break;
+          }
+          if (inner === '$' || inner === '\x60') return undefined;
+          if (inner === '\\') {
+            const next = source[i + 1];
+            if (next === undefined) return undefined;
+            if (next === '\n') {
+              i += 2;
+              continue;
+            }
+            if (next === '"' || next === '\\' || next === '$' || next === '\x60') {
+              value += next;
+              i += 2;
+              continue;
+            }
+          }
+          value += inner;
+          i += 1;
+        }
+        if (!closed) return undefined;
+        continue;
+      }
+      if (ch === '\\') {
+        const next = source[i + 1];
+        if (next === undefined) return undefined;
+        i += 2;
+        if (next === '\n') continue;
+        quoted = true;
+        value += next;
+        continue;
+      }
+      if (/[$`\x3c\x3e*?~{}]/.test(ch)) return undefined;
+      if (ch === '[' || ch === ']') hasBracket = true;
+      value += ch;
+      i += 1;
+    }
+    if (i === start) return undefined;
+    if (hasBracket && (quoted || !/^(?:\[|\]|\[\[|\]\])$/.test(value))) return undefined;
+    words.push({ value, quoted });
+  }
+  return words;
+}
+
+function evaluateIntegerComparison(left: string, operator: string, right: string): boolean | undefined {
+  if (!/^[+-]?(?:0|[1-9]\d*)$/.test(left) || !/^[+-]?(?:0|[1-9]\d*)$/.test(right)) return undefined;
+  const a = BigInt(left);
+  const b = BigInt(right);
+  if (operator === '-eq') return a === b;
+  if (operator === '-ne') return a !== b;
+  if (operator === '-gt') return a > b;
+  if (operator === '-ge') return a >= b;
+  if (operator === '-lt') return a < b;
+  if (operator === '-le') return a <= b;
+  return undefined;
+}
+
+function evaluateTestArgs(args: readonly LiteralShellWord[], doubleBracket: boolean): boolean | undefined {
+  if (args.length === 0) return doubleBracket ? undefined : false;
+  if (args.length === 1) {
+    if (doubleBracket && !args[0].quoted && args[0].value === '!') return undefined;
+    return args[0].value.length > 0;
+  }
+  if (args.length === 2) {
+    const [first, second] = args;
+    if (first.value === '!' && (!doubleBracket || !first.quoted)) {
+      const inner = evaluateTestArgs([second], doubleBracket);
+      return inner === undefined ? undefined : !inner;
+    }
+    if (first.value === '-n' && (!doubleBracket || !first.quoted)) return second.value.length > 0;
+    if (first.value === '-z' && (!doubleBracket || !first.quoted)) return second.value.length === 0;
+    return undefined;
+  }
+  if (args.length === 3) {
+    const [left, operator, right] = args;
+    if (!doubleBracket || !operator.quoted) {
+      if (operator.value === '=' || operator.value === '==') return left.value === right.value;
+      if (operator.value === '!=') return left.value !== right.value;
+      const numeric = evaluateIntegerComparison(left.value, operator.value, right.value);
+      if (numeric !== undefined) return numeric;
+    }
+    if (left.value === '!' && (!doubleBracket || !left.quoted)) {
+      const inner = evaluateTestArgs([operator, right], doubleBracket);
+      return inner === undefined ? undefined : !inner;
+    }
+    return undefined;
+  }
+  if (args.length === 4 && args[0].value === '!' && (!doubleBracket || !args[0].quoted)) {
+    const inner = evaluateTestArgs(args.slice(1), doubleBracket);
+    return inner === undefined ? undefined : !inner;
+  }
+  return undefined;
+}
+
+function staticCommandStatus(simple: string, outerDoubleQuoted = false): boolean | undefined {
+  if (!simple) return undefined;
+  const words = parseLiteralShellWords(simple, outerDoubleQuoted);
+  if (!words?.length) return undefined;
+  let offset = 0;
+  let negated = false;
+  while (offset < words.length && !words[offset].quoted && words[offset].value === '!') {
+    negated = !negated;
+    offset += 1;
+  }
+  if (offset >= words.length) return undefined;
+  const head = words[offset];
+  let status: boolean | undefined;
+  if (!head.quoted && (head.value === 'true' || head.value === ':')) {
+    status = true;
+  } else if (!head.quoted && head.value === 'false') {
+    status = false;
+  } else if (!head.quoted && head.value === 'test') {
+    status = evaluateTestArgs(words.slice(offset + 1), false);
+  } else if (!head.quoted && head.value === '[') {
+    const closing = words.at(-1);
+    if (words.length - offset < 2 || closing?.value !== ']') return undefined;
+    status = evaluateTestArgs(words.slice(offset + 1, -1), false);
+  } else if (!head.quoted && head.value === '[[') {
+    const closing = words.at(-1);
+    if (words.length - offset < 2 || closing?.quoted || closing?.value !== ']]') return undefined;
+    status = evaluateTestArgs(words.slice(offset + 1, -1), true);
+  }
+  return status === undefined ? undefined : negated ? !status : status;
+}
+
 function assignedVariableValue(
   command: string,
   start: number,
   upTo: number,
   name: string,
   codeEnd: (index: number) => number | undefined,
+  outerDoubleQuoted = false,
 ): { value: string | undefined; exported: boolean } {
   type Scope = {
     exported: boolean;
@@ -337,8 +519,8 @@ function assignedVariableValue(
           scope.exported = false;
         }
       }
-      scope.status = executes && synchronous && (standalone || exportName || unsetNames || /^(?:true|:|false)$/.test(simple))
-        ? simple !== 'false'
+      scope.status = executes && synchronous
+        ? (standalone || exportName || unsetNames ? true : staticCommandStatus(simple, outerDoubleQuoted))
         : undefined;
     }
     scope.segmentStart = index + operator.length;
@@ -1483,7 +1665,14 @@ export class ExecutorWorkspace {
         };
       };
       const variableValue = (name: string): string | undefined => {
-        const local = assignedVariableValue(text, payloadStart, upTo, name, codeEndAt(payloadStart));
+        const local = assignedVariableValue(
+          text,
+          payloadStart,
+          upTo,
+          name,
+          codeEndAt(payloadStart),
+          payloadStart > 0 && state.quote === 'double',
+        );
         if (!payloadStart || local.value !== undefined) return local.value;
         const prefix = parseCommandPrefixes(text.slice(state.segmentStart, payloadStart - 1), name);
         if (prefix.value !== undefined) return prefix.value;
