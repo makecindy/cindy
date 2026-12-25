@@ -127,6 +127,7 @@ import {
 } from './voiceSessionController.js';
 import { queryAutoRunTimings } from '../localDb/autoRunTimings.js';
 import {
+  queryActiveOrcaWorkersByLead,
   queryFollowingSessionIds,
   queryVisibleOpenSessionTarget,
   queryVisibleTaskInboxRows,
@@ -24012,6 +24013,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     moveStoredControlMessage,
     queryVisibleSessions: () => queryVisibleTaskInboxRows(getDbClient().drizzle),
     queryFollowingSessionIds: () => queryFollowingSessionIds(getDbClient().drizzle),
+    queryActiveOrcaWorkersByLead: (leadSessionIds) =>
+      queryActiveOrcaWorkersByLead(getDbClient().drizzle, leadSessionIds),
     queryAutoRunTimings: () => queryAutoRunTimings(getDbClient().drizzle),
     isProjectMuted: isSessionProjectMutedSync,
     createBatchActivityReader: (persisted, rows) => {

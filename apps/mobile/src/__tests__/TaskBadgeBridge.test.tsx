@@ -790,3 +790,31 @@ it('keeps local session-store unread changes immediate while the server fetch st
     vi.useRealTimers();
   }
 });
+
+it('treats an Orca Lead as running for task badge counting while its Worker is running', async () => {
+  await saveHomeViewPreferences({ taskListMode: 'inbox', hideAutomations: true });
+  remoteSessionStore.setOrcaWorkerActivityHost('mac-studio', true);
+  receiveHomeList('mac-studio', 'Mac Studio', [
+    makeSession('lead-1', { deviceLinkDeviceId: 'mac-studio', orcaRole: 'lead' }),
+    makeSession('worker-1', { deviceLinkDeviceId: 'mac-studio', orcaRole: 'worker', orcaLeadSessionId: 'lead-1' }),
+  ]);
+  remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: 'lead-1', phase: 'completed', attention: true,
+  });
+  remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: 'worker-1', phase: 'running', attention: false,
+  });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(createElement(TaskBadgeBridge)));
+    expect(h.badge).toHaveBeenLastCalledWith(0);
+    await act(async () => {
+      remoteSessionStore.applyRemotePush('mac-studio', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: 'worker-1', phase: 'completed', attention: false,
+      });
+    });
+    expect(h.badge).toHaveBeenLastCalledWith(1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

@@ -150,10 +150,22 @@ export interface TaskInboxLiveSessionLike {
   getTurnControlSnapshot?(): { pendingInteractionCount: number };
 }
 
+export interface ActiveOrcaWorkerRow {
+  leadSessionId: string;
+  sessionId: string;
+  status: string;
+  executionDeviceId: string | null;
+  title: string | null;
+  activeTurnStartedAt: number | null;
+  lastTurnEndedAt: number | null;
+  clearedAt: number | null;
+}
+
 export interface ProjectTaskInboxViewDeps {
   readActivity(sessionId: string): Promise<SessionActivitySnapshot>;
   getLiveSession?(sessionId: string): TaskInboxLiveSessionLike | null | undefined;
   followingSessionIds?: ReadonlySet<string>;
+  runningOrcaLeadIds?: ReadonlySet<string>;
   autoRunTimings?: ReadonlyMap<string, readonly AutoRunTiming[]>;
   isProjectMuted?(row: TaskInboxRow): boolean;
   queuedCounts?: Readonly<Record<string, number>> | null;
@@ -438,6 +450,76 @@ export async function queryFollowingSessionIds(db: DbClient['drizzle']): Promise
   return following;
 }
 
+export async function queryActiveOrcaWorkersByLead(
+  db: DbClient['drizzle'],
+  leadSessionIds?: readonly string[],
+): Promise<Map<string, ActiveOrcaWorkerRow[]>> {
+  if (leadSessionIds && leadSessionIds.length === 0) return new Map();
+  const rows = await db
+    .select({
+      leadSessionId: orcaTeams.leadSessionId,
+      sessionId: orcaWorkers.sessionId,
+      status: orcaWorkers.status,
+      executionDeviceId: orcaWorkers.executionDeviceId,
+      title: sessions.title,
+      activeTurnStartedAt: sessions.activeTurnStartedAt,
+      lastTurnEndedAt: sessions.lastTurnEndedAt,
+      clearedAt: sessions.clearedAt,
+    })
+    .from(orcaWorkers)
+    .innerJoin(orcaTeams, eq(orcaTeams.id, orcaWorkers.teamId))
+    .innerJoin(sessions, eq(sessions.id, orcaWorkers.sessionId))
+    .where(
+      and(
+        eq(orcaTeams.status, 'active'),
+        eq(sessions.status, 'active'),
+        isNull(orcaWorkers.remoteReleasedAt),
+        leadSessionIds ? inArray(orcaTeams.leadSessionId, [...leadSessionIds]) : undefined,
+      ),
+    );
+  const byLead = new Map<string, ActiveOrcaWorkerRow[]>();
+  for (const row of rows) {
+    const list = byLead.get(row.leadSessionId);
+    if (list) list.push(row);
+    else byLead.set(row.leadSessionId, [row]);
+  }
+  return byLead;
+}
+
+export async function resolveRunningOrcaLeadIds(
+  workersByLead: ReadonlyMap<string, readonly ActiveOrcaWorkerRow[]>,
+  deps: Pick<ProjectTaskInboxViewDeps, 'readActivity' | 'getLiveSession'>,
+): Promise<Set<string>> {
+  const runningLeads = new Set<string>();
+  await Promise.all(
+    [...workersByLead.entries()].map(async ([leadSessionId, workers]) => {
+      for (const worker of workers) {
+        if (worker.executionDeviceId != null) {
+          if (worker.status === 'running') {
+            runningLeads.add(leadSessionId);
+            return;
+          }
+          continue;
+        }
+        if (deps.getLiveSession?.(worker.sessionId)?.isTurnRunning()) {
+          runningLeads.add(leadSessionId);
+          return;
+        }
+        const activity = await deps.readActivity(worker.sessionId);
+        if (
+          activity?.currentTurnActive
+          || activity?.phase === 'running'
+          || activity?.phase === 'provisioning'
+        ) {
+          runningLeads.add(leadSessionId);
+          return;
+        }
+      }
+    }),
+  );
+  return runningLeads;
+}
+
 const terminalErrorAtSql = sql<number | null>`(
   SELECT CASE WHEN tail.role = 'error' AND CASE WHEN json_valid(tail.content)
     THEN json_extract(tail.content, '$.dismissed') IS NOT 1 ELSE 1 END
@@ -631,11 +713,13 @@ export async function projectTaskInboxView<V extends TaskInboxViewMode = TaskInb
       const live = isArchived ? null : deps.getLiveSession?.(row.id);
       const control = live?.getTurnControlSnapshot?.();
       const pendingInteraction = (control?.pendingInteractionCount ?? 0) > 0;
+      const workerRunning = !isArchived && row.orcaRole === 'lead' && deps.runningOrcaLeadIds?.has(row.id) === true;
       const running = !isArchived && Boolean(
         live?.isTurnRunning()
           || activity?.currentTurnActive
           || activity?.phase === 'running'
-          || activity?.phase === 'provisioning',
+          || activity?.phase === 'provisioning'
+          || workerRunning,
       );
       const waiting = !isArchived && Boolean(
         pendingInteraction
@@ -1023,11 +1107,37 @@ export async function readTaskInboxViewFromDb(
     ? [...filteredActive, ...filteredArchived]
     : filteredActive;
 
-  const readActivity = deps.createActivityReader(buildPersistedActivityFactsMap(filteredActive), filteredActive);
-  const queuedCounts =
+  const activeLeadIds = filteredActive
+    .filter((row) => row.orcaRole === 'lead')
+    .map((row) => row.id);
+  const activeWorkersByLead = activeLeadIds.length > 0
+    ? await queryActiveOrcaWorkersByLead(db, activeLeadIds)
+    : new Map<string, ActiveOrcaWorkerRow[]>();
+  const persistedFacts = buildPersistedActivityFactsMap(filteredActive);
+  for (const workers of activeWorkersByLead.values()) {
+    for (const worker of workers) {
+      if (worker.executionDeviceId != null || persistedFacts.has(worker.sessionId)) continue;
+      persistedFacts.set(worker.sessionId, {
+        status: 'active',
+        title: worker.title,
+        startedAt: worker.activeTurnStartedAt,
+        endedAt: worker.lastTurnEndedAt,
+        clearedAt: worker.clearedAt,
+      });
+    }
+  }
+  const readActivity = deps.createActivityReader(persistedFacts, filteredActive);
+  const [runningOrcaLeadIds, queuedCounts] = await Promise.all([
+    activeWorkersByLead.size > 0
+      ? resolveRunningOrcaLeadIds(activeWorkersByLead, {
+          readActivity,
+          getLiveSession: deps.getLiveSession,
+        })
+      : Promise.resolve<ReadonlySet<string> | undefined>(undefined),
     deps.listQueuedCounts && filteredActive.length > 0
-      ? await deps.listQueuedCounts(filteredActive.map((row) => row.id))
-      : null;
+      ? deps.listQueuedCounts(filteredActive.map((row) => row.id))
+      : Promise.resolve<Record<string, number> | null>(null),
+  ]);
 
   return projectTaskInboxView(
     allRows,
@@ -1039,6 +1149,7 @@ export async function readTaskInboxViewFromDb(
       readActivity,
       getLiveSession: deps.getLiveSession,
       followingSessionIds,
+      runningOrcaLeadIds,
       autoRunTimings,
       isProjectMuted: deps.isProjectMuted,
       queuedCounts,

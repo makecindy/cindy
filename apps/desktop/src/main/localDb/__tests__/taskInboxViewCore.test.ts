@@ -607,3 +607,100 @@ it('holds an unread result in Working until its next automatic run and releases 
   expect(await sections(delivered)).toEqual({ soon: 'working', tomorrow: 'inbox', failed: 'inbox' });
   expect(await sections(delivered + 360_000)).toEqual({ soon: 'inbox', tomorrow: 'inbox', failed: 'inbox' });
 });
+
+describe('orca lead running worker propagation in task inbox view', () => {
+  let raw: Database.Database | null = null;
+
+  afterEach(() => {
+    raw?.close();
+    raw = null;
+  });
+
+  it('keeps a silenced Orca lead in working while a local or remote-execution worker is running', async () => {
+    raw = new Database(':memory:');
+    for (const table of [
+      schema.sessions,
+      schema.messages,
+      schema.botProfiles,
+      schema.botProfileVersions,
+      schema.botSessionLinks,
+      schema.botDelegations,
+      schema.schedules,
+      schema.scheduleRuns,
+      schema.scheduleSessionLatestRuns,
+      schema.orcaTeams,
+      schema.orcaWorkers,
+    ]) {
+      raw.exec(
+        `CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+          .map((column) => `"${column.name}" ${column.getSQLType()}`)
+          .join(',')})`,
+      );
+    }
+
+    const insertSession = raw.prepare(`
+      INSERT INTO sessions (
+        id, title, status, source, workspace_kind, working_dir, project_dir,
+        user_send_at, last_activity_at, inbox_handled_at, last_turn_inbox_policy,
+        orca_role, created_at, updated_at, side_chat_promoted
+      ) VALUES (?, ?, ?, 'desktop', 'project', '/repo/app', '/repo/app', ?, ?, ?, ?, ?, ?, ?, 0)
+    `);
+    insertSession.run('lead-local', 'Lead Local', 'active', H1, H1, null, 'silent', 'lead', H2, H1);
+    insertSession.run('worker-local-a', 'Worker A', 'active', H1, H1, null, null, 'worker', H2, H1);
+    insertSession.run('worker-local-b', 'Worker B', 'active', H1, H1, null, null, 'worker', H2, H1);
+    insertSession.run('lead-remote', 'Lead Remote', 'active', H1, H1, null, 'silent', 'lead', H2, H1);
+    insertSession.run('worker-remote', 'Worker Remote', 'active', H1, H1, null, null, 'worker', H2, H1);
+    insertSession.run('lead-released', 'Lead Released', 'active', H1, H1, null, 'silent', 'lead', H2, H1);
+    insertSession.run('worker-released', 'Worker Released', 'active', H1, H1, null, null, 'worker', H2, H1);
+
+    const insertTeam = raw.prepare(`
+      INSERT INTO orca_teams (id, lead_session_id, status, created_at, updated_at)
+      VALUES (?, ?, 'active', ?, ?)
+    `);
+    insertTeam.run('team-local', 'lead-local', H2, H1);
+    insertTeam.run('team-remote', 'lead-remote', H2, H1);
+    insertTeam.run('team-released', 'lead-released', H2, H1);
+
+    const insertWorker = raw.prepare(`
+      INSERT INTO orca_workers (
+        id, team_id, session_id, status, role, focused, execution_device_id, remote_released_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, 'developer', 0, ?, ?, ?, ?)
+    `);
+    insertWorker.run('w-a', 'team-local', 'worker-local-a', 'done', null, null, H2, H1);
+    insertWorker.run('w-b', 'team-local', 'worker-local-b', 'running', null, null, H2, H1);
+    insertWorker.run('w-r', 'team-remote', 'worker-remote', 'running', 'peer-win', null, H2, H1);
+    insertWorker.run('w-rel', 'team-released', 'worker-released', 'running', 'peer-win', H1, H2, H1);
+
+    const db = drizzle(raw, { schema });
+    let workerBRunning = true;
+    const read = () =>
+      readTaskInboxViewFromDb(
+        db,
+        { view: 'all' },
+        {
+          now: () => NOW,
+          getLiveSession: (id) => ({ isTurnRunning: () => id === 'worker-local-b' && workerBRunning }),
+          createActivityReader: () => async (id) =>
+            id === 'lead-local' || id === 'lead-remote' || id === 'lead-released'
+              ? idleActivity(id, { phase: 'completed', turnInboxPolicy: 'silent' })
+              : idleActivity(id),
+        },
+      );
+
+    const active = await read();
+    const activeById = new Map(active.tasks.map((task) => [task.id, task]));
+    expect(activeById.get('lead-local')).toMatchObject({ section: 'working', phase: 'running' });
+    expect(activeById.get('lead-remote')).toMatchObject({ section: 'working', phase: 'running' });
+    expect(activeById.get('lead-released')).toMatchObject({ section: null, phase: 'completed' });
+    expect(active.counts.working).toBe(2);
+
+    workerBRunning = false;
+    raw.prepare('UPDATE orca_workers SET status = ? WHERE id = ?').run('done', 'w-r');
+
+    const settled = await read();
+    const settledById = new Map(settled.tasks.map((task) => [task.id, task]));
+    expect(settledById.get('lead-local')?.section).toBeNull();
+    expect(settledById.get('lead-remote')?.section).toBeNull();
+    expect(settled.counts.working).toBe(0);
+  });
+});

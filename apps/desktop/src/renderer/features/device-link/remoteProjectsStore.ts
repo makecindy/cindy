@@ -321,6 +321,7 @@ interface RemoteWorkerLink {
   readonly deviceId: string;
   readonly workerId: string;
   readonly leadId: string;
+  readonly leadDeviceId: string;
 }
 let activeWorkerLinks: readonly RemoteWorkerLink[] = [];
 const sessionDeviceIndex = new Map<string, string>();
@@ -571,9 +572,23 @@ function recompute(): void {
       for (let shardIndex = 0; shardIndex < shard.sessions.length; shardIndex++) {
         const s = shard.sessions[shardIndex];
         const projected = projectRemoteSession(s, shard.deviceId);
-        if (projected.orcaLeadSessionId && projected.status === 'active' && projected.deviceLinkDeviceId
+        if (projected.status === 'active' && projected.deviceLinkDeviceId
           && projected.deviceLinkConnectionStatus !== 'disconnected' && projected.deviceLinkConnectionStatus !== 'connecting') {
-          workers.push({ deviceId: projected.deviceLinkDeviceId, workerId: projected.id, leadId: projected.orcaLeadSessionId });
+          if (projected.orcaLeadSessionId) {
+            workers.push({
+              deviceId: projected.deviceLinkDeviceId,
+              workerId: projected.id,
+              leadId: projected.orcaLeadSessionId,
+              leadDeviceId: projected.deviceLinkDeviceId,
+            });
+          } else if (projected.orcaRemoteLead && projected.orcaRemoteLead.releasedAt == null) {
+            workers.push({
+              deviceId: projected.deviceLinkDeviceId,
+              workerId: projected.id,
+              leadId: projected.orcaRemoteLead.leadSessionId,
+              leadDeviceId: projected.orcaRemoteLead.leadDeviceId,
+            });
+          }
         }
         const visible = CINDY_MAKE_ENABLED || isVisibleSession(projected);
         const existing = sessionPositions.get(s.id);
@@ -1158,6 +1173,9 @@ const actions = {
       session.status === nextSessions[i].status &&
       session.source === nextSessions[i].source &&
       session.orcaLeadSessionId === nextSessions[i].orcaLeadSessionId &&
+      session.orcaRemoteLead?.leadSessionId === nextSessions[i].orcaRemoteLead?.leadSessionId &&
+      session.orcaRemoteLead?.leadDeviceId === nextSessions[i].orcaRemoteLead?.leadDeviceId &&
+      session.orcaRemoteLead?.releasedAt === nextSessions[i].orcaRemoteLead?.releasedAt &&
       uniqueSessionPosition(deviceId, session.id)?.shardIndex === i,
     )) {
       publishIndexedSessions(existing, nextSessions);

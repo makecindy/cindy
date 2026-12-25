@@ -19,6 +19,8 @@ import { scrubToolLoopEvidence } from '../maker-host/tool-loop-reviewer.js';
 import {
   buildPersistedActivityFactsMap,
   projectTaskInboxView,
+  resolveRunningOrcaLeadIds,
+  type ActiveOrcaWorkerRow,
   type TaskInboxRow,
   type TaskInboxViewItem,
 } from '../localDb/taskInboxViewCore.js';
@@ -189,6 +191,9 @@ export interface VoiceSessionControllerDeps {
   ): number | null | 'locked';
   queryVisibleSessions?(): Promise<VoiceVisibleSessionRow[]>;
   queryFollowingSessionIds?(): Promise<ReadonlySet<string>>;
+  queryActiveOrcaWorkersByLead?(
+    leadSessionIds?: readonly string[],
+  ): Promise<ReadonlyMap<string, readonly ActiveOrcaWorkerRow[]>>;
   queryAutoRunTimings?(): Promise<ReadonlyMap<string, readonly AutoRunTiming[]>>;
   isProjectMuted?(row: VoiceVisibleSessionRow): boolean;
   createBatchActivityReader?(
@@ -783,10 +788,38 @@ export function createVoiceSessionController(
         deps.queryFollowingSessionIds ? deps.queryFollowingSessionIds() : Promise.resolve(undefined),
         deps.queryAutoRunTimings?.(),
       ]);
+      const activeLeadIds = rows
+        .filter((row) => row.status !== 'archived' && row.orcaRole === 'lead')
+        .map((row) => row.id);
+      const activeWorkersByLead =
+        activeLeadIds.length > 0 && deps.queryActiveOrcaWorkersByLead
+          ? await deps.queryActiveOrcaWorkersByLead(activeLeadIds)
+          : undefined;
       const persisted = buildPersistedActivityFactsMap(rows);
+      if (activeWorkersByLead) {
+        for (const workers of activeWorkersByLead.values()) {
+          for (const worker of workers) {
+            if (worker.executionDeviceId != null || persisted.has(worker.sessionId)) continue;
+            persisted.set(worker.sessionId, {
+              status: 'active',
+              title: worker.title,
+              startedAt: worker.activeTurnStartedAt,
+              endedAt: worker.lastTurnEndedAt,
+              clearedAt: worker.clearedAt,
+            });
+          }
+        }
+      }
       const readActivity =
         deps.createBatchActivityReader?.(persisted, rows) ??
         ((sessionId: string) => deps.getSessionActivity(sessionId));
+      const runningOrcaLeadIds =
+        activeWorkersByLead && activeWorkersByLead.size > 0
+          ? await resolveRunningOrcaLeadIds(activeWorkersByLead, {
+              readActivity,
+              getLiveSession: deps.getLiveSession,
+            })
+          : undefined;
       const projected = await projectTaskInboxView(
         rows,
         {
@@ -801,6 +834,7 @@ export function createVoiceSessionController(
           readActivity,
           getLiveSession: deps.getLiveSession,
           followingSessionIds,
+          runningOrcaLeadIds,
           autoRunTimings,
           isProjectMuted: deps.isProjectMuted,
           now: deps.now,

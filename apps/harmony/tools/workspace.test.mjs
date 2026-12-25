@@ -7145,6 +7145,18 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   assert.deepEqual(ids('inbox-working'), ['bound-handled', 'orca-lead']);
   assert.deepEqual(ids('inbox-snoozed'), []);
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
+
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'orca-lead', phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  const afterSilentLead = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
+  assert.deepEqual(afterSilentLead.find(s => s.key === 'inbox-working').rows.map(r => r.id), ['bound-handled']);
+
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'orca-worker-follow', phase: 'running', attention: false });
+  const whileWorkerRuns = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
+  assert.deepEqual(whileWorkerRuns.find(s => s.key === 'inbox-working').rows.map(r => r.id), ['bound-handled', 'orca-lead']);
+
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'orca-worker-follow', phase: 'completed', attention: false });
+  const afterWorkerStops = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
+  assert.deepEqual(afterWorkerStops.find(s => s.key === 'inbox-working').rows.map(r => r.id), ['bound-handled']);
 });
 
 test('home devices sort online alphabetically with ordinal duplicate names and keep buddies account-wide across scopes', async t => {

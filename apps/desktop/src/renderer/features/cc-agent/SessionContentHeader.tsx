@@ -98,6 +98,7 @@ import {
 import { setSessionNotificationsMuted } from './sidebar/sessionNotificationMute';
 import { isSessionProjectNotificationsMuted } from '@cindy/maker-shared/project-alias-sync';
 import { useAllProjectInfo } from './hooks/useProjectInfo';
+import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
 import { useInboxWorkingTask } from './sidebar/useInboxWorkingTask';
 
 const log = createLogger('SessionContentHeader');
@@ -184,7 +185,9 @@ export function SessionContentHeader({
     !session.deviceLinkDeviceId;
   const projectOptions = useProjectPickerOptions();
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
-  const isInboxWorking = useInboxWorkingTask(session, taskListMode === 'inbox', runningSessionIds.has(session.id));
+  const headerSessions = useMemo(() => [session], [session]);
+  const { displayRunningSessionIds } = useSessionDisplayRunningState(headerSessions, runningSessionIds);
+  const isInboxWorking = useInboxWorkingTask(session, taskListMode === 'inbox', displayRunningSessionIds.has(session.id));
   const displayTitle =
     getSessionDisplayTitle(session, t('ccAgent.common.unnamedSession'), t)?.trim() ||
     t('ccAgent.sessionHeader.untitled');

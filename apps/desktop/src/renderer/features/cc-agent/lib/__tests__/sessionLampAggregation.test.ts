@@ -208,6 +208,37 @@ describe('remoteLampOf', () => {
       remoteProjectsStore.removeDevice(host);
     }
   });
+  it('rolls running cross-device orcaRemoteLead Worker activity into its remote Lead', () => {
+    const remoteLead = {
+      leadDeviceId: 'lead-host',
+      leadDeviceName: 'Lead Host',
+      leadSessionId: 'lead-cross',
+      leadTitle: 'Lead',
+      workerLabel: 'developer',
+    };
+    const worker = {
+      id: 'cross-worker',
+      status: 'active',
+      title: 'Cross Worker',
+      orcaRemoteLead: remoteLead,
+    } as Session;
+    remoteProjectsStore.setDeviceSessions('exec-host', 'Exec Host', [worker], 'active');
+    try {
+      applyRemoteSessionActivity('exec-host', { sessionId: worker.id, phase: 'running', compactDetail: '', attention: false });
+      expect(remoteLampOf('lead-cross', 'lead-host')).toEqual({ running: true, tone: null });
+      expect(remoteLampOf('lead-cross', 'exec-host')).toBeNull();
+
+      remoteProjectsStore.setDeviceSessions(
+        'exec-host',
+        'Exec Host',
+        [{ ...worker, orcaRemoteLead: { ...remoteLead, releasedAt: Date.parse('2026-12-25T00:00:00.000Z') } }],
+        'active',
+      );
+      expect(remoteLampOf('lead-cross', 'lead-host')).toBeNull();
+    } finally {
+      remoteProjectsStore.removeDevice('exec-host');
+    }
+  });
   it('无镜像条目 → null;error phase → error tone', () => {
     expect(remoteLampOf('nope', undefined)).toBeNull();
     applyRemoteSessionActivity('device-1', {

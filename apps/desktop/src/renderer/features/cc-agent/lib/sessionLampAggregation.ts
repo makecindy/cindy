@@ -25,9 +25,9 @@ export function remoteLeadHasRunningWorker(id: string, deviceId: string): boolea
     cachedWorkerLinks = workers;
     cachedWorkerActivityRevision = revision;
     runningRemoteLeads = new Set();
-    for (const { workerId, deviceId: owner, leadId } of workers) {
+    for (const { workerId, deviceId: owner, leadId, leadDeviceId } of workers) {
       if (getRemoteSessionActivity(workerId, owner)?.phase === 'running') {
-        runningRemoteLeads.add(remoteLeadKey(leadId, owner));
+        runningRemoteLeads.add(remoteLeadKey(leadId, leadDeviceId));
       }
     }
   }
