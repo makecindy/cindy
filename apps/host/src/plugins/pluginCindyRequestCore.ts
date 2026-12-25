@@ -72,11 +72,11 @@ export interface HostPluginCindyRequestPorts {
 
 export interface HostPluginCindyRequests {
   handles(payload: unknown): boolean;
-  handle(id: string, payload: unknown, isLive: () => boolean, signal?: AbortSignal): Promise<unknown>;
+  handle(id: string, payload: unknown, isLive: () => boolean, signal?: AbortSignal, prepareSignal?: AbortSignal): Promise<unknown>;
 }
 
 export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts): HostPluginCindyRequests {
-  const calls = new AsyncLocalStorage<{ isLive(): boolean; signal?: AbortSignal; ghostId: string; callId?: string }>();
+  const calls = new AsyncLocalStorage<{ isLive(): boolean; signal?: AbortSignal; prepareSignal?: AbortSignal; ghostId: string; callId?: string }>();
   const notConnected = () => { throw new Error('UNSUPPORTED_CAPABILITY: this Host service is not connected'); };
   const requireOwner = () => {
     const owner = ports.owner();
@@ -186,10 +186,10 @@ export function createHostPluginCindyRequests(ports: HostPluginCindyRequestPorts
 
   return {
     handles: payload => kinds.has(String((payload as { kind?: unknown } | null)?.kind)),
-    handle: (id, payload, isLive, signal) => {
+    handle: (id, payload, isLive, signal, prepareSignal) => {
       const request = payload as { kind?: unknown; callId?: unknown } | null;
       const callId = typeof request?.callId === 'string' ? request.callId : undefined;
-      return calls.run({ isLive, ...(signal ? { signal } : {}), ghostId: id, ...(callId !== undefined ? { callId } : {}) }, async () => {
+      return calls.run({ isLive, ...(signal ? { signal } : {}), ...(prepareSignal ? { prepareSignal } : {}), ghostId: id, ...(callId !== undefined ? { callId } : {}) }, async () => {
         if (ports.evaluation && typeof request?.kind === 'string' && HOST_CINDY_EVALUATE_KINDS.has(request.kind)) {
           const sessionId = callId !== undefined ? ports.evaluation.sessionIdFor(id, callId) : undefined;
           return slot.handleModelRequest(id, payload, sessionId);
