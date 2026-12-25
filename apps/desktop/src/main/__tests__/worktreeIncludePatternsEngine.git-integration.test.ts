@@ -14,6 +14,20 @@ import {
 
 const { globToRegex, listAllFiles, gitignoreMatcher } = _internal;
 
+const canSymlink = (() => {
+  const probe = path.join(
+    os.tmpdir(),
+    `cindy-symlink-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
+  );
+  try {
+    fs.symlinkSync(`${probe}-target`, probe, 'file');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
 function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
 }
@@ -211,6 +225,49 @@ describe('applyWorktreeIncludeFile', () => {
       { relpath: 'config/local.env', status: 'skipped-outside' },
     ]);
     expect(fs.existsSync(path.join(outside, 'local.env'))).toBe(false);
+  });
+
+  it('skips linked source directories and linked destination ancestors in restore mode', async () => {
+    const outside = path.join(tmpRoot, 'outside');
+    const inside = path.join(worktreePath, 'inside');
+    fs.mkdirSync(outside);
+    fs.mkdirSync(inside);
+    fs.writeFileSync(path.join(outside, 'secret'), 'SECRET=1\n');
+    fs.symlinkSync(outside, path.join(baseRepo, 'linked'), 'junction');
+    for (const [dir, target] of [['escape', outside], ['alias', inside]] as const) {
+      fs.mkdirSync(path.join(baseRepo, dir));
+      fs.writeFileSync(path.join(baseRepo, dir, 'local.env'), 'LOCAL=1\n');
+      fs.symlinkSync(target, path.join(worktreePath, dir), 'junction');
+    }
+    fs.writeFileSync(path.join(baseRepo, '.worktreeinclude'), 'linked\nescape/**\nalias/**\n/.env\n');
+
+    const results = await applyWorktreeIncludeFile(baseRepo, worktreePath, {
+      overwriteExisting: false,
+      skipSymlinks: true,
+    });
+
+    expect(results.sort((a, b) => a.relpath.localeCompare(b.relpath))).toEqual([
+      { relpath: '.env', status: 'copied' },
+      { relpath: 'alias/local.env', status: 'skipped-symlink' },
+      { relpath: 'escape/local.env', status: 'skipped-symlink' },
+      { relpath: 'linked', status: 'skipped-symlink' },
+    ]);
+    expect(fs.readdirSync(outside)).toEqual(['secret']);
+    expect(fs.readdirSync(inside)).toEqual([]);
+    expect(fs.existsSync(path.join(worktreePath, 'linked'))).toBe(false);
+  });
+
+  it.skipIf(!canSymlink)('skips linked files in restore mode', async () => {
+    const secret = path.join(tmpRoot, 'secret');
+    fs.writeFileSync(secret, 'SECRET=1\n');
+    fs.symlinkSync(secret, path.join(baseRepo, 'linked.env'));
+    fs.writeFileSync(path.join(baseRepo, '.worktreeinclude'), 'linked.env\n');
+
+    await expect(applyWorktreeIncludeFile(baseRepo, worktreePath, {
+      overwriteExisting: false,
+      skipSymlinks: true,
+    })).resolves.toEqual([{ relpath: 'linked.env', status: 'skipped-symlink' }]);
+    expect(fs.readdirSync(worktreePath)).toEqual([]);
   });
 
   it('reports files changed under .worktreeinclude rules as dirty', async () => {
