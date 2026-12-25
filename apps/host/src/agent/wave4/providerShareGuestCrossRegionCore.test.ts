@@ -97,7 +97,7 @@ test('the cross-region guest core and its assembly are dormant: nothing in produ
       else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name)) {
         let text = fs.readFileSync(file, 'utf8');
         if (path.relative(src, file) === path.join('assembly', 'provider-share-session-hooks.ts')) {
-          text = text.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';\n", '');
+          text = text.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '');
         }
         if ((text.includes('providerShareGuestCrossRegionCore') && !file.endsWith('provider-share-guest-cross-region.ts'))
           || (text.includes('provider-share-guest-cross-region') && !file.endsWith('provider-share-guest-cross-region-live.ts') && !file.endsWith('provider-share-guest-joint.ts'))

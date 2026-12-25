@@ -144,8 +144,8 @@ test('the guest request actions are assembled but no production module loads the
         const rel = path.relative(src, file);
         let text = fs.readFileSync(file, 'utf8');
         if (rel === sessionHooks) {
-          text = text.replace("import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';\n", '')
-            .replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';\n", '');
+          text = text.replace("import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';", '')
+            .replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '');
         }
         if (text.includes('provider-share-guest-local') || (text.includes('providerShareGuestLocalCore') && !file.endsWith('provider-share-guest-local.ts'))) {
           importers.push(rel);

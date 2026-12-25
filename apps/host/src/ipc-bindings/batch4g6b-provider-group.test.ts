@@ -27,7 +27,7 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const sessionHooks = path.join('assembly', 'provider-share-session-hooks.ts');
   const readSource = (file: string) => {
     const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
-    return file === sessionHooks ? source.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';\n", '')
+    return file === sessionHooks ? source.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '')
       .replace('ReturnType<typeof createHostProviderShareGuestCrossRegionLive>', '') : source;
   };
   const groupWiring = /provider-group(-runtime)?\.[jt]s['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime|createHostReceivedShareAuthority|provider-share-(?:snapshot|owned)\.[jt]s['"]|createHostShareSnapshot|createHostOwnedShareSnapshot/;
