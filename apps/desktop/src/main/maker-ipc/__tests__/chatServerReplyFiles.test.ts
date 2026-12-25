@@ -586,4 +586,13 @@ describe('group reply file delivery', () => {
     const clipped = trimGroupReplyText('前缀 [查看](cindy-attachment://60000000-0000-4000-8000-000000000001)', 32);
     expect(clipped).toBe('前缀 查看');
   });
+
+  it('does not stall preparing an oversized reply with an unclosed markdown bracket', async () => {
+    const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
+    const text = '[' + Array.from({ length: 1_600 }, (_, index) => `${line}_${index}`).join('\n');
+    const started = performance.now();
+    const result = await prepareChatReplyFiles(text, 'lane', () => {});
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(result).toEqual({ text, attachments: [] });
+  });
 });

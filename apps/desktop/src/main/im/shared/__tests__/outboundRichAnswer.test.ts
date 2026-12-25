@@ -79,6 +79,16 @@ describe('outboundRichAnswer capability boundary', () => {
       capabilities: renderCapabilitiesForSurface('cindy-native'),
     })).toBe(truncated);
   });
+
+  it('does not stall removing local file links from an oversized reply with an unclosed bracket', () => {
+    const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
+    const prefix = '[' + Array.from({ length: 2_600 }, (_, index) => `${line}_${index}`).join('\n');
+    const text = `${prefix}\n[doc](./notes.txt)`;
+    const started = performance.now();
+    const result = projectOutboundImText(text, { final: true });
+    expect(performance.now() - started).toBeLessThan(1_500);
+    expect(result).toBe(`${prefix}\ndoc`);
+  });
 });
 
 describe('generateTakeoverSummary cindy-ui projection', () => {
