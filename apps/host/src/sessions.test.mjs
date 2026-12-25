@@ -97,6 +97,23 @@ test('listRunningSessions surfaces worktree provisioning and failure entries wit
   assert.equal(running.sessions[0].activityCurrentActionSummary, '正在运行工具');
 });
 
+test('listRunningSessions reports when a background automatic run started', () => {
+  const maker = { listActiveSessions: () => [
+    { id: 'auto-run', agentKind: 'claude-code', workDir: '/w', capabilities: {}, isTurnRunning: () => true },
+  ] };
+  const sessions = listRunningSessions(
+    maker,
+    { summary: true, snapshotVersion: 2 },
+    () => new Map([['auto-run', {
+      phase: 'running', attention: false, autoRunStartedAtMs: 1_765_000_000_000,
+      currentActionSummary: '正在运行工具',
+    }]]),
+    () => [],
+  );
+  assert.equal(sessions.sessions[0].activityPhase, 'running');
+  assert.equal(sessions.sessions[0].activityAutoRunStartedAtMs, 1_765_000_000_000);
+});
+
 test('Host input queue enforces worktree-provisioning lock, blocks direct send, and rewrites queued workingDir', async () => {
   const owner = { userId: 'u1', clientEpoch: 1 };
   let blocked = true;
