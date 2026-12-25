@@ -8,6 +8,7 @@ import { wireDatabaseMaintenance, type DatabaseMaintenanceServices } from './dat
 import { wireDeviceLinkReads, type DeviceLinkReadsServices } from './device-link-reads.js';
 import { wireDeviceLinkSettingsObservation, type DeviceLinkSettingsObservationServices } from './device-link-settings-observation.js';
 import { wireDevicesOrca, type DevicesOrcaServices } from './devices-orca.js';
+import { wireEngineMcpAuth, type EngineMcpAuthServices } from './engine-mcp-auth.js';
 import { wireGroupChat, type GroupChatServices } from './group-chat.js';
 import { wireImConnections, type ImConnectionsServices } from './im-connections.js';
 import { wireImHookReads, type ImHookReadsServices } from './im-hook-reads.js';
@@ -71,6 +72,7 @@ type HostWiringServices =
   & DeviceLinkReadsServices
   & DeviceLinkSettingsObservationServices
   & DevicesOrcaServices
+  & EngineMcpAuthServices
   & ImConnectionsServices
   & ImHookReadsServices
   & PluginOperationsServices
@@ -101,8 +103,7 @@ type HostWiringServices =
   & Wave4SessionToolsServices
   & Wave4SshServices
   & Wave4WorkerLifecycleServices
-  & WorkspaceMaintenanceServices
-  & Pick<HostAssemblySources, 'engineMcpAuth'>;
+  & WorkspaceMaintenanceServices;
 
 export function hostAssemblySources(ports: HostWiringServices): HostAssemblySources {
   return {
@@ -116,7 +117,6 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireProfileModels(ports),
     ...wireCore(ports),
     ...wireAccountRestoredNotice(ports),
-    engineMcpAuth: ports.engineMcpAuth,
     ...wireAccountsCompanions(ports),
     ...wireAnalytics(ports),
     ...wireCatalogsCredentials(ports),
@@ -124,6 +124,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireDeviceLinkReads(ports),
     ...wireDeviceLinkSettingsObservation(ports),
     ...wireDevicesOrca(ports),
+    ...wireEngineMcpAuth(ports),
     ...wireImConnections(ports),
     ...wireImHookReads(ports),
     ...wireLocalAgent(ports),
