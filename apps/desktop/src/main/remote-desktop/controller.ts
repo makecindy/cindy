@@ -445,6 +445,7 @@ export class RemoteDesktopController {
   private deferredStopPromise: Promise<void> | null = null;
   private readonly deferredLeaseStops = new Set<string>();
   private readonly deferredLeaseControl = new Map<string, boolean>();
+  private deferredSafetyNeedsRestore = false;
   private deferredSafetyRestored = false;
   private startingPeer: string | null = null;
   private clipboardPending = false;
@@ -472,6 +473,7 @@ export class RemoteDesktopController {
     if (this.deferredLeaseStops.size === 0) this.deferredSafetyRestored = false;
     this.deferredLeaseStops.add(active.lease);
     this.deferredLeaseControl.set(active.lease, active.controlling);
+    if (active.controlling) this.deferredSafetyNeedsRestore = true;
     void this.revokeControl(true, true, active);
   }
   private async clearSafety(preservePrivacy = false): Promise<void> {
@@ -929,6 +931,7 @@ export class RemoteDesktopController {
     const recoveryCancelled =
       this.inputRecovery?.leases.delete(active) === true && this.inputRecovery.leases.size === 0;
     if (recoveryCancelled) this.settleInputRecovery('cancelled');
+    if (recoveryCancelled) this.deferredSafetyNeedsRestore = true;
     let restoring: Promise<void> = Promise.resolve();
     try {
       this.deps.stopVideo(active.lease);
@@ -940,19 +943,19 @@ export class RemoteDesktopController {
         this.clipboardTransfer.reset();
         this.deps.files?.reset();
         this.deps.stopInput();
-        if (
-          (wasControlling || recoveryCancelled)
-          && !otherDeferredLease
-          && (!wasDeferredStop || !this.deferredSafetyRestored)
-        ) {
-          if (wasDeferredStop) this.deferredSafetyRestored = true;
-          this.controlRevocation++;
-          this.controlGeneration++;
-          restoring = this.clearSafety(this.privacyActive).catch((error) => {
-            if (!hasWindowsMuteDiagnostic(error))
-              log.warn('Safety restoration failed after control loss', error);
-          });
-          this.trackSafetyRestoration(restoring);
+        if (!otherDeferredLease) {
+          const needsRestore = this.deferredSafetyNeedsRestore || wasControlling || recoveryCancelled;
+          this.deferredSafetyNeedsRestore = false;
+          if (needsRestore && (!wasDeferredStop || !this.deferredSafetyRestored)) {
+            if (wasDeferredStop) this.deferredSafetyRestored = true;
+            this.controlRevocation++;
+            this.controlGeneration++;
+            restoring = this.clearSafety(this.privacyActive).catch((error) => {
+              if (!hasWindowsMuteDiagnostic(error))
+                log.warn('Safety restoration failed after control loss', error);
+            });
+            this.trackSafetyRestoration(restoring);
+          }
         }
       }
     }
@@ -1151,6 +1154,7 @@ export class RemoteDesktopController {
     this.settleInputRecovery('cancelled');
     this.deferredLeaseStops.clear();
     this.deferredLeaseControl.clear();
+    this.deferredSafetyNeedsRestore = false;
     this.deferredSafetyRestored = false;
     this.leases.clear();
     let restoring: Promise<void>;

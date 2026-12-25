@@ -3931,6 +3931,163 @@ describe('multi-display concurrent leases', () => {
     expect(stopWindowActions).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['stopDisplay', ['1', '2']],
+    ['stopDisplay', ['2', '1']],
+    ['stopLeaseById', ['1', '2']],
+    ['stopLeaseById', ['2', '1']],
+  ] as const)(
+    'restores safety after three-display deferred %s in order %s',
+    async (operation, order) => {
+      const displays = [
+        ...twoDisplays,
+        { id: '3', name: 'Third', width: 1920, height: 1080 },
+      ];
+      const h = multiHarness(displays);
+      const stopHostMute = vi.fn(async () => {});
+      const stopPrivacyScreen = vi.fn();
+      const stopWindowActions = vi.fn(async () => {});
+      h.deps.hostMute = vi.fn(async () => {});
+      h.deps.stopHostMute = stopHostMute;
+      h.deps.privacyScreen = vi.fn(async () => {});
+      h.deps.stopPrivacyScreen = stopPrivacyScreen;
+      h.deps.stopWindowActions = stopWindowActions;
+      const leases = (await Promise.all(displays.map((display, index) =>
+        h.controller.request('viewer', {
+          op: 'start', displayId: display.id, multiDisplay: true, control: index === 0,
+        }),
+      ))) as [RemoteDesktopLease, RemoteDesktopLease, RemoteDesktopLease];
+      await h.controller.request('viewer', { op: 'hostMute', lease: leases[0].lease, enabled: true });
+      await h.controller.request('viewer', { op: 'privacyScreen', lease: leases[0].lease, enabled: true });
+      let entered!: () => void;
+      let rejectLock!: (error: Error) => void;
+      const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+      h.deps.lockScreen = vi.fn(async () => {
+        entered();
+        return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+      });
+      const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+      await enteredPromise;
+      for (const displayId of order) {
+        const lease = leases.find((item) => item.display.id === displayId)!;
+        if (operation === 'stopDisplay') h.controller.stopDisplay(displayId, 'display-changed');
+        else h.controller.stopLeaseById(lease.lease, 'display-changed');
+      }
+      rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+      await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(h.controller.hasLease(leases[0].lease)).toBe(false);
+      expect(h.controller.hasLease(leases[1].lease)).toBe(false);
+      expect(h.controller.hasLease(leases[2].lease)).toBe(true);
+      expect(stopHostMute).toHaveBeenCalledTimes(1);
+      expect(stopPrivacyScreen).toHaveBeenCalledTimes(1);
+      expect(stopWindowActions).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('preserves protected privacy and clears deferred safety state when a third lease survives', async () => {
+    const displays = [
+      ...twoDisplays,
+      { id: '3', name: 'Third', width: 1920, height: 1080 },
+    ];
+    const h = multiHarness(displays);
+    const baseCaps = h.deps.capabilities;
+    h.deps.capabilities = vi.fn(async () => ({
+      ...(await baseCaps()),
+      privacyScreen: true,
+      privacyScreenOnStart: true,
+    }));
+    let privacyEnabled = false;
+    const stopHostMute = vi.fn(async () => {});
+    const stopPrivacyScreen = vi.fn(() => { privacyEnabled = false; });
+    const stopWindowActions = vi.fn(async () => {});
+    h.deps.hostMute = vi.fn(async () => {});
+    h.deps.stopHostMute = stopHostMute;
+    h.deps.privacyScreen = vi.fn(async (enabled: boolean) => { privacyEnabled = enabled; });
+    h.deps.stopPrivacyScreen = stopPrivacyScreen;
+    h.deps.stopWindowActions = stopWindowActions;
+    const leases = (await Promise.all([
+      h.controller.request('viewer', {
+        op: 'start', displayId: '1', multiDisplay: true, control: true, privacyScreenOnStart: true,
+      }),
+      h.controller.request('viewer', {
+        op: 'start', displayId: '2', multiDisplay: true, control: true, privacyScreenOnStart: true,
+      }),
+      h.controller.request('viewer', {
+        op: 'start', displayId: '3', multiDisplay: true, control: true, privacyScreenOnStart: true,
+      }),
+    ])) as [RemoteDesktopLease, RemoteDesktopLease, RemoteDesktopLease];
+    await h.controller.request('viewer', { op: 'control', lease: leases[1].lease, enabled: false });
+    await h.controller.request('viewer', { op: 'control', lease: leases[2].lease, enabled: false });
+    await h.controller.request('viewer', { op: 'hostMute', lease: leases[0].lease, enabled: true });
+    await h.controller.request('viewer', { op: 'privacyScreen', lease: leases[0].lease, enabled: true });
+    expect(privacyEnabled).toBe(true);
+    let entered!: () => void;
+    let rejectLock!: (error: Error) => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+    });
+    const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    await enteredPromise;
+    h.controller.stopDisplay('1', 'display-changed');
+    h.controller.stopDisplay('2', 'display-changed');
+    rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.controller.hasLease(leases[2].lease)).toBe(true);
+    expect(privacyEnabled).toBe(true);
+    expect(stopHostMute).toHaveBeenCalledTimes(1);
+    expect(stopPrivacyScreen).not.toHaveBeenCalled();
+    expect(stopWindowActions).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears deferred safety state while another controlling lease survives', async () => {
+    const displays = [
+      ...twoDisplays,
+      { id: '3', name: 'Third', width: 1920, height: 1080 },
+    ];
+    const h = multiHarness(displays);
+    const stopHostMute = vi.fn(async () => {});
+    const stopPrivacyScreen = vi.fn();
+    const stopWindowActions = vi.fn(async () => {});
+    h.deps.hostMute = vi.fn(async () => {});
+    h.deps.stopHostMute = stopHostMute;
+    h.deps.privacyScreen = vi.fn(async () => {});
+    h.deps.stopPrivacyScreen = stopPrivacyScreen;
+    h.deps.stopWindowActions = stopWindowActions;
+    const leases = (await Promise.all(displays.map((display, index) =>
+      h.controller.request('viewer', {
+        op: 'start', displayId: display.id, multiDisplay: true, control: index !== 1,
+      }),
+    ))) as [RemoteDesktopLease, RemoteDesktopLease, RemoteDesktopLease];
+    await h.controller.request('viewer', { op: 'hostMute', lease: leases[0].lease, enabled: true });
+    await h.controller.request('viewer', { op: 'privacyScreen', lease: leases[0].lease, enabled: true });
+    let entered!: () => void;
+    let rejectLock!: (error: Error) => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+    });
+    const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    await enteredPromise;
+    h.controller.stopDisplay('1', 'display-changed');
+    h.controller.stopDisplay('2', 'display-changed');
+    rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(h.controller.hasLease(leases[2].lease)).toBe(true);
+    expect(stopHostMute).not.toHaveBeenCalled();
+    expect(stopPrivacyScreen).not.toHaveBeenCalled();
+    expect(stopWindowActions).not.toHaveBeenCalled();
+    await h.controller.request('viewer', { op: 'stop', lease: leases[2].lease });
+    expect(stopHostMute).toHaveBeenCalledTimes(1);
+    expect(stopPrivacyScreen).toHaveBeenCalledTimes(1);
+    expect(stopWindowActions).toHaveBeenCalledTimes(1);
+  });
+
   it('preserves protected-start privacy when another protected lease survives without control', async () => {
     const h = multiHarness(twoDisplays);
     let privacyEnabled = false;
