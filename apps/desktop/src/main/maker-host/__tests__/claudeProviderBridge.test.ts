@@ -58,6 +58,35 @@ const chatStream = [
 
 describe('Claude Code custom provider translation', () => {
   it.each([
+    ['limit', 400, { event: 'upstream-http-error', status: 400, reason: 'input-item-limit', inputItemCount: 1 }],
+    ['echo', 400, { event: 'upstream-http-error', status: 400, reason: 'unknown', inputItemCount: 1 }],
+    ['text', 400, { event: 'upstream-http-error', status: 400, reason: 'unknown', inputItemCount: 1 }],
+    ['request', 502, { event: 'upstream-request-failed' }],
+    ['stream', 200, { event: 'upstream-stream-failed' }],
+    ['chat-stream', 200, { event: 'upstream-stream-failed' }],
+  ] as const)('emits only structured diagnostics for %s failures', async (kind, status, expected) => {
+    const events: unknown[][] = [];
+    const secret = 'private upstream echo';
+    const result = await runBridge(kind === 'chat-stream' ? 'openai-chat' : 'openai-responses', true, '', () => {}, {
+      onDiagnostic: (...args: unknown[]) => events.push(args),
+      fetchImpl: async (url, init) => {
+        if (kind === 'request') new Request(url, { ...init, headers: { [secret]: secret } });
+        if (kind === 'stream' || kind === 'chat-stream') {
+          return new Response(new ReadableStream({ pull(controller) { controller.error(new Error(secret)); } }), {
+            headers: { 'content-type': 'text/event-stream' },
+          });
+        }
+        return new Response(kind === 'text' ? secret : JSON.stringify({ error: {
+          type: secret, code: secret,
+          message: kind === 'limit' ? 'Invalid input: Maximum of 2048 items allowed in input.' : secret,
+        } }), { status: 400 });
+      },
+    });
+    expect(result.status).toBe(status);
+    expect(events).toEqual([[expected]]);
+  });
+
+  it.each([
     ['aliyun-bailian-token-plan-cn', 'low'],
     ['aliyun-bailian-token-plan-cn', 'high'],
     ['aliyun-bailian-token-plan-cn', 'max'],
