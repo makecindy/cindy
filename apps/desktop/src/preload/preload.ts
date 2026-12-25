@@ -131,6 +131,7 @@ import {
   AGENT_ISLAND_PREVIEW_SOUND_CHANNEL,
   AGENT_ISLAND_SELECT_SOUND_FILE_CHANNEL,
   AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
+  AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL,
   AGENT_ISLAND_SET_DISPLAY_TARGET_CHANNEL,
   AGENT_ISLAND_SET_ENABLED_CHANNEL,
   AGENT_ISLAND_SET_MASCOT_SKIN_CHANNEL,
@@ -2306,6 +2307,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
       const handler = (_e: unknown, list: AgentIslandSessionActivity[]) => cb(list);
       ipcRenderer.on(AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL, handler);
       return () => ipcRenderer.removeListener(AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL, handler);
+    },
+    listRestoredAwaitingQuestions: (): Promise<string[]> => ipcRenderer.invoke(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL),
+    onRestoredAwaitingQuestionsChanged: (cb: () => void): (() => void) => {
+      const handler = () => cb();
+      ipcRenderer.on(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL, handler);
+      return () => ipcRenderer.removeListener(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL, handler);
     },
   },
 
