@@ -382,7 +382,7 @@ function blocksFromTokens(
         let strippedLineBreak = false;
         while (LEADING_LINE_BREAK_RE.test(raw)) {
           out.push(new Paragraph({ children: [], ...quoteStyle }));
-          raw = raw.replace(LEADING_LINE_BREAK_RE, '').trimStart();
+          raw = raw.replace(LEADING_LINE_BREAK_RE, '').replace(/^(?:[ \t]*\r?\n)+/, '');
           strippedLineBreak = true;
         }
         if (raw.length === 0) {
