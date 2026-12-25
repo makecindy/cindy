@@ -1,5 +1,22 @@
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
 function renderCandidate(html: string, cutLength: number): { cut: string; closers: string } {
-  let cut = html.slice(0, cutLength);
+  let safeCutLength = cutLength;
+  if (
+    safeCutLength > 0 &&
+    safeCutLength < html.length &&
+    isHighSurrogate(html.charCodeAt(safeCutLength - 1)) &&
+    isLowSurrogate(html.charCodeAt(safeCutLength))
+  ) {
+    safeCutLength -= 1;
+  }
+  let cut = html.slice(0, safeCutLength);
   const lastOpen = cut.lastIndexOf('<');
   if (lastOpen > cut.lastIndexOf('>')) cut = cut.slice(0, lastOpen);
   const lastAmp = cut.lastIndexOf('&');

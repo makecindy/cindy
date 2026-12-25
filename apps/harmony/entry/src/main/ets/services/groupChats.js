@@ -59,6 +59,9 @@ export async function hostGroupHistory(call, id, locale) {
     running: group.round?.status === 'running', writable: !group.archived && !group.dissolvedAt, attachments: group.supportsAttachments === true } };
 }
 
+export const hostGroupSend = (call, id, input, locale) => call('maker:remote-resources:invoke', [{
+  client: client(locale), collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(id), input }]);
+
 export function cloudMessageBody(message) {
   return (Array.isArray(message.content) ? message.content : []).flatMap(block => {
     if (!block) return [];

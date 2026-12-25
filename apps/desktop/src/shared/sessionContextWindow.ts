@@ -1,5 +1,6 @@
 import { catalogModelIdCandidates, type AgentKind, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from './agentKindConversion';
+import { isProviderShareAgentDeviceId } from './providerShare';
 
 export function findContextWindowModels(provider: Provider, agent: AgentKind, modelId: string): CatalogModel[] {
   const ids = catalogModelIdCandidates(modelId, provider.routing?.[agent]?.modelIdRewrite?.stripPrefix, { exact: true });
@@ -14,6 +15,8 @@ export interface ContextWindowSession {
   agentKind?: string | null;
   model?: string | null;
   providerId?: string | null;
+  agentDeviceId?: string | null;
+  remoteHostId?: string | null;
 }
 
 export function resolveVerifiedContextWindow(
@@ -140,6 +143,7 @@ export function projectSessionContextWindow<
 >(session: T, resolve?: (session: ContextWindowSession) => number | null): T {
   if (Number.isFinite(session.contextWindow) && session.contextWindow > 0 &&
       session.contextWindowRuntime === session.contextWindow) return session;
+  if (!session.remoteHostId && isProviderShareAgentDeviceId(session.agentDeviceId)) return session;
   const window = resolve?.(session);
   return window && Number.isFinite(window) && window > 0 && window !== session.contextWindow
     ? { ...session, contextWindow: window }

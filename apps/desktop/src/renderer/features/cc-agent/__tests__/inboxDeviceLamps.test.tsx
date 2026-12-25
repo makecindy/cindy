@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { useContext } from 'react';
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { CCAgentSidebarUpper } from '../CCAgentSidebarUpper';
+import { __getWorkerProjectionOwnerCountForTest, clearWorkerProjectionStore } from '../hooks/workerProjectionStore';
 import { pinnedProjectEntryId, type PinnedSidebarEntry } from '../lib/pinnedSidebarOrder';
 import { groupSessions } from '../lib/projectGrouping';
 import { DeviceLampsContext } from '../sidebar/deviceLampsContext';
@@ -17,6 +18,8 @@ const state = vi.hoisted(() => ({
   lamps: null as null | ReadonlyMap<string, { dotTone: string | null }>,
   rows: [] as string[],
   pins: [] as string[],
+  workers: [] as unknown[],
+  workerQueries: [] as string[][],
 }));
 
 vi.mock('react-i18next', async (original) => ({
@@ -119,12 +122,18 @@ function mount() {
   return { local: tone('local'), remote: tone('dev-r') };
 }
 
-function stub(): unknown {
+function stub(path = ''): unknown {
   const cache = new Map<PropertyKey, unknown>();
   return new Proxy(function () {}, {
     get: (_target, key) => {
       if (key === 'then') return undefined;
-      if (!cache.has(key)) cache.set(key, stub());
+      if (path === 'localDb.orcaWorkflows' && key === 'listWorkersByLeads') {
+        return async (ids: string[]) => {
+          state.workerQueries.push(ids);
+          return Object.fromEntries(ids.map((id) => [id, state.workers]));
+        };
+      }
+      if (!cache.has(key)) cache.set(key, stub(path ? `${path}.${String(key)}` : String(key)));
       return cache.get(key);
     },
     apply: (_target, _self, args) => typeof args.at(-1) === 'function' ? () => {} : new Promise(() => {}),
@@ -132,16 +141,20 @@ function stub(): unknown {
 }
 
 beforeEach(() => {
+  clearWorkerProjectionStore();
   const api = stub() as Record<string, unknown>;
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: new Proxy(api, {
     get: (target, key) => key === 'platform' ? 'darwin' : Reflect.get(target, key),
   }) });
   Object.assign(state, {
     local: [row('l-a')], remote: [row('r-a', { deviceLinkDeviceId: 'dev-r' })],
-    notifications: new Set(['l-a', 'r-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [], pins: [],
+    notifications: new Set(['l-a', 'r-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [], pins: [], workers: [], workerQueries: [],
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearWorkerProjectionStore();
+});
 
 describe('inbox device lamps', () => {
   it.each(['tasks', 'inbox'] as const)('retains each pinned task and project row once with a nonmatching tag in %s', mode => {
@@ -339,5 +352,65 @@ describe('inbox device lamps', () => {
     state.running = new Set(['l-a']);
     expect(mount().local).toBeNull();
     expect(state.lamps?.get('local')).toMatchObject({ running: true });
+  });
+
+  it('lights the running lamp of a local lead while the hidden task status filter is archived', async () => {
+    state.local = [row('lead-a', { orcaRole: 'lead' })];
+    state.remote = [];
+    state.notifications = new Set();
+    state.running = new Set(['worker-a']);
+    state.filter = { status: 'archived' };
+    state.workers = [{ id: 'worker-a', sessionId: 'worker-a', status: 'running', role: 'developer' }];
+    render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
+    expect(state.lamps).not.toBeNull();
+    await waitFor(() => expect(state.lamps?.get('local')).toMatchObject({ running: true }));
+  });
+
+  it('tracks a running lead through inbox tag changes independently of the task filters', async () => {
+    const tag = { id: 'work', name: 'Work', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+    state.local = [row('lead-a', { orcaRole: 'lead', tags: [tag] })];
+    state.remote = [];
+    state.notifications = new Set();
+    state.running = new Set(['worker-a']);
+    state.workers = [{ id: 'worker-a', sessionId: 'worker-a', status: 'running', role: 'developer' }];
+    state.filter = { status: 'archived', tags: ['untagged'] };
+    state.inbox = { tags: [[null, tag.id]] };
+    const sidebar = () => <MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>;
+    const view = render(sidebar());
+    await waitFor(() => expect(state.lamps?.get('local')).toMatchObject({ running: true }));
+    state.inbox = { tags: ['untagged'] };
+    view.rerender(sidebar());
+    expect(state.rows).toEqual([]);
+    expect(state.lamps?.has('local')).toBe(false);
+    state.inbox = { tags: [[null, tag.id]] };
+    view.rerender(sidebar());
+    expect(state.rows).toEqual(['lead-a']);
+    expect(state.lamps?.get('local')).toMatchObject({ running: true });
+  });
+
+  it('does not query or retain archived local leads in inbox mode when the hidden task status filter is active', async () => {
+    state.local = [
+      row('lead-active', { orcaRole: 'lead' }),
+      row('lead-archived', { orcaRole: 'lead', status: 'archived' }),
+    ];
+    state.remote = [];
+    state.notifications = new Set();
+    state.filter = { status: 'active' };
+    render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
+    await waitFor(() => expect(state.workerQueries.flat()).toContain('lead-active'));
+    expect(state.workerQueries.flat()).not.toContain('lead-archived');
+    expect(__getWorkerProjectionOwnerCountForTest('lead-archived')).toBe(0);
+  });
+
+  it('starts a fresh lead projection after a previous test retained the same lead id', async () => {
+    state.local = [row('lead-a', { orcaRole: 'lead' })];
+    state.remote = [];
+    state.notifications = new Set();
+    state.running = new Set(['worker-a']);
+    render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
+    expect(state.lamps).not.toBeNull();
+    expect(state.lamps?.get('local')).not.toMatchObject({ running: true });
+    await waitFor(() => expect(state.workerQueries.flat()).toContain('lead-a'));
+    expect(state.lamps?.get('local')).not.toMatchObject({ running: true });
   });
 });

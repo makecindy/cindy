@@ -489,10 +489,15 @@ test('R4 exposes all four delegation ports with read hold class, local proof che
   assert.equal(leases[0]!.lease.nonce, 'nonce-1');
 
   h.state.held = true;
-  ports.invalidateProviderShareDelegation(DELEGATED_PEER, 'sess-1', 'nonce-1');
+  const heldLeases = ports.delegatedProviderShareLeases();
+  assert.equal(heldLeases.length, 1);
+  assert.equal(heldLeases[0]!.peer, DELEGATED_PEER);
+  assert.equal(heldLeases[0]!.lease.nonce, 'nonce-1');
+  ports.invalidateProviderShareDelegation(DELEGATED_PEER, 'sess-1', heldLeases[0]!.lease.nonce);
   assert.deepEqual(h.state.invalidated, [{ peer: DELEGATED_PEER, sessionId: 'sess-1', nonce: 'nonce-1' }]);
   assert.equal(ports.delegatedProviderShareGuestAccess(DELEGATED_PEER), null);
   assert.equal(ports.locallyProvenProviderShareDelegation(DELEGATED_PEER), false);
+  h.setSession(null);
   assert.deepEqual(ports.delegatedProviderShareLeases(), []);
 });
 
@@ -792,4 +797,46 @@ test('guest pluginEngines.start and startHosted recheck assertStartupCurrent aft
   );
   h.setBeforeGuestStart(null);
   assert.equal(h.state.closedHandles, 2);
+});
+
+test('delegatedProviderShareLeases forwards read-only access, model, and deadlines without exposing secrets and prefers delegation.locallyProven', () => {
+  const h = createHarness();
+  const baseSession = h.makeSession('lease-meta');
+  let locallyProvenResult = false;
+  const leaseRow = {
+    peer: DELEGATED_PEER,
+    sessionId: 'sess-meta',
+    ownerDeviceId: 'remote-owner-pc',
+    generation: 'gen-meta',
+    cleanupEpoch: 4,
+    nonce: 'nonce-meta',
+    availability: false,
+    standbyOnly: true,
+    access: Object.freeze({ shareId: 'share-deleg', memberId: MEMBER_B, providerId: 'provider-meta' }),
+    model: 'codex-mini',
+    wallUntil: 2_000_000,
+    monoUntil: 500_000,
+    standby: Object.freeze({ only: true, limit: 2, agentKind: 'codex' as const }),
+  };
+  h.setSession({
+    ...baseSession,
+    delegation: {
+      ...baseSession.delegation!,
+      leases: () => [leaseRow],
+      locallyProven: () => locallyProvenResult,
+    },
+  });
+
+  const rows = h.inbound.dispatchDelegationPorts.delegatedProviderShareLeases();
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].lease.access, { shareId: 'share-deleg', memberId: MEMBER_B, providerId: 'provider-meta' });
+  assert.equal(rows[0].lease.model, 'codex-mini');
+  assert.equal(rows[0].lease.wallUntil, 2_000_000);
+  assert.equal(rows[0].lease.monoUntil, 500_000);
+  assert.equal('token' in rows[0].lease, false);
+  assert.equal('proofId' in rows[0].lease, false);
+
+  assert.equal(h.inbound.dispatchDelegationPorts.locallyProvenProviderShareDelegation(DELEGATED_PEER), false);
+  locallyProvenResult = true;
+  assert.equal(h.inbound.dispatchDelegationPorts.locallyProvenProviderShareDelegation(DELEGATED_PEER), true);
 });
