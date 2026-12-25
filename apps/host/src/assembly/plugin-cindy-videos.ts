@@ -27,6 +27,7 @@ import {
 } from '../../../desktop/src/main/usage/gatewayVideoSettlementServiceCore.js';
 import { refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
 import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
+import type { GatewayMediaServices } from '../agent/wave4/modelServicesCore.js';
 import { notifyHostScheduleChanged } from '../agent/schedule-changed.js';
 import { hostBlobStore } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
@@ -37,6 +38,7 @@ import { hostPluginModelAccess, type HostPluginModelAccessSource } from './plugi
 const log = createLogger('plugin-cindy-videos');
 
 export interface HostPluginCindyVideoSources {
+  gatewayMedia(): Pick<GatewayMediaServices, 'captureGateway'> | null | undefined;
   modelAccess(): HostPluginModelAccessSource | null;
   holdGeneration(): number;
   assertWritable(): void;
@@ -70,12 +72,15 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
     return registry.value;
   };
 
-  const gatewayConnection = () => resolveGatewayConnectionWith({
-    canUseCindyGateway: () => getAppCapabilities().canUseCindyGateway,
-    baseUrl: endpoint,
-    apiKey: () => sources.modelAccess()?.gateway.credential ?? '',
-    reportRejectedKey: () => {},
-  }, 'xd');
+  const gatewayConnection = () => {
+    const lease = sources.gatewayMedia()?.captureGateway() ?? null;
+    return resolveGatewayConnectionWith({
+      canUseCindyGateway: () => getAppCapabilities().canUseCindyGateway,
+      baseUrl: () => lease?.endpoint ?? '',
+      apiKey: () => lease?.credential ?? '',
+      reportRejectedKey: apiKey => lease?.reportRejected(apiKey),
+    }, 'xd');
+  };
   const writable = () => {
     try {
       sources.assertWritable();
