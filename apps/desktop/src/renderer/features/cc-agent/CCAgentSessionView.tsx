@@ -393,7 +393,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import { isSecondaryWindow, useIsSecondaryWindowWaitingForAssignment } from '@/lib/secondaryWindow';
 import { useRemoteSubagentPoll } from '@/features/right-sidebar/plugins/subagents/remoteSubagentPoll';
 import { toast } from '@/lib/toast';
-import { watchQueuedSteer } from './lib/queuedSteerFeedback';
+import { settleQueuedSteerWatch, watchQueuedSteer } from './lib/queuedSteerFeedback';
 import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
@@ -2849,7 +2849,7 @@ function CCAgentSessionContent({
       },
     );
     active.set(clientId, cancel);
-    return sendQueuedSteer(clientId).catch(() => false);
+    return settleQueuedSteerWatch(active, clientId, cancel, sendQueuedSteer(clientId));
   }, [sendQueuedSteer, sessionId, viewVisible, t]);
   const waitingRemoteStart = Boolean(statusAgentDeviceId && sessionId
     && startingSessions.has(sessionId) && !settledStartingSessions.has(sessionId));

@@ -25983,7 +25983,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!deviceLinkInvoke && message && typeof message === 'object' &&
           'type' in message && message.type === 'user' && 'content' in message &&
           Array.isArray(message.content) && message.content.some(block => block?.type === 'image')) {
+        const owner = getCurrentDbClientSnapshot();
+        if (!owner || owner !== getCurrentDbClientSnapshot()) {
+          throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+        }
         await assertLocalCodexImageInput(sessionId, undefined);
+        if (owner !== getCurrentDbClientSnapshot()) {
+          throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
+        }
       }
       const boundaryStamp = await assertRemoteInputControlBoundary(
         sessionId,
@@ -28011,14 +28018,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ? { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true }
           : inputCoordinator.getProjection(sid);
       }
-      if (!isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
-        noteStartupUserInput(sid, parsed.text, parsed.clientId);
-      }
       if (!deviceLinkInvoke && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
           Array.isArray(parsed.files) && parsed.files.some(file => file?.category === 'image' &&
             typeof file.ext === 'string' && getAgentInputAttachmentBlockType(file.category, file.ext) === 'image')) {
         await assertLocalCodexImageInput(sid, parsed.createOpts);
         assertCurrentInputGeneration();
+      }
+      if (!isPluginInput && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
+        noteStartupUserInput(sid, parsed.text, parsed.clientId);
       }
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
@@ -28341,14 +28348,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const steeringStoredQueueItem =
         steerOpts?.removeFromQueue === true &&
         inputCoordinator.hasPendingQueueItem(sid, parsed.clientId);
-      if (!steerOpts?.removeFromQueue && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
-        noteStartupUserInput(sid, parsed.text, parsed.clientId);
-      }
-      if (!deviceLinkInvoke && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
+      if (!deviceLinkInvoke && !steeringStoredQueueItem && !isAutomaticInputOriginKind(parsed.origin?.kind) &&
           Array.isArray(parsed.files) && parsed.files.some(file => file?.category === 'image' &&
             typeof file.ext === 'string' && getAgentInputAttachmentBlockType(file.category, file.ext) === 'image')) {
         await assertLocalCodexImageInput(sid, parsed.createOpts);
         assertCurrentInputGeneration();
+      }
+      if (!steerOpts?.removeFromQueue && !isAutomaticInputOriginKind(parsed.origin?.kind)) {
+        noteStartupUserInput(sid, parsed.text, parsed.clientId);
       }
       const materialized = steeringStoredQueueItem
         ? {

@@ -360,10 +360,13 @@ export function createDirectSendHarness(route: CodexImageRoute, options: {
 export function createDirectSteerHarness(route: CodexImageRoute, options: {
   remote?: boolean;
   steer: (sessionId: string, message: unknown) => Promise<unknown>;
+  getCurrentDbClientSnapshot?: () => object | null;
 }) {
+  const defaultOwner = {};
   const bindings = {
     ...createImageGateBindings(route),
     handoffProvisioningHolder: null,
+    getCurrentDbClientSnapshot: options.getCurrentDbClientSnapshot ?? (() => defaultOwner),
     isDeviceLinkInvoke: () => options.remote ?? false,
     assertTrustedAppRendererEvent: () => undefined,
     assertRemoteInputControlBoundary: async () => undefined,
@@ -387,6 +390,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
   remote?: boolean;
   mobile?: boolean;
   codexImageRoute?: CodexImageRoute;
+  noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
 } = {}) {
   const { remote = true, mobile = false } = options;
   const noop = () => undefined;
@@ -421,7 +425,7 @@ export function createInputSteerHarness(coordinator: AgentInputCoordinator, opti
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
-    noteStartupUserInput: noop,
+    noteStartupUserInput: options.noteStartupUserInput ?? noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
     prepareDeviceLinkAutoTitle: async () => noop,

@@ -2602,8 +2602,9 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
           else await preparing.promise;
           if (noCandidates) expect(readSession).toHaveBeenCalledTimes(readsBeforeSend);
           if (inputImage) {
-            expect(runner.isCovering(sessionId)).toBe(false);
+            expect(runner.isCovering(sessionId)).toBe(true);
             expect(enqueueCalls).not.toHaveBeenCalled();
+            expect(dispatched).not.toHaveBeenCalled();
           }
 
           online = true;
@@ -2630,7 +2631,7 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             expect(dispatched.mock.calls[0]?.[0].content).toContain(CONTINUE_AFTER_APP_EXIT_PROMPT);
             entry.noteStartupUserInput(sessionId, 'input after startup enqueue', 'later-input');
             expect(runner.isCovering(sessionId)).toBe(true);
-          } else if (!noCandidates) {
+          } else if (!noCandidates && !inputImage) {
             expect(runner.isCovering(sessionId)).toBe(false);
             if (!atCandidate && !atClassifiedCandidate) await expect(settled.promise).resolves.toBe(false);
             expect(dispatchWorkerTask).toHaveBeenCalledTimes(beforeEnqueue ? 1 : 0);
@@ -2645,6 +2646,14 @@ describe('AgentInputCoordinator networkRecoveryWait integration', () => {
             await expect(result).resolves.toMatchObject({ error: expect.objectContaining({ message: 'provider preparation failed' }) });
           } else if (!inputDenied) {
             await expect(result).resolves.toHaveProperty('value');
+          }
+          if (inputImage) {
+            await expect(settled.promise).resolves.toBe(false);
+            expect(runner.isCovering(sessionId)).toBe(false);
+            expect(dispatchWorkerTask).toHaveBeenCalledTimes(0);
+            expect(broadcastPatch).toHaveBeenLastCalledWith(sessionId, {
+              interruptedTurnStartedAt: row.activeTurnStartedAt, autoContinuePending: false,
+            });
           }
           if (ordinaryInput || afterEnqueue) {
             await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sessionId)).toBe(true));
