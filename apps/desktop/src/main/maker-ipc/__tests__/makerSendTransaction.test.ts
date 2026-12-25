@@ -4464,7 +4464,7 @@ describe('maker SEND transaction', () => {
           await vi.advanceTimersByTimeAsync(0);
         }
         expect(row).toMatchObject({ agentDeviceId: 'target', sdkSessionId: targetId });
-        expect(trace.slice(-3)).toEqual(['target:restore', 'source:release', 'target:release']);
+        expect(trace.slice(trace.lastIndexOf('target:restore'))).toEqual(['target:restore', 'source:release']);
         expect(target.send).toHaveBeenCalledOnce();
         expect(deps.createDbMessage).toHaveBeenCalledOnce();
       } finally { vi.useRealTimers(); }
