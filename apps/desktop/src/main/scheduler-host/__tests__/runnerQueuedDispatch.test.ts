@@ -5838,12 +5838,20 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       cause: 'unobserved',
     },
     {
-      signal: 'Windows 未观测电源事件',
+      signal: 'Windows 间隔内没有收到休眠事件',
       platform: 'win32',
       suspend: false,
+      level: 'warn',
+      message: '[runner] absorbed event-loop stall gap into queued dispatch wait',
+      cause: 'event-loop-stall',
+    },
+    {
+      signal: 'Windows 间隔内收到休眠与唤醒',
+      platform: 'win32',
+      suspend: true,
       level: 'info',
-      message: '[runner] absorbed unobserved gap into queued dispatch wait',
-      cause: 'unobserved',
+      message: '[runner] absorbed system-suspend gap into queued dispatch wait',
+      cause: 'system-suspend',
     },
     {
       signal: 'macOS 间隔内收到休眠与唤醒',

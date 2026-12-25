@@ -314,7 +314,14 @@ export function createSleepAware(deps: SleepAwareDeps) {
     }
   }
 
-  const stops = mode === 'off' ? [] : [
+  const stops = mode === 'off' ? [
+    deps.subscribe('suspend', () => {
+      lastSuspendAt = deps.now();
+    }),
+    deps.subscribe('resume', () => {
+      lastResumeAt = deps.now();
+    }),
+  ] : [
     deps.subscribe('suspend', () => {
       powerSuspendedAt ??= monotonicNow();
       revertedPowerSuspend = undefined;
@@ -372,7 +379,6 @@ export function createSleepAware(deps: SleepAwareDeps) {
       return () => { remoteWakeListeners.delete(listener); };
     },
     didSystemSuspendSince(sinceMs: number): boolean | undefined {
-      if (mode === 'off') return undefined;
       return (
         state === 'asleep' ||
         (lastSuspendAt !== undefined && lastSuspendAt >= sinceMs) ||

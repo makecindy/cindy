@@ -936,10 +936,29 @@ describe('sleep-aware chronological replay', () => {
     expect(h.log.mock.calls.filter(([message, fields]) => message === 'state changed' && fields.reason === 'unlock').length).toBeGreaterThan(0);
   });
 
-  it('tracks real OS suspend and resume timestamps independently of shadow mode for gap classification', () => {
-    const off = harness('linux');
-    expect(off.tracker.didSystemSuspendSince(0)).toBeUndefined();
+  it.each(['linux', 'win32'] as const)('tracks real OS suspend and resume timestamps on %s even when sleep work gating is off', (platform) => {
+    const off = harness(platform);
+    expect(off.tracker.getMode()).toBe('off');
+    expect(off.tracker.didSystemSuspendSince(0)).toBe(false);
 
+    const beforeSuspend = off.getNow();
+    off.jump(45_000);
+    expect(off.tracker.didSystemSuspendSince(beforeSuspend)).toBe(false);
+
+    const suspendedAt = off.getNow();
+    off.emit('suspend');
+    expect(off.tracker.didSystemSuspendSince(suspendedAt)).toBe(true);
+
+    off.jump(60_000);
+    off.emit('resume');
+    const resumedAt = off.getNow();
+    expect(off.tracker.didSystemSuspendSince(suspendedAt)).toBe(true);
+    expect(off.tracker.didSystemSuspendSince(resumedAt + 1)).toBe(false);
+    expect(off.tracker.isHeld()).toBe(false);
+    expect(off.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 0 });
+  });
+
+  it('tracks real OS suspend and resume timestamps independently of shadow mode for gap classification', () => {
     const h = harness('darwin', 'shadow');
     const t0 = h.getNow();
     expect(h.tracker.didSystemSuspendSince(t0)).toBe(false);
