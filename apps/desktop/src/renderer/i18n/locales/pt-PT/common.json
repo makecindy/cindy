@@ -1740,7 +1740,7 @@
     "INVALID_PARAMS": "Entrada inválida. Verifique e tente novamente.",
     "PRECONDITION_FAILED": "Esta ação está indisponível no estado atual. Tente novamente.",
     "PROVIDER_GROUP_CHANGED": "O grupo de computadores foi alterado noutro local, pelo que esta ação não foi aplicada. Reveja as definições mais recentes e tente novamente.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar quanto contexto esta tarefa utiliza. Mantenha o modelo atual ou inicie uma nova tarefa.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado. A Cindy não consegue medir o contexto utilizado e, por isso, não pode confirmar se cabe no modelo de destino. Mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo atual. Verifique a definição da janela para um modelo personalizado. Se não puder ser alterada, mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Se for um modelo personalizado, no computador onde a ligação está configurada, aceda a “Definições → Fornecedores”, selecione a ligação, abra “Definições avançadas” do modelo e introduza a janela real em “Limite de contexto”. Depois, selecione novamente o modelo. Se não puder ser alterada, escolha outro modelo ou inicie uma nova tarefa.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo não alterado: esta tarefa remota não consegue preparar o contexto com segurança para a janela mais pequena. Mantenha o modelo atual ou escolha o modelo de destino numa nova tarefa.",
@@ -20013,6 +20013,8 @@
       "subtitle_many": "{{count}} mensagens selecionadas"
     },
     "errorBanner": {
+      "currentModelLabel": "Modelo atual: {{model}}",
+      "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.",
       "companionDefaultModelHint": "{{message}} Se acabou de alterar o modelo predefinido dos amigos, pode voltar ao anterior em Fornecedores → Roteamento inteligente. Se a mudança continuar a falhar, abra as definições dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico de conversas e as mensagens pendentes são mantidos e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e volte a enviar.",
       "companionRequestTooLarge": "Esta conversa com o seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",

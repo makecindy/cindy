@@ -619,6 +619,19 @@ describe('Pi account-pool model window selection', () => {
     expect(f.closeSession).not.toHaveBeenCalled();
   });
 
+  it('identifies the live and requested models without applying a staged choice on unknown usage', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local');
+    Object.assign(f.row, { model: target, contextTokens: 0, lastTurnEndedAt: Date.now() });
+    Object.assign(f.live, { getContextUsage: async () => { throw new Error('private RPC response'); } });
+    await expect(f.apply()).rejects.toMatchObject({
+      code: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+      message: expect.stringContaining('models=["Current","Pool target"]'),
+    });
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.getSession()?.model).toBe(current);
+  });
+
   it.each([0, Number.NaN, 220_000])('keeps Pi history protected when live usage is %s', async totalTokens => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
