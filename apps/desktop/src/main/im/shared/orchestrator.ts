@@ -36,6 +36,7 @@ export interface ImOrchestrator {
   readonly repo: ImSessionRepo;
   readonly cards: ImCardBuilders;
   readonly turnRunner: ImTurnRunner;
+  readonly mirrorLocalTurns?: () => boolean;
   detachFromSession(sessionId: string): void;
   disposeAllSessions(): Promise<void>;
   unregister(): void;
@@ -45,6 +46,7 @@ export interface CreateImOrchestratorOptions {
   instanceKey?: string;
   inboundSource?: 'teammate' | 'personal';
   companionBotId?: string | ((chatId?: string) => string | null);
+  mirrorLocalTurns?: () => boolean;
 }
 
 const registry = new Map<string, ImOrchestrator>();
@@ -57,9 +59,64 @@ async function readActiveChannelLink(sessionId: string, role: 'canonical' | 'cha
   return link;
 }
 
+type ChannelTurnSession = Parameters<ImTurnRunner['attachSessionOutput']>[0];
+
+async function mirrorWechatLocalTurn(session: ChannelTurnSession): Promise<ImOrchestrator | null> {
+  const generation = captureImAccountGeneration();
+  if (generation === null) return null;
+  const mirrorEnabled = (o: ImOrchestrator): boolean => {
+    if (o.adapter.channel !== 'wechat') return false;
+    try { return o.mirrorLocalTurns?.() === true; } catch { return false; }
+  };
+  const candidates = [...registry.values()].filter(mirrorEnabled);
+  if (candidates.length !== 1) return null;
+  const orchestrator = candidates[0]!;
+  const status = orchestrator.adapter.im.getStatus();
+  if (status.kind !== 'connected') return null;
+  const connectedBotId = orchestrator.adapter.getBotContextId?.() ?? status.appId;
+  if (!connectedBotId) return null;
+  let row: typeof sessionsTable.$inferSelect | undefined;
+  try {
+    [row] = await getDbClient().drizzle.select().from(sessionsTable)
+      .where(eq(sessionsTable.id, session.id)).limit(1);
+  } catch {
+    return null;
+  }
+  if (!row || row.status === 'deleted' || row.status === 'archived' || row.source !== 'wechat' ||
+      typeof row.imBotContextId !== 'string' || !row.imBotContextId ||
+      typeof row.imUserId !== 'string' || !row.imUserId ||
+      row.imBotContextId !== connectedBotId ||
+      !isImAccountGenerationCurrent(generation) ||
+      orchestrator.turnRunner.hasPendingSessionInput?.(session.id) === true) return null;
+  const peerId = row.imUserId;
+  const finalRouteCurrent = async () => {
+    if (!isImAccountGenerationCurrent(generation) || !mirrorEnabled(orchestrator)) return false;
+    const liveStatus = orchestrator.adapter.im.getStatus();
+    if (liveStatus.kind !== 'connected') return false;
+    const liveBotId = orchestrator.adapter.getBotContextId?.() ?? liveStatus.appId;
+    if (!liveBotId || liveBotId !== connectedBotId) return false;
+    const [current] = await getDbClient().drizzle.select().from(sessionsTable)
+      .where(eq(sessionsTable.id, session.id)).limit(1);
+    return !!current && current.status !== 'deleted' && current.status !== 'archived' &&
+      current.source === 'wechat' && current.imBotContextId === connectedBotId &&
+      current.imUserId === peerId && isImAccountGenerationCurrent(generation);
+  };
+  try {
+    orchestrator.turnRunner.attachSessionOutput(session, peerId, {
+      attached: false, nativeChannel: true, mirrorLocal: true, finalRouteCurrent,
+    }, undefined);
+  } catch {
+    return null;
+  }
+  return orchestrator;
+}
+
 const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (session, phase, source, request) => {
   if (phase !== 'starting' || source === undefined) {
-    for (const orchestrator of registry.values()) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
+    const mirrored = phase === 'starting' ? await mirrorWechatLocalTurn(session) : null;
+    for (const orchestrator of registry.values()) {
+      if (orchestrator !== mirrored) orchestrator.turnRunner.noteChannelTurnSource(session, undefined);
+    }
     return;
   }
   if (source === 'provider-wake' || source === 'provider-wake-local') {
@@ -419,6 +476,7 @@ export function createImOrchestrator(
     repo,
     cards,
     turnRunner,
+    ...(options.mirrorLocalTurns ? { mirrorLocalTurns: options.mirrorLocalTurns } : {}),
     detachFromSession: (sessionId) => turnRunner.detachFromSession(sessionId),
     disposeAllSessions: () => turnRunner.disposeAllSessions(),
     unregister: () => {

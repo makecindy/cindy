@@ -85,6 +85,7 @@ import type { HomeTeammatesViewMode } from './homeViewPreferenceStore';
 export const HOME_TEAMMATE_PREVIEW_LIMIT = 3;
 const STRIP_AVATAR_SIZE = TEAMMATE_AVATAR.strip;
 const STRIP_CELL_WIDTH = TEAMMATE_AVATAR.stripTarget;
+const STRIP_PIN_DIVIDER_HEIGHT = 20;
 const SHOW_ALL_ROW_HEIGHT = 48;
 
 export function useHomeTeammatesSectionContext() {
@@ -780,9 +781,15 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       </View>
     </SwipeableSectionHeader>
     {headerOnly || !entries.length ? null
-      : showStrip ? <DisclosureItem exit>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
-          {entries.map(entry => <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
+      : showStrip ? (() => {
+        const pinnedEntries: TeammateListEntry[] = [];
+        const unpinnedEntries: TeammateListEntry[] = [];
+        for (const entry of entries) {
+          if (pinStateOf(entry).pinned) pinnedEntries.push(entry);
+          else unpinnedEntries.push(entry);
+        }
+        const renderStripCell = (entry: TeammateListEntry) => (
+          <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
             pinned={pinStateOf(entry).pinned}
             selected={!activeSelection.highlightSidebarSelection ? undefined : entry.kind === 'group'
               ? isBotGroupRowActive(activeSelection, { groupId: entry.row.item.ref.id, deviceId: entry.row.host.deviceId })
@@ -802,10 +809,26 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             ackKey={entry.kind === 'bot' ? teammateKeyForRow(entry.row) : undefined}
             onPress={() => entry.kind === 'group' ? openGroup(entry.row) : openTeammate(entry.row)}
             onBeforeMenuOpen={swipeRegistry ? () => { swipeRegistry.closeOpenRow(); } : undefined}
-            onTogglePin={canTogglePin(entry) ? () => { void togglePin(entry); } : undefined} />)}
-        </ScrollView>
-        {stripActiveTasks}
-      </DisclosureItem>
+            onTogglePin={canTogglePin(entry) ? () => { void togglePin(entry); } : undefined} />
+        );
+        return (
+          <DisclosureItem exit>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
+              {pinnedEntries.map(renderStripCell)}
+              {pinnedEntries.length > 0 && unpinnedEntries.length > 0 ? (
+                <View
+                  style={styles.stripPinDivider}
+                  testID="home.teammatesStrip.pinDivider"
+                  accessibilityElementsHidden
+                  importantForAccessibility="no"
+                />
+              ) : null}
+              {unpinnedEntries.map(renderStripCell)}
+            </ScrollView>
+            {stripActiveTasks}
+          </DisclosureItem>
+        );
+      })()
       : <DisclosureItem exit>
         {preview.map((entry, index) => renderRow(entry, !hasMore && index === preview.length - 1))}
         {hasMore && showAll ? <DisclosureItem exit>{extra.map(entry => renderRow(entry, false))}</DisclosureItem> : null}
@@ -1071,6 +1094,12 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   headerUnreadAction: { alignItems: 'center', justifyContent: 'center', minWidth: 44, minHeight: 44, paddingHorizontal: spacing.xs, backgroundColor: 'transparent' },
   headerAction: { alignItems: 'center', justifyContent: 'center', minWidth: 44, minHeight: 44, borderRadius: radius.pill, backgroundColor: 'transparent' },
   strip: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingBottom: spacing.md },
+  stripPinDivider: {
+    width: 1,
+    height: STRIP_PIN_DIVIDER_HEIGHT,
+    marginTop: (TEAMMATE_AVATAR.stripTarget - STRIP_AVATAR_SIZE) / 2 + (STRIP_AVATAR_SIZE - STRIP_PIN_DIVIDER_HEIGHT) / 2,
+    backgroundColor: colors.border,
+  },
   cell: { width: STRIP_CELL_WIDTH, minHeight: TEAMMATE_AVATAR.stripTarget, alignItems: 'center', gap: spacing.xs,
     paddingVertical: (TEAMMATE_AVATAR.stripTarget - STRIP_AVATAR_SIZE) / 2, borderRadius: radius.container },
   cellAvatar: { width: STRIP_AVATAR_SIZE, height: STRIP_AVATAR_SIZE },
