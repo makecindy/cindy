@@ -10,11 +10,14 @@ import { scanImportSkillReferences } from './skillFileStreams.js';
 import { discoverImportSkills } from './skills.js';
 import { indexAutomationDependencies, normalizeAutomation } from './sourceAutomations.js';
 import { memoryFileContent } from './memoryFiles.js';
-import { CompanionImportError, object, string, type ImportItem, type ImportSnapshot, type ImportSource } from './types.js';
+import { CompanionImportError, importFailureCode, object, string, type ImportItem, type ImportSnapshot, type ImportSource } from './types.js';
+import { createLogger } from '../logger.js';
 import { expandHome, isHomePath } from './homePathCore.js';
 import { discoverGrokBotSources, inspectGrokBotSource } from './grokBot.js';
 import { isLooseBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
 import type { CompanionImportBotPlatform } from '@cindy/maker-shared/companion-import';
+
+const log = createLogger('bot-import:sources');
 
 export interface SourceReaderDeps {
   home: string;
@@ -82,31 +85,46 @@ function agentRows(config: Record<string, unknown>): Record<string, unknown>[] {
 
 export async function discoverImportSources(deps: SourceReaderDeps, reader = createImportSourceReader(deps)): Promise<ImportSource[]> {
   const results: ImportSource[] = [];
+  const failures: unknown[] = [];
+  const collect = async (kind: 'hermes' | 'openclaw', read: () => Promise<ImportSource[]>) => {
+    try { results.push(...await read()); }
+    catch (error) {
+      if (error instanceof CompanionImportError && error.code === 'SOURCE_SNAPSHOT_TOO_LARGE') throw error;
+      failures.push(error);
+      log.warn(`skipped unreadable ${kind} import source: ${importFailureCode(error)}`);
+    }
+  };
   const hermesRoot = sourcePath(deps.home, deps.env.HERMES_HOME || path.join(deps.home, '.hermes'), deps.home);
-  const roots = [{ root: hermesRoot, id: 'default' }, ...(await directories(path.join(hermesRoot, 'profiles'))).map(id => ({ root: path.join(hermesRoot, 'profiles', id), id }))];
-  for (const { root, id } of roots) {
+  const roots = [{ root: hermesRoot, id: 'default' }];
+  await collect('hermes', async () => {
+    roots.push(...(await directories(path.join(hermesRoot, 'profiles'))).map(id => ({ root: path.join(hermesRoot, 'profiles', id), id })));
+    return [];
+  });
+  for (const { root, id } of roots) await collect('hermes', async () => {
     const configFile = path.join(root, 'config.yaml');
-    if (await reader.readText(root, configFile) === undefined) continue;
+    if (await reader.readText(root, configFile) === undefined) return [];
     const values = await reader.readConfig(root, configFile);
     const terminal = object(values.terminal);
     const workspace = string(terminal.cwd) || string(values.workdir) || root;
-    results.push({ kind: 'hermes', agentId: id, name: string(values.name) || id, root, configFile,
-      workspace: sourcePath(deps.home, workspace, root) });
-  }
+    return [{ kind: 'hermes', agentId: id, name: string(values.name) || id, root, configFile,
+      workspace: sourcePath(deps.home, workspace, root) }];
+  });
   const clawRoot = sourcePath(deps.home, deps.env.OPENCLAW_STATE_DIR || path.join(deps.home, '.openclaw'), deps.home);
   const configFile = sourcePath(deps.home, deps.env.OPENCLAW_CONFIG_PATH || path.join(clawRoot, 'openclaw.json'), clawRoot);
-  if (await reader.readText(path.dirname(configFile), configFile) !== undefined) {
+  await collect('openclaw', async () => {
+    if (await reader.readText(path.dirname(configFile), configFile) === undefined) return [];
     const values = await reader.readConfig(path.dirname(configFile), configFile);
     const defaults = object(object(values.agents).defaults);
-    for (const row of agentRows(values)) {
+    return agentRows(values).map((row): ImportSource => {
       const id = string(row.id);
       if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id)) throw new CompanionImportError('SOURCE_AGENT_INVALID');
-      results.push({ kind: 'openclaw', agentId: id, name: string(row.name) || string(object(row.identity).name) || id,
+      return { kind: 'openclaw', agentId: id, name: string(row.name) || string(object(row.identity).name) || id,
         root: clawRoot, configFile,
-        workspace: sourcePath(deps.home, deps.env.OPENCLAW_WORKSPACE_DIR || string(row.workspace) || string(defaults.workspace) || path.join(clawRoot, id === 'main' ? 'workspace' : `workspace-${id}`), clawRoot) });
-    }
-  }
+        workspace: sourcePath(deps.home, deps.env.OPENCLAW_WORKSPACE_DIR || string(row.workspace) || string(defaults.workspace) || path.join(clawRoot, id === 'main' ? 'workspace' : `workspace-${id}`), clawRoot) };
+    });
+  });
   results.push(...await discoverGrokBotSources(deps.home));
+  if (!results.length && failures.length) throw failures[0];
   return results;
 }
 
