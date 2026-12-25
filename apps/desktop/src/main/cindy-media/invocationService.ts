@@ -10,6 +10,7 @@ import { ingestMedia } from './ingest.js';
 import { downloadMediaResult } from './mediaDownload.js';
 import { fetchVideoTaskContent, isVideoTaskContentRef, videoTaskContentUrl } from './videoTaskContent.js';
 import { configureMediaInvocationRuntime } from './invocationServiceCore.js';
+import { renderSvgPreview } from './svgPreview.desktop.js';
 
 const mediaBilling = () => import('../usage/gatewayMediaBilling.js');
 
@@ -38,6 +39,7 @@ configureMediaInvocationRuntime({
   imageCache: { resolveSafe: url => imageCacheStore.resolveSafe(url) },
   videoCache: { resolveSafe: url => videoCacheStore.resolveSafe(url) },
   ingestMedia: (...args) => ingestMedia(...args),
+  renderSvgPreview: absPath => renderSvgPreview(absPath),
   downloadMediaResult: input => downloadMediaResult(input),
   videoTaskContent: {
     fetchVideoTaskContent: (...args) => fetchVideoTaskContent(...args),

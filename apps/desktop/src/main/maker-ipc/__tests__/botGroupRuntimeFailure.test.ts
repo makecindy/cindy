@@ -90,8 +90,17 @@ describe('group runtime failure diagnostics', () => {
     [{ reason: 'pi-prompt-timeout', message: '[REDACTED]' }, 'RUNTIME_TIMEOUT'],
     [{ sdkError: 'pi rpc timeout after 60000ms: prompt' }, 'RUNTIME_TIMEOUT'],
     [{ code: 'unknown', message: 'private prompt' }, 'RUNTIME_ERROR'],
+    [{ reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' }, 'RUNTIME_ERROR'],
+    [{ reason: 'provider_auth_or_access', message: 'The current model source is unavailable' }, 'AUTH_REQUIRED'],
+    [{ reason: 'provider_auth_or_access', message: 'Invalid access token' }, 'AUTH_REQUIRED'],
   ])('classifies structured terminal diagnostics %j', (error, code) => {
     expect(botGroupRuntimeFailureCode(error)).toBe(code);
+  });
+
+  it('uses the generic runtime failure for the fixed ACP source-unavailable notice', () => {
+    const notice = Object.assign(new Error('The current model source is unavailable.'), { reason: 'provider_auth_or_access' });
+    expect(botGroupRuntimeFailureCode(notice)).toBe('RUNTIME_ERROR');
+    expect(botGroupRuntimeFailureCode({ code: 'provider_auth_or_access', message: 'The current model source is unavailable.' })).toBe('AUTH_REQUIRED');
   });
 
   it('accepts only exact public codes from stored failure details', () => {

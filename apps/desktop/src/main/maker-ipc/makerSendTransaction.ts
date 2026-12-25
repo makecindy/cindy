@@ -153,6 +153,7 @@ import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
   AUTO_REVIEW_INTERRUPTED_CONTINUATION,
+  delegatedReceiptRejected,
   extractAutoReviewComposerQuotes,
   isUntrustedInputSource,
   readAutoReviewUserText,
@@ -2293,6 +2294,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         && !persistUserMessage?.botTaskCoordination
         && hasInterruptedReceipt;
       let applyInterruptedScope = false;
+      let rejectTaskReceiptContinuation = false;
       if (!resolveScheduledIntent && restoredAutoReviewIntent === undefined && so[AUTO_REVIEW_DELEGATED_CONTINUATION]
         && (!mainOwnedSendContext || mainOwnedSendContext.origin.kind === 'desktop')) {
         const history = await deps.readAutoReviewHistory?.(sessionId) ?? [];
@@ -2301,6 +2303,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           restoredAutoReviewIntent = restored.intent;
           applyInterruptedScope = Boolean(deps.readAutoReviewHistory) && (restored.intent === '' || restored.scoped);
         } else {
+          rejectTaskReceiptContinuation = delegatedReceiptRejected(history, forwardedReceipt, sessionId);
           restoredAutoReviewIntent = restoreDelegatedAutoReviewIntent(history, forwardedReceipt, sessionId);
         }
       }
@@ -2590,7 +2593,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                 return intent;
               } } : {}),
           [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
-          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !applyInterruptedScope && !resolveScheduledIntent
+          ...(so[AUTO_REVIEW_DELEGATED_CONTINUATION] && !applyInterruptedScope && !rejectTaskReceiptContinuation && !resolveScheduledIntent
             ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }
             : {}),
           ...(so[INHERITED_CAPABILITY_SELECTION] !== undefined

@@ -1708,7 +1708,7 @@
     "INVALID_PARAMS": "参数无效，请检查后重试。",
     "PRECONDITION_FAILED": "当前状态下无法执行此操作，请稍后重试。",
     "PROVIDER_GROUP_CHANGED": "电脑组已在别处修改，本次操作未执行。请查看最新设置后重新操作",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切换：无法确认当前任务已使用的上下文。请保留当前模型，或新建任务后再选择",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切换：无法确认当前任务已用的上下文有多长，因此无法判断目标模型能否容纳。请保留当前模型，或新建任务后再选择",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未切换：无法确认当前模型的上下文窗口。请检查自定义模型的窗口设置；若无法修改，请保留当前模型或新建任务",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未切换：无法确认目标模型的上下文窗口。若为自定义模型，请在配置该连接的电脑上前往「设置 → 模型供应商」，选择对应连接，在该模型的「高级设置」中将「上下文上限」填为模型的真实窗口，再重新选择该模型。若无法修改，请选择其他模型或新建任务",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未切换：远程任务无法为更小的上下文窗口安全整理上下文。请保留当前模型，或新建任务后选择目标模型",
@@ -2759,7 +2759,18 @@
         "importWriteError": "无法保存主题，检查磁盘空间与权限",
         "importInternalError": "无法读取或处理该文件，尝试重新选择",
         "openDirFailed": "打开目录失败：{{error}}",
-        "refreshed": "已刷新本地主题"
+        "refreshed": "已刷新本地主题",
+        "installed": "已导入的主题",
+        "installedNote": "每个主题可以单独移除；同一主题包里的其他主题会保留，最后一个主题被移除后才会清理包文件。",
+        "remove": "移除 {{name}}（{{type}}）",
+        "removeConfirm": "移除 {{name}}（{{type}}）？",
+        "removeDetail": "只会移除这一套主题。同一主题包中的其他主题仍可使用；当这个包里没有任何剩余主题时，会一并清理包文件。",
+        "removeConfirmAction": "移除主题",
+        "removeSuccess": "已移除 {{name}}（{{type}}）",
+        "removeFailed": "无法移除 {{name}}（{{type}}），请检查主题目录权限后重试",
+        "removeNotFound": "{{name}}（{{type}}）已不在已安装列表中，列表已刷新",
+        "removeBusy": "另一个主题操作正在进行，请稍后重试",
+        "removeInvalid": "无法从界面移除此主题"
       },
       "font": {
         "reset": "恢复默认",
@@ -5973,6 +5984,10 @@
         "reset": "恢复默认",
         "unavailable": "已选目录当前不可访问；新对话将暂时使用 Cindy 管理的专用目录。"
       },
+      "syncDesktopReplies": {
+        "title": "同步电脑端回复到微信",
+        "hint": "开启后，绑定的个人微信对话中由电脑端发起的轮次，助手终稿也会发送给对应的微信联系人；不同步中间进度、工具调用或错误。"
+      },
       "unbind": {
         "title": "解绑个人微信？",
         "description": "解绑会停止收发、删除本机微信凭证并清理未完成的执行。已创建的 Cindy 任务、历史消息和已保存附件会保留。",
@@ -5986,7 +6001,8 @@
         "unbindFailed": "解绑失败，请稍后重试",
         "workingDirSaved": "微信新对话工作目录已更新",
         "workingDirReset": "微信新对话已恢复使用默认目录",
-        "workingDirFailed": "更新工作目录失败，请重新选择"
+        "workingDirFailed": "更新工作目录失败，请重新选择",
+        "syncDesktopRepliesFailed": "更新电脑端回复同步开关失败，请重试"
       },
       "companion": {
         "assigned": "由绑定的伙伴回复",
@@ -6520,6 +6536,27 @@
           "idle": "当前记忆与技能都很整洁，无需改动",
           "skipped": "暂无需要整理的伙伴",
           "failed": "记忆整理失败"
+        },
+        "history": {
+          "title": "最近运行记录",
+          "empty": "还没有运行记录",
+          "period": "开始于 {{start}}，结束于 {{end}}",
+          "triggers": {
+            "manual": "手动",
+            "scheduled": "定时"
+          },
+          "outcomes": {
+            "idle": "无需改动",
+            "updated": "已更新",
+            "error": "失败"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已达上限。请稍后重试，或换用其他模型。",
+            "timeout": "运行时间过长，已停止。请稍后重试。",
+            "notReady": "Cindy 尚未准备好，请稍后重试。",
+            "noModel": "没有可用的模型。请检查模型设置后重试。",
+            "failed": "整理未能完成，请稍后重试。"
+          }
         }
       }
     },
@@ -10663,7 +10700,6 @@
         "debugTitle": "确认使用 Cindy 调试身份",
         "debugDescription": "安装后，这个开发副本向下列域名发送请求时，会附带用你当前个人身份签发的调试令牌。请确认这是你刚刚构建的插件；不确认也会照常安装，只是不使用调试身份。",
         "debugHostsLabel": "接收调试令牌的域名",
-        "typedIdLabel": "输入插件 id <strong>{{id}}</strong> 以确认",
         "confirm": "安装并允许自测",
         "cancel": "取消",
         "debugConfirm": "安装并使用调试身份",
@@ -14387,6 +14423,7 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任务",
+      "silentTasks": "静默任务",
       "activeTasksHint": "查看结果不会完成任务",
       "unread": "未读结果",
       "outputs": "输出内容",
@@ -19745,6 +19782,8 @@
       "failed": "图片生成失败，请重试"
     },
     "errorBanner": {
+      "currentModelLabel": "当前模型：{{model}}",
+      "targetModelLabel": "目标模型：{{model}}",
       "companionModelRequired": "为此对话选择一个可用模型，或到主力电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」配置后重试原消息。",
       "companionDefaultModelHint": "{{message}}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。若仍无法切换，请到伙伴设置里选择「重启伙伴」重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型再发送。",
       "companionRequestTooLarge": "当前伙伴对话的历史请求超过本机 Proxy 大小限制。可压缩或重建当前对话以保留文字进度与待发队列，再继续对话。",
@@ -20593,6 +20632,11 @@
       "openInCurrentWindow": "在当前窗口打开",
       "locateProject": "定位到项目",
       "shiftClick": "Shift+点击"
+    },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "复制",
+      "copied": "已复制"
     },
     "ghostSummon": {
       "directiveLabel": "追加给模型的指令",
