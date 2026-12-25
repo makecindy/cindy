@@ -6752,9 +6752,9 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
   );
 }
 
-function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
+function buildAgentTaskMeta(model: AgentTaskCardModel, modelLabel: string): string[] {
   const reported = subagentActivityLabelKey(model.reportedActivity);
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status), modelLabel];
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
@@ -6806,10 +6806,22 @@ function AgentTaskCard({
     [item.toolCall, item.update, tool],
   );
   const requestedTaskCount = piRequestedTaskCount(item, tool);
+  const reportedModel = item.update?.model;
+  const input = tool?.input;
+  const collabReceivers = item.update?.provider === 'codex' && tool?.toolName.startsWith('collab:')
+    && !tool.acp && !tool.mcpToolName && input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>).receiverThreadIds : undefined;
+  const hasMultipleReceivers = (item.update?.receiverThreadIds?.length ?? 0) > 1
+    || (Array.isArray(collabReceivers) && new Set(collabReceivers.filter(
+      (id): id is string => typeof id === 'string' && !!id.trim(),
+    ).map(id => id.trim())).size > 1);
+  const modelName = !requestedTaskCount && !hasMultipleReceivers
+    && typeof reportedModel === 'string' ? reportedModel.trim() : '';
+  const modelLabel = modelName ? `${t('message.systemCard.modelLabel')}: ${modelName}` : t('message.usageCost.unknownModel');
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
     : t('message.renderer.subagentTaskTitle');
-  const subtitle = buildAgentTaskMeta(model).join(' · ');
+  const subtitle = buildAgentTaskMeta(model, modelLabel).join(' · ');
   const layout = useMemo(
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
@@ -6871,6 +6883,7 @@ function AgentTaskCard({
       ) : null}
       testID="message.agentTaskToggle"
     >
+      <Text selectable style={styles.detailText} testID="message.agentTaskModel">{modelLabel}</Text>
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
           {requestedTaskCount ? (
