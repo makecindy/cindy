@@ -202,11 +202,32 @@ async function startOwnerPeer(
   remoteHandle?: (src: string, request: unknown) => Promise<unknown>,
 ) {
   const invokes: InvokePayload[] = [];
+  const linkOpens: LinkOpenPayload[] = [];
   const remoteFrames: Array<{ op?: string; method?: string; runId?: string; callId?: string }> = [];
   let holdCatalog = false;
   const heldCatalogFrames: Envelope[] = [];
   let holdRemote = false;
   const heldRemoteResponders: Array<() => void> = [];
+  let holdLinkAccept = false;
+  const heldLinkAccepts: Array<() => void> = [];
+  let linkAcceptDelayMs: ((index: number) => number) | null = null;
+  let invokeDelayMs = 0;
+  const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+  const scheduleDelayed = (ms: number, fn: () => void) => {
+    if (ms <= 0) {
+      fn();
+      return;
+    }
+    const timer = setTimeout(() => {
+      pendingTimers.delete(timer);
+      fn();
+    }, ms);
+    pendingTimers.add(timer);
+  };
+  t.after(() => {
+    for (const timer of pendingTimers) clearTimeout(timer);
+    pendingTimers.clear();
+  });
   const client = new DeviceLinkClient({
     getWsUrl: () => url,
     getToken: async () => `synthetic-${peerId}`,
@@ -216,15 +237,27 @@ async function startOwnerPeer(
   client.onFrame(frame => {
     if (frame.kind === 'link-open') {
       const open = frame.payload as LinkOpenPayload;
+      linkOpens.push(open);
+      const openIndex = linkOpens.length;
       if (!open.capabilities?.includes(PROVIDER_SHARE_RELAY_CAPABILITY)) {
         client.closeLink(frame.src!, 'revoked', 'inbound');
         return;
       }
-      client.sendLinkAccept(frame.src!, frame.id!, {
-        appVersion: 'fixture',
-        allowlistHash: 'fixture',
-        capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, PROVIDER_SHARE_RELAY_CAPABILITY],
-      });
+      const sendAccept = () => {
+        try {
+          client.sendLinkAccept(frame.src!, frame.id!, {
+            appVersion: 'fixture',
+            allowlistHash: 'fixture',
+            capabilities: [DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, PROVIDER_SHARE_RELAY_CAPABILITY],
+          });
+        } catch { }
+      };
+      if (holdLinkAccept) {
+        heldLinkAccepts.push(sendAccept);
+        return;
+      }
+      const delay = linkAcceptDelayMs ? linkAcceptDelayMs(openIndex) : 0;
+      scheduleDelayed(delay, sendAccept);
       return;
     }
     if (frame.kind !== 'invoke') return;
@@ -232,22 +265,28 @@ async function startOwnerPeer(
     invokes.push(payload);
     if (payload.channel === PROVIDER_SHARE_INSIGHTS_CHANNEL) {
       const req = (payload.args?.[0] ?? {}) as { includeUsage?: boolean };
-      client.sendInvokeResult(frame.src!, frame.id!, { ok: true, result: sampleInsights(Boolean(req.includeUsage)) });
+      scheduleDelayed(invokeDelayMs, () => {
+        try {
+          client.sendInvokeResult(frame.src!, frame.id!, { ok: true, result: sampleInsights(Boolean(req.includeUsage)) });
+        } catch { }
+      });
       return;
     }
     if (payload.channel === REMOTE_AGENT_CHANNEL && remoteHandle) {
       const request = (payload.args?.[0] ?? {}) as (typeof remoteFrames)[number];
       remoteFrames.push(request);
       const respond = () => {
-        void (async () => {
-          let reply: InvokeResultPayload;
-          try {
-            reply = { ok: true, result: await remoteHandle(frame.src ?? 'host', request) };
-          } catch (error) {
-            reply = { ok: false, error: { code: 'IPC_ERROR', message: (error as Error).message } };
-          }
-          try { client.sendInvokeResult(frame.src!, frame.id!, reply); } catch { }
-        })();
+        scheduleDelayed(invokeDelayMs, () => {
+          void (async () => {
+            let reply: InvokeResultPayload;
+            try {
+              reply = { ok: true, result: await remoteHandle(frame.src ?? 'host', request) };
+            } catch (error) {
+              reply = { ok: false, error: { code: 'IPC_ERROR', message: (error as Error).message } };
+            }
+            try { client.sendInvokeResult(frame.src!, frame.id!, reply); } catch { }
+          })();
+        });
       };
       if (holdRemote) heldRemoteResponders.push(respond);
       else respond();
@@ -257,9 +296,13 @@ async function startOwnerPeer(
       heldCatalogFrames.push(frame);
       return;
     }
-    client.sendInvokeResult(frame.src!, frame.id!, {
-      ok: true,
-      result: { providers: [{ id: 'anthropic', name: 'Claude', connected: true }] },
+    scheduleDelayed(invokeDelayMs, () => {
+      try {
+        client.sendInvokeResult(frame.src!, frame.id!, {
+          ok: true,
+          result: { providers: [{ id: 'anthropic', name: 'Claude', connected: true }] },
+        });
+      } catch { }
     });
   });
   t.after(() => client.stop());
@@ -268,7 +311,19 @@ async function startOwnerPeer(
   return {
     client,
     invokes,
+    linkOpens,
     remoteFrames,
+    setLinkAcceptDelay(fn: ((index: number) => number) | null) { linkAcceptDelayMs = fn; },
+    setHoldLinkAccept(value: boolean) { holdLinkAccept = value; },
+    heldLinkAcceptCount: () => heldLinkAccepts.length,
+    releaseLinkAccept() {
+      const fn = heldLinkAccepts.shift();
+      if (fn) fn();
+    },
+    releaseAllLinkAccepts() {
+      for (const fn of heldLinkAccepts.splice(0)) fn();
+    },
+    setInvokeDelay(ms: number) { invokeDelayMs = ms; },
     setHoldCatalog(value: boolean) { holdCatalog = value; },
     heldCatalogCount: () => heldCatalogFrames.length,
     releaseCatalog() {
@@ -548,7 +603,7 @@ async function setupHarness(context: TestContext, options: { injectSession?: boo
     assertCurrent: () => { if (sessionStopped || !authorityValid) throw new Error('PERMISSION_DENIED'); },
   });
 
-  async function readInsights(shareId: string, includeUsage: boolean): Promise<ProviderShareInsights> {
+  async function readInsights(shareId: string, includeUsage: boolean, signal?: AbortSignal): Promise<ProviderShareInsights> {
     const port = guestReads({
       owner: getActiveDataOwnerPushStamp(),
       windowId: 1,
@@ -557,7 +612,7 @@ async function setupHarness(context: TestContext, options: { injectSession?: boo
     assert.ok(port);
     const prepared = await port.prepare(
       { action: 'insights', shareId, includeUsage },
-      { signal: AbortSignal.timeout(10_000), assertCurrent: () => {} } as never,
+      { signal: signal ?? AbortSignal.timeout(10_000), assertCurrent: () => {} } as never,
     );
     assert.ok('result' in prepared);
     return prepared.result as ProviderShareInsights;
@@ -880,4 +935,178 @@ test('when shareSession is injected, directory read snapshot stays isolated from
     h.ownerPeerA.releaseRemote();
     await abortedRead.catch(() => undefined);
   }
+});
+
+test('concurrent cold starts across directory, insights, and conversation share a single handshake with zero link-generation collision', { timeout: 90_000 }, async t => {
+  const combinations: Array<{
+    name: string;
+    run: (h: Awaited<ReturnType<typeof setupHarness>>) => Promise<void>;
+  }> = [
+    {
+      name: 'directory + conversation',
+      async run(h) {
+        const results = await Promise.allSettled([
+          readHostRemoteContextWindowCatalog(h.services, h.host, `share:${SHARE_ID}`),
+          h.outbound.start(h.remoteOwnerA.input(SHARE_ID)),
+        ]);
+        assert.equal(results[0].status, 'fulfilled', `directory failed: ${results[0].status === 'rejected' ? String(results[0].reason) : ''}`);
+        assert.equal(results[1].status, 'fulfilled', `conversation failed: ${results[1].status === 'rejected' ? String(results[1].reason) : ''}`);
+        assert.equal(h.ownerPeerA.linkOpens.length, 1);
+        await h.outbound.close('guest-session');
+      },
+    },
+    {
+      name: 'directory + insights',
+      async run(h) {
+        const results = await Promise.allSettled([
+          readHostRemoteContextWindowCatalog(h.services, h.host, `share:${SHARE_ID}`),
+          h.readInsights(SHARE_ID, false),
+        ]);
+        assert.equal(results[0].status, 'fulfilled', `directory failed: ${results[0].status === 'rejected' ? String(results[0].reason) : ''}`);
+        assert.equal(results[1].status, 'fulfilled', `insights failed: ${results[1].status === 'rejected' ? String(results[1].reason) : ''}`);
+        assert.equal(h.ownerPeerA.linkOpens.length, 1);
+      },
+    },
+    {
+      name: 'insights + conversation',
+      async run(h) {
+        const results = await Promise.allSettled([
+          h.readInsights(SHARE_ID, true),
+          h.outbound.start(h.remoteOwnerA.input(SHARE_ID)),
+        ]);
+        assert.equal(results[0].status, 'fulfilled', `insights failed: ${results[0].status === 'rejected' ? String(results[0].reason) : ''}`);
+        assert.equal(results[1].status, 'fulfilled', `conversation failed: ${results[1].status === 'rejected' ? String(results[1].reason) : ''}`);
+        assert.equal(h.ownerPeerA.linkOpens.length, 1);
+        await h.outbound.close('guest-session');
+      },
+    },
+    {
+      name: 'directory + insights + conversation all together',
+      async run(h) {
+        const results = await Promise.allSettled([
+          readHostRemoteContextWindowCatalog(h.services, h.host, `share:${SHARE_ID}`),
+          h.readInsights(SHARE_ID, false),
+          h.outbound.start(h.remoteOwnerA.input(SHARE_ID)),
+        ]);
+        for (const [idx, res] of results.entries()) {
+          assert.equal(res.status, 'fulfilled', `caller ${idx} failed: ${res.status === 'rejected' ? String(res.reason) : ''}`);
+        }
+        assert.equal(h.ownerPeerA.linkOpens.length, 1);
+        await h.outbound.close('guest-session');
+      },
+    },
+  ];
+
+  for (const combo of combinations) {
+    await t.test(combo.name, async sub => {
+      const h = await setupHarness(sub, { injectSession: true });
+      h.ownerPeerA.setLinkAcceptDelay(index => (index === 1 ? 300 : 320));
+      h.ownerPeerA.setInvokeDelay(100);
+      await combo.run(h);
+    });
+  }
+});
+
+test('initiator abort during shared handshake does not affect other valid waiters and pre-send abort writes zero link-open frames', { timeout: 30_000 }, async t => {
+  const h = await setupHarness(t, { injectSession: true });
+  h.ownerPeerA.setHoldLinkAccept(true);
+  try {
+    const preAborted = new AbortController();
+    preAborted.abort(new Error('cancelled before write'));
+    const preInvoke = h.host.createReceivedCatalogInvoke({ signal: preAborted.signal }, 'insights');
+    await assert.rejects(
+      preInvoke(`share:${SHARE_ID}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [{ version: 1, includeUsage: false }]),
+      /cancelled before write|aborted/i,
+    );
+    await h.host.drainGuardedDeviceReads();
+    assert.equal(h.ownerPeerA.linkOpens.length, 0);
+
+    const initiatorAbort = new AbortController();
+    const initiatorInvoke = h.host.createReceivedCatalogInvoke({ signal: initiatorAbort.signal }, 'insights');
+    const initiator = initiatorInvoke(`share:${SHARE_ID}`, PROVIDER_SHARE_INSIGHTS_CHANNEL, [{ version: 1, includeUsage: false }]);
+    const survivor = h.outbound.start(h.remoteOwnerA.input(SHARE_ID));
+    void initiator.catch(() => undefined);
+
+    await until(() => h.ownerPeerA.heldLinkAcceptCount() === 1, 'shared cold link-open reached owner');
+    assert.equal(h.ownerPeerA.linkOpens.length, 1);
+
+    initiatorAbort.abort(new Error('initiator stopped'));
+    await assert.rejects(initiator, /initiator stopped|aborted/i);
+
+    h.ownerPeerA.setHoldLinkAccept(false);
+    h.ownerPeerA.releaseAllLinkAccepts();
+
+    const started = await survivor;
+    assert.ok(started.runId);
+    assert.equal(h.ownerPeerA.linkOpens.length, 1);
+    await h.outbound.close('guest-session');
+  } finally {
+    h.ownerPeerA.setHoldLinkAccept(false);
+    h.ownerPeerA.releaseAllLinkAccepts();
+  }
+});
+
+test('hold change and revocation mid-handshake supersede stale flight without late accept breaking the fresh handshake', { timeout: 30_000 }, async t => {
+  await t.test('hold change mid-handshake', async sub => {
+    const h = await setupHarness(sub, { injectSession: true });
+    h.ownerPeerA.setHoldLinkAccept(true);
+    try {
+      const stale = h.readInsights(SHARE_ID, false);
+      void stale.catch(() => undefined);
+      await until(() => h.ownerPeerA.heldLinkAcceptCount() === 1, 'stale link-open held before hold change');
+
+      h.setHeld('profile-hold');
+      h.setHeld(null);
+
+      const fresh = h.readInsights(SHARE_ID, false);
+      void fresh.catch(() => undefined);
+      for (let i = 0; i < 5; i++) await nextTurn();
+      assert.equal(h.ownerPeerA.linkOpens.length, 1);
+
+      h.ownerPeerA.releaseLinkAccept();
+      await assert.rejects(stale, /PERMISSION_DENIED|scope changed|aborted/i);
+
+      await until(() => h.ownerPeerA.heldLinkAcceptCount() === 1, 'fresh link-open sent after stale settled');
+      assert.equal(h.ownerPeerA.linkOpens.length, 2);
+
+      h.ownerPeerA.setHoldLinkAccept(false);
+      h.ownerPeerA.releaseAllLinkAccepts();
+      const insights = await fresh;
+      assert.equal(insights.status.quota, 'ready');
+    } finally {
+      h.ownerPeerA.setHoldLinkAccept(false);
+      h.ownerPeerA.releaseAllLinkAccepts();
+    }
+  });
+
+  await t.test('revocation mid-handshake', async sub => {
+    const h = await setupHarness(sub, { injectSession: true });
+    h.ownerPeerA.setHoldLinkAccept(true);
+    try {
+      const stale = h.readInsights(SHARE_ID, false);
+      void stale.catch(() => undefined);
+      await until(() => h.ownerPeerA.heldLinkAcceptCount() === 1, 'stale link-open held before revocation');
+
+      h.bumpRevocation(['share', SHARE_ID]);
+
+      const fresh = h.readInsights(SHARE_ID, false);
+      void fresh.catch(() => undefined);
+      for (let i = 0; i < 5; i++) await nextTurn();
+      assert.equal(h.ownerPeerA.linkOpens.length, 1);
+
+      h.ownerPeerA.releaseLinkAccept();
+      await assert.rejects(stale, /PERMISSION_DENIED|revocation|changed|aborted/i);
+
+      await until(() => h.ownerPeerA.heldLinkAcceptCount() === 1, 'fresh link-open after revocation bump');
+      assert.equal(h.ownerPeerA.linkOpens.length, 2);
+
+      h.ownerPeerA.setHoldLinkAccept(false);
+      h.ownerPeerA.releaseAllLinkAccepts();
+      const insights = await fresh;
+      assert.equal(insights.status.quota, 'ready');
+    } finally {
+      h.ownerPeerA.setHoldLinkAccept(false);
+      h.ownerPeerA.releaseAllLinkAccepts();
+    }
+  });
 });
