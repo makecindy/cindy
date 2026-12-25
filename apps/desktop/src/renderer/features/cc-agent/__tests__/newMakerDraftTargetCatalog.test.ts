@@ -270,12 +270,16 @@ describe('remote project draft catalog ownership', () => {
   function sshProject({
     currentHost = null, stored = 'remote-model', loaded = true, effort, preset, fromDevice = false, loadFailed = false,
     piRoute = 'enabled', restoring, restored = false, retryAvailableAgents, retrySshLocalAgents,
+    effectivePlanMode = false, draftLastByVendor, patchVendorPrefs = vi.fn(),
   }: {
     currentHost?: string | null; stored?: string | null; loaded?: boolean; effort?: Effort;
     preset?: Effort; fromDevice?: boolean; loadFailed?: boolean;
     piRoute?: 'enabled' | 'disabled' | 'missing';
     restoring?: { host: string; path: string };
     restored?: boolean; retryAvailableAgents?: () => void; retrySshLocalAgents?: () => void;
+    effectivePlanMode?: boolean;
+    draftLastByVendor?: Record<string, { planMode?: boolean }>;
+    patchVendorPrefs?: (vendor: string, patch: object) => void;
   }) {
     const localProviders = [
       sshProvider('source-cc', [sshModel('draft-model')], 'claude-code'),
@@ -306,7 +310,12 @@ describe('remote project draft catalog ownership', () => {
       ...workdirMemory, normalizeDbAgentKind, dbToMakerAgentKind, getWorkdirModelChoice, setWorkdirModelChoice,
       loadSshSessionModelSelection, SshModelSelectionError, workdirBuiltinSshModelPreference,
       resolveBuiltinVendorPermissionMode: taskDraft.resolveBuiltinVendorPermissionMode,
-      draft: { vendor: restored ? 'pi' : 'cc', workingDir: '/work' }, draftModelChosenByUser: true,
+      draft: {
+        vendor: restored ? 'pi' : 'cc',
+        workingDir: '/work',
+        ...(draftLastByVendor ? { lastByVendor: draftLastByVendor } : {}),
+      },
+      draftModelChosenByUser: true,
       activeRestoredWorkdir: restored ? { builtin: memory } : null,
       effectiveRemoteHostId: currentHost, effectiveWorkingDir: '/work', effectiveAgentDeviceId: null,
       workdirModelSelectabilityContext: {
@@ -320,14 +329,15 @@ describe('remote project draft catalog ownership', () => {
       isDeviceLinkDraft: fromDevice, usesDeviceCatalog: fromDevice,
       retryAvailableAgents, retrySshLocalAgents,
       sshLocalVendors: new Set(['cc']), sshLocalAgentsLoaded: loaded, getComposerDraft: () => null, NEW_MAKER_DRAFT_KEY: 'new',
-      chatInitialPermissionMode: 'acceptEdits', effectivePlanMode: false, effectiveCollab: { enabled: false },
+      chatInitialPermissionMode: 'acceptEdits', effectivePlanMode, patchVendorPrefs,
+      effectiveCollab: { enabled: false },
       createSession, rememberCreatedTaskWorkspace: vi.fn(), carryDraftFavoriteAnchorToSession: vi.fn(),
       makerChatStore: { setSessionRuntime }, setAlternateModel: vi.fn(), resetDraftWorkspaceAfterSend: vi.fn(),
       navigate: vi.fn(), log: { error: vi.fn() },
     });
     return {
       add: () => add({ kind: 'ssh', hostId: 'target-host', path: '/work' }),
-      createSession, setSessionRuntime, setWorkdirModelChoice,
+      createSession, setSessionRuntime, setWorkdirModelChoice, patchVendorPrefs,
     };
   }
 
@@ -468,6 +478,34 @@ describe('remote project draft catalog ownership', () => {
     expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       agentKind: 'pi', model: 'remote-model', effort: expected,
     }));
+  });
+
+  it('uses the remembered SSH engine plan mode when adding a project from another vendor', async () => {
+    const patchVendorPrefs = vi.fn();
+    const h = sshProject({
+      effectivePlanMode: true,
+      draftLastByVendor: { cc: { planMode: true }, pi: { planMode: false }, codex: { planMode: false } },
+      patchVendorPrefs,
+    });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'pi', model: 'remote-model', planModeEnabled: false,
+    }));
+    expect(patchVendorPrefs).not.toHaveBeenCalled();
+  });
+
+  it('keeps the remembered SSH engine plan mode when the current draft vendor has it off', async () => {
+    const patchVendorPrefs = vi.fn();
+    const h = sshProject({
+      effectivePlanMode: false,
+      draftLastByVendor: { cc: { planMode: false }, pi: { planMode: true }, codex: { planMode: false } },
+      patchVendorPrefs,
+    });
+    await h.add();
+    expect(h.createSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      agentKind: 'pi', model: 'remote-model', planModeEnabled: true,
+    }));
+    expect(patchVendorPrefs).toHaveBeenCalledExactlyOnceWith('pi', { planMode: false });
   });
 
   it('only evicts the target host direct cache so its routed shared-model catalogs stay warm', async () => {

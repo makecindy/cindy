@@ -4487,6 +4487,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       });
       const projectEffort = keepDraftChoice ? activeRestoredWorkdir?.builtin?.effort : selectableWorkdirChoice?.effort;
       const sshVendor = normalizeDbAgentKind(sshPreference.agentKind);
+      const targetPlanMode = sshVendor === draftVendor
+        ? effectivePlanMode
+        : draft.lastByVendor?.[sshVendor]?.planMode === true;
       const selection = await loadSshSessionModelSelection(target.hostId, {
         providers: localProviders,
         loading: localProvidersLoading,
@@ -4514,7 +4517,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           model: sshModel,
           effort: sshEffort ?? '',
           fastMode: sshFastMode,
-          planModeEnabled: effectivePlanMode,
+          planModeEnabled: targetPlanMode,
           remoteHostId: target.hostId,
           providerId: sshProviderId,
           extraDirs: [],
@@ -4530,11 +4533,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           setDraftPermissionMode(chatInitialPermissionMode);
         }
         carryDraftFavoriteAnchorToSession(newSession.id, sshVendor, sshModel, sshProviderId);
-        if (effectivePlanMode) patchVendorPrefs(draftVendor, { planMode: false });
+        if (targetPlanMode) patchVendorPrefs(sshVendor, { planMode: false });
         makerChatStore.setSessionRuntime(newSession.id, {
           agentKind: dbToMakerAgentKind(sshVendor),
           fastMode: sshFastMode,
-          planModeEnabled: effectivePlanMode,
+          planModeEnabled: targetPlanMode,
           remoteHostId: target.hostId,
         });
         const existingDraft = getComposerDraft(NEW_MAKER_DRAFT_KEY);
@@ -4614,6 +4617,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       workdirModelSelectabilityContext,
       effectiveRemoteHostId,
       effectiveWorkingDir,
+      draft.lastByVendor,
       effectiveCollab,
       deviceDirectory,
       capabilityAgentKind,
