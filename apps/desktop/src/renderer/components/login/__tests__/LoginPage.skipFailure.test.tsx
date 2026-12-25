@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 
@@ -365,4 +365,167 @@ it('shows the notice when skip is refused while providers are still loading', as
   mount();
   await clickFooterSkip();
   expect(screen.getByText(NOTICE)).toBeTruthy();
+});
+
+it('clears the notice when the signed-out identity is replaced while loading', async () => {
+  mocks.service.getLoginState.mockReturnValue(new Promise(() => {}));
+  mount();
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+  await act(async () => push({ ...signedOut, ownerGeneration: 2 }));
+  await flush();
+  expect(screen.queryByText(NOTICE)).toBeNull();
+});
+
+it('does not carry a loading refusal onto a new identity error screen', async () => {
+  mocks.service.getLoginState
+    .mockReturnValueOnce(new Promise(() => {}))
+    .mockResolvedValueOnce({
+      success: false,
+      code: 'NETWORK_ERROR',
+      state: { step: 'error', code: 'NETWORK_ERROR', recoverTo: 'identifier' },
+    });
+  mount();
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+  await act(async () => push({ ...signedOut, ownerGeneration: 2 }));
+  await screen.findByTestId('login-panel-error');
+  await flush();
+  expect(screen.queryByText(NOTICE)).toBeNull();
+});
+
+it('drops a late refusal when the signed-out identity is replaced while loading', async () => {
+  mocks.service.getLoginState.mockReturnValue(new Promise(() => {}));
+  let reject!: (error: Error) => void;
+  mocks.service.enterLocalMode.mockReturnValueOnce(new Promise((_, no) => { reject = no; }));
+  mount();
+  await clickFooterSkip();
+  expect(mocks.service.enterLocalMode).toHaveBeenCalledOnce();
+  await act(async () => push({ ...signedOut, ownerGeneration: 2 }));
+  await act(async () => { reject(refusal()); });
+  await flush();
+  expect(screen.queryByText(NOTICE)).toBeNull();
+});
+
+it('clears the notice when session recovery ends and does not restore it', async () => {
+  mocks.service.getLoginState.mockReturnValue(new Promise(() => {}));
+  mocks.service.initialize.mockResolvedValueOnce({ ...signedOut, recoveringSession: true });
+  mount();
+  await screen.findByTestId('login-panel-recovering');
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+  await act(async () => push({ ...signedOut, ownerGeneration: 1, recoveringSession: false }));
+  await screen.findByTestId('login-panel-preparing');
+  expect(screen.queryByText(NOTICE)).toBeNull();
+  await act(async () => push({ ...signedOut, ownerGeneration: 1, recoveringSession: true }));
+  await screen.findByTestId('login-panel-recovering');
+  expect(screen.queryByText(NOTICE)).toBeNull();
+});
+
+it('drops a late refusal when session recovery ends first', async () => {
+  mocks.service.getLoginState.mockReturnValue(new Promise(() => {}));
+  mocks.service.initialize.mockResolvedValueOnce({ ...signedOut, recoveringSession: true });
+  let reject!: (error: Error) => void;
+  mocks.service.enterLocalMode.mockReturnValueOnce(new Promise((_, no) => { reject = no; }));
+  mount();
+  await screen.findByTestId('login-panel-recovering');
+  await clickFooterSkip();
+  expect(mocks.service.enterLocalMode).toHaveBeenCalledOnce();
+  await act(async () => push({ ...signedOut, ownerGeneration: 1, recoveringSession: false }));
+  await screen.findByTestId('login-panel-preparing');
+  await act(async () => { reject(refusal()); });
+  await flush();
+  expect(screen.queryByText(NOTICE)).toBeNull();
+});
+
+const renderView = ({
+  loginState = null,
+  recoveringSession = false,
+  enterLocalMode,
+  dispatch = vi.fn(async () => true),
+}: {
+  loginState?: unknown;
+  recoveringSession?: boolean;
+  enterLocalMode: () => Promise<void>;
+  dispatch?: (action: unknown) => Promise<boolean>;
+}) => render(
+  <AuthProvider>
+    <AppShellCoverProvider>
+      <MemoryRouter>
+        <LoginPageView login={{
+          isLoading: false,
+          errorCode: null,
+          retryAt: undefined,
+          loginState: loginState as never,
+          recoveringSession,
+          dispatch,
+          dispatchWithResult: vi.fn(),
+          clearError: vi.fn(),
+          enterLocalMode,
+        }} />
+      </MemoryRouter>
+    </AppShellCoverProvider>
+  </AuthProvider>,
+);
+
+it('shows the notice when skip is refused on the recovering panel with identifier state', async () => {
+  const enterLocalMode = vi.fn(async () => { throw refusal(); });
+  renderView({ loginState: form(), recoveringSession: true, enterLocalMode });
+  expect(screen.getByTestId('login-panel-recovering')).toBeTruthy();
+  await clickFooterSkip();
+  expect(screen.queryByTestId('login-panel-identifier')).toBeNull();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+});
+
+it('clears the recovering panel notice on retry', async () => {
+  const enterLocalMode = vi.fn(async () => { throw refusal(); });
+  const dispatch = vi.fn(async () => true);
+  renderView({ loginState: null, recoveringSession: true, enterLocalMode, dispatch });
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+  fireEvent.click(screen.getByTestId('login-recovering-retry'));
+  await flush();
+  expect(screen.queryByText(NOTICE)).toBeNull();
+  expect(dispatch).toHaveBeenCalledWith({ type: 'reset' });
+});
+
+it('clears the recovering panel notice when switching to manual login', async () => {
+  const enterLocalMode = vi.fn(async () => { throw refusal(); });
+  const dispatch = vi.fn(async () => true);
+  renderView({ loginState: null, recoveringSession: true, enterLocalMode, dispatch });
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+  fireEvent.click(screen.getByTestId('login-recovering-manual'));
+  await flush();
+  expect(screen.queryByText(NOTICE)).toBeNull();
+  expect(dispatch).toHaveBeenCalledWith({ type: 'back' });
+});
+
+it('clears the preparing panel notice when going back', async () => {
+  const enterLocalMode = vi.fn(async () => { throw refusal(); });
+  const dispatch = vi.fn(async () => true);
+  renderView({ loginState: null, recoveringSession: false, enterLocalMode, dispatch });
+  expect(screen.getByTestId('login-panel-preparing')).toBeTruthy();
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+  fireEvent.click(within(screen.getByTestId('login-panel-preparing')).getByRole('button'));
+  await flush();
+  expect(screen.queryByText(NOTICE)).toBeNull();
+  expect(dispatch).toHaveBeenCalledWith({ type: 'back' });
+});
+
+it('clears the error panel notice when going back', async () => {
+  mocks.service.getLoginState.mockResolvedValue({
+    success: false,
+    code: 'NETWORK_ERROR',
+    state: { step: 'error', code: 'NETWORK_ERROR', recoverTo: 'identifier' },
+  });
+  mocks.service.dispatchLoginAction.mockResolvedValue({ success: true, state: { step: 'entry' } });
+  mount();
+  await screen.findByTestId('login-panel-error');
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+  fireEvent.click(within(screen.getByTestId('login-panel-error')).getByRole('button', { name: 'login.back' }));
+  await flush();
+  expect(screen.queryByText(NOTICE)).toBeNull();
 });
