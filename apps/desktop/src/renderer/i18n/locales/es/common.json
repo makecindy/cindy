@@ -15246,6 +15246,13 @@
         "lockTopic": "Bloquear tema",
         "unlockTopic": "Desbloquear tema",
         "lockTopicFailed": "No se pudo actualizar el bloqueo del tema.",
+        "topicMoreActions": "Acciones del tema",
+        "renameTopic": "Renombrar tema",
+        "renameTopicTitle": "Renombrar tema",
+        "renameTopicHint": "Solo actualiza el nombre visible del tema. Los mensajes, las respuestas y el historial permanecen intactos.",
+        "renameTopicPlaceholder": "Escribe el nombre del tema",
+        "renameTopicEmpty": "El nombre del tema no puede estar vacío.",
+        "renameTopicFailed": "No se pudo renombrar el tema.",
         "chatModeSwitchedToTopic": "El modo de temas comienza aquí",
         "chatModeSwitchedToStandard": "El chat estándar continúa aquí",
         "chatModeSwitchedToTopicBy": "{{name}} activó el modo de temas · los mensajes nuevos aparecen como temas",
@@ -15391,7 +15398,9 @@
         "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje.",
         "slowmodeLimited": "El modo lento está activo. Espera a que termine la pausa para enviar.",
         "topicLocked": "Este tema está bloqueado y no admite más respuestas.",
-        "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas."
+        "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas.",
+        "topicRenameForbidden": "Solo el creador del tema, el propietario o los administradores pueden renombrar este tema.",
+        "topicTitleRequired": "El nombre del tema no puede estar vacío."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15763,7 +15772,7 @@
           "manageHintOwner": "Respuestas, organizador, división del trabajo, archivar y disolver",
           "manageHintAdmin": "Respuestas, organizador, división del trabajo y archivar",
           "manageCaption": "Solo el propietario y los administradores pueden ver esta página.",
-          "hideHint": "Permanece en el grupo; solo se oculta de tu lista",
+          "hideHint": "Permanece en el grupo, pero se quita de tu lista en todos los dispositivos",
           "leaveRowHint": "Tus amigos se van contigo",
           "leaveRowHintAlone": "Dejarás de recibir mensajes y perderás el acceso al historial",
           "leaveBlocked": "Transfiere la propiedad antes de salir",

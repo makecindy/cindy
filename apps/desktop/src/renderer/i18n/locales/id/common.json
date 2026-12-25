@@ -15095,6 +15095,13 @@
         "lockTopic": "Kunci topik",
         "unlockTopic": "Buka kunci topik",
         "lockTopicFailed": "Gagal memperbarui status kunci topik.",
+        "topicMoreActions": "Tindakan topik",
+        "renameTopic": "Ganti nama topik",
+        "renameTopicTitle": "Ganti nama topik",
+        "renameTopicHint": "Hanya memperbarui nama tampilan topik. Pesan, balasan, dan riwayat tetap utuh.",
+        "renameTopicPlaceholder": "Masukkan nama topik",
+        "renameTopicEmpty": "Nama topik tidak boleh kosong.",
+        "renameTopicFailed": "Tidak dapat mengganti nama topik.",
         "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
         "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
         "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
@@ -15240,7 +15247,9 @@
         "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini.",
         "slowmodeLimited": "Mode lambat aktif. Tunggu jeda selesai sebelum mengirim lagi.",
         "topicLocked": "Topik ini dikunci dan tidak menerima balasan baru.",
-        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik."
+        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik.",
+        "topicRenameForbidden": "Hanya pembuat topik, pemilik grup, atau admin yang dapat mengganti nama topik ini.",
+        "topicTitleRequired": "Nama topik tidak boleh kosong."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -15614,7 +15623,7 @@
           "manageHintOwner": "Cara membalas, koordinator, pembagian kerja, arsip, dan pembubaran",
           "manageHintAdmin": "Cara membalas, koordinator, pembagian kerja, dan arsip",
           "manageCaption": "Halaman ini hanya bisa dilihat pemilik grup dan admin.",
-          "hideHint": "Tetap di grup, hanya disembunyikan dari daftarmu",
+          "hideHint": "Tetap di grup, tetapi hapus dari daftarmu di semua perangkat",
           "leaveRowHint": "Rekan-mu ikut keluar bersamamu",
           "leaveRowHintAlone": "Setelah keluar, kamu tidak lagi menerima pesan baru dan tidak bisa melihat riwayat grup",
           "leaveBlocked": "Alihkan dulu kepemilikan grup ke orang lain sebelum keluar",

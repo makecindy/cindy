@@ -2150,6 +2150,44 @@ describe('chat interaction controls', () => {
       await waitFor(() => expect(onToggleLockTopic).toHaveBeenCalledWith(expect.objectContaining({ id: 'root', locked: true })));
     });
 
+    it('renames a topic from the ChatThreadPanel more menu, blocks empty values, handles untitled legacy topics, and hides entry without permission', async () => {
+      const replyMsg: BotGroupMessageView = { ...message, id: 'reply-1', sequence: 2, threadRootId: 'root', content: 'Contract note' };
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, title: '合同草稿', canRenameTopic: true }, replies: [replyMsg], hasMore: false });
+      const onRenameTopic = vi.fn(async () => true);
+      const topicGroup = { ...group, chatMode: 'topic' as const, supportsTopicMode: true, supportsTopicRename: true };
+      const { unmount } = render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} onRenameTopic={onRenameTopic} />);
+      await screen.findByText('Contract note');
+      expect(screen.getByRole('heading', { name: '合同草稿' })).toBeTruthy();
+
+      const moreBtn = screen.getByTestId('bot-group-thread-more-menu');
+      fireEvent.pointerDown(moreBtn);
+      fireEvent.click(moreBtn);
+      const renameItem = await screen.findByTestId('bot-group-thread-rename-item');
+      fireEvent.click(renameItem);
+
+      const input = await screen.findByTestId('bot-group-rename-topic-input') as HTMLInputElement;
+      expect(input.value).toBe('合同草稿');
+      const saveBtn = screen.getByTestId('bot-group-rename-topic-save') as HTMLButtonElement;
+      expect(saveBtn.disabled).toBe(true);
+
+      fireEvent.change(input, { target: { value: '   ' } });
+      expect(saveBtn.disabled).toBe(true);
+      expect(screen.getByRole('alert').textContent).toBe('bots.groupChat.timeline.renameTopicEmpty');
+
+      fireEvent.change(input, { target: { value: '  2026-正式采购合同  ' } });
+      expect(saveBtn.disabled).toBe(false);
+      fireEvent.click(saveBtn);
+      await waitFor(() => expect(onRenameTopic).toHaveBeenCalledWith(expect.objectContaining({ id: 'root' }), '2026-正式采购合同'));
+      await waitFor(() => expect(screen.getByRole('heading', { name: '2026-正式采购合同' })).toBeTruthy());
+      unmount();
+
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, title: null, canRenameTopic: false }, replies: [replyMsg], hasMore: false });
+      render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} onRenameTopic={onRenameTopic} />);
+      await screen.findByText('Contract note');
+      expect(screen.getByRole('heading', { name: 'bots.groupChat.server.topic' })).toBeTruthy();
+      expect(screen.queryByTestId('bot-group-thread-more-menu')).toBeNull();
+    });
+
     it('renders the root message immediately from loaded group messages while replies are still loading', async () => {
       let resolveThread!: (value: unknown) => void;
       mocks.thread.mockReturnValue(new Promise(resolve => { resolveThread = resolve; }));

@@ -15042,6 +15042,13 @@
         "lockTopic": "封此話題",
         "unlockTopic": "啟此話題",
         "lockTopicFailed": "封啟話題未果。",
+        "topicMoreActions": "更多事宜",
+        "renameTopic": "更易話題名",
+        "renameTopicTitle": "更易話題名",
+        "renameTopicHint": "僅更其題名，原言、答覆與舊錄皆如故。",
+        "renameTopicPlaceholder": "輸入話題名",
+        "renameTopicEmpty": "話題名不可為空。",
+        "renameTopicFailed": "更易話題名未果。",
         "chatModeSwitchedToTopic": "自此始行話題之制",
         "chatModeSwitchedToStandard": "自此復歸常言",
         "chatModeSwitchedToTopicBy": "{{name}} 啟話題之式 · 嗣後新言以話題陳列",
@@ -15187,7 +15194,9 @@
         "messageDeleteForbidden": "無權刪此一言。",
         "slowmodeLimited": "緩發之制已啟，須俟冷卻畢再發。",
         "topicLocked": "此話題已封，不可復答。",
-        "topicLockForbidden": "唯群主與執事可封啟話題。"
+        "topicLockForbidden": "唯群主與執事可封啟話題。",
+        "topicRenameForbidden": "唯話題發起者、群主與執事可更易此話題名。",
+        "topicTitleRequired": "話題名不可為空。"
       },
       "organizer": "主事",
       "plan": {
@@ -15547,7 +15556,7 @@
           "manageHintOwner": "接話之式、主事、分工、封存與解散",
           "manageHintAdmin": "接話之式、主事、分工、封存",
           "manageCaption": "此頁唯群主與執事可見。",
-          "hideHint": "不退出群議，但不顯於君之列表",
+          "hideHint": "不退出群議，然自諸機之錄移除",
           "leaveRowHint": "君之同伴將隨君退出",
           "leaveRowHintAlone": "退出後不復收新訊，亦不能覽群中舊錄",
           "leaveBlocked": "須先將群主轉讓他人，方可退出",
