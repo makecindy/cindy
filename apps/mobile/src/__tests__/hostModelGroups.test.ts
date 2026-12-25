@@ -1840,6 +1840,9 @@ it('decodes pickWhy belowReserve and reservePercent for unavailable routes on mo
 
 it('keeps OpenRouter Auto Router distinct from Cindy auto for safety-refusal model switches', () => {
   expect(canonicalSafetyModelId('openrouter/auto')).toBe('openrouter/auto');
+  expect(canonicalSafetyModelId('openrouter/auto:online')).toBe('openrouter/auto');
+  expect(canonicalSafetyModelId('openrouter/auto-high')).toBe('openrouter/auto');
   expect(canonicalSafetyModelId('xd/auto')).toBe('xd/auto');
+  expect(canonicalSafetyModelId('xd/auto-high')).toBe('xd/auto');
   expect(canonicalSafetyModelId('auto')).toBe('auto');
 });

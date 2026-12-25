@@ -56,6 +56,9 @@ it.each([
 it('does not attribute OpenRouter Auto Router usage to Cindy auto', () => {
   expect(projectUsage(new Set(['auto']), day, 'openrouter/auto', counts)).toBeNull();
   expect(projectUsage(new Set(['openrouter/auto']), day, 'openrouter/auto', counts)?.model).toBe('openrouter/auto');
+  expect(projectUsage(new Set(['auto']), day, 'openrouter/auto:online', counts)).toBeNull();
+  expect(projectUsage(new Set(['auto', 'openrouter/auto']), day, 'openrouter/auto:online', counts)?.model).toBe('openrouter/auto');
+  expect(projectUsage(new Set(['auto', 'openrouter/auto']), day, 'openrouter/auto-high', counts)?.model).toBe('openrouter/auto');
 });
 
 it('projects Codex Max to the base model when the allowlist only contains the base model', () => {
