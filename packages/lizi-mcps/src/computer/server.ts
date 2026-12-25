@@ -26,7 +26,14 @@ import {
   getComputerTool,
   POSTCHECK_ACTION_TOOLS,
   computerPointerTargetError,
+  RUN_STEPS_LOCATOR_INPUT_SHAPE,
 } from "./tools.js";
+import {
+  normalizeRunStep,
+  RUN_STEPS_ALLOWED_TOOLS,
+  RUN_STEPS_ELEMENT_LOCATOR_TOOLS,
+  RUN_STEPS_POST_ACTION_WAIT_TOOLS,
+} from "./steps.js";
 import { logToolResultErrorCode } from "../tool-error-telemetry.js";
 import type { HostToolMcpServer } from '../host-tool-runtime.js';
 import { WindowSnapshotTracker } from "./snapshot-tracker.js";
@@ -157,6 +164,53 @@ export function compactWindowDiscovery<T>(read: T): T {
   return { ...read, data: { ...(data as Record<string, unknown>), windows } } as T;
 }
 
+const RUN_STEPS_ELEMENT_WAIT_MS = 3_000;
+const RUN_STEPS_ELEMENT_WAIT_INTERVAL_MS = 150;
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function runStepsWindowCandidate(window: Record<string, unknown>): Record<string, unknown> {
+  const processName = window.process_name;
+  const nestedProcess = isObjectRecord(window.process) ? window.process.name : undefined;
+  const appName = typeof window.app_name === 'string'
+    ? window.app_name
+    : typeof nestedProcess === 'string'
+      ? nestedProcess
+      : typeof processName === 'string' ? processName : undefined;
+  return {
+    ...(window.pid !== undefined ? { pid: window.pid } : {}),
+    ...(window.window_id !== undefined ? { window_id: window.window_id } : {}),
+    ...(appName !== undefined ? { app_name: appName } : {}),
+    ...(typeof window.title === 'string' ? { title: window.title } : {}),
+  };
+}
+
+function runStepsWindowMatchesApp(window: Record<string, unknown>, appName: string): boolean {
+  const labels = [
+    window.app_name,
+    window.process_name,
+    isObjectRecord(window.process) ? window.process.name : undefined,
+  ].filter((value): value is string => typeof value === 'string');
+  return labels.some((label) => label.trim().toLowerCase() === appName);
+}
+
+function runStepsElementCandidate(element: Record<string, unknown>): Record<string, unknown> {
+  return {
+    ...(typeof element.role === 'string' ? { role: element.role } : {}),
+    ...(typeof element.label === 'string' ? { label: element.label } : {}),
+    ...(typeof element.name === 'string' ? { name: element.name } : {}),
+    ...(typeof element.title === 'string' ? { title: element.title } : {}),
+    ...(typeof element.element_index === 'number' ? { element_index: element.element_index } : {}),
+    ...(typeof element.element_token === 'string' ? { element_token: element.element_token } : {}),
+  };
+}
+
+function isNameLocatedRunStep(args: Record<string, unknown>): boolean {
+  return typeof args.role === 'string' || typeof args.name === 'string';
+}
+
 export async function readManagedPng(file: string): Promise<string | undefined> {
   try {
     const before = await fs.lstat(file, { bigint: true });
@@ -267,6 +321,7 @@ interface ComputerDispatchOptions {
   pathWorkingDirOverride?: string;
   preAuthorizedOutsidePaths?: Map<string, AuthorizedOutsidePath>;
   batchStep?: 'text_only_so_far' | 'after_window_step';
+  retainReadElements?: boolean;
 }
 
 type ComputerMcpTextResult = ReturnType<typeof textResult>;
@@ -643,7 +698,7 @@ export function createComputerMcpServer(
         inputSchema: computerToolJsonSchema(tool.name, tool.inputShape),
       })),
       workflow:
-        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. For short multi-step window sequences (up to 8 actions on the same window, e.g. filling several fields and clicking submit), use run_steps with one final observe:{}. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Use invoke_menu with pid, window_id and the exact menu path for application menu bar items and set_window_frame to move/resize windows without moving the real pointer. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT and pass the fresh top-level snapshot_id (or element_token) with window_id. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (select_menu_would_raise_window). iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also call bring_to_front unless the window must become visible or stay frontmost between calls. Foreground input and bring_to_front are refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, invoke_menu, set_value, set_window_frame, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
+        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. For short multi-step window sequences (up to 16 actions on the same window, e.g. filling several fields and clicking submit), use run_steps with one final observe:{}. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Use invoke_menu with pid, window_id and the exact menu path for application menu bar items and set_window_frame to move/resize windows without moving the real pointer. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT and pass the fresh top-level snapshot_id (or element_token) with window_id. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (select_menu_would_raise_window). iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also call bring_to_front unless the window must become visible or stay frontmost between calls. Foreground input and bring_to_front are refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, invoke_menu, set_value, set_window_frame, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
     })),
   );
 
@@ -956,7 +1011,7 @@ export function createComputerMcpServer(
                 name,
                 outcome.ok ? undefined : outcome.errorCode,
                 normalizePointerAdvice(name, normalizeBatchAdvice(
-                  withoutDuplicateElements(name, data),
+                  dispatchOptions?.retainReadElements ? data : withoutDuplicateElements(name, data),
                   dispatchOptions?.batchStep ? 'in_batch' : parsedData,
                 )),
               ),
@@ -1743,23 +1798,368 @@ export function createComputerMcpServer(
     return `${summary.slice(0, maxChars - 1)}…`;
   }
 
+  async function resolveRunStepsWindow(
+    app: string,
+    windowFilter: string | undefined,
+    topSession: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<
+    | { ok: true; pid: number; window_id: number }
+    | { ok: false; result: ComputerMcpTextResult }
+  > {
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        result: textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode: 'REQUEST_CANCELLED',
+          outcome: { status: 'failed', next_step: 'fresh_state' },
+          data: { attempted: 0, succeeded: 0, failed: 0, message: 'Batch stopped because the request was cancelled.' },
+        }, true),
+      };
+    }
+    const listed = await handleCallTool('list_windows', {
+      ...(topSession !== undefined ? { session: topSession } : {}),
+    }, signal);
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        result: textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode: 'REQUEST_CANCELLED',
+          outcome: { status: 'failed', next_step: 'fresh_state' },
+          data: { attempted: 0, succeeded: 0, failed: 0, message: 'Batch stopped because the request was cancelled.' },
+        }, true),
+      };
+    }
+    const payload = listed.value as {
+      ok?: boolean;
+      errorCode?: string;
+      message?: string;
+      data?: unknown;
+    };
+    const data = isObjectRecord(payload?.data) ? payload.data : undefined;
+    const nested = data && isObjectRecord(data.data) ? data.data : undefined;
+    const windows = Array.isArray(data?.windows)
+      ? data.windows
+      : nested && Array.isArray(nested.windows)
+        ? nested.windows
+        : undefined;
+    if (listed.isError === true || payload?.ok === false || !windows) {
+      const errorCode = typeof payload?.errorCode === 'string' ? payload.errorCode : 'COMPUTER_DRIVER_ERROR';
+      const message = typeof data?.message === 'string'
+        ? data.message
+        : typeof payload?.message === 'string'
+          ? payload.message
+          : 'Could not list windows to resolve the target app; nothing was dispatched.';
+      return {
+        ok: false,
+        result: textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode,
+          data: { tool: 'run_steps', requested_app: app, message },
+        }, true),
+      };
+    }
+    const appName = app.trim().toLowerCase();
+    const titleNeedle = windowFilter?.trim().toLowerCase();
+    const matches = windows
+      .filter((entry): entry is Record<string, unknown> => isObjectRecord(entry))
+      .filter((entry) => {
+        if (!runStepsWindowMatchesApp(entry, appName)) return false;
+        if (titleNeedle !== undefined && titleNeedle.length > 0) {
+          return typeof entry.title === 'string' && entry.title.toLowerCase().includes(titleNeedle);
+        }
+        return true;
+      });
+    const candidates = matches.map(runStepsWindowCandidate);
+    const requested = `app ${JSON.stringify(app)}${windowFilter !== undefined ? ` and window title containing ${JSON.stringify(windowFilter)}` : ''}`;
+    if (matches.length !== 1) {
+      const message = matches.length === 0
+        ? `No window matched ${requested}. Nothing was dispatched.`
+        : `Multiple windows (${matches.length}) matched ${requested}. Pass a more specific window title or pid and window_id. Nothing was dispatched.`;
+      return {
+        ok: false,
+        result: textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode: 'INVALID_ARGS',
+          data: {
+            tool: 'run_steps',
+            message,
+            candidates,
+            hint: 'Use list_windows to inspect pid, window_id, app_name and title, then pass either pid/window_id or a narrower app and window title.',
+          },
+        }, true),
+      };
+    }
+    const match = matches[0]!;
+    const pid = typeof match.pid === 'number' && Number.isInteger(match.pid) && match.pid > 0
+      ? match.pid
+      : undefined;
+    const windowId = typeof match.window_id === 'number' && Number.isInteger(match.window_id) && match.window_id >= 0
+      ? match.window_id
+      : undefined;
+    if (pid === undefined || windowId === undefined) {
+      return {
+        ok: false,
+        result: textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode: 'INVALID_ARGS',
+          data: {
+            tool: 'run_steps',
+            message: 'The matching window did not include a usable pid and window_id. Nothing was dispatched.',
+            candidates,
+          },
+        }, true),
+      };
+    }
+    return { ok: true, pid, window_id: windowId };
+  }
+
+  async function resolveRunStepsElement(
+    args: Record<string, unknown>,
+    pid: number,
+    windowId: number,
+    topSession: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<
+    | { ok: true; args: Record<string, unknown> }
+    | {
+        ok: false;
+        aborted?: boolean;
+        errorCode: string;
+        message: string;
+        hint?: string;
+        candidates: unknown[];
+      }
+  > {
+    const role = typeof args.role === 'string' ? args.role : undefined;
+    const name = typeof args.name === 'string' ? args.name : undefined;
+    const nth = typeof args.nth === 'number' ? args.nth : undefined;
+    const deadline = Date.now() + RUN_STEPS_ELEMENT_WAIT_MS;
+    const locator = [
+      role !== undefined ? `role ${JSON.stringify(role)}` : '',
+      name !== undefined ? `name ${JSON.stringify(name)}` : '',
+    ].filter(Boolean).join(' and ');
+    while (true) {
+      if (signal?.aborted) {
+        return {
+          ok: false,
+          aborted: true,
+          errorCode: 'REQUEST_CANCELLED',
+          message: 'Batch stopped because the request was cancelled.',
+          candidates: [],
+        };
+      }
+      const read = await handleCallTool('get_window_state', {
+        pid,
+        window_id: windowId,
+        include_screenshot: false,
+        ...(topSession !== undefined ? { session: topSession } : {}),
+      }, signal, { retainReadElements: true });
+      if (signal?.aborted) {
+        return {
+          ok: false,
+          aborted: true,
+          errorCode: 'REQUEST_CANCELLED',
+          message: 'Batch stopped because the request was cancelled.',
+          candidates: [],
+        };
+      }
+      const payload = read.value as {
+        ok?: boolean;
+        errorCode?: string;
+        message?: string;
+        snapshot_id?: unknown;
+        data?: unknown;
+      };
+      const data = isObjectRecord(payload?.data) ? payload.data : undefined;
+      if (read.isError === true || payload?.ok === false) {
+        const errorCode = typeof payload?.errorCode === 'string' ? payload.errorCode : 'CUA_UNAVAILABLE';
+        const message = typeof data?.message === 'string'
+          ? data.message
+          : typeof payload?.message === 'string'
+            ? payload.message
+            : '';
+        return {
+          ok: false,
+          errorCode,
+          message: message || 'Could not read the target window to locate the element; nothing was dispatched.',
+          candidates: [],
+        };
+      }
+      const elements = Array.isArray(data?.elements)
+        ? data.elements.filter((element): element is Record<string, unknown> => isObjectRecord(element))
+        : [];
+      const matches = elements.filter((element) => {
+        if (role !== undefined && element.role !== role) return false;
+        if (name !== undefined) {
+          const names = [element.label, element.name, element.title]
+            .filter((value): value is string => typeof value === 'string');
+          if (!names.includes(name)) return false;
+        }
+        return typeof element.element_token === 'string' || typeof element.element_index === 'number';
+      });
+      if (matches.length > 0) {
+        const candidates = matches.map(runStepsElementCandidate);
+        if (nth === undefined && matches.length > 1) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            message: `Multiple elements (${matches.length}) matched ${locator}. Nothing was dispatched for this step; pass nth from 0 to choose one.`,
+            hint: 'Add nth (zero-based) or use the fresh element_token/element_index from the latest get_window_state.',
+            candidates,
+          };
+        }
+        if (nth !== undefined && nth >= matches.length) {
+          return {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            message: `nth ${nth} is out of range: only ${matches.length} element(s) matched ${locator}. Nothing was dispatched for this step.`,
+            hint: 'Choose nth between 0 and the candidate count minus one, or use a fresh element_token/element_index.',
+            candidates,
+          };
+        }
+        const hit = nth === undefined ? matches[0]! : matches[nth]!;
+        const snapshotId = typeof payload?.snapshot_id === 'string' ? payload.snapshot_id : undefined;
+        if (!snapshotId) {
+          return {
+            ok: false,
+            errorCode: 'STALE_SNAPSHOT',
+            message: 'The window read did not produce a fresh snapshot, so nothing was dispatched for this step.',
+            hint: 'Call get_window_state to read the window again before acting.',
+            candidates,
+          };
+        }
+        const resolved: Record<string, unknown> = { ...args };
+        delete resolved.role;
+        delete resolved.name;
+        delete resolved.nth;
+        if (typeof hit.element_token === 'string' && hit.element_token.length > 0) {
+          resolved.element_token = hit.element_token;
+        } else {
+          resolved.element_index = hit.element_index;
+        }
+        resolved.snapshot_id = snapshotId;
+        return { ok: true, args: resolved };
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return {
+          ok: false,
+          errorCode: 'ELEMENT_NOT_FOUND',
+          message: `No element matched ${locator} within 3 seconds. Nothing was dispatched for this step.`,
+          hint: 'Call get_window_state to inspect the current elements, then retry with a fresh element_token/element_index or role/name.',
+          candidates: [],
+        };
+      }
+      const waited = await waitForReplayDelay(Math.min(RUN_STEPS_ELEMENT_WAIT_INTERVAL_MS, remaining), signal);
+      if (!waited) {
+        return {
+          ok: false,
+          aborted: true,
+          errorCode: 'REQUEST_CANCELLED',
+          message: 'Batch stopped because the request was cancelled.',
+          candidates: [],
+        };
+      }
+    }
+  }
+
   async function runStepsWithGuards(
     parsedData: Record<string, unknown>,
     sessionId: string | undefined,
     signal: AbortSignal | undefined,
     dispatchOptions: ComputerDispatchOptions | undefined,
   ): Promise<ComputerMcpTextResult> {
-    const pid = parsedData.pid as number;
-    const windowId = parsedData.window_id as number;
-    const rawSteps = parsedData.steps as Array<{ tool: ComputerMcpToolName; args?: Record<string, unknown> }>;
+    const rawSteps = parsedData.steps as unknown[];
     const delayMs = typeof parsedData.delay_ms === 'number' ? parsedData.delay_ms : 0;
     const observe = parsedData.observe as Record<string, unknown> | undefined;
     const topSession = typeof parsedData.session === 'string' ? parsedData.session : undefined;
     const topSessionGoal = typeof parsedData.session_goal === 'string' ? parsedData.session_goal : undefined;
 
-    const preparedSteps: Array<{ tool: ComputerMcpToolName; args: Record<string, unknown> }> = [];
-    for (const [index, step] of rawSteps.entries()) {
-      const stepDef = getComputerTool(step.tool);
+    const hasApp = parsedData.app !== undefined;
+    const hasPid = parsedData.pid !== undefined;
+    const hasWindowId = parsedData.window_id !== undefined;
+    let pid: number;
+    let windowId: number;
+    if (hasApp) {
+      if (typeof parsedData.app !== 'string' || parsedData.app.trim().length === 0) {
+        return textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode: 'INVALID_ARGS',
+          data: { tool: 'run_steps', message: 'app must be a non-empty process_name or app_name.' },
+        }, true);
+      }
+      if (hasPid || hasWindowId) {
+        return textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode: 'INVALID_ARGS',
+          data: { tool: 'run_steps', message: 'Use either pid and window_id, or app with an optional window title substring, not both.' },
+        }, true);
+      }
+      if (parsedData.window !== undefined && (typeof parsedData.window !== 'string' || parsedData.window.trim().length === 0)) {
+        return textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode: 'INVALID_ARGS',
+          data: { tool: 'run_steps', message: 'window must be a non-empty title substring.' },
+        }, true);
+      }
+      const resolvedTarget = await resolveRunStepsWindow(
+        parsedData.app,
+        typeof parsedData.window === 'string' ? parsedData.window : undefined,
+        topSession,
+        signal,
+      );
+      if (!resolvedTarget.ok) return resolvedTarget.result;
+      pid = resolvedTarget.pid;
+      windowId = resolvedTarget.window_id;
+    } else {
+      if (parsedData.window !== undefined) {
+        return textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode: 'INVALID_ARGS',
+          data: { tool: 'run_steps', message: 'window can only be used with app.' },
+        }, true);
+      }
+      if (typeof parsedData.pid !== 'number' || typeof parsedData.window_id !== 'number') {
+        return textResult({
+          ok: false,
+          tool: 'run_steps',
+          errorCode: 'INVALID_ARGS',
+          data: { tool: 'run_steps', message: 'Provide pid and window_id, or app with an optional window title substring.' },
+        }, true);
+      }
+      pid = parsedData.pid;
+      windowId = parsedData.window_id;
+    }
+
+    const preparedSteps: Array<{ tool: ComputerMcpToolName; args: Record<string, unknown>; nameLocated: boolean }> = [];
+    for (const [index, rawStep] of rawSteps.entries()) {
+      const normalizedStep = normalizeRunStep(rawStep);
+      if (!normalizedStep.ok) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: { tool: 'run_steps', step: index, message: normalizedStep.message },
+          },
+          true,
+        );
+      }
+      const step = normalizedStep.step;
+      const stepDef = RUN_STEPS_ALLOWED_TOOLS.includes(step.tool as (typeof RUN_STEPS_ALLOWED_TOOLS)[number])
+        ? getComputerTool(step.tool)
+        : undefined;
       if (!stepDef) {
         return textResult(
           {
@@ -1770,7 +2170,8 @@ export function createComputerMcpServer(
           true,
         );
       }
-      const stepRawArgs = step.args ?? {};
+      const stepTool = step.tool as ComputerMcpToolName;
+      const stepRawArgs = step.args;
       if ('target' in stepRawArgs && stepRawArgs.target !== undefined) {
         return textResult(
           {
@@ -1850,10 +2251,13 @@ export function createComputerMcpServer(
           ? { session_goal: topSessionGoal }
           : {}),
       };
-      const normalized = normalizeCompatibilityArgs(step.tool, mergedArgs);
-      const stepSchema = z.object(stepDef.inputShape).strict();
+      const normalized = normalizeCompatibilityArgs(stepTool, mergedArgs);
+      const stepSchema = z.object({
+        ...stepDef.inputShape,
+        ...(RUN_STEPS_ELEMENT_LOCATOR_TOOLS.has(stepTool) ? RUN_STEPS_LOCATOR_INPUT_SHAPE : {}),
+      }).strict();
       if (normalized.conflict) {
-        return compatibilityAliasConflictError(step.tool, stepSchema, normalized.conflict);
+        return compatibilityAliasConflictError(stepTool, stepSchema, normalized.conflict);
       }
       const parsedStep = stepSchema.safeParse(normalized.args);
       if (!parsedStep.success) {
@@ -1864,7 +2268,7 @@ export function createComputerMcpServer(
             data: {
               tool: 'run_steps',
               step: index,
-              step_tool: step.tool,
+              step_tool: stepTool,
               validation_errors: parsedStep.error.issues,
               schema: serializeJsonSchema(stepSchema),
             },
@@ -1873,24 +2277,61 @@ export function createComputerMcpServer(
         );
       }
       const validatedStepArgs = parsedStep.data as Record<string, unknown>;
-      dropLatestWindowCaptureId(step.tool, validatedStepArgs, sessionId);
-      const targetError = normalizeWindowCapture(step.tool, validatedStepArgs) ?? computerPointerTargetError(step.tool, validatedStepArgs);
+      dropLatestWindowCaptureId(stepTool, validatedStepArgs, sessionId);
+      const hasRole = validatedStepArgs.role !== undefined;
+      const hasName = validatedStepArgs.name !== undefined;
+      const hasNth = validatedStepArgs.nth !== undefined;
+      const usesLocator = hasRole || hasName || hasNth;
+      if (usesLocator) {
+        if (validatedStepArgs.element_index !== undefined || validatedStepArgs.element_token !== undefined) {
+          return textResult(
+            {
+              ok: false,
+              errorCode: 'INVALID_ARGS',
+              data: {
+                tool: 'run_steps',
+                step: index,
+                step_tool: stepTool,
+                message: 'Use either role/name/nth or element_index/element_token for a step, not both.',
+              },
+            },
+            true,
+          );
+        }
+        if (!hasRole && !hasName) {
+          return textResult(
+            {
+              ok: false,
+              errorCode: 'INVALID_ARGS',
+              data: {
+                tool: 'run_steps',
+                step: index,
+                step_tool: stepTool,
+                message: 'role or name is required to locate an element; nth alone is not enough.',
+              },
+            },
+            true,
+          );
+        }
+      }
+      const targetError = normalizeWindowCapture(stepTool, validatedStepArgs) ?? computerPointerTargetError(stepTool, validatedStepArgs);
       if (targetError) {
         return textResult(
           {
             ok: false,
             errorCode: 'INVALID_ARGS',
-            data: { tool: 'run_steps', step: index, step_tool: step.tool, message: targetError },
+            data: { tool: 'run_steps', step: index, step_tool: stepTool, message: targetError },
           },
           true,
         );
       }
-      if (step.tool === 'scroll' && (validatedStepArgs.x !== undefined || validatedStepArgs.y !== undefined)) {
+      if (stepTool === 'scroll' && (validatedStepArgs.x !== undefined || validatedStepArgs.y !== undefined)) {
         if (
           validatedStepArgs.x === undefined
           || validatedStepArgs.y === undefined
           || validatedStepArgs.element_index !== undefined
           || validatedStepArgs.element_token !== undefined
+          || usesLocator
         ) {
           return textResult(
             {
@@ -1899,8 +2340,8 @@ export function createComputerMcpServer(
               data: {
                 tool: 'run_steps',
                 step: index,
-                step_tool: step.tool,
-                message: 'Scroll coordinates require both x and y and an exact window_id, without element_index or element_token. Use a point from the latest window screenshot.',
+                step_tool: stepTool,
+                message: 'Scroll coordinates require both x and y and an exact window_id, without element_index, element_token, role, name or nth. Use a point from the latest window screenshot.',
               },
             },
             true,
@@ -1908,9 +2349,11 @@ export function createComputerMcpServer(
         }
       }
       if (
-        step.tool === 'set_value'
+        stepTool === 'set_value'
         && validatedStepArgs.element_index === undefined
         && validatedStepArgs.element_token === undefined
+        && !hasRole
+        && !hasName
       ) {
         return textResult(
           {
@@ -1919,14 +2362,36 @@ export function createComputerMcpServer(
             data: {
               tool: 'run_steps',
               step: index,
-              step_tool: step.tool,
-              message: 'set_value requires element_token or element_index.',
+              step_tool: stepTool,
+              message: 'set_value requires element_token, element_index, role or name.',
             },
           },
           true,
         );
       }
-      const blockedChord = blockedSessionHotkey(step.tool, validatedStepArgs);
+      if (
+        (stepTool === 'click' || stepTool === 'double_click' || stepTool === 'right_click')
+        && validatedStepArgs.element_index === undefined
+        && validatedStepArgs.element_token === undefined
+        && !hasRole
+        && !hasName
+        && !(typeof validatedStepArgs.x === 'number' && typeof validatedStepArgs.y === 'number')
+      ) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'run_steps',
+              step: index,
+              step_tool: stepTool,
+              message: `${stepTool} requires element_token/element_index, role/name, or x and y coordinates.`,
+            },
+          },
+          true,
+        );
+      }
+      const blockedChord = blockedSessionHotkey(stepTool, validatedStepArgs);
       if (blockedChord) {
         return textResult(
           {
@@ -1935,7 +2400,7 @@ export function createComputerMcpServer(
             data: {
               tool: 'run_steps',
               step: index,
-              step_tool: step.tool,
+              step_tool: stepTool,
               message: `The shortcut ${blockedChord} locks, logs out or sleeps this computer. Cindy does not send session-level shortcuts; nothing was dispatched.`,
               hint: 'Act on the target window instead (close it, quit the app via its menu, or report that the step needs the person).',
             },
@@ -1943,7 +2408,11 @@ export function createComputerMcpServer(
           true,
         );
       }
-      preparedSteps.push({ tool: step.tool, args: validatedStepArgs });
+      preparedSteps.push({
+        tool: stepTool,
+        args: validatedStepArgs,
+        nameLocated: isNameLocatedRunStep(validatedStepArgs),
+      });
     }
 
     const observationScope = snapshotTracker.observationScope(sessionId, pid, windowId);
@@ -1963,6 +2432,7 @@ export function createComputerMcpServer(
     let outcomeUnknownError = false;
     let windowUnresolved = false;
     let windowStepDelivered = false;
+    let locatorFailure: { step: number; message: string; hint?: string; candidates: unknown[] } | undefined;
     const unverifiedSteps: number[] = [];
 
     for (const [index, step] of preparedSteps.entries()) {
@@ -1987,8 +2457,68 @@ export function createComputerMcpServer(
           true,
         );
       }
+      let dispatchArgs = step.args;
+      const nextStep = preparedSteps[index + 1];
+      if (
+        nextStep?.nameLocated
+        && RUN_STEPS_POST_ACTION_WAIT_TOOLS.has(step.tool)
+        && dispatchArgs.post_action_wait === undefined
+      ) {
+        dispatchArgs = { ...dispatchArgs, post_action_wait: 'none' };
+      }
+      if (step.nameLocated) {
+        const located = await resolveRunStepsElement(dispatchArgs, pid, windowId, topSession, signal);
+        if (!located.ok) {
+          if (located.aborted) {
+            return textResult(
+              {
+                ok: false,
+                tool: 'run_steps',
+                errorCode: 'REQUEST_CANCELLED',
+                outcome: { status: attempted > 0 ? 'unknown' : 'failed', next_step: 'fresh_state' },
+                data: {
+                  pid,
+                  window_id: windowId,
+                  attempted,
+                  succeeded,
+                  failed,
+                  ...(attempted > 0 ? { outcome_unknown: true, next_step: 'fresh_state' } : {}),
+                  message: 'Batch stopped because the request was cancelled.',
+                  steps: stepResults,
+                },
+              },
+              true,
+            );
+          }
+          attempted += 1;
+          failed += 1;
+          firstErrorCode = located.errorCode;
+          locatorFailure = {
+            step: index,
+            message: located.message,
+            ...(located.hint ? { hint: located.hint } : {}),
+            candidates: located.candidates,
+          };
+          stepResults.push({
+            step: index,
+            tool: step.tool,
+            ok: false,
+            errorCode: located.errorCode,
+            data: {
+              tool: 'run_steps',
+              step: index,
+              step_tool: step.tool,
+              message: located.message,
+              ...(located.hint ? { hint: located.hint } : {}),
+              candidates: located.candidates,
+            },
+          });
+          break;
+        }
+        dispatchArgs = located.args;
+      }
       attempted += 1;
-      const result = await handleCallTool(step.tool, step.args, signal, {
+      const result = await handleCallTool(step.tool, dispatchArgs, signal, {
         ...dispatchOptions,
         batchStep: windowStepDelivered ? 'after_window_step' : 'text_only_so_far',
       });
@@ -2121,6 +2651,11 @@ export function createComputerMcpServer(
           succeeded,
           failed,
           stopped_at_step: stepResults.length - 1,
+          ...(locatorFailure ? {
+            message: locatorFailure.message,
+            ...(locatorFailure.hint ? { hint: locatorFailure.hint } : {}),
+            candidates: locatorFailure.candidates,
+          } : {}),
           ...(unverifiedSteps.length > 0 ? { unverified_steps: unverifiedSteps } : {}),
           ...(outcomeUnknownError ? { outcome_unknown: true, next_step: 'fresh_state' } : {}),
           steps: stepResults,

@@ -2779,3 +2779,546 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
     }
   });
 });
+
+describe('run_steps named locating, shorthand steps, and batch waits', () => {
+  it('locates a unique window and elements by role/name, runs clicks with post_action_wait only when the next step is named, and observes once', async () => {
+    const keys = ['7', '+', '8', '='];
+    const presses: string[] = [];
+    const dispatched: Array<{ name: string; args: Record<string, unknown> }> = [];
+    let reads = 0;
+    const windows = [
+      { pid: 42, window_id: 7, app_name: 'Calculator', title: '计算器' },
+      { pid: 42, window_id: 8, app_name: 'Calculator', title: 'History' },
+    ];
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      dispatched.push({ name, args });
+      if (name === 'list_windows') return { windows };
+      if (name === 'get_window_state') {
+        reads += 1;
+        const snapshot_id = `calc${reads}`;
+        return {
+          snapshot_id,
+          tree_markdown: keys.map((key, i) => `[${i}] AXButton "${key}"`).join('\n'),
+          elements: keys.map((key, i) => ({
+            role: 'AXButton', label: key, element_index: i, element_token: `${snapshot_id}:${i}`,
+          })),
+          display: presses[3] === '=' && presses[1] === '+' ? Number(presses[0]) + Number(presses[2]) : 0,
+        };
+      }
+      if (name === 'click') {
+        const index = Number(String(args.element_token).split(':')[1]);
+        presses.push(keys[index]!);
+        return { effect: 'confirmed' };
+      }
+      throw new Error(`unexpected driver call ${name}`);
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'named-calc' });
+    try {
+      const result = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            app: 'Calculator',
+            window: '计算器',
+            steps: [
+              { click: { role: 'AXButton', name: '7' } },
+              { tool: 'click', role: 'AXButton', name: '+' },
+              { tool: 'click', args: { role: 'AXButton', name: '8' } },
+              { click: { role: 'AXButton', name: '=' } },
+            ],
+            observe: {},
+          },
+        },
+      })) as {
+        ok: boolean;
+        observation?: { ok: boolean; data?: { display?: number } };
+        data?: { attempted: number; succeeded: number };
+      };
+      expect(result).toMatchObject({
+        ok: true,
+        observation: { ok: true, data: { display: 15 } },
+        data: { attempted: 4, succeeded: 4 },
+      });
+      expect(presses).toEqual(keys);
+      expect(reads).toBe(5);
+      expect(dispatched.find((call) => call.name === 'list_windows')?.args)
+        .toMatchObject({ session: 'named-calc' });
+      const clicks = dispatched.filter((call) => call.name === 'click');
+      expect(clicks).toHaveLength(4);
+      for (const [index, click] of clicks.entries()) {
+        expect(click.args).toMatchObject({ pid: 42, window_id: 7 });
+        expect(click.args).not.toHaveProperty('role');
+        expect(click.args).not.toHaveProperty('name');
+        expect(click.args.element_token).toBe(`calc${index + 1}:${index}`);
+        if (index < 3) expect(click.args.post_action_wait).toBe('none');
+        else expect(click.args).not.toHaveProperty('post_action_wait');
+      }
+      expect(dispatched.map((call) => call.name)).toEqual([
+        'list_windows',
+        'get_window_state', 'click',
+        'get_window_state', 'click',
+        'get_window_state', 'click',
+        'get_window_state', 'click',
+        'get_window_state',
+      ]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('allows 16 steps and rejects 17 before dispatch', async () => {
+    const callTool = vi.fn(async () => ({ effect: 'confirmed' }));
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'limit-16' });
+    try {
+      const sixteen = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: { pid: 7, window_id: 9, steps: Array.from({ length: 16 }, () => ({ press_key: { key: 'a' } })) },
+        },
+      })) as { ok: boolean; data?: { attempted: number; succeeded: number; failed: number } };
+      expect(sixteen).toMatchObject({ ok: true, data: { attempted: 16, succeeded: 16, failed: 0 } });
+      callTool.mockClear();
+      const seventeen = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: { pid: 7, window_id: 9, steps: Array.from({ length: 17 }, () => ({ press_key: { key: 'a' } })) },
+        },
+      })) as { ok: boolean; errorCode?: string };
+      expect(seventeen).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(callTool).not.toHaveBeenCalled();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('normalizes the three step forms to identical actions and rejects mixed structures', async () => {
+    const dispatched: Array<Record<string, unknown>> = [];
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'get_window_state') {
+        return { snapshot_id: 'v', elements: [{ role: 'AXButton', label: 'OK', element_index: 0, element_token: 'v:0' }] };
+      }
+      dispatched.push(args);
+      return { effect: 'confirmed' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'forms' });
+    try {
+      await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false } },
+      });
+      for (const step of [
+        { tool: 'click', args: { element_token: 'v:0' } },
+        { tool: 'click', element_token: 'v:0' },
+        { click: { element_token: 'v:0' } },
+      ]) {
+        const res = textPayload(await h.client.callTool({
+          name: 'call_tool',
+          arguments: { name: 'run_steps', args: { pid: 7, window_id: 9, steps: [step] } },
+        })) as { ok: boolean };
+        expect(res.ok).toBe(true);
+      }
+      expect(dispatched).toHaveLength(3);
+      for (const args of dispatched) {
+        expect(args).toMatchObject({ pid: 7, window_id: 9, element_token: 'v:0', session: 'forms' });
+        expect(args).not.toHaveProperty('post_action_wait');
+      }
+      expect(dispatched[1]).toEqual(dispatched[0]);
+      expect(dispatched[2]).toEqual(dispatched[0]);
+      callTool.mockClear();
+      for (const badStep of [
+        { tool: 'click', args: { x: 1, y: 2 }, name: 'OK' },
+        { tool: 'click', click: { x: 1, y: 2 } },
+        { click: { x: 1, y: 2 }, press_key: { key: 'a' } },
+        { tool: 'click', args: 'bad' },
+        { click: { nth: 0 } },
+        { click: {} },
+        {},
+        null,
+      ]) {
+        const bad = textPayload(await h.client.callTool({
+          name: 'call_tool',
+          arguments: { name: 'run_steps', args: { pid: 7, window_id: 9, steps: [badStep] } },
+        })) as { ok: boolean; errorCode?: string };
+        expect(bad).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      }
+      expect(callTool).not.toHaveBeenCalled();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('returns window candidates and dispatches nothing when app matching is absent or ambiguous', async () => {
+    const windows = [
+      { pid: 1, window_id: 10, app_name: 'Notes', title: 'First' },
+      { pid: 1, window_id: 11, app_name: 'Notes', title: 'Second' },
+    ];
+    const callTool = vi.fn(async (name: string) => name === 'list_windows' ? { windows } : { effect: 'confirmed' });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'app-candidates' });
+    try {
+      for (const [extra, count] of [
+        [{ app: 'Notes' }, 2],
+        [{ app: 'Notes', window: 'third' }, 0],
+        [{ app: 'Missing' }, 0],
+      ] as const) {
+        callTool.mockClear();
+        const res = textPayload(await h.client.callTool({
+          name: 'call_tool',
+          arguments: {
+            name: 'run_steps',
+            args: { ...extra, steps: [{ click: { role: 'AXButton', name: 'OK' } }] },
+          },
+        })) as { ok: boolean; errorCode?: string; data?: { candidates?: Array<Record<string, unknown>> } };
+        expect(res).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+        expect(res.data?.candidates).toHaveLength(count);
+        if (count === 2) {
+          expect(res.data?.candidates?.[0]).toEqual({ pid: 1, window_id: 10, app_name: 'Notes', title: 'First' });
+          expect(res.data?.candidates?.[1]).toEqual({ pid: 1, window_id: 11, app_name: 'Notes', title: 'Second' });
+        }
+        expect(callTool.mock.calls.map(([name]) => name)).toEqual(['list_windows']);
+      }
+      callTool.mockClear();
+      const conflict = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: { app: 'Notes', pid: 1, window_id: 10, steps: [{ click: { role: 'AXButton', name: 'OK' } }] },
+        },
+      })) as { ok: boolean; errorCode?: string };
+      expect(conflict).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(callTool).not.toHaveBeenCalled();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('matches app names exactly instead of by case-insensitive substring', async () => {
+    const windows = [
+      { pid: 1, window_id: 10, app_name: 'Notes', title: 'First' },
+      { pid: 2, window_id: 20, app_name: 'Gmail', title: 'Inbox' },
+    ];
+    const dispatched: Array<{ name: string; args: Record<string, unknown> }> = [];
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'list_windows') return { windows };
+      dispatched.push({ name, args });
+      return { effect: 'confirmed' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'app-exact' });
+    try {
+      for (const app of ['otes', 'Note', 'Mail', 'mail']) {
+        const partial = textPayload(await h.client.callTool({
+          name: 'call_tool',
+          arguments: {
+            name: 'run_steps',
+            args: { app, window: 'First', steps: [{ press_key: { key: 'return' } }] },
+          },
+        })) as { ok: boolean; errorCode?: string; data?: { candidates?: unknown[] } };
+        expect(partial).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+        expect(partial.data?.candidates).toEqual([]);
+      }
+      expect(dispatched).toEqual([]);
+      expect(callTool.mock.calls.map(([name]) => name)).toEqual([
+        'list_windows', 'list_windows', 'list_windows', 'list_windows',
+      ]);
+
+      callTool.mockClear();
+      const exact = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: { app: 'notes', window: 'first', steps: [{ press_key: { key: 'return' } }] },
+        },
+      })) as { ok: boolean };
+      expect(exact.ok).toBe(true);
+      expect(dispatched).toEqual([
+        { name: 'press_key', args: expect.objectContaining({ pid: 1, window_id: 10, key: 'return' }) },
+      ]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('refuses ambiguous or out-of-range element matches without dispatching the step', async () => {
+    const calls: string[] = [];
+    let reads = 0;
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      calls.push(name);
+      if (name === 'get_window_state') {
+        reads += 1;
+        const snapshot_id = `dup${reads}`;
+        return {
+          snapshot_id,
+          elements: [
+            { role: 'AXButton', label: 'Save', element_index: 0, element_token: `${snapshot_id}:0` },
+            { role: 'AXButton', title: 'Save', element_index: 1, element_token: `${snapshot_id}:1` },
+            { role: 'AXButton', label: 'Cancel', element_index: 2, element_token: `${snapshot_id}:2` },
+          ],
+        };
+      }
+      return { effect: 'confirmed' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'dup-el' });
+    try {
+      const ambiguous = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: { pid: 7, window_id: 9, steps: [{ click: { role: 'AXButton', name: 'Save' } }] },
+        },
+      })) as { ok: boolean; errorCode?: string; data?: { candidates?: unknown[] } };
+      expect(ambiguous).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(ambiguous.data?.candidates).toEqual([
+        { role: 'AXButton', label: 'Save', element_index: 0, element_token: 'dup1:0' },
+        { role: 'AXButton', title: 'Save', element_index: 1, element_token: 'dup1:1' },
+      ]);
+      expect(calls).toEqual(['get_window_state']);
+      calls.length = 0;
+      const outOfRange = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: { pid: 7, window_id: 9, steps: [{ click: { role: 'AXButton', name: 'Save', nth: 2 } }] },
+        },
+      })) as { ok: boolean; errorCode?: string; data?: { candidates?: unknown[] } };
+      expect(outOfRange).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      expect(outOfRange.data?.candidates).toHaveLength(2);
+      expect(calls).toEqual(['get_window_state']);
+      calls.length = 0;
+      const chosen = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: { pid: 7, window_id: 9, steps: [{ click: { role: 'AXButton', name: 'Save', nth: 1 } }] },
+        },
+      })) as { ok: boolean };
+      expect(chosen.ok).toBe(true);
+      expect(calls).toEqual(['get_window_state', 'click']);
+      expect(callTool.mock.calls.at(-1)?.[1]).toMatchObject({ element_token: 'dup3:1' });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('waits up to 3 seconds for a named element to appear and reports ELEMENT_NOT_FOUND without dispatching', async () => {
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      const called: string[] = [];
+      const callTool = vi.fn(async (name: string) => {
+        called.push(name);
+        if (name === 'get_window_state') {
+          reads += 1;
+          return {
+            snapshot_id: `wait${reads}`,
+            elements: reads >= 3
+              ? [{ role: 'AXButton', label: 'Submit', element_index: 0, element_token: `wait${reads}:0` }]
+              : [{ role: 'AXButton', label: 'Other', element_index: 0, element_token: `wait${reads}:0` }],
+          };
+        }
+        return { effect: 'confirmed' };
+      });
+      const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'wait-el' });
+      try {
+        const pending = h.client.callTool({
+          name: 'call_tool',
+          arguments: {
+            name: 'run_steps',
+            args: { pid: 7, window_id: 9, steps: [{ click: { role: 'AXButton', name: 'Submit' } }] },
+          },
+        });
+        await vi.advanceTimersByTimeAsync(1000);
+        const res = textPayload(await pending) as { ok: boolean };
+        expect(res.ok).toBe(true);
+        expect(reads).toBe(3);
+        expect(called).toEqual(['get_window_state', 'get_window_state', 'get_window_state', 'click']);
+
+        reads = 0;
+        called.length = 0;
+        const missingTool = vi.fn(async (name: string) => {
+          called.push(name);
+          if (name === 'get_window_state') {
+            reads += 1;
+            return {
+              snapshot_id: `none${reads}`,
+              elements: [{ role: 'AXButton', label: 'Other', element_index: 0, element_token: `none${reads}:0` }],
+            };
+          }
+          return { effect: 'confirmed' };
+        });
+        const h2 = await makeHarness({ getStatus: vi.fn(), callTool: missingTool, isSecureTarget: async () => false }, { sessionId: 'missing-el' });
+        try {
+          const missing = h2.client.callTool({
+            name: 'call_tool',
+            arguments: {
+              name: 'run_steps',
+              args: { pid: 7, window_id: 9, steps: [{ click: { role: 'AXButton', name: 'Missing' } }] },
+            },
+          });
+          await vi.advanceTimersByTimeAsync(3000);
+          const notFound = textPayload(await missing) as { ok: boolean; errorCode?: string; data?: { candidates?: unknown[] } };
+          expect(notFound).toMatchObject({ ok: false, errorCode: 'ELEMENT_NOT_FOUND' });
+          expect(notFound.data?.candidates).toEqual([]);
+          expect(called.includes('click')).toBe(false);
+          expect(reads).toBeGreaterThanOrEqual(20);
+        } finally {
+          await h2.cleanup();
+        }
+      } finally {
+        await h.cleanup();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps password-field, snapshot-freshness and user-input guards for named steps', async () => {
+    const secureCalls: string[] = [];
+    let secureReads = 0;
+    const secureTool = vi.fn(async (name: string) => {
+      secureCalls.push(name);
+      if (name === 'get_window_state') {
+        secureReads += 1;
+        return {
+          snapshot_id: `sec${secureReads}`,
+          elements: [
+            { role: 'AXTextField', label: 'Name', element_index: 0, element_token: `sec${secureReads}:0` },
+            { role: 'AXSecureTextField', label: 'Password', element_index: 1, element_token: `sec${secureReads}:1` },
+          ],
+        };
+      }
+      return { effect: 'confirmed' };
+    });
+    const h1 = await makeHarness({ getStatus: vi.fn(), callTool: secureTool, isSecureTarget: async () => false }, { sessionId: 'secure-name' });
+    try {
+      const res = textPayload(await h1.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: { pid: 7, window_id: 9, steps: [{ type_text: { role: 'AXSecureTextField', name: 'Password', text: 'secret' } }] },
+        },
+      })) as { ok: boolean; errorCode?: string };
+      expect(res).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(secureCalls).toEqual(['get_window_state']);
+    } finally {
+      await h1.cleanup();
+    }
+
+    const staleCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+    let staleReads = 0;
+    const staleTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      staleCalls.push({ name, args });
+      if (name === 'get_window_state') {
+        staleReads += 1;
+        return {
+          snapshot_id: `snap${staleReads}`,
+          elements: [
+            { role: 'AXButton', label: 'Go', element_index: 0, element_token: `snap${staleReads}:0` },
+            { role: 'AXButton', label: 'Stop', element_index: 1, element_token: `snap${staleReads}:1` },
+          ],
+        };
+      }
+      return { effect: 'confirmed' };
+    });
+    const h2 = await makeHarness({ getStatus: vi.fn(), callTool: staleTool, isSecureTarget: async () => false }, { sessionId: 'stale-name' });
+    try {
+      await h2.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'get_window_state', args: { pid: 7, window_id: 9, include_screenshot: false } },
+      });
+      const res = textPayload(await h2.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [
+              { click: { role: 'AXButton', name: 'Go' } },
+              { tool: 'click', args: { element_token: 'snap1:1' } },
+            ],
+          },
+        },
+      })) as { ok: boolean; errorCode?: string; data?: { succeeded: number } };
+      expect(res).toMatchObject({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { succeeded: 1 } });
+      const clickCalls = staleCalls.filter((call) => call.name === 'click');
+      expect(clickCalls).toHaveLength(1);
+      expect(clickCalls[0]?.args.element_token).toBe('snap2:0');
+    } finally {
+      await h2.cleanup();
+    }
+
+    let userReads = 0;
+    const userTool = vi.fn(async (name: string) => {
+      if (name === 'get_window_state') {
+        userReads += 1;
+        return {
+          snapshot_id: `u${userReads}`,
+          elements: [{ role: 'AXButton', label: 'Go', element_index: 0, element_token: `u${userReads}:0` }],
+        };
+      }
+      throw Object.assign(new Error('Recent keyboard or mouse input'), { code: 'USER_INPUT_ACTIVE' });
+    });
+    const h3 = await makeHarness({ getStatus: vi.fn(), callTool: userTool, isSecureTarget: async () => false }, { sessionId: 'user-active' });
+    try {
+      const res = textPayload(await h3.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [{ click: { role: 'AXButton', name: 'Go', delivery_mode: 'foreground' } }],
+          },
+        },
+      })) as { ok: boolean; errorCode?: string };
+      expect(res).toMatchObject({ ok: false, errorCode: 'USER_INPUT_ACTIVE' });
+    } finally {
+      await h3.cleanup();
+    }
+  });
+
+  it('keeps default post_action_wait when the next step is not named', async () => {
+    let reads = 0;
+    const clicks: Array<{ args: Record<string, unknown> }> = [];
+    const callTool = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'get_window_state') {
+        reads += 1;
+        return {
+          snapshot_id: `d${reads}`,
+          elements: [
+            { role: 'AXButton', label: 'Go', element_index: 0, element_token: `d${reads}:0` },
+            { role: 'AXButton', label: 'Next', element_index: 1, element_token: `d${reads}:1` },
+          ],
+        };
+      }
+      if (name === 'click') clicks.push({ args });
+      return { effect: 'confirmed' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool, isSecureTarget: async () => false }, { sessionId: 'wait-default' });
+    try {
+      const res = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: 7,
+            window_id: 9,
+            steps: [
+              { click: { role: 'AXButton', name: 'Go' } },
+              { click: { element_token: 'd1:1' } },
+            ],
+          },
+        },
+      })) as { ok: boolean };
+      expect(res.ok).toBe(true);
+      expect(clicks).toHaveLength(2);
+      expect(clicks[0]?.args).not.toHaveProperty('post_action_wait');
+      expect(clicks[1]?.args?.element_token).toBe('d1:1');
+      expect(clicks[1]?.args).not.toHaveProperty('post_action_wait');
+    } finally {
+      await h.cleanup();
+    }
+  });
+});

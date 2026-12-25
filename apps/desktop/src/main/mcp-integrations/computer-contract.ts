@@ -83,6 +83,9 @@ export function adaptComputerDriverArgs(
     );
   const props = schema.properties ?? {};
   const args = { ...input };
+  if (args.post_action_wait !== undefined && !('post_action_wait' in props)) {
+    delete args.post_action_wait;
+  }
   if ((args.target as { kind?: unknown } | undefined)?.kind === 'desktop') {
     if (!('target' in props))
       throw new ComputerContractError('Installed driver does not advertise capture-bound desktop input; no action was dispatched.');
