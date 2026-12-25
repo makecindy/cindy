@@ -15322,8 +15322,21 @@ function groupRouteExecutor(routes, order, row) {
       let last;
       for (const route of routes) {
         row.providerId = route.providerId;
-        const settled = await dispatch(route, () => order.push(`before:${route.providerId}`));
-        if (settled.kind === 'completed') return settled.result;
+        let sent = false;
+        const settled = await dispatch(route, () => {
+          if (sent) throw new Error('[PRECONDITION_FAILED] beforeSend already called');
+          turn.assertSessionCurrent();
+          turn.assertCallerCurrent();
+          sent = true;
+          order.push(`before:${route.providerId}`);
+        });
+        if (settled.kind === 'completed') {
+          if (!sent) throw new Error('[PRECONDITION_FAILED] completed without beforeSend');
+          turn.assertSessionCurrent();
+          turn.assertCallerCurrent();
+          return settled.result;
+        }
+        if (sent) throw settled.error;
         order.push(`not-started:${route.providerId}:${settled.error?.sdkError ?? ''}`);
         last = settled.error;
       }
@@ -15384,7 +15397,7 @@ test('provider group: a member that fails to start hands the turn to the next me
   assert.deepEqual(created, ['down', 'up']);
   assert.deepEqual(h.maker.getSession('group-switch').sent, ['try again elsewhere']);
   assert.equal(h.maker.getSession('group-switch').options.providerId, 'up');
-  assert.deepEqual(order, ['execute:first', 'before:down', 'not-started:down:rate_limit', 'before:up']);
+  assert.deepEqual(order, ['execute:first', 'not-started:down:rate_limit', 'before:up']);
 });
 
 test('provider group: a failure after the vendor turn is reserved is not retried on another member', async t => {
@@ -15550,7 +15563,7 @@ test('provider group: when every member fails to start the original send failure
   await waitFor(() => Boolean(h.queue.projection('group-all-down').error));
   assert.equal(h.queue.projection('group-all-down').error, 'LAZY_CREATE_FAILED: rate limited');
   assert.equal(h.queue.projection('group-all-down').pendingQueue[0].clientId, 'one');
-  assert.deepEqual(order, ['execute:first', 'before:down', 'not-started:down:rate_limit']);
+  assert.deepEqual(order, ['execute:first', 'not-started:down:rate_limit']);
 });
 
 test('provider group: turn-executor settles an undispatched marker only once per send failure and never prematurely between member attempts', async t => {
@@ -15786,8 +15799,8 @@ test('turn-executor without providerGroupSend: send failure, beforeSend/prepare 
   await r.h.queue.dispose();
 });
 
-test('provider group: turn stays running across pre-reservation member failure barrier for hold, revoke, stop, abortSession, release, and single marker settlement', async t => {
-  for (const mode of ['hold-release', 'revoke-authority', 'user-stop', 'abort-session', 'switch-succeeds']) {
+test('provider group: turn stays running across pre-reservation member failure barrier for hold, revoke, stop, abortSession, beginStop, release, and single marker settlement', async t => {
+  for (const mode of ['hold-release', 'revoke-authority', 'user-stop', 'abort-session', 'begin-stop', 'switch-succeeds']) {
     const id = `group-barrier-${mode}`;
     let markEndedCalls = 0;
     let failFirstEnd = mode === 'revoke-authority';
@@ -15819,16 +15832,31 @@ test('provider group: turn stays running across pre-reservation member failure b
     });
     const executor = {
       async execute(turn, dispatch) {
-        const first = await dispatch({ providerId: 'first', agentDeviceId: null, memberKey: 'local' }, () => {});
+        let sent1 = false;
+        const first = await dispatch({ providerId: 'first', agentDeviceId: null, memberKey: 'local' }, () => {
+          if (sent1) throw new Error('[PRECONDITION_FAILED] duplicate beforeSend');
+          turn.assertSessionCurrent();
+          sent1 = true;
+        });
         assert.equal(first.kind, 'not-started', `mode=${mode}: first member must fail before reservation`);
+        assert.equal(sent1, false, `mode=${mode}: first pre-reservation failure must not call beforeSend`);
         barrierEntered.resolve();
         await releaseBarrier.promise;
-        if (mode === 'abort-session') {
+        if (mode === 'abort-session' || mode === 'begin-stop') {
           try { turn.assertSessionCurrent(); }
           catch (error) { checkThrewCode = error?.code ?? 'NO_CODE'; }
         }
-        const second = await dispatch({ providerId: 'second', agentDeviceId: null, memberKey: 'local' }, () => {});
-        if (second.kind === 'completed') return second.result;
+        let sent2 = false;
+        const second = await dispatch({ providerId: 'second', agentDeviceId: null, memberKey: 'local' }, () => {
+          if (sent2) throw new Error('[PRECONDITION_FAILED] duplicate beforeSend');
+          turn.assertSessionCurrent();
+          sent2 = true;
+        });
+        if (second.kind === 'completed') {
+          assert.equal(sent2, true, `mode=${mode}: completed requires beforeSend`);
+          turn.assertSessionCurrent();
+          return second.result;
+        }
         secondErrorCode = second.error?.code ?? 'NO_CODE';
         throw second.error;
       },
@@ -15916,6 +15944,15 @@ test('provider group: turn stays running across pre-reservation member failure b
       assert.equal(markEndedCalls, baseMarkEnded + 1, `${mode}: releasing barrier must not double-settle after stop/abort`);
       h.queue.holdForDesktop('Desktop is using the profile');
       assert.equal(await h.queue.releaseDesktopHold(), true, `${mode}: Desktop hold releases cleanly`);
+    } else if (mode === 'begin-stop') {
+      h.queue.beginStop();
+      releaseBarrier.resolve();
+      await waitFor(() => !h.queue.hasRunningTurns() && !h.queue.projection(id).turnInProgress);
+      await settle();
+      assert.equal(checkThrewCode, 'PRECONDITION_FAILED', 'begin-stop: executionCore check must fail with PRECONDITION_FAILED during Host shutdown');
+      assert.equal(secondErrorCode, 'PRECONDITION_FAILED', 'begin-stop: member 2 send must be refused with PRECONDITION_FAILED during Host shutdown');
+      assert.equal(member2Sent, 0, 'begin-stop: Host shutdown must refuse dispatching member 2');
+      assert.equal(h.queue.hasRunningTurns(), false);
     } else {
       releaseBarrier.resolve();
       await waitFor(() => member2Sent === 1 && handles.some(handle => handle.sent.length === 1));
