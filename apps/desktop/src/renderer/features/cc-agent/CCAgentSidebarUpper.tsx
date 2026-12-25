@@ -145,7 +145,6 @@ import { usePersistentRemoteProjects } from './hooks/usePersistentRemoteProjects
 import { useProjectAliases } from './hooks/useProjectAliases';
 import { useCollapsedProjects } from './hooks/useCollapsedProjects';
 import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningState';
-import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWatcher';
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
 import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
@@ -887,8 +886,6 @@ export function CCAgentSidebarUpper() {
     if (unread.size === 0) return attentionNotifications;
     return new Set([...attentionNotifications, ...unread]);
   }, [attentionNotifications, scheduleSessionIndex, remoteScheduleIndex]);
-
-  useOrcaWorkerAttentionWatcher(sessionsHook.sessions, activeSessionId);
 
   const handleRailPinnedReorder = useStableCallback((visibleNewOrder: string[]) => {
       const pinnedSessionIds = pinnedSessionIdsInDisplayOrder([

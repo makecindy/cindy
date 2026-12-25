@@ -3,14 +3,13 @@ import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
 import ts from 'typescript';
 
-it('owns worker attention in the sidebar root across collapsed-view unmounts', () => {
-  const source = readFileSync(resolve(__dirname, '../features/cc-agent/CCAgentSidebarUpper.tsx'), 'utf8');
-  const start = source.indexOf('export function CCAgentSidebarUpper()');
-  const end = source.indexOf('function ExpandedView(', start);
-  expect(start).toBeGreaterThanOrEqual(0);
-  expect(end).toBeGreaterThan(start);
-  expect(source.slice(start, end)).toContain('useOrcaWorkerAttentionWatcher(sessionsHook.sessions, activeSessionId);');
-  expect(source.slice(end)).not.toContain('useOrcaWorkerAttentionWatcher(');
+it('keeps worker attention in the session provider when the sidebar unmounts', () => {
+  const provider = readFileSync(resolve(__dirname, '../features/cc-agent/SessionNotificationProvider.tsx'), 'utf8');
+  const sidebar = readFileSync(resolve(__dirname, '../features/cc-agent/CCAgentSidebarUpper.tsx'), 'utf8');
+  const layout = readFileSync(resolve(__dirname, '../components/layout/MainLayout.tsx'), 'utf8');
+  expect(provider).toContain('useOrcaWorkerAttentionWatcher(activeSessions.sessions, scope.activeSessionId)');
+  expect(sidebar).not.toContain('useOrcaWorkerAttentionWatcher(');
+  expect(layout).toMatch(/<SessionNotificationProvider>\s*<MainLayoutContent \/>\s*<\/SessionNotificationProvider>/);
 });
 
 it('passes unfiltered local and remote metadata to notification dispatch', () => {

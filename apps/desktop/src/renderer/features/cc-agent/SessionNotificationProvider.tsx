@@ -5,7 +5,7 @@ import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { useViewedBotSessionId } from '@/features/bots/useViewedBotSessionId';
 import { getSessionDeviceId, remoteProjectsStore, useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
-import { useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
+import { useCCSessions, useCCSessionsAllStatuses } from '@/hooks/useCCSessions';
 import { useSessionRunningStatus } from '@/hooks/useSessionRunningStatus';
 import { useStableCallback } from '@/hooks/useStableCallback';
 import type { Session } from '@/lib/ccAgent.types';
@@ -27,6 +27,7 @@ import {
   shouldNotifyOrcaWorkerEvent,
 } from './lib/orcaLeadWorkerAttention';
 import { provisionalDraftTaskId, subscribeProvisionalDraftTask } from './provisionalDraftTask';
+import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWatcher';
 
 function useSessionScope() {
   const allSessionsForAttentionRaw = useCCSessionsAllStatuses();
@@ -110,6 +111,8 @@ export function SessionNotificationProvider({ children }: { children: ReactNode 
   const { t } = useTranslation();
   const scope = useSessionScope();
   const { allSessionsForNotification, remoteSessionsForNotification } = scope;
+  const activeSessions = useCCSessions();
+  useOrcaWorkerAttentionWatcher(activeSessions.sessions, scope.activeSessionId);
   const sessionsRef = useRef<Session[]>([]);
   const allSessionsForNotificationRef = useRef(allSessionsForNotification);
   allSessionsForNotificationRef.current = allSessionsForNotification;
