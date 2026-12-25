@@ -32,7 +32,7 @@ import { captureDomainAdmission, type DomainAdmissionLease } from '../../../asse
 import { isMixedOpenAiPoolRoute } from '../../send-preflight.js';
 import { reserveMixedAccount, type AcquireMixedAccount } from './mixedPoolCore.js';
 import { createProviderGroupContinuity, type ProviderGroupSleep } from './continuityCore.js';
-import type { ProviderGroupShareHandoff } from './shareHandoffCore.js';
+import type { ProviderGroupShareAdmission, ProviderGroupShareHandoff } from './shareHandoffCore.js';
 import type { ProviderGroupHostEligibilityContext } from './ownerLoadCore.js';
 import type { ProviderGroupHostRebalance } from './rebalanceCore.js';
 import { moveForRebalance, moveToMember, type ProviderGroupMemberMove, type ProviderGroupRebalanceMove, type ProviderGroupRelocation } from './rebalanceMoveCore.js';
@@ -107,7 +107,7 @@ export interface ProviderExecutionSources {
   readBoundSubscriptionBelowReserve?(providerId: string, sessionId: string, model: string, reservePercent: number,
     nativeSessionId?: string | null): Promise<boolean | undefined>;
   recoveryLease?: ProviderGroupRecoveryLease;
-  shareHandoff?: Pick<ProviderGroupShareHandoff, 'unreachable'>;
+  shareHandoff?: Pick<ProviderGroupShareHandoff, 'unreachable' | 'admit' | 'handoff' | 'authorized' | 'release'>;
 }
 
 export interface ProviderExecutionPorts extends ProviderExecutionSources {
@@ -148,6 +148,8 @@ type Binding = ReturnType<ExecutionStorage['bindings']['readProviderGroupBinding
 type Settled = { kind: 'declined' } | { kind: 'continue' } | { kind: 'hand-back'; token: number; accountsExhausted: boolean };
 export type Dispatch<T> = (route: Readonly<ExecutionRoute>, beforeSend: Check) => Promise<Settlement<T>>;
 
+const sharedKeys = (config: ProviderGroupConfig): ReadonlySet<string> =>
+  new Set(config.members.flatMap(member => member.kind === 'share' ? [member.key] : []));
 const routeRow = (route: ExecutionRouteRow): ExecutionRouteRow =>
   Object.freeze({ providerId: route.providerId, agentDeviceId: route.agentDeviceId });
 
@@ -168,9 +170,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
   const beforeSend = new Set<Promise<void>>();
   const stopping = new AbortController();
   const continuity = createProviderGroupContinuity(ports.sleep);
-  const unreachable = (config: ProviderGroupConfig, agentKind: string, model: string): ReadonlySet<string> =>
-    ports.shareHandoff?.unreachable(config, { agentKind, model })
-    ?? new Set(config.members.flatMap(member => member.kind === 'share' ? [member.key] : []));
+  const unreachable = (sessionId: string, config: ProviderGroupConfig, agentKind: string, model: string): ReadonlySet<string> =>
+    ports.shareHandoff?.unreachable(config, { sessionId, agentKind, model })
+    ?? sharedKeys(config);
   let closed = false;
   function track() {
     let settle!: () => void;
@@ -349,7 +351,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         sessionId: id, providerId, config, agentKind, model, pick: { reservePercent, ...scoped },
         router, directory: runtime.directory, signal: AbortSignal.any([signal, stopping.signal]), check: current, cool,
         returned: device => connections.set(device, runtime.captureRemoteAccess(device)),
-        unreachable: () => unreachable(config, agentKind, model),
+        unreachable: () => sharedKeys(config),
       }) : null;
       const member = (key: string) => config?.members.some(entry => entry.key === key) === true;
       const moveTo = mover(id, providerId, { agentKind, model }, stable, (...args) => relocate!(...args), binding => { expected = binding; });
@@ -446,9 +448,10 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           await recover(failed);
         }
         const route: ExecutionRoute = { providerId, agentDeviceId: null };
+        let admission: Extract<ProviderGroupShareAdmission, { kind: 'share' }> | null = null;
         if (config) {
           const exclude = new Set(excluded);
-          for (const key of unreachable(config, agentKind, model)) exclude.add(key);
+          for (const key of unreachable(id, config, agentKind, model)) exclude.add(key);
           if (accounts.size && !excluded.has('local') && !config.autoSwitch) {
             for (const member of config.members) if (member.kind !== 'local') exclude.add(member.key);
           }
@@ -461,18 +464,23 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             ...(peer ? { ownComputer: true } : { localTask: true }), fresh: true, reserveFor: id });
           current();
           if (pick.kind === 'unavailable') throw providerGroupUnavailableError(pick);
-          if (pick.kind !== 'member' || pick.member.kind === 'share' || exclude.has(pick.member.key)
+          if (pick.kind === 'member' && pick.member.kind === 'share') {
+            const admitted = ports.shareHandoff?.admit(pick, { sessionId: id, controller: peer ?? null, exclude, agentKind, model });
+            if (admitted?.kind !== 'share') refused();
+            admission = admitted;
+          }
+          if (pick.kind !== 'member' || exclude.has(pick.member.key)
             || pick.resolved.find(r => r.member.key === pick.member.key)?.providerContinuity?.stale) refused();
           route.memberKey = pick.member.key;
           route.providerId = pick.member.providerId;
           route.agentDeviceId = pick.member.agentDeviceId;
         }
-        guard.state.destination = route.agentDeviceId ? connections.get(route.agentDeviceId) ?? refused() : undefined;
+        guard.state.destination = route.agentDeviceId && !admission ? connections.get(route.agentDeviceId) ?? refused() : undefined;
         current();
         const needsAccount = !route.agentDeviceId && isMixedOpenAiPoolRoute(id, route.providerId, nativeId);
         const target = await ports.reserveTarget(input, Object.freeze({ ...route }), current, confirmed) ?? refused();
         let account: Awaited<ReturnType<typeof reserveMixedAccount>> | undefined;
-        let live = true, failed = false;
+        let live = true, failed = false, leased = false, kept = false;
         function selected() {
           if (!live || (!route.agentDeviceId && needsAccount !== isMixedOpenAiPoolRoute(id, route.providerId, nativeId))) refused();
           current();
@@ -496,29 +504,39 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             route.apiConnectionId = account.apiConnectionId;
           }
           selected();
-          if (route.memberKey && expected?.memberKey !== route.memberKey) {
-            const memberKey = route.memberKey;
-            await bindings.writeProviderGroupBinding(id, { providerId, memberKey }, Date.now(), () => {
-              write();
-              target.assertCurrent();
-              if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config)
-                || bindings.isProviderGroupReleased(id, { providerId })) refused();
-            }, expected);
-            expected = bindings.readProviderGroupBinding(id);
-            if (expected?.providerId !== providerId || expected.memberKey !== memberKey || expected.groupDeviceId) refused();
+          const check = () => { selected(); account?.dispatch(); if (admission) ports.shareHandoff!.authorized(id, admission); };
+          let sent = false, lost: { kind: 'not-started'; error: unknown } | null = null;
+          if (admission) {
+            try {
+              await ports.shareHandoff!.handoff(id, admission, selected, AbortSignal.any([signal, stopping.signal]));
+              leased = true;
+            } catch (error) {
+              lost = { kind: 'not-started', error };
+            }
           }
-          selected();
-          await target.persistRoute(selected);
-          await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
-          confirmed = routeRow(route);
-          const check = () => { selected(); account?.dispatch(); };
-          check();
-          running.add(id);
-          router.releaseReservation?.(id);
-          let sent = false;
-          handOff();
-          handOff = null;
-          const result = await dispatch(Object.freeze(route), () => {
+          if (!lost) {
+            if (route.memberKey && expected?.memberKey !== route.memberKey) {
+              const memberKey = route.memberKey;
+              await bindings.writeProviderGroupBinding(id, { providerId, memberKey }, Date.now(), () => {
+                write();
+                target.assertCurrent();
+                if (!isDeepStrictEqual(groups.readProviderGroup(providerId), config)
+                  || bindings.isProviderGroupReleased(id, { providerId })) refused();
+              }, expected);
+              expected = bindings.readProviderGroupBinding(id);
+              if (expected?.providerId !== providerId || expected.memberKey !== memberKey || expected.groupDeviceId) refused();
+            }
+            selected();
+            await target.persistRoute(selected);
+            await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
+            confirmed = routeRow(route);
+            check();
+            running.add(id);
+            router.releaseReservation?.(id);
+            handOff();
+            handOff = null;
+          }
+          const result = lost ?? await dispatch(Object.freeze(route), () => {
             if (sent) refused();
             check();
             sent = true;
@@ -530,6 +548,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             input.registerReplyCheck(() => { try { receipt(); return true; } catch { return false; } });
             if (account && !ports.held() && ports.holdGeneration() === generation) account.success();
             receipt();
+            kept = true;
             return result.result;
           }
           if (result.kind !== 'not-started') refused();
@@ -542,7 +561,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             live = false;
             guard.state.destination = undefined;
             current();
-            await verifyRoute({ ...row, providerId: route.providerId, agentDeviceId: route.agentDeviceId });
+            await verifyRoute({ ...row, ...confirmed });
             current();
           } else check();
           const signals = providerGroupFailureSignals(result.error);
@@ -573,7 +592,9 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           live = false;
           running.delete(id);
           try {
-            try { account?.release(); } finally { target.release(); }
+            try { account?.release(); } finally {
+              try { target.release(); } finally { if (admission && leased && !kept) await ports.shareHandoff!.release(id, admission); }
+            }
           } catch (error) {
             if (!failed) throw error;
           }
@@ -657,7 +678,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
       const turn = continuity.open({
         sessionId: id, providerId, config, agentKind, model, pick: peer ? { ownComputer: true } : { localTask: true },
         router, directory: runtime.directory, signal: stopping.signal, check: current, cool, returned() {},
-        unreachable: () => unreachable(config, agentKind, model),
+        unreachable: () => sharedKeys(config),
       });
       if (decision.connection) {
         let waited = false;
