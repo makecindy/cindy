@@ -71,6 +71,10 @@ export function buildUsageWidgetSnapshot(
       fill: cell.fill,
       ...(cell.accountCount ? { accountCount: cell.accountCount } : {}),
       ...(typeof cell.cycleFill === 'number' && Number.isFinite(cell.cycleFill) ? { cycleFill: cell.cycleFill } : {}),
+      ...(target === 'mobile'
+        && typeof cell.shortFill === 'number' && Number.isFinite(cell.shortFill)
+        && typeof cell.weekFill === 'number' && Number.isFinite(cell.weekFill)
+        ? { shortFill: cell.shortFill, weekFill: cell.weekFill } : {}),
       reserve: cell.reserve,
       emphasized: cell.emphasized,
       when: target === 'mobile' && cell.resetsAtMs == null && !cell.stale

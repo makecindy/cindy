@@ -14,6 +14,12 @@ export interface MessageNormalizeSourceMessageLike {
   content?: unknown;
   toolUseId?: string | null;
   createdAt?: string;
+  agentMeta?: unknown;
+}
+
+export function readExplicitToolResultIsError(agentMeta: unknown): boolean | undefined {
+  const record = readRecord(agentMeta);
+  return typeof record?.toolResultIsError === 'boolean' ? record.toolResultIsError : undefined;
 }
 
 export interface AcpToolPresentation {
@@ -86,10 +92,13 @@ export interface MessageToolResultPairing<
   TMessage extends MessageNormalizeSourceMessageLike = MessageNormalizeSourceMessageLike,
 > {
   resultByToolUseId: ReadonlyMap<string, string>;
+  resultIsErrorByToolUseId: ReadonlyMap<string, boolean>;
   rawResultsByToolUseId?: ReadonlyMap<string, unknown>;
   adjacencyResultByMessageKey: ReadonlyMap<string, string>;
+  adjacencyResultIsErrorByMessageKey: ReadonlyMap<string, boolean>;
   toolNameByUseId: ReadonlyMap<string, string>;
   resultContentFor(message: TMessage, tool: MessageNormalizeToolUse): string | undefined;
+  resultIsErrorFor(message: TMessage, tool: MessageNormalizeToolUse): boolean | undefined;
   hasResultFor(message: TMessage, tool: MessageNormalizeToolUse): boolean;
   resultCreatedAtFor(message: TMessage, tool: MessageNormalizeToolUse): string | undefined;
 }
@@ -189,6 +198,7 @@ export function buildMessageToolResultPairing<
   options: MessageToolResultPairingOptions = {},
 ): MessageToolResultPairing<TMessage> {
   const resultByToolUseId = new Map<string, string>();
+  const resultIsErrorByToolUseId = new Map<string, boolean>();
   const rawResultsByToolUseId = options.keepRawResults ? new Map<string, unknown>() : undefined;
   const toolNameByUseId = new Map<string, string>();
   const contentToPreview = options.contentToPreview ?? messageContentToPreview;
@@ -213,9 +223,13 @@ export function buildMessageToolResultPairing<
     const content = contentToPreview(message.content);
     if (shouldHideToolResult(toolNameByUseId.get(toolUseId) ?? '', content)) continue;
     resultByToolUseId.set(toolUseId, content);
+    const explicitIsError = readExplicitToolResultIsError(message.agentMeta);
+    if (explicitIsError === undefined) resultIsErrorByToolUseId.delete(toolUseId);
+    else resultIsErrorByToolUseId.set(toolUseId, explicitIsError);
   }
 
   const adjacencyResultByMessageKey = new Map<string, string>();
+  const adjacencyResultIsErrorByMessageKey = new Map<string, boolean>();
   const settledAdjacencyMessageKeys = new Set<string>();
   for (let index = 0; index < sortedMessages.length; index++) {
     const message = sortedMessages[index];
@@ -229,13 +243,19 @@ export function buildMessageToolResultPairing<
     if (isToolResultOfAnotherTool(tool, { toolUseId: readToolResultUseId(adjacent), content }, toolNameByUseId)) continue;
     settledAdjacencyMessageKeys.add(messageNormalizeKey(message));
     if (shouldHideToolResult(tool.toolName, content)) continue;
-    adjacencyResultByMessageKey.set(messageNormalizeKey(message), content);
+    const messageKey = messageNormalizeKey(message);
+    adjacencyResultByMessageKey.set(messageKey, content);
+    const explicitIsError = readExplicitToolResultIsError(adjacent.agentMeta);
+    if (explicitIsError === undefined) adjacencyResultIsErrorByMessageKey.delete(messageKey);
+    else adjacencyResultIsErrorByMessageKey.set(messageKey, explicitIsError);
   }
 
   return {
     resultByToolUseId,
+    resultIsErrorByToolUseId,
     ...(rawResultsByToolUseId && { rawResultsByToolUseId }),
     adjacencyResultByMessageKey,
+    adjacencyResultIsErrorByMessageKey,
     toolNameByUseId,
     resultContentFor(message, tool) {
       if (tool.toolUseId) {
@@ -243,6 +263,13 @@ export function buildMessageToolResultPairing<
         if (byId !== undefined) return byId;
       }
       return adjacencyResultByMessageKey.get(messageNormalizeKey(message));
+    },
+    resultIsErrorFor(message, tool) {
+      if (tool.toolUseId) {
+        const byId = resultByToolUseId.get(tool.toolUseId);
+        if (byId !== undefined) return resultIsErrorByToolUseId.get(tool.toolUseId);
+      }
+      return adjacencyResultIsErrorByMessageKey.get(messageNormalizeKey(message));
     },
     hasResultFor(message, tool) {
       if (tool.toolUseId && settledToolUseIds.has(tool.toolUseId)) return true;

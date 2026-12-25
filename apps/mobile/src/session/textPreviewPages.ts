@@ -5,11 +5,28 @@ export const localTextPages = Symbol('localTextPages');
 export const INLINE_TEXT_PREVIEW_BYTES = 1024 * 1024;
 const PAGE_BYTES = 64 * 1024;
 const LINE_LOOKAHEAD = 2048;
+const MAX_ROW_CHARACTERS = 4096;
+const MAX_SEARCH_MATCHES = 200;
 
 export type TextPreviewPages = {
   file: File;
   count: number;
   first: string;
+};
+
+export type TextPageRow = {
+  text: string;
+  continued: boolean;
+};
+
+export type TextPageMatch = {
+  page: number;
+  row: number;
+};
+
+export type TextPageSearchResult = {
+  matches: TextPageMatch[];
+  truncated: boolean;
 };
 
 export function isBinaryPreviewText(text: string): boolean {
@@ -56,15 +73,87 @@ export async function openTextPages(file: File): Promise<TextPreviewPages> {
   return { file, first, count: pageCount(file.size) };
 }
 
-export function textPageLines(text: string): string[] {
-  const lines: string[] = [];
-  for (let line of text.split(/\r?\n/)) {
-    while (line.length > 4096) {
-      const end = /[\uD800-\uDBFF]/.test(line[4095]!) ? 4095 : 4096;
-      lines.push(line.slice(0, end));
-      line = line.slice(end);
+export function textPageRows(text: string): TextPageRow[] {
+  const rows: TextPageRow[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    let rest = line;
+    let continued = false;
+    while (rest.length > MAX_ROW_CHARACTERS) {
+      const end = /[\uD800-\uDBFF]/.test(rest[MAX_ROW_CHARACTERS - 1]!) ? MAX_ROW_CHARACTERS - 1 : MAX_ROW_CHARACTERS;
+      rows.push({ text: rest.slice(0, end), continued });
+      rest = rest.slice(end);
+      continued = true;
     }
-    lines.push(line);
+    rows.push({ text: rest, continued });
   }
-  return lines;
+  return rows;
+}
+
+export function textPageLines(text: string): string[] {
+  return textPageRows(text).map(row => row.text);
+}
+
+export type TextPageLineStarts = {
+  firstLine(index: number): Promise<number>;
+};
+
+export function createTextPageLineStarts(pages: TextPreviewPages): TextPageLineStarts {
+  const newlineCounts: number[] = [];
+  let queued: Promise<void> = Promise.resolve();
+  const collect = (index: number) => {
+    const run = queued.then(async () => {
+      while (newlineCounts.length < index) {
+        const page = newlineCounts.length;
+        const text = page === 0 ? pages.first : await readTextPage(pages.file, page);
+        let count = 0;
+        for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) count += 1;
+        newlineCounts.push(count);
+      }
+    });
+    queued = run.catch(() => undefined);
+    return run;
+  };
+  return {
+    async firstLine(index: number) {
+      if (!Number.isSafeInteger(index) || index < 0 || index >= pages.count) throw new Error('INVALID_DOCUMENT_PAGE');
+      await collect(index);
+      let line = 1;
+      for (let page = 0; page < index; page++) line += newlineCounts[page]!;
+      return line;
+    },
+  };
+}
+
+export async function searchTextPages(
+  pages: TextPreviewPages,
+  query: string,
+  options: { signal?: AbortSignal; limit?: number } = {},
+): Promise<TextPageSearchResult> {
+  const needle = query.toLocaleLowerCase();
+  if (!needle) return { matches: [], truncated: false };
+  const limit = options.limit ?? MAX_SEARCH_MATCHES;
+  const matches: TextPageMatch[] = [];
+  for (let page = 0; page < pages.count; page++) {
+    if (options.signal?.aborted) throw new Error('SEARCH_ABORTED');
+    const text = page === 0 ? pages.first : await readTextPage(pages.file, page);
+    if (options.signal?.aborted) throw new Error('SEARCH_ABORTED');
+    const rows = textPageRows(text);
+    for (let row = 0; row < rows.length; row++) {
+      const first = row;
+      while (row + 1 < rows.length && rows[row + 1]!.continued) row += 1;
+      const lowered = rows.slice(first, row + 1).map(part => part.text.toLocaleLowerCase());
+      const joined = lowered.join('');
+      let start = 0;
+      for (let segment = 0; segment < lowered.length; segment++) {
+        const hit = joined.indexOf(needle, start);
+        if (hit === -1) break;
+        if (hit < start + lowered[segment]!.length) {
+          if (matches.length >= limit) return { matches, truncated: true };
+          matches.push({ page, row: first + segment });
+        }
+        start += lowered[segment]!.length;
+      }
+    }
+  }
+  return { matches, truncated: false };
 }

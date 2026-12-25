@@ -53,6 +53,7 @@ import {
   createHistoryPrefetchNegativeCache,
   extractRemoteHistoryError,
   historyAfter,
+  historyDetailRevision,
   historyViewErrorCode,
   isHistoryViewUnavailable,
   mapHistoryViewMessages,
@@ -212,6 +213,7 @@ import {
   remoteProjectsStore,
   isRemoteDeviceMarkedDisconnected,
   requestRemoteReseed,
+  requestRemoteSessionActivityReplay,
 } from '@/features/device-link/remoteProjectsStore';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { inputHandoffDialogHasContent, isInputHandoffAwaitingOwner, parsePendingInputHandoff } from '@/features/input-handoff/inputHandoffModel';
@@ -223,6 +225,7 @@ import {
 } from '@/lib/sessionAttentionStore';
 import {
   applyRemoteSessionActivity,
+  remoteActionableActivityKey,
   removeRemoteSessionActivityEntry,
 } from '@/features/device-link/remoteSessionActivityStore';
 import { setMirrorEffort, setMirrorFast } from '@/state/deviceLinkModelMirror';
@@ -357,7 +360,9 @@ const REMOTE_HEAVY_INBOUND_CHANNELS: ReadonlySet<string> = new Set([
 
 type RemoteTerminalSessionTombstone = {
   deviceId: string;
+  sessionId: string;
   status: 'deleted' | 'archived';
+  missedCompletion?: { owner: DataOwnerGeneration; lifecycleEpoch: number };
 };
 
 const remoteTerminalSessionTombstones = new Map<string, RemoteTerminalSessionTombstone>();
@@ -367,46 +372,54 @@ function markRemoteTerminalSessionTombstone(
   sessionId: string,
   status: 'deleted' | 'archived',
 ): void {
-  const previous = remoteTerminalSessionTombstones.get(sessionId);
+  const key = remoteActionableActivityKey(sessionId, deviceId);
+  const previous = remoteTerminalSessionTombstones.get(key);
   if (previous?.status === 'deleted') return;
-  remoteTerminalSessionTombstones.set(sessionId, { deviceId, status });
+  remoteTerminalSessionTombstones.set(key, { deviceId, sessionId, status });
 }
 
 function isRemoteTerminalSessionTombstoned(sessionId: string, deviceId: string): boolean {
-  const tombstone = remoteTerminalSessionTombstones.get(sessionId);
-  return tombstone !== undefined && tombstone.deviceId === deviceId;
+  return remoteTerminalSessionTombstones.size > 0 &&
+    remoteTerminalSessionTombstones.has(remoteActionableActivityKey(sessionId, deviceId));
 }
 
 function isRemoteDeletedSessionSendBlocked(sessionId: string): boolean {
   const deviceId = getStickySessionDeviceId(sessionId);
   if (!deviceId) return false;
-  return (
-    remoteTerminalSessionTombstones.get(sessionId)?.deviceId === deviceId &&
-    remoteTerminalSessionTombstones.get(sessionId)?.status === 'deleted'
-  );
+  return remoteTerminalSessionTombstones.get(remoteActionableActivityKey(sessionId, deviceId))?.status === 'deleted';
+}
+
+function takeArchivedRemoteTombstone(sessionId: string, deviceId: string): boolean {
+  const key = remoteActionableActivityKey(sessionId, deviceId);
+  const tombstone = remoteTerminalSessionTombstones.get(key);
+  if (tombstone?.status !== 'archived') return false;
+  remoteTerminalSessionTombstones.delete(key);
+  const missed = tombstone.missedCompletion;
+  return !!missed && isDataOwnerGenerationCurrent(missed.owner) &&
+    remoteProjectsStore.getDeviceLifecycleEpoch(deviceId) === missed.lifecycleEpoch;
 }
 
 function releaseArchivedRemoteTerminalTombstones(): void {
   if (remoteTerminalSessionTombstones.size === 0) return;
-  for (const [sessionId, tombstone] of remoteTerminalSessionTombstones) {
+  const replayDevices = new Set<string>();
+  for (const tombstone of remoteTerminalSessionTombstones.values()) {
     if (tombstone.status !== 'archived') continue;
+    const { sessionId, deviceId } = tombstone;
     const active = remoteProjectsStore
-      .getDeviceSessions(tombstone.deviceId)
+      .getDeviceSessions(deviceId)
       .some(
         (session) =>
           session.id === sessionId &&
           session.status !== 'archived' &&
           session.status !== 'deleted',
       );
-    if (active) remoteTerminalSessionTombstones.delete(sessionId);
+    if (active && takeArchivedRemoteTombstone(sessionId, deviceId)) replayDevices.add(deviceId);
   }
+  for (const deviceId of replayDevices) requestRemoteSessionActivityReplay(deviceId);
 }
 
 function releaseRemoteArchivedTombstone(sessionId: string, deviceId: string): void {
-  const tombstone = remoteTerminalSessionTombstones.get(sessionId);
-  if (tombstone?.status === 'archived' && tombstone.deviceId === deviceId) {
-    remoteTerminalSessionTombstones.delete(sessionId);
-  }
+  if (takeArchivedRemoteTombstone(sessionId, deviceId)) requestRemoteSessionActivityReplay(deviceId);
 }
 
 function resolveEstimatedTurnCostUsd(
@@ -556,8 +569,10 @@ export interface ChatMessage {
   toolInput?: unknown;
   payloadCompacted?: true;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  backgroundBashResult?: AgentMeta['backgroundBashResult'];
   observedThinking?: string | null;
   piToolResultUnconfirmed?: true;
+  toolResultIsError?: boolean;
   planUpdatedAtMs?: number;
   terminalPlanSnapshot?: boolean;
   terminalPlanAtMs?: number;
@@ -3495,6 +3510,7 @@ function _purgeSession(
   cancelBackgroundTaskReconcile(sessionId);
   backgroundTaskStaleRetrySessions.delete(sessionId);
   lastPrewarmRequest.delete(sessionId);
+  if (lastPrewarmedSessionId === sessionId) lastPrewarmedSessionId = null;
   releaseRemoteHistoryView(sessionId);
   invalidateMessageHistoryWindow(sessionId);
   invalidateInputProjectionRequests(sessionId);
@@ -5409,14 +5425,16 @@ function applyInputProjection(
     const sameProjectedError = sameAcpQuotaReceipt || (projection.error === s.error
       && projectionErrorReason === s.errorReason
       && (!tracksHostErrorReceipt || !projection.errorInstanceId || sameErrorInstance));
-    const usageLimitRecovery = !projection.error
-      ? null
-      : sameProjectedError
+    const usageLimitRecovery = projection.error
+      ? sameProjectedError
         ? s.usageLimitRecovery
         : extractUsageLimitRecoveryHint({
             message: projection.error,
             ...(projectionErrorReason ? { reason: projectionErrorReason } : {}),
-          });
+          })
+      : recoverableError
+        ? s.usageLimitRecovery
+        : null;
     const projectionToolLoop = parseToolLoopErrorDetails(projection.toolLoop) ?? null;
     const projectionOutputLimit = parseOutputLimitDetails(projection.outputLimit) ?? null;
     return {
@@ -5968,12 +5986,20 @@ function upsertToolResultMessage(
   persistId: string,
   content: string,
   toolUseId: string | undefined,
+  toolResultIsError?: boolean,
 ): SessionChatState {
   const idx = state.messages.findIndex((m) => m.clientId === persistId && m.role === 'tool_result');
   if (idx >= 0) {
-    if (state.messages[idx].content === content) return state;
+    const existing = state.messages[idx];
+    const nextStatus = toolResultIsError !== undefined ? toolResultIsError : existing.toolResultIsError;
+    const statusChanged = toolResultIsError !== undefined && existing.toolResultIsError !== toolResultIsError;
+    if (existing.content === content && !statusChanged) return state;
     const next = state.messages.slice();
-    next[idx] = { ...next[idx], content };
+    next[idx] = {
+      ...existing,
+      content,
+      ...(nextStatus !== undefined ? { toolResultIsError: nextStatus } : {}),
+    };
     return { ...state, messages: next };
   }
   return {
@@ -5985,6 +6011,7 @@ function upsertToolResultMessage(
         role: 'tool_result',
         content,
         toolUseId,
+        ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
         isStreaming: false,
         createdAt: new Date().toISOString(),
       },
@@ -6873,17 +6900,22 @@ export function handleStreamEvent(
         event.persistId,
         typeof event.resolvedContent === 'string' ? event.resolvedContent : '',
         primaryToolUseId,
+        typeof event.toolResultIsError === 'boolean' ? event.toolResultIsError : undefined,
       );
     }
 
     case 'tool_result_full': {
       if (!event.persistId) return state;
-      const { toolUseId } = event.data as { toolUseId?: unknown };
+      const data = event.data as { toolUseId?: unknown; isError?: unknown };
+      const toolResultIsError = typeof event.toolResultIsError === 'boolean'
+        ? event.toolResultIsError
+        : typeof data.isError === 'boolean' ? data.isError : undefined;
       return upsertToolResultMessage(
         state,
         event.persistId,
         typeof event.resolvedContent === 'string' ? event.resolvedContent : '',
-        typeof toolUseId === 'string' ? toolUseId : undefined,
+        typeof data.toolUseId === 'string' ? data.toolUseId : undefined,
+        toolResultIsError,
       );
     }
 
@@ -7893,6 +7925,7 @@ function applyBackgroundStatus(
 function handleStatusUpdate(
   state: SessionChatState,
   update: CCAgentStatusUpdate,
+  opts?: { forceTurnStart?: boolean },
 ): SessionChatState {
   if (isTurnContinuationBoundaryEvent(update) && update.isRunning === false) {
     return state;
@@ -7927,7 +7960,7 @@ function handleStatusUpdate(
   }
 
   const isTurnComplete = !update.isRunning && update.status === 'Done';
-  const isTurnStart = update.isRunning && !state.agentStatus.isRunning;
+  const isTurnStart = update.isRunning && (!state.agentStatus.isRunning || opts?.forceTurnStart === true);
 
   const tu = isTurnStart
     ? 0
@@ -7941,11 +7974,10 @@ function handleStatusUpdate(
     typeof update.contextTokens === 'number' &&
     Number.isFinite(update.contextTokens) &&
     update.contextTokens >= 0;
-  const ct =
-    ((isTurnComplete || update.contextSnapshotAuthoritative === true) && hasContextSnapshot)
-      || (update.contextTokens && update.contextTokens > 0)
-      ? update.contextTokens
-      : state.agentStatus.contextTokens;
+  const acceptsContextTokens =
+    update.contextTokens > 0 ||
+    (hasContextSnapshot && (isTurnComplete || update.contextSnapshotAuthoritative === true));
+  const ct = acceptsContextTokens ? update.contextTokens : state.agentStatus.contextTokens;
   const cw =
     (isTurnComplete && hasContextSnapshot) || (update.contextWindow && update.contextWindow > 0)
       ? update.contextWindow
@@ -7958,7 +7990,8 @@ function handleStatusUpdate(
 
   return {
     ...state,
-    contextReadingRevision: hasContextSnapshot ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
+    contextReadingRevision: hasContextSnapshot && acceptsContextTokens
+      ? (state.contextReadingRevision ?? 0) + 1 : state.contextReadingRevision,
     lastStopWasSideTask: false,
     lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
@@ -7999,7 +8032,7 @@ function handleStatusUpdate(
     outputLimit: isTurnStart ? null : state.outputLimit,
     errorRetryText: isTurnStart || (isTurnComplete && !state.error) ? null : state.errorRetryText,
     errorPersistId: isTurnStart ? null : state.errorPersistId,
-    recoverableError: isTurnComplete ? null : state.recoverableError,
+    recoverableError: isTurnStart || isTurnComplete ? null : state.recoverableError,
     isStreaming: update.isRunning
       ? true
       : !update.isRunning && state.isStreaming
@@ -8030,6 +8063,7 @@ type MakerEventPayload = {
   };
   persistId?: string;
   resolvedContent?: string;
+  toolResultIsError?: boolean;
 } | null;
 
 type LiveIngressContext = {
@@ -8286,6 +8320,7 @@ function dispatchStreamEventPayload(
   persistId?: string,
   resolvedContent?: string,
   deferNotification = false,
+  toolResultIsError?: boolean,
 ): void {
   if (!event) return;
   const streamEvent = {
@@ -8302,6 +8337,7 @@ function dispatchStreamEventPayload(
     ...(event.hostTurn !== undefined ? { hostTurn: event.hostTurn } : {}),
     persistId,
     resolvedContent,
+    ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
   } as CCAgentStreamEvent;
   supersedeInputProjectionOnTerminalEvent(sessionId, streamEvent);
   const beforeError = event.type === 'error' ? sessions.get(sessionId) : undefined;
@@ -8839,6 +8875,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return;
     const persistId = payload.persistId;
     const resolvedContent = payload.resolvedContent;
+    const toolResultIsError = typeof payload.toolResultIsError === 'boolean'
+      ? payload.toolResultIsError
+      : undefined;
 
     if (isTextDeltaEvent(event)) {
       enqueueTextDeltaPayload(sessionId, event, persistId, ingress);
@@ -8895,7 +8934,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         sessionId,
         (s) => {
           if (isOlderHostTurn(s.lastHostTurn, event.hostTurn)) return s;
-          const next = recordHostTurn(handleStatusUpdate(s, update), event.hostTurn);
+          const advancedHostTurn = Boolean(
+            event.hostTurn && s.lastHostTurn
+              && event.hostTurn.runtime === s.lastHostTurn.runtime
+              && event.hostTurn.seq > s.lastHostTurn.seq,
+          );
+          const next = recordHostTurn(
+            handleStatusUpdate(s, update, { forceTurnStart: advancedHostTurn }),
+            event.hostTurn,
+          );
           if (isTurnContinuationBoundaryEvent(event) || update.skipTurnReset || update.isRunning) return next;
           return event.turnOrigin
             ? { ...next, lastStopWasIm: event.turnOrigin.surface === 'im' }
@@ -9107,7 +9154,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       }
     }
 
-    dispatchStreamEventPayload(sessionId, event, persistId, resolvedContent, deferNotification);
+    dispatchStreamEventPayload(sessionId, event, persistId, resolvedContent, deferNotification, toolResultIsError);
     if (
       _isBackgroundOnlySession(sessionId) &&
       (event.type === 'tool_use' ||
@@ -9917,6 +9964,8 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       const inboundPayload = push.payload as {
         sessionId?: string;
         patch?: Record<string, unknown>;
+        phase?: unknown;
+        attention?: unknown;
       } | null;
       const inboundSid = inboundPayload?.sessionId;
       const terminalPatch =
@@ -9941,6 +9990,18 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
           inboundPayload?.patch?.status === 'active'
         ) {
           requestRemoteReseed(push.deviceId);
+        } else if (
+          push.channel === 'local-db:sessions:activity' &&
+          inboundPayload?.phase === 'completed' && inboundPayload.attention === true &&
+          !isScopedPeer(push.deviceId)
+        ) {
+          const tombstone = remoteTerminalSessionTombstones.get(remoteActionableActivityKey(inboundSid, push.deviceId));
+          if (tombstone?.status === 'archived') {
+            tombstone.missedCompletion = {
+              owner: getDataOwnerGeneration(),
+              lifecycleEpoch: remoteProjectsStore.getDeviceLifecycleEpoch(push.deviceId),
+            };
+          }
         }
         return;
       }
@@ -12508,6 +12569,11 @@ async function dispatchRemoteOptimisticSend(
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
+        await persistRemoteDispatchState(
+          sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+        );
+        if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+        if (record.accepted) return { kind: 'accepted' };
         showRemoteQueueDelivery(sessionId, record, { state: 'failed', refusal });
         if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
         return { kind: 'deferred' };
@@ -13524,7 +13590,7 @@ function ensureInitialMessages(sessionId: string): void {
           updates.agentStatus = {
             ...s.agentStatus,
             costUsd: session.totalCostUsd ?? s.agentStatus.costUsd,
-            ...((!isPluginEngineKind(session.agentKind) || s.contextReadingRevision === contextReadingAtFetchStart) && {
+            ...(s.contextReadingRevision === contextReadingAtFetchStart && {
               contextTokens: isPluginEngineKind(session.agentKind) && session.contextWindow > 0
                 ? session.contextTokens : session.contextTokens || s.agentStatus.contextTokens,
               contextWindow: session.contextWindow || s.agentStatus.contextWindow,
@@ -14198,7 +14264,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           const incompleteDetails = historyWorkSummaries(detailsSnapshot.items).some((summary) => {
             if (!recoveryKeys.has(summary.key) && !detailsSnapshot.expanded.has(summary.key)) return false;
             const detail = detailsSnapshot.details.get(summary.key);
-            return !detail?.complete || !!detail.error || detail.revision !== summary.revision;
+            return !detail?.complete || !!detail.error || detail.revision !== historyDetailRevision(summary);
           });
           if (incompleteDetails) {
             if (!opts?.force) return false;
@@ -14213,7 +14279,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           const details = historyWorkSummaries(snapshot.items).flatMap((summary) => {
             const detail = snapshot.details.get(summary.key);
             return detail?.complete
-              && !detail.error && detail.revision === summary.revision ? detail.messages : [];
+              && !detail.error && detail.revision === historyDetailRevision(summary) ? detail.messages : [];
           });
           const available = details.concat(historyViewLeaves(snapshot.items)
             .flatMap((item) => item.type === 'messages' ? item.messages : []))
@@ -15195,6 +15261,7 @@ export function buildCreateOptsForCurrentSession(
 
 const PREWARM_REQUEST_INTERVAL_MS = 30_000;
 const lastPrewarmRequest = new Map<string, { at: number; settings: string }>();
+let lastPrewarmedSessionId: string | null = null;
 
 function prewarmSettingsKey(createOpts: AgentInputCreateOpts): string {
   return JSON.stringify([
@@ -15237,7 +15304,15 @@ function prewarmSession(
   const settings = prewarmSettingsKey(createOpts);
   const now = Date.now();
   const last = lastPrewarmRequest.get(sessionId);
-  if (last && last.settings === settings && now - last.at < PREWARM_REQUEST_INTERVAL_MS) return;
+  if (
+    last &&
+    lastPrewarmedSessionId === sessionId &&
+    last.settings === settings &&
+    now - last.at < PREWARM_REQUEST_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastPrewarmedSessionId = sessionId;
   lastPrewarmRequest.set(sessionId, { at: now, settings });
   void prewarmSessionFor(sessionId, createOpts).catch(() => undefined);
 }
@@ -20121,6 +20196,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
+        ...(toolName === 'Bash' && agentTaskStatus && m.agentMeta?.backgroundBashResult
+          ? { backgroundBashResult: m.agentMeta.backgroundBashResult } : {}),
         ...(typeof m.agentMeta?.observedThinking === 'string'
           ? { observedThinking: m.agentMeta.observedThinking } : {}),
         ...(m.agentMeta?.piToolResultUnconfirmed === true ? { piToolResultUnconfirmed: true as const } : {}),
@@ -20660,6 +20737,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ? { botTaskResults: readBotTaskResults(m.agentMeta.botTaskResults) } : {}),
       ...(m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0
         ? { toolUseId: m.toolUseId }
+        : {}),
+      ...(m.role === 'tool_result' && typeof m.agentMeta?.toolResultIsError === 'boolean'
+        ? { toolResultIsError: m.agentMeta.toolResultIsError }
         : {}),
       ...(persistedTurnCompleted !== undefined ? { turnCompleted: persistedTurnCompleted } : {}),
       ...(m.role === 'assistant' && turnUsageDetails ? { turnUsageDetails } : {}),

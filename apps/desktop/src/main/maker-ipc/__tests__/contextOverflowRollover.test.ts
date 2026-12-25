@@ -1419,6 +1419,23 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).not.toHaveBeenCalled();
   });
 
+  it.each([null, 'fresh-native-id'])('rebudgets a fresh Codex handoff with native id %s', async sdkSessionId => {
+    const deps = makeDeps([msg('user', 'Keep the migration plan and continue', 'u1')]);
+    deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()),
+      agentKind: 'codex', sdkSessionId, contextWindow: 1_000_000, contextTokens: 0 });
+    deps.getLiveSession.mockReturnValue(undefined);
+    const rollover = createContextOverflowRollover(deps);
+    await expect(rollover.prepareModelWindowSwitch('s1', {
+      contextWindow: 272_000, verifiedHandoffWindow: 272_000, rebuildFreshSwitchHandoff: true,
+    })).resolves.toBe('rebuilt');
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1',
+      expect.stringContaining('Keep the migration plan and continue'),
+      expect.objectContaining({ reason: 'model-window-switch' }));
+    expect(deps.setPendingHandoff).toHaveBeenCalledWith('s1',
+      expect.stringContaining('Keep the migration plan and continue'), 3);
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
   it.each([10_000, 300_000])('continues a Claude switch with unknown old window and %s tokens', async contextTokens => {
     const deps = makeDeps([msg('user', 'Keep the migration plan and continue', 'u1')]);
     deps.getSessionRow.mockResolvedValue({ ...(await deps.getSessionRow()),

@@ -89,6 +89,7 @@ import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
 import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
 import { clearWorkerProjectionStore, refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../workerTeamDraft';
+import { OPENAI_MARK_PATH } from '../../../../shared/brandMarkPaths';
 
 const mocks = vi.hoisted(() => ({
   region: 'global',
@@ -756,7 +757,7 @@ describe('CreateWorkerPopover', () => {
       viewId="team-add-keyboard"
       leadSessionId="lead"
       leadName="Task"
-      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5', providerId: 'openai' }}
       eligible
       open
       onClose={onClose}
@@ -773,6 +774,7 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getByText('codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeTruthy();
     expect(screen.queryByText('Codex · codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeNull();
     expect(screen.getByRole('img', { name: 'Codex' }).getAttribute('title')).toBe('Codex');
+    expect(screen.getByRole('img', { name: 'Codex' }).querySelector('path')?.getAttribute('d')).toBe(OPENAI_MARK_PATH);
     expect((screen.getByRole('button', { name: 'orca.createWorker.enableCollabSubmit' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'orca.teamView.start' })).toBeNull();
     const picker = await screen.findByRole('dialog', { name: 'orca.teamView.addMember' });
@@ -4271,7 +4273,7 @@ describe('CreateWorkerPopover', () => {
     'dialogue', 'project', 'failed enable', 'lost first receipt', 'lost roster',
     'revoked before write', 'account changed', 'origin changed', 'background', 'limit unavailable', 'old host', 'single',
     'limit changed', 'append capability changed',
-    'same id', 'mixed permissions', 'missing permissions',
+    'same id', 'mixed permissions', 'missing permissions', 'unsupported permission mode',
   ] as const)('routes an existing remote Lead team from the real editor through Device Link (%s)', async scenario => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     onTestFinished(() => { vi.unstubAllGlobals(); });
@@ -4284,7 +4286,7 @@ describe('CreateWorkerPopover', () => {
     setDataOwnerGeneration(owner);
     remoteProjectsStore.pinSessionOrigin(host, lead);
     const caps = {
-      availableModels: [model(modelId)], supportsOrcaWorkerPermissionMode: true,
+      availableModels: [model(modelId)], supportsOrcaWorkerPermissionMode: scenario !== 'unsupported permission mode',
       supportsOrcaWorkerProject: scenario === 'project',
     };
     mocks.capabilitiesByAgent.codex = caps;
@@ -4399,6 +4401,7 @@ describe('CreateWorkerPopover', () => {
       return <OrcaTeamEnableDialog viewId="remote-first-team"
         eligible={!switchedTask} leadSessionId={switchedTask ? 'other-lead' : lead} leadName="Remote Lead"
         deviceId={switchedTask ? 'other-device' : host} remoteTeamDeviceId={switchedTask ? undefined : remoteTeamDeviceId}
+        requireWorkerPermissionModeSupport={scenario === 'unsupported permission mode'}
         forceInitialTeamMode={scenario !== 'single'} open={open} onClose={() => setOpen(false)} onCreate={onCreateSingle}
         projectSelectionEnabled={scenario === 'project'}
         leadModel={{ agent: 'codex', model: modelId }} enableFirst={enableFirst}
@@ -4429,6 +4432,11 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(template.disabled).toBe(false));
     await user.click(template);
     const submit = await screen.findByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+    if (scenario === 'unsupported permission mode') {
+      expect(submit.disabled).toBe(true);
+      expect(screen.queryAllByText('orca.teamView.favorites.fix.model')).toHaveLength(0);
+      return;
+    }
     const focusMember = async (role: 'developer' | 'reviewer') => {
       await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.' + role + '.name' }));
     };
