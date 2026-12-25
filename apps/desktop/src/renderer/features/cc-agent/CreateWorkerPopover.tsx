@@ -977,6 +977,7 @@ function CreateWorkerPopoverForm({
     ? {
         config: modelGroupsConfig,
         active: modelGroup ? { type: 'route', id: modelGroup } : null,
+        memberPinned: !modelGroup,
         taskEffort: {
           value: routeTaskEffort ?? null,
           onChange: (next) => {
