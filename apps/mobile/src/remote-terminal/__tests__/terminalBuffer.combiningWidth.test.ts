@@ -53,9 +53,26 @@ describe('AnsiTerminalBuffer zero-width characters', () => {
   it('ignores a combining mark with nothing before it and bounds long runs of marks', () => {
     expect(render('\u0301a')).toBe('a');
     const buffer = new AnsiTerminalBuffer({ maxChars: 4096 });
-    buffer.append(`a${'\u0301'.repeat(9000)}`);
-    expect(buffer.plainText().length).toBeLessThanOrEqual(4096);
+    buffer.append('important-line-1\r\nimportant-line-2\r\nprompt$ a');
+    buffer.append('\u0301'.repeat(9000));
+    const text = buffer.plainText();
+    expect(text.startsWith('important-line-1\nimportant-line-2\nprompt$ a')).toBe(true);
+    expect(text.endsWith('\u0301')).toBe(true);
+    expect(text.length).toBeLessThanOrEqual('important-line-1\nimportant-line-2\nprompt$ a'.length + 32);
+    expect(buffer.snapshot()).toMatchObject({ truncated: false, droppedLines: 0 });
     buffer.append('\r\nnext');
     expect(buffer.plainText().endsWith('next')).toBe(true);
+  });
+
+  it('keeps one cell bounded when a huge run of marks arrives in a single append', () => {
+    const buffer = new AnsiTerminalBuffer();
+    buffer.append('keep\r\na');
+    buffer.append('\u0301'.repeat(2_000_000));
+    const text = buffer.plainText();
+    expect(text.startsWith('keep\na')).toBe(true);
+    expect(text).toContain('\u0301');
+    expect(text.length).toBeLessThanOrEqual(64);
+    expect(buffer.snapshot()).toMatchObject({ truncated: false, droppedLines: 0 });
+    expect(buffer.snapshot().lines[1]?.spans[0]?.text).toBe(text.split('\n')[1]);
   });
 });
