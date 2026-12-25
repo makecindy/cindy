@@ -7,12 +7,14 @@ import { hostProviderGroupMemberLocator } from '../../../ipc-bindings/provider-g
 import type { HostGroupScheduling, HostProviderGroupRuntime, HostProviderGroupRuntimeDeps } from '../../provider-group-runtime.js';
 import { readProviderGroupSessionPrefs } from './accountActions.js';
 import type { ProviderGroupCommandPorts } from './commandCore.js';
+import { createProviderExecutionCore, type ProviderExecutionCore, type ProviderExecutionSources } from './executionCore.js';
 import type { ProviderGroupHostInputs, ProviderGroupInputLink } from './hostInputsCore.js';
 import { createProviderGroupHostOwner, type ProviderGroupHostCommandOwner } from './hostOwnerCore.js';
 import type { HostOpenAiAccountSourcesOptions } from './openAiAccountSourcesCore.js';
 import { createProviderGroupHostQuotaRefresh, hostCodexQuotaTargets } from './quotaRefreshCore.js';
 import { createProviderGroupHostRebalance, type ProviderGroupHostRebalance } from './rebalanceCore.js';
 import type { ProviderGroupShareGuestPort } from './remoteManage.js';
+import { createProviderGroupScheduling, type ProviderGroupSchedulingSources } from './schedulingCore.js';
 
 type Unsubscribe = () => void;
 type Lease = NonNullable<ReturnType<HostProviderGroupCommandSources['admission']>>;
@@ -60,20 +62,23 @@ export interface ProviderGroupHostRuntimeSources {
   readonly writer: ProviderGroupWriterSlot;
   withAvailabilityPolicyMutation: HostGroupWriterPolicy['withAvailabilityPolicyMutation'];
   readonly inputs: ProviderGroupHostInputs;
-  readonly scheduling?: HostGroupScheduling;
+  readonly scheduling: ProviderGroupSchedulingSources;
+  readonly execution?: ProviderExecutionSources;
   createAccounts(options: HostOpenAiAccountSourcesOptions): HostProviderGroupCommandSources['accounts'];
   readonly share: ProviderGroupSharePorts;
   cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   createRuntime(deps: HostProviderGroupRuntimeDeps): HostProviderGroupRuntime;
   createCommand(sources: HostProviderGroupCommandSources): ProviderGroupHostCommandOwner;
-  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED' | 'PROVIDER_GROUP_REBALANCE_REMEMBER_FAILED' | 'PROVIDER_GROUP_QUOTA_REFRESH_FAILED'): void;
+  warn(code: 'PROVIDER_GROUP_OWNER_OPEN_FAILED' | 'PROVIDER_GROUP_OWNER_CLOSE_FAILED' | 'PROVIDER_GROUP_REBALANCE_REMEMBER_FAILED' | 'PROVIDER_GROUP_QUOTA_REFRESH_FAILED'
+    | 'PROVIDER_GROUP_COOLING_WRITE_FAILED' | 'PROVIDER_GROUP_EXECUTION_UNAVAILABLE'): void;
 }
 
 export interface ProviderGroupHostBundle {
   readonly command: ProviderGroupHostCommandOwner;
   readonly runtime: HostProviderGroupRuntime;
-  readonly rebalance: Pick<ProviderGroupHostRebalance, 'take' | 'failed'>;
-  readonly scheduling: HostGroupScheduling | undefined;
+  readonly rebalance: Pick<ProviderGroupHostRebalance, 'take' | 'failed' | 'plan'>;
+  readonly scheduling: HostGroupScheduling;
+  readonly execution: ProviderExecutionCore | null;
   readonly policy: HostGroupWriterPolicy;
   close(): Promise<void>;
 }
@@ -100,19 +105,6 @@ export function createProviderGroupWriterSlot(): ProviderGroupWriterSlot {
   };
 }
 
-function pinScheduling(scheduling: HostGroupScheduling | undefined, lifetime: AbortSignal, live: () => boolean): HostGroupScheduling | undefined {
-  if (!scheduling) return undefined;
-  return {
-    ...scheduling,
-    onSubscriptionAccountsChanged(listener) {
-      if (!live()) return () => {};
-      const off = scheduling.onSubscriptionAccountsChanged((...event) => { if (live()) listener(...event); });
-      lifetime.addEventListener('abort', off, { once: true });
-      return () => { lifetime.removeEventListener('abort', off); off(); };
-    },
-  };
-}
-
 function pinReceivedShares(shares: ReceivedShares, live: () => boolean): ReceivedShares {
   return {
     list(options) {
@@ -124,6 +116,7 @@ function pinReceivedShares(shares: ReceivedShares, live: () => boolean): Receive
       return shares.accessEpoch(shareId);
     },
     state: () => (live() ? shares.state() : 'unavailable'),
+    removed: shareId => live() && (shares.removed?.(shareId) ?? false),
   };
 }
 
@@ -147,6 +140,7 @@ function readShares(ports: ProviderGroupSharePorts) {
     list: options => ports.receivedShares()?.list(options) ?? [],
     accessEpoch: shareId => ports.receivedShares()?.accessEpoch(shareId) ?? 0,
     state: () => ports.receivedShares()?.state() ?? 'unavailable',
+    removed: shareId => ports.receivedShares()?.removed?.(shareId) ?? false,
   };
   const directory: ShareDirectory = {
     captureShareGuestAccess: shareId => (ports.shareDirectory() ?? unreachable()).captureShareGuestAccess(shareId),
@@ -208,12 +202,20 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
     };
     sources.writer.bind(policy);
     cleanups.push(() => sources.writer.release(policy));
+    let execution: ProviderExecutionCore | null = null;
     try {
-      const inputs = sources.inputs.open({ live, stamp, link });
+      const inputs = sources.inputs.open({ live, stamp, link, moves: () => execution !== null && sources.execution?.relocate !== undefined });
       const cutover = sources.cutover(lifetime);
       const shares = readShares(sources.share);
       const readsSharedComputers = sources.share.shareDirectory() !== null;
-      const scheduling = pinScheduling(sources.scheduling, lifetime, live);
+      let commandOwner: ProviderGroupHostCommandOwner | undefined;
+      const scheduling = createProviderGroupScheduling(sources.scheduling, {
+        lifetime,
+        live,
+        check: () => policy.check(),
+        shareRecovery: () => commandOwner?.captureShareRecovery?.() ?? null,
+        coolingWriteFailed: () => sources.warn('PROVIDER_GROUP_COOLING_WRITE_FAILED'),
+      });
       const runtime = sources.createRuntime({
         ...inputs.runtime,
         scheduling,
@@ -225,6 +227,7 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         receivedShares: pinReceivedShares(shares.received, live),
         ...(readsSharedComputers ? { shareDirectory: pinShareDirectory(shares.directory, live) } : {}),
       });
+      runtime.setTurnProbe(sessionId => live() && (execution?.isRunning(sessionId) === true || inputs.session.isTurnRunning(sessionId)));
       if (link) cleanups.push(runtime.attachDeviceLink(link));
       const captureRemoteAccess = (deviceId: string) => {
         const access = runtime.captureRemoteAccess(deviceId);
@@ -238,10 +241,11 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         readsSharedComputers: runtime.readsSharedComputers,
         captureRemoteAccess,
       };
+      const locator = hostProviderGroupMemberLocator(inputs.command.reads);
       const rebalance = createProviderGroupHostRebalance({
         session: inputs.session,
         runtime: reads,
-        locator: hostProviderGroupMemberLocator(inputs.command.reads),
+        locator,
         readBinding: sessionId => storage.bindings.readProviderGroupBinding(sessionId),
         readGroup: providerId => storage.groups.readProviderGroup(providerId),
         readSessionRow: sessionId => inputs.command.reads.readSessionRow(sessionId),
@@ -250,6 +254,38 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
         now: () => Date.now(),
         warn: code => sources.warn(code),
       });
+      const executionSources = sources.execution;
+      if (executionSources) {
+        try {
+          execution = createProviderExecutionCore({
+            assertDeviceAuthorized: executionSources.assertDeviceAuthorized,
+            acquireAccount: executionSources.acquireAccount,
+            reserveTarget: executionSources.reserveTarget,
+            isMakerTurnRunning: executionSources.isMakerTurnRunning,
+            ...(executionSources.relocate ? { relocate: executionSources.relocate } : {}),
+            ...(executionSources.sleep ? { sleep: executionSources.sleep } : {}),
+            ...(executionSources.recoveryLease ? { recoveryLease: executionSources.recoveryLease } : {}),
+            ...(executionSources.readBoundSubscriptionBelowReserve
+              ? { readBoundSubscriptionBelowReserve: executionSources.readBoundSubscriptionBelowReserve } : {}),
+            isEligible: (sessionId, context) => inputs.session.isEligible(sessionId, context),
+            profileDir: sources.profileDir,
+            admission: () => scope.admission(),
+            held: () => scope.isHeldForDesktop(),
+            holdGeneration: () => scope.profileHoldGeneration(),
+            live,
+            assertExclusiveWriter: () => scope.assertWritable(),
+            storage: { groups: storage.groups, bindings: storage.bindings },
+            locator,
+            runtime,
+            scheduling,
+            rebalance,
+          });
+          const opened = execution;
+          cleanups.push(() => { void opened.close(); });
+        } catch {
+          sources.warn('PROVIDER_GROUP_EXECUTION_UNAVAILABLE');
+        }
+      }
       const quota = createProviderGroupHostQuotaRefresh({
         readCodexRateLimits: providerId => inputs.quota.readCodexRateLimits(providerId),
         readPoolView: providerId => inputs.quota.readPoolView(providerId),
@@ -285,10 +321,19 @@ export function createProviderGroupHostRuntime(sources: ProviderGroupHostRuntime
           },
         },
       });
+      commandOwner = command;
       let closing: Promise<void> | undefined;
       return {
-        command, runtime, scheduling, policy, rebalance,
-        close: () => closing ??= command.close().finally(cleanup),
+        command, runtime, scheduling, policy, rebalance, execution,
+        close: () => closing ??= (async () => {
+          const stopping = execution?.close();
+          try {
+            await command.close();
+          } finally {
+            await stopping;
+            cleanup();
+          }
+        })(),
       };
     } catch (error) {
       cleanup();

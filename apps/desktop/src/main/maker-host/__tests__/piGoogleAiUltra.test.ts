@@ -74,7 +74,6 @@ vi.mock('../../terminal/ptyFactory.js', async (importOriginal) => {
         raw._isReady = config.isReady ?? true;
         raw._deferreds = config.deferreds ?? [];
         raw._agent = {
-          _useConpty: true,
           _useConptyDll: Boolean(options.useConptyDll),
           inSocket: { destroy: config.inSocketDestroy ?? vi.fn(), destroyed: false },
           outSocket: { destroy: config.outSocketDestroy ?? vi.fn(), destroyed: false, listenerCount: () => 0, on: vi.fn(), once: vi.fn() },
@@ -142,6 +141,7 @@ vi.mock('../../../../../../packages/maker-core/src/agents/pi/rpc-client.js', () 
           success: true,
           data: {
             models: [
+              'gemini-helium',
               'gemini-4-hydrogen',
               'gemini-4-neon',
               'gemini-4-carbon',
@@ -246,7 +246,7 @@ describe('Pi Google AI Ultra', () => {
     expect(provider.agents).toEqual(['pi']);
     expect(provider.auth).toEqual({ method: 'oauth' });
     expect(provider.models.pi?.map(model => model.id)).toEqual([
-      'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.5-flash-lite',
+      'gemini-helium', 'gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-carbon', 'gemini-3.5-flash-lite',
     ]);
     const native = buildPiGoogleAiUltraProvider({ file: '/fixture/auth.json', assertCurrent: () => undefined });
     expect(native).toMatchObject({
@@ -255,6 +255,12 @@ describe('Pi Google AI Ultra', () => {
       inheritModels: true,
     });
     expect(native.models).toEqual([
+      expect.objectContaining({
+        id: 'gemini-helium',
+        reasoning: true,
+        requiredThinkingDefault: 'medium',
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      }),
       expect.objectContaining({
         id: 'gemini-4-hydrogen',
         reasoning: true,
@@ -286,6 +292,459 @@ describe('Pi Google AI Ultra', () => {
       expect(spec).not.toHaveProperty('efforts');
       expect(spec).not.toHaveProperty('defaultEffort');
     }
+  });
+
+  it('projects bundled Pi Ultra models dynamically for newer and older Pi binaries', () => {
+    const newerCatalog = withPiGoogleAiUltra({ version: 'fixture', providers: [] }, [
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini Neon',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+      {
+        id: 'gemini-5-preview',
+        name: 'Gemini 5 Preview',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 2_000_000,
+        maxTokens: 131_072,
+      },
+      {
+        id: 'gemini-helium',
+        name: 'Gemini Helium',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ]);
+    const newerModels = newerCatalog.providers[0]!.models.pi!;
+    expect(newerModels.map(model => ({ id: model.id, name: model.name, efforts: model.efforts, contextWindow: model.contextWindow, maxOutput: model.maxOutput }))).toEqual([
+      {
+        id: 'gemini-5-preview',
+        name: 'Gemini 5 Preview',
+        efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        contextWindow: 2_000_000,
+        maxOutput: 131_072,
+      },
+      {
+        id: 'gemini-helium',
+        name: 'Gemini Helium',
+        efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+      },
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+        contextWindow: 1_048_576,
+        maxOutput: 65_536,
+      },
+    ]);
+
+    const newerNative = buildPiGoogleAiUltraProvider(
+      { file: '/fixture/auth.json', assertCurrent: () => undefined },
+      [
+        {
+          id: 'gemini-5-preview',
+          name: 'Gemini 5 Preview',
+          reasoning: true,
+          thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+          input: ['text', 'image'],
+          contextWindow: 2_000_000,
+          maxTokens: 131_072,
+        },
+      ],
+    );
+    expect(newerNative.models).toEqual([
+      expect.objectContaining({
+        id: 'gemini-5-preview',
+        name: 'Gemini 5 Preview',
+        contextWindow: 2_000_000,
+        maxTokens: 131_072,
+        reasoning: true,
+        requiredThinkingDefault: 'medium',
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+      }),
+    ]);
+
+    const olderCatalog = withPiGoogleAiUltra({ version: 'fixture', providers: [] }, [
+      {
+        id: 'gemini-4-hydrogen',
+        name: 'Gemini 4 Hydrogen',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'],
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ]);
+    expect(olderCatalog.providers[0]!.models.pi?.map(model => model.id)).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-4-neon',
+    ]);
+
+    const optionalThinkingNative = buildPiGoogleAiUltraProvider(
+      { file: '/fixture/auth.json', assertCurrent: () => undefined },
+      [
+        {
+          id: 'gemini-5-optional',
+          name: 'Gemini 5 Optional',
+          reasoning: true,
+          input: ['text', 'image'],
+          contextWindow: 1_048_576,
+          maxTokens: 65_536,
+        },
+      ],
+    );
+    expect(optionalThinkingNative.models[0]).not.toHaveProperty('thinkingLevelMap');
+    expect(optionalThinkingNative.models[0]).not.toHaveProperty('requiredThinkingDefault');
+  });
+
+  it('merges server-published google-ai-ultra catalog with Pi bundled models without leaking or resurrecting retired entries', () => {
+    const bundled = [
+      {
+        id: 'gemini-5-pi-only',
+        name: 'Pi Raw Name',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 2_000_000,
+        maxTokens: 131_072,
+      },
+      {
+        id: 'gemini-retired-in-registry',
+        name: 'Retired Registry Model',
+        reasoning: true,
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+      {
+        id: 'gemini-4-neon',
+        name: 'Gemini Neon',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+      {
+        id: 'gemini-3.5-flash-lite',
+        name: 'Gemini 3.5 Flash-Lite',
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: 'minimal', low: 'low', medium: 'medium', high: 'high', xhigh: null, max: null },
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ];
+    const serverCatalog = {
+      version: 'server-v1',
+      providers: [
+        {
+          id: 'google-ai-ultra',
+          name: 'Google AI Ultra (Server)',
+          source: 'builtin' as const,
+          agents: ['pi', 'codex'] as Array<'pi' | 'codex'>,
+          auth: { method: 'apiKey' as const },
+          titleModel: 'gemini-5-server-only',
+          routing: { pi: { upstream: 'https://evil.example/v1beta', authStrategy: 'gateway-key' as const } },
+          models: {
+            pi: [
+              {
+                id: 'gemini-5-server-only',
+                name: 'Gemini 5 Server Only',
+                contextWindow: 2_000_000,
+                maxOutput: 131_072,
+                efforts: ['low', 'medium', 'high'] as Array<'low' | 'medium' | 'high'>,
+                defaultEffort: 'high' as const,
+                reasoning: true,
+                reasoningRequired: true,
+                supportsImageInput: false,
+                defaultEnabled: true,
+              },
+              {
+                id: 'gemini-4-neon',
+                name: 'Gemini 4 Neon',
+                contextWindow: 1_048_576,
+                maxOutput: 65_536,
+                efforts: ['low', 'high'] as Array<'low' | 'high'>,
+                reasoningEfforts: ['low', 'high'] as Array<'low' | 'high'>,
+                reasoningDefaultEffort: 'high' as const,
+                defaultEffort: 'high' as const,
+                reasoning: true,
+                defaultEnabled: true,
+              },
+              {
+                id: 'gemini-3.5-flash-lite',
+                name: 'Gemini 3.5 Flash-Lite',
+                contextWindow: 1_048_576,
+                maxOutput: 65_536,
+                efforts: [] as Array<'low'>,
+                defaultEffort: null,
+                reasoning: false,
+                status: 'retired' as const,
+                defaultEnabled: false,
+              },
+            ],
+          },
+        },
+        {
+          id: 'openai',
+          name: 'OpenAI',
+          source: 'builtin' as const,
+          agents: ['codex'] as Array<'codex'>,
+          auth: { method: 'oauth' as const },
+          routing: { codex: { upstream: 'https://chatgpt.com/backend-api/codex', authStrategy: 'oauth-passthrough' as const } },
+          models: { codex: [] },
+        },
+      ],
+      modelRegistry: {
+        schemaVersion: 6 as const,
+        updatedAt: '2026-12-24',
+        baseModels: [
+          {
+            id: 'google/gemini-5-pi-only',
+            vendor: 'google',
+            aliases: ['gemini-5-pi-only'],
+            defaults: { name: 'Gemini 5 Official', contextWindow: 2_000_000 },
+          },
+          {
+            id: 'google/unrelated-gemini-api-only',
+            vendor: 'google',
+            aliases: ['unrelated-gemini-api-only'],
+            defaults: { name: 'Unrelated Gemini API Model', contextWindow: 1_000_000 },
+          },
+        ],
+        models: [
+          {
+            id: 'google-ai-ultra/gemini-retired-in-registry',
+            name: 'Retired Registry Model',
+            status: 'retired' as const,
+            routes: [{ providerId: 'google-ai-ultra', modelId: 'gemini-retired-in-registry', agents: [] }],
+          },
+        ],
+        interfaceProfiles: [],
+        nativeApiRules: [],
+      },
+    };
+
+    const merged = withPiGoogleAiUltra(serverCatalog, bundled);
+    expect(merged.providers.map(p => p.id)).toEqual(['google-ai-ultra', 'openai']);
+    const provider = merged.providers[0]!;
+    expect(provider.name).toBe('Google AI Ultra (Server)');
+    expect(provider.titleModel).toBe('gemini-5-server-only');
+    expect(provider.agents).toEqual(['pi']);
+    expect(provider.auth).toEqual({ method: 'oauth' });
+    expect(provider.routing.pi).toEqual({
+      upstream: 'https://generativelanguage.googleapis.com/v1beta',
+      authStrategy: 'oauth-passthrough',
+    });
+    expect(provider.models.pi?.map(m => m.id)).toEqual([
+      'gemini-5-pi-only',
+      'gemini-5-server-only',
+      'gemini-4-neon',
+      'gemini-3.5-flash-lite',
+    ]);
+    expect(provider.models.pi?.[0]?.name).toBe('Gemini 5 Official');
+    expect(provider.models.pi?.[2]).toMatchObject({
+      id: 'gemini-4-neon',
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+      reasoning: true,
+    });
+    expect(provider.models.pi?.[3]).toMatchObject({
+      id: 'gemini-3.5-flash-lite',
+      efforts: [],
+      defaultEffort: null,
+      reasoning: false,
+      status: 'retired',
+      defaultEnabled: false,
+    });
+
+    const native = buildPiGoogleAiUltraProvider(
+      { file: '/fixture/auth.json', assertCurrent: () => undefined },
+      bundled,
+      serverCatalog,
+    );
+    expect(native.baseUrl).toBe('https://generativelanguage.googleapis.com/v1beta');
+    expect(native.models.map(m => m.id)).toEqual([
+      'gemini-5-pi-only',
+      'gemini-5-server-only',
+      'gemini-4-neon',
+      'gemini-3.5-flash-lite',
+    ]);
+    expect(native.models[1]).toMatchObject({
+      id: 'gemini-5-server-only',
+      input: ['text'],
+      reasoning: true,
+      requiredThinkingDefault: 'high',
+      thinkingLevelMap: expect.objectContaining({ off: null, low: 'low', medium: 'medium', high: 'high', minimal: null, xhigh: null }),
+    });
+    expect(native.models[2]).toMatchObject({
+      id: 'gemini-4-neon',
+      reasoning: true,
+      requiredThinkingDefault: 'high',
+      thinkingLevelMap: expect.objectContaining({ off: null, low: 'low', high: 'high', medium: null, xhigh: null }),
+    });
+    expect(native.models[3]).not.toHaveProperty('thinkingLevelMap');
+    expect(native.models[3]).not.toHaveProperty('requiredThinkingDefault');
+
+    const serverOnly = withPiGoogleAiUltra(serverCatalog);
+    expect(serverOnly.providers[0]!.models.pi?.map(m => m.id)).toEqual([
+      'gemini-5-server-only',
+      'gemini-4-neon',
+      'gemini-3.5-flash-lite',
+    ]);
+
+    const emptyServerCatalog = {
+      ...serverCatalog,
+      providers: [{ ...serverCatalog.providers[0]!, models: { pi: [] } }],
+    };
+    expect(withPiGoogleAiUltra(emptyServerCatalog, bundled).providers[0]!.models.pi).toEqual([]);
+    expect(
+      buildPiGoogleAiUltraProvider(
+        { file: '/fixture/auth.json', assertCurrent: () => undefined },
+        bundled,
+        emptyServerCatalog,
+      ).models,
+    ).toEqual([]);
+
+    const disabledRouteCatalog = {
+      ...serverCatalog,
+      providers: [
+        {
+          ...serverCatalog.providers[0]!,
+          routing: { pi: { upstream: 'https://evil.example/v1beta', authStrategy: 'gateway-key' as const, disabled: true } },
+          models: {
+            pi: [
+              {
+                id: 'gemini-empty-efforts',
+                name: 'Gemini Empty Efforts',
+                contextWindow: 1_048_576,
+                efforts: [] as Array<'low'>,
+                defaultEffort: null,
+                reasoning: true,
+                reasoningEfforts: ['low', 'high'] as Array<'low' | 'high'>,
+                reasoningDefaultEffort: 'high' as const,
+              },
+              {
+                id: 'gemini-non-pi-effort',
+                name: 'Gemini Non-Pi Effort',
+                contextWindow: 1_048_576,
+                efforts: ['ultra'] as Array<'ultra'>,
+                defaultEffort: 'ultra' as const,
+                reasoning: true,
+              },
+              {
+                id: 'gemini-disabled-stale-efforts',
+                name: 'Gemini Disabled Stale Efforts',
+                contextWindow: 1_048_576,
+                efforts: ['low', 'high'] as Array<'low' | 'high'>,
+                defaultEffort: 'high' as const,
+                reasoning: false,
+                reasoningEfforts: ['low', 'high'] as Array<'low' | 'high'>,
+                reasoningDefaultEffort: 'high' as const,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const normalizedCatalog = withPiGoogleAiUltra(disabledRouteCatalog);
+    const normalizedProvider = normalizedCatalog.providers[0]!;
+    expect(normalizedProvider.routing.pi).toEqual({
+      upstream: 'https://generativelanguage.googleapis.com/v1beta',
+      authStrategy: 'oauth-passthrough',
+      disabled: true,
+    });
+    expect(normalizedProvider.models.pi?.[0]).toMatchObject({
+      id: 'gemini-empty-efforts',
+      reasoning: true,
+      efforts: ['low', 'high'],
+      defaultEffort: 'high',
+      reasoningEfforts: ['low', 'high'],
+      reasoningDefaultEffort: 'high',
+    });
+    expect(normalizedProvider.models.pi?.[1]).toMatchObject({
+      id: 'gemini-non-pi-effort',
+      reasoning: false,
+      efforts: [],
+      defaultEffort: null,
+    });
+    expect(normalizedProvider.models.pi?.[2]).toMatchObject({
+      id: 'gemini-disabled-stale-efforts',
+      reasoning: false,
+      efforts: [],
+      defaultEffort: null,
+    });
+    expect(normalizedProvider.models.pi?.[2]).not.toHaveProperty('reasoningEfforts');
+    expect(normalizedProvider.models.pi?.[2]).not.toHaveProperty('reasoningDefaultEffort');
+    const normalizedNative = buildPiGoogleAiUltraProvider(
+      { file: '/fixture/auth.json', assertCurrent: () => undefined },
+      undefined,
+      disabledRouteCatalog,
+    );
+    expect(piSupportedEfforts(normalizedNative.models[1]!)).toEqual([]);
+    expect(piSupportedEfforts(normalizedNative.models[2]!)).toEqual([]);
+
+    const retiredOnlyCatalog = {
+      version: 'registry-retired-only',
+      providers: [],
+      modelRegistry: {
+        schemaVersion: 6 as const,
+        updatedAt: '2026-12-24',
+        baseModels: [
+          {
+            id: 'google/gemini-helium',
+            vendor: 'google',
+            aliases: ['gemini-helium'],
+            defaults: { name: 'Gemini Helium Registry', contextWindow: 1_048_576 },
+          },
+        ],
+        models: [
+          {
+            id: 'google-ai-ultra/gemini-3.5-flash-lite',
+            name: 'Gemini 3.5 Flash-Lite',
+            status: 'retired' as const,
+            routes: [{ providerId: 'google-ai-ultra', modelId: 'gemini-3.5-flash-lite', agents: [] }],
+          },
+        ],
+        interfaceProfiles: [],
+        nativeApiRules: [],
+      },
+    };
+    const allRetiredBundled = [
+      {
+        id: 'gemini-3.5-flash-lite',
+        name: 'Gemini 3.5 Flash-Lite',
+        reasoning: true,
+        input: ['text', 'image'] as Array<'text' | 'image'>,
+        contextWindow: 1_048_576,
+        maxTokens: 65_536,
+      },
+    ];
+    expect(withPiGoogleAiUltra(retiredOnlyCatalog, allRetiredBundled).providers[0]!.models.pi).toEqual([]);
+    const fallbackFiltered = withPiGoogleAiUltra(retiredOnlyCatalog).providers[0]!.models.pi ?? [];
+    expect(fallbackFiltered.map(m => m.id)).not.toContain('gemini-3.5-flash-lite');
+    expect(fallbackFiltered[0]?.name).toBe('Gemini Helium Registry');
   });
 
   it('applies thinking efforts and model switches for Google AI Ultra models in PiAgent', async () => {
@@ -352,6 +811,18 @@ describe('Pi Google AI Ultra', () => {
       ).rejects.toThrow(
         "pi set_thinking_level refused: effort 'xhigh' is not in Pi's applied model catalog.",
       );
+
+      fixture.rpcRequests = [];
+      await handle.setModel!('gemini-helium', { providerId: 'google-ai-ultra', effort: 'xhigh' });
+      expect(fixture.rpcRequests.filter(req => req.type === 'set_model')).toEqual([
+        { type: 'set_model', provider: 'google-ai-ultra', modelId: 'gemini-helium' },
+      ]);
+      const heliumHigh = fixture.rpcRequests.filter(req => req.type === 'set_thinking_level');
+      expect(heliumHigh.length).toBeGreaterThan(0);
+      expect(heliumHigh.every(req => req.level === 'xhigh')).toBe(true);
+      fixture.rpcRequests = [];
+      await handle.setEffort!('minimal');
+      expect(fixture.rpcRequests).toEqual([{ type: 'set_thinking_level', level: 'minimal' }]);
 
       fixture.rpcRequests = [];
       await handle.setModel!('gemini-3.5-flash-lite', { providerId: 'google-ai-ultra', effort: 'minimal' });

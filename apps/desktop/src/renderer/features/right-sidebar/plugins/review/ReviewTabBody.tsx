@@ -2277,7 +2277,7 @@ function CommitDropdownAction({
   );
 }
 
-function FileJumpPopover({
+export function FileJumpPopover({
   diffs,
   onSelectFile,
 }: {
@@ -2324,6 +2324,7 @@ function FileJumpPopover({
   );
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         setSelectedIndex((current) => moveReviewFileJumpSelection(current, 1, results.length));
@@ -2374,6 +2375,9 @@ function FileJumpPopover({
       <PopoverContent
         align="end"
         sideOffset={6}
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229) event.preventDefault();
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           requestAnimationFrame(() => inputRef.current?.focus());

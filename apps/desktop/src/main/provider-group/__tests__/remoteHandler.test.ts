@@ -631,7 +631,7 @@ describe('完整用量报告分批传输', () => {
 
   it('单日超过 3000 行时每帧仍受上限约束，收齐前保留旧记录，最后完整替换一次', async () => {
     let received = [usageRow(9000)];
-    const replace = vi.fn<ProviderGroupRemoteHandlerDeps['replaceReportedUsage']>((_controller, _sinceDay, incoming) => { received = incoming; });
+    const replace = vi.fn<NonNullable<ProviderGroupRemoteHandlerDeps['replaceReportedUsage']>>((_controller, _sinceDay, incoming) => { received = incoming; });
     const d = deps({ replaceReportedUsage: replace });
     const invoke = vi.fn<ProviderGroupRemoteInvoke>(async (_device, _channel, args) => {
       const request = args[0] as { rows: unknown[]; offset: number };
@@ -1054,4 +1054,28 @@ it('does not expose local plugin groups through ordinary provider lists or share
   expect(decorateProviderListWithGroups({ providers: [{ id: providerId }] }, readGroup))
     .toEqual({ providers: [{ id: providerId }] });
   expect(readGroup).not.toHaveBeenCalled();
+});
+
+describe('可等待的报量入口', () => {
+  const report = (seq: number) => ({
+    action: 'usage', seq, sinceDay: null,
+    rows: providerGroupUsageRowsForWire([{ day: '2026-10-11', providerId: 'anthropic', memberKey: MINI.key, kind: 'claude-code', model: 'm',
+      turns: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0, lastAt: 1 }]),
+  });
+
+  it('等入口落盘后才记序号；失败不记、重试照常提交；已提交的重复直接确认；不再走同步替换', async () => {
+    let fail = true;
+    const accept = vi.fn<NonNullable<ProviderGroupRemoteHandlerDeps['acceptReportedUsage']>>(async () => {
+      if (fail) throw new Error('disk refused');
+      return true;
+    });
+    const d = deps({ acceptReportedUsage: accept });
+    await expect(handleProviderGroupRemote(d, 'laptop', report(1))).rejects.toThrow('disk refused');
+    fail = false;
+    await expect(handleProviderGroupRemote(d, 'laptop', report(1))).resolves.toEqual({});
+    await expect(handleProviderGroupRemote(d, 'laptop', report(1))).resolves.toEqual({});
+    expect(accept).toHaveBeenCalledTimes(2);
+    expect(accept.mock.calls[1]?.[1]).toMatchObject({ seq: 1, sinceDay: null });
+    expect(d.replaceReportedUsage).not.toHaveBeenCalled();
+  });
 });

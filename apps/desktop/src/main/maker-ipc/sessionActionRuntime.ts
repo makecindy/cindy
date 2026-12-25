@@ -1,4 +1,4 @@
-import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
+import { isRemoteAgentDeviceSource, isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { parseProviderShareAgentDeviceId } from '../device-link/providerShareGuestCore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
@@ -48,7 +48,8 @@ export function createSessionActionRuntime<Row extends StoredSession, Live>(deps
         throwIpcError('PRECONDITION_FAILED', 'Task has no valid shared model source');
       }
       if (action === 'rewind' && row.agentKind === 'acp') return null;
-      if (device && row.agentKind !== 'cc' && row.agentKind !== 'codex' && row.agentKind !== 'pi') {
+      const remoteAcpCompact = action === 'compact' && row.agentKind === 'acp' && isRemoteAgentDeviceSource(device);
+      if (device && row.agentKind !== 'cc' && row.agentKind !== 'codex' && row.agentKind !== 'pi' && !remoteAcpCompact) {
         throwIpcError('PRECONDITION_FAILED', 'Restore this task on the computer that runs it first');
       }
       if (!row.sdkSessionId?.trim() || row.sdkSessionId.startsWith('<')) {

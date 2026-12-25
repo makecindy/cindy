@@ -34,9 +34,10 @@ vi.mock('../../logger.js', () => {
   const logger = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
   return { createLogger: () => logger, getLogLevel: () => 'info', getLogDir: () => '/tmp/cindy-codex-guest-test/logs' };
 });
+const { warn } = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock('../logger-adapter', () => ({
   createMakerLogger: () => ({
-    trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(),
+    trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn, error: vi.fn(),
     child: vi.fn(function self() { return { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: self }; }),
   }),
   desktopMakerLogger: {
@@ -181,6 +182,47 @@ describe('Codex proxy guard for shared-provider guests', () => {
     expect(await request()).toMatchObject({ upstreamOverride: 'https://chatgpt.com/backend-api/codex' });
     allowed = false;
     expect(await statusOf(await request())).toBe(403);
+  });
+
+  it.each([
+    ['a failed check', (): Promise<boolean> => Promise.reject(new Error('timeout')), 503, 'shared_provider_check_failed'],
+    ['an explicit refusal', (): boolean => false, 403, 'shared_provider_only'],
+  ] as const)('answers %s with its own status and lets a later allowed request through', async (_label, first, status, code) => {
+    let calls = 0;
+    registerGuestProviderRoute('flaky-guest', 'shared-a', (): boolean | Promise<boolean> => (calls++ === 0 ? first() : true));
+    registerComposed('flaky-guest', 'flaky-thread', 'prompt');
+    const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'flaky-guest');
+    warn.mockClear();
+    registerReviewerRouteContext('flaky-guest', 'flaky-thread', 'shared-model');
+    const request = () => guard({ model: 'codex-auto-review', input: 'private-input' }, ctx('/responses?token=private-query', {
+      'thread-id': 'flaky-thread', 'x-openai-subagent': 'guardian', 'x-codex-parent-thread-id': 'flaky-thread',
+      authorization: 'Bearer private-header',
+    }));
+    let seen = 0;
+    let body = '';
+    await (await request())!.localHandler!({ res: {
+      writeHead: (value: number) => { seen = value; },
+      end: (value: string) => { body = value; },
+    } } as never);
+    expect(seen).toBe(status);
+    expect(JSON.parse(body).error.code).toBe(code);
+    expect(warn).toHaveBeenCalledWith('shared provider request refused', {
+      reqId: 1, path: '/responses', requestModel: 'codex-auto-review', checkedModel: 'shared-model',
+      stage: status === 503 ? 'check-failed' : 'denied',
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private-');
+    expect(await request()).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+    unregister('flaky-guest');
+  });
+
+  it('keeps refusing when the grant is released while its check fails', async () => {
+    const guest = registerGuestProviderRoute('released-guest', 'shared-a', async () => {
+      guest.release();
+      throw new Error('timeout');
+    });
+    const guard = createCodexGuestRoutingGuard('shared-a', 'env-key', 'released-guest');
+    expect(await statusOf(guard({ model: 'shared-model' }, ctx('/responses')))).toBe(403);
   });
 
   it('lets a guest request for a shared model continue to the session route', async () => {
@@ -895,7 +937,36 @@ describe('Codex proxy gated WebSocket passthrough for OpenAI OAuth sessions', ()
     });
     expect(httpRes.status).toBe(403);
     const httpJson = await httpRes.json() as { error: { code: string; message: string } };
-    expect(httpJson.error).toMatchObject({ code: budgetCode, message: budgetMsg });
+    expect(httpJson.error.code).toBe(budgetCode);
+    expect(httpJson.error.message).toContain(budgetMsg);
+    expect(httpJson.error.message).toContain('gpt-5.5');
+    expect(httpJson.error.message).toContain(getActiveCatalog().providers.find(provider => provider.id === 'openai')!.name);
+  });
+
+  it.each([
+    ['denied', false, 'restricted-model'],
+    ['not offered', true, 'unlisted-model'],
+  ] as const)('identifies the shared source and model when access is %s', async (_stage, allowed, model) => {
+    setCustomProviders([buildUserProvider({
+      id: 'shared-a', name: 'Team Provider',
+      runtimes: { codex: { baseUrl: 'https://shared.example/v1', wireProtocol: 'openai-responses',
+        models: [{ id: 'restricted-model', name: 'Restricted Model' }] } },
+    })]);
+    cleanups.push(() => setCustomProviders([]));
+    const guest = registerGuestProviderRoute('guest-model-session', 'shared-a', () => allowed);
+    cleanups.push(() => guest.release());
+    const host = createLiveCodexHost({ upstreamUrl: 'http://127.0.0.1:2' });
+    await host.ensureCodexCustomContextProxyReady('guest-model-scope', 'env-key', [], 'shared-a', 'guest-model-session');
+    const endpoint = host.getCodexCustomContextProxyEndpoint('guest-model-scope');
+    const response = await fetch(`${endpoint}/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model }),
+    });
+    expect(response.status).toBe(403);
+    const { error } = await response.json() as { error: { message: string } };
+    expect(error.message).toContain(model);
+    expect(error.message).toContain('Team Provider');
   });
 
   it.each([

@@ -255,6 +255,7 @@ function digestOriginSummary(origin: AgentInputQueuedMessage['origin']) {
       origin.groupRequest ?? null,
       origin.pluginReply ?? null,
       ...(origin.dispatchReceipt ? [['dispatch-receipt', origin.dispatchReceipt.status ?? null]] : []),
+      ...(origin.groupReplyUnavailable === true ? [['group-reply-unavailable']] : []),
     ];
   }
   if (origin.kind === 'orca') {

@@ -152,6 +152,7 @@ function providerRecoveryHarness() {
     arbiter: { isOwner: () => owner }, hasOfflineDirectPath: (id: string) => id === retained,
     isDelegatedToLiveDaemon: () => false, daemonEdgeState: null,
     invalidatePluginOauth: () => {}, handleControllerOffline: () => {}, remoteControlConsent: { peerGone: () => {} },
+    refreshRemoteStatus: vi.fn(),
     remotePluginCallService: { onPeerOffline: () => {} },
     broadcast: () => {}, DEVICE_LINK_PUSH, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
     clearPeerUntrustedTransport: () => {},
@@ -640,8 +641,11 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       expect(a.registry.getControllersForTopic('session:remote-a')).toEqual(['desktop-b']);
       expect(c.registry.getControllersForTopic('session:healthy-c')).toEqual(['desktop-a']);
 
+      const expireFreshness = vi.fn();
+      const broadcast = vi.fn();
       Object.assign(a.context, {
-        replayActiveSubscriptions: scheduler.replay, DEVICE_LINK_PUSH, broadcast: vi.fn(),
+        replayActiveSubscriptions: scheduler.replay, DEVICE_LINK_PUSH, broadcast,
+        expireProviderMetadataFreshness: expireFreshness,
         clearPeerUntrustedTransport: () => {},
         parseSharedTaskPeer, sharedHostStreams: new Map(), sharedHostSourceEpoch: 0,
       });
@@ -662,6 +666,9 @@ describe('mobile voice credential sync desktop bootstrap path', () => {
       await relay.flush(); await reopened;
 
       expect(a.client.isLinkReady('desktop-b')).toBe(true);
+      expect(expireFreshness).toHaveBeenCalledExactlyOnceWith('desktop-b');
+      expect(broadcast).toHaveBeenCalledExactlyOnceWith(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'desktop-b' });
+      expect(expireFreshness.mock.invocationCallOrder[0]).toBeLessThan(broadcast.mock.invocationCallOrder[0]);
       expect(outboundAccepted.mock.calls.length).toBeLessThanOrEqual(confirm ? 1 : 0);
       expect(relay.sent.slice(recoveryStart).filter(({ sender, envelope }) =>
         sender === 'desktop-a' && envelope.kind === 'link-open')).toHaveLength(outboundAccepted.mock.calls.length);

@@ -10,7 +10,12 @@ import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate
 import type { LocalProviderKeyChecks, ProviderGroupCommand } from '../../../../../desktop/src/shared/providerGroup.js';
 import type { createHostConfirmations } from '../../../host-confirmations.js';
 import { createProviderGroupAccountActions, type ProviderGroupAccountActionsPorts } from './accountActions.js';
-import { createProviderGroupConfigWrites, type ProviderGroupConfigWritePorts } from './configWrites.js';
+import { createProviderGroupConfigWrites, type ProviderGroupConfigWritePorts, type ProviderGroupLinkedWriteSource } from './configWrites.js';
+import type { ProviderGroupLinkedAccountSource } from './accountActions.js';
+import type { ProviderGroupInboundLink } from './inboundCore.js';
+import {
+  createProviderGroupInboundFastPolicy, type ProviderGroupFastPolicyBinding, type ProviderGroupInboundFastPolicyPorts,
+} from './inboundFastPolicyCore.js';
 import { createProviderGroupRemoteManage, type ProviderGroupRemoteManageSources } from './remoteManage.js';
 
 type Config = ProviderGroupConfigWritePorts;
@@ -28,10 +33,33 @@ export const providerGroupActions = Object.freeze({
   'rebalance-decision': 'account', 'rebalance-preference': 'account', 'remote-manage': 'manage',
 } as const satisfies Record<ProviderGroupCommand['action'], 'read' | 'view' | 'config' | 'account' | 'manage'>);
 
+export const PROVIDER_GROUP_LINKED_COMMAND_NOTES = {
+  narrow: '同账号电脑经 Device Link 进来的分组请求只拿到三样：条件写（save-if-current、delete-if-current）、改道选择（rebalance-decision、rebalance-preference）和只读命令（get、candidates、session-group、rebalance-suggestion）。不暴露 configWrites、accountActions 本身。',
+  pending: '入站请求计入同一个 pending，close() 等它们结束；关闭后新请求直接拒绝。',
+  fastPolicy: '快速策略绑定（对端 pick 与本机派到别的电脑）用 D8 的绑定逻辑：写入取本 bundle 的写者并同时过链接检查与 Host 写权、hold 检查；向别的电脑发送时不占写者锁；计入 pending、不排 tail。',
+  confirmed: '每次绑定单独组合一份 D8 绑定逻辑，在本组合的 store 口记下是否确认：本机成员是策略落到本机库，别的电脑成员是 send 回 true 且确认落盘；本机派发据此决定同设备续轮是否还要再绑。对端 pick 只要结果，不看确认。',
+  tail: '入站请求不排 tail：窗口发起的 remote-manage 会占着 tail 等对端回应，两台电脑互相管理时入站再排 tail 就会互等。并发写由 captureLinked 的条件写判定胜负。',
+} as const;
+
+export const PROVIDER_GROUP_LINKED_READS = Object.freeze(['candidates', 'get', 'rebalance-suggestion', 'session-group'] as const);
+export const PROVIDER_GROUP_LINKED_WRITES = Object.freeze(['delete-if-current', 'save-if-current'] as const);
+
+export interface ProviderGroupLinkedCommands {
+  conditionalWrite(link: ProviderGroupLinkedWriteSource, raw: unknown): Promise<unknown>;
+  rebalance(link: ProviderGroupLinkedAccountSource, raw: unknown): Promise<unknown>;
+  read(link: { assertCurrent(): void } | null, raw: unknown): Promise<unknown>;
+  bindFastPolicy(link: ProviderGroupInboundLink, input: ProviderGroupFastPolicyBinding): Promise<void>;
+}
+
+export interface ProviderGroupDispatchFastPolicy {
+  (input: ProviderGroupFastPolicyBinding, source: { readonly signal: AbortSignal; assertCurrent(): void }): Promise<boolean>;
+}
+
 export interface ProviderGroupCommandPorts {
   captureDocument: ReturnType<typeof createHostConfirmations>['captureDocument'];
   writer(): { assertCurrent(): void; assertDeliveryCurrent(): void } | null;
   keyChecks(): LocalProviderKeyChecks[];
+  fastPolicy?: ProviderGroupInboundFastPolicyPorts;
   reads: Required<Pick<ProviderGroupCommandDeps, 'router' | 'directory' | 'sessionGroup' | 'rebalanceSuggestion' | 'accountResult'>>;
   config: Omit<Config, 'router' | 'directory'> & Required<Pick<Config,
     'syncFastPolicy' | 'fastPolicyPending' | 'notifyShareCatalogChanged' | 'tapBroadcast'>> & {
@@ -48,6 +76,9 @@ export interface ProviderGroupCommandPorts {
 const owners = new Set<string>();
 function unavailable(): never {
   throwIpcError('PRECONDITION_FAILED', 'Provider group command owner unavailable');
+}
+function createUnavailable(): unknown {
+  try { return unavailable(); } catch (error) { return error; }
 }
 
 export function createProviderGroupCommandCore(ports: ProviderGroupCommandPorts) {
@@ -181,6 +212,65 @@ export function createProviderGroupCommandCore(ports: ProviderGroupCommandPorts)
     task.resolve(dispatch(ctx, raw));
     return task.promise.finally(() => pending.delete(task.promise));
   }
+  function tracked<T>(viaLink: boolean, work: () => Promise<T>): Promise<T> {
+    if (closing) return Promise.reject(createUnavailable());
+    const task = Promise.withResolvers<T>();
+    pending.add(task.promise);
+    task.resolve(Promise.resolve().then(() => {
+      if (viaLink && !getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Linked provider group requests must arrive over a device link');
+      current();
+      return work();
+    }));
+    return task.promise.finally(() => pending.delete(task.promise));
+  }
+  const linked = <T>(work: () => Promise<T>) => tracked(true, work);
+  function bindFast(input: ProviderGroupFastPolicyBinding, source: ProviderGroupInboundLink): Promise<boolean> {
+    const fast = ports.fastPolicy;
+    if (!fast) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot bind the fast policy yet');
+    const generation = config.profileHoldGeneration();
+    const guarded: ProviderGroupInboundLink = {
+      controller: source.controller, owner: source.owner, signal: source.signal,
+      assertCurrent() { source.assertCurrent(); current(); },
+      assertBeforeCommit() {
+        source.assertBeforeCommit();
+        assertWrite();
+        if (config.profileHoldGeneration() !== generation) unavailable();
+      },
+    };
+    let confirmed = false;
+    const store = fast.store;
+    const once = createProviderGroupInboundFastPolicy({ ...fast, store: {
+      prepare: (...args) => store.prepare(...args),
+      async receive(...args) { const state = await store.receive(...args); confirmed = true; return state; },
+      async acknowledge(...args) { await store.acknowledge(...args); confirmed = true; },
+    } });
+    return once.bind(structuredClone(input), guarded).then(() => confirmed);
+  }
+  const dispatchFastPolicy: ProviderGroupDispatchFastPolicy = (input, source) => tracked(false, () => {
+    const stamp = getActiveDataOwnerPushStamp();
+    return bindFast(input, { controller: '', owner: { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration },
+      signal: source.signal, assertCurrent: () => source.assertCurrent(), assertBeforeCommit: () => source.assertCurrent() });
+  });
+  const linkedReads: ReadonlySet<string> = new Set(PROVIDER_GROUP_LINKED_READS);
+  const linkedWrites: ReadonlySet<string> = new Set(PROVIDER_GROUP_LINKED_WRITES);
+  const inbound: ProviderGroupLinkedCommands = Object.freeze({
+    conditionalWrite: (link: ProviderGroupLinkedWriteSource, raw: unknown) => linked(() => {
+      const command = parseProviderGroupCommand(structuredClone(raw));
+      if (!linkedWrites.has(command.action)) throwIpcError('UNSUPPORTED_CAPABILITY', 'Linked computers can only save provider groups with conflict checks');
+      return configWrites.captureLinked(link)(command);
+    }),
+    rebalance: (link: ProviderGroupLinkedAccountSource, raw: unknown) => linked(() => accountActions.executeLinked(link, structuredClone(raw))),
+    bindFastPolicy: (link: ProviderGroupInboundLink, input: ProviderGroupFastPolicyBinding) => linked(async () => { await bindFast(input, link); }),
+    read: (link: { assertCurrent(): void } | null, raw: unknown) => linked(async () => {
+      link?.assertCurrent();
+      const command = parseProviderGroupCommand(structuredClone(raw));
+      if (!linkedReads.has(command.action)) throwIpcError('UNSUPPORTED_CAPABILITY', 'This provider group read is not available to linked computers');
+      const result = await executeProviderGroupCommand(readDeps, command as Parameters<typeof executeProviderGroupCommand>[1]);
+      current();
+      link?.assertCurrent();
+      return result;
+    }),
+  });
   function close() {
     return closing ??= Promise.resolve().then(async () => {
       lifetime.removeEventListener('abort', close);
@@ -192,5 +282,5 @@ export function createProviderGroupCommandCore(ports: ProviderGroupCommandPorts)
   }
   owners.add(slot);
   lifetime.addEventListener('abort', close, { once: true });
-  return { command, close };
+  return { command, inbound, dispatchFastPolicy, close, captureShareRecovery: () => management.captureShareRecovery() };
 }
