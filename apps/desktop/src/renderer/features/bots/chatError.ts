@@ -2,6 +2,9 @@ import { extractIpcError } from '@/utils/ipcError';
 
 const key = (name: string) => `bots.groupChat.server.${name}`;
 
+export const threadAccessLost = (code: string) => ['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER',
+  'CONVERSATION_NOT_FOUND', 'MESSAGE_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'].includes(code);
+
 const NON_RETRYABLE_CHAT_AUTH_ERROR_CODES = new Set([
   'AUTH_REQUIRED',
   'ACCOUNT_REAUTH_REQUIRED',
@@ -62,6 +65,8 @@ export function chatErrorKey(code: string) {
   if (code === 'SLOWMODE_LIMITED') return 'bots.groupChat.errors.slowmodeLimited';
   if (code === 'TOPIC_LOCKED') return 'bots.groupChat.errors.topicLocked';
   if (code === 'TOPIC_LOCK_FORBIDDEN') return 'bots.groupChat.errors.topicLockForbidden';
+  if (code === 'TOPIC_RENAME_FORBIDDEN') return 'bots.groupChat.errors.topicRenameForbidden';
+  if (code === 'TOPIC_TITLE_REQUIRED') return 'bots.groupChat.errors.topicTitleRequired';
   if (code === 'MENTION_UNAVAILABLE') return 'bots.groupChat.errors.mentionUnavailable';
   if (code === 'SHARE_UNAVAILABLE') return key('thread.shareUnavailable');
   if (code === 'LIFECYCLE_UNAVAILABLE') return 'bots.groupChat.lifecycle.unavailable';

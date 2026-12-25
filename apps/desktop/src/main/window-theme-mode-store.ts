@@ -143,18 +143,19 @@ export function writeWindowThemeSnapshot(
   try {
     const systemIsDark = nativeTheme.shouldUseDarkColors;
     const current = store.read();
+    const persistedFamilyId = process.platform === 'win32' ? familyId : current.familyId;
     if (
       current.mode === mode
       && current.resolvedIsDark === resolvedIsDark
       && current.systemIsDark === systemIsDark
-      && current.familyId === familyId
+      && current.familyId === persistedFamilyId
       && current.systemModeFollowsSystem === systemModeFollowsSystem
     ) return;
     store.writePatch({
       mode,
       resolvedIsDark,
       systemIsDark,
-      familyId,
+      ...(process.platform === 'win32' ? { familyId } : {}),
       systemModeFollowsSystem,
     });
   } catch (error) {

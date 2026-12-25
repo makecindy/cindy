@@ -14,6 +14,7 @@ import type {
 } from '../../../shared/subscriptionAccounts.js';
 import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
 import { parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
+import { parseClaudeOAuthUsageResponse } from '../../../shared/claudeSubscriptionUsage.js';
 import {
   NATIVE_SUBSCRIPTION_ACCOUNT,
   resolveAgentCredentialMode,
@@ -2402,6 +2403,41 @@ describe('read-only subscription usage', () => {
           usageStatus: 'stale',
           updatedAt: null,
           windows: [{ id: 'five_hour', usedPercent: 30, updatedAt: null }],
+        });
+      } finally { lease.release(); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps scoped windows of event-owned long-lived token accounts stale after partial SDK events', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    const reset7d = Math.floor(now / 1000) + 86400;
+    try {
+      h.pools.anthropic = { strategy: 'rotate', accounts: [account('second')] };
+      h.read.mockResolvedValue({
+        authenticated: true, identity: 'second@example.test',
+        longLivedToken: { source: 'descriptor', storedLogin: false, version: 'descriptor:v1' },
+      });
+      h.usage.mockResolvedValue({
+        claudeUsage: parseClaudeOAuthUsageResponse({
+          limits: [{ kind: 'weekly_scoped', percent: 60, resets_at: reset7d, scope: { model: { display_name: 'Sonnet' } } }],
+        }, now),
+      });
+      expect((await readSubscriptionUsage('anthropic')).accounts[0]).toMatchObject({
+        accountId: 'second', usageStatus: 'available', updatedAt: now,
+        windows: [{ id: 'weekly:Sonnet', usedPercent: 60, updatedAt: now }],
+      });
+      const lease = (await acquireSubscriptionAccount('anthropic', undefined, []))!;
+      try {
+        vi.setSystemTime(now + 30_000);
+        observeSubscriptionAccountUsage(lease.account, {
+          status: 'rejected', rateLimitType: 'seven_day', resetsAt: reset7d,
+        });
+        vi.setSystemTime(now + 60_000);
+        const afterEvent = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(afterEvent).toMatchObject({
+          accountId: 'second', usageStatus: 'stale', updatedAt: null,
+          windows: [{ id: 'weekly:Sonnet', usedPercent: 60, updatedAt: null }],
         });
       } finally { lease.release(); }
     } finally { vi.useRealTimers(); }
@@ -6219,6 +6255,33 @@ describe('native account assignment on the executing computer', () => {
     expect(await read({ sessionId: 'task-3' })).toMatchObject({ providerId: provider, state: 'bound', account: { number: 1 } });
     h.pools = {};
     expect(await read({ sessionId: 'task-1' })).toEqual({ providerId: provider, state: 'legacy' });
+  });
+
+  it('requires a stored binding for implicit Claude display even after a pool move', async () => {
+    h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+    h.placement['anthropic:default'] = 'anthropic-sub-12345678';
+    const query = { sessionId: 'implicit-claude', nativeSessionId: 'sdk-implicit-claude' };
+    expect(await readSubscriptionSessionAccount('anthropic', query)).toMatchObject({ state: 'bound' });
+    h.usage.mockClear();
+    expect(await readSubscriptionSessionAccount('anthropic', { ...query, bindingOnly: true }))
+      .toEqual({ providerId: 'anthropic', state: 'legacy' });
+    expect(h.usage).not.toHaveBeenCalled();
+    h.bindings.set('native:sdk-implicit-claude', { providerId: 'anthropic', accountId: 'default' });
+    expect(await readSubscriptionSessionAccount('anthropic', { ...query, bindingOnly: true }))
+      .toMatchObject({ state: 'bound', account: { isDefault: true } });
+  });
+
+  it.each([
+    { label: 'no account pool', accounts: null, state: 'legacy' },
+    { label: 'only the default account', accounts: ['default'], state: 'legacy' },
+    { label: 'several accounts', accounts: ['default', 'second'], state: 'unassigned' },
+  ] as const)('tells an unbound Claude task apart in a binding-only read: $label', async ({ accounts, state }) => {
+    h.pools = accounts ? { anthropic: { strategy: 'order', accounts: accounts.map(id => account(id)) } } : {};
+    const keys = { sessionId: 'unbound-task', nativeSessionId: 'unbound-native' };
+    expect(await readSubscriptionSessionAccount('anthropic', { ...keys, bindingOnly: true }))
+      .toEqual({ providerId: 'anthropic', state });
+    expect(await readSubscriptionSessionAccount('anthropic', keys)).toEqual({ providerId: 'anthropic', state: 'legacy' });
+    expect(h.usage).not.toHaveBeenCalled();
   });
 
   it.each([

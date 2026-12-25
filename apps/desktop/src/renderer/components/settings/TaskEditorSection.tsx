@@ -43,7 +43,7 @@ export function TaskEditorSection({ ownerId }: { ownerId: string | null }) {
                 {...setting.controlProps}
                 label={t('settings.taskEditor.label')}
                 placeholder={t('settings.taskEditor.off')}
-                value={editor ?? ''}
+                value={editor ?? OFF_VALUE}
                 options={[
                   { value: OFF_VALUE, label: t('settings.taskEditor.off') },
                   ...Object.entries(TASK_EDITORS).map(([value, label]) => ({ value, label })),
