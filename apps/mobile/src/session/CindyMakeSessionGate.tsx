@@ -20,6 +20,7 @@ import { remoteSessionStore, useRemoteSessionDetail } from './remoteSessionStore
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { useNewSessionCreationTask, usePendingHostDialogueCreation } from './newSessionCreation';
 import { SessionEntryStatus } from './SessionEntryRecovery';
+import { inheritSessionEntry } from './taskListNavigationPolicy';
 import { useCachedCompanionSession } from './useCachedCompanionSession';
 import { forgetCachedSessionHistory, useCachedSessionHistory } from './useCachedSessionHistory';
 import type { RemoteSession } from './types';
@@ -254,12 +255,16 @@ export function CompanionHomeEntryResolver({
   botId,
   onResolved,
   onBack,
+  sessionEntry,
+  taskListEntry,
 }: {
   deviceId: string;
   deviceName: string;
   botId: string;
   onResolved: (sessionId: string) => void;
   onBack?: () => void;
+  sessionEntry?: string;
+  taskListEntry?: string;
 }) {
   const { t, i18n } = useTranslation();
   const { accountGeneration } = useAuth();
@@ -314,10 +319,10 @@ export function CompanionHomeEntryResolver({
           (block) => block.id === 'invitation' && block.primitive === 'status',
         )?.data as { stage?: string } | undefined)?.stage;
         if (stage && stage !== 'ready') {
-          router.replace({
+          router.replace(inheritSessionEntry({
             pathname: '/resources/[collectionId]/[resourceId]',
             params: { collectionId: 'teammates', resourceId: botId, resourceKind: 'bot', deviceId, deviceName },
-          });
+          }, { sessionEntry, taskListEntry }));
           return;
         }
         const target = resource?.links.find((link) => link.rel === 'conversation')?.target;
@@ -349,7 +354,7 @@ export function CompanionHomeEntryResolver({
       controller.abort();
       clearTimeout(timeout);
     };
-  }, [attempt, authOwner, botId, connectionEpoch, deviceId, deviceName, focused, foreground, invoke, key, language, openLink, presence, relayStatus, router]);
+  }, [attempt, authOwner, botId, connectionEpoch, deviceId, deviceName, focused, foreground, invoke, key, language, openLink, presence, relayStatus, router, sessionEntry, taskListEntry]);
 
   const status = lookup.key === key ? lookup.status : 'loading';
   return (

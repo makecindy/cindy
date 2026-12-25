@@ -1568,3 +1568,36 @@ it('keeps an unverified old session id out of the gate on CHANNEL_NOT_ALLOWED an
   expect(state.maker.getSession).toHaveBeenCalledWith('new-main');
   expect(container.textContent).toBe('Mounted:new-main');
 });
+
+it('keeps the drill-down entry when a moved companion is still waiting for invitation', async () => {
+  state.getRemoteResource.mockResolvedValue({
+    ref: { collectionId: 'teammates', kind: 'bot', id: 'bot-1' },
+    display: { title: 'Mimi' },
+    links: [],
+    blocks: [{ id: 'invitation', primitive: 'status', fallbackMarkdown: '', data: { stage: 'skills' } }],
+    actions: [],
+  });
+  const onResolved = vi.fn();
+  await act(async () => root.render(createElement(CompanionHomeEntryResolver, {
+    deviceId: 'new-mini',
+    deviceName: 'New Mini',
+    botId: 'bot-1',
+    sessionEntry: 'drillDown',
+    taskListEntry: 'sidebar',
+    onResolved,
+  })));
+  await act(async () => {});
+  expect(onResolved).not.toHaveBeenCalled();
+  expect(state.router.replace).toHaveBeenCalledExactlyOnceWith({
+    pathname: '/resources/[collectionId]/[resourceId]',
+    params: {
+      collectionId: 'teammates',
+      resourceId: 'bot-1',
+      resourceKind: 'bot',
+      deviceId: 'new-mini',
+      deviceName: 'New Mini',
+      sessionEntry: 'drillDown',
+      taskListEntry: 'sidebar',
+    },
+  });
+});
