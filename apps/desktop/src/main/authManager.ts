@@ -3647,7 +3647,9 @@ async function runAuthRefreshWithReplacementRetry(
           expectedActiveVaultAccountKey = key;
         }
       }
+      if (opts.phase === 'cold-start') log.info('cold-start auth stage', { stage: 'refresh-request-start' });
       const result = await requestAuthRefresh(refreshToken, opts.realm);
+      if (opts.phase === 'cold-start') log.info('cold-start auth stage', { stage: 'refresh-response' });
       const code = getRefreshErrorCode(result);
       const terminal = isDefinitiveRefreshFailure(result) || isForeignDeviceRefreshFailure(result);
       if (code === 'INVALID_REFRESH_TOKEN') {
@@ -5119,6 +5121,7 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     receiveHostAuthState(await authRefreshOverride());
     return delegatedHostAuth.state!;
   }
+  log.info('cold-start auth stage', { stage: 'initialize-enter' });
   const initializeStartEpoch = authStateEpoch;
   const settledLoginsAtInitialize = settledLoginCommitCount;
   if (isOwnerChangeShellPending()) {
@@ -5197,9 +5200,9 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     return finishColdStartSignedOut('cold-start-relogin-required');
   }
 
-  const awaitColdStartCompletion = (coldStartCompletion: Promise<AuthState>): Promise<AuthState> => {
+  const awaitColdStartCompletion = async (coldStartCompletion: Promise<AuthState>): Promise<AuthState> => {
     const startupTimeoutEpoch = initializeStartEpoch;
-    return awaitWithStartupTimeout(coldStartCompletion, {
+    const state = await awaitWithStartupTimeout(coldStartCompletion, {
       timeoutMs: COLD_START_AUTH_GATE_TIMEOUT_MS,
       onTimeout: async () => {
         if (coldStartRecoveryStopped) return snapshotAuthState();
@@ -5238,6 +5241,8 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
         ),
       onLateError: (err) => log.error('cold-start auth flow threw after startup gate timeout', err),
     });
+    log.info('cold-start auth stage', { stage: 'initialize-return' });
+    return state;
   };
 
   if (coldStartAuthInFlight !== null) {
@@ -5255,10 +5260,13 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
   }
   const initializeStartLoginFlowEpoch = loginFlowEpoch;
   let persistedSession: ReturnType<typeof readPersistedAuthSession>;
+  log.info('cold-start auth stage', { stage: 'reconcile-start' });
   try {
     persistedSession = await reconcileDesktopActiveAuthSession();
+    log.info('cold-start auth stage', { stage: 'reconcile-end' });
     credentialStoreHealth.noteRecovered();
   } catch (error) {
+    log.info('cold-start auth stage', { stage: 'reconcile-end' });
     if (isUndecryptableCredentialError(error)) {
       if (
         coldStartRecoveryStopped ||
@@ -5459,10 +5467,13 @@ async function runColdStartCredentialReconcileFlow(): Promise<AuthState> {
     if (epochChanged('after-credential-reconcile-wait')) return snapshotAuthState();
     retry.backoff.startRuntimeAttempt(0);
     let persistedSession: ReturnType<typeof readPersistedAuthSession>;
+    log.info('cold-start auth stage', { stage: 'reconcile-start' });
     try {
       persistedSession = await reconcileDesktopActiveAuthSession();
+      log.info('cold-start auth stage', { stage: 'reconcile-end' });
       credentialStoreHealth.noteRecovered();
     } catch (error) {
+      log.info('cold-start auth stage', { stage: 'reconcile-end' });
       if (epochChanged('after-credential-reconcile-error')) return snapshotAuthState();
       if (isUndecryptableCredentialError(error)) {
         log.warn(
@@ -5568,6 +5579,7 @@ async function runColdStartRefreshFlow(
 
   try {
     let run: Awaited<ReturnType<typeof runAuthRefreshWithReplacementRetry>>;
+    log.info('cold-start auth stage', { stage: 'refresh-start' });
     for (;;) {
       if (epochChanged('before-recovery-attempt')) return snapshotAuthState();
       if (!expectedActiveVaultAccountKey) {
@@ -5604,6 +5616,7 @@ async function runColdStartRefreshFlow(
         log.warn('persisted auth realm manifest unavailable; keeping session for retry', error);
         continue;
       }
+      log.info('cold-start auth stage', { stage: 'realm-ready' });
       if (epochChanged('before-refresh')) return snapshotAuthState();
       if (refreshPromise !== null) {
         log.info('cold-start refresh waiting for the in-flight runtime refresh of the saved session');
@@ -5640,6 +5653,7 @@ async function runColdStartRefreshFlow(
       );
     }
     const { result: refreshResult, attempts, failureAction, rejectedTokens, requestedToken } = run;
+    if (refreshResult.ok) log.info('cold-start auth stage', { stage: 'credential-commit-start' });
     const credentialCommit = refreshResult.ok
       ? await commitDesktopRefreshCredentials(
           refreshResult.data as RefreshResponse,
@@ -5651,6 +5665,7 @@ async function runColdStartRefreshFlow(
           },
         )
       : undefined;
+    if (refreshResult.ok) log.info('cold-start auth stage', { stage: 'credential-commit-end' });
     if (
       refreshResult.ok &&
       coldStartRetryState?.refreshToken === storedToken &&
@@ -5771,6 +5786,7 @@ async function runColdStartRefreshFlow(
       return finishColdStartSignedOut('cold-start-incompatible-membership');
     }
     const previousSession = getActiveAppSession();
+    log.info('cold-start auth stage', { stage: 'owner-transition-start' });
     await withCloudOwnerCommit({
       previousOwnerId: previousSession.dataOwnerId,
       nextOwnerId: refreshData.membership.id,
@@ -5808,6 +5824,7 @@ async function runColdStartRefreshFlow(
         clearReplacementIntegrationReloadTimers();
       },
     });
+    log.info('cold-start auth stage', { stage: 'owner-transition-end' });
     if (process.platform === 'linux' && refreshData.membership.kind === 'org' &&
       activeAuthRealm === storedRealm && currentUser?.id === refreshData.membership.id) {
       confirmCloudGuestWhenOnline(

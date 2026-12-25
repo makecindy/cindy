@@ -2558,6 +2558,93 @@ describe('startup refresh callers sharing one saved session', () => {
     expect(h.clear).not.toHaveBeenCalled();
     expect(h.saved.session.refreshToken).toBe('test-refresh');
   });
+
+  describe('cold-start stage diagnostic', () => {
+    const allowedStages = new Set([
+      'initialize-enter',
+      'reconcile-start',
+      'reconcile-end',
+      'refresh-start',
+      'realm-ready',
+      'refresh-request-start',
+      'refresh-response',
+      'credential-commit-start',
+      'credential-commit-end',
+      'owner-transition-start',
+      'owner-transition-end',
+      'initialize-return',
+    ]);
+    const stageCalls = (h: ReturnType<typeof setup>) =>
+      h.deps.log.info.mock.calls.filter((call: unknown[]) => call[0] === 'cold-start auth stage');
+    const stages = (h: ReturnType<typeof setup>): string[] =>
+      stageCalls(h).map((call: unknown[]) => (call[1] as { stage: string }).stage);
+
+    it('records only fixed stages to distinguish slow credential reconciliation from slow refresh', async () => {
+      const h = setup();
+      const reconcileGate = Promise.withResolvers<typeof h.saved.session>();
+      const refreshGate = Promise.withResolvers<typeof h.ok>();
+      h.deps.reconcileDesktopActiveAuthSession.mockReturnValueOnce(reconcileGate.promise);
+      h.request.mockReturnValueOnce(refreshGate.promise);
+      const startup = h.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stages(h)).toEqual(['initialize-enter', 'reconcile-start']);
+
+      reconcileGate.resolve(h.saved.session);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stages(h)).toEqual([
+        'initialize-enter',
+        'reconcile-start',
+        'reconcile-end',
+        'refresh-start',
+        'realm-ready',
+        'refresh-request-start',
+      ]);
+
+      refreshGate.resolve(h.ok);
+      await expect(startup).resolves.toMatchObject({ isAuthenticated: true, user: { id: 'original' } });
+      expect(stages(h)).toEqual([
+        'initialize-enter',
+        'reconcile-start',
+        'reconcile-end',
+        'refresh-start',
+        'realm-ready',
+        'refresh-request-start',
+        'refresh-response',
+        'credential-commit-start',
+        'credential-commit-end',
+        'owner-transition-start',
+        'owner-transition-end',
+        'initialize-return',
+      ]);
+      for (const call of stageCalls(h)) {
+        expect(call).toHaveLength(2);
+        expect(call[0]).toBe('cold-start auth stage');
+        const payload = call[1] as Record<string, unknown>;
+        expect(Object.keys(payload)).toEqual(['stage']);
+        expect(allowedStages.has(payload.stage as string)).toBe(true);
+        expect(JSON.stringify(payload)).not.toMatch(/test-refresh|original|test-user-data|Error|status/);
+      }
+    });
+
+    it('marks the request stage when the gate times out before the refresh response arrives', async () => {
+      const h = setup();
+      const refreshGate = Promise.withResolvers<typeof h.ok>();
+      h.request.mockReturnValueOnce(refreshGate.promise);
+      const startup = h.start();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expect(startup).resolves.toMatchObject({ isAuthenticated: false, recoveringSession: true });
+      const atTimeout = stages(h);
+      expect(atTimeout).toContain('refresh-request-start');
+      expect(atTimeout).not.toContain('refresh-response');
+      expect(atTimeout.at(-1)).toBe('initialize-return');
+
+      refreshGate.resolve(h.ok);
+      await vi.advanceTimersByTimeAsync(0);
+      const afterLateResponse = stages(h);
+      expect(afterLateResponse).toContain('refresh-response');
+      expect(afterLateResponse).toContain('owner-transition-end');
+    });
+  });
 });
 
 describe('delegated profile avatar picker', () => {
