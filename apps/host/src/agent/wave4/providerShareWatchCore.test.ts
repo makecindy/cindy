@@ -1,0 +1,557 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import type { ProviderShareRequestItem } from '@cindy/device-link';
+import { PROVIDER_SHARE_IPC } from '../../../../desktop/src/shared/providerShare.ts';
+import type { ProviderShareApprovalWindows } from '../../../../desktop/src/main/device-link/providerShareApprovalWindows.ts';
+import type { ProviderShareWatchedSnapshot } from '../../../../desktop/src/main/device-link/providerShareHost.ts';
+import type { ProviderShareHostPush } from '../../../../desktop/src/main/host-window-adapters/providerShareWindowPushCore.ts';
+import { createShareEvents } from './providerShareEventsCore.ts';
+import { createProviderShareWatch } from './providerShareWatchCore.ts';
+
+const BASE_NOW = Date.parse('2026-12-25T10:00:00.000Z');
+const LINK_1 = 'a'.repeat(64);
+const LINK_2 = 'b'.repeat(64);
+const OWNER_A = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+const OWNER_B = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+const person = (displayName: string) => ({ displayName, avatarUrl: null, region: 'global' as const });
+
+function reqItem(requestId: string, linkId?: string): ProviderShareRequestItem {
+  return {
+    ...person(`Guest ${requestId}`),
+    requestId,
+    pairingCode: '1234',
+    createdAt: '2026-12-25T09:59:00.000Z',
+    expiresAt: '2026-12-25T10:59:00.000Z',
+    ...(linkId ? { linkId } : {}),
+  };
+}
+
+function snap(shareId: string, providerId: string, requests: ProviderShareRequestItem[]): ProviderShareWatchedSnapshot {
+  return { shareId, providerId, providerLabel: `Label ${providerId}`, requests };
+}
+
+function harness(options: {
+  readWatchedShares?: (hostDeviceId: string) => Promise<readonly ProviderShareWatchedSnapshot[]>;
+  capturePeerAccess?: (hostDeviceId: string) => (() => void) | null;
+} = {}) {
+  const state = {
+    now: BASE_NOW,
+    generation: 'share-runtime:1' as string | null,
+    owner: OWNER_A as typeof OWNER_A | null,
+    held: false,
+    holdGen: 0,
+    online: true,
+    windows: { quietUntil: {}, watches: [] } as ProviderShareApprovalWindows,
+  };
+  const pushes: Array<{ channel: string; push: ProviderShareHostPush; owner: unknown }> = [];
+  const warnings: Array<{ message: string; details?: Record<string, unknown> }> = [];
+  const markedActive: number[] = [];
+  const refreshListeners = new Set<() => void>();
+  const scopeListeners = new Set<() => void>();
+
+  const events = createShareEvents({
+    generation: () => state.generation,
+    ownerStamp: () => state.owner,
+    owned: () => null,
+    received: () => null,
+    onOwnedChanged: () => () => {},
+    onReceivedChanged: () => () => {},
+    windows: () => state.windows,
+    publish(channel, push, owner) {
+      pushes.push({ channel, push: structuredClone(push), owner });
+    },
+    now: () => state.now,
+    epoch: 'watch-epoch-1',
+  });
+  events.start();
+
+  const watch = createProviderShareWatch({
+    events,
+    generation: () => state.generation,
+    ownerStamp: () => state.owner,
+    isProfileHeld: () => state.held,
+    holdGeneration: () => state.holdGen,
+    online: () => state.online,
+    windows: () => state.windows,
+    capturePeerAccess: options.capturePeerAccess,
+    readWatchedShares: options.readWatchedShares,
+    markActive: ms => markedActive.push(ms),
+    onRefresh(listener) {
+      refreshListeners.add(listener);
+      return () => { refreshListeners.delete(listener); };
+    },
+    onScopeChanged(listener) {
+      scopeListeners.add(listener);
+      return () => { scopeListeners.delete(listener); };
+    },
+    now: () => state.now,
+    warn(message, details) {
+      warnings.push({ message, details });
+    },
+  });
+  watch.start();
+
+  return {
+    state,
+    events,
+    watch,
+    pushes,
+    warnings,
+    markedActive,
+    refreshListeners,
+    scopeListeners,
+    fireRefresh: () => { for (const fn of [...refreshListeners]) fn(); },
+    fireScope: () => { for (const fn of [...scopeListeners]) fn(); },
+    takeRequestIds: () => pushes.splice(0)
+      .filter(entry => entry.channel === PROVIDER_SHARE_IPC.REQUESTED)
+      .map(entry => ({
+        requestId: (entry.push.event as { request: { requestId: string } }).request.requestId,
+        hostDeviceId: (entry.push.event as { hostDeviceId: string }).hostDeviceId,
+        owner: entry.owner,
+        noticeKind: entry.push.notice?.kind ?? null,
+      })),
+  };
+}
+
+test('providerShareWatchCore and provider-share-watch stay dormant with zero production importers and zero timers', () => {
+  const hostSrc = path.join(import.meta.dirname, '..', '..');
+  const own = new Set([
+    path.join('agent', 'wave4', 'providerShareWatchCore.ts'),
+    path.join('assembly', 'provider-share-watch.ts'),
+  ]);
+  const prodFiles = fs.readdirSync(hostSrc, { recursive: true }).map(String)
+    .filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.test\.|__tests__/.test(file) && !file.startsWith('test-support'));
+  const externalImporters = prodFiles
+    .filter(file => !own.has(file))
+    .filter(file => /providerShareWatchCore|provider-share-watch|createProviderShareWatch|createHostProviderShareWatch/.test(
+      fs.readFileSync(path.join(hostSrc, file), 'utf8'),
+    ));
+  assert.deepEqual(externalImporters, []);
+  for (const file of own) {
+    const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+    assert.doesNotMatch(source, /set(?:Interval|Timeout)\(|hostIpcEntries|ipcMain|from 'electron'/, file);
+  }
+});
+
+test('coalesces multiple watches on the same hostDeviceId and deduplicates concurrent in-flight reads', async () => {
+  const h = harness();
+  const gate = Promise.withResolvers<void>();
+  let readCalls = 0;
+  let currentShares: ProviderShareWatchedSnapshot[] = [
+    snap('s-1', 'anthropic', [reqItem('w-1', LINK_1)]),
+    snap('s-2', 'openai', [reqItem('w-2', LINK_2)]),
+  ];
+  const readShares = async () => {
+    readCalls++;
+    await gate.promise;
+    return currentShares;
+  };
+  const until = BASE_NOW + 60_000;
+  h.state.windows = {
+    quietUntil: {},
+    watches: [
+      { hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until },
+      { hostDeviceId: 'desk-1', providerId: 'openai', linkId: LINK_2, until },
+    ],
+  };
+  assert.equal(h.watch.register({ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until, readShares }), true);
+  assert.equal(h.watch.register({ hostDeviceId: 'desk-1', providerId: 'openai', linkId: LINK_2, until, readShares }), true);
+  assert.equal(h.watch.watchingCount(), 2);
+  assert.deepEqual(h.watch.activeHosts(), ['desk-1']);
+  assert.equal(h.markedActive.length, 2);
+
+  const p1 = h.watch.refresh('tick-1');
+  const p2 = h.watch.refresh('tick-2');
+  assert.equal(readCalls, 1, 'same-device multi-link and concurrent refreshes share one remote read');
+  gate.resolve();
+  await Promise.all([p1, p2]);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-1', hostDeviceId: 'desk-1', owner: OWNER_A, noticeKind: 'watched-request' },
+    { requestId: 'w-2', hostDeviceId: 'desk-1', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+  assert.deepEqual(h.events.watchedRequests().map(item => item.request.requestId).sort(), ['w-1', 'w-2']);
+
+  currentShares = [snap('s-1', 'anthropic', [reqItem('w-1', LINK_1)]), snap('s-2', 'openai', [])];
+  await h.watch.refresh('tick-3');
+  assert.equal(readCalls, 2);
+  assert.deepEqual(h.takeRequestIds(), []);
+  assert.deepEqual(h.events.watchedRequests().map(item => item.request.requestId), ['w-1'], 'disappeared request is removed');
+
+  h.watch.forget('w-1');
+  assert.deepEqual(h.events.watchedRequests(), [], 'explicit forget clears watched request immediately');
+});
+
+test('expired watches stop reading once no pending watched request remains, while pending requests drain cleanly', async () => {
+  const h = harness();
+  let reads = 0;
+  let remoteRequests = [reqItem('w-exp', LINK_1)];
+  const until = BASE_NOW + 10_000;
+  h.state.windows = { quietUntil: {}, watches: [{ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until }] };
+  h.watch.register({
+    hostDeviceId: 'desk-1',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => {
+      reads++;
+      return [snap('s-1', 'anthropic', remoteRequests)];
+    },
+  });
+  await h.watch.refresh('active');
+  assert.equal(reads, 1);
+  assert.deepEqual(h.events.watchedRequests().map(item => item.request.requestId), ['w-exp']);
+
+  h.state.now = until + 1;
+  remoteRequests = [reqItem('w-exp', LINK_1), reqItem('w-late', LINK_1)];
+  await h.watch.refresh('drain-still-present');
+  assert.equal(reads, 2, 'still drains pending watched host after expiry');
+  assert.deepEqual(h.takeRequestIds().map(item => item.requestId), ['w-exp'], 'expired watch never announces new request w-late');
+  assert.deepEqual(h.events.watchedRequests().map(item => item.request.requestId), ['w-exp']);
+
+  remoteRequests = [];
+  await h.watch.refresh('drain-cleared');
+  assert.equal(reads, 3);
+  assert.deepEqual(h.events.watchedRequests(), []);
+  assert.deepEqual(h.watch.activeHosts(), []);
+
+  await h.watch.refresh('post-drain');
+  assert.equal(reads, 3, 'stops reading completely once expired and drained');
+});
+
+test('unwatch drops matching watched requests, discards in-flight reads, stops polling and does not resurrect on reconnect', async () => {
+  let fallbackReads = 0;
+  const h = harness({
+    readWatchedShares: async () => {
+      fallbackReads++;
+      return [snap('s-1', 'anthropic', [reqItem('w-resurrect', LINK_1)])];
+    },
+  });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  const until = BASE_NOW + 60_000;
+  h.state.windows = { quietUntil: {}, watches: [{ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until }] };
+  h.watch.register({
+    hostDeviceId: 'desk-1',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => {
+      reads++;
+      if (reads === 1) return [snap('s-1', 'anthropic', [reqItem('w-1', LINK_1)])];
+      entered.resolve();
+      await release.promise;
+      return [snap('s-1', 'anthropic', [reqItem('w-1', LINK_1), reqItem('w-inflight', LINK_1)])];
+    },
+  });
+
+  await h.watch.refresh('initial');
+  assert.deepEqual(h.events.watchedRequests().map(item => item.request.requestId), ['w-1']);
+  h.takeRequestIds();
+
+  const inflight = h.watch.refresh('second');
+  await entered.promise;
+  h.watch.unwatch({ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1 });
+  assert.deepEqual(h.events.watchedRequests(), []);
+  assert.deepEqual(h.watch.activeHosts(), []);
+  release.resolve();
+  await inflight;
+  assert.deepEqual(h.takeRequestIds(), [], 'in-flight result after unwatch is discarded');
+  assert.deepEqual(h.events.watchedRequests(), []);
+
+  h.state.generation = 'share-runtime:2';
+  h.fireScope();
+  await h.watch.refresh('after-reconnect');
+  assert.equal(fallbackReads, 0, 'explicitly unwatched target does not resurrect from persisted windows on same-account reconnect');
+
+  h.state.windows = {
+    quietUntil: {},
+    watches: [
+      { hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until },
+      { hostDeviceId: 'desk-1', providerId: 'openai', linkId: LINK_2, until },
+    ],
+  };
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-1',
+    providerId: 'openai',
+    linkId: LINK_2,
+    until,
+    readShares: async () => [snap('s-2', 'openai', [reqItem('w-link2', LINK_2)])],
+  }), true);
+  h.state.generation = 'share-runtime:3';
+  h.fireScope();
+  assert.equal(h.watch.watchingCount(), 1, 'registering LINK_2 on desk-1 does not resurrect previously cancelled LINK_1');
+});
+
+test('cold-start hydrates active persisted watches from approval windows without extra storage', async () => {
+  let hydratedReads = 0;
+  const until = BASE_NOW + 120_000;
+  const h = harness({
+    readWatchedShares: async hostDeviceId => {
+      hydratedReads++;
+      assert.equal(hostDeviceId, 'desk-persisted');
+      return [snap('s-p', 'anthropic', [reqItem('w-persisted', LINK_1)])];
+    },
+  });
+  h.watch.stop();
+  h.state.windows = {
+    quietUntil: {},
+    watches: [
+      { hostDeviceId: 'desk-persisted', providerId: 'anthropic', linkId: LINK_1, until },
+      { hostDeviceId: 'desk-expired', providerId: 'openai', linkId: LINK_2, until: BASE_NOW - 1 },
+    ],
+  };
+  h.watch.start();
+  assert.deepEqual(h.watch.activeHosts(), ['desk-persisted']);
+  assert.equal(h.watch.watchingCount(), 1);
+  await h.watch.refresh('cold-start');
+  assert.equal(hydratedReads, 1);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-persisted', hostDeviceId: 'desk-persisted', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+});
+
+test('disconnect and reconnect drops late pre-disconnect results and resumes active watches via readWatchedShares', async () => {
+  let reconnectReads = 0;
+  const h = harness({
+    readWatchedShares: async hostDeviceId => {
+      reconnectReads++;
+      assert.equal(hostDeviceId, 'desk-1');
+      return [snap('s-1', 'anthropic', [reqItem('w-after-reconnect', LINK_1)])];
+    },
+  });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const until = BASE_NOW + 60_000;
+  h.state.windows = { quietUntil: {}, watches: [{ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until }] };
+  h.watch.register({
+    hostDeviceId: 'desk-1',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => {
+      entered.resolve();
+      await release.promise;
+      return [snap('s-1', 'anthropic', [reqItem('w-stale-before-drop', LINK_1)])];
+    },
+  });
+
+  const staleRead = h.watch.refresh('before-drop');
+  await entered.promise;
+
+  h.state.online = false;
+  h.state.generation = null;
+  h.fireScope();
+  await h.watch.refresh('while-offline');
+  assert.equal(reconnectReads, 0);
+
+  release.resolve();
+  await staleRead;
+  assert.deepEqual(h.takeRequestIds(), [], 'late read from before disconnect is discarded');
+
+  h.state.online = true;
+  h.state.generation = 'share-runtime:2';
+  h.fireScope();
+  await h.watch.refresh('after-reconnect');
+  assert.equal(reconnectReads, 1);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-after-reconnect', hostDeviceId: 'desk-1', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+});
+
+test('account switch wipes watches and never delivers a previous account late read to the new account', async () => {
+  const h = harness();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const until = BASE_NOW + 60_000;
+  h.state.windows = { quietUntil: {}, watches: [{ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until }] };
+  h.watch.register({
+    hostDeviceId: 'desk-1',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => {
+      entered.resolve();
+      await release.promise;
+      return [snap('s-1', 'anthropic', [reqItem('w-old-owner', LINK_1)])];
+    },
+  });
+
+  const stale = h.watch.refresh('owner-a-read');
+  await entered.promise;
+
+  h.state.owner = OWNER_B;
+  h.state.generation = 'share-runtime:2';
+  h.fireScope();
+  assert.equal(h.watch.watchingCount(), 0);
+  assert.deepEqual(h.watch.activeHosts(), []);
+
+  release.resolve();
+  await stale;
+  assert.deepEqual(h.takeRequestIds(), [], 'old account late read never leaks into new account');
+  assert.deepEqual(h.events.watchedRequests(), []);
+
+  let ownerBReads = 0;
+  h.state.windows = { quietUntil: {}, watches: [{ hostDeviceId: 'desk-2', providerId: 'openai', linkId: LINK_2, until }] };
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-2',
+    providerId: 'openai',
+    linkId: LINK_2,
+    until,
+    readShares: async () => {
+      ownerBReads++;
+      return [snap('s-2', 'openai', [reqItem('w-owner-b', LINK_2)])];
+    },
+  }), true);
+  await h.watch.refresh('owner-b-read');
+  assert.equal(ownerBReads, 1);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-owner-b', hostDeviceId: 'desk-2', owner: OWNER_B, noticeKind: 'watched-request' },
+  ]);
+});
+
+test('hold blocks new reads and discards in-flight reads while same-account resume restores watching', async () => {
+  const h = harness();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  const until = BASE_NOW + 60_000;
+  h.state.windows = { quietUntil: {}, watches: [{ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until }] };
+  h.watch.register({
+    hostDeviceId: 'desk-1',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => {
+      reads++;
+      if (reads === 1) {
+        entered.resolve();
+        await release.promise;
+        return [snap('s-1', 'anthropic', [reqItem('w-during-hold', LINK_1)])];
+      }
+      return [snap('s-1', 'anthropic', [reqItem('w-after-hold', LINK_1)])];
+    },
+  });
+
+  const pending = h.watch.refresh('before-hold');
+  await entered.promise;
+  h.state.held = true;
+  h.state.holdGen++;
+  h.fireScope();
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-2',
+    providerId: 'openai',
+    linkId: LINK_2,
+    until,
+    readShares: async () => [],
+  }), false, 'refuses new registrations while held');
+
+  await h.watch.refresh('while-held');
+  assert.equal(reads, 1, 'does not start new remote reads while held');
+
+  release.resolve();
+  await pending;
+  assert.deepEqual(h.takeRequestIds(), [], 'in-flight read finishing after hold began is discarded');
+
+  h.state.held = false;
+  h.fireScope();
+  await h.watch.refresh('after-hold');
+  assert.equal(reads, 2);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-after-hold', hostDeviceId: 'desk-1', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+});
+
+test('peer revocation and per-device failure stay isolated and never borrow another device snapshot', async () => {
+  const allowed = new Set(['desk-a', 'desk-b', 'desk-c']);
+  const h = harness({
+    capturePeerAccess: hostDeviceId => {
+      if (!allowed.has(hostDeviceId)) return null;
+      return () => {
+        if (!allowed.has(hostDeviceId)) throw new Error('peer revoked');
+      };
+    },
+  });
+  const until = BASE_NOW + 60_000;
+  h.state.windows = {
+    quietUntil: {},
+    watches: [
+      { hostDeviceId: 'desk-a', providerId: 'anthropic', linkId: LINK_1, until },
+      { hostDeviceId: 'desk-b', providerId: 'openai', linkId: LINK_2, until },
+      { hostDeviceId: 'desk-c', providerId: 'anthropic', linkId: LINK_1, until },
+    ],
+  };
+
+  let readsA = 0;
+  let readsB = 0;
+  const enteredC = Promise.withResolvers<void>();
+  const releaseC = Promise.withResolvers<void>();
+  h.watch.register({
+    hostDeviceId: 'desk-a',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => {
+      readsA++;
+      throw new Error('remote error with secret-token-xyz');
+    },
+  });
+  h.watch.register({
+    hostDeviceId: 'desk-b',
+    providerId: 'openai',
+    linkId: LINK_2,
+    until,
+    readShares: async () => {
+      readsB++;
+      return [snap('s-b', 'openai', [reqItem('w-from-b', LINK_2)])];
+    },
+  });
+  h.watch.register({
+    hostDeviceId: 'desk-c',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => {
+      enteredC.resolve();
+      await releaseC.promise;
+      return [snap('s-c', 'anthropic', [reqItem('w-from-c-revoked', LINK_1)])];
+    },
+  });
+
+  const running = h.watch.refresh('multi-device');
+  await enteredC.promise;
+  allowed.delete('desk-c');
+  releaseC.resolve();
+  await running;
+
+  assert.equal(readsA, 1);
+  assert.equal(readsB, 1);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-from-b', hostDeviceId: 'desk-b', owner: OWNER_A, noticeKind: 'watched-request' },
+  ], 'only healthy desk-b delivers; failed desk-a and mid-flight revoked desk-c never borrow snapshots or deliver');
+  assert.deepEqual(h.events.watchedRequests().map(item => [item.hostDeviceId, item.request.requestId]), [['desk-b', 'w-from-b']]);
+  assert.equal(JSON.stringify(h.warnings).includes('secret-token-xyz'), false, 'warning logs never leak raw error secrets');
+
+  allowed.delete('desk-a');
+  await h.watch.refresh('post-revoke');
+  assert.equal(readsA, 1, 'pre-send peer authorization blocks revoked desk-a before invoking readShares');
+});
+
+test('rejects malformed remote snapshot payloads without corrupting other devices or throwing', async () => {
+  const h = harness();
+  const until = BASE_NOW + 60_000;
+  h.state.windows = { quietUntil: {}, watches: [{ hostDeviceId: 'desk-bad', providerId: 'anthropic', linkId: LINK_1, until }] };
+  h.watch.register({
+    hostDeviceId: 'desk-bad',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => ({ notAnArray: true }) as unknown as ProviderShareWatchedSnapshot[],
+  });
+  await h.watch.refresh('malformed');
+  assert.deepEqual(h.takeRequestIds(), []);
+  assert.deepEqual(h.events.watchedRequests(), []);
+  assert.ok(h.warnings.some(entry => entry.message === 'provider share watched snapshot invalid'));
+});
