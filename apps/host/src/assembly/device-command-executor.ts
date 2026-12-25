@@ -1,6 +1,7 @@
 import { isScopedPeer } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { checkRemoteWorkingDir, expandLocalHomeWorkingDir } from '../../../desktop/src/main/device-link/remote-workdir-guard.js';
+import { readCommandTask } from '../../../desktop/src/main/commands/commandTask.js';
 import { currentDeviceOperation, runDeviceCommand } from '../../../desktop/src/main/commands/remoteTaskCommandsCore.js';
 import { captureExecutionPath, runShellCommand } from '../../../desktop/src/main/commands/shellCommandExecutor.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -46,6 +47,6 @@ export function createDeviceCommandExecutor(ports: {
         check();
         directory.assertCurrentSync();
       },
-    }));
+    }), { read: readCommandTask });
   };
 }

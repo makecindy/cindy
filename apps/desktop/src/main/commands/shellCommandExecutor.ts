@@ -107,9 +107,9 @@ export interface CmdExecutionResult {
   spawnError?: string;
 }
 
-const CMD_TIMEOUT_MS = 30_000;
-const CMD_KILL_GRACE_MS = 5_000;
-const MAX_OUTPUT_BYTES = 64 * 1024;
+export const CMD_TIMEOUT_MS = 30_000;
+export const CMD_KILL_GRACE_MS = 5_000;
+export const MAX_OUTPUT_BYTES = 64 * 1024;
 
 interface RunCmdOptions {
   cmdLine: string;

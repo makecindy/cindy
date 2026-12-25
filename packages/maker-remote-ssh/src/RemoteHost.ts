@@ -99,6 +99,7 @@ export interface ExecResult {
 }
 
 export interface ExecStreamOpts {
+  onOpen?(handle: ExecStreamHandle): void;
   pty?: boolean;
   env?: Record<string, string>;
   timeoutMs?: number;
@@ -703,7 +704,13 @@ export class RemoteHost {
             return;
           }
           if (err) return reject(err);
-          resolve(wrapChannel(channel));
+          const handle = wrapChannel(channel);
+          try { opts?.onOpen?.(handle); }
+          catch (error) {
+            handle.kill();
+            return reject(error);
+          }
+          resolve(handle);
         });
       } catch (error) { fail(error); }
     });

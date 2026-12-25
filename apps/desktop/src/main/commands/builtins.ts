@@ -16,9 +16,15 @@ import { resolveMakeRuntime } from '../cindy-make/runtimeVersion.js';
 import { makeToolRoot } from '../cindy-make/toolInstaller.js';
 import { makeSourceRoot, prepareCindySource } from '../cindy-make/sourcePreparation.js';
 import type { MakeDoctorReport } from '../../shared/cindyMakeDoctor.js';
+import {
+  captureDataOwnerBroadcastScope,
+  isDataOwnerBroadcastScopeCurrent,
+} from '../device-link/broadcast-tap.js';
 import type { GoalController } from '../goal-host/controller.js';
 import type { LearnController } from '../learn-host/controller.js';
 import type { DesktopCommandContext, DesktopCommandRegistry } from './registry.js';
+import type { CommandTask } from './commandTask.js';
+import type { SshCommandInput } from './sshCommandExecutor.js';
 import { helpCommand, jumpSessionCommand, reviewCommand } from './windowBuiltins.js';
 
 const log = createLogger('desktop-commands');
@@ -90,6 +96,8 @@ export interface BuiltinDesktopCommandDeps {
   isLearnEnabled: () => boolean;
   isLearnEnabledForListing?: () => boolean;
   remoteInvoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>;
+  readCommandTask: (sessionId: string) => Promise<CommandTask | null>;
+  runSshCommand: (input: SshCommandInput, assertCurrent: () => void) => Promise<CmdExecutionResult>;
 }
 
 function extractErrorCode(err: unknown): string | null {
@@ -247,7 +255,7 @@ export function registerBuiltinDesktopCommands(
   registry.register({
     name: 'cmd',
     description:
-      'Run a shell command on this machine and show the output here. Cross-platform (uses cmd.exe on Windows, /bin/sh elsewhere). Example: /cmd ls -la',
+      'Run a shell command on the machine that holds the task files and show the output here. Cross-platform (uses cmd.exe on Windows, /bin/sh elsewhere). Example: /cmd ls -la',
     execute: async (ctx) => {
       const cmdLine = (ctx.args ?? '').trim();
       if (!cmdLine) {
@@ -288,7 +296,11 @@ export function registerBuiltinDesktopCommands(
         let result: CmdExecutionResult;
         try {
           result = (await deps.remoteInvoke(ctx.deviceId, 'desktop-cmd:run', [
-            { cmdLine, cwd },
+            {
+              cmdLine,
+              ...(ctx.remoteHostId ? {} : { cwd }),
+              ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
+            },
           ])) as CmdExecutionResult;
         } catch (err) {
           log.warn('/cmd remote exec failed', err);
@@ -300,13 +312,51 @@ export function registerBuiltinDesktopCommands(
             stderr: '',
             elapsedMs: 0,
             timedOut: false,
-            spawnError: isRemoteUnsupported(err)
+            spawnError: isRemoteUnsupported(err) ||
+              (ctx.remoteHostId && extractErrorCode(err) === 'INVALID_PARAMS')
               ? 'remote device does not support /cmd (app version too old)'
               : err instanceof Error
                 ? err.message
                 : String(err),
           };
         }
+        broadcastDesktopCommand({ ...buildPayload('cmd', ctx), result });
+        return;
+      }
+      const refuse = (spawnError: string) =>
+        broadcastDesktopCommand({
+          ...buildPayload('cmd', ctx),
+          result: {
+            cmdLine,
+            cwd: ctx.workingDir ?? '',
+            exitCode: -1,
+            stdout: '',
+            stderr: '',
+            elapsedMs: 0,
+            timedOut: false,
+            spawnError,
+          },
+        });
+      const owner = captureDataOwnerBroadcastScope();
+      let task: CommandTask | null = null;
+      if (ctx.sessionId) {
+        try {
+          task = await deps.readCommandTask(ctx.sessionId);
+        } catch (err) {
+          log.warn('/cmd task lookup failed', err);
+        }
+        if (!task) return refuse('task record is unavailable; command was not run');
+      }
+      if (ctx.remoteHostId && ctx.remoteHostId !== task?.remoteHostId)
+        return refuse('SSH host shown for this task does not match its record; command was not run');
+      if (task?.remoteHostId) {
+        const result = await deps.runSshCommand(
+          { cmdLine, cwd: task.workingDir, hostId: task.remoteHostId },
+          () => {
+            if (!isDataOwnerBroadcastScopeCurrent(owner))
+              throw new Error('active account changed; command was not run');
+          },
+        );
         broadcastDesktopCommand({ ...buildPayload('cmd', ctx), result });
         return;
       }

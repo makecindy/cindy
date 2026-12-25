@@ -71,6 +71,14 @@ describe('RemoteHost.execStream setup admission', () => {
     expect(channels).toHaveLength(0);
   });
 
+  it('stops the command and rejects when the open callback throws', async () => {
+    const { host, channels } = makeHostWithFakeExec();
+    const broken = new Error('callback failed');
+    await expect(host.execStream('probe', { onOpen() { throw broken; } })).rejects.toBe(broken);
+    expect(channels[0]?.signals).toEqual(['TERM']);
+    expect(channels[0]?.closed).toBe(true);
+  });
+
   it('rejects on abort before the channel opens and closes a late channel', async () => {
     const { host, channels } = makeHostWithFakeExec();
     const retirement = new AbortController();
