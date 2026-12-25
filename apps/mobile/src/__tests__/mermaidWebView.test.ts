@@ -6,8 +6,10 @@ import {
   buildMermaidFlowchartCss,
   buildMermaidLoaderJs,
   buildMermaidWebViewHtml,
+  clearMermaidWebViewHtmlCache,
   mixMermaidHexColor,
 } from '@/session/mermaidWebViewHtml';
+import { runMemoryPressureReleasers } from '@/session/memoryPressureRegistry';
 import { getCachedMermaidRuntime } from '@/session/webviewRuntimeAssets';
 
 const { JSDOM } = createRequire(import.meta.url)('jsdom') as {
@@ -438,5 +440,31 @@ describe('mermaidWebView', () => {
     });
     expect(customRoot.querySelector('path.flowchart-link')?.getAttribute('d')).toBe('M100,100L140,152');
     expect(customConfigs.every((cfg) => cfg.themeCSS === undefined)).toBe(true);
+  });
+
+  it('clears cached Mermaid runtime serialization directly and via memory pressure releasers, then rebuilds identical HTML', () => {
+    const runtimeJs = 'window.mermaid={version:"mermaid-cache-probe"};';
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      clearMermaidWebViewHtmlCache();
+      const firstHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      const secondHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(secondHtml).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(1);
+
+      clearMermaidWebViewHtmlCache();
+      const rebuiltAfterDirectClear = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(rebuiltAfterDirectClear).toBe(firstHtml);
+      expect(rebuiltAfterDirectClear).toContain('mermaid-cache-probe');
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(2);
+
+      runMemoryPressureReleasers();
+      const rebuiltAfterPressure = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(rebuiltAfterPressure).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(3);
+    } finally {
+      clearMermaidWebViewHtmlCache();
+      stringifySpy.mockRestore();
+    }
   });
 });

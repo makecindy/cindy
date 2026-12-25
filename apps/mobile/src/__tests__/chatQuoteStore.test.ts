@@ -196,4 +196,13 @@ describe('chatQuoteStore', () => {
     expect(truncated.endsWith('…')).toBe(true);
     expect(truncateQuoteText('short')).toBe('short');
   });
+
+  it.each(['😀', '𠮷'])('does not leave half of %s at the selected quote limit', async (symbol) => {
+    const { QUOTE_MAX_CHARS, truncateQuoteText } = await import('@/session/chatQuoteStore');
+    const crossing = 'a'.repeat(QUOTE_MAX_CHARS - 1);
+    const fitting = 'b'.repeat(QUOTE_MAX_CHARS - symbol.length);
+    expect(truncateQuoteText(crossing + symbol + '\n最后一行')).toBe(crossing + '…');
+    expect(truncateQuoteText(fitting + symbol + '\n最后一行')).toBe(fitting + symbol + '…');
+    expect(truncateQuoteText(fitting + symbol)).toBe(fitting + symbol);
+  });
 });

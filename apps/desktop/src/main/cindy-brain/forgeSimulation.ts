@@ -50,6 +50,7 @@ const topics: Record<GhostDidEventName, GhostSubscribeTopic> = {
   'did-session-created': 'session',
   'did-session-archived': 'session',
   'did-session-switched': 'session',
+  'did-session-updated': 'session',
   'did-thinking-start': 'activity',
   'did-thinking-end': 'activity',
   'did-approval-start': 'activity',

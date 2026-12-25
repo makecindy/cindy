@@ -1,4 +1,4 @@
-import { useContext, useRef, type MouseEvent, type ReactElement, type ReactNode } from 'react';
+import { useContext, useRef, useState, type MouseEvent, type ReactElement, type ReactNode } from 'react';
 import { Ban, ChevronDown } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -59,11 +59,13 @@ function DeviceTip({
   chip,
   hint,
   side,
+  onEscapeKeyDown,
   children,
 }: {
   chip: DeviceChip;
   hint: string | undefined;
   side: 'bottom' | 'right';
+  onEscapeKeyDown?: () => void;
   children: ReactElement;
 }): ReactNode {
   return (
@@ -72,6 +74,7 @@ function DeviceTip({
       controlledOpen={hint ? undefined : false}
       resetHoverOnControlChange
       side={side}
+      onEscapeKeyDown={onEscapeKeyDown}
     >
       {children}
     </Tip>
@@ -82,17 +85,19 @@ function OverflowDeviceItem({
   chip,
   lamp,
   offlineLabel,
+  onDismiss,
   onPick,
 }: {
   chip: DeviceChip;
   lamp: DeviceLamp | null;
   offlineLabel: string;
+  onDismiss: () => void;
   onPick: (additive: boolean) => void;
 }): ReactNode {
   const modifierHeldRef = useRef(false);
   const muted = chip.offline || chip.rejected;
   return (
-    <DeviceTip chip={chip} hint={lamp?.hint} side="right">
+    <DeviceTip chip={chip} hint={lamp?.hint} side="right" onEscapeKeyDown={onDismiss}>
       <DropdownMenuItem
         aria-description={lamp?.hint}
         className={cn(MENU_ITEM_CLASS, muted && 'text-[var(--text-tertiary)]')}
@@ -208,40 +213,59 @@ export function DeviceChipStrip(): ReactNode {
         );
       })}
       {overflow.length > 0 && (
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              aria-label={t('ccAgent.sidebar.deviceView.moreDevices', { count: overflow.length })}
-              className={cn(
-                CHIP_CLASS,
-                CHIP_IDLE_CLASS,
-                'gap-0.5 tabular-nums',
-                'data-[state=open]:bg-sidebar-item-hover data-[state=open]:text-[var(--sidebar-nav-text)]',
-              )}
-            >
-              <span>+{overflow.length}</span>
-              <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side="bottom"
-            align="start"
-            sideOffset={4}
-            className="min-w-48 max-w-[340px]"
-          >
-            {overflow.map((chip) => (
-              <OverflowDeviceItem
-                key={chip.id}
-                chip={chip}
-                lamp={lampFor(chip)}
-                offlineLabel={offlineLabel}
-                onPick={(additive) => pick(chip, additive)}
-              />
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <OverflowDeviceMenu overflow={overflow} lampFor={lampFor} offlineLabel={offlineLabel} onPick={pick} />
       )}
     </div>
+  );
+}
+
+function OverflowDeviceMenu({
+  overflow,
+  lampFor,
+  offlineLabel,
+  onPick,
+}: {
+  overflow: DeviceChip[];
+  lampFor: (chip: DeviceChip) => DeviceLamp | null;
+  offlineLabel: string;
+  onPick: (chip: DeviceChip, additive: boolean) => void;
+}): ReactNode {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  return (
+    <DropdownMenu modal={false} open={open} onOpenChange={setOpen}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={t('ccAgent.sidebar.deviceView.moreDevices', { count: overflow.length })}
+          className={cn(
+            CHIP_CLASS,
+            CHIP_IDLE_CLASS,
+            'gap-0.5 tabular-nums',
+            'data-[state=open]:bg-sidebar-item-hover data-[state=open]:text-[var(--sidebar-nav-text)]',
+          )}
+        >
+          <span>+{overflow.length}</span>
+          <ChevronDown size={12} strokeWidth={2} className="shrink-0" aria-hidden />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        className="min-w-48 max-w-[340px]"
+      >
+        {overflow.map((chip) => (
+          <OverflowDeviceItem
+            key={chip.id}
+            chip={chip}
+            lamp={lampFor(chip)}
+            offlineLabel={offlineLabel}
+            onDismiss={() => setOpen(false)}
+            onPick={(additive) => onPick(chip, additive)}
+          />
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

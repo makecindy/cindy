@@ -1083,6 +1083,8 @@ export function ghostFallbackDisplayAuthor(ghost: Pick<InstalledGhost, 'manifest
   return ghost.publishingSource?.kind === 'public-market' ? null : ghost.manifest.author ?? null;
 }
 
+export type DesktopInstalledGhost = InstalledGhost & { restartRequired?: true };
+
 export interface InstalledGhost {
   navIconDataUrl?: string;
   navIconStaticDataUrl?: string;
@@ -1301,6 +1303,12 @@ export function ghostHostUiPermissionItems(manifest: GhostManifest): GhostPermis
     key: `ui:host:${subject.key}`, kind: 'panel', labelKey: 'uiHost', detailKey: 'uiHostAccess',
     detailArgs: { subject: subject.key, access: subject.detail },
   })) : [];
+}
+
+export function allowsRemotePluginStatus(ghost: InstalledGhost, item: NonNullable<GhostHostUi['contributions']>[number]): boolean {
+  return ghost.enabled && ghost.approval.state === 'approved' && item.remoteSessions === true &&
+    item.kind === 'status' && (item.position === 'statusbar' || item.position === 'statusbar.trailing') &&
+    declaredGhostHostToolGroups(ghost.manifest).includes('history');
 }
 
 export function getApprovedGhostHostUi(ghost: InstalledGhost): GhostHostUi | undefined {
@@ -7146,6 +7154,7 @@ export type GhostDidEventName =
   | 'did-session-created'
   | 'did-session-archived'
   | 'did-session-switched'
+  | 'did-session-updated'
   | GhostActivityEventName;
 
 export interface GhostEventTurnStartData {
@@ -7195,6 +7204,12 @@ export interface GhostEventSessionData {
   workdir?: string;
 }
 
+export interface GhostEventSessionUpdatedData extends GhostEventSessionData {
+  changes: {
+    title?: string;
+  };
+}
+
 export interface GhostEventThinkingData {
   sessionId: string;
   blockId: string;
@@ -7208,8 +7223,8 @@ export interface GhostEventInteractionActivityData {
 export type GhostEventActivityData = GhostEventThinkingData | GhostEventInteractionActivityData;
 
 export type GhostDidEventData =
-  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventActivityData | GhostTaskEventData |
-  GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
+  GhostEventTurnStartData | GhostEventTurnEndData | GhostEventSubagentUsageData | GhostEventSessionData | GhostEventSessionUpdatedData |
+  GhostEventActivityData | GhostTaskEventData | GhostToolExecutionData | GhostNativeRecoveryData | GhostComposerState;
 export interface GhostNativeRecoveryData {
   sessionId: string;
   engine: 'claude-code' | 'codex' | 'pi';

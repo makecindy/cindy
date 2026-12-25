@@ -373,6 +373,7 @@ export async function setBotImConnectionGroupActivation(
   chatId: string,
   mode: 'mention' | 'always',
   authorization?: string | null,
+  assertWritable?: () => void,
 ): Promise<BotImConnectionRecord | null> {
   const document = await file.updateAtomic(({ value }) => {
     const record = value.connections[id];
@@ -387,7 +388,7 @@ export async function setBotImConnectionGroupActivation(
     if (mode === 'always') next[chatId] = mode;
     else delete next[chatId];
     return { connections: { ...value.connections, [id]: { ...record, groupActivation: next } } };
-  }, { preserveDefaults: true });
+  }, { preserveDefaults: true, assertWritable });
   return document.connections[id] ? { id, ...document.connections[id] } : null;
 }
 

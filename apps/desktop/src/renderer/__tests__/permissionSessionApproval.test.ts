@@ -71,6 +71,7 @@ function installElectronBridge(): void {
         onInteractionRequest: subscribe('interaction'),
         onInteractionDismissed: subscribe('dismissed'),
         input: {
+          stop: vi.fn(async (sessionId: string) => ({ sessionId, pendingQueue: [] })),
           getProjection: vi.fn(async (sessionId: string) => ({
             sessionId,
             pendingQueue: [],
@@ -193,7 +194,7 @@ describe('permission interaction IPC', () => {
     await Promise.resolve();
 
     const snap = makerChatStore.getSnapshot(SESSION_ID);
-    expect(snap.agentKind).toBe('claude-code');
+    expect(snap.agentKind).toBe('acp');
     expect(snap.isStreaming).toBe(true);
     expect(snap.agentStatus.isRunning).toBe(true);
     expect(makerChatStore.getRunningSnapshot().get(SESSION_ID)?.isRunning).toBe(true);
@@ -273,6 +274,89 @@ describe('permission interaction IPC', () => {
     );
     expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission?.submitting).toBe(true);
     await vi.waitFor(() => expect(makerChatStore.getSnapshot(SESSION_ID).pendingPermission).toBeNull());
+  });
+
+  it.each(['a', 'b'])('keeps the other approval after dismissing %s first', (first) => {
+    makerChatStore.initGlobalListeners();
+    showPermission('a');
+    showPermission('b');
+    showPermission('a');
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission?.requestId).toBe('b');
+    const second = first === 'a' ? 'b' : 'a';
+    listeners.dismissed?.({ sessionId: SESSION_ID, requestId: first, reason: 'resolved' });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission?.requestId).toBe(second);
+    listeners.dismissed?.({ sessionId: SESSION_ID, requestId: second, reason: 'cancelled' });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission).toBeNull();
+  });
+
+  it('answers each ordinary permission once and ignores an action from a replaced card', async () => {
+    makerChatStore.initGlobalListeners();
+    showPermission('a');
+    showPermission('b');
+    makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' }, { requestId: 'a' });
+    expect(resolveInteraction).not.toHaveBeenCalled();
+    makerChatStore.respondToPermission(SESSION_ID, { behavior: 'deny' }, { requestId: 'b' });
+    await vi.waitFor(() => expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission?.requestId).toBe('a'));
+    makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' }, { requestId: 'a' });
+    await vi.waitFor(() => expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission).toBeNull());
+    expect(resolveInteraction.mock.calls.map(([id, decision]) => [id, decision.behavior])).toEqual([
+      ['b', 'deny'], ['a', 'allow'],
+    ]);
+  });
+
+  it.each(['accepted', 'expired', 'offline'] as const)('applies a hidden request’s %s receipt only to that request', async (outcome) => {
+    const receipt = deferred<{ accepted: boolean }>();
+    resolveInteraction.mockReturnValueOnce(receipt.promise);
+    makerChatStore.initGlobalListeners();
+    const a = showPermission('a');
+    makerChatStore.respondToPermission(SESSION_ID, { behavior: 'allow' });
+    const b = showPermission('b');
+    getPendingInteractions.mockResolvedValue([{ request: a }, { request: b }]);
+    await makerChatStore.reconcilePendingInteractions(SESSION_ID);
+    if (outcome === 'offline') receipt.reject(new Error('offline'));
+    else receipt.resolve({ accepted: outcome === 'accepted' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const visible = makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission;
+    expect(visible?.requestId).toBe('b');
+    expect(visible?.submitting).toBeUndefined();
+    expect(visible?.submissionFailed).toBeUndefined();
+    listeners.dismissed?.({ sessionId: SESSION_ID, requestId: 'b' });
+    const remaining = makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission;
+    if (outcome === 'offline') expect(remaining).toMatchObject({ requestId: 'a', submitting: false, submissionFailed: true });
+    else expect(remaining).toBeNull();
+  });
+
+  it('restores concurrent approvals, prunes missing ones and discards snapshots overtaken by dismissal', async () => {
+    makerChatStore.initGlobalListeners();
+    const items = ['a', 'b', 'c'].map(requestId => ({ request: { kind: 'permission', requestId, toolName: 'Read', input: {} } }));
+    getPendingInteractions.mockResolvedValueOnce(items).mockResolvedValueOnce([items[0], items[2]]);
+    await makerChatStore.reconcilePendingInteractions(SESSION_ID);
+    await makerChatStore.reconcilePendingInteractions(SESSION_ID);
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission?.requestId).toBe('c');
+    const stale = deferred<unknown[]>();
+    getPendingInteractions.mockReturnValueOnce(stale.promise);
+    const pending = makerChatStore.reconcilePendingInteractions(SESSION_ID);
+    listeners.dismissed?.({ sessionId: SESSION_ID, requestId: 'c' });
+    stale.resolve(items);
+    await pending;
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission?.requestId).toBe('a');
+    listeners.dismissed?.({ sessionId: SESSION_ID, requestId: 'a' });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission).toBeNull();
+  });
+
+  it('clears all approvals on stop without mixing sessions or carrying cards into a new turn', () => {
+    makerChatStore.initGlobalListeners();
+    const other = 'permission-other';
+    showPermission('a');
+    showPermission('b');
+    listeners.interaction?.({ sessionId: other, request: { kind: 'permission', requestId: 'other', toolName: 'Read', input: {} } });
+    makerChatStore.stopSession(SESSION_ID);
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission).toBeNull();
+    expect(makerChatStore.getLightSnapshot(other).pendingPermission?.requestId).toBe('other');
+    showPermission('next');
+    listeners.dismissed?.({ sessionId: SESSION_ID, requestId: 'next' });
+    expect(makerChatStore.getLightSnapshot(SESSION_ID).pendingPermission).toBeNull();
+    makerChatStore.purgeSession(other);
   });
 
   it('keeps the card until acknowledged and ignores duplicate decisions', async () => {

@@ -1,23 +1,24 @@
 import { resolveFallbackSpeechLocale } from '@cindy/voice-input-core';
+import type { LateVoiceRefinement } from './lateVoiceRefinement';
 
 export type HoldToTalkFailureReason = 'micDenied' | 'micUnavailable' | 'unsupported' | 'recognition' | 'rateLimited';
 
-export type HoldToTalkExternalActionKind = 'send' | 'edit' | 'cancel' | 'interrupted' | 'limitReached';
+export type HoldToTalkExternalActionKind = 'send' | 'edit' | 'cancel' | 'interrupted';
 
 export type HoldToTalkOverlayAction = HoldToTalkExternalActionKind | 'minimize';
 
 export type HoldToTalkOutcome =
-  | { kind: 'send'; text: string }
+  | { kind: 'send'; text: string; lateRefinement?: LateVoiceRefinement }
   | { kind: 'edit'; text: string }
   | { kind: 'interrupted'; text: string }
   | { kind: 'cancelled' }
   | { kind: 'empty' }
   | { kind: 'failed'; reason: HoldToTalkFailureReason };
 
-export type HoldToTalkNotice = 'notHeard' | 'micDenied' | 'unsupported' | 'failed' | 'rateLimited';
+export type HoldToTalkNotice = 'micDenied' | 'unsupported' | 'failed' | 'rateLimited';
 
 export type HoldToTalkAction =
-  | { type: 'send'; text: string }
+  | { type: 'send'; text: string; lateRefinement?: LateVoiceRefinement }
   | { type: 'edit'; text: string }
   | { type: 'restore'; text: string }
   | { type: 'notice'; notice: HoldToTalkNotice }
@@ -61,18 +62,19 @@ export function resolveHoldToTalkAction(outcome: HoldToTalkOutcome): HoldToTalkA
     case 'edit':
     case 'interrupted': {
       const text = outcome.text.trim();
-      if (!text) return outcome.kind === 'interrupted' ? { type: 'none' } : { type: 'notice', notice: 'notHeard' };
-      if (outcome.kind === 'send') return { type: 'send', text };
+      if (!text) return { type: 'none' };
+      if (outcome.kind === 'send') {
+        return { type: 'send', text, ...(outcome.lateRefinement ? { lateRefinement: outcome.lateRefinement } : {}) };
+      }
       if (outcome.kind === 'edit') return { type: 'edit', text };
       return { type: 'restore', text };
     }
-    case 'empty':
-      return { type: 'notice', notice: 'notHeard' };
     case 'failed':
       if (outcome.reason === 'micDenied') return { type: 'notice', notice: 'micDenied' };
       if (outcome.reason === 'unsupported') return { type: 'notice', notice: 'unsupported' };
       if (outcome.reason === 'rateLimited') return { type: 'notice', notice: 'rateLimited' };
       return { type: 'notice', notice: 'failed' };
+    case 'empty':
     case 'cancelled':
       return { type: 'none' };
   }
@@ -100,7 +102,6 @@ export function parseHoldToTalkExternalAction(payload: unknown): HoldToTalkOverl
     || kind === 'edit'
     || kind === 'cancel'
     || kind === 'interrupted'
-    || kind === 'limitReached'
     || kind === 'minimize'
   ) {
     return kind;

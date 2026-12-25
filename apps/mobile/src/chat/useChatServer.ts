@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { AppState } from 'react-native';
 import { useFocusEffect, useIsFocused } from 'expo-router';
 import type { RemoteActionInvokeResponse } from '@cindy/device-link';
-import type { BotGroupAttachment, BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
+import { resolveBotGroupSlowmodeScope, type BotGroupAttachment, type BotGroupRemoteActionId } from '@cindy/maker-shared/botGroupChat';
 import { useAuth } from '@/auth/AuthContext';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -18,7 +18,7 @@ import {
 import { cancelNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { DurableOutboxRecord, DurableUpload } from '@/session/durableOutbox';
-import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
+import { enqueueChatMessage, enqueueChatShare, pendingChatProjection, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
 import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, type ChatRosterRow, readCachedChatRoster } from '@/device-link/remoteResourceCache';
@@ -30,8 +30,10 @@ import type { TeammateActivity } from '@cindy/maker-shared/teammate-status';
 import { subscribeChatServer, type ChatChangesFrame } from './chatServerSubscription';
 import { createChatHistory, type ChatHistory } from '@cindy/maker-shared/chat-history';
 import { createMobileChatHistoryStore, mobileChatHistoryStoreEpoch } from './chatHistoryStore';
-import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, forgetChatMessages, forgetChatThreadIndex, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex, subscribeChatInvalidation } from './chatMessageCache';
+import { cacheChatMessages, cacheChatThreadIndex, flushChatMessageCache, forgetChatMessages, forgetChatThreadIndex, getRetainedChatRoomIds, peekChatMessages, peekChatThreadIndex, readChatMessages, readChatThreadIndex, retainChatMessageCache, subscribeChatInvalidation } from './chatMessageCache';
+import { getRetainedCloudRoomIds } from './cloudConversationCache';
 import { clearChatServerMediaCache, forgetChatServerMediaRoom } from './chatServerMediaCache';
+import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { useJsonSnapshotState } from '@/utils/useStableValue';
 import { createChatServerUpload } from './chatServerUpload';
 import { uploadPublicAvatar } from './publicAvatarUpload';
@@ -65,6 +67,7 @@ interface ChatAccountSession {
   interruptDiscovery(): void;
   history(human: string): Promise<ChatHistory>;
   peekHistory(human: string): ChatHistory | undefined;
+  releaseIdleHistories(keepRooms?: ReadonlySet<string>): number;
   noteRateLimit(error: unknown): number | undefined;
   rateLimitRemainingMs(): number;
   notifyPosted(roomId: string, message: ChatMessage): void;
@@ -76,6 +79,19 @@ interface ChatAccountSession {
   flushOptimisticReads(roomId?: string): Promise<void>;
 }
 let accountSession: ChatAccountSession | undefined;
+
+export function releaseIdleChatServerHistories(): number {
+  const session = accountSession;
+  if (!session || !session.current()) return 0;
+  const keepRooms = new Set<string>([
+    ...getRetainedChatRoomIds(),
+    ...getRetainedCloudRoomIds(),
+  ]);
+  return session.releaseIdleHistories(keepRooms);
+}
+
+registerMemoryPressureReleaser('chat-server-history-memory', releaseIdleChatServerHistories);
+
 subscribeMobileAuthOwner(() => {
   const identity = accountSession?.identity;
   if (identity?.groupAssistant?.size) { identity.groupAssistant.clear(); chatGroupAssistantChanged(identity); }
@@ -128,6 +144,13 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
   const postedListeners = new Set<(roomId: string, message: ChatMessage) => void>();
   const userId = auth.user?.id ?? '';
   const peekHistory = (human: string) => resolvedHistories.get(human);
+  const releaseIdleHistories = (keepRooms?: ReadonlySet<string>) => {
+    let evicted = 0;
+    for (const history of resolvedHistories.values()) {
+      evicted += history.releaseIdle(keepRooms);
+    }
+    return evicted;
+  };
   const notifyPosted = (roomId: string, message: ChatMessage) => {
     if (!current()) return;
     for (const listener of [...postedListeners]) listener(roomId, message);
@@ -200,7 +223,7 @@ function chatAccountSession(owner: string, auth: ChatAuth): ChatAccountSession {
     }, { roomId });
   const session: ChatAccountSession = { owner, realm, authOwner, storeEpoch: mobileChatHistoryStoreEpoch(), auth,
     interruptDiscovery() { discovering = undefined; },
-    identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, noteRateLimit, rateLimitRemainingMs,
+    identity: { request, peekHistory }, current, baseUrl, endpoint, request, peekHistory, releaseIdleHistories, noteRateLimit, rateLimitRemainingMs,
     notifyPosted, subscribePosted, notifyActorsChanged, subscribeActorsChanged, optimisticReads, applyOptimisticReads, flushOptimisticReads,
     history(human) {
       let opened = histories.get(human);
@@ -550,6 +573,7 @@ export function useChatServerRoster(enabled: boolean) {
           && projected.chatUnread?.mentioned === row.chatUnread?.mentioned
           && projected.chatUnread?.threadCount === row.chatUnread?.threadCount
           && projected.chatUnread?.threadMentioned === row.chatUnread?.threadMentioned
+          && projected.notificationMode === row.notificationMode
         ) {
           return row;
         }
@@ -662,6 +686,10 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const { t } = useTranslation();
   const identity = `${api.owner}:${groupId}:${threadRootId ?? 'main'}`;
   const active = useRef(identity); active.current = identity;
+  useEffect(() => {
+    if (!enabled || !groupId) return;
+    return retainChatMessageCache(groupId);
+  }, [enabled, groupId]);
   const notificationKey = notificationResponse || '';
   const notificationRef = useRef({ identity, key: notificationKey, triggeredKey: '', verifiedKey: '' });
   if (notificationRef.current.identity !== identity) {
@@ -1287,23 +1315,32 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }));
     });
   }, [api, enabled, groupId, identity, threadRootId, valid, view]);
-  const unresolvedReceipts = pending.filter(row => {
-    if (!row.chat?.messageId) return false;
-    const currentEntry = page.current?.identity === identity ? page.current : null;
-    if (!currentEntry) return true;
-    if (!currentEntry.page.messages.some(message => message.id === row.chat!.messageId)) return true;
-    if (row.chat.shareToMain?.state === 'sent') {
-      return !chatThreadMetadata(currentEntry.page, currentEntry.self).shares[row.chat.messageId]?.bySelf;
-    }
-    return false;
-  }).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
   const previousUnresolvedReceipts = useRef('');
   useEffect(() => {
-    if (unresolvedReceipts && unresolvedReceipts !== previousUnresolvedReceipts.current) {
-      void request({ reason: 'changed' });
+    let cancelled = false;
+    const generation = accessGeneration.current;
+    const reconcile = () => {
+      if (cancelled || !valid() || generation !== accessGeneration.current) return;
+      const currentEntry = page.current?.identity === identity ? page.current : null;
+      const unresolved = pending.filter(row => {
+        const id = row.chat?.messageId;
+        if (!id) return false;
+        if (!currentEntry || !currentEntry.page.messages.some(message => message.id === id)) return true;
+        return row.chat?.shareToMain?.state === 'sent'
+          && !chatThreadMetadata(currentEntry.page, currentEntry.self).shares[id]?.bySelf;
+      }).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
+      if (unresolved && unresolved !== previousUnresolvedReceipts.current) void request({ reason: 'changed' });
+      previousUnresolvedReceipts.current = unresolved;
+    };
+    const projections: Promise<void>[] = [];
+    for (const row of pending) {
+      const projection = row.chat?.messageId && pendingChatProjection(row);
+      if (projection) projections.push(projection);
     }
-    previousUnresolvedReceipts.current = unresolvedReceipts;
-  }, [unresolvedReceipts, request]);
+    if (projections.length) void Promise.all(projections).then(reconcile);
+    else reconcile();
+    return () => { cancelled = true; };
+  }, [pending, state.value, identity, valid, request]);
   const pendingAction = useCallback(async (clientId: string, action: 'retry' | 'cancel' | 'dismiss-share') => {
     const row = pending.find(row => row.item.clientId === clientId);
     if (!row || !valid()) return;
@@ -1365,14 +1402,16 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       throw error;
     }
   }, [api, groupId, identity, valid, view, loseAccess, request]);
-  const loadOlder = useCallback(() => {
+  const loadOlder = useCallback((options?: { commit?: () => boolean; stale?: () => void }) => {
     const previous = page.current;
     if (!previous || previous.identity !== identity || olderPending.current) return Promise.resolve();
     setState(old => ({ ...old, loadingOlder: true }));
     olderPending.current = (async () => {
       try {
         const next = await api.client.older(groupId, previous.page);
-        if (!valid() || page.current !== previous) return;
+        if (!valid()) return;
+        if (page.current !== previous) { options?.stale?.(); return; }
+        if (options?.commit?.() === false) return;
         page.current = { ...previous, page: next };
         void cacheChatMessages(groupId, { version: 1, page: next, self: previous.self, actors: previous.actors }, true);
         setState(old => ({ ...old, value: { kind: 'ready', group: view(next, previous.self, previous.actors) }, online: true, loadingOlder: false }));
@@ -1499,7 +1538,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     if (!valid() || owner.accountId !== api.userId || mobileDurableOutbox.getAccountId() !== owner.accountKey) throw new Error('OWNER_CHANGED');
     const mentions = input.mentions as import('@cindy/maker-shared/botGroupChat').BotGroupMention;
     const topicMode = latest.page.snapshot.room.chat_mode === 'topic';
-    const inferAuthor = !input.quote && !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
+    const slowmodeScope = resolveBotGroupSlowmodeScope({ chatMode: latest.page.snapshot.room.chat_mode, threadRootId });
+    const inferAuthor = !input.quote && input.skipRootAuthorInference !== true && !topicMode && threadRootId && !mentions.all && !mentions.allBots && !mentions.botIds.length;
     const root = inferAuthor ? latest.page.messages.find(message => message.id === threadRootId) : undefined;
     const recipients = [...mentions.botIds];
     if (root && latest.page.snapshot.members.some(member => member.id === root.authorId && member.kind === 'bot' && member.state === 'joined')) recipients.push(root.authorId);
@@ -1572,6 +1612,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
               };
             }),
           },
+          slowmodeScope,
         );
       } catch (error) {
         if (uploads.length > 0) {
@@ -1588,6 +1629,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         latest.page.messages.length,
         input.quote as import('@cindy/maker-shared/botGroupChat').BotGroupQuoteView | undefined,
         afterSeq,
+        undefined,
+        slowmodeScope,
       );
     }
     if (!isMobileAuthOwnerCurrent(owner)) throw new Error('OWNER_CHANGED');

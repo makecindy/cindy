@@ -149,6 +149,7 @@ describe('resolveImSessionDefaults', () => {
     const bridge = {
       prepare: vi.fn().mockResolvedValue({ token: 'fixture', unavailable }),
       resolve: vi.fn().mockResolvedValue(unavailable),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -197,6 +198,7 @@ describe('resolveImSessionDefaults', () => {
     const bridge = {
       prepare: vi.fn().mockResolvedValue({ token: 'fixture', unavailable }),
       resolve: vi.fn().mockResolvedValue(unavailable),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);

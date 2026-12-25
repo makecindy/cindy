@@ -72,6 +72,8 @@ import { createSessionHistoryReads, isSessionHistoryReadChannel, type SessionHis
 import { createWritableDirectoryRuntime } from './writableDirectoryRuntime.js';
 import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
 import { createSetupMigrationHost, type SetupHostExecutor, type SetupLink } from './setupMigrationCore.js';
+import { VIEWER_RELAY_IPC } from '@cindy/maker-shared/host-ipc-registry';
+import { relayViewer } from './viewerRelayCore.js';
 import { SETUP_HOST_EXECUTION_CHANNEL } from './setupHostExecutionCore.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
@@ -128,6 +130,12 @@ import { bindGitReviewWriteSource, type GitReviewSourceWrite } from '../m10/gitR
 import type { MediaDocument, createMediaDraftProtector } from './mediaDraftProtector.js';
 import { createTaskSharingCore, type TaskSharingPorts } from './taskSharingCore.js';
 import { attachTaskCopyReceiver, type TaskCopyReceiverLink } from '../../assembly/task-copy-receiver.js';
+import { assembleTaskCopySource } from '../../assembly/task-copy.js';
+import type { TaskArrival } from './taskArrivalCore.js';
+import type { TaskBindingOwners } from './taskBindingsCore.js';
+import type { TaskTurns } from './taskWaitingCore.js';
+import { TASK_MIGRATION_LOCAL_CHANNEL } from '@cindy/device-link';
+import { taskCopyWindowFailure } from './taskCopyWindowCore.js';
 
 type Request = HostIpcHandlerContext & { readonly wallpaperDownloadId?: string };
 
@@ -919,6 +927,10 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       if (!input.market) return Promise.resolve(null);
       return market().onWriteAuthorityResumed();
     },
+    setupMarketLifecycle(runtime: unknown) {
+      verify();
+      return input.market ? marketInstall().setupLifecycle(runtime) : null;
+    },
     pendingMarketIdleUpgradeCount() {
       if (!input.market) return 0;
       return market().pendingIdleUpgradeCount();
@@ -966,8 +978,14 @@ export interface BatchTwoPorts {
   members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
   setup: Omit<Setup, 'current'>;
   setupLink?(): SetupLink | null;
+  setupPreviewSkills: Parameters<typeof createSetupMigrationHost>[0]['previewSkills'];
   setupExecution?: SetupHostExecutor;
   taskLink?(): TaskCopyReceiverLink | null;
+  taskVersion?(): string | undefined;
+  drainTaskHistories?(): Promise<void>;
+  taskArrival?: TaskArrival;
+  taskBindings?(): TaskBindingOwners | null | undefined;
+  taskTurns?: TaskTurns;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   history?: Pick<SessionHistoryReadPorts, 'executor' | 'contextRecovery' | 'getMaker'>;
@@ -1422,7 +1440,13 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   let number = 0;
   const senders = new WeakMap<DocumentRegistration, number>();
   const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink,
-    execute: input.setupExecution });
+    previewSkills: wanted => input.setupPreviewSkills(wanted), execute: input.setupExecution });
+  const copies = new Set<Promise<unknown>>();
+  const copyTask = assembleTaskCopySource(profile, input, holdGeneration, {
+    signal: lifetime,
+    writable() { verify(); ports.assertWritable(); lease.assertCurrent(); },
+    track(job) { copies.add(job); void job.finally(() => copies.delete(job)).catch(() => {}); },
+  });
   function senderFor(document: DocumentRegistration) {
     const senderId = senders.get(document) ?? ++number;
     senders.set(document, senderId);
@@ -1474,6 +1498,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     }
     if (area === 'deviceOps') {
       switch (name) {
+        case TASK_MIGRATION_LOCAL_CHANNEL: return remote ? null : value => copyTask(args(value), req, grant).catch(taskCopyWindowFailure);
         case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
@@ -1482,6 +1507,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'task-export-directory:reset': return () => device().resetExportDirectory(req);
         case 'setup-migration:first-run-guide':
         case 'setup-migration:preview': return value => migration(name, args(value), req, grant, senderFor(grant.registration));
+        case VIEWER_RELAY_IPC.channel: return !remote && input.setupLink
+          ? value => relayViewer(() => input.setupLink?.() ?? null, ctx, args(value), holdGeneration) : null;
         case SETUP_HOST_EXECUTION_CHANNEL: return input.setupExecution
           ? value => migration(name, args(value), req, grant, senderFor(grant.registration)) : null;
         case 'setup-migration:sources': return () => {
@@ -1555,7 +1582,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     const drain = drafts?.retire();
     if (bound) { await Promise.all([drain, drainRegional()]); return; }
     try {
-      await Promise.all([queue, drain, sharing?.close(), teammate?.beginBotImRetirement()]);
+      await Promise.all([queue, drain, sharing?.close(), ...[...copies].map(job => job.catch(() => {})), teammate?.beginBotImRetirement()]);
     } finally { await teammate?.stopBotImConnections(); }
   } };
 }
@@ -2580,6 +2607,12 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         if (!inputs?.market || !batch) return Promise.resolve(null);
         return batch.onMarketWriteAuthorityResumed();
       },
+      setupMarketLifecycle(runtime: unknown) {
+        verify();
+        if (!inputs?.market) return null;
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        return batch.setupMarketLifecycle(runtime);
+      },
       pendingMarketIdleUpgradeCount() {
         if (!inputs?.market || !batch) return 0;
         return batch.pendingMarketIdleUpgradeCount();
@@ -2712,6 +2745,9 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     onMarketWriteAuthorityResumed() {
       return active?.onMarketWriteAuthorityResumed() ?? Promise.resolve(null);
+    },
+    setupMarketLifecycle(runtime: unknown) {
+      return active?.setupMarketLifecycle(runtime) ?? null;
     },
     pendingMarketIdleUpgradeCount() {
       return active?.pendingMarketIdleUpgradeCount() ?? 0;

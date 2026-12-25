@@ -141,18 +141,26 @@ export function isRegionalImHandoffActive(profileDir: string, owner: Owner | nul
   return regionalClaimsByKey.has(imAccountExclusivityKey(profileDir, owner.dataOwnerId));
 }
 
+function activeRegionalClaim(profileDir: string, owner: Owner | null | undefined): RegionalClaimRecord | null {
+  if (!owner?.dataOwnerId) return null;
+  const claim = regionalClaimsByKey.get(imAccountExclusivityKey(profileDir, owner.dataOwnerId));
+  if (!claim || claim.state !== 'active' || claim.ownerGeneration !== owner.ownerGeneration || claim.signal.aborted) {
+    return null;
+  }
+  return claim;
+}
+
+export function isRegionalImClaimActive(profileDir: string, owner: Owner | null | undefined): boolean {
+  return activeRegionalClaim(profileDir, owner) !== null;
+}
+
 export function resolveActiveRegionalImOperation(
   profileDir: string,
   owner: Owner | null | undefined,
   request: HostIpcHandlerContext,
   channel: string,
 ): ((args: readonly unknown[]) => Promise<unknown>) | null {
-  if (!owner?.dataOwnerId) return null;
-  const claim = regionalClaimsByKey.get(imAccountExclusivityKey(profileDir, owner.dataOwnerId));
-  if (!claim || claim.state !== 'active' || claim.ownerGeneration !== owner.ownerGeneration || claim.signal.aborted) {
-    return null;
-  }
-  return claim.dispatch?.(request, channel) ?? null;
+  return activeRegionalClaim(profileDir, owner)?.dispatch?.(request, channel) ?? null;
 }
 
 export async function waitForRegionalImTeamReady(

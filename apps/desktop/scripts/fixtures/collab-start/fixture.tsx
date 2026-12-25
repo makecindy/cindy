@@ -591,7 +591,7 @@ void mountPage({
         getMicrophonePermissionCached: () => ({ ok: true, status: 'granted' }),
         onGlobalShortcutTrigger: subscription('shortcut'),
       } } : {}),
-      ghosts: { listSync: () => ({ ghosts: [] }) },
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
       deviceLink: {
         ...(newTask ? {
           getState: async () => ({ linkStatus: 'online' }),

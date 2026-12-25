@@ -26,6 +26,7 @@ import {
   type HostIpcHandlerContext,
   type HostIpcOwnerStamp,
 } from '@cindy/maker-shared/host-ipc-registry';
+import type { WechatAuthorizationEvent, WechatTransport } from '@cindy/wechat-ilink';
 import {
   commitVolatileAppSession,
   getActiveDataOwnerPushStamp,
@@ -40,7 +41,11 @@ import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import type { DocumentScopedImPushStream } from '../../../desktop/src/main/im/feishuRegistrationPushDelivery.js';
-import { REGIONAL_PUSH_CHANNELS } from '../../../desktop/src/main/im/regionalPushDelivery.js';
+import { createHostWechatAuthorizationDelivery } from '../../../desktop/src/main/im/hostWechatAuthorization.js';
+import {
+  REGIONAL_PUSH_CHANNELS,
+  WECHAT_AUTHORIZATION_PUSH_CHANNEL,
+} from '../../../desktop/src/main/im/regionalPushDelivery.js';
 import { deactivateImAccountBoundary } from '../../../desktop/src/main/im/accountBoundary.js';
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import { listBotImConnections } from '../../../desktop/src/main/im/shared/botImConnectionStore.js';
@@ -63,8 +68,7 @@ import {
   type RegionalRegistrationOverrides,
   type RegionalRegistrationPorts,
 } from '../agent/wave4/regionalRegistrationCore.js';
-import { createHostAssemblyContext, type HostFamilyAssembly } from './context.js';
-import { WAVE4_IM_REGIONAL_REGISTRATION_IPC } from '../../../../packages/maker-shared/src/hostIpcStaged/wave4ImRegionalRegistration.js';
+import { createHostAssemblyContext } from './context.js';
 import { createHostNativeOwnerEvents, HOST_FAMILY_ASSEMBLY } from './manifest.js';
 import { wave4ImRegionalFamily } from './wave4-im-regional.js';
 import { wave4ImRegionalRegistrationFamily } from './wave4-im-regional-registration.js';
@@ -72,11 +76,7 @@ import { createWave4ImRegionalRegistrationWiring } from './wave4-im-regional-reg
 import { wireWave4ImRegional } from './wiring/wave4-im-regional.js';
 
 const FAMILY = 'wave4-im-regional-registration';
-const ENTRIES: readonly HostIpcEntry[] = WAVE4_IM_REGIONAL_REGISTRATION_IPC;
-const STAGED_MANIFEST: readonly HostFamilyAssembly[] = [
-  ...HOST_FAMILY_ASSEMBLY,
-  wave4ImRegionalRegistrationFamily as unknown as HostFamilyAssembly,
-];
+const ENTRIES = HOST_IPC_FAMILIES[FAMILY];
 
 class FakeWecomSocket extends EventEmitter {
   isConnected = false;
@@ -479,7 +479,7 @@ async function setupHarness(
       events: eventHub,
       readSessionOwnerStamp: () => (boundaryPending ? null : owner),
       isOwnerReady: () => !boundaryPending && Boolean(owner.dataOwnerId),
-      requiresNativeOwnerEvent: createHostNativeOwnerEvents(STAGED_MANIFEST),
+      requiresNativeOwnerEvent: createHostNativeOwnerEvents(),
       ...(options.omitRegionalHandover ? {} : {
         regionalHandover: () => regionalProduction.endpoint(),
       }),
@@ -608,7 +608,7 @@ async function setupHarness(
       sseEvents,
       preloadReceived,
       async invoke(channel: RegionalRegistrationChannel, args: unknown[] = []) {
-        const entry = findHostIpcEntry(channel, ENTRIES);
+        const entry = findHostIpcEntry(channel);
         assert.ok(entry);
         return proxy.invoke(entry, args, doc);
       },
@@ -681,7 +681,7 @@ async function setupHarness(
       },
       disconnect() { stream.stop(); },
       async call(channel: RegionalRegistrationChannel, args: unknown[] = [], overrideStamp?: HostIpcOwnerStamp, signal?: AbortSignal) {
-        const entry = findHostIpcEntry(channel, ENTRIES);
+        const entry = findHostIpcEntry(channel);
         assert.ok(entry);
         const res = await fetch(`${serverUrl}${hostIpcPath(channel)}`, {
           method: 'POST',
@@ -717,7 +717,7 @@ async function setupHarness(
       retire() { ticket.retire(); },
       disconnect() { stream(); },
       async call(channel: RegionalRegistrationChannel, args: unknown[] = [], overrideStamp?: HostIpcOwnerStamp, signal?: AbortSignal) {
-        const entry = findHostIpcEntry(channel, ENTRIES);
+        const entry = findHostIpcEntry(channel);
         assert.ok(entry);
         const replyChecks: Array<() => boolean> = [];
         const replyFinished: Array<() => void> = [];
@@ -843,23 +843,7 @@ async function setupHarness(
   };
 }
 
-test('WeCom registration stays dormant in production: no registry entry, no assembled family, no native-owner push claim', () => {
-  assert.equal(ENTRIES.length, 9);
-  assert.equal(Object.hasOwn(HOST_IPC_FAMILIES, FAMILY), false);
-  for (const { channel } of ENTRIES) {
-    assert.equal(findHostIpcEntry(channel), undefined, channel);
-    assert.equal(HOST_IPC_ENTRIES.some(entry => entry.channel === channel), false, channel);
-  }
-  assert.equal(HOST_FAMILY_ASSEMBLY.some(entry => entry.family === FAMILY), false);
-  const production = createHostNativeOwnerEvents();
-  const staged = createHostNativeOwnerEvents(STAGED_MANIFEST);
-  for (const channel of REGIONAL_REGISTRATION_PUSH_CHANNELS) {
-    assert.equal(staged({ type: 'plugin_push', channel }), true, channel);
-    assert.equal(production({ type: 'plugin_push', channel }), false, channel);
-  }
-});
-
-test('real HTTP manifest advertises all 9 WeCom registration entries with zero Feishu or WeChat overlap', async t => {
+test('real HTTP manifest advertises all 12 WeCom and WeChat registration entries with zero Feishu overlap', async t => {
   const h = await setupHarness(t, { http: true });
   const res = await fetch(`${h.serverUrl}${HOST_IPC_MANIFEST_PATH}`, {
     method: 'POST',
@@ -873,20 +857,20 @@ test('real HTTP manifest advertises all 9 WeCom registration entries with zero F
   assert.equal(res.status, 200);
   const manifest = await res.json() as { entries: Array<{ channel: string; fingerprint: string }> };
   const byChannel = new Map(manifest.entries.map(item => [item.channel, item.fingerprint]));
-  assert.equal(REGIONAL_REGISTRATION_CHANNELS.length, 9);
+  assert.equal(REGIONAL_REGISTRATION_CHANNELS.length, 12);
   for (const channel of REGIONAL_REGISTRATION_CHANNELS) {
-    const entry = findHostIpcEntry(channel, ENTRIES);
+    const entry = findHostIpcEntry(channel);
     assert.ok(entry, `entry missing: ${channel}`);
     assert.equal(entry.nativeOnly, true);
     assert.equal(entry.documentScope, 'connection');
     assert.equal(byChannel.get(channel), hostIpcFingerprint(entry));
   }
-  assert.equal(HOST_IPC_ENTRIES.some(e => e.channel === 'wechatBot:authorize'), false);
-  assert.equal(HOST_IPC_ENTRIES.some(e => e.channel === 'wechatBot:cancel-authorization'), false);
-  assert.equal(ENTRIES.length, 9);
-  assert.equal(ENTRIES.every(e => e.channel.startsWith('wecomBot:') || e.channel.startsWith('botImConnection:wecom-registration-')), true);
+  assert.equal(HOST_IPC_ENTRIES.some(e => e.channel === 'wechatBot:authorize'), true);
+  assert.equal(HOST_IPC_ENTRIES.some(e => e.channel === 'wechatBot:cancel-authorization'), true);
+  assert.equal(HOST_IPC_ENTRIES.some(e => e.channel === 'wechatBot:set-working-directory'), true);
   assert.equal(ENTRIES.some(e => e.channel.startsWith('feishuBot:')), false);
-  const nativePush = createHostNativeOwnerEvents(STAGED_MANIFEST);
+  assert.ok(HOST_FAMILY_ASSEMBLY.some(f => f.family === FAMILY));
+  const nativePush = createHostNativeOwnerEvents();
   for (const ch of REGIONAL_REGISTRATION_PUSH_CHANNELS) {
     assert.equal(nativePush({ type: 'plugin_push', channel: ch }), true);
   }
@@ -908,7 +892,7 @@ test('real HTTP manifest advertises all 9 WeCom registration entries with zero F
     },
     telegram: null,
   });
-  assert.equal(Object.hasOwn(wired, 'captureRegionalRegistration'), false);
+  assert.equal(typeof wired.captureRegionalRegistration, 'function');
   assert.equal(typeof wired.captureRegionalImChannel, 'function');
 });
 

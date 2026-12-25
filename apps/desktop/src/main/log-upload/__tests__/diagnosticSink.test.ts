@@ -106,6 +106,92 @@ describe('diagnosticSink', () => {
     expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/PRIVATE_ALICE|Users|secret/);
   });
 
+  it.each([
+    ['[INVALID_PARAMS] SERVICE_ERROR', 'INVALID_PARAMS', 'SERVICE_ERROR'],
+    ['[IPC_ERROR] [INVALID_PARAMS] REQUEST_TIMEOUT', 'INVALID_PARAMS', 'REQUEST_TIMEOUT'],
+    ['CINDY_UPSTREAM_DISCONNECTED', 'IPC_ERROR', 'CINDY_UPSTREAM_DISCONNECTED'],
+    ['Error: CINDY_APP_UPGRADING', 'IPC_ERROR', 'CINDY_APP_UPGRADING'],
+    ['UPSTREAM_INVOKE_TIMEOUT', 'IPC_ERROR', 'UPSTREAM_INVOKE_TIMEOUT'],
+    ['DbClient not ready: /Users/alice/.cindy/db?token=secret', 'IPC_ERROR', 'DB_NOT_READY'],
+    ['PRIVATE_ALICE failed at /Users/alice?token=secret', 'IPC_ERROR', 'OTHER'],
+    ['[INVALID_PARAMS] PRIVATE_ALICE /Users/alice', 'INVALID_PARAMS', 'OTHER'],
+    ['PRIVATE_SERVICE_ERROR_ALICE', 'IPC_ERROR', 'OTHER'],
+    ['privateSERVICE_ERRORalice', 'IPC_ERROR', 'OTHER'],
+    [`${'private '.repeat(18)}xy SERVICE_ERROR_ALICE`, 'IPC_ERROR', 'OTHER'],
+  ])('projects IPC cause %s onto a closed-set code', async (rawError, reason, cause) => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    recordSyncDiagnostic({
+      operation: 'invoke', channel: 'maker:remote-resources:list', kind: 'bot-groups', code: 'IPC_ERROR', rawError,
+    });
+    const [entry] = reporter.peekQueue();
+    expect(entry?.event).toMatchObject({
+      category: 'sync-error',
+      meta: { channel: 'maker:remote-resources:list', kind: 'bot-groups', reason, code: cause },
+    });
+    expect(JSON.stringify(reporter.peekQueue())).not.toMatch(/PRIVATE_ALICE|Users|secret|alice/);
+  });
+
+  it('separates exact channel denial messages without exporting unrecognized text', async () => {
+    const reporter = new StructuredDiagnosticsReporter({
+      storage: { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() },
+      sendBatch: async () => ({ ok: true }), getAuthScope: () => 'account', getOnline: () => true,
+      getBuildVersion: () => '1.0', getRoute: () => null, getLocale: () => null, getPlatformMeta: () => null,
+      now: () => 1, randomId: () => 'batch', scheduleTimer: () => () => {}, enabled: true,
+    });
+    await reporter.start();
+    setStructuredDiagnosticRecorder(input => reporter.record(input));
+    const channel = 'sidebar-settings:get-project-aliases';
+    const denied = (rawError?: string) => recordSyncDiagnostic({
+      operation: 'invoke', channel, code: 'CHANNEL_NOT_ALLOWED', rawError,
+    });
+    denied(`channel '${channel}' not allowed remotely`);
+    denied(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${channel}' not allowed remotely`);
+    denied(`channel '${channel}' not allowed`);
+    denied(`channel '${channel}' not allowed for shared providers`);
+    denied('An account-owned link is required');
+    denied('Encrypted transport required');
+    denied('Untrusted transport mode');
+    denied('Transport disabled by current host policy');
+    denied("channel 'maker:schedule:list' not allowed remotely");
+    denied(`channel '${channel}' not allowed remotely /Users/alice?token=secret`);
+    denied('PRIVATE_ALICE ENCRYPTION_REQUIRED');
+    denied();
+    recordSyncDiagnostic({
+      operation: 'invoke', channel: 'UNKNOWN', code: 'CHANNEL_NOT_ALLOWED',
+      rawError: "channel 'private:unlisted-channel' not allowed remotely",
+    });
+    const events = reporter.peekQueue().map(({ event }) => event);
+    expect(events.map(event => event.meta?.code)).toEqual([
+      'REMOTE_DENIAL', 'TAGGED_REMOTE_DENIAL', 'CHANNEL_DENIAL', 'SHARED_PROVIDER_DENIAL',
+      'ACCOUNT_LINK_REQUIRED', 'ENCRYPTION_REQUIRED', 'UNTRUSTED_TRANSPORT', 'TRANSPORT_DISABLED', 'OTHER',
+      'REMOTE_DENIAL',
+    ]);
+    expect(events.at(-2)).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED', meta: { channel, reason: 'CHANNEL_NOT_ALLOWED', repeatCount: 4 },
+    });
+    expect(JSON.stringify(events)).not.toMatch(/PRIVATE_ALICE|Users|secret|alice|maker:schedule|private:unlisted|not allowed/);
+  });
+
+  it('keeps timeout metadata unchanged and the collection kind optional', () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'INVOKE_TIMEOUT', rawError: 'SERVICE_ERROR' });
+    recordSyncDiagnostic({ operation: 'subscribe', channel: 'subscribe', code: 'IPC_ERROR', rawError: 'CINDY_UPSTREAM_SUPERSEDED' });
+    const [timeout, superseded] = recorder.mock.calls.map(([event]) => event.meta);
+    expect(timeout).toEqual({ service: 'device-link', action: 'subscribe', channel: 'subscribe', source: 'main', reason: 'INVOKE_TIMEOUT' });
+    expect(superseded).toEqual({
+      service: 'device-link', action: 'subscribe', channel: 'subscribe', source: 'main',
+      reason: 'IPC_ERROR', code: 'CINDY_UPSTREAM_SUPERSEDED',
+    });
+  });
+
   it('records TURN failures with numeric context only', () => {
     const recorder = vi.fn();
     setStructuredDiagnosticRecorder(recorder);
@@ -132,5 +218,40 @@ describe('diagnosticSink', () => {
     });
     expect(typeof event.meta.sizeBucket).toBe('string');
     expect(JSON.stringify(event)).not.toContain('passport');
+  });
+
+  it.each([
+    [new Error('MEDIA_SOURCE_CHANGED'), 'MEDIA_SOURCE_CHANGED'],
+    [Object.assign(new Error('Cannot read the source attachment.'), { code: 'DEVICE_LINK_MEDIA_ACCESS_DENIED' }), 'DEVICE_LINK_MEDIA_ACCESS_DENIED'],
+    [Object.assign(new Error('OSS upload failed (UND_ERR_SOCKET)'), { name: 'OssPutNetworkUnavailableError' }), 'OSS_NETWORK_UNAVAILABLE'],
+    [new DOMException('aborted', 'AbortError'), 'ABORTED'],
+    [new Error('MEDIA_SOURCE_CHANGED at /Users/alice/secret.mov'), 'OTHER'],
+    ['UPLOAD_CANCELLED', 'OTHER'],
+  ])('tags media failures with a reason from the fixed list only (%s)', (error, reason) => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    recordMediaUploadDiagnostic({ error, mediaType: 'file' });
+    const event = recorder.mock.calls[0]?.[0];
+    expect(event.meta.reason).toBe(reason);
+    expect(JSON.stringify(event)).not.toMatch(/alice|secret|UND_ERR_SOCKET/);
+  });
+
+  it.each([['sender', 'CANCELLED_BY_SENDER'], ['sibling_failure', 'CANCELLED_BY_SIBLING_FAILURE']] as const)(
+    'tags a proven cancellation by its source (%s)', (cancelledBy, reason) => {
+      const recorder = vi.fn();
+      setStructuredDiagnosticRecorder(recorder);
+      recordMediaUploadDiagnostic({ error: new Error('UPLOAD_CANCELLED'), mediaType: 'image', cancelledBy });
+      expect(recorder.mock.calls[0]?.[0]).toMatchObject({ code: 'UPLOAD_FAILED', meta: { reason } });
+    });
+
+  it('never throws while reading a hostile error', () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    const hostile = {};
+    for (const key of ['name', 'code', 'message', 'cause', 'status']) {
+      Object.defineProperty(hostile, key, { get() { throw new Error('getter exploded'); } });
+    }
+    expect(() => recordMediaUploadDiagnostic({ error: hostile, mediaType: 'file' })).not.toThrow();
+    expect(recorder.mock.calls[0]?.[0]).toMatchObject({ code: 'UPLOAD_FAILED', meta: { reason: 'OTHER' } });
   });
 });

@@ -517,11 +517,18 @@ export function pickPluginEngineWeeklyQuota(
     if (isLiveWindow(row, nowMs)) liveWindows.push(row);
     else expiredWindows.push(row);
   }
+  return summarizePluginQuotaWindows(liveWindows, expiredWindows);
+}
 
+function summarizePluginQuotaWindows(
+  liveWindows: PluginQuotaWindow[],
+  expiredWindows: PluginQuotaWindow[],
+  applicableWindows: readonly PluginQuotaWindow[] = liveWindows,
+): PluginEngineQuotaOverview {
   const weeklyLive = liveWindows.filter(isWeeklyWindow);
   const primary = pickTightestWindow(weeklyLive.length > 0 ? weeklyLive : liveWindows);
   const shortWindow = pickTightestWindow(liveWindows.filter(isShortWindow));
-  const exhausted = liveWindows.filter((row) => row.remainingPercent <= 0);
+  const exhausted = applicableWindows.filter((row) => row.remainingPercent <= 0);
   const limited = exhausted.length > 0;
   const validResetMs = (value: number | undefined): number =>
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : Number.POSITIVE_INFINITY;
@@ -590,8 +597,11 @@ export interface PluginEngineQuotaPool {
   level: QuotaLevel;
 }
 
-function summarizePluginEngineQuotaPool(group: PluginEngineQuotaGroup, nowMs: number): PluginEngineQuotaPool | null {
-  const overview = pickPluginEngineWeeklyQuota({ updatedAt: nowMs, windows: group.windows }, nowMs);
+function summarizePluginEngineQuotaPool(
+  group: PluginEngineQuotaGroup,
+  applicableWindows?: readonly PluginQuotaWindow[],
+): PluginEngineQuotaPool | null {
+  const overview = summarizePluginQuotaWindows(orderPluginUsageCardWindows(group.windows), [], applicableWindows);
   if (!overview.primary) return null;
   const remaining = Math.round(clampPluginQuotaPercent(overview.primary.remainingPercent));
   const level: QuotaLevel = overview.limited || remaining <= 0
@@ -616,7 +626,7 @@ export function pickPluginEngineQuotaPools(
   if (!presentation.isMultiGroup || presentation.groups.length === 0) return null;
   const pools: PluginEngineQuotaPool[] = [];
   for (const group of presentation.groups) {
-    const pool = summarizePluginEngineQuotaPool(group, nowMs);
+    const pool = summarizePluginEngineQuotaPool(group);
     if (pool) pools.push(pool);
   }
   return pools.length > 0 ? pools : null;
@@ -629,7 +639,10 @@ export function matchPluginEngineQuotaPool(
   nowMs: number,
 ): PluginEngineQuotaPool | null {
   if (!usage || !pools?.length || !model?.id) return null;
-  const presentation = buildPluginEngineUsagePresentation(usage, nowMs);
+  const scoped = usage.windows?.some((window) => Array.isArray(window.models))
+    ? selectPluginWindowsForModel(usage.windows, model, nowMs, { strictModelMatch: true, includeExpired: false }).windows
+    : null;
+  const presentation = buildPluginEngineUsagePresentation(scoped ? { ...usage, windows: scoped } : usage, nowMs);
   const group = matchPluginEngineQuotaGroup(presentation, {
     id: model.id,
     name: model.displayName ?? null,
@@ -638,9 +651,13 @@ export function matchPluginEngineQuotaPool(
   const pool = pools.find((candidate) => candidate.id === group.id);
   if (!pool) return null;
   const windows = pool.overview.liveWindows.filter((window) => group.windows.includes(window));
-  return windows.length === pool.overview.liveWindows.length
+  const legacyShared = !scoped && group.id !== 'default'
+    ? presentation.groups.find((candidate) => candidate.id === 'default')
+    : null;
+  const applicable = scoped ?? (legacyShared ? [...windows, ...legacyShared.windows] : windows);
+  return windows.length === pool.overview.liveWindows.length && applicable.length === windows.length
     ? pool
-    : summarizePluginEngineQuotaPool({ ...group, windows }, nowMs);
+    : summarizePluginEngineQuotaPool({ ...group, windows }, applicable);
 }
 
 export function pickActivePluginEngineQuotaPool(

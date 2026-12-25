@@ -45,6 +45,7 @@ import {
   createDurableOutboxDelivery,
   type DeliveryProjection,
 } from "../session/durableOutboxDelivery";
+import { trackLateVoiceRefinement } from '../session/lateVoiceRefinement';
 import type { QueuedRemoteMessage, RemoteMessage, RemoteSession } from "../session/types";
 import { remoteSessionStore } from "../session/remoteSessionStore";
 import { appendOptimisticUserMessage, confirmedHistoryUserClientIds, projectOptimisticUserMessages, repliedHistoryUserClientIds, type OptimisticUserMessage } from '../session/optimisticUserMessages';
@@ -2043,6 +2044,43 @@ describe("app-owned delivery and reconciliation", () => {
     }).run();
     expect(downgraded.store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true });
   });
+  it('retires a pruned host-owned send when v1 receipts are unknown and history explicitly returns NOT_FOUND', async () => {
+    const { store, deps, runner } = await setup();
+    await store.add({ ...message('pruned'), state: 'host-owned', retrySafe: true, historyConfirmed: true });
+    deps.projection.mockResolvedValue(projection('pruned', 'unknown'));
+    deps.history.mockRejectedValue(Object.assign(new Error('Message 不存在'), { code: 'NOT_FOUND' }));
+    await createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false }).run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledOnce();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+
+    await store.add({ ...message('still-pending'), state: 'host-owned', retrySafe: true });
+    deps.projection.mockResolvedValue(projection('still-pending', 'pending'));
+    deps.history.mockRejectedValue(Object.assign(new Error('Message 不存在'), { code: 'NOT_FOUND' }));
+    await runner.run();
+    expect(store.getSnapshot()[0]?.item.clientId).toBe('still-pending');
+  });
+  it('backfills historyAnchor for legacy retrySafe=false historyConfirmed rows from observedHistory without extra remote reads', async () => {
+    const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
+    const { store, deps } = await setup();
+    await store.add({ ...message('legacy-aged'), state: 'host-owned', retrySafe: false, historyConfirmed: true });
+    let observed: boolean | typeof anchor = false;
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      observedHistory: () => observed,
+      cacheHistory: async (record, passedAnchor) => (passedAnchor ?? record.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(store.getSnapshot()[0]?.item.clientId).toBe('legacy-aged');
+    expect(deps.history).not.toHaveBeenCalled();
+
+    observed = anchor;
+    runner.wake();
+    await runner.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.history).not.toHaveBeenCalled();
+    expect(deps.cleanup).toHaveBeenCalledOnce();
+  });
   it('skips a ledger row with a corrupt persisted historyAnchor', async () => {
     const first = await setup();
     await first.store.add({
@@ -2051,6 +2089,584 @@ describe("app-owned delivery and reconciliation", () => {
     });
     const reloaded = await setup(first.storage);
     expect(reloaded.store.getSnapshot()).toEqual([]);
+  });
+  describe('confirmed non-durable sends without a history anchor', () => {
+    const anchor = { createdAt: '2026-12-05T07:44:36.000Z', rowid: 3929971 };
+    const stuck = (clientId = 'id-1'): DurableOutboxRecord => ({ ...message(clientId), state: 'host-owned',
+      historyConfirmed: true, retrySafe: false, enqueueStarted: true, prepared: { clientId } as QueuedRemoteMessage });
+    const cacheHistory = async (record: DurableOutboxRecord, passed?: DurableHistoryAnchor) =>
+      (passed ?? record.historyAnchor)?.rowid === anchor.rowid;
+
+    it.each([
+      { name: 'unmarked legacy row', fields: {}, reads: 0 },
+      { name: 'prepared but not enqueued', fields: { enqueueStarted: false, prepared: { clientId: 'id-1' } as QueuedRemoteMessage }, reads: 0 },
+      { name: 'legacy send timestamp', fields: { sendAtMs: 1 }, reads: 1 },
+      { name: 'legacy prepared send', fields: { prepared: { clientId: 'id-1' } as QueuedRemoteMessage }, reads: 1 },
+    ])('keeps observed history available for a $name and bounds lookups', async ({ fields, reads }) => {
+      const { store, deps } = await setup();
+      await store.add({ ...message(), state: 'host-owned', historyConfirmed: true, retrySafe: false, ...fields });
+      let observed = false;
+      deps.history.mockResolvedValue(anchor);
+      const runner = createDurableOutboxDelivery({
+        ...deps, cacheHistory, observedHistory: () => observed ? anchor : false,
+      });
+      await runner.run();
+      expect(deps.history).toHaveBeenCalledTimes(reads);
+      expect(store.getSnapshot()).toHaveLength(1 - reads);
+      observed = true;
+      runner.wake();
+      await runner.run();
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.history).toHaveBeenCalledTimes(reads);
+      expect(deps.enqueue).not.toHaveBeenCalled();
+      expect(deps.cleanup).toHaveBeenCalledOnce();
+    });
+
+    it('recovers the anchor after a lost retry reply and a pushed row without rowid', async () => {
+      const first = await setup();
+      await first.store.add({ ...message(), state: 'failed', historyConfirmation: 'requested', enqueueStarted: true,
+        retrySafe: false, prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+      first.deps.history.mockRejectedValue(Object.assign(new Error('[NOT_FOUND] Message does not exist'), { code: 'NOT_FOUND' }));
+      first.deps.projection.mockResolvedValue({ ...EMPTY_INPUT_PROJECTION, ...projection(), sessionId: 'session-a' });
+      first.deps.enqueue.mockRejectedValue(new Error('reply lost'));
+      let pushed = false;
+      const sending = createDurableOutboxDelivery({ ...first.deps, observedHistory: () => pushed, cacheHistory: async () => false });
+      await sending.run();
+      expect(first.store.getSnapshot()[0]).toMatchObject({ historyConfirmation: 'unconfirmed', retrySafe: false });
+      pushed = true;
+      sending.wake();
+      await sending.run();
+      expect(first.store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true, retrySafe: false });
+      expect(first.store.getSnapshot()[0]?.historyAnchor).toBeUndefined();
+
+      const cold = await setup(first.storage);
+      cold.deps.history.mockResolvedValue(anchor);
+      await createDurableOutboxDelivery({ ...cold.deps, observedHistory: () => false, cacheHistory }).run();
+      expect(cold.store.getSnapshot()).toEqual([]);
+      expect(cold.deps.history).toHaveBeenCalledOnce();
+      expect(cold.deps.enqueue).not.toHaveBeenCalled();
+      expect(cold.deps.projection).not.toHaveBeenCalled();
+      expect(cold.deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cleanupOutcome: 'accepted' }), false);
+    });
+
+    describe('after an old host confirms without an anchor', () => {
+      const confirmedByOldHost = async () => {
+        const context = await setup();
+        await context.store.add({ ...message(), state: 'confirming', enqueueStarted: true, sendAtMs: 1,
+          prepared: { clientId: 'id-1' } as QueuedRemoteMessage });
+        await context.store.add({ ...message('id-2'), createdAt: 2 });
+        context.deps.projection.mockImplementation(async () => ({ ...EMPTY_INPUT_PROJECTION, sessionId: 'session-a' }));
+        const history = vi.fn(async (_record: DurableOutboxRecord): Promise<boolean | DurableHistoryAnchor> => {
+          throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable');
+        });
+        const reads = () => history.mock.calls.filter(([r]) => r.item.clientId === 'id-1').length;
+        const first = () => context.store.getSnapshot().find(r => r.item.clientId === 'id-1');
+        const sent = () => context.deps.enqueue.mock.calls.map(([r]) => r.item.clientId);
+        return { ...context, history, reads, first, sent };
+      };
+
+      it('skips repeat reads on the same connection and reads again on a new one', async () => {
+        const { deps, history, reads, first, sent } = await confirmedByOldHost();
+        let epoch = 1;
+        const legacyHistory = vi.fn(async () => true);
+        const runner = createDurableOutboxDelivery({ ...deps, history, legacyHistory, cacheHistory, connectionEpoch: () => epoch });
+        await runner.run();
+        expect(first()).toMatchObject({ state: 'host-owned', historyConfirmed: true });
+        expect(first()?.historyAnchor).toBeUndefined();
+        for (const deviceId of [undefined, 'mac-b', undefined]) {
+          runner.wake(deviceId);
+          await runner.run();
+        }
+        expect(reads()).toBe(1);
+        expect(legacyHistory).toHaveBeenCalledOnce();
+        expect(sent()).toEqual(['id-2']);
+        epoch++;
+        history.mockResolvedValue(anchor);
+        runner.wake();
+        await runner.run();
+        await vi.waitFor(() => expect(first()).toBeUndefined());
+        expect(reads()).toBe(2);
+        expect(sent()).toEqual(['id-2']);
+      });
+
+      it('reads once per target wake on the same connection and settles after the host upgrades', async () => {
+        const { deps, history, reads, first, sent } = await confirmedByOldHost();
+        const legacyHistory = vi.fn(async () => true);
+        const runner = createDurableOutboxDelivery({ ...deps, history, legacyHistory, cacheHistory, connectionEpoch: () => 1 });
+        const wake = async (deviceId?: string) => {
+          runner.wake(deviceId);
+          await runner.run();
+        };
+        await runner.run();
+        for (const deviceId of [undefined, 'mac-b', undefined]) await wake(deviceId);
+        expect(reads()).toBe(1);
+        await wake('mac-a');
+        expect(reads()).toBe(2);
+        for (const deviceId of [undefined, 'mac-b', undefined]) await wake(deviceId);
+        expect(reads()).toBe(2);
+        expect(first()).toMatchObject({ state: 'host-owned', historyConfirmed: true });
+        history.mockResolvedValue(anchor);
+        await wake();
+        expect(reads()).toBe(2);
+        await wake('mac-a');
+        await vi.waitFor(() => expect(first()).toBeUndefined());
+        expect(reads()).toBe(3);
+        expect(legacyHistory).toHaveBeenCalledOnce();
+        expect(sent()).toEqual(['id-2']);
+      });
+
+      it.each(['confirmation', 'recheck'] as const)('keeps a target wake that arrives during the old host %s', async (moment) => {
+        const { deps, history, reads, first, sent } = await confirmedByOldHost();
+        let wakeDuring = moment === 'confirmation';
+        const denied = async (r: DurableOutboxRecord): Promise<boolean> => {
+          if (wakeDuring && r.item.clientId === 'id-1') {
+            wakeDuring = false;
+            runner.wake('mac-a');
+          }
+          throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable');
+        };
+        history.mockImplementation(denied);
+        const runner = createDurableOutboxDelivery({ ...deps, history, legacyHistory: async () => true, cacheHistory,
+          connectionEpoch: () => 1 });
+        await runner.run();
+        if (moment === 'recheck') {
+          wakeDuring = true;
+          runner.wake('mac-a');
+          await runner.run();
+        }
+        const before = reads();
+        expect(first()).toMatchObject({ historyConfirmed: true });
+        history.mockResolvedValue(anchor);
+        runner.wake();
+        await runner.run();
+        await vi.waitFor(() => expect(first()).toBeUndefined());
+        expect(reads()).toBe(before + 1);
+        expect(sent()).not.toContain('id-1');
+      });
+
+      it('still recovers when the connection changes during the old host read', async () => {
+        const { deps, history, reads, first, sent } = await confirmedByOldHost();
+        let epoch = 1;
+        const legacyHistory = async () => { epoch++; return true; };
+        const runner = createDurableOutboxDelivery({ ...deps, history, legacyHistory, cacheHistory, connectionEpoch: () => epoch });
+        await runner.run();
+        expect(first()).toMatchObject({ historyConfirmed: true });
+        history.mockResolvedValue(anchor);
+        runner.wake();
+        await runner.run();
+        await vi.waitFor(() => expect(first()).toBeUndefined());
+        expect(reads()).toBe(2);
+        expect(sent()).not.toContain('id-1');
+      });
+
+      it('still recovers after the app restarts', async () => {
+        const { storage, deps, history, first } = await confirmedByOldHost();
+        await createDurableOutboxDelivery({ ...deps, history, legacyHistory: async () => true, cacheHistory,
+          connectionEpoch: () => 1 }).run();
+        expect(first()).toMatchObject({ historyConfirmed: true });
+        const cold = await setup(storage);
+        cold.deps.history.mockResolvedValue(anchor);
+        await createDurableOutboxDelivery({ ...cold.deps, cacheHistory, connectionEpoch: () => 1 }).run();
+        expect(cold.store.getSnapshot().some(r => r.item.clientId === 'id-1')).toBe(false);
+        expect(cold.deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).not.toContain('id-1');
+      });
+    });
+
+    it('settles a confirmed non-durable send deleted on a peer that denies the history channel', async () => {
+      const { store, deps } = await setup();
+      await store.add({ ...stuck(), state: 'confirming', cancelRequested: true });
+      deps.projection.mockResolvedValue({ ...EMPTY_INPUT_PROJECTION, sessionId: 'session-a' });
+      deps.history.mockRejectedValue(new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable'));
+      const legacyHistory = vi.fn(async () => anchor);
+      const cacheWithAnchor = vi.fn(async (record, passed) =>
+        (passed ?? record.historyAnchor)?.rowid === anchor.rowid);
+      await createDurableOutboxDelivery({ ...deps, legacyHistory, cacheHistory: cacheWithAnchor }).run();
+      expect(legacyHistory).toHaveBeenCalledOnce();
+      expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        item: expect.objectContaining({ clientId: 'id-1' }), cleanupOutcome: 'accepted',
+      }), false);
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.cancel).not.toHaveBeenCalled();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('persists the anchor while the history window lags and settles without another read', async () => {
+      const { store, deps } = await setup();
+      await store.add(stuck());
+      deps.history.mockResolvedValue(anchor);
+      let ready = false;
+      const runner = createDurableOutboxDelivery({ ...deps, cacheHistory: async (r, a) => ready && cacheHistory(r, a) });
+      await runner.run();
+      expect(store.getSnapshot()[0]).toMatchObject({ state: 'host-owned', historyConfirmed: true, historyAnchor: anchor });
+      ready = true;
+      runner.wake();
+      await runner.run();
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.history).toHaveBeenCalledOnce();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a host row without rowid', async (): Promise<boolean> => true],
+      ['no matching row', async (): Promise<boolean> => false],
+      ['a missing row', async () => { throw Object.assign(new Error('[NOT_FOUND] Message does not exist'), { code: 'NOT_FOUND' }); }],
+      ['an old host', async () => { throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', 'channel unavailable'); }],
+      ['a timeout', async () => { throw new DeviceLinkError('INVOKE_TIMEOUT', 'timeout'); }],
+    ] as const)('keeps the record and later sends moving after %s, reading once per wake', async (_name, respond) => {
+      const { store, deps } = await setup();
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        let now = 1_000_000;
+        clock.mockImplementation(() => now);
+        await store.add(stuck());
+        const before = store.getSnapshot()[0];
+        await store.add({ ...message('id-2'), createdAt: 2 });
+        const history = vi.fn((_record: DurableOutboxRecord): Promise<boolean | DurableHistoryAnchor> => respond());
+        const runner = createDurableOutboxDelivery({ ...deps, history, cacheHistory: async () => false });
+        for (let pass = 0; pass < 4; pass++) {
+          await runner.run();
+          now += 60_000;
+        }
+        const reads = () => history.mock.calls.filter(([r]) => r.item.clientId === 'id-1').length;
+        expect(reads()).toBe(1);
+        expect(store.getSnapshot().find(r => r.item.clientId === 'id-1')).toBe(before);
+        expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-2']);
+        runner.wake('another-device');
+        await runner.run();
+        expect(reads()).toBe(1);
+        runner.wake('mac-a');
+        await runner.run();
+        await vi.waitFor(() => expect(reads()).toBe(2));
+        expect(deps.cleanup).not.toHaveBeenCalledWith(expect.objectContaining({ item: before.item }), expect.anything());
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('stops anchor reads for one device after a timeout until that device wakes', async () => {
+      const { store, deps } = await setup();
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        let now = 1_000_000;
+        clock.mockImplementation(() => now);
+        for (const clientId of ['id-1', 'id-2', 'id-3']) await store.add(stuck(clientId));
+        await store.add({ ...stuck('id-4'), deviceId: 'mac-b' });
+        let timingOut = true;
+        const history = vi.fn(async (r: DurableOutboxRecord): Promise<DurableHistoryAnchor> => {
+          if (timingOut && r.deviceId === 'mac-a') throw new DeviceLinkError('INVOKE_TIMEOUT', 'timeout');
+          return anchor;
+        });
+        const runner = createDurableOutboxDelivery({ ...deps, history, cacheHistory });
+        const settle = async () => {
+          for (let pass = 0; pass < 6; pass++) {
+            await runner.run();
+            await new Promise(resolve => setTimeout(resolve, 0));
+            now += 60_000;
+          }
+        };
+        const reads = (deviceId: string) => history.mock.calls.filter(([r]) => r.historyConfirmed && r.deviceId === deviceId).length;
+        await settle();
+        expect(reads('mac-a')).toBe(1);
+        expect(reads('mac-b')).toBe(1);
+        expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(['id-1', 'id-2', 'id-3']);
+        await store.add({ ...message('id-5', 'session-b'), createdAt: 2 });
+        await settle();
+        expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-5']);
+        runner.wake('mac-b');
+        await settle();
+        expect(reads('mac-a')).toBe(1);
+        runner.wake('mac-a');
+        await settle();
+        expect(reads('mac-a')).toBe(2);
+        timingOut = false;
+        runner.wake();
+        await settle();
+        expect(store.getSnapshot().filter(r => r.historyConfirmed && !r.retrySafe)).toEqual([]);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('does not let a timeout from before a wake stop the reads that follow it', async () => {
+      const { store, deps } = await setup();
+      await store.add(stuck());
+      await store.add(stuck('id-2'));
+      let expire!: () => void;
+      const history = vi.fn(async (): Promise<DurableHistoryAnchor> => anchor)
+        .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+          expire = () => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'timeout'));
+        }));
+      const runner = createDurableOutboxDelivery({ ...deps, history, cacheHistory });
+      const first = runner.run();
+      await vi.waitFor(() => expect(history).toHaveBeenCalledOnce());
+      runner.wake('mac-a');
+      expire();
+      await first;
+      await runner.run();
+      await vi.waitFor(() => expect(store.getSnapshot()).toEqual([]));
+    });
+
+    it('starts waiting messages before anchor reads without adding a delivery slot', async () => {
+      const { store, deps } = await setup();
+      await store.add(stuck());
+      await store.add(stuck('id-2'));
+      await store.add({ ...message('id-3', 'session-b'), createdAt: 2 });
+      await store.add({ ...message('id-4', 'session-c'), createdAt: 3 });
+      const reply = deferred<DeliveryProjection>();
+      deps.enqueue.mockImplementation(() => reply.promise);
+      deps.history.mockResolvedValue(anchor);
+      const run = createDurableOutboxDelivery({ ...deps, cacheHistory }).run();
+      await vi.waitFor(() => expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-3', 'id-4']));
+      expect(deps.history).not.toHaveBeenCalled();
+      reply.resolve(projection());
+      await run;
+      await vi.waitFor(() => expect(store.getSnapshot().some(r => r.historyConfirmed && !r.retrySafe)).toBe(false));
+      expect(deps.enqueue).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not let accepted messages awaiting history starve anchor reads', async () => {
+      const { store, deps } = await setup();
+      await store.add(stuck());
+      for (const clientId of ['id-2', 'id-3']) await store.add({ ...stuck(clientId), historyConfirmed: undefined, retrySafe: true });
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        let now = 1_000_000;
+        clock.mockImplementation(() => now);
+        deps.projection.mockImplementation(async r => projection(r.item.clientId, 'accepted'));
+        const order: string[] = [];
+        const history = vi.fn(async (r: DurableOutboxRecord): Promise<boolean> => {
+          order.push(r.item.clientId);
+          now += 15_000;
+          if (order.length === 4) runner.stop();
+          return false;
+        });
+        const runner = createDurableOutboxDelivery({ ...deps, history, cacheHistory: async () => false });
+        await runner.run();
+        await vi.waitFor(() => expect(order).toHaveLength(4));
+        expect(order).toContain('id-1');
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('sends the next message while the anchor read is still pending', async () => {
+      const { store, deps } = await setup();
+      await store.add(stuck());
+      await store.add({ ...message('id-2'), createdAt: 2 });
+      const reading = deferred<DurableHistoryAnchor>();
+      deps.history.mockImplementation(() => reading.promise);
+      const run = createDurableOutboxDelivery({ ...deps, cacheHistory }).run();
+      await vi.waitFor(() => expect(deps.enqueue).toHaveBeenCalledOnce());
+      expect(deps.history).toHaveBeenCalledOnce();
+      expect(store.getSnapshot().some(r => r.item.clientId === 'id-1')).toBe(true);
+      reading.resolve(anchor);
+      await run;
+      expect(store.getSnapshot().some(r => r.item.clientId === 'id-1')).toBe(false);
+      expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual(['id-2']);
+    });
+
+    it.each(['account', 'connection', 'availability', 'retained'] as const)('ignores a late anchor after the %s changes', async (kind) => {
+      const { store, deps, deactivate } = await setup();
+      await store.add(stuck());
+      const before = store.getSnapshot()[0];
+      let epoch = 1;
+      let available = true;
+      let retained = false;
+      deps.history.mockImplementationOnce(async () => {
+        if (kind === 'account') deactivate();
+        else if (kind === 'connection') epoch++;
+        else if (kind === 'availability') available = false;
+        else retained = true;
+        return anchor;
+      });
+      const runner = createDurableOutboxDelivery({ ...deps, cacheHistory, connectionEpoch: () => epoch,
+        canRun: () => available, retainedInView: () => retained });
+      await runner.run();
+      expect(deps.history).toHaveBeenCalledOnce();
+      expect(store.getSnapshot()).toEqual([before]);
+      expect(deps.cleanup).not.toHaveBeenCalled();
+      if (kind === 'account') return;
+      available = true;
+      retained = false;
+      deps.history.mockResolvedValue(anchor);
+      runner.wake('mac-a');
+      await runner.run();
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('waits while the row is visible and uses an observed anchor without a remote read', async () => {
+      const { store, deps } = await setup();
+      await store.add(stuck());
+      let observed: boolean | DurableHistoryAnchor = true;
+      const runner = createDurableOutboxDelivery({ ...deps, cacheHistory, observedHistory: () => observed });
+      await runner.run();
+      expect(store.getSnapshot()).toHaveLength(1);
+      observed = anchor;
+      runner.wake();
+      await runner.run();
+      expect(store.getSnapshot()).toEqual([]);
+      expect(deps.history).not.toHaveBeenCalled();
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('does not read history for an input the host still retains', async () => {
+      const { store, deps } = await setup();
+      await store.add(stuck());
+      await createDurableOutboxDelivery({ ...deps, cacheHistory, retainedInView: () => true }).run();
+      expect(deps.history).not.toHaveBeenCalled();
+      expect(store.getSnapshot()).toHaveLength(1);
+    });
+
+    it('settles only the matching record when two sessions reuse a client ID', async () => {
+      const { store, deps } = await setup();
+      await store.add(stuck());
+      await store.add({ ...stuck(), item: { ...stuck().item, sessionId: 'session-b' } });
+      const history = vi.fn(async (r: DurableOutboxRecord) => r.item.sessionId === 'session-a' ? anchor : false);
+      const runner = createDurableOutboxDelivery({ ...deps, history, cacheHistory });
+      await runner.run();
+      await vi.waitFor(() => expect(history).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(store.getSnapshot().map(r => r.item.sessionId)).toEqual(['session-b']));
+      expect(deps.enqueue).not.toHaveBeenCalled();
+    });
+
+    describe('anchor read diagnostics', () => {
+      const event = 'history anchor read failed';
+      const secret = 'https://relay.example.test/private?token=synthetic user@example.test session-a id-1 mac-a alice';
+      const failed = (code: string) => [event, { phase: 'history-anchor', code }];
+
+      it.each([
+        ['an IPC error', Object.assign(new Error(secret), { code: 'IPC_ERROR' }), 'SYNC_IPC_ERROR'],
+        ['an IPC error with an inner code', new Error(`[IPC_ERROR] [BACKPRESSURE] ${secret}`), 'SYNC_BACKPRESSURE'],
+        ['an unwrapped IPC error', new Error(secret), 'UNKNOWN'],
+        ['an undecodable response', new TypeError(`cannot decode ${secret}`), 'UNKNOWN'],
+        ['an unlisted code', Object.assign(new Error(secret), { code: secret }), 'UNKNOWN'],
+        ['an unlisted prefix', new Error(`[ALICE_MAC_A] ${secret}`), 'UNKNOWN'],
+        ['a listed code with private text appended', Object.assign(new Error(secret), { code: `IPC_ERROR ${secret}` }), 'UNKNOWN'],
+        ['an array code', Object.assign(new Error(secret), { code: ['IPC_ERROR', secret] }), 'UNKNOWN'],
+        ['a single-item array code', Object.assign(new Error(secret), { code: ['IPC_ERROR'] }), 'UNKNOWN'],
+        ['an array message', { code: 'IPC_ERROR', message: [secret] }, 'SYNC_IPC_ERROR'],
+        ['a thrown array', [secret], 'UNKNOWN'],
+        ['an inherited property name', { code: 'constructor', message: secret }, 'UNKNOWN'],
+        ['a timeout', new DeviceLinkError('INVOKE_TIMEOUT', secret), 'SYNC_INVOKE_TIMEOUT'],
+        ['a thrown string', secret, 'UNKNOWN'],
+        ['a thrown undefined', undefined, 'UNKNOWN'],
+      ])('records only a phase and a listed code after %s', async (_name, error, code) => {
+        const { store, deps } = await setup();
+        await store.add(stuck());
+        const before = store.getSnapshot()[0];
+        await store.add({ ...message('id-2'), createdAt: 2 });
+        const history = vi.fn(async (r: DurableOutboxRecord): Promise<boolean> => {
+          if (r.item.clientId === 'id-1') throw error;
+          return false;
+        });
+        const trace = vi.fn();
+        const runner = createDurableOutboxDelivery({ ...deps, history, trace, cacheHistory: async () => false });
+        await runner.run();
+        await vi.waitFor(() => expect(deps.enqueue).toHaveBeenCalledOnce());
+        await runner.run();
+        await vi.waitFor(() => expect(trace.mock.calls.filter(([name]) => name === event)).toEqual([failed(code)]));
+        expect(trace.mock.calls.filter(([name]) => name === 'send attempt failed')).toEqual([]);
+        expect(history.mock.calls.filter(([r]) => r.item.clientId === 'id-1')).toHaveLength(1);
+        expect(store.getSnapshot().find(r => r.item.clientId === 'id-1')).toBe(before);
+      });
+
+      it.each([
+        ['no matching row', async (): Promise<boolean> => false],
+        ['a row without rowid', async (): Promise<boolean> => true],
+        ['a missing row', async () => { throw Object.assign(new Error('[NOT_FOUND] Message does not exist'), { code: 'NOT_FOUND' }); }],
+        ['a missing row without a code', async () => { throw new Error('[NOT_FOUND] Message does not exist'); }],
+      ] as const)('stays quiet after %s', async (_name, respond) => {
+        const { store, deps } = await setup();
+        await store.add(stuck());
+        deps.history.mockImplementation(respond);
+        const trace = vi.fn();
+        await createDurableOutboxDelivery({ ...deps, trace, cacheHistory }).run();
+        expect(deps.history).toHaveBeenCalledOnce();
+        expect(trace).not.toHaveBeenCalled();
+      });
+
+      it('limits repeats of one code across wakes without changing how often history is read', async () => {
+        const { store, deps } = await setup();
+        await store.add(stuck());
+        const clock = vi.spyOn(Date, 'now');
+        try {
+          let now = 1_000_000;
+          clock.mockImplementation(() => now);
+          const trace = vi.fn();
+          const runner = createDurableOutboxDelivery({ ...deps, trace, cacheHistory });
+          const attempt = async (error: unknown) => {
+            deps.history.mockRejectedValueOnce(error);
+            runner.wake('mac-a');
+            await runner.run();
+          };
+          const ipc = Object.assign(new Error(secret), { code: 'IPC_ERROR' });
+          await attempt(ipc);
+          now += 30_000;
+          await attempt(ipc);
+          expect(trace.mock.calls).toEqual([failed('SYNC_IPC_ERROR')]);
+          await attempt(new TypeError(secret));
+          now += 29_999;
+          await attempt(ipc);
+          expect(trace.mock.calls).toEqual([failed('SYNC_IPC_ERROR'), failed('UNKNOWN')]);
+          now += 1;
+          await attempt(ipc);
+          expect(trace.mock.calls).toEqual([failed('SYNC_IPC_ERROR'), failed('UNKNOWN'), failed('SYNC_IPC_ERROR')]);
+          now -= 600_000;
+          await attempt(ipc);
+          expect(trace).toHaveBeenCalledTimes(4);
+          expect(deps.history).toHaveBeenCalledTimes(6);
+          expect(deps.enqueue).not.toHaveBeenCalled();
+        } finally {
+          clock.mockRestore();
+        }
+      });
+
+      it.each(['account', 'stop'] as const)('ignores a late failure after the %s changes', async (kind) => {
+        const { store, deps, deactivate } = await setup();
+        await store.add(stuck());
+        const before = store.getSnapshot();
+        let fail!: () => void;
+        deps.history.mockImplementationOnce(() => new Promise((_resolve, reject) => {
+          fail = () => reject(new Error(secret));
+        }));
+        const oldTrace = vi.fn();
+        const old = createDurableOutboxDelivery({ ...deps, trace: oldTrace, cacheHistory });
+        const running = old.run();
+        await vi.waitFor(() => expect(deps.history).toHaveBeenCalledOnce());
+        if (kind === 'account') deactivate();
+        else old.stop();
+        fail();
+        await running;
+        expect(oldTrace).not.toHaveBeenCalled();
+        expect(store.getSnapshot()).toEqual(before);
+
+        const next = await setup();
+        await next.store.add(stuck());
+        next.deps.history.mockRejectedValue(new Error(secret));
+        const nextTrace = vi.fn();
+        await createDurableOutboxDelivery({ ...next.deps, trace: nextTrace, cacheHistory }).run();
+        expect(nextTrace.mock.calls).toEqual([failed('UNKNOWN')]);
+      });
+
+      it.each([false, true])('settles on the next wake after a failure when the trace sink throws: %s', async (throws) => {
+        const { store, deps } = await setup();
+        await store.add(stuck());
+        deps.history.mockRejectedValueOnce(new Error(secret)).mockResolvedValueOnce(anchor);
+        const trace = vi.fn(() => {
+          if (throws) throw new Error('sink failed');
+        });
+        const runner = createDurableOutboxDelivery({ ...deps, trace, cacheHistory });
+        await runner.run();
+        expect(store.getSnapshot()).toHaveLength(1);
+        runner.wake('mac-a');
+        await runner.run();
+        expect(store.getSnapshot()).toEqual([]);
+        expect(trace.mock.calls).toEqual([failed('UNKNOWN')]);
+        expect(deps.history).toHaveBeenCalledTimes(2);
+        expect(deps.enqueue).not.toHaveBeenCalled();
+      });
+    });
   });
   it('does not release a send if its owner changes while history is being cached', async () => {
     const { store, deps, deactivate } = await setup();
@@ -2186,6 +2802,109 @@ describe("app-owned delivery and reconciliation", () => {
     expect(deps.enqueue.mock.calls.map(([r]) => r.item.clientId)).toEqual([
       "other",
     ]);
+  });
+  it("reconciles a sent record blocked behind an unsettled head without resending", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 41 };
+    const head = { ...message("id-1"), state: "failed" as const, historyConfirmation: "unconfirmed" as const,
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage, enqueueStarted: true };
+    const blocked = { ...message("id-2"), createdAt: 2, state: "confirming" as const, enqueueStarted: true,
+      sendAtMs: 2, prepared: { clientId: "id-2" } as QueuedRemoteMessage };
+    await store.add(head);
+    await store.add(blocked);
+    deps.history.mockResolvedValue(anchor);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(deps.history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: blocked.item }));
+    expect(deps.projection).not.toHaveBeenCalled();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1"]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: blocked.item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
+  it("cancels a blocked record behind an unsettled head without resending", async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message("id-1"), state: "failed", historyConfirmation: "unconfirmed",
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage, enqueueStarted: true });
+    const blocked = { ...message("id-2"), createdAt: 2, state: "confirming" as const, enqueueStarted: true,
+      sendAtMs: 2, prepared: { clientId: "id-2" } as QueuedRemoteMessage, cancelRequested: true };
+    await store.add(blocked);
+    await createDurableOutboxDelivery(deps).run();
+    expect(deps.cancel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: blocked.item }));
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1"]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: blocked.item, state: "host-owned", cleanupOutcome: "cancelled",
+    }), true);
+  });
+  it("probes a blocked sent record once per wake and settles after the host answers", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 42 };
+    await store.add({ ...message("id-1"), state: "failed", historyConfirmation: "unconfirmed",
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage, enqueueStarted: true });
+    await store.add({ ...message("id-2"), createdAt: 2, state: "confirming", enqueueStarted: true,
+      sendAtMs: 2, prepared: { clientId: "id-2" } as QueuedRemoteMessage });
+    deps.history.mockResolvedValueOnce(false).mockResolvedValue(anchor);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    const reads = () => deps.history.mock.calls.length;
+    await runner.run();
+    await runner.run();
+    expect(reads()).toBe(1);
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1", "id-2"]);
+    runner.wake("mac-a");
+    await runner.run();
+    expect(reads()).toBe(2);
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1"]);
+    expect(deps.enqueue).not.toHaveBeenCalled();
+  });
+  it("confirms a sent record from host history when the queue projection times out", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 43 };
+    await store.add({ ...message(), state: "confirming", enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage });
+    deps.projection.mockRejectedValue(new DeviceLinkError("INVOKE_TIMEOUT", "timed out"));
+    deps.history.mockResolvedValue(anchor);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(deps.history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: message().item }));
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message().item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
+  it("hands off a timed-out sent record when history caching lags", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 44 };
+    await store.add({ ...message(), state: "sending", enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage });
+    deps.projection.mockRejectedValue(new DeviceLinkError("INVOKE_TIMEOUT", "timed out"));
+    deps.history.mockResolvedValue(anchor);
+    const delivery = createDurableOutboxDelivery({ ...deps, cacheHistory: async () => false });
+    await delivery.run();
+    expect(store.getSnapshot()[0]).toMatchObject({
+      state: "host-owned", historyConfirmed: true, historyAnchor: anchor,
+    });
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(deps.cleanup).not.toHaveBeenCalled();
+    delivery.stop();
+    const settled = createDurableOutboxDelivery({
+      ...deps,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await settled.run();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledOnce();
   });
   it("does not enqueue after the account changes during preparation", async () => {
     const { store, runner, deps, deactivate } = await setup();
@@ -3754,5 +4473,155 @@ describe('offline durable creation, monotonic ordering, and peer wake gating', (
     expect(attempt).toBe(3);
     expect(store.getSnapshot()[0]?.sendAtMs).toEqual(expect.any(Number));
     expect(getProjection).not.toHaveBeenCalled();
+  });
+});
+
+describe('voice text polished after release', () => {
+  const spoken = message().item.text;
+  const polishReturns = async (record: DurableOutboxRecord, text: string | undefined) => {
+    const refinedText = Promise.resolve(text);
+    trackLateVoiceRefinement(record.item, { submittedText: spoken, refinedText });
+    await refinedText;
+  };
+
+  it('replaces the words of a message that is still waiting on the phone', async () => {
+    const { store, deps } = await setup();
+    let connected = false;
+    const runner = createDurableOutboxDelivery({ ...deps, canRun: () => connected });
+    const record = message('voice-waiting');
+    await store.add(record);
+    const polished = deferred<string | undefined>();
+    trackLateVoiceRefinement(record.item, { submittedText: spoken, refinedText: polished.promise });
+    await runner.run();
+    polished.resolve(' Keep this message. ');
+    await polished.promise;
+    connected = true;
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ clientId: 'voice-waiting', text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ clientId: 'voice-waiting', text: 'Keep this message.' }),
+    }));
+  });
+
+  it.each([
+    ['nothing better came back', undefined, spoken],
+    ['the message was edited meanwhile', 'Keep this message.', 'my own words'],
+  ])('sends the saved words when %s', async (reason, polished, saved) => {
+    const { store, deps, runner } = await setup();
+    const record = message(reason);
+    await store.add(record);
+    await polishReturns(record, polished);
+    await store.update(record, { item: { ...record.item, text: saved } });
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: saved }), prepared: expect.objectContaining({ text: saved }),
+    }));
+  });
+
+  it('re-prepares a waiting message that already saved its raw text', async () => {
+    const { store, deps, runner } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('voice-prepared'),
+      prepared: { clientId: 'voice-prepared', text: spoken } as QueuedRemoteMessage,
+      enqueueStarted: false,
+    };
+    await store.add(record);
+    await polishReturns(record, 'Keep this message.');
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ text: 'Keep this message.' }),
+    }));
+  });
+
+  it('keeps the polished words when the first attempt to save them failed', async () => {
+    const { store, deps, runner } = await setup();
+    const record = message('voice-retry');
+    await store.add(record);
+    await polishReturns(record, 'Keep this message.');
+    const update = vi.spyOn(store, 'update').mockRejectedValueOnce(new Error('OUTBOX_STALE_WRITE'));
+    await runner.run();
+    update.mockRestore();
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    runner.wake();
+    await runner.run();
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+    }));
+  });
+
+  it('uses polished words that arrive while the message is being prepared', async () => {
+    const { store, deps, runner } = await setup();
+    const record = message('voice-preparing');
+    await store.add(record);
+    const preparing = deferred<void>();
+    const started = deferred<void>();
+    deps.prepare.mockImplementationOnce(async (r: DurableOutboxRecord) => {
+      started.resolve();
+      await preparing.promise;
+      return { clientId: r.item.clientId, text: r.item.text } as QueuedRemoteMessage;
+    });
+    const running = runner.run();
+    await started.promise;
+    await polishReturns(record, 'Keep this message.');
+    preparing.resolve();
+    await running;
+    expect(deps.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: expect.objectContaining({ text: 'Keep this message.' }),
+      prepared: expect.objectContaining({ text: 'Keep this message.' }),
+    }));
+  });
+
+  it('leaves a message alone once its send has started even if it is prepared again', async () => {
+    const { store, deps, runner } = await setup();
+    const record: DurableOutboxRecord = { ...message('voice-refreshed'), enqueueStarted: true, sendAtMs: 5 };
+    await store.add(record);
+    await polishReturns(record, 'Keep this message.');
+    await runner.run();
+    for (const [sent] of deps.enqueue.mock.calls) {
+      expect(sent.item.text).toBe(spoken);
+      expect(sent.prepared?.text).toBe(spoken);
+    }
+  });
+
+  it('never changes a message that may already have reached the computer', async () => {
+    const { store, deps, runner } = await setup();
+    const record = message('voice-handed-over');
+    await store.add(record);
+    deps.enqueue.mockRejectedValueOnce(new Error('response lost'));
+    await runner.run();
+    await polishReturns(record, 'Keep this message.');
+    runner.wake();
+    await runner.run();
+    expect(deps.enqueue.mock.calls.map(([sent]) => [sent.item.text, sent.prepared?.text])).toEqual([[spoken, spoken], [spoken, spoken]]);
+  });
+
+  it('creates the task from the polished words when the first request never got through', async () => {
+    const { store, deps } = await setup();
+    const record: DurableOutboxRecord = {
+      ...message('voice-new-task'),
+      creation: {
+        draft: { workspaceKind: 'dialogue', firstMessage: spoken } as NonNullable<DurableOutboxRecord['creation']>['draft'],
+        deviceName: 'Mac', needsHostCreation: true, planModeArm: false, restorePermissionMode: null,
+      },
+    };
+    const attempts: Array<Array<string | undefined>> = [];
+    const createSessionAndEnqueue = vi.fn(async (sent: DurableOutboxRecord, first: QueuedRemoteMessage) => {
+      attempts.push([sent.item.text, sent.creation?.draft.firstMessage, first.text]);
+      if (attempts.length === 1) throw new DeviceLinkError('BACKPRESSURE', 'queue busy');
+      return { kind: 'accepted' as const, projection: { ...projection(), inputDeliveryVersion: 1 as const, accepted: true } };
+    });
+    const runner = createDurableOutboxDelivery({
+      ...deps, createSessionAndEnqueue, session: async () => null, retryable: isAutoRecoveringRemoteError,
+    });
+    await store.add(record);
+    await runner.run();
+    await polishReturns(record, 'Keep this message.');
+    runner.wake();
+    await runner.run();
+    expect(attempts).toEqual([
+      [spoken, spoken, spoken],
+      ['Keep this message.', 'Keep this message.', 'Keep this message.'],
+    ]);
   });
 });

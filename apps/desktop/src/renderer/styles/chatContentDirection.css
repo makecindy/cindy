@@ -6,6 +6,23 @@
   text-align: var(--rich-textAlign, start);
 }
 
+[data-chat-input-root] .ProseMirror p:is(
+  .composer-list-fallback-container,
+  :has(> .composer-list-long-run-marker)
+) {
+  unicode-bidi: isolate;
+}
+[data-chat-input-root] .ProseMirror :is(
+  .composer-list-fallback-body,
+  .composer-list-fallback-unindented
+) {
+  unicode-bidi: plaintext;
+}
+
+.msg-markdown :is(p, li, h1, h2, h3, h4, h5, h6) {
+  overflow-wrap: anywhere;
+}
+
 .msg-markdown :is(pre, code, .katex) {
   direction: ltr;
   unicode-bidi: isolate;

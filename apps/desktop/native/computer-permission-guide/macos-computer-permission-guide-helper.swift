@@ -13,6 +13,7 @@ private let listProbeInterval: TimeInterval = 0.45
 private let listProbeDragInterval: TimeInterval = 0.2
 private let settingsPaneSettleInterval: TimeInterval = 3
 private let enabledRowGrace: TimeInterval = 8
+private let pickerSelectionGrace: TimeInterval = 8
 private let recentDropWindow: TimeInterval = 45
 private let motionFast: TimeInterval = 0.15
 private let motionBase: TimeInterval = 0.2
@@ -84,9 +85,16 @@ private struct GuideCopy {
     let accessibility: String
     let screenRecording: String
     let stepOf: String
+    let pickerTitle: String
+    let pickerDropTitle: String
+    let pickerRetry: String
+    let pickerSelection: String
     let remoteDragTitle: String
-    let controlDragTitle: String
+    let controlAddTitle: String
     let reviewControl: String
+    let copyPath: String
+    let manualAdd: String
+    let pathCopied: String
     let dragHint: String
     let waiting: String
     let dragTitle: String
@@ -126,8 +134,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "关闭", accessibility: "辅助功能", screenRecording: "屏幕录制",
                 stepOf: "第 {{n}} 步，共 {{total}} 步",
+                pickerTitle: "点「录屏与系统录音」列表下的「＋」，再把下方 App 拖进文件选择窗口",
+                pickerDropTitle: "把下方 App 拖进文件选择窗口，再点「打开」",
+                pickerRetry: "若仍未生效，选中 App 点「−」移除，再点「＋」重新添加",
+                pickerSelection: "核对选中的 App，点「打开」后按系统提示授权",
                 remoteDragTitle: "列表里没有？将下方 App 拖入列表，再打开开关",
-                controlDragTitle: "列表里没有？将下方 App 拖入列表", reviewControl: "点 App 旁的 ⓘ，核对权限后允许整机控制",
+                controlAddTitle: "点「＋」选择下方 App。已在列表里？点它右侧的 ⓘ", reviewControl: "点 App 旁的 ⓘ，核对权限后允许整机控制",
+                copyPath: "复制 App 路径", manualAdd: "仍没出现？复制 App 路径，再点列表下方的「＋」",
+                pathCopied: "路径已复制。点列表下方的「＋」，按 ⇧⌘G，粘贴路径并回车。",
                 dragHint: "按住拖动", waiting: "等待你开启",
                 dragTitle: "拖到上方列表里", dragSubtitle: "松手后按系统提示确认即可",
                 dropTitle: "松手放进列表任意位置", dropHere: "松手放这里",
@@ -144,8 +158,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "關閉", accessibility: "輔助使用", screenRecording: "螢幕錄製",
                 stepOf: "第 {{n}} 步，共 {{total}} 步",
+                pickerTitle: "按錄影列表下方的「＋」，再將下方 App 拖至檔案選擇視窗",
+                pickerDropTitle: "將下方 App 拖到檔案選擇視窗，再按「打開」",
+                pickerRetry: "若仍未生效，選取 App 按「−」移除，再按「＋」重新加入",
+                pickerSelection: "確認所選 App，按「打開」並依系統提示授權",
                 remoteDragTitle: "列表中沒有？將下方 App 拖入列表，再開啟開關",
-                controlDragTitle: "列表中沒有？將下方 App 拖入列表", reviewControl: "按一下 App 旁的 ⓘ，確認權限後允許控制整台 Mac",
+                controlAddTitle: "按「＋」選擇下方 App。已在列表中？按右側的 ⓘ", reviewControl: "按一下 App 旁的 ⓘ，確認權限後允許控制整台 Mac",
+                copyPath: "拷貝 App 路徑", manualAdd: "仍未出現？拷貝 App 路徑，再按列表下方的「＋」",
+                pathCopied: "已拷貝路徑。按列表下方的「＋」，按 ⇧⌘G，貼上路徑並按 Return。",
                 dragHint: "按住拖曳", waiting: "等待你開啟",
                 dragTitle: "拖到上方列表中", dragSubtitle: "放開後依系統提示確認即可",
                 dropTitle: "放到列表中任何位置", dropHere: "放在這裡",
@@ -162,8 +182,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "閉じる", accessibility: "アクセシビリティ", screenRecording: "画面収録",
                 stepOf: "ステップ {{n}}/{{total}}",
+                pickerTitle: "画面収録リスト下の「＋」を押し、下のアプリをファイル選択画面にドラッグ",
+                pickerDropTitle: "下のアプリをファイル選択画面にドラッグし、「開く」をクリックします。",
+                pickerRetry: "反映されない場合はアプリを選択し、「−」で削除して「＋」で再追加します。",
+                pickerSelection: "選択したアプリを確認し、「開く」を押して許可します",
                 remoteDragTitle: "一覧にない場合は下のアプリをドラッグし、オンにします",
-                controlDragTitle: "一覧にない場合は下のアプリをドラッグします", reviewControl: "アプリの横の ⓘ で Mac 全体の制御権限を確認します",
+                controlAddTitle: "「＋」で下のアプリを選択します。一覧にある場合は右の ⓘ をクリックします。", reviewControl: "アプリの横の ⓘ で Mac 全体の制御権限を確認します",
+                copyPath: "パスをコピー", manualAdd: "表示されない場合はパスをコピーし、リストの「＋」をクリック",
+                pathCopied: "コピーしました。「＋」をクリックし、⇧⌘G でパスを貼り付けて Return を押します。",
                 dragHint: "ドラッグ", waiting: "操作待ち",
                 dragTitle: "上のリストにドラッグ", dragSubtitle: "その後、macOS の確認に応じてください",
                 dropTitle: "リストのどこにでもドロップ", dropHere: "ここにドロップ",
@@ -180,8 +206,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "닫기", accessibility: "손쉬운 사용", screenRecording: "화면 기록",
                 stepOf: "{{total}}단계 중 {{n}}단계",
+                pickerTitle: "화면 기록 목록 아래 +를 클릭한 뒤 아래 앱을 파일 선택 창으로 드래그하세요.",
+                pickerDropTitle: "아래 앱을 파일 선택 창으로 드래그하고 열기를 누르세요.",
+                pickerRetry: "계속 안 되면 앱을 선택해 −로 제거한 뒤 +로 다시 추가하세요.",
+                pickerSelection: "선택한 앱을 확인하고 열기를 클릭한 뒤 안내에 따라 허용하세요.",
                 remoteDragTitle: "목록에 없으면 아래 앱을 목록으로 드래그하고 켜세요",
-                controlDragTitle: "목록에 없으면 아래 앱을 목록으로 드래그하세요", reviewControl: "앱 옆의 ⓘ에서 Mac 전체 제어 권한을 확인하세요",
+                controlAddTitle: "+를 눌러 아래 앱을 선택하세요. 이미 목록에 있으면 옆에 있는 ⓘ를 누르세요.", reviewControl: "앱 옆의 ⓘ에서 Mac 전체 제어 권한을 확인하세요",
+                copyPath: "경로 복사", manualAdd: "목록에 없으면 경로를 복사하고 목록 아래의 +를 클릭하세요.",
+                pathCopied: "복사했습니다. +를 클릭하고 ⇧⌘G를 누른 뒤 경로를 붙여넣고 Return을 누르세요.",
                 dragHint: "드래그", waiting: "켜기 대기",
                 dragTitle: "위 목록으로 드래그하세요", dragSubtitle: "그다음 macOS 안내에 따라 확인하세요",
                 dropTitle: "목록 아무 곳에나 놓으세요", dropHere: "여기에 놓기",
@@ -198,8 +230,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Cerrar", accessibility: "Accesibilidad", screenRecording: "Grabación de pantalla",
                 stepOf: "Paso {{n}} de {{total}}",
+                pickerTitle: "Pulsa + bajo la lista de grabación y arrastra la app al selector de archivos.",
+                pickerDropTitle: "Arrastra la app al selector de archivos y pulsa Abrir.",
+                pickerRetry: "Si sigue sin funcionar, selecciona la app, pulsa − y vuelve a añadirla con +.",
+                pickerSelection: "Comprueba la app, pulsa Abrir y sigue las indicaciones.",
                 remoteDragTitle: "Si falta la app, arrástrala a la lista y actívala.",
-                controlDragTitle: "Si falta la app, arrástrala a la lista.", reviewControl: "Pulsa ⓘ y revisa el control de todo el Mac.",
+                controlAddTitle: "Pulsa + y elige la app de abajo. Si ya aparece, pulsa ⓘ a su lado.", reviewControl: "Pulsa ⓘ y revisa el control de todo el Mac.",
+                copyPath: "Copiar ruta", manualAdd: "¿No aparece? Copia la ruta y pulsa + bajo la lista.",
+                pathCopied: "Ruta copiada. Pulsa +, luego ⇧⌘G, pega la ruta y pulsa Intro.",
                 dragHint: "Arrastrar", waiting: "En espera",
                 dragTitle: "Arrastra esto a la lista de arriba", dragSubtitle: "Después, confirma cuando macOS lo pida",
                 dropTitle: "Suéltalo en cualquier parte de la lista", dropHere: "Suelta aquí",
@@ -216,8 +254,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Fermer", accessibility: "Accessibilité", screenRecording: "Enregistrement de l’écran",
                 stepOf: "Étape {{n}} sur {{total}}",
+                pickerTitle: "Cliquez sur + sous la liste de capture et glissez l’app dans le sélecteur de fichiers.",
+                pickerDropTitle: "Glissez l’app dans le sélecteur de fichiers puis cliquez sur Ouvrir.",
+                pickerRetry: "Si nécessaire, sélectionnez l’app, retirez-la avec − puis rajoutez-la avec +.",
+                pickerSelection: "Vérifiez l’app, cliquez sur Ouvrir et suivez les instructions.",
                 remoteDragTitle: "App absente ? Glissez-la dans la liste et activez-la.",
-                controlDragTitle: "App absente ? Glissez-la dans la liste.", reviewControl: "Cliquez sur ⓘ et vérifiez le contrôle de tout le Mac.",
+                controlAddTitle: "Cliquez sur + et choisissez l’app ci-dessous. Déjà dans la liste ? Cliquez sur ⓘ.", reviewControl: "Cliquez sur ⓘ et vérifiez le contrôle de tout le Mac.",
+                copyPath: "Copier le chemin", manualAdd: "App absente ? Copiez le chemin et cliquez sur + sous la liste.",
+                pathCopied: "Chemin copié. Cliquez sur +, tapez ⇧⌘G, collez le chemin et validez.",
                 dragHint: "Faire glisser", waiting: "En attente",
                 dragTitle: "Faites glisser ceci dans la liste", dragSubtitle: "Puis confirmez quand macOS le demande",
                 dropTitle: "Déposez-le n’importe où dans la liste", dropHere: "Déposez ici",
@@ -234,8 +278,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Schließen", accessibility: "Bedienungshilfen", screenRecording: "Bildschirmaufnahme",
                 stepOf: "Schritt {{n}} von {{total}}",
+                pickerTitle: "Klicke unter der Aufnahmeliste auf + und ziehe die App in die Dateiauswahl.",
+                pickerDropTitle: "Ziehe die App in die Dateiauswahl und klicke auf „Öffnen“.",
+                pickerRetry: "Bei Bedarf die App auswählen, mit − entfernen und mit + neu hinzufügen.",
+                pickerSelection: "Prüfe die App, klicke auf „Öffnen“ und folge den Anweisungen.",
                 remoteDragTitle: "App fehlt? Ziehe sie in die Liste und aktiviere sie.",
-                controlDragTitle: "App fehlt? Ziehe sie in die Liste.", reviewControl: "Prüfe unter ⓘ den Zugriff auf den gesamten Mac.",
+                controlAddTitle: "Klicke auf + und wähle die App unten. Schon gelistet? Klicke daneben auf ⓘ.", reviewControl: "Prüfe unter ⓘ den Zugriff auf den gesamten Mac.",
+                copyPath: "Pfad kopieren", manualAdd: "App fehlt? Kopiere den Pfad und klicke unter der Liste auf +.",
+                pathCopied: "Pfad kopiert. Klicke auf +, drücke ⇧⌘G, füge den Pfad ein und drücke Return.",
                 dragHint: "Ziehen", waiting: "Warten",
                 dragTitle: "In die Liste oben ziehen", dragSubtitle: "Dann bestätigen, wenn macOS fragt",
                 dropTitle: "Irgendwo in der Liste ablegen", dropHere: "Hier ablegen",
@@ -252,8 +302,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Fechar", accessibility: "Acessibilidade", screenRecording: "Gravação do ecrã",
                 stepOf: "Passo {{n}} de {{total}}",
+                pickerTitle: "Clique em + sob a lista de gravação e arraste a app para o seletor de ficheiros.",
+                pickerDropTitle: "Arraste a app para o seletor de ficheiros e clique em Abrir.",
+                pickerRetry: "Se necessário, selecione a app, remova-a com − e volte a adicioná-la com +.",
+                pickerSelection: "Verifique a app, clique em Abrir e siga as instruções.",
                 remoteDragTitle: "Não aparece? Arraste para a lista e ative.",
-                controlDragTitle: "Não aparece? Arraste a aplicação para a lista.", reviewControl: "Clique em ⓘ e reveja o acesso a todo o Mac.",
+                controlAddTitle: "Clique em + e escolha a app abaixo. Se já constar da lista, clique em ⓘ.", reviewControl: "Clique em ⓘ e reveja o acesso a todo o Mac.",
+                copyPath: "Copiar caminho", manualAdd: "Não aparece? Copie o caminho e clique em + sob a lista.",
+                pathCopied: "Caminho copiado. Clique em +, prima ⇧⌘G, cole o caminho e prima Return.",
                 dragHint: "Arrastar", waiting: "A aguardar",
                 dragTitle: "Arraste isto para a lista acima", dragSubtitle: "Depois confirme quando o macOS pedir",
                 dropTitle: "Largue-o em qualquer ponto da lista", dropHere: "Largue aqui",
@@ -270,8 +326,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Fechar", accessibility: "Acessibilidade", screenRecording: "Gravação de Tela",
                 stepOf: "Etapa {{n}} de {{total}}",
+                pickerTitle: "Clique em + abaixo da lista de gravação e arraste o app para o seletor de arquivos.",
+                pickerDropTitle: "Arraste o app para o seletor de arquivos e clique em Abrir.",
+                pickerRetry: "Se necessário, selecione o app, remova com − e adicione novamente com +.",
+                pickerSelection: "Confira o app, clique em Abrir e siga as instruções.",
                 remoteDragTitle: "Não aparece? Arraste para a lista e ative.",
-                controlDragTitle: "Não aparece? Arraste o app para a lista.", reviewControl: "Clique em ⓘ e reveja o acesso a todo o Mac.",
+                controlAddTitle: "Clique em + e escolha o app abaixo. Se já estiver na lista, clique em ⓘ.", reviewControl: "Clique em ⓘ e reveja o acesso a todo o Mac.",
+                copyPath: "Copiar caminho", manualAdd: "Não aparece? Copie o caminho e clique em + abaixo da lista.",
+                pathCopied: "Caminho copiado. Clique em +, pressione ⇧⌘G, cole o caminho e pressione Enter.",
                 dragHint: "Arrastar", waiting: "Aguardando",
                 dragTitle: "Arraste isto para a lista acima", dragSubtitle: "Depois confirme quando o macOS pedir",
                 dropTitle: "Solte em qualquer lugar da lista", dropHere: "Solte aqui",
@@ -288,8 +350,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "闔", accessibility: "輔助使用", screenRecording: "螢幕錄製",
                 stepOf: "第 {{n}} 步，凡 {{total}} 步",
+                pickerTitle: "按錄影列下「＋」，再拖下方 App 至選檔窗",
+                pickerDropTitle: "曳下方應用至選檔窗，按「打開」。",
+                pickerRetry: "若仍未效，選之，按「−」移除，再按「＋」加入。",
+                pickerSelection: "核對所選 App，按「打開」，依提示授權",
                 remoteDragTitle: "列表中沒有？將下方 App 拖入列表，再開啟開關",
-                controlDragTitle: "列中無之，曳下方應用入列。", reviewControl: "按一下 App 旁的 ⓘ，確認權限後允許控制整台 Mac",
+                controlAddTitle: "按「＋」選下方應用。若已在列，按右側 ⓘ。", reviewControl: "按一下 App 旁的 ⓘ，確認權限後允許控制整台 Mac",
+                copyPath: "拷貝 App 路徑", manualAdd: "仍未出現？拷貝 App 路徑，再按列表下方的「＋」",
+                pathCopied: "已拷貝路徑。按列表下方的「＋」，按 ⇧⌘G，貼上路徑並按 Return。",
                 dragHint: "按住拖曳", waiting: "待君開啟",
                 dragTitle: "曳之入上列", dragSubtitle: "釋之，依系統所示確認",
                 dropTitle: "釋於列中任處", dropHere: "釋於此",
@@ -306,8 +374,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "阖", accessibility: "辅助功能", screenRecording: "屏幕录制",
                 stepOf: "第 {{n}} 步，凡 {{total}} 步",
+                pickerTitle: "点录屏列下「＋」，再拖下方 App 至选档窗",
+                pickerDropTitle: "曳下方应用至选档窗，点「打开」。",
+                pickerRetry: "若仍未效，选之，点「−」移除，再点「＋」添加。",
+                pickerSelection: "核对所选 App，点「打开」，依提示授权",
                 remoteDragTitle: "列表里没有？将下方 App 拖入列表，再打开开关",
-                controlDragTitle: "列中无之，曳下方应用入列。", reviewControl: "点 App 旁的 ⓘ，核对权限后允许整机控制",
+                controlAddTitle: "点「＋」选下方应用。若已在列，点右侧 ⓘ。", reviewControl: "点 App 旁的 ⓘ，核对权限后允许整机控制",
+                copyPath: "复制 App 路径", manualAdd: "仍没出现？复制 App 路径，再点列表下方的「＋」",
+                pathCopied: "路径已复制。点列表下方的「＋」，按 ⇧⌘G，粘贴路径并回车。",
                 dragHint: "按住拖动", waiting: "待君打开",
                 dragTitle: "曳之入上列", dragSubtitle: "释之，依系统所示确认",
                 dropTitle: "释于列中任处", dropHere: "释于此",
@@ -324,8 +398,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Tutup", accessibility: "Aksesibilitas", screenRecording: "Perekaman Layar",
                 stepOf: "Langkah {{n}} dari {{total}}",
+                pickerTitle: "Klik + di bawah daftar rekaman layar, lalu seret app ke pemilih file.",
+                pickerDropTitle: "Seret app ke pemilih file, lalu klik Buka.",
+                pickerRetry: "Jika belum berfungsi, pilih app, hapus dengan − dan tambahkan lagi dengan +.",
+                pickerSelection: "Periksa app, klik Buka, lalu ikuti petunjuk sistem.",
                 remoteDragTitle: "Belum ada? Seret app ke daftar, lalu nyalakan.",
-                controlDragTitle: "Belum ada? Seret app ke daftar.", reviewControl: "Klik ⓘ untuk meninjau izin mengontrol seluruh Mac.",
+                controlAddTitle: "Klik + dan pilih app di bawah. Jika sudah tercantum, klik ⓘ di sebelahnya.", reviewControl: "Klik ⓘ untuk meninjau izin mengontrol seluruh Mac.",
+                copyPath: "Salin jalur", manualAdd: "Belum muncul? Salin jalur dan klik + di bawah daftar.",
+                pathCopied: "Jalur disalin. Klik +, tekan ⇧⌘G, tempel jalur, lalu tekan Return.",
                 dragHint: "Seret", waiting: "Menunggu",
                 dragTitle: "Seret ke daftar di atas", dragSubtitle: "Lalu konfirmasikan saat diminta macOS",
                 dropTitle: "Lepaskan di dalam daftar", dropHere: "Lepaskan di sini",
@@ -342,8 +422,14 @@ private struct GuideCopy {
             return GuideCopy(
                 close: "Close", accessibility: "Accessibility", screenRecording: "Screen Recording",
                 stepOf: "Step {{n}} of {{total}}",
+                pickerTitle: "Click + below the screen recording list, then drag this app into the file picker.",
+                pickerDropTitle: "Drag the app below into the file picker, then click Open.",
+                pickerRetry: "If it still fails, select the app, remove it with −, then add it again with +.",
+                pickerSelection: "Check the selected app, click Open and follow the system prompts.",
                 remoteDragTitle: "Not listed? Drag the app below into the list, then turn it on.",
-                controlDragTitle: "Not listed? Drag the app below into the list.", reviewControl: "Click ⓘ to review control of your entire Mac.",
+                controlAddTitle: "Click + and choose the app below. Already listed? Click ⓘ next to it.", reviewControl: "Click ⓘ to review control of your entire Mac.",
+                copyPath: "Copy app path", manualAdd: "Still missing? Copy the app path and click + below the list.",
+                pathCopied: "Path copied. Click + below the list, press ⇧⌘G, paste the path and press Return.",
                 dragHint: "Drag", waiting: "Waiting",
                 dragTitle: "Drag this into the list above", dragSubtitle: "Then confirm when macOS asks",
                 dropTitle: "Drop it anywhere in the list", dropHere: "Drop here",
@@ -427,7 +513,7 @@ private final class PassthroughHostView: NSView {
     }
 }
 
-private final class NonactivatingCloseButton: NSButton {
+private final class NonactivatingButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
@@ -570,15 +656,15 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
         updateTrailing()
     }
 
-    func showRemoteHint(for mode: CardMode) {
+    func showRemoteHint(for mode: CardMode, highlightDrag: Bool, help: String?) {
         guard let copy = remoteCopy else { return }
-        emphasizesDrag = mode == .drag || mode == .stale
+        emphasizesDrag = highlightDrag && (mode == .drag || mode == .stale)
         let waiting: Bool
         if case .turnOn = mode { waiting = true } else { waiting = false }
         remoteHint.isHidden = !emphasizesDrag && !waiting
         remoteHint.stringValue = emphasizesDrag ? copy.dragHint : copy.waiting
         remoteHint.textColor = emphasizesDrag ? .labelColor : .secondaryLabelColor
-        setAccessibilityHelp(emphasizesDrag ? copy.remoteDragTitle : nil)
+        setAccessibilityHelp(help)
         updateTrailing()
         updateLayerColors()
     }
@@ -696,6 +782,7 @@ private final class DraggableApplicationView: NSView, NSDraggingSource {
 private enum CardMode: Equatable {
     case drag
     case dropping
+    case pickerSelection
     case confirming
     case turnOn(located: Bool)
     case verifying
@@ -716,6 +803,7 @@ private func resolveCardMode(
     listReadable: Bool,
     row: ListRowObservation?,
     switchHint: Bool,
+    pickerSelection: Bool = false,
     now: Date = Date()
 ) -> CardMode {
     if complete { return .complete }
@@ -726,6 +814,7 @@ private func resolveCardMode(
         if let since = row.enabledSince, now.timeIntervalSince(since) >= enabledRowGrace { return .stale }
         return .verifying
     }
+    if pickerSelection { return .pickerSelection }
     if listReadable { return .drag }
     return dragged ? .turnOn(located: switchHint) : .drag
 }
@@ -747,7 +836,12 @@ private final class PermissionCardController: NSViewController {
     private let eyebrowLabel = NSTextField(labelWithString: "")
     private let titleLabel = NSTextField(wrappingLabelWithString: "")
     private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
-    private let closeButton = NonactivatingCloseButton()
+    private let closeButton = NonactivatingButton()
+    let pathButton = NonactivatingButton()
+    private let pathPasteboard: NSPasteboard
+    private var attemptedDrop = false
+    private var copiedPath = false
+    private var pickerVisible = false
     let appRow: DraggableApplicationView
     private var widthConstraint: NSLayoutConstraint?
     private(set) var permission: Permission = .accessibility
@@ -780,10 +874,14 @@ private final class PermissionCardController: NSViewController {
         }
     }
 
+    var usesAppPicker: Bool { remoteDesktop && protectionOverride && permission != .complete }
     var displayName: String { listName ?? fallbackName }
     var preferredWidth: CGFloat { remoteDesktop ? remoteCardWidth : cardWidth }
 
-    init(appURL: URL, locale: GuideLocale, remoteName: String? = nil, protectionOverride: Bool = CommandLine.arguments.contains("--protection-override")) {
+    init(appURL: URL, locale: GuideLocale, remoteName: String? = nil,
+         protectionOverride: Bool = CommandLine.arguments.contains("--protection-override"),
+         pathPasteboard: NSPasteboard = .general) {
+        self.pathPasteboard = pathPasteboard
         self.protectionOverride = protectionOverride
         self.remoteDesktop = remoteName != nil
         self.locale = locale
@@ -834,6 +932,24 @@ private final class PermissionCardController: NSViewController {
         closeButton.target = self
         closeButton.action = #selector(closeRequested)
         materialView.addSubview(closeButton)
+
+        if remoteDesktop {
+            pathButton.translatesAutoresizingMaskIntoConstraints = false
+            pathButton.title = copy.copyPath
+            pathButton.font = .systemFont(ofSize: 11, weight: .medium)
+            pathButton.isBordered = false
+            pathButton.contentTintColor = .linkColor
+            pathButton.target = self
+            pathButton.action = #selector(copyAppPath)
+            pathButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+            materialView.addSubview(pathButton)
+            NSLayoutConstraint.activate([
+                pathButton.trailingAnchor.constraint(equalTo: closeButton.leadingAnchor, constant: -8),
+                pathButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
+                pathButton.heightAnchor.constraint(equalToConstant: 24),
+                eyebrowLabel.trailingAnchor.constraint(lessThanOrEqualTo: pathButton.leadingAnchor, constant: -6),
+            ])
+        }
 
         appRow.translatesAutoresizingMaskIntoConstraints = false
         materialView.addSubview(appRow)
@@ -902,7 +1018,10 @@ private final class PermissionCardController: NSViewController {
         }
         appRow.onDragEnded = { [weak self] operation in
             guard let self else { return }
+            attemptedDrop = true
+            copiedPath = false
             if operation.contains(.copy) { hasBeenDragged = true }
+            if remoteDesktop && mode != .dropping { render() }
             onDragEnded?(permission, operation)
         }
         render()
@@ -937,6 +1056,12 @@ private final class PermissionCardController: NSViewController {
             permission = .complete
             hasBeenDragged = true
         }
+        if previous != permission {
+            mode = .drag
+            pickerVisible = false
+            attemptedDrop = false
+            copiedPath = false
+        }
         if previous != permission && previous != .complete {
             lastCompletedPermission = previous
             listName = nil
@@ -951,16 +1076,16 @@ private final class PermissionCardController: NSViewController {
         } else {
             closeTimer?.invalidate()
             closeTimer = nil
-            if mode == .complete { mode = .drag }
         }
         render()
     }
 
-    func present(_ next: CardMode, listName: String?) {
+    func present(_ next: CardMode, listName: String?, pickerVisible: Bool = false) {
         guard permission != .complete else { return }
         let nameChanged = listName != nil && listName != self.listName
         if let listName { self.listName = listName }
-        guard next != mode || nameChanged else { return }
+        guard next != mode || nameChanged || self.pickerVisible != pickerVisible else { return }
+        self.pickerVisible = pickerVisible
         mode = next
         render()
     }
@@ -992,39 +1117,59 @@ private final class PermissionCardController: NSViewController {
         } else {
             eyebrowLabel.stringValue = pane
         }
-        let wholeMacNote = remoteDesktop && protectionOverride && permission == .accessibility
+        let wholeMacNote = usesAppPicker && permission == .accessibility
+        let recordingTitle = pickerVisible ? copy.pickerDropTitle : copy.pickerTitle
+        let addTitle = wholeMacNote ? copy.controlAddTitle : recordingTitle
         let title: String
         let subtitle: String
         switch mode {
         case .drag:
-            title = wholeMacNote ? copy.controlDragTitle : (remoteDesktop ? copy.remoteDragTitle : copy.dragTitle)
+            title = usesAppPicker ? addTitle : (remoteDesktop ? copy.remoteDragTitle : copy.dragTitle)
             subtitle = wholeMacNote ? copy.wholeMac : (remoteDesktop ? "" : copy.dragSubtitle)
         case .dropping:
-            title = copy.dropTitle
-            subtitle = copy.dragSubtitle
+            title = usesAppPicker ? addTitle : copy.dropTitle
+            subtitle = usesAppPicker ? "" : copy.dragSubtitle
+        case .pickerSelection:
+            title = copy.pickerSelection
+            subtitle = wholeMacNote ? copy.wholeMac : ""
         case .confirming:
             title = copy.confirmTitle
             subtitle = copy.confirmSubtitle
         case .turnOn(let located):
-            title = copy.app(copy.turnOnTitle, name)
-            let location = located ? copy.turnOnFound : copy.turnOnSearch
-            subtitle = wholeMacNote ? copy.reviewControl : (remoteDesktop ? "" : location)
+            if wholeMacNote {
+                title = located ? copy.reviewControl : copy.controlAddTitle
+                subtitle = copy.wholeMac
+            } else {
+                title = copy.app(copy.turnOnTitle, name)
+                let location = located ? copy.turnOnFound : copy.turnOnSearch
+                subtitle = remoteDesktop ? "" : location
+            }
         case .verifying:
             title = copy.verifyingTitle
             subtitle = copy.verifyingSubtitle
         case .stale:
-            title = copy.staleTitle
-            subtitle = copy.staleSubtitle
+            title = wholeMacNote ? copy.reviewControl : copy.staleTitle
+            subtitle = wholeMacNote ? copy.wholeMac : (usesAppPicker ? copy.pickerRetry : copy.staleSubtitle)
         case .complete:
             title = remoteDesktop ? copy.permission(copy.doneTitle, pane) : copy.readyTitle
             subtitle = ""
         }
-        titleLabel.stringValue = title
-        subtitleLabel.stringValue = subtitle
-        subtitleLabel.isHidden = subtitle.isEmpty
+        let canAdd = remoteDesktop && (mode == .drag || mode == .turnOn(located: false))
+        pathButton.isHidden = !canAdd
+        if canAdd && copiedPath {
+            titleLabel.stringValue = copy.pathCopied
+        } else if canAdd && attemptedDrop && mode == .drag && !pickerVisible {
+            titleLabel.stringValue = copy.manualAdd
+        } else {
+            titleLabel.stringValue = title
+        }
+        let showAlternative = canAdd && attemptedDrop && !copiedPath && mode == .turnOn(located: false) && subtitle.isEmpty
+        subtitleLabel.stringValue = showAlternative ? copy.manualAdd : subtitle
+        subtitleLabel.isHidden = subtitleLabel.stringValue.isEmpty
         appRow.completed = mode == .complete
-        appRow.dragEnabled = mode != .complete
-        appRow.showRemoteHint(for: mode)
+        appRow.dragEnabled = mode != .complete && (!wholeMacNote || pickerVisible)
+        appRow.showRemoteHint(for: mode, highlightDrag: !usesAppPicker || (pickerVisible && !wholeMacNote && !copiedPath),
+                              help: mode == .complete ? nil : titleLabel.stringValue)
         appRow.alphaValue = mode == .dropping ? 0.4 : 1
         updateTokenMotion()
         view.needsLayout = true
@@ -1034,7 +1179,8 @@ private final class PermissionCardController: NSViewController {
 
     private func updateTokenMotion() {
         appRow.layer?.removeAnimation(forKey: "lift")
-        guard mode == .drag || mode == .stale, !reduceMotion else { return }
+        guard mode == .drag || mode == .stale, !reduceMotion,
+              !remoteDesktop || appRow.emphasizesDrag else { return }
         let lift = CAKeyframeAnimation(keyPath: "transform.translation.y")
         lift.values = [0, 3, 0, 0]
         lift.keyTimes = [0, 0.18, 0.4, 1]
@@ -1052,6 +1198,14 @@ private final class PermissionCardController: NSViewController {
         closeTimer?.invalidate()
         closeTimer = nil
         appRow.layer?.removeAllAnimations()
+    }
+
+    @objc private func copyAppPath() {
+        guard remoteDesktop, !pathButton.isHidden else { return }
+        pathPasteboard.clearContents()
+        copiedPath = pathPasteboard.setString(appURL.path, forType: .string)
+        if !copiedPath { NSSound.beep() }
+        render()
     }
 
     @objc private func closeRequested() { onClose?() }
@@ -1513,6 +1667,7 @@ private final class PermissionGuideCoordinator {
     private var didNotifySettingsClosed = false
     private var isDragging = false
     private var lastDropAt: Date?
+    private var pickerDropAt: Date?
     private var target = SettingsTarget()
     private var switchTarget: NSPoint?
     private var switchWindowSize: NSSize?
@@ -1584,6 +1739,7 @@ private final class PermissionGuideCoordinator {
         cardController.onDragBegan = { [weak self] permission in
             guard let self else { return }
             isDragging = true
+            pickerDropAt = nil
             probe.invalidate()
             emit(["type": "drag-began", "permission": permission.rawValue])
             refreshAttachment()
@@ -1591,7 +1747,9 @@ private final class PermissionGuideCoordinator {
         cardController.onDragEnded = { [weak self] permission, operation in
             guard let self else { return }
             isDragging = false
-            if operation.contains(.copy) {
+            if cardController.usesAppPicker && operation == .generic {
+                pickerDropAt = Date()
+            } else if operation.contains(.copy) {
                 lastDropAt = Date()
                 revealAttempts = 0
             }
@@ -1639,6 +1797,7 @@ private final class PermissionGuideCoordinator {
         )
         if revealPermission != cardController.permission {
             revealPermission = cardController.permission
+            pickerDropAt = nil
             revealAttempts = 0
             observedRowTitle = nil
             rowEnabledSince = nil
@@ -1664,7 +1823,11 @@ private final class PermissionGuideCoordinator {
     private func refreshAttachment() {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: systemSettingsBundleIdentifier)
         guard let settingsApp = apps.first(where: { $0.isActive }) ?? apps.first,
-              let settingsInfo = systemSettingsWindowInfo(pid: settingsApp.processIdentifier)
+              let settingsInfo = systemSettingsWindowInfo(
+                  pid: settingsApp.processIdentifier,
+                  pickerParentWindow: cardController.usesAppPicker ? target.number : nil,
+                  inferPickerParent: cardController.usesAppPicker && target.number == nil
+              )
         else {
             if !isDragging {
                 didEstablishFallbackWindowBaseline = false
@@ -1704,6 +1867,7 @@ private final class PermissionGuideCoordinator {
 
         if authSheetVisible && !hasModalSheet {
             authSheetVisible = false
+            pickerDropAt = nil
             probe.invalidate()
             emit(["type": "auth-sheet-dismissed"])
         } else if !authSheetVisible && hasModalSheet {
@@ -1747,20 +1911,22 @@ private final class PermissionGuideCoordinator {
             dragged: cardController.hasBeenDragged,
             listReadable: probe.readable,
             row: row.map { ListRowObservation(enabled: $0.enabled, enabledSince: rowEnabledSince) },
-            switchHint: switchTarget != nil
+            switchHint: switchTarget != nil,
+            pickerSelection: pickerDropAt.map { hasModalSheet || Date().timeIntervalSince($0) < pickerSelectionGrace } ?? false
         )
         if let snapshot, mode == .turnOn(located: true) || mode == .stale,
            revealAttempts < 4, probe.needsReveal(snapshot), probe.reveal(snapshot) {
             revealAttempts += 1
         }
         if !complete, let title = settingsInfo.title, !title.isEmpty { cardController.livePaneTitle = title }
-        cardController.present(mode, listName: row?.title)
+        cardController.present(mode, listName: row?.title, pickerVisible: settingsInfo.pickerVisible)
 
         placeCard(settingsFrame: settingsFrame, settingsWindow: settingsInfo.windowNumber)
         placeOverlay(
             settingsFrame: settingsFrame,
             settingsWindow: settingsInfo.windowNumber,
-            hidden: hasModalSheet || complete,
+            hidden: hasModalSheet || complete || (isDragging && cardController.usesAppPicker)
+                || cardController.requestedPane == .protectionOverride,
             snapshot: snapshot,
             mode: mode
         )
@@ -1930,7 +2096,7 @@ private struct SettingsTarget {
     ]
 
     private var process: pid_t?
-    private var number: Int?
+    private(set) var number: Int?
     private var page: String?
     private var startedAt: Date?
 
@@ -1968,6 +2134,7 @@ private struct SystemSettingsWindowInfo {
     let frame: NSRect
     let windowNumber: Int
     let axHasModalSheet: Bool?
+    let pickerVisible: Bool
     let layerZeroWindowIDs: Set<CGWindowID>
     let attachedSheetCandidateWindowIDs: Set<CGWindowID>
 }
@@ -2069,9 +2236,34 @@ private func systemSettingsAttachedSheetCandidates(
     })
 }
 
-private func systemSettingsWindowInfo(pid: pid_t) -> SystemSettingsWindowInfo? {
+private func attachedAppPicker(
+    windows: [(id: CGWindowID, frame: CGRect)], parentID: CGWindowID
+) -> (id: CGWindowID, frame: CGRect)? {
+    guard let index = windows.firstIndex(where: { $0.id == parentID }) else { return nil }
+    let parent = windows[index].frame
+    return windows[..<index].first { candidate in
+        let frame = candidate.frame
+        return frame.width > 360 && frame.height > 260 &&
+            abs(frame.midX - parent.midX) <= 3 &&
+            (0...96).contains(frame.minY - parent.minY)
+    }
+}
+
+private func inferredPickerParent(
+    windows: [(id: CGWindowID, frame: CGRect)], pickerID: CGWindowID
+) -> CGWindowID? {
+    windows.first { candidate in
+        candidate.id != pickerID &&
+            attachedAppPicker(windows: windows, parentID: candidate.id)?.id == pickerID
+    }?.id
+}
+
+private func systemSettingsWindowInfo(
+    pid: pid_t, pickerParentWindow: Int?, inferPickerParent: Bool = false
+) -> SystemSettingsWindowInfo? {
     guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] else { return nil }
+    var windowTitles: [CGWindowID: String?] = [:]
     var bestTitle: String?
     var bestArea: CGFloat = 0
     var bestRect: CGRect?
@@ -2087,6 +2279,7 @@ private func systemSettingsWindowInfo(pid: pid_t) -> SystemSettingsWindowInfo? {
               let windowID = info[kCGWindowNumber as String] as? NSNumber else { continue }
         let cgWindowID = CGWindowID(windowID.intValue)
         layerZeroWindows.append((id: cgWindowID, frame: rect))
+        windowTitles[cgWindowID] = info[kCGWindowName as String] as? String
         guard rect.width > 360, rect.height > 260 else { continue }
         let area = rect.width * rect.height
         guard area > bestArea else { continue }
@@ -2095,18 +2288,36 @@ private func systemSettingsWindowInfo(pid: pid_t) -> SystemSettingsWindowInfo? {
         bestRect = rect
         bestWindowID = cgWindowID
     }
-    guard let cgFrame = bestRect else { return nil }
+    guard var cgFrame = bestRect else { return nil }
+    var modal = systemSettingsHasModalPresentation(pid: pid)
+    var pickerID: CGWindowID?
+    var pickerParentWindow = pickerParentWindow
+    if pickerParentWindow == nil, inferPickerParent,
+       let parentID = inferredPickerParent(windows: layerZeroWindows, pickerID: bestWindowID) {
+        pickerParentWindow = Int(parentID)
+    }
+    if let pickerParentWindow, let parentID = CGWindowID(exactly: pickerParentWindow),
+       let parent = layerZeroWindows.first(where: { $0.id == parentID }),
+       let picker = attachedAppPicker(windows: layerZeroWindows, parentID: parentID),
+       bestWindowID == parentID || bestWindowID == picker.id {
+        bestWindowID = parentID
+        bestTitle = windowTitles[parentID] ?? nil
+        cgFrame = parent.frame.union(picker.frame)
+        pickerID = picker.id
+        modal = true
+    }
+    var attachedSheets = systemSettingsAttachedSheetCandidates(
+        windows: layerZeroWindows, mainWindowID: bestWindowID, mainFrame: cgFrame
+    )
+    if let pickerID { attachedSheets.insert(pickerID) }
     return SystemSettingsWindowInfo(
         title: bestTitle,
         frame: appKitRect(fromQuartz: cgFrame),
         windowNumber: Int(bestWindowID),
-        axHasModalSheet: systemSettingsHasModalPresentation(pid: pid),
+        axHasModalSheet: modal,
+        pickerVisible: pickerID != nil,
         layerZeroWindowIDs: Set(layerZeroWindows.map(\.id)),
-        attachedSheetCandidateWindowIDs: systemSettingsAttachedSheetCandidates(
-            windows: layerZeroWindows,
-            mainWindowID: bestWindowID,
-            mainFrame: cgFrame
-        )
+        attachedSheetCandidateWindowIDs: attachedSheets
     )
 }
 

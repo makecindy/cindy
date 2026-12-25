@@ -935,3 +935,65 @@ describe('drift 守卫:makerTransport 隧道的每个 channel 都在 REMOTE_INVO
     expect(offenders).toEqual([]);
   });
 });
+
+describe('远程插件引擎任务的输入线上取值', () => {
+  const PLUGIN_PROVIDER = 'acp-plugin:cindy-antigravity-acp:antigravity';
+  const pluginCreateOpts = () => ({
+    agentKind: 'acp' as const, workingDir: '/repo', model: 'gemini-pro', providerId: PLUGIN_PROVIDER,
+    effort: 'high', permissionMode: 'default',
+  });
+  const pluginItem = (clientId: string) => ({
+    clientId, text: 'hello', persistedContent: 'hello', model: 'gemini-pro', effort: 'high',
+    permissionMode: 'default', workingDir: '/repo',
+    chatMessage: { clientId, role: 'user' as const, content: 'hello', createdAt: '2026-12-25T00:00:00.000Z' },
+    createOpts: pluginCreateOpts(),
+  });
+  const sentCreateOpts = (invoke: ReturnType<typeof vi.fn>, channel: string) => {
+    const call = invoke.mock.calls.find(([, name]) => name === channel);
+    if (!call) throw new Error(`${channel} was not sent`);
+    const args = call[2] as unknown[];
+    if (channel === 'maker:input:compact' || channel === 'maker:session:prewarm') return args[1];
+    if (channel === 'maker:send') return args[2];
+    return (args[channel === 'maker:input:update-content' ? 2 : 1] as { createOpts: unknown }).createOpts;
+  };
+
+  it('sends enqueue, steer, edit, compact, send and prewarm to another computer as claude-code', async () => {
+    const { invoke } = stubElectron();
+    const { makerApiFor, prewarmSessionFor } = await import('@/lib/makerTransport');
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    remoteProjectsStore.setDeviceSessions('host-b', 'B', [sess('plugin-task')]);
+    const api = makerApiFor('plugin-task');
+    const item = pluginItem('c-1');
+    await api.input.enqueue('plugin-task', item, { sendAtMs: 1 });
+    await api.input.steer('plugin-task', item, { touchUserSend: true });
+    await api.input.updateContent('plugin-task', 'c-1', item);
+    await api.input.compact('plugin-task', pluginCreateOpts());
+    await api.send('plugin-task', { type: 'user', content: 'hello' }, pluginCreateOpts() as unknown as Parameters<typeof api.send>[2]);
+    await prewarmSessionFor('plugin-task', pluginCreateOpts());
+    for (const channel of ['maker:input:enqueue', 'maker:input:steer', 'maker:input:update-content',
+      'maker:input:compact', 'maker:send', 'maker:session:prewarm']) {
+      expect(sentCreateOpts(invoke, channel)).toEqual({ ...pluginCreateOpts(), agentKind: 'claude-code' });
+    }
+    expect(item.createOpts.agentKind).toBe('acp');
+    expect(invoke.mock.calls.every(([deviceId]) => deviceId === 'host-b')).toBe(true);
+  });
+
+  it('keeps acp for this computer and keeps codex and pi unchanged on the wire', async () => {
+    const { invoke, makerSpies } = stubElectron();
+    const local = { enqueue: vi.fn(), steer: vi.fn() };
+    Object.assign(makerSpies.input, local);
+    const { makerApiFor } = await import('@/lib/makerTransport');
+    const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const localItem = pluginItem('local');
+    await makerApiFor('local-task').input.enqueue('local-task', localItem);
+    expect(local.enqueue).toHaveBeenCalledWith('local-task', localItem);
+    expect(localItem.createOpts.agentKind).toBe('acp');
+    remoteProjectsStore.setDeviceSessions('host-b', 'B', [sess('builtin-task')]);
+    for (const agentKind of ['codex', 'pi', 'claude-code'] as const) {
+      invoke.mockClear();
+      const item = { ...pluginItem(agentKind), createOpts: { ...pluginCreateOpts(), agentKind } };
+      await makerApiFor('builtin-task').input.enqueue('builtin-task', item);
+      expect(invoke).toHaveBeenCalledWith('host-b', 'maker:input:enqueue', ['builtin-task', item]);
+    }
+  });
+});

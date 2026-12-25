@@ -569,7 +569,7 @@ describe('ProviderShareManagePage', () => {
     expect(within(member).getByRole('button', { name: 'providerShare.manage.members.pause' })).toBeTruthy();
     expect(within(member).getByRole('button', { name: 'providerShare.manage.members.remove' })).toBeTruthy();
     const self = screen.getAllByTestId('provider-usage-row')[0]!;
-    expect(within(self).queryByRole('button', { name: /members\.moreAria/ })).toBeNull();
+    expect(within(self).getByRole('button', { name: /members\.moreAria/ })).toBeTruthy();
     expect(self.textContent).not.toMatch(/members\.(statusActive|joined)/);
     expect(screen.queryByTestId('provider-share-member-row')).toBeNull();
     expect(screen.queryByText('providerShare.manage.members.title')).toBeNull();

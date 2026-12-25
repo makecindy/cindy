@@ -257,6 +257,58 @@ it('leaves relay UDP after two session request timeouts within a minute even whi
   expect(path.suspension?.cooldownMs).toBe(RELAY_UDP_DATA_COOLDOWNS_MS[0]);
 });
 
+it('requests relay fallback for two silent control handshakes while registrations are healthy', async () => {
+  const { path, registrations, step, reply } = await upWithAckingRelay(48, { peers: () => ['member', 'other'] });
+  const held: Array<() => void> = [];
+  const offers: string[] = [];
+  const servers: SessionPeer[] = [];
+  function createSession(dst: string) {
+    let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void;
+    let toHost!: (lane: SessionLane, bytes: Uint8Array) => void;
+    const caller = new SessionPeer({ role: 'call', laneFor: () => 'control', wire: {
+      bufferedAmount: 0, onData: cb => { toCaller = cb; }, write: (lane, bytes) => toHost(lane, bytes),
+    } });
+    const host: SessionPeer = new SessionPeer({ role: 'serve', laneFor: () => 'control', wire: {
+      bufferedAmount: 0, onData: cb => { toHost = cb; },
+      write: (lane, bytes) => { held.push(() => toCaller(lane, bytes)); },
+    }, onOpen(id) { offers.push(dst); host.accept(id, { ok: true }); } });
+    servers.push(host);
+    return caller;
+  }
+  const sessions = new Map(['member', 'other'].map(dst => [dst, createSession(dst)]));
+  const stalled = vi.fn((dst: string) => path.noteStall(dst));
+  const links = new AgentNetSessionLinks({
+    session: dst => sessions.get(dst) ?? null, connectionEpoch: () => 1, selfDeviceId: () => 'self',
+    path: () => 'relay', rttMs: () => 220, onRelayStall: stalled,
+    log: { info() {}, debug() {}, warn() {}, error() {} },
+  });
+  try {
+    const first = links.openLink('member', {}, 15_000);
+    const joined = links.openLink('member', {}, 15_000);
+    step(250);
+    const second = links.openLink('other', {}, 15_000);
+    const pending = Promise.all([first, joined, second]);
+    expect(offers).toEqual(['member', 'other']);
+    step(3_750);
+    expect(stalled.mock.calls).toEqual([['member']]);
+    expect(path.suspension).toBeNull();
+    reply();
+    step(250);
+    expect(stalled.mock.calls).toEqual([['member'], ['other']]);
+    expect(path.suspension?.reason).toBe('request-timeouts');
+    expect(registrations().at(-1)!.receiving).toBe(false);
+    expect(path.send('member', new Uint8Array(100))).toBe(false);
+    for (const deliver of held) deliver();
+    await expect(pending).resolves.toEqual([{ ok: true }, { ok: true }, { ok: true }]);
+    expect(offers).toEqual(['member', 'other']);
+    expect(links.isLinkReady('member')).toBe(true);
+    expect(links.isLinkReady('other')).toBe(true);
+  } finally {
+    links.stop();
+    for (const peer of [...sessions.values(), ...servers]) peer.dispose('test-end');
+  }
+});
+
 it('recovers two unanswered reads through relay fallback while UDP registrations and other traffic still arrive', async () => {
   const { path, step, reply } = await upWithAckingRelay(47);
   let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void;
@@ -1639,4 +1691,113 @@ it.each([false, true])('does not choose a now slower relay using an earlier 625 
     router.onProbeRtt(direct, false, 967000);
     expect(router.effectivePreferRelay()).toBe(true);
   } finally { router.stop(); }
+});
+
+it('backs off direct-stall relay hold progressively and preserves auto-switch hysteresis across repeated UDP-to-WS flaps', () => {
+  fakeTimers();
+  let currentPath: 'direct' | 'relay' = 'direct';
+  let localVia: 'udp' | 'websocket' = 'udp';
+  const direct = { address: '198.51.100.44', port: 41000 };
+  const port: PathRoutePort<string> = {
+    closed: () => false,
+    path: () => currentPath,
+    directAddress: () => (currentPath === 'direct' ? direct : null),
+    activeRttMs: () => (currentPath === 'relay' ? 12 : 40),
+    relayAddress: () => 'relay-link',
+    probe: () => undefined,
+    measure: () => undefined,
+    setPreferRelay: () => undefined,
+    writeControl: () => undefined,
+    localRelayVia: () => localVia,
+  };
+  const router = new PathRouter(port, 10_000, () => performance.now(), () => 0.5);
+  try {
+    router.start();
+    router.setCandidates([direct]);
+
+    expect(router.onDirectStalled()).toBe(true);
+    expect(router.effectivePreferRelay()).toBe(true);
+    currentPath = 'relay';
+    vi.advanceTimersByTime(30_000);
+    expect(router.effectivePreferRelay()).toBe(false);
+
+    currentPath = 'direct';
+    router.observePath('direct');
+    vi.advanceTimersByTime(5_000);
+    expect(router.onDirectStalled()).toBe(true);
+    currentPath = 'relay';
+    vi.advanceTimersByTime(30_000);
+    expect(router.effectivePreferRelay()).toBe(true);
+    vi.advanceTimersByTime(30_000);
+    expect(router.effectivePreferRelay()).toBe(false);
+
+    router.onProbeRtt(direct, false, 100_000);
+    router.onProbeRtt('relay-link', true, 10_000);
+    vi.advanceTimersByTime(6_000);
+    router.onProbeRtt(direct, false, 100_000);
+    expect(router.effectivePreferRelay()).toBe(true);
+
+    localVia = 'udp';
+    router.announceRelayVia();
+    vi.advanceTimersByTime(5_000);
+    localVia = 'websocket';
+    router.announceRelayVia();
+    localVia = 'udp';
+    router.announceRelayVia();
+    vi.advanceTimersByTime(5_000);
+    localVia = 'websocket';
+    router.announceRelayVia();
+
+    router.onProbeRtt(direct, false, 10_000);
+    vi.advanceTimersByTime(6_000);
+    router.onProbeRtt(direct, false, 10_000);
+    expect(router.effectivePreferRelay()).toBe(true);
+  } finally {
+    router.stop();
+  }
+});
+
+it('suspends relay UDP with progressive backoff after repeated unacked flaps within two minutes', async () => {
+  fakeTimers();
+  const credentials = { session: new Uint8Array(8).fill(71), key: new Uint8Array(32).fill(72) };
+  const sent: Buffer[] = [];
+  const path = new RelayUdpPath({
+    sendUdp: (_to, datagram) => { sent.push(Buffer.from(datagram)); },
+    server: '203.0.113.77:3478',
+    credentials: () => credentials,
+    peers: () => ['peer-a'],
+    deliver: () => undefined,
+    resolveHost: async () => '203.0.113.77',
+  });
+  paths.push(path);
+  await vi.advanceTimersByTimeAsync(0);
+
+  const ackLatest = () => {
+    const latest = verifyUdpRegister(sent.at(-1)!, credentials.key)!;
+    path.intercept(encodeUdpRegisterAck(credentials, latest.counter, true, COOKIE));
+  };
+
+  ackLatest();
+  expect(path.up).toBe(true);
+  vi.advanceTimersByTime(1_000);
+
+  for (let flap = 0; flap < 3; flap++) {
+    vi.advanceTimersByTime(15_000);
+    vi.advanceTimersByTime(5_000);
+    expect(path.up).toBe(false);
+    if (flap < 2) {
+      ackLatest();
+      expect(path.up).toBe(true);
+      vi.advanceTimersByTime(1_000);
+    }
+  }
+
+  expect(path.suspension).toMatchObject({ reason: 'unacked-sends' });
+  expect(path.suspension!.cooldownMs).toBeGreaterThanOrEqual(30_000);
+  ackLatest();
+  expect(path.up).toBe(false);
+
+  path.networkChanged();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(path.suspension).toBeNull();
 });

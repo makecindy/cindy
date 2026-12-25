@@ -10,6 +10,9 @@ const h = vi.hoisted(() => ({
   migrate: vi.fn(),
   place: vi.fn(),
 }));
+vi.mock('../../subscription-accounts/quotaWriterCore.js', () => ({
+  withDesktopSubscriptionWriter: <T>(work: () => Promise<T>) => work(),
+}));
 vi.mock('../runtime.js', () => ({ runSubscriptionAccountCommand: h.run, readSubscriptionPool: h.readPool }));
 vi.mock('../store.js', () => ({ readAccountBinding: h.binding, migrateLegacyCodexAccounts: h.migrate,
   readLegacyCodexAccountId: () => 'imported' }));
@@ -37,6 +40,7 @@ vi.mock('../../maker-host/model-discovery/anthropic.js', () => ({
   requestAnthropicModelProbe: vi.fn(),
 }));
 import { executeSubscriptionAccountCommand } from '../service.js';
+import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 
 beforeEach(() => {
   h.owner = 'owner-a';
@@ -92,4 +96,31 @@ it('stops legacy placement after the owner changes during registration', async (
     .rejects.toThrow('Subscription accounts changed');
   expect(h.place).not.toHaveBeenCalled();
   expect(h.run).not.toHaveBeenCalled();
+});
+
+it('enables staleWhileRevalidate for remote reads unless forceRefresh is explicitly requested', async () => {
+  await executeSubscriptionAccountCommand({ action: 'read', providerId: 'openai' });
+  expect(h.run).toHaveBeenLastCalledWith({ action: 'read', providerId: 'openai' }, undefined, undefined, undefined);
+
+  await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'peer-mac', channel: 'maker:subscription-accounts' },
+    () => executeSubscriptionAccountCommand({ action: 'read', providerId: 'openai' }),
+  );
+  expect(h.run).toHaveBeenLastCalledWith(
+    { action: 'read', providerId: 'openai' },
+    undefined,
+    undefined,
+    { staleWhileRevalidate: true },
+  );
+
+  await runDeviceLinkInvokeContext(
+    { controllerDeviceId: 'peer-mac', channel: 'maker:subscription-accounts' },
+    () => executeSubscriptionAccountCommand({ action: 'read', providerId: 'openai', forceRefresh: true }),
+  );
+  expect(h.run).toHaveBeenLastCalledWith(
+    { action: 'read', providerId: 'openai', forceRefresh: true },
+    undefined,
+    undefined,
+    undefined,
+  );
 });

@@ -6,7 +6,6 @@ import path from 'node:path';
 import test from 'node:test';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { createHostWindowKeyBinding } from '../agent/wave4/runtimeOwners.js';
-import { createWave4ImRegionalRegistrationWiring, regionalRegistrationFallback } from './wave4-im-regional-registration-wiring.js';
 import type { HostAssemblyContext } from './context.js';
 import { imRegionalProductionFor } from './im-regional-production.js';
 import {
@@ -100,7 +99,7 @@ test('Host main refuses to start without the wired regional production lifecycle
   );
 });
 
-test('staged WeCom registration source stays out of production, stays lazy and refuses standalone Host work once the server attaches without a regional take', async t => {
+test('production WeCom registration source stays lazy, refuses standalone Host work once the server attaches without a regional take, and is disposed by the production close', async t => {
   const f = fakeServices();
   const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'regional-registration-source-')));
   t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
@@ -114,11 +113,8 @@ test('staged WeCom registration source stays out of production, stays lazy and r
     readOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
     isOwnerBoundaryPending: () => false,
   });
-  const production = wireWave4ImRegionalProduction(f.services);
-  assert.deepEqual(Object.keys(production), ['imRegionalProduction']);
-  const staged = createWave4ImRegionalRegistrationWiring(f.services as never, undefined,
-    regionalRegistrationFallback(f.services as never, production.imRegionalProduction));
-  const wired = { ...staged.sources, imRegionalProduction: production.imRegionalProduction };
+  const wired = wireWave4ImRegionalProduction(f.services);
+  assert.deepEqual(Object.keys(wired).sort(), ['captureRegionalRegistration', 'imRegionalProduction']);
   assert.deepEqual([f.holds.length, f.ownerStops.length], [0, 0]);
   const request = (): HostIpcHandlerContext => ({
     owner: { dataOwnerId: 'owner-a', ownerGeneration: 1 }, caller: 'local', callerDocument: 'doc-a',
@@ -136,4 +132,5 @@ test('staged WeCom registration source stays out of production, stays lazy and r
   }
   assert.equal(captures, 1);
   await wired.imRegionalProduction.close();
+  assert.deepEqual([f.holds.length, f.ownerStops.length], [0, 0]);
 });
