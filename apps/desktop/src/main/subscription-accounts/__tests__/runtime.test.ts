@@ -11602,6 +11602,7 @@ describe('unreachable account service', () => {
     queueStore?: Pick<AgentInputCoordinatorDeps, 'loadQueueSnapshot' | 'persistQueueSnapshot'>,
     prepareSendUserMessage?: Parameters<typeof sharedAccountSendTransaction>[0]['prepareSendUserMessage'],
     onNativeStart?: (opts: StartSessionOptions) => void,
+    nativeSessionId?: (opts: StartSessionOptions) => string,
   ) {
     const sessions = new Map<string, Session>();
     const completeNativeTurn = new Map<string, () => void>();
@@ -11612,7 +11613,7 @@ describe('unreachable account service', () => {
       const closed = new Promise<void>(resolve => { finish = resolve; });
       const done = new Promise<boolean>(resolve => { completeNativeTurn.set(opts.sessionId!, () => resolve(true)); });
       onNativeStart?.(opts);
-      return { id: opts.resumeSessionId ?? opts.sessionId!, agentKind: 'codex', model: opts.model!, steer: vi.fn(), getUsageSnapshot: vi.fn(),
+      return { id: nativeSessionId?.(opts) ?? opts.resumeSessionId ?? opts.sessionId!, agentKind: 'codex', model: opts.model!, steer: vi.fn(), getUsageSnapshot: vi.fn(),
         send: async message => { sent.push([opts.sessionId!, message]); },
         close: async () => finish(), abort: async () => {}, events: async function* () {
           if (await Promise.race([closed.then(() => false), done])) yield { type: 'done', data: {} };
@@ -12082,6 +12083,45 @@ describe('unreachable account service', () => {
         expect(sent).toEqual([[id, { type: 'user', content: clientId }]]);
         expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
       }
+    } finally {
+      coordinator.clearSession(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it('dispatches a Codex account retry when resuming forks the history to a new thread id', async () => {
+    vi.useFakeTimers();
+    const id = 'forked-target';
+    const clientId = 'original-account-input';
+    const { coordinator, nativeStart, persisted, sent, sessions } = createCodexAccountRetryHarness(
+      undefined, undefined, undefined,
+      opts => opts.resumeSessionId ? 'forked-' + opts.resumeSessionId : opts.sessionId!,
+    );
+    let offline = false;
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return { authenticated: true, identity: 'first@example.test' };
+    });
+    h.tokens.mockImplementation(async () => ({
+      identity: 'first@example.test', chatgptAccountId: 'first-account', canDispatch: () => true,
+    }));
+    try {
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      offline = true;
+      enqueueCodexRetryInput(coordinator, id, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+      offline = false;
+      await vi.advanceTimersByTimeAsync(3_001);
+      expect(nativeStart).toHaveBeenCalledTimes(1);
+      expect(sessions.get(id)?.sdkSessionId).toBe('forked-native-' + id);
+      expect(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual([clientId]);
+      expect(sent).toEqual([[id, { type: 'user', content: clientId }]]);
+      expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
     } finally {
       coordinator.clearSession(id);
       await Promise.all([...sessions.values()].map(session => session.close()));
