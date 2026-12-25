@@ -2005,6 +2005,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   routedClient.onPeerSendProgress((peer) => {
     linkedShareUpgrade?.notePeerDrained(peer);
   });
+  routedClient.onPeerAckAdvanced((peer) => responsivenessTracker?.notePeerSendProgress(peer));
   routedClient.onPeerStreamAccepted((peer) => {
     if (parseProviderSharePeer(peer)?.role === 'host' && !sessionLinks.ownsOutbound(peer)
       && linkedProviderShareSessionSocket(peer) != null) {

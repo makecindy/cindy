@@ -4195,7 +4195,6 @@ export class Scheduler extends EventEmitter {
     if (this.suspendGapMs <= 0) return;
     const gap = now - last - RUN_HEARTBEAT_INTERVAL_MS;
     if (gap <= this.suspendGapMs) return;
-    let shifted = 0;
     for (const attempt of this.inflightAttempts.values()) {
       attempt.lastProgressAt += gap;
       if (attempt.stallAbortedAt !== undefined) attempt.stallAbortedAt += gap;
@@ -4203,16 +4202,12 @@ export class Scheduler extends EventEmitter {
       if (attempt.storageStallLoggedAt !== undefined) attempt.storageStallLoggedAt += gap;
       if (attempt.lastLongRunningLogAt !== undefined) attempt.lastLongRunningLogAt += gap;
       attempt.startedAt += gap;
-      shifted += 1;
     }
     const suspended = this.didSystemSuspendSince?.(last);
     const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
     const meta = {
-      schedulerInstanceId: this.schedulerInstanceId,
-      processId: this.processId,
-      gapMs: gap,
-      shiftedRuns: shifted,
-      cause,
+      stage: 'stall-accounting',
+      reason: cause,
     };
     if (cause === 'event-loop-stall') {
       this.logger?.warn?.('scheduler: absorbed event-loop stall gap into stall accounting', meta);
