@@ -6626,6 +6626,27 @@ it.each([undefined, 'topic-a'])('keeps group stopping when only topic work exist
 });
 
 describe('main group timeline unread divider', () => {
+
+  it.each([false, true])('limits an older-page failure to the still-visible reading window (jump=%s)', async jump => {
+    const rows = (start: number, count: number) => Array.from({ length: count }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    let rejectOlder!: (error: Error) => void;
+    const loadReadingPage = vi.fn()
+      .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' })
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOlder = reject; }));
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage, threadMeta: { shares: {}, readSeq: '200' } });
+    await render(group({ serverBacked: true, messages: rows(1101, 100), hasMoreBefore: true }), 'ready', undefined, '');
+    await click('botGroup.loadOlder');
+    expect(loadReadingPage).toHaveBeenLastCalledWith('201', 'before');
+    if (jump) {
+      await click('botGroup.jumpToLatest');
+      expect(byId('botGroup.row.msg1200')).not.toBeNull();
+    }
+    await act(async () => rejectOlder(new Error('older page offline')));
+    if (jump) expect(h.alert).not.toHaveBeenCalled();
+    else expect(h.alert).toHaveBeenCalledTimes(1);
+  });
+
   const inReadingTimeline = (testId: string) =>
     [...node.querySelectorAll('[data-testid="botGroup.timeline"]')].at(-1)?.querySelector(`[data-testid="${testId}"]`) ?? null;
 
