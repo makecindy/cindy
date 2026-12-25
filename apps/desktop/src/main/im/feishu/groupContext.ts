@@ -142,7 +142,7 @@ export function buildFeishuReplyContextBlock(
   );
 }
 
-function isTextLikeFile(att: IMAttachment): boolean {
+export function isTextLikeFile(att: IMAttachment): boolean {
   if (att.mimeType?.startsWith('text/')) return true;
   if (att.mimeType === 'application/json') return true;
   return TEXT_FILE_EXTS.has(path.extname(att.originalName).toLowerCase());
@@ -225,19 +225,22 @@ export async function buildFeishuGroupContext(args: {
     return lines;
   };
 
+  const readOnDemand = args.historyMediaToolsAvailable !== false;
   const contextAttachments: IMAttachment[] = [];
   const fileSections: string[] = [];
   const unavailableMedia: string[] = [];
   let fileInlineChars = 0;
   let imagesDone = args.reservedImages ?? 0;
   let filesDone = args.reservedFiles ?? 0;
-  let historyImageCount = 0;
   let imageAttempts = 0;
   let fileAttempts = 0;
   for (const m of [...picked].reverse()) {
     for (const ref of m.attachments) {
       const wantImage = ref.kind === 'image';
-      if (wantImage) historyImageCount++;
+      if (readOnDemand) {
+        unavailableMedia.push(`历史消息 ${m.messageId}：${wantImage ? '图片' : `文件 ${ref.fileName}`} 未自动附上`);
+        continue;
+      }
       if ((wantImage && (imagesDone >= HISTORY_IMAGE_MAX || imageAttempts >= HISTORY_IMAGE_MAX * 2)) ||
           (!wantImage && (filesDone >= HISTORY_FILE_MAX || fileAttempts >= HISTORY_FILE_MAX * 2))) {
         unavailableMedia.push(`历史消息 ${m.messageId}：${wantImage ? '图片' : ref.fileName} 未提供（附件容量上限）`);
@@ -305,7 +308,6 @@ export async function buildFeishuGroupContext(args: {
     ? `\n历史附件实际提供情况（JSON 数据）：${neutralizeFenceTags(JSON.stringify(unavailableMedia))}`
     : '';
   const mediaBlock = truncateChannelHistory(unavailableBlock + filesBlock, CHANNEL_HISTORY_ATTACHMENT_TEXT_MAX_CHARS);
-  const missingHistoryImage = historyImageCount > imagesDone - (args.reservedImages ?? 0);
   const buildPrefix = (lines: string[], lookupNote = ''): string =>
     `<group_chat_context>\n${header}\n${lines.join('\n')}${mediaBlock}\n</group_chat_context>\n` +
     GROUP_HISTORY_NOTE +
@@ -314,8 +316,8 @@ export async function buildFeishuGroupContext(args: {
     formatImHistoryTimeNote() +
     '\n\n';
   return {
-    prefix: buildPrefix(renderLines(true), missingHistoryImage && args.historyMediaToolsAvailable !== false
-      ? '用户问到未提供的图片时，可用 cindy_group_history 的 get_images 按原消息号尝试读取。'
+    prefix: buildPrefix(renderLines(true), readOnDemand && unavailableMedia.length
+      ? '当前请求需要用到历史附件时，用 cindy_group_history 按上面的消息号读取：图片用 get_images，文件、音频和视频用 get_files；用不到就不要读取。'
       : ''),
     displayPrefix: buildPrefix(renderLines(false)),
     contextAttachments,
