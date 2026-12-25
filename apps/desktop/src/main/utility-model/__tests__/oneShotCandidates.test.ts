@@ -134,6 +134,7 @@ vi.mock('../../model-access/gatewayKeyRejection.js', () => ({
 }));
 
 import type { Maker } from '@cindy/maker-core';
+import { CodexAgent } from '@cindy/maker-core/agents/codex';
 import upstreamProfiles from '../../../../../../packages/model-compat/src/upstream-profiles.json';
 import { BUNDLED_CATALOG, buildUserProvider, type PiModelApi } from '@cindy/model-providers';
 import { DictationDictionaryAdvisor } from '@cindy/voice-input-core';
@@ -1741,7 +1742,99 @@ describe('utility one-shot candidates', () => {
       outcomes.length = 0;
       setAuxiliaryChainOutcomeListener((outcome) => { outcomes.push(outcome); });
     });
-    afterEach(() => setAuxiliaryChainOutcomeListener(null));
+    afterEach(() => {
+      vi.useRealTimers();
+      setAuxiliaryChainOutcomeListener(null);
+    });
+
+    it.each(['before-turn', 'abort', 'network', 'timeout'] as const)('distinguishes a wrapped Codex %s when the caller stops', async failure => {
+      vi.useFakeTimers();
+      const caller = new AbortController();
+      const maker = makerMock(true);
+      const release = vi.fn(() => caller.abort());
+      const host = {
+        ensureStarted: async () => {},
+        subscribeThread: vi.fn(() => ({ release })),
+        request: vi.fn(async (method: string) => {
+          if (method === 'thread/start') return { thread: { id: 'thread' } };
+          if (method === 'turn/start') {
+            if (failure === 'network') throw new Error('aborted');
+            if (failure === 'abort') caller.abort();
+            return { turn: { id: 'turn' } };
+          }
+        }),
+      };
+      const agent = {
+        deps: { logger: { child: () => ({ error: vi.fn(), warn: vi.fn() }) } },
+        hostEffectiveCredentialModes: new Map(),
+        acquireHostOperation: async () => ({ host, release: vi.fn() }),
+      } as unknown as CodexAgent;
+      vi.mocked(maker.oneShot).mockImplementationOnce((_kind, text, opts) =>
+        CodexAgent.prototype.oneShot.call(agent, text, opts));
+      readKey.mockReturnValue('test-key');
+      const pending = requestUtilityText(maker, 'caption', {
+        signal: caller.signal,
+        timeoutMs: 40,
+        beforeDispatch: async () => {
+          if (failure === 'before-turn' && host.subscribeThread.mock.calls.length) caller.abort();
+          return true;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(40);
+      const reason = failure === 'timeout' ? 'timeout' : 'request_failed';
+      await expect(pending).resolves.toMatchObject({ ok: false, attempts: [{ reason }] });
+      expect(host.request.mock.calls.filter(([method]) => method === 'turn/start')).toHaveLength(failure === 'before-turn' ? 0 : 1);
+      expect(release).toHaveBeenCalledOnce();
+      expect(maker.oneShot).toHaveBeenCalledOnce();
+      const wrapped = vi.mocked(maker.oneShot).mock.results[0]!.value;
+      await expect(wrapped).rejects.toMatchObject(failure === 'timeout'
+        ? { name: 'OneShotError', reason: 'timeout' }
+        : { name: 'OneShotError', reason: 'network', message: 'aborted' });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(outcomes).toEqual([]);
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      expect(utilityLog.debug).toHaveBeenCalledExactlyOnceWith('utility text chain stopped', { stopped: 'caller_signal', attempts: 1 });
+      if (failure === 'abort' || failure === 'before-turn') expect(utilityLog.warn).not.toHaveBeenCalled();
+      else expect(utilityLog.warn).toHaveBeenCalledExactlyOnceWith('utility text candidate failed, trying next', expect.objectContaining({ reason }));
+    });
+
+    it.each(['timeout', 'caller'] as const)('preserves the first OpenAI subscription stop when %s wins', async first => {
+      vi.useFakeTimers();
+      const caller = new AbortController();
+      const maker = makerMock(true);
+      chainState.refs = ['cat:pool-a:codex:gpt-5.5', 'codex-gpt-5.4-mini'];
+      projectedCatalog.mockReturnValue({ providers: [{
+        id: 'pool-a', name: 'Subscription', source: 'builtin', subscriptionPool: 'openai',
+        agents: ['codex'], auth: { method: 'oauth' },
+        routing: { codex: { upstream: 'https://chatgpt.example/api/v1', authStrategy: 'oauth-passthrough' } },
+        models: { codex: [{ id: 'gpt-5.5', name: 'GPT-5.5', contextWindow: 272_000 }] },
+      }] } as never);
+      const lease = { account: { id: 'pool-account' }, assertDispatchable: vi.fn(),
+        observeFailure: vi.fn(), running: vi.fn(), release: vi.fn() };
+      acquireAccount.mockResolvedValueOnce(lease as unknown as import('../../subscription-accounts/runtime.js').SubscriptionAccountLease);
+      readCodexCreds.mockResolvedValue({ accessToken: 'test-token', accountId: 'pool-account' });
+      fetchMock.mockImplementationOnce((_url, init) => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          caller.abort();
+          reject(init.signal?.reason);
+        }, { once: true });
+      }));
+      const pending = requestUtilityText(maker, 'caption', { signal: caller.signal, timeoutMs: 40 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledOnce();
+      if (first === 'caller') caller.abort();
+      await vi.advanceTimersByTimeAsync(40);
+      await expect(pending).resolves.toMatchObject({ ok: false, reason: 'timeout' });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(maker.oneShot).not.toHaveBeenCalled();
+      expect(lease.release).toHaveBeenCalledOnce();
+      expect(lease.observeFailure).not.toHaveBeenCalled();
+      expect(outcomes).toEqual([]);
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
+      expect(utilityLog.debug).toHaveBeenCalledExactlyOnceWith('utility text chain stopped', { stopped: 'caller_signal', attempts: 1 });
+      if (first === 'caller') expect(utilityLog.warn).not.toHaveBeenCalled();
+      else expect(utilityLog.warn).toHaveBeenCalledExactlyOnceWith('explicit utility text provider failed', expect.objectContaining({ providerId: 'pool-a', reason: 'timeout' }));
+    });
 
     it.each(['abort', 'timeout', 'veto'] as const)('handles a Codex stop without inventing a model failure for %s', async stop => {
       const maker = makerMock(true);

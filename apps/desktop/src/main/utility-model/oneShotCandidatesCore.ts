@@ -200,9 +200,11 @@ function isCallerInterruption(error: unknown, failure: UtilityTextExecutionFailu
   const context = auxiliaryRequestContext.getStore();
   if (context?.dispatchCancelled && failure.reason === 'request_failed') return true;
   if (!context?.callerSignal?.aborted) return false;
-  return error instanceof UtilityTextExecutionError
-    ? error.abortedByParent
-    : error instanceof Error && error.name === 'AbortError';
+  if (error instanceof UtilityTextExecutionError) return error.abortedByCaller;
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'AbortError') return true;
+  return error.name === 'OneShotError' && 'reason' in error && error.reason === 'network'
+    && error.cause instanceof DOMException && error.cause.name === 'AbortError';
 }
 
 const usageContext = new AsyncLocalStorage<{
@@ -351,7 +353,7 @@ type UtilityTextExecutionFailure =
 class UtilityTextExecutionError extends Error {
   wire?: string;
 
-  constructor(readonly failure: UtilityTextExecutionFailure, readonly abortedByParent = false) {
+  constructor(readonly failure: UtilityTextExecutionFailure, readonly abortedByCaller = false) {
     super(failure.reason);
     this.name = 'UtilityTextExecutionError';
   }
@@ -359,10 +361,11 @@ class UtilityTextExecutionError extends Error {
 
 function utilityRequestDeadline(parent: AbortSignal | undefined, timeoutMs: number) {
   const controller = new AbortController();
-  let abortedByParent = false;
+  const caller = auxiliaryRequestContext.getStore()?.callerSignal;
+  let abortedByCaller = false;
   const abortFromParent = () => {
     if (controller.signal.aborted) return;
-    abortedByParent = true;
+    abortedByCaller = caller?.aborted === true;
     controller.abort();
   };
   if (parent?.aborted) abortFromParent();
@@ -373,7 +376,7 @@ function utilityRequestDeadline(parent: AbortSignal | undefined, timeoutMs: numb
     failure(error: unknown) {
       if (error instanceof UtilityTextExecutionError) return error;
       if (error instanceof Error && error.name === 'AbortError') {
-        return new UtilityTextExecutionError({ reason: 'timeout' }, abortedByParent);
+        return new UtilityTextExecutionError({ reason: 'timeout' }, abortedByCaller);
       }
       return new UtilityTextExecutionError({ reason: 'request_failed' });
     },
