@@ -6633,6 +6633,219 @@ it('restarts the locate highlight animation when locating the same message twice
   timing.mockRestore();
 });
 
+describe('quote locate cancellation', () => {
+  const quote = (messageId: string) => ({
+    messageId, authorName: '咪咪', authorKind: 'bot' as const, excerpt: '原文',
+    attachmentCount: 0, attachmentName: null, sequence: 1,
+  });
+  const layout = async (id: string, y: number) => act(async () => {
+    (byId('botGroup.row.' + id) as any).nativeLayout({ nativeEvent: { layout: { y, height: 80 } } });
+  });
+
+  it('cancels a delayed quote locate when the reader drags before the target arrives', async () => {
+    const targetId = '11111111-1111-4111-8111-111111111101';
+    const data = group({
+      hasMoreBefore: true,
+      messages: [message('dragged-delayed-quote', 10, { authorKind: 'user', content: '旧引用', quote: quote(targetId) })],
+    });
+    let finish = () => {};
+    h.chat.loadOlder = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    await render(parseBotGroupChatData(data)!);
+    await click('botGroup.quote');
+    expect(h.chat.loadOlder).toHaveBeenCalledOnce();
+    await act(async () => h.scroll.onScrollBeginDrag());
+    h.scrollTo.mockClear();
+    h.scrollToItem.mockClear();
+    await act(async () => { finish(); });
+    const loaded = parseBotGroupChatData({
+      ...data,
+      hasMoreBefore: false,
+      messages: [
+        message(targetId, 1, { authorBotId: 'mimi', authorName: '咪咪', content: '旧引用原文' }),
+        ...data.messages,
+      ],
+    })!;
+    await render(loaded);
+    await act(async () => { finish(); });
+    await act(async () => h.scroll.onContentSizeChange(390, 1600));
+    await layout(targetId, 158);
+    expect(h.scrollTo).not.toHaveBeenCalled();
+    expect(h.scrollToItem).not.toHaveBeenCalled();
+    expect(byId('botGroup.highlight.' + targetId)).toBeNull();
+    expect(h.alert).not.toHaveBeenCalled();
+    expect(h.chat.loadOlder).toHaveBeenCalledOnce();
+  });
+
+  it('cancels a scheduled quote jump when the reader drags before a loaded target lays out', async () => {
+    const targetId = '11111111-1111-4111-8111-111111111102';
+    const target = message(targetId, 1, { authorBotId: 'mimi', authorName: '咪咪', content: '已加载原文' });
+    const data = group({
+      hasMoreBefore: false,
+      messages: [
+        target,
+        message('dragged-loaded-quote', 2, { authorKind: 'user', content: '已加载引用', quote: quote(targetId) }),
+      ],
+    });
+    await render(parseBotGroupChatData(data)!);
+    await click('botGroup.quote');
+    expect(h.scrollToItem).toHaveBeenCalledWith({
+      item: expect.objectContaining({ kind: 'message', value: expect.objectContaining({ id: targetId }) }),
+      animated: false,
+      viewOffset: 84,
+    });
+    h.scrollTo.mockClear();
+    h.scrollToItem.mockClear();
+    await act(async () => h.scroll.onScrollBeginDrag());
+    await act(async () => h.scroll.onContentSizeChange(390, 1600));
+    await layout(targetId, 158);
+    expect(h.scrollTo).not.toHaveBeenCalled();
+    expect(h.scrollToItem).not.toHaveBeenCalled();
+    expect(byId('botGroup.highlight.' + targetId)).toBeNull();
+  });
+
+  it('locates the same quote again after a drag cancels the first attempt', async () => {
+    const targetId = '11111111-1111-4111-8111-111111111103';
+    const data = group({
+      hasMoreBefore: false,
+      messages: [
+        message(targetId, 1, { authorBotId: 'mimi', authorName: '咪咪', content: '重试原文' }),
+        message('retried-quote', 2, { authorKind: 'user', content: '重试引用', quote: quote(targetId) }),
+      ],
+    });
+    await render(parseBotGroupChatData(data)!);
+    await click('botGroup.quote');
+    expect(h.scrollToItem).toHaveBeenCalledOnce();
+    await act(async () => h.scroll.onScrollBeginDrag());
+    await act(async () => h.scroll.onContentSizeChange(390, 1600));
+    expect(h.scrollTo).not.toHaveBeenCalled();
+    expect(byId('botGroup.highlight.' + targetId)).toBeNull();
+    h.scrollTo.mockClear();
+    h.scrollToItem.mockClear();
+    await click('botGroup.quote');
+    expect(h.scrollToItem).toHaveBeenCalledWith({
+      item: expect.objectContaining({ kind: 'message', value: expect.objectContaining({ id: targetId }) }),
+      animated: false,
+      viewOffset: 84,
+    });
+    await layout(targetId, 158);
+    expect(h.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 74, animated: false });
+    expect(byId('botGroup.highlight.' + targetId)).not.toBeNull();
+  });
+
+  it('locates a delayed quote normally when the reader does not drag', async () => {
+    const targetId = '11111111-1111-4111-8111-111111111104';
+    const data = group({
+      hasMoreBefore: true,
+      messages: [message('control-delayed-quote', 10, { authorKind: 'user', content: '对照引用', quote: quote(targetId) })],
+    });
+    let finish = () => {};
+    h.chat.loadOlder = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    await render(parseBotGroupChatData(data)!);
+    await click('botGroup.quote');
+    expect(h.chat.loadOlder).toHaveBeenCalledOnce();
+    const loaded = parseBotGroupChatData({
+      ...data,
+      hasMoreBefore: false,
+      messages: [
+        message(targetId, 1, { authorBotId: 'mimi', authorName: '咪咪', content: '对照原文' }),
+        ...data.messages,
+      ],
+    })!;
+    await render(loaded);
+    await act(async () => { finish(); });
+    expect(h.scrollToItem).toHaveBeenCalledWith({
+      item: expect.objectContaining({ kind: 'message', value: expect.objectContaining({ id: targetId }) }),
+      animated: false,
+      viewOffset: 84,
+    });
+    await layout(targetId, 158);
+    expect(h.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 74, animated: false });
+    expect(byId('botGroup.highlight.' + targetId)).not.toBeNull();
+    expect(h.alert).not.toHaveBeenCalled();
+    expect(h.chat.loadOlder).toHaveBeenCalledOnce();
+  });
+
+  it.each(['a layout first', 'b layout first'] as const)('locates only the second quote when the reader taps two quotes (%s)', async order => {
+    const targetA = '11111111-1111-4111-8111-111111111105';
+    const targetB = '11111111-1111-4111-8111-111111111106';
+    const data = group({
+      hasMoreBefore: false,
+      messages: [
+        message(targetA, 1, { authorBotId: 'mimi', authorName: '咪咪', content: 'A 原文' }),
+        message(targetB, 2, { authorBotId: 'abu', authorName: '阿布', content: 'B 原文' }),
+        message('concurrent-quote-a', 10, { authorKind: 'user', content: 'A 引用', quote: quote(targetA) }),
+        message('concurrent-quote-b', 11, { authorKind: 'user', content: 'B 引用', quote: quote(targetB) }),
+      ],
+    });
+    await render(parseBotGroupChatData(data)!);
+    expect(all('botGroup.quote')).toHaveLength(2);
+    await act(async () => { (all('botGroup.quote')[0] as HTMLElement).click(); });
+    await act(async () => { (all('botGroup.quote')[1] as HTMLElement).click(); });
+    h.scrollTo.mockClear();
+    if (order === 'a layout first') {
+      await layout(targetA, 158);
+      expect(h.scrollTo).not.toHaveBeenCalled();
+      await layout(targetB, 258);
+    } else {
+      await layout(targetB, 258);
+      await layout(targetA, 158);
+    }
+    expect(h.scrollTo).toHaveBeenCalledExactlyOnceWith({ y: 174, animated: false });
+    expect(byId('botGroup.highlight.' + targetB)).not.toBeNull();
+    expect(byId('botGroup.highlight.' + targetA)).toBeNull();
+  });
+
+  it('cancels a delayed personal mention locate when the reader drags', async () => {
+    vi.useFakeTimers();
+    h.chat.server = true;
+    h.chat.verified = true;
+    const item = message('dragged-mention-target', 1, {
+      authorKind: 'user', authorName: 'Nana', isSelf: false, content: '@我 拖一下',
+    });
+    const mention = { messageId: item.id, sequence: '1', authorName: 'Nana', text: item.content };
+    h.chat.act.mockImplementation(async (_action: string, input?: { readIds?: string[] }) => ({
+      result: { mentions: input?.readIds ? [] : [mention], hasMore: false },
+    }));
+    h.nativeMentionLayout = {
+      id: item.id, contentY: 140, height: 60, viewportY: 100, viewportHeight: 400, offset: 0, contentLength: 800,
+    };
+    let finish = () => {};
+    h.chat.loadOlder = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const data = group({
+      id: 'dragged-mention-group', serverBacked: true, supportsPersonalMask: true,
+      messages: [], hasMoreBefore: true, plans: [], openPlan: null,
+    });
+    await render(data, 'ready', undefined, 'mac', data.id);
+    await click('botGroup.mentionsButton');
+    await click('botGroup.mention.' + item.id);
+    expect(h.chat.loadOlder).toHaveBeenCalledOnce();
+    await act(async () => h.scroll.onScrollBeginDrag());
+    h.scrollTo.mockClear();
+    h.scrollToItem.mockClear();
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 400 } } });
+      h.scroll.onScroll({ nativeEvent: {
+        contentOffset: { y: 0 }, contentSize: { height: 800 }, layoutMeasurement: { height: 400 },
+      } });
+      finish();
+    });
+    const loaded = group({
+      ...data, messages: [item], hasMoreBefore: false, updatedAt: data.updatedAt + 1,
+    });
+    await render(loaded, 'ready', undefined, 'mac', data.id);
+    await act(async () => {
+      h.scroll.onContentSizeChange(390, 800);
+      (byId('botGroup.row.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 158, height: 80 } } });
+      (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
+      await vi.advanceTimersByTimeAsync(180);
+    });
+    expect(h.scrollTo).not.toHaveBeenCalled();
+    expect(h.scrollToItem).not.toHaveBeenCalled();
+    expect(byId('botGroup.highlight.' + item.id)).toBeNull();
+    expect(h.chat.loadOlder).toHaveBeenCalledOnce();
+  });
+});
+
 it('reuses history date dividers across unrelated UI renders and invalidates for messages', async () => {
   const timeline = await import('@cindy/maker-shared/botTimeline');
   const grouping = vi.spyOn(timeline, 'collectBotGroupTimelineMarks');
