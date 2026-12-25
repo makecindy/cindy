@@ -12,6 +12,23 @@ export type SideChatEntry =
   | { kind: 'create' }
   | { kind: 'list' };
 
+export interface SideChatSwitchInput {
+  insideSideChat: boolean;
+  row: Pick<RemoteSession, 'id' | 'source'>;
+  currentSessionId: string;
+  hasAttachmentInput: boolean;
+  hasAttachments: boolean;
+  hasQueueEdit: boolean;
+  hasMessageEdit: boolean;
+  hasStackedTarget: boolean;
+}
+
+export function canSwitchSideChatInPlace(input: SideChatSwitchInput): boolean {
+  return input.insideSideChat && input.row.source === 'side-chat' && input.row.id !== input.currentSessionId
+    && !input.hasAttachmentInput && !input.hasAttachments
+    && !input.hasQueueEdit && !input.hasMessageEdit && !input.hasStackedTarget;
+}
+
 const UNSUPPORTED_HOST = /CHANNEL_NOT_ALLOWED|CHANNEL_UNSUPPORTED|UNSUPPORTED_CHANNEL|UNSUPPORTED_CAPABILITY|No handler/i;
 
 function isUnsupportedHostError(error: unknown): boolean {

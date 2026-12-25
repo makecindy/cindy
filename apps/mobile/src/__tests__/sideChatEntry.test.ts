@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { revokedDevicesStore } from '@/device-link/revokedDevicesStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
-import { loadSideChatRows, pickLatestSideChat, resolveSideChatEntry } from '@/session/sideChatEntry';
+import { canSwitchSideChatInPlace, loadSideChatRows, pickLatestSideChat, resolveSideChatEntry } from '@/session/sideChatEntry';
 import {
   captureSideChatsCacheScope,
   clearSideChatsCache,
@@ -127,6 +127,38 @@ it('prefers active side chats over newer archived ones', () => {
   expect(pickLatestSideChat([chat('archived', 9, { status: 'archived' }), chat('active', 1)])?.id).toBe('active');
   expect(pickLatestSideChat([chat('archived', 9, { status: 'archived' })])?.id).toBe('archived');
   expect(pickLatestSideChat([])).toBeNull();
+});
+
+describe('switching between side chats in place', () => {
+  const switching = {
+    insideSideChat: true,
+    row: chat('next', 3),
+    currentSessionId: 'current',
+    hasAttachmentInput: false,
+    hasAttachments: false,
+    hasQueueEdit: false,
+    hasMessageEdit: false,
+    hasStackedTarget: false,
+  };
+
+  it('replaces the current page when only a saved text draft is present', () => {
+    expect(canSwitchSideChatInPlace(switching)).toBe(true);
+  });
+
+  it('keeps the current page while editing a queued message so its edit and lock stay on that page', () => {
+    expect(canSwitchSideChatInPlace({ ...switching, hasQueueEdit: true })).toBe(false);
+  });
+
+  it('keeps the current page while editing a sent message so the edit is not discarded', () => {
+    expect(canSwitchSideChatInPlace({ ...switching, hasMessageEdit: true })).toBe(false);
+  });
+
+  it('still keeps the existing guards for attachments and already stacked pages', () => {
+    expect(canSwitchSideChatInPlace({ ...switching, hasAttachments: true })).toBe(false);
+    expect(canSwitchSideChatInPlace({ ...switching, hasAttachmentInput: true })).toBe(false);
+    expect(canSwitchSideChatInPlace({ ...switching, hasStackedTarget: true })).toBe(false);
+    expect(canSwitchSideChatInPlace({ ...switching, insideSideChat: false })).toBe(false);
+  });
 });
 
 it('does not bring back a side chat closed while its row was loading', async () => {
