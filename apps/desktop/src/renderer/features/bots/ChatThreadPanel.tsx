@@ -844,12 +844,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     dropHandlers,
     dropRejections,
     dismissDropRejection,
+    clearDropRejections,
   } = useGroupAttachmentDrop({
     scopeKey: attachmentScope,
     enabled: canDropAttachments,
     attachmentsCount: attachmentState.attachments.length,
     getAttachmentsCount: attachmentState.getAttachmentsCount,
     addFiles: attachmentState.addFiles,
+    clearRejections: attachmentState.clearRejections,
   });
   const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const sendReply = async (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => {
@@ -1418,6 +1420,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               dragOver={dragOver}
               extraRejections={dropRejections}
               onDismissExtraRejection={dismissDropRejection}
+              onClearExtraRejections={clearDropRejections}
               members={members}
               running={false}
               disabled={readOnly}

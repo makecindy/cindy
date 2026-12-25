@@ -132,7 +132,7 @@ export type BotGroupComposerAttachments = Pick<
   | 'updateFile'
   | 'restoreFiles'
   | 'clearFiles'
->;
+> & Partial<Pick<UseAttachmentsReturn, 'clearRejections'>>;
 
 function filePathOf(file: File): string {
   try {
@@ -198,6 +198,7 @@ export function BotGroupComposer({
   dragOver = false,
   extraRejections,
   onDismissExtraRejection,
+  onClearExtraRejections,
   quote = null,
   onQuoteChange,
   onQuoteAccepted,
@@ -234,6 +235,7 @@ export function BotGroupComposer({
   dragOver?: boolean;
   extraRejections?: readonly AttachmentRejection[];
   onDismissExtraRejection?: (id: string) => void;
+  onClearExtraRejections?: () => void;
   quote?: { view: BotGroupQuoteView; display: BotGroupQuoteDisplay } | null;
   onQuoteChange?: (quote: BotGroupQuoteView | null) => void;
   onQuoteAccepted?: (quote: BotGroupQuoteView) => void;
@@ -539,6 +541,7 @@ export function BotGroupComposer({
       const remaining = attachmentsRef.current.filter(keepFile);
       attachmentState.clearFiles();
       if (remaining.length) attachmentState.restoreFiles(remaining);
+      onClearExtraRejections?.();
       const saved = getDraft(draftKey);
       if (saved && isDraftDiscardTokenCurrent(discardTokenRef.current)) {
         saveDraft(draftKey, { ...saved,
@@ -695,12 +698,16 @@ export function BotGroupComposer({
     if (files.length > 0) {
       attachmentState.clearFiles();
       attachmentsRef.current = [];
+    } else {
+      attachmentState.clearRejections?.();
     }
+    onClearExtraRejections?.();
     onSending?.();
   };
 
   const addDraftAttachments = (files: File[], clipboardImages: File[] = []) => {
     if (files.length === 0 && clipboardImages.length === 0) return false;
+    onClearExtraRejections?.();
     for (const image of clipboardImages) void attachmentState.addClipboardImage(image);
     if (files.length > 0) void attachmentState.addFiles(files);
     return true;
