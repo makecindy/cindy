@@ -900,6 +900,44 @@ describe('built-in Skills', () => {
     },
   );
 
+  it('withholds official identity when the active pointer is redirected during stamp verification', async () => {
+    const input = fixture();
+    await prepareBuiltInSkills(input);
+    const root = path.join(input.appDataDir, 'Cindy', 'shared-system-skills');
+    const active = path.join(root, '.active');
+    const redirected = path.join(input.homeDir, 'redirected-system-skills');
+    fs.cpSync(fs.realpathSync(active), redirected, { recursive: true });
+    const expected = builtInSkillDescriptors(input.userDataDir, input.appDataDir);
+    const targets = new Set(expected.map(item => fs.realpathSync.native(item.absolutePath)));
+    const lstat = fs.promises.lstat.bind(fs.promises);
+    const hashed = new Set<string>();
+    let paused = false;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let signalPaused!: () => void;
+    const reachedGate = new Promise<void>(resolve => { signalPaused = resolve; });
+    vi.spyOn(fs.promises, 'lstat').mockImplementation(async (...args) => {
+      const entry = String(args[0]);
+      const isTarget = targets.has(fs.realpathSync.native(entry));
+      if (!paused && args[1]?.bigint === true && hashed.has(entry) && isTarget) {
+        paused = true;
+        signalPaused();
+        await gate;
+      }
+      if (args[1]?.bigint === true && isTarget) hashed.add(entry);
+      return lstat(...args);
+    });
+    const pending = builtInSkillDescriptorsAsync(input.userDataDir, input.appDataDir);
+    await reachedGate;
+    try {
+      fs.unlinkSync(active);
+      fs.symlinkSync(redirected, active, process.platform === 'win32' ? 'junction' : 'dir');
+    } finally {
+      release();
+    }
+    await expect(pending).resolves.toEqual([]);
+  });
+
   it('does not overwrite a non-link active pointer placeholder', async () => {
     const input = fixture();
     await prepareBuiltInSkills(input);

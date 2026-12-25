@@ -243,12 +243,12 @@ export async function builtInSkillDescriptorsAsync(
       }));
       if (verified.some(valid => !valid)) return [];
     }
+    if (!(await verifyCachedBundleStampsAsync(entries))) return [];
     const current = readBuiltInSkillSnapshot(userDataDir, appDataDir);
     if (!current || current.raw !== snapshot.raw || current.target !== snapshot.target
       || current.realTarget !== snapshot.realTarget
       || current.targetStat.dev !== snapshot.targetStat.dev
       || current.targetStat.ino !== snapshot.targetStat.ino) return [];
-    if (!(await verifyCachedBundleStampsAsync(entries))) return [];
     if (useCache) {
       verifiedBuiltInBundleStamps.delete(cacheKey);
       verifiedBuiltInBundleStamps.set(cacheKey, {
