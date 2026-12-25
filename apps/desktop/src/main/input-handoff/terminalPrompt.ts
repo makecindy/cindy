@@ -22,8 +22,17 @@ export interface TerminalPromptStep {
 
 const FIELD_ID = 'answer';
 
-const PROMPT_MAX = 300;
+const PROMPT_MAX = 1000;
 const URL_IN_PROMPT = /\bhttps?:\/\/[^\s'"]+/i;
+const OMITTED = '…';
+
+function promptForDisplay(prompt: string): string {
+  if (prompt.length <= PROMPT_MAX) return prompt;
+  const headLength = Math.floor((PROMPT_MAX - 1) / 2);
+  const head = prompt.slice(0, headLength).replace(/[\uD800-\uDBFF]$/, '');
+  const tail = prompt.slice(prompt.length - (PROMPT_MAX - 1 - headLength)).replace(/^[\uDC00-\uDFFF]/, '');
+  return `${head}${OMITTED}${tail}`;
+}
 
 function contentTypeFor(prompt: string, program: TerminalProgram): InputHandoffContentType {
   if (/verification code|one[- ]time|\botp\b|authenticator|token code|验证码/i.test(prompt)) return 'one-time-code';
@@ -33,7 +42,8 @@ function contentTypeFor(prompt: string, program: TerminalProgram): InputHandoffC
 }
 
 export function buildTerminalPromptStep(rawPrompt: string, program: TerminalProgram): TerminalPromptStep {
-  const prompt = rawPrompt.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, PROMPT_MAX)
+  // eslint-disable-next-line no-control-regex -- 控制字符是显式清洗目标
+  const prompt = rawPrompt.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim()
     || (program === 'sudo' ? 'Password:' : 'Input:');
   const url = prompt.match(URL_IN_PROMPT)?.[0];
   const { origin, warning } = url ? classifyOrigin(url, true) : {};
@@ -44,7 +54,7 @@ export function buildTerminalPromptStep(rawPrompt: string, program: TerminalProg
   };
   const confirm = /\(yes\/no(\/\[fingerprint\])?\)\??\s*$/i.test(prompt);
   return {
-    purpose: prompt,
+    purpose: promptForDisplay(prompt),
     source,
     controls: [{
       id: FIELD_ID,

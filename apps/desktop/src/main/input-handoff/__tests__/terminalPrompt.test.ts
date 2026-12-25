@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InputHandoffSnapshot } from '@cindy/device-link';
 import { InputHandoffService } from '../service.js';
-import { buildTerminalPromptStep } from '../terminalPrompt.js';
+import { TerminalPromptSession, buildTerminalPromptStep } from '../terminalPrompt.js';
 
 describe('terminal prompt card', () => {
   it('maps common prompts to the right standard field', () => {
@@ -23,6 +23,102 @@ describe('terminal prompt card', () => {
   it('asks for a typed yes / no for an unknown ssh host key', () => {
     const step = buildTerminalPromptStep('Are you sure you want to continue connecting (yes/no/[fingerprint])?', 'ssh');
     expect(step.controls).toEqual([expect.objectContaining({ kind: 'text', contentType: 'text', placeholder: 'yes / no' })]);
+  });
+
+  const fingerprint = 'SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU';
+  const hostLine = "The authenticity of host 'ec2-198-51-100-42.ap-northeast-1.compute.amazonaws.com (198.51.100.42)' can't be established.";
+  const fingerprintLine = `ED25519 key fingerprint is ${fingerprint}.`;
+  const questionLine = 'Are you sure you want to continue connecting (yes/no/[fingerprint])?';
+  const opensshPrompt = (middle: string) => [hostLine, fingerprintLine, middle, questionLine].join('\n');
+  const namesLines = (count: number) => Array.from(
+    { length: count },
+    (_, index) => `This key is not known by any other names (${index + 1}).`,
+  ).join('\n');
+
+  it('keeps OpenSSH host confirmations around 300 and 700 characters as plain text fields', () => {
+    const about311 = opensshPrompt('This key is not known by any other names.');
+    const about700 = opensshPrompt(namesLines(9));
+    expect(about311.length).toBeGreaterThan(300);
+    expect(about311.length).toBeLessThan(340);
+    expect(about700.length).toBeGreaterThan(650);
+    expect(about700.length).toBeLessThan(750);
+    for (const prompt of [about311, about700]) {
+      const step = buildTerminalPromptStep(prompt, 'ssh');
+      expect(step.controls).toEqual([expect.objectContaining({ kind: 'text', contentType: 'text', placeholder: 'yes / no' })]);
+      expect(step.purpose).toBe(prompt);
+      expect(step.purpose).toContain(fingerprintLine);
+      expect(step.purpose).toContain(questionLine);
+    }
+  });
+
+  it('shortens prompts over 1000 characters while keeping the final question', () => {
+    const longPrompt = opensshPrompt(namesLines(24));
+    expect(longPrompt.length).toBeGreaterThan(1000);
+    const step = buildTerminalPromptStep(longPrompt, 'ssh');
+    expect(step.controls).toEqual([expect.objectContaining({ kind: 'text', contentType: 'text', placeholder: 'yes / no' })]);
+    expect(step.purpose.length).toBeLessThanOrEqual(1000);
+    expect(step.purpose).toContain('…');
+    expect(step.purpose.startsWith(hostLine)).toBe(true);
+    expect(step.purpose).toContain(fingerprintLine);
+    expect(step.purpose.endsWith(questionLine)).toBe(true);
+  });
+
+  it.each(['', 'a'])('does not split emoji when shortening a prompt (prefix %j)', (prefix) => {
+    const step = buildTerminalPromptStep(`${prefix}${'🔑'.repeat(600)}\nPassword:`, 'ssh');
+    expect(step.purpose.length).toBeLessThanOrEqual(1000);
+    expect(step.purpose).toContain('…');
+    expect(step.purpose).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
+  it('keeps a long password prompt a password field', () => {
+    const longPasswordPrompt = `The server at ${'very-long-host-segment.'.repeat(50)} requires authentication.\nPassword:`;
+    expect(longPasswordPrompt.length).toBeGreaterThan(1000);
+    const step = buildTerminalPromptStep(longPasswordPrompt, 'ssh');
+    expect(step.controls[0]).toMatchObject({ kind: 'text', contentType: 'password' });
+    expect(step.controls[0].placeholder).toBeUndefined();
+    expect(step.purpose.length).toBeLessThanOrEqual(1000);
+  });
+
+  it('recognizes a URL at the end of a prompt longer than 1000 characters', () => {
+    const longUrlPrompt = `Please authenticate with the code printed by the administrator. ${
+      'A long note. '.repeat(100)}Open https://git.example/login to continue.`;
+    expect(longUrlPrompt.length).toBeGreaterThan(1000);
+    const step = buildTerminalPromptStep(longUrlPrompt, 'git');
+    expect(step.source).toEqual({ app: 'git', origin: 'https://git.example' });
+    expect(step.purpose.length).toBeLessThanOrEqual(1000);
+    expect(step.purpose).toContain('https://git.example/login');
+  });
+
+  it('submits yes unchanged from an OpenSSH confirmation session', async () => {
+    const rawPrompt = opensshPrompt(namesLines(9));
+    const snapshots: InputHandoffSnapshot[] = [];
+    const answers: Array<string | null> = [];
+    const results: Array<{ status: string }> = [];
+    const session = new TerminalPromptSession({
+      requestId: 'ssh-host-confirm',
+      prompt: rawPrompt,
+      program: 'ssh',
+      timeoutMs: 60_000,
+      remoteInput: false,
+      publish: (snapshot) => snapshots.push(snapshot),
+      finish: (result) => results.push(result),
+      answer: (value) => answers.push(value),
+    });
+    try {
+      await session.start();
+      const ready = snapshots[snapshots.length - 1];
+      expect(ready.controls).toEqual([expect.objectContaining({ kind: 'text', contentType: 'text', placeholder: 'yes / no' })]);
+      expect(ready.purpose).toBe(rawPrompt);
+      expect(await session.submit({
+        expectedRevision: ready.revision,
+        values: { answer: 'yes' },
+        action: { kind: 'submit' },
+      })).toBe(true);
+      expect(answers).toEqual(['yes']);
+      expect(results).toEqual([expect.objectContaining({ status: 'succeeded' })]);
+    } finally {
+      session.cancel();
+    }
   });
 });
 
