@@ -1108,6 +1108,9 @@ describe('multi-display standby routing', () => {
       h.route('admin', { op: 'forceStop', peerDeviceId: 'viewer-a', lockScreen: true }, 'relay'),
     ).resolves.toEqual({ stopped: 1, locked: true });
     expect(ops).toEqual([{ op: 'forceStop', peerDeviceId: 'viewer-a', lockScreen: true }]);
+    await expect(
+      h.route('viewer-a', { op: 'start', displayId: '1', resume: true }, 'relay'),
+    ).rejects.toThrow('DESKTOP_STOPPED');
   });
 
   it('keeps the daemon session when its lock capability is unavailable', async () => {
