@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 export type ComposerFollowUpBehavior = 'auto' | 'queue' | 'steer';
 
 export const COMPOSER_FOLLOW_UP_STORAGE_KEY = 'chat.followUpBehavior';
-export const DEFAULT_COMPOSER_FOLLOW_UP: ComposerFollowUpBehavior = 'auto';
+export const DEFAULT_COMPOSER_FOLLOW_UP: ComposerFollowUpBehavior = 'queue';
 
 function parseBehavior(raw: string | null): ComposerFollowUpBehavior | null {
   return raw === 'steer' || raw === 'queue' || raw === 'auto' ? raw : null;

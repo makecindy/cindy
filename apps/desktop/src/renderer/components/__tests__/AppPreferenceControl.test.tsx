@@ -53,10 +53,10 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('follow-up behavior preference confirmation', () => {
-  it('confirms Auto as the stored default when no follow-up preference key exists', async () => {
-    await act(async () => { await receive({ ...request(), requestId: 'auto-get', operation: 'get' }); });
+  it('confirms Queue as the stored default when no follow-up preference key exists and persists Auto as an override', async () => {
+    await act(async () => { await receive({ ...request(), requestId: 'queue-get', operation: 'get' }); });
     expect(state.reply).toHaveBeenCalledWith(expect.objectContaining({
-      requestId: 'auto-get', ok: true, state: expect.objectContaining({ followUpBehavior: 'auto' }),
+      requestId: 'queue-get', ok: true, state: expect.objectContaining({ followUpBehavior: 'queue' }),
     }));
     state.reply.mockClear();
     await act(async () => {
@@ -64,6 +64,14 @@ describe('follow-up behavior preference confirmation', () => {
     });
     expect(state.reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       requestId: 'auto-set', ok: true, state: expect.objectContaining({ followUpBehavior: 'auto' }),
+    }));
+    expect(localStorage.getItem('chat.followUpBehavior')).toBe('auto');
+    state.reply.mockClear();
+    await act(async () => {
+      await receive({ ...request(), requestId: 'queue-set', operation: 'update', patch: { followUpBehavior: 'queue' } });
+    });
+    expect(state.reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      requestId: 'queue-set', ok: true, state: expect.objectContaining({ followUpBehavior: 'queue' }),
     }));
     expect(localStorage.getItem('chat.followUpBehavior')).toBeNull();
   });

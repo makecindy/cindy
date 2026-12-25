@@ -123,7 +123,7 @@ describe('ComposerSendShortcutSection', () => {
         'Enter sends single lines. Ctrl+Enter sends multi-line messages; Enter inserts a new line.',
       ),
     ).toHaveLength(2);
-    expect(screen.getAllByText('Send button and Enter / Ctrl+Enter insert into the running turn when possible.')).toHaveLength(2);
+    expect(screen.getAllByText('Send button and Enter / Ctrl+Enter queue.')).toHaveLength(2);
 
     fireEvent.click(modRadios[0]);
     expect(localStorage.getItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY)).toBe('modifier-enter');
@@ -166,8 +166,8 @@ describe('ComposerSendShortcutSection', () => {
 
     expect(screen.getByRole('radiogroup', { name: 'Delivery while a task is running' })).not.toBeNull();
     expect(screen.getByText('While a task is running')).not.toBeNull();
-    expect(screen.getByRole('radio', { name: 'Auto' }).getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByText('Send button and Enter insert into the running turn when possible.')).not.toBeNull();
+    expect(screen.getByRole('radio', { name: 'Queue' }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText('Send button and Enter queue.')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('radio', { name: 'Steer' }));
     expect(localStorage.getItem(COMPOSER_FOLLOW_UP_STORAGE_KEY)).toBe('steer');
@@ -176,12 +176,13 @@ describe('ComposerSendShortcutSection', () => {
     expect(screen.queryByText('Customized')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Restore default' })).toBeNull();
 
-    fireEvent.click(screen.getByRole('radio', { name: 'Queue' }));
-    expect(localStorage.getItem(COMPOSER_FOLLOW_UP_STORAGE_KEY)).toBe('queue');
-    expect(screen.getByText('Send button and Enter queue.')).not.toBeNull();
-
     fireEvent.click(screen.getByRole('radio', { name: 'Auto' }));
+    expect(localStorage.getItem(COMPOSER_FOLLOW_UP_STORAGE_KEY)).toBe('auto');
+    expect(screen.getByText('Send button and Enter insert into the running turn when possible.')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Queue' }));
     expect(localStorage.getItem(COMPOSER_FOLLOW_UP_STORAGE_KEY)).toBeNull();
+    expect(screen.getByText('Send button and Enter queue.')).not.toBeNull();
   });
 
   it('names the configured send key for the selected mode, never another key', () => {
