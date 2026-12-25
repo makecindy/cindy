@@ -476,6 +476,63 @@ it('lets a narrow fixed-height row grow when its columns stack, then restores it
   expect(header.style.minHeight).toBe('');
 });
 
+it.each([{ mobileColumns: 2 }, { columns: 1 }])(
+  'lets a narrow fixed-height plain row grow when it stacks without weights (%o)',
+  (props) => {
+    vi.useFakeTimers();
+    const source =
+      line(1, { op: 'create', id: 'header', kind: 'row', props: { ...props, style: { height: 28, gap: 4 } } }) +
+      line(2, { op: 'create', id: 'title', parent: 'header', kind: 'text', props: { text: 'Request' } }) +
+      line(3, { op: 'create', id: 'status', parent: 'header', kind: 'badge', props: { text: 'Approved' } }) +
+      line(4, { op: 'create', id: 'amount', kind: 'heading', props: { text: '¥128,000' } });
+    const view = render(<RichAnswer stateKey="wrapped-plain-row" source={source} complete renderMarkdown={(text) => <span>{text}</span>} />);
+    const root = view.container.querySelector('[data-rich-answer]')!;
+    const header = view.container.querySelector('[data-rich-node="header"]') as HTMLElement;
+    let width = 320;
+    Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => width });
+    const resize = () => act(() => {
+      resizeCallbacks.get(root)?.();
+      vi.advanceTimersToNextFrame();
+    });
+    resize();
+    expect(header.style.height).toBe('auto');
+    expect(header.style.minHeight).toBe('28px');
+    width = 720;
+    resize();
+    expect(header.style.height).toBe('28px');
+    expect(header.style.minHeight).toBe('');
+  },
+);
+
+it('tracks width for a fixed-height row whose height comes from a dynamic style expression', () => {
+  vi.useFakeTimers();
+  const source =
+    line(1, { op: 'create', id: 'compact', kind: 'check', props: { label: 'Compact', bind: 'compact', default: true } }) +
+    line(2, { op: 'create', id: 'header', kind: 'row', props: { weights: [4, 1], style: { height: { op: 'if', args: [{ ref: 'compact' }, 28, 40] } } } }) +
+    line(3, { op: 'create', id: 'title', parent: 'header', kind: 'text', props: { text: 'Request' } }) +
+    line(4, { op: 'create', id: 'status', parent: 'header', kind: 'badge', props: { text: 'Approved' } }) +
+    line(5, { op: 'create', id: 'amount', kind: 'heading', props: { text: '¥128,000' } });
+  const view = render(<RichAnswer stateKey="wrapped-dynamic-height" source={source} complete renderMarkdown={(text) => <span>{text}</span>} />);
+  const root = view.container.querySelector('[data-rich-answer]')!;
+  const header = view.container.querySelector('[data-rich-node="header"]') as HTMLElement;
+  expect(resizeCallbacks.has(root)).toBe(true);
+  let width = 320;
+  Object.defineProperty(root, 'clientWidth', { configurable: true, get: () => width });
+  act(() => {
+    resizeCallbacks.get(root)?.();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(header.style.height).toBe('auto');
+  expect(header.style.minHeight).toBe('28px');
+  width = 720;
+  act(() => {
+    resizeCallbacks.get(root)?.();
+    vi.advanceTimersToNextFrame();
+  });
+  expect(header.style.height).toBe('28px');
+  expect(header.style.minHeight).toBe('');
+});
+
 
 it('submits visible edited values only on a click and survives remount', async () => {
   const { SessionQuickSendProvider } = await import('../SessionQuickSendContext');

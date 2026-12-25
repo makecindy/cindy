@@ -350,11 +350,20 @@ function wrappedRowHeight(node: RichNode, width: number | undefined) {
   const weights = Array.isArray(node.props.weights)
     ? node.props.weights.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0)
     : [];
+  const grid = node.kind === 'grid' || Array.isArray(node.props.weights);
+  const wideColumns = grid
+    ? Math.max(1, Math.round(weights.length || richNumber(node, 'columns', 2)))
+    : Math.max(1, node.children.length);
+  const narrowColumns = grid
+    ? Math.max(1, Math.round(richNumber(node, 'mobileColumns', 1)))
+    : visual.flexDirection === 'row' || visual.flexDirection === 'row-reverse'
+      ? wideColumns
+      : 1;
   return richWrappedHeight(
     visual,
     node.children.length,
-    Math.max(1, Math.round(richNumber(node, 'mobileColumns', 1))),
-    Math.max(1, Math.round(weights.length || richNumber(node, 'columns', 2))),
+    narrowColumns,
+    wideColumns,
   );
 }
 function RichAnswerDocument({
@@ -387,8 +396,17 @@ function RichAnswerDocument({
   }, []);
   const needsWidth = useMemo(() => {
     if (source.includes(RICH_WIDTH) || source.includes('\\u')) return true;
-    for (const node of doc.nodes.values())
-      if ((node.kind === 'row' || node.kind === 'grid') && typeof richVisualStyle(node, palette).height === 'number') return true;
+    for (const node of doc.nodes.values()) {
+      if (node.kind !== 'row' && node.kind !== 'grid') continue;
+      if (typeof richVisualStyle(node, palette).height === 'number') return true;
+      const style = node.props.style;
+      const height = style && typeof style === 'object' && !Array.isArray(style)
+        ? (style as Record<string, unknown>).height
+        : undefined;
+      if (height && typeof height === 'object' && !Array.isArray(height) &&
+        (typeof (height as Record<string, unknown>).ref === 'string' || typeof (height as Record<string, unknown>).op === 'string'))
+        return true;
+    }
     return false;
   }, [doc, source]);
   const [answerWidth, measureAnswer] = useAnswerWidth();
