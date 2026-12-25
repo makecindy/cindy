@@ -749,6 +749,269 @@ describe('prepareCindyMakeWorkspace', () => {
     expect(pnpm).not.toHaveBeenCalled();
   });
 
+  it('resolves a local snapshot dependency by its peer reference instead of treating it as an archive', async () => {
+    const pnpm = vi.fn(async () => undefined);
+    const worktreePath = await withManifest('local-snapshot-dependency-dir');
+    const directory = 'apps/client/child-dir';
+    await mkdir(path.join(worktreePath, directory), { recursive: true });
+    await writeFile(path.join(worktreePath, directory, 'package.json'), JSON.stringify({
+      name: 'child-lib', version: '1.0.0', peerDependencies: { react: '*' },
+    }));
+    const peers = Array.from({ length: 24 }, (_, i) => `(peer-${i}@1.0.0)`).join('');
+    const version = `file:${directory}${peers}`;
+    await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+      lockfileVersion: '9.0',
+      importers: {
+        '.': {
+          dependencies: {
+            'parent-lib': {
+              specifier: 'file:./apps/client/parent-dir',
+              version: `file:apps/client/parent-dir${peers}`,
+            },
+          },
+        },
+      },
+      packages: {
+        'parent-lib@file:apps/client/parent-dir': {
+          resolution: { type: 'directory', directory: 'apps/client/parent-dir' },
+        },
+        [`child-lib@file:${directory}`]: {
+          resolution: { type: 'directory', directory },
+          peerDependencies: { react: '*' },
+        },
+      },
+      snapshots: {
+        [`parent-lib@file:apps/client/parent-dir${peers}`]: {
+          dependencies: { 'child-lib': version },
+        },
+        [`child-lib@${version}`]: {},
+      },
+    }));
+    await installUnverified('local-snapshot-dependency-dir', worktreePath, { processEnvironment: {}, pnpm });
+    expect(pnpm).toHaveBeenCalledOnce();
+  });
+
+  it('resolves a local tarball snapshot dependency by its peer reference instead of treating it as an archive', async () => {
+    const pnpm = vi.fn(async () => undefined);
+    const worktreePath = await withManifest('local-snapshot-dependency-tarball');
+    await mkdir(path.join(worktreePath, 'apps/client'), { recursive: true });
+    await writeManifestArchive(path.join(worktreePath, 'apps/client/child.tgz'), [
+      { name: 'package/package.json', dependencies: { innocuous: '1.0.0' } },
+    ]);
+    const peers = Array.from({ length: 24 }, (_, i) => `(peer-${i}@1.0.0)`).join('');
+    const version = `file:apps/client/child.tgz${peers}`;
+    await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+      lockfileVersion: '9.0',
+      importers: {
+        '.': {
+          dependencies: {
+            'parent-lib': {
+              specifier: 'file:./apps/client/parent-dir',
+              version: `file:apps/client/parent-dir${peers}`,
+            },
+          },
+        },
+      },
+      packages: {
+        'parent-lib@file:apps/client/parent-dir': {
+          resolution: { type: 'directory', directory: 'apps/client/parent-dir' },
+        },
+        'child-tgz@file:apps/client/child.tgz': {
+          resolution: { integrity: 'sha512-benign', tarball: 'file:apps/client/child.tgz' },
+          version: '1.0.0',
+        },
+      },
+      snapshots: {
+        [`parent-lib@file:apps/client/parent-dir${peers}`]: {
+          dependencies: { 'child-tgz': version },
+        },
+        [`child-tgz@${version}`]: {},
+      },
+    }));
+    await installUnverified('local-snapshot-dependency-tarball', worktreePath, { processEnvironment: {}, pnpm });
+    expect(pnpm).toHaveBeenCalledOnce();
+  });
+
+  it('resolves a catalog local dependency snapshot instead of treating the peer snapshot as an archive', async () => {
+    const pnpm = vi.fn(async () => undefined);
+    const worktreePath = await withManifest('local-catalog-snapshot');
+    const directory = 'cat-dir';
+    await mkdir(path.join(worktreePath, directory), { recursive: true });
+    await writeFile(path.join(worktreePath, directory, 'package.json'), JSON.stringify({
+      name: 'cat-lib', version: '1.0.0', peerDependencies: { react: '*' },
+    }));
+    await writeFile(path.join(worktreePath, 'pnpm-workspace.yaml'), JSON.stringify({
+      packages: ['.'],
+      catalog: { 'cat-lib': 'file:./cat-dir' },
+    }));
+    await writeFile(path.join(worktreePath, 'package.json'), JSON.stringify({
+      name: 'app', version: '1.0.0', dependencies: { 'cat-lib': 'catalog:' },
+    }));
+    const peers = Array.from({ length: 24 }, (_, i) => `(peer-${i}@1.0.0)`).join('');
+    const version = `file:${directory}${peers}`;
+    await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+      lockfileVersion: '9.0',
+      importers: { '.': { dependencies: { 'cat-lib': { specifier: 'catalog:', version } } } },
+      packages: {
+        [`cat-lib@file:${directory}`]: {
+          resolution: { type: 'directory', directory },
+          peerDependencies: { react: '*' },
+        },
+      },
+      snapshots: { [`cat-lib@${version}`]: {} },
+    }));
+    await installUnverified('local-catalog-snapshot', worktreePath, { processEnvironment: {}, pnpm });
+    expect(pnpm).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    'missing snapshot', 'missing resolution', 'different tarball', 'ambiguous', 'actual file',
+  ])('checks the file when a tarball peer-like suffix is %s', async (scenario) => {
+    const pnpm = vi.fn(async () => undefined);
+    const worktreePath = await withManifest('local-tarball-negative');
+    const file = 'local.tar(react@18.2.0)';
+    const version = `file:${file}`;
+    const archive = scenario === 'actual file' ? 'local.tar' : file;
+    await writeManifestArchive(path.join(worktreePath, archive), [
+      { name: 'package/package.json', dependencies: { innocuous: '1.0.0' } },
+      { name: 'package/package.json', dependencies: { innocuous: '2.0.0' } },
+    ]);
+    const resolution = scenario === 'different tarball'
+      ? { tarball: 'file:other.tar' }
+      : { integrity: 'sha512-benign', tarball: 'file:local.tar' };
+    await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+      lockfileVersion: '9.0',
+      importers: { '.': { dependencies: { local: { specifier: 'file:./local.tar', version } } } },
+      packages: {
+        'local@file:local.tar': scenario === 'missing resolution' ? {} : { resolution },
+        ...(scenario === 'ambiguous'
+          ? { [`local@${version}`]: { resolution: { tarball: `file:${file}` } } }
+          : {}),
+      },
+      snapshots: scenario === 'missing snapshot' ? {} : { [`local@${version}`]: {} },
+    }));
+    await expect(installUnverified('local-tarball-negative', worktreePath, {
+      processEnvironment: {},
+      pnpm,
+    })).rejects.toMatchObject({ code: 'gitFailed', message: 'archive has duplicate manifests' });
+    expect(pnpm).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing snapshot', 'missing resolution', 'different directory', 'ambiguous'])(
+    'checks the file when a trailing-slash directory peer suffix is %s', async (scenario) => {
+      const pnpm = vi.fn(async () => undefined);
+      const worktreePath = await withManifest('local-trailing-slash-negative');
+      const directory = 'apps/client/lib(react@18.2.0)';
+      const peer = '(react@18.2.0)';
+      const version = `file:${directory}/${peer}`;
+      await mkdir(path.join(worktreePath, directory), { recursive: true });
+      await writeManifestArchive(path.join(worktreePath, directory, peer), [
+        { name: 'package/package.json', dependencies: { innocuous: '1.0.0' } },
+        { name: 'package/package.json', dependencies: { innocuous: '2.0.0' } },
+      ]);
+      const resolution = scenario === 'different directory'
+        ? { type: 'directory', directory: 'other' }
+        : { type: 'directory', directory };
+      await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+        lockfileVersion: '9.0',
+        importers: {
+          'apps/client': {
+            dependencies: {
+              local: { specifier: 'file:./lib(react@18.2.0)', version },
+            },
+          },
+        },
+        packages: {
+          [`local@file:${directory}/`]: scenario === 'missing resolution' ? {} : { resolution },
+          ...(scenario === 'ambiguous'
+            ? { [`local@${version}`]: { resolution: { tarball: `file:${directory}/${peer}` } } }
+            : {}),
+        },
+        snapshots: scenario === 'missing snapshot' ? {} : { [`local@${version}`]: {} },
+      }));
+      await expect(installUnverified('local-trailing-slash-negative', worktreePath, {
+        processEnvironment: {},
+        pnpm,
+      })).rejects.toMatchObject({ code: 'gitFailed', message: 'archive has duplicate manifests' });
+      expect(pnpm).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['missing snapshot', 'different tarball', 'ambiguous', 'literal file'])(
+    'checks the file when a snapshot dependency peer reference is %s', async (scenario) => {
+      const pnpm = vi.fn(async () => undefined);
+      const worktreePath = await withManifest('local-snapshot-dependency-negative');
+      const file = 'child.tgz(react@18.2.0)';
+      const version = `file:${file}`;
+      await writeManifestArchive(path.join(worktreePath, file), [
+        { name: 'package/package.json', dependencies: { innocuous: '1.0.0' } },
+        { name: 'package/package.json', dependencies: { innocuous: '2.0.0' } },
+      ]);
+      const resolution = scenario === 'different tarball'
+        ? { integrity: 'sha512-benign', tarball: 'file:other.tgz' }
+        : { integrity: 'sha512-benign', tarball: 'file:child.tgz' };
+      await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+        lockfileVersion: '9.0',
+        packages: {
+          ...(scenario === 'literal file' ? {} : { 'child-tgz@file:child.tgz': { resolution } }),
+          ...(scenario === 'ambiguous' || scenario === 'literal file'
+            ? { [`child-tgz@${version}`]: { resolution: { tarball: `file:${file}` } } }
+            : {}),
+        },
+        snapshots: {
+          'parent-lib@1.0.0': { dependencies: { 'child-tgz': version } },
+          ...(scenario === 'missing snapshot' ? {} : { [`child-tgz@${version}`]: {} }),
+        },
+      }));
+      await expect(installUnverified('local-snapshot-dependency-negative', worktreePath, {
+        processEnvironment: {},
+        pnpm,
+      })).rejects.toMatchObject({ code: 'gitFailed', message: 'archive has duplicate manifests' });
+      expect(pnpm).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['missing snapshot', 'missing resolution', 'different directory', 'ambiguous', 'literal file'])(
+    'checks the file when a catalog peer snapshot is %s', async (scenario) => {
+      const pnpm = vi.fn(async () => undefined);
+      const worktreePath = await withManifest('local-catalog-negative');
+      const directory = 'cat-dir(react@18.2.0)';
+      const version = `file:${directory}`;
+      await writeManifestArchive(path.join(worktreePath, directory), [
+        { name: 'package/package.json', dependencies: { innocuous: '1.0.0' } },
+        { name: 'package/package.json', dependencies: { innocuous: '2.0.0' } },
+      ]);
+      const resolution = scenario === 'different directory'
+        ? { type: 'directory', directory: 'other' }
+        : { type: 'directory', directory };
+      await writeFile(path.join(worktreePath, 'pnpm-workspace.yaml'), JSON.stringify({
+        packages: ['.'],
+        catalog: { 'cat-lib': `file:./${scenario === 'literal file' ? directory : 'cat-dir'}` },
+      }));
+      await writeFile(path.join(worktreePath, 'package.json'), JSON.stringify({
+        name: 'app', version: '1.0.0', dependencies: { 'cat-lib': 'catalog:' },
+      }));
+      await writeFile(path.join(worktreePath, 'pnpm-lock.yaml'), JSON.stringify({
+        lockfileVersion: '9.0',
+        importers: { '.': { dependencies: { 'cat-lib': { specifier: 'catalog:', version } } } },
+        packages: {
+          ...(scenario === 'literal file'
+            ? {}
+            : { 'cat-lib@file:cat-dir': scenario === 'missing resolution' ? {} : { resolution } }),
+          ...(scenario === 'ambiguous' || scenario === 'literal file'
+            ? { [`cat-lib@${version}`]: { resolution: { tarball: `file:${directory}` } } }
+            : {}),
+        },
+        snapshots: scenario === 'missing snapshot' ? {} : { [`cat-lib@${version}`]: {} },
+      }));
+      await expect(installUnverified('local-catalog-negative', worktreePath, {
+        processEnvironment: {},
+        pnpm,
+      })).rejects.toMatchObject({ code: 'gitFailed', message: 'archive has duplicate manifests' });
+      expect(pnpm).not.toHaveBeenCalled();
+    },
+  );
+
   it('installs unverified content whose overrides and links stay in the worktree', async () => {
     const pnpm = vi.fn(async () => undefined);
     const worktreePath = await withManifest('run-21');

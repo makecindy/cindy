@@ -179,7 +179,7 @@ function checkLockfile(file: string, base: string, text: string, archives: Set<s
     throw refuse(`unrecognized ${path.basename(file)}`);
   const root = path.dirname(file);
   const { importers, ...graph } = lockfile as Record<string, unknown>;
-  checkLockfileNode(file, base, root, path.basename(file), graph, 0, archives);
+  checkLockfileNode(file, base, root, path.basename(file), graph, 0, archives, graph);
   if (importers !== undefined) {
     if (typeof importers !== 'object' || importers === null || Array.isArray(importers))
       throw refuse(`unrecognized ${path.basename(file)} importers`);
@@ -206,6 +206,42 @@ function lockfileEntry(node: unknown, key: string): unknown {
   return (node as Record<string, unknown>)[key];
 }
 
+function matchesLocalSnapshot(
+  graph: Record<string, unknown>,
+  name: string,
+  version: string,
+  ref: string,
+  local: string,
+): boolean {
+  const id = `${name}@${version}`;
+  const snapshot = lockfileEntry(graph.snapshots, id);
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false;
+  if (lockfileEntry(graph.packages, id) !== undefined) return false;
+  const pkg = lockfileEntry(graph.packages, `${name}@${ref}`);
+  const resolution = lockfileEntry(pkg, 'resolution');
+  const tarball = lockfileEntry(resolution, 'tarball');
+  return (
+    (lockfileEntry(resolution, 'type') === 'directory'
+      && lockfileEntry(resolution, 'directory') === local)
+    || (typeof tarball === 'string' && tarball.replace(/\/$/, '') === `file:${local}`)
+  );
+}
+
+function isLocalSnapshotRef(
+  graph: Record<string, unknown>,
+  name: string,
+  ref: unknown,
+): boolean {
+  if (typeof ref !== 'string' || !ref.startsWith('file:') || !ref.endsWith(')')) return false;
+  for (let index = ref.indexOf('('); index >= 0; index = ref.indexOf('(', index + 1)) {
+    const base = ref.slice(5, index);
+    const local = base.endsWith('/') ? base.slice(0, -1) : base;
+    if (!local || local.endsWith('/')) continue;
+    if (matchesLocalSnapshot(graph, name, ref, `file:${base}`, local)) return true;
+  }
+  return false;
+}
+
 function isLocalSnapshot(
   graph: Record<string, unknown>,
   file: string,
@@ -214,29 +250,17 @@ function isLocalSnapshot(
   specifier: unknown,
   version: unknown,
 ): boolean {
-  if (typeof specifier !== 'string' || !specifier.startsWith('file:')) return false;
   if (typeof version !== 'string' || !version.startsWith('file:') || !version.endsWith(')'))
     return false;
+  if (typeof specifier !== 'string' || !specifier.startsWith('file:'))
+    return isLocalSnapshotRef(graph, name, version);
   const target = path.resolve(directory, specifier.slice(5));
   const local = path.relative(path.dirname(file), target).split(path.sep).join('/');
   if (!local) return false;
-  const id = `${name}@${version}`;
-  const snapshot = lockfileEntry(graph.snapshots, id);
-  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return false;
-  if (lockfileEntry(graph.packages, id) !== undefined) return false;
   const refs = local.endsWith(')') ? [`file:${local}`, `file:${local}/`] : [`file:${local}`];
-  for (const ref of refs) {
-    if (!version.startsWith(`${ref}(`)) continue;
-    const pkg = lockfileEntry(graph.packages, `${name}@${ref}`);
-    const resolution = lockfileEntry(pkg, 'resolution');
-    const tarball = lockfileEntry(resolution, 'tarball');
-    if (
-      (lockfileEntry(resolution, 'type') === 'directory'
-        && lockfileEntry(resolution, 'directory') === local)
-      || (typeof tarball === 'string' && tarball.replace(/\/$/, '') === `file:${local}`)
-    ) return true;
-  }
-  return false;
+  return refs.some(
+    (ref) => version.startsWith(`${ref}(`) && matchesLocalSnapshot(graph, name, version, ref, local),
+  );
 }
 
 function checkLockfileNode(
@@ -247,12 +271,12 @@ function checkLockfileNode(
   node: unknown,
   depth: number,
   archives: Set<string>,
-  importerGraph?: Record<string, unknown>,
+  graph: Record<string, unknown>,
 ): void {
   if (depth > 16) throw refuse(`pnpm lockfile nests too deeply: ${where}`);
   if (Array.isArray(node)) {
     for (const nested of node)
-      checkLockfileNode(file, base, directory, where, nested, depth + 1, archives);
+      checkLockfileNode(file, base, directory, where, nested, depth + 1, archives, graph);
     return;
   }
   if (typeof node !== 'object' || node === null) return;
@@ -271,17 +295,19 @@ function checkLockfileNode(
         if (typeof spec === 'object' && spec !== null && !Array.isArray(spec)) {
           const { version, ...metadata } = spec as Record<string, unknown>;
           checkSpecMap(file, base, specWhere, metadata, fields, depth + 2, { archives, directory });
-          const snapshot = importerGraph
-            && (key === 'dependencies' || key === 'devDependencies' || key === 'optionalDependencies')
-            && isLocalSnapshot(importerGraph, file, directory, name, metadata.specifier, version);
+          const snapshot = (key === 'dependencies' || key === 'devDependencies' || key === 'optionalDependencies')
+            && isLocalSnapshot(graph, file, directory, name, metadata.specifier, version);
           checkSpecMap(file, base, `${specWhere}#version`, version, fields, depth + 2, {
             archives: snapshot ? undefined : archives,
             directory: resolvedDirectory(version),
           });
           continue;
         }
+        const snapshot = typeof spec === 'string'
+          && (key === 'dependencies' || key === 'devDependencies' || key === 'optionalDependencies')
+          && isLocalSnapshotRef(graph, name, spec);
         checkSpecMap(file, base, specWhere, spec, fields, depth + 2, {
-          archives,
+          archives: snapshot ? undefined : archives,
           directory: key === 'specifiers' ? directory : resolvedDirectory(spec),
         });
       }
@@ -308,7 +334,7 @@ function checkLockfileNode(
         }
       }
     }
-    checkLockfileNode(file, base, directory, `${where}#${key}`, nested, depth + 1, archives);
+    checkLockfileNode(file, base, directory, `${where}#${key}`, nested, depth + 1, archives, graph);
   }
 }
 
