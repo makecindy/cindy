@@ -12138,7 +12138,14 @@
         "saveFailed": "Speichern fehlgeschlagen. Die Verbindungen könnten sich geändert haben. Wähle erneut aus der aktuellen Liste.",
         "keepThis": "Diese Verbindung behalten",
         "keepThese": "Diese Verbindungen behalten"
-      }
+      },
+      "oauthNotAuthorized": "Nicht autorisiert",
+      "oauthNeedsRelogin": "Anmeldung erforderlich",
+      "oauthAuthorize": "Autorisieren",
+      "oauthRelogin": "Erneut anmelden",
+      "oauthDisconnect": "Trennen",
+      "oauthDisconnected": "OAuth-Autorisierung entfernt",
+      "oauthActionFailed": "OAuth-Autorisierung fehlgeschlagen. Versuche es erneut."
     },
     "remotePermission": {
       "label": "Berechtigungsmodus",
@@ -27868,7 +27875,11 @@
     "customMcp": "Benutzerdefiniertes MCP",
     "sourceLabel": "Quelle",
     "signatureLabel": "Signatur",
-    "fullscreen": "Vollbild"
+    "fullscreen": "Vollbild",
+    "unauthorized": "Der MCP-Server erfordert eine Autorisierung (HTTP 401). Autorisiere ihn in den Einstellungen.",
+    "httpClientError": "Der MCP-Server hat die Anfrage abgelehnt. Prüfe URL und Einstellungen.",
+    "httpServerError": "Der MCP-Server hat einen Serverfehler zurückgegeben. Versuche es später erneut.",
+    "networkError": "Der MCP-Server ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut."
   },
   "richAnswer": {
     "rejection": {

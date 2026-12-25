@@ -12074,7 +12074,14 @@
         "saveFailed": "未能儲存，連線可能已變更。請依目前清單重新選擇。",
         "keepThis": "保留此連線",
         "keepThese": "保留這些連線"
-      }
+      },
+      "oauthNotAuthorized": "未授權",
+      "oauthNeedsRelogin": "需重新登入",
+      "oauthAuthorize": "授權",
+      "oauthRelogin": "重新登入",
+      "oauthDisconnect": "中斷連線",
+      "oauthDisconnected": "已中斷 OAuth 授權",
+      "oauthActionFailed": "OAuth 授權失敗，請再試一次。"
     },
     "remotePermission": {
       "label": "權限模式",
@@ -27708,7 +27715,11 @@
     "customMcp": "自訂 MCP",
     "sourceLabel": "來源",
     "signatureLabel": "簽章",
-    "fullscreen": "全螢幕"
+    "fullscreen": "全螢幕",
+    "unauthorized": "MCP 伺服器需要授權（HTTP 401）。請在設定中完成授權。",
+    "httpClientError": "MCP 伺服器拒絕了請求，請檢查 URL 和設定。",
+    "httpServerError": "MCP 伺服器傳回伺服器錯誤，請稍後再試。",
+    "networkError": "無法連線至 MCP 伺服器，請檢查網路後再試。"
   },
   "richAnswer": {
     "rejection": {

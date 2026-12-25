@@ -12074,7 +12074,14 @@
         "saveFailed": "保存できませんでした。接続が変更された可能性があります。現在の一覧から選び直してください。",
         "keepThis": "この接続を残す",
         "keepThese": "これらの接続を残す"
-      }
+      },
+      "oauthNotAuthorized": "未認可",
+      "oauthNeedsRelogin": "再ログインが必要",
+      "oauthAuthorize": "認可する",
+      "oauthRelogin": "再ログイン",
+      "oauthDisconnect": "切断",
+      "oauthDisconnected": "OAuth の認可を解除しました",
+      "oauthActionFailed": "OAuth 認可に失敗しました。再試行してください。"
     },
     "remotePermission": {
       "label": "権限モード",
@@ -27708,7 +27715,11 @@
     "customMcp": "カスタム MCP",
     "sourceLabel": "提供元",
     "signatureLabel": "署名",
-    "fullscreen": "全画面"
+    "fullscreen": "全画面",
+    "unauthorized": "MCP サーバーには認可が必要です（HTTP 401）。設定で認可してください。",
+    "httpClientError": "MCP サーバーがリクエストを拒否しました。URL と設定を確認してください。",
+    "httpServerError": "MCP サーバーがサーバーエラーを返しました。しばらくしてから再試行してください。",
+    "networkError": "MCP サーバーに接続できませんでした。接続を確認して再試行してください。"
   },
   "richAnswer": {
     "rejection": {

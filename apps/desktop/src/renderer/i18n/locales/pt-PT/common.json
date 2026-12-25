@@ -12246,7 +12246,14 @@
         "saveFailed": "Não foi possível guardar. As ligações podem ter mudado. Escolha novamente na lista atual.",
         "keepThis": "Manter esta ligação",
         "keepThese": "Manter estas ligações"
-      }
+      },
+      "oauthNotAuthorized": "Não autorizado",
+      "oauthNeedsRelogin": "É necessário iniciar sessão novamente",
+      "oauthAuthorize": "Autorizar",
+      "oauthRelogin": "Iniciar sessão novamente",
+      "oauthDisconnect": "Desligar",
+      "oauthDisconnected": "Autorização OAuth removida",
+      "oauthActionFailed": "A autorização OAuth falhou. Tente novamente."
     },
     "remotePermission": {
       "label": "Modo de permissões",
@@ -28177,7 +28184,11 @@
     "customMcp": "MCP personalizado",
     "sourceLabel": "Origem",
     "signatureLabel": "Assinatura",
-    "fullscreen": "Ecrã inteiro"
+    "fullscreen": "Ecrã inteiro",
+    "unauthorized": "O servidor MCP requer autorização (HTTP 401). Autorize-o nas Definições.",
+    "httpClientError": "O servidor MCP recusou o pedido. Verifique o URL e as definições.",
+    "httpServerError": "O servidor MCP devolveu um erro de servidor. Tente novamente mais tarde.",
+    "networkError": "Não foi possível contactar o servidor MCP. Verifique a ligação e tente novamente."
   },
   "richAnswer": {
     "rejection": {

@@ -12121,7 +12121,14 @@
         "saveFailed": "Tidak dapat menyimpan, koneksi mungkin sudah berubah. Pilih ulang berdasarkan daftar saat ini.",
         "keepThis": "Pertahankan koneksi ini",
         "keepThese": "Pertahankan semua koneksi ini"
-      }
+      },
+      "oauthNotAuthorized": "Belum diotorisasi",
+      "oauthNeedsRelogin": "Perlu masuk lagi",
+      "oauthAuthorize": "Otorisasi",
+      "oauthRelogin": "Masuk lagi",
+      "oauthDisconnect": "Putuskan",
+      "oauthDisconnected": "Otorisasi OAuth dihapus",
+      "oauthActionFailed": "Otorisasi OAuth gagal. Coba lagi."
     },
     "remotePermission": {
       "label": "Mode izin",
@@ -27821,7 +27828,11 @@
     "customMcp": "MCP kustom",
     "sourceLabel": "Sumber",
     "signatureLabel": "Tanda tangan",
-    "fullscreen": "Layar penuh"
+    "fullscreen": "Layar penuh",
+    "unauthorized": "Server MCP memerlukan otorisasi (HTTP 401). Otorisasi di Pengaturan.",
+    "httpClientError": "Server MCP menolak permintaan. Periksa URL dan pengaturannya.",
+    "httpServerError": "Server MCP mengembalikan kesalahan server. Coba lagi nanti.",
+    "networkError": "Tidak dapat menjangkau server MCP. Periksa koneksi lalu coba lagi."
   },
   "richAnswer": {
     "rejection": {

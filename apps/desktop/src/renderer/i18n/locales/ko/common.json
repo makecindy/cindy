@@ -12074,7 +12074,14 @@
         "saveFailed": "저장하지 못했습니다. 연결이 변경되었을 수 있습니다. 현재 목록에서 다시 선택하세요.",
         "keepThis": "이 연결 유지",
         "keepThese": "이 연결들 유지"
-      }
+      },
+      "oauthNotAuthorized": "미승인",
+      "oauthNeedsRelogin": "다시 로그인 필요",
+      "oauthAuthorize": "승인",
+      "oauthRelogin": "다시 로그인",
+      "oauthDisconnect": "연결 해제",
+      "oauthDisconnected": "OAuth 승인이 해제되었습니다",
+      "oauthActionFailed": "OAuth 승인에 실패했습니다. 다시 시도하세요."
     },
     "remotePermission": {
       "label": "권한 모드",
@@ -27708,7 +27715,11 @@
     "customMcp": "사용자 지정 MCP",
     "sourceLabel": "출처",
     "signatureLabel": "서명",
-    "fullscreen": "전체 화면"
+    "fullscreen": "전체 화면",
+    "unauthorized": "MCP 서버에 승인이 필요합니다(HTTP 401). 설정에서 승인하세요.",
+    "httpClientError": "MCP 서버가 요청을 거부했습니다. URL과 설정을 확인하세요.",
+    "httpServerError": "MCP 서버가 서버 오류를 반환했습니다. 잠시 후 다시 시도하세요.",
+    "networkError": "MCP 서버에 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요."
   },
   "richAnswer": {
     "rejection": {
