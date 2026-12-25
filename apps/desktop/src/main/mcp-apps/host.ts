@@ -198,6 +198,7 @@ export interface McpAppModelContext {
 
 export interface McpAppResourceBinding {
   pluginSession?: true;
+  messageDisplay?: true;
   readyWhen?: McpAppDocument['readyWhen'];
   config?: AppServerConfig;
   id: string;
@@ -654,7 +655,8 @@ export class McpAppsHost {
         }
         config.plugin.assertCurrent(sessionId ?? undefined);
       }
-      const composerAttachment = caller.startsWith('renderer:') && sessionId !== null &&
+      const canWriteToConversation = sessionId !== null && !resourceBinding?.messageDisplay;
+      const composerAttachment = caller.startsWith('renderer:') && canWriteToConversation &&
         !!this.deps.sendComposerAttachment && (this.deps.composerCaller?.(caller) ?? true);
       const allowComposerDrag = composerAttachment && sessionId !== null && await this.deps.composerDrag?.(sessionId);
       await resourceBinding?.assertCurrent();
@@ -728,7 +730,7 @@ export class McpAppsHost {
             ? { serverResources: { listChanged: capabilities.resources.listChanged } }
             : {}),
           logging: {},
-          ...(sessionId !== null ? { message: { text: {}, resourceLink: {} },
+          ...(canWriteToConversation ? { message: { text: {}, resourceLink: {} },
             updateModelContext: { text: {}, structuredContent: {} } } : {}),
           sandbox: { permissions: {}, csp: policy.csp },
         },
@@ -1214,9 +1216,9 @@ export class McpAppsHost {
           return currentResult(client.listPrompts(params, { signal: extra.signal }), extra.signal);
         };
         bridge.onmessage = async (params) => {
+          if (!canWriteToConversation) throw new Error('MCP_APP_TASK_REQUIRED');
           const check = this.messageAdmission.getStore() ?? this.deps.captureNewInput?.();
           await assertCurrent();
-          if (sessionId === null) throw new Error('MCP_APP_TASK_REQUIRED');
           const content = Array.isArray(params.content) ? params.content : [params.content];
           if (content.some((block) => block.type !== 'text' && block.type !== 'resource_link'))
             throw new Error('MCP_APP_MESSAGE_CONTENT_UNSUPPORTED');
@@ -1267,8 +1269,8 @@ export class McpAppsHost {
           return {};
         };
         bridge.onupdatemodelcontext = async (params) => {
+          if (!canWriteToConversation) throw new Error('MCP_APP_TASK_REQUIRED');
           await assertCurrent();
-          if (sessionId === null) throw new Error('MCP_APP_TASK_REQUIRED');
           if (Buffer.byteLength(JSON.stringify(params), 'utf8') > 128_000)
             throw new Error('MCP_APP_CONTEXT_TOO_LARGE');
           const { content, structuredContent } = params;

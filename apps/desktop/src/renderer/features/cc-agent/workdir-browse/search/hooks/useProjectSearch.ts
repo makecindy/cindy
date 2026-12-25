@@ -58,6 +58,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
   const activeSearchRef = useRef<{ id: string; remoteHostId: string | null } | null>(null);
+  const pendingErrorsRef = useRef<Map<string, SearchPushEvent> | null>(null);
 
   const flushNow = useCallback(() => {
     flushScheduledRef.current = false;
@@ -138,7 +139,10 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
 
   useEffect(() => {
     const unsub = window.electronAPI.search.onEvent((evt) => {
-      if (evt.searchId !== activeSearchRef.current?.id) return;
+      if (evt.searchId !== activeSearchRef.current?.id) {
+        if (evt.type === 'error') pendingErrorsRef.current?.set(evt.searchId, evt);
+        return;
+      }
       applySearchEvent(evt);
     });
     return () => {
@@ -201,6 +205,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
           }
           const clientSearchId = window.electronAPI.hostClientMode && !remoteHostId ? crypto.randomUUID() : undefined;
           if (clientSearchId) activeSearchRef.current = { id: clientSearchId, remoteHostId };
+          else if (!remoteHostId) pendingErrorsRef.current = new Map();
           const res = await window.electronAPI.search.start({
             ...(clientSearchId ? { sessionId, clientSearchId } : {}),
             workdir,
@@ -221,6 +226,11 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
             setErrorCode(res.code ?? null);
             return;
           }
+          const earlyError = pendingErrorsRef.current?.get(res.searchId);
+          if (earlyError) {
+            applySearchEvent(earlyError);
+            return;
+          }
           if (res.searchId !== clientSearchId || activeSearchRef.current) {
             activeSearchRef.current = { id: res.searchId, remoteHostId };
           }
@@ -236,12 +246,15 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
           log.error('search start threw', { error: String(err) });
           setStatus('error');
           setErrorMessage(String(err));
+        } finally {
+          if (!cancelled) pendingErrorsRef.current = null;
         }
       })();
     }, DEBOUNCE_MS);
 
     return () => {
       cancelled = true;
+      pendingErrorsRef.current = null;
       clearTimeout(timer);
     };
   }, [sessionId, workdir, remoteHostId, deviceId, query, caseSensitive, maxMatches, resetAccum, applySearchEvent]);

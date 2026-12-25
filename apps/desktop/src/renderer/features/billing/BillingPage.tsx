@@ -18,7 +18,7 @@ import {
   RefreshCcw,
   X,
 } from 'lucide-react';
-import { Trans, useTranslation } from 'react-i18next';
+import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 
 import { Badge } from '@/components/ui/badge';
@@ -2598,6 +2598,10 @@ function BillingRequestDialog({
   const { send, isSending } = useBillingRequestEmail();
   const order = request?.order;
   const isRefund = request?.kind === 'refund';
+  const application = isRefund ? 'Cindy' : t('billing.orders.invoice.personalApplication');
+  const invoiceTitleHint = t(order?.currency?.toUpperCase() === 'CNY'
+    ? 'billing.orders.invoice.invoiceTitleHint'
+    : 'billing.orders.invoice.overseasTitleHint');
   const translationPrefix = isRefund ? 'billing.orders.refund' : 'billing.orders.invoice';
   const recipient = isRefund ? BILLING_FEEDBACK_EMAIL : BILLING_SUPPORT_EMAIL;
   const paymentMethod = isSupportedBillingProvider(order?.provider ?? undefined)
@@ -2612,12 +2616,12 @@ function BillingRequestDialog({
     const body = t(`${translationPrefix}.emailBody`, {
       orderId: order.orderId,
       providerTransactionId,
-      application: 'Cindy',
+      application,
       paymentMethod,
       amount,
       ...(request.kind === 'refund'
         ? { reason: request.reason }
-        : { invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint') }),
+        : { invoiceTitleHint }),
     });
     return { subject, body };
   };
@@ -2680,14 +2684,7 @@ function BillingRequestDialog({
       </p>
 
       {!isRefund && <p className="mt-3 text-12 leading-5 text-[var(--confirm-desc)]">
-        <Trans
-          i18n={i18n}
-          t={t}
-          i18nKey="billing.orders.invoice.personalInvoicePolicy"
-          components={{
-            strong: <strong className="font-semibold text-[var(--confirm-title)]" />,
-          }}
-        />
+        {invoiceTitleHint}
       </p>}
 
       <div className="mt-4 divide-y divide-[var(--border-default)] overflow-hidden rounded-xl border border-[var(--border-default)]">
@@ -2701,7 +2698,7 @@ function BillingRequestDialog({
           value={providerTransactionId}
           mono
         />
-        <BillingRequestInfoRow label={t('billing.orders.invoice.fields.application')} value="Cindy" />
+        <BillingRequestInfoRow label={t('billing.orders.invoice.fields.application')} value={application} />
         <BillingRequestInfoRow
           label={t('billing.orders.invoice.fields.paymentMethod')}
           value={paymentMethod}

@@ -69,6 +69,21 @@ describe('normalizeRemoteMessages', () => {
     expect(rows[1].settledAt).toBe(last.createdAt);
   });
 
+  it('keeps explicit result status with the receipt for each repeated tool ID', () => {
+    const use = (id: string) => message({ id, role: 'tool_use', toolUseId: 'x', content: { toolName: 'Read' } });
+    const receipt = (id: string, content: string, toolResultIsError: boolean) => message({
+      id, role: 'tool_result', toolUseId: 'x', content, agentMeta: { toolResultIsError },
+    });
+    const rows = normalizeRemoteMessages([
+      use('a'), receipt('ra', '<tool_use_error>', false),
+      use('b'), receipt('rb', 'second result', true),
+      use('c'),
+    ], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.secondaryBody, row.toolResultIsError])).toEqual([
+      ['<tool_use_error>', false], ['second result', true], [undefined, undefined],
+    ]);
+  });
+
   it('preserves adjacent merged results when the secondary ID recurs in different batches', () => {
     const call = (id: string, toolUseId: string) => message({ id, role: 'tool_use', toolUseId, content: { toolName: 'Read' } });
     const result = (id: string, toolUseId: string) => message({ id, role: 'tool_result', toolUseId, content: id });
@@ -960,6 +975,18 @@ describe('normalizeRemoteMessages', () => {
     } finally {
       collect.mockRestore();
     }
+  });
+
+  it('does not give a reused-ID step the result of a different tool next to it', () => {
+    const call = (id: string, toolUseId: string, toolName: string) => message({ id, role: 'tool_use', toolUseId, content: { toolName } });
+    const result = (id: string, toolUseId: string) => message({ id, role: 'tool_result', toolUseId, content: id });
+    const rows = normalizeRemoteMessages([
+      call('a', 'x', 'Read'), result('image one', 'x'),
+      call('bash', 'b', 'Bash'), call('b', 'x', 'Read'), result('exit code 0', 'b'),
+    ], { preserveSourceOrder: true });
+    expect(rows.map(row => [row.key, row.secondaryBody, row.toolSettled])).toEqual([
+      ['a', 'image one', true], ['bash', 'exit code 0', true], ['b', undefined, false],
+    ]);
   });
 
   it('does not reuse an earlier-turn image unless the caller preserves the receipt after its call', () => {

@@ -209,7 +209,7 @@ interface ImageLightboxProps {
   sessionId?: string;
   annotationEdit?: {
     initialStrokes?: readonly AnnotationStroke[];
-    onSave: (result: { strokes: AnnotationStroke[] }) => void | Promise<void>;
+    onSave: (result: { strokes: AnnotationStroke[]; imageSize?: ImageSize }) => void | Promise<void>;
   };
   initialStrokes?: readonly AnnotationStroke[];
   annotationFallbackSrc?: string;
@@ -1331,7 +1331,7 @@ function ImageLightboxContent({
     if (!annotationEdit) return;
     try {
       editor.finishPending();
-      await annotationEdit.onSave({ strokes: editor.marks.map(cloneAnnotationMark) });
+      await annotationEdit.onSave({ strokes: editor.marks.map(cloneAnnotationMark), imageSize: imageSizeRef.current ?? undefined });
       afterSave();
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.annotateSaveFailed'));

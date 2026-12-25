@@ -1,3 +1,4 @@
+import { rebuildAndClearPendingSwitch, restartBotRuntime } from '../botRuntimeRestart.js';
 import { assertBotDmThreadInputAllowed } from '../botDmThreadInputGuard.js';
 import { CONTINUE_AFTER_REMOTE_RUN_ENDED_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE, REMOTE_RUN_ENDED_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
@@ -6,6 +7,7 @@ import { HostTurnErrorReceipts } from '../../../../../host/src/agent/turn-error-
 import { recordUserSessionRuntimeMutation } from '../sessionRuntimeControl.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { SHADOWED_COMPANION_INPUT_MESSAGE } from '../../../shared/companionCloud.js';
+import { resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin.js';
 import {
   BotCapabilityRefreshDeferredError,
   createBotCompactRuntimeRefreshCoordinator,
@@ -21,6 +23,7 @@ import type { ChatMessage } from '../../../renderer/lib/makerChatStore.js';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { createSharedTaskDelivery } from '../../mcp-integrations/sharedTaskDelivery.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { toRemoteInputInvokeArgs } from '../../../shared/remoteInputWire.js';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { buildTaskDeepLink } from '../../../shared/deepLinkSchemes.js';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
@@ -35,7 +38,9 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
-import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
+import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, loadAgentInputQueueSnapshotState, saveCancelledInputDelivery, snapshotLoadedDbClient } from '../../localDb/agentInputQueueSnapshots.js';
+import { createRestoredLocalTaskActionDeliveryGuard } from '../taskActionHost.js';
+import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
 import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createInputEnqueueHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
@@ -60,7 +65,7 @@ import { resolve } from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AppServerResponseError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   admitTaskAction,
@@ -79,7 +84,7 @@ import {
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
-import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
+import { applyPendingAgentSwitchIfIdle, capturePendingAgentSwitchForClear, clearPendingAgentSwitchIfUnchanged, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -185,6 +190,68 @@ const mocks = vi.hoisted(() => {
     touchUserSendInDb: vi.fn(async () => {}),
     logger,
   };
+});
+
+it('dispatches a companion queue head once after restart clears a failed model choice', async () => {
+  const h = createHarness();
+  const sid = 'companion-restart-failed-choice';
+  const pending = createPendingAgentSwitchRegistry();
+  const row: AgentSwitchSessionRow = { id: sid, source: 'bot', status: 'active',
+    agentKind: 'pi', model: 'old', providerId: 'old-provider', sdkSessionId: 'old-native',
+    remoteHostId: null, orcaRole: null };
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    pendingSwitches: pending, getSessionRow: async () => row,
+    getLiveSession: () => ({ isTurnRunning: () => false }),
+    selectSameAgentModel: vi.fn(async () => {
+      throw Object.assign(new Error('current context usage is unknown'), { code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    }),
+    closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
+    applyAgentSwitchToDb: vi.fn(),
+    setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+    bootstrapSwitchedSession: vi.fn(), withCloseSuppressed: (_id, run) => run(),
+    log: { info: vi.fn(), warn: vi.fn() },
+  };
+  await pending.set(sid, {
+    sameAgentSelection: true, targetAgentKind: 'pi', model: 'chosen',
+    providerId: 'chosen-provider', rememberLocalSelection: true, targetAgentDeviceId: null,
+  });
+  const acceptedSend = h.sendToAgent.getMockImplementation()!;
+  const dispatched = vi.fn(acceptedSend);
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await applyPendingAgentSwitchIfIdle(switchDeps, sid);
+    return dispatched(...args);
+  });
+  await h.coordinator.ensureQueueRestored(sid);
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
+  expect(pending.get(sid)).toMatchObject({
+    requiresModelReselection: true,
+    reselectionFailureCode: 'MODEL_CONTEXT_USAGE_UNKNOWN',
+  });
+  expect(dispatched).not.toHaveBeenCalled();
+
+  await restartBotRuntime(sid, () => {}, {
+    stopInput: (id) => h.coordinator.stop(id, { keepQueue: true, pauseQueue: true, resumeOnUserInput: true }),
+    withSessionLock: (_id, run) => run(),
+    rebuild: (id, assertCurrent) => rebuildAndClearPendingSwitch(id, assertCurrent, {
+      capturePending: (targetId) => capturePendingAgentSwitchForClear(pending, targetId),
+      prepareRebuild: async (targetId, assertCanCommit) => {
+        assertCanCommit();
+        h.coordinator.clearError(targetId);
+      },
+      clearPendingIfUnchanged: (targetId, captured) =>
+        clearPendingAgentSwitchIfUnchanged(pending, targetId, captured),
+    }),
+    onClosed: (id) => h.coordinator.onSessionClosed(id),
+  });
+  h.coordinator.resume(sid);
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+  await flush();
+  expect(dispatched).toHaveBeenCalledOnce();
+  expect(dispatched.mock.calls[0]?.[3].persistUserMessage?.clientId).toBe('original-client');
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(switchDeps.selectSameAgentModel).toHaveBeenCalledOnce();
 });
 
 it('retains a companion queue head when its explicit cross-engine target becomes unavailable', async () => {
@@ -440,6 +507,82 @@ describe('task action dispatch authorization', () => {
     );
     expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, pendingQueue: [] });
   });
+
+  it.each(['before group replies', 'inline group reply slot', 'current', 'revoked after restore'] as const)(
+    'keeps paused local task messages across upgrades and rechecks delivery (%s)', async version => {
+      const sid = 'target';
+      const item = makeItem('queued-before-upgrade', 'Approved body', {
+        origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+        taskActionRequiresAuthorization: true,
+      });
+      const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
+      const current = { ...baseline, textDigest: localTaskActionAuthDigest(sid, item, baseline) };
+      const sqlite = new Database(':memory:');
+      sqlite.exec(`
+        CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
+        CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER);
+        CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT);
+        INSERT INTO sessions VALUES ('sender-a', 'active', NULL), ('target', 'active', NULL);
+      `);
+      setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'paused-upgrade');
+      const reopen = async () => {
+        const h = createHarness({
+          restoreLocalTaskActionGuard: (id, _item, auth, snapshot) =>
+            createRestoredLocalTaskActionDeliveryGuard(id, auth, {
+              getSenderClearBoundaryMs: () => null,
+              expectedDb: snapshotLoadedDbClient(snapshot),
+            }),
+        });
+        h.setLoadQueueSnapshot(loadAgentInputQueueSnapshotState);
+        h.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+        await h.coordinator.ensureQueueRestored(sid);
+        expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+        await flush();
+        expect(h.sendToAgent).not.toHaveBeenCalled();
+        expect(h.coordinator.getProjection(sid)).toMatchObject({
+          queuePaused: true, pendingQueue: [{ clientId: item.clientId }],
+        });
+        return h;
+      };
+      try {
+        if (version === 'current') {
+          await saveAgentInputQueueSnapshot(sid, [{ ...item, localTaskActionAuth: current }], false, true);
+        } else {
+          const textDigest = version === 'before group replies'
+            ? '230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7'
+            : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
+          sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1)').run(sid, JSON.stringify([
+            item, { type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth: { ...baseline, textDigest } },
+            { type: 'queue-user-paused', version: 1 },
+          ]));
+        }
+        const first = await reopen();
+        first.coordinator.refreshQueuedRoute(sid, { model: 'updated-model' });
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+        const payload = sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').pluck().get(sid);
+        expect(JSON.parse(payload as string)).toContainEqual({
+          type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth: current,
+        });
+        const second = await reopen();
+        if (version === 'revoked after restore') sqlite.exec("UPDATE sessions SET status = 'deleted' WHERE id = 'sender-a'");
+        second.coordinator.resume(sid);
+        await flush();
+        if (version === 'revoked after restore') {
+          expect(second.onDiscardedQueuedMessage).toHaveBeenCalledOnce();
+          expect(second.sendToAgent).not.toHaveBeenCalled();
+        } else {
+          expect(second.sendToAgent).toHaveBeenCalledOnce();
+          expect(second.sendToAgent.mock.calls[0]?.[3].persistUserMessage?.clientId).toBe(item.clientId);
+        }
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+        expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([]);
+      } finally {
+        clearCurrentDbClient();
+        sqlite.close();
+      }
+    },
+  );
 
   it('restores and dispatches local task action queued input across multiple restarts and strips auth from projections', async () => {
     const sid = 'task-action-restore-ok';
@@ -1239,6 +1382,37 @@ describe('new images for a text-only local Codex task', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
     expect(h.coordinator.getProjection(sid)).toMatchObject({ pendingQueue: [], error: null, recovery: null });
+  });
+});
+
+describe('INPUT_ENQUEUE from another computer for an ordinary plugin engine task', () => {
+  const pluginTaskEnqueue = (h: ReturnType<typeof createHarness>) => createInputEnqueueHarness(h.coordinator, {
+    controllerDeviceId: 'other-computer',
+    getInputSessionRow: async () => ({ clearedAt: null, agentKind: 'acp' }),
+  }).enqueue;
+  const pluginItem = () => {
+    const item = makeItem('plugin-input', 'Keep going');
+    item.createOpts.agentKind = 'acp';
+    return item;
+  };
+
+  it('accepts and runs the input the sending computer puts on the wire', async () => {
+    const h = createHarness();
+    const enqueue = pluginTaskEnqueue(h);
+    const [sid, wireItem] = toRemoteInputInvokeArgs('maker:input:enqueue', ['plugin-task', pluginItem()] as const);
+    await enqueue({}, sid, wireItem);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it('still refuses a plugin engine value that bypasses the sending computer', async () => {
+    const h = createHarness();
+    const enqueue = pluginTaskEnqueue(h);
+    await expect(enqueue({}, 'plugin-task', pluginItem())).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+      message: expect.stringContaining('Plugin engine input requires the Worker Lead computer'),
+    });
+    expect(h.sendToAgent).not.toHaveBeenCalled();
   });
 });
 
@@ -4083,8 +4257,9 @@ describe('agent-chosen control steering', () => {
       revoked = true;
       await sendOpts.beforeProviderStart?.();
     });
-    await expect(h.coordinator.steerControlInput(sid, { item: makeItem('report', 'context') },
+    await expect(h.coordinator.steerControlInput(sid, { item: makeItem('report', 'context'), touchUserSend: true },
       { ...expected(h), beforeMutation })).rejects.toThrow('PERMISSION_DENIED');
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
     expect(h.onSteerAccepted).not.toHaveBeenCalled();
     expect(h.sendToAgent).not.toHaveBeenCalled();
@@ -4131,6 +4306,18 @@ describe('agent-chosen control steering', () => {
       expect(h.coordinator.hasPendingQueueItem(sid, item.clientId)).toBe(source === 'queued');
     },
   );
+  it.each(['voice-task:c1:u2', 'question-reply:answered:q1:digest'])(
+    'records one user send for a persisted control steer %s',
+    async (clientId) => {
+      const h = createHarness();
+      h.setRunning(true);
+      const item = makeItem(clientId, 'more');
+      expect(await h.coordinator.steerControlInput(sid, { item, touchUserSend: true }, expected(h))).toBe('steered');
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledOnce();
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledWith(sid, undefined);
+      expect(h.coordinator.getLastUserActionAt(sid)).toBeNull();
+    },
+  );
   it('joins a running turn even though ordinary new turns must queue', async () => {
     const h = createHarness();
     h.setRunning(true);
@@ -4140,6 +4327,7 @@ describe('agent-chosen control steering', () => {
     expect(h.steerToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.onSteerAccepted).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'report' }));
   });
   it('persists channelGuestInput provenance when steerControlInput accepts a guest steer', async () => {
@@ -4276,8 +4464,10 @@ describe('agent-chosen control steering', () => {
     await h.coordinator.ensureQueueRestored(sid);
     h.coordinator.enqueue(sid, makeItem('human', 'user instruction'));
     h.coordinator.enqueue(sid, makeItem('report', 'worker result'));
+    mocks.touchUserSendInDb.mockClear();
     expect(await h.coordinator.steerControlInput(sid, { queuedClientId: 'report' }, expected(h)))
       .toBe('steered');
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.steerToAgent).toHaveBeenCalledOnce();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map((item) => item.clientId))
       .toEqual(['human']);
@@ -6623,6 +6813,24 @@ describe('AgentInputCoordinator send transaction', () => {
       clientId: 'q-orca',
       senderLabel: 'developer',
     });
+  });
+
+  it('does not count a delayed first dispatch or steer as a delivery when the turn ends silently', async () => {
+    const sent = 1_800_000_000_000;
+    const dispatched = sent + 5000;
+    let activity = sent;
+    const wiring = createSchedulerDispatchRecoveryHarness((_id, at = dispatched) => { activity = at; });
+    const section = () => taskInboxSection({
+      userSendAt: new Date(sent).toISOString(), lastActivityAt: new Date(activity).toISOString(), inboxHandledAt: null,
+    }, { waiting: false, running: false, turnInboxPolicy: 'silent', projectMuted: true }, dispatched + 1000);
+    await wiring.onDispatchedUserTurn('task', makeItem('first', 'hello'), dispatched);
+    expect(section()).toBeNull();
+    await wiring.onSteerAccepted('task', makeItem('steer', 'more'));
+    expect(section()).toBeNull();
+    await wiring.onDispatchedUserTurn('task', makeItem('handoff', 'work', {
+      origin: { kind: 'session', senderSessionId: 'other', displayText: 'work' },
+    }), dispatched);
+    expect(activity).toBe(dispatched);
   });
 
   it('persists a user bubble only after maker-core accepts the turn', async () => {
@@ -19735,6 +19943,38 @@ describe('Bot subscription startup admission', () => {
       setAvailable: () => { backup = true; } };
   }
 
+  it('automatically replays a model-group Pi startup rejected for gateway quota', async () => {
+    vi.useFakeTimers();
+    try {
+      const failure = new AgentStartupStoppedError(new Error(
+        `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${Date.now() + 60 * 60_000}}}`,
+      ));
+      const h = startupHarness(false, false, false, false, { failure, fallbackEngine: 'pi' });
+      h.setAgentKind('pi');
+      h.item.createOpts.agentKind = 'pi';
+      h.item.createOpts.model = 'chatgpt/gpt-6.1-sol';
+      const retry = vi.spyOn(h.coordinator, 'autoRetryLastError');
+      h.coordinator.enqueue(h.sid, h.item);
+      await flush();
+      await h.sendToAgent.mock.results[0].value;
+      await vi.advanceTimersByTimeAsync(120_000);
+      await flush();
+      await Promise.all(h.sendToAgent.mock.results.map(result => result.value));
+      expect(h.fallback).toHaveBeenCalledExactlyOnceWith(
+        h.sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ accountUnavailable: true }), 'usage-limit',
+      );
+      const token = h.fallback.mock.calls[0]![2];
+      expect(h.attemptCurrent).toHaveBeenCalledWith(h.sid, token);
+      expect(retry).toHaveBeenCalledExactlyOnceWith(h.sid, token);
+      expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId))
+        .toEqual(['original', 'original']);
+      expect(h.session.send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ content: h.item.text }), expect.anything(),
+      );
+    } finally { vi.useRealTimers(); }
+  });
+
   it.each(['same-engine', 'cross-engine', 'backup-refused', 'structured', 'text', 'json-404', 'plain-404', 'plain-json-404', 'explicit', 'pending'] as const)(
     'queued Codex startup model rejection: %s', async mode => {
       vi.useFakeTimers();
@@ -22392,6 +22632,187 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
       await flush();
       expect(grokSend).toHaveBeenCalledOnce();
       expect(codexSend.mock.calls).toEqual(grokSend.mock.calls);
+      expect(h.coordinator.getProjection(sid).error).toBeNull();
+      expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
+    } finally { explicitModel.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('resends the first Pi child task input to the backup after a gateway 429', async () => {
+    const { h, guard, fail } = availabilityHarness();
+    const sid = 'pi-billing';
+    const item = availabilityInput();
+    const candidates: ModelGroupCandidate[] = [
+      { agentKind: 'pi', providerId: 'gateway-primary', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: 'pi', providerId: 'gateway-backup', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: 'pi', providerId: 'gateway-reserve', model: 'chatgpt/gpt-6.1-sol' },
+    ];
+    const [current, backup] = candidates as [ModelGroupCandidate, ModelGroupCandidate, ModelGroupCandidate];
+    const groupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
+    let tagGroupInput: ((id: string, options: object) => Promise<void>) | undefined;
+    item.model = item.createOpts.model = current.model;
+    let row: AgentSwitchSessionRow = { ...current, id: sid, status: 'active', remoteHostId: null, orcaRole: null, sdkSessionId: null };
+    const primarySend = vi.fn();
+    const reserveSend = vi.fn();
+    const backupSend = vi.fn(() => {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+    });
+    let liveSend: typeof primarySend | null = primarySend;
+    const explicitModel = vi.spyOn(delegationHistory, 'hasExplicitSessionTaskModel').mockResolvedValue(false);
+    const visited = new Set<string>();
+    const book = new AutoResumeBookkeeping({
+      persistSuppressedError: vi.fn(), markOutcome: vi.fn(), rollbackGuardPendingResume: vi.fn(), abandonTakeover: vi.fn(),
+    });
+    const retry = vi.spyOn(h.coordinator, 'autoRetryLastError');
+    const runtimeFallback = vi.fn(createSessionRuntimeFallback<Session>({
+      maker: { getSession: () => undefined, closeSession: vi.fn() },
+      readSessionRuntimeProfiles: async () => ({
+        effective: { agentKind: 'pi', model: current.model, providerId: current.providerId, effort: null, fastMode: false },
+        control: { pending: null, generation: 0, visitedRoutes: [], fallbackHop: 0 },
+      }),
+      canApplyAutomaticRuntimeSelection: () => true, readSessionRuntimeFallbackSettings: () => ({ enabled: true }),
+      readBotFallbackCandidate: async () => ({ isBot: false, candidate: null }),
+      readSessionAgentDeviceId: async () => null, getDesktopProviderService: vi.fn(),
+      pendingSessionRuntimeFallbackRebuilds: new Map(), applySessionRuntimeSelection: vi.fn(),
+      getPendingCredentialSwitchTarget: vi.fn(), clearPendingCredentialSwitchForSession: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(), runtimeSelectionRequiresModelWindowConfirmation: () => false,
+      performSessionAgentSwitch, log: mocks.logger,
+      agentSwitchDeps: {
+        getSessionRow: async () => row, getLiveSession: () => ({ isTurnRunning: () => false }),
+        closeSession: async () => { liveSend = null; }, listMessagesForHandoff: async () => [],
+        applyAgentSwitchToDb: async (_id, patch) => { row = { ...row, ...patch, providerId: patch.providerId ?? null }; },
+        setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary', applyResumeFallbackAtomically: vi.fn(),
+        setPendingHandoff: vi.fn(), withCloseSuppressed: (_id, fn) => fn(), log: mocks.logger,
+        bootstrapSwitchedSession: async () => {
+          liveSend = row.providerId === backup.providerId ? backupSend : reserveSend;
+          h.setAgentKind(row.agentKind === 'pi' ? 'pi' : 'codex');
+        },
+      },
+      readModelGroupFallbackCandidate: async (id, _profile, _visited, recovery) => {
+        const offer = await computeModelGroupSwitchOffer({
+          readBinding: () => ({ pickedKey: modelGroupCandidateKey(current), selection: { type: 'route', id: 'group' }, at: 1 }),
+          readSession: async () => ({ ...current, source: 'desktop' }), isShared: () => false, hasGoal: async () => false,
+          now: Date.now, config: () => ({ routes: [{ id: 'group', name: 'group', strategy: 'order', candidates }] }),
+          candidateFacts: async () => candidates.map(c => ({ available: true, modelName: c.model, sourceName: c.providerId, windows: null })),
+        }, id, { ...recovery, current, visited, recordUnavailable: c => visited.add(modelGroupCandidateKey(c)) });
+        return {
+          candidate:
+            offer
+              ? { ...offer, agentKind: offer.agentKind === 'cc' ? 'claude-code' : offer.agentKind, effort: null, fastMode: false }
+              : null,
+          localAccount: { changes: true, commit: async () => {} },
+        };
+      },
+    }));
+    const hooks = createInterruptedTurnAutoResumeHooks<Session>({
+      inputCoordinator: h.coordinator, interruptedTurnAutoResumeGuard: guard, autoResumeBookkeeping: book,
+      botFallbackInputs: new WeakSet(),
+      modelGroupInputs: {
+        get: opts => groupInputs.get(opts),
+        isInterruptedTurnAutoResumeEnabled: () => false,
+      },
+      saveTurnStartedAtForDeferred: vi.fn(), beginSchedulerAutoResume: vi.fn(), getStableSessionForTurnBoundary: () => null,
+      pendingContinuationOnlyAutoResumeRebuilds: new Map(), pendingSessionRuntimeFallbackRebuilds: new Set(),
+      providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
+      pendingSchedulerAutoResumeRunBySession: new Map(), notifySchedulerAutoResumeFailed: vi.fn(),
+      autoResumeAttemptToken: () => null, log: mocks.logger,
+      maybeApplySessionRuntimeFallback: runtimeFallback,
+    });
+    const handleError = vi.fn(hooks.onResumableTurnError);
+    h.isResumableTurnErrorCandidate.mockImplementation(hooks.canRecoverTurn);
+    h.onResumableTurnError.mockImplementation(handleError);
+    h.setAgentKind('pi');
+    const send = h.sendToAgent.getMockImplementation()!;
+    h.sendToAgent.mockImplementation(async (...args) => {
+      if (!liveSend) throw new Error('Engine was closed and has not been bootstrapped');
+      if (args[2]) await tagGroupInput?.(sid, args[2]);
+      const result = await send(...args);
+      liveSend(args[0], args[1]);
+      return result;
+    });
+    vi.useFakeTimers();
+    try {
+      const parent = { ...current, workDir: '/repo', workspaceKind: 'project', source: 'desktop' };
+      let childRow: Record<string, unknown> | undefined;
+      const db = {
+        select: () => db, from: () => db,
+        where: (id: string) => ({ limit: async () => [id === sid ? childRow : parent] }),
+      };
+      const ports = {
+        assertTaskActionCurrent: async () => {}, hasTaskActionAuthorization: () => false,
+        readTaskActionDispatchReceipt: () => undefined, readSenderIdentity: async () => ({}),
+        sessionQueueOriginForDispatcher: () => ({
+          kind: 'session', senderSessionId: 'parent', senderBotId: 'fixture', displayText: item.text,
+        }),
+        extractPlainText: (value: string) => value, canRecoverDirectSessionOrigin: () => false,
+        checkWorktreeBaseRefArg: () => ({ ok: true }), getCurrentDbClientSnapshot: () => db,
+        getDbClient: () => ({ drizzle: db }), sessions: { id: 'id' }, eq: (_field: unknown, value: string) => value,
+        maker: { getSession: () => undefined, getSessionMeta: async (id: string) => id === sid ? childRow : parent },
+        parseSessionCreatedBy: () => null, buildSessionCreatedBy: () => null,
+        resolveDispatchGroupOrigin,
+        readGroupToolSource: () => undefined,
+        permissionModeOrAsk: () => 'ask',
+        activeModelGroupBinding: async () => ({ selection: { type: 'route', id: 'group' } }),
+        recoveryContext: () => undefined,
+        modelGroupSessionStart: { prepare: async () => ({ token: 'start', route: current }) },
+        isModelGroupAutoSwitchEnabledForSelection: async () => true,
+        buildCreateOptsWithStderr: (options: object) => options,
+        openSession: async ({ body }: { body: object }, bootstrap: (opened: object, current: () => void) => Promise<unknown>) => {
+          childRow = { ...body, id: sid, source: 'desktop', sdkSessionId: null };
+          return { row: childRow, value: await bootstrap(childRow, () => {}) };
+        },
+        bootstrapSession: async () => ({ session: childRow }),
+        pinRoutedLocalSource: async () => {}, createId: () => item.clientId,
+        verifiedOwnerRequestText: () => undefined, getSessionRowSnapshot: async () => childRow,
+        assertBotDmThreadInputAllowed: async () => {}, inputCoordinator: h.coordinator,
+        orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: vi.fn() },
+        synthesizeOrcaVendorOptionsFromDb: async () => {}, readSessionExtraDirsFromDb: async () => [],
+        readSessionWritableDirsFromDb: async () => [], builtinAgentKindOrNull: (kind: string) => kind,
+        sanitizeVendorOptionsForQueuedItem: () => undefined, isKeyedScriptDelivery: () => false,
+        UI_ACTION_TRIGGER_PREFIX, bindTaskActionInput: () => {},
+        isModelGroupRecoverySource: () => true, modelGroupInputs: groupInputs,
+        recoveryModelGroupBinding: async (id: string) =>
+          id === sid ? { selection: { type: 'route', id: 'group' } } : null,
+        sendUserMessageWithAwaitedGitBaseline: async () => {
+          primarySend(sid, { type: 'user', content: item.text });
+          return { accepted: true };
+        },
+        toSessionDispatchOutcome: () => ({ dispatched: true }), assertDesktopSendDispatched: () => {},
+        isSessionRunningError: () => false, log: mocks.logger,
+      };
+      const source = readFileSync(resolve(__dirname, '../register.ts'), 'utf8');
+      const start = source.indexOf('  async function sendToSessionInternal(');
+      const end = source.indexOf('  const welcomeDispatchReceipts', start);
+      const queueStart = source.indexOf('  async function buildCreateOptsForQueuedSession(');
+      const queueEnd = source.indexOf('  const workerInputs =', queueStart);
+      const tagStart = source.indexOf('  async function tagDirectSessionModelGroupInput(');
+      const tagEnd = source.indexOf('  async function tagDirectSessionBotFallbackInput(', tagStart);
+      const { sendToSession, tagInput } = new Function(...Object.keys(ports), transpileModule(
+        source.slice(start, end) + source.slice(queueStart, queueEnd) + source.slice(tagStart, tagEnd)
+          + '\nreturn { sendToSession: sendToSessionInternal, tagInput: tagDirectSessionModelGroupInput };',
+        { compilerOptions: { target: ScriptTarget.ES2022 } },
+      ).outputText)(...Object.values(ports));
+      tagGroupInput = tagInput;
+      const result = await sendToSession({ dispatcherSessionId: 'parent', message: item.text, title: 'Child' });
+      expect(result.ok, result.message).toBe(true);
+      expect(result.modelGroup).toBe('group');
+      await flush();
+      await fail(sid, { errorMessage: `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${Date.now() + 60 * 60_000}}}` });
+      await vi.advanceTimersByTimeAsync(3_000);
+      await flush();
+      expect(primarySend).toHaveBeenCalledOnce();
+      expect(backupSend).toHaveBeenCalledExactlyOnceWith(sid, { type: 'user', content: item.text });
+      expect(reserveSend).not.toHaveBeenCalled();
+      expect(row.providerId).toBe(backup.providerId);
+      expect(runtimeFallback).toHaveBeenCalledExactlyOnceWith(
+        sid, 1, expect.any(Number), true, expect.any(Function),
+        expect.objectContaining({ accountUnavailable: true }), 'usage-limit',
+      );
+      expect(handleError.mock.results[0]?.value).toMatchObject({ recoveryAction: 'switch-source' });
+      const attemptToken = runtimeFallback.mock.calls[0]![2];
+      await expect(runtimeFallback.mock.results[0]!.value).resolves.toMatchObject({ outcome: 'switched' });
+      expect(retry).toHaveBeenCalledWith(sid, attemptToken, expect.objectContaining({ agentSwitch: expect.any(Object) }));
+      expect(retry).toHaveBeenCalledOnce();
       expect(h.coordinator.getProjection(sid).error).toBeNull();
       expect(h.onUsageLimitedTurnError).not.toHaveBeenCalled();
     } finally { explicitModel.mockRestore(); vi.useRealTimers(); }
@@ -27108,6 +27529,191 @@ describe('teammate relay review intent', () => {
   });
 });
 
+describe('task receipt review intent', () => {
+  it('keeps the owner request intent when a task receipt starts the next turn', async () => {
+    const sid = 'buddy-task-receipt';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-1', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    let sendOpts: Parameters<MakerSendTransactionSession['send']>[1];
+    const session: MakerSendTransactionSession = {
+      id: sid, instanceId: 'runtime', agentKind: 'codex', workDir: '/answer', remoteHostId: null, isTurnRunning: () => false,
+      send: vi.fn(async (_message, opts) => {
+        sendOpts = opts;
+        await opts?.onAccepted?.();
+        return { accepted: true as const };
+      }),
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
+      statDirectory: async () => ({ isDirectory: () => true }),
+      getSession: () => session, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}), ensureRemoteReadyForSessionStart: async () => {}, checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/answer',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', workingDir: '/answer', model: 'm' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {}, prepareSendUserMessage: async (_id, m) => m as string,
+      createDbMessage: async (_id, row) => {
+        history.push(JSON.parse(JSON.stringify({ ...row, createdAt: history.length + 1 })));
+      },
+      readAutoReviewHistory: async () => history, isSessionRunningError: () => false,
+      log: { info: () => {}, warn: () => {} },
+    });
+    const h = createHarness();
+    h.sendToAgent.mockImplementation(async (...args) => {
+      const result = await transaction.sendToAgentAccepted(...args);
+      expect(result.accepted).toBe(true);
+      return sendSuccess();
+    });
+    h.coordinator.enqueue(sid, makeItem('receipt-turn-1', receiptText, {
+      origin: { kind: 'session', senderSessionId: 'child-task', displayText: receiptText, dispatchReceipt: { status: 'done' } },
+      autoReviewUserText: { kind: 'agent-request', request: { sessionId: sid, clientId: 'owner-1', plainBody: true } },
+    }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    await h.sendToAgent.mock.results[0]?.value;
+    expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe(ownerText);
+    expect(appendAutoReviewUserIntent(ownerText, receiptText, sendOpts)).toBe(ownerText);
+    expect(restoreAutoReviewUserIntent(history)).toBe(ownerText);
+  });
+
+  it('keeps the owner request intent when a task receipt steers a running turn', async () => {
+    const sid = 'buddy-task-receipt-steer';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const h = createHarness();
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('owner-turn', ownerText, { autoReviewUserText: ownerText }));
+    await flush();
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-turn', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    await h.coordinator.steer(sid, makeItem('receipt-steer', receiptText, {
+      origin: { kind: 'session', senderSessionId: 'child-task', displayText: receiptText, dispatchReceipt: { status: 'done' } },
+      autoReviewUserText: { kind: 'agent-request', request: { sessionId: sid, clientId: 'owner-turn', plainBody: true } },
+    }));
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    const opts = h.steerToAgent.mock.calls[0]![2];
+    expect(opts[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+    expect(await restoreAutoReviewSteerIntent(receiptText, opts, async () => history, sid)).toBe(ownerText);
+  });
+
+  const rejectedReceiptCases = [
+    {
+      label: 'without a dispatch receipt',
+      rejectedAtCoordinator: true,
+      origin: (text: string) => ({ kind: 'session' as const, senderSessionId: 'child-task', displayText: text }),
+      request: (sid: string) => ({ sessionId: sid, clientId: 'owner-1', plainBody: true as const }),
+    },
+    {
+      label: 'with an unrelated request session and message',
+      rejectedAtCoordinator: true,
+      origin: (text: string) => ({ kind: 'session' as const, senderSessionId: 'child-task', displayText: text, dispatchReceipt: { status: 'done' as const } }),
+      request: () => ({ sessionId: 'other-session', clientId: 'other-message', plainBody: true as const }),
+    },
+    {
+      label: 'with an unrelated request message',
+      rejectedAtCoordinator: false,
+      origin: (text: string) => ({ kind: 'session' as const, senderSessionId: 'child-task', displayText: text, dispatchReceipt: { status: 'done' as const } }),
+      request: (sid: string) => ({ sessionId: sid, clientId: 'other-message', plainBody: true as const }),
+    },
+  ];
+
+  it.each(rejectedReceiptCases)('does not continue the previous grant when a session agent-request starts the next turn $label', async ({ origin, request, rejectedAtCoordinator }) => {
+    const sid = 'buddy-task-receipt-untrusted';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-1', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    let sendOpts: Parameters<MakerSendTransactionSession['send']>[1];
+    const session: MakerSendTransactionSession = {
+      id: sid, instanceId: 'runtime', agentKind: 'codex', workDir: '/answer', remoteHostId: null, isTurnRunning: () => false,
+      send: vi.fn(async (_message, opts) => {
+        sendOpts = opts;
+        await opts?.onAccepted?.();
+        return { accepted: true as const };
+      }),
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
+      statDirectory: async () => ({ isDirectory: () => true }),
+      getSession: () => session, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}), ensureRemoteReadyForSessionStart: async () => {}, checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/answer',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', workingDir: '/answer', model: 'm' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {}, prepareSendUserMessage: async (_id, m) => m as string,
+      createDbMessage: async (_id, row) => {
+        history.push(JSON.parse(JSON.stringify({ ...row, createdAt: history.length + 1 })));
+      },
+      readAutoReviewHistory: async () => history, isSessionRunningError: () => false,
+      log: { info: () => {}, warn: () => {} },
+    });
+    const h = createHarness();
+    h.sendToAgent.mockImplementation(async (...args) => {
+      const result = await transaction.sendToAgentAccepted(...args);
+      expect(result.accepted).toBe(true);
+      return sendSuccess();
+    });
+    h.coordinator.enqueue(sid, makeItem('receipt-turn-untrusted', receiptText, {
+      origin: origin(receiptText),
+      autoReviewUserText: { kind: 'agent-request', request: request(sid) },
+    }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    await h.sendToAgent.mock.results[0]?.value;
+    if (rejectedAtCoordinator) {
+      expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+      expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBeUndefined();
+    } else {
+      expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+      expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+    }
+  });
+
+  it.each(rejectedReceiptCases)('does not continue the previous grant when a session agent-request steers a turn $label', async ({ origin, request, rejectedAtCoordinator }) => {
+    const sid = 'buddy-task-receipt-steer-untrusted';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const h = createHarness();
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('owner-turn', ownerText, { autoReviewUserText: ownerText }));
+    await flush();
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-turn', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    await h.coordinator.steer(sid, makeItem('receipt-steer-untrusted', receiptText, {
+      origin: origin(receiptText),
+      autoReviewUserText: { kind: 'agent-request', request: request(sid) },
+    }));
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    const opts = h.steerToAgent.mock.calls[0]![2];
+    if (rejectedAtCoordinator) {
+      expect(opts[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+      expect(opts[FORWARDED_REQUEST_RECEIPT]).toBeUndefined();
+    } else {
+      expect(opts[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+      expect(opts[FORWARDED_REQUEST_RECEIPT]).toEqual({ kind: 'agent-request', request: request(sid) });
+    }
+    expect(await restoreAutoReviewSteerIntent(receiptText, opts, async () => history, sid)).toBe('');
+  });
+});
+
 describe('remote-exec background wakeup lifecycle in coordinator', () => {
   it('excludes remote-exec-bg items from persisted snapshots and drops legacy restored ones', async () => {
     const h = createHarness();
@@ -29211,5 +29817,106 @@ describe('queued steer and original turn failure', () => {
     expect(t.h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(latestProjection(t.h.projections).recovery).toMatchObject({ kind: 'active-turn' });
   });
+});
 
+describe('AgentInputCoordinator drain blocked diagnostic logging', () => {
+  it('promotes non-queue-restore-failed drain blocks to rate-limited info logs and clears throttle on close or state change', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'drain-blocked-info';
+      await h.coordinator.ensureQueueRestored(sid);
+      h.setRunning(true);
+      h.coordinator.enqueue(sid, makeItem('q-head-1', 'first queued message'));
+      await vi.advanceTimersByTimeAsync(100);
+      h.coordinator.pausePendingQueueForRewind(sid);
+      h.setRunning(false);
+      mocks.logger.info.mockClear();
+      mocks.logger.debug.mockClear();
+      h.coordinator.wakeSession(sid, 'initial-block');
+      await vi.advanceTimersByTimeAsync(100);
+
+      const infoDrainLogs = () => mocks.logger.info.mock.calls
+        .filter(([message]) => message === 'drain blocked')
+        .map(([, meta]) => meta as Record<string, unknown>);
+      const debugDrainLogs = () => mocks.logger.debug.mock.calls
+        .filter(([message]) => message === 'drain blocked')
+        .map(([, meta]) => meta as Record<string, unknown>);
+
+      expect(infoDrainLogs()).toHaveLength(1);
+      expect(infoDrainLogs()[0]).toMatchObject({
+        sessionId: sid,
+        reason: 'initial-block',
+        gate: 'queue-paused',
+        queueLength: 1,
+        headClientId: 'q-head-1',
+        queuePaused: true,
+        queuePausedByRestore: false,
+        queueRestoreInProgress: false,
+        recoveryKind: null,
+        hasActiveTurn: false,
+        turnRunning: false,
+      });
+      expect(debugDrainLogs()).toHaveLength(1);
+
+      h.coordinator.wakeSession(sid, 'retry-1');
+      await vi.advanceTimersByTimeAsync(100);
+      h.coordinator.wakeSession(sid, 'retry-2');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(infoDrainLogs()).toHaveLength(1);
+      expect(debugDrainLogs().length).toBeGreaterThanOrEqual(3);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      h.coordinator.wakeSession(sid, 'retry-after-window');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(infoDrainLogs()).toHaveLength(2);
+      expect(infoDrainLogs()[1]).toMatchObject({
+        sessionId: sid,
+        reason: 'retry-after-window',
+        gate: 'queue-paused',
+        headClientId: 'q-head-1',
+      });
+
+      h.coordinator.onSessionClosed(sid);
+      h.coordinator.wakeSession(sid, 'after-close');
+      await vi.advanceTimersByTimeAsync(100);
+      expect(infoDrainLogs()).toHaveLength(3);
+      expect(infoDrainLogs()[2]).toMatchObject({
+        sessionId: sid,
+        reason: 'after-close',
+        gate: 'queue-paused',
+        headClientId: 'q-head-1',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+it.each([false, true])('distinguishes a restore pause from an owner pause for queued continuation (%s)', async queuePausedByUser => {
+  const h = createHarness();
+  const sid = 'restored-interruption-continuation';
+  h.setLoadQueueSnapshot(async () => ({
+    items: [makeItem('continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' })],
+    orcaReportsStopped: false,
+    queuePausedByUser,
+  }));
+  await h.coordinator.ensureQueueRestored(sid);
+  expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, pendingQueue: [expect.any(Object)] });
+  expect(h.coordinator.hasPendingInterruptionContinuation(sid)).toBe(!queuePausedByUser);
+});
+
+it('needs attention for a restore-paused Worker whose saved queue already contains a continuation', async () => {
+  const h = createHarness();
+  const sid = 'restored-worker-continuation';
+  h.setLoadQueueSnapshot(async () => ({
+    items: [makeItem('continuation', CONTINUE_AFTER_APP_EXIT_PROMPT, { originalSyntheticTrigger: 'continue' })],
+    orcaReportsStopped: false,
+    queuePausedByUser: false,
+  }));
+  await h.coordinator.ensureQueueRestored(sid);
+  expect(h.coordinator.getProjection(sid)).toMatchObject({ queuePaused: true, pendingQueue: [expect.any(Object)] });
+  expect(h.coordinator.canResumeStartupInterruptedTurn(sid)).toBe(true);
+  expect(h.coordinator.canResumeStartupInterruptedWorker(sid)).toBe(false);
+  expect(h.coordinator.hasPendingInterruptionContinuation(sid, true)).toBe(false);
 });
