@@ -9096,7 +9096,7 @@
           "reasonExpired": "La période payée de l’hôte cloud est terminée. Renouvelez-la pour le mettre à jour.",
           "reasonReleaseUnavailable": "La nouvelle version n’est pas disponible pour le moment. Réessayez plus tard.",
           "reasonUnsupported": "Cet hôte cloud ne peut pas encore être mis à jour ici.",
-          "reasonHostOutdated": "Le service d’arrière-plan de Cindy sur cet hôte cloud est trop ancien pour être mis à jour en ligne. Réinstallez-le une fois depuis la console web pour activer les mises à jour en ligne. La réinstallation efface le disque système.",
+          "reasonHostOutdated": "Le service d’arrière-plan de Cindy sur cet hôte cloud est trop ancien pour les mises à jour en ligne. La réinstallation requise effacera le disque système. Vérifiez dans la console web ce qui peut être restauré et sauvegardez vos données importantes au préalable.",
           "outcomeUpdated": "Mis à jour vers {{version}}.",
           "outcomeAlreadyCurrent": "Déjà à jour.",
           "outcomeBusy": "Une tâche était en cours, la mise à jour n’a donc pas eu lieu.",
@@ -18479,11 +18479,14 @@
         "action": "Voir les options de facturation"
       },
       "groupQuota": {
-        "short": "Reste {{amount}}",
+        "dailyExhausted": "Limite quotidienne atteinte",
+        "dailyUsed": "Utilisé aujourd’hui / Limite quotidienne",
+        "dailyShared": "Ces modèles partagent le même quota quotidien",
+        "dailyShort": "Reste du jour {{amount}}",
+        "short": "Reste du mois {{amount}}",
         "exhausted": "Quota mensuel épuisé",
         "details": "Détails du quota du groupe",
         "remainingAmount": "Il reste {{amount}}",
-        "remainingPercent": "Il reste {{percent}}",
         "usedTotal": "Utilisé ce mois-ci / total",
         "models": "Modèles de ce groupe",
         "reset": "Réinitialisation le {{at}}",
@@ -29109,6 +29112,10 @@
       "title": "Le processus de fenêtre de Cindy a été arrêté de l’extérieur",
       "description": "Le processus de fenêtre a été arrêté de force par un autre programme ou par le système, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."
     },
+    "rendererCrashed": {
+      "title": "Le processus d’interface de Cindy a planté",
+      "description": "Le processus d’interface de la fenêtre principale a planté, ce qui a fermé Cindy. Voulez-vous en diagnostiquer la cause ? Nous préparerons un brouillon de tâche avec les détails de l’arrêt et des journaux expurgés, à vérifier avant envoi."
+    },
     "diagnose": "Diagnostiquer le problème",
     "later": "Pas maintenant",
     "logExcerpt": "Journaux pertinents (extrait potentiellement incomplet)",
@@ -30005,7 +30012,7 @@
       "rebootTitle": "Redémarrer « {{name}} » ?",
       "rebootDescription": "Le redémarrage interrompt brièvement les tâches en cours et les connexions distantes. L'hôte Cloud se reconnectera automatiquement.",
       "reinstallTitle": "Réinstaller le système sur « {{name}} » ?",
-      "reinstallDescription": "La réinstallation efface le disque système et restaure l'image initiale. Continuez pour confirmer sur la console web.",
+      "reinstallDescription": "La réinstallation efface le disque système. Même si vous choisissez de conserver vos données, les fichiers hors de votre dossier personnel et les volumes Docker ne seront pas restaurés. Sauvegardez vos données importantes avant de confirmer dans la console web.",
       "reinstallAction": "Ouvrir la console pour réinstaller"
     },
     "reconnect": {

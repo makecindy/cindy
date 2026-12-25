@@ -168,13 +168,17 @@ function settledTaskInboxSection(
   signals: TaskInboxSignals,
   nowMs: number,
 ): TaskInboxSection | null {
+  if (signals.teammate) return null;
   const turnInboxPolicy = signals.turnInboxPolicy ?? parseTurnInboxPolicy(task.lastTurnInboxPolicy);
-  if (turnInboxPolicy === 'silent' && !signals.following && !signals.teammate && isHandledWorktreeTask(task)) {
-    return 'archived';
-  }
-  if (signals.teammate || turnInboxPolicy === 'silent' ||
-      (signals.projectMuted && turnInboxPolicy !== 'notify')) return null;
+  if (turnInboxPolicy === 'silent' && !signals.following && isHandledWorktreeTask(task)) return 'archived';
   const held = turnInboxPolicy !== 'notify' && autoRunHoldUntil(task, signals.autoRuns) > nowMs;
+  if (turnInboxPolicy === 'silent') {
+    const activityAt = Date.parse(task.lastActivityAt ?? '');
+    if (!Number.isFinite(activityAt) || (task.userSendAt && activityAt <= Date.parse(task.userSendAt))) return null;
+    if (taskInboxHandled(task)) return null;
+    return held ? 'working' : 'inbox';
+  }
+  if (signals.projectMuted && turnInboxPolicy !== 'notify') return null;
   if (signals.unread) return held ? 'working' : 'inbox';
   if (isHandledImTask(task)) return 'archived';
   if (signals.quietRun || held) return 'working';

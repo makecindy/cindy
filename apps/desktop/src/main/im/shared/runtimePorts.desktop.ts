@@ -68,7 +68,7 @@ export function bindDesktopImRuntime(): void {
     readRemoteProviderRoute: route => readImRemoteProviderRoute(route),
     async readRemotePluginEngines(deviceId, showRemoteError) {
       if (!showRemoteError) return readRemotePluginEngines(deviceId);
-      const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false }]);
+      const reply = await remoteBackgroundInvoke(deviceId, PLUGIN_ENGINES_INVOKE.LIST, [{ includeIcons: false, forceRefresh: true }]);
       if (!reply.ok) {
         throw new Error(reply.error?.message || '无法读取远程电脑上的插件引擎列表。请稍后重试。');
       }

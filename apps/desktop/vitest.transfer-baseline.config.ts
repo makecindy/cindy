@@ -33,7 +33,10 @@ export default defineConfig({
   test: {
     ...desktop.test,
     projects: undefined,
-    include: ['src/test/transfer-baseline/transferBaseline.bench.ts'],
+    include: [
+      'src/test/transfer-baseline/transferBaseline.bench.ts',
+      'src/test/transfer-baseline/slowRpcLatency.bench.ts',
+    ],
     exclude: [],
     pool: 'forks',
     maxWorkers: 1,

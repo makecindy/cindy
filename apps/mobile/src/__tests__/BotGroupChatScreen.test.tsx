@@ -2872,7 +2872,7 @@ describe('group attachments', () => {
     ['android', 'cancel pending upload'],
     ['android', 'accept document picker'],
     ['android', 'upload completes in background'],
-  ] as const)('coordinates personal mention dwell with draft attachment intent (%s, %s)', async (platform, action) => {
+  ] as const)('keeps draft attachment edits intact while acknowledging visible personal mentions (%s, %s)', async (platform, action) => {
     vi.useFakeTimers();
     h.platform.OS = platform;
     h.chat.server = true; h.chat.verified = true;
@@ -2926,24 +2926,13 @@ describe('group attachments', () => {
     } else {
       await act(async () => h.row.onPasteImages([imageUri]));
     }
-    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
-    expect(h.row.value).toBe('保留草稿');
-    if (action === 'upload completes in background') {
-      expect(receipts).toEqual([item.id]);
-      expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
-      return;
-    }
-    expect(receipts).toEqual([]);
-    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
     if (action === 'paste starts loading') {
       expect(h.local.addPastedImages).not.toHaveBeenCalled();
       await act(async () => h.row.onPasteImages([imageUri]));
     }
     if (action.startsWith('paste')) expect(h.local.addPastedImages).toHaveBeenCalledWith([imageUri]);
-    await act(async () => h.scroll.onTouchStart());
-    await act(async () => { await vi.advanceTimersByTimeAsync(799); });
-    expect(receipts).toEqual([]);
-    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(800); });
+    expect(h.row.value).toBe('保留草稿');
     expect(receipts).toEqual([item.id]);
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
   });
@@ -3214,7 +3203,7 @@ describe('group settings', () => {
     expect(byId('botGroup.settings')).not.toBeNull();
   }
 
-  it.each(['ios', 'android'])('preserves two personal mentions during drafting and acknowledges only a readable original (%s)', async platform => {
+  it.each(['ios', 'android'])('acknowledges visible personal mentions while preserving the draft and keeps offscreen or covered mentions unread (%s)', async platform => {
     vi.useFakeTimers();
     h.platform.OS = platform;
     h.chat.server = true; h.chat.verified = true;
@@ -3242,12 +3231,7 @@ describe('group settings', () => {
       layout(first.id, 150);
       layout(second.id, 900);
       h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1100 }, layoutMeasurement: { height: 500 } } });
-      await vi.advanceTimersByTimeAsync(900);
     });
-    expect(readBatches).toEqual([]);
-    expect(h.row.value).toBe('还没有发送的草稿');
-    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
-    expect(byId('botGroup.mentionHint')?.textContent).toContain('· 2');
     await click('botGroup.mentionsButton');
     expect(byId('botGroup.mention.' + first.id)).not.toBeNull();
     expect(byId('botGroup.mention.' + second.id)).not.toBeNull();
@@ -3257,7 +3241,6 @@ describe('group settings', () => {
     await click('botGroup.mentionsDismiss');
     expect(byId('botGroup.mentionHint')).toBeNull();
     expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
-    await act(async () => { h.scroll.onTouchStart(); });
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
     await render({ ...data, messages: [...data.messages], updatedAt: data.updatedAt + 1 }, 'ready', undefined, 'mac', room);
     await act(async () => { await vi.advanceTimersByTimeAsync(299); });
@@ -3273,7 +3256,7 @@ describe('group settings', () => {
     expect(byId('botGroup.mention.' + first.id)).toBeNull();
     expect(byId('botGroup.mention.' + second.id)).not.toBeNull();
     await click('botGroup.mask.catchup.close');
-    await act(async () => { h.scroll.onTouchStart(); h.scroll.onScroll({ nativeEvent: {
+    await act(async () => { h.scroll.onScroll({ nativeEvent: {
       contentOffset: { y: 750 }, contentSize: { height: 1100 }, layoutMeasurement: { height: 500 },
     } }); });
     await act(async () => { await vi.advanceTimersByTimeAsync(800); });
@@ -3286,7 +3269,7 @@ describe('group settings', () => {
     ['android', 'avatar'],
     ['ios', 'suggestion'],
     ['android', 'suggestion'],
-  ] as const)('keeps an unread mention when a %s composer inserts a mention from the %s', async (platform, source) => {
+  ] as const)('acknowledges a visible mention while a %s composer inserts a mention from the %s without disturbing the draft', async (platform, source) => {
     vi.useFakeTimers();
     h.platform.OS = platform;
     h.chat.server = true; h.chat.verified = true;
@@ -3311,33 +3294,24 @@ describe('group settings', () => {
       (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
       h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1100 }, layoutMeasurement: { height: 500 } } });
     });
-    const scheduleTimer = vi.spyOn(globalThis, 'setTimeout');
     await click('botGroup.mentions');
     await act(async () => { await vi.advanceTimersToNextFrame(); });
-    const dwellStarted = scheduleTimer.mock.calls.some(([, delay]) => delay === 800);
-    scheduleTimer.mockRestore();
     expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
-    expect(dwellStarted).toBe(true);
-    await advance(799);
+    await advance(500);
     expect(readIds).toEqual([]);
     if (source === 'suggestion') await click('botGroup.mention.mimi');
     else await act(async () => holdAvatar('mimi'));
     expect(h.row.value).toBe('原草稿 @咪咪 ');
     expect(h.inputFocus).toHaveBeenCalledTimes(1);
     expect(h.inputBlur).not.toHaveBeenCalled();
-    await advance(900);
-    expect(readIds).toEqual([]);
-    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
-
-    await act(async () => { h.scroll.onTouchStart(); });
-    await advance(799);
+    await advance(299);
     expect(readIds).toEqual([]);
     await advance(1);
     expect(readIds).toEqual([item.id]);
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
   });
 
-  it.each(['ios', 'android'])('cancels personal mention dwell when the focused %s composer removes a draft quote', async platform => {
+  it.each(['ios', 'android'])('acknowledges a visible mention while the focused %s composer removes a draft quote', async platform => {
     vi.useFakeTimers();
     h.platform.OS = platform;
     h.chat.server = true; h.chat.verified = true;
@@ -3363,29 +3337,16 @@ describe('group settings', () => {
       (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
       h.scrolls['botGroup.timeline'].onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
     });
-    const scheduleTimer = vi.spyOn(globalThis, 'setTimeout');
     await click('botGroup.mentions');
     await act(async () => { await vi.advanceTimersToNextFrame(); });
     expect(byId('botGroup.highlight.' + item.id)).not.toBeNull();
-    await act(async () => {
-      h.scrolls['botGroup.timeline'].onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 900 }, layoutMeasurement: { height: 500 } } });
-      h.scrolls['botGroup.timeline'].onTouchStart();
-    });
-    const dwellStarted = scheduleTimer.mock.calls.some(([, delay]) => delay === 800);
-    scheduleTimer.mockRestore();
-    expect(dwellStarted).toBe(true);
-    await advance(799);
+    await advance(500);
     expect(readIds).toEqual([]);
     await click('botGroup.cancelReply');
     expect(byId('botGroup.cancelReply')).toBeNull();
     expect(h.row.value).toBe('保留未发送的文字');
     expect(h.inputBlur).not.toHaveBeenCalled();
-    await advance(801);
-    expect(readIds).toEqual([]);
-    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
-
-    await act(async () => h.scrolls['botGroup.timeline'].onTouchStart());
-    await advance(799);
+    await advance(299);
     expect(readIds).toEqual([]);
     await advance(1);
     expect(readIds).toEqual([item.id]);
@@ -3396,7 +3357,7 @@ describe('group settings', () => {
     ['ios', 'draft'],
     ['android', 'draft'],
     ['android', 'brief native overlay'],
-  ] as const)('reveals a loaded mention without undoing a newer reading pause (%s, %s)', async (platform, pause) => {
+  ] as const)('reveals a loaded mention and resumes automatic reading without extra timeline taps (%s, %s)', async (platform, pause) => {
     vi.useFakeTimers();
     h.platform.OS = platform;
     h.chat.server = true; h.chat.verified = true;
@@ -3439,14 +3400,11 @@ describe('group settings', () => {
         (byId('botGroup.original.' + item.id) as any).nativeLayout({ nativeEvent: { layout: { y: 0, height: 60 } } });
       }
     });
-    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    await act(async () => { await vi.advanceTimersToNextFrame(); });
     expect(byId('botGroup.highlight.' + original.id)).not.toBeNull();
-    expect(receipts).toEqual([]);
-    expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
-    if (pause === 'draft') expect(h.row.value).toBe('新草稿');
-    await act(async () => h.scroll.onTouchStart());
     await act(async () => { await vi.advanceTimersByTimeAsync(799); });
     expect(receipts).toEqual([]);
+    if (pause === 'draft') expect(h.row.value).toBe('新草稿');
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(receipts.sort()).toEqual([original.id, later.id].sort());
     expect(byId('botGroup.mentionsUnreadDot')).toBeNull();
@@ -3534,7 +3492,6 @@ describe('group settings', () => {
       scroll(initialOffset);
       if (!offscreen) layout();
     });
-    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
     expect(receipts).toEqual([]);
     expect(byId('botGroup.mentionsUnreadDot')).not.toBeNull();
     const alignItemsAtEnd = h.scroll.alignItemsAtEnd;
@@ -8275,7 +8232,6 @@ it.each([
     h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
     layout(first.id, 150);
     h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 0 }, contentSize: { height: 1100 }, layoutMeasurement: { height: 500 } } });
-    h.scroll.onTouchStart();
   });
   await advance(500);
   expect(readIds).toEqual([]);
@@ -8285,7 +8241,7 @@ it.each([
     await click('attachment.file');
   } else if (profile) {
     const inlineName = [...byId('botGroup.row.' + first.id)!.querySelectorAll('span')].find(span => span.textContent === '@咪咪')!;
-    await act(async () => { h.scroll.onTouchStart(); inlineName.click(); });
+    await act(async () => { inlineName.click(); });
     expect(byId('botGroup.mention.identity')).not.toBeNull();
   } else {
     const link = [...byId('botGroup.row.' + first.id)!.querySelectorAll('span')].find(span => span.textContent === '查看详情')!;
@@ -8317,9 +8273,6 @@ it.each([
     await act(async () => dismiss());
   }
   expect(hasActiveNativeModal()).toBe(false);
-  await advance(800);
-  expect(readIds).toEqual([]);
-  await act(async () => h.scroll.onTouchStart());
   await advance(799);
   expect(readIds).toEqual([]);
   await advance(1);

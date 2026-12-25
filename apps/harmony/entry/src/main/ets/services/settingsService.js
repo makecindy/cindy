@@ -1,6 +1,6 @@
 import { accountUrl, request } from './platform';
 import { openControllerLink } from './controllerLink';
-import { feedbackError } from './interfaceFeedback';
+import { feedbackError, feedbackText } from './interfaceFeedback';
 import { managementText } from './homeManagement';
 import {
   giftCardAmountLabel,
@@ -110,7 +110,9 @@ export class SettingsService {
     }
     const res = await this.invokePeer(target, VOICE_DICT_MUTATE, [payload]);
     if (res && res.ok === false) throw new Error(res.error || '保存词条失败');
-    return this.app.voiceDictionary();
+    return this.app.voiceDictionary(
+      res?.snapshot?.ok && Array.isArray(res.snapshot.entries) ? { id: target, snapshot: res.snapshot } : undefined,
+    );
   }
 
   async accountDeletionAvailability() {
@@ -215,8 +217,8 @@ export class SettingsService {
           { action: 'manage-share', command: { action: 'owned', range: '7d', includeUsage: false } },
         ]);
         const owned = reply?.result || reply;
-        const rawShares = Array.isArray(owned?.shares) ? owned.shares : [];
-        const shares = rawShares.map(s => ({
+        if (owned?.ready === false || !Array.isArray(owned?.shares)) throw feedbackError('network_retry');
+        const shares = owned.shares.map(s => ({
           deviceId: host.id,
           deviceName: host.name,
           shareId: String(s.shareId || s.id || ''),
@@ -241,8 +243,10 @@ export class SettingsService {
         })).filter(s => !!s.shareId);
         groups.push({ deviceId: host.id, deviceName: host.name, shares, unsupported: false });
       } catch (err) {
-        const unsupported = ['CHANNEL_NOT_ALLOWED', 'UNSUPPORTED_CAPABILITY'].includes(err?.code);
-        groups.push({ deviceId: host.id, deviceName: host.name, shares: [], unsupported });
+        const reason = `${err?.code} ${err?.message}`;
+        const unsupported = /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|unknown provider group action|\[INVALID_PARAMS\] Unknown command/.test(reason);
+        const error = unsupported ? '' : feedbackText(reason.includes('[PERMISSION_DENIED]') ? 'action_unavailable' : 'network_retry');
+        groups.push({ deviceId: host.id, deviceName: host.name, shares: [], unsupported, error });
       }
     }
     return groups;

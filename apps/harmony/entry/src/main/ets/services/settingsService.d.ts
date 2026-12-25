@@ -79,6 +79,7 @@ export interface ProviderShareGroup {
   deviceName: string;
   shares: ProviderShareItem[];
   unsupported: boolean;
+  error?: string;
 }
 
 export interface ShareableProvider {

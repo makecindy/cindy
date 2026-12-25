@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import type { BrowserWindow, HandlerDetails } from 'electron';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { registerLiveProjection, restoreHiddenProjectionSource } from '../live-projection-window.js';
+import { registerLiveProjection, restoreHiddenWindowVisibility } from '../live-projection-window.js';
 
 const screen = vi.hoisted(() => ({
   getDisplayMatching: vi.fn(() => ({ scaleFactor: 1.5 })),
@@ -62,7 +62,7 @@ describe('live projection', () => {
         isMinimized: () => minimized,
         webContents: { mainFrame: { visibilityState }, getBackgroundThrottling: () => allowed, capturePage },
       };
-      restoreHiddenProjectionSource(owner as unknown as BrowserWindow);
+      restoreHiddenWindowVisibility(owner as unknown as BrowserWindow);
       expect(capturePage).toHaveBeenCalledTimes(captures);
       if (captures) expect(capturePage).toHaveBeenCalledWith({ x: 0, y: 0, width: 1, height: 1 });
     },

@@ -235,6 +235,7 @@
     "statusCompleted": "Terminé",
     "statusFailed": "Échec",
     "statusStopped": "Arrêté",
+    "statusBackgroundTaskFailed": "Échec de la tâche en arrière-plan",
     "toolUseCount": "{{n}} appels d'outils",
     "subagentTaskTitle": "Tâche de sous-Agent",
     "subagentRequestedCount_one": "{{count}} élément demandé",

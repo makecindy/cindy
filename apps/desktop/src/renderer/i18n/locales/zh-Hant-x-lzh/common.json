@@ -8942,7 +8942,7 @@
           "reasonExpired": "雲主機期滿，續費後方可更新。",
           "reasonReleaseUnavailable": "暫未能取新版，請稍後再試。",
           "reasonUnsupported": "此雲主機暫不可於此更新。",
-          "reasonHostOutdated": "此雲主機之 Cindy 背景服務版本過舊，不可線上更新。於網頁控制台重裝系統一次，即可線上更新；重裝將清系統碟之環境與文檔。",
+          "reasonHostOutdated": "此雲主機之 Cindy 背景服務版本過舊，須重裝系統方可線上更新。重裝將清系統碟，請先於網頁控制台查明所留，另存要件。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，無須更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -18213,11 +18213,14 @@
         "action": "覽付費之法"
       },
       "groupQuota": {
-        "short": "餘 {{amount}}",
+        "dailyExhausted": "今日已盡",
+        "dailyUsed": "今日已用 / 日限",
+        "dailyShared": "同組諸模型共此日額",
+        "dailyShort": "今餘 {{amount}}",
+        "short": "月餘 {{amount}}",
         "exhausted": "本月已盡",
         "details": "模型組配額詳情",
         "remainingAmount": "尚餘 {{amount}}",
-        "remainingPercent": "本月尚餘 {{percent}}",
         "usedTotal": "本月所用 / 總額",
         "models": "組中模型",
         "reset": "重置之時：{{at}}",
@@ -28608,6 +28611,10 @@
       "title": "Cindy 前次窗程為外所止",
       "description": "窗程為他程式或系統強止，致 Cindy 閉。欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 前次介面處理程序崩矣",
+      "description": "主窗介面處理程序崩，致 Cindy 閉。欲究其因乎？將取退出之記與已隱敏文之日誌，備為差事草稿，閱定乃發。"
+    },
     "diagnose": "診斷其因",
     "later": "暫置",
     "logExcerpt": "相關日誌（節錄，或有未全）",
@@ -29472,7 +29479,7 @@
       "rebootTitle": "重啟「{{name}}」乎？",
       "rebootDescription": "重啟將暫斷方行差事與連線，畢則自復在線。",
       "reinstallTitle": "重裝「{{name}}」之系統乎？",
-      "reinstallDescription": "重裝將清系統碟之環境與文檔，復歸初像。續行將赴網頁控制台確認。",
+      "reinstallDescription": "重裝將清系統碟。雖擇保留資料，個人目錄之外諸檔案及 Docker 資料卷亦不復原。請先備份要件，再赴網頁控制台確認。",
       "reinstallAction": "赴控制台重裝"
     },
     "reconnect": {

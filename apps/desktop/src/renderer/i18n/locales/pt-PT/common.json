@@ -9096,7 +9096,7 @@
           "reasonExpired": "O período pago do computador na nuvem terminou. Renove-o para o atualizar.",
           "reasonReleaseUnavailable": "A nova versão não está disponível de momento. Tente novamente mais tarde.",
           "reasonUnsupported": "Este computador na nuvem ainda não pode ser atualizado aqui.",
-          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é demasiado antigo para ser atualizado online. Reinstale uma vez na consola web para ativar as atualizações online. A reinstalação apaga o disco do sistema.",
+          "reasonHostOutdated": "O serviço em segundo plano do Cindy neste computador na nuvem é demasiado antigo para as atualizações online. É preciso reinstalar o sistema, o que apaga o disco do sistema. Verifique na consola web o que pode restaurar e faça primeiro uma cópia de segurança dos dados importantes.",
           "outcomeUpdated": "Atualizado para {{version}}.",
           "outcomeAlreadyCurrent": "Já está atualizado.",
           "outcomeBusy": "Havia uma tarefa em execução, por isso não foi atualizado.",
@@ -18479,11 +18479,14 @@
         "action": "Ver opções de faturação"
       },
       "groupQuota": {
-        "short": "Restam {{amount}}",
+        "dailyExhausted": "Limite diário atingido",
+        "dailyUsed": "Uso de hoje / Limite diário",
+        "dailyShared": "Os modelos do grupo partilham a quota diária",
+        "dailyShort": "Hoje restam {{amount}}",
+        "short": "Este mês restam {{amount}}",
         "exhausted": "Quota mensal esgotada",
         "details": "Detalhes da quota do grupo",
         "remainingAmount": "Restam {{amount}}",
-        "remainingPercent": "Restam {{percent}}",
         "usedTotal": "Utilizado este mês / total",
         "models": "Modelos deste grupo",
         "reset": "É reposta em {{at}}",
@@ -29109,6 +29112,10 @@
       "title": "O processo de janela do Cindy foi terminado externamente",
       "description": "O processo de janela foi terminado à força por outro programa ou pelo sistema, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar."
     },
+    "rendererCrashed": {
+      "title": "O processo da interface do Cindy falhou",
+      "description": "O processo da interface da janela principal falhou, fechando o Cindy. Quer diagnosticar a causa? Vamos preparar um rascunho de tarefa com os detalhes do encerramento e registos sem dados sensíveis para rever antes de enviar."
+    },
     "diagnose": "Diagnosticar problema",
     "later": "Agora não",
     "logExcerpt": "Registos relevantes (excerto, possivelmente incompleto)",
@@ -30005,7 +30012,7 @@
       "rebootTitle": "Reiniciar «{{name}}»?",
       "rebootDescription": "Reiniciar interrompe brevemente tarefas em execução e ligações remotas. O computador na nuvem volta a ligar-se automaticamente.",
       "reinstallTitle": "Reinstalar o sistema em «{{name}}»?",
-      "reinstallDescription": "A reinstalação apaga o disco do sistema e repõe a imagem inicial. Continue para confirmar na consola web.",
+      "reinstallDescription": "A reinstalação apaga o disco do sistema. Mesmo que opte por manter os dados, os ficheiros fora da pasta pessoal e os volumes do Docker não serão restaurados. Faça uma cópia de segurança dos dados importantes antes de confirmar na consola web.",
       "reinstallAction": "Abrir consola para reinstalar"
     },
     "reconnect": {
