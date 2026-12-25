@@ -38,6 +38,18 @@ function contextSnapshotForStatus(
   return null;
 }
 
+function readAcpContextSnapshot(
+  value: unknown,
+): { contextTokens: number; contextWindow: number } | null {
+  const { contextTokens, contextWindow } = (value && typeof value === 'object' ? value : {}) as {
+    contextTokens?: unknown;
+    contextWindow?: unknown;
+  };
+  if (typeof contextTokens !== 'number' || !Number.isSafeInteger(contextTokens) || contextTokens < 0
+    || typeof contextWindow !== 'number' || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return null;
+  return { contextTokens, contextWindow };
+}
+
 export function contextSnapshotForEvent(
   session: Pick<Session, 'agentKind' | 'instanceId' | 'getTurnGeneration'>,
   event: AgentEvent,
@@ -46,15 +58,16 @@ export function contextSnapshotForEvent(
     const data = event.data as ContextSnapshotStatusData;
     return contextSnapshotForStatus(isContextCompactionSnapshot(session, event, data), data);
   }
-  if (event.type !== 'done' || session.agentKind !== 'acp' || event.turnScope === 'background'
-    || event.sessionInstanceId !== session.instanceId || event.sessionTurnGeneration !== session.getTurnGeneration()
-    || isTurnContinuationBoundaryEvent(event)) return null;
+  if (event.turnScope === 'background' || event.sessionInstanceId !== session.instanceId
+    || event.sessionTurnGeneration !== session.getTurnGeneration()
+    || isTurnContinuationBoundaryEvent(event) || session.agentKind !== 'acp') return null;
+  if (event.type === 'error') {
+    return readAcpContextSnapshot((event.data as { contextSnapshot?: unknown } | undefined)?.contextSnapshot);
+  }
+  if (event.type !== 'done') return null;
   const data = event.data as { type?: string; status?: string; stopReason?: string; silentStop?: boolean;
-    contextSnapshot?: { contextTokens?: number; contextWindow?: number } } | undefined;
+    contextSnapshot?: unknown } | undefined;
   if (data?.type !== 'acp/prompt_end' || data.status !== 'completed' || data.stopReason !== 'end_turn'
     || data.silentStop === true) return null;
-  const { contextTokens, contextWindow } = data.contextSnapshot ?? {};
-  if (typeof contextTokens !== 'number' || !Number.isSafeInteger(contextTokens) || contextTokens < 0
-    || typeof contextWindow !== 'number' || !Number.isSafeInteger(contextWindow) || contextWindow <= 0) return null;
-  return { contextTokens, contextWindow };
+  return readAcpContextSnapshot(data.contextSnapshot);
 }

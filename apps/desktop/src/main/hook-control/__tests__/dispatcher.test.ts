@@ -227,6 +227,7 @@ function makeDispatcher(overrides?: {
   mediaStore?: HookMediaStore;
   config?: HookConnectionConfig | null;
   onDemandWorktree?: boolean;
+  isDirectWorkspace?: HookDispatcherDeps['isDirectWorkspace'];
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
   prepareWorktreeTimeoutMs?: HookDispatcherDeps['prepareWorktreeTimeoutMs'];
   prepareWorktreeAckWaitMs?: HookDispatcherDeps['prepareWorktreeAckWaitMs'];
@@ -257,6 +258,7 @@ function makeDispatcher(overrides?: {
     mediaStore: overrides?.mediaStore,
     runner,
     onDemandWorktree: overrides?.onDemandWorktree,
+    isDirectWorkspace: overrides?.isDirectWorkspace,
     prepareWorktree: overrides?.prepareWorktree,
     prepareWorktreeTimeoutMs: overrides?.prepareWorktreeTimeoutMs,
     prepareWorktreeAckWaitMs: overrides?.prepareWorktreeAckWaitMs,
@@ -7440,6 +7442,29 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
 });
 
 describe('on-demand official project dispatch', () => {
+  it('keeps a Feishu group in its non-Git P4 workspace without a read-only query', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-p4-'));
+    writeFileSync(path.join(root, '.p4config'), 'P4CLIENT=test');
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({
+      config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep, onDemandWorktree: true,
+      prepareWorktree: async () => ({ ok: false, message: 'not a git repo' }),
+    });
+    try {
+      await d.handleDispatch('conn-1', dispatch({
+        externalKey: 'feishu:topic:cli_app:oc_chat:om_root:ou_user:g1', source: { im: 'feishu' },
+      }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0]).toMatchObject({ laneKind: 'group', workingDir: root });
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('hands a queued follow-up to the isolated checkout and never retries the writable project root', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
     const checkout = path.join(root, '.cindy-worktrees', 'change');
@@ -7547,6 +7572,44 @@ describe('on-demand official project dispatch', () => {
       bindings.remove('conn-1', 'team-slack:C1:1.1');
       await expect(fr.calls[0].projectAccess!.prepare()).rejects.toThrow();
       expect(prepareWorktree).not.toHaveBeenCalled();
+      await d.deactivateAccount();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('skips on-demand read-only mode and worktree creation when a Git project opts into direct mode', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-direct-'));
+    try {
+      mkdirSync(path.join(root, '.git'));
+      let direct = true;
+      const sessions: Record<string, { workingDir: string; usable: boolean; directWorkspace?: boolean }> = {};
+      const fr = fakeRunner({ sessions });
+      const prepareWorktree = vi.fn();
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        config: { ...CONFIG, workspaces: { xdmaker: root } },
+        dialogue: dialogueDep().dep,
+        onDemandWorktree: true,
+        isDirectWorkspace: (alias) => alias === 'xdmaker' && direct,
+        prepareWorktree,
+      });
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-1', prompt: 'run local script' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0].workingDir).toBe(root);
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      sessions[fr.calls[0].sessionId] = { workingDir: root, usable: true, directWorkspace: true };
+      fr.finish();
+      await tick();
+
+      direct = false;
+      await d.handleDispatch('conn-1', dispatch({ requestId: 'direct-2', prompt: 'follow up' }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(2));
+      expect(fr.calls[1].workingDir).toBe(root);
+      expect(fr.calls[1].projectAccess).toBeUndefined();
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      fr.finish();
       await d.deactivateAccount();
     } finally {
       rmSync(root, { recursive: true, force: true });
