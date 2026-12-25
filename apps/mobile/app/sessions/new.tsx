@@ -1398,6 +1398,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     beginOutboxAttachmentHandoff, getUploadPreview, waitForPastePlaceholdersSettled,
     getPendingUploadCount,
     hasAttachmentInput,
+    watchForNewAttachments,
     getUploadedSource,
     insertUploadedAttachment,
     getUploadedAttachmentId,
@@ -2366,8 +2367,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const voiceOverlayAvailableRef = useRef(false);
   const holdToTalkDraftSnapshotRef = useRef<{
     initialDraft: string;
-    initialAttachments: typeof attachments;
-    initialUploadCount: number;
+    hasNewAttachments: () => boolean;
     initialSelection: { start: number; end: number };
     insertedRange?: { start: number; end: number; text: string };
   } | null>(null);
@@ -2379,14 +2379,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     const rawSelection = firstMessageSelectionRef.current;
     holdToTalkDraftSnapshotRef.current = {
       initialDraft,
-      initialAttachments: attachmentsRef.current,
-      initialUploadCount: getPendingUploadCount(),
+      hasNewAttachments: watchForNewAttachments(() => attachmentsRef.current),
       initialSelection: {
         start: Math.max(0, Math.min(initialDraft.length, rawSelection.start)),
         end: Math.max(0, Math.min(initialDraft.length, rawSelection.end)),
       },
     };
-  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, getPendingUploadCount]);
+  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, watchForNewAttachments]);
   const handleHoldToTalkAction = useCallback<ComposerHoldToTalkOptions['onAction']>((action) => {
     const snapshot = holdToTalkDraftSnapshotRef.current;
     if (!snapshot) return;
@@ -2394,8 +2393,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       snapshot,
       firstMessageRef.current,
       action,
-      snapshot.initialAttachments !== attachmentsRef.current
-        || snapshot.initialUploadCount !== getPendingUploadCount(),
+      snapshot.hasNewAttachments(),
     );
     if (!merged.insertion) {
       if (merged.shouldSend) {
@@ -2423,7 +2421,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (action.type !== 'edit') return;
     if (composerPillOpen.onCollapsedPress) composerPillOpen.onCollapsedPress();
     else requestAnimationFrame(() => firstMessageInputRef.current?.focus());
-  }, [composerPillOpen.onCollapsedPress, getPendingUploadCount, patchDraft, setFirstMessageSelection, voiceDictationMarks]);
+  }, [composerPillOpen.onCollapsedPress, patchDraft, setFirstMessageSelection, voiceDictationMarks]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
     failedVoiceRetry,
@@ -8364,8 +8362,7 @@ interface NewSessionComposerInputProps {
   holdToTalkCreatePendingRef: RefObject<HoldToTalkPendingCreate | null>;
   handleHoldToTalkStart: () => void;
   voiceDraftSnapshotRef: RefObject<(VoiceDraftSnapshot & {
-    initialAttachments?: readonly unknown[];
-    initialUploadCount?: number;
+    hasNewAttachments: () => boolean;
   }) | null>;
   handleHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
@@ -8522,8 +8519,7 @@ function NewSessionComposerInput({
       const snapshot = voiceDraftSnapshotRef.current;
       if (input.initial && !input.confirmed && snapshot && (
         snapshot.initialDraft !== firstMessage
-        || (snapshot.initialAttachments?.length ?? 0) !== attachmentsCount
-        || (snapshot.initialUploadCount ?? 0) !== pendingUploadsCount
+        || snapshot.hasNewAttachments()
       )) return null;
       return snapshot && buildVoiceSendPreviewItem({
         ...input, sessionId: 'new-session',

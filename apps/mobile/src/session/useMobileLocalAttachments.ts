@@ -106,6 +106,7 @@ export interface UseMobileLocalAttachmentsResult {
   hasPastePlaceholders: () => boolean;
   getPendingUploadCount: () => number;
   hasAttachmentInput: () => boolean;
+  watchForNewAttachments: (getAttachments: () => readonly Pick<RemoteSerializedAttachment, 'id'>[]) => () => boolean;
 }
 
 export function useMobileLocalAttachments(
@@ -652,5 +653,17 @@ export function useMobileLocalAttachments(
     hasPastePlaceholders: () => isAttachmentScopeActive() && getPastePlaceholderTotal() > 0,
     getPendingUploadCount: () => (isAttachmentScopeActive() ? getPendingSlotCount() : 0),
     hasAttachmentInput: () => isAttachmentScopeActive() && (pickerBusyRef.current || getPendingSlotCount() > 0),
+    watchForNewAttachments: (getAttachments) => {
+      const currentKeys = () => new Set([
+        ...getAttachments().map(({ id }) => uploadedSourcesRef.current.get(id)?.localId ?? id),
+        ...controller.claimableTasks().map(({ localId }) => localId),
+      ]);
+      const initialKeys = currentKeys();
+      const initialPlaceholders = getPastePlaceholderTotal();
+      return () => {
+        const added = [...currentKeys()].filter((key) => !initialKeys.has(key)).length;
+        return added + getPastePlaceholderTotal() > initialPlaceholders;
+      };
+    },
   };
 }

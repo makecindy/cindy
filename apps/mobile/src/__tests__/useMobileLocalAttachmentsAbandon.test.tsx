@@ -232,6 +232,36 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(harness.latest().getUploadedAttachmentId(localId)).toBeUndefined();
   });
 
+  it('tells attachments added after a voice recording starts apart from the ones already in the composer', async () => {
+    const harness = mount('session-a');
+    let attachments: RemoteSerializedAttachment[] = [];
+    vi.mocked(harness.options.onUploaded).mockImplementation((attachment) => { attachments = [...attachments, attachment]; });
+    act(() => harness.latest().enqueueUploads([imageCandidate('first.png', vi.fn())], { token: 'token' }));
+    await act(async () => { await flush(); });
+    const watch = () => harness.latest().watchForNewAttachments(() => attachments);
+
+    const duringUpload = watch();
+    await act(async () => { runtime.uploads[0].resolve(); await harness.latest().waitForPendingUploads(); });
+    expect(attachments.map(({ id }) => id)).toEqual(['att-first.png']);
+    expect(duringUpload()).toBe(false);
+
+    const afterUpload = watch();
+    attachments = attachments.map((item) => ({ ...item, path: '/host/first.png' }));
+    expect(afterUpload()).toBe(false);
+
+    act(() => harness.latest().beginPastePlaceholders(1));
+    expect(afterUpload()).toBe(true);
+    const duringPaste = watch();
+    await act(async () => { await harness.latest().addPastedImages(['file:///cache/paste.png']); });
+    expect(duringPaste()).toBe(false);
+    act(() => harness.latest().enqueueUploads([imageCandidate('next.png', vi.fn())], { token: 'token' }));
+    expect(duringPaste()).toBe(true);
+
+    act(() => harness.latest().discardAllPendingUploads());
+    attachments = [];
+    expect(duringPaste()).toBe(false);
+  });
+
   it('puts selected photos in the tray and closes the context panel before their originals load', async () => {
     const harness = mount('session-a');
     runtime.pickPhotos.mockResolvedValue([{
