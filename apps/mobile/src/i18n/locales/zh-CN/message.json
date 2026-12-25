@@ -237,6 +237,8 @@
     "statusStopped": "已停止",
     "statusBackgroundTaskFailed": "后台任务失败",
     "toolUseCount": "{{n}} 次工具调用",
+    "backgroundCommand": "后台命令",
+    "workflow": "Workflow",
     "subagentTaskTitle": "Subagent 任务",
     "subagentRequestedCount_one": "请求 {{count}} 项",
     "subagentRequestedCount_other": "请求 {{count}} 项",

@@ -237,6 +237,8 @@
     "statusStopped": "Stopped",
     "statusBackgroundTaskFailed": "Background command failed",
     "toolUseCount": "{{n}} tool calls",
+    "backgroundCommand": "Background command",
+    "workflow": "Workflow",
     "subagentTaskTitle": "Subagent task",
     "subagentRequestedCount_one": "{{count}} item requested",
     "subagentRequestedCount_other": "{{count}} items requested",

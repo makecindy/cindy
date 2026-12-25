@@ -237,6 +237,8 @@
     "statusStopped": "Interrompido",
     "statusBackgroundTaskFailed": "Falha na tarefa em segundo plano",
     "toolUseCount": "{{n}} chamadas de ferramentas",
+    "backgroundCommand": "Comando em segundo plano",
+    "workflow": "Fluxo de trabalho",
     "subagentTaskTitle": "Tarefa do Subagent",
     "subagentRequestedCount_one": "{{count}} item pedido",
     "subagentRequestedCount_other": "{{count}} itens pedidos",
