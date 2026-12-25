@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { WorktreeDependencyStatus } from '../../../shared/worktreeDependencies';
-import { dependencyInstallEnvironment, installDependencies } from '../dependencyInstallCore';
+import { dependencyInstallEnvironment, runDependencyInstall } from '../dependencyInstallCore';
 import {
   _resetWorktreeDependencyPrepForTests, controlWorktreeDependencies, readWorktreeDependencyStatus,
   removeWorktreeDependencyPrep, scheduleWorktreeDependencyPrep,
@@ -249,7 +249,7 @@ it('reports a missing package manager without running anything from the project'
   const meta = await createWorktree('first', { npm: '#!/bin/sh\ntouch hijacked\n' });
   await fs.chmod(path.join(meta.path, 'npm'), 0o755);
   vi.stubEnv('PATH', ['.', meta.path].join(path.delimiter));
-  const result = await installDependencies(meta.path, { manager: 'npm', args: ['ci'] }, {
+  const result = await runDependencyInstall(meta.path, { manager: 'npm', args: ['ci'] }, {
     signal: new AbortController().signal, onSpawn: () => {}, onExited: () => {},
   });
   expect(result).toEqual({ ok: false, failure: 'missing-manager' });

@@ -102,7 +102,7 @@ function readableOutput(raw: string): string | undefined {
   return text ? redactSensitiveText(text) : undefined;
 }
 
-export async function installDependencies(
+export async function runDependencyInstall(
   root: string,
   plan: Pick<DependencyPlan, 'manager' | 'args'>,
   options: DependencyInstallOptions,

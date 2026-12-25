@@ -10,7 +10,7 @@ import { sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { dependencyProjectKey, readDependencyApproval, recordDependencyApproval } from './dependencyApprovalsCore.js';
-import { installDependencies } from './dependencyInstallCore.js';
+import { runDependencyInstall } from './dependencyInstallCore.js';
 import { hasInstalledDependencies, readDependencyPlan, type DependencyPlan } from './dependencyPlanCore.js';
 import { pathKey } from './liveSessionRefs.js';
 import {
@@ -144,7 +144,7 @@ async function install(record: PrepRecord, signal: AbortSignal): Promise<void> {
     if (approval !== 'approved') return askForApproval(record, plan, approval);
     record.plan = plan;
     record.status = { state: 'running', ...describe(plan) };
-    const result = await installDependencies(record.root, plan, {
+    const result = await runDependencyInstall(record.root, plan, {
       signal,
       onSpawn: (pid) => {
         exited = false;
