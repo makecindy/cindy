@@ -70,11 +70,12 @@ sources:
   - "apps/desktop/help-knowledge/voice-input.md"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
+  - "packages/maker-core/src/agents/codex/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-23
-verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
+verified: 2026-12-25
+verifiedRevision: 1b456b35f515f696d4a782d64304d6c547b18773
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -100,7 +101,7 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 
 桌面本机任务在等待检出时会显示预留分支名，正式检出时才会创建该分支。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。
 
-本机 Claude Code 从只读快照创建隔离副本前，会先请你确认。如果快照限制了外部仓库查询，切换到自动模式仍会保留快照。你可以在原任务里说“请申请创建隔离副本，继续刚才的查询”。确认创建后，Cindy 会检出同一提交并继续。命令和联网请求仍按当前权限处理。拒绝创建会保留只读状态。正式检出后如果 GitHub 查询仍不可用，请检查 cindy-github 插件是否已安装、启用并获得授权。
+本机 Claude Code 和 Codex 从只读快照创建隔离副本前，会先请你确认。如果快照限制了外部仓库查询，切换到自动模式仍会保留快照。你可以在原任务里说“请申请创建隔离副本，继续刚才的查询”。确认创建后，Cindy 会检出同一提交并继续。命令和联网请求仍按当前权限处理。拒绝创建会保留只读状态。正式检出后如果 GitHub 查询仍不可用，请检查 cindy-github 插件是否已安装、启用并获得授权。
 
 在桌面端选择 Git 仓库里的子目录时，Cindy 默认直接在所选目录工作。若这个目录包含多个独立仓库，想隔离修改，请先选择要修改的仓库根目录，再打开 **新建独立副本**。在子目录上主动打开这个开关，会为所属仓库创建副本，副本里只包含所选提交中的内容。
 

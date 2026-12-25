@@ -75,4 +75,31 @@ describe('withProjectCheckout activation failure reporting', () => {
       await consume;
     }
   });
+
+  it('tells snapshot sessions to try project queries before requesting an external-read checkout', async () => {
+    const snapshot = {
+      commit: 'a'.repeat(40),
+      read: vi.fn(async () => ''),
+      activate: vi.fn(async () => {}),
+    };
+    const query = { requested: false, snapshot };
+    const initial = createFakeHandle('initial');
+    const send = vi.spyOn(initial, 'send');
+    const handle = withProjectCheckout(initial, query, vi.fn(async () => createFakeHandle('resumed')));
+    const events: AgentEvent[] = [];
+    const consume = (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+
+    try {
+      await handle.send({ type: 'user', content: 'Read the public repository.' });
+      const message = send.mock.calls[0]?.[0] as { content: string };
+      expect(message.content).toContain('try project queries first');
+      expect(message.content).toContain('purpose external_read');
+      expect(message.content).toContain('commands and network access still follow the current permissions');
+    } finally {
+      await handle.close();
+      await consume;
+    }
+  });
 });
