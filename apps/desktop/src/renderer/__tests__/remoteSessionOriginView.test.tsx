@@ -154,6 +154,7 @@ function installSessionViewApi(local?: {
   detail: Promise<Session>;
   message: { id: string; sessionId: string; clientId: string; role: string; content: string; createdAt: string };
   turnInProgress?: boolean;
+  sideChats?: Array<{ id: string }>;
 }, remote = session('Current copy')) {
   type PatchListener = Parameters<typeof window.electronAPI.localDb.sessionsPush.onPatched>[0];
   const listeners = new Set<PatchListener>();
@@ -185,6 +186,7 @@ function installSessionViewApi(local?: {
   const createSideChat = vi.fn(async (_sessionId: string) => ({
     ...local?.row, id: 'follow-up-child', source: 'side-chat', parentSessionId: local?.row.id,
   }));
+  const listSideChats = vi.fn(async () => local?.sideChats ?? []);
   vi.stubGlobal('electronAPI', {
     remoteOutbox: { list: vi.fn(async () => []), upsert: vi.fn(async () => {}), remove: vi.fn(async () => {}), removeSession: vi.fn(async () => {}) },
     platform: local?.platform ?? 'linux', remoteSsh: { list: async () => ({ hosts: [] }), onStatusChanged: unsubscribe },
@@ -206,7 +208,7 @@ function installSessionViewApi(local?: {
       subscribe: async () => undefined, unsubscribe: async () => undefined, onRemotePush: unsubscribe,
       onStatusChanged: unsubscribe, onPresenceChanged: unsubscribe, onControlTargetChanged: unsubscribe,
       onPeerLinkReset: unsubscribe, onResponsivenessChanged: unsubscribe },
-    maker: { plugins: { getState: async () => ({ effectiveEnabled: false }) }, listSideChats: async () => [], createSideChat,
+    maker: { plugins: { getState: async () => ({ effectiveEnabled: false }) }, listSideChats, createSideChat,
       agent: { getStatus: async () => ({ binaryReady: true, authReady: true }) },
       listProviders: async () => ({ providers: h.providers }),
       listAvailableAgents: async () => ['codex'], getCapabilities: async () => h.capabilities,
@@ -229,7 +231,7 @@ function installSessionViewApi(local?: {
       recentWorkdirs: { list: async () => [], onChanged: unsubscribe }, projectAliases: { list: async () => [], onChanged: unsubscribe },
       orcaWorkflows: { listWorkersByLead: async () => [], getByLeadSession: async () => null } },
   });
-  return { invoke, listeners, enqueue, createSideChat };
+  return { invoke, listeners, enqueue, createSideChat, listSideChats };
 }
 
 it('keeps the real session composer writable and sends to the new home with an offline former copy first', async () => {
@@ -389,6 +391,34 @@ it.each(['selection', '/side'])('does not offer a side chat from a hidden compan
   } finally {
     info.mockRestore();
   }
+});
+
+it.each([
+  ['hidden', { status: 'active', hiddenAt: 123 }],
+  ['paused', { status: 'paused', hiddenAt: null }],
+])('still syncs existing side chats while viewing a %s companion main chat', async (label, profile) => {
+  h.botProfiles = [{ id: 'companion', name: 'Companion', enabled: true, ...profile } as BotProfile];
+  const row: Session = {
+    ...session('Hidden companion chat'), id: `hidden-companion-restore-${label}`,
+    providerId: 'fixture-provider', companion: { id: 'companion', role: 'canonical' },
+  };
+  const message = {
+    id: 'reply', sessionId: row.id, clientId: 'prior-reply', role: 'assistant',
+    content: 'Existing side chats', createdAt: row.createdAt,
+  };
+  const { listSideChats } = installSessionViewApi({
+    platform: 'linux', row, detail: Promise.resolve(row), message, sideChats: [{ id: 'existing-child' }],
+  });
+  await i18n.changeLanguage('en');
+  render(<ConfirmDialogProvider><WorktreeProvider><PrRefsProvider><Tooltip.Provider>
+    <FeatureSidebarSlotProvider isCollapsed={false}><MemoryRouter initialEntries={[`/cc-agent/${row.id}`]}>
+      <CCAgentSessionView sessionIdProp={row.id} sessionSnapshotProp={row} navigationMode="route-owner" />
+    </MemoryRouter></FeatureSidebarSlotProvider>
+  </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
+  await waitFor(() => expect(listSideChats).toHaveBeenCalledWith(row.id));
+  await waitFor(() => expect(getBucket(row.id).tabs).toContainEqual(
+    expect.objectContaining({ kind: 'side-chat', state: { sessionId: 'existing-child', deviceId: null } }),
+  ));
 });
 
 const remoteLead = {
