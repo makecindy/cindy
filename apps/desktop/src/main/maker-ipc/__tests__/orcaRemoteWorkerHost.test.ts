@@ -18,6 +18,7 @@ import {
   type OrcaRemoteWorkerHostDeps,
 } from '../orcaRemoteWorkerHost.js';
 import type { OrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
+import { remoteAgentInvoker } from '../../remote-agent/controller/runClient.js';
 
 const request = {
   sessionId: 'w_remote_1',
@@ -520,6 +521,28 @@ describe('orca remote worker host', () => {
     deps.previousProviderReceipt = vi.fn(async () => { throw new Error('[REMOTE_AGENT_PEER_TOO_OLD] provider reply'); });
     const localPinned = await host.archive({ sessionId: request.sessionId, prepare: true });
     await expect(host.archive(localPinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 请更新先前的供应电脑（Old PC）上的 Cindy 后重试归档。$/);
+  });
+
+  it('reports a transport policy denial from the provider as unavailable instead of outdated', async () => {
+    const { host, deps } = setup();
+    await host.open(request);
+    deps.liveAgentDeviceId = () => 'dev-xdpc';
+    deps.closeRuntime = vi.fn(async () => undefined);
+    const denial = { message: 'Transport disabled by current host policy' };
+    deps.providerArchive = vi.fn(async (deviceId, sessionId, runId) => {
+      const invoke = remoteAgentInvoker(deviceId, async (_target, _channel, args) => {
+        const payload = (args as unknown[])[0] as { runId?: string };
+        return payload.runId
+          ? { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: denial.message } }
+          : { ok: true, result: { sessionId, runId: 'run-1' } };
+      });
+      return invoke([{ op: 'worker-archive', sessionId, ...(runId ? { runId } : {}), acceptsArchiveReasons: true }]);
+    });
+    const pinned = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(pinned)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 供应电脑暂时无法确认此 Worker 的运行状态/);
+    denial.message = "channel 'maker:remote-agent:v1' not allowed remotely";
+    const fresh = await host.archive({ sessionId: request.sessionId, prepare: true });
+    await expect(host.archive(fresh)).rejects.toThrow(/^\[UNSUPPORTED_CAPABILITY\] 请更新供应电脑上的 Cindy 后重试归档。$/);
   });
 
   it('archives a Worker whose current provider run ended at startup', async () => {
