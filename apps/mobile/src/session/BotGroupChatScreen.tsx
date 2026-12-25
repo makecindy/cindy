@@ -230,7 +230,7 @@ const PLAN_ACTION_FAILED: Record<MobilePlanAction, string> = {
 
 type PlanPending = { planId: string; action: MobilePlanAction | 'edit' };
 const STICK_TO_BOTTOM_PX = 48;
-const THREAD_TAIL_MEASURE_ATTEMPTS = 8;
+const TAIL_MEASURE_ATTEMPTS = 8;
 const THREAD_ENTRY_CONTEXT_PX = 64;
 const THREAD_ENTRY_BACKFILL_RETRIES = 2;
 const REPLY_AVATAR_GAP = 10;
@@ -869,11 +869,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     if (at > 0) void markRemoteResourceRead(user?.id ?? '', deviceId, groupId, at);
     if (chat.markRead) void chat.markRead(incoming.map(message => message.id));
   }, [canAcknowledge, group, user?.id, deviceId, groupId, viewportOwner, latestSequence, chat.server, chat.markRead, threadRootId]);
-  const confirmThreadTail = useCallback(async () => {
+  const confirmTail = useCallback(async () => {
     const generation = ++tailConfirmation.current;
-    const pending = () => generation === tailConfirmation.current && !!threadRootId && !!group && canAcknowledge()
+    const pending = () => generation === tailConfirmation.current && !readingModeRef.current && !!group && canAcknowledge()
       && viewport.current.owner === viewportOwner && viewport.current.group === group && viewport.current.measuredGroup !== group;
-    for (let attempt = 0; attempt < THREAD_TAIL_MEASURE_ATTEMPTS && pending(); attempt++) {
+    for (let attempt = 0; attempt < TAIL_MEASURE_ATTEMPTS && pending(); attempt++) {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
       if (!pending()) return;
       const distance = await measureGroupTailDistance(activeScroll());
@@ -883,13 +883,13 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       viewport.current.measuredGroup = group;
       acknowledge();
     }
-  }, [acknowledge, canAcknowledge, group, threadRootId, viewportOwner]);
-  const confirmThreadTailRef = useRef(confirmThreadTail);
-  confirmThreadTailRef.current = confirmThreadTail;
+  }, [acknowledge, canAcknowledge, group, viewportOwner]);
+  const confirmTailRef = useRef(confirmTail);
+  confirmTailRef.current = confirmTail;
   useEffect(() => {
-    void confirmThreadTail();
+    void confirmTail();
     return () => { tailConfirmation.current++; };
-  }, [confirmThreadTail, verifyingThreadEntry, foreground]);
+  }, [confirmTail, verifyingThreadEntry, foreground]);
   useEffect(() => {
     const frame = requestAnimationFrame(acknowledge);
     const subscription = AppState.addEventListener('change', state => {
@@ -1347,7 +1347,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       activeScroll()?.scrollToOffset({ offset: Math.max(0, anchor.offset + y - anchor.y), animated: false });
     }
     if (jumpTarget === id && personalLocate.current !== id) positionAtMessage(id, y);
-    void confirmThreadTailRef.current();
+    void confirmTailRef.current();
   }, [previewVisibility, group?.messages, threadRootId, jumpTarget, positionAtMessage]);
   const messageUnmount = useCallback((id: string) => {
     messagePositions.current.delete(id); messageHeights.current.delete(id);
