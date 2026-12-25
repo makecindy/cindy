@@ -4,7 +4,7 @@ import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginNa
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
 import { BUNDLED_CATALOG, openAiSpecializedModelDefaults, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset, providerOAuthContract, githubCopilotOAuth, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from '@cindy/model-providers';
-import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoint } from '@cindy/model-providers';
+import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoint, findBaseModel, isChatEligible } from '@cindy/model-providers';
 
 import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -298,6 +298,17 @@ function builtinChoice(choice: SubscriptionSignInTarget, providerId: string): bo
   return choice.target === 'default' || choice.into === providerId;
 }
 
+function acceptsManualContextWindow(
+  id: string,
+  mode: string | undefined,
+  registry: ModelRegistry | undefined,
+): boolean {
+  const resolvedMode = mode
+    ?? findBaseModel(registry ?? BUNDLED_CATALOG.modelRegistry, id)?.defaults.mode
+    ?? findBaseModel(BUNDLED_CATALOG.modelRegistry, id)?.defaults.mode;
+  return isChatEligible({ id, mode: resolvedMode });
+}
+
 export function AddProviderWizard({
   detected,
   onReturnCustom,
@@ -436,6 +447,23 @@ export function AddProviderWizard({
   >(new Map());
 
   const [modelRegistry, setModelRegistry] = useState<ModelRegistry>();
+  const manualModelAcceptsContextWindow = useCallback(
+    (agent: AgentKind, id: string): boolean => {
+      const existing = picks.get(id);
+      const presetModel = sel?.kind === 'preset'
+        ? sel.preset.runtimes[agent]?.models.find(model => model.id === id)
+        : undefined;
+      const detectedModel = detected?.config.runtimes[agent]?.models.find(model => model.id === id);
+      const catalogModel = detected?.catalog?.models?.find(model => model.id === id);
+      const mode = existing?.discoveredMetadata?.[agent]?.mode
+        ?? presetModel?.mode
+        ?? detectedModel?.mode
+        ?? detectedModel?.discoveredMetadata?.mode
+        ?? catalogModel?.discoveredMetadata?.mode;
+      return acceptsManualContextWindow(id, mode, modelRegistry);
+    },
+    [picks, sel, detected, modelRegistry],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -630,6 +658,8 @@ export function AddProviderWizard({
     if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
     fetchSeqRef.current += 1;
     setManualModelIds({});
+    setManualContextWindows({});
+    setManualContextErrors({});
     setSel({ kind: 'oauth', provider });
     setCopilotHost('github');
     setCopilotEnterpriseInput('');
@@ -644,6 +674,8 @@ export function AddProviderWizard({
     if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
     fetchSeqRef.current += 1;
     setManualModelIds({});
+    setManualContextWindows({});
+    setManualContextErrors({});
     setSel({
       kind: 'google-gemini-subscription',
       owner: getDataOwnerGeneration(),
@@ -661,6 +693,8 @@ export function AddProviderWizard({
     if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
     fetchSeqRef.current += 1;
     setManualModelIds({});
+    setManualContextWindows({});
+    setManualContextErrors({});
     setSel({ kind: 'builtinApiKey', provider });
     setApiKey('');
     setStep(2);
@@ -711,6 +745,8 @@ export function AddProviderWizard({
       }
       fetchSeqRef.current += 1;
       setManualModelIds({});
+      setManualContextWindows({});
+      setManualContextErrors({});
       setSel({ kind: 'preset', preset, ...(fromGoogleSubscription ? { fromGoogleSubscription: true } : {}) });
       setName(presetDisplayName(preset, i18n.language));
       setApiKey('');
@@ -1344,7 +1380,8 @@ export function AddProviderWizard({
       if (!sel || sel.kind !== 'preset' || !sel.preset.runtimes[agent]) return;
       const id = manualModelIds[agent]?.trim() ?? '';
       if (!id) return;
-      const trimmedContext = manualContextWindows[agent]?.trim() ?? '';
+      const acceptsContextWindow = manualModelAcceptsContextWindow(agent, id);
+      const trimmedContext = acceptsContextWindow ? manualContextWindows[agent]?.trim() ?? '' : '';
       let parsedContextWindow: number | undefined;
       if (trimmedContext !== '') {
         const parsed = parseContextTokenInput(trimmedContext);
@@ -1395,7 +1432,7 @@ export function AddProviderWizard({
       setManualModelIds((prev) => ({ ...prev, [agent]: '' }));
       setManualContextWindows((prev) => ({ ...prev, [agent]: '' }));
     },
-    [sel, manualModelIds, manualContextWindows, t, i18n.language],
+    [sel, manualModelIds, manualContextWindows, manualModelAcceptsContextWindow, t, i18n.language],
   );
 
   const handleSaveBuiltinApiKey = useCallback(async () => {
@@ -1521,9 +1558,15 @@ export function AddProviderWizard({
         if (detected) runtimes[agent]!.models = runtimes[agent]!.models.map(model => {
           const original = detected.config.runtimes[agent]?.models.find(m => m.id === model.id);
           if (!original) return model;
+          const manualContextWindow = selected.find(candidate => candidate.id === model.id)
+            ?.manualContextWindows?.[agent];
           const { defaultEnabled: _enabled, discoveredMetadata: _metadata, discoveredCost: _cost,
             discoveredSource: _source, discoverySnapshotId: _snapshot, opaqueModelId: _opaque, ...explicit } = original;
-          const preserved = { ...model, ...explicit };
+          const preserved = {
+            ...model,
+            ...explicit,
+            ...(manualContextWindow !== undefined ? { contextWindow: manualContextWindow } : {}),
+          };
           return rt.baseUrl === detected.preset.runtimes[agent]?.baseUrl ? preserved
             : modelsAfterProviderEndpointEdit([preserved], detected.config.runtimes[agent]?.baseUrl, rt.baseUrl)[0];
         });
@@ -1573,6 +1616,10 @@ export function AddProviderWizard({
   ];
 
   const presetAgents = sel?.kind === 'preset' ? configuredPresetAgents(sel.preset) : [];
+  const manualFallbackAcceptsContextWindow = (agent: AgentKind) => {
+    const id = manualModelIds[agent]?.trim() ?? '';
+    return id === '' || manualModelAcceptsContextWindow(agent, id);
+  };
   const presetSingleAgentNote =
     sel?.kind === 'preset' && presetAgents.length === 1 && sel.preset.id !== 'elevenlabs-api'
       ? t('settings.providers.wizard.onlyAgentNote', { agent: AGENT_LABEL[presetAgents[0]] })
@@ -2435,10 +2482,13 @@ export function AddProviderWizard({
                       style={{ borderColor: 'var(--border-default)' }}
                     >
                       <InfoLine text={t('settings.providers.wizard.manualModelHint')} />
-                      <InfoLine text={t('settings.providers.connection.manualContextWindowUnverifiedHint')} />
+                      {presetAgents.some(manualFallbackAcceptsContextWindow) && (
+                        <InfoLine text={t('settings.providers.connection.manualContextWindowUnverifiedHint')} />
+                      )}
                       {presetAgents.map((agent) => {
                         const contextError = manualContextErrors[agent];
                         const contextInputId = `${manualContextFieldId}-${agent}`;
+                        const showContextWindow = manualFallbackAcceptsContextWindow(agent);
                         return (
                         <div key={agent} className="flex flex-col gap-2">
                         <label className="flex flex-col gap-1.5">
@@ -2487,6 +2537,7 @@ export function AddProviderWizard({
                             </Button>
                           </span>
                         </label>
+                        {showContextWindow && (
                         <div className="flex flex-col gap-1.5">
                           <label
                             htmlFor={contextInputId}
@@ -2537,6 +2588,7 @@ export function AddProviderWizard({
                             </span>
                           )}
                         </div>
+                        )}
                         </div>
                         );
                       })}
