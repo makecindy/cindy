@@ -39,6 +39,7 @@ describe('dispatch reply target', () => {
       dispatched({ senderSessionId: 'device-2::dispatcher' }),
       dispatched({ senderSessionId: '' }),
       dispatched({ replyUnavailable: true }),
+      dispatched({ groupReplyUnavailable: true }),
       dispatched({ groupThread: { groupId: 'g', speakerId: 's' } as SessionOrigin['groupThread'] }),
       dispatched({ groupRequest: { groupId: 'g', speakerId: 's' } as SessionOrigin['groupRequest'] }),
       dispatched({ pluginReply: { pluginId: 'plugin' } }),

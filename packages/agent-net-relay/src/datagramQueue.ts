@@ -4,6 +4,7 @@ export const MAX_DATAGRAM_QUEUE_DELAY_MS = 1_000;
 const REPORT_INTERVAL_MS = 30_000;
 
 export interface DatagramQueueReport {
+  stateChanged?(stalled: boolean, waitedMs: number, bufferedBytes: number): void;
   stalled?(waitedMs: number, bufferedBytes: number): void;
   moving?(dropped: number, droppedBytes: number, bufferedBytes: number): void;
 }
@@ -28,6 +29,7 @@ export class DatagramSendQueue {
       this.dropped++; this.droppedBytes += data.byteLength;
       if (!this.stalled) {
         this.stalled = true;
+        this.report.stateChanged?.(true, waitedMs, this.ws.bufferedAmount);
         if (now - this.reportedAt >= REPORT_INTERVAL_MS) {
           this.reported = true; this.reportedAt = now;
           this.report.stalled?.(waitedMs, this.ws.bufferedAmount);
@@ -47,6 +49,7 @@ export class DatagramSendQueue {
     if (this.head < this.times.length) this.head++;
     if (this.head >= 1024 && this.head * 2 >= this.times.length) { this.times = this.times.slice(this.head); this.head = 0; }
     if (!this.stalled || this.oldestWaitMs(performance.now()) > this.maxDelayMs) return;
+    this.report.stateChanged?.(false, 0, this.ws.bufferedAmount);
     if (this.reported && this.ws.readyState === WebSocket.OPEN) this.report.moving?.(this.dropped, this.droppedBytes, this.ws.bufferedAmount);
     this.stalled = false; this.reported = false; this.dropped = 0; this.droppedBytes = 0;
   };

@@ -570,7 +570,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
           } : undefined;
           let provider: string | null = null;
           let imported: string | undefined;
-          let selectingFirstPiAccount = false;
+          let selectingFirstOpenAiAccount = false;
           try {
             assertReselection?.();
             if (!options.remoteHostId && options.providerId) await auth?.preparePool?.(options.providerId);
@@ -578,9 +578,14 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               !options.deviceHosted && options.providerId?.trim() === 'openai' ? options.sessionId : undefined);
             provider = imported ? 'openai' : await resolveSubscriptionPoolProvider(target, options, auth);
             if (reselection && provider !== 'openai') throw new Error('No subscription account is available');
-            if (!provider) return startLegacy();
+            const localCodexResume = target.kind === 'codex' && !!options.resumeSessionId && !options.deviceHosted && !options.remoteHostId;
+            const ref = resolveSubscriptionPoolProviderRef(provider ?? (localCodexResume ? options.providerId?.trim() : undefined));
+            const resumeCreatedPool = localCodexResume && ref?.kind === 'openai' && ref.created;
+            if (!provider) {
+              if (resumeCreatedPool) throw new Error('No subscription account is available');
+              return startLegacy();
+            }
             const kind = kindOf(provider);
-            const ref = resolveSubscriptionPoolProviderRef(provider);
             const legacyKey = ref?.apiKey ? legacyApiKeyPoolBinding(options.sessionId, provider) : undefined;
             const standaloneKey = ref?.apiKey && options.providerId === provider && !options.deviceHosted
               && isStandaloneApiKeyPoolConnection(provider) && (!legacyKey || legacyKey === ref.ownAccount)
@@ -613,8 +618,8 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
             }
             if (!imported && options.resumeSessionId && !keys.some(key => readAccountBinding(key, kind))) {
               if (kind === 'openai') {
-                if (target.kind !== 'pi' || options.deviceHosted) return startLegacy();
-                selectingFirstPiAccount = true;
+                if (!resumeCreatedPool && (target.kind !== 'pi' || options.deviceHosted)) return startLegacy();
+                selectingFirstOpenAiAccount = true;
               } else {
                 if (!readPool(kind)?.accounts.some(account => account.id === 'default'))
                   throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
@@ -647,7 +652,7 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               assertReselection?.();
               lease = await acquireSubscriptionAccount(poolProvider, options.model, reselection ? [] : keys, false, {
                 remote: !!options.deviceHosted, ownComputer: !!options.deviceHosted && !options.deviceHosted.guest,
-                accountId: reselection ? undefined : imported, resuming: !!options.resumeSessionId && !selectingFirstPiAccount,
+                accountId: reselection ? undefined : imported, resuming: !!options.resumeSessionId && !selectingFirstOpenAiAccount,
                 ...(reselection ? { planQuotaOnly: true } : { includeApiKeys: true as const }),
                 ...(reservePercent ? { reservePercent } : {}),
                 ...(target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? { agent: target.kind } : {}),
@@ -658,7 +663,8 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               });
               if (!lease) {
                 if (lastFailure !== undefined) throw lastFailure;
-                if (reselection) throw new Error('No subscription account is available');
+                if (reselection || (target.kind === 'codex' && selectingFirstOpenAiAccount))
+                  throw new Error('No subscription account is available');
                 return startLegacy();
               }
               assertReselection?.();

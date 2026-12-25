@@ -5,6 +5,15 @@ import UIKit.UIGestureRecognizerSubclass
 public final class CindyHoldToTalkModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyHoldToTalk")
+    Constant("voiceKeyboardTrace") { VoiceKeyboardEvents.enabled }
+    Function("markVoiceKeyboard") { (round: String, stage: String) in
+      DispatchQueue.main.async {
+        let window = stage == "beforeTap" ? UIApplication.shared.connectedScenes
+          .compactMap { $0 as? UIWindowScene }
+          .first { $0.activationState == .foregroundActive }?.windows.first { $0.isKeyWindow } : nil
+        VoiceKeyboardEvents.post(round, stage, window: window)
+      }
+    }
     Events("onPcmTranscript", "onPcmError", "onOverlayAction", "onHoldInterruption")
     Constant("holdInterruptionDiagnosticsSupported") {
       if #available(iOS 18.0, *) { return true }

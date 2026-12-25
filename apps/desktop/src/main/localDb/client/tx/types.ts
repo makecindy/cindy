@@ -1225,6 +1225,8 @@ export interface WechatRecordOutboxFailureArgs {
   nextRetryAt: number;
   terminal: boolean;
   errorCode: string;
+  now?: number;
+  fromPending?: boolean;
   terminalIfBlocking?: { now: number; contextNonce?: string };
 }
 
@@ -1289,6 +1291,8 @@ export interface WechatPromoteTaskAttachmentsResult {
 
 export const WECHAT_CONTEXT_BATCH_SIZE = 100;
 export const WECHAT_REFRESHABLE_OUTBOX_STATUSES_SQL = "('pending', 'sending')";
+export const WECHAT_OUTBOX_ATTEMPT_LIMIT = 8;
+export const WECHAT_OUTBOX_AGE_LIMIT_MS = 60 * 60_000;
 
 export interface WechatRefreshOutboxContextsArgs {
   bindingEpoch: string;

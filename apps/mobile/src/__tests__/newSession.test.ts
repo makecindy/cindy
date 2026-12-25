@@ -2043,6 +2043,30 @@ describe('new session model', () => {
     expect(pickInitialNewSessionWorkspace('', options)).toBe('/repo/app');
   });
 
+  it('lists projects when a task row carries missing or numeric times', () => {
+    const recent = Date.parse('2026-01-01T00:05:00.000Z');
+    const rows = [
+      remoteSession('no-times', {
+        workingDir: '/repo/no-times', createdAt: undefined, updatedAt: undefined,
+      } as unknown as Partial<RemoteSession>),
+      remoteSession('no-times-worktree', {
+        projectDir: '/repo/no-times', createdAt: undefined, updatedAt: undefined,
+      } as unknown as Partial<RemoteSession>),
+      remoteSession('numeric', {
+        workingDir: '/repo/numeric', userSendAt: recent, createdAt: undefined, updatedAt: undefined,
+      } as unknown as Partial<RemoteSession>),
+      remoteSession('older', { workingDir: '/repo/older', userSendAt: '2026-01-01T00:01:00.000Z' }),
+      remoteSession('newer', { workingDir: '/repo/newer', userSendAt: '2026-01-01T00:09:00.000Z' }),
+    ];
+
+    expect(buildNewSessionProjectOptions({ sessions: rows }).map(({ workingDir, lastActivityAt }) => [workingDir, lastActivityAt])).toEqual([
+      ['/repo/newer', '2026-01-01T00:09:00.000Z'],
+      ['/repo/numeric', '2026-01-01T00:05:00.000Z'],
+      ['/repo/older', '2026-01-01T00:01:00.000Z'],
+      ['/repo/no-times', ''],
+    ]);
+  });
+
   it('deduplicates registered projects against session projects by project directory (#13362)', () => {
     const options = buildNewSessionProjectOptions({
       sessions: [remoteSession('app', {

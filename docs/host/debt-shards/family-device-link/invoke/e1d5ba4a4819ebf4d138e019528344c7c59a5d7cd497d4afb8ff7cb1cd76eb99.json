@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "device-link:list-devices",
+  "row": "| `device-link:list-devices` | invoke | contract | — | 33 | `device-link/ipc.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}
