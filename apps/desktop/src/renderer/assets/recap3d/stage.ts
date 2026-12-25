@@ -48,7 +48,7 @@ export function createThreeMovie(
     data.days.map((d) => Math.sqrt(d.tokens / data.peak.tokens)),
   );
   let disposed = false;
-  function draw(frame: RecapScene, page: number, ms: number, source: string) {
+  function draw(frame: RecapScene, page: number, ms: number, source: string, pages = 5) {
     if (disposed) return;
     const chapter = frame.chapter;
     const seconds = ((chapter?.startMs ?? page * 4000) + ms) / 1000;
@@ -85,7 +85,7 @@ export function createThreeMovie(
     c.drawImage(gpu.domElement, 0, offset, w, 500);
     if (!thumbnail) {
       if (chapter) overlay(frame, page, ms, source);
-      else compose(c, theme, frame, w, page, ms, source, logo);
+      else compose(c, theme, frame, w, page, ms, source, logo, pages);
     }
     c.restore();
   }

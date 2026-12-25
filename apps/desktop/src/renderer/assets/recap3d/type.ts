@@ -9,6 +9,7 @@ export function compose(
   ms: number,
   source: string,
   logo: HTMLImageElement,
+  pages = 5,
 ) {
   const sprint = theme === 'pulse',
     metal = theme === 'prism',
@@ -95,7 +96,16 @@ export function compose(
   } else if (metal) {
     c.shadowColor = '#fffbff';
     c.shadowBlur = 9;
-    label('Nº 0' + (page + 1) + '   /   05', w - pad, 38, 108, 13, 'italic @ ' + serif, ink, 'right');
+    label(
+      'Nº ' + String(page + 1).padStart(2, '0') + '   /   ' + String(pages).padStart(2, '0'),
+      w - pad,
+      38,
+      108,
+      13,
+      'italic @ ' + serif,
+      ink,
+      'right',
+    );
     c.shadowBlur = 0;
   } else {
     c.strokeStyle = gold;
@@ -103,7 +113,16 @@ export function compose(
     c.beginPath();
     c.arc(w - pad - 12, 35, 11, 0, Math.PI * 2);
     c.stroke();
-    label(['一', '二', '三', '四', '五'][page], w - pad - 12, 40, 18, 14, caption, gold, 'center');
+    label(
+      ['一', '二', '三', '四', '五', '六', '七', '八'][page] ?? String(page + 1),
+      w - pad - 12,
+      40,
+      18,
+      14,
+      caption,
+      gold,
+      'center',
+    );
   }
   c.save();
   c.globalAlpha = life;
