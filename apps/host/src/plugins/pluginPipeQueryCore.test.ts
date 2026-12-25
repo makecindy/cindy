@@ -100,6 +100,7 @@ import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import type { HostPluginCapabilityAnswer } from './pluginCapabilityConsentCore.js';
 import type { GhostInstallConsentFacts } from '../../../desktop/src/shared/ghostInstallConsent.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { interactionRef } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
 import { createHostPluginHostRequests } from './pluginHostRequestCore.js';
 import { attachHostPluginSyncLink } from './pluginDeviceSyncAssembly.js';
@@ -2441,7 +2442,7 @@ test('targets-request opens a project task on its route and permission, delivers
   const titles: Array<[string, string, unknown]> = [];
   const f = await boundTargetQueue(t, { taskTitle(...args) { titles.push(args); } });
   const pluginId = installedGhostStoragePart(f.installed.get('query-full')!);
-  const projectDir = path.join(f.profile, 'repo-target');
+  const projectDir = normalizeWorkingDirForStorage(path.join(f.profile, 'repo-target'))!;
   await fs.mkdir(projectDir, { recursive: true });
   f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(projectDir, 8000);
   const send = (requestKey: string, text: string, extra: object = {}) => f.call({

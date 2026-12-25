@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 const read = (rel: string) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+const posixPath = (file: string) => file.replaceAll('\\', '/');
 
 function block(source: string, opens: string[], closes: (line: string, previous: string) => boolean, problems: string[], after = ''): string[] {
   const lines = source.split('\n');
@@ -292,7 +293,8 @@ test('the plugin delivery chain binds from the plugin domain, never through main
 
   const wiring = read(host + 'assembly/wave4-wiring.ts');
   assert.match(wiring, /\n {4}bindPluginTaskCreation\(services, input\);\n {4}bindPluginInvocations\(services, \{ plugins: input\.plugins \}\);\n/);
-  const sources = fs.readdirSync(new URL(`../../${host}`, import.meta.url), { recursive: true }).map(String)
+  assert.deepEqual(['assembly\\wave4-wiring.ts', 'plugins/runtime.ts'].map(posixPath), ['assembly/wave4-wiring.ts', 'plugins/runtime.ts']);
+  const sources = fs.readdirSync(new URL(`../../${host}`, import.meta.url), { recursive: true }).map(file => posixPath(String(file)))
     .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support'));
   const importers = (module: string) => sources.filter(file => read(host + file).includes(module)).sort();
   assert.deepEqual(importers('assembly/plugin-invocations.js'), []);
