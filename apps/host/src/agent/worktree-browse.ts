@@ -137,27 +137,41 @@ export function createWorktreeBrowseReads(profileDir: string) {
     return listWorktreeCleanupCandidates(repo, scanOptions(input), { includeSizeTimestamp, sizeMode, sizesStale, demand, skipCautionDetails, page });
   }
 
+  async function boundWorktreeBase(requested: string, { scope, owner }: BrowseScope, onlySessionId?: string) {
+    if (!path.isAbsolute(requested)) return null;
+    const requestedKey = await physicalWorktreeKey(requested);
+    const profile = await realpath(profileDir);
+    const entries = await readWorktreeRegistryForScope(profile);
+    const bound: BoundWorktreeRegistry = {
+      entries,
+      registry: Object.values(entries).filter((meta): meta is WorktreeMeta => meta !== null && typeof meta === 'object'),
+    };
+    for (const row of scope.sessions.values()) {
+      if (onlySessionId !== undefined && row.id !== onlySessionId) continue;
+      scope.signal?.throwIfAborted();
+      if (!row.worktreePath || !path.isAbsolute(row.worktreePath)) continue;
+      const parsed = parseManagedWorktreePath(row.worktreePath);
+      if (!parsed) continue;
+      const rowBase = await physicalWorktreeKey(parsed.baseRepo).catch(() => null);
+      if (!rowBase || path.relative(rowBase, requestedKey) !== '') continue;
+      const base = await resolveBoundWorktreeBaseForSession(profile, bound, row, owner);
+      if (base && path.relative(await physicalWorktreeKey(base), requestedKey) === '') return base;
+    }
+    return null;
+  }
+
   return {
-    async branchSyncBase(requested: string, { scope, owner }: BrowseScope) {
-      if (!path.isAbsolute(requested)) return null;
-      const requestedKey = await physicalWorktreeKey(requested);
-      const profile = await realpath(profileDir);
-      const entries = await readWorktreeRegistryForScope(profile);
-      const bound: BoundWorktreeRegistry = {
-        entries,
-        registry: Object.values(entries).filter((meta): meta is WorktreeMeta => meta !== null && typeof meta === 'object'),
-      };
-      for (const row of scope.sessions.values()) {
-        scope.signal?.throwIfAborted();
-        if (!row.worktreePath || !path.isAbsolute(row.worktreePath)) continue;
-        const parsed = parseManagedWorktreePath(row.worktreePath);
-        if (!parsed) continue;
-        const rowBase = await physicalWorktreeKey(parsed.baseRepo).catch(() => null);
-        if (!rowBase || path.relative(rowBase, requestedKey) !== '') continue;
-        const base = await resolveBoundWorktreeBaseForSession(profile, bound, row, owner);
-        if (base && path.relative(await physicalWorktreeKey(base), requestedKey) === '') return base;
-      }
-      return null;
+    async branchSyncBase(requested: string, input: BrowseScope) {
+      return boundWorktreeBase(requested, input);
+    },
+    async sessionGitScope(sessionId: string, { scope, owner }: BrowseScope): Promise<OwnerWorktreeScope> {
+      const row = scope.sessions.get(sessionId);
+      if (!row?.worktreePath || !path.isAbsolute(row.worktreePath)) return scope;
+      const parsed = parseManagedWorktreePath(row.worktreePath);
+      if (!parsed) return scope;
+      if (scope.roots.includes(parsed.baseRepo) || await resolveOwnedDirectory(parsed.baseRepo, scope)) return scope;
+      const base = await boundWorktreeBase(parsed.baseRepo, { scope, owner }, sessionId);
+      return base ? { ...scope, roots: [...scope.roots, base] } : scope;
     },
     currentSize(sessionId: string, input: BrowseScope & { client: CurrentDbClientSnapshot }, signal: AbortSignal, isCurrent: () => boolean) {
       return readSessionWorktreeSize(input.client, sessionId, signal, () => registry(input), isCurrent);

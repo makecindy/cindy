@@ -179,8 +179,11 @@ async function fixture(context: TestContext, writable = false, nestedSession?: '
   const saved = { ...record, phase: 'removed',
     snapshot: { head: git('rev-parse', 'HEAD'), ref: snapshotRefForSession('missing'), untracked: true } };
   const remove = (id: string) => db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
-  return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, remove, registry, writeRegistry, saved, client,
-    routeResult: () => received, outcomes, branchSync, gitContext, meta, lifecycle, owner: () => owner,
+  return { changeHoldDuringRestore: () => { changeAtRead = true; }, root, repo, profile, journal, live, missing, git, invoke, restore, bindPath, add, remove, registry, writeRegistry, saved, client, db,
+    routeResult: () => received, outcomes, branchSync, gitContext, gitContextForSession: (sessionId: string) =>
+      proxy.invoke(findHostIpcEntry('git-context:get-for-session')!, [{ sessionId }]),
+    findLinkedWorktree: (sessionId: string) => proxy.invoke(findHostIpcEntry('git-context:find-linked-worktree')!, [{ sessionId }]),
+    meta, lifecycle, owner: () => owner,
     snapshot: () => getCurrentDbClientSnapshot()!,
     changes: () => db.prepare('SELECT total_changes()').pluck().get(),
     switchOwner: (id: string) => { owner = { dataOwnerId: id, ownerGeneration: owner.ownerGeneration + 1, canEnterApp: true }; },
@@ -767,3 +770,23 @@ for (const [reason, sessionId, dataOwnerId, extra] of [
     await assert.rejects(f.restore(sessionId), { code: 'PERMISSION_DENIED' });
   });
 }
+
+test('a nested project worktree task resolves its branch through Host session git context reads', async t => {
+  const f = await fixture(t, false, 'live');
+  const live = { ...f.meta('live', f.live), ownerStamp: { dataOwnerId: OWNER } };
+  fs.writeFileSync(f.registry, JSON.stringify({ worktrees: { live } }));
+  const session = await f.gitContextForSession('live') as {
+    workdir: string | null; head: { kind: string; branch: string | null } | null; source: string | null;
+  };
+  assert.equal(session.workdir, f.live);
+  assert.equal(session.source, 'worktree');
+  assert.equal(session.head?.kind, 'branch');
+  assert.equal(session.head?.branch, live.branch);
+
+  f.db.exec('CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL, rewind_at INTEGER)');
+  f.db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    'message-1', 'client-1', 'live', 'tool_use',
+    JSON.stringify({ toolName: 'Bash', input: { command: `cd '${f.live}' && ls` } }), 1, null,
+  );
+  assert.deepEqual(await f.findLinkedWorktree('live'), { workdir: f.live, branch: live.branch });
+});

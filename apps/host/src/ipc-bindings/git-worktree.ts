@@ -378,6 +378,22 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
     };
   }
 
+  async function sessionGitScope(
+    sessionId: string,
+    scope: Awaited<ReturnType<typeof readOwnerWorktreeScope>>,
+    owner: OwnerStampLike,
+  ) {
+    const row = scope.sessions.get(sessionId);
+    if (!row?.worktreePath || !path.isAbsolute(row.worktreePath)) return scope;
+    return await runBoundedWorkdirOperation(
+      row.worktreePath, Symbol('git-context-session-scope'), 5_000,
+      () => deps.getWorktree().browse.sessionGitScope(sessionId, { scope, owner }),
+    ).catch(() => {
+      scope.signal?.throwIfAborted();
+      return scope;
+    });
+  }
+
   async function repoInsideScope(
     workdir: string,
     scope: Awaited<ReturnType<typeof readOwnerWorktreeScope>>,
@@ -642,9 +658,10 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       const shared = budgetFor(ctx);
       const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
       if (!scope.sessions.has(sessionId)) return null;
+      const gitScope = await sessionGitScope(sessionId, scope, admission.owner);
       return findLiveLinkedWorktreeLive(sessionId, {
         authorizeDir: async (dir) => (await scopeAuthorizesDirectory(scope, dir)) && !ctx.signal.aborted,
-        authorizeGitDir: authorizeGitDir(scope),
+        authorizeGitDir: authorizeGitDir(gitScope),
         detect: (dir) => detectHostWorktreeForRead(dir, shared),
         signal: shared.signal,
       });
@@ -670,13 +687,14 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       const scope = await readOwnerWorktreeScope(admission.client, ctx.signal);
       const row = scope.sessions.get(sessionId);
       if (!row) return { workdir: null, head: null, source: null };
+      const gitScope = await sessionGitScope(sessionId, scope, admission.owner);
       return resolveSessionGitDirLive({
         sessionId,
         fallbackWorktreePath: row.worktreePath,
         fallbackWorkingDir: row.workingDir,
       }, {
         authorizeDir: async (dir) => (await scopeAuthorizesDirectory(scope, dir)) && !ctx.signal.aborted,
-        authorizeGitDir: authorizeGitDir(scope),
+        authorizeGitDir: authorizeGitDir(gitScope),
         detect: (dir) => detectHostWorktreeForRead(dir, shared),
         signal: shared.signal,
       });
