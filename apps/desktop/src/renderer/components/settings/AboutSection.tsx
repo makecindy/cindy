@@ -401,10 +401,10 @@ function EngineRootRow() {
   }
 
   return (
-    <SettingsBlock className="p-0">
-      <SettingsRow wrap title={t('settings.about.storage.engineRoot')}
+    <SettingsBlock id={aboutSettings.engineRoot.targetId} className="p-0">
+      <SettingsRow wrap title={t(aboutSettings.engineRoot.titleKey)}
         hint={<><span className="[overflow-wrap:anywhere]">{root || t('settings.about.storage.projectsRootDefault')}</span>
-          <br />{t('settings.about.storage.engineRootHint')}</>}
+          <br />{t(aboutSettings.engineRoot.descriptionKey)}</>}
         trailing={<div className="flex flex-wrap gap-2">
           <Button data-settings-search-action="Choose the local download folder for Claude Code and Codex"
             variant="secondary" size="sm" disabled={busy} onClick={() => void change('choose')}>
