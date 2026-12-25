@@ -68,7 +68,8 @@ export function preparePluginTaskCreation(input: {
   checkExecution();
   const config = read();
   const defaults = pluginTaskDefaultsOf(input.getGhost(pluginId), config);
-  const configuredPermission = () => clampPluginTaskPermissionMode(pluginTaskDefaultsOf(input.getGhost(pluginId), read())?.permissionMode);
+  const policy = () => pluginTaskDefaultsOf(input.getGhost(pluginId), read());
+  const configuredPermission = () => clampPluginTaskPermissionMode(policy()?.permissionMode);
   const check = (newId?: string) => {
     input.check();
     checkExecution(newId);
@@ -115,7 +116,7 @@ export function preparePluginTaskCreation(input: {
         if (id !== pluginId) throw new PluginTaskError('PERMISSION_DENIED', 'Plugin changed');
       },
       assertHiddenTasksAllowed: () => check(),
-      readPermissionMode: () => configuredPermission(),
+      readPermissionMode: () => (policy() ? configuredPermission() : undefined),
       readModelPreference: () => defaults ?? {},
       resolveRoute: (_id, route) => resolveRoute(route),
       readSession: input.readSession,
@@ -135,7 +136,7 @@ export function preparePluginTaskCreation(input: {
         const permissionMode = requestedPermission ?? configuredPermission();
         const assertPermission = () => {
           assertCurrent();
-          if (!isPluginTaskPermissionAllowed(permissionMode, configuredPermission())) {
+          if (policy() && !isPluginTaskPermissionAllowed(permissionMode, configuredPermission())) {
             throw new PluginTaskError('PERMISSION_DENIED', 'Requested permission exceeds plugin dispatch policy');
           }
         };
