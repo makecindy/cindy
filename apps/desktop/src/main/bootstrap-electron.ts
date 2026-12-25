@@ -779,6 +779,7 @@ import {
 import { reapClaudeOrphansSync, reapHistoricalClaudeOrphans } from './claude-orphan-reaper';
 import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
 import { startAgentProcessPriorityWatcher } from './agent-process-priority';
+import { resolveAgentProcessRegistration } from './process-monitor/codex-process-registry.js';
 import { registerProcessMonitorIpc } from './process-monitor/ipc.js';
 import { readMainHeapSamplingFlag, startMainHeapSampling } from './process-monitor/heap-sampling.js';
 import { readMainRegexpDiagnosticsFlag, startMainRegexpDiagnostics } from './process-monitor/regexp-diagnostics.js';
@@ -4560,7 +4561,20 @@ const resourceUsageWindowController = new ResourceUsageWindowController({
     return owner;
   },
 });
-registerResourceUsageWindowIpc({ controller: resourceUsageWindowController });
+async function monitoredSessionTitle(id: string): Promise<string | null> {
+  const row = await getSessionRowSnapshot(id);
+  if (!row || row.status === 'deleted') return null;
+  return row.title?.trim() || t('ui.untitledTask');
+}
+
+registerResourceUsageWindowIpc({
+  controller: resourceUsageWindowController,
+  navigation: {
+    registration: resolveAgentProcessRegistration,
+    available: async (id) => !!(await monitoredSessionTitle(id)),
+    openSession: (id) => openMainWindowSession(id, { focus: true }),
+  },
+});
 const viewerRelay = hostClientMode
   ? createViewerRelay(() => hostManagementIpcProxy, sender => capturePickerDocument?.(sender))
   : undefined;
@@ -4735,8 +4749,13 @@ registerAwayGuardIpc({
 
 registerProcessMonitorIpc({
   allowsSampling: (sender) => resourceUsageWindowController.allowsProcessMonitorSampling(sender),
-  resolveSessionLabel: async (sessionId) =>
-    (await getSessionRowSnapshot(sessionId))?.title ?? null,
+  resolveSessionLabel: monitoredSessionTitle,
+  isSessionBusy: (id) => {
+    const session = getMakerIfReady()?.getSession(id);
+    return isSessionInTurn(id) || isSessionTurnPendingCompletion(id) ||
+      !!session?.isTurnRunning() || (session?.listBackgroundTasks().length ?? 0) > 0 ||
+      getClaudeSessionBackgroundActivity(id);
+  },
 });
 
 registerLayoutIpc();

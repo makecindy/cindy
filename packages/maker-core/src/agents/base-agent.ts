@@ -353,6 +353,7 @@ export interface CodexAppServerProcessRegistration {
   pid: number;
   child?: ChildProcess;
   role: CodexAppServerProcessRole;
+  sessionId?: string;
 }
 
 export interface LocalAgentProcessRegistration {

@@ -14241,6 +14241,12 @@
       "terminateConfirmDescription": "Esta ação força a paragem do processo de Agent. Todas as tarefas que utilizem este processo serão interrompidas; envie outra mensagem numa tarefa afetada para iniciar novamente um Agent.",
       "terminated": "O processo {{name}} foi parado",
       "terminateFailed": "Não foi possível parar este processo — poderá já ter terminado. A lista será atualizada na próxima amostra.",
+      "running": "Em execução",
+      "idle": "Inativo",
+      "shared": "Serviços partilhados",
+      "openSession": "Abrir tarefa",
+      "unavailable": "Tarefa indisponível",
+      "trend": "Picos em 5 min",
       "sessionDetail": "Tarefa: {{title}}",
       "processCount_many": "Árvore de processos: {{count}} processos"
     }

@@ -33,6 +33,7 @@ export interface ProcessMonitorSamplerDeps {
   isAcpHarnessCommandLine?(cmdLineLower: string): boolean;
   resolveAgentProcessRegistration?(pid: number): AgentProcessRegistration | null;
   resolveSessionLabel?(sessionId: string): Promise<string | null> | string | null;
+  isSessionBusy?(sessionId: string): boolean;
   selfPid: number;
   log: SamplerLogger;
   osScanIntervalMs?: number;
@@ -197,9 +198,14 @@ export function createProcessMonitorSampler(
         memoryKb,
         processCount,
         terminable,
-        ...(terminable && registration ? { processInstanceId: registration.instanceId } : {}),
+        ...((terminable || sessionLabel) && registration ? { processInstanceId: registration.instanceId } : {}),
         ...(agentRole ? { agentRole } : {}),
-        ...(sessionLabel ? { sessionLabel } : {}),
+        ...(registrationMatchesKind ? { registeredAtMs: registration.registeredAtMs } : {}),
+        ...(sessionLabel && liveSessionId ? {
+          sessionLabel,
+          sessionId: liveSessionId,
+          busy: deps.isSessionBusy?.(liveSessionId),
+        } : {}),
       });
     }
     for (const sessionId of [...sessionLabels.keys()]) {

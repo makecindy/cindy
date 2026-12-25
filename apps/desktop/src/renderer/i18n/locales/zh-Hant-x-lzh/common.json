@@ -14052,6 +14052,12 @@
       "terminateConfirmDescription": "將強制終止此 Agent 處理程序，凡用之差事皆將中斷；其後於任一受累差事中再遣訊，即可按需重啟 Agent。",
       "terminated": "{{name}} 處理程序已止",
       "terminateFailed": "不能終止此處理程序，或已自行退出；列表將隨下次取樣自更",
+      "running": "行中",
+      "idle": "閒置",
+      "shared": "共用之務",
+      "openSession": "啟差事",
+      "unavailable": "差事不可啟",
+      "trend": "近 5 分鐘之峰",
       "sessionDetail": "差事：{{title}}"
     }
   },

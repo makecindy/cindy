@@ -6556,6 +6556,7 @@ interface ElectronAPI {
    * 本产品 spawn 的 agent 根进程有效,归属由 main 重新校验。
    */
   processMonitor: {
+    openSession: (request: { pid: number; processInstanceId: string }) => Promise<void>;
     subscribe: () => Promise<void>;
     unsubscribe: () => Promise<void>;
     terminate: (

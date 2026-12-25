@@ -14052,6 +14052,12 @@
       "terminateConfirmDescription": "将强制终止此 Agent 进程，凡用之差事皆将中断；其后于任一受累差事中再遣讯，即可按需重启 Agent。",
       "terminated": "{{name}} 进程已止",
       "terminateFailed": "不能终止此进程，或已自行退出；列表将随下次采样自更",
+      "running": "行中",
+      "idle": "闲置",
+      "shared": "共用之务",
+      "openSession": "启差事",
+      "unavailable": "差事不可启",
+      "trend": "近 5 分钟之峰",
       "sessionDetail": "差事：{{title}}"
     }
   },

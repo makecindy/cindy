@@ -14241,6 +14241,12 @@
       "terminateConfirmDescription": "Isso força a parada do processo de Agent. Todas as tarefas que usam este processo serão interrompidas; envie outra mensagem em uma tarefa afetada para iniciar um Agent novamente.",
       "terminated": "Processo {{name}} interrompido",
       "terminateFailed": "Não foi possível interromper este processo — ele pode já ter sido encerrado. A lista será atualizada na próxima amostragem.",
+      "running": "Em execução",
+      "idle": "Ocioso",
+      "shared": "Serviços compartilhados",
+      "openSession": "Abrir tarefa",
+      "unavailable": "Tarefa indisponível",
+      "trend": "Picos em 5 min",
       "sessionDetail": "Tarefa: {{title}}",
       "processCount_many": "Árvore de processos: {{count}} processos"
     }

@@ -27,6 +27,7 @@ import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 import { createVoiceInputBridge } from './voiceInputBridge';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
+import { RESOURCE_USAGE_WINDOW_SESSION_CHANNEL } from '../shared/resourceUsageWindow';
 import { LOCAL_SETTINGS_NAVIGATE_CHANNEL } from '../shared/settingsNavigation';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
 import { PROVIDER_GROUP_IPC } from '../shared/providerGroup';
@@ -327,6 +328,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onRecover: (cb: (event: unknown) => void): (() => void) => onPayload('terminal:recover', cb),
   },
   processMonitor: {
+    openSession: (request: { pid: number; processInstanceId: string }): Promise<void> =>
+      ipcRenderer.invoke(RESOURCE_USAGE_WINDOW_SESSION_CHANNEL, request),
     subscribe: (): Promise<unknown> => ipcRenderer.invoke('process-monitor:subscribe'),
     unsubscribe: (): Promise<unknown> => ipcRenderer.invoke('process-monitor:unsubscribe'),
     terminate: (request: unknown): Promise<unknown> => ipcRenderer.invoke('process-monitor:terminate-agent', request),

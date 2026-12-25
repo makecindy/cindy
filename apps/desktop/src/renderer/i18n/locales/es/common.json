@@ -14241,6 +14241,12 @@
       "terminateConfirmDescription": "Esto fuerza la detención del proceso de Agent. Se interrumpirán todas las tareas que usen este proceso; envía otro mensaje en una tarea afectada para iniciar un Agent de nuevo.",
       "terminated": "Se detuvo el proceso {{name}}",
       "terminateFailed": "No se pudo detener este proceso; es posible que ya haya terminado. La lista se actualizará con el próximo muestreo.",
+      "running": "En curso",
+      "idle": "Inactivo",
+      "shared": "Servicios compartidos",
+      "openSession": "Abrir tarea",
+      "unavailable": "Tarea no disponible",
+      "trend": "Picos en 5 min",
       "sessionDetail": "Tarea: {{title}}",
       "processCount_many": "Árbol de procesos: {{count}} procesos"
     }

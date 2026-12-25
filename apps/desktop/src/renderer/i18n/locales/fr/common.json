@@ -14241,6 +14241,12 @@
       "terminateConfirmDescription": "Cette action force l'arrêt du processus de l'Agent. Toutes les tâches qui utilisent ce processus seront interrompues ; envoyez un nouveau message dans une tâche concernée pour relancer un Agent.",
       "terminated": "Processus {{name}} arrêté",
       "terminateFailed": "Impossible d'arrêter ce processus : il s'est peut-être déjà terminé. La liste sera actualisée au prochain relevé.",
+      "running": "En cours",
+      "idle": "Inactif",
+      "shared": "Services partagés",
+      "openSession": "Ouvrir la tâche",
+      "unavailable": "Tâche indisponible",
+      "trend": "Pics sur 5 min",
       "sessionDetail": "Tâche : {{title}}",
       "processCount_many": "Arborescence : {{count}} processus"
     }

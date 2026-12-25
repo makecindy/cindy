@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "resource-usage-window:open-session",
+  "row": "| `resource-usage-window:open-session` | invoke | B（窗口外壳、窗口布局与多窗口） | 两次快照都未注册（按需注册或未走到） | 0 | `resource-usage-window/ipc.ts` |",
+  "retiredDebt": false
+}

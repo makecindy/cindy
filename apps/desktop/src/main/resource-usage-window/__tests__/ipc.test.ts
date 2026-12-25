@@ -18,6 +18,7 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
 }));
 
 import {
+  RESOURCE_USAGE_WINDOW_SESSION_CHANNEL,
   RESOURCE_USAGE_WINDOW_CLOSE_CHANNEL,
   RESOURCE_USAGE_WINDOW_OPEN_CHANNEL,
   RESOURCE_USAGE_WINDOW_PRESENTATION_READY_CHANNEL,
@@ -46,6 +47,31 @@ beforeEach(() => {
 });
 
 describe('resource-usage-window IPC', () => {
+  it('opens the registered session only if the same instance survives the lookup', async () => {
+    const openSession = vi.fn();
+    let instanceId = 'one';
+    registerResourceUsageWindowIpc({
+      controller: makeController(),
+      navigation: {
+        registration: () => ({ sessionId: 'actual', instanceId }),
+        available: async () => true,
+        openSession,
+      },
+    });
+    const event = { sender: { id: 7 } };
+    const open = handlers.get(RESOURCE_USAGE_WINDOW_SESSION_CHANNEL)!;
+    const target = { pid: 82, processInstanceId: 'one', sessionId: 'spoof' };
+    await open(event, target);
+    expect(assertTrustedAppRendererEvent).toHaveBeenCalledWith(event);
+    expect(openSession).toHaveBeenCalledWith('actual');
+    const pending = open(event, target);
+    instanceId = 'two';
+    await expect(pending).rejects.toThrow();
+    await expect(open(event, target)).rejects.toThrow();
+    await expect(open(event, { pid: '82' })).rejects.toThrow();
+    expect(openSession).toHaveBeenCalledOnce();
+  });
+
   it('guards and delegates open and close', () => {
     const controller = makeController();
     registerResourceUsageWindowIpc({ controller });

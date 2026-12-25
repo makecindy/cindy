@@ -14052,6 +14052,12 @@
       "terminateConfirmDescription": "將強制終止該 Agent 處理程序，使用該處理程序的所有任務都會中斷；之後在任一受影響任務裡繼續發訊息，即可按需重新啟動 Agent。",
       "terminated": "已終止 {{name}} 處理程序",
       "terminateFailed": "無法終止該處理程序，它可能已自行退出；列表會隨下一次取樣自動更新",
+      "running": "執行中",
+      "idle": "閒置",
+      "shared": "共用服務",
+      "openSession": "開啟任務",
+      "unavailable": "無法開啟任務",
+      "trend": "近 5 分鐘峰值",
       "sessionDetail": "任務：{{title}}"
     }
   },

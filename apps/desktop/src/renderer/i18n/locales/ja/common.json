@@ -14052,6 +14052,12 @@
       "terminateConfirmDescription": "この Agent プロセスを強制終了します。このプロセスを使用しているすべてのタスクが中断されます。影響を受けたタスクでメッセージを送信すると、必要に応じて Agent を再起動できます。",
       "terminated": "{{name}} プロセスを終了しました",
       "terminateFailed": "プロセスを終了できませんでした。すでに終了している可能性があります。リストは次回のサンプリングで自動的に更新されます",
+      "running": "実行中",
+      "idle": "待機中",
+      "shared": "共有サービス",
+      "openSession": "タスクを開く",
+      "unavailable": "タスクを開けません",
+      "trend": "直近 5 分の最大値",
       "sessionDetail": "タスク：{{title}}"
     }
   },
