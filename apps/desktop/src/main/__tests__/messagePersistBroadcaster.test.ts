@@ -5749,6 +5749,23 @@ it.each(['direct', 'patched from the turn', 'patched in the background'] as cons
   }
 });
 
+it('reads ACP execute commands from CommandLine, title and output, and skips daemon or non-execute tools', () => {
+  const run = (toolUseId: string, toolName: string, input: unknown, fullText: string, acpKind = 'execute') => {
+    onToolUseEvent(SESSION, { toolUseId, toolName, input, acpKind }, null, 'turn', undefined, undefined, true);
+    return onToolResultFullEvent(SESSION, { toolUseId, fullText }, null, 'turn');
+  };
+  noteSessionAgentKind(SESSION, 'acp');
+  try {
+    expect(run('acp-commandline', 'Run command', { CommandLine: 'python render.py /tmp/a.png', WaitMsBeforeAsync: 10000 }, 'done')?.commandImages?.paths).toEqual(['/tmp/a.png']);
+    expect(run('acp-title', 'shoot /tmp/b.png', {}, 'done')?.commandImages?.paths).toEqual(['/tmp/b.png']);
+    expect(run('acp-output', 'Run command', {}, 'saved /tmp/c.png')?.commandImages?.paths).toEqual(['/tmp/c.png']);
+    expect(run('acp-daemon', 'Run server', { CommandLine: 'pnpm dev /tmp/d.png', IsDaemon: true }, 'saved /tmp/d.png')).not.toHaveProperty('commandImages');
+    expect(run('acp-read', 'Bash', { command: 'shoot /tmp/e.png' }, 'saved /tmp/e.png', 'read')).not.toHaveProperty('commandImages');
+  } finally {
+    noteSessionAgentKind(SESSION, 'cc');
+  }
+});
+
 it.each([[null, true], ['ssh-host', false]] as const)('attaches new command images to their step for local files only (SSH host: %s)', async (remoteHostId, attached) => {
   const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
   const persistence = await import('../messagePersistBroadcaster.desktop.js');

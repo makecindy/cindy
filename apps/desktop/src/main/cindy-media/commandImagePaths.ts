@@ -5,6 +5,8 @@ import type { NativeToolMedia } from '@cindy/maker-shared/tool-process-media';
 const COMMAND_TOOL_NAMES = new Set([
   'bash', 'powershell', 'exec', 'exec_command', 'shell', 'local_shell', 'run_command', 'commandexecution',
 ]);
+const COMMAND_INPUT_KEYS = ['command', 'cmd', 'CommandLine', 'commandLine', 'command_line'];
+const DAEMON_FLAG = /^is_?daemon$/i;
 const IMAGE_PATH = /\.(?:png|jpe?g|gif|webp)$/i;
 const WORD = /(?:"(?:\\.|[^"\\\n])*"|'[^'\n]*'|\\.|[^\s"'`;|&()<>,\\])+/g;
 const QUOTED = /"((?:\\.|[^"\\\n]){0,512})"|'([^'\n]{0,512})'/g;
@@ -112,15 +114,27 @@ function imagePathsIn(text: string, variables: ReadonlyMap<string, string>, allo
   return [...found];
 }
 
+function readCommandText(input: Record<string, unknown>): string | undefined {
+  for (const key of COMMAND_INPUT_KEYS) {
+    const raw = input[key];
+    if (typeof raw === 'string') return raw;
+    if (Array.isArray(raw)) return raw.filter((part) => typeof part === 'string').join('\n');
+  }
+  return undefined;
+}
+
 export function readCommandImageScope(toolName: string, input: unknown, acpKind?: string): CommandImageScope | undefined {
-  const lowerToolName = toolName.toLowerCase();
-  const commandTool = COMMAND_TOOL_NAMES.has(lowerToolName) || lowerToolName === 'execute'
-    || acpKind?.toLowerCase() === 'execute';
-  if (!commandTool || !input || typeof input !== 'object') return undefined;
-  const { command, cmd, cwd, run_in_background: background } = input as Record<string, unknown>;
+  const kind = acpKind?.trim().toLowerCase() || undefined;
+  const acpCommand = kind === 'execute';
+  const commandTool = kind !== undefined ? acpCommand : COMMAND_TOOL_NAMES.has(toolName.toLowerCase());
+  if (!commandTool) return undefined;
+  if ((!input || typeof input !== 'object') && !acpCommand) return undefined;
+  const fields = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+  const { cwd, run_in_background: background } = fields;
   if (background === true) return undefined;
-  const raw = command ?? cmd;
-  const text = (Array.isArray(raw) ? raw.filter((part) => typeof part === 'string').join('\n') : raw);
+  if (Object.entries(fields).some(([key, value]) => value === true && DAEMON_FLAG.test(key))) return undefined;
+  const raw = readCommandText(fields);
+  const text = typeof raw === 'string' ? raw : acpCommand ? toolName : undefined;
   if (typeof text !== 'string') return undefined;
   const script = text.slice(0, MAX_SCAN_CHARS);
   const variables = new Map([['HOME', os.homedir()]]);
