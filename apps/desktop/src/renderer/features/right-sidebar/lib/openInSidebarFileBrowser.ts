@@ -41,6 +41,14 @@ export async function openDirInSidebarFileBrowser(
   requestRightSidebarVisibility('open', { sessionId });
 }
 
+function normalizeRelFilePath(path: string): string {
+  return path
+    .replace(/\\/g, '/')
+    .replace(/\/+/g, '/')
+    .replace(/^(\.\/)+/, '')
+    .replace(/\/+$/, '');
+}
+
 export async function openFileInSidebarFileBrowser(
   sessionId: string,
   relFilePath: string,
@@ -58,7 +66,14 @@ export async function openFileInSidebarFileBrowser(
   }
   await ensureHydrated(sessionId);
   const bucket = getBucket(sessionId);
-  const existing = bucket.tabs.find((t) => t.kind === 'file-browser');
+  const targetPath = normalizeRelFilePath(relFilePath);
+  const existing = bucket.tabs.find((t) => {
+    if (t.kind !== 'file-browser') return false;
+    const state = t.state;
+    if (typeof state !== 'object' || state === null) return false;
+    const selected = (state as Record<string, unknown>).selectedFilePath;
+    return typeof selected === 'string' && normalizeRelFilePath(selected) === targetPath;
+  });
   if (existing) {
     if (bucket.activeTabId !== existing.id) {
       await setActiveTab(sessionId, existing.id);
@@ -73,6 +88,7 @@ export async function openFileInSidebarFileBrowser(
         revealFileNonce: nonce + 1,
       };
     });
+    requestRevealSessionTab(sessionId, existing.id);
   } else {
     const tab = await addTab(sessionId, 'file-browser', {
       selectedFilePath: relFilePath,
@@ -81,7 +97,6 @@ export async function openFileInSidebarFileBrowser(
     });
     requestRevealSessionTab(sessionId, tab.id);
   }
-  if (existing) requestRevealSessionTab(sessionId, existing.id);
   requestRightSidebarVisibility('open', { sessionId });
   return true;
 }
