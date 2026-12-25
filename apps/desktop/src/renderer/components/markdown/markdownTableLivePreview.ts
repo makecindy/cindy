@@ -251,20 +251,33 @@ type InlineMarkdownToken = {
   contentEnd: number;
 };
 
-const INLINE_MARKDOWN_RE = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|<br\s*\/?>)/gi;
-
 function matchInlineMarkdownTokens(source: string): InlineMarkdownToken[] {
   const tokens: InlineMarkdownToken[] = [];
-  for (const match of source.matchAll(INLINE_MARKDOWN_RE)) {
-    const start = match.index ?? 0;
+  const pattern = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|<br\s*\/?>)/gi;
+  let literalStrongClose = -1;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(source))) {
+    const start = match.index;
     const end = start + match[0].length;
+    const isStrong = match[2] != null;
+    const escaped = isInlineMarkdownEscaped(source, start);
+    const canClose = isStrong && !/\s/.test(source.charAt(end - 3));
+    if (escaped && start !== literalStrongClose && canClose) literalStrongClose = end - 2;
+    const invalidStrong = isStrong && (
+      start === literalStrongClose || /\s/.test(source.charAt(start + 2)) ||
+      !canClose || isInlineMarkdownEscaped(source, end - 2)
+    );
+    if (escaped || invalidStrong) {
+      pattern.lastIndex = start + (isStrong ? 2 : 1);
+      continue;
+    }
     if (match[0].toLowerCase().startsWith('<br')) {
       tokens.push({ kind: 'break', start, end, contentStart: start, contentEnd: end });
       continue;
     }
-    const markerLength = match[2] != null ? 2 : 1;
+    const markerLength = isStrong ? 2 : 1;
     tokens.push({
-      kind: match[2] != null ? 'strong' : 'code',
+      kind: isStrong ? 'strong' : 'code',
       start,
       end,
       contentStart: start + markerLength,
@@ -272,6 +285,16 @@ function matchInlineMarkdownTokens(source: string): InlineMarkdownToken[] {
     });
   }
   return tokens;
+}
+
+function isInlineMarkdownEscaped(source: string, index: number): boolean {
+  let backslashes = 0;
+  for (let cursor = index - 1; cursor >= 0 && source[cursor] === '\\'; cursor--) backslashes++;
+  return hasOddBackslashCount(backslashes);
+}
+
+function hasOddBackslashCount(count: number): boolean {
+  return count % 2 === 1;
 }
 
 function collectCellInlineMarkerRanges(
@@ -526,7 +549,9 @@ function padCell(text: string, width: number): string {
 }
 
 function escapeTableCell(text: string): string {
-  return text.replace(/(?<!\\)\|/g, '\\|');
+  return text.replace(/\|/g, (pipe, index: number) =>
+    isInlineMarkdownEscaped(text, index) ? pipe : `\\${pipe}`,
+  );
 }
 
 class MarkdownTableWidget extends WidgetType {
@@ -1703,11 +1728,8 @@ export function renderedOffsetToSourceOffset(
 ): number {
   let sourcePos = 0;
   let rendered = 0;
-  const pattern = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|<br\s*\/?>)/gi;
-
-  for (const match of source.matchAll(pattern)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
+  for (const token of matchInlineMarkdownTokens(source)) {
+    const { start, end } = token;
     if (start > sourcePos) {
       const textLength = start - sourcePos;
       if (renderedOffset <= rendered + textLength) {
@@ -1716,7 +1738,7 @@ export function renderedOffsetToSourceOffset(
       rendered += textLength;
     }
 
-    if (match[0].toLowerCase().startsWith('<br')) {
+    if (token.kind === 'break') {
       if (renderedOffset <= rendered) return start;
       if (renderedOffset <= rendered + 1) return end;
       rendered += 1;
@@ -1734,8 +1756,8 @@ export function renderedOffsetToSourceOffset(
       continue;
     }
 
-    const contentFrom = match[2] != null ? start + 2 : start + 1;
-    const contentLength = match[2]?.length ?? match[3]?.length ?? 0;
+    const contentFrom = token.contentStart;
+    const contentLength = token.contentEnd - token.contentStart;
     if (renderedOffset <= rendered + contentLength) {
       return contentFrom + Math.max(0, renderedOffset - rendered);
     }
@@ -1756,17 +1778,14 @@ export function sourceOffsetToRenderedOffset(
 ): number {
   let sourcePos = 0;
   let rendered = 0;
-  const pattern = /(\*\*([^*\n]+)\*\*|`([^`\n]+)`|<br\s*\/?>)/gi;
-
-  for (const match of source.matchAll(pattern)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
+  for (const token of matchInlineMarkdownTokens(source)) {
+    const { start, end } = token;
     if (start > sourcePos) {
       if (sourceOffset <= start) return rendered + Math.max(0, sourceOffset - sourcePos);
       rendered += start - sourcePos;
     }
 
-    if (match[0].toLowerCase().startsWith('<br')) {
+    if (token.kind === 'break') {
       if (sourceOffset <= start) return rendered;
       if (sourceOffset <= end) return rendered + 1;
       rendered += 1;
@@ -1781,8 +1800,8 @@ export function sourceOffsetToRenderedOffset(
       continue;
     }
 
-    const contentFrom = match[2] != null ? start + 2 : start + 1;
-    const contentTo = match[2] != null ? end - 2 : end - 1;
+    const contentFrom = token.contentStart;
+    const contentTo = token.contentEnd;
     if (sourceOffset <= contentFrom) return rendered;
     if (sourceOffset <= contentTo) return rendered + sourceOffset - contentFrom;
     rendered += contentTo - contentFrom;
