@@ -2,7 +2,7 @@ import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { setSessionRouteLockImplementation, withSessionRouteLock } from '../../localDb/sessionRouteLock';
 
 import path from 'node:path';
-import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,6 +57,7 @@ import {
   type HookSessionRunner,
   type PrepareWorktreeResult,
 } from '../dispatcher';
+import { createHookBindingStore } from '../bindings';
 import type { HookMediaStore } from '../../cindy-media/hookOutbox';
 import type { HookBindingStore } from '../bindings';
 import { isPathWithin } from '../paths';
@@ -7469,4 +7470,146 @@ it('keeps only live inbox bindings for mapped worktrees, project queries and ord
   await Promise.resolve();
   current = { ...CONFIG, enabled: false };
   expect(bound(scratch)).toBe(false);
+});
+
+describe('hook-bindings 读取失败保护', () => {
+  it('收消息时 hook-bindings.json 持续或短暂读错均在建任务前拒绝，不建新任务也不覆盖原绑定，恢复后继续复用原会话', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'hook-dispatch-bindings-'));
+    const bindingsFile = path.join(dir, 'hook-bindings.json');
+    const bindings = createHookBindingStore({ filePath: bindingsFile, log: { warn: () => {} } });
+    const existingSessionId = 'sess-existing-1';
+    bindings.set('conn-1', 'team-slack:C1:1.1', existingSessionId);
+    const beforeBytes = readFileSync(bindingsFile);
+
+    const sessions: Record<string, { workingDir: string; usable: boolean }> = {
+      [existingSessionId]: { workingDir: WS_DIR, usable: true },
+    };
+    const fr = fakeRunner({ sessions });
+    const prepareWorktree = vi.fn(async (): Promise<PrepareWorktreeResult> => ({ ok: false, message: 'unused' }));
+    const { d } = makeDispatcher({ bindings, runner: fr.runner, prepareWorktree });
+    const c = collector();
+
+    try {
+      const orig = fs.readFileSync.bind(fs);
+      let failRemaining = Number.POSITIVE_INFINITY;
+      const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+        if (p === bindingsFile && failRemaining > 0) {
+          failRemaining -= 1;
+          throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+        }
+        return orig(p, opts as never);
+      }) as typeof fs.readFileSync);
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'req-fail-persistent', prompt: 'hi' }), c.send);
+      await vi.waitFor(() => expect(c.ofType('task.ack')).toHaveLength(1));
+      expect(c.ofType('task.ack')[0].payload).toMatchObject({
+        requestId: 'req-fail-persistent',
+        result: 'rejected',
+        reason: 'invalid',
+        sessionId: null,
+      });
+      expect(fr.calls).toHaveLength(0);
+      expect(prepareWorktree).not.toHaveBeenCalled();
+
+      failRemaining = 1;
+      d.handleDispatch('conn-1', dispatch({ requestId: 'req-fail-transient', prompt: 'hi again' }), c.send);
+      await vi.waitFor(() => expect(c.ofType('task.ack')).toHaveLength(2));
+      expect(c.ofType('task.ack')[1].payload).toMatchObject({
+        requestId: 'req-fail-transient',
+        result: 'rejected',
+        reason: 'invalid',
+        sessionId: null,
+      });
+      expect(fr.calls).toHaveLength(0);
+      expect(prepareWorktree).not.toHaveBeenCalled();
+      spy.mockRestore();
+
+      expect(readFileSync(bindingsFile).equals(beforeBytes)).toBe(true);
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'req-recovered', prompt: 'after recover' }), c.send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0].sessionId).toBe(existingSessionId);
+      expect(fr.calls[0].isNew).toBe(false);
+      fr.finish();
+      await tick();
+      await d.deactivateAccount();
+    } finally {
+      vi.restoreAllMocks();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('执行收尾或归档清理时 bindings.remove 遇读错不产生未捕获 Promise 拒绝且保持原文件不变', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'hook-remove-fail-'));
+    const bindingsFile = path.join(dir, 'hook-bindings.json');
+    const bindings = createHookBindingStore({ filePath: bindingsFile, log: { warn: () => {} } });
+    const fr = fakeRunner();
+    const archiveSessionRow = vi.fn(async () => undefined);
+    let resolveWorktree!: (value: PrepareWorktreeResult) => void;
+    const prepareWorktree = vi.fn(
+      () =>
+        new Promise<PrepareWorktreeResult>((resolve) => {
+          resolveWorktree = resolve;
+        }),
+    );
+    const { d } = makeDispatcher({
+      bindings,
+      runner: fr.runner,
+      archiveSessionRow,
+      prepareWorktree,
+      prepareWorktreeAckWaitMs: 1,
+    });
+    const c = collector();
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      d.handleDispatch('conn-1', dispatch({ requestId: 'req-new-cancel', prompt: 'run' }), c.send);
+      await vi.waitFor(() => expect(c.ofType('task.ack')).toHaveLength(1));
+      const newSessionId = c.ofType('task.ack')[0].payload.sessionId!;
+      const beforeBytes = readFileSync(bindingsFile);
+
+      const orig = fs.readFileSync.bind(fs);
+      let passNextRead = true;
+      let injectedErrors = 0;
+      const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+        if (p === bindingsFile) {
+          if (passNextRead) {
+            passNextRead = false;
+            return orig(p, opts as never);
+          }
+          injectedErrors += 1;
+          throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+        }
+        return orig(p, opts as never);
+      }) as typeof fs.readFileSync);
+
+      d.cancel('conn-1', 'req-new-cancel');
+      resolveWorktree({ ok: false, message: 'aborted' });
+      await vi.waitFor(() => expect(c.ofType('turn.end')).toHaveLength(1));
+      await tick();
+      expect(injectedErrors).toBe(1);
+
+      passNextRead = true;
+      d.handleSessionArchive('conn-1', 'team-slack:C1:1.1');
+      await tick();
+      await tick();
+      spy.mockRestore();
+
+      expect(injectedErrors).toBe(2);
+      expect(bindings.get('conn-1', 'team-slack:C1:1.1')).toBe(newSessionId);
+      expect(unhandled).toEqual([]);
+      expect(archiveSessionRow).not.toHaveBeenCalled();
+      expect(readFileSync(bindingsFile).equals(beforeBytes)).toBe(true);
+      await d.deactivateAccount();
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      vi.restoreAllMocks();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

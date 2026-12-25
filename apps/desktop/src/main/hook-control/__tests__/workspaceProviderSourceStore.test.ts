@@ -12,10 +12,12 @@ vi.mock('../../appSessionState.js', async (importOriginal) => ({
 }));
 
 import {
+  clearWorkspaceProviderSourcesFor,
   clearWorkspaceProviderSourcesForRemoteModelChanges,
   getWorkspaceProviderSource,
   getWorkspaceProviderRoute,
   listWorkspaceProviderSources,
+  moveWorkspaceProviderSourcesToRenamed,
   setWorkspaceProviderSource,
   getHostWorkspaceProviderSourceStore,
   commitHostWorkspaceProviderSources,
@@ -174,5 +176,33 @@ describe('workspaceProviderSourceStore', () => {
       );
       expect(next).toEqual([{ channel: 'slack', teamId: 'T2', workspace: 'repo', providerId: 'openai' }]);
     });
+  });
+
+  it('桌面路径读取失败时拒绝覆盖其余项目来源，恢复后正常写入', () => {
+    setWorkspaceProviderSource('telegram', null, 'chat', 'anthropic');
+    setWorkspaceProviderSource('slack', null, 'repo', 'openai');
+    const target = path.join(tmp.dir, 'hook-workspace-provider-source.json');
+    const beforeBytes = fs.readFileSync(target);
+    const orig = fs.readFileSync.bind(fs);
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (p === target) {
+        throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+      }
+      return orig(p, opts as never);
+    }) as typeof fs.readFileSync);
+
+    try {
+      expect(listWorkspaceProviderSources()).toEqual([]);
+      expect(() => setWorkspaceProviderSource('telegram', null, 'chat', 'deepseek')).toThrow(/EMFILE/);
+      expect(() => moveWorkspaceProviderSourcesToRenamed([{ from: 'repo', to: 'repo2' }])).toThrow(/EMFILE/);
+      expect(() => clearWorkspaceProviderSourcesFor(['repo'])).toThrow(/EMFILE/);
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+    setWorkspaceProviderSource('telegram', null, 'chat', 'deepseek');
+    expect(getWorkspaceProviderSource('telegram', null, 'chat')).toBe('deepseek');
+    expect(getWorkspaceProviderSource('slack', null, 'repo')).toBe('openai');
   });
 });

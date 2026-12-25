@@ -805,6 +805,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     controller: AbortController;
     cancelled: boolean;
   }
+  const readBindingStrict = (connectionId: string, externalKey: string): string | null =>
+    bindings.getStrict ? bindings.getStrict(connectionId, externalKey) : bindings.get(connectionId, externalKey);
   const inflightAdmissions = new Map<string, InflightAdmission>();
   const keyChains = new Map<string, Promise<void>>();
   function serializeByKey(key: string, fn: () => Promise<void>): Promise<void> {
@@ -2138,12 +2140,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         startExecution(next);
       }
     } else {
-      if (
-        task.run.isNew &&
-        !sessionPersisted &&
-        bindings.get(task.connectionId, task.externalKey) === sessionId
-      ) {
-        bindings.remove(task.connectionId, task.externalKey);
+      if (task.run.isNew && !sessionPersisted) {
+        try {
+          if (bindings.get(task.connectionId, task.externalKey) === sessionId) {
+            bindings.remove(task.connectionId, task.externalKey);
+          }
+        } catch (err) {
+          log.warn(`remove unpersisted hook binding failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
       }
       awaitingPersist.delete(sessionId);
     }
@@ -2326,6 +2330,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (!COMPANION_PROVIDERS.has(provider) || payload.source?.im !== provider || !deps.resolveCompanionTarget) {
         return { reject: 'disabled' };
       }
+      const existingCompanionBound = readBindingStrict(connectionId, payload.externalKey);
       const target = await deps.resolveCompanionTarget(config.companionBotId, payload.externalKey, payload.source.userText, provider);
       if (signal?.aborted) return { cancelled: true };
       if (!isCurrentGeneration(generation)
@@ -2333,7 +2338,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         return { reject: 'disabled' };
       }
       companionTargets.set(target.sessionId, { connectionId, botId: config.companionBotId, workingDir: target.workingDir });
-      if (provider !== 'feishu' || bindings.get(connectionId, payload.externalKey) !== target.sessionId)
+      if (provider !== 'feishu' || existingCompanionBound !== target.sessionId)
         bindings.set(connectionId, payload.externalKey, target.sessionId);
       return { run: {
         sessionId: target.sessionId, workingDir: target.workingDir, companionBotId: config.companionBotId, isNew: false,
@@ -2371,7 +2376,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
     const laneKind = deriveLaneKind(payload.externalKey);
     const laneKey = bindingKey(connectionId, payload.externalKey);
-    const namespacedBound = bindings.get(connectionId, payload.externalKey);
+    const namespacedBound = readBindingStrict(connectionId, payload.externalKey);
     const trackedReplacement = staleTakeoverReplacements.get(laneKey);
     const legacyNamespace = connectionId.endsWith(':slack') ? 'slack' : null;
 
@@ -2507,7 +2512,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     };
     const legacyBound =
       namespacedBound === null && legacyNamespace !== null
-        ? bindings.get(legacyNamespace, payload.externalKey)
+        ? readBindingStrict(legacyNamespace, payload.externalKey)
         : null;
     const bound = namespacedBound ?? legacyBound;
     const previousTrackedStaleSessionId = trackedReplacement?.staleSessionId ?? null;
@@ -2689,16 +2694,26 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         }
       }
     }
-    bindings.set(connectionId, payload.externalKey, sessionId);
-    if (forceNew && payload.sessionId !== null) {
-      staleTakeoverReplacements.set(laneKey, {
-        staleSessionId: previousTrackedStaleSessionId ?? payload.sessionId,
-        replacementSessionId: sessionId,
-      });
-    } else {
-      staleTakeoverReplacements.delete(laneKey);
+    try {
+      bindings.set(connectionId, payload.externalKey, sessionId);
+      if (forceNew && payload.sessionId !== null) {
+        staleTakeoverReplacements.set(laneKey, {
+          staleSessionId: previousTrackedStaleSessionId ?? payload.sessionId,
+          replacementSessionId: sessionId,
+        });
+      } else {
+        staleTakeoverReplacements.delete(laneKey);
+      }
+      if (forceNew && legacyNamespace) bindings.remove(legacyNamespace, payload.externalKey);
+    } catch (err) {
+      if (pendingWorktree) {
+        pendingWorktree.handle.abort(new Error('hook binding write failed'));
+        const late = await pendingWorktree.handle.promise.catch(() => null);
+        if (late?.ok) await late.cleanup().catch(() => undefined);
+      }
+      await cleanupWorktree?.().catch(() => undefined);
+      throw err;
     }
-    if (forceNew && legacyNamespace) bindings.remove(legacyNamespace, payload.externalKey);
     awaitingPersist.set(sessionId, runDir);
     const colon = payload.externalKey.indexOf(':');
     const providerName =
@@ -2842,8 +2857,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         resolvedToClean = null;
         if (!target) return;
         if (target.isNew) {
-          if (bindings.get(connectionId, payload.externalKey) === target.sessionId) {
-            bindings.remove(connectionId, payload.externalKey);
+          try {
+            if (bindings.get(connectionId, payload.externalKey) === target.sessionId) {
+              bindings.remove(connectionId, payload.externalKey);
+            }
+          } catch (err) {
+            log.warn(`cleanup cancelled hook binding failed: ${err instanceof Error ? err.message : String(err)}`);
           }
           awaitingPersist.delete(target.sessionId);
         }
@@ -3214,53 +3233,59 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (!accountActive) return;
       const admittedGeneration = accountGeneration;
       serializeByKey(`${connectionId} ${externalKey}`, async () => {
-        if (!isCurrentGeneration(admittedGeneration)) return;
-        staleTakeoverReplacements.delete(bindingKey(connectionId, externalKey));
-        const stillOurs = async (sessionId: string): Promise<boolean> => {
-          const info = await runner.inspect(sessionId);
-          if (!isCurrentGeneration(admittedGeneration)) return false;
-          if (info === null) {
-            const pendingDir = awaitingPersist.get(sessionId);
-            return pendingDir !== undefined && dirStillAllowed(connectionId, pendingDir, sessionId);
-          }
-          return (
-            info.usable === true &&
-            (!info.companionOwned || companionTargets.has(sessionId)) &&
-            info.workingDir !== null &&
-            dirStillAllowed(connectionId, info.workingDir, sessionId)
-          );
-        };
-        let bindingNamespace = connectionId;
-        let bound = bindings.get(connectionId, externalKey);
-        if (!bound && connectionId.endsWith(':slack')) {
-          const legacyBound = bindings.get('slack', externalKey);
-          if (legacyBound) {
-            if (await stillOurs(legacyBound)) {
-              bound = legacyBound;
-              bindingNamespace = 'slack';
-            } else {
-              if (!isCurrentGeneration(admittedGeneration)) return;
-              bindings.remove('slack', externalKey);
+        try {
+          if (!isCurrentGeneration(admittedGeneration)) return;
+          staleTakeoverReplacements.delete(bindingKey(connectionId, externalKey));
+          const stillOurs = async (sessionId: string): Promise<boolean> => {
+            const info = await runner.inspect(sessionId);
+            if (!isCurrentGeneration(admittedGeneration)) return false;
+            if (info === null) {
+              const pendingDir = awaitingPersist.get(sessionId);
+              return pendingDir !== undefined && dirStillAllowed(connectionId, pendingDir, sessionId);
+            }
+            return (
+              info.usable === true &&
+              (!info.companionOwned || companionTargets.has(sessionId)) &&
+              info.workingDir !== null &&
+              dirStillAllowed(connectionId, info.workingDir, sessionId)
+            );
+          };
+          let bindingNamespace = connectionId;
+          let bound = readBindingStrict(connectionId, externalKey);
+          if (!bound && connectionId.endsWith(':slack')) {
+            const legacyBound = readBindingStrict('slack', externalKey);
+            if (legacyBound) {
+              if (await stillOurs(legacyBound)) {
+                bound = legacyBound;
+                bindingNamespace = 'slack';
+              } else {
+                if (!isCurrentGeneration(admittedGeneration)) return;
+                bindings.remove('slack', externalKey);
+              }
             }
           }
-        }
-        if (!bound) return;
-        const authorized = bindingNamespace === 'slack' || (await stillOurs(bound));
-        if (!isCurrentGeneration(admittedGeneration)) return;
-        bindings.remove(bindingNamespace, externalKey);
-        if (!authorized) {
-          log.info(
-            `hook archive skipped for ${externalKey}: session ${bound} is no longer inside the workspace map`,
-          );
-          return;
-        }
-        if (!archiveSessionRow) return;
-        try {
-          await archiveSessionRow(bound);
-          log.info(`hook session ${bound} archived`);
+          if (!bound) return;
+          const authorized = bindingNamespace === 'slack' || (await stillOurs(bound));
+          if (!isCurrentGeneration(admittedGeneration)) return;
+          bindings.remove(bindingNamespace, externalKey);
+          if (!authorized) {
+            log.info(
+              `hook archive skipped for ${externalKey}: session ${bound} is no longer inside the workspace map`,
+            );
+            return;
+          }
+          if (!archiveSessionRow) return;
+          try {
+            await archiveSessionRow(bound);
+            log.info(`hook session ${bound} archived`);
+          } catch (err) {
+            log.warn(
+              `archive hook session ${bound} failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
         } catch (err) {
           log.warn(
-            `archive hook session ${bound} failed: ${err instanceof Error ? err.message : String(err)}`,
+            `handleSessionArchive failed: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
       });
@@ -3309,7 +3334,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
                 ...(source ? { source } : {}),
               });
               if (outcome.status !== 'ok') {
-                bindings.remove(connectionId, request.externalKey);
+                try {
+                  bindings.remove(connectionId, request.externalKey);
+                } catch (err) {
+                  log.warn(`rollback new hook binding failed: ${err instanceof Error ? err.message : String(err)}`);
+                }
                 awaitingPersist.delete(resolved.run.sessionId);
                 await resolved.cleanupWorktree?.().catch(() => undefined);
                 throw new Error(outcome.errorMessage || 'failed to create task');
@@ -3319,8 +3348,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             createdSessionId = resolved.run.sessionId;
           });
 
-          const previous = bindings.get(connectionId, request.previousExternalKey);
-          bindings.remove(connectionId, request.previousExternalKey);
+          let previous: string | null = null;
+          try {
+            previous = readBindingStrict(connectionId, request.previousExternalKey);
+            bindings.remove(connectionId, request.previousExternalKey);
+          } catch (err) {
+            log.warn(`retire previous hook binding failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
           staleTakeoverReplacements.delete(bindingKey(connectionId, request.previousExternalKey));
           if (previous && previous !== createdSessionId && archiveSessionRow) {
             const info = await runner.inspect(previous);

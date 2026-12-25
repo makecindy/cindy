@@ -4,9 +4,29 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  HOOK_FEATURE_FEISHU_GROUP_SETTINGS,
+  HOOK_FEATURE_MULTI_TEAM,
+  HOOK_FEATURE_PROVIDER_BIND,
+  HOOK_FEATURE_PROVIDER_FEISHU,
+  HOOK_FEATURE_PROVIDER_PREFS,
+  HOOK_FEATURE_PROVIDER_TELEGRAM,
+  HOOK_FEATURE_SESSION_PICKER,
+  type HookMessage,
+} from '@cindy/slack-hook-protocol';
 import { DEFAULT_FEISHU_GROUP_SETTINGS } from '../../../shared/feishuGroupSettings';
 import type { SlackHookView } from '../../../shared/hookControlIpc';
-import { listOfficialFeishuGroups, setOfficialFeishuGroupSettings, type OfficialSettingsManager } from '../officialSettingsCore';
+import {
+  listOfficialFeishuGroups,
+  setOfficialFeishuGroupSettings,
+  setOfficialProviderDefaultWorkspace,
+  setOfficialProviderEnabled,
+  type OfficialSettingsManager,
+} from '../officialSettingsCore';
+import { createHookControlManager } from '../manager';
+import { createProjectWorkspaceSync } from '../projectWorkspaceSync';
+import type { HookDispatcher } from '../dispatcher';
+import type { HookTransportOpts } from '../transport';
 import { HOOK_CHAT_WORKSPACE_ALIAS } from '../../../shared/hookControlIpc';
 import { createSlackHookStore, HookConnectionValidationError, validateWorkspaces } from '../store';
 
@@ -22,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -776,4 +797,695 @@ it('keeps X assignments made through either setter in one place', () => {
   store.setCompanionBotId('x', 'bot-x');
   expect(store.get().xCompanionBotId).toBe('bot-x');
   expect(store.get().companionBotIds?.x).toBe('bot-x');
+});
+
+describe('读取失败与 JSON 损坏保护', () => {
+  function failReadFileOnceOrWhile(target: string, code: string, message: string, active: () => boolean) {
+    const orig = fs.readFileSync.bind(fs);
+    return vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (active() && p === target) {
+        throw Object.assign(new Error(message), { code });
+      }
+      return orig(p, opts as never);
+    }) as typeof fs.readFileSync);
+  }
+
+  it('文件不存在时照旧按空配置读取并允许首次写入', () => {
+    const store = makeStore();
+    expect(fs.existsSync(filePath())).toBe(false);
+    expect(store.get().enabled).toBe(false);
+
+    const repoDir = path.join(dir, 'fresh-repo');
+    store.setProviderEnabled('feishu', true);
+    store.setWorkspaces({ fresh: repoDir });
+
+    expect(makeStore().get()).toMatchObject({
+      feishuEnabled: true,
+      workspaces: { fresh: repoDir },
+    });
+  });
+
+  it('读取出错时拒绝写入且原文件一字节不变，恢复后可正常写入', () => {
+    const store = makeStore();
+    const repoDir = path.join(dir, 'repo');
+    store.setEnabled(true);
+    store.setProviderEnabled('feishu', true);
+    store.setWorkspaces({ demo: repoDir });
+
+    const target = filePath();
+    const beforeBytes = fs.readFileSync(target);
+    let failing = true;
+    const spy = failReadFileOnceOrWhile(target, 'EMFILE', 'EMFILE: too many open files', () => failing);
+
+    expect(() => store.setProviderEnabled('telegram', true)).toThrow(/EMFILE/);
+    expect(() => store.setWorkspaces({ other: path.join(dir, 'other') })).toThrow(/EMFILE/);
+    expect(() => store.setProviderDefaultWorkspace('telegram', 'demo')).toThrow(/EMFILE/);
+    expect(store.get().enabled).toBe(false);
+    spy.mockRestore();
+
+    expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+
+    failing = false;
+    const updated = store.setProviderEnabled('telegram', true);
+    expect(updated).toMatchObject({
+      enabled: true,
+      feishuEnabled: true,
+      telegramEnabled: true,
+      workspaces: { demo: repoDir },
+    });
+    expect(makeStore().get()).toMatchObject({
+      enabled: true,
+      feishuEnabled: true,
+      telegramEnabled: true,
+      workspaces: { demo: repoDir },
+    });
+  });
+
+  it.each([
+    ['语法损坏的 JSON', '{not-json'],
+    ['非对象根 JSON', '[]'],
+  ])('%s 时拒绝静默覆盖原文件并保持字节不变', (_label, brokenContent) => {
+    const target = filePath();
+    fs.writeFileSync(target, brokenContent, 'utf-8');
+    const beforeBytes = fs.readFileSync(target);
+    const store = makeStore();
+
+    expect(store.get().enabled).toBe(false);
+    expect(() => store.setProviderEnabled('telegram', true)).toThrow(/corrupt/i);
+    expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+  });
+
+  it('真实调用入口（setOfficialProviderEnabled / setOfficialProviderDefaultWorkspace）读取出错时失败且不覆盖配置，恢复后生效', () => {
+    const store = makeStore();
+    const repoDir = path.join(dir, 'repo');
+    store.setEnabled(true);
+    store.setProviderEnabled('feishu', true);
+    store.setWorkspaces({ demo: repoDir });
+
+    const notifyStatus = vi.fn();
+    const createTransport = vi.fn(() => ({
+      send: vi.fn(() => true),
+      dispose: vi.fn(),
+    }));
+    const manager = createHookControlManager({
+      store,
+      createTransport,
+      getTelegramUrl: () => 'wss://tg.example.invalid',
+      resolveTelegramDispatcher: async () => undefined,
+      getXUrl: () => '',
+      getFeishuUrl: () => 'wss://feishu.example.invalid',
+      getDiscordUrl: () => '',
+      getAuthToken: async () => null,
+      refreshAuthToken: async () => false,
+      deviceInfo: () => ({ deviceId: 'dev-1', deviceName: 'Test' }),
+      agents: ['claude-code'],
+      notifyStatus,
+      getAccountFingerprint: () => 'account-test',
+      accountInitiallyActive: true,
+      log: noopLog,
+    });
+
+    try {
+      const target = filePath();
+      const beforeBytes = fs.readFileSync(target);
+      let failing = true;
+      const spy = failReadFileOnceOrWhile(target, 'EACCES', 'EACCES: permission denied', () => failing);
+
+      expect(() => setOfficialProviderEnabled(manager, { provider: 'telegram', enabled: true })).toThrow(/EACCES/);
+      expect(() => setOfficialProviderDefaultWorkspace(store, manager, { provider: 'telegram', alias: 'demo' })).toThrow(/EACCES/);
+      expect(notifyStatus).not.toHaveBeenCalled();
+      expect(createTransport).not.toHaveBeenCalled();
+      spy.mockRestore();
+
+      expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+
+      failing = false;
+      const res = setOfficialProviderEnabled(manager, { provider: 'telegram', enabled: true });
+      expect(res.hook.enabled).toBe(true);
+      expect(res.hook.feishu.enabled).toBe(true);
+      expect(res.hook.telegram.enabled).toBe(true);
+      expect(res.hook.workspaces).toEqual({ demo: repoDir });
+      expect(notifyStatus).toHaveBeenCalledTimes(1);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('新文件不存在且旧文件临时读不出时，拒绝写入空的新文件，恢复后仍完整迁移旧配置', () => {
+    const abs = path.join(dir, 'legacy-repo');
+    fs.writeFileSync(
+      legacyPath(),
+      JSON.stringify([
+        {
+          id: 'legacy-1',
+          name: 'Legacy Slack',
+          url: 'wss://legacy.example.invalid',
+          enabled: true,
+          workspaces: { legacy: abs },
+          createdAt: 100,
+        },
+      ]),
+    );
+    const store = makeStore();
+    expect(fs.existsSync(filePath())).toBe(false);
+
+    let failing = true;
+    const spy = failReadFileOnceOrWhile(legacyPath(), 'EACCES', 'EACCES: permission denied', () => failing);
+    expect(() => store.setProviderEnabled('telegram', true)).toThrow(/EACCES/);
+    spy.mockRestore();
+
+    expect(fs.existsSync(filePath())).toBe(false);
+    expect(fs.existsSync(legacyPath())).toBe(true);
+
+    failing = false;
+    const updated = store.setProviderEnabled('telegram', true);
+    expect(updated).toMatchObject({
+      enabled: true,
+      telegramEnabled: true,
+      workspaces: { legacy: abs },
+    });
+    expect(fs.existsSync(filePath())).toBe(true);
+    expect(fs.existsSync(legacyPath())).toBe(false);
+  });
+
+  it('收到飞书群消息时 observeFeishuGroup 遇配置读错只记告警，不中断消息派发也不掉线', () => {
+    const store = makeStore();
+    const repoDir = path.join(dir, 'repo');
+    store.setProviderEnabled('feishu', true);
+    store.setWorkspaces({ demo: repoDir });
+
+    let feishuTransportOpts: HookTransportOpts | null = null;
+    const disposeTransport = vi.fn();
+    const createTransport = vi.fn((opts: HookTransportOpts) => {
+      if (opts.url.includes('feishu')) feishuTransportOpts = opts;
+      return { send: vi.fn(() => true), dispose: disposeTransport };
+    });
+    const handleDispatch = vi.fn();
+    const dispatcher = {
+      handleDispatch,
+      onConnected: vi.fn(),
+      onDisconnected: vi.fn(),
+      activateAccount: vi.fn(),
+      deactivateAccount: vi.fn(async () => undefined),
+      handleCancel: vi.fn(),
+      handleSessionArchive: vi.fn(),
+      handleInteractionDecision: vi.fn(),
+      createSession: vi.fn(),
+      dispose: vi.fn(),
+    } as unknown as HookDispatcher;
+
+    const warnings: string[] = [];
+    const manager = createHookControlManager({
+      store,
+      dispatcher,
+      createTransport,
+      getTelegramUrl: () => '',
+      resolveTelegramDispatcher: async () => undefined,
+      getXUrl: () => '',
+      getFeishuUrl: () => 'wss://feishu.example.invalid',
+      getDiscordUrl: () => '',
+      getAuthToken: async () => null,
+      refreshAuthToken: async () => false,
+      deviceInfo: () => ({ deviceId: 'dev-1', deviceName: 'Test' }),
+      agents: ['claude-code'],
+      notifyStatus: vi.fn(),
+      getAccountFingerprint: () => 'account-test',
+      accountInitiallyActive: true,
+      log: { info: () => {}, warn: (msg) => warnings.push(msg) },
+    });
+
+    try {
+      manager.sync();
+      expect(feishuTransportOpts).not.toBeNull();
+      const opts = feishuTransportOpts!;
+      const send = vi.fn(() => true);
+      opts.onWelcome?.({
+        serverName: 'test-feishu',
+        features: [
+          HOOK_FEATURE_PROVIDER_FEISHU,
+          HOOK_FEATURE_PROVIDER_BIND,
+          HOOK_FEATURE_PROVIDER_PREFS,
+          HOOK_FEATURE_FEISHU_GROUP_SETTINGS,
+        ],
+      });
+      opts.onStatus('connected', null);
+      opts.onMessage(
+        {
+          v: 1,
+          id: 'frame-1',
+          ts: 1,
+          type: 'provider.bind.state',
+          payload: {
+            provider: 'feishu',
+            replyTo: null,
+            state: 'confirmed',
+            attemptId: null,
+            bindingId: 'bind-1',
+            principalId: 'ou_1',
+            principalName: 'User One',
+            scopeId: 'cli_a1b2c3d4e5f6',
+            scopeName: 'Bot One',
+            connectUrl: null,
+            bindCode: null,
+            expiresAt: null,
+            reason: null,
+            remediationUrl: null,
+            actions: [],
+          },
+        } as HookMessage,
+        send,
+      );
+
+      const target = filePath();
+      const beforeBytes = fs.readFileSync(target);
+      const spy = failReadFileOnceOrWhile(target, 'EACCES', 'EACCES: permission denied', () => true);
+
+      const dispatchFrame: HookMessage = {
+        v: 1,
+        id: 'frame-2',
+        ts: 1,
+        type: 'task.dispatch',
+        payload: {
+          requestId: 'req-feishu-1',
+          externalKey: 'feishu:topic:cli_a1b2c3d4e5f6:oc_1234567890abcdef:om_1:ou_1:g1',
+          workspace: 'demo',
+          sessionId: null,
+          prompt: 'hello',
+          source: {
+            im: 'feishu',
+            channelName: 'Dev Group',
+            feishuGroup: {
+              chatId: 'oc_1234567890abcdef',
+              chatMode: 'group',
+              mentioned: true,
+              repliedToBot: false,
+              inThread: false,
+            },
+          },
+        },
+      };
+
+      expect(() => opts.onMessage(dispatchFrame, send)).not.toThrow();
+      spy.mockRestore();
+
+      expect(warnings).toContain('Could not save the local Feishu group');
+      expect(handleDispatch).toHaveBeenCalledTimes(1);
+      expect(disposeTransport).not.toHaveBeenCalled();
+      expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('Slack 收到 bind.update: none 与多团队 bind.state 退绑时配置读错不抛未捕获异常，照常停掉 Slack 且原文件不变', () => {
+    const store = makeStore();
+    store.setEnabled(true);
+    store.setWorkspaces({ demo: path.join(dir, 'repo') });
+
+    const runCase = (mode: 'single-bind-update' | 'multi-bind-state') => {
+      let slackOpts: HookTransportOpts | null = null;
+      const disposeTransport = vi.fn();
+      const warnings: string[] = [];
+      const manager = createHookControlManager({
+        store,
+        createTransport: vi.fn((opts: HookTransportOpts) => {
+          slackOpts = opts;
+          return { send: vi.fn(() => true), dispose: disposeTransport };
+        }),
+        getTelegramUrl: () => '',
+        resolveTelegramDispatcher: async () => undefined,
+        getXUrl: () => '',
+        getFeishuUrl: () => '',
+        getDiscordUrl: () => '',
+        getAuthToken: async () => null,
+        refreshAuthToken: async () => false,
+        deviceInfo: () => ({ deviceId: 'dev-1', deviceName: 'Test' }),
+        agents: ['claude-code'],
+        notifyStatus: vi.fn(),
+        getAccountFingerprint: () => 'account-test',
+        accountInitiallyActive: true,
+        log: { info: () => {}, warn: (msg) => warnings.push(msg) },
+      });
+
+      try {
+        manager.sync();
+        expect(slackOpts).not.toBeNull();
+        const opts = slackOpts!;
+        const send = vi.fn(() => true);
+        opts.onWelcome?.({
+          serverName: 'test-slack',
+          features: mode === 'multi-bind-state' ? [HOOK_FEATURE_MULTI_TEAM] : [],
+        });
+        opts.onStatus('connected', null);
+
+        if (mode === 'multi-bind-state') {
+          opts.onMessage(
+            {
+              v: 1,
+              id: 'frame-3',
+              ts: 1,
+              type: 'bind.state',
+              payload: {
+                state: 'confirmed',
+                bindings: [
+                  {
+                    teamId: 'T1',
+                    teamName: 'Team One',
+                    slackUserId: 'U1',
+                    slackUserName: 'Alice',
+                  },
+                ],
+                slackUserId: 'U1',
+                slackUserName: 'Alice',
+                teamName: 'Team One',
+                message: null,
+              },
+            } as HookMessage,
+            send,
+          );
+          expect(manager.revokeTeam('T1')).toBe(true);
+        }
+
+        const target = filePath();
+        const beforeBytes = fs.readFileSync(target);
+        const spy = failReadFileOnceOrWhile(target, 'EACCES', 'EACCES: permission denied', () => true);
+
+        const incoming: HookMessage =
+          mode === 'multi-bind-state'
+            ? ({
+                v: 1,
+                id: 'frame-4',
+                ts: 1,
+                type: 'bind.state',
+                payload: {
+                  state: 'none',
+                  bindings: [],
+                  slackUserId: null,
+                  slackUserName: null,
+                  teamName: null,
+                  message: null,
+                },
+              } as HookMessage)
+            : ({
+                v: 1,
+                id: 'frame-5',
+                ts: 1,
+                type: 'bind.update',
+                payload: {
+                  state: 'none',
+                  slackUserId: null,
+                  slackUserName: null,
+                  teamName: null,
+                  message: null,
+                },
+              } as HookMessage);
+
+        expect(() => opts.onMessage(incoming, send)).not.toThrow();
+        spy.mockRestore();
+
+        expect(disposeTransport).toHaveBeenCalledTimes(1);
+        expect(warnings.some((msg) => msg.includes('persist slack auto-disable'))).toBe(true);
+        expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+      } finally {
+        manager.dispose();
+      }
+    };
+
+    runCase('single-bind-update');
+    runCase('multi-bind-state');
+  });
+
+  it('Telegram 绑定被解除时配置读错不抛未捕获异常，照常断开且原文件不变', () => {
+    const store = makeStore();
+    store.setProviderEnabled('telegram', true);
+    const warnings: string[] = [];
+    const disposeTransport = vi.fn();
+    let opts: HookTransportOpts | null = null;
+    const manager = createHookControlManager({
+      store,
+      createTransport: vi.fn((next: HookTransportOpts) => {
+        opts = next;
+        return { send: vi.fn(() => true), dispose: disposeTransport };
+      }),
+      getTelegramUrl: () => 'wss://tg.example.invalid',
+      resolveTelegramDispatcher: async () => undefined,
+      getXUrl: () => '',
+      getFeishuUrl: () => '',
+      getDiscordUrl: () => '',
+      getAuthToken: async () => null,
+      refreshAuthToken: async () => false,
+      deviceInfo: () => ({ deviceId: 'dev-1', deviceName: 'Test' }),
+      agents: ['claude-code'],
+      notifyStatus: vi.fn(),
+      getAccountFingerprint: () => 'account-test',
+      accountInitiallyActive: true,
+      log: { info: () => {}, warn: (msg) => warnings.push(msg) },
+    });
+
+    try {
+      manager.sync();
+      const transport = opts!;
+      transport.onWelcome?.({
+        serverName: 'test-telegram',
+        features: [
+          HOOK_FEATURE_PROVIDER_TELEGRAM,
+          HOOK_FEATURE_PROVIDER_BIND,
+          HOOK_FEATURE_PROVIDER_PREFS,
+          HOOK_FEATURE_SESSION_PICKER,
+        ],
+      });
+      transport.onStatus('connected', null);
+
+      const target = filePath();
+      const beforeBytes = fs.readFileSync(target);
+      const spy = failReadFileOnceOrWhile(target, 'EACCES', 'EACCES: permission denied', () => true);
+      const frame = {
+        v: 1,
+        id: 'frame-6',
+        ts: 1,
+        type: 'provider.bind.state',
+        payload: {
+          provider: 'telegram',
+          replyTo: null,
+          state: 'none',
+          attemptId: null,
+          bindingId: null,
+          principalId: null,
+          principalName: null,
+          scopeId: null,
+          scopeName: null,
+          connectUrl: null,
+          bindCode: null,
+          expiresAt: null,
+          reason: null,
+          remediationUrl: null,
+          actions: [],
+        },
+      } as HookMessage;
+
+      expect(() => transport.onMessage(frame, vi.fn(() => true))).not.toThrow();
+      spy.mockRestore();
+
+      expect(disposeTransport).toHaveBeenCalledTimes(1);
+      expect(warnings.some((msg) => msg.includes('auto-disable (none) failed'))).toBe(true);
+      expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it('Slack 授权等待超时时配置读错，仍停掉 Slack 且原文件不变', () => {
+    vi.useFakeTimers();
+    const store = makeStore();
+    store.setEnabled(true);
+    const disposeTransport = vi.fn();
+    let opts: HookTransportOpts | null = null;
+    const manager = createHookControlManager({
+      store,
+      createTransport: vi.fn((next: HookTransportOpts) => {
+        opts = next;
+        return { send: vi.fn(() => true), dispose: disposeTransport };
+      }),
+      getTelegramUrl: () => '',
+      resolveTelegramDispatcher: async () => undefined,
+      getXUrl: () => '',
+      getFeishuUrl: () => '',
+      getDiscordUrl: () => '',
+      getAuthToken: async () => null,
+      refreshAuthToken: async () => false,
+      deviceInfo: () => ({ deviceId: 'dev-1', deviceName: 'Test' }),
+      agents: ['claude-code'],
+      notifyStatus: vi.fn(),
+      getAccountFingerprint: () => 'account-test',
+      accountInitiallyActive: true,
+      bindPendingTimeoutMs: 1_000,
+      log: noopLog,
+    });
+
+    try {
+      manager.sync();
+      const transport = opts!;
+      transport.onWelcome?.({ serverName: 'test-slack', features: [] });
+      transport.onStatus('connected', null);
+      transport.onMessage(
+        {
+          v: 1,
+          id: 'frame-7',
+          ts: 1,
+          type: 'bind.update',
+          payload: {
+            state: 'pending',
+            slackUserId: null,
+            slackUserName: null,
+            teamName: null,
+            message: null,
+          },
+        } as HookMessage,
+        vi.fn(() => true),
+      );
+
+      const target = filePath();
+      const beforeBytes = fs.readFileSync(target);
+      const spy = failReadFileOnceOrWhile(target, 'EACCES', 'EACCES: permission denied', () => true);
+      expect(() => vi.advanceTimersByTime(1_000)).not.toThrow();
+      spy.mockRestore();
+
+      expect(disposeTransport).toHaveBeenCalledTimes(1);
+      expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+    } finally {
+      manager.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('projectWorkspaceSync 遇到短暂读错时不误标已迁移也不以空计划覆盖项目列表', async () => {
+    const store = makeStore();
+    const repoDir = path.join(dir, 'repo');
+    store.setWorkspaces({ demo: repoDir });
+    const target = filePath();
+    const beforeBytes = fs.readFileSync(target);
+
+    const registerDirectory = vi.fn(async () => undefined);
+    const onSynced = vi.fn();
+    const warnings: string[] = [];
+    const sync = createProjectWorkspaceSync({
+      getStore: () => store,
+      loadCatalog: async () => ({
+        projects: [],
+        isCurrent: () => true,
+        isRemoved: () => false,
+      }),
+      registerDirectory,
+      onSynced,
+      log: { warn: (msg) => warnings.push(msg) },
+    });
+
+    const orig = fs.readFileSync.bind(fs);
+    let failOnce = true;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (failOnce && p === target) {
+        failOnce = false;
+        throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+      }
+      return orig(p, opts as never);
+    }) as typeof fs.readFileSync);
+
+    try {
+      await sync.run();
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(registerDirectory).not.toHaveBeenCalled();
+    expect(onSynced).not.toHaveBeenCalled();
+    expect(warnings.some((msg) => msg.includes('EMFILE'))).toBe(true);
+    expect(fs.readFileSync(target).equals(beforeBytes)).toBe(true);
+    expect(store.get().projectCatalogMigrated).toBe(false);
+    expect(store.get().workspaces).toEqual({ demo: repoDir });
+
+    store.markProjectCatalogMigrated();
+    const afterMigratedBytes = fs.readFileSync(target);
+    let failSecondPhase = true;
+    const spy2 = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: fs.PathOrFileDescriptor, opts?: unknown) => {
+      if (failSecondPhase && p === target) {
+        failSecondPhase = false;
+        throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' });
+      }
+      return orig(p, opts as never);
+    }) as typeof fs.readFileSync);
+    try {
+      await sync.run();
+    } finally {
+      spy2.mockRestore();
+    }
+
+    expect(onSynced).not.toHaveBeenCalled();
+    expect(fs.readFileSync(target).equals(afterMigratedBytes)).toBe(true);
+    expect(store.get().workspaces).toEqual({ demo: repoDir });
+    sync.dispose();
+  });
+
+  it('旧文件迁移写新文件失败时不删旧文件且不清旧凭证；两文件并存时以新文件为准', () => {
+    const legacyDir = path.join(dir, 'legacy-repo');
+    const newDir = path.join(dir, 'new-repo');
+    fs.writeFileSync(
+      legacyPath(),
+      JSON.stringify([
+        {
+          id: 'legacy-1',
+          name: 'Legacy Slack',
+          url: 'wss://legacy.example.invalid',
+          enabled: true,
+          workspaces: { legacy: legacyDir },
+          createdAt: 100,
+        },
+      ]),
+    );
+    const cleaned = vi.fn();
+    const store = makeStore(cleaned);
+
+    const renameSpy = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    });
+    expect(() => store.setProviderEnabled('telegram', true)).toThrow(/ENOSPC/);
+    renameSpy.mockRestore();
+
+    expect(fs.existsSync(filePath())).toBe(false);
+    expect(fs.existsSync(legacyPath())).toBe(true);
+    expect(cleaned).not.toHaveBeenCalled();
+
+    const migrated = store.get();
+    expect(migrated).toMatchObject({
+      enabled: true,
+      workspaces: { legacy: legacyDir },
+    });
+    expect(fs.existsSync(filePath())).toBe(true);
+    expect(fs.existsSync(legacyPath())).toBe(false);
+    expect(cleaned).toHaveBeenCalledWith(['legacy-1']);
+
+    store.setWorkspaces({ current: newDir });
+    store.setEnabled(false);
+    fs.writeFileSync(
+      legacyPath(),
+      JSON.stringify([
+        {
+          id: 'legacy-leftover',
+          name: 'Leftover',
+          url: 'wss://legacy.example.invalid',
+          enabled: true,
+          workspaces: { legacy: legacyDir },
+          createdAt: 50,
+        },
+      ]),
+    );
+    const currentBytes = fs.readFileSync(filePath());
+    expect(store.get()).toMatchObject({
+      enabled: false,
+      workspaces: { current: newDir },
+    });
+    const spy = failReadFileOnceOrWhile(filePath(), 'EACCES', 'EACCES: permission denied', () => true);
+    expect(() => store.setProviderEnabled('telegram', true)).toThrow(/EACCES/);
+    spy.mockRestore();
+    expect(fs.readFileSync(filePath()).equals(currentBytes)).toBe(true);
+  });
 });
