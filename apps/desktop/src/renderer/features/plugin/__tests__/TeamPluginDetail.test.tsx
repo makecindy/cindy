@@ -806,4 +806,28 @@ describe('TeamPluginDetail', () => {
     forgetTeamPluginIconUrl(recoveredItem);
     __resetTeamPluginIconUrlCacheForTest();
   });
+
+  it('clears the retained icon when a refreshed team detail release has no icon', async () => {
+    __resetTeamPluginIconUrlCacheForTest();
+    const iconUrl = 'https://oss.example.test/team-icon-removed.png?sig=1';
+    const withIcon = plugin({
+      currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved', icon: { url: iconUrl } },
+    });
+    const withoutIcon = plugin({
+      currentRelease: { id: 'r2', version: '1.1.0', reviewStatus: 'approved' },
+      latestRelease: { id: 'r2', version: '1.1.0', reviewStatus: 'approved' },
+    });
+    api.plugin.mockResolvedValueOnce(withIcon).mockResolvedValueOnce(withoutIcon);
+    const view = render(<TeamPluginDetail pluginId="p1" memberId="m-li" orgName="Acme" localPlugins={[]} onStartPublish={vi.fn(async () => true)} refreshSignal="first" />);
+    await screen.findByRole('heading', { name: 'Meeting Notes' });
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+
+    view.rerender(<TeamPluginDetail pluginId="p1" memberId="m-li" orgName="Acme" localPlugins={[]} onStartPublish={vi.fn(async () => true)} refreshSignal="second" />);
+    await waitFor(() => expect(api.plugin).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+    __resetTeamPluginIconUrlCacheForTest();
+  });
 });

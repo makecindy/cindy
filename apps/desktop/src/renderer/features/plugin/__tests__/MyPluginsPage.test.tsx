@@ -643,6 +643,68 @@ describe('My Plugins facts', () => {
     }
   });
 
+  it('clears the retained team list row icon when a refreshed release has no icon', async () => {
+    const iconUrl = 'https://cdn.example.test/team-removed-icon.png?sig=1';
+    const withIcon = { id: 'team-icon-removal', ghostId: 'icon-removal-notes', namespace: 'acme', name: 'Icon Removal Notes', description: '',
+      myRole: 'creator', status: 'active', disabledByAdmin: false, latestReviewEvent: null, visibilityAudience: { type: 'all' },
+      currentRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved', icon: { url: iconUrl } },
+      latestRelease: { id: 'r1', version: '1.0.0', reviewStatus: 'approved' }, pendingRelease: null };
+    const withoutIcon = { ...withIcon,
+      currentRelease: { id: 'r2', version: '1.1.0', reviewStatus: 'approved' },
+      latestRelease: { id: 'r2', version: '1.1.0', reviewStatus: 'approved' } };
+    const listPlugins = vi.fn(async () => ({ nextCursor: null, plugins: [withIcon] as unknown[] }));
+    Object.assign(window, { electronAPI: { pluginAuthor: { listPlugins, plugin: vi.fn(), maintainers: vi.fn(async () => []), releases: vi.fn(async () => ({ nextCursor: null, releases: [] })) } } });
+    const page = (api: ReturnType<typeof reader>) => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1']}>
+      <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+    </MemoryRouter></StrictMode>;
+    try {
+      auth.membershipKind = 'org';
+      reviews.teamChangeToken = '["t",1]';
+      const api = reader();
+      const { rerender } = render(page(api));
+      const teamGroup = await screen.findByRole('region', { name: 'settings.ghosts.page.origin.organization' });
+      const rowImg = teamGroup.querySelector(`img[src="${iconUrl}"]`);
+      expect(rowImg).not.toBeNull();
+      fireEvent.load(rowImg!);
+      const reads = listPlugins.mock.calls.length;
+      listPlugins.mockResolvedValue({ nextCursor: null, plugins: [withoutIcon] });
+      reviews.teamChangeToken = '["t",2]';
+      rerender(page(api));
+      await waitFor(() => expect(listPlugins.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(within(teamGroup).queryByText('Icon Removal Notes')).toBeTruthy());
+      await waitFor(() => expect(teamGroup.querySelector('img')).toBeNull());
+      expect(teamGroup.querySelector('svg')).not.toBeNull();
+    } finally {
+      reviews.teamChangeToken = null;
+      Object.assign(window, { electronAPI: undefined });
+    }
+  });
+
+  it('clears the retained icon in the publish detail hero when the refreshed plugin has no icon', async () => {
+    const api = reader();
+    const iconUrl = 'https://oss.example.test/my-plugin-removed.png?sig=1';
+    const withIcon: MyPluginDetailView = {
+      ...detail,
+      plugin: { ...detail.plugin, iconUrl, localInstanceId: null, localVersion: null, localInstallation: { state: 'missing' } },
+    };
+    const withoutIcon: MyPluginDetailView = { ...withIcon, plugin: { ...withIcon.plugin, iconUrl: null } };
+    vi.mocked(api.detail).mockResolvedValueOnce(withIcon).mockResolvedValue(withoutIcon);
+    const page = () => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1&contribution=plugin-1']}>
+      <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+    </MemoryRouter></StrictMode>;
+    const view = render(page());
+    await waitForManagement();
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+    const reads = vi.mocked(api.detail).mock.calls.length;
+    reviews.updates = [{ pluginId: 'plugin-1', key: 'review-key', status: 'approved', unread: false } as PluginReviewUpdate];
+    view.rerender(page());
+    await waitFor(() => expect(vi.mocked(api.detail).mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+  });
+
   it('reads the team list again when the change signal moves or a team publish succeeds, not the public list', async () => {
     const fresh = { id: 'team-9', ghostId: 'new-plugin', name: 'New Plugin', myRole: 'creator', status: 'active',
       currentRelease: null, latestRelease: { id: 'r1', version: '0.1.0', reviewStatus: 'pending' },

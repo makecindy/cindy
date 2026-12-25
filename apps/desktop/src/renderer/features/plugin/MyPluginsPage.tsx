@@ -1184,6 +1184,7 @@ export function MyPluginsPage({
                 <PluginDetailHero id={plugin.pluginId} name={plugin.name}
                   iconDataUrl={plugin.iconUrl ?? undefined}
                   placeholderIconDataUrl={detailLocalIconDataUrl}
+                  iconAbsent={!plugin.iconUrl && !detailLocalIconDataUrl}
                   versionLabel="listed" actions={headerActions}
                   status={<span className="inline-flex flex-wrap items-center gap-1.5 text-14">
                     {listedVersion ? <><VersionStatusIcon status="published" size={15} />

@@ -991,4 +991,23 @@ describe('MarketPluginDetailView', () => {
     const installedButton = screen.getByRole('button', { name: 'settings.ghosts.market.installed' });
     expect(installedButton.hasAttribute('disabled')).toBe(true);
   });
+
+  it('clears the retained market detail icon when the refreshed detail has no icon', async () => {
+    const iconUrl = 'https://plugins.example.test/removed-icon.png?sig=1';
+    const icon = {
+      mimeType: 'image/png',
+      sha256: 'a'.repeat(64),
+      sizeBytes: 1234,
+      url: iconUrl,
+      expiresAt: '2099-12-07T12:00:00.000Z',
+    };
+    const { rerender } = render(<MemoryRouter>{marketDetailElement({ icon })}</MemoryRouter>);
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+
+    rerender(<MemoryRouter>{marketDetailElement({ icon: null })}</MemoryRouter>);
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+  });
 });

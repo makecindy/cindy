@@ -616,10 +616,14 @@ export function usePluginMarketIcon(
     request ? undefined : iconSha256,
   );
 
+  const hasIconSource = Boolean(
+    request || item?.icon?.url || item?.icon?.thumbnailUrl || item?.icon?.sha256,
+  );
   return {
     containerRef: setTarget,
     iconDataUrl: resolvedIconUrl,
     placeholderIconDataUrl,
+    iconAbsent: !hasIconSource,
     onIconLoad,
     onIconLoadError,
   };
