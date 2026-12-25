@@ -36,16 +36,24 @@ export function useSessionMessageNavigation(
   const locateCloudMessage = options?.locateCloudMessage;
   const { t } = useTranslation();
   const [focusedMessageTarget, setFocusedMessageTarget] = useState<{
+    sessionId: string;
     clientId: string;
     requestId: number;
   } | null>(null);
+  const currentSessionIdRef = useRef(sessionId);
+  currentSessionIdRef.current = sessionId;
   const requestFocusMessage = useCallback((clientId: string) => {
+    if (!sessionId || currentSessionIdRef.current !== sessionId) return;
     setFocusedMessageTarget((current) => ({
+      sessionId,
       clientId,
       requestId: (current?.requestId ?? 0) + 1,
     }));
-  }, []);
+  }, [sessionId]);
   useEffect(() => { setFocusedMessageTarget(null); }, [sessionId]);
+  const activeFocusedMessageTarget = sessionId && focusedMessageTarget?.sessionId === sessionId
+    ? focusedMessageTarget
+    : null;
 
   const searchGeneration = useRef(0);
   const pendingHistorySearchGeneration = useRef<number | null>(null);
@@ -260,7 +268,7 @@ export function useSessionMessageNavigation(
   }, [sessionId, changeReadingLocation, requestFocusMessage, t, locateCloudMessage]);
 
   return {
-    focusedMessageTarget,
+    focusedMessageTarget: activeFocusedMessageTarget,
     requestFocusMessage,
     readingLocation,
     resumeTimeline,
