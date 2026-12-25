@@ -1662,7 +1662,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         authAdmission: beforeDispatch && (() => { beforeDispatch(); return true; }) });
     },
     publish: status => {
-      eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status });
+      eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status,
+        ownerStamp: getActiveDataOwnerPushStamp() });
       listProviders.noteCredentialStatus(status);
       plugins?.noteModelAccessChanged();
     },
@@ -2112,7 +2113,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   pluginEngines = createHostPluginEngines({
     availabilityPolicy: availabilityPolicy!,
     remoteAccessStore: remoteProviderAccessStore!,
-    publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
+    publish: (channel, payload, ownerStamp) => eventHub.publish({ type: 'plugin_push', channel, payload, ...(ownerStamp && { ownerStamp }) }),
   });
 
   if (!plugins.pluginPauseFailure() && pluginManager.hasPendingMutationRecovery()) await pluginManager.retryInterruptedMutationsAfterDbReady();
