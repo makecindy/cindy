@@ -29,6 +29,7 @@ const DEVICE_DESCRIPTOR = { ...DESCRIPTOR as object, flow: 'device-code', device
 const LOGINS = ['xai', 'xai-second', 'cprov-fixture'] as const;
 const XAI_LOGINS = ['xai', 'xai-second'] as const;
 type LoginId = typeof LOGINS[number];
+const SIGN_INS: [LoginId, boolean][] = [['xai', false], ['xai-second', false], ['cprov-fixture', true], ['cprov-fixture', false]];
 
 const login = (name: string, expiresIn: number) => JSON.stringify({ identity: `${name}@example.invalid`,
   access_token: 'at-' + name, refresh_token: 'rt-' + name, expires_at: Date.now() + expiresIn, obtained_at: Date.now() });
@@ -101,9 +102,9 @@ async function world(t: TestContext, id: LoginId) {
       ? oauth.refreshGenericOAuthIfNeeded(id, DESCRIPTOR) : grok.recoverGrokAuthAfterRejection(token, id),
     peek: () => generic ? oauth.readCachedGenericOAuthAccessToken(id, DESCRIPTOR) : grok.peekGrokAccessToken(id),
     signedIn: () => generic ? oauth.hasGenericOAuthLogin(id) : grok.hasGrokOAuthLogin(id),
-    signIn: (shown: () => void) => generic
+    signIn: (shown: () => void, windowed: boolean) => generic
       ? oauth.runGenericOAuthLogin({ id, name: id }, DEVICE_DESCRIPTOR,
-        { window: { check() {}, open: async () => {}, device: async () => shown() } })
+        windowed ? { window: { check() {}, open: async () => {}, device: async () => shown() } } : { onProgress: shown })
       : grok.runGrokOAuthLogin({ method: 'device', onDeviceCode: shown }, id),
     signOut: (): unknown => generic ? oauth.logoutGenericOAuth(id) : grok.logoutGrok(id),
     generation: () => generic ? oauth.getGenericOAuthLoginGeneration(id) : grok.getGrokOAuthCredentialGeneration(id),
@@ -476,8 +477,15 @@ for (const id of XAI_LOGINS) {
   });
 }
 
-for (const id of LOGINS) {
-  test('signing in during a hold is refused and leaves the login the desktop is using: ' + id, async t => {
+function approvals(id: LoginId) {
+  const answers = [...id === 'cprov-fixture' ? [] : [{}],
+    { device_code: 'fixture-device', user_code: 'fixture-user', verification_uri: 'https://auth.x.ai/device', expires_in: 600 }];
+  return () => answers.length ? Response.json(answers.shift()) : null;
+}
+
+for (const [id, windowed] of SIGN_INS) {
+  const name = id + (windowed ? ' in a window' : '');
+  test('signing in during a hold is refused and leaves the login the desktop is using: ' + name, async t => {
     for (const starts of ['before the sign-in', 'while waiting for approval', 'while the token is on its way'] as const) for (const passes of [false, true]) {
       if (starts === 'before the sign-in' && passes) continue;
       const w = await world(t, id);
@@ -487,12 +495,11 @@ for (const id of LOGINS) {
       const hold = () => { w.hold(); if (passes) { w.desktopSignsIn(login('b', HOUR)); w.release(); } };
       if (starts === 'before the sign-in') hold();
       const token = reply();
-      const answers = [...id === 'cprov-fixture' ? [] : [{}],
-        { device_code: 'fixture-device', user_code: 'fixture-user', verification_uri: 'https://auth.x.ai/device', expires_in: 600 }];
-      w.state.reply = async () => answers.length ? Response.json(answers.shift()) : token.wait();
+      const approval = approvals(id);
+      w.state.reply = async () => approval() ?? token.wait();
       t.mock.timers.enable({ apis: ['setTimeout'] });
       const shown = Promise.withResolvers<void>();
-      const signIn = w.signIn(() => shown.resolve()).then(result => result.ok, () => false);
+      const signIn = w.signIn(() => shown.resolve(), windowed).then(result => result.ok, () => false);
       await Promise.race([shown.promise, signIn]);
       await new Promise(resolve => setImmediate(resolve));
       if (starts === 'while waiting for approval') hold();
@@ -511,6 +518,38 @@ for (const id of LOGINS) {
     }
   });
 
+  test('a renewal that comes back while a sign-in is refused by a hold is still saved: ' + name, async t => {
+    for (const first of ['the renewal', 'the sign-in'] as const) {
+      const w = await world(t, id);
+      w.desktopWrites(login('a', EXPIRING));
+      const [renewal, token] = [reply(), reply()];
+      const approval = approvals(id);
+      w.state.reply = async refresh => refresh ? renewal.wait() : approval() ?? token.wait();
+      const renewing = settled(w.token());
+      await renewal.sent;
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const shown = Promise.withResolvers<void>();
+      const signIn = w.signIn(() => shown.resolve(), windowed).then(result => result.ok, () => false);
+      await Promise.race([shown.promise, signIn]);
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(5_000);
+      await Promise.race([token.sent, signIn]);
+      w.hold();
+      const answers = [
+        async () => { renewal.answer(renewed('a2')); await renewing; },
+        async () => { token.answer(Response.json({ access_token: 'at-mine', refresh_token: 'rt-mine', expires_in: 3600 })); assert.equal(await signIn, false); },
+      ];
+      for (const answer of first === 'the renewal' ? answers : answers.reverse()) await answer();
+      assert.deepEqual([w.stored(), w.peek(), w.bound()], ['at-a2', 'at-a2', true]);
+      w.release();
+      assert.deepEqual([await settled(w.token()), w.stored()], ['at-a2', 'at-a2']);
+      t.mock.timers.reset();
+      t.mock.restoreAll();
+    }
+  });
+}
+
+for (const id of LOGINS) {
   test('a login that cannot be read after a hold is neither renewed nor removed, and works again once readable: ' + id, async t => {
     const w = await world(t, id);
     w.desktopWrites(login('a', EXPIRING));

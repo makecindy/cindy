@@ -41,13 +41,15 @@ export function createHeldGenericOAuth(ports: {
       cache.settle(providerId) ? service.discoverGenericOAuthModels(providerId, ...rest) : null,
     async runGenericOAuthLogin(provider, oauth, options) {
       const window = options?.window;
-      const check = () => {
+      const assertCurrent = () => {
         if (ports.isProfileHeld()) throw heldCredentialError('this provider sign-in is not replaced');
-        window?.check();
+        options?.assertCurrent?.();
       };
-      check();
+      assertCurrent();
+      window?.check();
       cache.settleOrForget(provider.id);
-      return service.runGenericOAuthLogin(provider, oauth, window ? { ...options, window: { ...window, check } } : options);
+      return service.runGenericOAuthLogin(provider, oauth, { ...options, assertCurrent,
+        ...window ? { window: { ...window, check() { assertCurrent(); window.check(); } } } : {} });
     },
     removeGenericOAuthCredentialsReversibly: settled(service.removeGenericOAuthCredentialsReversibly),
     resetGenericOAuthMemoryCache(providerId) {

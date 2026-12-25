@@ -77,6 +77,7 @@ export interface GenericOAuthLoginOptions {
     device(code: GenericOAuthDeviceCodeProgress): Promise<void>;
     beforeCommit?(): Promise<void>;
   };
+  assertCurrent?(): void;
   onProgress?: (progress: GenericOAuthDeviceCodeProgress) => void;
   onCredentialPersisted?: (rollback: () => boolean) => void;
 }
@@ -772,6 +773,7 @@ async function runGenericOAuthLogin(
     if (options?.window?.beforeCommit) await options.window.beforeCommit();
     assertManagementAuthorizationCurrent();
     options?.window?.check();
+    options?.assertCurrent?.();
     const persistedBlob = blobFromTokenResponse(tok);
     loginGenerations.set(provider.id, ++nextLoginGeneration);
     if (!writeBlob(provider.id, persistedBlob, options?.window?.check)) {
