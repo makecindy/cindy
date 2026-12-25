@@ -1059,7 +1059,7 @@ async function inspectCleanupCandidates(
       : (wtPath: string) =>
           hasActiveGitOperation(
             wtPath,
-            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
+            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false, avoidMacGitInstallPrompt: true },
             probeExec,
           ));
   let probesPending = false;
@@ -1775,7 +1775,7 @@ async function cleanupWorktrees(
       : (wtPath: string) =>
           hasActiveGitOperation(
             wtPath,
-            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false },
+            { timeoutMs: GIT_READ_OPTS.timeoutMs, repairSafeDirectory: false, avoidMacGitInstallPrompt: true },
             exec,
           ));
   const allowUnpushed = req.allowUnpushed === true;
