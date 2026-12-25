@@ -1,4 +1,6 @@
 import { mp4Metadata, readMovieMetadata } from '@cindy/im/media';
+import { runOutsideDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { runOutsideTaskActionContext } from '../../maker-ipc/taskActionAuthorization.js';
 import type { DomesticWechatPorts } from '../domesticImOperationsCore.js';
 import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding, writeWechatWorkingDir } from './channelSettings.js';
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
@@ -1065,7 +1067,18 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     return store.unbindCleanup(bindingEpoch);
   }
 
-  async #startEpoch(
+  #startEpoch(
+    binding: WechatActiveBinding,
+    credentials: StoredWechatCredentials,
+    compatibilityRevision: number,
+    scope?: DomesticImScope,
+  ): Promise<void> {
+    return runOutsideTaskActionContext(() =>
+      runOutsideDeviceLinkInvokeContext(() =>
+        this.#startEpochRuntime(binding, credentials, compatibilityRevision, scope)));
+  }
+
+  async #startEpochRuntime(
     binding: WechatActiveBinding,
     credentials: StoredWechatCredentials,
     compatibilityRevision: number,
@@ -1121,7 +1134,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     this.#epoch = epoch;
     scope?.signal.addEventListener('abort', revoke, { once: true });
     if (scope?.signal.aborted) revoke();
-    const queuedTasks = await this.#requireStore().countQueuedTasks(binding.bindingEpoch);
+    const counted = await this.#countQueuedTasks(binding.bindingEpoch, signal, generation, scope);
+    if (counted === null) this.#recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
+    const queuedTasks = counted ?? this.#state.queuedTasks;
     scope?.assertCurrent();
     if (!this.#isCompatibilityRevisionAllowed(compatibilityRevision)) {
       await this.#stopEpoch();
@@ -1307,11 +1322,15 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           this.#setPollState({ ...this.#state, phase: 'connected', errorCode: undefined });
         }
         if (result.messages.length > 0) {
+          const counted = await this.#countQueuedTasks(binding.bindingEpoch, signal, generation, scope);
+          if (counted === null) this.#recountAttempts = EXPIRY_RECOUNT_ATTEMPTS;
+          scope?.assertCurrent();
+          if (signal.aborted || !this.#isGenerationCurrent(generation)) return;
           this.#setPollState({
             ...this.#state,
             phase: 'connected',
             lastInboundAt: now,
-            queuedTasks: await this.#requireStore().countQueuedTasks(binding.bindingEpoch),
+            queuedTasks: counted ?? this.#state.queuedTasks,
           });
         } else {
           await delay(EMPTY_POLL_DELAY_MS, signal);
@@ -1977,12 +1996,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
   }
 
-  async #recountQueuedTasks(
+  async #countQueuedTasks(
     bindingEpoch: string,
     signal: AbortSignal,
     generation: number,
     scope?: DomesticImScope,
-  ): Promise<boolean> {
+  ): Promise<number | null> {
     const store = this.#requireStore();
     let queuedTasks: number;
     try {
@@ -1996,9 +2015,20 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           this.log.warn('WeChat queued task recount failed', { code: storageErrorCode(error) });
         }
       }
-      return false;
+      return null;
     }
     this.#recountFailures.delete(signal);
+    return queuedTasks;
+  }
+
+  async #recountQueuedTasks(
+    bindingEpoch: string,
+    signal: AbortSignal,
+    generation: number,
+    scope?: DomesticImScope,
+  ): Promise<boolean> {
+    const queuedTasks = await this.#countQueuedTasks(bindingEpoch, signal, generation, scope);
+    if (queuedTasks === null) return false;
     scope?.assertCurrent();
     if (
       !signal.aborted && this.#epoch?.signal === signal && this.#isGenerationCurrent(generation) &&

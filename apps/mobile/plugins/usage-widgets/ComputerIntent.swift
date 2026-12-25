@@ -133,6 +133,7 @@ protocol UsageWidgetConfiguration: WidgetConfigurationIntent {
   var computerID: String? { get }
   var pinnedAccounts: [String]? { get }
   var hiddenAccounts: [String]? { get }
+  var allSubscriptions: Bool { get }
 }
 
 struct SelectComputerIntent: UsageWidgetConfiguration {
@@ -149,13 +150,14 @@ struct SelectComputerIntent: UsageWidgetConfiguration {
   #endif
   var pinnedAccounts: [String]? { nil }
   var hiddenAccounts: [String]? { nil }
+  var allSubscriptions: Bool { false }
 }
 
 struct QuotaWidgetIntent: UsageWidgetConfiguration {
   #if os(iOS)
   static var title: LocalizedStringResource = "Data source"
   static var description = IntentDescription(
-    "Choose which computer this widget shows, which accounts come first and which to hide. Other accounts, including ones added later, follow in that computer's order."
+    "Choose which computer this widget shows, which accounts come first and which to hide, and whether to list every subscription instead of the combined summary. Other accounts, including ones added later, follow in that computer's order."
   )
 
   @Parameter(title: "Computer")
@@ -183,6 +185,9 @@ struct QuotaWidgetIntent: UsageWidgetConfiguration {
 
   @Parameter(title: "Hidden accounts")
   var hidden: [AccountEntity]?
+
+  @Parameter(title: "All subscriptions", default: false)
+  var allSubscriptions: Bool
 
   var pinnedAccounts: [String]? { pinned?.map(\.id) }
   var hiddenAccounts: [String]? { hidden?.map(\.id) }
