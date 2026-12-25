@@ -95,9 +95,11 @@ export function openTaskProject(projectDir: string, profileDir: string, moving: 
     check();
     pin();
     if (!!stamp !== !!lstatSync(path.join(project, '.git'), { bigint: true, throwIfNoEntry: false })) changed();
-    for (let dir = path.dirname(project); ; dir = path.dirname(dir)) {
-      if (lstatSync(path.join(dir, '.git'), { bigint: true, throwIfNoEntry: false })) unsupported();
-      if (dir === path.dirname(dir)) break;
+    if (!stamp) {
+      for (let dir = path.dirname(project); ; dir = path.dirname(dir)) {
+        if (lstatSync(path.join(dir, '.git'), { bigint: true, throwIfNoEntry: false })) unsupported();
+        if (dir === path.dirname(dir)) break;
+      }
     }
   };
   verify();
