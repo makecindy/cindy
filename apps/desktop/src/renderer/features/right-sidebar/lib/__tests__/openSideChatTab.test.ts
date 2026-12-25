@@ -447,6 +447,67 @@ describe('side chat task entry', () => {
     expect(navigate).toHaveBeenLastCalledWith(deviceId ? '/cc-agent/parent?device=execution-host' : '/cc-agent/parent');
   });
 
+  it.each([null, 'execution-host'])('reveals the reopened linked side chat over an active global plugin tab (%s)', async deviceId => {
+    mocks.readBatch.mockResolvedValue([
+      { sessionId: 'parent', value: { id: 'parent', status: 'active' } },
+      { sessionId: 'child', value: { id: 'child', status: 'active', sideChatPromoted: true, parentSessionId: 'parent' } },
+    ]);
+    const globalTab = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', globalTab.id);
+    setActiveGlobalTabId(globalTab.id);
+    setActiveSidebarSessionId('child');
+    const revealed: Array<[string, string]> = [];
+    const unsubscribe = subscribeRevealSessionTab((sid, tabId) => {
+      revealed.push([sid, tabId]);
+    });
+    try {
+      await reopenLinkedSideChat('parent', 'child', deviceId, vi.fn());
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
+      expect(revealed).toEqual([['parent', 'tab-0']]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('reveals an already open linked side chat tab over an active global plugin tab', async () => {
+    mocks.tabs = [{ id: 'linked-tab', kind: 'side-chat', state: { sessionId: 'child', deviceId: null } }];
+    mocks.readBatch.mockResolvedValue([
+      { sessionId: 'parent', value: { id: 'parent', status: 'active' } },
+      { sessionId: 'child', value: { id: 'child', status: 'active', sideChatPromoted: true, parentSessionId: 'parent' } },
+    ]);
+    const globalTab = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', globalTab.id);
+    setActiveGlobalTabId(globalTab.id);
+    setActiveSidebarSessionId('child');
+    const revealed: Array<[string, string]> = [];
+    const unsubscribe = subscribeRevealSessionTab((sid, tabId) => {
+      revealed.push([sid, tabId]);
+    });
+    try {
+      await reopenLinkedSideChat('parent', 'child', null, vi.fn());
+      expect(mocks.activate).toHaveBeenCalledWith('parent', 'linked-tab');
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(getGroupActiveTabId('right', 'parent')).toBe('linked-tab');
+      expect(revealed).toEqual([['parent', 'linked-tab']]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('keeps a global plugin tab in another group active when reopening a linked side chat', async () => {
+    mocks.readBatch.mockResolvedValue([
+      { sessionId: 'parent', value: { id: 'parent', status: 'active' } },
+      { sessionId: 'child', value: { id: 'child', status: 'active', sideChatPromoted: true, parentSessionId: 'parent' } },
+    ]);
+    const leftGlobal = addGlobalPluginTab('plugin-left', { groupId: 'left' })!;
+    setGroupActiveTabId('left', 'parent', leftGlobal.id);
+    setActiveGlobalTabId(leftGlobal.id);
+    await reopenLinkedSideChat('parent', 'child', null, vi.fn());
+    expect(getActiveGlobalTabId()).toBe(leftGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
+  });
+
   it('does not recreate a tag for the archived task', async () => {
     mocks.readBatch.mockResolvedValue([
       { value: { id: 'parent', status: 'active' } },

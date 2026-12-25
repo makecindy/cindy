@@ -381,9 +381,23 @@ export async function reopenLinkedSideChat(
   await ensureHydrated(parentId);
   if (!isDataOwnerGenerationCurrent(owner)) return;
   const existing = findLinkedSideChatTab(parentId, childId, deviceId);
-  if (existing) await setActiveTab(parentId, existing.id);
-  else await addTab(parentId, 'side-chat', { sessionId: childId, deviceId });
+  let tabId: string;
+  if (existing) {
+    await setActiveTab(parentId, existing.id);
+    tabId = existing.id;
+  } else {
+    tabId = (await addTab(parentId, 'side-chat', { sessionId: childId, deviceId })).id;
+  }
   if (!isDataOwnerGenerationCurrent(owner)) return;
+  if (!isTabPoppedOut(tabId)) {
+    const groupId = getTabGroup(tabId);
+    setGroupActiveTabId(groupId, parentId, tabId);
+    const globalTabId = getActiveGlobalTabId();
+    if (globalTabId && getTabGroup(globalTabId) === groupId && !isTabPoppedOut(globalTabId)) {
+      setActiveGlobalTabId(null);
+    }
+    requestRevealSessionTab(parentId, tabId);
+  }
   requestRightSidebarVisibility('open', { sessionId: parentId, userInitiated: false });
   navigate(standardSessionRoute(parentId, deviceId));
 }
