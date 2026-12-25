@@ -42,7 +42,7 @@ export function createLocalGuideStore(filePath: () => string) {
     },
     save(target: MediaGuideTarget, connectionScope: string, candidate: unknown,
       expectedRevision: string | null, evidence?: MediaGuideEvidence): LocalMediaGuide {
-      const parsed = parseMediaInvocationGuide(candidate);
+      const parsed = parseMediaInvocationGuide(candidate, { strict: true });
       if (!parsed.ok) throw new Error(`GUIDE_INVALID: ${parsed.error}`);
       if (evidence && !['documentation', 'curl', 'prompt'].includes(evidence.kind)) throw new Error('GUIDE_EVIDENCE_INVALID');
       const guides = readAll();
@@ -54,6 +54,15 @@ export function createLocalGuideStore(filePath: () => string) {
       if (Buffer.byteLength(encoded) > MAX_BYTES) throw new Error('GUIDE_STORE_TOO_LARGE');
       atomicWriteFileSync(filePath(), encoded);
       return entry;
+    },
+    clear(target: MediaGuideTarget, connectionScope: string, expectedRevision: string): void {
+      const guides = readAll();
+      const key = keyOf(target);
+      const existing = guides[key];
+      if (!expectedRevision || !existing || existing.connectionScope !== connectionScope ||
+          existing.guide.revision !== expectedRevision) throw new Error('GUIDE_REVISION_CONFLICT');
+      const { [key]: _removed, ...remaining } = guides;
+      atomicWriteFileSync(filePath(), JSON.stringify({ version: 1, guides: remaining }));
     },
   };
 }

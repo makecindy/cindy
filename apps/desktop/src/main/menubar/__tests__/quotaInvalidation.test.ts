@@ -163,6 +163,14 @@ import { createLinuxQuotaPanelLifecycle } from '../../linuxTrayLifecycle';
 import { WindowsQuotaPanel } from '../../quota-overview/windowsPanel';
 import * as quotaOverview from '../../quota-overview/service';
 import { acceptMenubarDeviceIconPrefs, resetMenubarDeviceIconPrefsForTests } from '../deviceIcons';
+import {
+  resetProviderAccountUsageForTest, setAccountUsageFetch, setAccountUsageKeyReader,
+  setAccountUsageNow, setAccountUsageProviderReader,
+} from '../../maker-host/provider-account-usage';
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
+  isRemoteProviderInvocationAllowed: (id: string) => id !== 'blocked',
+  remoteProviderAccessEpoch: () => 0,
+}));
 import { getQuotaOverviewService, QuotaOverviewService, readUsageWidgetSnapshot } from '../../quota-overview/service';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import { registerMenubarRouteCatalogRefresh } from '../routeConfig';
@@ -664,6 +672,20 @@ it('updates same-count unread content immediately and opens through the island h
   service.stop();
 });
 
+it('publishes the shared group chat label instead of the group name in privacy mode', async () => {
+  mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
+  mocks.activities = [{ ...activity('chat-group:one'), title: 'Private group', groupChat: { avatars: [] } }, activity('task')];
+  const service = new MenubarService({ openNewTask() {}, overview });
+  service.init();
+  await vi.advanceTimersByTimeAsync(1500);
+  mocks.onHelperMessage?.({ type: 'settings', patch: { privacy: true } });
+  await vi.advanceTimersByTimeAsync(1500);
+  const view = mocks.publish.mock.calls.at(-1)?.[0] as MenubarView;
+  expect(view.activities?.map(row => row.title)).toEqual(['bots.groupChat.mask.catchup.main', 'menubar.tasks.private']);
+  expect(JSON.stringify(view)).not.toContain('Private group');
+  service.stop();
+});
+
 it('masks companion names and message bodies in privacy mode', async () => {
   const service = new MenubarService({ openNewTask() {}, overview });
   mocks.activities = [{ ...activity('companion'), companion: { name: 'Private name', hue: 'blue', glyph: 'P', glyphIsInitial: true } }];
@@ -861,6 +883,54 @@ it('answers a widget request with no panel running and stops collecting when the
   expect(getQuotaOverviewService().latest()).toBeNull();
 });
 
+it('refreshes only allowed official balances independently of cached widget sources', async () => {
+  const now = Date.now();
+  const collected = emptyMenubarInputs(now, 'Fixture');
+  collected.sources.push(
+    { kind: 'balance', id: 'balance', logoSvg: '', available: 80, fullAmount: 100,
+      burnPerDay: 10, observedAtMs: now, currency: 'USD', quota: null },
+    { kind: 'subscription', id: 'plan', providerId: 'plan', family: 'codex', logoSvg: '', brand: 'Codex',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+      windows: [{ kind: 'week', label: 'weekly', usedPercent: 20, resetsAtMs: now + 60_000, windowMinutes: 10080 }] },
+  );
+  for (const id of ['ds', 'blocked', 'proxy']) {
+    collected.sources.push({ kind: 'payg', id, providerId: id, name: 'DeepSeek', billing: 'api', logoSvg: '' });
+  }
+  mocks.collect.mockResolvedValue(collected);
+  setAccountUsageProviderReader(id => ({
+    id, name: 'DeepSeek', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+    routing: { codex: { upstream: id === 'proxy' ? 'https://example.org' : 'https://api.deepseek.com', authStrategy: 'api-key-header' } },
+    models: {},
+  }));
+  setAccountUsageKeyReader(() => 'fixture-key');
+  setAccountUsageNow(() => Date.now());
+  const query = vi.fn().mockResolvedValueOnce(Response.json({ is_available: true, balance_infos: [
+    { currency: 'CNY', total_balance: '8.20', granted_balance: '2', topped_up_balance: '6.20' },
+    { currency: 'USD', total_balance: '0', granted_balance: '0', topped_up_balance: '0' },
+  ] })).mockRejectedValue(new Error('offline'));
+  setAccountUsageFetch(query);
+  try {
+    const pending = readUsageWidgetSnapshot();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = await pending;
+    expect(first.ok && first.snapshot.providerBalances).toEqual([
+      { providerId: 'ds', name: 'DeepSeek', fetchedAtMs: now, currency: 'CNY', totalBalance: '8.20' },
+      { providerId: 'ds', name: 'DeepSeek', fetchedAtMs: now, currency: 'USD', totalBalance: '0' },
+    ]);
+    expect(query).toHaveBeenCalledOnce();
+    expect(String(query.mock.calls[0]![0])).toBe('https://api.deepseek.com/user/balance');
+    expect(JSON.stringify(first)).not.toContain('fixture-key');
+    await vi.advanceTimersByTimeAsync(16_000);
+    const next = await readUsageWidgetSnapshot();
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(next.ok && next.snapshot.providerBalances).toBeUndefined();
+    expect(next.ok && next.snapshot.sources.map(source => source.kind).sort()).toEqual(['balance', 'subscription']);
+  } finally {
+    resetProviderAccountUsageForTest();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+  }
+});
+
 it('never serves a build read for the previous account', async () => {
   mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
   const pending = readUsageWidgetSnapshot();
@@ -1039,9 +1109,9 @@ it('collects authorized shared quota into the overview for every consumer and dr
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
   expect(overview.latest()?.input.sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', providerId: 'anthropic' }));
-  expect(mocks.publish.mock.lastCall?.[0].sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', value: '82' }));
+  expect(mocks.publish.mock.lastCall?.[0].sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', value: '64', accountCount: 2 }));
   expect(mocks.publish.mock.lastCall?.[0].details['share:share-one']).toMatchObject({
-    plan: 'menubar.shared.highestWeekly', saySecondary: 'menubar.shared.highestWeeklyNote',
+    plan: 'menubar.routing.accounts_other', saySecondary: 'menubar.shared.note',
   });
   expect(buildUsageWidgetSnapshot(overview.latest()!.view, Date.now(), () => null)?.sources)
     .toContainEqual(expect.objectContaining({ id: 'share:share-one', logo: 'claude' }));

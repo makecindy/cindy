@@ -15,10 +15,9 @@ function sameContext(left: unknown, right: unknown, depth = 1): boolean {
     sameContext((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], depth - 1));
 }
 
-export function PluginUiView({ ghost, viewId, petSurface, onPageReady, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
+export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
   ghost: InstalledGhost; viewId: string; sessionId: string | null; context?: Record<string, unknown> | (() => Record<string, unknown>);
   petSurface?: ComposerPetSurface;
-  onPageReady?(ready: boolean): void;
   input?: Record<string, unknown>;
   composerPlacement?: string;
   composerAction?: McpAppResourceSource['composerAction'];
@@ -69,7 +68,7 @@ export function PluginUiView({ ghost, viewId, petSurface, onPageReady, composerP
   if (!view || (petSurface && host?.composerPet?.view !== viewId)) return null;
   return <McpAppCard key={`${instanceId}:${viewId}:${ghost.approval.state === 'approved' ? ghost.approval.revision : ''}`}
     source={{ instanceId, viewId, ...(composerAction ? { composerAction } : {}) }} composerPlacement={composerPlacement}
-    petSurface={petSurface} onPageReady={onPageReady} contextSource={contextSource} onUnavailable={onUnavailable}
+    petSurface={petSurface} contextSource={contextSource} onUnavailable={onUnavailable}
     sessionId={view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
     chrome={chrome} sizing={sizing} title={view.title} plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
 }

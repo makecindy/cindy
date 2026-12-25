@@ -48,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "Impossible de terminer la réception du contenu partagé. Rouvrez cet écran pour réessayer.",
+    "shareReceiveBusy": "Le contenu partagé est temporairement occupé. Patientez un instant, puis rouvrez cet écran pour réessayer.",
+    "shareReceiveDataLost": "Le contenu partagé est endommagé ou n’est plus disponible. Partagez-le à nouveau depuis l’application d’origine.",
+    "shareReceiveSystemCancelled": "Le système a annulé la réception du contenu partagé. Rouvrez cet écran pour réessayer.",
     "emptyFile": "Ce fichier est vide et ne peut pas être envoyé en pièce jointe.",
     "fileTooLarge": "Le fichier dépasse {{limit}} : il ne peut être envoyé que via une connexion directe à l'ordinateur, actuellement indisponible. Vérifiez que Cindy est à jour sur l'ordinateur, gardez cette app ouverte et réessayez.",
     "cancelled": "Envoi de la pièce jointe annulé.",
@@ -75,7 +78,8 @@
     "simulatorNoCamera": "Le simulateur n’a pas d’appareil photo. Utilisez « Photos et vidéos » pour choisir dans la photothèque.",
     "cameraPermission": "L'accès à l'appareil photo est désactivé. Autorisez {{appName}} à utiliser l'appareil photo dans les réglages du système.",
     "photoPermission": "L'accès aux photos est désactivé. Autorisez {{appName}} à accéder aux photos dans les réglages du système.",
-    "noFileRead": "Aucun fichier envoyable n'a été lu."
+    "noFileRead": "Aucun fichier envoyable n'a été lu.",
+    "copyFailed": "Impossible de copier la pièce jointe. Sélectionnez à nouveau le fichier et réessayez."
   },
   "voice": {
     "cancelled": "Saisie vocale annulée.",
@@ -135,12 +139,10 @@
     "releaseToSend": "Relâchez pour envoyer",
     "releaseToCancel": "Relâchez pour annuler",
     "releaseToEdit": "Relâchez pour modifier",
-    "secondsLeft": "Encore {{seconds}} s",
     "tapToSend": "Touchez « Envoyer » quand vous avez fini",
     "minimize": "Réduire",
     "expand": "Développer",
     "listeningInComposer": "Écoute en cours…",
-    "tapLimitReached": "Limite de {{seconds}} s atteinte. Touchez « Envoyer »",
     "cancel": "Annuler",
     "edit": "Modifier",
     "send": "Envoyer",

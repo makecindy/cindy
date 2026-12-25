@@ -14,8 +14,10 @@ import type { ProviderGroupRouter } from '../../provider-group/router.js';
 import type { LocalSubscriptionAccountSource } from '../../subscription-accounts/runtime.js';
 import { clearSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
 import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readModelGroupRecoveryOffer, resolver } from '../desktopResolver.js';
+import type { AutoUsageSample } from '../autoUsageProfile.js';
 import type { ModelGroupSessionBinding } from '../sessionBindings.js';
 import { createModelGroupSessionStart } from '../sessionStart.js';
+import { clearRouteSourceFailure, recordRouteSourceFailure, routeSourceCooldownUntil } from '../sourceCooldown.js';
 import type { ModelGroupSwitchOfferSessionRow } from '../switchOffer.js';
 
 const sources = ['first-source', 'second-source'] as const;
@@ -29,6 +31,7 @@ const route: ModelGroupRoute = {
 const host = vi.hoisted(() => ({
   activities: vi.fn<() => { sessionId: string; phase: string }[]>().mockReturnValue([]),
   route: null as ModelGroupRoute | null,
+  usageSamples: [] as AutoUsageSample[],
   extraLocalProviders: [] as ProviderView[],
   accounts: [] as LocalSubscriptionAccountSource[],
   coolingAccounts: new Set<string>(),
@@ -199,7 +202,7 @@ vi.mock('../../remote-agent/controller/deviceCatalog.desktop.js', () => ({
 vi.mock('../../usage/ledgerCurrency.js', () => ({}));
 vi.mock('../autoUsageProfile.js', async importOriginal => ({
   ...await importOriginal<typeof import('../autoUsageProfile.js')>(),
-  readLocalAutoUsageSamples: async () => [],
+  readLocalAutoUsageSamples: async () => host.usageSamples,
 }));
 vi.mock('../sessionBindings.js', () => ({
   readModelGroupSessionBinding: () => host.binding,
@@ -222,6 +225,7 @@ vi.mock('../../cindy-brain/ghostModelPicker.js', async importOriginal => ({
 afterEach(() => {
   clearSessionProvider('busy-task');
   host.route = null;
+  host.usageSamples = [];
   host.extraLocalProviders = [];
   host.accounts = [];
   host.coolingAccounts.clear();
@@ -448,6 +452,7 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
     { id: 'second', label: 'Second subscription', paused: false, usable: true, running: 0 },
   ];
   host.coolingAccounts.add('openai:default');
+  host.coolingAccountScopes.set('openai:default', { 'model:gpt-6': Date.now() + 3 * 3_600_000 });
   host.route = {
     ...route,
     id: 'flat-cooling-test',
@@ -460,8 +465,14 @@ it('skips cooling flat local accounts and treats credits-only custom-route pools
   };
   const flatResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
   expect(flatResolved).toMatchObject({ outcome: 'routed', route: { providerId: 'openai', accountId: 'second' } });
-  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+  expect(flatResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'limited' });
+  expect(flatResolved.trace[0]).toHaveProperty('limitedUntilMs');
 
+  host.coolingAccountScopes.set('openai:default', { '': Date.now() + 2 * 60_000 });
+  const failureResolved = await resolver.resolve({ selection: { type: 'route', id: 'flat-cooling-test' }, dryRun: true });
+  expect(failureResolved.trace[0]).toMatchObject({ accountId: 'default', state: 'skipped', why: 'unavailable' });
+
+  host.coolingAccountScopes.delete('openai:default');
   host.coolingAccounts.clear();
   host.poolScheduling.mockImplementation(async (_providerId: unknown, _model: unknown, opts?: unknown) => {
     const excludeCredits = Boolean(opts && typeof opts === 'object' && (opts as { excludeCreditsFallback?: boolean }).excludeCreditsFallback);
@@ -877,6 +888,36 @@ it('routes to a provider computer group with a healthy remote member even when t
   };
   expect(await resolver.resolve({ selection: { type: 'route', id: host.route.id }, dryRun: true }))
     .toMatchObject({ outcome: 'routed', route: { providerId: 'openai' } });
+});
+
+it('prepares a new child on the backup after the source cooldown expires while the matching account is limited', async () => {
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  const scope = 'load-test-owner';
+  const primary = { agentKind: 'codex', providerId: 'openai', model: 'gpt-6' } as const;
+  const backup = { ...primary, providerId: 'second-source' };
+  const reserve = { ...primary, providerId: 'first-source' };
+  const primaryAccount = { ...primary, accountId: 'default' };
+  host.route = { ...route, id: 'child-account-cooling', strategy: 'order', candidates: [primary, backup, reserve] };
+  host.accounts = [{ id: 'default', label: 'Primary', paused: false, usable: true, running: 0 }];
+  const start = createModelGroupSessionStart({
+    resolve: resolver.resolve, commit: resolver.commit, bind: vi.fn(), writeNote: vi.fn(),
+    t: key => key, locale: () => 'en', locationName: id => id, now: Date.now, createToken: () => 'child',
+  });
+  const prepare = () => start.prepare('child-account-cooling', { keptModelName: 'gpt-6', throwOnResolveError: true });
+
+  try {
+    expect((await prepare())?.route).toMatchObject(primary);
+    recordRouteSourceFailure(scope, primaryAccount, 'connection', { now });
+    host.coolingAccounts.add('openai:default');
+    host.coolingAccountScopes.set('openai:default', { 'model:gpt-6': now + 60 * 60_000 });
+    clock.mockReturnValue(now + 120_000);
+    expect(routeSourceCooldownUntil(scope, primaryAccount, Date.now())).toBeNull();
+    expect((await prepare())?.route).toMatchObject(backup);
+  } finally {
+    clock.mockRestore();
+    clearRouteSourceFailure(scope, primaryAccount);
+  }
 });
 
 it('skips single-account local pools when cooling, live-cached exhausted, empty, or plugin pool limited/unavailable', async () => {
@@ -1821,5 +1862,71 @@ it.each([false, true])('routes a shared Antigravity pool by the requested model 
     reader.refresh();
     await reader.settled();
     await select(gemini, true, null);
+  } finally { reader.setOpen(false); }
+});
+
+it.each([
+  { agentKind: 'cc', agent: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-6', count: 10 },
+  { agentKind: 'codex', agent: 'codex', providerId: 'openai', model: 'gpt-6', count: 5 },
+] as const)('routes a shared $providerId pool by its $count accounts instead of a single representative', async ({ agentKind, agent, providerId, model, count }) => {
+  const now = Date.now();
+  const hour = 3_600_000;
+  const day = 24 * hour;
+  const agentDeviceId = 'share:seats';
+  const share: ProviderShareReceived = {
+    shareId: 'seats', memberId: 'member', providerId, providerLabel: 'Shared seats', deviceName: 'Host', hostDeviceId: 'not-disclosed',
+    owner: { displayName: 'Friend', avatarUrl: null, region: 'global' }, status: 'active', hostOnline: true, hostCapable: true,
+  };
+  const accounts: ProviderShareQuotaAccount[] = Array.from({ length: count }, (_, index) => ({
+    state: 'ready', updatedAt: now, balance: null, windows: [
+      { kind: 'week', label: null, remainingPercent: index === 0 ? 94 : 96, resetsAt: now + (index === 0 ? 2 : 4) * day, windowMinutes: 10_080 },
+      { kind: 'session', label: null, remainingPercent: 100, resetsAt: now + 4 * hour, windowMinutes: 300 },
+    ],
+  }));
+  const insights: ProviderShareInsights = { version: 1, capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' }, usage: null, quota: { group: true, partial: false, accounts } };
+  const local: MenubarSubscriptionInput = {
+    kind: 'subscription', id: sources[0], providerId: sources[0], family: 'codex', brand: 'Local', logoSvg: '', account: null, plan: null,
+    windows: [{ kind: 'week', label: null, usedPercent: 50, resetsAtMs: now + 3.5 * day, windowMinutes: 10_080 }],
+    credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+  };
+  host.locations = [{ agentDeviceId }];
+  host.remoteViews.set(agentDeviceId, [{
+    id: providerId, name: 'Shared seats', source: 'builtin', connected: true, agents: [agent],
+    routing: { [agent]: { enabled: true } }, models: { [agent]: [{ id: model, name: model }] },
+  } as unknown as ProviderView]);
+  const shared = { agentKind, providerId, model, agentDeviceId };
+  host.route = { ...route, candidates: [route.candidates[0]!, shared] };
+  const taskIds = Array.from({ length: count }, (_, index) => `shared-task-${index}`);
+  host.usageSamples = taskIds.map(sessionId => ({ sessionId, providerId, agentDeviceId, model, atMs: now, origin: 'background' }));
+  const reader = new SharedQuotaReader({ scope: () => 'seats', shares: () => [share], accessEpoch: () => 0, read: async () => insights,
+    subscribe: () => () => {}, publish: (subscriptions, pools) => { host.quotaRouting = { subscriptions: [local, ...subscriptions], pools }; },
+    pollMs: () => 60_000 });
+  const pick = async (running = 0) => {
+    host.activities.mockReturnValue(taskIds.slice(0, running).map(sessionId => ({ sessionId, phase: 'running' })));
+    reader.refresh();
+    await reader.settled();
+    return resolver.resolve({ selection: { type: 'route', id: route.id }, dryRun: true });
+  };
+  const limit = (account: ProviderShareQuotaAccount) => { account.windows[1]!.remainingPercent = 0; };
+  try {
+    reader.setOpen(true);
+    const idle = await pick();
+    expect(idle).toMatchObject({ outcome: 'routed', route: shared });
+    expect(idle.trace[1]).toMatchObject({ quota: { usedPercent: 6, resetAtMs: now + 2 * day } });
+    expect(await pick(1)).toMatchObject({ outcome: 'routed', route: shared });
+    expect(await pick(count - 1)).toMatchObject({ outcome: 'routed', route: shared });
+    expect(await pick(count)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] }, why: 'lessBusy' });
+
+    limit(accounts[0]!);
+    const fallback = await pick();
+    expect(fallback).toMatchObject({ outcome: 'routed', route: shared });
+    expect(fallback.trace[1]).toMatchObject({ quota: { usedPercent: 4, resetAtMs: now + 4 * day } });
+    expect(await pick(count - 1)).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] }, why: 'lessBusy' });
+
+    accounts.forEach(limit);
+    const exhausted = await pick();
+    expect(exhausted).toMatchObject({ outcome: 'routed', route: { providerId: sources[0] } });
+    expect(exhausted.trace[1]).toMatchObject({ state: 'skipped', why: 'limited' });
   } finally { reader.setOpen(false); }
 });

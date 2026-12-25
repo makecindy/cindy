@@ -134,6 +134,7 @@ import { SessionHandoffCard } from './SessionHandoffCard';
 import { SessionLinkChip } from './SessionLinkChip';
 import { ProjectLinkChip } from './ProjectLinkChip';
 import { ImageLightbox } from './ImageLightbox';
+import { MediaSidebarAction } from './MediaSidebarAction';
 import { splitQuestionReferences } from '@cindy/maker-shared/interaction';
 import { useImageClipboard } from './useImageClipboard';
 import { ImageHoverPreview } from './ImageHoverPreview';
@@ -301,6 +302,7 @@ interface MarkdownRendererProps {
   renderRichAnswers?: boolean;
   galleryMessageKey?: string;
   gallerySection?: string;
+  imageCaption?: string;
   workingDir: string;
   content: string;
   isStreaming?: boolean;
@@ -618,7 +620,7 @@ function stripPrivilegedMarkdownTarget(target: MarkdownTarget): MarkdownTarget {
   return { kind: 'plain-text', href: target.href, reason: 'not-a-target' };
 }
 
-function InlineXdtAudioPlayer({ src }: { src: string }) {
+function InlineXdtAudioPlayer({ src, sessionId }: { src: string; sessionId?: string }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   useEffect(() => {
     const el = audioRef.current;
@@ -626,13 +628,16 @@ function InlineXdtAudioPlayer({ src }: { src: string }) {
     return registerMedia(el);
   }, []);
   return (
-    <audio
-      ref={audioRef}
-      controls
-      preload="metadata"
-      controlsList="nodownload"
-      src={src}
-    />
+    <span className="inline-flex max-w-full items-center gap-1">
+      <audio
+        ref={audioRef}
+        controls
+        preload="metadata"
+        controlsList="nodownload"
+        src={src}
+      />
+      <MediaSidebarAction kind="audio" src={src} sessionId={sessionId} mediaRef={audioRef} />
+    </span>
   );
 }
 
@@ -681,6 +686,7 @@ function imageFallbackName(src: string | undefined): string {
 function LightboxImage({
   src,
   alt,
+  sessionId,
   onZoom,
   streaming = false,
   allowLocalFileOpen = false,
@@ -690,6 +696,7 @@ function LightboxImage({
 }: {
   src?: string;
   alt?: string;
+  sessionId?: string;
   onZoom: (src: string) => void;
   streaming?: boolean;
   allowLocalFileOpen?: boolean;
@@ -794,6 +801,7 @@ function LightboxImage({
           <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
           <DropdownMenuContent align="start" sideOffset={2}>
             {src && <DownloadImageMenuItem src={src} />}
+            {src && <MediaSidebarAction menuItem kind="image" src={src} filename={alt} sessionId={sessionId} />}
             {canCopy && (
               <DropdownMenuItem onClick={handleCopyImage}>
                 <Copy className="mr-2 h-4 w-4" />
@@ -1340,7 +1348,7 @@ function MarkdownTargetLink({
   if (target.kind === 'audio') {
     const normalized = normalizeMarkdownImageSrc(target.href, workingDir, allowPrivilegedLinks,
       remoteMediaOrigin ?? (sessionId && fileCtx.localConfirmed !== true ? null : undefined));
-    return normalized ? <InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} /> : null;
+    return normalized ? <InlineXdtAudioPlayer src={rewriteToRemoteMediaOrigin(normalized, remoteMediaOrigin)} sessionId={sessionId} /> : null;
   }
 
   if (target.kind === 'plain-text') {
@@ -1636,6 +1644,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   insideCarousel = false,
   svgPreview = true,
   gallerySection,
+  imageCaption,
   galleryMessageKey,
   onPreviewOpenChange,
 }: MarkdownRendererProps) {
@@ -1701,6 +1710,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
     src: string;
     galleryTarget?: string;
     galleryOccurrence?: GalleryOccurrence;
+    caption?: string;
   } | null>(null);
   const setLightboxSrc = useCallback((src: string | null) => setLightbox(src ? { src } : null), []);
   const occurrenceSourceRef = useRef({
@@ -1835,6 +1845,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
           return resolved ? (
             <LightboxImage
               streaming={false}
+              sessionId={currentSessionId}
               src={resolved}
               alt={alt}
               onZoom={setLightboxSrc}
@@ -1882,6 +1893,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
               return (
                 <LightboxImage
                   streaming={isStreaming}
+                  sessionId={currentSessionId}
                   src={normalized ? rewriteToRemoteMediaOrigin(normalized, mediaOrigin) : normalized}
                   alt={alt}
                   onZoom={(clicked) =>
@@ -1889,6 +1901,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                       src: clicked,
                       galleryTarget,
                       galleryOccurrence: galleryTarget ? clickedOccurrence(galleryTarget, sourceOffset) : undefined,
+                      caption: imageCaption,
                     })}
                   documentPreview={enableDocumentGallery}
                   insideCarousel={insideCarousel}
@@ -1998,7 +2011,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         }
         const settingsTarget = allowPrivilegedLinks && href ? parseSettingsNavigationUrl(href) : null;
         if (settingsTarget) return <SettingsLinkChip target={settingsTarget} />;
-        if (allowPrivilegedLinks && href != null && hasDeepLinkPathPrefix(href, 'session/')) {
+        if (allowPrivilegedLinks && href != null && (hasDeepLinkPathPrefix(href, 'session/') || hasDeepLinkPathPrefix(href, 'group-thread/'))) {
           const childrenText = nodeToText(children).trim();
           return (
             <SessionLinkChip
@@ -2056,6 +2069,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       remoteMediaOriginProp,
       resolveMediaInWorkspace,
       embeddedMediaStreaming,
+      imageCaption,
       enableDocumentGallery,
       gallerySection,
       insideCarousel,
@@ -2121,8 +2135,10 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       {lightbox && (
         <ImageLightbox
           src={lightbox.src}
+          sessionId={currentSessionId}
           galleryTarget={lightbox.galleryTarget}
           galleryOccurrence={lightbox.galleryOccurrence}
+          caption={lightbox.caption}
           enableGallery={lightbox.galleryTarget !== undefined}
           onClose={() => setLightbox(null)}
         />
@@ -2137,6 +2153,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       )}
       {modelLightboxPath && (
         <ModelLightbox
+          sessionId={currentSessionId}
           source={{ kind: 'local', absPath: modelLightboxPath }}
           onClose={() => setModelLightboxPath(null)}
         />
@@ -2181,12 +2198,12 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
     );
   };
   const renderMediaFor = (partKey: number) => (node: RichNode) => {
-    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} />;
+    if (node.kind === 'image') return <MarkdownRendererBase {...props} content={richMarkdown(node) ?? ''} isStreaming={false} mediaStreaming={props.isStreaming ?? false} gallerySection={section(partKey, node.id)} imageCaption={richString(node, 'caption').trim()} />;
     const raw = richMediaSource(node);
     if (!raw) return null;
     if (node.kind === 'video' && youtubeVideo(raw)) return <VideoSitePreview src={raw} title={richString(node, 'alt', 'YouTube')} />;
     return resolveMediaFor(raw, node.kind === 'audio' ? 'audio' : 'video', (src, remote) =>
-      node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
+      node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
   if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source} gallerySection={section(0)} />;
