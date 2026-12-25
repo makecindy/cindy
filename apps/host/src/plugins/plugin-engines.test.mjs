@@ -799,6 +799,77 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
   assert.deepEqual(await pingHarness(), { id: 1, ok: true });
 });
 
+test('Host plugin runtime reports lifecycle admission rejections with fixed stage and reason through its log', { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  t = lifoCleanup(t);
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-lifecycle-log-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const ownerId = 'owner-lifecycle-log';
+  configureHostOwner({ userDataDir: profile, ownerId });
+  configureAppDataDir(path.join(profile, 'app-data'));
+
+  const pluginDir = path.join(profile, 'plugin-lifecycle-log');
+  fs.mkdirSync(pluginDir, { recursive: true });
+  fs.writeFileSync(path.join(pluginDir, 'main.js'), '// logic');
+  fs.writeFileSync(path.join(pluginDir, 'worker.js'), '// unused worker');
+  fs.writeFileSync(path.join(pluginDir, 'acp.js'), '');
+
+  const ghost = makeHarnessGhost(pluginDir, { namespace: 'local' });
+  const ghostKey = installedGhostStoragePart(ghost);
+  const harnessKey = `${ghostKey}:engine`;
+  const packageSha256 = 'a'.repeat(64);
+  const trust = { level: 'unverified', publisherSigned: false, publisherVerified: false, reviewed: false };
+  const manager = {
+    list: () => [ghost],
+    listAsync: async () => [ghost],
+    listNotificationCandidatesAsync: async () => [],
+    findInstalledInstance: (id) => (id === ghostKey ? ghost : null),
+    hasPendingMutationRecovery: () => false,
+    startupUninstallRejection: () => null,
+    readApprovedInstallReceipt: () => ({ id: ghost.manifest.id, namespace: 'local', packageSha256, trust }),
+    update: async () => ({ ghost }),
+    setEnabled: async (_relId, next) => ({ ghost: { ...ghost, enabled: next } }),
+  };
+
+  const warnings = [];
+  const log = { trace() {}, debug() {}, info() {}, warn: (message, fields) => warnings.push({ message, fields }), error() {}, fatal() {}, child() { return log; } };
+  const pluginRuntime = await createHostPluginRuntime({
+    profileDir: profile,
+    ownerId,
+    manager,
+    log,
+    credentials: { read: () => null, write: () => {}, remove: () => true },
+    getLoginEmail: () => null,
+    modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
+    appContext: () => ({ ok: true, context: { uiLocale: 'en' } }),
+    getSession: () => undefined,
+    invalidateFileConfirmations() {}, requestFileConfirmation: async () => false,
+    publish() {},
+    assets: {
+      nodeWorker: path.join(profile, 'unused-node-worker.cjs'),
+      libraryWorker: path.join(profile, 'unused-library-worker.mjs'),
+      bridgeSource: '',
+      executablePath: null,
+      close: async () => {},
+    },
+  });
+  t.after(() => pluginRuntime.close());
+  await pluginRuntime.reconcile();
+  warnings.length = 0;
+
+  const releaseHold = pluginRuntime.builtinChanges.hold(ghostKey);
+  try {
+    await assert.rejects(getPluginHarnessRegistry().spawn(harnessKey), /PLUGIN_LIFECYCLE_INVALIDATED/);
+  } finally {
+    releaseHold();
+  }
+  const admissionWarnings = warnings.filter(entry => entry.message === 'plugin lifecycle admission rejected');
+  assert.deepEqual(admissionWarnings, [{
+    message: 'plugin lifecycle admission rejected',
+    fields: { stage: 'plugin-admission', reason: 'admission-held' },
+  }]);
+  assert.deepEqual(Object.keys(admissionWarnings[0].fields).sort(), ['reason', 'stage']);
+});
+
 test('Host spawnHarness uses validated workingDir only for local harnesses and keeps invalid, plugin-root, remote, and ordinary workers on isolated plugin cwd', { timeout: TEST_TIMEOUT_MS }, async (t) => {
   t = lifoCleanup(t);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-harness-cwd-'));

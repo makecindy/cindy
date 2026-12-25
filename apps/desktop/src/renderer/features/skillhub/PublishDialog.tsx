@@ -900,6 +900,9 @@ export function PublishDialog({
                   placeholder="1.0.0"
                   readOnly={isLocked}
                 />
+                {typeof skill.frontmatter?.['version'] === 'number' && (
+                  <p className="text-xs text-[var(--text-secondary)]">{t('skillhub.publishDialog.numericVersionHint')}</p>
+                )}
                 {versionError && (
                   <p className="text-xs text-[var(--error-fg)]">{t('skillhub.publishDialog.versionFormatHint')}</p>
                 )}

@@ -480,7 +480,7 @@ export class Companions {
     };
     room.readTimer = setTimeout(ack,250);
   }
-  async readRoom(older = false) {
+  async readRoom(older = false, quiet = false) {
     const room = this.open;
     if (!room || (older && !room.before)) return;
     if (room.loading) {
@@ -489,7 +489,7 @@ export class Companions {
     }
     const current = () => this.app.companions === this && this.open === room;
     room.loading = true;
-    this.app.show({ cloudLoading: true, cloudError: false });
+    this.app.show({ cloudLoading: !quiet || !room.messages.size, cloudError: false });
     try {
       if (room.group && room.host) {
         const peer = this.app.home.peers.get(room.host);
@@ -624,7 +624,7 @@ export class Companions {
         this.app.show({ cloudLoading: false });
         if (room.refreshRequested) {
           room.refreshRequested = false;
-          await this.readRoom();
+          await this.readRoom(false, quiet);
         }
       }
     }
