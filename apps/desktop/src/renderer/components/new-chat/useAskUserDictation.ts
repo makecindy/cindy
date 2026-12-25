@@ -81,6 +81,8 @@ type AskUserUndoState = {
   historyId: string | null;
 };
 
+const LONG_SILENT_RECORDING_THRESHOLD_MS = 3_000;
+
 function supportsSystemAudioMute(): boolean {
   const platform = window.electronAPI?.platform;
   return platform === 'darwin' || platform === 'win32' || platform === 'linux';
@@ -136,6 +138,9 @@ export function useAskUserDictation(
   const startReadyRef = useRef<Promise<void>>(Promise.resolve());
   const mutedRef = useRef(false);
   const pendingMuteRef = useRef<Promise<void> | null>(null);
+  const silentAudioMsRef = useRef(0);
+  const hasRecordingContentRef = useRef(false);
+  const hasCaptureSoundRef = useRef<(() => boolean) | null>(null);
   const samplesRef = useRef<RecordingSamplesRef['current']>(null);
   const audioAccumulatorRef = useRef(new FailedVoiceAudioAccumulator());
   const retainedAudioRef = useRef<RetainedFailedVoiceAudio | null>(null);
@@ -302,6 +307,7 @@ export function useAskUserDictation(
     });
     function handleEvent(event: VoiceInputRendererEvent): void {
       if (event.type === 'draft') {
+        if (event.text.trim()) hasRecordingContentRef.current = true;
         const anchor = anchorRef.current;
         if (!anchor) return;
         const value = spliceText(anchor.text, anchor.range, event.text).value;
@@ -310,6 +316,7 @@ export function useAskUserDictation(
         return;
       }
       if (event.type === 'submitted') {
+        if (event.text.trim()) hasRecordingContentRef.current = true;
         const anchor = anchorRef.current;
         if (!anchor) return;
         const beforeSpanText = anchor.text.slice(anchor.range.start, anchor.range.end);
@@ -435,6 +442,9 @@ export function useAskUserDictation(
     pendingStartRunRef.current = null;
     audioAccumulatorRef.current.clear();
     clearRetainedAudio();
+    silentAudioMsRef.current = 0;
+    hasRecordingContentRef.current = false;
+    hasCaptureSoundRef.current = null;
     setLastError(null);
     clearSpeakerFiltered();
     setCaptureReady(false);
@@ -467,7 +477,14 @@ export function useAskUserDictation(
         onPcmCaptured: (pcm) => audioAccumulatorRef.current.append(pcm),
         isInStartCueEchoWindow: () => cueEchoTracker.isInEchoWindow(),
         onSamples: (pcm) => samplesRef.current?.(pcm),
-        appendAudioChunk: (chunk) => { api.appendAudio(chunk); },
+        onSoundDetected: () => { hasRecordingContentRef.current = true; },
+        onSoundEvidenceAvailable: (hasSound) => { hasCaptureSoundRef.current = hasSound; },
+        appendAudioChunk: (chunk) => {
+          if (!hasRecordingContentRef.current && !chunk.trace.startCueEchoWindow) {
+            silentAudioMsRef.current += chunk.trace.durationMs;
+          }
+          api.appendAudio(chunk);
+        },
         onInterrupted: (message) => { if (attemptRef.current === attempt) void fail(message, { captureFailed: true }); },
         onStateChange: () => undefined,
         getFallbackMessage: () => t('settings.voiceInput.microphone.errors.fallbackToAuto'),
@@ -626,6 +643,8 @@ export function useAskUserDictation(
     const completion = new Promise<boolean>((resolve) => { resolveCompletion = resolve; });
     completionRef.current = { promise: completion, resolve: resolveCompletion };
     runIdRef.current = null;
+    silentAudioMsRef.current = 0;
+    hasRecordingContentRef.current = true;
     setLastError(null);
     clearSpeakerFiltered();
     setCaptureReady(false);
@@ -701,6 +720,38 @@ export function useAskUserDictation(
         const settings = getVoiceInputSettings();
         if (settings.playInteractionSound) playVoiceInputEndCue();
         await stopEngine();
+        if (attemptRef.current !== attempt) return false;
+        if (hasCaptureSoundRef.current?.()) hasRecordingContentRef.current = true;
+        if (!hasRecordingContentRef.current) {
+          const silentAudioMs = silentAudioMsRef.current;
+          const shouldPromptLongSilence = silentAudioMs >= LONG_SILENT_RECORDING_THRESHOLD_MS;
+          const diagnostic = {
+            stage: 'stop',
+            reason: shouldPromptLongSilence ? 'long_silent_recording' : 'silent_recording',
+            silentAudioMs,
+            promptShown: shouldPromptLongSilence,
+          };
+          if (shouldPromptLongSilence) {
+            log.warn('ask-user voice input stopped after long silence without recognition', diagnostic);
+            const runId = runIdRef.current;
+            runIdRef.current = null;
+            anchorRef.current = null;
+            draftTextRef.current = null;
+            setLiveText(null);
+            if (runId) {
+              await window.electronAPI.voiceInput.cancel({ runId }).catch((cancelError) => {
+                log.warn(
+                  'ask-user voice input cancel failed after silent stop',
+                  cancelError instanceof Error ? cancelError.message : String(cancelError),
+                );
+              });
+            }
+            reportError(t('voiceInputOverlay.noSoundDetectedCheckMicrophone'));
+            setVoiceState('done');
+            return completion ? await completion.promise : true;
+          }
+          log.info('silent recording ended without ASR finalization', diagnostic);
+        }
         if (runIdRef.current) {
           if (stateRef.current === 'listening') setVoiceState('submitting');
           const result = await window.electronAPI.voiceInput.stop();
