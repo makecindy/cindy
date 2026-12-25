@@ -182,6 +182,26 @@ describe('interaction shared model', () => {
       { text: '。' },
     ]);
   });
+
+  it('keeps spaced UNC and file URL paths whole and recognizes UNC absolute references', () => {
+    const spacedUnc = String.raw`\\nas\team\My Folder\report.pdf`;
+    const chineseUnc = String.raw`\\nas\team\共享 文档\报告.pdf`;
+    expect(splitQuestionReferences(`请确认 ${spacedUnc} 与 ${chineseUnc} 是否正确`)).toEqual([
+      { text: `请确认 ${spacedUnc} 与 ${chineseUnc} 是否正确` },
+    ]);
+    const spacedFileUrl = 'file:///Users/alice/My Folder/report.pdf';
+    expect(splitQuestionReferences(`请确认 ${spacedFileUrl} 是否正确`)).toEqual([
+      { text: `请确认 ${spacedFileUrl} 是否正确` },
+    ]);
+    const uncDirectory = String.raw`\\nas\team\共享目录`;
+    expect(splitQuestionReferences(uncDirectory)).toEqual([{ text: uncDirectory, href: uncDirectory }]);
+    expect(splitQuestionReferences('`' + uncDirectory + '`')).toEqual([{ text: uncDirectory, href: uncDirectory }]);
+    const uncFile = String.raw`\\nas\share\a.txt`;
+    expect(splitQuestionReferences(`/tmp/foo ${uncFile}`)).toEqual([
+      { text: '/tmp/foo', href: '/tmp/foo' }, { text: ' ' },
+      { text: uncFile, href: uncFile },
+    ]);
+  });
   it('keeps original questions attached to late answers without including skipped questions', () => {
     expect(formatAsyncQuestionSupplement([{ question: 'Scope?\nDetails?', header: 'Scope' }, { question: 'Skipped?' }],
       { Scope: 'Mobile too', 'Skipped?': '' })).toBe('> Scope?\n> Details?\n\nMobile too');
