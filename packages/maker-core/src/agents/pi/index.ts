@@ -2557,7 +2557,7 @@ export class PiAgent extends BaseAgent {
           resumeSessionId: opts.resumeSessionId,
         });
         nativeProviders = (resolved?.providers ?? []).filter(provider =>
-          !provider.nativeAuth || (!remote && !hosted && !reviewMode));
+          !provider.nativeAuth || (!remote && !hosted));
         nativeEnv = resolved?.env ?? {};
       } catch (err) {
         if (err instanceof PiNativeProviderProxyNotReadyError) throw err;
