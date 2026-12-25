@@ -9195,6 +9195,7 @@
         },
         "officialHint": "No app setup required — connects directly to your Cindy account.",
         "added": "Added",
+        "wechatOnlyOne": "You can connect one personal WeChat account at a time on this computer. Once connected, go back, open “{{bot}}” and choose a buddy under “{{target}}” to reply.",
         "personalOnlyOne": "For now, each app can connect only one bot of your own. To add more, add them for a buddy under Messaging platforms."
       },
       "rows": {
@@ -26375,8 +26376,9 @@
         "description": "Email the following information to {{email}} to request an invoice.",
         "requiredInfo": "Include these details in your email:",
         "emailSubject": "Invoice request for order {{orderId}}",
-        "personalInvoicePolicy": "Invoices for Cindy Personal top-ups are issued in <strong>an individual’s name</strong> by default. You can use your name or “Individual” as the invoice title. If you need an invoice in your company’s name for expense reimbursement, provide <strong>a reimbursement statement bearing the company’s official stamp</strong> and specifying the invoice title.",
-        "invoiceTitleHint": "Instructions: For an individual invoice, enter your name or “Individual”. For an invoice in your company’s name for expense reimbursement, attach a reimbursement statement bearing the company’s official stamp and specifying the invoice title.",
+        "personalApplication": "Cindy Personal",
+        "invoiceTitleHint": "For a personal invoice, enter your name or “Individual”. For a company invoice, enter the company name and tax ID.",
+        "overseasTitleHint": "For a personal invoice, enter your name or “Individual”. For a company invoice, include the company name, registered address and tax ID if available.",
         "emailBody": "Hello,\n\nI would like to request an invoice for the following order:\n\n────────────────────\nOrder ID: {{orderId}}\nProvider transaction ID: {{providerTransactionId}}\nApplication: {{application}}\nPayment method: {{paymentMethod}}\nInvoice amount: {{amount}}\nInvoice title: \n{{invoiceTitleHint}}\n\nContact person: \nPhone number: \nEmail: \n────────────────────\n\nThank you.",
         "sendAction": "Send Invoice Request",
         "emailCopied": "Support email copied",
@@ -26392,6 +26394,8 @@
           "application": "Application",
           "paymentMethod": "Payment method",
           "amount": "Invoice amount",
+          "companyAddress": "Registered address",
+          "taxId": "Tax ID",
           "invoiceTitle": "Invoice title",
           "contact": "Contact person",
           "phone": "Phone number",
@@ -26411,7 +26415,9 @@
           "phoneOptional": "Phone (optional)",
           "phonePlaceholder": "Phone number",
           "holdHint": "Requests are sent to finance 7 days after payment, and the invoice will be emailed once issued.",
-          "companyMailHint": "Send the stamped reimbursement statement and order details to",
+          "companyName": "Company name",
+          "taxIdOptional": "Tax ID (optional)",
+          "domesticInvoiceOnly": "Only standard VAT invoices are available.",
           "submitAction": "Submit Request",
           "submitting": "Submitting…",
           "detailTitle": "Invoice Status",
@@ -26432,7 +26438,7 @@
           },
           "statusHints": {
             "REQUESTED": "Will be submitted to finance 7 days after payment. You can withdraw it before then.",
-            "SENT": "Submitted to finance. The invoice will be emailed to you once issued.",
+            "SENT": "Submitted to finance. The invoice is expected to be issued and sent to the delivery email within 3 business days.",
             "ISSUED": "Your invoice has been issued and sent to the delivery email.",
             "VOID_REQUESTED": "Waiting for finance to void this invoice.",
             "VOIDED": "This invoice has been voided.",
@@ -26446,6 +26452,7 @@
             "numberCopyFailed": "Couldn’t copy the invoice number. Try again."
           },
           "errors": {
+            "taxIdInvalid": "Enter a 15–20 character tax ID using letters and numbers.",
             "titleRequired": "Enter an invoice title.",
             "emailInvalid": "Enter a valid delivery email.",
             "invalidParams": "Check the invoice title and email, then try again.",

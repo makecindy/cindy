@@ -9196,6 +9196,7 @@
         },
         "officialHint": "Keine eigene App nötig — verbindet sich direkt mit deinem Cindy-Konto.",
         "added": "Hinzugefügt",
+        "wechatOnlyOne": "Auf diesem Computer kannst du nur ein privates WeChat-Konto gleichzeitig verbinden. Geh nach dem Verbinden zurück, öffne „{{bot}}“ und wähle unter „{{target}}“ einen Freund aus, der antworten soll.",
         "personalOnlyOne": "Vorerst kannst du pro App nur einen eigenen Bot verbinden. Weitere fügst du einem Freund unter Messaging-Plattformen hinzu."
       },
       "rows": {
@@ -26377,8 +26378,9 @@
         "description": "Sende die folgenden Angaben per E-Mail an {{email}}, um eine Rechnung anzufordern.",
         "requiredInfo": "Gib in deiner E-Mail bitte Folgendes an:",
         "emailSubject": "Rechnungsanfrage für Bestellung {{orderId}}",
-        "personalInvoicePolicy": "Rechnungen für Cindy Personal-Aufladungen werden standardmäßig auf <strong>den Namen einer Privatperson</strong> ausgestellt. Du kannst deinen Namen oder „Privatperson“ als Rechnungsempfänger angeben. Wenn du für eine Kostenerstattung eine Rechnung auf den Namen deines Unternehmens benötigst, lege <strong>eine Kostenerstattungserklärung mit dem offiziellen Firmenstempel</strong> vor, in der der Rechnungsempfänger angegeben ist.",
-        "invoiceTitleHint": "Hinweise: Gib für eine Privatrechnung deinen Namen oder „Privatperson“ ein. Für eine Rechnung auf den Namen deines Unternehmens zur Kostenerstattung füge eine Kostenerstattungserklärung mit dem offiziellen Firmenstempel bei, in der der Rechnungsempfänger angegeben ist.",
+        "personalApplication": "Cindy Personal",
+        "invoiceTitleHint": "Geben Sie für eine private Rechnung Ihren Namen oder „Privatperson“ an. Geben Sie für eine Firmenrechnung den Firmennamen und die Steuernummer an.",
+        "overseasTitleHint": "Geben Sie für eine private Rechnung Ihren Namen oder „Privatperson“ an. Geben Sie für eine Firmenrechnung den Firmennamen, die Anschrift des Firmensitzes und, falls vorhanden, die Steuernummer an.",
         "emailBody": "Hallo,\n\nich möchte eine Rechnung für die folgende Bestellung anfordern:\n\n────────────────────\nBestell-ID: {{orderId}}\nTransaktions-ID des Zahlungsanbieters: {{providerTransactionId}}\nAnwendung: {{application}}\nZahlungsmethode: {{paymentMethod}}\nRechnungsbetrag: {{amount}}\nRechnungsempfänger: \n{{invoiceTitleHint}}\n\nKontaktperson: \nTelefonnummer: \nE-Mail: \n────────────────────\n\nVielen Dank.",
         "sendAction": "Rechnungsanfrage senden",
         "emailCopied": "Support-E-Mail-Adresse kopiert",
@@ -26394,6 +26396,8 @@
           "application": "Anwendung",
           "paymentMethod": "Zahlungsmethode",
           "amount": "Rechnungsbetrag",
+          "companyAddress": "Anschrift des Firmensitzes",
+          "taxId": "Steuernummer",
           "invoiceTitle": "Rechnungsempfänger",
           "contact": "Kontaktperson",
           "phone": "Telefonnummer",
@@ -26413,7 +26417,9 @@
           "phoneOptional": "Telefon (optional)",
           "phonePlaceholder": "Telefonnummer",
           "holdHint": "Anfragen werden 7 Tage nach Zahlung an die Buchhaltung gesendet und nach Ausstellung per E-Mail zugestellt.",
-          "companyMailHint": "Senden Sie den gestempelten Kostenerstattungsnachweis und die Bestelldaten an",
+          "companyName": "Firmenname",
+          "taxIdOptional": "Steuernummer (optional)",
+          "domesticInvoiceOnly": "Es sind nur reguläre Mehrwertsteuerrechnungen verfügbar.",
           "submitAction": "Anfrage senden",
           "submitting": "Wird gesendet…",
           "detailTitle": "Rechnungsstatus",
@@ -26434,7 +26440,7 @@
           },
           "statusHints": {
             "REQUESTED": "Wird 7 Tage nach Zahlung an die Buchhaltung übermittelt. Bis dahin können Sie die Anfrage zurückziehen.",
-            "SENT": "An die Buchhaltung übermittelt. Nach Ausstellung erhalten Sie die Rechnung per E-Mail.",
+            "SENT": "Die Anfrage liegt der Finanzabteilung vor. Die Rechnung wird voraussichtlich innerhalb von 3 Werktagen ausgestellt und an die angegebene E-Mail-Adresse gesendet.",
             "ISSUED": "Ihre Rechnung wurde ausgestellt und per E-Mail gesendet.",
             "VOID_REQUESTED": "Wartet auf Stornierung durch die Buchhaltung.",
             "VOIDED": "Diese Rechnung wurde storniert.",
@@ -26448,6 +26454,7 @@
             "numberCopyFailed": "Rechnungsnummer konnte nicht kopiert werden"
           },
           "errors": {
+            "taxIdInvalid": "Geben Sie eine Steuernummer mit 15 bis 20 Buchstaben oder Ziffern ein.",
             "titleRequired": "Bitte geben Sie einen Rechnungsempfänger ein.",
             "emailInvalid": "Bitte geben Sie eine gültige E-Mail-Adresse ein.",
             "invalidParams": "Bitte prüfen Sie Rechnungsempfänger und E-Mail-Adresse.",

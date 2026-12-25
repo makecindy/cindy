@@ -3739,6 +3739,11 @@ assertRouteCurrent();
 
   async oneShot(prompt: string, opts?: OneShotOptions): Promise<string> {
     const log = this.deps.logger.child('codex/oneShot');
+    let cancellation: DOMException | undefined;
+    const abort = (): never => {
+      cancellation = new DOMException('aborted', 'AbortError');
+      throw cancellation;
+    };
     const timeoutMs = opts?.timeoutMs ?? 30_000;
     const developerInstructions = [opts?.systemPrompt, opts?.responseInstructions]
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
@@ -3873,7 +3878,7 @@ assertRouteCurrent();
         resolve({ kind: 'error', message: '__ABORTED__' });
         interrupt();
       };
-      if (opts?.signal?.aborted) throw new DOMException('aborted', 'AbortError');
+      if (opts?.signal?.aborted) abort();
       opts?.signal?.addEventListener('abort', onAbort, { once: true });
       const started = await host.request<TurnStartResponse>(Method.TurnStart, {
         threadId,
@@ -3898,9 +3903,7 @@ assertRouteCurrent();
       if (r.message === '__TIMEOUT__') {
         throw new OneShotError('timeout', `Codex oneShot timed out after ${timeoutMs}ms`);
       }
-      if (r.message === '__ABORTED__') {
-        throw new DOMException('aborted', 'AbortError');
-      }
+      if (r.message === '__ABORTED__') abort();
       throw new OneShotError('malformed', `Codex error: ${r.message}`);
     } catch (err) {
       if (err instanceof OneShotError) {
@@ -3908,7 +3911,8 @@ assertRouteCurrent();
         throw err;
       }
       log.error('oneShot failed', { error: String(err) });
-      throw new OneShotError('network', err instanceof Error ? err.message : String(err));
+      throw new OneShotError('network', err instanceof Error ? err.message : String(err),
+        cancellation && err === cancellation ? { cause: cancellation } : undefined);
     } finally {
       if (timer) clearTimeout(timer);
       if (onAbort) opts?.signal?.removeEventListener('abort', onAbort);
