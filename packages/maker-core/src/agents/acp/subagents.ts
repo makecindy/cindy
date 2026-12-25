@@ -157,7 +157,10 @@ export class AcpSubagents {
           data: {
             toolUseId: child.taskId,
             toolName: 'acp:subagent',
-            input: { name: child.title ?? id, description: child.description },
+            input: {
+              ...(child.title ? { name: child.title } : {}),
+              ...(child.description ? { description: child.description } : {}),
+            },
           },
         },
       ]);
@@ -171,7 +174,10 @@ export class AcpSubagents {
           data: {
             toolUseId: child.taskId,
             toolName: 'acp:subagent',
-            input: { name: child.title ?? id, description: child.description },
+            input: {
+              ...(child.title ? { name: child.title } : {}),
+              ...(child.description ? { description: child.description } : {}),
+            },
             acpInputPatch: true,
           },
         },

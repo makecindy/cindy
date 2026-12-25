@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildAgentTaskCardModel, normalizeAgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import type { AgentEvent } from '../../types/events.js';
 import { AcpSubagents } from './subagents.js';
 import { AcpUpdateTranslator } from './translator.js';
@@ -39,5 +40,77 @@ describe('AcpSubagents', () => {
     subagents.announce('root', 'root', running);
     subagents.announce('root', 'root', idle);
     expect(summaries(events).at(-1)).toBe('');
+  });
+
+  it('does not use the raw child session id as the task name when the subagent has no title', () => {
+    const { events, subagents } = create();
+    subagents.announce('root', 'root', {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-uuid-123',
+      description: 'Count the rows',
+    });
+    const toolUses = events
+      .filter((event) => event.type === 'tool_use')
+      .map((event) => event.data as { toolName: string; input: Record<string, unknown> });
+    expect(toolUses).toHaveLength(1);
+    expect(toolUses[0]!.input).not.toHaveProperty('name');
+    expect(toolUses[0]!.input).toMatchObject({ description: 'Count the rows' });
+    const update = normalizeAgentTaskUpdate(
+      events.find((event) => event.type === 'agent_task_update')!.data,
+    );
+    expect(buildAgentTaskCardModel({
+      toolName: toolUses[0]!.toolName,
+      toolInput: toolUses[0]!.input,
+      update: update ?? undefined,
+    }).title).toBe('Count the rows');
+  });
+
+  it('does not add the raw child session id as the name when a description arrives late', () => {
+    const { events, subagents } = create();
+    subagents.announce('root', 'root', {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-uuid-123',
+      state: { state: 'running' },
+    });
+    subagents.announce('root', 'root', {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-uuid-123',
+      description: 'Count the rows',
+    });
+    const toolUses = events
+      .filter((event) => event.type === 'tool_use')
+      .map((event) => event.data as { toolName: string; input: Record<string, unknown> });
+    expect(toolUses).toHaveLength(2);
+    expect(toolUses[0]!.input).not.toHaveProperty('name');
+    expect(toolUses[1]!.input).not.toHaveProperty('name');
+    expect(toolUses[1]!.input).toMatchObject({ description: 'Count the rows' });
+    expect(buildAgentTaskCardModel({
+      toolName: toolUses[1]!.toolName,
+      toolInput: toolUses[1]!.input,
+    }).title).toBe('Count the rows');
+  });
+
+  it('keeps a real subagent title in the task name when a description arrives late', () => {
+    const { events, subagents } = create();
+    subagents.announce('root', 'root', {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-uuid-123',
+      title: 'Counter',
+    });
+    subagents.announce('root', 'root', {
+      sessionUpdate: 'subagent_update',
+      sessionId: 'child-uuid-123',
+      description: 'Count the rows',
+    });
+    const toolUses = events
+      .filter((event) => event.type === 'tool_use')
+      .map((event) => event.data as { toolName: string; input: Record<string, unknown> });
+    expect(toolUses).toHaveLength(2);
+    expect(toolUses[0]!.input).toMatchObject({ name: 'Counter' });
+    expect(toolUses[1]!.input).toMatchObject({ name: 'Counter', description: 'Count the rows' });
+    expect(buildAgentTaskCardModel({
+      toolName: toolUses[1]!.toolName,
+      toolInput: toolUses[1]!.input,
+    }).title).toBe('Counter');
   });
 });
