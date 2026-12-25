@@ -194,6 +194,7 @@ export class AnsiTerminalBuffer {
   private truncated = false;
   private droppedLines = 0;
   private pendingEscape = '';
+  private controlString: 'osc' | 'other' | null = null;
 
   constructor(options: { maxLines?: number; maxChars?: number; maxLineCells?: number; cols?: number } = {}) {
     this.maxLines = Math.max(20, options.maxLines ?? 500);
@@ -295,6 +296,7 @@ export class AnsiTerminalBuffer {
     this.cursorCol = 0;
     this.totalChars = 0;
     this.pendingEscape = '';
+    this.controlString = null;
   }
 
   resetAll(): void {
@@ -312,6 +314,15 @@ export class AnsiTerminalBuffer {
     let i = 0;
     while (i < text.length) {
       const code = text.charCodeAt(i);
+
+      if (this.controlString !== null) {
+        const cancelled = code === 0x18 || code === 0x1a;
+        if (code === 0x1b || cancelled || (code === 0x07 && this.controlString === 'osc')) {
+          this.controlString = null;
+        }
+        if (code !== 0x1b) i += 1;
+        continue;
+      }
 
       if (code === 0x1b) {
         if (i + 1 >= text.length) {
@@ -340,29 +351,9 @@ export class AnsiTerminalBuffer {
           i = j + 1;
           continue;
         }
-        if (next === ']') {
-          let j = i + 2;
-          let foundEnd = -1;
-          while (j < text.length) {
-            if (text.charCodeAt(j) === 0x07) {
-              foundEnd = j + 1;
-              break;
-            }
-            if (text.charCodeAt(j) === 0x1b && j + 1 < text.length && text[j + 1] === '\\') {
-              foundEnd = j + 2;
-              break;
-            }
-            j += 1;
-          }
-          if (foundEnd < 0) {
-            if (text.length - i <= 256) {
-              this.pendingEscape = text.slice(i);
-              break;
-            }
-            i += 2;
-            continue;
-          }
-          i = foundEnd;
+        if (next === ']' || next === 'P' || next === 'X' || next === '^' || next === '_') {
+          this.controlString = next === ']' ? 'osc' : 'other';
+          i += 2;
           continue;
         }
         if (next === '(' || next === ')' || next === '*' || next === '+') {
