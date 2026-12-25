@@ -754,20 +754,20 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       ): Promise<void> => {
         if (!service?.isDesktopStandby || !activeBefore) return;
         const beforeLeases = activeBefore.leases?.length ? activeBefore.leases : [activeBefore.lease];
-        let current = activeDaemonSession(service);
-        if (!current || current.peer !== activeBefore.peer) {
-          const status = await fetchStatusBounded(service);
-          current = status ? activeLeasesOf(status.activeRemoteDesktop) : null;
+        let stopped = 0;
+        for (const leaseId of beforeLeases) {
+          try {
+            await service.requestDesktop(activeBefore.peer, { op: 'stop', lease: leaseId });
+            stopped += 1;
+            totalStopped += 1;
+            rememberBounded(displacedDaemonLeases, leaseId);
+            markDaemonLeaseInactive(leaseId);
+            removePendingDaemonLeases(service, [leaseId]);
+          } catch (error) {
+            if (!isEndedLeaseError(error)) throw error;
+          }
         }
-        if (!current || current.peer !== activeBefore.peer) return;
-        const currentLeases = current.leases?.length ? current.leases : [current.lease];
-        const retained = beforeLeases.filter((lease) => currentLeases.includes(lease));
-        if (retained.length === 0) return;
-        await stopDaemonExactly({
-          lease: retained[0],
-          peer: activeBefore.peer,
-          leases: retained,
-        });
+        if (stopped > 0) rememberBounded(displacedPeers, activeBefore.peer);
       };
       const daemonSnapshotMatches = async (
         activeBefore: { lease: string; peer: string; leases?: string[] } | null,
@@ -819,7 +819,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           const snapshotMatch = daemonBefore
             ? await daemonSnapshotMatches(daemonBefore)
             : 'match';
-          if (snapshotMatch === 'mismatch') {
+          if (snapshotMatch !== 'match') {
             const reply = await service!.requestDesktop(peer, { op: 'lockScreen' });
             if (!reply || typeof reply !== 'object' ||
               (reply as { locked?: unknown }).locked !== true) {
@@ -842,7 +842,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       }
       if (wantLock && !locked && daemonCandidate && !embeddedFirst) {
         try {
-          if (embeddedTargeted) {
+          if (embeddedTargeted && embeddedSnapshotMatches()) {
             await stopEmbedded(lockPayload);
             embeddedLockedByForce = true;
           } else {

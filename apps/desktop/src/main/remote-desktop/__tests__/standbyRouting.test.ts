@@ -1579,6 +1579,64 @@ describe('multi-display standby routing', () => {
     })).resolves.toMatchObject({ controlling: true });
   });
 
+  it('stops the known daemon lease when status stays unavailable after an embedded stop', async () => {
+    const h = createStandbyHarness({ platform: 'linux' });
+    h.setStandbyConnected(false);
+    await h.route('viewer-b', { op: 'start', displayId: '1' }, 'relay');
+    h.setStandbyConnected(true);
+    h.setDaemonActive({ lease: 'B1', peer: 'viewer-b' });
+    h.fetchStatus.mockRejectedValue(new Error('503'));
+    const ops: unknown[] = [];
+    h.requestDesktop.mockImplementation(async (_peer: string, request: unknown) => {
+      ops.push(request);
+      return { ok: true };
+    });
+    h.requestEmbedded.mockImplementation(async (requestPeer, request, source) => {
+      if ((request as { op?: string }).op === 'forceStop') {
+        h.setDaemonActive({ lease: 'B2', peer: 'viewer-b' });
+      }
+      return h.embedded.controller.request(requestPeer, request, source);
+    });
+
+    await expect(h.route('admin', {
+      op: 'forceStop', peerDeviceId: 'viewer-b',
+    }, 'relay')).resolves.toEqual({ stopped: 2 });
+    expect(ops).toContainEqual({ op: 'stop', lease: 'B1' });
+    expect(ops).not.toContainEqual({ op: 'stop', lease: 'B2' });
+  });
+
+  it('uses embedded lock and exact cleanup when daemon status stays unavailable', async () => {
+    const h = createStandbyHarness({ platform: 'linux' });
+    const started = await h.route('viewer-b', { op: 'start', displayId: '1' }, 'relay') as {
+      lease: string;
+    };
+    h.setDaemonActive({ lease: 'B2', peer: 'viewer-b' });
+    let fetchCalls = 0;
+    h.fetchStatus.mockImplementation(async () => {
+      fetchCalls += 1;
+      if (fetchCalls === 1) {
+        return { activeRemoteDesktop: { lease: started.lease, peer: 'viewer-b' } };
+      }
+      throw new Error('503');
+    });
+    const ops: unknown[] = [];
+    h.requestDesktop.mockImplementation(async (_peer: string, request: unknown) => {
+      ops.push(request);
+      if ((request as { op?: string }).op === 'lockScreen' ||
+        ((request as { op?: string; lockScreen?: boolean }).op === 'forceStop' &&
+          (request as { lockScreen?: boolean }).lockScreen === true)) {
+        throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+      }
+      return { ok: true };
+    });
+
+    await expect(h.route('admin', {
+      op: 'forceStop', peerDeviceId: 'viewer-b', lockScreen: true,
+    }, 'relay')).resolves.toEqual({ stopped: 1, locked: true });
+    expect(ops).toContainEqual({ op: 'stop', lease: started.lease });
+    expect(ops).not.toContainEqual({ op: 'stop', lease: 'B2' });
+  });
+
   it.each([true, false])(
     'uses the live daemon peer for old daemon takeover when the bridge cache is stale (lock=%s)',
     async (lockScreen) => {
