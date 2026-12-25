@@ -61,6 +61,7 @@ export const getAppShortcutCombos = (id: AppShortcutId) =>
   getEffectiveAppShortcuts(overrides, 'darwin').get(id) ?? [];
 export const getAppShortcutOverrides = () => overrides;
 export const getAppShortcutGlobalFailures = (): AppShortcutId[] => [];
+export const getVoiceShortcutCombos = (): AppShortcutCombo[] => [];
 export const getAppShortcutPlatform = () => 'darwin';
 export const getAppShortcutLinuxX11 = () => false;
 export const getWaylandGlobalShortcutsStatus = () => EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS;

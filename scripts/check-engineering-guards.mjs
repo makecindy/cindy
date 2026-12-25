@@ -28,6 +28,22 @@ const SKIP_DIRS = new Set([
 ]);
 
 const requireDesktop = createRequire(new URL('../apps/desktop/package.json', import.meta.url));
+
+const MODEL_IDENTITY_RULES_REL = 'packages/model-providers/catalog/model-identity.json';
+const MODEL_IDENTITY_RULES = JSON.parse(fs.readFileSync(path.join(ROOT, MODEL_IDENTITY_RULES_REL), 'utf8'));
+const MODEL_VENDORS = new Set([
+  ...MODEL_IDENTITY_RULES.families.flatMap((family) => family.vendors ?? []),
+  ...(MODEL_IDENTITY_RULES.publishers ?? []),
+]);
+const MODEL_FAMILY_IDS = new Set(MODEL_IDENTITY_RULES.families.map((family) => family.id));
+const MODEL_VOCABULARY_ALLOWLIST = [
+  'packages/model-providers/src/modelIdentity/',
+  'packages/model-providers/src/providerBranding.ts',
+  'packages/model-providers/src/compactModelName.ts',
+];
+const MODEL_VENDOR_ALTERNATION_RE = /\((?:\?:)?([^()]*\|[^()]*)\)/g;
+const MODEL_FAMILY_MAPPING_RE = /['"]?([a-z0-9][a-z0-9_-]*)['"]?\s*:\s*['"]([a-z0-9][a-z0-9_-]*)['"]/g;
+const MODEL_VOCABULARY_MIN_HITS = 4;
 let cachedTs;
 function loadTs() {
   if (!cachedTs) cachedTs = requireDesktop('typescript');
@@ -50,6 +66,7 @@ export const STRICT_RULES = [
   'noSignedBigintInodeComparison',
   'noOrdinaryComments',
   'noUnapprovedNativeMessageBox',
+  'noLocalModelVocabulary',
   'noAdHocExecutionPolicyGates',
 ];
 
@@ -989,6 +1006,33 @@ export function scanFileSource(relPath, code) {
   return hits;
 }
 
+export function scanModelVocabulary(relPath, code) {
+  const rel = toPosix(relPath);
+  if (MODEL_VOCABULARY_ALLOWLIST.some((entry) => rel.startsWith(entry))) return [];
+  const hits = [];
+  const detail = `resolve models with @cindy/model-providers model identity; add vendors or families to ${MODEL_IDENTITY_RULES_REL} through the Server catalog`;
+  let mappings = 0;
+  let firstMapping = 0;
+  code.split('\n').forEach((line, index) => {
+    for (const match of line.matchAll(MODEL_VENDOR_ALTERNATION_RE)) {
+      const vendors = match[1].split('|').filter((token) => MODEL_VENDORS.has(token.replace(/\\/g, '').toLowerCase()));
+      if (vendors.length >= MODEL_VOCABULARY_MIN_HITS) {
+        hits.push({ rule: 'noLocalModelVocabulary', file: rel, line: index + 1, detail: `local model vendor list (${vendors.slice(0, 4).join(', ')}, …): ${detail}` });
+      }
+    }
+    for (const match of line.matchAll(MODEL_FAMILY_MAPPING_RE)) {
+      if (MODEL_VENDORS.has(match[1]) && MODEL_FAMILY_IDS.has(match[2])) {
+        mappings += 1;
+        firstMapping ||= index + 1;
+      }
+    }
+  });
+  if (mappings >= MODEL_VOCABULARY_MIN_HITS) {
+    hits.push({ rule: 'noLocalModelVocabulary', file: rel, line: firstMapping, detail: `local vendor-to-family map: ${detail}` });
+  }
+  return hits;
+}
+
 function listGitScanFiles(rootDir) {
   const result = spawnSync(
     'git',
@@ -1043,6 +1087,7 @@ export function scanRepository(rootDir = ROOT) {
   const gitFiles = listGitScanFiles(rootDir);
   for (const rel of walkSourceFiles(rootDir, gitFiles)) {
     const code = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+    allHits.push(...scanModelVocabulary(rel, code));
     if (
       rel !== 'apps/desktop/forge.config.ts' &&
       !rel.startsWith('apps/desktop/src/preload/') &&
