@@ -285,6 +285,16 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
   ].join(''),
 };
 
+function helperLocalOnlyNotes(deps: XdtHelperMcpDeps): Partial<Record<(typeof CATEGORY_ENUM)[number], string>> {
+  const note = (scope: string) => `【仅本机】当前宿主尚不支持作为发起端${scope}（其它电脑在线也一样）；重连或升级其它电脑均无效。`;
+  return {
+    ...(deps.hostDiagnostics?.crossDeviceAvailable === false ? { cindy: note('跨电脑查询宿主诊断') } : {}),
+    ...(deps.projectManagement?.crossDeviceAvailable === false ? { control: note('跨电脑操作项目') } : {}),
+    ...(deps.history && !deps.history.remote ? { history: note('跨设备查询历史') } : {}),
+    ...(deps.hostServices?.crossDeviceAvailable === false ? { discovery: note('发现其它电脑') } : {}),
+  };
+}
+
 interface BotMessagingCallbacks {
   sendToUser?(params: { callerSessionId: string; message: string; idempotencyKey: string }): Promise<
     { ok: true; messageId: string; targetSessionId: string; delivered: boolean }
@@ -320,6 +330,7 @@ function registerListToolsEntry(
   shared: SharedXdtHelperBundle,
   sessionCtx: XdtHelperMcpSessionCtx,
   sendToSessionScope: string,
+  localOnlyNotes: Partial<Record<string, string>>,
 ): void {
   const { registry, discoverySurface: allowedSurface, taskOptions } = shared.core;
   server.registerTool(
@@ -393,7 +404,7 @@ function registerListToolsEntry(
               categories: registry.listCategories().filter((c) => (counts[c] ?? 0) > 0).map((c) => ({
                 name: c,
                 tool_count: counts[c] ?? 0,
-                description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + HELPER_CATEGORY_DESCRIPTIONS[c],
+                description: (c === 'handoff' ? `给已有任务发消息（含伙伴主对话，${sendToSessionScope}）。` : '') + (localOnlyNotes[c] ?? '') + HELPER_CATEGORY_DESCRIPTIONS[c],
               })),
               hint: '用 list_tools({category}) 查看某类目下的工具列表',
             }),
@@ -772,6 +783,7 @@ function createXdtHelperCore(
     registerCreateProjectTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       createProject: deps.createProject,
+      crossDeviceAvailable: deps.projectManagement?.crossDeviceAvailable,
     });
   }
   if (deps.projectManagement) {
@@ -1245,7 +1257,7 @@ export function createXdtHelperMcpServer(
     runWithXdtHelperSessionContext(sessionCtx, () => call(name, args, signal));
   const sendToSessionScope = sessionDeliveryScope(!!deps.sendToRemoteSession, !!deps.sendToSharedTask);
   const sendToSession = shared.sendToSession;
-  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope);
+  registerListToolsEntry(server, shared, sessionCtx, sendToSessionScope, helperLocalOnlyNotes(deps));
   registerCallToolEntry(server, scopedCall);
 
   const pi = sessionCtx.agentKind === 'pi';

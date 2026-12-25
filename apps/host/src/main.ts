@@ -408,6 +408,7 @@ import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/plu
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
 import type { createHostToolService } from './agent/host-tools.js';
+import { createHostDiagnosticsCallbacks } from './agent/host-diagnostics.js';
 import type { createHostConfirmations } from './host-confirmations.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createHostMcpDuplicateChoices } from './agent/mcp-duplicate-choices.js';
@@ -1931,37 +1932,12 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         return input ? hostGroupTools.authorizeOwnerAction(id, input, botId) : Promise.resolve(null);
       },
     },
-    hostDiagnostics: {
-      getPluginRuntimeStatus: async ({ device, pluginId }) => {
-        if (!toolOwnerCurrent()) {
-          return { ok: false, errorCode: 'NOT_AUTHORIZED', message: 'Host account is not ready.' };
-        }
-        const target = device?.trim();
-        if (target && target !== 'local' && target !== currentDeviceId) {
-          return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Node Host 暂不支持作为发起端跨电脑查询诊断。', scope: 'remote', deviceId: target };
-        }
-        return { ...(await readLocalHostPluginDiagnostics(pluginId)), scope: 'local' };
-      },
-      readHostLogs: async ({ device, date, lines, query, scope, level }) => {
-        if (!toolOwnerCurrent()) {
-          return { ok: false, errorCode: 'NOT_AUTHORIZED', message: 'Host account is not ready.' };
-        }
-        const target = device?.trim();
-        if (target && target !== 'local' && target !== currentDeviceId) {
-          return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Node Host 暂不支持作为发起端跨电脑查询诊断。', scope: 'remote', deviceId: target };
-        }
-        return {
-          ...(await readLocalHostLogs({
-            ...(date !== undefined ? { date } : {}),
-            ...(lines !== undefined ? { lines } : {}),
-            ...(query !== undefined ? { query } : {}),
-            ...(scope !== undefined ? { scope } : {}),
-            ...(level !== undefined ? { level } : {}),
-          })),
-          scope: 'local',
-        };
-      },
-    },
+    hostDiagnostics: createHostDiagnosticsCallbacks({
+      current: toolOwnerCurrent,
+      deviceId: () => currentDeviceId,
+      readPluginStatus: readLocalHostPluginDiagnostics,
+      readLogs: readLocalHostLogs,
+    }),
     withInputAttempt: maintenance.withInputAttempt,
     groupTasks: createHostGroupTaskTool({
       activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
