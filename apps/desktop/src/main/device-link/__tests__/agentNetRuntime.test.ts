@@ -1094,12 +1094,12 @@ it('keeps refusing encrypted media for a known peer without a usable certificate
   vi.spyOn(fs.promises, 'readFile').mockResolvedValue(Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
   vi.spyOn(fs, 'existsSync').mockReturnValue(true);
   const root = generateKeyPairSync('ed25519').privateKey, self = generateIdentity('device-a');
-  const issue = (identity: ReturnType<typeof generateIdentity>, key = root) =>
-    issueCertificate(key, { networkId: 'account:media', subject: state.owner, identity, role: 'member' });
+  const issue = (identity: ReturnType<typeof generateIdentity>, key = root, lifetimeMs?: number) =>
+    issueCertificate(key, { networkId: 'account:media', subject: state.owner, identity, role: 'member', lifetimeMs });
   const api = new AgentNetClient(state.officialBase, self, issue(self), publicBytes(root));
   state.officialApi = api; state.officialEnsure.mockResolvedValue(api);
   vi.mocked(outboundFetch).mockResolvedValue(Response.json({ protocolVersion: 2, mode: 'official', features: [] }));
-  const peer = generateIdentity('peer'), listed = issue(peer);
+  const peer = generateIdentity('peer'), listed = issue(peer, root, 60_000);
   let certificate: ReturnType<typeof issue> | undefined = listed;
   const socket = Object.assign(new EventEmitter(), { deviceId: 'device-a', close: vi.fn(), relayConnected: () => true,
     knowsPeer: (id: string) => id === 'peer', certificateFor: () => certificate, restrictPeers: vi.fn(), setStunServers: vi.fn() });
@@ -1118,13 +1118,18 @@ it('keeps refusing encrypted media for a known peer without a usable certificate
     expect(agentNetMediaTarget('peer')).toMatchObject({ recipient: 'peer', transportKey: listed.transportKey });
     certificate = undefined;
     expect(refusal()).toEqual(refused('PEER_CERT_MISSING'));
-    certificate = { ...listed, issuedAt: listed.issuedAt - 2 * (listed.expiresAt - listed.issuedAt), expiresAt: Date.now() - 1 };
-    expect(refusal()).toEqual(refused('PEER_CERT_EXPIRED'));
-    certificate = issue(peer, generateKeyPairSync('ed25519').privateKey);
+    certificate = listed;
+    const replacementRoot = generateKeyPairSync('ed25519').privateKey;
+    state.officialApi = new AgentNetClient(state.officialBase, self, issue(self, replacementRoot), publicBytes(replacementRoot));
     expect(refusal()).toEqual(refused('PEER_CERT_INVALID'));
+    state.officialApi = api;
+    expect(agentNetMediaTarget('peer')).toMatchObject({ recipient: 'peer' });
+    vi.useFakeTimers({ toFake: ['Date'], now: listed.expiresAt });
+    expect(refusal()).toEqual(refused('PEER_CERT_EXPIRED'));
     state.officialApi = null;
     expect(refusal()).toEqual(refused('PEER_CLIENT_MISSING'));
   } finally {
+    vi.useRealTimers();
     socket.close();
     open.mockRestore();
     vi.mocked(outboundFetch).mockReset();

@@ -157,6 +157,7 @@ async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect' | '
       certificate: bootstrap.ownerCertificate, delegation });
   });
   const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
+    relayConnected: () => socket.readyState === 1,
     replaceClient: vi.fn(async (_next?: AgentNetClient) => { await wait(delay.replace); }),
     send(raw: string) {
       const frame = JSON.parse(raw);
@@ -207,7 +208,32 @@ it('refuses shared-task media when the connected socket has no grant for the pee
     expect(agentNetSharingMediaTarget(peer)).toMatchObject({ recipient: grant.hostDeviceId, grantId: grant.id });
     delegation = null;
     expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_TARGET_MISSING'));
-    delegation = { ...grant, resourceId: 'another-task' };
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it.each(['closed', 'closing'] as const)('reports a %s sharing connection as missing while its grant is still valid', async phase => {
+  const h = await runningSharedTaskGuest();
+  const [grant] = h.grants, peer = sharedTaskHostPeer(grant.resourceId, grant.hostDeviceId);
+  let closing = false;
+  Object.assign(h.socket, { closing: () => closing, scopedPeerTarget: () => closing || h.socket.readyState !== 1 ? null
+    : { delegation: grant, relayId: grant.hostDeviceId, transportKey: grant.issuerCertificate.transportKey } });
+  try {
+    expect(agentNetSharingMediaTarget(peer)).toMatchObject({ grantId: grant.id });
+    if (phase === 'closed') h.socket.close();
+    else closing = true;
+    expect(h.socket.relayConnected()).toBe(phase === 'closing');
+    expect(grant.expiresAt).toBeGreaterThan(Date.now());
+    expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_SOCKET_MISSING'));
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it('keeps the final check for shared-task targets that the socket would normally filter first', async () => {
+  const h = await runningSharedTaskGuest();
+  const [grant] = h.grants, peer = sharedTaskHostPeer(grant.resourceId, grant.hostDeviceId);
+  let delegation: Delegation = { ...grant, resourceId: 'another-task' };
+  Object.assign(h.socket, { scopedPeerTarget: () =>
+    ({ delegation, relayId: grant.hostDeviceId, transportKey: grant.issuerCertificate.transportKey }) });
+  try {
     expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_TARGET_MISMATCH'));
     delegation = { ...grant, guestDeviceId: 'another-device' };
     expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_GRANT_INVALID'));
