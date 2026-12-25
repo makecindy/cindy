@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import { eq } from 'drizzle-orm';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   fingerprint: vi.fn(() => 'fp-new'),
@@ -14,6 +14,15 @@ const mocks = vi.hoisted(() => ({
   cancelPending: vi.fn(),
   ownerScopeKey: vi.fn((): string => 'owner-1'),
   boundaryPending: vi.fn((): boolean => false),
+  modelGroupBinding: vi.fn(async (_id: string): Promise<unknown> => null),
+  chatSettings: vi.fn((..._args: unknown[]): unknown => null),
+  unbindModelGroup: vi.fn((_id: string) => undefined),
+}));
+
+vi.mock('../../../model-groups/sessionBindings', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../model-groups/sessionBindings')>()),
+  readModelGroupBindingForDispatch: mocks.modelGroupBinding,
+  unbindModelGroupSession: mocks.unbindModelGroup,
 }));
 
 vi.mock('../../../localDb/sessionOpening', () => ({
@@ -83,7 +92,9 @@ vi.mock('../../../localDb/client/current', () => {
   return { getDbClient: () => ({ drizzle: db }), getCurrentDbClientSnapshot: () => account };
 });
 
-const { sessions } = await import('../../../localDb/schema');
+vi.mock('../chatSettingsStore', () => ({ readImChatSettings: mocks.chatSettings }));
+
+const { botSessionLinks, sessions } = await import('../../../localDb/schema');
 const {
   backfillLegacyImDefaultRoutes,
   backfillLegacyImDefaultRoutesAtStartup,
@@ -92,6 +103,9 @@ const {
   resetImSessionToChannelDefaults,
 } = await import('../channelDefaultRouteSync');
 const { markImSessionManualRouteOverride } = await import('../manualRouteOverride');
+const { registerModelGroupStartBridge } = await import('../../../model-groups/startBridge');
+const { followImDefaultsForTasks, listImExistingTasks } = await import('../existingTasksCore');
+const { setImProjectPorts } = await import('../imProjectPorts');
 const { buildImDefaultRouteRecord, buildImManualRouteOverrideRecord, parseImDefaultRouteRecord } = await import('../channelDefaultRoute');
 import type { ImDefaultRoute } from '../channelDefaultRoute';
 import type { ImOrchestratorConfig } from '../types';
@@ -110,8 +124,8 @@ const CONFIG = { agentKind: 'claude-code' } as ImOrchestratorConfig;
 const OLD: ImDefaultRoute = { agentKind: 'claude-code', model: 'claude-opus-4-8', providerId: null, effort: 'xhigh' };
 const NEW: ImDefaultRoute = { agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', effort: 'high' };
 
-function createTableSql(): string {
-  const config = getTableConfig(sessions);
+function createTableSql(table: typeof sessions | typeof botSessionLinks = sessions): string {
+  const config = getTableConfig(table);
   const cols = config.columns.map((col) => {
     const parts = [`"${col.name}"`, col.getSQLType()];
     if (col.primary) parts.push('PRIMARY KEY');
@@ -192,6 +206,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   const raw = new Database(':memory:');
   raw.exec(createTableSql());
+  raw.exec(createTableSql(botSessionLinks));
   db = drizzle(raw);
   mocks.fingerprint.mockReset().mockReturnValue('fp-new');
   mocks.rawDefault.mockReset().mockReturnValue(OLD);
@@ -200,6 +215,9 @@ beforeEach(() => {
   mocks.resolveDefaults.mockReset().mockResolvedValue({ ...NEW, permissionMode: 'auto', fastMode: false, fingerprint: 'fp-new' });
   mocks.ownerScopeKey.mockReset().mockReturnValue('owner-1');
   mocks.boundaryPending.mockReset().mockReturnValue(false);
+  mocks.modelGroupBinding.mockReset().mockResolvedValue(null);
+  mocks.chatSettings.mockReset().mockReturnValue(null);
+  mocks.unbindModelGroup.mockReset();
   mocks.applyRoute.mockReset();
   mocks.cancelPending.mockReset();
   mocks.applyRoute.mockImplementation(async (id: string, route: ImDefaultRoute) => {
@@ -539,6 +557,43 @@ describe('syncUnderLock', () => {
 
     expect(mocks.applyRoute).not.toHaveBeenCalled();
     expect((await rowOf('t1')).imDefaultRoute).toBe(buildImDefaultRouteRecord('fp-old', OLD));
+  });
+
+  describe('任务还绑在默认所用的智能路由上', () => {
+    const ROUTE_ID = '2eb27b92-ca9e-492c-8957-990987deec29';
+    const channelFp = JSON.stringify(['claude-code', [null, null, null], ROUTE_ID]);
+    const hookFp = JSON.stringify(['hook', 'telegram', null, null, null, null, channelFp]);
+    const moved: ImDefaultRoute = { ...OLD, model: 'claude-opus-5-5', providerId: 'anthropic' };
+    const bound = (extra: Record<string, unknown> = {}) => ({
+      selection: { type: 'route', id: ROUTE_ID }, pickedKey: 'cc\u0000anthropic\u0000claude-opus-5-5', at: 1, ...extra,
+    });
+
+    it.each([
+      ['渠道默认', channelFp],
+      ['官方机器人默认', hookFp],
+      ['绑定项目的默认', `feishu-group-project:${hookFp}`],
+    ])('额度用完自动换过模型后，%s一改仍跟过去', async (_name, fp) => {
+      await insertTask('t1', moved, { record: buildImDefaultRouteRecord(fp, OLD) });
+      mocks.modelGroupBinding.mockResolvedValue(bound());
+      await sync().syncUnderLock('t1');
+
+      expect((await rowOf('t1')).model).toBe(NEW.model);
+      expect(parseImDefaultRouteRecord((await rowOf('t1')).imDefaultRoute)).toEqual({ v: 1, fp: 'fp-new', route: NEW });
+    });
+
+    it.each([
+      ['改绑到别的智能路由', bound({ selection: { type: 'route', id: 'another-route' } }), channelFp],
+      ['单独调过推理强度', bound({ taskEffort: true, taskEffortLevel: 'low' }), channelFp],
+      ['后来单独换过模型', bound({ pickedKey: 'codex\u0000openai\u0000gpt-5.5' }), channelFp],
+      ['默认本来就是固定模型', bound(), 'fp-old'],
+    ])('%s的任务仍保留自己的模型', async (_name, binding, fp) => {
+      await insertTask('t1', moved, { record: buildImDefaultRouteRecord(fp, OLD) });
+      mocks.modelGroupBinding.mockResolvedValue(binding);
+      await sync().syncUnderLock('t1');
+
+      expect(mocks.applyRoute).not.toHaveBeenCalled();
+      expect((await rowOf('t1')).model).toBe(moved.model);
+    });
   });
 
   it('never touches a task carrying the manual override marker', async () => {
@@ -1058,6 +1113,121 @@ describe('official bot follows defaults without an extra control', () => {
       'acp',
       oldAcp.providerId,
     );
+  });
+});
+
+describe('默认换了但模型相同时，任务的智能路由也要换过去', () => {
+  const attach = vi.fn();
+  beforeEach(() => {
+    attach.mockReset();
+    registerModelGroupStartBridge({ attach } as unknown as Parameters<typeof registerModelGroupStartBridge>[0]);
+  });
+  afterEach(() => registerModelGroupStartBridge(null));
+
+  it('新默认是另一个智能路由：绑到新的', async () => {
+    mocks.resolveDefaults.mockResolvedValue({ ...OLD, fingerprint: 'fp-new', modelGroupStart: 'route-new' });
+    await insertTask('t1', OLD);
+    await sync().syncUnderLock('t1');
+    expect(attach.mock.calls).toEqual([['t1', 'route-new']]);
+  });
+
+  it('新默认是固定模型：解开旧的智能路由', async () => {
+    mocks.resolveDefaults.mockResolvedValue({ ...OLD, fingerprint: 'fp-new' });
+    mocks.modelGroupBinding.mockResolvedValue({ selection: { type: 'route', id: 'route-old' }, pickedKey: 'claude-code\0xd\0claude-opus-4-8\0' });
+    await insertTask('t1', OLD);
+    await sync().syncUnderLock('t1');
+    expect(attach).not.toHaveBeenCalled();
+    expect(mocks.unbindModelGroup.mock.calls).toEqual([['t1']]);
+  });
+});
+
+describe('已有 IM 任务一起换成默认模型', () => {
+  const manual = buildImManualRouteOverrideRecord(OLD);
+  const hookRecord = buildImDefaultRouteRecord('["hook","telegram"]', OLD);
+  const follows = async () =>
+    Object.fromEntries((await listImExistingTasks()).tasks.map((task) => [task.sessionId, task.followsDefault]));
+
+  beforeEach(() => {
+    setImProjectPorts({
+      projectWorkspaces: () => ({ cindy: '/proj/cindy', chat: '/tmp/im' }),
+    } as unknown as Parameters<typeof setImProjectPorts>[0]);
+  });
+  afterEach(() => setImProjectPorts(null));
+
+  it('只列出机器人自己的任务，并分清属于哪个机器人或项目、是否跟随默认', async () => {
+    await insertTask('following', OLD);
+    await insertTask('picked', OLD, { record: manual });
+    await insertTask('before-following-existed', OLD, { record: null });
+    await insertTask('official-project', OLD, { source: 'telegram', marker: false, record: hookRecord });
+    await db.update(sessions).set({ workingDir: '/proj/cindy/.cindy-worktrees/calm-river' }).where(eq(sessions.id, 'official-project'));
+    await insertTask('official-chat', OLD, { source: 'discord-hook', marker: false, record: manual });
+    await db.update(sessions).set({ workspaceKind: 'dialogue' }).where(eq(sessions.id, 'official-chat'));
+    await insertTask('archived', OLD, { status: 'archived', record: manual });
+    await insertTask('remote', OLD, { remoteHostId: 'other', record: manual });
+    await insertTask('desktop-task', OLD, { source: 'desktop', marker: false, record: manual });
+    await insertTask('teammate', OLD, { record: manual });
+    await db.insert(botSessionLinks).values({ id: 'link', botId: 'bot-1', sessionId: 'teammate', role: 'channel', createdAt: 1 });
+
+    const { tasks } = await listImExistingTasks();
+
+    expect(Object.fromEntries(tasks.map(({ sessionId, title: _title, ...task }) => [sessionId, task]))).toEqual({
+      following: { channel: 'feishu', personal: true, workspace: null, followsDefault: true },
+      picked: { channel: 'feishu', personal: true, workspace: null, followsDefault: false },
+      'before-following-existed': { channel: 'feishu', personal: true, workspace: null, followsDefault: false },
+      'official-project': { channel: 'telegram', personal: false, workspace: 'cindy', followsDefault: true },
+      'official-chat': { channel: 'discord', personal: false, workspace: 'chat', followsDefault: false },
+    });
+  });
+
+  it('单独设过模型的群不算在内，也不会被一起换掉', async () => {
+    await insertTask('own-group', OLD, { record: manual });
+    mocks.chatSettings.mockReturnValue({ route: { ...OLD, effort: 'high' } });
+
+    expect((await listImExistingTasks()).tasks).toEqual([]);
+    expect(await followImDefaultsForTasks(['own-group'], () => {})).toEqual({ tasks: [], changed: 0 });
+    expect((await rowOf('own-group')).imDefaultRoute).toBe(manual);
+  });
+
+  it('一起换之后，下一条消息就用新的默认模型，暂存的旧选择不再生效', async () => {
+    const choice = JSON.stringify({ schema: 1, revision: 'r1', kind: 'route', selection: { type: 'route', id: 'user-route' }, options: {} });
+    await insertTask('t1', OLD, { record: manual });
+    await db.update(sessions).set({ pendingModelChoice: choice }).where(eq(sessions.id, 't1'));
+    await insertTask('untouched', OLD, { record: manual });
+
+    expect((await followImDefaultsForTasks(['t1', 'missing'], () => {})).changed).toBe(1);
+    expect(await follows()).toEqual({ t1: true, untouched: false });
+    expect(mocks.cancelPending).toHaveBeenCalledWith('t1');
+    expect((await rowOf('t1')).model).toBe(OLD.model);
+    await sync().syncUnderLock('t1');
+    await sync().syncUnderLock('untouched');
+
+    expect(await rowOf('t1')).toMatchObject({ model: NEW.model, pendingModelChoice: null });
+    expect((await rowOf('untouched')).model).toBe(OLD.model);
+  });
+
+  it('官方机器人的任务也能重新跟随', async () => {
+    const { isHookDefaultRouteRow } = await import('../../../hook-control/defaultRouteFollow');
+    await insertTask('official', OLD, { source: 'telegram', marker: false, record: manual });
+    await followImDefaultsForTasks(['official'], () => {});
+    await createDefaultRouteFollower({
+      label: 'hook', ownsRow: isHookDefaultRouteRow, fingerprint: mocks.fingerprint,
+      resolveTarget: mocks.resolveDefaults, isRouteUsable: async () => true,
+    }).syncUnderLock('official');
+
+    expect((await rowOf('official')).model).toBe(NEW.model);
+  });
+
+  it('单独调过推理强度的任务，一起换时不再保留旧的强度', async () => {
+    mocks.modelGroupBinding.mockResolvedValue({ selection: { type: 'route', id: 'route-1' }, pickedKey: null, taskEffort: true });
+    await insertTask('t1', OLD, { record: manual });
+    await followImDefaultsForTasks(['t1'], () => {});
+    expect(mocks.unbindModelGroup.mock.calls).toEqual([['t1']]);
+  });
+
+  it('账号切换中不写入任何任务', async () => {
+    await insertTask('t1', OLD, { record: manual });
+    await expect(followImDefaultsForTasks(['t1'], () => { throw new Error('owner changed'); })).rejects.toThrow('owner changed');
+    expect((await rowOf('t1')).imDefaultRoute).toBe(manual);
   });
 });
 

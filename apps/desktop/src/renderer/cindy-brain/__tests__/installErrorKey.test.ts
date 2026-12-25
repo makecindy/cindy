@@ -9,6 +9,11 @@ beforeAll(async () => {
 });
 
 describe('ghostInstallErrorKey', () => {
+  it('distinguishes a restart-required plugin from a retryable update failure', () => {
+    expect(ghostInstallErrorKey('GHOST_RESTART_REQUIRED')).toBe('settings.ghosts.errors.restartRequired');
+    expect(ghostInstallErrorKey(undefined)).toBe('settings.ghosts.errors.generic');
+  });
+
   it('distinguishes a valid plugin that needs a newer Host from an invalid package', () => {
     expect(ghostInstallErrorKey('GHOST_HOST_UNSUPPORTED')).toBe(
       'settings.ghosts.errors.hostUnsupported',

@@ -13,6 +13,7 @@ import { app, safeStorage } from 'electron';
 import { isCodexAccountProvider, codexAccountState, codexAccountHome, prepareCodexAccountHome, parseCodexAccountIdentity } from './codex-account-auth.desktop.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
+import os from 'node:os';
 import fs from 'node:fs';
 import { promises as fsp, existsSync } from 'node:fs';
 import { spawn, execFile, type ChildProcess } from 'node:child_process';
@@ -122,6 +123,20 @@ const assetPrepLog = createLogger('auth-adapters:asset-prep');
 const credPathLog = createLogger('auth-adapters:cred-path');
 
 export { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY } from './claude-gateway-config.js';
+
+const ISOLATED_CODEX_ACCOUNT_HOME_NAME = /^\.codex-cindy-[a-f0-9]{12}-[a-f0-9-]{36}$/;
+
+function isManagedIsolatedCodexAccountHome(configDir: string): boolean {
+  const resolved = path.resolve(configDir);
+  if (!ISOLATED_CODEX_ACCOUNT_HOME_NAME.test(path.basename(resolved))) return false;
+  if (resolved === path.resolve(os.homedir(), '.codex')) return false;
+  try {
+    if (fs.lstatSync(resolved, { bigint: true }).isSymbolicLink()) return false;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return false;
+  }
+  return true;
+}
 
 function getSystemCodexAuthPath(): string {
   return getPreferredSharedCodexAuthPath(getActiveAppSession().dataOwnerId);
@@ -2061,6 +2076,19 @@ export class DesktopCodexAuthAdapter implements AuthAdapter {
       account.assertCurrent();
       if (account.historyDir) {
         await this.ensureGlobalCodexAssets(account.historyDir, account.configDir);
+        account.assertCurrent();
+      } else if (isManagedIsolatedCodexAccountHome(account.configDir)) {
+        try {
+          const rules = await prepareCodexGlobalRulesCopy(account.configDir);
+          for (const warning of rules.warnings) {
+            assetPrepLog.warn('Codex global asset warning', { asset: 'rules', warning });
+          }
+        } catch (err) {
+          assetPrepLog.warn('prepare Codex global asset failed', {
+            asset: 'rules',
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
         account.assertCurrent();
       }
       return { CODEX_HOME: account.configDir };

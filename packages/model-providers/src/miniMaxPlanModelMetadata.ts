@@ -26,14 +26,15 @@ const chinaPlanModels = new Map([
   ['MiniMax-M2.7-highspeed', m31Flash],
 ]);
 
-export function miniMaxPlanModelMetadata(
-  modelId: string,
+type PlanRoute = { baseUrl: string; wireProtocol?: string; requestPath?: string };
+
+function isChinaPlanRoute(
   oauth: OAuthProviderDescriptor | undefined,
-  route: { baseUrl: string; wireProtocol?: string; requestPath?: string },
-): Readonly<ModelMetadata> | undefined {
+  route: PlanRoute,
+): boolean {
   if (oauth?.flow !== 'device-code'
       || oauth.deviceAuthorizationUrl !== CHINA_PLAN_OAUTH_DEVICE_URL
-      || oauth.tokenUrl !== CHINA_PLAN_OAUTH_TOKEN_URL) return undefined;
+      || oauth.tokenUrl !== CHINA_PLAN_OAUTH_TOKEN_URL) return false;
   const baseUrl = route.baseUrl.replace(/\/+$/, '');
   const isMessages = baseUrl === 'https://api.minimaxi.com/anthropic'
     && route.wireProtocol === 'anthropic-messages'
@@ -41,7 +42,23 @@ export function miniMaxPlanModelMetadata(
   const isResponses = baseUrl === 'https://api.minimaxi.com/v1'
     && route.wireProtocol === 'openai-responses'
     && (!route.requestPath || route.requestPath === '/responses');
-  return isMessages || isResponses ? chinaPlanModels.get(modelId) : undefined;
+  return isMessages || isResponses;
+}
+
+export function miniMaxPlanModelMetadata(
+  modelId: string,
+  oauth: OAuthProviderDescriptor | undefined,
+  route: PlanRoute,
+): Readonly<ModelMetadata> | undefined {
+  return isChinaPlanRoute(oauth, route) ? chinaPlanModels.get(modelId) : undefined;
+}
+
+export function isMiniMaxPlanDeepSeekFlash(
+  modelId: string,
+  oauth: OAuthProviderDescriptor | undefined,
+  route: PlanRoute,
+): boolean {
+  return modelId === 'DeepSeek-Flash' && isChinaPlanRoute(oauth, route);
 }
 
 export function isLegacyMiniMaxPlanSeed(

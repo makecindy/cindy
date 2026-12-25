@@ -9,6 +9,16 @@ const MANY = [
 ].map(([name, description], index) => ({ ...MEI, id: `bot-many-${index}`, name, description }));
 const BUDDIES = { few: [MEI, DASH], many: MANY, none: [] };
 
+const existingTask = (sessionId, title, extra = {}) => ({
+  sessionId, title, channel: 'telegram', personal: true, workspace: null, followsDefault: false, ...extra,
+});
+const EXISTING_TASKS = [
+  existingTask('t1', '周末徒步路线'),
+  existingTask('t2', '整理发票'),
+  existingTask('t3', '每日新闻', { followsDefault: true }),
+  existingTask('t4', '改结账页文案', { personal: false, workspace: 'demo-shop' }),
+];
+
 const FEISHU_DEDICATED = [{
   id: 'a1b2c3d4e5f6',
   botId: 'bot-dash',
@@ -34,9 +44,17 @@ export default {
     default: { about: 'List: connected apps first with who replies, the rest under 还可以连接', data: { telegramCompanion: 'bot-mei' } },
     'telegram-list': { about: 'Telegram app page: its bots, one row each, then 添加机器人', data: { telegramCompanion: null, open: 'telegram', listOnly: true } },
     'telegram-cindy': { about: 'Telegram bot page, new tasks: 新任务默认 (project / model / permissions side by side), 群聊和私聊, 更多设置, 连接', data: { telegramCompanion: null, open: 'telegram' }, viewport: { width: 800, height: 1500 } },
+    'telegram-existing': { about: 'Telegram bot page: two existing sessions do not follow the model here, one click switches them', data: { telegramCompanion: null, open: 'telegram', existingTasks: EXISTING_TASKS }, viewport: { width: 800, height: 1500 } },
+    'change-all': { about: 'Shared settings > Change all models: pick once, see what changes, apply to bots, projects and existing sessions', data: { telegramCompanion: null, changeAll: true, existingTasks: EXISTING_TASKS } },
+    'change-all-narrow': { about: 'Change all models at 320px', data: { telegramCompanion: null, changeAll: true, existingTasks: EXISTING_TASKS }, viewport: { width: 320, height: 1000 } },
     'telegram-companion': { about: 'Telegram page handed to a teammate: Cindy-only rows fold away', data: { telegramCompanion: 'bot-mei', open: 'telegram' } },
     'telegram-fixed-model': { about: 'Telegram bot page whose default model is fixed: the first row of the model picker returns to automatic selection', data: { telegramCompanion: null, open: 'telegram', fixedModel: true } },
     'telegram-project': { about: 'Telegram page with a project: project picker + direct jump row to Projects and models', data: { telegramCompanion: null, telegramProject: '/Users/me/Projects/demo-shop', open: 'telegram' } },
+    'feishu-topic-video': {
+      about: 'Opt in to quoted videos for one Feishu group',
+      data: { open: 'feishu', feishuPersonal: true, topicVideo: true },
+      viewport: { width: 800, height: 1450 },
+    },
     'feishu-personal': {
       about: 'Personal Feishu bot, notifications and reply preference',
       data: { open: 'feishu', feishuPersonal: true },
@@ -89,6 +107,27 @@ export default {
     await page.locator('[data-im-bot-app]').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.data.changeAll) {
+      const entry = page.locator('[data-im-change-all]');
+      await entry.scrollIntoViewIfNeeded();
+      await ui.capture('entry');
+      await entry.click();
+      const confirm = page.getByRole('button', { name: await ui.t('settings.imBot.changeAll.confirm'), exact: true });
+      await confirm.and(page.locator(':enabled')).waitFor();
+      const picker = page.getByRole('main').getByRole('button', { name: await ui.t('settings.tina.prefs.modelLabel') });
+      assert.match(await picker.innerText(), /GPT-6.1-Sol/);
+      await page.getByText(await ui.t('settings.imBot.changeAll.projectsValue', { count: 1 }), { exact: true }).waitFor();
+      await page.getByText(await ui.t('settings.imBot.changeAll.tasksValue', { count: 4 }), { exact: true }).waitFor();
+      await ui.capture('current-default');
+      await picker.click();
+      await page.getByRole('option', { name: /GPT-6.1-Sol/ }).first().click();
+      await page.keyboard.press('Escape');
+      await ui.capture('picked');
+      await confirm.click();
+      await page.getByText(await ui.t('settings.imBot.changeAll.done', { count: 4 }), { exact: true }).waitFor();
+      await entry.waitFor();
+      return;
+    }
     if (!ui.data.open) {
       assert.ok(await page.getByText(await ui.t('settings.imBot.list.connected'), { exact: true }).isVisible());
       return;
@@ -145,6 +184,14 @@ export default {
       if (ui.data.feishuPersonal) {
         await personal.click();
         await notifications.waitFor();
+        if (ui.data.topicVideo) {
+          await page.locator('[data-im-chat="oc_demo"] > button').click();
+          const video = page.getByRole('checkbox', { name: new RegExp(await ui.t('settings.imBot.chats.topicVideos.label')) });
+          assert.equal(await video.isChecked(), false);
+          await video.check();
+          assert.equal(await video.isChecked(), true);
+          return;
+        }
         await ui.capture('connection');
       }
       await trigger.click();
@@ -233,6 +280,13 @@ export default {
         await page.getByText('GPT-6.1-Sol', { exact: true }).waitFor();
       } else {
         await page.getByText(await ui.t('settings.imBot.rows.defaultsDialogueHint'), { exact: true }).waitFor();
+      }
+      if (ui.data.existingTasks) {
+        await page.getByText(await ui.t('settings.imBot.existing.notFollowing', { count: 2 }), { exact: true }).waitFor();
+        await ui.capture('apart');
+        await page.getByRole('button', { name: await ui.t('settings.imBot.existing.follow'), exact: true }).click();
+        await page.locator('[data-im-existing-tasks]').waitFor({ state: 'hidden' });
+        await page.getByText(await ui.t('settings.imBot.existing.followed', { count: 2 }), { exact: true }).waitFor();
       }
     }
   },
