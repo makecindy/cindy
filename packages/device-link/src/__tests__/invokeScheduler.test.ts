@@ -577,6 +577,55 @@ it.each(['mobile', 'renderer'] as const)('keeps the latest-page slot for a task 
   expect(timersRemaining).toBe(0);
 });
 
+it.each(['mobile', 'renderer'] as const)('keeps latest-page and send capacity after the old page settles on %s', async source => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const ordinaryGate = deferred();
+  const backgroundGate = deferred();
+  const latestGate = deferred();
+  const nextGate = deferred();
+  const started: string[] = [];
+  const background = scheduler.run('host', 'background', 30_000, () => backgroundGate.promise,
+    { channel: 'maker:slow-read', request: 'slow-read' });
+  const ordinary = Array.from({ length: 10 }, (_, index) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(`ordinary-${index}`); return ordinaryGate.promise; }));
+  const page = (name: string, task: string, gate: ReturnType<typeof deferred>) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(name); return gate.promise; },
+    { channel: 'local-db:messages:view', request: name, source, latestHistory: true }, undefined, task);
+  const oldLatest = page('latest-A', 'A', latestGate);
+  const histories = ['history-1', 'history-2'].map(name => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(name); return ordinaryGate.promise; },
+    { channel: 'local-db:messages:view', request: name, source, latestHistory: false }));
+  let latestB: Promise<void> | undefined;
+  let send: Promise<void> | undefined;
+  try {
+    expect(started).toHaveLength(11);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(started).toHaveLength(11);
+
+    latestGate.resolve();
+    await oldLatest;
+    await flush();
+    expect(started).toContain('history-1');
+    expect(started).toContain('history-2');
+
+    latestB = page('latest-B', 'B', nextGate);
+    send = scheduler.run('host', 'interactive', 30_000, () => {
+      started.push('send');
+      return nextGate.promise;
+    });
+    expect(started.slice(-2)).toEqual(['latest-B', 'send']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 15, queued: 0 });
+  } finally {
+    latestGate.resolve();
+    ordinaryGate.resolve();
+    backgroundGate.resolve();
+    nextGate.resolve();
+    await Promise.all([background, ...ordinary, oldLatest, ...histories, ...(latestB ? [latestB] : []), ...(send ? [send] : [])]);
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('rescues a waiting foreground detail only after the latest page gets first choice, keeping a send slot', async () => {
   vi.useFakeTimers();
   const scheduler = new InvokeScheduler();

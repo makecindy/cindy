@@ -139,9 +139,11 @@ export class InvokeScheduler {
     const queueLimit = backgroundBulk
       ? MAX_BACKGROUND_BULK_QUEUED
       : (background && !sessionList) || file ? MAX_BACKGROUND_QUEUED : MAX_QUEUED;
+    const interactiveCapacity = MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE
+      + (this.hasSlowBackground(state, this.now()) ? FOREGROUND_SLOW_BG_EXTRA_ACTIVE : 0);
     if (
       state.jobs.length >= queueLimit
-      && !(resolved === 'interactive' && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE)
+      && !(resolved === 'interactive' && state.active < interactiveCapacity)
     ) {
       this.report(peerId, 'full', diagnostic);
       return Promise.reject(
@@ -320,6 +322,12 @@ export class InvokeScheduler {
     }
   }
 
+  private hasSlowBackground(state: PeerQueue, now: number): boolean {
+    return [...state.running].some(job =>
+      job.priority === 'background' && now - (job.startedAt ?? job.queuedAt) >= BACKGROUND_SLOW_AGE_MS,
+    );
+  }
+
   private scheduleSlowBgWake(deviceId: string, state: PeerQueue, now: number): void {
     this.clearSlowBgTimer(state);
     if (state.background >= MAX_BACKGROUND_ACTIVE + BACKGROUND_FAST_EXTRA_ACTIVE) return;
@@ -347,15 +355,16 @@ export class InvokeScheduler {
   private drain(deviceId: string, state: PeerQueue): void {
     while (state.jobs.length) {
       const now = this.now();
+      const slowBgExtra = this.hasSlowBackground(state, now) ? FOREGROUND_SLOW_BG_EXTRA_ACTIVE : 0;
       let index = -1;
-      if (state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE) {
+      if (state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE + slowBgExtra) {
         index = state.jobs.findIndex((job) => job.priority === "interactive");
       }
-      if (index < 0 && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1) {
+      if (index < 0 && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1 + slowBgExtra) {
         const running = [...state.running];
         const pages = running.filter(job => job.latestPage);
         if (!pages.length) index = state.jobs.findIndex(job => job.latestPage);
-        else if (pages.length === 1 && pages[0].latestTask && state.active === MAX_ACTIVE) {
+        else if (pages.length === 1 && pages[0].latestTask && state.active <= MAX_ACTIVE + slowBgExtra) {
           const current = pages[0];
           index = state.jobs.findIndex(job => job.latestPage && !!job.latestTask
             && (job.peerId !== current.peerId || job.latestTask !== current.latestTask));
@@ -431,13 +440,7 @@ export class InvokeScheduler {
         && state.active < MAX_ACTIVE + FOREGROUND_SLOW_BG_EXTRA_ACTIVE
         && state.background > 0
       ) {
-        let hasSlowBg = false;
-        for (const runningJob of state.running) {
-          if (runningJob.priority === 'background' && now - (runningJob.startedAt ?? runningJob.queuedAt) >= BACKGROUND_SLOW_AGE_MS) {
-            hasSlowBg = true;
-            break;
-          }
-        }
+        const hasSlowBg = this.hasSlowBackground(state, now);
         if (hasSlowBg) {
           const hasRunningLatestPage = [...state.running].some(job => job.latestPage);
           if (!hasRunningLatestPage) {
