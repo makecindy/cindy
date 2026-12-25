@@ -10,13 +10,35 @@ import type { SetupTransferApplyDeps } from './transferApply.js';
 import { requestSetupTransfer } from './transfer.js';
 
 type Identity = { userId: string | null; dataOwnerId: string | null };
-export type SetupPreviewSkill = Pick<SetupSnapshotSkill, 'name' | 'catalogScope' | 'enabled'>;
+export type SetupPreviewSkill = Pick<SetupSnapshotSkill, 'name' | 'catalogScope' | 'enabled'> & {
+  origin?: SetupSnapshotSkill['origin'];
+};
+export type TargetSkillFact = { enabled: boolean; conflict?: false } | { conflict: true };
 type RemoteReply = { ok: true; result: unknown } | { ok: false; error: { code: string; message: string } };
+
+function isGlobalSetupSkill(skill: Skill): boolean {
+  return skill.scope === 'global' && skill.kind === 'skill' && !skill.builtIn && !skill.managedByPlugin;
+}
+
+function isCatalogOrigin(origin: string | null | undefined): boolean {
+  return origin === 'installed' || origin === 'published';
+}
+
+function isSameSkillSource(skill: Skill, wanted: SetupPreviewSkill): boolean {
+  const entry = skill.registryEntry;
+  if (wanted.catalogScope) {
+    return skill.registrySkillName === wanted.name && entry?.catalogScope === wanted.catalogScope;
+  }
+  if (isCatalogOrigin(wanted.origin)) {
+    return skill.registrySkillName === wanted.name && isCatalogOrigin(entry?.origin) && !entry?.catalogScope;
+  }
+  return !entry?.catalogScope && !isCatalogOrigin(entry?.origin);
+}
 
 export function setupGlobalSkills(skills: readonly Skill[], requireUnique?: string): Skill[] {
   const byName = new Map<string, Skill>();
   for (const skill of skills) {
-    if (skill.scope !== 'global' || skill.kind !== 'skill' || skill.builtIn || skill.managedByPlugin) continue;
+    if (!isGlobalSetupSkill(skill)) continue;
     const name = skill.registrySkillName ?? skill.name;
     if (requireUnique === name && byName.has(name)) throw new Error('Ambiguous migration target');
     if (!byName.has(name)) byName.set(name, skill);
@@ -25,16 +47,25 @@ export function setupGlobalSkills(skills: readonly Skill[], requireUnique?: stri
 }
 
 export function setupLocalSkillState(list: () => Promise<readonly Skill[]>) {
-  return async (wanted: readonly SetupPreviewSkill[] = []) => {
+  return async (wanted: readonly SetupPreviewSkill[] = []): Promise<Map<string, TargetSkillFact>> => {
     const skills = await list();
-    const states = new Map(setupGlobalSkills(skills).map((skill) => [
-      skill.registrySkillName ?? skill.name,
-      { enabled: skill.cindyEnabled !== false },
-    ]));
-    for (const { name, catalogScope, enabled } of wanted) {
-      if (!catalogScope || !states.has(name)) continue;
-      const sameSource = skills.filter((skill) => skill.registrySkillName === name && skill.registryEntry?.catalogScope === catalogScope);
-      if (setupGlobalSkills(sameSource).some((skill) => (skill.cindyEnabled !== false) === enabled)) states.set(name, { enabled });
+    if (wanted.length === 0) {
+      return new Map(setupGlobalSkills(skills).map((skill) => [
+        skill.registrySkillName ?? skill.name,
+        { enabled: skill.cindyEnabled !== false },
+      ]));
+    }
+    const eligible = skills.filter(isGlobalSetupSkill);
+    const states = new Map<string, TargetSkillFact>();
+    for (const item of wanted) {
+      const sameName = eligible.filter((skill) => (skill.registrySkillName ?? skill.name) === item.name);
+      if (sameName.length === 0) continue;
+      const sameSource = sameName.filter((skill) => isSameSkillSource(skill, item));
+      if (sameSource.length > 0) {
+        states.set(item.name, { enabled: sameSource.some((skill) => skill.cindyEnabled !== false) });
+      } else {
+        states.set(item.name, { conflict: true });
+      }
     }
     return states;
   };

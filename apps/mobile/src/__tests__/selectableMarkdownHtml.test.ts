@@ -10,6 +10,33 @@ const DOC = [
   '第二段',
 ].join('\n');
 
+describe('ordinary Markdown blocks after a pipe table', () => {
+  const table = '| Stage | Status |\n| --- | --- |\n| Draft | Done |';
+
+  it.each([
+    ['## Cost | Risk', '<h2>Cost | Risk</h2>'],
+    ['> Compare A | B', '<blockquote>Compare A | B</blockquote>'],
+    ['- Compare A | B', '<span class="list-text">Compare A | B</span>'],
+    ['1. Compare A | B', '<span class="list-text">Compare A | B</span>'],
+  ])('renders %s outside the preceding table', (line, expected) => {
+    const body = buildSelectableMarkdownHtml(table + '\n' + line);
+    expect(body.match(/<tr>/g)).toHaveLength(2);
+    expect(body.slice(body.indexOf('</table>'))).toContain(expected);
+  });
+
+  it('ends a separatorless table before an unwrapped heading with a pipe', () => {
+    const html = buildSelectableMarkdownHtml('Stage | Status\nDraft | Done\n## Cost | Risk');
+    expect(html).toContain('</table>');
+    expect(html).toContain('<h2>Cost | Risk</h2>');
+  });
+
+  it('retains pipe-delimited cells that start with Markdown markers and compact rows', () => {
+    const body = buildSelectableMarkdownHtml(table + '\n| ## Cost | Risk |\nA | B\n2. Tail | Done\n-5 | Debit');
+    expect(body.match(/<tr>/g)).toHaveLength(6);
+    expect(body).toContain('<td>## Cost</td><td>Risk</td>');
+  });
+});
+
 describe('buildSelectableMarkdownHtml 渲染态行定位', () => {
   it('带 targetLine 时每个块包 data-src-line 容器(源码起始行)', () => {
     const html = buildSelectableMarkdownHtml(DOC, { targetLine: 3 });
@@ -208,6 +235,15 @@ it('preserves nested list rows and source-line locations in the file reader', ()
   expect(html).toContain('<div class="list-row" style="margin-left:1em"><span class="list-marker">◦</span>');
   expect(html).toContain('<div data-src-line="2"><div class="list-row" style="margin-left:2em">');
   expect(html).toContain('<span class="list-marker">2.</span>');
+});
+
+it('lets long ordered-list markers grow on one line', () => {
+  const html = buildSelectableMarkdownHtml('10. ten\n\n100. hundred', { markerWidth: 20 });
+  expect(html).toContain('<span class="list-marker">100.</span>');
+  const rule = html.match(/#xdt-content \.list-marker \{([^}]*)\}/)![1];
+  expect(rule).toMatch(/flex:\s*0 0 auto;/);
+  expect(rule).toMatch(/min-width:\s*20px;/);
+  expect(rule).toMatch(/white-space:\s*nowrap;/);
 });
 
 describe('buildSelectableMarkdownHtml carousel & interactive images', () => {

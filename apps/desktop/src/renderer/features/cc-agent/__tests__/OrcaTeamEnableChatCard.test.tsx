@@ -19,6 +19,13 @@ import type { WorkerTeamDraft } from '../workerTeamDraft';
 
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => null }));
 vi.mock('@/features/learn/LearnStatusCard', () => ({ LearnStatusCard: () => null }));
+vi.mock('@/components/new-chat/ModelIconMark', () => ({
+  ModelIconMark: ({ providerId }: { providerId: string }) => <span data-model-icon={providerId} />,
+}));
+vi.mock('@/hooks/useDeviceProviders', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useDeviceProviders')>(),
+  useDeviceProviders: () => ({ providers: [], loading: false, error: null, unsupported: false }),
+}));
 
 const draft: WorkerTeamDraft = { members: [], pinnedDevices: [], customRoles: [] };
 const viewId = 'lead-pane';
@@ -468,4 +475,30 @@ it.each([false, true])('binds the card to the confirmed companion Lead and ignor
     expect(within(timeline.container).queryByRole('region')).toBeNull();
     expect(makerChatStore.getSnapshot(lead).messages).toEqual([]);
   }
+});
+
+it('shows each member provider with its route or remote badge in the creation card', async () => {
+  const lead = 'provider-mark-lead';
+  const sourced: TeamEnableMember[] = [
+    { id: 'routed', displayName: '路由开发', modelLabel: 'Fast route', form: {
+      role: 'developer', model: 'claude-sonnet-4-6', agent: 'claude-code', providerId: 'anthropic', modelGroup: 'fast', initialTask: '',
+    } },
+    { id: 'remote', displayName: '远端审查', form: {
+      role: 'reviewer', model: 'gpt-6.2-sol', agent: 'codex', providerId: 'openai', initialTask: '',
+      executionDeviceId: 'office', executionDeviceName: 'Windows 工作站',
+    } },
+  ];
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: sourced, enableFirst: () => new Promise(() => {}),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, vi.fn(), { viewId })!;
+  void run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  const [routedRow, remoteRow] = screen.getAllByRole('listitem');
+  const routed = within(routedRow!).getByRole('img', { name: 'Claude Code' });
+  expect(routed.querySelector('[data-route-source-mark] [data-model-icon="anthropic"]')).toBeTruthy();
+  expect(routed.querySelector('[data-remote-source-mark]')).toBeNull();
+  const remote = within(remoteRow!).getByRole('img', { name: 'Codex' });
+  expect(remote.querySelector('[data-remote-source-mark] [data-model-icon="openai"]')).toBeTruthy();
 });

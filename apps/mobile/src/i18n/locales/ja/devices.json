@@ -32,6 +32,7 @@
   "usageOther": "その他",
   "usageTitle": "使用量",
   "usageAutomatic": "自動",
+  "usageAutomaticAway": "現在 {{name}} に接続できません",
   "usageAllComputers": "すべてのコンピュータ",
   "usageAllWaitingNotice": "未同期：{{names}}",
   "usageAllOutdatedNotice": "Cindy のアップデートが必要：{{names}}",
@@ -207,8 +208,36 @@
         "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
         "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
         "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
-        "failed": "「{{name}}」を起動できませんでした。"
-      }
+        "failed": "「{{name}}」を起動できませんでした。",
+        "sent": "「{{name}}」に Wake-on-LAN パケットを送信しました。オンラインになるのを待っています…",
+        "timeout": "「{{name}}」のオンライン待機がタイムアウトしました。電源が切れているか、Wake-on-LAN が無効、または {{appName}} が自動起動していない可能性があります。",
+        "powerDisabled": "「{{name}}」ではリモート電源操作が無効です。",
+        "powerUpdateRequired": "リモートスリープ・再起動・シャットダウンを使うには、「{{name}}」の {{appName}} を更新してください。",
+        "sleepSent": "「{{name}}」にスリープ指示を送信しました。",
+        "sleepFailed": "「{{name}}」をスリープできませんでした。",
+        "restartSent": "「{{name}}」へ再起動コマンドを送信しました。",
+        "restartFailed": "「{{name}}」を再起動できませんでした。",
+        "shutdownSent": "「{{name}}」へシャットダウンコマンドを送信しました。",
+        "shutdownFailed": "「{{name}}」をシャットダウンできませんでした。"
+      },
+      "powerSectionTitle": "電源とロック",
+      "sleepButton": "スリープ",
+      "sleepConfirmTitle": "「{{name}}」をスリープしますか？",
+      "sleepConfirmDescription": "「{{name}}」はスリープ状態になり、リモート接続が一時停止されます。実行中のタスクが中断される場合があります。",
+      "sleepConfirmAction": "スリープにする",
+      "restartButton": "再起動",
+      "restartConfirmTitle": "「{{name}}」を再起動しますか？",
+      "restartConfirmDescription": "「{{name}}」を直ちに再起動します。リモート接続や実行中のタスクは中断されます。",
+      "restartConfirmAction": "再起動",
+      "shutdownButton": "シャットダウン",
+      "shutdownConfirmTitle": "「{{name}}」をシャットダウンしますか？",
+      "shutdownConfirmDescription": "「{{name}}」の電源を直ちに切ります。未保存の作業が失われる可能性があります。完全シャットダウン（S5）後は、ファームウェアで電源オフ時の Wake-on-LAN が有効でない限りリモート起動できない場合があります。",
+      "shutdownConfirmAction": "シャットダウン",
+      "powerDisabledHint": "スリープ・再起動・シャットダウンはオフです。対象PCの「このデバイス」設定で有効にしてください。",
+      "powerUpdateHint": "このデバイスの {{appName}} を更新するとスリープ・再起動・シャットダウンを利用できます。",
+      "sleepShort": "スリープ",
+      "restartShort": "再起動",
+      "shutdownShort": "終了"
     },
     "iconEditor": {
       "title": "デバイスアイコンを編集",
@@ -277,6 +306,28 @@
       "openedOnComputer": "「{{name}}」でリモート接続設定を開きました。",
       "openFailed": "設定を開けませんでした。コンピューターで「設定 → リモート接続」を開いてください。",
       "dismiss": "閉じる"
+    },
+    "control": {
+      "beingControlledShort": "操作中",
+      "controlledCount": "{{count}} 台が接続中",
+      "controlledByPeer": "「{{name}}」が操作中",
+      "viewedByPeer": "「{{name}}」が表示中",
+      "controlledByMultiple": "{{count}} 台のデバイスが接続中",
+      "disconnectAll": "接続を切断",
+      "disconnectAndLockConfirmAction": "切断してロック",
+      "disconnected": "「{{name}}」のリモートデスクトップ接続を切断しました。",
+      "disconnectedAndLocked": "「{{name}}」の接続を切断し、画面をロックしました。",
+      "disconnectFailed": "「{{name}}」のリモートデスクトップ接続を切断できませんでした。",
+      "upgradeRequired": "リモート接続の管理には「{{name}}」の {{appName}} の更新が必要です。",
+      "lockButton": "画面をロック",
+      "locked": "「{{name}}」の画面をロックしました。",
+      "lockUnsupported": "「{{name}}」ではリモートロックに対応していません。{{appName}} を更新してください。",
+      "lockFailed": "「{{name}}」の画面をロックできませんでした。",
+      "disconnectShort": "切断",
+      "disconnectActionSheetTitle": "「{{name}}」のリモート操作を切断しますか？",
+      "disconnectActionSheetDescription": "現在のリモートデスクトップ接続を直ちに終了します。画面ロックも同時に行えます。",
+      "disconnectOnlyAction": "切断のみ",
+      "lockShort": "ロック"
     }
   },
   "common": {
@@ -781,7 +832,9 @@
         "automations": "自動化タスク",
         "taskCreated": "他のタスクから作成されたタスク",
         "teammates": "仲間のタスク",
-        "im": "IM タスク"
+        "im": "IM タスク",
+        "taskSuggestions": "タスクの提案",
+        "inboxClearedHint": "受信トレイが空のときのメッセージ"
       },
       "taskInfoSection": {
         "identity": "タスクの目印",
@@ -854,6 +907,7 @@
     },
     "viewAllConversations": "すべてのタスク {{count}} 件を表示",
     "viewAllRuns": "すべての実行 {{count}} 回を表示",
+    "viewAllRunsEntry": "すべての実行を表示",
     "preview": {
       "needAttention": "要対応 {{count}} 件",
       "waiting": "対応待ち {{count}} 件",
@@ -990,6 +1044,13 @@
     },
     "child": {
       "openA11y": "自動化タスク {{title}} を開く"
+    },
+    "earlierTasks": {
+      "load": "以前のタスクを読み込む",
+      "loading": "以前のタスクを読み込み中…",
+      "retry": "タスクを読み込めませんでした。タップして再試行",
+      "update": "以前のタスクを読み込む場合は、パソコンのCindyを更新してください。",
+      "moreOnDevice": "このコンピューターにはさらに古いタスクがあります"
     },
     "viewAllRuns": "すべての実行 {{count}} 回を表示"
   },

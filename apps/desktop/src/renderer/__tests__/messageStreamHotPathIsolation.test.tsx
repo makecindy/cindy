@@ -461,6 +461,29 @@ describe('MessageStream hot-path isolation', () => {
     expect(remoteArch?.src).toContain('cindy-remote-media://');
   });
 
+  it('refreshes the gallery when a reply image changes only its caption', () => {
+    installStreamTestEnv();
+    const src = `cindy-media://blobs/${'c'.repeat(64)}.png`;
+    const withCaption = (caption: string): ChatMessage[] => [
+      { clientId: 'u-caption', role: 'user', content: 'Show the chart' },
+      {
+        clientId: 'a-caption',
+        role: 'assistant',
+        content: `\`\`\`cindy-ui\n${JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'pic', kind: 'image', props: { src, alt: 'Chart', caption } })}\n\`\`\``,
+        turnCompleted: true,
+      },
+    ];
+    const { rerender } = render(renderStream(withCaption('Before'), { isSessionStreaming: false }));
+    const before = stats.lastGalleryRef;
+    expect(before).toEqual([expect.objectContaining({ target: src, caption: 'Before' })]);
+
+    rerender(renderStream(withCaption('Before'), { isSessionStreaming: false }));
+    expect(stats.lastGalleryRef).toBe(before);
+
+    rerender(renderStream(withCaption('After'), { isSessionStreaming: false }));
+    expect(stats.lastGalleryRef).toEqual([expect.objectContaining({ target: src, caption: 'After' })]);
+  });
+
   it('never serves stale gallery cache on stream completion, ask_user image updates, ghost card pushes, or message deletion', () => {
     installStreamTestEnv();
 

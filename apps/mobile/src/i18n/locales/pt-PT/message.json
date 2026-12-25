@@ -237,6 +237,9 @@
     "statusStopped": "Interrompido",
     "toolUseCount": "{{n}} chamadas de ferramentas",
     "subagentTaskTitle": "Tarefa do Subagent",
+    "subagentRequestedCount_one": "{{count}} item pedido",
+    "subagentRequestedCount_other": "{{count}} itens pedidos",
+    "subagentRequestedCount_many": "{{count}} itens pedidos",
     "subagentStarted": "Subagent {{name}} iniciado",
     "recentTool": "Última ferramenta: {{name}}",
     "outputFile": "Saída: {{file}}",
@@ -418,6 +421,8 @@
     "modelImageInputUnsupported": "A entrada de imagens não está ativada para o modelo atual. Mude para um modelo que suporte imagens ou ative «Suporta entrada de imagens» nas definições do modelo e tente novamente.",
     "codexResumeNotReady": "O Codex não consegue retomar esta tarefa neste momento. Tente novamente daqui a pouco.",
     "targetModelWindowUnverified": "Não é possível verificar agora a janela de contexto do modelo de destino, pelo que o modelo não foi mudado. Escolha um modelo disponível na lista de modelos e retome o envio da fila.",
+    "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado. O proprietário da tarefa pode experimentar escolher outro modelo junto ao campo de mensagem e tentar novamente. Se não houver modelos disponíveis, verifique a ligação do motor.",
+    "workdirMissing": "O diretório de trabalho desta tarefa já não existe, pelo que a tua mensagem não foi enviada. Restaura o diretório e tenta novamente, ou inicia uma nova tarefa.",
     "credentialSwitchWait": "À espera que outra tarefa Codex termine; será enviado automaticamente quando terminar",
     "aborting": "A parar; as mensagens em fila permanecerão aqui",
     "paused": "Fila em pausa; as mensagens em fila não serão enviadas automaticamente",
@@ -749,6 +754,8 @@
     "redo": "Refazer",
     "wrap": "Moldar linhas",
     "lineNumbers": "Números de linha",
+    "copyCurrentPage": "Copiar página atual",
+    "copyCurrentPageDone": "Página atual copiada ({{page}} de {{count}})",
     "rendered": "Ver documento"
   },
   "modelMismatch": {

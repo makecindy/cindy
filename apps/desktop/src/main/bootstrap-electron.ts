@@ -36,6 +36,7 @@ import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../shared/dataOwnerPush.js';
 import { deliverHostComposerDraftPush, isHostComposerDraftPush } from './hostComposerDraftPush.js';
+import { deliverHostDeviceLinkPush, isHostDeviceLinkPush } from './hostDeviceLinkPush.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_ROUTE_DOCUMENT_POLICY } from '@cindy/maker-shared/host-ipc-native-internal';
 import { findHostIpcEntry, HOST_IPC_ENTRIES, isHostGhostMirrorPush, isOwnerLocationChooser, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
@@ -153,6 +154,7 @@ import { agentHandoffPending } from './maker-ipc/agentHandoffPendingSingleton.js
 import { hasActiveHookBinding } from './hook-control/inboxBinding.js';
 import { getWorktreeAutoCleanupPolicy } from './worktree/autoCleanupPolicyCore.js';
 import { tryGetDbClient } from './localDb/client/current';
+import { ensureSessionFlagRegistryLoaded } from './localDb/sessionFlagRegistry.js';
 import {
   app,
   BaseWindow,
@@ -200,6 +202,7 @@ import {
 } from './window-theme-mode-store';
 import {
   createGpuFallbackArgument,
+  createAttachedThemeModeArgument,
   createWindowBackdropMaterialArgument,
   WINDOW_BACKDROP_MATERIAL_CHANGED_CHANNEL,
 } from '../shared/windowBackdrop.js';
@@ -548,6 +551,7 @@ import { resolveExistingLocalPathWithPercentFallback } from './percentEncodedPat
 import { readFileThumbnail } from './fileThumbnail';
 import { createOpenWithHandlers, decodeRegOutput, parseChcpCodepage } from './openWithApps';
 import {
+  openTaskDirectoryInEditor,
   resolveLocalCindyPackageForOpen,
   resolveLocalOriginalForPluginOpen,
   resolveShellOpenPathTarget,
@@ -606,6 +610,7 @@ import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPic
 import { createHostPluginTaskFocus } from './host-window-adapters/hostPluginTaskFocusCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
+import { createHostSetupSkillPorts } from './setup-migration/setupHostSkillPortsCore';
 import { installSetupHostApply } from './setup-migration/setupWindowCore';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -775,6 +780,7 @@ import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
 import { startAgentProcessPriorityWatcher } from './agent-process-priority';
 import { registerProcessMonitorIpc } from './process-monitor/ipc.js';
 import { readMainHeapSamplingFlag, startMainHeapSampling } from './process-monitor/heap-sampling.js';
+import { readMainRegexpDiagnosticsFlag, startMainRegexpDiagnostics } from './process-monitor/regexp-diagnostics.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createEventLoopDelayCounters, startMemoryLog } from './process-monitor/memory-log.js';
 import { disposeWindowsProcessScanWorkers } from './process-monitor/windowsProcessScanWorkerClient.js';
@@ -872,6 +878,7 @@ import {
 } from './remote-desktop';
 import { registerAiVirtualDisplayIpc } from './ai-virtual-display';
 import { registerLocalNetworkIpc } from './local-network/index.js';
+import { resolveAwayGuardCover } from './awayGuardImage';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
@@ -969,6 +976,7 @@ import {
 import { createViewerUpgradeResumeAttempt } from './remote-daemon-bridge/viewerUpgradeResume.js';
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
 import { configureRemoteDecisionsAccess } from './cindy-evaluate/remoteDecisions.js';
+import { createProviderShareDesktopCutover } from './host-window-adapters/providerShareCutover.desktop.js';
 import { listWorkerAgentLocations } from './maker-ipc/workerAgentLocations.js';
 import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
@@ -1198,6 +1206,7 @@ import {
   cancelStartupInterruptedAutoResume,
   getStartupInterruptedAutoResumeSummary,
   listStartupAutoResumeCoveredSessionIds,
+  readStartupInterruptedActivity,
   startupAutoContinuePending,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
@@ -1408,7 +1417,8 @@ import { registerFileBrowserDeviceOp } from './file-browser/device-op.js';
 import { registerHostProjectSearch } from './file-browser/search/hostProjectSearch.js';
 import { registerSearchIpc } from './file-browser/search/index.js';
 import { registerVoiceInputIpc } from './voice-input/index.js';
-import { initRegionScreenshot, setRegionScreenshotLocale, stopRegionScreenshot } from './region-screenshot/index.js';
+import { registerGlobalAppShortcuts } from './app-shortcuts/registerGlobalAppShortcuts.js';
+import { initRegionScreenshot, setRegionScreenshotLocale, startRegionScreenshot, stopRegionScreenshot } from './region-screenshot/index.js';
 import { installWallpaperOcclusion } from './wallpaperOcclusion.js';
 import { installWindowHiddenBroadcast } from './windowHiddenBroadcast.js';
 import { installWindowNavigationGestures } from './windowNavigationGestures.js';
@@ -1463,6 +1473,8 @@ import {
   readWindowBehaviorSettings,
   writeLinuxCloseBehavior,
   writeAwayGuard,
+  writeAwayGuardAppearance,
+  writeAwayGuardCustomImage,
   writeAwayGuardDelay,
   writeSwallowActivationClick,
   writeWindowsCloseBehavior,
@@ -1697,6 +1709,7 @@ import { registerModelGroupDecisionIpc } from './model-groups/decisionIpc.js';
 import { registerDesktopSshCodexProvidersReader } from './model-groups/desktopResolver.js';
 import { registerModelGroupsIpc } from './model-groups/ipc.js';
 import { registerImChatSettingsIpc } from './im/shared/chatSettingsIpc.js';
+import { registerImExistingTasksIpc } from './im/shared/existingTasksIpc.js';
 import { wireFeishuGroupProjectPorts } from './im/feishu/groupProjectPortsWiring.js';
 import { isGhostInstanceId } from '../shared/pluginIdentity.js';
 import { requireObject, requireString, throwIpcError } from './utils/ipcValidate.js';
@@ -1905,6 +1918,10 @@ function projectWindowOwnerStamp() {
   const { dataOwnerId, ownerGeneration } = authManager.getAuthState();
   return { dataOwnerId, ownerGeneration };
 }
+const providerShare = createProviderShareDesktopCutover({
+  hostClientMode,
+  currentOwner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+});
 if (hostClientMode) {
   console.log('[bootstrap-electron] client mode requested at startup');
 }
@@ -1947,6 +1964,9 @@ export function openRegionalClientWindow(sender: Electron.WebContents) {
   });
 }
 
+let scanHostSkillsForSetup: RegisterSetupMigrationOptions['scanHostSkills'];
+let installHostSkillForImport: RegisterSetupMigrationOptions['installHostSkill'];
+let setHostSkillEnabledForImport: RegisterSetupMigrationOptions['setHostSkillEnabled'];
 let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
 
 const ownerLocationPickerTitles = {
@@ -2172,6 +2192,41 @@ function installHostClientMode(): boolean {
     },
     log: (message, meta) => hostIpcLog.warn(message, meta ?? {}),
   });
+  scanHostSkillsForSetup = async () => {
+    const entry = findHostIpcEntry('skillhub:scan');
+    const window = mainWindowRef;
+    if (!entry || !window || !isTrustedAppRendererWindow(window)) {
+      throwIpcError('PRECONDITION_FAILED', 'Migration skill scan requires an active window');
+    }
+    const document = capturePickerDocument?.(window.webContents);
+    if (!document) throwIpcError('PRECONDITION_FAILED', 'Migration skill scan requires an active document');
+    const owner = projectWindowOwnerStamp();
+    const check = () => {
+      document.signal.throwIfAborted();
+      if (!owner.dataOwnerId || isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ||
+        !matchesHostIpcOwnerStamp(owner, projectWindowOwnerStamp())) {
+        throwIpcError('OWNER_CHANGED', 'Migration skill scan account changed');
+      }
+    };
+    check();
+    const migrationScanDocument = { ...document, id: document.id + '-setup' };
+    const result = await ipcProxy.invoke(entry, [{ projects: [] }], migrationScanDocument);
+    check();
+    return result;
+  };
+  const hostSetupSkillPorts = createHostSetupSkillPorts({
+    findEntry: channel => findHostIpcEntry(channel),
+    readWindow: () => mainWindowRef,
+    isTrustedWindow: window => !window.isDestroyed() && isTrustedAppRendererWindow(window),
+    readDocument: window => capturePickerDocument?.(window.webContents) ?? null,
+    readOwner: () => projectWindowOwnerStamp(),
+    boundaryPending: () => isAppSessionBoundaryPending(),
+    ownerBoundaryPending: () => authManager.getAuthState().ownerBoundaryPending === true,
+    matchesOwner: (expected, current) => matchesHostIpcOwnerStamp(expected, current),
+    invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+  });
+  installHostSkillForImport = hostSetupSkillPorts.installHostSkill;
+  setHostSkillEnabledForImport = hostSetupSkillPorts.setHostSkillEnabled;
   hostManagementIpcProxy = ipcProxy;
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const pinnedCardMode = createPinnedCardModeRelay({
@@ -2403,6 +2458,9 @@ function installHostClientMode(): boolean {
         return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
+      }
+      if (providerShare.handles(entry.channel)) {
+        return providerShare.proxy.invoke(event, entry.channel, args, document, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
       }
       if (entry.channel === 'analytics:settings-set-enabled' || entry.channel === 'analytics:settings-reset-enabled') {
         return invokeAnalyticsPreference({ scope: readMemberOwner, connection: () => modelConnection },
@@ -3195,6 +3253,7 @@ function installHostClientMode(): boolean {
     onPluginUiState: frame => { relayPluginUiState(frame); },
     onPluginPush: (channel, payload, ownerStamp) => {
       if (relayHost.receive(channel, payload, ownerStamp)) return;
+      if (providerShare.windows.route(channel, payload, ownerStamp)) return;
       if (isDocumentScopedImPushChannel(channel)) {
         feishuRegistrationPush.receive(channel, payload, ownerStamp);
         return;
@@ -3218,6 +3277,10 @@ function installHostClientMode(): boolean {
       }
       if (isHostComposerDraftPush(channel)) {
         deliverHostComposerDraftPush(payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
+        return;
+      }
+      if (isHostDeviceLinkPush(channel)) {
+        deliverHostDeviceLinkPush(channel, payload, ownerStamp, BrowserWindow.getAllWindows(), isTrustedAppRendererWindow, currentOwner);
         return;
       }
       if (channel === COMPANION_WALLPAPERS_CHANGED_CHANNEL) {
@@ -3452,6 +3515,9 @@ function installHostClientMode(): boolean {
     onProjectAliasesChanged: event => {
       sendToAllWindows('local-db:project-aliases:changed', {});
       if (event.catalogChanged) sendToAllWindows('local-db:recent-workdirs:changed', {});
+    },
+    onTaskTagsChanged: (payload, ownerStamp) => {
+      sendStampedSessionEvent('local-db:task-tags:changed', payload, ownerStamp);
     },
     onError: (error) => {
       console.warn(
@@ -3967,7 +4033,7 @@ const lifecycleDbClientManager = createLifecycleDbClientManager({
 
 async function ensureLifecycleDbClient(userId: string) {
   const ownerStamp = getActiveDataOwnerPushStamp();
-  return lifecycleDbClientManager.ensure(userId, {
+  const result = await lifecycleDbClientManager.ensure(userId, {
     onCorruption: () => {
       const current = getActiveDataOwnerPushStamp();
       if (ownerStamp.dataOwnerId !== userId || current.dataOwnerId !== userId
@@ -3979,6 +4045,8 @@ async function ensureLifecycleDbClient(userId: string) {
     nativeBinding: resolveBetterSqliteNativeBinding() ?? undefined,
     betterSqliteModulePath: resolveBetterSqliteModuleEntry(),
   });
+  await ensureSessionFlagRegistryLoaded();
+  return result;
 }
 
 const AUTH_BOUNDARY_WAIT_TIMEOUT_MS = 10_000;
@@ -4639,10 +4707,17 @@ registerMenubarIpc(async () => {
 registerAwayGuardIpc({
   read: () => {
     const settings = readWindowBehaviorSettings();
-    return { enabled: settings.awayGuard, delaySeconds: settings.awayGuardDelaySeconds };
+    return {
+      enabled: settings.awayGuard,
+      delaySeconds: settings.awayGuardDelaySeconds,
+      appearance: settings.awayGuardAppearance,
+      customImage: settings.awayGuardCustomImage,
+    };
   },
   writeEnabled: writeAwayGuard,
   writeDelay: writeAwayGuardDelay,
+  writeAppearance: writeAwayGuardAppearance,
+  writeCustomImage: writeAwayGuardCustomImage,
 });
 
 registerProcessMonitorIpc({
@@ -4821,6 +4896,7 @@ authManager.setStableOwnerPostCommitTask(async ({ reason, scopeKey, dataOwnerId 
 
 import started from 'electron-squirrel-startup';
 
+import { sendApplicationMenuCommand } from './applicationMenuDispatch.js';
 import { APPLICATION_MENU_LABELS, type ApplicationMenuLocale } from './applicationMenuLabels.js';
 import { installCindyCliCommand, CLI_COMMAND_NAME } from './installCliCommand.js';
 import { workdirProbeHostClient } from './workdir-probe-host/index.js';
@@ -4936,29 +5012,9 @@ function getInitialApplicationLocale(): ApplicationMenuLocale {
 function dispatchApplicationMenuCommand(
   menuWindow: BrowserWindow,
   command: ApplicationMenuCommand,
-  options: { activateWindow?: boolean } = {},
 ): void {
   const mainWindow = mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : menuWindow;
-  if (mainWindow.isDestroyed()) return;
-  const activateWindow = options.activateWindow ?? true;
-  if (activateWindow) {
-    cancelPendingWindowHide(mainWindow);
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-  }
-
-  const sendCommand = () => {
-    if (!mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('app-menu:command', command);
-    }
-  };
-
-  if (mainWindow.webContents.isLoading()) {
-    mainWindow.webContents.once('did-finish-load', sendCommand);
-  } else {
-    sendCommand();
-  }
+  sendApplicationMenuCommand(mainWindow, command);
 }
 
 function menuAcceleratorFor(id: AppShortcutId): string | undefined {
@@ -5102,10 +5158,7 @@ function installApplicationMenu(
         },
         {
           label: labels.checkForUpdates,
-          click: () =>
-            dispatchApplicationMenuCommand(mainWindow, 'check-for-updates', {
-              activateWindow: false,
-            }),
+          click: () => dispatchApplicationMenuCommand(mainWindow, 'check-for-updates'),
         },
         { type: 'separator' },
         { role: 'services' },
@@ -6222,7 +6275,7 @@ const startupGate = runSingleInstanceStartupGate({
   },
 });
 
-const createWindow = () => {
+const createWindow = (initialRoute?: '/cc-agent') => {
   let resourceUsagePrewarmTimer: ReturnType<typeof setTimeout> | null = null;
   const platformOptions =
     process.platform === 'darwin'
@@ -6334,6 +6387,7 @@ const createWindow = () => {
       preload: path.join(__dirname, 'preload.js'),
       additionalArguments: [
         createWindowBackdropMaterialArgument(winBackdropConfig.backgroundMaterial ?? 'none'),
+        ...(persistedTheme?.attachedMode ? [createAttachedThemeModeArgument(persistedTheme.attachedMode)] : []),
         createVoiceGlobalShortcutSupportedArgument(
           supportsGlobalVoiceShortcut(process.platform, process.env),
         ),
@@ -6599,9 +6653,9 @@ const createWindow = () => {
     });
   });
 
-  const devOrigin = MAIN_WINDOW_VITE_DEV_SERVER_URL
-    ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL).origin
-    : null;
+  const devWindowUrl = MAIN_WINDOW_VITE_DEV_SERVER_URL ? new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL) : null;
+  if (devWindowUrl && initialRoute) devWindowUrl.hash = initialRoute;
+  const devOrigin = devWindowUrl?.origin ?? null;
   const isInternalUrl = (url: string): boolean => {
     if (!devOrigin) return false;
     try {
@@ -6669,12 +6723,12 @@ const createWindow = () => {
       rendererGuardLog.error(
         `did-fail-load code=${errorCode} desc=${errorDescription} url=${validatedURL}`,
       );
-      if (MAIN_WINDOW_VITE_DEV_SERVER_URL && devLoadRetries < 5 && !mainWindow.isDestroyed()) {
+      if (devWindowUrl && devLoadRetries < 5 && !mainWindow.isDestroyed()) {
         devLoadRetries += 1;
         const delayMs = 1000 * devLoadRetries;
         rendererGuardLog.info(`retrying loadURL in ${delayMs}ms (attempt ${devLoadRetries}/5)`);
         setTimeout(() => {
-          if (!mainWindow.isDestroyed()) void mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+          if (!mainWindow.isDestroyed()) void mainWindow.loadURL(devWindowUrl.href);
         }, delayMs);
       } else if (personalMonitorEnvironment) {
         personalLoadFailures.set(mainWindow, errorCode);
@@ -6682,8 +6736,8 @@ const createWindow = () => {
     },
   );
 
-  if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-    mainWindow.loadURL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+  if (devWindowUrl) {
+    mainWindow.loadURL(devWindowUrl.href);
     rendererBootGuard?.dispose();
     rendererBootGuard = new RendererBootGuard(mainWindow.webContents, {
       logError: (msg) => rendererGuardLog.error(msg),
@@ -6695,7 +6749,7 @@ const createWindow = () => {
       rendererBootGuard = null;
     });
   } else {
-    mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`));
+    mainWindow.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`), { hash: initialRoute });
   }
 };
 
@@ -7027,6 +7081,7 @@ const registerIpcHandlers = () => {
       needsDisplay: () => displayDemand.needed(),
       enabled: () => readWindowBehaviorSettings().awayGuard,
       delaySeconds: () => readWindowBehaviorSettings().awayGuardDelaySeconds,
+      cover: () => resolveAwayGuardCover(readWindowBehaviorSettings()),
       screenLocked: isDesktopScreenLocked,
       seedScreenLocked: seedDesktopScreenLocked,
       msSinceOwnerInput: () => msSinceForeignDesktopInput(),
@@ -7081,6 +7136,13 @@ const registerIpcHandlers = () => {
 
   initRegionScreenshot();
   onQuit('region-screenshot', stopRegionScreenshot);
+  onQuit('global-app-shortcuts', registerGlobalAppShortcuts({
+    showMainWindow: () => {
+      if (isQuitting || !startupWindowCreationAllowed) return;
+      if (!activateMainWindow()) createWindow('/cc-agent');
+    },
+    captureRegion: () => { void startRegionScreenshot(); },
+  }));
 
   registerSecondaryWindowIpc({
     bindForegroundInput: bindPluginUsageForegroundInput,
@@ -7394,6 +7456,7 @@ const registerIpcHandlers = () => {
   });
   wireFeishuGroupProjectPorts();
   registerImChatSettingsIpc();
+  registerImExistingTasksIpc();
   if (!hostClientMode) {
     registerDesktopSshCodexProvidersReader(listSshCodexProviders);
     registerModelGroupsIpc();
@@ -9220,6 +9283,9 @@ const registerIpcHandlers = () => {
   });
   registerSetupMigration({
     hostClient: hostClientMode, setHostPluginEnabled: setHostPluginEnabledForImport,
+    scanHostSkills: scanHostSkillsForSetup,
+    installHostSkill: installHostSkillForImport,
+    setHostSkillEnabled: setHostSkillEnabledForImport,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(
@@ -9800,6 +9866,7 @@ const registerIpcHandlers = () => {
     async (
       event: Electron.IpcMainInvokeEvent,
       filePathOrUrl: string,
+      editor?: unknown,
     ): Promise<{ success: boolean; error?: string }> => {
       try {
         assertTrustedAppRendererEvent(event);
@@ -9807,6 +9874,10 @@ const registerIpcHandlers = () => {
         const requestIsCurrent = () =>
           !isAppSessionBoundaryPending() && getActiveAppSession().generation === generation;
         if (!requestIsCurrent()) return { success: false, error: 'App session changed' };
+        if (editor !== undefined) {
+          if (hostClientMode) return { success: false };
+          return openTaskDirectoryInEditor(filePathOrUrl, editor, { isPathAllowed, requestIsCurrent });
+        }
         const filePath = resolveShellOpenPathTarget(filePathOrUrl);
         if (filePath === null) {
           return { success: false, error: 'Path must be absolute' };
@@ -11450,7 +11521,7 @@ async function initializeReadyDesktop(): Promise<void> {
     const owner = localDbGetCurrentUserId();
     return owner && owner === authManager.getAuthState().dataOwnerId ? localDbGetCurrentDbPath() : null;
   });
-  setGuestAdoptionOwnerDbProbe((ownerId) => localDbGetCurrentUserId() === ownerId);
+  setGuestAdoptionOwnerDbProbe((ownerId) => localDbGetCurrentUserId() === ownerId || getCurrentDbClientUserId() === ownerId);
   registerLocalDbIpc({
     reopenVideoSettlementForSession,
     isSessionTurnPendingCompletion,
@@ -12009,6 +12080,8 @@ async function initializeReadyDesktop(): Promise<void> {
   }
   initDeviceLinkService({
     taskActivity: getAgentIslandService() ?? undefined,
+    readStartupInterruptedActivity: hostClientMode || isIndependentRemoteDaemonOptIn() ? undefined : readStartupInterruptedActivity,
+    isDesktopFocused: hasFocusedAppWindow,
     onOnline: isIndependentRemoteDaemonOptIn() ? maybeResumeRemoteDesktopViewer : undefined,
     onControlledStateChanged: refreshQuotaPanelsControlState,
     onUpdateRelaunchBusyChanged: (busy) => {
@@ -12137,24 +12210,26 @@ async function initializeReadyDesktop(): Promise<void> {
   );
   installTaskMoveHost();
   registerSharedTaskIpc(isSharedTaskAvailable, isSharedTaskRelayOnline, waitForSharedTaskRelay);
-  registerProviderShareIpc({ hostClientMode });
-  configureSharedImageAccess({
-    getReceivedShares, findReceivedShare, invoke: remoteBackgroundInvoke,
-    captureOwner: () => {
-      const owner = activeOwnerScopeKey();
-      return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
-    },
-  });
-  configureRemoteDecisionsAccess({
-    listLocations: listWorkerAgentLocations,
-    findReceivedShare,
-    readDisableOverrides: readModelDisableOverrides,
-    invoke: remoteBackgroundInvoke,
-    captureOwner: () => {
-      const owner = activeOwnerScopeKey();
-      return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
-    },
-  });
+  registerProviderShareIpc({ hostClientMode, legacyRetired: providerShare.legacyRetired });
+  if (!providerShare.legacyRetired) {
+    configureSharedImageAccess({
+      getReceivedShares, findReceivedShare, invoke: remoteBackgroundInvoke,
+      captureOwner: () => {
+        const owner = activeOwnerScopeKey();
+        return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
+      },
+    });
+    configureRemoteDecisionsAccess({
+      listLocations: listWorkerAgentLocations,
+      findReceivedShare,
+      readDisableOverrides: readModelDisableOverrides,
+      invoke: remoteBackgroundInvoke,
+      captureOwner: () => {
+        const owner = activeOwnerScopeKey();
+        return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
+      },
+    });
+  }
   onQuit('self-hosted-relay', registerSelfHostedRelayIpc(), 'async');
   setAgentNetSwitchRemoteHandler(agentNetSwitchRemoteHandler());
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler();
@@ -12221,7 +12296,7 @@ async function initializeReadyDesktop(): Promise<void> {
   });
 
   const recoverReceivedShares = () => {
-    if (process.platform === 'darwin') wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());
+    if (process.platform === 'darwin' && !providerShare.legacyRetired) wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());
   };
   const stopShareSleepWake = subscribeSleepState(state => {
     if (state === 'awake') recoverReceivedShares();
@@ -12333,6 +12408,14 @@ async function initializeReadyDesktop(): Promise<void> {
       log: createLogger('heap-sampling'),
     });
     onQuit('main-heap-sampling', stopHeapSampling, 'sync');
+  }
+  if (readMainRegexpDiagnosticsFlag(getLogDir())) {
+    const stopRegexpDiagnostics = startMainRegexpDiagnostics({
+      intervalMs: 30 * 60_000,
+      log: createLogger('regexp-diagnostics'),
+      countBridgeMcpSessions: countLiveBridgeMcpSessions,
+    });
+    onQuit('main-regexp-diagnostics', stopRegexpDiagnostics, 'sync');
   }
 }
 
@@ -12566,7 +12649,7 @@ onQuit('git-context', () => disposeGitContext(), 'async');
 
 const stopPiUsageRecovery = onUsagePricingChanged(() => { void retryPendingPiUsageReceipts(); });
 onQuit('pi-usage-recovery', stopPiUsageRecovery, 'sync');
-onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
+if (!providerShare.legacyRetired) onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
 onQuit('message-persistence', drainPersistQueue, 'post-async');
 onQuit('db-client', async () => {
   await flushPluginTaskLifecycle();
