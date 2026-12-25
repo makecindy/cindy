@@ -193,17 +193,23 @@ interface ActiveRunStub {
   readonly model?: string;
   readonly sends: UserMessage[];
   aborts: number;
+  closeCount: number;
   closed: boolean;
   emit(event: AgentEvent): void;
 }
 
 function createFakeMaker() {
   const runs: ActiveRunStub[] = [];
+  let beforeStart: ((kind: string, options: Record<string, unknown>) => Promise<void> | void) | null = null;
   return {
     runs,
+    setBeforeStart(fn: ((kind: string, options: Record<string, unknown>) => Promise<void> | void) | null) {
+      beforeStart = fn;
+    },
     maker: {
       listAvailableAgents: () => ['claude-code', 'codex'] as const,
       startHostedAgentSession: async (kind: string, options: Record<string, unknown>): Promise<AgentSessionHandle> => {
+        await beforeStart?.(kind, options);
         const queue: AgentEvent[] = [];
         let wake: (() => void) | null = null;
         let done = false;
@@ -216,6 +222,7 @@ function createFakeMaker() {
           model: typeof options.model === 'string' ? options.model : undefined,
           sends: [],
           aborts: 0,
+          closeCount: 0,
           closed: false,
           emit(event: AgentEvent) {
             if (done) return;
@@ -254,6 +261,7 @@ function createFakeMaker() {
             stub.aborts++;
           },
           async close() {
+            stub.closeCount++;
             stub.closed = true;
             done = true;
             wake?.();
@@ -703,11 +711,44 @@ async function createOwnerHarness(t: TestContext) {
     guestHosting: { getMaker: () => fakeMaker.maker as never },
   });
 
-  const remoteAgentHost = createRemoteAgentHost({
+  const hostWarnings: Array<{ message: string; meta?: unknown }> = [];
+  const observedStartErrors: Array<{ kind: 'builtin' | 'plugin'; error: unknown }> = [];
+  const wrappedHostDeps = {
     ...inbound.remoteAgentHostDeps,
+    startHosted: async (...args: Parameters<typeof inbound.remoteAgentHostDeps.startHosted>) => {
+      try {
+        return await inbound.remoteAgentHostDeps.startHosted(...args);
+      } catch (error) {
+        observedStartErrors.push({ kind: 'builtin', error });
+        throw error;
+      }
+    },
+    pluginEngines: inbound.remoteAgentHostDeps.pluginEngines ? {
+      ...inbound.remoteAgentHostDeps.pluginEngines,
+      start: async (...args: Parameters<NonNullable<typeof inbound.remoteAgentHostDeps.pluginEngines>['start']>) => {
+        try {
+          return await inbound.remoteAgentHostDeps.pluginEngines!.start(...args);
+        } catch (error) {
+          observedStartErrors.push({ kind: 'plugin', error });
+          throw error;
+        }
+      },
+    } : undefined,
+  };
+  const remoteAgentHost = createRemoteAgentHost({
+    ...wrappedHostDeps,
     captureOwner: () => state.ownerGen,
     isOwnerCurrent: captured => state.current && captured === state.ownerGen,
     runsRoot: path.join(dir, 'remote-agent'),
+    log: {
+      info: () => {},
+      warn: (message: string, meta?: unknown) => {
+        hostWarnings.push({ message, meta });
+      },
+      error: (message: string, meta?: unknown) => {
+        hostWarnings.push({ message, meta });
+      },
+    },
   });
   t.after(() => remoteAgentHost.dispose());
 
@@ -832,6 +873,8 @@ async function createOwnerHarness(t: TestContext) {
     remoteAgentHost,
     dispatch,
     fakeMaker,
+    hostWarnings,
+    observedStartErrors,
     singleUsageStore,
     usageFile,
     leaseCore,
@@ -1389,4 +1432,135 @@ test('real two-ends missing assertPluginEngineBudget denies guest plugin engine 
   assert.equal((await normal.client.invoke(normal.target, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId: normalBuiltinReq.runId, mode: 'close', reason: 'navigation' }] }, 3_000)).ok, true);
   await h.drainUsage();
   assert.ok(h.state.usageWritesCommitted >= 1);
+});
+
+async function waitForRunHostOutcomeDuring(
+  host: ReturnType<typeof createRemoteAgentHost>,
+  controller: string,
+  runId: string,
+  trigger: () => void,
+  timeoutMs = 5_000,
+): Promise<Array<{ t?: string; reason?: string; error?: { code?: string; message?: string } }>> {
+  const initial = await host.handle(controller, {
+    op: 'poll',
+    runs: [{ runId, cursor: 0 }],
+    waitMs: 0,
+  }) as { runs?: Array<{ cursor: number; data?: string }> };
+  const cursor = initial.runs?.[0]?.cursor ?? 0;
+  const pollPromise = host.handle(controller, {
+    op: 'poll',
+    runs: [{ runId, cursor }],
+    waitMs: timeoutMs,
+  }) as Promise<{ runs?: Array<{ cursor: number; data?: string }> }>;
+  await new Promise(resolve => setTimeout(resolve, 25));
+  trigger();
+  const res = await pollPromise;
+  const text = res.runs?.[0]?.data ? Buffer.from(res.runs[0].data, 'base64').toString('utf8') : '';
+  return text
+    .split('\n')
+    .filter(Boolean)
+    .map(line => JSON.parse(line) as { t?: string; reason?: string; error?: { code?: string; message?: string } });
+}
+
+test('real two-ends runHost closes handle once and preserves error code when guest is revoked during startup without session rotation', async t => {
+  const h = await createOwnerHarness(t);
+  const guestBuiltin = await h.connectGuest(GUEST_DEV_A, SHARE_ID, MEMBER_A);
+  const guestPlugin = await h.connectGuest('guest-dev-plugin-revoke', PLUGIN_SHARE_ID, MEMBER_A);
+  const normal = await h.connectNormal();
+  const builtinPeer = providerShareGuestPeer(SHARE_ID, MEMBER_A, GUEST_DEV_A);
+  const pluginPeer = providerShareGuestPeer(PLUGIN_SHARE_ID, MEMBER_A, 'guest-dev-plugin-revoke');
+
+  let builtinEntered!: () => void;
+  const builtinEnteredPromise = new Promise<void>(resolve => { builtinEntered = resolve; });
+  let releaseBuiltin!: () => void;
+  const builtinGate = new Promise<void>(resolve => { releaseBuiltin = resolve; });
+  h.fakeMaker.setBeforeStart(async (kind) => {
+    if (kind === 'claude-code') {
+      builtinEntered();
+      await builtinGate;
+    }
+  });
+  const builtinReq = h.openPayload({
+    sessionId: 'guest-builtin-revoked-in-flight',
+    agentKind: 'claude-code',
+    providerId: PROVIDER_BUILTIN,
+    model: 'model-allowed',
+  });
+  assert.equal((await guestBuiltin.client.invoke(guestBuiltin.target, { channel: REMOTE_AGENT_CHANNEL, args: [builtinReq] }, 3_000)).ok, true);
+  await builtinEnteredPromise;
+  let builtinRefresh!: Promise<void>;
+  const builtinFrames = await waitForRunHostOutcomeDuring(h.remoteAgentHost, builtinPeer, builtinReq.runId, () => {
+    h.rows[0] = { ...h.rows[0], members: [] };
+    builtinRefresh = h.lifecycle.refresh('revoke-member-a-during-builtin-start');
+    void waitUntil(() => h.inbound.providerShareAccess.guestAccess(builtinPeer) === null, 'builtin guest revoked').then(
+      () => releaseBuiltin(),
+      () => releaseBuiltin(),
+    );
+  });
+  await builtinRefresh;
+  assert.equal(builtinFrames.some(frame => frame.t === 'started'), false);
+  assert.ok(builtinFrames.some(frame => frame.t === 'closed' && frame.reason === 'access-revoked'));
+  await waitUntil(() => h.fakeMaker.runs.length === 1 && h.fakeMaker.runs[0].closeCount === 1, 'builtin handle closed once');
+  await waitUntil(() => h.observedStartErrors.length === 1, 'builtin start error observed');
+  assert.equal(h.observedStartErrors[0].kind, 'builtin');
+  assert.match(String(h.observedStartErrors[0].error), /REMOTE_AGENT_EXPIRED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+  assert.doesNotMatch(String(h.observedStartErrors[0].error), /REMOTE_AGENT_UNAVAILABLE/);
+  assert.equal(h.fakeMaker.runs[0].closeCount, 1);
+  assert.equal(h.remoteAgentHost.activeControllers().includes(builtinPeer), false);
+
+  let pluginEntered!: () => void;
+  const pluginEnteredPromise = new Promise<void>(resolve => { pluginEntered = resolve; });
+  let releasePlugin!: () => void;
+  const pluginGate = new Promise<void>(resolve => { releasePlugin = resolve; });
+  h.fakeMaker.setBeforeStart(async (kind) => {
+    if (kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND) {
+      pluginEntered();
+      await pluginGate;
+    }
+  });
+  const pluginReq = h.openPayload({
+    sessionId: 'guest-plugin-revoked-in-flight',
+    agentKind: REMOTE_AGENT_PLUGIN_ENGINE_KIND,
+    providerId: PROVIDER_PLUGIN,
+    model: 'plugin-ok',
+  });
+  assert.equal((await guestPlugin.client.invoke(guestPlugin.target, { channel: REMOTE_AGENT_CHANNEL, args: [pluginReq] }, 3_000)).ok, true);
+  await answerPluginPrewarm(guestPlugin.client, guestPlugin.target, pluginReq.runId);
+  await pluginEnteredPromise;
+  let pluginRefresh!: Promise<void>;
+  const pluginFrames = await waitForRunHostOutcomeDuring(h.remoteAgentHost, pluginPeer, pluginReq.runId, () => {
+    h.rows[1] = {
+      ...h.rows[1],
+      members: h.rows[1].members.filter(m => m.memberId !== MEMBER_A),
+    };
+    pluginRefresh = h.lifecycle.refresh('revoke-member-a-during-plugin-start');
+    void waitUntil(() => h.inbound.providerShareAccess.guestAccess(pluginPeer) === null, 'plugin guest revoked').then(
+      () => releasePlugin(),
+      () => releasePlugin(),
+    );
+  });
+  await pluginRefresh;
+  assert.equal(pluginFrames.some(frame => frame.t === 'started'), false);
+  assert.ok(pluginFrames.some(frame => frame.t === 'closed' && frame.reason === 'access-revoked'));
+  await waitUntil(() => h.fakeMaker.runs.length === 2 && h.fakeMaker.runs[1].closeCount === 1, 'plugin handle closed once');
+  await waitUntil(() => h.observedStartErrors.length === 2, 'plugin start error observed');
+  assert.equal(h.observedStartErrors[1].kind, 'plugin');
+  assert.match(String(h.observedStartErrors[1].error), /REMOTE_AGENT_EXPIRED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+  assert.doesNotMatch(String(h.observedStartErrors[1].error), /REMOTE_AGENT_UNAVAILABLE/);
+  assert.equal(h.fakeMaker.runs[1].closeCount, 1);
+  assert.equal(h.remoteAgentHost.activeControllers().includes(pluginPeer), false);
+
+  h.fakeMaker.setBeforeStart(null);
+  const normalReq = h.openPayload({
+    sessionId: 'normal-still-works-after-guest-revoke',
+    agentKind: 'claude-code',
+    providerId: PROVIDER_NORMAL,
+    model: 'model-normal',
+  });
+  assert.equal((await normal.client.invoke(normal.target, { channel: REMOTE_AGENT_CHANNEL, args: [normalReq] }, 3_000)).ok, true);
+  await waitUntil(() => h.fakeMaker.runs.length === 3, 'normal peer unaffected');
+  assert.equal((await normal.client.invoke(normal.target, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId: normalReq.runId, mode: 'close', reason: 'navigation' }] }, 3_000)).ok, true);
+  assert.equal(h.fakeMaker.runs[0].closeCount, 1);
+  assert.equal(h.fakeMaker.runs[1].closeCount, 1);
+  assert.equal(h.hostWarnings.some(w => /close failed/i.test(w.message)), false);
 });

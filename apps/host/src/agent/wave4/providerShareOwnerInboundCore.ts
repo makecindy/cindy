@@ -625,6 +625,12 @@ export function createProviderShareOwnerInboundCore(
         await handle.close().catch(() => {});
         throw new Error('[REMOTE_AGENT_UNAVAILABLE] Shared plugin engine session rotated');
       }
+      try {
+        input.assertStartupCurrent?.();
+      } catch (error) {
+        await handle.close().catch(() => {});
+        throw error;
+      }
       return handle;
     },
   };
@@ -766,6 +772,12 @@ export function createProviderShareOwnerInboundCore(
       await handle.close().catch(() => {});
       throw new Error('[REMOTE_AGENT_UNAVAILABLE] Shared guest execution session rotated');
     }
+    try {
+      input.assertStartupCurrent?.();
+    } catch (error) {
+      await handle.close().catch(() => {});
+      throw error;
+    }
     return handle;
   };
 
@@ -864,19 +876,25 @@ export function createProviderShareOwnerInboundCore(
     host: OwnerInboundRunHostControl,
     match?: (controller: string) => boolean,
   ): Promise<void> {
-    await Promise.all([
-      host.revalidateModelAccess(),
-      host.abortControllers(controller =>
-        isProviderSharePeer(controller) && (match?.(controller) === true || !isControllerAuthorized(controller))),
+    const results = await Promise.allSettled([
+      Promise.resolve().then(() => host.revalidateModelAccess()),
+      Promise.resolve().then(() => host.abortControllers(controller =>
+        isProviderSharePeer(controller) && (match?.(controller) === true || !isControllerAuthorized(controller)))),
     ]);
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+    }
   }
 
   async function noteGenerationChange(host: OwnerInboundRunHostControl, force = false): Promise<boolean> {
     resolveActiveSession();
-    const rotated = force || generationEpoch !== observedGenerationEpoch;
-    observedGenerationEpoch = generationEpoch;
+    const targetEpoch = generationEpoch;
+    const rotated = force || targetEpoch !== observedGenerationEpoch;
     if (!rotated) return false;
     await enforceAccessChange(host, () => true);
+    if (targetEpoch > observedGenerationEpoch) {
+      observedGenerationEpoch = targetEpoch;
+    }
     return true;
   }
 

@@ -644,3 +644,152 @@ test('missing assertPluginEngineBudget blocks guest plugin engines without inval
   } as never);
   assert.equal(normalBuiltin.id, 'builtin-hs-normal-builtin');
 });
+
+test('noteGenerationChange retries after enforceAccessChange error, awaits abortControllers before rejecting, and preserves in-flight rotations', async () => {
+  const h = createHarness();
+  const activePeers = [PEER_A, PEER_B, NORMAL_PEER];
+
+  assert.equal(h.inbound.isControllerAuthorized(PEER_A), true);
+  h.setSession(h.makeSession('s2'));
+
+  let abortDone = false;
+  let releaseAbort!: () => void;
+  const abortGate = new Promise<void>(resolve => {
+    releaseAbort = resolve;
+  });
+  let revalidateShouldFail = true;
+  let revalidateCalls = 0;
+  const abortedBatches: string[][] = [];
+
+  const flakyHost: OwnerInboundRunHostControl = {
+    revalidateModelAccess: async () => {
+      revalidateCalls++;
+      if (revalidateShouldFail) throw new Error('revalidate boom');
+    },
+    abortControllers: async match => {
+      const matched = activePeers.filter(match);
+      if (!abortDone) await abortGate;
+      abortDone = true;
+      abortedBatches.push(matched);
+    },
+    abortReshare: async () => {},
+  };
+
+  let settled = false;
+  const firstRun = h.inbound.noteGenerationChange(flakyHost).then(
+    () => {
+      settled = true;
+      return 'resolved' as const;
+    },
+    error => {
+      settled = true;
+      return error as Error;
+    },
+  );
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.equal(revalidateCalls, 1);
+  assert.equal(settled, false);
+  assert.equal(abortDone, false);
+
+  releaseAbort();
+  const firstOutcome = await firstRun;
+  assert.equal(abortDone, true);
+  assert.ok(firstOutcome instanceof Error);
+  assert.match(firstOutcome.message, /revalidate boom/);
+  assert.deepEqual(abortedBatches, [[PEER_A, PEER_B]]);
+
+  revalidateShouldFail = false;
+  assert.equal(await h.inbound.noteGenerationChange(flakyHost), true);
+  assert.equal(revalidateCalls, 2);
+  assert.deepEqual(abortedBatches, [[PEER_A, PEER_B], [PEER_A, PEER_B]]);
+  assert.equal(await h.inbound.noteGenerationChange(flakyHost), false);
+
+  h.setSession(h.makeSession('s3'));
+  let releaseMidRotation!: () => void;
+  const midRotationGate = new Promise<void>(resolve => {
+    releaseMidRotation = resolve;
+  });
+  let enteredMidRotation!: () => void;
+  const enteredMidRotationPromise = new Promise<void>(resolve => {
+    enteredMidRotation = resolve;
+  });
+  let midRotationOnce = true;
+
+  const rotatingHost: OwnerInboundRunHostControl = {
+    revalidateModelAccess: async () => {
+      revalidateCalls++;
+    },
+    abortControllers: async match => {
+      abortedBatches.push(activePeers.filter(match));
+      if (midRotationOnce) {
+        midRotationOnce = false;
+        enteredMidRotation();
+        await midRotationGate;
+      }
+    },
+    abortReshare: async () => {},
+  };
+
+  const inFlight = h.inbound.noteGenerationChange(rotatingHost);
+  await enteredMidRotationPromise;
+  h.setSession(h.makeSession('s4'));
+  h.inbound.isControllerAuthorized(PEER_A);
+  releaseMidRotation();
+  assert.equal(await inFlight, true);
+
+  assert.equal(await h.inbound.noteGenerationChange(rotatingHost), true);
+  assert.equal(await h.inbound.noteGenerationChange(rotatingHost), false);
+  for (const batch of abortedBatches) {
+    assert.equal(batch.includes(NORMAL_PEER), false);
+  }
+});
+
+test('guest pluginEngines.start and startHosted recheck assertStartupCurrent after await without rewriting error and close handle once', async () => {
+  const h = createHarness();
+  const pe = h.inbound.remoteAgentHostDeps.pluginEngines!;
+
+  let pluginRevoked = false;
+  const pluginRevokeError = Object.assign(
+    new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] guest plugin access revoked during startup'),
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED' },
+  );
+  h.setBeforePluginStart(async () => {
+    h.state.ownedGrants.delete(PEER_B);
+    pluginRevoked = true;
+  });
+  await assert.rejects(
+    () => pe.start({
+      hostSessionId: 'guest-plugin-revoked-during-start',
+      guest: true,
+      assertStartupCurrent: () => {
+        if (pluginRevoked) throw pluginRevokeError;
+      },
+    } as never),
+    error => error === pluginRevokeError,
+  );
+  h.setBeforePluginStart(null);
+  assert.equal(h.state.closedHandles, 1);
+
+  let builtinRevoked = false;
+  const builtinRevokeError = Object.assign(
+    new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] guest builtin access revoked during startup'),
+    { code: 'REMOTE_AGENT_PROVIDER_NOT_ALLOWED' },
+  );
+  h.setBeforeGuestStart(async () => {
+    h.state.ownedGrants.delete(PEER_A);
+    builtinRevoked = true;
+  });
+  await assert.rejects(
+    () => h.inbound.remoteAgentHostDeps.startHosted({
+      kind: 'claude-code',
+      hostSessionId: 'guest-builtin-revoked-during-start',
+      guest: true,
+      assertStartupCurrent: () => {
+        if (builtinRevoked) throw builtinRevokeError;
+      },
+    } as never),
+    error => error === builtinRevokeError,
+  );
+  h.setBeforeGuestStart(null);
+  assert.equal(h.state.closedHandles, 2);
+});
