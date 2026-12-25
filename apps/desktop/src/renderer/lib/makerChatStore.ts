@@ -53,6 +53,7 @@ import {
   createHistoryPrefetchNegativeCache,
   extractRemoteHistoryError,
   historyAfter,
+  historyDetailRevision,
   historyViewErrorCode,
   isHistoryViewUnavailable,
   mapHistoryViewMessages,
@@ -14237,7 +14238,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           const incompleteDetails = historyWorkSummaries(detailsSnapshot.items).some((summary) => {
             if (!recoveryKeys.has(summary.key) && !detailsSnapshot.expanded.has(summary.key)) return false;
             const detail = detailsSnapshot.details.get(summary.key);
-            return !detail?.complete || !!detail.error || detail.revision !== summary.revision;
+            return !detail?.complete || !!detail.error || detail.revision !== historyDetailRevision(summary);
           });
           if (incompleteDetails) {
             if (!opts?.force) return false;
@@ -14252,7 +14253,7 @@ function reconcileRemoteMessages(sessionId: string, opts?: {
           const details = historyWorkSummaries(snapshot.items).flatMap((summary) => {
             const detail = snapshot.details.get(summary.key);
             return detail?.complete
-              && !detail.error && detail.revision === summary.revision ? detail.messages : [];
+              && !detail.error && detail.revision === historyDetailRevision(summary) ? detail.messages : [];
           });
           const available = details.concat(historyViewLeaves(snapshot.items)
             .flatMap((item) => item.type === 'messages' ? item.messages : []))
