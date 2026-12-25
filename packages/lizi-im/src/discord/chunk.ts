@@ -14,9 +14,11 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
   let current = '';
   let inFence = false;
   let fenceLang = '';
+  let fenceIndent = '';
 
-  const reopenFence = () => `\`\`\`${fenceLang}\n`;
-  const closeFence = () => (current.endsWith('\n') ? '```' : '\n```');
+  const reopenFence = () => `${fenceIndent}\`\`\`${fenceLang}\n`;
+  const closeFence = () =>
+    `${current.endsWith('\n') ? '' : '\n'}${fenceIndent}\`\`\``;
 
   const flush = () => {
     if (current.length === 0) return;
@@ -29,13 +31,16 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
     let token = tokens[tokenIndex];
 
     while (token.length > 0) {
-      const nextState = stateAfterToken(token, inFence, fenceLang);
-      const closeReserve = nextState.inFence ? closeFenceLengthAfter(current, token) : 0;
+      const nextState = stateAfterToken(token, inFence, fenceLang, fenceIndent);
+      const closeReserve = nextState.inFence
+        ? closeFenceLengthAfter(current, token, nextState.fenceIndent)
+        : 0;
 
       if (current.length + token.length + closeReserve <= limit) {
         current += token;
         inFence = nextState.inFence;
         fenceLang = nextState.fenceLang;
+        fenceIndent = nextState.fenceIndent;
         token = '';
         continue;
       }
@@ -45,7 +50,7 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
         continue;
       }
 
-      const reserve = inFence ? 4 : 0;
+      const reserve = inFence ? 4 + fenceIndent.length : 0;
       let take = Math.max(0, limit - current.length - reserve);
       const whitespace = /\s+\S*$/u.exec(token.slice(0, take));
       if (whitespace && whitespace.index > 0) {
@@ -79,23 +84,29 @@ function splitPreservingNewlines(text: string): string[] {
   return matches ?? [''];
 }
 
+interface FenceState {
+  inFence: boolean;
+  fenceLang: string;
+  fenceIndent: string;
+}
+
 function stateAfterToken(
   token: string,
   inFence: boolean,
   fenceLang: string,
-): { inFence: boolean; fenceLang: string } {
-  const fence = token.match(/^```([^`\n]*)\n?$/);
-  if (!fence) {
-    return { inFence, fenceLang };
-  }
-
+  fenceIndent: string,
+): FenceState {
   if (inFence) {
-    return { inFence: false, fenceLang: '' };
+    return /^[ \t]*```[^`\r\n]*\r?\n?$/.test(token)
+      ? { inFence: false, fenceLang: '', fenceIndent: '' }
+      : { inFence, fenceLang, fenceIndent };
   }
-
-  return { inFence: true, fenceLang: fence[1] ?? '' };
+  const fence = token.match(/^([ \t]*)```([^`\r\n]*)\r?\n?$/);
+  return fence
+    ? { inFence: true, fenceLang: fence[2] ?? '', fenceIndent: fence[1] ?? '' }
+    : { inFence, fenceLang, fenceIndent };
 }
 
-function closeFenceLengthAfter(current: string, token: string): number {
-  return `${current}${token}`.endsWith('\n') ? 3 : 4;
+function closeFenceLengthAfter(current: string, token: string, fenceIndent: string): number {
+  return `${current}${token}`.endsWith('\n') ? 3 + fenceIndent.length : 4 + fenceIndent.length;
 }

@@ -56,6 +56,40 @@ describe("WeCom markdown chunking", () => {
     expect(chunks.join("").match(/const 中文 = '🙂';/g)).toHaveLength(1500);
   });
 
+  it("keeps indented code fences balanced when splitting", () => {
+    const codeLines = Array.from(
+      { length: 600 },
+      (_, index) => `   const **value${index}** = "保持代码原样";`,
+    );
+    const text = [
+      "1. 运行下面的脚本：",
+      "",
+      "   ```ts",
+      ...codeLines,
+      "   ```",
+      "",
+      "2. 完成后查看输出。",
+    ].join("\n");
+    const chunks = chunkWecomMarkdown(text);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      let inCode = false;
+      for (const line of chunk.split("\n")) {
+        if (/^[ \t]*```/.test(line)) {
+          inCode = !inCode;
+          continue;
+        }
+        if (line.includes("const **value")) {
+          expect(inCode, `code line rendered outside a fence:\n${chunk}`).toBe(true);
+        }
+        if (line.includes("2. 完成后查看输出。")) {
+          expect(inCode, `prose rendered inside a fence:\n${chunk}`).toBe(false);
+        }
+      }
+      expect(inCode, `chunk ends with an unclosed code fence:\n${chunk}`).toBe(false);
+    }
+  });
+
   it("escapes plain text before sending it through markdown", () => {
     expect(escapeWecomMarkdown("**not bold** [link](x)")).toBe(
       "\\*\\*not bold\\*\\* \\[link\\]\\(x\\)",

@@ -24,21 +24,23 @@ function chunkText(text: string, limit: number): string[] {
   let current = '';
   let inFence = false;
   let fenceLang = '';
-  const reopenFence = (): string => `\`\`\`${fenceLang}\n`;
+  let fenceIndent = '';
+  const reopenFence = (): string => `${fenceIndent}\`\`\`${fenceLang}\n`;
   const flush = (): void => {
     if (current.length === 0) return;
-    chunks.push(inFence ? `${current}${closeFenceFor(current)}` : current);
+    chunks.push(inFence ? `${current}${closeFenceFor(current, fenceIndent)}` : current);
     current = inFence ? reopenFence() : '';
   };
 
   const appendToken = (original: string): void => {
     let token = original;
     while (token.length > 0) {
-      const next = stateAfterToken(token, inFence, fenceLang);
-      if (chunkFits(`${current}${token}`, next.inFence, limit)) {
+      const next = stateAfterToken(token, inFence, fenceLang, fenceIndent);
+      if (chunkFits(`${current}${token}`, next.inFence, limit, next.fenceIndent)) {
         current += token;
         inFence = next.inFence;
         fenceLang = next.fenceLang;
+        fenceIndent = next.fenceIndent;
         token = '';
         continue;
       }
@@ -46,12 +48,13 @@ function chunkText(text: string, limit: number): string[] {
         flush();
         continue;
       }
-      const take = largestFittingPrefix(current, token, inFence, fenceLang, limit);
+      const take = largestFittingPrefix(current, token, inFence, fenceLang, fenceIndent, limit);
       const partial = token.slice(0, take);
-      const partialState = stateAfterToken(partial, inFence, fenceLang);
+      const partialState = stateAfterToken(partial, inFence, fenceLang, fenceIndent);
       current += partial;
       inFence = partialState.inFence;
       fenceLang = partialState.fenceLang;
+      fenceIndent = partialState.fenceIndent;
       token = token.slice(take);
       flush();
     }
@@ -111,16 +114,21 @@ function chunkText(text: string, limit: number): string[] {
   return chunks;
 }
 
-function chunkFits(text: string, inFence: boolean, sourceLimit: number): boolean {
-  const completed = inFence ? `${text}${closeFenceFor(text)}` : text;
+function chunkFits(
+  text: string,
+  inFence: boolean,
+  sourceLimit: number,
+  fenceIndent = '',
+): boolean {
+  const completed = inFence ? `${text}${closeFenceFor(text, fenceIndent)}` : text;
   return (
     completed.length <= sourceLimit &&
     markdownToTelegramHtml(completed).html.length <= TELEGRAM_MESSAGE_LIMIT
   );
 }
 
-function closeFenceFor(text: string): string {
-  return text.endsWith('\n') ? '```' : '\n```';
+function closeFenceFor(text: string, fenceIndent: string): string {
+  return `${text.endsWith('\n') ? '' : '\n'}${fenceIndent}\`\`\``;
 }
 
 function largestFittingPrefix(
@@ -128,6 +136,7 @@ function largestFittingPrefix(
   token: string,
   inFence: boolean,
   fenceLang: string,
+  fenceIndent: string,
   sourceLimit: number,
 ): number {
   let low = 1;
@@ -137,8 +146,8 @@ function largestFittingPrefix(
     const midpoint = Math.floor((low + high) / 2);
     const end = safeSliceEnd(token, midpoint);
     const partial = token.slice(0, end);
-    const next = stateAfterToken(partial, inFence, fenceLang);
-    if (end > 0 && chunkFits(`${current}${partial}`, next.inFence, sourceLimit)) {
+    const next = stateAfterToken(partial, inFence, fenceLang, fenceIndent);
+    if (end > 0 && chunkFits(`${current}${partial}`, next.inFence, sourceLimit, next.fenceIndent)) {
       best = end;
       low = midpoint + 1;
     } else {
@@ -153,8 +162,8 @@ function largestFittingPrefix(
       ? 2
       : 1;
   const first = token.slice(0, firstCodePointEnd);
-  const next = stateAfterToken(first, inFence, fenceLang);
-  if (!chunkFits(`${current}${first}`, next.inFence, sourceLimit)) {
+  const next = stateAfterToken(first, inFence, fenceLang, fenceIndent);
+  if (!chunkFits(`${current}${first}`, next.inFence, sourceLimit, next.fenceIndent)) {
     throw new Error('Telegram source code point exceeds the rendered message limit');
   }
   return firstCodePointEnd;
@@ -179,14 +188,25 @@ function isLowSurrogate(codeUnit: number): boolean {
   return codeUnit >= 0xdc00 && codeUnit <= 0xdfff;
 }
 
+interface FenceState {
+  inFence: boolean;
+  fenceLang: string;
+  fenceIndent: string;
+}
+
 function stateAfterToken(
   token: string,
   inFence: boolean,
   fenceLang: string,
-): { inFence: boolean; fenceLang: string } {
-  const fence = token.match(/^```([^`\n]*)\n?$/);
-  if (fence === null) return { inFence, fenceLang };
-  return inFence
-    ? { inFence: false, fenceLang: '' }
-    : { inFence: true, fenceLang: fence[1] ?? '' };
+  fenceIndent: string,
+): FenceState {
+  if (inFence) {
+    return /^[ \t]*```[^`\r\n]*\r?\n?$/.test(token)
+      ? { inFence: false, fenceLang: '', fenceIndent: '' }
+      : { inFence, fenceLang, fenceIndent };
+  }
+  const fence = token.match(/^([ \t]*)```([^`\r\n]*)\r?\n?$/);
+  return fence === null
+    ? { inFence, fenceLang, fenceIndent }
+    : { inFence: true, fenceLang: fence[2] ?? '', fenceIndent: fence[1] ?? '' };
 }
