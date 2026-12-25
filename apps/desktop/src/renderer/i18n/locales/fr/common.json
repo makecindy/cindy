@@ -22795,6 +22795,9 @@
           "reviewRequired": "Revue requise"
         },
         "checksTotal": "{{count}} au total",
+        "cancelled": "Annulé",
+        "timedOut": "Délai dépassé",
+        "notPassed": "Non validés",
         "failed": "En échec",
         "passed": "Réussies",
         "pending": "En attente",

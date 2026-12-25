@@ -22388,6 +22388,9 @@
           "reviewRequired": "待審"
         },
         "checksTotal": "凡 {{count}} 項",
+        "cancelled": "已撤",
+        "timedOut": "逾時",
+        "notPassed": "未過",
         "failed": "未成",
         "passed": "已過",
         "pending": "方行",

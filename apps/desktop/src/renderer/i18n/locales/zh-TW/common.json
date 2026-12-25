@@ -22388,6 +22388,9 @@
           "reviewRequired": "等待審核"
         },
         "checksTotal": "共 {{count}} 項",
+        "cancelled": "已取消",
+        "timedOut": "逾時",
+        "notPassed": "未通過",
         "failed": "失敗",
         "passed": "通過",
         "pending": "進行中",

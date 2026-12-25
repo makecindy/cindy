@@ -22528,6 +22528,9 @@
           "reviewRequired": "Review required"
         },
         "checksTotal": "{{count}} total",
+        "cancelled": "Cancelled",
+        "timedOut": "Timed out",
+        "notPassed": "Not passed",
         "failed": "Failed",
         "passed": "Passed",
         "pending": "Pending",

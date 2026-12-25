@@ -22388,6 +22388,9 @@
           "reviewRequired": "等待审核"
         },
         "checksTotal": "共 {{count}} 项",
+        "cancelled": "已取消",
+        "timedOut": "超时",
+        "notPassed": "未通过",
         "failed": "失败",
         "passed": "通过",
         "pending": "进行中",

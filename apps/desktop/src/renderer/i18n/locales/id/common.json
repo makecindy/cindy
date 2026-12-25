@@ -22488,6 +22488,9 @@
           "reviewRequired": "Perlu ditinjau"
         },
         "checksTotal": "Total {{count}}",
+        "cancelled": "Dibatalkan",
+        "timedOut": "Waktu habis",
+        "notPassed": "Tidak lulus",
         "failed": "Gagal",
         "passed": "Lulus",
         "pending": "Sedang berjalan",
