@@ -196,29 +196,26 @@ do {
       ["kind": "text", "text": String(repeating: "a", count: 500)],
       ["kind": "text", "text": String(repeating: "b", count: 500)],
     ]
-    var batch = PhysicalTextBatch(events: twoTextEvents, clock: { fakeNow })
-    var layoutReads = 0
-    let firstStrokes = batch.resolveStrokes(layoutProvider: { layoutReads += 1; fakeNow += 10_000_000; return layout("com.apple.keylayout.US") })!
-    let secondStrokes = batch.resolveStrokes(layoutProvider: { layoutReads += 1; return layout("com.apple.keylayout.US") })!
-    precondition(layoutReads == 1 && firstStrokes == secondStrokes, "Batch must reuse keyboard layout across text events")
-
-    let firstSteps = textKeySteps(String(repeating: "a", count: 500), strokes: firstStrokes)!
-    let firstPauses = batch.pausesForEvent(at: 0, steps: firstSteps, strokes: firstStrokes, modifierOverhead: 0)!
+    let batch = PhysicalTextBatch(events: twoTextEvents, clock: { fakeNow })
     let startTime = fakeNow
+    fakeNow += 10_000_000
+    let firstSteps = textKeySteps(String(repeating: "a", count: 500), strokes: us)!
+    let firstPauses = batch.pausesForEvent(at: 0, steps: firstSteps, strokes: us, modifierOverhead: 0)!
     postTextKeySteps(
       firstSteps,
       pauses: firstPauses,
-      hardDeadline: batch.hardDeadline,
+      deadline: batch.deadline,
       clock: { fakeNow },
       sleepMicros: { fakeNow += UInt64($0) * 1_000 },
       post: { _ in fakeNow += 200_000 }
     )
-    let secondSteps = textKeySteps(String(repeating: "b", count: 500), strokes: firstStrokes)!
-    let secondPauses = batch.pausesForEvent(at: 1, steps: secondSteps, strokes: firstStrokes, modifierOverhead: 0)!
+    fakeNow += 10_000_000
+    let secondSteps = textKeySteps(String(repeating: "b", count: 500), strokes: us)!
+    let secondPauses = batch.pausesForEvent(at: 1, steps: secondSteps, strokes: us, modifierOverhead: 0)!
     postTextKeySteps(
       secondSteps,
       pauses: secondPauses,
-      hardDeadline: batch.hardDeadline,
+      deadline: batch.deadline,
       clock: { fakeNow },
       sleepMicros: { fakeNow += UInt64($0) * 1_000 },
       post: { _ in fakeNow += 200_000 }
@@ -226,6 +223,18 @@ do {
     precondition(
       fakeNow - startTime <= UInt64(physicalTextBudgetMicros) * 1_000,
       "Two 500-char text events in one batch must share a single budget"
+    )
+
+    var lateNow: UInt64 = 0
+    let lateBatch = PhysicalTextBatch(
+      events: [["kind": "text", "text": "a"], ["kind": "text", "text": "ok"]],
+      clock: { lateNow }
+    )
+    lateNow = UInt64(physicalTextBudgetMicros - 100_000) * 1_000
+    let lateSteps = textKeySteps("ok", strokes: us)!
+    precondition(
+      lateBatch.pausesForEvent(at: 1, steps: lateSteps, strokes: us, modifierOverhead: 0) != nil,
+      "Later text that still fits before the single batch deadline must not be dropped"
     )
   }
 
@@ -238,7 +247,7 @@ do {
     postTextKeySteps(
       slowSteps,
       pauses: slowPauses,
-      hardDeadline: batch.hardDeadline,
+      deadline: batch.deadline,
       clock: { fakeNow },
       sleepMicros: { sleptMicros += $0; fakeNow += UInt64($0) * 1_000 },
       post: { _ in fakeNow += 950_000 }
