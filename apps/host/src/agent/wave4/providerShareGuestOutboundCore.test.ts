@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import test, { type TestContext } from 'node:test';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { providerShareGuestPeer, providerShareHostPeer } from '@cindy/device-link';
@@ -395,4 +395,16 @@ test('a link that breaks the write contract and then rejects still ends the conv
       assert.equal(h.outbound.running('guest-session'), false);
     });
   }
+});
+
+test('an open and a continue above 64 KiB upload in chunks on the owner path and succeed', async t => {
+  const h = harness(t);
+  const input = h.input();
+  const big = { path: 'notes/big.bin', data: randomBytes(160 * 1024).toString('base64') };
+  const run = await h.outbound.start({ ...input, payload: { ...(input.payload as object), projectFiles: [big] } });
+  const openChunks = h.count('upload');
+  assert.ok(openChunks > 1, String(openChunks));
+  await h.outbound.send('guest-session', [{ type: 'user', content: randomBytes(160 * 1024).toString('base64') }], { runId: run.runId });
+  await until(() => h.state.sends.length === 1, 'large owner send');
+  assert.ok(h.count('upload') > openChunks + 1);
 });

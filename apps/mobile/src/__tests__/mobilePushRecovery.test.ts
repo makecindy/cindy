@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createBackgroundConnection } from '@/device-link/backgroundConnection';
+import { BACKGROUND_STOP_GRACE_MS, createBackgroundConnection } from '@/device-link/backgroundConnection';
 import { createRemoteSyncCoordinator, retryRemoteSyncRead } from '@/device-link/remoteSyncTask';
 import { readProgressiveMessageWindow, settleProgressiveSnapshot, runSessionMessagesSnapshotSingleFlight } from '@/device-link/sessionSnapshotSingleFlight';
 import { notificationRecoveryRoute } from '@/notifications/pushRegistrationModel';
@@ -468,5 +468,69 @@ describe('superseded recovery reads', () => {
     history.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(committed).not.toHaveBeenCalled();
+  });
+
+  it.each([1_000, 2_500, 5_000, 10_000])('keeps connection alive across a %i ms short background switch with default grace', async (awayMs) => {
+    let background = false;
+    const stop = vi.fn();
+    const connect = vi.fn();
+    const lifecycle = createBackgroundConnection({
+      isBackground: () => background,
+      releaseTopics: () => [],
+      stop,
+      connect,
+      graceMs: BACKGROUND_STOP_GRACE_MS,
+      releaseWaitMs: 1_000,
+      suspendMs: 18_000,
+    });
+    expect(BACKGROUND_STOP_GRACE_MS).toBeGreaterThanOrEqual(12_000);
+    background = true;
+    lifecycle.background();
+    await vi.advanceTimersByTimeAsync(awayMs);
+    expect(stop).not.toHaveBeenCalled();
+    background = false;
+    lifecycle.active();
+    expect(stop).not.toHaveBeenCalled();
+    expect(connect).toHaveBeenCalledExactlyOnceWith('active');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(stop).not.toHaveBeenCalled();
+    lifecycle.dispose();
+  });
+
+  it('cleanly stops after long background exceeding grace and stops as suspended after OS freeze', async () => {
+    let background = true;
+    const stop = vi.fn();
+    const connect = vi.fn();
+    const report = vi.fn();
+    const lifecycle = createBackgroundConnection({
+      isBackground: () => background,
+      releaseTopics: () => [],
+      stop,
+      connect,
+      report,
+      graceMs: BACKGROUND_STOP_GRACE_MS,
+      releaseWaitMs: 1_000,
+      suspendMs: 18_000,
+    });
+
+    lifecycle.background();
+    await vi.advanceTimersByTimeAsync(BACKGROUND_STOP_GRACE_MS - 100);
+    expect(stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ phase: 'stop', reason: 'grace' }));
+
+    background = false;
+    lifecycle.active();
+    expect(connect).toHaveBeenLastCalledWith('active');
+
+    background = true;
+    lifecycle.background();
+    vi.setSystemTime(Date.now() + 25_000);
+    background = false;
+    lifecycle.active();
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ phase: 'stop', reason: 'suspended' }));
+    lifecycle.dispose();
   });
 });

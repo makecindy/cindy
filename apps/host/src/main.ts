@@ -527,6 +527,7 @@ import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
 import { initializeHostTelegramRuntime, type createHostTelegramRuntime } from './telegram-runtime.js';
 import type { ImControlScope } from './im-control.js';
+import { HOOK_CONTROL_EVENT } from '../../desktop/src/shared/hookControlIpc.js';
 import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.js';
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
@@ -1662,7 +1663,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         authAdmission: beforeDispatch && (() => { beforeDispatch(); return true; }) });
     },
     publish: status => {
-      eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status });
+      eventHub.publish({ type: 'plugin_push', channel: MODEL_ACCESS_STATUS_CHANNEL, payload: status,
+        ownerStamp: getActiveDataOwnerPushStamp() });
       listProviders.noteCredentialStatus(status);
       plugins?.noteModelAccessChanged();
     },
@@ -2112,7 +2114,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   pluginEngines = createHostPluginEngines({
     availabilityPolicy: availabilityPolicy!,
     remoteAccessStore: remoteProviderAccessStore!,
-    publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
+    publish: (channel, payload, ownerStamp) => eventHub.publish({ type: 'plugin_push', channel, payload, ...(ownerStamp && { ownerStamp }) }),
   });
 
   if (!plugins.pluginPauseFailure() && pluginManager.hasPendingMutationRecovery()) await pluginManager.retryInterruptedMutationsAfterDbReady();
@@ -2323,7 +2325,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       activeCodexBinaryPath = codexBinary;
       codexRuntime = createHostCodexRuntime({ profileDir: dataDir, binaryPath: codexBinary,
       sshCodex: hostSsh.codex,
-      config: providerConfig, modelAccess: modelAccess!, availabilityPolicy: availabilityPolicy!, mcp: mcpRuntime,
+      config: providerConfig, modelAccess: modelAccess!, groupStorage: { groups: hostProviderGroups, bindings: hostProviderBindings }, mcp: mcpRuntime,
       publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
       runtimeModelRequestPolicy: hostModelRequestPolicy,
@@ -2332,7 +2334,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     if (claudeBinary || piBinary) {
       claudeProxy = createHostClaudeProxyRuntime({ profileDir: dataDir,
         gateway: () => modelAccess?.gateway ?? null,
-        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies(availabilityPolicy!).requestPolicy,
+        fastRequestPolicy: codexRuntime?.fastRequestPolicy ?? createHostSubscriptionFastPolicies({ groups: hostProviderGroups, bindings: hostProviderBindings }).requestPolicy,
         runtimeModelRequestPolicy: hostModelRequestPolicy,
         isOpenAiSubscriptionProviderId: id => providerConfig?.codexAccounts.isOpenAiSubscriptionProviderId(id) ?? false,
         subscriptions: codexRuntime?.subscriptions ?? null,
@@ -2598,6 +2600,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(telegramStorage && officialIdentity && { official: {
         admission: officialLease ?? undefined,
         isCurrent: officialCurrent,
+        onStatusChanged: view => eventHub.publish({
+          type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED,
+          ownerStamp: getActiveDataOwnerPushStamp(), payload: view,
+        }),
         accountFingerprint: dataOwnerStorageKey(ownerId),
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',

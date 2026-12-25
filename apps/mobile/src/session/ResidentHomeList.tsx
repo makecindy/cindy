@@ -81,8 +81,6 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   const [sidebarCollapsed, setSidebarCollapsedState] = useState(false);
   const sidebarWidthRef = useRef<number | null>(sidebarWidth);
   sidebarWidthRef.current = sidebarWidth;
-  const sidebarCollapsedRef = useRef(sidebarCollapsed);
-  sidebarCollapsedRef.current = sidebarCollapsed;
   const touchedWidthRef = useRef(false);
   const touchedCollapsedRef = useRef(false);
   const preDragWidthRef = useRef<number | null>(null);
@@ -91,7 +89,14 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     let active = true;
     void readSessionSidebarPreferences().then(stored => {
       if (!active || !stored) return;
-      if (!touchedWidthRef.current && stored.width !== null) setSidebarWidthState(stored.width);
+      if (!touchedWidthRef.current && stored.width !== null) {
+        if (hasPreDragWidthRef.current) {
+          preDragWidthRef.current = stored.width;
+        } else {
+          sidebarWidthRef.current = stored.width;
+          setSidebarWidthState(stored.width);
+        }
+      }
       if (!touchedCollapsedRef.current && stored.collapsed) setSidebarCollapsedState(true);
     });
     return () => { active = false; };
@@ -105,15 +110,15 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   const { persistent, canCollapseSidebar, sidebarCollapsed: collapsed } = paneLayout;
   const commitSidebarWidth = useCallback((width: number) => {
     touchedWidthRef.current = true;
+    sidebarWidthRef.current = width;
     setSidebarWidthState(width);
-    void writeSessionSidebarPreferences({ width, collapsed: sidebarCollapsedRef.current });
+    void writeSessionSidebarPreferences({ width });
   }, []);
   const handleDividerStart = useCallback(() => {
     preDragWidthRef.current = sidebarWidthRef.current;
     hasPreDragWidthRef.current = true;
   }, []);
   const handleDividerResize = useCallback((width: number) => {
-    touchedWidthRef.current = true;
     setSidebarWidthState(width);
   }, []);
   const handleDividerEnd = useCallback((width: number) => {
@@ -123,22 +128,25 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
   const handleDividerCancel = useCallback(() => {
     if (!hasPreDragWidthRef.current) return;
     hasPreDragWidthRef.current = false;
+    sidebarWidthRef.current = preDragWidthRef.current;
     setSidebarWidthState(preDragWidthRef.current);
   }, []);
   const handleDividerCollapse = useCallback((restoreWidth: number) => {
-    const restored = hasPreDragWidthRef.current ? preDragWidthRef.current : restoreWidth;
+    const wasDragging = hasPreDragWidthRef.current;
+    const restored = wasDragging ? preDragWidthRef.current : restoreWidth;
     hasPreDragWidthRef.current = false;
-    touchedWidthRef.current = true;
+    if (!wasDragging) touchedWidthRef.current = true;
     touchedCollapsedRef.current = true;
+    sidebarWidthRef.current = restored;
     setSidebarWidthState(restored);
     setSidebarCollapsedState(true);
-    void writeSessionSidebarPreferences({ width: restored, collapsed: true });
+    void writeSessionSidebarPreferences(wasDragging ? { collapsed: true } : { width: restored, collapsed: true });
   }, []);
   const setSidebarCollapsed = useCallback((nextCollapsed: boolean) => {
     if (!canCollapseSidebar) return;
     touchedCollapsedRef.current = true;
     setSidebarCollapsedState(nextCollapsed);
-    void writeSessionSidebarPreferences({ width: sidebarWidthRef.current, collapsed: nextCollapsed });
+    void writeSessionSidebarPreferences({ collapsed: nextCollapsed });
   }, [canCollapseSidebar]);
   const homeRoute = segments.length === 0 || segments[0] === 'index'
     || (segments[0] === 'devices' && (segments.length === 1 || segments[1] === 'index'));

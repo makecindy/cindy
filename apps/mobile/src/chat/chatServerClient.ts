@@ -414,9 +414,14 @@ export function chatRoomRow(room: ChatRoom, serverSnapshot?: ChatSnapshot, selfI
     ),
   } : 'External') : undefined;
   const avatar = botGroupPictureAvatar(room.name, chatRoomPicture(room));
+  const mainRead = snapshot?.reads?.find(read => read.thread_key === 'main');
+  const notificationMode = room.kind !== 'direct' && snapshot?.reads
+    ? chatGroupNotificationPreference(room, mainRead).notificationMode
+    : undefined;
   return { key: `chat:${room.id}`, host: { deviceId: '', deviceName: '' },
     lastReplySequence: snapshot && selfId ? chatLastReplySequence(snapshot.messages, selfId) : undefined,
     chatUnread: snapshot?.reads && selfId ? chatUnread(snapshot, selfId) : undefined,
+    ...(notificationMode ? { notificationMode } : {}),
     ...(snapshot && builtPreview ? { chatPreview: builtPreview.descriptor } : {}),
     groupMembers: snapshot ? members.map(member => chatMemberIdentity(member, ownerMembers, selfId)) : undefined, item: {
     ref: { collectionId: 'bot-groups', kind: 'bot-group', id: room.id },
@@ -1808,6 +1813,11 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const skipMetadata = !!options?.skipMetadata && !!previous;
       const executionsRead = skipMetadata ? undefined : request<ChatExecution[]>(`/conversations/${room}/executions`);
       executionsRead?.catch(() => undefined);
+      const threadRootRead = threadRootId
+        ? (stored ? stored.message<ChatMessage>(room, chatId(threadRootId))
+          : request<ChatMessage>(`/conversations/${room}/messages/${chatId(threadRootId)}`))
+        : undefined;
+      threadRootRead?.catch(() => undefined);
       let batch = await messagePage(room, `limit=100${threadQuery}`);
       const messages = [...batch];
       let before = batch.length === 100 ? chatCursor(batch.at(-1)!.seq) : null;
@@ -1822,11 +1832,9 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
         if (next && BigInt(next) >= BigInt(before)) throw new Error('INVALID_CHAT_PAGE');
         messages.push(...batch); before = next;
       }
-      if (threadRootId) {
+      if (threadRootRead) {
         try {
-          const root = stored ? await stored.message<ChatMessage>(room, chatId(threadRootId))
-            : await request<ChatMessage>(`/conversations/${room}/messages/${chatId(threadRootId)}`);
-          messages.push(root);
+          messages.push(await threadRootRead);
         } catch (error) {
           if (!chatRejection(error, 404, 'MESSAGE_NOT_FOUND')) throw error;
         }

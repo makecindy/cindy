@@ -2504,6 +2504,7 @@ describe('codexHttpBridge', () => {
       serverFactories: { cindy_orca: createTestServer },
       maxTransportsPerOwner: 3,
       ownedDuplicateIdleTimeoutMs: 40,
+      ownedTransportHandshakeGraceMs: 0,
       sweepIntervalMs: 30,
       logger: noopLogger(),
     });
@@ -2577,6 +2578,95 @@ describe('codexHttpBridge', () => {
     expect(await readRpcResponse(call)).toMatchObject({
       result: { content: [{ type: 'text', text: 'pi-long-session' }] },
     });
+  });
+
+  it('protects freshly handshaken same-owner transports during the handshake grace and evicts them only after it expires', async () => {
+    bridge = await startCodexHttpBridge({
+      serverFactories: { cindy_orca: createTestServer },
+      maxTransportsPerOwner: 3,
+      ownedDuplicateIdleTimeoutMs: 10,
+      ownedTransportHandshakeGraceMs: 30_000,
+      sweepIntervalMs: 20,
+      memoryPressure: () => false,
+      logger: noopLogger(),
+    });
+    const ctx = {
+      agentKind: 'pi' as const,
+      sessionId: 'pi-grace-session',
+      sessionInstanceId: 'pi-grace-instance',
+      workingDir: '/repo',
+      vendorOptions: {},
+    };
+    bridge.registerSessionCtx('pi-grace-session', ctx);
+    bridge.registerSessionToken('pi-grace-session', 'pi-grace-token');
+    const url = withMcpRouteIdentity(bridge.url('cindy_orca'), {
+      sessionId: 'pi-grace-session',
+      sessionInstanceId: 'pi-grace-instance',
+    });
+    const headers = {
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+      authorization: 'Bearer pi-grace-token',
+    };
+    const init = async () => {
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2024-11-05',
+            capabilities: {},
+            clientInfo: { name: 'pi', version: '1.0.0' },
+          },
+        }),
+      });
+      const sid = resp.headers.get('mcp-session-id') ?? '';
+      const status = resp.status;
+      await resp.text();
+      return { sid, status };
+    };
+    const call = (sid: string) => fetch(url, {
+      method: 'POST',
+      headers: { ...headers, 'mcp-session-id': sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'current_session', arguments: {} },
+      }),
+    });
+
+    const openedAt = 50_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+    try {
+      const ids: string[] = [];
+      for (let index = 0; index < 3; index += 1) {
+        clock.mockReturnValue(openedAt + index);
+        const opened = await init();
+        expect(opened.status).toBe(200);
+        ids.push(opened.sid);
+      }
+      clock.mockReturnValue(openedAt + 4);
+      const rejected = await init();
+      expect(rejected.status).toBe(503);
+      expect(bridge.mcpSessionCount()).toBe(3);
+
+      clock.mockReturnValue(openedAt + 15);
+      // real-wait: periodic sweep runs after the duplicate idle timeout but within the handshake grace
+      await new Promise(resolve => setTimeout(resolve, 80));
+      expect(bridge.mcpSessionCount()).toBe(3);
+      expect((await call(ids[0]!)).status).toBe(200);
+
+      clock.mockReturnValue(openedAt + 40_000);
+      await vi.waitFor(() => expect(bridge!.mcpSessionCount()).toBe(1), { timeout: 2_000 });
+      expect((await call(ids[0]!)).status).toBe(200);
+      expect((await call(ids[1]!)).status).toBe(404);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('rejects oversized post-init JSON-RPC bodies with HTTP 413', async () => {
@@ -2655,6 +2745,7 @@ describe('codexHttpBridge', () => {
       serverFactories: { cindy_orca: createSlowServer },
       maxTransportsPerOwner: 2,
       ownedDuplicateIdleTimeoutMs: 40,
+      ownedTransportHandshakeGraceMs: 0,
       sweepIntervalMs: 30,
       logger: noopLogger(),
     });
@@ -2842,6 +2933,409 @@ describe('codexHttpBridge', () => {
     expect(await readRpcResponse(slowResp)).toMatchObject({
       result: { content: [{ type: 'text', text: 'orphan-slow-done' }] },
     });
+  });
+
+  it('evicts the least-recently-active owned transports across owners above the global cap and reconnects with the same context', async () => {
+    bridge = await startCodexHttpBridge({
+      serverFactories: { cindy_orca: createTestServer },
+      maxTotalOwnedTransports: 3,
+      maxTransportsPerOwner: 4,
+      ownedTransportHandshakeGraceMs: 0,
+      sweepIntervalMs: 60_000,
+      memoryPressure: () => false,
+      logger: noopLogger(),
+    });
+    const openOwner = async (owner: string, at: number) => {
+      const sessionId = `session-${owner}`;
+      const instanceId = `instance-${owner}`;
+      const token = `token-${owner}`;
+      bridge!.registerSessionCtx(sessionId, {
+        agentKind: 'pi', sessionId, sessionInstanceId: instanceId, workingDir: '/repo', vendorOptions: {},
+      });
+      bridge!.registerSessionToken(sessionId, token);
+      const url = withMcpRouteIdentity(bridge!.url('cindy_orca'), { sessionId, sessionInstanceId: instanceId });
+      const headers = {
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+      };
+      const initialize = async () => {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            jsonrpc: '2.0', id: 1, method: 'initialize',
+            params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'pi', version: '1.0.0' } },
+          }),
+        });
+        expect(resp.status).toBe(200);
+        const sid = resp.headers.get('mcp-session-id') ?? '';
+        await resp.text();
+        return sid;
+      };
+      const call = async (sid: string, id = 2) => {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { ...headers, 'mcp-session-id': sid },
+          body: JSON.stringify({
+            jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'current_session', arguments: {} },
+          }),
+        });
+        const body = resp.status === 200 ? await readRpcResponse(resp) : await resp.text();
+        return { status: resp.status, body };
+      };
+      const sid = await initialize();
+      return { sid, url, headers, call, initialize };
+    };
+
+    const openedAt = 10_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+    try {
+      clock.mockReturnValue(openedAt + 1_000);
+      const a = await openOwner('a', openedAt + 1_000);
+      clock.mockReturnValue(openedAt + 2_000);
+      const b = await openOwner('b', openedAt + 2_000);
+      clock.mockReturnValue(openedAt + 3_000);
+      const c = await openOwner('c', openedAt + 3_000);
+      expect(bridge.mcpSessionCount()).toBe(3);
+      clock.mockReturnValue(openedAt + 4_000);
+      expect((await a.call(a.sid)).body).toMatchObject({ result: { content: [{ text: 'session-a' }] } });
+
+      clock.mockReturnValue(openedAt + 5_000);
+      const d = await openOwner('d', openedAt + 5_000);
+      expect(bridge.mcpSessionCount()).toBe(3);
+      expect((await b.call(b.sid)).status).toBe(404);
+      expect((await c.call(c.sid)).status).toBe(200);
+      expect((await d.call(d.sid)).status).toBe(200);
+
+      clock.mockReturnValue(openedAt + 6_000);
+      const b2 = await openOwner('b', openedAt + 6_000);
+      expect(b2.sid).not.toBe(b.sid);
+      expect(bridge.mcpSessionCount()).toBe(3);
+      expect((await a.call(a.sid)).status).toBe(404);
+      expect((await b2.call(b2.sid)).body).toMatchObject({ result: { content: [{ text: 'session-b' }] } });
+      expect((await c.call(c.sid)).status).toBe(200);
+      expect((await d.call(d.sid)).status).toBe(200);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps active and freshly handshaken owned transports while the global cap evicts an older idle one', async () => {
+    let releaseSlow!: () => void;
+    let notifySlowStarted!: () => void;
+    const slowStarted = new Promise<void>((resolve) => { notifySlowStarted = resolve; });
+    const slowGate = new Promise<void>((resolve) => { releaseSlow = resolve; });
+    const createSlowServer = (): McpServer => {
+      const server = new McpServer({ name: 'cindy_owned_slow', version: '1.0.0' });
+      server.tool('slow_op', 'Wait until released.', {}, async () => {
+        notifySlowStarted();
+        await slowGate;
+        return { content: [{ type: 'text' as const, text: 'slow-done' }] };
+      });
+      return server;
+    };
+    bridge = await startCodexHttpBridge({
+      serverFactories: { cindy_orca: createSlowServer },
+      maxTotalOwnedTransports: 2,
+      ownedTransportHandshakeGraceMs: 0,
+      sweepIntervalMs: 60_000,
+      memoryPressure: () => false,
+      logger: noopLogger(),
+    });
+    const register = (owner: string) => {
+      const sessionId = `active-${owner}`;
+      const instanceId = `active-instance-${owner}`;
+      const token = `active-token-${owner}`;
+      bridge!.registerSessionCtx(sessionId, {
+        agentKind: 'pi', sessionId, sessionInstanceId: instanceId, workingDir: '/repo', vendorOptions: {},
+      });
+      bridge!.registerSessionToken(sessionId, token);
+      return {
+        url: withMcpRouteIdentity(bridge!.url('cindy_orca'), { sessionId, sessionInstanceId: instanceId }),
+        headers: {
+          accept: 'application/json, text/event-stream',
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+      };
+    };
+    const init = async (owner: ReturnType<typeof register>) => {
+      const resp = await fetch(owner.url, {
+        method: 'POST', headers: owner.headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'pi', version: '1.0.0' } },
+        }),
+      });
+      const sid = resp.headers.get('mcp-session-id') ?? '';
+      const status = resp.status;
+      await resp.text();
+      return { sid, status };
+    };
+    const a = register('a');
+    const b = register('b');
+    const c = register('c');
+    const openedAt = 20_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+    try {
+      clock.mockReturnValue(openedAt + 1_000);
+      const a1 = await init(a);
+      expect(a1.status).toBe(200);
+      clock.mockReturnValue(openedAt + 2_000);
+      const b1 = await init(b);
+      expect(b1.status).toBe(200);
+      clock.mockReturnValue(openedAt + 3_000);
+      const slowCall = fetch(a.url, {
+        method: 'POST', headers: { ...a.headers, 'mcp-session-id': a1.sid },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'slow_op', arguments: {} },
+        }),
+      });
+      await slowStarted;
+      clock.mockReturnValue(openedAt + 4_000);
+      const c1 = await init(c);
+      expect(c1.status).toBe(200);
+      expect(bridge.mcpSessionCount()).toBe(2);
+      const evictedB = await fetch(b.url, {
+        method: 'POST', headers: { ...b.headers, 'mcp-session-id': b1.sid },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+      });
+      expect(evictedB.status).toBe(404);
+      await evictedB.text();
+      releaseSlow();
+      expect((await slowCall).status).toBe(200);
+      expect((await fetch(c.url, {
+        method: 'POST', headers: { ...c.headers, 'mcp-session-id': c1.sid },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list', params: {} }),
+      })).status).toBe(200);
+    } finally {
+      releaseSlow();
+      clock.mockRestore();
+    }
+
+    const freshBridge = await startCodexHttpBridge({
+      serverFactories: { cindy_orca: createTestServer },
+      maxTotalOwnedTransports: 1,
+      ownedTransportHandshakeGraceMs: 60_000,
+      sweepIntervalMs: 60_000,
+      memoryPressure: () => false,
+      logger: noopLogger(),
+    });
+    try {
+      const makeOwner = (name: string) => {
+        const sessionId = `fresh-${name}`;
+        const instanceId = `fresh-instance-${name}`;
+        const token = `fresh-token-${name}`;
+        freshBridge.registerSessionCtx(sessionId, {
+          agentKind: 'pi', sessionId, sessionInstanceId: instanceId, workingDir: '/repo', vendorOptions: {},
+        });
+        freshBridge.registerSessionToken(sessionId, token);
+        return {
+          url: withMcpRouteIdentity(freshBridge.url('cindy_orca'), { sessionId, sessionInstanceId: instanceId }),
+          headers: {
+            accept: 'application/json, text/event-stream',
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+          },
+        };
+      };
+      const first = makeOwner('one');
+      const second = makeOwner('two');
+      const init = (owner: ReturnType<typeof makeOwner>) => fetch(owner.url, {
+        method: 'POST', headers: owner.headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'pi', version: '1.0.0' } },
+        }),
+      });
+      const firstResp = await init(first);
+      expect(firstResp.status).toBe(200);
+      await firstResp.text();
+      const rejected = await init(second);
+      expect(rejected.status).toBe(503);
+      await rejected.text();
+      expect(freshBridge.mcpSessionCount()).toBe(1);
+    } finally {
+      await freshBridge.shutdown();
+    }
+  });
+
+  it('evicts the oldest idle owned transports under memory pressure, keeps the newest per owner, and leaves normal mode to the cap only', async () => {
+    let pressure = false;
+    bridge = await startCodexHttpBridge({
+      serverFactories: { cindy_orca: createTestServer },
+      maxTotalOwnedTransports: 10,
+      maxTransportsPerOwner: 4,
+      ownedTransportIdleTimeoutMs: 1_000,
+      ownedTransportHandshakeGraceMs: 0,
+      sweepIntervalMs: 20,
+      memoryPressure: () => pressure,
+      logger: noopLogger(),
+    });
+    const owners = new Map<string, {
+      url: string;
+      headers: Record<string, string>;
+      sessionId: string;
+    }>();
+    const open = async (owner: string, at: number) => {
+      let registered = owners.get(owner);
+      if (!registered) {
+        const sessionId = `pressure-${owner}`;
+        const instanceId = `pressure-instance-${owner}`;
+        const token = `pressure-token-${owner}`;
+        bridge!.registerSessionCtx(sessionId, {
+          agentKind: 'pi', sessionId, sessionInstanceId: instanceId, workingDir: '/repo', vendorOptions: {},
+        });
+        bridge!.registerSessionToken(sessionId, token);
+        registered = {
+          url: withMcpRouteIdentity(bridge!.url('cindy_orca'), { sessionId, sessionInstanceId: instanceId }),
+          headers: {
+            accept: 'application/json, text/event-stream',
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+          },
+          sessionId,
+        };
+        owners.set(owner, registered);
+      }
+      const resp = await fetch(registered.url, {
+        method: 'POST', headers: registered.headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'pi', version: '1.0.0' } },
+        }),
+      });
+      const sid = resp.headers.get('mcp-session-id') ?? '';
+      await resp.text();
+      return { ...registered, sid };
+    };
+    const call = (owner: Awaited<ReturnType<typeof open>>) => fetch(owner.url, {
+      method: 'POST', headers: { ...owner.headers, 'mcp-session-id': owner.sid },
+      body: JSON.stringify({
+        jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'current_session', arguments: {} },
+      }),
+    });
+    const openedAt = 30_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+    try {
+      clock.mockReturnValue(openedAt + 1_000);
+      const a1 = await open('a', openedAt + 1_000);
+      clock.mockReturnValue(openedAt + 2_000);
+      const a2 = await open('a', openedAt + 2_000);
+      clock.mockReturnValue(openedAt + 3_000);
+      const b1 = await open('b', openedAt + 3_000);
+      expect(bridge.mcpSessionCount()).toBe(3);
+      clock.mockReturnValue(openedAt + 10_000);
+      // real-wait: confirm a periodic sweep leaves idle owned transports alone when memory pressure is off
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      expect(bridge.mcpSessionCount()).toBe(3);
+      pressure = true;
+      await vi.waitFor(() => expect(bridge!.mcpSessionCount()).toBe(2), { timeout: 2_000 });
+      const evicted = await call(a1);
+      expect(evicted.status).toBe(404);
+      await evicted.text();
+      const keptA = await call(a2);
+      expect(keptA.status).toBe(200);
+      expect(await readRpcResponse(keptA)).toMatchObject({
+        result: { content: [{ type: 'text', text: 'pressure-a' }] },
+      });
+      const keptB = await call(b1);
+      expect(keptB.status).toBe(200);
+      expect(await readRpcResponse(keptB)).toMatchObject({
+        result: { content: [{ type: 'text', text: 'pressure-b' }] },
+      });
+    } finally {
+      pressure = false;
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps orphan and owned transport caps independent', async () => {
+    bridge = await startCodexHttpBridge({
+      serverFactories: { cindy_orca: createTestServer },
+      maxTotalOwnedTransports: 2,
+      maxTotalOrphanTransports: 2,
+      maxOrphanTransportsPerServer: 2,
+      ownedTransportHandshakeGraceMs: 0,
+      sweepIntervalMs: 60_000,
+      memoryPressure: () => false,
+      logger: noopLogger(),
+    });
+    const orphanHeaders = {
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+      authorization: `Bearer ${bridge.token}`,
+    };
+    const initOrphan = async () => {
+      const resp = await fetch(bridge!.url('cindy_orca'), {
+        method: 'POST', headers: orphanHeaders,
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'codex', version: '1.0.0' } },
+        }),
+      });
+      const sid = resp.headers.get('mcp-session-id') ?? '';
+      await resp.text();
+      return sid;
+    };
+    const ownedOwner = async (owner: string) => {
+      const sessionId = `indep-${owner}`;
+      const instanceId = `indep-instance-${owner}`;
+      const token = `indep-token-${owner}`;
+      bridge!.registerSessionCtx(sessionId, {
+        agentKind: 'pi', sessionId, sessionInstanceId: instanceId, workingDir: '/repo', vendorOptions: {},
+      });
+      bridge!.registerSessionToken(sessionId, token);
+      const url = withMcpRouteIdentity(bridge!.url('cindy_orca'), { sessionId, sessionInstanceId: instanceId });
+      const headers = {
+        accept: 'application/json, text/event-stream',
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+      };
+      const resp = await fetch(url, {
+        method: 'POST', headers,
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'initialize',
+          params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'pi', version: '1.0.0' } },
+        }),
+      });
+      const sid = resp.headers.get('mcp-session-id') ?? '';
+      await resp.text();
+      return { sid, url, headers };
+    };
+    const openedAt = 40_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+    try {
+      clock.mockReturnValue(openedAt + 1);
+      const orphan1 = await initOrphan();
+      clock.mockReturnValue(openedAt + 2);
+      const orphan2 = await initOrphan();
+      clock.mockReturnValue(openedAt + 3);
+      const owned1 = await ownedOwner('one');
+      clock.mockReturnValue(openedAt + 4);
+      const owned2 = await ownedOwner('two');
+      expect(bridge.mcpSessionCount()).toBe(4);
+      clock.mockReturnValue(openedAt + 5);
+      const owned3 = await ownedOwner('three');
+      expect(bridge.mcpSessionCount()).toBe(4);
+      const orphan1Resp = await fetch(bridge.url('cindy_orca'), {
+        method: 'POST', headers: { ...orphanHeaders, 'mcp-session-id': orphan1 },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      });
+      expect(orphan1Resp.status).toBe(200);
+      await orphan1Resp.text();
+      const owned1Resp = await fetch(owned1.url, {
+        method: 'POST', headers: { ...owned1.headers, 'mcp-session-id': owned1.sid },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      });
+      expect(owned1Resp.status).toBe(404);
+      await owned1Resp.text();
+      expect(owned2.sid).not.toBe(owned3.sid);
+      expect(orphan2).not.toBe(orphan1);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('keeps zero sweep interval timers while idle and starts/stops the timer lazily with active transports', async () => {
