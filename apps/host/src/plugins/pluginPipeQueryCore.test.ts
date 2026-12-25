@@ -68,6 +68,7 @@ import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/mig
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
+import type { PluginTargetReceipt } from '../../../desktop/src/main/cindy-brain/pluginTargetSlot.js';
 import { SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION } from '../../../desktop/src/main/cindy-brain/pluginTargetReview.js';
 import { AUTO_REVIEW_PROJECTION_VERSION } from '../../../desktop/src/main/localDb/autoReviewProjection.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
@@ -89,7 +90,7 @@ import {
 import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
 import { createHostPluginRuntime } from './runtime.js';
 import { createHostReviewContextResolver, HOST_PLUGIN_DELEGATION_UNAVAILABLE, provideHostPluginTargetReview } from '../agent/review-context.js';
-import type { HostPluginTargetReview } from './pluginTargetDeliveryCore.js';
+import { createHostPluginTargetDelivery, type HostPluginTargetReview } from './pluginTargetDeliveryCore.js';
 import { HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE } from './pluginInvocationGateCore.js';
 import { bindPluginInvocations, createHostPluginInvocationAssembly, hostPluginMarketBaseUrl } from '../assembly/plugin-invocations.js';
 import { resolveHostRegion } from '../profile-path.mjs';
@@ -1573,6 +1574,105 @@ test('targets-request settles a note cut by a same-owner hold at acceptance as f
     assert.deepEqual([delivered(), terminal()], [['First note', 'Old note'], cut]);
   }
   assertSlowFsObserved(t);
+});
+
+async function heldCutDelivery(t: TestContext) {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-held-cut-'));
+  t.after(() => fs.rm(profile, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: profile, ownerId: null });
+  commitVolatileAppSession('local', null, true);
+  const receipt = (): PluginTargetReceipt => ({
+    id: 'plugin-target:cut', pluginId: 'query-full', requestKey: 'old', hash: 'v2:cut', taskId: 'task',
+    target: { kind: 'task', id: 'task' }, approvalRevision: 'approved', status: 'accepted', delivery: 'queue',
+  });
+  const receipts = { old: receipt(), next: receipt() };
+  const hooks: { read?: () => void; settle?: () => void } = {};
+  const fire = (name: keyof typeof hooks) => {
+    const hook = hooks[name];
+    hooks[name] = undefined;
+    hook?.();
+  };
+  let owner: keyof typeof receipts = 'old';
+  const unused = () => assert.fail('a hold cut must not reach this port');
+  const delivery = createHostPluginTargetDelivery({
+    store(guard) {
+      guard();
+      const row = receipts[owner];
+      const read = async () => {
+        fire('read');
+        guard();
+        return row;
+      };
+      return {
+        get: read, getById: read, reserve: unused, cancel: unused, accept: unused,
+        async settle(id, taskId, terminal) {
+          await Promise.resolve();
+          fire('settle');
+          guard();
+          if (row.id === id && row.taskId === taskId) row.terminal ??= terminal;
+        },
+      };
+    },
+    approvalRevision: () => 'approved',
+    candidates: async () => [{ id: 'task', label: 'Task', detail: '' }],
+    session: async () => 'task',
+    targetForSession: unused, acceptsInput: unused, pluginName: unused, admit: unused,
+    queue: () => null,
+  });
+  const execution = { instanceId: 'cut-instance', generation: 3 };
+  return {
+    delivery, receipts, hooks, cut: { ...execution, outcome: 'failed' },
+    switchOwner() {
+      delivery.reset();
+      owner = 'next';
+    },
+    async accept() {
+      await assert.rejects(delivery.accepted('task', { clientId: 'plugin-target:cut' } as never, execution), { code: 'PERMISSION_DENIED' });
+    },
+    async holdAndResume() {
+      delivery.hold();
+      delivery.resume();
+      await delivery.flush();
+    },
+    get: () => delivery.handle('query-full', { kind: 'get', requestKey: 'old' }, () => {}, () => true) as Promise<{ settled: boolean; result?: object }>,
+  };
+}
+
+test('targets-request never carries a hold cut across an owner boundary into the next owner receipt', async t => {
+  for (const at of ['acceptance', 'held', 'settling'] as const) await t.test(at, async t => {
+    const f = await heldCutDelivery(t);
+    f.hooks.read = at === 'acceptance' ? f.switchOwner : f.delivery.hold;
+    await f.accept();
+    if (at === 'held') f.switchOwner();
+    if (at === 'settling') {
+      f.hooks.settle = f.switchOwner;
+      f.delivery.resume();
+      await f.delivery.flush();
+    }
+    await f.holdAndResume();
+    assert.deepEqual([f.receipts.old.terminal, f.receipts.next.terminal, f.hooks.settle], [undefined, undefined, undefined]);
+    assert.equal((await f.get()).settled, false);
+  });
+});
+
+test('targets-request settles a hold cut on the next resume when the first terminal write fails', async t => {
+  for (const failure of ['storage', 'new hold'] as const) await t.test(failure, async t => {
+    const f = await heldCutDelivery(t);
+    f.hooks.read = f.delivery.hold;
+    await f.accept();
+    let failed = 0;
+    f.hooks.settle = () => {
+      failed++;
+      if (failure === 'new hold') f.delivery.hold();
+      else throw Object.assign(new Error('synthetic write failure'), { code: 'SQLITE_BUSY' });
+    };
+    f.delivery.resume();
+    await f.delivery.flush();
+    assert.deepEqual([failed, (await f.get()).settled], [1, false]);
+    await f.holdAndResume();
+    const read = await f.get();
+    assert.deepEqual([read.settled, read.result, f.receipts.next.terminal], [true, f.cut, undefined]);
+  });
 });
 
 test('targets-request records a steered note against the turn it actually joined', async t => {
