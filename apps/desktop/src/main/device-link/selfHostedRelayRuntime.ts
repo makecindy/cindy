@@ -638,11 +638,22 @@ function watchReturn(handoverId: string): void {
 export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'resumed' | 'mismatch' | 'not-returned'> {
   const resumed = relayHandover.resume(handoverId);
   if (resumed !== 'resumed') return resumed;
+  const watched = pendingReturn === handoverId && hostHandoverOwner ? { owner: hostHandoverOwner, handoverId } : null;
   stopWatchingReturn();
   hostRunnerEpoch += 1;
   hostHandoverOwner = null;
   hostRunner.resume();
-  await ensureHost();
+  try {
+    await ensureHost();
+  } catch (error) {
+    if (error instanceof RelayOperationExpired && watched && relayAlive(relayLife) &&
+        getActiveAppSession().dataOwnerId === watched.owner && relayHandover.awaitingReturn() === handoverId) {
+      hostHandoverOwner = watched.owner;
+      pendingReturn = handoverId;
+      rearmReturn();
+    }
+    throw error;
+  }
   return resumed;
 }
 

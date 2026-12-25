@@ -2248,6 +2248,27 @@ it('a repeated ordinary start failure after Host returns the relay does not retr
   await command({ type: 'disable-host' });
 });
 
+it('resumes once when a rolled back session boundary interrupts the start of the relay Host returned', async () => {
+  const { calls } = await releasedToHost();
+  h.beforeHostStart = () => {
+    h.boundaryPending = true;
+    h.invalidated();
+    h.boundaryPending = false;
+    for (const listener of [...h.stable]) listener();
+  };
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, phase: handoverPhase(), watching: h.watchers.size })
+    .toEqual({ starts: 1, running: true, phase: 'none', watching: 0 });
+  sessionStable();
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.startServer.mock.calls.length - calls).toBe(1);
+  await command({ type: 'disable-host' });
+});
+
 it('a re-registered Desktop never revives listeners, retries or a return watch from the registration that exited', async () => {
   const { calls, proof } = await releasedToHost();
   const old = {
