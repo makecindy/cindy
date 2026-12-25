@@ -1,5 +1,5 @@
 import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
-import { PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { GITHUB_READ_ONLY_QUERIES, PROJECT_QUERY_TOOL, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { isDeepStrictEqual } from 'node:util';
 import {
   describeDeviceHostedLinkActivity,
@@ -768,6 +768,37 @@ const IM_WORKTREE_TOOL: DynamicToolSpec = {
   description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
+
+const SNAPSHOT_WORKTREE_TOOL: DynamicToolSpec = {
+  type: 'function',
+  name: 'cindy_request_worktree',
+  description: 'Request an isolated checkout for edits, builds or local tests, or for a user-requested external read that approved project queries cannot perform. All snapshot checkout requests require user confirmation. '
+    + 'For edits, builds or local tests call cindy_request_worktree with {} or purpose "task" (never to bypass external plugin or web tool restrictions). '
+    + 'A blocked Bash or other tool call alone does not mean this is an external read. '
+    + 'When the user explicitly requests an external read, try approved project queries first. Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". '
+    + 'Never bypass any denial. After success end this turn immediately without replying. Normal tool permissions still apply.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      purpose: {
+        type: 'string',
+        enum: ['task', 'external_read'],
+        description: 'Omit or use "task" for edits, builds or local tests. Use "external_read" only when the user explicitly requested an external read that approved project queries cannot perform.',
+      },
+    },
+    additionalProperties: false,
+  },
+};
+
+const SNAPSHOT_CHECKOUT_DENIED_TEXT = 'Checkout not approved. Stay in the snapshot and do not retry this turn.';
+const GITHUB_QUERY_UNAVAILABLE_TEXT = 'GitHub query unavailable. Check the arguments and whether cindy-github is installed, enabled and authorized. Respect any denial.';
+
+function isGithubProjectQuery(input: unknown): boolean {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const operation = (input as Record<string, unknown>).operation;
+  return typeof operation === 'string' && (GITHUB_READ_ONLY_QUERIES.has(operation)
+    || operation === 'github_info' || operation === 'github_list_tools');
+}
 
 const ASK_USER_DYNAMIC_TOOL: DynamicToolSpec = {
   type: 'function',
@@ -5081,6 +5112,7 @@ assertRouteCurrent();
     let interactionResolver: InteractionResolver | null = null;
     let activeTurnPermissionPolicy: TurnPermissionPolicy | null = null;
     let activeToolsDisabled = false;
+    let snapshotCheckoutConfirmationGeneration: number | null = null;
     const capabilitySelectionTextByTurnId = new Map<string, string>();
     const capabilitySelectionTextByThreadId = new Map<string, string>();
     const descendantParentThreadByThreadId = new Map<string, string>();
@@ -5365,7 +5397,7 @@ assertRouteCurrent();
       && !opts.remoteHostId && !opts.deviceHosted
       ? opts.imProjectQuery : undefined;
     const sessionDynamicTools = [
-      ...(imQuery ? [IM_WORKTREE_TOOL] : []),
+      ...(imQuery ? [imQuery.snapshot ? SNAPSHOT_WORKTREE_TOOL : IM_WORKTREE_TOOL] : []),
       ...(imQuery?.invoke ? [{ type: 'function' as const, ...(imQuery.snapshot ? SNAPSHOT_QUERY_TOOL : PROJECT_QUERY_TOOL) }] : []),
       ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
       ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
@@ -10779,6 +10811,11 @@ assertRouteCurrent();
     ): Promise<DynamicToolCallResponse> => {
       const requestWorktree = imQuery && params.tool === IM_WORKTREE_TOOL.name && params.namespace === null;
       const projectQuery = imQuery?.invoke && params.tool === PROJECT_QUERY_TOOL.name && params.namespace === null;
+      const snapshotRequestWorktree = Boolean(requestWorktree && imQuery?.snapshot);
+      const snapshotWorktreeDenied = (): DynamicToolCallResponse => ({
+        success: false,
+        contentItems: [{ type: 'inputText', text: SNAPSHOT_CHECKOUT_DENIED_TEXT }],
+      });
       if (hardReadOnly && process.platform !== 'win32' && !requestWorktree && !projectQuery) {
         return {
           contentItems: [{ type: 'inputText', text: 'Cindy Review does not allow dynamic tools.' }],
@@ -10787,6 +10824,7 @@ assertRouteCurrent();
       }
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) {
+        if (snapshotRequestWorktree) return snapshotWorktreeDenied();
         return {
           contentItems: [
             { type: 'inputText', text: 'Request was rejected because the owning turn is no longer active.' },
@@ -10795,6 +10833,7 @@ assertRouteCurrent();
         };
       }
       if (turnGate instanceof Promise && !(await turnGate)) {
+        if (snapshotRequestWorktree) return snapshotWorktreeDenied();
         return {
           contentItems: [
             { type: 'inputText', text: 'Request was rejected because the owning turn is no longer active.' },
@@ -10807,7 +10846,9 @@ assertRouteCurrent();
           && params.threadId === threadId && params.turnId === currentTurnId
           && !turnInterruptOrigins.has(params.turnId)
           && !resolvedWhileBufferedRequestIds.has(String(meta.requestId));
-        if (!readIsActive() || params.namespace) return reviewReadDenied();
+        if (!readIsActive() || params.namespace) {
+          return snapshotRequestWorktree && !params.namespace ? snapshotWorktreeDenied() : reviewReadDenied();
+        }
         if (projectQuery && imQuery) {
           const policy = activeTurnPermissionPolicy;
           const result = await runProjectQuery(params.arguments, {
@@ -10817,11 +10858,64 @@ assertRouteCurrent();
               sessionId: sid, sessionInstanceId: opts.sessionInstanceId, memoryScopeKey },
             memoryEnabled: makerMemoryEnabled,
           });
-          if (!result) return reviewReadDenied();
+          if (!result) {
+            if (imQuery.snapshot && isGithubProjectQuery(params.arguments)) {
+              return {
+                success: false,
+                contentItems: [{ type: 'inputText', text: GITHUB_QUERY_UNAVAILABLE_TEXT }],
+              };
+            }
+            return reviewReadDenied();
+          }
           const success = typeof result === 'string';
           return { success, contentItems: [{ type: 'inputText', text: success ? result : result.error }] };
         }
         if (requestWorktree && imQuery) {
+          const snapshot = imQuery.snapshot;
+          if (snapshot) {
+            const denied = snapshotWorktreeDenied();
+            const raw = params.arguments;
+            const args = raw === undefined || raw === null ? {} : raw;
+            if (!args || typeof args !== 'object' || Array.isArray(args)) return denied;
+            const fields = args as Record<string, unknown>;
+            if (Object.keys(fields).some(key => key !== 'purpose')) return denied;
+            const purpose = fields.purpose;
+            if (purpose !== undefined && purpose !== 'task' && purpose !== 'external_read') return denied;
+            const externalRead = purpose === 'external_read';
+            const inputForApproval = externalRead ? { purpose: 'external_read' } : {};
+            const generation = sendGeneration;
+            const policy = activeTurnPermissionPolicy;
+            const current = () => readIsActive()
+              && sendGeneration === generation
+              && isTurnInFlight
+              && !completedTurnIds.has(params.turnId)
+              && !terminalErroredTurnIds.has(params.turnId)
+              && !activeToolsDisabled
+              && activeTurnPermissionPolicy === policy
+              && !imQuery.requested
+              && snapshot.activated !== true
+              && snapshot.isOwnerTurn?.() === true;
+            if (snapshotCheckoutConfirmationGeneration === generation || !current()) return denied;
+            snapshotCheckoutConfirmationGeneration = generation;
+            const decision = await dispatchInteraction({
+              kind: 'permission',
+              requestId: 'project-checkout-' + randomUUID(),
+              toolName: 'cindy_request_worktree',
+              input: inputForApproval,
+              description: externalRead
+                ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
+                : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+            });
+            if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current()
+              || (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) {
+              return denied;
+            }
+            imQuery.requested = true;
+            return {
+              success: true,
+              contentItems: [{ type: 'inputText', text: 'End this read-only turn now. The host will prepare an isolated worktree and continue the request.' }],
+            };
+          }
           if (activeToolsDisabled || !params.arguments || typeof params.arguments !== 'object'
             || Array.isArray(params.arguments) || Object.keys(params.arguments).length) return reviewReadDenied();
           imQuery.requested = true;
