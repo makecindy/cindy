@@ -1,4 +1,5 @@
 import { classifySyncErrorCode } from './syncErrorCode';
+import { DeviceLinkError } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_META_KEYS, sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
@@ -66,6 +67,33 @@ describe('structured diagnostic events', () => {
       expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: classifySyncErrorCode(error) })?.meta).toMatchObject({ reason });
     }
     expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_ALICE' })?.meta).toMatchObject({ reason: 'SYNC_FAILED' });
+  });
+
+  it.each([
+    ['Encrypted transport required', 'SYNC_ENCRYPTION_REQUIRED'],
+    ['Untrusted transport mode', 'SYNC_UNTRUSTED_TRANSPORT'],
+    ['Transport disabled by current host policy', 'SYNC_TRANSPORT_DISABLED'],
+    ["channel 'device-link:subscribe' not allowed remotely", 'SYNC_CHANNEL_NOT_ALLOWED'],
+    ['Encrypted transport required by alice@example.com', 'SYNC_CHANNEL_NOT_ALLOWED'],
+  ])('separates transport refusals from channel denials without the original text: %s', (message, reason) => {
+    const errorCode = classifySyncErrorCode(new DeviceLinkError('CHANNEL_NOT_ALLOWED', message));
+    expect(queued(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode, elapsedMs: 3487 })!)).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      message: 'sync phase failed',
+      meta: { source: 'recovery', phase: 'subscription', reason, elapsedMs: 3487 },
+    });
+  });
+
+  it('keeps a missing task distinguishable from an unrecognized projection failure', () => {
+    const report = (message: string) => buildSyncFailureDiagnostic({
+      phase: 'projection', errorCode: classifySyncErrorCode(new Error(message)),
+    });
+    expect(report('[NOT_FOUND] Session private-id not found')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_NOT_FOUND' },
+    });
+    expect(report('unexpected private detail')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_FAILED' },
+    });
   });
 
   it('maps render and uncaught JS errors with numeric frames and closed-enum context without free text', () => {
