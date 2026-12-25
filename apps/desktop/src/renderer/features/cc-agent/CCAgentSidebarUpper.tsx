@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { remoteProjectAliases, useRemoteProjectKeyScope } from '@/features/device-link/remoteProjectAliases';
 import { readBindingActionState } from './lib/sessionBindingAction';
 import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
@@ -2272,7 +2272,14 @@ function ExpandedView({
     || (taskListMode === 'inbox' ? inboxSessions.length > 0 : hasTaskListContent);
 
   const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
-  const [selectionAnchorSessionId, setSelectionAnchorSessionId] = useState<string | null>(null);
+  const selectionAnchorSessionIdRef = useRef<string | null>(null);
+  const setSelectionAnchorSessionId = useCallback(
+    (next: string | null | ((prev: string | null) => string | null)) => {
+      selectionAnchorSessionIdRef.current =
+        typeof next === 'function' ? next(selectionAnchorSessionIdRef.current) : next;
+    },
+    [],
+  );
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   const viewedSessionDeviceIdRef = useRef(viewedSessionDeviceId);
@@ -2291,8 +2298,6 @@ function ExpandedView({
   viewedSessionIdRef.current = viewedSessionId;
   const selectedSessionIdsRef = useRef(selectedSessionIds);
   selectedSessionIdsRef.current = selectedSessionIds;
-  const selectionAnchorSessionIdRef = useRef(selectionAnchorSessionId);
-  selectionAnchorSessionIdRef.current = selectionAnchorSessionId;
   const [bulkActionPending, setBulkActionPending] = useState<BulkSessionAction | null>(null);
   const [organizeMenuPos, setOrganizeMenuPos] = useState<{ x: number; y: number } | null>(null);
   const handleSidebarBlankContextMenu = useStableCallback((event: React.MouseEvent<HTMLElement>) => {
@@ -3179,7 +3184,7 @@ function ExpandedView({
         Boolean(offlineDeviceId) &&
         isRemoteSessionWriteBlocked(session) &&
         !isSharedTaskPeer(offlineDeviceId ?? '');
-      if (action === 'unarchive' && session && isHandledImTask(session)) {
+      if (action === 'unarchive' && session && isHandledCompletedTask(session)) {
         if (await markCompletedTaskHandled(sessionId, session, true)) return 'handled' as const;
         toast.error(t('ccAgent.sidebar.unarchiveFailed'));
         return;

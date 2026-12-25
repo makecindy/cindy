@@ -1,4 +1,4 @@
-import { sanitizeSourceMessageClientId, sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import { sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourceGroup } from '@cindy/maker-shared/message-source';
 
 export interface SessionCreatedBy {
   kind: 'session';
@@ -22,6 +22,19 @@ function boundedId(value: unknown, max: number): string | null {
   return trimmed.length > 0 && trimmed.length <= max ? trimmed : null;
 }
 
+export function resolveDispatchGroupOrigin(
+  botId: string | undefined,
+  activeGroup: MessageSourceGroup | undefined,
+  inherited: SessionCreatedBy | null,
+): Pick<SessionCreatedBy, 'groupId' | 'groupName'> {
+  const groupId = botId ? undefined : activeGroup?.groupId ?? inherited?.groupId;
+  const groupName = activeGroup ? sanitizeSourceName(activeGroup.name) : groupId ? inherited?.groupName : undefined;
+  return {
+    ...(groupId ? { groupId } : {}),
+    ...(groupName ? { groupName } : {}),
+  };
+}
+
 export function buildSessionCreatedBy(input: {
   sessionId: string;
   title?: unknown;
@@ -41,7 +54,7 @@ export function buildSessionCreatedBy(input: {
   const botId = boundedId(input.botId, MAX_DEVICE_ID);
   const botName = botId ? sanitizeSourceName(input.botName) : undefined;
   const groupId = botId ? null : boundedId(input.groupId, MAX_DEVICE_ID);
-  const groupName = groupId ? sanitizeSourceName(input.groupName) : undefined;
+  const groupName = groupId || botId ? sanitizeSourceName(input.groupName) : undefined;
   const messageClientId = sanitizeSourceMessageClientId(input.messageClientId);
   return {
     kind: 'session',

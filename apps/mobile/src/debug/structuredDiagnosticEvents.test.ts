@@ -270,6 +270,21 @@ describe('structured diagnostic events', () => {
   });
 });
 
+it('keeps peak work and live holder counts within the burst metadata budget', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  const signal = {
+    code: 'JS_STALL_BURST' as const, durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
+    ...stallContext, storeRebuildMs: 140.4, storeNotifyMs: 0, homeBuildMs: 1030.7,
+  };
+  recordMobileHealth(signal, 0);
+  expect(queued(sink.mock.calls[0]![0])?.meta).toEqual({
+    appState: 'active', durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
+    heapMiBTotal: 1572, historyConsumerCount: 3, storeSubscriberCount: 24, mountedWebViewCount: 1,
+    storeRebuildMs: 140, storeNotifyMs: 0, homeBuildMs: 1031,
+  });
+});
+
 it('only sends bounded mobile health measurements through the existing structured sanitizer', () => {
   const sink = vi.fn();
   recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 0);
@@ -323,6 +338,18 @@ it('keeps every experience signal field through the sanitizer', () => {
     ts: 1, level: 'warn', category, code, message: expect.any(String),
     meta: { ...(foreground ? { appState: 'active' } : {}), ...fields },
   })));
+});
+
+it('queues only controlled voice engine names and bounded measurements', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  const fields = { action: 'empty_transcript', phase: 'recognition', durationMs: 4200 };
+  recordMobileHealth({ code: 'MOBILE_VOICE_RESULT_LOST', ...fields,
+    engine: 'litellm-qwen3-asr-flash-realtime', retryCount: 1, capturedAudioMs: 250 }, 0);
+  recordMobileHealth({ code: 'MOBILE_VOICE_INPUT_FAILED', ...fields,
+    engine: 'private', retryCount: -1, capturedAudioMs: Infinity }, 0);
+  expect(queued(sink.mock.calls[0][0])?.meta).toEqual({ ...fields, engine: 'qwen', retryCount: 1, capturedAudioMs: 250 });
+  expect(queued(sink.mock.calls[1][0])?.meta).toEqual({ ...fields, engine: 'unknown' });
 });
 
 it('replaces a free-form action or phase with a fixed label', () => {

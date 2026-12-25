@@ -29,6 +29,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
     'settings.voiceInput.speakerFilter.strictness.label': 'Voice match strictness',
     'settings.agentIsland.skins.whitesnow.name': 'Apple Girl',
     'settings.agentIsland.soundOptions.startup-chime': 'Startup chime',
+    'settings.taskEditor.label': 'Task editor picker',
     'settings.language.classical.label': 'Classical script and style',
     'settings.appearance.wallpaper.motionDynamic': 'Dynamic wallpaper',
   }[key] ?? key) }),
@@ -111,6 +112,14 @@ vi.mock('../AwayFromComputerSection', () => ({ AwayFromComputerSection: Stub }))
 vi.mock('../ComposerSendShortcutSection', () => ({ ComposerSendShortcutSection: Stub }));
 vi.mock('../KeyboardShortcutsSection', () => ({ KeyboardShortcutsSection: Stub }));
 vi.mock('../AgentIslandSection', () => ({ AgentIslandSection: Stub }));
+const editorPage = vi.hoisted(() => ({ real: false }));
+vi.mock('../TaskEditorSection', async (importOriginal) => {
+  const { TaskEditorSection } = await importOriginal<typeof import('../TaskEditorSection')>();
+  return {
+    TaskEditorSection: (props: Parameters<typeof TaskEditorSection>[0]) =>
+      editorPage.real ? <TaskEditorSection {...props} /> : null,
+  };
+});
 vi.mock('../LanguageSection', () => ({ LanguageSection: Stub }));
 vi.mock('../LogoutSection', () => ({ LogoutSection: Stub }));
 vi.mock('../AboutSection', () => ({ AboutSection: Stub }));
@@ -243,6 +252,7 @@ function pressEscape() {
 const location = () => screen.getByTestId('location').textContent;
 
 beforeEach(() => {
+  editorPage.real = false;
   voicePage.real = false;
   memoryPanel.leave.mockReset();
   memoryPanel.back.mockReset();
@@ -372,6 +382,15 @@ describe('SettingsView Escape', () => {
     await waitFor(() => expect(location()).toBe('/task/team'));
   });
 
+  it('distinguishes the settings search from the task editor picker on macOS', async () => {
+    editorPage.real = true;
+    await act(async () => { renderSettings('/settings'); });
+    const search = screen.getByRole('combobox', { name: 'settings.search.ariaLabel' });
+    const editor = screen.getByRole('combobox', { name: 'Task editor picker' });
+    expect(search).not.toBe(editor);
+    fireEvent.change(search, { target: { value: 'Task editor picker' } });
+    expect(screen.getByRole('option').id).toBe('settings-search-result-general.taskEditor');
+  });
   it('refreshes voice credentials and refinement after returning from their settings tabs', async () => {
     voicePage.real = true;
     const snapshot = {

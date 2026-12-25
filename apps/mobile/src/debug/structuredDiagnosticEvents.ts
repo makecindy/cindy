@@ -421,7 +421,7 @@ const HEALTH_MEASUREMENTS = [
   'durationMs', 'connectMs', 'subscribeMs', 'contentMs', 'foregroundElapsedMs', 'stallCount', 'previousItemCount',
   'heapMiBTotal', 'heapGrowthMiBTotal', 'heapSizeMiBTotal', 'externalMiBTotal', 'gcCount', 'messageCacheMiBTotal',
   'evictedCount', 'historyMessageCount', 'historyConsumerCount', 'detachedCount', 'storeSubscriberCount',
-  'mountedWebViewCount', 'openedTaskCount',
+  'mountedWebViewCount', 'openedTaskCount', 'storeRebuildMs', 'storeNotifyMs', 'homeBuildMs',
 ];
 
 function healthMeasurements(fields: Record<string, unknown>): Record<string, number | undefined> {
@@ -460,6 +460,7 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | {
     code: 'MOBILE_VOICE_CALL_DROPPED' | 'MOBILE_VOICE_INPUT_FAILED' | 'MOBILE_VOICE_RESULT_LOST';
     action: string; phase: string; durationMs: number;
+    engine?: string; retryCount?: number; capturedAudioMs?: number;
   }
   | { code: 'MOBILE_LINK_TIMEOUT'; durationMs: number }
   | {
@@ -487,6 +488,16 @@ function healthLabel(value: unknown): string | undefined {
   return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(value) ? value : 'other';
 }
 
+function voiceEngine(kind: unknown): string | undefined {
+  switch (kind) {
+    case undefined: return undefined;
+    case 'litellm-volcengine-sauc-asr': return 'volcengine';
+    case 'litellm-qwen3-asr-flash-realtime': return 'qwen';
+    case 'litellm-gpt-realtime-whisper': return 'whisper';
+    default: return 'unknown';
+  }
+}
+
 const healthThrottle = new Map<string, number>();
 
 export function resetMobileHealthThrottle(): void {
@@ -499,6 +510,11 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
   if (last !== undefined && now >= last && now - last < 60_000) return false;
   const accepted = emit(() => {
     const fields: Record<string, unknown> = { ...signal };
+    if (signal.code === 'JS_STALL_BURST' && signal.storeNotifyMs !== undefined) {
+      delete fields.heapSizeMiBTotal;
+      delete fields.externalMiBTotal;
+      delete fields.gcCount;
+    }
     return {
       level: 'warn',
       ...HEALTH_EVENTS[code],
@@ -507,6 +523,11 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
         appState: code.startsWith('MOBILE_VOICE_') ? undefined : 'active',
         action: healthLabel(fields.action),
         phase: healthLabel(fields.phase),
+        ...(code === 'MOBILE_VOICE_INPUT_FAILED' || code === 'MOBILE_VOICE_RESULT_LOST' ? {
+          engine: voiceEngine(fields.engine),
+          retryCount: boundedCount(fields.retryCount),
+          capturedAudioMs: boundedCount(fields.capturedAudioMs),
+        } : {}),
         ...healthMeasurements(fields),
       }),
     };
