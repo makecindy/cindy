@@ -50,6 +50,7 @@ import {
   type AgentDeps,
   type AgentSessionHandle,
   type SendOptions,
+  type StartSessionOptions,
   type TurnPermissionPolicy,
 } from '../base-agent.js';
 import type { AuthAdapter } from '../../interfaces/auth-adapter.js';
@@ -2340,6 +2341,69 @@ function installFakeHost(
   return Object.assign(host, { getHost });
 }
 
+type ImProjectQuery = NonNullable<StartSessionOptions['imProjectQuery']>;
+type ImProjectSnapshot = NonNullable<ImProjectQuery['snapshot']>;
+
+async function startCodexSnapshotSession(options: {
+  snapshot?: Partial<ImProjectSnapshot> | null;
+  query?: Partial<Pick<ImProjectQuery, 'requested' | 'invoke' | 'allowGroupHistory' | 'imLazyWorktree'>>;
+  deps?: Partial<AgentDeps>;
+  sessionId?: string;
+  turnId?: string;
+  sendOptions?: SendOptions;
+} = {}) {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-snapshot-checkout-'));
+  tempRoots.push(workspace);
+  const turnId = options.turnId ?? 'snapshot-turn';
+  const snapshot: ImProjectSnapshot | undefined = options.snapshot === null
+    ? undefined
+    : {
+        commit: 'c'.repeat(40),
+        read: vi.fn(async () => 'pinned'),
+        activate: vi.fn(async () => {}),
+        isOwnerTurn: vi.fn(() => true),
+        ...options.snapshot,
+      };
+  const query: ImProjectQuery = {
+    requested: false,
+    invoke: vi.fn(async () => 'query-result'),
+    ...(snapshot ? { snapshot } : {}),
+    ...options.query,
+  };
+  const agent = new CodexAgent(createDeps({}, options.deps));
+  const host = installFakeHost(agent, (method) => {
+    if (method === Method.TurnStart) return { turn: { id: turnId } };
+    if (method === Method.TurnInterrupt) return {};
+    return undefined;
+  }, { userAgent: 'mock-codex/0.156.0' });
+  const handle = await agent.startSession({
+    sessionId: options.sessionId ?? 'snapshot-checkout',
+    sessionInstanceId: 'snapshot-checkout-instance',
+    model: 'gpt-5.5',
+    workingDir: workspace,
+    permissionMode: 'bypassPermissions',
+    readOnlyTools: true,
+    imProjectQuery: query,
+  });
+  await handle.send({ type: 'user', content: 'Inspect the project.' }, options.sendOptions);
+  const handlers = host.getThreadHandlers()!;
+  const callTool = (
+    tool: string,
+    args: unknown,
+    overrides: Record<string, unknown> = {},
+    requestId = 'tool-request',
+  ) => handlers.dynamicToolCall!({
+    threadId: 'start-thread-id',
+    turnId,
+    callId: requestId,
+    namespace: null,
+    tool,
+    arguments: args,
+    ...overrides,
+  }, { requestId });
+  return { agent, host, handle, query, snapshot, workspace, handlers, callTool, turnId };
+}
+
 async function nextEvent(iterator: AsyncIterator<AgentEvent>): Promise<AgentEvent> {
   const result = await Promise.race([
     iterator.next(),
@@ -2969,7 +3033,7 @@ describe('CodexAgent permissions', () => {
       return undefined;
     }, { userAgent: 'mock-codex/0.156.0' });
     const captureFullAccess = vi.fn(() => () => true);
-    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(), captureFullAccess };
+    const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(), captureFullAccess, isOwnerTurn: vi.fn(() => true) };
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
       ...(mode === 'ordinary' ? { snapshot } : {}) };
     const handle = await agent.startSession({
@@ -2977,7 +3041,9 @@ describe('CodexAgent permissions', () => {
       permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
     });
     try {
-      const resolve = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'deny' as const }));
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: mode === 'ordinary' ? 'allow' : 'deny',
+      }));
       handle.setInteractionResolver(resolve);
       const thread = host.request.mock.calls.find(([method]) => method === Method.ThreadStart)?.[1];
       expect(thread).toMatchObject({
@@ -3009,6 +3075,13 @@ describe('CodexAgent permissions', () => {
       expect(imProjectQuery.invoke).toHaveBeenCalledTimes(mode === 'ordinary' ? 2 : 1);
       expect(imProjectQuery.requested).toBe(false);
       await expect(call()).resolves.toMatchObject({ success: true });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      if (mode === 'ordinary') {
+        expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+          kind: 'permission', toolName: 'cindy_request_worktree', input: {},
+          description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+        }));
+      }
       expect(imProjectQuery.requested).toBe(true);
       await expect(call(query)).resolves.toMatchObject({ success: false });
       await expect(handlers.fileChangeApproval?.({
@@ -3018,6 +3091,299 @@ describe('CodexAgent permissions', () => {
       await handle.close();
     }
   });
+
+  it('adds purpose to the snapshot checkout tool only for pinned snapshots', async () => {
+    const pinned = await startCodexSnapshotSession();
+    try {
+      const start = pinned.host.request.mock.calls.find(
+        ([method]) => method === Method.ThreadStart,
+      )?.[1] as { dynamicTools?: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> };
+      const worktree = start.dynamicTools?.find(tool => tool.name === 'cindy_request_worktree');
+      expect(worktree).toMatchObject({
+        type: 'function',
+        name: 'cindy_request_worktree',
+        inputSchema: {
+          type: 'object',
+          properties: { purpose: { type: 'string', enum: ['task', 'external_read'] } },
+          additionalProperties: false,
+        },
+      });
+      expect(worktree?.inputSchema).not.toHaveProperty('required');
+      expect(worktree?.description).toContain('cindy_request_worktree with {}');
+      expect(worktree?.description).toContain('purpose "task"');
+      expect(worktree?.description).toContain('blocked Bash or other tool call');
+      expect(worktree?.description).toContain('approved project queries');
+      expect(worktree?.description).toContain('purpose "external_read"');
+      expect(worktree?.description).toContain('Never bypass any denial');
+    } finally {
+      await pinned.handle.close();
+    }
+
+    const lazy = await startCodexSnapshotSession({ snapshot: null, sessionId: 'lazy-checkout' });
+    try {
+      const start = lazy.host.request.mock.calls.find(
+        ([method]) => method === Method.ThreadStart,
+      )?.[1] as { dynamicTools?: Array<{ name: string; description: string; inputSchema: Record<string, unknown> }> };
+      const worktree = start.dynamicTools?.find(tool => tool.name === 'cindy_request_worktree');
+      expect(worktree?.inputSchema).toEqual({
+        type: 'object', properties: {}, additionalProperties: false,
+      });
+      expect(worktree?.description).not.toContain('external_read');
+    } finally {
+      await lazy.handle.close();
+    }
+  });
+
+  it.each([
+    {
+      label: 'empty',
+      input: {},
+      approval: {},
+      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+    },
+    {
+      label: 'missing',
+      input: undefined,
+      approval: {},
+      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+    },
+    {
+      label: 'task',
+      input: { purpose: 'task' },
+      approval: {},
+      description: 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+    },
+    {
+      label: 'external_read',
+      input: { purpose: 'external_read' },
+      approval: { purpose: 'external_read' },
+      description: 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.',
+    },
+  ])('routes a snapshot checkout request to the expected permission card for $label input', async ({ input, approval, description }) => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      await expect(session.callTool('cindy_request_worktree', input)).resolves.toMatchObject({ success: true });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(resolve).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'permission',
+        requestId: expect.stringMatching(/^project-checkout-[0-9a-f-]{36}$/),
+        toolName: 'cindy_request_worktree',
+        input: approval,
+        description,
+      }));
+      expect(session.query.requested).toBe(true);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+
+      await expect(session.callTool('cindy_request_worktree', { purpose: 'external_read' })).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each([
+    {
+      outcome: 'deny',
+      owner: true,
+      resolver: async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'deny' }),
+      expectedCalls: 1,
+    },
+    {
+      outcome: 'cancel',
+      owner: true,
+      resolver: async (): Promise<InteractionDecision> => {
+        throw new Error('cancelled');
+      },
+      expectedCalls: 1,
+    },
+    {
+      outcome: 'guest',
+      owner: false,
+      resolver: async (): Promise<InteractionDecision> => ({ kind: 'permission', behavior: 'allow' }),
+      expectedCalls: 0,
+    },
+    {
+      outcome: 'changed input',
+      owner: true,
+      resolver: async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow', updatedInput: { purpose: 'task' },
+      }),
+      expectedCalls: 1,
+    },
+  ])('keeps the snapshot read-only when snapshot checkout is $outcome', async ({ owner, resolver, expectedCalls }) => {
+    const session = await startCodexSnapshotSession({
+      snapshot: { isOwnerTurn: vi.fn(() => owner) },
+    });
+    try {
+      const resolve = vi.fn(resolver);
+      session.handle.setInteractionResolver(resolve);
+      await expect(session.callTool('cindy_request_worktree', { purpose: 'external_read' })).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+
+      await expect(session.callTool('cindy_request_worktree', {})).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(resolve).toHaveBeenCalledTimes(expectedCalls);
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it('rejects unsupported snapshot checkout arguments without prompting', async () => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      for (const args of [{ purpose: 'other' }, { purpose: 'task', extra: true }, { path: '/repo' }]) {
+        await expect(session.callTool('cindy_request_worktree', args)).resolves.toMatchObject({
+          success: false,
+          contentItems: [{
+            type: 'inputText',
+            text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+          }],
+        });
+      }
+      expect(resolve).not.toHaveBeenCalled();
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each(['abort', 'turn end'] as const)('keeps the snapshot read-only when a pending snapshot checkout is invalidated by %s', async mode => {
+    const session = await startCodexSnapshotSession();
+    try {
+      const decision = deferred<InteractionDecision>();
+      const resolve = vi.fn(() => decision.promise);
+      session.handle.setInteractionResolver(resolve);
+      const pending = session.callTool('cindy_request_worktree', { purpose: 'external_read' });
+      await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+      if (mode === 'abort') {
+        await session.handle.abort();
+      } else {
+        session.handlers.turnCompleted!({
+          threadId: 'start-thread-id', turn: { id: session.turnId, status: 'completed' },
+        });
+      }
+      decision.resolve({ kind: 'permission', behavior: 'allow' });
+      await expect(pending).resolves.toMatchObject({
+        success: false,
+        contentItems: [{
+          type: 'inputText',
+          text: expect.stringMatching(/Stay in the snapshot and do not retry this turn/),
+        }],
+      });
+      expect(session.query.requested).toBe(false);
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+      await expect(session.callTool('cindy_request_worktree', {})).resolves.toMatchObject({ success: false });
+      expect(resolve).toHaveBeenCalledTimes(1);
+      expect(session.query.requested).toBe(false);
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it('keeps snapshot project queries available before checkout confirmation and rejects them after', async () => {
+    const invoke = vi.fn(async () => 'github-result');
+    const session = await startCodexSnapshotSession({
+      deps: {
+        mcpProviders: [{
+          name: 'cindy',
+          toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy', instance: {} }),
+        }],
+        getMcpToolApprovalPolicy: () => 'auto-approve',
+      },
+      query: { invoke },
+    });
+    try {
+      const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+        kind: 'permission', behavior: 'allow',
+      }));
+      session.handle.setInteractionResolver(resolve);
+      const snapshotQuery = { operation: 'snapshot_list', arguments_json: '{}' };
+      await expect(session.callTool('cindy_project_query', snapshotQuery)).resolves.toMatchObject({
+        success: true,
+        contentItems: [{ type: 'inputText', text: 'pinned' }],
+      });
+      expect(session.snapshot?.read).toHaveBeenCalledTimes(1);
+      await expect(session.callTool('cindy_project_query', {
+        operation: 'github_info', arguments_json: '{}',
+      })).resolves.toMatchObject({
+        success: true,
+        contentItems: [{ type: 'inputText', text: 'github-result' }],
+      });
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      await expect(session.callTool('cindy_request_worktree', { purpose: 'external_read' })).resolves.toMatchObject({
+        success: true,
+      });
+      expect(session.query.requested).toBe(true);
+      await expect(session.callTool('cindy_project_query', snapshotQuery)).resolves.toMatchObject({
+        success: false,
+      });
+      await expect(session.callTool('cindy_project_query', {
+        operation: 'github_info', arguments_json: '{}',
+      })).resolves.toMatchObject({ success: false });
+      expect(session.snapshot?.read).toHaveBeenCalledTimes(1);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      await expect(session.handlers.fileChangeApproval?.({
+        threadId: 'start-thread-id', turnId: session.turnId, itemId: 'file-1', changes: [],
+      })).resolves.toEqual({ decision: 'decline' });
+      expect(session.snapshot?.activate).not.toHaveBeenCalled();
+    } finally {
+      await session.handle.close();
+    }
+  });
+
+  it.each(['github_info', 'github_list_tools', 'get_issue', 'search_issues_and_prs'])(
+    'returns cindy-github guidance when the snapshot project query %s is unavailable',
+    async operation => {
+      const session = await startCodexSnapshotSession();
+      try {
+        const args = operation === 'get_issue'
+          ? '{"owner":"owner","repo":"repo","issue_number":1}'
+          : operation === 'search_issues_and_prs'
+            ? '{"owner":"owner","repo":"repo","q":"macOS in:title"}'
+            : '{}';
+        const result = await session.callTool('cindy_project_query', { operation, arguments_json: args });
+        expect(result.success).toBe(false);
+        const text = result.contentItems[0]?.type === 'inputText' ? result.contentItems[0].text : '';
+        expect(text).toContain('cindy-github');
+        expect(text).toContain('installed, enabled and authorized');
+        expect(text).not.toContain('Review refused');
+        expect(session.query.requested).toBe(false);
+      } finally {
+        await session.handle.close();
+      }
+    },
+  );
 
   it('keeps a group read-only scope when starting a turn with linked projects', async () => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-workspace-'));
