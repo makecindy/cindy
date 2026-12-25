@@ -648,6 +648,52 @@ describe('setup migration Skill scans', () => {
     });
   });
 
+  it.each(['plan expiry', 'writer fence'] as const)(
+    'rechecks the migration writer after refreshing Host skills before calling set-enabled on %s',
+    async (change) => {
+      const host = hostSetupSkillHarness();
+      const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
+      let stale = false;
+      const staleError = () => Object.assign(
+        new Error(change === 'plan expiry' ? 'Migration plan expired' : 'Migration is in progress'),
+        { code: change === 'plan expiry' ? 'SETUP_PLAN_EXPIRED' : 'PRECONDITION_FAILED' },
+      );
+      host.invoke.mockImplementation(async (channel, args) => {
+        if (channel === 'skillhub:set-enabled') {
+          const [payload] = args as [{ absolutePath: string; enabled: boolean }];
+          skills.find((skill) => skill.absolutePath === payload.absolutePath)!.cindyEnabled = payload.enabled;
+          return { cindyEnabled: payload.enabled };
+        }
+        throw new Error(`unexpected Host channel: ${channel}`);
+      });
+      const scanHostSkills = vi.fn(async () => {
+        stale = true;
+        return { success: true, skills };
+      });
+      const setHostSkillEnabled = vi.fn((absolutePath: string, enabled: boolean) =>
+        host.ports.setHostSkillEnabled(absolutePath, enabled));
+      const { registerSetupMigration } = await import('../register.js');
+      registerSetupMigration({
+        hostClient: true, scanHostSkills, setHostSkillEnabled,
+        getMaker: h.blocked, getManagedSkillRoots: h.blocked, getBuiltInSkills: h.blocked,
+        getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+      });
+      const writer = {
+        assertCurrent: vi.fn(() => { if (stale && change === 'writer fence') throw staleError(); }),
+        check: vi.fn(async () => { if (stale) throw staleError(); }),
+        publishLocked: vi.fn(),
+        recordWritten: vi.fn(),
+      };
+      await expect(deps().apply.setSkillEnabled('/host/skills/notes', true, writer)).rejects.toMatchObject({
+        code: change === 'plan expiry' ? 'SETUP_PLAN_EXPIRED' : 'PRECONDITION_FAILED',
+      });
+      expect(scanHostSkills).toHaveBeenCalledTimes(1);
+      expect(setHostSkillEnabled).not.toHaveBeenCalled();
+      expect(host.invoke).not.toHaveBeenCalled();
+      expect(skills[0].cindyEnabled).toBe(false);
+    },
+  );
+
   it('switches an existing disabled Host skill to the source state through set-enabled', async () => {
     const host = hostSetupSkillHarness();
     const skills = [scannedHostSkill({ name: 'notes', absolutePath: '/host/skills/notes', enabled: false })];
