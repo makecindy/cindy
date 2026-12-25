@@ -192,7 +192,7 @@ import {
   startAwayGuard,
 } from '../awayGuardService';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
-import { ipcMain, powerMonitor, screen } from 'electron';
+import { BrowserWindow, ipcMain, powerMonitor, screen } from 'electron';
 beforeEach(() => {
   resetLocalPrivacyScreenPresenceForTests();
   screen.removeAllListeners();
@@ -871,6 +871,104 @@ it.each(['closed', 'render-process-gone'] as const)(
     expect(f.masks.active).toBe(false);
   },
 );
+
+it('repositions a reconnected Mac display without a metrics event and leaves healthy masks alone', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  await f.masks.set(true, () => true);
+  try {
+    const [first, second] = state.windows;
+    state.displays.pop();
+    await f.masks.extend();
+    state.displays.push({ id: 2, bounds: { x: -900, y: -100, width: 900, height: 1200 } });
+    await f.masks.extend();
+    expect(second.getBounds()).toEqual(state.displays[1].bounds);
+    expect(first.showInactive).toHaveBeenCalledOnce();
+    expect(state.windows).toHaveLength(2);
+    expect(f.excluded).toHaveBeenCalledExactlyOnceWith([first.id, second.id]);
+    expect(f.watch).toHaveBeenCalledOnce();
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it('restores a hidden Mac mask on repeat enable without raising it above authentication', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  try {
+    const win = state.windows[0];
+    f.masks.lowerForSystemPrompt(true);
+    configureMacMask.mockClear();
+    let visible = false;
+    win.isVisible = () => visible;
+    win.showInactive.mockImplementation(() => { visible = true; });
+    await f.masks.set(true, () => true);
+    expect(visible).toBe(true);
+    expect(configureMacMask).toHaveBeenCalledExactlyOnceWith(win, true);
+    expect(win.focus).not.toHaveBeenCalled();
+    expect(f.watch).toHaveBeenCalledOnce();
+    expect(f.monitor.stop).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it.each(['hidden', 'bounds', 'level', 'empty'] as const)(
+  'ends Mac privacy if coverage cannot be confirmed after repair (%s)', async (failure) => {
+    usePlatform('darwin');
+    const f = fixture();
+    await f.masks.set(true, () => true);
+    const win = state.windows[0];
+    if (failure === 'hidden') win.isVisible = () => false;
+    if (failure === 'bounds') win.getBounds = () => ({ ...win.bounds, x: 1 });
+    if (failure === 'level') win.isAlwaysOnTop = () => false;
+    if (failure === 'empty') state.displays = [];
+    await expect(f.masks.set(true, () => true)).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+    expect(f.stopped).toHaveBeenCalledOnce();
+    expect(f.masks.active).toBe(false);
+    expect(f.excluded).toHaveBeenLastCalledWith([]);
+    expect(win.destroyed).toBe(true);
+  },
+);
+
+it.each([
+  { replace: false, rejectLoad: false },
+  { replace: true, rejectLoad: false },
+  { replace: false, rejectLoad: true },
+  { replace: true, rejectLoad: true },
+])('discards late Mac mask loading after stop ($replace, $rejectLoad)', async ({ replace, rejectLoad }) => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  let finish!: () => void;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+    () => new Promise<void>((resolve, reject) => {
+      finish = () => rejectLoad ? reject(new Error('ERR_FAILED')) : resolve();
+    }),
+  );
+  try {
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+    const pending = f.masks.set(true, () => true);
+    await settle();
+    const late = state.windows[1];
+    f.masks.stop();
+    if (replace) await f.masks.set(true, () => true);
+    finish();
+    await expect(pending).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(late.isDestroyed()).toBe(true);
+    expect(late.showInactive).not.toHaveBeenCalled();
+    expect(f.stopped).not.toHaveBeenCalled();
+    expect(f.masks.active).toBe(replace);
+    expect(f.excluded).toHaveBeenLastCalledWith(replace ? [3, 4] : []);
+    expect(state.windows.filter((win) => !win.isDestroyed())).toHaveLength(replace ? 2 : 0);
+  } finally {
+    load.mockRestore();
+    f.masks.stop();
+  }
+});
 
 it('covers an added display and replaces a dead mask before removing it', async () => {
   usePlatform('darwin');

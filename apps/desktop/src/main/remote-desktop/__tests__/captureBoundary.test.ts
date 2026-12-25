@@ -645,8 +645,9 @@ it.each([
   [true, false, 1, 0],
   [true, true, 1, 1],
 ] as const)(
-  'covers added displays under privacy masks (active=%s, cannot cover=%s)',
+  'covers added X11 displays under privacy masks (active=%s, cannot cover=%s)',
   async (active, fails, extended, stops) => {
+    vi.stubGlobal('process', { ...process, platform: 'linux' });
     vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(active);
     const extend = vi.spyOn(PrivacyScreen.prototype, 'extend').mockImplementation(async () => {
       if (fails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
@@ -657,6 +658,35 @@ it.each([
     expect(h.stop).toHaveBeenCalledTimes(stops);
   },
 );
+
+it('rechecks Mac session masks on unlock and display changes, never on lock or after stop', async () => {
+  const active = vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+  const check = vi.spyOn(PrivacyScreen.prototype, 'recheckCoverage').mockResolvedValue();
+  h.powerHandlers.get('lock-screen')!();
+  expect(check).not.toHaveBeenCalled();
+  h.powerHandlers.get('unlock-screen')!();
+  expect(check).toHaveBeenCalledOnce();
+  h.screenHandlers.get('display-removed')({}, { id: 2 });
+  h.screenHandlers.get('display-added')({}, { id: 2 });
+  h.screenHandlers.get('display-metrics-changed')({}, { id: 2 }, ['bounds']);
+  expect(check).toHaveBeenCalledTimes(4);
+  active.mockReturnValue(false);
+  h.powerHandlers.get('unlock-screen')!();
+  h.screenHandlers.get('display-added')({}, { id: 2 });
+  await flush();
+  expect(check).toHaveBeenCalledTimes(4);
+  expect(h.stop).not.toHaveBeenCalled();
+});
+
+it('routes failed Mac display recovery through privacy failure protection', async () => {
+  h.privacyFailed.mockClear();
+  vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+  vi.spyOn(PrivacyScreen.prototype, 'extend').mockRejectedValue(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  h.screenHandlers.get('display-added')({}, { id: 2 });
+  await flush();
+  expect(h.privacyFailed).toHaveBeenCalledExactlyOnceWith(false);
+  expect(h.stop).not.toHaveBeenCalled();
+});
 
 it.each(['resolution', 'restoreResolution'])(
   'waits for native completion and projection on %s',

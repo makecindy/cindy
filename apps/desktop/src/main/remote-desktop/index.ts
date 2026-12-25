@@ -2378,6 +2378,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
       }
     }
   },
+  recheckPrivacyScreen: process.platform === 'darwin' ? () => privacyScreen.recheckCoverage() : undefined,
   stopPrivacyScreen: () => {
     if (windowsPrivacyCurrent) {
       windowsPrivacyCurrent = null;
@@ -2666,6 +2667,12 @@ export function registerRemoteDesktopIpc(
         });
     }
   };
+  const recheckMacPrivacy = () => {
+    if (process.platform !== 'darwin' || !privacyScreen.active) return;
+    void privacyScreen.recheckCoverage().catch((error) => {
+      log.warn('Mac privacy coverage check failed', { code: desktopDiagnosticCode(error) });
+    });
+  };
   screen.on('display-removed', (_event, display) => {
     if (invalidatePrivacyCoverage()) return;
     clearX11CaptureDisplayCache();
@@ -2673,11 +2680,16 @@ export function registerRemoteDesktopIpc(
     if (remoteDesktop.changingDisplay) return;
     if (activeDisplayIds().includes(String(display.id)))
       stopAffectedDisplay(String(display.id), 'display-changed');
+    else recheckMacPrivacy();
   });
   screen.on('display-added', () => {
     if (invalidatePrivacyCoverage()) return;
     clearX11CaptureDisplayCache();
     linuxLayoutChanged();
+    if (process.platform === 'darwin') {
+      recheckMacPrivacy();
+      return;
+    }
     if (privacyScreen.active && !remoteDesktop.changingDisplay)
       void privacyScreen.extend().catch((error) => {
         console.warn('[remote-desktop] privacy masks could not cover a new display', error);
@@ -2694,6 +2706,7 @@ export function registerRemoteDesktopIpc(
       if (invalidatePrivacyCoverage()) return;
       clearX11CaptureDisplayCache();
       linuxLayoutChanged();
+      recheckMacPrivacy();
     }
     if (remoteDesktop.changingDisplay) return;
     if (
@@ -2726,6 +2739,7 @@ export function registerRemoteDesktopIpc(
   });
   const sessionChanged = (unlock = false) => {
     invalidatePrivacyCoverage();
+    if (unlock) recheckMacPrivacy();
     const transition = ++sessionTransition;
     clearX11CaptureDisplayCache();
     linuxAudioLock?.invalidate();

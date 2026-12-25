@@ -2208,6 +2208,30 @@ it('clears masks kept for picture-in-picture when control cannot be reacquired',
   expect(h.deps.stopPrivacyScreen).toHaveBeenCalledOnce();
   expect(h.deps.stopHostMute).toHaveBeenCalledOnce();
 });
+it('checks cached manual privacy before acknowledging it and rejects a late reply after disable', async () => {
+  const { controller, deps, start } = harness();
+  const { lease } = await start();
+  await controller.request('phone', { op: 'control', lease, enabled: true });
+  deps.privacyScreen = vi.fn(async () => {});
+  const enable = () => controller.request('phone', { op: 'privacyScreen', lease, enabled: true });
+  const check = vi.fn(async () => {});
+  deps.recheckPrivacyScreen = check;
+  await enable();
+  expect(check).not.toHaveBeenCalled();
+  await expect(enable()).resolves.toEqual({ enabled: true });
+  expect(deps.privacyScreen).toHaveBeenCalledOnce();
+  expect(check).toHaveBeenCalledOnce();
+  check.mockRejectedValueOnce(new Error('DESKTOP_PRIVACY_UNAVAILABLE'));
+  await expect(enable()).rejects.toThrow('DESKTOP_PRIVACY_UNAVAILABLE');
+  let finish!: () => void;
+  check.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const pending = enable();
+  await controller.request('phone', { op: 'privacyScreen', lease, enabled: false });
+  finish();
+  await expect(pending).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  expect(deps.privacyScreen).toHaveBeenCalledTimes(2);
+});
+
 it('joins duplicate privacy initialization and invalidates it on control loss', async () => {
   const h = harness(),
     { lease } = await h.start();
