@@ -15109,7 +15109,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} のパソコンでオンラインの Cindy が見つかりません。\nパソコンで Cindy を開いて接続してからもう一度お試しください。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} はこのグループで使うパソコンをまだ選んでいません。\nパソコンを選ぶと、このリクエストが自動で再開されます。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} がこのグループに選んだパソコンがオフラインです。\nそのパソコンの Cindy をオンラインにするか、別のパソコンを選んでください。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはプロジェクトの読み取り専用アクセスに対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えてください。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} は今回返信できません。現在のモデルはツールを使わない返信に対応していません。仲間の所有者がこのグループで、自分のコンピューター上の Codex・Claude Code・Pi のモデルに切り替えるか、グループメンバーの権限を変更してください。"
         }
       },
       "settings": {

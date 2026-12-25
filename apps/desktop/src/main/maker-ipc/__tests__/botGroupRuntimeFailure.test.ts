@@ -130,6 +130,19 @@ describe('group runtime failure diagnostics', () => {
     expect(service.settleLaneTurn).toHaveBeenLastCalledWith(expect.objectContaining({ workdirUnavailable: false }));
   });
 
+  it('marks an ACP tool-free refusal as a chat-only engine capability notice', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'guest-input', 'failed',
+      'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.');
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessionId: 'lane', activeInputClientId: 'guest-input', outcome: 'error', failureCode: 'RUNTIME_ERROR',
+      capabilityNotice: 'CHAT_ONLY_ENGINE_UNSUPPORTED', undispatched: true,
+    }));
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'SEND_FAILED: session not found');
+    const last = service.settleLaneTurn.mock.calls.at(-1)?.[0] as Record<string, unknown> | undefined;
+    expect(last).not.toHaveProperty('capabilityNotice');
+  });
+
   it('uses the same Pi prompt timeout signal for an undispatched input and redacts local diagnostics', async () => {
     const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
     await settleUndispatchedBotGroupTurn(

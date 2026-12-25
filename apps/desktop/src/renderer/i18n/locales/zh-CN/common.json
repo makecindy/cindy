@@ -15109,7 +15109,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}} 的电脑上现在没有在线的 Cindy，暂时没法替你干活。\n打开并连接电脑上的 Cindy 后再试。",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} 还没选定这个群的执行电脑。\n先选一台电脑，选好后会自动继续处理。",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}} 为这个群选的执行电脑已离线。\n请先确认那台电脑上的 Cindy 已上线，或改选其他电脑。",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。"
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持只读查阅项目，这次无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型。",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}} 当前的模型不支持不调用工具的纯对话回复，其他群成员提问时无法回复。请该伙伴的所属成员在本群为它改用其电脑上的 Codex、Claude Code 或 Pi 模型，或调整群成员的权限。"
         }
       },
       "settings": {

@@ -15109,7 +15109,8 @@
           "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}의 컴퓨터에 온라인 상태인 Cindy가 없어요.\n컴퓨터에서 Cindy를 열어 연결한 뒤 다시 시도해 주세요.",
           "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}이(가) 이 그룹에서 사용할 컴퓨터를 아직 선택하지 않았어요.\n컴퓨터를 선택하면 이 요청이 자동으로 이어집니다.",
           "GROUP_ASSISTANT_DEVICE_OFFLINE": "{{name}}이(가) 이 그룹에 선택한 컴퓨터가 오프라인이에요.\n해당 컴퓨터의 Cindy를 온라인으로 전환하거나 다른 컴퓨터를 선택해 주세요.",
-          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}}님은 이번에 답할 수 없습니다. 현재 모델은 프로젝트 읽기 전용 접근을 지원하지 않습니다. 동반자 소유자가 이 그룹에서 자기 컴퓨터의 Codex, Claude Code 또는 Pi 모델로 바꿔 주세요."
+          "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}}님은 이번에 답할 수 없습니다. 현재 모델은 프로젝트 읽기 전용 접근을 지원하지 않습니다. 동반자 소유자가 이 그룹에서 자기 컴퓨터의 Codex, Claude Code 또는 Pi 모델로 바꿔 주세요.",
+          "CHAT_ONLY_ENGINE_UNSUPPORTED": "{{name}}님은 이번에 답할 수 없습니다. 현재 모델은 도구 없이 답변하는 것을 지원하지 않습니다. 동반자 소유자가 이 그룹에서 자기 컴퓨터의 Codex, Claude Code 또는 Pi 모델로 바꾸거나 그룹 멤버 권한을 변경해 주세요."
         }
       },
       "settings": {

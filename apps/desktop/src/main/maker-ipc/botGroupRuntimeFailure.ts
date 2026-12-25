@@ -3,11 +3,12 @@ import {
   isBotGroupInTaskClientId,
   isBotGroupRuntimeFailureCode,
   isBotPlanWorkDirUnavailableText,
+  type BotGroupCapabilityNoticeCode,
   type BotGroupFailureDiagnosticStage,
   type BotGroupLocalFailureDiagnostic,
   type BotGroupRuntimeFailureCode,
 } from '../../shared/botGroupChat.js';
-import { isImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
+import { isAcpToolFreeTurnUnsupportedError, isImageInputUnsupportedError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import {
   extractNonSecretErrorSignals,
   isProviderSafetyRefusalError,
@@ -145,6 +146,8 @@ export async function settleUndispatchedBotGroupTurn(
   error: unknown,
 ): Promise<boolean> {
   if (disposition !== 'failed' || !service) return false;
+  const capabilityNotice: BotGroupCapabilityNoticeCode | undefined = isAcpToolFreeTurnUnsupportedError(error)
+    ? 'CHAT_ONLY_ENGINE_UNSUPPORTED' : undefined;
   return service.settleLaneTurn({
     sessionId,
     activeInputClientId: clientId,
@@ -155,6 +158,7 @@ export async function settleUndispatchedBotGroupTurn(
     undispatched: true,
     imageBudgetRejected: error === `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}`,
     workdirUnavailable: isBotPlanWorkDirUnavailableText(error instanceof Error ? error.message : error),
+    ...(capabilityNotice ? { capabilityNotice } : {}),
   });
 }
 

@@ -132,6 +132,7 @@ import { signalBotProfilesChanged } from '../botProfilesChangedSignal.js';
 import { projectBotGroupExecutionFailures } from '@cindy/maker-shared/botGroupPresentation';
 import { botGroupRuntimeFailureCode, settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from '../botGroupRuntimeFailure.js';
 import { authorizeGroupTool, reportGroupTaskCreated } from '../botGroupToolAuthorization.js';
+import { createQueuedDispatchReceipts } from '../queuedDispatchReceipts.js';
 import { createAutoPermissionReviewer, type AutoPermissionReviewerDeps } from '../../maker-host/auto-permission-reviewer.js';
 import { createAutoReviewIntentProjection, verifiedOwnerRequestText } from '@cindy/maker-shared/auto-review-intent';
 import { buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
@@ -5332,6 +5333,134 @@ describe('Chat Server result delivery and refresh', () => {
     if (kind !== 'conversation') {
       expect(deps.onStepSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: 'failed', planDone: false }), undefined);
     }
+  });
+
+  it.each(['conversation', 'work'] as const)('explains a chat-only engine refusal and settles %s', async kind => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    deps.onStepSettled = vi.fn();
+    const receipts = createQueuedDispatchReceipts();
+    const refusal = 'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.';
+    let deliverNotice!: () => void;
+    const noticePost = new Promise<void>(resolve => { deliverNotice = resolve; });
+    const planId = '70000000-0000-4000-8000-000000000001';
+    const plan = kind === 'conversation' ? null : { id: planId, kind, revision: 1, source_message_id: execution.source_message_id,
+      request_text: 'Draft the note', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+      steps: [{ position: 0, botId, botName: 'Bot', task: 'Draft', status: 'running' }],
+      created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/messages` && method === 'POST'
+        && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice')) {
+        return noticePost.then(() => ({ body: {} }));
+      }
+      if (plan) {
+        if (body?.action === 'fail') plan.status = 'waiting';
+        if (route === '/executions/claim') {
+          const next = claimed ? null : { ...execution, plan_id: planId, plan_step: 0 };
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route.includes('/plans')) return { body: [plan] };
+        if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: {
+          id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+          content: [{ type: 'text', text: 'Draft the note' }], deleted: false, threadRootId: null } };
+      }
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async input => {
+      const queuedId = `welcome:${input.targetSessionId}`;
+      await input.onQueued?.(queuedId);
+      const accepted = await receipts.dispatch(input.targetSessionId, queuedId, () => {
+        void settleUndispatchedBotGroupTurn(service, input.targetSessionId, queuedId, 'failed', refusal).catch(() => undefined);
+        receipts.settle(input.targetSessionId, queuedId, false);
+      });
+      return accepted ? { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' }
+        : { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: 'Welcome turn was not accepted by the runtime.' };
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const input = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    expect(input.toolsDisabled).toBe(true);
+    deliverNotice();
+    await vi.advanceTimersByTimeAsync(0);
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]![2]).toMatchObject({
+      operationId: `capability:${execution.id}:${execution.epoch}:CHAT_ONLY_ENGINE_UNSUPPORTED`,
+      content: [{ type: 'card', namespace: 'cindy.capability-notice', data: { code: 'CHAT_ONLY_ENGINE_UNSUPPORTED' } }],
+    });
+    expect(JSON.stringify(fixture.handle.mock.calls)).not.toContain('tool-free turn');
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual([kind === 'conversation' ? 'complete' : 'fail']);
+    if (kind !== 'conversation') {
+      expect(deps.onStepSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: 'failed', planDone: false }), undefined);
+    }
+  });
+
+  it('fails instead of silently completing an AI reply-mode chat-only engine refusal', async () => {
+    const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => enabled.mockRestore());
+    const peer = '30000000-0000-4000-8000-000000000002';
+    const receipts = createQueuedDispatchReceipts();
+    const refusal = 'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.';
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { personalMask: 1 } } };
+      if (route === '/mask/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: 'chat', mask_owner_id: selfId, mask_kind: 'reply', requester_id: peer,
+          maskOwner: { id: selfId, name: 'Represented member', avatarUrl: null } };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route === `/conversations/${roomId}/mask/executions/${execution.id}` && method === 'POST') return { body: {} };
+      if (route.endsWith('/mask')) return { body: { self: { id: selfId }, revision: 1, settings: { access: 'chat', companionId: botId } } };
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async input => {
+      const queuedId = `welcome:${input.targetSessionId}`;
+      await input.onQueued?.(queuedId);
+      const accepted = await receipts.dispatch(input.targetSessionId, queuedId, () => {
+        void settleUndispatchedBotGroupTurn(service, input.targetSessionId, queuedId, 'failed', refusal).catch(() => undefined);
+        receipts.settle(input.targetSessionId, queuedId, false);
+      });
+      return accepted ? { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' }
+        : { ok: false as const, errorCode: 'AGENT_NOT_READY' as const, message: 'Welcome turn was not accepted by the runtime.' };
+    });
+    await vi.advanceTimersByTimeAsync(2000);
+    const input = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    expect(input.toolsDisabled).toBe(true);
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(0);
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual(['fail']);
+  });
+
+  it('fails instead of silently completing an AI reply-mode direct chat-only refusal', async () => {
+    const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => enabled.mockRestore());
+    const peer = '30000000-0000-4000-8000-000000000002';
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.handle.mockImplementation((route, method) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { personalMask: 1 } } };
+      if (route === '/mask/executions/claim') {
+        const next = claimed ? null : { ...execution, access_mode: 'chat', mask_owner_id: selfId, mask_kind: 'reply', requester_id: peer,
+          maskOwner: { id: selfId, name: 'Represented member', avatarUrl: null } };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route === `/conversations/${roomId}/mask/executions/${execution.id}` && method === 'POST') return { body: {} };
+      return response(route);
+    });
+    deps.dispatch = vi.fn(async () => ({
+      ok: false as const, errorCode: 'SEND_FAILED', message: 'The ACP engine cannot enforce a tool-free turn.',
+    }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(deps.dispatch).toHaveBeenCalledWith(expect.objectContaining({ toolsDisabled: true }));
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(0);
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual(['fail']);
   });
 
   it.each(['failure', 'success'] as const)('starts attachment downloads only after lane preparation: %s', async (outcome) => {
