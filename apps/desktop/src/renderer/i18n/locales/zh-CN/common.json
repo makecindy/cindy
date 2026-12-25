@@ -1708,7 +1708,7 @@
     "INVALID_PARAMS": "参数无效，请检查后重试。",
     "PRECONDITION_FAILED": "当前状态下无法执行此操作，请稍后重试。",
     "PROVIDER_GROUP_CHANGED": "电脑组已在别处修改，本次操作未执行。请查看最新设置后重新操作",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切换：无法确认当前任务已使用的上下文。请保留当前模型，或新建任务后再选择",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切换：无法确认当前任务已用的上下文有多长，因此无法判断目标模型能否容纳。请保留当前模型，或新建任务后再选择",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未切换：无法确认当前模型的上下文窗口。请检查自定义模型的窗口设置；若无法修改，请保留当前模型或新建任务",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未切换：无法确认目标模型的上下文窗口。若为自定义模型，请在配置该连接的电脑上前往「设置 → 模型供应商」，选择对应连接，在该模型的「高级设置」中将「上下文上限」填为模型的真实窗口，再重新选择该模型。若无法修改，请选择其他模型或新建任务",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未切换：远程任务无法为更小的上下文窗口安全整理上下文。请保留当前模型，或新建任务后选择目标模型",
@@ -6520,6 +6520,27 @@
           "idle": "当前记忆与技能都很整洁，无需改动",
           "skipped": "暂无需要整理的伙伴",
           "failed": "记忆整理失败"
+        },
+        "history": {
+          "title": "最近运行记录",
+          "empty": "还没有运行记录",
+          "period": "开始于 {{start}}，结束于 {{end}}",
+          "triggers": {
+            "manual": "手动",
+            "scheduled": "定时"
+          },
+          "outcomes": {
+            "idle": "无需改动",
+            "updated": "已更新",
+            "error": "失败"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已达上限。请稍后重试，或换用其他模型。",
+            "timeout": "运行时间过长，已停止。请稍后重试。",
+            "notReady": "Cindy 尚未准备好，请稍后重试。",
+            "noModel": "没有可用的模型。请检查模型设置后重试。",
+            "failed": "整理未能完成，请稍后重试。"
+          }
         }
       }
     },
@@ -19744,6 +19765,8 @@
       "failed": "图片生成失败，请重试"
     },
     "errorBanner": {
+      "currentModelLabel": "当前模型：{{model}}",
+      "targetModelLabel": "目标模型：{{model}}",
       "companionModelRequired": "为此对话选择一个可用模型，或到主力电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」配置后重试原消息。",
       "companionDefaultModelHint": "{{message}}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。若仍无法切换，请到伙伴设置里选择「重启伙伴」重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型再发送。",
       "companionRequestTooLarge": "当前伙伴对话的历史请求超过本机 Proxy 大小限制。可压缩或重建当前对话以保留文字进度与待发队列，再继续对话。",

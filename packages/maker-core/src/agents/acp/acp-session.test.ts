@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
@@ -29,6 +29,7 @@ import {
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
   AcpResumeUnavailableError,
+  isAcpAttachmentPathInsideCwd,
   openAcpSession,
   type AcpSession,
   type OpenAcpSessionOptions,
@@ -1455,15 +1456,179 @@ describe('AcpSession turns', () => {
     expect(agent.prompts[0]!.params.prompt).toEqual([{ type: 'text', text: restrictedDirectoryRefresh }, { type: 'text', text: 'next' }]);
   });
 
-  it('passes attachments as resource links when the agent does not take images', async () => {
+  it('passes in-workspace attachments as resource links when the agent does not take images', async () => {
     const agent = createFakeAgent();
-    const { session } = await open(agent);
+    const { session } = await open(agent, { cwd: dirname(SHOT) });
     await session.send({ type: 'user', content: [{ type: 'image', path: SHOT }, { type: 'file', path: NOTES }] });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
     expect(agent.prompts[0]!.params.prompt).toEqual([
       { type: 'resource_link', uri: pathToFileURL(SHOT).href, name: 'shot.png', mimeType: 'image/png' },
       { type: 'resource_link', uri: pathToFileURL(NOTES).href, name: 'notes.md' },
     ]);
+  });
+
+  it('downgrades out-of-workspace and managed image attachments to text instead of file resource links when promptCapabilities.image is false', async () => {
+    const workspaceDir = resolve('workspace-only');
+    const blobPath = resolve('cindy-media-blobs', 'abc123.png');
+    const managedUrl = 'cindy-media://blobs/abc123.png';
+    const outsidePath = resolve('other-dir', 'diagram.png');
+    const inWorkspaceBlob = join(workspaceDir, 'pasted.png');
+    const workspacePrefix = pathToFileURL(workspaceDir).href;
+
+    const agent = createFakeAgent({
+      agentCapabilities: { promptCapabilities: {} },
+      handlers: {
+        'session/prompt': (params) => {
+          const blocks = Array.isArray(params.prompt) ? (params.prompt as AcpRecord[]) : [];
+          for (const block of blocks) {
+            if (block.type === 'resource_link' && typeof block.uri === 'string' && block.uri.startsWith('file:')) {
+              if (!block.uri.startsWith(`${workspacePrefix}/`)) {
+                throw Object.assign(new Error('Invalid params: File resource must be inside the session working directory.'), { code: -32602 });
+              }
+            }
+          }
+          const settle = deferred<AcpRecord>();
+          agent.prompts.push({ params, settle });
+          return settle.promise;
+        },
+      },
+    });
+    const { session, events } = await open(agent, { cwd: workspaceDir });
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'image', path: blobPath, managedUrl, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'text', text: 'What is in this screenshot?' },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const firstPrompt = agent.prompts[0]!.params.prompt as AcpRecord[];
+      expect(firstPrompt).toHaveLength(2);
+      expect(firstPrompt[0]).toEqual({
+        type: 'text',
+        text: expect.stringContaining(managedUrl),
+      });
+      expect(String(firstPrompt[0]!.text)).toContain('abc123.png');
+      expect(String(firstPrompt[0]!.text)).not.toContain(blobPath);
+      expect(firstPrompt[1]).toEqual({ type: 'text', text: 'What is in this screenshot?' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.some((event) => event.type === 'done')).toBe(true));
+      expect(events.some((event) => event.type === 'error')).toBe(false);
+
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'image', path: outsidePath, managedUrl: 'https://evil.example/forged.png' },
+          { type: 'image', path: inWorkspaceBlob, pathOrigin: 'desktop-host', mimeType: 'image/png' },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(2));
+      const secondPrompt = agent.prompts[1]!.params.prompt as AcpRecord[];
+      expect(secondPrompt).toHaveLength(2);
+      expect(secondPrompt[0]).toMatchObject({ type: 'text' });
+      expect(String(secondPrompt[0]!.text)).toContain('diagram.png');
+      expect(String(secondPrompt[0]!.text)).not.toContain('https://evil.example/forged.png');
+      expect(String(secondPrompt[0]!.text)).not.toContain(outsidePath);
+      expect(secondPrompt[1]).toMatchObject({ type: 'text' });
+      expect(String(secondPrompt[1]!.text)).toContain('pasted.png');
+      expect(String(secondPrompt[1]!.text)).not.toContain(inWorkspaceBlob);
+      agent.prompts[1]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('keeps inline base64 images when promptCapabilities.image is true and falls back to text for unsupported out-of-workspace image formats', async () => {
+    const workspaceDir = resolve('workspace-vision');
+    const blobPath = resolve('cindy-media-blobs', 'vision.png');
+    const heicPath = resolve('cindy-media-blobs', 'photo.heic');
+    const managedUrl = 'cindy-media://blobs/vision.png';
+    const agent = createFakeAgent({ agentCapabilities: { promptCapabilities: { image: true } } });
+    const { session } = await open(agent, {
+      cwd: workspaceDir,
+      readFile: async () => new Uint8Array([1, 2, 3]),
+    });
+    try {
+      await session.send({
+        type: 'user',
+        content: [
+          { type: 'image', path: blobPath, managedUrl, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'image', path: heicPath },
+        ],
+      });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const prompt = agent.prompts[0]!.params.prompt as AcpRecord[];
+      expect(prompt[0]).toEqual({ type: 'image', data: 'AQID', mimeType: 'image/png' });
+      expect(prompt[1]).toMatchObject({ type: 'text' });
+      expect(String(prompt[1]!.text)).toContain('photo.heic');
+      expect(String(prompt[1]!.text)).not.toContain(heicPath);
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('downgrades out-of-workspace image attachments on steer when promptCapabilities.image is false', async () => {
+    const workspaceDir = resolve('workspace-steer');
+    const blobPath = resolve('cindy-media-blobs', 'steer.png');
+    const managedUrl = 'cindy-media://blobs/steer.png';
+    const steered: AcpRecord[] = [];
+    const agent = createFakeAgent({
+      agentCapabilities: { promptCapabilities: {} },
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1,
+          agentCapabilities: { promptCapabilities: {} },
+          authMethods: [],
+          _meta: { steering: { supported: true } },
+        }),
+        '_session/steering': (params) => {
+          steered.push(params);
+          return { outcome: 'injected' };
+        },
+      },
+    });
+    const { session } = await open(agent, { cwd: workspaceDir });
+    try {
+      await session.send({ type: 'user', content: 'start' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      await session.steer({
+        type: 'user',
+        content: [
+          { type: 'image', path: blobPath, managedUrl, mimeType: 'image/png', pathOrigin: 'desktop-host' },
+          { type: 'text', text: 'check this too' },
+        ],
+      });
+      expect(steered).toHaveLength(1);
+      const steerPrompt = steered[0]!.prompt as AcpRecord[];
+      expect(steerPrompt[0]).toEqual({ type: 'text', text: expect.stringContaining(managedUrl) });
+      expect(String(steerPrompt[0]!.text)).not.toContain(blobPath);
+      expect(steerPrompt[1]).toEqual({ type: 'text', text: 'check this too' });
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    } finally {
+      await session.close();
+    }
+  });
+
+  it.each<[string, string, boolean]>([
+    ['/work/project/shot.png', '/work/project', true],
+    ['/work/project/sub/shot.png', '/work/project/', true],
+    ['/work/project', '/work/project', false],
+    ['/work/project-other/shot.png', '/work/project', false],
+    ['/work/project/../secret/shot.png', '/work/project', false],
+    ['shot.png', '/work/project', false],
+    ['D:\\Project\\sub\\shot.png', 'd:\\project', true],
+    ['d:/project/shot.png', '\\\\?\\D:\\Project\\', true],
+    ['C:\\Users\\Alice\\AppData\\Roaming\\Cindy\\media\\blobs\\abc.png', 'D:\\Project', false],
+    ['D:\\Project2\\shot.png', 'D:\\Project', false],
+    ['D:\\Project\\..\\other\\shot.png', 'D:\\Project', false],
+    ['\\\\server\\share\\proj\\img.png', '\\\\server\\share\\proj', true],
+    ['\\\\server\\other\\img.png', '\\\\server\\share\\proj', false],
+    ['/etc/passwd', 'D:\\', false],
+    ['', '/work/project', false],
+  ])('checks ACP attachment path containment for %s inside %s -> %s', (attachmentPath, cwd, expected) => {
+    expect(isAcpAttachmentPathInsideCwd(attachmentPath, cwd)).toBe(expected);
   });
 
   it('marks agent output produced outside a prompt as background work', async () => {

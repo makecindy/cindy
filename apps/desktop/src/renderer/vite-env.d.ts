@@ -2586,6 +2586,8 @@ interface ElectronAPI {
     previewSound: (sound: AgentIslandSoundChoice) => Promise<{ ok: true }>;
     selectSoundFile: () => Promise<{ ok: true; path: string | null; name: string | null }>;
     onSessionActivity: (cb: (list: AgentIslandSessionActivity[]) => void) => () => void;
+    listRestoredAwaitingQuestions?: () => Promise<string[]>;
+    onRestoredAwaitingQuestionsChanged?: (cb: () => void) => () => void;
   };
 
   // ── Find in Page (F-FIP-1) ──
@@ -7950,6 +7952,13 @@ interface ElectronAPI {
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
+      recentRuns?: Array<{
+        trigger: 'manual' | 'scheduled';
+        startedAt: number;
+        finishedAt: number;
+        outcome: 'idle' | 'updated' | 'error';
+        reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+      }>;
     }>;
     memoryTidySetCadence: (
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off' | null,
@@ -7962,6 +7971,13 @@ interface ElectronAPI {
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
+      recentRuns?: Array<{
+        trigger: 'manual' | 'scheduled';
+        startedAt: number;
+        finishedAt: number;
+        outcome: 'idle' | 'updated' | 'error';
+        reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+      }>;
     }>;
     memoryTidyRun: () => Promise<{
       outcome: 'idle' | 'updated' | 'skipped' | 'error';

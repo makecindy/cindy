@@ -1273,6 +1273,7 @@ export interface DeviceLinkServiceOptions {
     getNotificationRequestIds?(sessionId: string): string[];
     subscribeTaskOverview(listener: () => void): () => void;
     setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks'], awaitingAnswer?: StartupInterruptedActivity['tasks']): void;
+    restoredAwaitingQuestionTasks?(): StartupInterruptedActivity['tasks'];
   };
   readStartupInterruptedActivity?: () => Promise<StartupInterruptedActivity>;
   isDesktopFocused?: () => boolean;
@@ -1761,7 +1762,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (signal.aborted || userId !== authManager.getCurrentUserId() || isAppSessionBoundaryPending()
       || activityEndpointUnsupportedScope === scope || activityRejectedAuthToken === token) return;
     const remoteControlEnabled = readDeviceLinkSettings().remoteControlEnabled;
-    const startup = remoteControlEnabled ? startupReader?.cached() : undefined;
+    const cached = remoteControlEnabled ? startupReader?.cached() : undefined;
+    const restored = remoteControlEnabled ? island.restoredAwaitingQuestionTasks?.() ?? [] : [];
+    const startup = restored.length ? { ...cached, awaitingAnswer: [...cached?.awaitingAnswer ?? [], ...restored] } : cached;
     const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], {
       interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer,
     });
