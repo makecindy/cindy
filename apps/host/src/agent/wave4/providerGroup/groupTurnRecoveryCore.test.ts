@@ -328,7 +328,29 @@ test('the candidate check never throws, defers to the executor and the core has 
   assert.equal(h.recovery.providerGroupSwitchCandidate(SESSION, signals, queued()), null);
   const quiet = await harness({ mayHandle: false });
   assert.equal(quiet.recovery.providerGroupSwitchCandidate(SESSION, signals, queued()), null);
-  assert.deepEqual(Object.keys(quiet.recovery).sort(), ['dispose', 'lease', 'onUsageLimitedTurnError', 'providerGroupSwitchCandidate']);
+  assert.deepEqual(Object.keys(quiet.recovery).sort(), ['dispose', 'lease', 'onUsageLimitedTurnError', 'providerGroupSwitchCandidate', 'retireRuns']);
+});
+
+test('retireRuns fences in-flight runs and settles hung scheduler runs immediately without disposing the core', async () => {
+  const h = await harness({ registry: true, resumable: true });
+  const failures: Array<string | undefined> = [];
+  h.registry!.onAutoResumeFailed(SESSION, 'run', error => { failures.push(error); });
+  h.recovery.onUsageLimitedTurnError(SESSION, schedulerSignals, schedulerItem(), 7);
+  await flush();
+  assert.equal(h.registry!.get(SESSION)?.providerGroupPending, true);
+  h.recovery.retireRuns();
+  assert.equal(h.calls.timers.every(timer => timer.cleared), true);
+  assert.deepEqual(failures, ['Selected model is at capacity']);
+  assert.equal(h.registry!.get(SESSION), undefined);
+  assert.equal(h.recovery.lease.leaseRecovery(SESSION, 7), null);
+  first(h).hooks.fallback?.(7);
+  first(h).done.resolve();
+  await flush();
+  assert.deepEqual(failures, ['Selected model is at capacity']);
+  assert.equal(h.calls.waits.length, 0);
+  h.recovery.onUsageLimitedTurnError(SESSION, schedulerSignals, schedulerItem(), 8);
+  await flush();
+  assert.equal(h.calls.executor.length, 2);
 });
 
 test('dispose retires every run and timer', async () => {

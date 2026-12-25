@@ -53,6 +53,7 @@ export interface HostGroupTurnRecovery {
   providerGroupSwitchCandidate: CandidateCallback;
   onUsageLimitedTurnError: UsageLimitedCallback;
   lease: HostGroupRecoveryLeasePorts;
+  retireRuns(): void;
   dispose(): void;
 }
 
@@ -63,6 +64,7 @@ interface Run {
   generation: number;
   alive: boolean;
   retired: boolean;
+  pendingRun?: SchedulerRecoveryPending;
   stopTimer?: () => void;
 }
 
@@ -240,7 +242,14 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
       previous.retired = true;
       previous.stopTimer?.();
     }
-    const run: Run = { token: candidateToken, owner: ports.ownerKey(), generation: ports.holdGeneration(), alive: true, retired: false };
+    const run: Run = {
+      token: candidateToken,
+      owner: ports.ownerKey(),
+      generation: ports.holdGeneration(),
+      alive: true,
+      retired: false,
+      pendingRun,
+    };
     runs.set(sessionId, run);
     prep.run = run;
 
@@ -334,16 +343,35 @@ export function createHostGroupTurnRecovery(ports: HostGroupTurnRecoveryPorts): 
     });
   };
 
+  const retireRuns = () => {
+    for (const timer of timers) ports.clearTimer(timer);
+    timers.clear();
+    const activeRuns = [...runs.entries()];
+    runs.clear();
+    for (const [, run] of activeRuns) {
+      run.alive = false;
+      run.retired = true;
+      run.stopTimer?.();
+    }
+    if (disposed) return;
+    for (const [sessionId, run] of activeRuns) {
+      if (run.pendingRun) {
+        try { endStaleSchedulerRun(sessionId, run.pendingRun); }
+        catch (error) {
+          ports.log.warn('provider group: settling retired scheduler run failed', { sessionId, error: message(error) });
+        }
+      }
+    }
+  };
+
   return {
     providerGroupSwitchCandidate,
     onUsageLimitedTurnError,
     lease,
+    retireRuns,
     dispose() {
       disposed = true;
-      for (const timer of timers) ports.clearTimer(timer);
-      timers.clear();
-      for (const run of runs.values()) { run.alive = false; run.retired = true; }
-      runs.clear();
+      retireRuns();
     },
   };
 }
