@@ -6257,6 +6257,33 @@ describe('native account assignment on the executing computer', () => {
     expect(await read({ sessionId: 'task-1' })).toEqual({ providerId: provider, state: 'legacy' });
   });
 
+  it('requires a stored binding for implicit Claude display even after a pool move', async () => {
+    h.pools.anthropic = { strategy: 'order', accounts: [account('default')] };
+    h.placement['anthropic:default'] = 'anthropic-sub-12345678';
+    const query = { sessionId: 'implicit-claude', nativeSessionId: 'sdk-implicit-claude' };
+    expect(await readSubscriptionSessionAccount('anthropic', query)).toMatchObject({ state: 'bound' });
+    h.usage.mockClear();
+    expect(await readSubscriptionSessionAccount('anthropic', { ...query, bindingOnly: true }))
+      .toEqual({ providerId: 'anthropic', state: 'legacy' });
+    expect(h.usage).not.toHaveBeenCalled();
+    h.bindings.set('native:sdk-implicit-claude', { providerId: 'anthropic', accountId: 'default' });
+    expect(await readSubscriptionSessionAccount('anthropic', { ...query, bindingOnly: true }))
+      .toMatchObject({ state: 'bound', account: { isDefault: true } });
+  });
+
+  it.each([
+    { label: 'no account pool', accounts: null, state: 'legacy' },
+    { label: 'only the default account', accounts: ['default'], state: 'legacy' },
+    { label: 'several accounts', accounts: ['default', 'second'], state: 'unassigned' },
+  ] as const)('tells an unbound Claude task apart in a binding-only read: $label', async ({ accounts, state }) => {
+    h.pools = accounts ? { anthropic: { strategy: 'order', accounts: accounts.map(id => account(id)) } } : {};
+    const keys = { sessionId: 'unbound-task', nativeSessionId: 'unbound-native' };
+    expect(await readSubscriptionSessionAccount('anthropic', { ...keys, bindingOnly: true }))
+      .toEqual({ providerId: 'anthropic', state });
+    expect(await readSubscriptionSessionAccount('anthropic', keys)).toEqual({ providerId: 'anthropic', state: 'legacy' });
+    expect(h.usage).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['anthropic', 'default'], ['anthropic', 'second'], ['openai', 'default'], ['openai', 'second'],
   ] as const)('reads only the bound %s/%s quota for a native task', async (provider, accountId) => {
