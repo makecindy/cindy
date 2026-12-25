@@ -1,5 +1,6 @@
 import { app, BrowserWindow, dialog, screen, session } from 'electron';
 import { release } from 'node:os';
+import { desktopDiagnosticCode } from '../../shared/remoteDesktopDiagnostics';
 import { createLogger } from '../logger';
 import { t } from '../i18n.desktop';
 import {
@@ -15,6 +16,7 @@ import { configureMacPrivacyMask } from '../macosDesktopBlur';
 import { setAwayCoverActive, setLocalPrivacyScreenActive } from './privacyScreenPresence';
 
 const AWAY_MASK_OPACITY = 0.99;
+const MAX_MASK_LAYOUT_PASSES = 3;
 
 export type PrivacyInputWatcher = (
   localInput: () => void,
@@ -496,8 +498,9 @@ export class PrivacyScreen {
     if (!this.active || this.disconnecting) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     try {
       await this.extend();
-    } catch {
+    } catch (error) {
       if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      log.warn('Mac privacy mask recovery failed', { code: desktopDiagnosticCode(error) });
       await this.lost(generation);
       throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     }
@@ -510,7 +513,7 @@ export class PrivacyScreen {
         .filter((window) => window !== replacing && !window.isDestroyed())
         .map((window) => this.maskDisplays.get(window)),
     );
-    const missing = screen.getAllDisplays().filter((display) => !covered.has(display.id));
+    let missing = screen.getAllDisplays().filter((display) => !covered.has(display.id));
     if (!missing.length) {
       if (replacing) {
         this.retire(replacing);
@@ -524,10 +527,26 @@ export class PrivacyScreen {
     const taskbar = windowsTaskbarWorkaround();
     const created: BrowserWindow[] = [];
     try {
-      for (const display of missing)
-        await this.createMask(display, this.page, windowGeneration, taskbar, (window) =>
-          created.push(window),
-        );
+      for (let pass = 0; missing.length; pass++) {
+        if (pass >= MAX_MASK_LAYOUT_PASSES) throw new Error('DESKTOP_DISPLAY_BUSY');
+        for (const display of missing) {
+          await this.createMask(display, this.page, windowGeneration, taskbar, (window) =>
+            created.push(window),
+          );
+          if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+          covered.add(display.id);
+        }
+        if (!this.macSession) break;
+        const displays = screen.getAllDisplays();
+        for (const window of [...created]) {
+          const id = this.maskDisplays.get(window);
+          if (displays.some((display) => display.id === id)) continue;
+          this.retire(window);
+          created.splice(created.indexOf(window), 1);
+          covered.delete(id);
+        }
+        missing = displays.filter((display) => !covered.has(display.id));
+      }
       const windowsShell = process.platform === 'win32' ? await loadWindowsTaskbarNative() : null;
       if (generation !== this.generation || windowGeneration !== this.windowGeneration)
         throw new Error('DESKTOP_LEASE_EXPIRED');

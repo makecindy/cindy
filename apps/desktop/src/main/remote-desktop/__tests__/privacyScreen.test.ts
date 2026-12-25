@@ -894,6 +894,50 @@ it('repositions a reconnected Mac display without a metrics event and leaves hea
   }
 });
 
+it('moves the surviving Mac mask to the new origin when the main display is removed', async () => {
+  usePlatform('darwin');
+  const f = fixture();
+  state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+  await f.masks.set(true, () => true);
+  try {
+    state.displays = [{ id: 2, bounds: { x: 0, y: 0, width: 900, height: 1200 } }];
+    await f.masks.recheckCoverage();
+    expect(state.windows[1].getBounds()).toEqual(state.displays[0].bounds);
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    f.masks.stop();
+  }
+});
+
+it.each([true, false])('covers a second hotplug while a Mac mask loads (first stays=%s)', async (stays) => {
+  usePlatform('darwin');
+  const f = fixture();
+  await f.masks.set(true, () => true);
+  let loaded!: () => void;
+  const load = vi.spyOn(BrowserWindow.prototype, 'loadURL').mockImplementationOnce(
+    () => new Promise<void>((resolve) => { loaded = resolve; }),
+  );
+  try {
+    state.displays.push({ id: 2, bounds: { x: 1440, y: 0, width: 900, height: 1200 } });
+    const first = f.masks.recheckCoverage();
+    await settle();
+    if (!stays) state.displays.pop();
+    state.displays.push({ id: 3, bounds: { x: -900, y: 0, width: 900, height: 1200 } });
+    const second = f.masks.recheckCoverage();
+    loaded();
+    await Promise.all([first, second]);
+    expect(state.windows).toHaveLength(3);
+    expect(state.windows[1].isDestroyed()).toBe(!stays);
+    expect(state.windows[1].showInactive).toHaveBeenCalledTimes(stays ? 1 : 0);
+    expect(state.windows[2].getBounds()).toEqual(state.displays.at(-1).bounds);
+    expect(f.excluded).toHaveBeenLastCalledWith(stays ? [1, 2, 3] : [1, 3]);
+    expect(f.stopped).not.toHaveBeenCalled();
+  } finally {
+    load.mockRestore();
+    f.masks.stop();
+  }
+});
+
 it('restores a hidden Mac mask on repeat enable without raising it above authentication', async () => {
   usePlatform('darwin');
   const f = fixture();

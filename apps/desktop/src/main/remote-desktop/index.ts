@@ -2669,18 +2669,20 @@ export function registerRemoteDesktopIpc(
   };
   const recheckMacPrivacy = () => {
     if (process.platform !== 'darwin' || !privacyScreen.active) return;
-    void privacyScreen.recheckCoverage().catch((error) => {
-      log.warn('Mac privacy coverage check failed', { code: desktopDiagnosticCode(error) });
-    });
+    void privacyScreen.recheckCoverage().catch(() => {});
   };
   screen.on('display-removed', (_event, display) => {
     if (invalidatePrivacyCoverage()) return;
     clearX11CaptureDisplayCache();
     linuxLayoutChanged();
     if (remoteDesktop.changingDisplay) return;
-    if (activeDisplayIds().includes(String(display.id)))
-      stopAffectedDisplay(String(display.id), 'display-changed');
-    else recheckMacPrivacy();
+    const removed = String(display.id);
+    const displays = activeDisplayIds();
+    if (displays.includes(removed)) {
+      stopAffectedDisplay(removed, 'display-changed');
+      if (!displays.some((id) => id !== removed)) return;
+    }
+    recheckMacPrivacy();
   });
   screen.on('display-added', () => {
     if (invalidatePrivacyCoverage()) return;

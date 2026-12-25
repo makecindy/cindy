@@ -3578,6 +3578,29 @@ describe('multi-display concurrent leases', () => {
     expect(h.deps.lockScreen).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps manual Mac privacy on the surviving control lease after unplugging the first display', async () => {
+    const { controller, deps } = multiHarness();
+    const capabilities = deps.capabilities;
+    deps.capabilities = async () => ({ ...await capabilities(), platform: 'darwin' });
+    deps.privacyScreen = vi.fn(async () => {});
+    deps.stopPrivacyScreen = vi.fn();
+    deps.recheckPrivacyScreen = vi.fn(async () => {});
+    const start = (displayId: string) => controller.request('viewer', {
+      op: 'start', displayId, multiDisplay: true, control: true,
+    }) as Promise<RemoteDesktopLease>;
+    const first = await start('1');
+    const second = await start('2');
+    await controller.request('viewer', { op: 'privacyScreen', lease: first.lease, enabled: true });
+    controller.stopDisplay('1');
+    expect(controller.displayIds).toEqual(['2']);
+    expect(deps.stopPrivacyScreen).not.toHaveBeenCalled();
+    await controller.request('viewer', { op: 'privacyScreen', lease: second.lease, enabled: true });
+    expect(deps.recheckPrivacyScreen).toHaveBeenCalledOnce();
+    expect(deps.privacyScreen).toHaveBeenCalledOnce();
+    controller.stopDisplay('2');
+    expect(deps.stopPrivacyScreen).toHaveBeenCalledOnce();
+  });
+
   it('keeps sibling lease alive across single-lease heartbeat expiry and shares idle activity across displays', async () => {
     const h = multiHarness();
     const lease1 = (await h.controller.request('viewer', {
