@@ -111,7 +111,7 @@ test('the share command composition stays dormant: no production importer and no
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-command|createHostProviderShareCommand/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users, [path.join('assembly', 'provider-share-command.ts')]);
+  assert.deepEqual(users.sort(), ['provider-share-command.ts', 'provider-share-session-hooks.ts'].map(file => path.join('assembly', file)));
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
   const cores = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&

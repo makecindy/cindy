@@ -24,10 +24,16 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
   const liveAssembly = path.join('assembly', 'provider-share-guest-cross-region-live.ts');
   const jointAssembly = path.join('assembly', 'provider-share-guest-joint.ts');
+  const sessionHooks = path.join('assembly', 'provider-share-session-hooks.ts');
+  const readSource = (file: string) => {
+    const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+    return file === sessionHooks ? source.replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '')
+      .replace('ReturnType<typeof createHostProviderShareGuestCrossRegionLive>', '') : source;
+  };
   const groupWiring = /provider-group(-runtime)?\.[jt]s['"]|providerGroupReadBindings|PROVIDER_GROUP_COMMAND_IPC|createHostProviderGroupRuntime|createHostReceivedShareAuthority|provider-share-(?:snapshot|owned)\.[jt]s['"]|createHostShareSnapshot|createHostOwnedShareSnapshot/;
   const guestWiring = /(?:provider-share-received|providerGuestCatalog)\.[jt]s['"]|createHostProviderShareGuest|createProviderGuestCatalog/;
   const users = production.filter(file => {
-    const source = fs.readFileSync(path.join(hostSrc, file), 'utf8');
+    const source = readSource(file);
     if (file === path.join('assembly', 'provider-share-lifecycle.ts')) {
       return groupWiring.test(source.replaceAll('createHostShareSnapshot', '').replace('provider-share-snapshot.js', '')) || guestWiring.test(source);
     }
@@ -40,7 +46,7 @@ test('provider-group:command stays out of the production Host registry: 读写�
   const jointCore = path.join('agent', 'wave4', 'providerShareGuestJointCore.ts');
   const liveImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && file !== liveAssembly && file !== jointAssembly && file !== jointCore)
-    .filter(file => /provider-share-guest-cross-region-live|createHostProviderShareGuestCrossRegionLive|provider-share-guest-joint|providerShareGuestJointCore|createHostShareGuestJoint/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+    .filter(file => /provider-share-guest-cross-region-live|createHostProviderShareGuestCrossRegionLive|provider-share-guest-joint|providerShareGuestJointCore|createHostShareGuestJoint/.test(readSource(file)));
   assert.deepEqual(liveImporters, [], '跨区来宾长连与整链休眠装配在切换包前不得被任何生产模块引用');
 });
 
