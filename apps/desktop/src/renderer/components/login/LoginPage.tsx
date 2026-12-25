@@ -172,7 +172,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
   const isMac = window.electronAPI?.platform === 'darwin';
   const [localModePending, setLocalModePending] = useState(false);
   const localModePendingRef = useRef(false);
-  const [skipRefusedForm, setSkipRefusedForm] = useState<typeof loginState>(null);
+  const [skipRefusedForm, setSkipRefusedForm] = useState<{ form: typeof loginState } | null>(null);
   const loginStateRef = useRef(loginState);
   useLayoutEffect(() => {
     loginStateRef.current = loginState;
@@ -198,13 +198,13 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       persistPrivacyConsent();
     } catch (error) {
       log.error('enter not-signed-in session failed', error);
+      const current = loginStateRef.current;
       if (
-        form?.step === 'identifier' &&
-        loginStateRef.current === form &&
-        extractIpcError(error)?.code === 'PRECONDITION_FAILED'
+        extractIpcError(error)?.code === 'PRECONDITION_FAILED' &&
+        (current === form || (form === null && (current === null || current.step === 'error')))
       ) {
-        setIdentifierFormatError(null);
-        setSkipRefusedForm(form);
+        if (form?.step === 'identifier') setIdentifierFormatError(null);
+        setSkipRefusedForm({ form });
       }
     } finally {
       markLocalModeTransition(false);
@@ -435,6 +435,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
   const reset = () => {
     if (localModePendingRef.current) return;
     clearError();
+    setSkipRefusedForm(null);
     setIdentifierFormatError(null);
     void dispatch({ type: 'reset' });
   };
@@ -611,7 +612,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
     if (!loginState || loginState.step !== 'identifier') return null;
     const providers = loginState.providers;
     if (ssoOrgMode) return renderSsoOrg();
-    const skipRefused = skipRefusedForm === loginState;
+    const skipRefused = skipRefusedForm?.form === loginState;
     return (
       <>
         <LoginPanel testId="login-panel-identifier">
@@ -1173,6 +1174,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       if (localModePendingRef.current) return;
       setCredentialHelpOpen(false);
       clearError();
+      setSkipRefusedForm(null);
       setIdentifierFormatError(null);
       if (isAddAccount && onClose) onClose();
       else void dispatch({ type: 'back' });
@@ -1221,6 +1223,7 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       const switchToManualLogin = () => {
         if (localModePendingRef.current) return;
         clearError();
+        setSkipRefusedForm(null);
         if (openManualLogin) {
           void openManualLogin();
         } else {
@@ -1451,6 +1454,11 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
       ? `opacity ${LOGIN_HANDOFF_TIMINGS.panelMs}ms ${LOGIN_HANDOFF_TIMINGS.panelEasing}, transform ${LOGIN_HANDOFF_TIMINGS.panelMs}ms ${LOGIN_HANDOFF_TIMINGS.panelEasing}`
       : undefined,
   };
+  const skipRefusedOutsideForm =
+    skipRefusedForm !== null &&
+    loginState?.step !== 'identifier' &&
+    (skipRefusedForm.form === loginState ||
+      (skipRefusedForm.form === null && (loginState === null || loginState.step === 'error')));
   const loginFooter = showLocalModeFooter ? (
     <>
       <div className="flex items-center justify-center gap-3">
@@ -1470,6 +1478,15 @@ export function LoginPageView({ intent = 'sign-in', onClose, login, targetLabel,
           {localModePending ? t('login.localModeOpening') : t('login.localModeEntry')}
         </button>
       </div>
+      {skipRefusedOutsideForm && (
+        <span
+          role="alert"
+          className="mt-2 max-w-full text-12"
+          style={{ lineHeight: `${LOGIN_LOCAL_MODE.descriptionLineHeight}px`, color: LOGIN_COLORS.errorFg }}
+        >
+          {t('ipcError.PRECONDITION_FAILED')}
+        </span>
+      )}
       <span
         id="login-local-mode-description"
         className="mt-2 line-clamp-2 max-w-full text-12 text-[var(--text-secondary)]"

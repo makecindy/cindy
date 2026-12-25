@@ -331,3 +331,38 @@ it.each([
   expect(mocks.service.enterLocalMode).toHaveBeenCalledOnce();
   expect(screen.queryByText(NOTICE)).toBeNull();
 });
+
+const clickFooterSkip = async () => {
+  const entry = await screen.findByTestId('login-local-mode') as HTMLButtonElement;
+  await waitFor(() => expect(entry.disabled).toBe(false));
+  fireEvent.click(entry);
+  fireEvent.click(await screen.findByTestId('login-consent-agree'));
+  await flush();
+};
+
+it('shows the notice when skip is refused from the entry screen', async () => {
+  mocks.service.getLoginState.mockResolvedValue({ success: true, state: { step: 'entry' } });
+  mount();
+  await screen.findByTestId('login-panel-entry');
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+});
+
+it('shows the notice when skip is refused from an error screen', async () => {
+  mocks.service.getLoginState.mockResolvedValue({
+    success: false,
+    code: 'NETWORK_ERROR',
+    state: { step: 'error', code: 'NETWORK_ERROR', recoverTo: 'identifier' },
+  });
+  mount();
+  await screen.findByTestId('login-panel-error');
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+});
+
+it('shows the notice when skip is refused while providers are still loading', async () => {
+  mocks.service.getLoginState.mockReturnValueOnce(new Promise(() => {}));
+  mount();
+  await clickFooterSkip();
+  expect(screen.getByText(NOTICE)).toBeTruthy();
+});
