@@ -77,8 +77,239 @@ export function isPathPreference(value: unknown): value is PathPreference {
 }
 
 export interface DirectAddress { address: string; port: number }
-export function prioritizeVpn(candidates: DirectAddress[]): DirectAddress[] {
-  return [...candidates].sort((a, b) => Number(isVpnCandidate(b.address)) - Number(isVpnCandidate(a.address)));
+export interface LocalInterfaceAddress {
+  address: string;
+  interfaceName?: string;
+  netmask?: string;
+  subnetMask?: string;
+  prefixLength?: number;
+  cidr?: string;
+}
+export interface LocalNetworkInfo {
+  interfaces?: readonly (LocalInterfaceAddress | string)[];
+  hasRoute?: (address: string) => boolean;
+  routeLookup?: (address: string) => boolean;
+  hasLocalRoute?: (address: string) => boolean;
+  canRoute?: (address: string) => boolean;
+  routeExists?: (address: string) => boolean;
+  routes?: readonly string[];
+  localRoutes?: readonly string[];
+  routeTable?: readonly string[];
+}
+export type LocalNetworkInput = LocalNetworkInfo | readonly (LocalInterfaceAddress | string)[] | ((address: string) => boolean);
+
+interface ParsedSubnet { address: bigint; mask: bigint; v6: boolean }
+interface ParsedRoute { network: bigint; mask: bigint; v6: boolean }
+interface ParsedLocalNetwork {
+  subnets: ParsedSubnet[];
+  routes: ParsedRoute[];
+  checkRoute?: (address: string) => boolean;
+}
+
+function parseIPv4(value: string): bigint | null {
+  const parts = value.trim().split('.');
+  if (parts.length !== 4) return null;
+  let result = 0n;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const octet = Number(part);
+    if (octet > 255) return null;
+    result = (result << 8n) | BigInt(octet);
+  }
+  return result;
+}
+
+function parseIPv6(value: string): bigint | null {
+  let text = value.trim().toLowerCase();
+  if (!text.includes(':')) return null;
+  const zone = text.indexOf('%');
+  if (zone >= 0) text = text.slice(0, zone);
+  if (text.includes('.')) {
+    const lastColon = text.lastIndexOf(':');
+    if (lastColon < 0) return null;
+    const ipv4 = parseIPv4(text.slice(lastColon + 1));
+    if (ipv4 === null) return null;
+    text = `${text.slice(0, lastColon + 1)}${((ipv4 >> 16n) & 0xffffn).toString(16)}:${(ipv4 & 0xffffn).toString(16)}`;
+  }
+  let groups: string[];
+  const double = text.indexOf('::');
+  if (double >= 0) {
+    if (text.indexOf('::', double + 2) >= 0) return null;
+    const head = text.slice(0, double);
+    const tail = text.slice(double + 2);
+    const headParts = head ? head.split(':') : [];
+    const tailParts = tail ? tail.split(':') : [];
+    const missing = 8 - headParts.length - tailParts.length;
+    if (missing < 0) return null;
+    groups = [...headParts, ...Array.from({ length: missing }, () => '0'), ...tailParts];
+  } else {
+    groups = text.split(':');
+  }
+  if (groups.length !== 8) return null;
+  let result = 0n;
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    result = (result << 16n) | BigInt(parseInt(group, 16));
+  }
+  return result;
+}
+
+function parsePrefix(value: string): number | null {
+  const trimmed = value.trim().replace(/^\//, '');
+  if (!/^\d{1,3}$/.test(trimmed)) return null;
+  return Number(trimmed);
+}
+
+function ipv4Mask(prefix: number): bigint {
+  if (prefix <= 0) return 0n;
+  if (prefix >= 32) return 0xffffffffn;
+  return ((0xffffffffn << BigInt(32 - prefix)) & 0xffffffffn);
+}
+
+function ipv6Mask(prefix: number): bigint {
+  if (prefix <= 0) return 0n;
+  if (prefix >= 128) return (1n << 128n) - 1n;
+  return ((1n << 128n) - 1n) ^ ((1n << BigInt(128 - prefix)) - 1n);
+}
+
+function parseSubnetMask(raw: string, v6: boolean): bigint | null {
+  const trimmed = raw.trim();
+  if (/^\/?\d{1,3}$/.test(trimmed)) {
+    const prefix = Number(trimmed.replace('/', ''));
+    if (prefix > (v6 ? 128 : 32)) return null;
+    return v6 ? ipv6Mask(prefix) : ipv4Mask(prefix);
+  }
+  return v6 ? parseIPv6(trimmed) : parseIPv4(trimmed);
+}
+
+function parseLocalSubnet(item: unknown): ParsedSubnet | null {
+  if (!item || typeof item !== 'object') return null;
+  const record = item as Record<string, unknown>;
+  if (typeof record.address !== 'string') return null;
+  const v6 = record.address.includes(':');
+  const address = v6 ? parseIPv6(record.address) : parseIPv4(record.address);
+  if (address === null) return null;
+  let mask: bigint | null = null;
+  const prefixSource = typeof record.prefixLength === 'number'
+    ? String(record.prefixLength)
+    : typeof record.prefixLength === 'string' ? record.prefixLength : null;
+  if (prefixSource !== null) {
+    const prefix = parsePrefix(prefixSource);
+    if (prefix === null || prefix > (v6 ? 128 : 32)) return null;
+    mask = v6 ? ipv6Mask(prefix) : ipv4Mask(prefix);
+  }
+  if (mask === null && typeof record.cidr === 'string') {
+    const slash = record.cidr.lastIndexOf('/');
+    if (slash >= 0) {
+      const prefix = parsePrefix(record.cidr.slice(slash + 1));
+      if (prefix === null || prefix > (v6 ? 128 : 32)) return null;
+      mask = v6 ? ipv6Mask(prefix) : ipv4Mask(prefix);
+    }
+  }
+  if (mask === null) {
+    const rawMask = typeof record.netmask === 'string'
+      ? record.netmask
+      : typeof record.subnetMask === 'string' ? record.subnetMask
+        : typeof record.mask === 'string' ? record.mask : null;
+    if (rawMask !== null) mask = parseSubnetMask(rawMask, v6);
+  }
+  if (mask === null) return null;
+  return { address, mask, v6 };
+}
+
+function parseRoute(value: unknown): ParsedRoute | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  const slash = trimmed.lastIndexOf('/');
+  const addressText = slash >= 0 ? trimmed.slice(0, slash) : trimmed;
+  const v6 = addressText.includes(':');
+  const address = v6 ? parseIPv6(addressText) : parseIPv4(addressText);
+  if (address === null) return null;
+  const prefix = slash >= 0 ? parsePrefix(trimmed.slice(slash + 1)) : (v6 ? 128 : 32);
+  if (prefix === null || prefix > (v6 ? 128 : 32)) return null;
+  const mask = v6 ? ipv6Mask(prefix) : ipv4Mask(prefix);
+  return { network: address & mask, mask, v6 };
+}
+
+function parseLocalNetwork(input: unknown): ParsedLocalNetwork | null {
+  if (input === undefined || input === null) return null;
+  if (typeof input === 'function') return { subnets: [], routes: [], checkRoute: input as (address: string) => boolean };
+  let interfaces: unknown[] = [];
+  let routes: unknown[] = [];
+  let checkRoute: ((address: string) => boolean) | undefined;
+  if (Array.isArray(input)) {
+    interfaces = input;
+  } else if (typeof input === 'object') {
+    const record = input as Record<string, unknown>;
+    if (typeof record.address === 'string') {
+      interfaces = [input];
+    } else {
+      const rawInterfaces = record.interfaces ?? record.localInterfaces ?? record.addresses;
+      if (Array.isArray(rawInterfaces)) interfaces = rawInterfaces;
+      const rawRoutes = record.routes ?? record.localRoutes ?? record.routeTable;
+      if (Array.isArray(rawRoutes)) routes = rawRoutes;
+      const candidates = [record.hasRoute, record.routeLookup, record.hasLocalRoute, record.canRoute, record.routeExists, record.canReach];
+      checkRoute = candidates.find((item): item is (address: string) => boolean => typeof item === 'function');
+    }
+  } else {
+    return null;
+  }
+  const subnets = interfaces.map(parseLocalSubnet).filter((item): item is ParsedSubnet => item !== null);
+  const parsedRoutes = routes.map(parseRoute).filter((item): item is ParsedRoute => item !== null);
+  if (subnets.length === 0 && parsedRoutes.length === 0 && !checkRoute) return null;
+  return { subnets, routes: parsedRoutes, ...(checkRoute ? { checkRoute } : {}) };
+}
+
+function matchesSubnet(address: string, subnets: readonly ParsedSubnet[]): boolean {
+  const v6 = address.includes(':');
+  const parsed = v6 ? parseIPv6(address) : parseIPv4(address);
+  if (parsed === null) return false;
+  return subnets.some((subnet) => subnet.v6 === v6 && (parsed & subnet.mask) === (subnet.address & subnet.mask));
+}
+
+function hasReachableRoute(address: string, network: ParsedLocalNetwork): boolean {
+  if (matchesSubnet(address, network.subnets)) return true;
+  if (network.routes.length > 0) {
+    const v6 = address.includes(':');
+    const parsed = v6 ? parseIPv6(address) : parseIPv4(address);
+    if (parsed !== null && network.routes.some((route) => route.v6 === v6 && (parsed & route.mask) === route.network)) return true;
+  }
+  if (network.checkRoute) {
+    try {
+      if (network.checkRoute(address) === true) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+export function prioritizeVpn(
+  candidates: DirectAddress[],
+  localNetwork?: LocalNetworkInput,
+  routeCheck?: (address: string) => boolean,
+): DirectAddress[] {
+  let input = localNetwork;
+  if (routeCheck && localNetwork && typeof localNetwork === 'object' && !Array.isArray(localNetwork)) {
+    input = { ...(localNetwork as LocalNetworkInfo), hasRoute: routeCheck };
+  } else if (routeCheck && !localNetwork) {
+    input = { hasRoute: routeCheck };
+  } else if (routeCheck && Array.isArray(localNetwork)) {
+    input = { interfaces: localNetwork, hasRoute: routeCheck };
+  }
+  const network = parseLocalNetwork(input);
+  if (!network) return [...candidates].sort((a, b) => Number(isVpnCandidate(b.address)) - Number(isVpnCandidate(a.address)));
+  const ranked = candidates.map((candidate, index) => {
+    if (isVpnCandidate(candidate.address)) {
+      return { candidate, index, tier: hasReachableRoute(candidate.address, network) ? 0 : 3 };
+    }
+    if (isPrivateCandidateAddress(candidate.address) && matchesSubnet(candidate.address, network.subnets)) {
+      return { candidate, index, tier: 1 };
+    }
+    return { candidate, index, tier: 2 };
+  });
+  ranked.sort((a, b) => a.tier - b.tier || a.index - b.index);
+  return ranked.map((item) => item.candidate);
 }
 const sameAddress = (a: DirectAddress | null, b: DirectAddress | null): boolean =>
   a !== null && b !== null && a.address === b.address && a.port === b.port;
@@ -172,7 +403,21 @@ export class PathRouter<R> {
     private readonly reprobeMs: number,
     private readonly now: () => number = () => performance.now(),
     private readonly random: () => number = () => Math.random(),
+    private readonly localNetwork?: LocalNetworkInput | (() => LocalNetworkInput | undefined),
   ) {}
+
+  private resolveLocalNetwork(override?: LocalNetworkInput): LocalNetworkInput | undefined {
+    if (override !== undefined) return override;
+    const source = this.localNetwork;
+    if (typeof source === 'function' && source.length === 0) {
+      try {
+        return (source as () => LocalNetworkInput | undefined)();
+      } catch {
+        return undefined;
+      }
+    }
+    return source as LocalNetworkInput | undefined;
+  }
 
   start(): void {
     this.running = true;
@@ -344,8 +589,8 @@ export class PathRouter<R> {
     this.candidates.push(...candidates);
   }
 
-  setCandidates(candidates: DirectAddress[]): void {
-    this.candidates = prioritizeVpn(candidates);
+  setCandidates(candidates: DirectAddress[], localNetwork?: LocalNetworkInput): void {
+    this.candidates = prioritizeVpn(candidates, this.resolveLocalNetwork(localNetwork));
     this.nextCandidate = 0;
     this.probeRoundsAttempted = 0;
     this.directProbeAnswered = false;

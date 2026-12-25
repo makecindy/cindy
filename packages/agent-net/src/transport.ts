@@ -15,7 +15,7 @@ import os from 'node:os';
 import { StunClient } from './stun.js';
 import { createPortMapSession, portMappingToCandidate } from './portMap.js';
 import { RelaySendCounters, RelayUdpPath } from './relayUdp.js';
-import { PathRouter, type PathRouteEvent } from './pathRouter.js';
+import { PathRouter, type LocalNetworkInfo, type PathRouteEvent } from './pathRouter.js';
 import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 import { UDP_RELAY_UP_OVERHEAD } from '@cindy/agent-net-relay/client';
 import {
@@ -128,6 +128,7 @@ export class CoreChannel implements PeerChannel {
       relayRttMs: number | null;
     }) => void,
     onRouteEvent?: (event: PathRouteEvent) => void,
+    localNetwork?: () => LocalNetworkInfo,
   ) {
     this.remoteId = hex(connection.remotePublicKey);
     this.outbound = this.openDataStream();
@@ -161,7 +162,7 @@ export class CoreChannel implements PeerChannel {
         const stats = this.stats();
         return stats ? (stats.wireBytesSent ?? 0) + (stats.wireBytesReceived ?? 0) : null;
       },
-    }, reprobeMs);
+    }, reprobeMs, undefined, undefined, localNetwork);
     this.announceCandidates();
     this.router.announceRelayVia();
     connection.on('probe-rtt', (address: PeerAddress, rttUs: number) => this.router.onProbeRtt(address, isLinkAddress(address), rttUs));
@@ -866,6 +867,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
   }
   const publicOnly = options.publicCandidatesOnly === true;
   const candidates: Address[] = [];
+  let localInterfaces: LocalNetworkInfo['interfaces'] = [];
   const channels = new Set<CoreChannel>();
   const channelFor = (connection: Connection) => {
     const remoteId = hex(connection.remotePublicKey);
@@ -900,6 +902,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
           }
         : undefined,
       options.onLog ? (event) => options.onLog!('info', formatPeerRouteEventLog(peerDeviceId ?? remoteId, event)) : undefined,
+      () => ({ interfaces: localInterfaces }),
     );
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
@@ -1007,6 +1010,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     stun = null;
     stunObservations = [];
     roundFound = localInterfaceCandidates(endpoint);
+    localInterfaces = roundFound;
     publishCandidates();
     queryStunServers(round, activeStunServers);
     portMapper?.refresh(endpoint.address().port);
@@ -1217,7 +1221,7 @@ function localInterfaceCandidates(endpoint: Endpoint): LocalCandidate[] {
   const found: LocalCandidate[] = [];
   if (local.address === '0.0.0.0') {
     for (const [interfaceName, entries] of Object.entries(os.networkInterfaces())) {
-      for (const entry of entries ?? []) if (entry.family === 'IPv4' && !entry.internal) found.push({ address: entry.address, port: local.port, interfaceName });
+      for (const entry of entries ?? []) if (entry.family === 'IPv4' && !entry.internal) found.push({ address: entry.address, port: local.port, interfaceName, netmask: entry.netmask });
     }
   } else {
     found.push(local);

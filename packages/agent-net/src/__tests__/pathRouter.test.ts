@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { CandidateExchange, normalizeCandidates } from '../candidates.js';
-import { PathRouter, type DirectAddress } from '../pathRouter.js';
+import { PathRouter, type DirectAddress, type LocalNetworkInput } from '../pathRouter.js';
+import { isVpnCandidate } from '../types.js';
 
 const target = (address: string) => ({ address, port: 42000 });
 const bridges = Array.from({ length: 15 }, (_, i) => target(`172.${16 + i}.0.1`));
@@ -55,4 +56,79 @@ it('keeps the third and fourth VPN ULAs in the first four probes across publicat
   router.setCandidates(first);
   expect(probes).toHaveLength(4);
   expect(probes).toEqual(expect.arrayContaining(vpn));
+});
+
+function localRouter(localNetwork?: LocalNetworkInput) {
+  const probes: DirectAddress[] = [];
+  const router = new PathRouter<never>({
+    closed: () => false, path: () => 'relay', directAddress: () => null,
+    activeRttMs: () => null, relayAddress: () => null,
+    probe: address => probes.push(address), measure: () => {},
+    setPreferRelay: () => {}, writeControl: () => {},
+  }, 100, Date.now, () => 0.5, localNetwork);
+  return { probes, router };
+}
+
+it('keeps local-subnet and public candidates ahead of unreachable VPN candidates without a local VPN route', () => {
+  vi.useFakeTimers();
+  const { probes, router } = localRouter({ interfaces: [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }] });
+  const vpn = ['100.96.0.1', 'fd7a:115c:a1e0::1', '100.96.0.2', 'fd7a:115c:a1e0::2'].map(target);
+  const lan = target('192.168.1.25');
+  const pub = target('203.0.113.5');
+  try {
+    router.start();
+    router.setCandidates([...vpn, lan, pub]);
+    expect(probes).toHaveLength(4);
+    expect(probes.slice(0, 2)).toEqual([lan, pub]);
+    vi.advanceTimersByTime(100);
+    expect(probes).toEqual(expect.arrayContaining([...vpn, lan, pub]));
+  } finally { router.stop(); vi.useRealTimers(); }
+});
+
+it('prefers a same-subnet ZeroTier candidate and keeps an unreachable CGNAT candidate out of the first round', () => {
+  vi.useFakeTimers();
+  const { probes, router } = localRouter({ interfaces: [{ address: '10.147.20.2', interfaceName: 'zt0', netmask: '255.255.255.0' }] });
+  const zt = target('10.147.20.5');
+  const cgnat = target('100.96.0.1');
+  try {
+    router.start();
+    router.setCandidates([...bridges.slice(0, 4), zt, cgnat]);
+    expect(probes).toHaveLength(4);
+    expect(probes).toContainEqual(zt);
+    expect(probes).not.toContainEqual(cgnat);
+    vi.advanceTimersByTime(100);
+    expect(probes).toContainEqual(cgnat);
+  } finally { router.stop(); vi.useRealTimers(); }
+});
+
+it('keeps reachable VPN IPv4 and IPv6 in the first round across fourteen virtual bridges', () => {
+  const { probes, router } = localRouter({ interfaces: [
+    { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' },
+    { address: 'fd7a:115c:a1e0::2', interfaceName: 'tailscale0', netmask: 'ffff:ffff:ffff:ffff::' },
+  ] });
+  const vpn = [target('100.100.0.1'), target('fd7a:115c:a1e0::7')];
+  router.setCandidates([...bridges.slice(0, 14), ...vpn]);
+  expect(probes).toHaveLength(4);
+  expect(probes).toEqual(expect.arrayContaining(vpn));
+});
+
+it('treats an injected route check as a reachable local route', () => {
+  const { probes, router } = localRouter((address: string) => address.startsWith('100.100.') || address.startsWith('fd7a:115c:a1e0:'));
+  const vpn = [target('100.100.0.1'), target('fd7a:115c:a1e0::7')];
+  router.setCandidates([...bridges.slice(0, 14), ...vpn]);
+  expect(probes).toHaveLength(4);
+  expect(probes).toEqual(expect.arrayContaining(vpn));
+});
+
+it('sends Tailscale and NetBird addresses in the first batch ahead of system utun ULAs', () => {
+  const local = [
+    ...[1, 2, 3, 4].map((i) => ({ address: `fd00::${i}`, port: 41006, interfaceName: 'utun0' })),
+    { address: 'fd7a:115c:a1e0::7', port: 41006, interfaceName: 'utun3' },
+    { address: 'fd00:100::9', port: 41006, interfaceName: 'wt0' },
+  ];
+  expect(isVpnCandidate('', 'wt0')).toBe(true);
+  const normalized = normalizeCandidates(local, false);
+  expect(normalized.slice(0, 2).map((item) => item.address)).toEqual(['fd7a:115c:a1e0::7', 'fd00:100::9']);
+  const first = new CandidateExchange().start(normalized);
+  expect(first.slice(0, 4).map((item) => item.address)).toEqual(expect.arrayContaining(['fd7a:115c:a1e0::7', 'fd00:100::9']));
 });

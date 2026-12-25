@@ -141,12 +141,12 @@ export class AgentNetSocket extends PortableSocket {
 }
 
 async function interfaceAddresses() {
-  const found: { address: string; interfaceName: string }[] = [];
+  const found: { address: string; interfaceName: string; netmask: string }[] = [];
   for (const [interfaceName, entries] of Object.entries(os.networkInterfaces())) {
     for (const entry of entries ?? []) {
       if (entry.internal) continue;
       if (entry.family === 'IPv4' || (entry.family === 'IPv6' && isUsableIpv6Candidate(entry.address))) {
-        found.push({ address: entry.address, interfaceName });
+        found.push({ address: entry.address, interfaceName, netmask: entry.netmask });
       }
     }
   }

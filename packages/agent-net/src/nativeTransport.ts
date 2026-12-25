@@ -8,7 +8,7 @@ import {
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason, type NetworkChangedOptions,
 } from './types.js';
 import { selectRelayServerAddress } from './doh.js';
-import { PathRouter, PROBES_PER_ROUND, prioritizeVpn, type PathRouteEvent } from './pathRouter.js';
+import { PathRouter, PROBES_PER_ROUND, prioritizeVpn, type LocalNetworkInfo, type PathRouteEvent } from './pathRouter.js';
 import { concatBytes, decodeUtf8, fromBase64Url, keyHex, toBase64Url, utf8 } from './portableBytes.js';
 import { AGENT_NET_WEBRTC_CONTROL_MAX_BYTES, AgentNetWebRtcOverlay, type AgentNetRtcPeerPort } from './webrtcOverlay.js';
 
@@ -97,7 +97,14 @@ function readRoute(value: unknown): RelayRoute | null {
 }
 interface NativeIdentity { deviceId: string; transportKey: string; udpPort: number | null; udpPortV6?: number | null; features?: string[]; }
 interface Waiting { resolve(channel: PeerChannel): void; reject(error: Error): void; deadline: number; }
-type InterfaceAddress = string | { address: string; interfaceName: string };
+type InterfaceAddress = string | {
+  address: string;
+  interfaceName?: string;
+  netmask?: string;
+  subnetMask?: string;
+  prefixLength?: number;
+  cidr?: string;
+};
 export type NativeAddresses = InterfaceAddress[] | (() => Promise<InterfaceAddress[]>);
 const MAX_PENDING = 16 * 1024 * 1024;
 const NATIVE_REPROBE_MS = 10_000;
@@ -302,13 +309,30 @@ export class NativeTransport implements Transport {
     if (!this.options.onLog) return;
     this.options.onLog('info', formatPeerRouteEventLog(this.options.relayIdOf?.(remoteId) ?? remoteId, event));
   }
+  localNetworkInfo(): LocalNetworkInfo {
+    const check = this.options.hasRoute ?? this.options.routeLookup ?? this.options.hasLocalRoute
+      ?? this.options.canRoute ?? this.options.routeExists;
+    const routes = this.options.routes ?? this.options.localRoutes ?? this.options.routeTable;
+    return {
+      interfaces: this.localAddresses.map((item) => typeof item === 'string' ? { address: item } : {
+        address: item.address,
+        ...(item.interfaceName ? { interfaceName: item.interfaceName } : {}),
+        ...(item.netmask ? { netmask: item.netmask } : {}),
+        ...(item.subnetMask ? { subnetMask: item.subnetMask } : {}),
+        ...(typeof item.prefixLength === 'number' ? { prefixLength: item.prefixLength } : {}),
+        ...(item.cidr ? { cidr: item.cidr } : {}),
+      }),
+      ...(typeof check === 'function' ? { hasRoute: check } : {}),
+      ...(Array.isArray(routes) ? { routes } : {}),
+    };
+  }
   private computeCandidates(): Address[] {
     const port = this.identity.udpPort;
     const portV6 = typeof this.identity.udpPortV6 === 'number' && this.identity.udpPortV6 > 0 ? this.identity.udpPortV6 : null;
     if (!port && !portV6) return [];
     const found: LocalCandidate[] = [];
     for (const item of this.localAddresses) {
-      const { address, interfaceName } = typeof item === 'string' ? { address: item, interfaceName: '' } : item;
+      const { address, interfaceName = '' } = typeof item === 'string' ? { address: item, interfaceName: '' } : item;
       const v6 = address.includes(':');
       const localPort = v6 ? portV6 : port;
       if (localPort && (!v6 || isUsableIpv6Candidate(address))) found.push({ address, port: localPort, interfaceName });
@@ -1121,7 +1145,7 @@ class NativeChannel implements PeerChannel {
       onRelayDiagnostics: (info) => owner.logPeerRelayDiagnostics(remoteId, info),
       wireBytes: () => (this.state ? this.state.sent + this.state.received : null),
       onRouteEvent: (event) => owner.logPeerRouteEvent(remoteId, event),
-    }, NATIVE_REPROBE_MS) : null;
+    }, NATIVE_REPROBE_MS, undefined, undefined, () => owner.localNetworkInfo()) : null;
     this.router?.start();
   }
   async initialize(): Promise<void> {
@@ -1785,7 +1809,7 @@ class NativeChannel implements PeerChannel {
         if (this.nextProbe !== 0 && this.candidateCursor === 0) this.candidateCursor = this.candidates.length;
         this.candidates.push(...candidates);
       } else {
-        this.candidates = prioritizeVpn(candidates);
+        this.candidates = prioritizeVpn(candidates, this.owner.localNetworkInfo());
         this.candidateCursor = 0;
         this.nextProbe = 0;
       }
