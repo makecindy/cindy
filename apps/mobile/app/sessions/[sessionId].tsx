@@ -209,6 +209,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAuth } from '@/auth/AuthContext';
 import { usePromptRecommendation } from '@/session/usePromptRecommendation';
 import { PromptRecommendation } from '@/session/PromptRecommendation';
+import { ComposerBackdropStart } from '@/session/ComposerBackdropStart';
 import { usePromptRecommendationVisibility } from '@/session/usePromptRecommendationVisibility';
 import { useGuardedBack } from '@/utils/useGuardedBack';
 import { useSessionSendNavigation, useVoiceSendHandoff } from '@/session/useSessionSendNavigation';
@@ -15495,6 +15496,14 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                   {renderActivity(false)}
                 </View>
               ) : null}
+              {showComposerActivity && remoteSessionRunStatus.reconnectAttempt?.providerGuidance ? (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={[styles.composerHeaderMetric, { marginHorizontal: composerTouchLayout.composerPaddingHorizontal }]}
+                >
+                  {remoteSessionRunStatus.reconnectAttempt.providerGuidance}
+                </Text>
+              ) : null}
               {companionChat && (preparationLabel || companionWorkingLabel) && !messageListItems.some(
                           (item) => item.type === 'work_group' && item.teammateJournal && item.isStreaming) && !companionInlineInteraction
                 && (preparationLabel !== null || !(syncingWhileEmpty && !hasRenderedMessages)) ? (
@@ -16972,10 +16981,11 @@ function SessionComposerInput({
   ) : null;
   return (
     <>
-      {!split && suggestion ? (
-        <View style={{ paddingHorizontal: composerTouchLayout.composerPaddingHorizontal }}>{suggestion}</View>
-      ) : null}
-      <View onLayout={onInputTopLayout} pointerEvents="none" testID="session.composerInputTop" />
+      <ComposerBackdropStart onLayout={onInputTopLayout}>
+        {!split && suggestion ? (
+          <View style={{ paddingHorizontal: composerTouchLayout.composerPaddingHorizontal }}>{suggestion}</View>
+        ) : null}
+      </ComposerBackdropStart>
               <Reanimated.View
                 style={[
                   styles.composer,

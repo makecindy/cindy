@@ -6364,7 +6364,7 @@ export function handleStreamEvent(
   if (errorData) {
     const retryMessage = typeof errorData.message === 'string' ? errorData.message : '';
     const retryReason = typeof errorData.reason === 'string' ? errorData.reason : undefined;
-    const nativeRetry = readModelRequestRetry(errorData);
+    const nativeRetry = readModelRequestRetry(errorData, event.source);
     const legacyReconnect = !isTerminalErrorData(errorData) ? parseReconnectAttemptMessage(retryMessage) : null;
     const actionableReconnect = !!legacyReconnect && isCodexUserActionableRetryError(errorData);
     const reconnectAttempt = legacyReconnect

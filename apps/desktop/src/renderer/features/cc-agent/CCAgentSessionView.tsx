@@ -7716,6 +7716,12 @@ function CCAgentSessionContent({
               ) : <ComposerCenterGroup>{composerCenter}</ComposerCenterGroup>}
             </div>
 
+            {viewVisible && activeReconnect?.providerGuidance && (
+              <div role="status" className="text-12 text-muted-foreground" style={{ width: inputWidth }}>
+                {activeReconnect.providerGuidance}
+              </div>
+            )}
+
             {viewVisible && session && !readOnlyProp && (
               <TaskMoveBanner session={session} style={{ width: inputWidth }} />
             )}

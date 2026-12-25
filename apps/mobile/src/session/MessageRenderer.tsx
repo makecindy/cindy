@@ -4871,6 +4871,8 @@ const RenderItemView = memo(function RenderItemView({
             onOpenImage={actions.onOpenPayload}
             screenWidth={actions.screenWidth}
             viewerDeviceId={actions.viewerDeviceId}
+            hostDeviceId={actions.remoteDeviceId}
+            taskLetter={actions.companion === true ? item.taskLetter : undefined}
             renderImage={(uri, sourceUri, onError, tileHeight) => uri ? (
               <PendingAttachmentImage key={sourceUri ?? uri}
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })}
@@ -4908,6 +4910,7 @@ const RenderItemView = memo(function RenderItemView({
   const alignWithReplies = !!actions.companionAvatar && actions.companion
     && ((item.type === 'message' && !!item.message.companion)
       || item.type === 'bot_started_tasks'
+      || (item.type === 'pending_send' && !!item.taskLetter)
       || (item.type === 'work_group' && actions.companionTurnContinuation));
   const aligned = processAvatar ? (
     <View style={styles.companionAvatarRow} testID="companion.processRow">

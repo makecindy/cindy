@@ -6645,6 +6645,7 @@ function startDeviceLink(): void {
     discord: () => telegram?.discordRemote() ?? null,
     getOrca: () => orca,
     remoteWorker: request => orca && agentGraph ? createHostRemoteWorker({
+      maker: agentGraph.maker,
       input: inputQueue, modelGroups: hostModelGroups.sessionStart, assertProviderExecutionSupported,
       admitLocalRoute: runtimeSelection.admitLocalRoute,
       publish: event => eventHub.publish(event),
