@@ -32,6 +32,161 @@ describe('personal build failure diagnostics', () => {
     });
   });
 
+  it('keeps the latest decisive error after eight ordinary errors and the outer failure', () => {
+    const output = createMakeBuildOutput();
+    const ordinaryErrors = Array.from(
+      { length: 8 },
+      (_, index) => `Error: ordinary compile issue ${index + 1}`,
+    );
+    output.append(
+      [
+        ...ordinaryErrors,
+        'FATAL ERROR: Allocation failed - JavaScript heap out of memory',
+        'Error: Command failed: electron-forge make',
+      ].join('\n'),
+    );
+
+    expect(output.failure(1).message).toBe(
+      [
+        ...ordinaryErrors.slice(0, 6),
+        'FATAL ERROR: Allocation failed - JavaScript heap out of memory',
+        'Error: Command failed: electron-forge make',
+      ].join('\n'),
+    );
+  });
+
+  it.each([
+    'Error: Allocation failed - JavaScript heap out of memory',
+    'Allocation failed near heap limit',
+    'JavaScript heap out of memory',
+  ])('retains the heap cause even without a fatal error prefix: %s', (cause) => {
+    const output = createMakeBuildOutput();
+    const errors = Array.from({ length: 8 }, (_, index) => 'Error: intermediate ' + index);
+    output.append([...errors, cause, 'Error: wrapper failed', 'Error: cleanup failed'].join('\n'));
+
+    const diagnostic = output.failure(1);
+    expect(diagnostic.kind).toBe('outOfMemory');
+    expect(diagnostic.message?.split('\n')).toContain(cause);
+    expect(diagnostic.message?.split('\n').slice(-2)).toEqual(['Error: wrapper failed', 'Error: cleanup failed']);
+  });
+
+  it('keeps an explicit ENOSPC cause and the outer failure in their original order', () => {
+    const output = createMakeBuildOutput();
+    const ordinaryErrors = Array.from(
+      { length: 8 },
+      (_, index) => `Error: ordinary compile issue ${index + 1}`,
+    );
+    output.append(
+      [
+        ...ordinaryErrors,
+        'Error: ENOSPC: no space left on device',
+        'Error: Command failed: electron-forge make',
+      ].join('\n'),
+    );
+
+    expect(output.failure(1).message).toBe(
+      [
+        ...ordinaryErrors.slice(0, 6),
+        'Error: ENOSPC: no space left on device',
+        'Error: Command failed: electron-forge make',
+      ].join('\n'),
+    );
+  });
+
+  it('keeps the last cause before the outer failure when it is not FATAL or ENOSPC', () => {
+    const output = createMakeBuildOutput();
+    const warnings = Array.from({ length: 8 }, (_, index) => `Error: warning ${index + 1}`);
+    output.append(
+      [
+        ...warnings,
+        'Error: ETIMEDOUT: request timed out',
+        'Error: wrapper failed: build command exited',
+      ].join('\n'),
+    );
+
+    expect(output.failure(1).message).toBe(
+      [
+        ...warnings.slice(0, 6),
+        'Error: ETIMEDOUT: request timed out',
+        'Error: wrapper failed: build command exited',
+      ].join('\n'),
+    );
+  });
+
+  it('keeps the decisive and trailing errors within the shared 2,000-character limit', () => {
+    const output = createMakeBuildOutput();
+    const warnings = Array.from(
+      { length: 8 },
+      (_, index) => `Error: warning ${index + 1} ${'x'.repeat(345)}`,
+    );
+    const decisiveError = 'FATAL ERROR: heap out of memory';
+    const wrapperError = 'Error: wrapper failed: build command exited';
+    output.append([...warnings, decisiveError, wrapperError].join('\n'));
+
+    const message = output.failure(1).message;
+    expect(message).toBe([...warnings.slice(0, 5), decisiveError, wrapperError].join('\n'));
+    expect(message?.length).toBeLessThanOrEqual(2000);
+  });
+
+  it('skips a whole overlong ordinary line to retain a short cause and wrapper', () => {
+    const output = createMakeBuildOutput();
+    const longWarning = `Error: warning ${'x'.repeat(2500)}`;
+    const decisiveError = 'FATAL ERROR: heap out of memory';
+    const wrapperError = 'Error: wrapper failed: build command exited';
+    output.append([longWarning, decisiveError, wrapperError].join('\n'));
+
+    expect(output.failure(1).message).toBe(`${decisiveError}\n${wrapperError}`);
+  });
+
+  it('passes an overlong decisive line whole to shared truncation ahead of the wrapper', () => {
+    const output = createMakeBuildOutput();
+    const decisiveError = `FATAL ERROR: heap out of memory ${'x'.repeat(2070)}`;
+    output.append(`${decisiveError}\nError: wrapper failed: build command exited`);
+
+    const expectedMessage = parseCindyMakeBuildDiagnostic({
+      kind: 'outOfMemory',
+      message: decisiveError,
+    })?.message;
+    const message = output.failure(1).message;
+    expect(message).toBe(expectedMessage);
+    expect(message).toContain('FATAL ERROR: heap out of memory');
+    expect(message).not.toContain('wrapper failed');
+    expect(message).toHaveLength(2000);
+  });
+
+  it('leaves a single overlong line to the existing shared truncation', () => {
+    const output = createMakeBuildOutput();
+    output.append(`Error: warning ${'x'.repeat(2500)}`);
+
+    expect(output.failure(1).message).toHaveLength(2000);
+  });
+
+  it('falls back to shared truncation when every error line exceeds the budget', () => {
+    const output = createMakeBuildOutput();
+    const errors = [
+      `Error: warning 1 ${'x'.repeat(2200)}`,
+      `Error: warning 2 ${'y'.repeat(2200)}`,
+    ];
+    output.append(errors.join('\n'));
+
+    const existingMessage = parseCindyMakeBuildDiagnostic({
+      kind: 'process',
+      message: errors.join('\n'),
+    })?.message;
+    const message = output.failure(1).message;
+    expect(message).toBe(existingMessage);
+    expect(message?.length).toBe(2000);
+    expect(message).toContain('Error: warning 1');
+  });
+
+  it('keeps all errors unchanged when the summary fits within eight lines', () => {
+    const output = createMakeBuildOutput();
+    const errors = Array.from({ length: 8 }, (_, index) => `Error: compile issue ${index + 1}`);
+    output.append(errors.join('\n'));
+
+    expect(output.failure(1).message).toBe(errors.join('\n'));
+  });
+
   it('redacts credentials and both platforms paths before retaining a receipt', () => {
     const output = createMakeBuildOutput();
     output.append(
