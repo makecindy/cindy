@@ -8265,7 +8265,7 @@ function CCAgentSessionContent({
                     </div>
                   )}
 
-                  <div className={cn('flex min-w-0 max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
+                  <div className={cn('flex max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
                     {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" {...statusTarget} />}
                     {session?.usedProjectContext && (
                       <Tip text={t('ccAgent.layout.projectContextLoaded')} side="top">

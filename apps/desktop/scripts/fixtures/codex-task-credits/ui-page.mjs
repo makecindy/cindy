@@ -6,10 +6,16 @@ export default {
   name: 'codex-task-credits',
   entry: './fixture.tsx',
   viewport: { width: 720, height: 485 },
-  real: 'TodaySpendChip, SessionSubscriptionAccountProvider, quota formatting, translations and themes',
+  real: 'TodaySpendChip, ContextCapacityRing, SessionSubscriptionAccountProvider, quota formatting, translations and themes',
   notCovered: 'Subscription account and model calls are simulated. No OpenAI account is used.',
   stubs: {
     ...stubs,
+    'src/renderer/hooks/useCodexContextWindow': 'export const useCodexContextWindow = () => null;',
+    'src/renderer/hooks/useSessionUsageMoney': `
+      export const useSessionUsageMoney = id => {
+        const estimate = id === 'narrow' ? { amount: 8.15, currency: 'USD', kind: 'value-estimate', approximate: true } : null;
+        return { actualMoney: null, estimatedValueMoney: estimate, totalMoney: estimate };
+      };`,
     'src/renderer/lib/makerChatStore': 'const snapshot = { messages: [] }; export const makerChatStore = { getSnapshot: () => snapshot, hasClearedHistory: () => false, subscribe: () => () => {} };',
   },
   cases: {
@@ -17,12 +23,44 @@ export default {
     mixed: { about: 'The current account has credits and the smart route has 0% subscription quota' },
     'no-credits': { about: 'Weekly quota is depleted and the account has no credits' },
     normal: { about: 'Weekly quota is available' },
+    narrow: { about: 'Two countdowns, task estimate and context ring survive resizing the task footer' },
   },
   async ready(page) {
     await page.getByTestId('task-usage-trigger').getByText(/0%/).first().waitFor();
   },
   async check(page, ui) {
     const trigger = page.getByTestId('task-usage-trigger');
+    if (ui.case === 'narrow') {
+      await trigger.getByText(/8[.,]15/).waitFor();
+      const ring = page.getByText('21%', { exact: true }).locator('..');
+      const directory = page.getByText('sample-project-with-a-long-directory-name');
+      for (const width of [720, 360, 320, 720]) {
+        await page.setViewportSize({ width, height: ui.viewport.height });
+        const box = await trigger.boundingBox();
+        const context = await ring.boundingBox();
+        const label = await directory.boundingBox();
+        assert.ok(label.width > 0 && label.x + label.width <= box.x, 'working directory retains space');
+        assert.ok(box.x + box.width <= context.x && context.x + context.width <= width, 'usage and context fit together');
+        const segments = await trigger.evaluate(el => Array.from(el.firstElementChild.children, child => {
+          const rect = child.getBoundingClientRect();
+          return { text: child.textContent, top: rect.top, left: rect.left, right: rect.right, height: rect.height };
+        }));
+        assert.equal(segments.length, 3);
+        assert.match(segments[0].text, /80%/);
+        assert.match(segments[1].text, /40%/);
+        assert.match(segments[2].text, /8[.,]15/);
+        assert.ok(segments.every(s => s.left >= box.x - 1 && s.right <= box.x + box.width + 1 &&
+          s.top >= box.y - 1 && s.top + s.height <= box.y + box.height + 1), 'complete segments stay in the trigger');
+        const rows = new Set(segments.map(s => s.top));
+        assert.equal(rows.size > 1, width < 720);
+        for (const top of rows) {
+          const end = segments.filter(s => s.top === top).at(-1);
+          assert.ok(Math.abs(end.right - box.x - box.width) < 1, 'each row ends at the same edge');
+        }
+        if (width < 720) await ui.capture('footer-' + width);
+      }
+      await page.setViewportSize(ui.viewport);
+    }
     const showsCredits = ui.case === 'default' || ui.case === 'mixed';
     if (showsCredits) {
       const amount = await ui.t('modelGroups.overview.balance.creditsLeft', { left: 0, credits: new Intl.NumberFormat(ui.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(32804.31) });
