@@ -1,10 +1,3 @@
-/** Unit tier: desktop wiring of the upgrade-split repair (subscription-account-pools.md 升级拆坏的自动并回).
- * Rule basis: 2026-11-18 user decision and review findings — record a merge before starting it,
- * settle what went through even when the command fails afterwards, read the conditions again after
- * each merge, and read the built-in provider's own on/off switch (「停用供应商」), not only its
- * disconnect. The decision and record semantics are covered in ipc.test.ts with the real stores;
- * here the stores and the merge command are replaced.
- */
 import { beforeEach, expect, it, vi } from 'vitest';
 
 type Repair = { kind: 'anthropic' | 'openai'; providerId: string };
@@ -85,7 +78,6 @@ it('settles a failed merge, ends the run and never throws', async () => {
   expect(h.calls).toEqual(['settle', 'check', `start:${first.providerId}`, 'check-before-write', `merge:${first.providerId}->anthropic`, 'settle']);
 });
 
-// One repair candidate becomes ineligible while its placement write is pending.
 it('leaves the accounts in place when eligibility changes before the write', async () => {
   h.queue = [first, null];
   h.eligibleAtWrite = false;

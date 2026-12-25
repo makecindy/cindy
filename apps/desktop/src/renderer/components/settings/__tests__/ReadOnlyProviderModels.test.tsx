@@ -43,8 +43,6 @@ describe('ReadOnlyProviderModelSection refresh', () => {
   });
 });
 
-// #6208 / unit: real catalog projection and rendered rows. Existing refresh
-// tests had no models; two route IDs with one display name were indistinguishable.
 it('keeps different route IDs visible while deduplicating the same ID across engines', () => {
   const model = (id: string) => ({ id, name: 'GPT-6.1-Sol', contextWindow: 32000, efforts: [], defaultEffort: null, defaultEnabled: true });
   const provider: ProviderView = {

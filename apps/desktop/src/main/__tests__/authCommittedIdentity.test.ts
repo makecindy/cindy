@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { projectCommittedAuthIdentity } from '../authCommittedIdentity.js';
 
-// peekCommittedAuthIdentity (authManager) returns this projection of its in-memory user and token.
-// Cloud settings and Host settings authorize owner-scoped reads with it, so it fails closed for any
-// unready identity and carries no token or profile data.
 describe('committed auth identity projection', () => {
   it.each(['personal', 'org'] as const)('projects only %s identity and token presence', (membershipKind) => {
     const user = { id: 'membership-test', membershipKind, email: 'private@example.invalid', displayName: 'Private' };

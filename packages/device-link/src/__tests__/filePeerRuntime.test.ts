@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createFilePeerRuntime } from "../filePeerRuntime.js";
 
-/** Just enough of RTCPeerConnection for `offer()` to open the RPC channel. */
 interface FakeChannel {
   label: string;
   readyState: string;
@@ -52,8 +51,6 @@ async function rpcChannel(invoke: (id: string, payload: string, body?: Uint8Arra
 const header = (body: number) =>
   JSON.stringify({ key: "1", response: false, data: "{}", last: true, body });
 
-// Unit: the old selected-pair-only diagnostics could not distinguish failed
-// direct checks from missing candidates. Exercise the privacy boundary with raw stats.
 it("reports bounded candidate check outcomes without leaking network identities", async () => {
   const entries: Record<string, unknown>[] = [
     { id: "private-local", type: "local-candidate", candidateType: "host", protocol: "udp", address: "private-address", port: 12345, url: "private-url" },
@@ -91,7 +88,6 @@ it("closes the channel when a peer splits a body into smaller frames", async () 
   const invoke = vi.fn(async () => "ok");
   const rpc = await rpcChannel(invoke);
   rpc.onmessage!({ data: header(1024 * 1024) });
-  // A tiny frame where a full 16 KiB one belongs would let a peer pile up a million parts.
   rpc.onmessage!({ data: new Uint8Array(1).buffer });
   expect(rpc.closed).toBe(true);
   expect(invoke).not.toHaveBeenCalled();

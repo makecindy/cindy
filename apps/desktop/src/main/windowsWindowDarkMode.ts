@@ -25,20 +25,12 @@ function paint(win: BrowserWindow): void {
   }
 }
 
-// Electron re-derives every window's mode from the Windows setting when that
-// setting changes; re-assert Cindy's own theme after its handling completes.
 function repaintAll(): void {
   setImmediate(() => {
     for (const win of tracked) paint(win);
   });
 }
 
-/**
- * Windows 11 tints the Acrylic/Mica system backdrop by each window's own
- * light/dark mode. Follow Cindy's resolved theme instead of the Windows
- * setting, so a dark theme never shows a white-tinted backdrop once the desktop
- * shows through. Only this process's own windows; no IPC, setting or persistence.
- */
 export function setWindowsWindowDarkMode(
   win: BrowserWindow,
   dark: boolean,
@@ -59,7 +51,6 @@ export function setWindowsWindowDarkMode(
     return;
   }
   if (native === null) return;
-  // A missing compiler/addon must not trigger another load on every theme change.
   loading ??= load()
     .then((loaded) => {
       native = loaded;
@@ -71,7 +62,6 @@ export function setWindowsWindowDarkMode(
     });
 }
 
-/** Test-only reset of the module-level bridge state. */
 export function resetWindowsWindowDarkModeForTest(): void {
   for (const win of tracked) requested.delete(win);
   tracked.clear();

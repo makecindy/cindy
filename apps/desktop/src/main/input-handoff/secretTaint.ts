@@ -1,17 +1,7 @@
-/**
- * Pages of an agent-driven browser where the owner just typed a secret through
- * 代输入. Until that tab leaves the page, the agent's page-reading browser tools
- * (script evaluation, network requests and bodies, console) are refused there:
- * the submitted form, or a script, could otherwise hand the secret to the model.
- *
- * Kept in memory only; it holds page addresses, never values.
- */
-
 const TAINT_TTL_MS = 15 * 60_000;
 const MAX_PAGES = 32;
 const tainted = new Map<string, number>();
 
-/** Same document for this purpose: scheme, host, port and path (query and fragment ignored). */
 function pageKey(url: string): string | null {
   try {
     const parsed = new URL(url);
@@ -47,7 +37,6 @@ export function isSecretPage(url: string | undefined, now = Date.now()): boolean
   return tainted.has(key);
 }
 
-/** Tests only. */
 export function clearSecretPages(): void {
   tainted.clear();
 }

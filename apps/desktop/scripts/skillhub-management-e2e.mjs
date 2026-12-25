@@ -473,7 +473,6 @@ async function waitForDialogClosed(cdp, timeoutMs = 5_000) {
           style.visibility !== 'hidden' &&
           style.opacity !== '0';
       };
-      // 详情浮窗本身是常驻的 aside[role="dialog"],不算"待关闭的确认弹窗"
       return !Array.from(document.querySelectorAll('[role="alertdialog"], [role="dialog"]:not(aside)')).some(isVisible);
     },
     timeoutMs,
@@ -512,8 +511,6 @@ async function clickText(cdp, text) {
     if (!found) {
       return { ok: false, body: document.body.innerText.slice(0, 2000) };
     }
-    // 浮层(Radix 菜单/弹窗)内的元素不用坐标点击:小窗口下 popper 碰撞翻转 /
-    // 越界都会让坐标失效,直接在元素上派发 pointer 事件序列触发 onSelect/onClick
     const inOverlay = Boolean(found.closest('[data-radix-popper-content-wrapper], [role="menu"], [role="dialog"]'));
     if (inOverlay) {
       const opts = { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' };
@@ -564,7 +561,6 @@ async function clickText(cdp, text) {
 }
 
 async function clickCardAction(cdp, title, actionText) {
-  // 列表数据加载/cardState 派生会触发重渲染,单次定位可能踩到空档,带重试
   let result = null;
   for (let attempt = 0; attempt < 6; attempt += 1) {
     result = await locateCardAction(cdp, title, actionText);
@@ -644,8 +640,6 @@ async function setMarketInfoFields(cdp, { displayName, description }) {
       node.dispatchEvent(new Event('change', { bubbles: true }));
     };
 
-    // 列表搜索框在浮窗后面仍然挂载,必须把字段查询收进编辑弹窗范围,
-    // 否则 document.querySelector('input') 会拿到搜索框
     const dialog = Array.from(document.querySelectorAll('[role="dialog"]:not(aside)')).at(-1);
     if (!dialog) {
       return { ok: false, body: 'edit dialog not open' };
@@ -733,7 +727,6 @@ async function waitForCardTitle(cdp, title, timeoutMs = 10_000) {
   );
 }
 
-/** 点卡片「管理」直到菜单真的展开(列表重排会让坐标点击偶发落空) */
 async function openCardManageMenu(cdp, title) {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     await clickCardAction(cdp, title, '管理');
@@ -753,16 +746,11 @@ async function openMineSkillDetail(cdp, appUrl, fixture) {
   await waitForText(cdp, '我的发布');
   await selectMineFilter(cdp);
   await waitForCardTitle(cdp, fixture.displayName);
-  // 全屏详情页已移除:点卡片本体打开详情浮窗。
-  // 先 ESC 关掉可能残留的上一个浮窗(同 URL hash 导航不重置页面状态)。
   await pressEscape(cdp);
   await clickCardTitle(cdp, fixture.displayName);
   await waitForPanel(cdp, fixture.displayName);
 }
 
-/** 点卡片本体(标题区域)打开详情浮窗。
- *  hash 导航到相同 URL 不会重置页面,上一个浮窗可能仍开着挡住坐标,
- *  所以用 JS 事件派发(冒泡到卡片 onClick),不依赖坐标命中。 */
 async function clickCardTitle(cdp, title) {
   let result = null;
   for (let attempt = 0; attempt < 6; attempt += 1) {
@@ -787,7 +775,6 @@ async function clickCardTitle(cdp, title) {
   await wait(350);
 }
 
-/** 等详情浮窗打开且标题就位 */
 async function waitForPanel(cdp, title, timeoutMs = 10_000) {
   return waitFor(
     cdp,
@@ -801,12 +788,10 @@ async function waitForPanel(cdp, title, timeoutMs = 10_000) {
   );
 }
 
-/** 详情浮窗内的文本(避免取到浮窗背后的卡片列表) */
 async function panelText(cdp) {
   return pageEval(cdp, () => String(document.querySelector('aside[role="dialog"]')?.textContent ?? ''));
 }
 
-/** 在详情浮窗范围内点击按钮(浮窗背后的卡片可能有同名「管理」按钮) */
 async function clickPanelText(cdp, text) {
   const result = await pageEval(cdp, (needle) => {
     const normalize = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -828,7 +813,6 @@ async function clickPanelText(cdp, text) {
   await wait(350);
 }
 
-/** 切换可见性过滤 chip(可获取/全部/我的发布) */
 async function selectVisibilityFilter(cdp, label) {
   const result = await pageEval(cdp, (needle) => {
     const normalize = (value) => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -850,7 +834,6 @@ async function selectVisibilityFilter(cdp, label) {
   );
 }
 
-/** 详情页 header 的菜单触发按钮文本是「管理」,精确匹配避免误中 README 正文 */
 async function waitForExactButton(cdp, label, timeoutMs = 10_000) {
   return waitFor(
     cdp,
@@ -882,7 +865,6 @@ async function pressEscape(cdp) {
 
 async function openMarketManagementMenu(cdp, expectedMenuText) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    // 浮窗背后的卡片也有「管理」按钮,必须在浮窗范围内点
     await clickPanelText(cdp, '管理');
     await wait(500);
     if ((await bodyText(cdp)).includes(expectedMenuText)) return;
@@ -892,7 +874,6 @@ async function openMarketManagementMenu(cdp, expectedMenuText) {
   throw new Error(`Cannot open 管理 menu with "${expectedMenuText}". Body: ${text.slice(0, 2000)}`);
 }
 
-/** 断言当前打开的菜单里某项是禁用态(审核中禁改可见性) */
 async function assertMenuItemDisabled(cdp, label) {
   const result = await pageEval(cdp, (needle) => {
     const items = Array.from(document.querySelectorAll('[role="menuitem"]'));
@@ -1091,7 +1072,6 @@ async function run() {
     assertTextMissing(publishedText, '审核未通过');
     await screenshot(cdp, screenshotsDir, 'detail-published-no-extra-status', evidence);
 
-    // ── 卡片「管理」菜单:直接展开;机审中禁改可见性 ──────────
     await navigate(cdp, `${appUrl}/#/skillhub/market`);
     await waitForText(cdp, '我的发布');
     await selectMineFilter(cdp);
@@ -1110,7 +1090,6 @@ async function run() {
     await screenshot(cdp, screenshotsDir, 'menu-no-team-transfer', evidence);
     await pressEscape(cdp);
 
-    // ── 详情页「管理」菜单(已发布,无审核锁) ─────────────────────────
     await openMineSkillDetail(cdp, appUrl, STATUS_FIXTURES[4]);
     await openMarketManagementMenu(cdp, '管理可见性');
     const detailMenuText = await bodyText(cdp);
@@ -1123,7 +1102,6 @@ async function run() {
     await screenshot(cdp, screenshotsDir, 'detail-manage-menu', evidence);
     await pressEscape(cdp);
 
-    // ── 删除确认弹窗(取消路径) ──────────────────────────────────────────
     await openMineSkillDetail(cdp, appUrl, STATUS_FIXTURES[0]);
     await openMarketManagementMenu(cdp, '删除');
     await clickText(cdp, '删除');
@@ -1132,7 +1110,6 @@ async function run() {
     await clickText(cdp, '取消');
     await waitForDialogClosed(cdp);
 
-    // ── 编辑信息:弹窗化,关闭即留在原页;保存后 Hub 读回 ─────────────────
     await openMineSkillDetail(cdp, appUrl, STATUS_FIXTURES[0]);
     await openMarketManagementMenu(cdp, '编辑信息');
     await clickText(cdp, '编辑信息');
@@ -1158,7 +1135,6 @@ async function run() {
     });
     await screenshot(cdp, screenshotsDir, 'edit-market-info-saved-readback', evidence);
 
-    // ── 管理可见性:私有 → 公开(上架已并入弹窗) ─────────────────────────
     await openMineSkillDetail(cdp, appUrl, ACTION_FIXTURES.publish);
     await openMarketManagementMenu(cdp, '管理可见性');
     await clickText(cdp, '管理可见性');
@@ -1184,7 +1160,6 @@ async function run() {
     await waitForText(cdp, '我的发布');
     await screenshot(cdp, screenshotsDir, 'action-delete-result', evidence);
 
-    // ── 管理可见性:公开 → 仅自己使用(下架已并入弹窗) ───────────────────
     await openMineSkillDetail(cdp, appUrl, ACTION_FIXTURES.delist);
     await openMarketManagementMenu(cdp, '管理可见性');
     await clickText(cdp, '管理可见性');
@@ -1195,7 +1170,6 @@ async function run() {
     await waitForPublishedVisibility(cdp, ACTION_FIXTURES.delist.slug, 'private');
     await screenshot(cdp, screenshotsDir, 'action-delist-result', evidence);
 
-    // ── 管理可见性:团队归属 → 仅自己使用(收回到个人已并入弹窗,带红色影响提示) ──
     await openMineSkillDetail(cdp, appUrl, ACTION_FIXTURES.reclaim);
     await openMarketManagementMenu(cdp, '管理可见性');
     await clickText(cdp, '管理可见性');
@@ -1208,7 +1182,6 @@ async function run() {
     await waitForPublishedVisibility(cdp, ACTION_FIXTURES.reclaim.slug, 'private');
     await screenshot(cdp, screenshotsDir, 'action-reclaim-result', evidence);
 
-    // ── 团队归属 + 发布者改个人:需先选可见对象(audience-required 守门) ──
     await openMineSkillDetail(cdp, appUrl, TEAM_SHARED_FIXTURE);
     await openMarketManagementMenu(cdp, '管理可见性');
     await clickText(cdp, '管理可见性');
@@ -1220,7 +1193,6 @@ async function run() {
     await waitForDialogClosed(cdp);
     await waitForTextGone(cdp, '请选择至少一个可见团队或部门').catch(() => undefined);
 
-    // 全屏详情路由已移除:owner 在「全部」tab 点卡片 → 浮窗只给 Clone
     await navigate(cdp, `${appUrl}/#/skillhub/market`);
     await waitForText(cdp, '我的发布');
     await selectVisibilityFilter(cdp, '全部');
@@ -1272,7 +1244,6 @@ async function run() {
       try {
         await screenshot(cdp, screenshotsDir, 'failure', evidence);
       } catch {
-        // best-effort failure evidence only
       }
     }
     throw error;

@@ -1,12 +1,16 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { apiFetchRaw } from '@/api/client';
-import { installPeerUpload } from '@/device-link/peerFileRegistry';
+import { clearMobileAgentNetMediaRoutes, resetMobileAgentNetMediaRoutes } from '@/device-link/agentNetMediaRouteStore';
+import { installPeerStreamTransport, installPeerUpload } from '@/device-link/peerFileRegistry';
 import { installMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { buildPeerAttachmentRef, parsePeerAttachmentRef, sharedTaskHostPeer } from '@cindy/device-link';
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl, setDeviceLinkApiBaseOverride } from '@/config/env';
 import { i18n } from '@/i18n';
 import { buildAttachmentOssRef, parseAttachmentOssRef } from '@/session/attachmentOssRef';
+import { attachmentFailureDiagnostic, attachmentFailureMessage } from '@/session/attachmentUploadFailure';
+import { configureNativeBackgroundUploadRuntime } from '@/session/nativeBackgroundUpload';
 import {
   deleteMobileAttachmentUpload,
   discardMobileUploadedAttachment,
@@ -17,7 +21,6 @@ import {
   uploadMobileAttachmentFromFile,
 } from '@/session/mobileAttachmentUpload';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -25,12 +28,13 @@ beforeAll(async () => {
 const readFileChunk = vi.fn(async (_uri: string, _position: number, length: number) =>
   Buffer.alloc(length, 0x78).toString('base64'),
 );
-beforeEach(() => setMobileAuthOwner('alice'));
+beforeEach(() => {
+  setMobileAuthOwner('alice');
+  setActiveSelfHostedRelay(null);
+  clearMobileAgentNetMediaRoutes();
+});
 
 describe('mobileAttachmentUpload', () => {
-  // Unit: the production attachment entries must retain the scoped destination
-  // supplied by useMobileLocalAttachments. Existing encrypted tests only used a
-  // same-account device, so dropping deviceId for sharedTaskId went unnoticed.
   it.each((['body', 'file'] as const).flatMap(path => [false, true].map(onlyEncrypted => ({ path, onlyEncrypted }))))
     ('keeps shared-task $path uploads encrypted (onlyEncrypted=$onlyEncrypted)', async ({ path, onlyEncrypted }) => {
       const deviceId = sharedTaskHostPeer('unit-shared-task', 'host'), legacy = vi.fn();
@@ -51,8 +55,6 @@ describe('mobileAttachmentUpload', () => {
         expect(legacy).not.toHaveBeenCalled();
       } finally { off(); }
     });
-  // Production file upload must select the V2 encrypting adapter before OSS,
-  // and a native failure must not send the same attachment through plaintext.
   it.each(['success', 'failure', 'unavailable'] as const)('keeps an encrypted upload on its selected adapter (native result=%s)', async (result) => {
     const legacy = vi.fn(), readFileChunk = vi.fn(async () => 'eHh4');
     const off = installMobileAgentNetMedia({ available: device => device === 'paired-v2', requiresEncryption: () => result !== 'unavailable',
@@ -72,7 +74,6 @@ describe('mobileAttachmentUpload', () => {
       expect(legacy).not.toHaveBeenCalled();
     } finally { off(); }
   });
-  // Unit: late peer completion must not retain removed uploads or an invalidated owner's pixels.
   it.each(['cancelled', 'outbox-removed', 'account-switched'] as const)('does not retain a late upload after %s', async (reason) => {
     const abort = new AbortController();
     let active = true;
@@ -91,8 +92,6 @@ describe('mobileAttachmentUpload', () => {
       expect(retainImage).not.toHaveBeenCalled();
     } finally { off(); }
   });
-  // Unit regression: background outbox calls this entry without the composer's onUploaded.
-  // The immutable snapshot must be retained before it is removed on either transport.
   it.each(['oss', 'peer'] as const)('retains the sent %s image snapshot before cleanup', async (transport) => {
     const order: string[] = [];
     let retained: { ref: string; uri: string } | undefined;
@@ -209,7 +208,6 @@ describe('mobileAttachmentUpload', () => {
         'x-oss-object-acl': 'private',
       },
       body: data,
-      // 弱网加固:Android RN fetch 无默认超时,PUT 必须带 abort signal 兜底
       signal: expect.any(AbortSignal),
     });
   });
@@ -283,7 +281,6 @@ describe('mobileAttachmentUpload', () => {
       ),
     ).rejects.toThrow('文件超过 2 GB，只能在与电脑直连时发送');
 
-    // 关键:校验发生在网络调用之前,绝不能 presign / PUT,否则会留下孤儿对象。
     expect(apiFetch).not.toHaveBeenCalled();
     expect(fetchPut).not.toHaveBeenCalled();
   });
@@ -302,7 +299,6 @@ describe('mobileAttachmentUpload', () => {
   });
 
   it('still reports the bare status when the OSS error body is unavailable', async () => {
-    // mock 无 text():读 body 失败不能吞掉主错误。
     const fetchPut = vi.fn(async () => ({
       ok: false,
       status: 403,
@@ -327,9 +323,6 @@ describe('mobileAttachmentUpload', () => {
     }, { signal: expect.any(AbortSignal), onProgress: expect.any(Function) });
   });
 
-  // Unit regression: real direct-chat PUT returned SignatureDoesNotMatch because the
-  // device-link uploader added an ACL header absent from the Chat Server signature.
-  // Existing native upload coverage checks only the device-link header contract.
   it('uploads a Chat Server file without adding unsigned OSS headers', async () => {
     const uploadFile = vi.fn(async (_url: string, _uri: string, headers: Record<string, string>) =>
       Object.keys(headers).length === 1 && headers['Content-Type'] === 'image/png'
@@ -387,6 +380,38 @@ describe('mobileAttachmentUpload', () => {
     });
   });
 
+  it.each(['copy', 'stat'])('keeps uncoded snapshot %s errors out of the composer and cleans up only the snapshot', async stage => {
+    const source = 'file:///cache/DocumentPicker/private.xlsx';
+    const cause = new Error(`Cannot copy ${source} into file:///cache/device-link-upload-1`);
+    const copyAsync = vi.fn(async (_paths: { from: string; to: string }) => {
+      if (stage === 'copy') throw cause;
+    });
+    const deleteAsync = vi.fn(async () => undefined);
+    vi.doMock('expo-file-system/legacy', () => ({
+      cacheDirectory: 'file:///cache/',
+      getInfoAsync: async (uri: string) => {
+        if (uri === source) return { exists: true, isDirectory: false, size: 4 };
+        throw cause;
+      },
+      copyAsync,
+      deleteAsync,
+    }));
+    try {
+      const apiFetch = vi.fn();
+      const error: unknown = await uploadMobileAttachmentFromFile(
+        { name: 'private.xlsx', size: 4 }, source, { token: null, deps: { apiFetch } },
+      ).catch((failure: unknown) => failure);
+      expect(attachmentFailureMessage(error, key => key)).toBe('composer.upload.copyFailed');
+      const diagnostic = attachmentFailureDiagnostic(error, key => key);
+      expect(diagnostic.report && diagnostic.error).toBe(cause);
+      expect(copyAsync).toHaveBeenCalledExactlyOnceWith({ from: source, to: expect.stringMatching(/^file:\/\/\/cache\/device-link-upload-/) });
+      expect(deleteAsync).toHaveBeenCalledExactlyOnceWith(copyAsync.mock.calls[0][0].to, { idempotent: true });
+      expect(apiFetch).not.toHaveBeenCalled();
+    } finally {
+      vi.doUnmock('expo-file-system/legacy');
+    }
+  });
+
   it('hashes and uploads the same immutable snapshot file', async () => {
     const apiFetch = vi.fn(async () => ({
       putUrl: 'https://oss.example/upload',
@@ -430,9 +455,6 @@ describe('mobileAttachmentUpload', () => {
   });
 
   it('falls back to application/octet-stream in BOTH presign and PUT headers when mimeType is missing', async () => {
-    // 回归:mimeType 缺失时预签名不锁 Content-Type,而 expo 原生直传层自动补
-    // application/octet-stream,签名不一致 → OSS SignatureDoesNotMatch 403
-    // (2026-07 粘贴图片实撞)。两端必须同源兜底到 octet-stream。
     const apiFetch = vi.fn(async () => ({
       putUrl: 'https://oss.example/upload',
       key: 'cindy/device-link/user-1/file.pdf',
@@ -519,7 +541,6 @@ describe('mobileAttachmentUpload', () => {
     await expect(putMobileAttachmentUploadFromFile('https://oss.example/upload', 'file:///tmp/x.png', 'image/png', {
       uploadFile,
     })).rejects.toThrow('附件上传失败：HTTP 403');
-    // HTTP 状态码失败是签名/权限类问题,重试无意义,只允许调用一次。
     expect(uploadFile).toHaveBeenCalledTimes(1);
   });
 
@@ -608,9 +629,6 @@ describe('mobileAttachmentUpload', () => {
     expect(uploadFile).toHaveBeenCalledTimes(2);
   });
 
-  // Overseas accelerate fallback: presign-put may return an optional accelerateUrl (same bucket/key).
-  // Only the existing retry switches to it, for both production upload entries; a non-retryable
-  // rejection never touches it, and a missing/malformed one keeps the original same-URL retry.
   it.each([
     { name: 'file: retry via accelerate route', path: 'file', accelerateUrl: 'https://bucket.oss-accelerate.example/upload', first: 'network', urls: ['put', 'accelerate'], ok: true },
     { name: 'memory: retry via accelerate route', path: 'body', accelerateUrl: 'https://bucket.oss-accelerate.example/upload', first: 'network', urls: ['put', 'accelerate'], ok: true },
@@ -735,6 +753,28 @@ describe('mobileAttachmentUpload', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('persists the new native attempt before switching to the accelerate URL', async () => {
+    const ids: string[] = [];
+    const startUpload = vi.fn(async ({ transferId }: { transferId: string }) => {
+      expect(transferId).toBe(ids.at(-1));
+      return { transferId, status: ids.length === 1 ? 503 : 200 };
+    });
+    const acknowledgeUpload = vi.fn(async () => {});
+    configureNativeBackgroundUploadRuntime({ platform: 'ios', native: { startUpload, acknowledgeUpload } });
+    try {
+      await putMobileAttachmentUploadFromFile('https://oss.example/primary', 'file:///photo.png', 'image/png', {}, {
+        accelerateUrl: 'https://oss.example/accelerate',
+        onTransferAttempt: async id => { ids.push(id); },
+      });
+      expect(new Set(ids).size).toBe(2);
+      expect(startUpload).toHaveBeenNthCalledWith(1, expect.objectContaining({ url: 'https://oss.example/primary', transferId: ids[0] }));
+      expect(startUpload).toHaveBeenNthCalledWith(2, expect.objectContaining({ url: 'https://oss.example/accelerate', transferId: ids[1] }));
+      expect(acknowledgeUpload.mock.calls).toEqual([[ids[0]]]);
+    } finally {
+      configureNativeBackgroundUploadRuntime({ platform: 'unknown', native: null });
+    }
+  });
+
   it('propagates external cancellation without retrying', async () => {
     const outer = new AbortController();
     const uploadFile = vi.fn((_url: string, _fileUri: string, _headers: Record<string, string>, opts?: { signal?: AbortSignal }) =>
@@ -789,7 +829,6 @@ describe('mobileAttachmentUpload', () => {
   });
 
   it('does not call the media DELETE endpoint for non-OSS attachments or when delete fails', async () => {
-    // 远端路径附件没有中转对象:不发 DELETE。
     const apiFetch = vi.fn(async () => ({ deleted: true }));
     discardMobileUploadedAttachment({ path: '/Users/me/docs/spec.pdf' }, {
       getToken: async () => 'token-1',
@@ -798,7 +837,6 @@ describe('mobileAttachmentUpload', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(apiFetch).not.toHaveBeenCalled();
 
-    // best-effort:DELETE 失败静默,不向上抛(unhandled rejection 会让本用例失败)。
     const failingFetch = vi.fn(async () => {
       throw new Error('network down');
     });
@@ -816,7 +854,6 @@ describe('mobileAttachmentUpload', () => {
   });
 });
 
-// 共享任务附件只在官方存储(docs/self-hosted-relay-plan.md §15.6):走自建中转时删除也不能发往中转。
 describe('deleteMobileAttachmentUpload', () => {
   it('deletes shared-task objects on the official service and others on the current relay', async () => {
     const apiFetch = vi.fn(async (_path: string, _options: { baseUrl?: string }) => ({ deleted: true }));
@@ -833,4 +870,887 @@ describe('deleteMobileAttachmentUpload', () => {
       'https://relay.home.example',
     ]);
   });
+});
+
+describe('Agent-Net preferences readiness before attachment upload', () => {
+  it('awaits backend.prepare before checking encryption requirements on cold start', async () => {
+    let ready = false;
+    const prepare = vi.fn(async () => {
+      await Promise.resolve();
+      ready = true;
+    });
+    const uninstall = installMobileAgentNetMedia({
+      prepare,
+      available: () => false,
+      requiresEncryption: () => !ready,
+      upload: async () => null,
+    });
+    const apiFetch = vi.fn(async () => ({
+      putUrl: 'https://oss.example.test/put',
+      key: 'cindy/device-link/u1/cold-start.pdf',
+      expiresAt: '2026-12-01T00:00:00Z',
+    }));
+    const uploadFile = vi.fn(async () => ({ status: 200 }));
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'cold-start.pdf', size: 4, mimeType: 'application/pdf' },
+        'file:///share/cold-start.pdf',
+        {
+          token: 'token-1',
+          deviceId: 'mac-1',
+          deps: {
+            apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+            uploadFile,
+            readFileChunk: async () => Buffer.from('%PDF').toString('base64'),
+          },
+        },
+      );
+      expect(prepare).toHaveBeenCalled();
+      expect(attachment.name).toBe('cold-start.pdf');
+      expect(uploadFile).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+    }
+  });
+
+  it('reads file:// encrypted uploads directly through a single binary handle and closes it afterwards', async () => {
+    const payload = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const close = vi.fn();
+    const openFile = vi.fn(() => {
+      let currentOffset = 0;
+      return {
+        get offset() { return currentOffset; },
+        set offset(next: number | null) { currentOffset = next ?? 0; },
+        async readBytes(length: number) {
+          return payload.subarray(currentOffset, currentOffset + length);
+        },
+        close,
+      };
+    });
+    const uninstall = installMobileAgentNetMedia({
+      available: device => device === 'mac-native',
+      requiresEncryption: () => true,
+      async upload(options) {
+        expect(await options.read(0, 4)).toEqual(new Uint8Array([1, 2, 3, 4]));
+        expect(await options.read(4, 2)).toEqual(new Uint8Array([5, 6]));
+        return { key: 'agent-net-v3/native-binary-read', sha256: 'c'.repeat(64) };
+      },
+    });
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'clip.bin', size: 6, mimeType: 'application/octet-stream' },
+        'file:///cache/clip.bin',
+        {
+          token: 'token-1',
+          deviceId: 'mac-native',
+          deps: {
+            snapshotFile: async uri => ({ uri, size: 6 }),
+            openFile,
+          },
+        },
+      );
+      expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('agent-net-v3/native-binary-read');
+      expect(openFile).toHaveBeenCalledOnce();
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      uninstall();
+    }
+  });
+});
+
+describe('retryable upload error metadata', () => {
+  it('marks transport and 5xx upload errors as retryable without setting a wire .code prefix, while keeping 403 permanent', async () => {
+    vi.useFakeTimers();
+    try {
+      const captureError = async (work: () => Promise<void>) => {
+        const pending = work().then(() => null, (err) => err as Error & { retryable?: boolean; code?: string });
+        await vi.advanceTimersByTimeAsync(1_000);
+        return pending;
+      };
+
+      const transportErr = await captureError(() => putMobileAttachmentUploadFromFile(
+        'https://oss.example/upload',
+        'file:///tmp/x.png',
+        'image/png',
+        { uploadFile: vi.fn(async () => { throw new Error('The network connection was lost.'); }) },
+      ));
+      expect(transportErr).not.toBeNull();
+      expect(transportErr?.retryable).toBe(true);
+      expect(transportErr?.code).toBeUndefined();
+
+      const http503Err = await captureError(() => putMobileAttachmentUploadFromFile(
+        'https://oss.example/upload',
+        'file:///tmp/x.png',
+        'image/png',
+        { uploadFile: vi.fn(async () => ({ status: 503 })) },
+      ));
+      expect(http503Err).not.toBeNull();
+      expect(http503Err?.retryable).toBe(true);
+      expect(http503Err?.code).toBeUndefined();
+
+      const http403Err = await captureError(() => putMobileAttachmentUploadFromFile(
+        'https://oss.example/upload',
+        'file:///tmp/x.png',
+        'image/png',
+        { uploadFile: vi.fn(async () => ({ status: 403 })) },
+      ));
+      expect(http403Err).not.toBeNull();
+      expect(http403Err?.retryable).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('OSS upload parallelization and accelerate route memory', () => {
+  it('runs presign and sha256 concurrently when Peer upload is not attempted and settles sha256 before cleanup on presign failure', async () => {
+    let releasePresign!: () => void;
+    let releaseHash!: () => void;
+    let presignStarted = false;
+    let hashStarted = false;
+    let bothOverlapped = false;
+
+    const apiFetch = vi.fn(async () => {
+      presignStarted = true;
+      if (hashStarted) bothOverlapped = true;
+      await new Promise<void>((resolve) => { releasePresign = resolve; });
+      return {
+        putUrl: 'https://oss.example/upload',
+        key: 'cindy/device-link/u/parallel.bin',
+        expiresAt: '2026-12-01T00:00:00Z',
+      };
+    });
+    const readChunk = vi.fn(async () => {
+      hashStarted = true;
+      if (presignStarted) bothOverlapped = true;
+      await new Promise<void>((resolve) => { releaseHash = resolve; });
+      return Buffer.from('abcd').toString('base64');
+    });
+    const uploadFile = vi.fn(async () => ({ status: 200 }));
+
+    const offPeer = installPeerUpload(async () => null, () => false);
+    try {
+      const pending = uploadMobileAttachmentFromFile(
+        { name: 'parallel.bin', size: 4, mimeType: 'application/octet-stream' },
+        'file:///parallel.bin',
+        {
+          token: 'token',
+          deviceId: 'mac-in-cooldown',
+          deps: {
+            apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+            readFileChunk: readChunk,
+            uploadFile,
+          },
+        },
+      );
+      await vi.waitFor(() => expect(presignStarted && hashStarted).toBe(true));
+      expect(bothOverlapped).toBe(true);
+      releasePresign();
+      releaseHash();
+      const attachment = await pending;
+      expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('cindy/device-link/u/parallel.bin');
+    } finally {
+      offPeer();
+    }
+
+    const events: string[] = [];
+    let releaseChunk!: () => void;
+    const failApiFetch = vi.fn(async () => {
+      throw new Error('PRESIGN_FAILED');
+    });
+    const slowOpenFile = vi.fn(() => ({
+      offset: 0 as number | null,
+      async readBytes(length: number) {
+        events.push('read-start');
+        await new Promise<void>((resolve) => { releaseChunk = resolve; });
+        events.push('read-end');
+        return new Uint8Array(length);
+      },
+      close() {
+        events.push('handle-close');
+      },
+    }));
+    const cleanup = vi.fn(async () => {
+      events.push('snapshot-cleanup');
+    });
+    const failed = uploadMobileAttachmentFromFile(
+      { name: 'abort.bin', size: 2 * 1024 * 1024, mimeType: 'application/octet-stream' },
+      'file:///abort.bin',
+      {
+        token: 'token',
+        deps: {
+          apiFetch: failApiFetch as unknown as typeof apiFetchRaw,
+          snapshotFile: async (uri) => ({ uri, size: 2 * 1024 * 1024, cleanup }),
+          openFile: slowOpenFile,
+        },
+      },
+    ).catch((err: Error) => err);
+    await vi.waitFor(() => expect(events).toContain('read-start'));
+    expect(events).not.toContain('snapshot-cleanup');
+    releaseChunk();
+    const err = await failed;
+    expect(err).toBeInstanceOf(Error);
+    expect(events.indexOf('handle-close')).toBeGreaterThan(-1);
+    expect(events.indexOf('snapshot-cleanup')).toBeGreaterThan(events.indexOf('handle-close'));
+  });
+
+  it('switches a stalled primary PUT to accelerate at primary cutoff, remembers accelerate, falls back on accelerate 403, and resets on account, relay, or network change', async () => {
+    vi.useFakeTimers();
+    try {
+      const putUrl = 'https://oss.example/upload';
+      const accelerateUrl = 'https://bucket.oss-accelerate.example/upload';
+      const apiFetch = vi.fn(async (endpoint: string) =>
+        endpoint === '/api/device-link/media/presign-put'
+          ? { putUrl, accelerateUrl, key: 'cindy/device-link/u/route.bin', expiresAt: 'x' }
+          : { deleted: true },
+      );
+
+      const seen: string[] = [];
+      let mode: 'stall-primary' | 'healthy-acc' | 'acc-403' | 'healthy-primary' = 'stall-primary';
+      const uploadFile = vi.fn((url: string, _uri: string, _headers: Record<string, string>, opts?: { signal?: AbortSignal }) => {
+        const kind = url === accelerateUrl ? 'accelerate' : 'put';
+        seen.push(kind);
+        if (mode === 'stall-primary' && kind === 'put') {
+          return new Promise<{ status: number }>(() => {});
+        }
+        if (mode === 'acc-403' && kind === 'accelerate') {
+          return Promise.resolve({ status: 403 });
+        }
+        expect(opts?.signal?.aborted).toBe(false);
+        return Promise.resolve({ status: 200 });
+      });
+
+      const candidate = { name: 'route.bin', size: 512 * 1024, mimeType: 'application/octet-stream' };
+      const makeOpts = () => ({
+        token: 'token',
+        deps: {
+          apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+          uploadFile,
+          snapshotFile: async (uri: string) => ({ uri, size: candidate.size }),
+          readFileChunk: async (_uri: string, _pos: number, len: number) => Buffer.alloc(len, 1).toString('base64'),
+        },
+      });
+
+      const first = uploadMobileAttachmentFromFile(candidate, 'file:///route.bin', makeOpts());
+      await vi.advanceTimersByTimeAsync(6_000);
+      await first;
+      expect(seen).toEqual(['put', 'accelerate']);
+      expect(vi.getTimerCount()).toBe(0);
+
+      seen.length = 0;
+      mode = 'healthy-acc';
+      await uploadMobileAttachmentFromFile(candidate, 'file:///route.bin', makeOpts());
+      expect(seen).toEqual(['accelerate']);
+
+      seen.length = 0;
+      mode = 'acc-403';
+      await uploadMobileAttachmentFromFile(candidate, 'file:///route.bin', makeOpts());
+      expect(seen).toEqual(['accelerate', 'put']);
+
+      seen.length = 0;
+      mode = 'stall-primary';
+      const warmAgain = uploadMobileAttachmentFromFile(candidate, 'file:///route.bin', makeOpts());
+      await vi.advanceTimersByTimeAsync(6_000);
+      await warmAgain;
+      expect(seen).toEqual(['put', 'accelerate']);
+
+      seen.length = 0;
+      mode = 'healthy-primary';
+      resetMobileAgentNetMediaRoutes();
+      await uploadMobileAttachmentFromFile(candidate, 'file:///route.bin', makeOpts());
+      expect(seen).toEqual(['put']);
+
+      seen.length = 0;
+      mode = 'stall-primary';
+      const warmForRelay = uploadMobileAttachmentFromFile(candidate, 'file:///route.bin', makeOpts());
+      await vi.advanceTimersByTimeAsync(6_000);
+      await warmForRelay;
+      setActiveSelfHostedRelay({
+        relayId: '11111111-1111-4111-8111-111111111111',
+        name: 'Self Hosted',
+        baseUrl: 'https://relay.example.test',
+        credential: 'unit-cred',
+        signing: null,
+      });
+      seen.length = 0;
+      mode = 'healthy-primary';
+      await uploadMobileAttachmentFromFile(candidate, 'file:///route.bin', makeOpts());
+      expect(seen).toEqual(['put']);
+
+      seen.length = 0;
+      mode = 'stall-primary';
+      const warmForOwner = uploadMobileAttachmentFromFile(candidate, 'file:///route.bin', makeOpts());
+      await vi.advanceTimersByTimeAsync(6_000);
+      await warmForOwner;
+      setMobileAuthOwner('bob');
+      seen.length = 0;
+      mode = 'healthy-primary';
+      await uploadMobileAttachmentFromFile(candidate, 'file:///route.bin', makeOpts());
+      expect(seen).toEqual(['put']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('switches a crawling primary PUT below 128 KiB/s to accelerate after the 6s slow probe window', async () => {
+    vi.useFakeTimers();
+    try {
+      const putUrl = 'https://oss.example/upload';
+      const accelerateUrl = 'https://bucket.oss-accelerate.example/upload';
+      const apiFetch = vi.fn(async () => ({
+        putUrl,
+        accelerateUrl,
+        key: 'cindy/device-link/u/slow.bin',
+        expiresAt: 'x',
+      }));
+      const seen: string[] = [];
+      let progress!: (bytes: number) => void;
+      const uploadFile = vi.fn((url: string, _uri: string, _headers: Record<string, string>, opts?: { onProgress?: (bytes: number) => void }) => {
+        const kind = url === accelerateUrl ? 'accelerate' : 'put';
+        seen.push(kind);
+        if (kind === 'put') {
+          progress = opts!.onProgress!;
+          return new Promise<{ status: number }>(() => {});
+        }
+        return Promise.resolve({ status: 200 });
+      });
+      const candidate = { name: 'slow.bin', size: 2 * 1024 * 1024, mimeType: 'application/octet-stream' };
+      const pending = uploadMobileAttachmentFromFile(candidate, 'file:///slow.bin', {
+        token: 'token',
+        deps: {
+          apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+          uploadFile,
+          snapshotFile: async (uri: string) => ({ uri, size: candidate.size }),
+          readFileChunk: async (_uri: string, _pos: number, len: number) => Buffer.alloc(len, 1).toString('base64'),
+        },
+      });
+      await vi.waitFor(() => expect(typeof progress).toBe('function'));
+      progress(64 * 1024);
+      await vi.advanceTimersByTimeAsync(3_000);
+      progress(128 * 1024);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await pending;
+      expect(seen).toEqual(['put', 'accelerate']);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives primary a full normal timeout budget after a short primary probe times out and accelerate returns 403 or fails', async () => {
+    vi.useFakeTimers();
+    try {
+      const putUrl = 'https://oss.example/upload';
+      const accelerateUrl = 'https://bucket.oss-accelerate.example/upload';
+      const apiFetch = vi.fn(async (endpoint: string) =>
+        endpoint === '/api/device-link/media/presign-put'
+          ? { putUrl, accelerateUrl, key: 'cindy/device-link/u/probe-fallback.bin', expiresAt: 'x' }
+          : { deleted: true },
+      );
+
+      const seen: string[] = [];
+      let resolveThird!: (value: { status: number }) => void;
+      let thirdSignal!: AbortSignal;
+      const uploadFile = vi.fn((url: string, _uri: string, _headers: Record<string, string>, opts?: { signal?: AbortSignal }) => {
+        const kind = url === accelerateUrl ? 'accelerate' : 'put';
+        seen.push(kind);
+        if (seen.length === 1) {
+          return new Promise<{ status: number }>(() => {});
+        }
+        if (seen.length === 2) {
+          return Promise.resolve({ status: 403 });
+        }
+        thirdSignal = opts!.signal!;
+        return new Promise<{ status: number }>((resolve) => { resolveThird = resolve; });
+      });
+
+      const candidate = { name: 'probe-fallback.bin', size: 512 * 1024, mimeType: 'application/octet-stream' };
+      const pending = uploadMobileAttachmentFromFile(candidate, 'file:///probe-fallback.bin', {
+        token: 'token',
+        deps: {
+          apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+          uploadFile,
+          snapshotFile: async (uri: string) => ({ uri, size: candidate.size }),
+          readFileChunk: async (_uri: string, _pos: number, len: number) => Buffer.alloc(len, 1).toString('base64'),
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(6_000);
+      await vi.waitFor(() => expect(seen).toEqual(['put', 'accelerate', 'put']));
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(thirdSignal.aborted).toBe(false);
+      resolveThird({ status: 200 });
+      const attachment = await pending;
+      expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('cindy/device-link/u/probe-fallback.bin');
+      expect(vi.getTimerCount()).toBe(0);
+
+      seen.length = 0;
+      const nextUpload = vi.fn(async (url: string) => {
+        seen.push(url === accelerateUrl ? 'accelerate' : 'put');
+        return { status: 200 };
+      });
+      await uploadMobileAttachmentFromFile(candidate, 'file:///probe-fallback.bin', {
+        token: 'token',
+        deps: {
+          apiFetch: apiFetch as unknown as typeof apiFetchRaw,
+          uploadFile: nextUpload,
+          snapshotFile: async (uri: string) => ({ uri, size: candidate.size }),
+          readFileChunk: async (_uri: string, _pos: number, len: number) => Buffer.alloc(len, 1).toString('base64'),
+        },
+      });
+      expect(seen).toEqual(['put']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deletes successful presigns when parallel hashing fails or cancels before or after presign settles, unless owner or relay changed', async () => {
+    const deletedKeys: string[] = [];
+    const makeApiFetch = (key: string, gate?: Promise<void>) => vi.fn(async (endpoint: string, init?: { method?: string; body?: { key?: string } }) => {
+      if (endpoint === '/api/device-link/media/presign-put') {
+        if (gate) await gate;
+        return { putUrl: 'https://oss.example/upload', key, expiresAt: '2026-12-01T00:00:00Z' };
+      }
+      if (endpoint === '/api/device-link/media' && init?.method === 'DELETE' && init.body?.key) {
+        deletedKeys.push(init.body.key);
+      }
+      return { deleted: true };
+    });
+
+    const earlyKey = 'cindy/device-link/u/early-presign.bin';
+    let releaseEarlyHash!: () => void;
+    const earlyApiFetch = makeApiFetch(earlyKey);
+    const earlyAbort = new AbortController();
+    const earlyPending = uploadMobileAttachmentFromFile(
+      { name: 'early.bin', size: 4, mimeType: 'application/octet-stream' },
+      'file:///early.bin',
+      {
+        token: 'token',
+        signal: earlyAbort.signal,
+        deps: {
+          apiFetch: earlyApiFetch as unknown as typeof apiFetchRaw,
+          snapshotFile: async (uri) => ({ uri, size: 4 }),
+          readFileChunk: async () => {
+            await new Promise<void>((resolve) => { releaseEarlyHash = resolve; });
+            return Buffer.from('abcd').toString('base64');
+          },
+        },
+      },
+    );
+    await vi.waitFor(() => expect(earlyApiFetch).toHaveBeenCalledWith('/api/device-link/media/presign-put', expect.anything()));
+    await vi.waitFor(() => expect(typeof releaseEarlyHash).toBe('function'));
+    earlyAbort.abort();
+    releaseEarlyHash();
+    await expect(earlyPending).rejects.toThrow();
+    expect(deletedKeys).toEqual([earlyKey]);
+
+    deletedKeys.length = 0;
+    const lateKey = 'cindy/device-link/u/late-presign.bin';
+    let releaseLatePresign!: () => void;
+    const lateApiFetch = makeApiFetch(lateKey, new Promise<void>((resolve) => { releaseLatePresign = resolve; }));
+    await expect(uploadMobileAttachmentFromFile(
+      { name: 'late.bin', size: 4, mimeType: 'application/octet-stream' },
+      'file:///late.bin',
+      {
+        token: 'token',
+        deps: {
+          apiFetch: lateApiFetch as unknown as typeof apiFetchRaw,
+          snapshotFile: async (uri) => ({ uri, size: 4 }),
+          readFileChunk: async () => { throw new Error('READ_IO_FAILED'); },
+        },
+      },
+    )).rejects.toThrow('READ_IO_FAILED');
+    expect(deletedKeys).toEqual([]);
+    releaseLatePresign();
+    await vi.waitFor(() => expect(deletedKeys).toEqual([lateKey]));
+
+    deletedKeys.length = 0;
+    const cancelInFlightKey = 'cindy/device-link/u/cancel-inflight.bin';
+    let releaseCancelPresign!: () => void;
+    let releaseCancelHash!: () => void;
+    let cancelPresignStarted = false;
+    const cancelApiFetch = vi.fn(async (endpoint: string, init?: { method?: string; body?: { key?: string } }) => {
+      if (endpoint === '/api/device-link/media/presign-put') {
+        cancelPresignStarted = true;
+        await new Promise<void>((resolve) => { releaseCancelPresign = resolve; });
+        return { putUrl: 'https://oss.example/upload', key: cancelInFlightKey, expiresAt: '2026-12-01T00:00:00Z' };
+      }
+      if (endpoint === '/api/device-link/media' && init?.method === 'DELETE' && init.body?.key) {
+        deletedKeys.push(init.body.key);
+      }
+      return { deleted: true };
+    });
+    const cancelAbort = new AbortController();
+    const cancelPending = uploadMobileAttachmentFromFile(
+      { name: 'cancel.bin', size: 4, mimeType: 'application/octet-stream' },
+      'file:///cancel.bin',
+      {
+        token: 'token',
+        signal: cancelAbort.signal,
+        deps: {
+          apiFetch: cancelApiFetch as unknown as typeof apiFetchRaw,
+          snapshotFile: async (uri) => ({ uri, size: 4 }),
+          readFileChunk: async () => {
+            await new Promise<void>((resolve) => { releaseCancelHash = resolve; });
+            return Buffer.from('abcd').toString('base64');
+          },
+        },
+      },
+    );
+    await vi.waitFor(() => expect(cancelPresignStarted && typeof releaseCancelHash === 'function').toBe(true));
+    cancelAbort.abort();
+    releaseCancelHash();
+    await expect(cancelPending).rejects.toThrow();
+    expect(deletedKeys).toEqual([]);
+    releaseCancelPresign();
+    await vi.waitFor(() => expect(deletedKeys).toEqual([cancelInFlightKey]));
+
+    deletedKeys.length = 0;
+    const switchedKey = 'cindy/device-link/u/owner-switched.bin';
+    let releaseSwitchedPresign!: () => void;
+    const switchedApiFetch = makeApiFetch(switchedKey, new Promise<void>((resolve) => { releaseSwitchedPresign = resolve; }));
+    await expect(uploadMobileAttachmentFromFile(
+      { name: 'switched.bin', size: 4, mimeType: 'application/octet-stream' },
+      'file:///switched.bin',
+      {
+        token: 'token',
+        deps: {
+          apiFetch: switchedApiFetch as unknown as typeof apiFetchRaw,
+          snapshotFile: async (uri) => ({ uri, size: 4 }),
+          readFileChunk: async () => { throw new Error('READ_IO_FAILED'); },
+        },
+      },
+    )).rejects.toThrow('READ_IO_FAILED');
+    setMobileAuthOwner('bob');
+    releaseSwitchedPresign();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(deletedKeys).toEqual([]);
+
+    setMobileAuthOwner('alice');
+    deletedKeys.length = 0;
+    const bodyKey = 'cindy/device-link/u/body-hash-fail.bin';
+    const bodyApiFetch = makeApiFetch(bodyKey);
+    const brokenBlob = new Blob(['abcd']);
+    vi.spyOn(brokenBlob, 'slice').mockReturnValueOnce({
+      arrayBuffer: () => Promise.reject(new Error('BLOB_READ_FAILED')),
+    } as unknown as Blob);
+    const bodyFetch = vi.fn();
+    await expect(uploadMobileAttachment(
+      { name: 'body.bin', size: 4, mimeType: 'application/octet-stream' },
+      brokenBlob,
+      {
+        token: 'token',
+        deps: { apiFetch: bodyApiFetch as unknown as typeof apiFetchRaw, fetch: bodyFetch as unknown as typeof fetch },
+      },
+    )).rejects.toThrow('BLOB_READ_FAILED');
+    expect(bodyFetch).not.toHaveBeenCalled();
+    expect(deletedKeys).toEqual([bodyKey]);
+  });
+});
+
+describe('Agent-Net LAN direct encrypted upload', () => {
+  it('prefers encrypted LAN direct peer upload over cloud OSS when Agent-Net direct stream is active', async () => {
+    const legacy = vi.fn();
+    const cloudUpload = vi.fn(async () => ({ key: 'agent-net-v3/should-not-use', sha256: 'b'.repeat(64) }));
+    const onProgress = vi.fn();
+    const peer = vi.fn(async (_device, _uri, metadata, _signal, progress) => {
+      progress?.(metadata.size, metadata.size);
+      return buildPeerAttachmentRef({ ...metadata, ticket: '11111111-1111-4111-8111-111111111111' });
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: device => device === 'host-lan',
+      requiresEncryption: () => true,
+      upload: cloudUpload,
+    });
+    const offStream = installPeerStreamTransport(
+      device => device === 'host-lan',
+      device => device === 'host-lan' ? 'direct' : null,
+    );
+    const offPeer = installPeerUpload(peer);
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'lan-photo.png', size: 4, mimeType: 'image/png' },
+        'file:///lan-photo.png',
+        {
+          deviceId: 'host-lan',
+          token: 'unit-unused-token',
+          onProgress,
+          deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+        },
+      );
+      expect(peer).toHaveBeenCalledOnce();
+      expect(peer).toHaveBeenCalledWith(
+        'host-lan',
+        'file:///lan-photo.png',
+        expect.objectContaining({ size: 4, mimeType: 'image/png', originalName: 'lan-photo.png' }),
+        undefined,
+        onProgress,
+        { requireDirectStream: true, assertCurrent: expect.any(Function) },
+      );
+      expect(parsePeerAttachmentRef(attachment.path)?.ticket).toBe('11111111-1111-4111-8111-111111111111');
+      expect(onProgress).toHaveBeenCalledWith(4, 4);
+      expect(cloudUpload).not.toHaveBeenCalled();
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each([
+    ['relay', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, true],
+    ['relay', 0, 'AGENT_NET_NETWORK_ERROR', 4, true],
+    ['relay', 403, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+    ['relay', 0, 'AGENT_NET_OWNER_CHANGED', 4, false],
+    ['relay', 0, 'AGENT_NET_REQUEST_TIMEOUT', 256 * 1024 + 1, false],
+    ['offline', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+    ['shared', 0, 'AGENT_NET_REQUEST_TIMEOUT', 4, false],
+  ] as const)('limits encrypted session fallback after a cloud failure (%s, %i, %s, %i)', async (mode, status, code, size, fallback) => {
+    const deviceId = mode === 'shared' ? sharedTaskHostPeer('unit-shared-task', 'host') : 'host-remote';
+    const legacy = vi.fn();
+    const failure = Object.assign(new Error(code), { status, code });
+    const peer = vi.fn(async (_device, _uri, metadata) =>
+      buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' }));
+    const offMedia = installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async () => { throw failure; },
+    });
+    const offStream = installPeerStreamTransport(() => true, () => mode === 'offline' ? null : 'relay');
+    const offPeer = installPeerUpload(peer);
+    try {
+      const pending = uploadMobileAttachmentFromFile(
+        { name: 'doc.txt', size, mimeType: 'text/plain' }, 'file:///doc.txt',
+        { deviceId, token: null, deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk } },
+      );
+      if (fallback) {
+        expect(parsePeerAttachmentRef((await pending).path)?.ticket).toBe('22222222-2222-4222-8222-222222222222');
+        expect(peer).toHaveBeenCalledWith(deviceId, expect.any(String), expect.anything(), undefined, undefined,
+          { requireAgentNetStream: true, assertCurrent: expect.any(Function) });
+      } else {
+        await expect(pending).rejects.toBe(failure);
+        expect(peer).not.toHaveBeenCalled();
+      }
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each(['direct', 'relay'] as const)('does not retry the same failed direct path and releases the file before changing to %s', async path => {
+    let route: 'direct' | 'relay' = 'direct';
+    let handles = 0;
+    const openFile = vi.fn(() => {
+      handles++;
+      return { offset: 0, readBytes: async () => new Uint8Array(4), close: () => { handles--; } };
+    });
+    const failure = Object.assign(new Error('offline'), { status: 0, code: 'AGENT_NET_NETWORK_ERROR' });
+    const peer = vi.fn(async (_device, _uri, metadata) => {
+      expect(handles).toBe(0);
+      if (route === 'direct') return null;
+      return buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' });
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: () => true, requiresEncryption: () => true,
+      upload: async options => { await options.read(0, 4); route = path; throw failure; },
+    });
+    const offStream = installPeerStreamTransport(() => true, () => route);
+    const offPeer = installPeerUpload(peer);
+    try {
+      const pending = uploadMobileAttachmentFromFile(
+        { name: 'doc.txt', size: 4, mimeType: 'text/plain' }, 'file:///doc.txt',
+        { deviceId: 'host', token: null, deps: { snapshotFile: async uri => ({ uri, size: 4 }), openFile } },
+      );
+      if (path === 'relay') expect(parsePeerAttachmentRef((await pending).path)?.ticket).toBe('22222222-2222-4222-8222-222222222222');
+      else await expect(pending).rejects.toBe(failure);
+      expect(peer).toHaveBeenCalledTimes(path === 'relay' ? 2 : 1);
+      expect(openFile).toHaveBeenCalledTimes(2);
+      expect(handles).toBe(0);
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each(['relay', 'null', 'shared-task'] as const)(
+    'skips peer upload and uses encrypted cloud OSS when mode is %s',
+    async (mode) => {
+      const deviceId = mode === 'shared-task' ? sharedTaskHostPeer('unit-shared-task', 'host') : 'host-remote';
+      const legacy = vi.fn();
+      const peer = vi.fn(async (_device, _uri, metadata) =>
+        buildPeerAttachmentRef({ ...metadata, ticket: '22222222-2222-4222-8222-222222222222' }));
+      const cloudUpload = vi.fn(async () => ({ key: 'agent-net-v3/cloud-path', sha256: 'c'.repeat(64) }));
+      const offMedia = installMobileAgentNetMedia({
+        available: device => device === deviceId,
+        requiresEncryption: () => true,
+        upload: cloudUpload,
+      });
+      const offStream = installPeerStreamTransport(
+        device => device === deviceId,
+        () => (mode === 'relay' ? 'relay' : mode === 'null' ? null : 'direct'),
+      );
+      const offPeer = installPeerUpload(peer);
+      try {
+        const attachment = await uploadMobileAttachmentFromFile(
+          { name: 'doc.txt', size: 4, mimeType: 'text/plain' },
+          'file:///doc.txt',
+          {
+            deviceId,
+            ...(mode === 'shared-task' ? { sharedTaskId: 'unit-shared-task' } : {}),
+            token: 'unit-unused-token',
+            deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+          },
+        );
+        expect(peer).not.toHaveBeenCalled();
+        expect(cloudUpload).toHaveBeenCalledOnce();
+        expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('agent-net-v3/cloud-path');
+        expect(legacy).not.toHaveBeenCalled();
+      } finally {
+        offPeer();
+        offStream();
+        offMedia();
+      }
+    },
+  );
+
+  it('falls back to encrypted cloud OSS without touching legacy OSS when direct encrypted peer returns null', async () => {
+    const legacy = vi.fn();
+    const peer = vi.fn(async () => null);
+    const cloudUpload = vi.fn(async () => ({ key: 'agent-net-v3/fallback-cloud', sha256: 'd'.repeat(64) }));
+    const offMedia = installMobileAgentNetMedia({
+      available: device => device === 'host-lan',
+      requiresEncryption: () => true,
+      upload: cloudUpload,
+    });
+    const offStream = installPeerStreamTransport(
+      device => device === 'host-lan',
+      () => 'direct',
+    );
+    const offPeer = installPeerUpload(peer);
+    try {
+      const attachment = await uploadMobileAttachmentFromFile(
+        { name: 'note.txt', size: 4, mimeType: 'text/plain' },
+        'file:///note.txt',
+        {
+          deviceId: 'host-lan',
+          token: 'unit-unused-token',
+          deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+        },
+      );
+      expect(peer).toHaveBeenCalledOnce();
+      expect(peer).toHaveBeenCalledWith(
+        'host-lan',
+        'file:///note.txt',
+        expect.objectContaining({ size: 4, mimeType: 'text/plain', originalName: 'note.txt' }),
+        undefined,
+        undefined,
+        { requireDirectStream: true, assertCurrent: expect.any(Function) },
+      );
+      expect(cloudUpload).toHaveBeenCalledOnce();
+      expect(parseAttachmentOssRef(attachment.path)?.ossKey).toBe('agent-net-v3/fallback-cloud');
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it('rejects rather than falling back to legacy OSS if encrypted backend disappears after direct peer declines', async () => {
+    let available = true;
+    const legacy = vi.fn();
+    const cloudUpload = vi.fn();
+    const peer = vi.fn(async () => {
+      available = false;
+      return null;
+    });
+    const offMedia = installMobileAgentNetMedia({
+      available: device => device === 'host-lan' && available,
+      requiresEncryption: () => true,
+      upload: cloudUpload,
+    });
+    const offStream = installPeerStreamTransport(
+      device => device === 'host-lan',
+      () => 'direct',
+    );
+    const offPeer = installPeerUpload(peer);
+    try {
+      await expect(uploadMobileAttachmentFromFile(
+        { name: 'secret.txt', size: 4, mimeType: 'text/plain' },
+        'file:///secret.txt',
+        {
+          deviceId: 'host-lan',
+          token: 'unit-unused-token',
+          deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+        },
+      )).rejects.toThrow('AGENT_NET_ENCRYPTED_MEDIA_REQUIRED');
+      expect(peer).toHaveBeenCalledOnce();
+      expect(cloudUpload).not.toHaveBeenCalled();
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      offPeer();
+      offStream();
+      offMedia();
+    }
+  });
+
+  it.each(['cancelled', 'signal-aborted', 'owner-changed', 'relay-changed'] as const)(
+    'aborts immediately without cloud fallback when direct encrypted peer stops due to %s',
+    async (cause) => {
+      const legacy = vi.fn();
+      const cloudUpload = vi.fn(async () => ({ key: 'agent-net-v3/unexpected', sha256: 'e'.repeat(64) }));
+      const abort = new AbortController();
+      const peer = vi.fn(async () => {
+        if (cause === 'cancelled') throw new Error('FILE_PEER_CANCELLED');
+        if (cause === 'signal-aborted') {
+          abort.abort();
+          return null;
+        }
+        if (cause === 'owner-changed') {
+          setMobileAuthOwner('bob');
+          return null;
+        }
+        setActiveSelfHostedRelay({
+          relayId: 'relay-next',
+          name: 'Relay Next',
+          baseUrl: 'https://relay.example',
+          credential: null,
+          signing: null,
+        });
+        return null;
+      });
+      const offMedia = installMobileAgentNetMedia({
+        available: device => device === 'host-lan',
+        requiresEncryption: () => true,
+        upload: cloudUpload,
+      });
+      const offStream = installPeerStreamTransport(
+        device => device === 'host-lan',
+        () => 'direct',
+      );
+      const offPeer = installPeerUpload(peer);
+      try {
+        await expect(uploadMobileAttachmentFromFile(
+          { name: 'abort.txt', size: 4, mimeType: 'text/plain' },
+          'file:///abort.txt',
+          {
+            deviceId: 'host-lan',
+            token: 'unit-unused-token',
+            signal: abort.signal,
+            deps: { apiFetch: legacy as unknown as typeof apiFetchRaw, readFileChunk },
+          },
+        )).rejects.toThrow(cause === 'cancelled' ? 'FILE_PEER_CANCELLED' : 'AGENT_NET_OWNER_CHANGED');
+        expect(peer).toHaveBeenCalledOnce();
+        expect(cloudUpload).not.toHaveBeenCalled();
+        expect(legacy).not.toHaveBeenCalled();
+      } finally {
+        offPeer();
+        offStream();
+        offMedia();
+      }
+    },
+  );
 });

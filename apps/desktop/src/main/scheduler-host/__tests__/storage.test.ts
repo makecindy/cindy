@@ -1,11 +1,3 @@
-/**
- * scheduler 模块 storage / mapper 单测。
- *
- * 本文件只覆盖不依赖 DB 的 mapper 契约：schedule / scheduleRun 的
- * camel↔row 双向映射、嵌套 notify 拆解/合成、patch 的"undefined 写 NULL vs
- * key 不存在则跳过"双语义。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('../../../shared/brandRegion', () => ({
@@ -23,8 +15,6 @@ import {
 } from '../../localDb/mapper';
 import type { Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 
-// 用 ScheduleInsert 的"行级"形态（snake_case + null + numbers）构造一份基准 row，
-// 不引入 drizzle inferSelect 类型——保持单测对 schema 实现细节解耦。
 type ScheduleRowLike = Parameters<typeof scheduleToCamel>[0];
 type ScheduleRunRowLike = Parameters<typeof scheduleRunToCamel>[0];
 
@@ -76,7 +66,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     agentKind: 'claude-code',
     executionMode: 'agent',
     scriptConfig: undefined,
-    // 布尔列默认值要显式写入 fixture，避免 round-trip 断言混入默认值差异。
     fastMode: false,
     workspaceKind: 'project',
     useWorktree: false,
@@ -91,10 +80,6 @@ function baseSchedule(overrides: Partial<Schedule> = {}): Schedule {
     ...overrides,
   };
 }
-
-// ============================================================================
-// 1. Schedule mapper
-// ============================================================================
 
 describe('scheduleToCamel', () => {
   it('合成 notify {desktop, feishu} 嵌套对象', () => {
@@ -125,7 +110,6 @@ describe('scheduleToCamel', () => {
   });
 
   it('boolean 列被 SQLite int 形态时仍 truthy', () => {
-    // drizzle mode:'boolean' 实际存 0/1；模拟 row 已 int → mapper 用 !! 兜住
     const rowAsInt = baseRow({
       recurring: 1 as unknown as boolean,
       useWorktree: 0 as unknown as boolean,
@@ -146,7 +130,6 @@ describe('scheduleToCamel', () => {
 });
 
 describe('scheduleCreateToRow', () => {
-  // Unit: preserve the three location states across storage and partial edits.
   it.each([undefined, '', 'shared:owner'])('round-trips Agent location %j without changing prior fields', (modelAgentDeviceId) => {
     const original = baseSchedule({ inheritedProjectDir: '/repo', workingDir: '/checkout', modelAgentDeviceId, modelAgentKind: 'codex', model: 'remote-model', providerId: 'remote-provider' });
     const row = scheduleCreateToRow(original);
@@ -178,7 +161,6 @@ describe('scheduleCreateToRow', () => {
     const row = scheduleCreateToRow(baseSchedule({ notify: { desktop: false, feishu: true } }));
     expect(row.notifyDesktop).toBe(false);
     expect(row.notifyFeishu).toBe(true);
-    // 嵌套字段不直接出现在行里
     expect((row as Record<string, unknown>).notify).toBeUndefined();
   });
 
@@ -220,7 +202,6 @@ describe('schedulePatchToRow — patch 清空语义', () => {
   });
 
   it('key 存在但值是 undefined → 写 null（清空列）', () => {
-    // 业务通过 undefined 清空可空时间戳；key 不存在才表示不更新。
     const out = schedulePatchToRow({ nextFireAt: undefined });
     expect('nextFireAt' in out).toBe(true);
     expect(out.nextFireAt).toBeNull();
@@ -228,8 +209,6 @@ describe('schedulePatchToRow — patch 清空语义', () => {
 
   it('显式 null 也写 null', () => {
     const out = schedulePatchToRow({
-      // Schedule 类型上 lastFiredAt 是 number | undefined，但 patch 是 Partial 容许
-      // null 值穿透到行；mapper 兜底成 null。
       lastFiredAt: null as unknown as number | undefined,
     });
     expect(out.lastFiredAt).toBeNull();
@@ -269,10 +248,6 @@ describe('schedulePatchToRow — patch 清空语义', () => {
     expect(schedulePatchToRow({})).toEqual({});
   });
 });
-
-// ============================================================================
-// 2. ScheduleRun mapper
-// ============================================================================
 
 function baseRunRow(overrides: Partial<ScheduleRunRowLike> = {}): ScheduleRunRowLike {
   return {

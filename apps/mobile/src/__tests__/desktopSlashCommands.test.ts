@@ -12,8 +12,6 @@ import {
 import type { MobileSlashCommand } from '@/device-link/mobileMakerTransport';
 import { composerDocumentProjectedText, serializeComposerDocument, sessionLinkComposerNode, type ComposerDocument } from '@/session/composerDocument';
 
-// Unit regression: /side previously flattened a message chip to a URL and lost
-// its body. Command parsing tests only covered strings, not transferred drafts.
 describe('side chat draft transfer', () => {
   it('preserves message bodies, project references and interleaved quotes for the child send', () => {
     const reference = sessionLinkComposerNode({
@@ -79,7 +77,6 @@ describe('parseMobileDesktopCommand', () => {
       { kind: 'agent-skill', name: 'learn', source: 'user', description: 'user skill' },
     ];
     expect(parseMobileDesktopCommand('/learn xxx', loaded)).toBeNull();
-    // 同名 desktop / builtin 不构成让行;清单为空(未加载/失败)时白名单兜底拦截。
     expect(parseMobileDesktopCommand('/learn xxx', [
       { kind: 'desktop', name: 'learn', description: 'desktop' },
       { kind: 'agent-builtin', name: 'learn', description: 'builtin' },
@@ -89,14 +86,11 @@ describe('parseMobileDesktopCommand', () => {
 
   it('白名单外的 desktop 命令与普通文本都不拦截', () => {
     expect(parseMobileDesktopCommand('/jump-session xxx')).toBeNull();
-    expect(parseMobileDesktopCommand('/help')).toBeNull(); // mobile-local 卡片命令另有分流
+    expect(parseMobileDesktopCommand('/help')).toBeNull();
     expect(parseMobileDesktopCommand('learn something')).toBeNull();
     expect(parseMobileDesktopCommand('文本里提到 /learn 不算')).toBeNull();
   });
 
-  // Unit: the new mobile /side entry must open locally rather than reach the
-  // main agent. Existing /learn coverage did not cover bare/prefilled side chats
-  // or a same-name skill in the locally seeded palette.
   it('opens empty or prefilled side chats without intercepting other text', () => {
     expect(parseMobileDesktopCommand('/side')).toEqual({ name: 'side', args: '' });
     expect(parseMobileDesktopCommand('/side 为什么要限制并发？')).toEqual({ name: 'side', args: '为什么要限制并发？' });

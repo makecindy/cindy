@@ -78,7 +78,6 @@ describe('Android context sheet follows the iOS dismiss-then-present order', () 
     expect(order).toEqual(['close']);
     act(() => sheet.onClosed?.());
     expect(order).toEqual(['close', 'picker']);
-    // A later close without a pending row action does not replay the picker.
     act(() => sheet.onClosed?.());
     expect(order).toEqual(['close', 'picker']);
   });
@@ -87,7 +86,6 @@ describe('Android context sheet follows the iOS dismiss-then-present order', () 
     const order: string[] = [];
     render(() => order.push('close'), () => order.push('picker'), true);
     act(() => (container.querySelector('[data-testid="row"]') as HTMLButtonElement).click());
-    // Reopened mid-dismiss: the close never completed, then the user closes normally.
     act(() => root.render(createElement(ContextSheet, {
       visible: false, onClose: () => undefined, title: 'Context', keyboardAvoidingBehavior: undefined, children: null,
     })));
@@ -107,9 +105,13 @@ describe('Android context sheet follows the iOS dismiss-then-present order', () 
 describe('Android session chrome matches the iOS entry points', () => {
   const source = readTextLf('app/sessions/[sessionId].tsx');
 
-  it('shows remote desktop, files and details; search lives in the details sheet', () => {
-    expect(source).toContain(".filter((action) => action.id === 'files');");
+  it('shares dynamic desktop and file shortcuts with iOS and keeps search in details', () => {
+    expect(source).toContain("id: 'remoteDesktop', label: t('remoteDesktop.title')");
+    expect(source).toContain("id: 'files', label: t('session.presentation.overview.actions.files.a11y')");
+    expect(source).toContain('shortcuts={taskTools.header}');
     const header = source.slice(source.indexOf('<View style={styles.sessionHeaderActions}>'));
+    expect(header).toContain('visibleShortcuts.map(action =>');
+    expect(header).toContain('onLongPress={onOpenSettings}');
     const more = header.slice(header.indexOf('icon={Ellipsis}') - 200, header.indexOf('testID="session.controlsToggle"'));
     expect(more).not.toContain('messageOnly');
     expect(more).toContain("accessibilityLabel={t('session.menu.details')}");

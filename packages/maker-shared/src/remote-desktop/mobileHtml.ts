@@ -10,7 +10,6 @@ export function remoteDesktopViewerHtml(
     nativeMedia?: boolean;
   },
 ): string {
-  // Only theme token colors enter markup. No device names, SDP, or remote HTML.
   const color = (v: string) =>
     /^#[0-9a-f]{3,8}$/i.test(v) ? v : "transparent";
   return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src blob:; connect-src 'none'"><style>
@@ -18,6 +17,7 @@ export function remoteDesktopViewerHtml(
   /* Overscan the ambient layer so blur cannot expose a clear strip at screen edges. */
   #bg-canvas{filter:blur(16px);transform:scale(1.12);transform-origin:center;opacity:.72}
   #network-status{position:absolute;z-index:1;display:none;pointer-events:none;max-width:75%;white-space:pre-line;text-align:right;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-variant-numeric:tabular-nums;font-weight:400;color:var(--foreground)}
+  #network-status[data-quality]{z-index:3;padding:.25em .5em;border-radius:.5em;background:var(--surface)}
   #cursor-image{position:absolute;inset:0;width:100%;height:100%}
   #stage,#stage *{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-user-drag:none}
   video,img{border:0;outline:0}#image{z-index:2}img:not([src]){visibility:hidden}
@@ -25,7 +25,7 @@ export function remoteDesktopViewerHtml(
   :root{--desktop-picture-shadow:0 0 10px rgba(0,0,0,.16)}
   #image,#image:not([src])~#video{box-shadow:var(--desktop-picture-shadow)}
   :root{--surface:${color(surface)};--foreground:${color(foreground)}}
-  #keyboard-input{position:absolute;left:0;bottom:0;width:1px;height:1px;opacity:.01;font-size:16px;pointer-events:none;border:0;padding:0;resize:none}
+  #keyboard-input{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);width:1px;height:1px;opacity:.01;font-size:16px;pointer-events:none;border:0;padding:0;resize:none}
   #mouse-buttons{position:absolute;inset:0;pointer-events:none;display:none;color:var(--foreground);opacity:.85}
   #mouse-buttons button,#mouse-wheel{pointer-events:auto;touch-action:none;user-select:none;-webkit-user-select:none;color:inherit;background:color-mix(in srgb,var(--surface) 90%,var(--foreground));border:1px solid color-mix(in srgb,var(--foreground) 18%,transparent)}
   .mouse-button{position:absolute;width:56px;height:56px;border-radius:9999px;padding:14px}

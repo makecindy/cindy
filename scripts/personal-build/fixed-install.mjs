@@ -1,4 +1,3 @@
-/** Preflight and install the fixed macOS app. Only activation may replace the live bundle. */
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
 import path from 'node:path';
@@ -10,7 +9,6 @@ import {durableWrite} from './recovery.mjs';
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const exists = file => { try { fs.lstatSync(file); return true; } catch(e) { if(e.code === 'ENOENT') return false; throw e; } };
 const check = (ok, reason) => { if (!ok) throw Error(reason); };
-// OS indexing is repairable metadata, never a reason to strand an installed app.
 function registerInstallation(receipt, backup, app, registry, {refreshExtensions = false} = {}) {
   const next = {...receipt};
   delete next.registrationPending;
@@ -33,8 +31,6 @@ export function verifyInstalledRuntime(runtime, app, verifySignature) {
   verifyApp(app, receipt, verifySignature);
   return app;
 }
-// Copy and verify the same way during rehearsal and installation. ditto preserves
-// signed bundle modes even when the supervisor protects its backups with umask 077.
 function copyVerifiedApp(runtime, stage, receipt, verifySignature) {
   const source = path.join(runtime.directory, 'Cindy.app');
   if (process.platform === 'darwin') execFileSync('/usr/bin/ditto', [source, stage]);
@@ -42,7 +38,6 @@ function copyVerifiedApp(runtime, stage, receipt, verifySignature) {
   verifyApp(stage, receipt, verifySignature, 'Personal installation copy differs from the reviewed runtime');
 }
 
-// Resolve existing parent aliases before creating any missing directory.
 function physicalParent(dir) {
   if (exists(dir)) return fs.realpathSync(dir);
   return path.join(physicalParent(path.dirname(dir)), path.basename(dir));
@@ -59,8 +54,6 @@ function installationPath(runtime, app) {
   return target;
 }
 
-/** Rehearse on the installation volume before quitting or migrating. The live
- * bundle, its receipt, and any recorded installation transition stay untouched. */
 export function preflightFixedRuntime(runtime, app, {verifySignature, requirement}) {
   const next = verifyRuntime(runtime, verifySignature);
   app = installationPath(runtime, app);
@@ -88,14 +81,12 @@ export function preflightFixedRuntime(runtime, app, {verifySignature, requiremen
   }
   return installed ? {installed:true, sameRequirement:true} : {installed:false};
 }
-/** Finish a recorded filesystem transition, not a business/data rollback. Never overwrite unknown files. */
 function finishTransition(app, file, {isRunning, verifySignature, rename, backupRoot, registry}) {
   const t = read(file), parent = path.dirname(app), prefix = '.' + path.basename(app) + '.';
   const legacy = t.version === 1 && path.dirname(t.backup) === parent && path.basename(t.backup).startsWith(prefix);
   const archived = t.version === 2 && path.dirname(t.backup) === backupRoot && /^previous-[a-f0-9-]{36}\.bundle$/.test(path.basename(t.backup));
   check(t.app === app && path.dirname(t.stage) === parent && path.basename(t.stage).startsWith(prefix) && (legacy || archived), 'Invalid personal installation transition');
   if (exists(app)) {
-    // New bundle was renamed before the process stopped: only finish its metadata.
     if (treeIdentity(app) === t.next.digest) {
       verifyApp(app,t.next,verifySignature);
       durableWrite(app+'.personal-install.json',registerInstallation(t.next,t.previous && exists(t.backup)?t.backup:null,app,registry)); fs.unlinkSync(file); return;
@@ -118,12 +109,10 @@ export function installFixedRuntime(runtime, app, {isRunning, verifySignature, r
   const receipt = verifyRuntime(runtime,verifySignature);
   app = installationPath(runtime, app);
   const transition=app+'.personal-transition.json', metadata=app+'.personal-install.json';
-  // Keep retired bundles outside Applications/LaunchServices discovery. Rename remains atomic.
   const archive = path.join(path.dirname(path.dirname(runtime.directory)), 'install-backups');
   fs.mkdirSync(archive,{recursive:true,mode:0o700});
   const backupRoot = fs.realpathSync(archive);
   check(fs.statSync(backupRoot).dev === fs.statSync(path.dirname(app)).dev, 'Personal backup store must be on the installation volume');
-  // Serializes separate profiles targeting the same destination too. No stale lock is silently removed.
   const unlock=acquire(app+'.personal-install.lock');
   try {
     if(exists(transition)) finishTransition(app,transition,{isRunning,verifySignature,rename,backupRoot,registry});

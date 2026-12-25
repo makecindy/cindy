@@ -1,15 +1,49 @@
 import { useState } from 'react';
 import { ChevronDown, FolderGit2 } from 'lucide-react';
-import { BranchWorktreeChip } from '../../../src/renderer/components/new-chat/WorktreeChipsRow';
-import { mountPage, type UiPageContext } from '../../ui-page/harness';
+import {
+  BranchWorktreeChip,
+  type SelectedExistingWorktree,
+} from '../../../src/renderer/components/new-chat/WorktreeChipsRow';
+import { forbid, mountPage, type UiPageContext } from '../../ui-page/harness';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../src/shared/worktreeBranchSync';
-import type { WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
+import type { LinkedWorktreeInfo } from '../../../src/shared/worktreeCheckout';
+import type { WorkspaceClutterRequest, WorkspaceClutterSummary } from '../../../src/shared/worktreeWorkspaceClutter';
+
+if (!crypto.randomUUID) {
+  let sequence = 0;
+  crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
+}
 
 const branches = ['main', 'feature/search', 'origin/main'];
 
+const existingWorktreeSample: LinkedWorktreeInfo = {
+  branch: 'feat/pay',
+  path: '/projects/cindy/.cindy-worktrees/feat-pay',
+  managed: true,
+  dirtyFiles: 3,
+  sessions: [],
+};
+
 function Fixture({ ctx }: { ctx: UiPageContext }) {
-  const [branch, setBranch] = useState('main');
-  const [checked, setChecked] = useState(ctx.case !== 'unchecked');
+  const [branch, setBranch] = useState(
+    ctx.case === 'existing-worktree' || ctx.case === 'oneoff-worktree' ? 'feat/pay' : 'main',
+  );
+  const [onDemand, setOnDemand] = useState(true);
+  const [checked, setChecked] = useState(
+    ctx.case !== 'unchecked' &&
+      ctx.case !== 'existing-worktree' &&
+      ctx.case !== 'oneoff-worktree',
+  );
+  const [isOneOff, setIsOneOff] = useState(ctx.case === 'oneoff-worktree');
+  const [existingWorktree, setExistingWorktree] = useState<SelectedExistingWorktree | null>(
+    ctx.case === 'existing-worktree'
+      ? {
+          path: existingWorktreeSample.path,
+          branch: existingWorktreeSample.branch,
+          dirtyFiles: existingWorktreeSample.dirtyFiles,
+        }
+      : null,
+  );
   const [resolvedInfo, setResolvedInfo] = useState<string | null>(null);
   const [cleanupInfo, setCleanupInfo] = useState<string | null>(null);
 
@@ -39,6 +73,7 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
         <BranchWorktreeChip
           baseRepo="/projects/cindy"
           branchLabel={branch}
+          mainBranch="main"
           deviceId={ctx.case === 'old-host' ? 'old-pc' : undefined}
           remoteDefaultBranch={ctx.case === 'old-host' ? undefined : 'refs/remotes/origin/main'}
           branches={branches}
@@ -46,11 +81,34 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
           branchesFailed={false}
           onRetryBranches={() => {}}
           checked={checked}
+          onDemand={onDemand}
+          onIsolationChange={ctx.case === 'on-demand' ? setOnDemand : undefined}
+          recommendOnDemand={ctx.case === 'on-demand'}
+          isOneOff={isOneOff}
+          existingWorktree={existingWorktree}
+          linkedWorktrees={
+            ctx.case === 'existing-worktree' ? [existingWorktreeSample] : undefined
+          }
           branchSourceSelected
           branchInteractive
           onPick={setBranch}
+          onSelectExistingWorktree={(wt) => {
+            setExistingWorktree(wt);
+            if (!wt) setBranch('main');
+          }}
+          onCancelOneOff={() => {
+            setIsOneOff(false);
+            setBranch('main');
+          }}
+          onPromoteOneOff={() => {
+            setIsOneOff(false);
+            setChecked(true);
+          }}
           onOpenRequested={() => {}}
-          onToggle={setChecked}
+          onToggle={(next) => {
+            setChecked(next);
+            if (next) setExistingWorktree(null);
+          }}
           compact
           branchOnly={ctx.case === 'worker'}
           onResolveBranchConflict={
@@ -59,7 +117,7 @@ function Fixture({ ctx }: { ctx: UiPageContext }) {
               : undefined
           }
           onOrganizeWorkspace={
-            ctx.case === 'cleanup-urgent'
+            ctx.case.startsWith('cleanup-')
               ? (info) =>
                   setCleanupInfo(
                     `${info.baseRepo}:${info.protectedWorktreePaths.length}:${info.scopes.merged}`,
@@ -95,7 +153,11 @@ mountPage({
           : 1
         : 0,
       behind:
-        ctx.case === 'ahead' || ctx.case === 'guide' || ctx.case === 'cleanup-urgent'
+        ctx.case === 'ahead' ||
+        ctx.case === 'guide' ||
+        ctx.case.startsWith('cleanup-') ||
+        ctx.case === 'existing-worktree' ||
+        ctx.case === 'oneoff-worktree'
           ? 0
           : ['default', 'diverged-rebase', 'diverged-conflict'].includes(ctx.case)
             ? 3
@@ -104,7 +166,7 @@ mountPage({
         ctx.case === 'diverged-rebase' ||
         ctx.case === 'diverged-conflict' ||
         ctx.case === 'guide' ||
-        ctx.case === 'cleanup-urgent'
+        ctx.case.startsWith('cleanup-')
           ? 0
           : ctx.case === 'diverged'
             ? 2
@@ -126,7 +188,7 @@ mountPage({
     });
 
     const clutterSummary: WorkspaceClutterSummary =
-      ctx.case === 'cleanup-urgent'
+      ctx.case === 'cleanup-urgent' || ctx.case === 'cleanup-retry'
         ? {
             localBranchCount: 24,
             cindyBranchCount: 16,
@@ -137,16 +199,27 @@ mountPage({
             protectedWorktreePaths: ['/projects/cindy/.cindy-worktrees/live-task'],
             tier: 'urgent',
           }
-        : {
-            localBranchCount: 4,
-            cindyBranchCount: 1,
-            worktreeCount: 1,
-            idleWorktreeCount: 0,
-            activeWorktreeCount: 1,
-            failedCleanupCount: 0,
-            protectedWorktreePaths: ['/projects/cindy/.cindy-worktrees/live-task'],
-            tier: 'healthy',
-          };
+        : ctx.case === 'cleanup-branches'
+          ? {
+              localBranchCount: 20,
+              cindyBranchCount: 0,
+              worktreeCount: 0,
+              idleWorktreeCount: 0,
+              activeWorktreeCount: 0,
+              failedCleanupCount: 0,
+              protectedWorktreePaths: [],
+              tier: 'urgent',
+            }
+          : {
+              localBranchCount: 4,
+              cindyBranchCount: 1,
+              worktreeCount: 1,
+              idleWorktreeCount: 0,
+              activeWorktreeCount: 1,
+              failedCleanupCount: 0,
+              protectedWorktreePaths: ['/projects/cindy/.cindy-worktrees/live-task'],
+              tier: 'healthy',
+            };
 
     return {
       deviceLink: {
@@ -165,7 +238,42 @@ mountPage({
         updated: ctx.case === 'ahead' ? 0 : ctx.case === 'worker' ? 1 : 3,
         ...(req.strategy === 'rebase' ? { syncedMode: 'rebase' as const } : {}),
       }),
-      worktreeWorkspaceClutterSummary: async () => clutterSummary,
+      worktreeWorkspaceClutterSummaryV3: async () => clutterSummary,
+      ...(ctx.case === 'cleanup-retry' && {
+        worktreeCleanupCandidates: forbid('worktreeCleanupCandidates'),
+        worktreeCleanupCandidatesV3: async ({ forceRefresh, cacheOnly }: { forceRefresh?: boolean; cacheOnly?: boolean }) => {
+          if (!forceRefresh && !cacheOnly) throw new Error('Worktree scan cooling down after Git timeout');
+          return {
+            baseRepo: '/projects/cindy', items: [], measuredCount: 0, candidateCount: 0,
+            totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: false,
+          };
+        },
+        worktreeCleanupIdle: forbid('worktreeCleanupIdle'),
+      }),
+      ...(ctx.case === 'cleanup-branches' && {
+        worktreeCleanupCandidates: async () => ({
+          baseRepo: '/projects/cindy', items: [], totalIdleBytes: 0, safeReclaimableBytes: 0, isMacOs: true,
+        }),
+        worktreeCleanupIdle: forbid('worktreeCleanupIdle'),
+      }),
+      ...(ctx.case.startsWith('cleanup-') && {
+        worktreeWorkspaceClutterSummaryV3: async ({ baseRepo }: WorkspaceClutterRequest): Promise<WorkspaceClutterSummary> => {
+          if (baseRepo !== '/projects/cindy') throw new Error('Unexpected cleanup repository');
+          if (ctx.case !== 'cleanup-partial' && ctx.case !== 'cleanup-unmeasured') return clutterSummary;
+          return {
+            localBranchCount: 0,
+            cindyBranchCount: 0,
+            worktreeCount: 4,
+            idleWorktreeCount: 4,
+            activeWorktreeCount: 0,
+            failedCleanupCount: 0,
+            protectedWorktreePaths: [],
+            tier: 'suggest',
+            countsPartial: true,
+            ...(ctx.case === 'cleanup-partial' && { measuredCount: 3, estimatedIdleBytes: 36 * 1024 }),
+          };
+        },
+      }),
     };
   },
   render: (ctx) => <Fixture ctx={ctx} />,

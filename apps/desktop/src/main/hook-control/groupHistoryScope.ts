@@ -1,7 +1,6 @@
 import { groupLaneOf } from './groupWindow.js';
 import type { GroupHistoryAccessScope } from '../im/shared/groupHistoryAccess.js';
 
-/** 官方 Telegram externalKey 的调用侧解析；共享检索核心不认识协议 key。 */
 export function groupHistoryAccessForExternalKey(
   externalKey: string,
 ): GroupHistoryAccessScope | undefined {

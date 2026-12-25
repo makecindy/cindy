@@ -40,7 +40,6 @@ private class CallbackListener(options: Map<String, Any>) {
   private val callback = URI(options["callbackUrl"] as? String ?: "")
   private val host = "127.0.0.1:${callback.port}"
   private val socket = ServerSocket()
-  // Expiry must run even while the socket worker is reading a partial request.
   private val worker = Executors.newScheduledThreadPool(2)
   private var activeClient: Socket? = null
   private var pending: Promise? = null
@@ -95,7 +94,6 @@ private class CallbackListener(options: Map<String, Any>) {
               }
               val body = if (accepted) "Authorization received. Return to Cindy." else "Invalid callback."
               val response = "HTTP/1.1 ${if (accepted) "200 OK" else "400 Bad Request"}\r\nContent-Type: text/plain; charset=utf-8\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'none'\r\nConnection: close\r\nContent-Length: ${body.toByteArray().size}\r\n\r\n$body"
-              // Deliver the HTTP response before JS can close the accepted connection.
               try { client.getOutputStream().write(response.toByteArray()) }
               finally {
                 synchronized(this) {
@@ -106,7 +104,7 @@ private class CallbackListener(options: Map<String, Any>) {
               synchronized(this) { if (activeClient === client) activeClient = null }
             }
           }
-        } catch (_: Exception) { /* Invalid/closed sockets never disclose request bytes. */ }
+        } catch (_: Exception) { }
       }
       worker.shutdown()
     }

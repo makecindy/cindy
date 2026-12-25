@@ -3,24 +3,27 @@ import type { ErrorDiagnosisSource } from './errorDiagnosisPrompt';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   compareFailedScheduleRuns,
+  localizeScheduleSubscriptionError,
   scheduleFailureMessageKey,
   scheduleFailureMessageParams,
+  precheckDescription,
   scheduleFailureDetails,
   type FailedScheduleRunSnapshot,
 } from '@cindy/maker-shared/schedule-model';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ErrorNotice } from '@/components/ErrorNotice';
+import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import { spacing } from '@/theme/tokens';
 
-/** Only a local display preference: never writes a run or a read receipt. */
 export function FailedScheduleNotice({
   source,
   run,
   onDiagnose,
+  onOpenAutomation,
 }: {
   source: string;
   run: FailedScheduleRunSnapshot;
+  onOpenAutomation?(scheduleId: string): void;
   onDiagnose?: (error: ErrorDiagnosisSource) => void;
 }) {
   const key = `scheduleFailureDismissal:${source}`;
@@ -45,7 +48,6 @@ export function FailedScheduleNotice({
           )
             setDismissed(value);
         } catch {
-          /* Invalid preferences do not hide history. */
         }
       })
       .catch(() => undefined)
@@ -62,17 +64,29 @@ export function FailedScheduleNotice({
     setDismissed(run);
     void AsyncStorage.setItem(key, JSON.stringify({ runId: run.runId, firedAt: run.firedAt })).catch(() => undefined);
   };
-  const message = t(`session.failedScheduleNotice.${scheduleFailureMessageKey(run)}`,
-    scheduleFailureMessageParams(run, i18n?.resolvedLanguage));
+  const locale = i18n?.resolvedLanguage ?? i18n?.language;
+  const subscriptionMessage = localizeScheduleSubscriptionError(run, t, locale);
+  const messageKey = scheduleFailureMessageKey(run);
+  const noticeKey = messageKey === 'precheck' && run.preRunBlocked ? 'preRunBlocked' : messageKey;
+  const message = subscriptionMessage ?? t(`session.failedScheduleNotice.${noticeKey}`,
+    scheduleFailureMessageParams(run, locale));
+  const scheduleId = run.scheduleId;
+  const openAction = onOpenAutomation && scheduleId ? (
+    <ErrorNoticeAction primary label={t('session.recovery.reviewAutomation')}
+      onPress={() => onOpenAutomation(scheduleId)} testID="session.failedScheduleNotice.open" />
+  ) : undefined;
+  const title = run.preRunBlocked ? undefined : run.scheduleName;
   return (
     <ErrorNotice
       style={{ marginTop: spacing.sm }}
       testID="session.failedScheduleNotice"
-      message={message}
+      message={title || message}
+      description={title ? message : precheckDescription(run, failures => t('session.failedScheduleNotice.checkStreak', { failures }))}
+      actions={run.errorMsg ? undefined : openAction}
       onDismiss={dismiss}
       dismissLabel={t('session.failedScheduleNotice.dismissTitle')}
     >
-      {run.errorMsg ? <AgentErrorDetails message={run.errorMsg}
+      {run.errorMsg ? <AgentErrorDetails message={run.errorMsg} actions={openAction}
         onDiagnose={onDiagnose ? () => onDiagnose({
           message,
           details: scheduleFailureDetails(run),

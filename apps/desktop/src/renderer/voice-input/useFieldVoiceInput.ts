@@ -8,7 +8,7 @@ import {
   type RefObject,
 } from 'react';
 
-import { getTextPreviewHost } from '@/components/find-in-page/findInPageOwnership';
+import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { getVoiceInputSettings, useVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import {
@@ -19,16 +19,16 @@ import type { RecordingSamplesRef } from './ComposerRecordingBars';
 import { isVoiceInputEventScopeActive } from './eventScope';
 import {
   formatVoiceInputShortcut,
+  isVoiceInputShortcutKey,
   isVoiceInputShortcutMatch,
   isVoiceInputShortcutRelease,
   type VoiceInputShortcut,
 } from './shortcut';
-import { playVoiceInputEndCue, playVoiceInputStartCue, prepareVoiceInputCues } from './startCue';
+import { playVoiceInputEndCue, playVoiceInputStartCue } from './startCue';
 import { useVoiceInput, type VoiceInputTextTarget } from './useVoiceInput';
 import { useVoiceMicrophonePermissionPrompt } from './useVoiceMicrophonePermissionPrompt';
 import { VOICE_INPUT_LONG_PRESS_MS, type VoiceInputButtonProps } from './VoiceInputButton';
 
-/** Minimal imperative surface shared by `<textarea>`, `<input>`, and rich textarea wrappers. */
 export type FieldVoiceInputElement = {
   selectionStart: number | null;
   selectionEnd: number | null;
@@ -44,33 +44,22 @@ export type FieldVoiceEdit = {
 };
 
 export interface UseFieldVoiceInputOptions<T extends FieldVoiceInputElement = HTMLTextAreaElement> {
-  /** Identifies the logical draft; changing it while dictating cancels the stale run. */
   draftKey?: string;
-  /** Change when the underlying input DOM node remounts for the same logical draft (e.g. expand/collapse). */
   inputElementKey?: string | number | boolean;
   inputRef: RefObject<T | null>;
-  /** Resolve the underlying DOM node when `inputRef.current` is an imperative handle. */
   getDomElement?: (input: T | null) => HTMLElement | null;
   value: string;
   onChange: (value: string, edit: FieldVoiceEdit) => void;
   disabled?: boolean;
-  /** Pass `open` / `isEditing` for conditionally-mounted inputs so listeners bind on mount. */
   active?: boolean;
   maxLength?: number;
   onTooLong?: () => void;
-  /** Runs when microphone / shortcut capture is accepted before ASR text arrives. */
   onStart?: () => void;
-  /** Subscribe to the global & DOM voice shortcut while focused or active (default true). */
   enableShortcut?: boolean;
-  /** Support press-and-hold dictation inside the field (default true). */
   enableLongPress?: boolean;
-  /** Keep focus in the input when starting from the voice button (default true). */
   focusOnButtonStart?: boolean;
 }
 
-// Single active non-composer voice owner across the renderer window: prevents
-// two mounted fields (e.g. group + thread, or background + modal) from
-// starting simultaneously or racing on global shortcut / Escape events.
 let activeFieldVoiceOwner: symbol | null = null;
 const SHORTCUT_DEDUPE_MS = 250;
 
@@ -151,8 +140,6 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     [],
   );
 
-  // Runs before useVoiceInput's cleanup so late ASR/focus callbacks never write
-  // into a stale field after a modal closes or draft switches.
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
@@ -164,12 +151,6 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
       if (activeFieldVoiceOwner === identity) activeFieldVoiceOwner = null;
     };
   }, [identity]);
-
-  useEffect(() => {
-    if (active && settings.playInteractionSound) {
-      prepareVoiceInputCues();
-    }
-  }, [active, settings.playInteractionSound]);
 
   const target = useMemo<VoiceInputTextTarget>(
     () => ({
@@ -302,11 +283,6 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     await latest.current.voice.cancel();
   }, []);
 
-  /**
-   * Finalize active dictation for submit-while-recording flows.
-   * Returns `null` if stop/transcription failed, was cancelled, or the draft/owner
-   * changed while waiting so callers abort submission instead of sending stale text.
-   */
   const stop = useCallback(async (): Promise<string | null> => {
     const startDraftKey = current.current.draftKey;
     const startOwner = owner.current ?? getDataOwnerGeneration();
@@ -370,11 +346,11 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     }
   }, [draftKey, effectiveDisabled, value]);
 
-  // ── Keyboard shortcut + Escape cancel ──
   useEffect(() => {
     if (!enableShortcut || effectiveDisabled) return;
     let startedOnPress = false;
     let suppressRelease = false;
+    let shortcutTarget: string | null = null;
     let localHandledAt = -Infinity;
     let nativeHandledAt = -Infinity;
     let press: { shortcut: VoiceInputShortcut; long: boolean; timer: number } | null = null;
@@ -409,14 +385,17 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     };
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.repeat && event.code === shortcutTarget) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       if (isInputFocused() && latest.current.voice.handleUndoKeyDown(event)) {
         event.preventDefault();
         event.stopPropagation();
         return;
       }
 
-      // Escape cancels active dictation even if focus moved to the toolbar,
-      // yielding only to foreground overlays that do not contain this field.
       if (
         event.key === 'Escape' &&
         activeFieldVoiceOwner === identity &&
@@ -432,8 +411,7 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
           event.repeat ||
           event.isComposing ||
           event.keyCode === 229 ||
-          getTextPreviewHost() ||
-          document.querySelector('[data-mermaid-lightbox-overlay]') ||
+          hasOpenLightboxLayer(dom) ||
           (foreignOverlay && !(dom && foreignOverlay.contains(dom)))
         ) {
           return;
@@ -442,6 +420,12 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
         event.stopPropagation();
         clearPress();
         void cancel();
+        return;
+      }
+
+      if (press && !isVoiceInputShortcutKey(event, press.shortcut)) {
+        clearPress();
+        void stop();
         return;
       }
 
@@ -456,6 +440,7 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
       event.preventDefault();
       event.stopPropagation();
       if (press || performance.now() - nativeHandledAt < SHORTCUT_DEDUPE_MS) return;
+      shortcutTarget = event.code;
       localHandledAt = performance.now();
       const state = latest.current.voice.getState();
       if (state === 'listening') void stop();
@@ -463,15 +448,23 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
     };
 
     const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.code === shortcutTarget) shortcutTarget = null;
       if (!press || !isVoiceInputShortcutRelease(event, press.shortcut)) return;
       event.preventDefault();
       event.stopPropagation();
       finishPress();
     };
 
+    const handleWindowBlur = () => {
+      shortcutTarget = null;
+      if (!press) return;
+      clearPress();
+      void stop();
+    };
+
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('keyup', handleKeyUp, true);
-    window.addEventListener('blur', finishPress);
+    window.addEventListener('blur', handleWindowBlur);
 
     const unsubscribe = getVoiceInputBridge()?.onGlobalShortcutTrigger?.((payload) => {
       if (
@@ -520,11 +513,10 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
       unsubscribe?.();
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('keyup', handleKeyUp, true);
-      window.removeEventListener('blur', finishPress);
+      window.removeEventListener('blur', handleWindowBlur);
     };
   }, [cancel, draftKey, effectiveDisabled, enableShortcut, identity, inputRef, start, stop]);
 
-  // ── Press-and-hold inside the input field ("按住说话") ──
   useEffect(() => {
     if (!enableLongPress || effectiveDisabled) return;
     const field = current.current.getDomElement(inputRef.current);
@@ -553,7 +545,6 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
           try {
             field.setPointerCapture(pointerId);
           } catch {
-            // Pointer may have left the window.
           }
         }
       },
@@ -563,7 +554,6 @@ export function useFieldVoiceInput<T extends FieldVoiceInputElement = HTMLTextAr
           try {
             field.releasePointerCapture(pointerId);
           } catch {
-            // Capture already released.
           }
         }
         pointerId = null;

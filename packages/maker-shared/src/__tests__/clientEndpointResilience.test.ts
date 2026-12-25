@@ -226,7 +226,6 @@ describe('regional endpoint resilience', () => {
         }),
       ).toMatchObject({ ok: true, source: 'network', text });
       expect(writeCache).not.toHaveBeenCalled();
-      // Even a legacy entry must not make custom domains trusted offline.
       expect(
         await resolveResilientEndpointManifest({
           region,

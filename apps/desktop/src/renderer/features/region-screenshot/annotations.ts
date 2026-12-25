@@ -1,11 +1,3 @@
-/**
- * 截图标注: 数据模型、绘制与命中测试。
- *
- * 标注坐标一律是浮层 DIP (与选区同一坐标系), 屏幕显示与最终导出调用同一个
- * {@link drawAnnotations}, 只是画布变换不同 —— 所见即所得。马赛克 / 模糊直接取
- * 定格原图的像素, 不受先画的其它标注影响。
- */
-
 import type { RegionPoint, RegionRect } from '../../../shared/regionScreenshot';
 import { SCREENSHOT_INK, type ScreenshotInk } from './screenshotColors';
 
@@ -34,10 +26,8 @@ export const ANNOTATION_TOOLS: readonly AnnotationTool[] = [
   'step',
 ];
 
-/** 粗细 / 字号 / 强度三档。 */
 export type AnnotationSize = 0 | 1 | 2;
 
-/** 标注墨水 (取值见 screenshotColors); 标注里只存墨水名, 绘制时再取色。 */
 export const ANNOTATION_COLORS: readonly ScreenshotInk[] = [
   'red',
   'yellow',
@@ -72,14 +62,11 @@ export type TextAnnotation = Base & { kind: 'text'; at: RegionPoint; text: strin
 export type StepAnnotation = Base & { kind: 'step'; at: RegionPoint; number: number };
 export type Annotation = ShapeAnnotation | StrokeAnnotation | TextAnnotation | StepAnnotation;
 
-/** 马赛克 / 模糊的取样来源: 定格原图及其相对 DIP 的缩放。 */
 export interface AnnotationSource {
   frame: CanvasImageSource;
   profiledPreview?: boolean;
-  /** 原图像素 / DIP。 */
   ratioX: number;
   ratioY: number;
-  /** Optional placement of a completed long screenshot inside the same editor. */
   offsetX?: number;
   offsetY?: number;
 }
@@ -99,15 +86,12 @@ export function shapeRect(from: RegionPoint, to: RegionPoint): RegionRect {
   };
 }
 
-/** 序号圈上的数字在浅色墨水上用黑字, 其余用白字。 */
 function stepTextColor(color: ScreenshotInk): string {
   return color === 'white' || color === 'yellow' ? SCREENSHOT_INK.black : SCREENSHOT_INK.white;
 }
 
 let scratch: HTMLCanvasElement | null = null;
 let previewScratch: HTMLCanvasElement | null = null;
-// Keep intermediate resampling and blur in the same high-precision space
-// as the visible annotation canvas. Export uses the raw frame separately.
 export const previewCanvasOptions: CanvasRenderingContext2DSettings & { colorType: 'float16' } = {
   colorSpace: 'display-p3', colorType: 'float16',
 };
@@ -154,7 +138,6 @@ function drawBlur(
   size: AnnotationSize,
   source: AnnotationSource,
 ): void {
-  // 模糊在原图像素上做, 四周多取一圈, 边缘才不会被透明像素拉淡。
   const radius = BLUR_RADIUS[size];
   const margin = radius * 2;
   const sx = (rect.x - margin - (source.offsetX ?? 0)) * source.ratioX;
@@ -207,8 +190,6 @@ function drawArrow(
   ctx.fill();
 }
 
-// Point arrays are immutable, including drafts, edits and undo/redo. Weak keys
-// release paths together with their annotations; no raster/alpha cache is used.
 const strokePaths = new WeakMap<readonly RegionPoint[], Path2D>();
 
 function drawStroke(ctx: CanvasRenderingContext2D, points: readonly RegionPoint[]): void {
@@ -269,7 +250,6 @@ export function drawAnnotation(
       drawStroke(ctx, annotation.points);
       break;
     case 'marker':
-      // 荧光笔: 半透明宽笔, 叠在文字上仍能看清底下的内容。
       ctx.globalAlpha = 0.4;
       ctx.lineCap = 'square';
       ctx.lineWidth = MARKER_WIDTH[annotation.size];
@@ -320,7 +300,6 @@ export function drawAnnotations(
 
 let measureContext: CanvasRenderingContext2D | null = null;
 
-/** 文字标注的外框 (DIP)。 */
 export function textBounds(annotation: TextAnnotation): RegionRect {
   measureContext ??= document.createElement('canvas').getContext('2d');
   const lines = annotation.text.split('\n');
@@ -333,7 +312,6 @@ export function textBounds(annotation: TextAnnotation): RegionRect {
   return { x: annotation.at.x, y: annotation.at.y, width, height: lines.length * lineHeight };
 }
 
-/** 标注外框 (DIP), 用于选中框。 */
 export function annotationBounds(annotation: Annotation): RegionRect {
   switch (annotation.kind) {
     case 'text':
@@ -367,10 +345,6 @@ function distanceToSegment(p: RegionPoint, a: RegionPoint, b: RegionPoint): numb
 const inside = (r: RegionRect, p: RegionPoint, pad = 0) =>
   p.x >= r.x - pad && p.x <= r.x + r.width + pad && p.y >= r.y - pad && p.y <= r.y + r.height + pad;
 
-/**
- * 指针是否点中标注。矩形 / 椭圆只认轮廓 (框内还能继续画新标注), 马赛克、模糊、
- * 文字、序号认整个区域, 线条认笔迹附近。
- */
 export function hitAnnotation(annotation: Annotation, point: RegionPoint): boolean {
   const tolerance = 6;
   switch (annotation.kind) {
@@ -409,7 +383,6 @@ export function hitAnnotation(annotation: Annotation, point: RegionPoint): boole
   }
 }
 
-/** 最上层被点中的标注。 */
 export function annotationAt(
   annotations: readonly Annotation[],
   point: RegionPoint,
@@ -435,7 +408,6 @@ export function moveAnnotation(annotation: Annotation, dx: number, dy: number): 
   }
 }
 
-/** 画到一半就松手的标注 (点一下、几乎没拖) 不保留。 */
 export function isMeaningfulAnnotation(annotation: Annotation): boolean {
   switch (annotation.kind) {
     case 'pen':
@@ -450,7 +422,6 @@ export function isMeaningfulAnnotation(annotation: Annotation): boolean {
   }
 }
 
-/** 按住 Shift: 直线 / 箭头吸附到 45° 的倍数, 矩形 / 椭圆取正方形 / 正圆。 */
 export function constrainShape(
   kind: ShapeAnnotation['kind'],
   from: RegionPoint,

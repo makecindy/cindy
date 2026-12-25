@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   confirm: vi.fn(),
   forkAtMessage: vi.fn(),
+  saveDraft: vi.fn(),
   navigate: vi.fn(),
   emitRefresh: vi.fn(),
   reportSessionNavigation: vi.fn(),
@@ -26,10 +27,13 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 
 vi.mock('@/lib/sessionService', () => ({
   forkAtMessage: mocks.forkAtMessage,
+  getForkCapabilities: vi.fn(async () => ({})),
+  requestFork: vi.fn(),
 }));
+vi.mock('../ForkTargetPicker', () => ({ ForkTargetPicker: () => null }));
 
 vi.mock('@/lib/composerDraftStore', () => ({
-  saveDraft: vi.fn(),
+  saveDraft: mocks.saveDraft,
 }));
 
 vi.mock('@/lib/sessionsBus', () => ({
@@ -90,14 +94,37 @@ describe('useForkAtMessage introduction dialog', () => {
     expect(mocks.reportSessionNavigation).toHaveBeenCalledWith('new-session', 'new-session');
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/new-session');
   });
+  it('shows the caller\'s confirmation and moves text and attachments into the copy', async () => {
+    mocks.confirm.mockResolvedValue(true);
+    const confirmation = { title: 'copy title', description: 'copy description', confirmText: 'create copy' };
+    const draftDocument = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'unsent' }] }] };
+    const draftAttachments = [{ id: 'file', name: 'notes.txt', path: '/work/notes.txt', ext: '.txt', size: 0, category: 'text' as const, mimeType: 'text/plain' }];
+    const { result } = renderHook(() => useForkAtMessage({
+      sessionId: 'source-session', messageClientId: 'message-1', confirmation, draftDocument, draftAttachments,
+    }));
+    await act(async () => result.current());
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining(confirmation));
+    expect(mocks.saveDraft).toHaveBeenCalledExactlyOnceWith('new-session', { text: draftDocument, attachments: draftAttachments });
+  });
+
+  it('keeps attachments when there is no text to move', async () => {
+    mocks.confirm.mockResolvedValue(true);
+    const draftAttachments = [{ id: 'file', name: 'notes.txt', path: '/work/notes.txt', ext: '.txt', size: 0, category: 'text' as const, mimeType: 'text/plain' }];
+    const { result } = renderHook(() => useForkAtMessage({
+      sessionId: 'source-session', messageClientId: 'message-1', draftDocument: null, draftAttachments,
+    }));
+    await act(async () => result.current());
+    expect(mocks.saveDraft).toHaveBeenCalledExactlyOnceWith('new-session', { text: null, attachments: draftAttachments });
+  });
+
   it('explains an outdated provider host without navigating to an empty task', async () => {
     mocks.confirm.mockResolvedValue(true);
     mocks.forkAtMessage.mockRejectedValue(new Error('[REMOTE_AGENT_PEER_TOO_OLD] update the host'));
     const { result } = renderHook(() => useForkAtMessage({ sessionId: 'shared-task', messageClientId: 'reply' }));
     await act(async () => {
-      await expect(result.current()).rejects.toThrow('REMOTE_AGENT_PEER_TOO_OLD');
+      await result.current();
     });
-    expect(mocks.toastError).toHaveBeenCalledWith('chat.remoteError.REMOTE_AGENT_PEER_TOO_OLD');
+    expect(mocks.toastError).toHaveBeenCalledWith('chat.forkRecovery.update');
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 });

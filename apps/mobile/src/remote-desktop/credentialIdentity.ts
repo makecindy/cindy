@@ -9,7 +9,6 @@ import { remoteCredentials } from "../../modules/cindy-remote-credentials/src";
 
 let resetBarrier: Promise<void> = Promise.resolve();
 subscribeMobileAuthOwner(() => {
-  // Queue reset immediately on the native Main actor, before a new configure.
   resetBarrier = remoteCredentials?.reset() ?? Promise.resolve();
   void resetBarrier.catch(() => {});
 });
@@ -60,7 +59,6 @@ export function updateCredentialAccessToken(token: string | null): void {
     realm = getActiveMobileSessionRealm(),
     native = remoteCredentials;
   if (!token || !owner.accountId || !native) return;
-  // No configuration/enrollment here: token refresh must preserve the channel.
   void resetBarrier
     .then(async () => {
       if (isMobileAuthOwnerCurrent(owner))

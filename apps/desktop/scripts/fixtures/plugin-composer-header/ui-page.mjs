@@ -1,16 +1,12 @@
 import assert from 'node:assert/strict';
 import companion from '../companion-composer/ui-page.mjs';
 
-// Browser tier: measure the real ChatInput mount, not a reconstructed composer.
-// Existing toolbar cases cannot detect a misplaced header or an empty layout gap.
-// A truncated button must reveal its full label on hover and retain its accessible keyboard name.
-// Checking the native title attribute alone missed the unusable overflow tooltip.
 export default {
   name: 'plugin-composer-header',
   entry: '../companion-composer/companion-composer-fixture.tsx',
   viewport: { width: 760, height: 480 },
   real: 'ChatInput, RunningStatusBar, GoalIndicator, PlanModeIndicator, PendingQueuePanel, PluginUiProvider, PluginUiSlot, Button, Select, Popover shell and installed-plugin change subscription',
-  notCovered: 'Live plugin process, installation, MCP App iframe and real plugin panel body; the popover uses a labelled sample body. Host IPC and installed metadata use scenario data. Slash/at panels are not rendered; their original sibling anchor is unchanged.',
+  notCovered: 'Live plugin process, installation, Interactive view iframe and real plugin panel body; the popover uses a labelled sample body. Host IPC and installed metadata use scenario data. Slash/at panels are not rendered; their original sibling anchor is unchanged.',
   stubs: { ...companion.stubs,
     'src/renderer/hooks/useAgentCapabilities': { partial: 'export const useAgentCapabilities = () => ({ capabilities: { planMode: { supported: true } }, loading: false });' },
     'src/renderer/cindy-brain/PluginUiView': 'export const PluginUiView = () => <div data-header-view>验收样本，非产品界面</div>;',
@@ -246,8 +242,6 @@ export default {
         await page.keyboard.press('Tab');
       }
       assert.ok(await extra.evaluate(button => button === document.activeElement), 'the overflow action is reachable by keyboard');
-      // The shared Radix tooltip closes on ancestor scroll, including focus scrolling.
-      // Keyboard access retains the full name even when that transient tooltip closes.
       assert.equal(await extra.evaluate(button => button.getAttribute('aria-label') || button.textContent), fullTitle);
       await extra.click();
       await tooltip.waitFor({ state: 'detached' });

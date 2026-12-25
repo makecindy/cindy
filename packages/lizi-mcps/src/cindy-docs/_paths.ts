@@ -1,17 +1,3 @@
-/**
- * cindy-docs/_paths.ts —— 文档工具的路径边界与输出落盘前置。
- *
- * 归属判据与 cindy_slack 的 out_file 泄洪同款:**当前 tool-call 的 session ctx
- * 才是权威**(resolveLiziMcpSessionContext:Claude 走闭包、Codex/Pi 走
- * AsyncLocalStorage;解析不出归属时它会把 workingDir 抹成空串)。所有
- * 模型给的路径先经 resolvePathInsideRoot 做「.. 穿越 + symlink 逃逸 + 绝对路径
- * 越界」三重钳制;越界后交给 Host 会话权限(bypass 放行 / auto 审阅 / ask 确认),
- * 不再悄悄失败。
- *
- * 为什么写类工具默认不覆盖:文档产出常常是用户手里唯一的一份(改了三轮的报告),
- * 模型重跑一次就静默盖掉是不可接受的。覆盖必须由模型显式 overwrite:true 表态。
- */
-
 import { constants as fsConstants, promises as fs, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 
@@ -67,7 +53,6 @@ export async function commitDocsOutput(
   });
 }
 
-/** 工具层可识别的路径类失败。code 直接进 payload 的 errorCode。 */
 export class DocsPathError extends Error {
   constructor(
     readonly code:
@@ -90,11 +75,6 @@ export class DocsPathError extends Error {
   }
 }
 
-/**
- * 解析当前 tool-call 的会话根目录。空 workingDir(未绑定会话 / 归属无法确认)
- * 与 SSH 远程会话都 fail closed —— 后者的 workingDir 是远端机器上的路径字符串,
- * 拿它当本机根会与同名本地目录互串。
- */
 export function resolveSessionRoot(sessionCtx: DocsMcpSessionCtx): string {
   const ctx = resolveLiziMcpSessionContext(sessionCtx);
   if (ctx.remoteHostId) {
@@ -115,7 +95,6 @@ export function resolveSessionRoot(sessionCtx: DocsMcpSessionCtx): string {
   return root;
 }
 
-/** 把 PathBoundaryError 统一翻成工具层的 PATH_NOT_ALLOWED。 */
 function toPathError(err: unknown, inputPath: string, hint?: string): never {
   if (err instanceof PathBoundaryError) {
     throw new DocsPathError(
@@ -167,10 +146,6 @@ async function resolveDocsPath(
   }
 }
 
-/**
- * 校验并准备一个输出路径:边界钳制 → 会话权限 → 覆盖判定。
- * 工作目录外的路径在 Host 授权后放行,不再悄悄失败。
- */
 export async function prepareOutputPath(
   root: string,
   outPath: string,
@@ -198,7 +173,6 @@ export async function prepareOutputPath(
   return prepared;
 }
 
-/** 生成器只允许与实际字节格式一致的后缀，避免产出“内容是 Word、名字却是 PDF”的文件。 */
 export function assertOutputExtension(outPath: string, expectedExtension: string): void {
   const expected = expectedExtension.toLowerCase();
   const actual = path.extname(outPath).toLowerCase();
@@ -210,7 +184,6 @@ export function assertOutputExtension(outPath: string, expectedExtension: string
   );
 }
 
-/** 校验一个读取路径:边界钳制 + 必须是普通文件。 */
 export async function prepareInputPath(
   root: string,
   inPath: string,
@@ -238,11 +211,6 @@ export async function prepareInputPath(
   return prepared;
 }
 
-/**
- * 在分配输入缓冲区前先从已打开的文件句柄读取大小，并且最多只读取该次 stat
- * 看到的字节数。这样即使文件很大，或在 stat 后继续增长，也不会让 readFile
- * 在主进程里无上限分配内存。
- */
 function sameFileIdentity(a: BigIntStats, b: BigIntStats): boolean {
   return (
     a.dev !== 0n &&
@@ -303,8 +271,6 @@ export async function readInputFileWithinLimit(
   options?: { allowOutsideRoot?: boolean; isCurrent?: () => boolean },
 ): Promise<Buffer> {
   assertDocsGrantCurrent(options?.isCurrent);
-  // 校验与读取绑定到同一个已打开文件身份，封住路径检查后父目录被换成根外
-  // symlink 的窗口；身份不可用的网络盘 fail closed，不拿 0 === 0 放行。
   let canonicalPath: string;
   let realRoot: string;
   try {
@@ -364,7 +330,6 @@ export async function readInputFileWithinLimit(
   }
 }
 
-/** 落盘后统一的成功信息:相对路径更适合读给用户听,绝对路径供后续工具串联。 */
 export function describeOutput(
   root: string,
   abs: string,

@@ -1,9 +1,24 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { BUNDLED_CATALOG } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 
+import { cloudProviderSettingsRequestSchema } from '../../../shared/cloudProviderSettings';
+import { DEEPSEEK_TIME_OF_USE_SCHEDULE } from '../../../shared/deepseekTimeOfUse';
 import { providerReferencePriceQuote } from '../../../shared/modelPriceQuote';
 import type { ModelPriceQuote } from '../../../shared/regionalMoney';
-import { __testing, applyModelPriceOverrides, type ModelPriceOverridesSnapshot } from '../modelPriceOverrideStore';
+import { SETTINGS_READ_COLLECTION_CATALOG } from '../../../shared/settingsReadCatalog';
+import { isOfficialDeepSeekDirectTarget } from '../accountReferencePrice';
+import {
+  __testing,
+  applyModelPriceOverrides,
+  inspectModelPriceOverrides,
+  ModelPriceTimeOfUseUnsupportedError,
+  readModelPriceOverrideView,
+  setModelPriceOverride,
+  type ModelPriceOverridesSnapshot,
+} from '../modelPriceOverrideStore';
 import { computeGatewayTurnCost } from '../turnCostCalculator';
 
 describe('standard overrides preserve independent Fast reference prices', () => {
@@ -185,9 +200,6 @@ describe('model price override sparse persistence', () => {
     ).toBe(false);
   });
 
-  // Settings expose a single cache-write price. The 1h tariff must follow that
-  // edit (keeping the provider's 1h/5m ratio) and, being non-editable, must
-  // not turn an existing saved override into a "reference changed" conflict.
   it('projects the 1h cache-write price with cache-write edits and keeps it out of conflicts', () => {
     const target = { providerId: 'anthropic', agent: 'claude-code' as const, modelId: 'claude-opus-5-5' };
     const reference = providerReferencePriceQuote(
@@ -404,8 +416,6 @@ describe('model price override sparse persistence', () => {
       { inputPerMtok: 4 },
       savedBase,
     );
-    // 未覆盖的基础价跟随远端;分段价保留保存基底的相对倍率(输入 2×、输出 2×),
-    // 锚回远端新基础价后再按覆盖投影:输入档 2×4=8,输出档 2×9=18。
     expect(merged).toMatchObject({
       source: 'user-override',
       currency: 'USD',
@@ -565,8 +575,6 @@ describe('model price override sparse persistence', () => {
   });
 });
 
-// PR #8489 review: historical usage valuation re-merges sparse overrides against the tariff
-// effective on that day; the baked current-date catalog cannot be reused for old rows.
 it('merges sparse overrides against the reference tariff effective on the requested day', () => {
   const registry = BUNDLED_CATALOG.modelRegistry!;
   const route = registry.models.find((model) => model.id === 'openai/gpt-5.6-luna')!.routes[0];
@@ -591,4 +599,316 @@ it('merges sparse overrides against the reference tariff effective on the reques
     if (original === undefined) delete route.referencePrices;
     else route.referencePrices = original;
   }
+});
+
+describe('DeepSeek official direct time-of-use overrides', () => {
+  const directDeepSeek = buildUserProvider({
+    id: 'deepseek-second',
+    name: 'DeepSeek Direct',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://api.deepseek.com/v1',
+        wireProtocol: 'openai-chat',
+        catalogPresetId: 'deepseek',
+        models: [{ id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' }],
+      },
+      'claude-code': {
+        baseUrl: 'https://api.deepseek.com/anthropic',
+        catalogPresetId: 'deepseek',
+        models: [{ id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' }],
+      },
+    },
+  });
+  const relayDeepSeek = buildUserProvider({
+    id: 'deepseek-relay',
+    name: 'DeepSeek Relay',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://relay.example/v1',
+        wireProtocol: 'openai-chat',
+        catalogPresetId: 'deepseek',
+        models: [{ id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro' }],
+      },
+    },
+  });
+  const otherVendor = buildUserProvider({
+    id: 'openai-direct',
+    name: 'OpenAI',
+    runtimes: {
+      pi: {
+        baseUrl: 'https://api.openai.com/v1',
+        wireProtocol: 'openai-responses',
+        catalogPresetId: 'openai-api',
+        models: [{ id: 'gpt-6-astra', name: 'GPT-6' }],
+      },
+    },
+  });
+
+  it('restricts time-of-use eligibility to verified official DeepSeek API key connections', () => {
+    expect(isOfficialDeepSeekDirectTarget(directDeepSeek, 'pi', 'deepseek-v4-pro')).toBe(true);
+    expect(isOfficialDeepSeekDirectTarget(directDeepSeek, 'claude-code', 'deepseek-v4-pro')).toBe(true);
+    expect(isOfficialDeepSeekDirectTarget(relayDeepSeek, 'pi', 'deepseek-v4-pro')).toBe(false);
+    expect(isOfficialDeepSeekDirectTarget(otherVendor, 'pi', 'gpt-6-astra')).toBe(false);
+  });
+
+  it('projects time-of-use rates only when the active provider remains official DeepSeek direct', () => {
+    const target = { providerId: directDeepSeek.id, agent: 'pi' as const, modelId: 'deepseek-v4-pro' };
+    const entries = {
+      [__testing.overrideKey(target)]: {
+        ...target,
+        values: {
+          currency: 'CNY',
+          inputPerMtok: 3,
+          outputPerMtok: 9,
+          cacheReadPerMtok: 0.3,
+          cacheCreatePerMtok: null,
+          timeOfUse: {
+            schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+            offPeak: {
+              inputPerMtok: 1.2,
+              outputPerMtok: 4.5,
+              cacheReadPerMtok: 0.1,
+              cacheCreatePerMtok: null,
+            },
+          },
+        },
+        baseReference: null,
+        updatedAt: '2026-12-22T00:00:00.000Z',
+      },
+    } as unknown as ModelPriceOverridesSnapshot;
+
+    const directPricing = applyModelPriceOverrides({}, BUNDLED_CATALOG.modelRegistry, {
+      entries,
+      providers: [directDeepSeek],
+    });
+    expect(directPricing[directDeepSeek.id]?.['deepseek-v4-pro\u0000pi']).toMatchObject({
+      source: 'user-override',
+      currency: 'CNY',
+      inputPerMtok: 3,
+      outputPerMtok: 9,
+      cacheReadPerMtok: 0.3,
+      timeOfUse: {
+        schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+        offPeak: {
+          inputPerMtok: 1.2,
+          outputPerMtok: 4.5,
+          cacheReadPerMtok: 0.1,
+        },
+      },
+    });
+
+    const switchedToRelay = {
+      ...relayDeepSeek,
+      id: directDeepSeek.id,
+    };
+    const relayPricing = applyModelPriceOverrides({}, BUNDLED_CATALOG.modelRegistry, {
+      entries,
+      providers: [switchedToRelay],
+    });
+    expect(relayPricing[directDeepSeek.id]?.['deepseek-v4-pro\u0000pi']).toMatchObject({
+      source: 'user-override',
+      currency: 'CNY',
+      inputPerMtok: 3,
+      outputPerMtok: 9,
+    });
+    expect(relayPricing[directDeepSeek.id]?.['deepseek-v4-pro\u0000pi']?.timeOfUse).toBeUndefined();
+  });
+
+  it('rejects saving time-of-use overrides for relay or non-DeepSeek providers', () => {
+    expect(() =>
+      setModelPriceOverride(
+        { providerId: relayDeepSeek.id, agent: 'pi', modelId: 'deepseek-v4-pro' },
+        {
+          currency: 'USD',
+          inputPerMtok: 3,
+          outputPerMtok: 9,
+          timeOfUse: {
+            schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+            offPeak: { inputPerMtok: 1.2, outputPerMtok: 4.5 },
+          },
+        },
+        BUNDLED_CATALOG.modelRegistry,
+        relayDeepSeek,
+      ),
+    ).toThrow(ModelPriceTimeOfUseUnsupportedError);
+
+    expect(
+      readModelPriceOverrideView(
+        { providerId: directDeepSeek.id, agent: 'pi', modelId: 'deepseek-v4-pro' },
+        BUNDLED_CATALOG.modelRegistry,
+        directDeepSeek,
+      ).timeOfUseSchedule,
+    ).toBe(DEEPSEEK_TIME_OF_USE_SCHEDULE);
+    expect(
+      readModelPriceOverrideView(
+        { providerId: relayDeepSeek.id, agent: 'pi', modelId: 'deepseek-v4-pro' },
+        BUNDLED_CATALOG.modelRegistry,
+        relayDeepSeek,
+      ).timeOfUseSchedule,
+    ).toBeUndefined();
+  });
+
+  it('normalizes valid time-of-use overrides and drops malformed schedules', () => {
+    const target = { providerId: 'deepseek', agent: 'pi' as const, modelId: 'deepseek-v4-pro' };
+    const key = __testing.overrideKey(target);
+    const normalized = __testing.normalize({
+      version: 1,
+      entries: {
+        [key]: {
+          ...target,
+          values: {
+            currency: 'USD',
+            inputPerMtok: 3,
+            outputPerMtok: 9,
+            timeOfUse: {
+              schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+              offPeak: { inputPerMtok: 1.2, outputPerMtok: 4.5, cacheReadPerMtok: 0.1 },
+            },
+          },
+          baseReference: null,
+          updatedAt: '2026-12-22T00:00:00.000Z',
+        },
+      },
+    });
+    expect(normalized.entries[key]?.values.timeOfUse).toEqual({
+      schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+      offPeak: { inputPerMtok: 1.2, outputPerMtok: 4.5, cacheReadPerMtok: 0.1 },
+    });
+
+    const malformed = __testing.normalize({
+      version: 1,
+      entries: {
+        [key]: {
+          ...target,
+          values: {
+            inputPerMtok: 3,
+            outputPerMtok: 9,
+            timeOfUse: {
+              schedule: 'unknown-schedule',
+              offPeak: { inputPerMtok: -1, outputPerMtok: 4.5 },
+            },
+          },
+          baseReference: null,
+          updatedAt: '2026-12-22T00:00:00.000Z',
+        },
+      },
+    });
+    expect(malformed.entries[key]?.values.timeOfUse).toBeUndefined();
+  });
+
+  it('inspectModelPriceOverrides accepts valid timeOfUse and flags malformed timeOfUse', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-tou-inspect-'));
+    try {
+      const target = { providerId: 'deepseek', agent: 'pi' as const, modelId: 'deepseek-v4-pro' };
+      const key = __testing.overrideKey(target);
+      fs.writeFileSync(
+        path.join(tmpDir, 'model-price-overrides.json'),
+        JSON.stringify({
+          version: 1,
+          entries: {
+            [key]: {
+              ...target,
+              values: {
+                currency: 'CNY',
+                inputPerMtok: 3,
+                outputPerMtok: 9,
+                timeOfUse: {
+                  schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+                  offPeak: { inputPerMtok: 1.2, outputPerMtok: 4.5, cacheReadPerMtok: 0.1 },
+                },
+              },
+              baseReference: null,
+              updatedAt: '2026-12-22T00:00:00.000Z',
+            },
+          },
+        }),
+      );
+      const valid = inspectModelPriceOverrides(tmpDir);
+      expect(valid.status).toBe('ready');
+      if (valid.status === 'ready') {
+        expect(valid.value.entries[key]?.values.timeOfUse?.offPeak.inputPerMtok).toBe(1.2);
+      }
+
+      fs.writeFileSync(
+        path.join(tmpDir, 'model-price-overrides.json'),
+        JSON.stringify({
+          version: 1,
+          entries: {
+            [key]: {
+              ...target,
+              values: {
+                currency: 'CNY',
+                inputPerMtok: 3,
+                outputPerMtok: 9,
+                timeOfUse: {
+                  schedule: 'bad-schedule',
+                  offPeak: { inputPerMtok: 1.2, outputPerMtok: 4.5 },
+                },
+              },
+              baseReference: null,
+              updatedAt: '2026-12-22T00:00:00.000Z',
+            },
+          },
+        }),
+      );
+      const invalid = inspectModelPriceOverrides(tmpDir);
+      expect(invalid.status).toBe('unreadable');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts timeOfUse and null clearing in cloudProviderSettings and settingsReadCatalog schemas', () => {
+    const basePayload = {
+      op: 'model-call' as const,
+      ownerGeneration: 1,
+      call: 'price-set' as const,
+      target: { providerId: 'deepseek', agent: 'pi' as const, modelId: 'deepseek-chat' },
+    };
+    expect(
+      cloudProviderSettingsRequestSchema.safeParse({
+        ...basePayload,
+        value: {
+          currency: 'CNY',
+          inputPerMtok: 3,
+          outputPerMtok: 9,
+          cacheReadPerMtok: 0.3,
+          cacheCreatePerMtok: null,
+          timeOfUse: {
+            schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+            offPeak: {
+              inputPerMtok: 1.2,
+              outputPerMtok: 4.5,
+              cacheReadPerMtok: 0.1,
+              cacheCreatePerMtok: null,
+            },
+          },
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      cloudProviderSettingsRequestSchema.safeParse({
+        ...basePayload,
+        value: {
+          currency: 'CNY',
+          inputPerMtok: 3,
+          outputPerMtok: 9,
+          timeOfUse: null,
+        },
+      }).success,
+    ).toBe(true);
+    expect(
+      SETTINGS_READ_COLLECTION_CATALOG.modelPrices.entrySchema.safeParse({
+        ordinal: 1,
+        source: 'override',
+        currency: 'CNY',
+        inputPerMtok: 3,
+        outputPerMtok: 9,
+        timeOfUse: {
+          schedule: DEEPSEEK_TIME_OF_USE_SCHEDULE,
+          offPeak: { inputPerMtok: 1.2, outputPerMtok: 4.5, cacheReadPerMtok: 0.1 },
+        },
+      }).success,
+    ).toBe(true);
+  });
 });

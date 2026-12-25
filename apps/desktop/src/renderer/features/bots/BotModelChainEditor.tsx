@@ -6,6 +6,7 @@ import { SettingsRow } from '@/components/ui/settings-rows';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import type { AgentKind } from '@/hooks/useAgentCapabilities';
 import { useSelectableDevices } from '@/hooks/useControllableDevices';
+import { useControlledModelLocations } from '@/hooks/useControlledModelLocations';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import {
   findPluginEngine,
@@ -16,14 +17,19 @@ import {
 } from '@/hooks/usePluginEngines';
 import { deviceDisplayName } from '@/lib/deviceName';
 import {
+  controlledPluginEngineSources,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   remotePluginEngineChoices,
   type PluginEngineChoice,
   type PluginEngineSelection,
+  type PluginEngineSource,
 } from '@/lib/pluginEngineSelection';
+import { useRemoteProviderDisable } from '@/lib/remoteProviderDisable';
 import { providerAccountLabel, providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import { ModelRouteSelector } from '@/components/new-chat/ModelRouteSelector';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
+import { cn } from '@/lib/utils';
 import type { MakerVendor } from '@/lib/ccAgent.types';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
@@ -32,6 +38,7 @@ import {
   type BotHarness,
   type BotModelRoute,
 } from '../../../shared/botModelChain';
+import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { MODEL_GROUPS_DEFAULTS, type ModelGroupSelection, type ModelGroupsConfig } from '../../../shared/modelGroups';
 import { isPluginEngineEffort } from '../../../shared/pluginEngines';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
@@ -57,6 +64,7 @@ export function BotModelChainEditor({
   disabled = false,
   hiddenVendors = [],
   remote = false,
+  allowPluginEngines = true,
   deviceId,
   label,
   onRestoreDefault,
@@ -71,29 +79,18 @@ export function BotModelChainEditor({
   disabled?: boolean;
   hiddenVendors?: MakerVendor[];
   remote?: boolean;
-  /** Device-link target; `remote` alone denotes the existing SSH restrictions. */
+  allowPluginEngines?: boolean;
   deviceId?: string;
   label?: string;
   onRestoreDefault?: () => void;
   onNavigateToProviders?: () => void;
-  /**
-   * `settings`:设置页卡片行排法——首选模型一行(左名称说明、右选择器与恢复默认),
-   * 备用模型一行(左名称说明、右添加按钮),已有备用逐条列在其下。需传 `settingsRows`。
-   * 默认 `inline` 保持伙伴页等既有排法不变。
-   */
   layout?: 'inline' | 'settings';
-  /** hideCustomizedBadge：只留恢复按钮，不显示「已自定义」(模型名较长、一行放不下时)。 */
   settingsRows?: { primaryLabel: string; primaryHint?: string; primaryLead?: ReactNode; hideCustomizedBadge?: boolean };
-  /**
-   * 伙伴在另一台电脑(deviceId)上：那台电脑的模型组，随伙伴设置一起读来。选中只记下组，
-   * 保存时由那台电脑按组此刻会选的来源补全具体模型(model-groups.md §6.2)。旧版本不带时不提供。
-   */
   hostModelGroups?: ModelGroupsConfig;
 }) {
   const { t } = useBotTranslation();
   const catalog = useDeviceProviders(deviceId);
   const routes = value.slice(0, BOT_MODEL_CHAIN_MAX);
-  // Picker content may be portaled outside a form's disabled fieldset.
   const onChange = (next: BotModelRoute[]) => {
     if (!disabled) onValueChange(next);
   };
@@ -114,11 +111,16 @@ export function BotModelChainEditor({
   const {
     pluginEngineDevices: sharedPluginEngineDevices = [],
     nameFor: providerShareDeviceName,
+    isReceived: isReceivedProviderShare,
   } = useProviderShareAgentDevices(rememberedPluginEngineDeviceIds, deviceId);
 
-  const pluginEnginesAllowed = !remote;
+  const pluginEnginesAllowed = !remote && allowPluginEngines;
+  const hostLocations = useControlledModelLocations(
+    pluginEnginesAllowed && deviceId ? deviceId : undefined,
+    selfDeviceId,
+  );
   const localPluginEnginesNeeded = pluginEnginesAllowed
-    && (!deviceId || (!!selfDeviceId && rememberedPluginEngineDeviceIds.includes(selfDeviceId)));
+    && (!deviceId || (!!selfDeviceId && rememberedPluginEngineDeviceIds.includes(selfDeviceId) && hostLocations === undefined));
   const localPluginEngines = usePluginEngines(localPluginEnginesNeeded);
   const {
     engines: remoteHostPluginEngines,
@@ -127,8 +129,6 @@ export function BotModelChainEditor({
     pluginEnginesAllowed && deviceId ? deviceId : undefined,
     pluginEnginesAllowed && deviceId ? 'once' : false,
   );
-  // 与新任务草稿 / 会话模型列表一致：本机伙伴免装列出同账号其他电脑与已收到插件引擎分享；
-  // 远程控制的伙伴除宿主电脑的插件引擎外，也保留已保存的远程/分享插件引擎回显。
   const pluginEngineDevicesKey = pluginEnginesAllowed
     ? JSON.stringify(
         !deviceId
@@ -136,59 +136,107 @@ export function BotModelChainEditor({
               ...selectableDevices
                 .filter((device) => !isProviderShareAgentDeviceId(device.deviceId) && !isSharedTaskPeer(device.deviceId)
                   && (device.online || rememberedPluginEngineDeviceIds.includes(device.deviceId)))
-                .map(({ deviceId: id, name }): [string, string | null] => [id, name ?? null]),
+                .map(({ deviceId: id, name }): [string, string | null, string?] => [id, name ?? null]),
               ...sharedPluginEngineDevices
-                .map(({ deviceId: id, name }): [string, string | null] => [id, name || null]),
+                .map(({ deviceId: id, name }): [string, string | null, string?] => [id, name || null]),
               ...rememberedPluginEngineDeviceIds
                 .filter((id) => isProviderShareAgentDeviceId(id)
                   && !sharedPluginEngineDevices.some((item) => item.deviceId === id))
-                .map((id): [string, string | null] => [id, providerShareDeviceName?.(id) ?? null]),
+                .map((id): [string, string | null, string?] => [id, providerShareDeviceName?.(id) ?? null]),
             ]
-          : rememberedPluginEngineDeviceIds
-              .filter((id) => id !== deviceId && id !== selfDeviceId && !isSharedTaskPeer(id))
-              .map((id): [string, string | null] => [
-                id,
-                selectableDevices.find((item) => item.deviceId === id)?.name
-                  ?? providerShareDeviceName?.(id)
-                  ?? null,
-              ]),
+          : hostLocations !== undefined
+            ? (() => {
+                const sources = controlledPluginEngineSources(
+                  deviceId,
+                  hostLocations.map(({ agentDeviceId, name, favoriteSource }) => ({
+                    deviceId: agentDeviceId,
+                    name,
+                    ...(favoriteSource ? { favoriteSource } : {}),
+                  })),
+                  (id) => (isReceivedProviderShare?.(id) ? providerShareDeviceName?.(id) : null),
+                );
+                const existingIds = new Set(sources.map((source) => source.deviceId));
+                for (const id of rememberedPluginEngineDeviceIds) {
+                  if (id === deviceId || isSharedTaskPeer(id) || existingIds.has(id)) continue;
+                  const catalogueKey = modelCatalogKey(id, deviceId);
+                  if (!catalogueKey) continue;
+                  const shareName = isProviderShareAgentDeviceId(id) && isReceivedProviderShare?.(id)
+                    ? providerShareDeviceName?.(id)
+                    : null;
+                  sources.push({
+                    deviceId: id,
+                    name: shareName ?? selectableDevices.find((item) => item.deviceId === id)?.name ?? null,
+                    catalogueKey,
+                  });
+                }
+                return sources.map(({ deviceId: id, name, catalogueKey }): [string, string | null, string?] => [
+                  id,
+                  name ?? null,
+                  catalogueKey,
+                ]);
+              })()
+            : rememberedPluginEngineDeviceIds
+                .filter((id) => id !== deviceId && id !== selfDeviceId && !isSharedTaskPeer(id))
+                .map((id): [string, string | null, string?] => [
+                  id,
+                  selectableDevices.find((item) => item.deviceId === id)?.name
+                    ?? providerShareDeviceName?.(id)
+                    ?? null,
+                ]),
       )
     : '[]';
-  const pluginEngineDevices = useMemo(
-    () => (JSON.parse(pluginEngineDevicesKey) as Array<[string, string | null]>).map(([id, name]) => ({ deviceId: id, name })),
+  const pluginEngineDevices = useMemo<readonly PluginEngineSource[]>(
+    () => (JSON.parse(pluginEngineDevicesKey) as Array<[string, string | null, string?]>)
+      .map(([id, name, catalogueKey]) => ({ deviceId: id, name, ...(catalogueKey ? { catalogueKey } : {}) })),
     [pluginEngineDevicesKey],
   );
-  const pluginEngineDeviceIds = useMemo(() => pluginEngineDevices.map((device) => device.deviceId), [pluginEngineDevices]);
-  const { catalogues: devicePluginEngines, read: readDevicePluginEngines } = useDevicesPluginEngines(pluginEngineDeviceIds);
+  const pluginEngineCatalogueKeys = useMemo(
+    () => pluginEngineDevices.map((device) => device.catalogueKey ?? device.deviceId),
+    [pluginEngineDevices],
+  );
+  const { catalogues: devicePluginEngines, read: readDevicePluginEngines } = useDevicesPluginEngines(pluginEngineCatalogueKeys);
   const rememberedPluginEngineDevicesKey = useMemo(
-    () => rememberedPluginEngineDeviceIds.filter((id) => pluginEngineDeviceIds.includes(id)).join('\n'),
-    [rememberedPluginEngineDeviceIds, pluginEngineDeviceIds],
+    () => pluginEngineDevices
+      .filter((device) => rememberedPluginEngineDeviceIds.includes(device.deviceId))
+      .map((device) => device.catalogueKey ?? device.deviceId)
+      .join('\n'),
+    [rememberedPluginEngineDeviceIds, pluginEngineDevices],
   );
   useEffect(() => {
     if (!rememberedPluginEngineDevicesKey) return;
     for (const id of rememberedPluginEngineDevicesKey.split('\n')) readDevicePluginEngines(id);
   }, [rememberedPluginEngineDevicesKey, readDevicePluginEngines]);
 
+  const remoteDisable = useRemoteProviderDisable();
   const pluginEngineChoices = useMemo<readonly PluginEngineChoice[]>(() => {
     if (!pluginEnginesAllowed) return [];
+    const remoteChoices = remotePluginEngineChoices(
+      pluginEngineDevices,
+      devicePluginEngines,
+      deviceDisplayName,
+      localPluginEngines,
+      deviceId ? undefined : remoteDisable,
+    );
     if (deviceId) {
-      const base: PluginEngineChoice[] = [...(remoteHostPluginEngines ?? [])];
+      const own: PluginEngineChoice[] = [...(remoteHostPluginEngines ?? [])];
+      const base: PluginEngineChoice[] = remoteChoices.length ? [...own, ...remoteChoices] : own;
       for (const route of routes) {
-        if (route.harness !== 'acp' || !route.providerId || !route.agentDeviceId) continue;
+        if (route.harness !== 'acp' || !route.providerId || !route.agentDeviceId || route.agentDeviceId === deviceId) continue;
         if (base.some((item) => item.providerId === route.providerId && item.deviceId === route.agentDeviceId)) continue;
-        const source = route.agentDeviceId === selfDeviceId
-          ? localPluginEngines
-          : devicePluginEngines.get(route.agentDeviceId) ?? [];
+        const catalogueKey = pluginEngineDevices.find((item) => item.deviceId === route.agentDeviceId)?.catalogueKey
+          ?? route.agentDeviceId;
+        const source = devicePluginEngines.get(catalogueKey)
+          ?? (route.agentDeviceId === selfDeviceId && hostLocations === undefined ? localPluginEngines : []);
         const engine = findPluginEngine(source, route.providerId);
         if (!engine) continue;
-        const name = selectableDevices.find((item) => item.deviceId === route.agentDeviceId)?.name
+        const name = pluginEngineDevices.find((item) => item.deviceId === route.agentDeviceId)?.name
+          ?? selectableDevices.find((item) => item.deviceId === route.agentDeviceId)?.name
           ?? providerShareDeviceName?.(route.agentDeviceId)
           ?? undefined;
         base.push({ ...engine, deviceId: route.agentDeviceId, deviceName: deviceDisplayName(route.agentDeviceId, name) });
       }
       return base;
     }
-    const remoteChoices = remotePluginEngineChoices(pluginEngineDevices, devicePluginEngines, deviceDisplayName, localPluginEngines);
     return remoteChoices.length ? [...localPluginEngines, ...remoteChoices] : localPluginEngines;
   }, [
     pluginEnginesAllowed,
@@ -196,11 +244,13 @@ export function BotModelChainEditor({
     remoteHostPluginEngines,
     routes,
     selfDeviceId,
+    hostLocations,
     localPluginEngines,
     devicePluginEngines,
     selectableDevices,
     providerShareDeviceName,
     pluginEngineDevices,
+    remoteDisable,
   ]);
   const hasLocalPluginEnginesRef = useRef(false);
   hasLocalPluginEnginesRef.current = localPluginEngines.length > 0;
@@ -214,13 +264,11 @@ export function BotModelChainEditor({
     readDevicePluginEngines();
   }, [deviceId, refreshRemoteHostPluginEngines, readDevicePluginEngines]);
 
-  // 模型组属于伙伴所在的电脑：本机伙伴读本机的组(含 SSH 伙伴)；远程控制另一台电脑时用那台随设置带来的组。
   const localGroups = !deviceId;
   const { config: localGroupsConfig } = useModelGroups(localGroups);
   const groupsAllowed = localGroups || (!!deviceId && !!hostModelGroups);
   const groupsConfig = localGroups ? localGroupsConfig : hostModelGroups ?? MODEL_GROUPS_DEFAULTS;
 
-  /** `modelGroup: undefined` in a patch means a plain model was chosen: drop the group. */
   const merge = (route: BotModelRoute, patch: Partial<BotModelRoute>): BotModelRoute => {
     const next = { ...route, ...patch };
     if ('modelGroup' in patch && !patch.modelGroup) delete next.modelGroup;
@@ -233,34 +281,20 @@ export function BotModelChainEditor({
       : [{ harness: 'pi' as const, model: '', providerId: null, effort: '', fastMode: false }];
     onChange(editable.map((route, at) => (at === index ? merge(route, patch) : route)));
   };
-  // 预览要等主进程(可能读别处的目录与额度)：结果只落到最新一次渲染的链上。
   const latest = useRef({ entryAt: (_index: number): BotModelRoute | undefined => undefined, replace });
   latest.current = {
     entryAt: (index) => routes[index],
     replace,
   };
   const pickSeq = useRef(0);
-  /**
-   * 在合并整个供应商的路由下点了一个模型：面板先交来一个真实成员(onUnifiedSelect)，紧接着在同一次点击里补记路由(onAttach)。
-   * 两次改动之间链还没重新渲染，补记时把刚才那次改动一起带上，免得第二次改动用旧链盖掉第一次。
-   */
   const lastUnified = useRef<{ index: number; patch: Partial<BotModelRoute> } | null>(null);
-  /**
-   * 选中一个模型组：立刻记下(按钮马上显示组名，紧接着提交也带上组)，这一项暂以原来的模型作存下的具体模型；
-   * 再按组的规则预览一次(不推进轮流)，把组此刻会选的来源换进来，旧版本和组被删掉时都按它运行。
-   * 预览回来时这一项已不是「这个组 + 原来的模型」(选了普通模型、哪怕还是同一个，或又选了别的组)就作废。
-   * 真正用谁在伙伴开始用这个设置时由组的规则决定。
-   */
   const pickGroup = async (index: number, selection: ModelGroupSelection) => {
     const seq = ++pickSeq.current;
     const group = groupsConfig.routes.find((route) => route.id === selection.id);
     const name = group?.name ?? '';
     const before = latest.current.entryAt(index);
     const chosenFrom = before?.model ?? '';
-    // 预览失败时退回选之前的组(没有就成普通模型)，不把原来的组关联一起丢掉。
     const previousGroup = before?.modelGroup;
-    // 另一台电脑的组在那台选来源：这里只记下组，保存时那台补全具体模型。
-    // 新加的备用项还没有模型、不会进入要提交的链，先用组里第一个能用的来源占位，那台保存时再换成组的选择。
     const canUseGroupKind = (kind: 'cc' | 'codex' | 'pi' | 'acp'): boolean =>
       kind === 'acp' ? pluginEnginesAllowed : visibleVendors.includes(kind);
     if (!localGroups) {
@@ -284,10 +318,8 @@ export function BotModelChainEditor({
     replace(index, { modelGroup: selection.id });
     const result = await previewModelGroup(selection);
     const entry = latest.current.entryAt(index);
-    // 还没有任何一项时(「请先选择模型」页)只记组的那次修改没有模型、不会被收下，就由预览直接建出第一项。
     const stillChosen = entry ? entry.modelGroup === selection.id && entry.model === chosenFrom : !chosenFrom;
     if (seq !== pickSeq.current || !stillChosen) return;
-    // 与选普通模型同一条限制：这个伙伴不能用的引擎不收。
     if (result?.outcome !== 'routed' || !canUseGroupKind(result.route.agentKind)) {
       toast.warning(t('modelGroups.picker.chooseUnavailable', { name }));
       latest.current.replace(index, { modelGroup: previousGroup });
@@ -298,20 +330,31 @@ export function BotModelChainEditor({
       harness: harnessFor(route.agentKind),
       model: route.model,
       providerId: route.providerId,
-      // 组设了推理强度就用它，否则按该模型的默认档；不沿用原来那个模型的档位。
       effort: route.effort ?? '',
       fastMode: false,
       agentDeviceId: route.agentDeviceId ?? null,
       modelGroup: selection.id,
     });
   };
-  const picker = (route: BotModelRoute, index: number, wrapperClassName = 'min-w-0 flex-1', triggerVariant: 'settings' | 'field' = 'settings') => {
+  const picker = (route: BotModelRoute, index: number, wrapperClassName = cn('flex-[1_1_200px]', MODEL_FIELD_MIN_WIDTH_CLASS)) => {
     const routeIsPluginEngine = route.harness === 'acp' && !!route.providerId;
     const showPluginEngines = pluginEnginesAllowed
       && (pluginEngineChoices.length > 0 || pluginEngineDevices.length > 0 || routeIsPluginEngine);
+    const selectPluginModel = (selection: PluginEngineSelection, modelGroup?: string) => {
+      replace(index, {
+        harness: 'acp',
+        ...(route.agentDeviceId || selection.deviceId ? { agentDeviceId: selection.deviceId ?? null } : {}),
+        providerId: selection.providerId,
+        model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
+        effort: selection.effort ?? '',
+        fastMode: false,
+        modelGroup,
+      });
+    };
     return (
       <div className={wrapperClassName}>
         <ModelRouteSelector
+          purpose="task-config"
           disabled={disabled}
           deviceId={deviceId}
           agentDeviceId={routeIsPluginEngine ? undefined : route.agentDeviceId}
@@ -322,7 +365,7 @@ export function BotModelChainEditor({
           currentProviderId={routeIsPluginEngine ? null : route.providerId}
           checkSavedSource={!!route.model && !remote && !deviceId && !route.agentDeviceId && !routeIsPluginEngine && !route.modelGroup}
           agentIdentity={{ vendorKey: vendorFor(route.harness), state: 'current' }}
-          triggerVariant={triggerVariant}
+          triggerVariant="field"
           popoverSide="bottom"
           ariaContext={t('bots.modelChain.routeLabel', { index: index + 1 })}
           excludeSubscriptionDirect={remote && !deviceId}
@@ -346,17 +389,8 @@ export function BotModelChainEditor({
                 }
               : null,
             readCatalogue: readPluginEngineCatalogues,
-            onSelect: (selection: PluginEngineSelection) => {
-              replace(index, {
-                harness: 'acp',
-                ...(route.agentDeviceId || selection.deviceId ? { agentDeviceId: selection.deviceId ?? null } : {}),
-                providerId: selection.providerId,
-                model: selection.modelId || PLUGIN_ENGINE_DEFAULT_MODEL,
-                effort: selection.effort ?? '',
-                fastMode: false,
-                modelGroup: undefined,
-              });
-            },
+            onSelect: (selection) => selectPluginModel(selection),
+            onSelectMerged: selectPluginModel,
           } : undefined}
           onUnifiedSelect={(selection) => {
             if (!visibleVendors.includes(selection.engine)) return false;
@@ -376,11 +410,11 @@ export function BotModelChainEditor({
           {...(groupsAllowed ? {
             modelGroups: {
               config: groupsConfig,
+              memberPinned: !!route.providerId && !route.modelGroup,
               active: route.modelGroup && groupsConfig.routes.some((item) => item.id === route.modelGroup)
                 ? { type: 'route' as const, id: route.modelGroup }
                 : null,
               onSelect: (selection: ModelGroupSelection) => { void pickGroup(index, selection); },
-              // 合并整个供应商的路由像一个供应商列出来，选其中的模型 = 记下这个模型，由路由决定每次用哪个成员(SSH 不合并跨机供应商路由)。
               ...(!remote ? {
                 onAttach: (selection: ModelGroupSelection) => {
                   const last = lastUnified.current;
@@ -389,7 +423,6 @@ export function BotModelChainEditor({
                   replace(index, { ...last.patch, modelGroup: selection.id });
                 },
               } : {}),
-              // The editor also renders outside a router (tests, settings drawers); the app routes by hash.
               ...(localGroups ? { onManage: () => { window.location.hash = '#/settings?tab=model-groups'; } } : {}),
             },
           } : {})}
@@ -405,6 +438,8 @@ export function BotModelChainEditor({
                     providerDisplayName(provider, t),
                     provider.openAiAccount?.identity?.trim() ||
                       provider.subscriptionAccount?.identity?.trim(),
+                    t,
+                    provider.customName,
                   )}
                 </p>
               ) : null;
@@ -421,7 +456,6 @@ export function BotModelChainEditor({
       <div className="min-w-0" data-testid="bot-model-chain-editor" data-setting-id={settingId}>
         <SettingsRow
           className="cindy-segmented-row"
-          // 这一行按 cindy-segmented-row 排：第一个子元素(标题)伸缩，头像放进标题里，不另占一列。
           title={settingsRows.primaryLead ? (
             <span className="flex min-w-0 items-center gap-2.5">
               <span className="flex shrink-0">{settingsRows.primaryLead}</span>
@@ -430,13 +464,10 @@ export function BotModelChainEditor({
           ) : settingsRows.primaryLabel}
           hint={settingsRows.primaryHint}
           trailing={
-            // 与同页 Subagent、辅助模型的选择框同一种带框字段，同一层级的控件长得一样。
-            // 基础宽度 16rem：放不下时整行换到标题下面，不把模型名挤成两个字。
-            <div className="flex min-w-0 flex-[1_1_16rem] items-center gap-2">
+            <div className={cn('flex flex-[1_1_16rem] flex-wrap items-center gap-2', MODEL_FIELD_MIN_WIDTH_CLASS)}>
               {onRestoreDefault ? (
                 <DefaultOverrideControls
                   isCustomized
-                  // 「单独设置的伙伴」列表里每一行都是单独设置的：不再标「已自定义」，只留改回默认，模型名不被挤掉。
                   showCustomizedBadge={!settingsRows.primaryLead && !settingsRows.hideCustomizedBadge}
                   disabled={disabled}
                   onReset={() => {
@@ -444,7 +475,7 @@ export function BotModelChainEditor({
                   }}
                 />
               ) : null}
-              {picker(primaryRoute, 0, 'min-w-0 flex-1', 'field')}
+              {picker(primaryRoute, 0)}
             </div>
           }
         />
@@ -454,7 +485,7 @@ export function BotModelChainEditor({
 
   return (
     <div className="min-w-0" data-testid="bot-model-chain-editor" data-setting-id={settingId}>
-      <div className="flex min-w-0 items-start gap-3">
+      <div className="flex min-w-0 flex-wrap items-start gap-3">
         {label ? (
           <span className="shrink-0 pt-1 text-12 leading-5 text-[var(--text-secondary)]">{label}</span>
         ) : null}

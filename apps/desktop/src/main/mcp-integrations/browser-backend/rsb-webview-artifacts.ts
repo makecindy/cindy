@@ -56,9 +56,6 @@ interface ArtifactCapture {
   reservedBytes: number;
 }
 
-// A click can schedule a download after the event handler returns (for
-// example, a page may first fetch a signed URL). Keep this wait bounded while
-// allowing normal deferred download starts to be observed.
 const DOWNLOAD_GRACE_MS = 2_000;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 60_000;
 const MAX_DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
@@ -158,16 +155,19 @@ function displayUrl(value: string): string | undefined {
   }
 }
 
+function originOnly(value: string): string | undefined {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/**
- * Captures downloads only while an agent-owned browser action is in flight.
- * Each action gets an isolated directory with bounded count and byte quotas.
- * Failed, cancelled, evicted, and disposed files are removed; completed files
- * remain available for later tool steps until the retention budget is reached.
- */
 export class RsbWebviewArtifacts {
   private readonly sessionListeners = new Map<SessionLike, (...args: unknown[]) => void>();
   private readonly captures = new Map<WebContents, ArtifactCapture>();
@@ -319,11 +319,19 @@ export class RsbWebviewArtifacts {
   private observeSession(session: SessionLike): void {
     if (this.sessionListeners.has(session)) return;
     const listener = (...args: unknown[]) => {
+      const event = args[0] as { preventDefault?: () => void } | undefined;
       const item = args[1] as DownloadItemLike | undefined;
       const wc = args[2] as WebContents | undefined;
-      if (!item || !wc) return;
-      const capture = this.captures.get(wc);
-      if (!capture?.accepting) return;
+      if (!item) return;
+      const capture = wc ? this.captures.get(wc) : undefined;
+      if (!capture?.accepting) {
+        event?.preventDefault?.();
+        this.logger.warn('browser download cancelled: no active action is capturing downloads', {
+          fileName: safeFileName(item.getFilename()),
+          url: originOnly(item.getURL()),
+        });
+        return;
+      }
       this.trackDownload(capture, item);
     };
     session.on('will-download', listener);
@@ -505,8 +513,6 @@ export class RsbWebviewArtifacts {
       return;
     }
     try {
-      // Capture directories live below a session directory. Reclaim that
-      // parent too once the last retained file for the session is gone.
       await fs.promises.rmdir(path.dirname(path.dirname(filePath)));
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;

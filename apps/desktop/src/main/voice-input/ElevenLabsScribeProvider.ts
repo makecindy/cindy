@@ -43,13 +43,6 @@ type ReplayAudioChunk = {
   addedAt: number;
 };
 
-/**
- * Main-process ElevenLabs Scribe realtime provider.
- *
- * The provider treats Scribe `partial_transcript` messages as mutable snapshots
- * of the current uncommitted segment, then exposes one provider-neutral draft:
- * committed prefix plus the latest partial snapshot.
- */
 export class ElevenLabsScribeProvider implements AsrProvider {
   private readonly apiKey?: string;
   private readonly proxyApiKey?: string;
@@ -87,8 +80,6 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     this.connectTimeoutMs = options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS;
   }
 
-  // VAD commit capability, not semantic completion. A committed transcript
-  // without timing/reason evidence still uses the controller's quiet fallback.
   readonly endpointing = 'acoustic' as const;
 
   private segmentCallback?: (segment: import('@cindy/voice-input-core').AsrSegment) => void;
@@ -118,11 +109,7 @@ export class ElevenLabsScribeProvider implements AsrProvider {
       credential: this.apiKey ? 'elevenlabs-api-key' : 'proxy-api-key',
     });
 
-    // agent:`ws` 不吃系统代理,境外 wss 上游在「系统代理」模式下连不上;
-    // 直连时为 undefined,行为与不传一致(见 maker-host/outbound-fetch)。
     const agent = await createOutboundHttpAgent(url);
-    // 代理解析是一次异步往返,期间用户可能已经松手停录(stop 只置标志、看不到还没
-    // 建出来的 socket)。停了就别再建连,否则留下一条没人回收的 socket。
     if (this.stopRequested) return;
     const socket = new WebSocket(url, {
       headers: this.buildHeaders(),
@@ -169,9 +156,6 @@ export class ElevenLabsScribeProvider implements AsrProvider {
         }
         reject(error);
       };
-      // Match the other realtime ASR providers: startup must either reach the
-      // provider's ready barrier or fail with a concrete network/handshake
-      // reason before renderer falls back to its generic start watchdog.
       const connectTimer = setTimeout(() => {
         log.warn('elevenlabs scribe connection timed out before ready', {
           timeoutMs: this.connectTimeoutMs,
@@ -281,7 +265,6 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     try {
       await settleWithin(this.sendTail, STOP_DRAIN_TIMEOUT_MS);
     } catch {
-      // sendTail errors are already reported through the ASR event callback.
     }
     this.sendTail = Promise.resolve();
     this.teardownSocketForReconnect();
@@ -311,9 +294,6 @@ export class ElevenLabsScribeProvider implements AsrProvider {
     this.teardownSocketForReconnect();
     this.sendTail = Promise.resolve();
     this.recoveryPartialPrefix = partialPrefix;
-    // openSocket() owns the provider startup boundary, including connect
-    // timeout and handshake failure. Reusing that single boundary here keeps
-    // recovery failure logs consistent with first-start failures.
     await this.openSocket();
     if (this.stopRequested) {
       this.teardownSocketForReconnect();

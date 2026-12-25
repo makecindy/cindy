@@ -90,8 +90,6 @@ export async function readSessionQuota(
   await assertCurrent();
   if (!route || route.remoteHostId) return unavailable;
   const shareId = providerShareIdOfAgentDeviceId(route.deviceId);
-  // The existing share reply does not identify a bound subscription account or
-  // model bucket. Cindy AI has one billing balance for the shared connection.
   if (shareId && route.providerId !== 'xd') return unavailable;
   const shareEpoch = shareId ? ports.shareAccessEpoch(shareId) : null;
   let result;

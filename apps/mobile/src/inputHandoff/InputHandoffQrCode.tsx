@@ -1,8 +1,3 @@
-/**
- * The QR code from the computer, large and square on the 代输入 sheet. A tap
- * taps the same place on the code in the window (for example "tap to
- * refresh" on an expired code). The image is the computer's own pixels.
- */
 import { useRef } from "react";
 import { ActivityIndicator, Image, Pressable, View, type LayoutChangeEvent } from "react-native";
 import { useTranslation } from "react-i18next";

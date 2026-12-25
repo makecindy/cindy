@@ -74,7 +74,6 @@ export function SilentEncryptedRetryCell() {
   );
 }
 
-/** Shared native view. Local and cloud controllers provide the same state/actions. */
 export function SilentEncryptedRetryCellView({
   enabled,
   isCustomized,

@@ -8,15 +8,15 @@ interface LoginWindowDeps {
   createWindow(): BrowserWindow;
   isOpenSender(sender: WebContents): boolean;
   ownerKey(): string | undefined;
-  authorize(
+  authorize?(
     sender: WebContents,
     deviceId: string,
   ): Promise<NonNullable<CloudLoginWindowState['target']>>;
   invalidate(senderId: number): void;
   title(): string;
+  retired?(): void;
 }
 
-/** Uses the shared auxiliary lifecycle; owns only the account/target binding. */
 export class CloudLoginWindow {
   readonly controller: ResourceUsageWindowController;
   private win: BrowserWindow | null = null;
@@ -26,6 +26,7 @@ export class CloudLoginWindow {
     owner: string;
     target: NonNullable<CloudLoginWindowState['target']>;
     opener: WebContents;
+    check?: () => void;
   } | null = null;
 
   constructor(private readonly deps: LoginWindowDeps) {
@@ -35,26 +36,40 @@ export class CloudLoginWindow {
         this.win = win;
         const id = win.webContents.id;
         win.webContents.once('destroyed', () => deps.invalidate(id));
-        win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+        let awaitingFirstDocument = !win.webContents.getURL?.() || win.webContents.getURL() === 'about:blank';
+        win.webContents.on('did-start-navigation', (details, _url, same, main) => {
+          const isInPlace = details?.isSameDocument ?? same;
+          const isMainFrame = details?.isMainFrame ?? main;
           if (this.win !== win || isInPlace || !isMainFrame) return;
-          deps.invalidate(id);
-          this.generation++;
+          if (awaitingFirstDocument && this.binding?.check) {
+            awaitingFirstDocument = false;
+            return;
+          }
+          if (this.binding?.check) this.reset();
+          else {
+            deps.invalidate(id);
+            this.generation++;
+          }
         });
         return win;
       },
       isOpenSender: deps.isOpenSender,
-      // No parent/owner visibility coupling: the client remains usable during login.
       prewarmWork: false,
       pauseWhenHidden: false,
       activityChannel: CLOUD_LOGIN_WINDOW.changed,
       localeChannel: CLOUD_LOGIN_WINDOW.locale,
+      showWindow: win => {
+        try { this.binding?.check?.(); } catch { this.reset(); return; }
+        if (!this.binding) return;
+        win.show();
+        win.moveTop?.();
+        win.focus();
+      },
       activityPayload: () => this.state(),
       resolveNativeTitle: deps.title,
       onActivityChanged: (win, active) => {
         if (!active) {
           deps.invalidate(win.webContents.id);
-          // A crashed/reloaded renderer must obtain a new login handle. Its old
-          // callbacks cannot complete or cancel the recovered window.
           this.generation++;
         }
       },
@@ -67,6 +82,7 @@ export class CloudLoginWindow {
     const owner = this.deps.ownerKey();
     if (!owner) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
     const request = ++this.openRequest;
+    if (!this.deps.authorize) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
     const target = await this.deps.authorize(sender, deviceId);
     if (request !== this.openRequest || owner !== this.deps.ownerKey() || sender.isDestroyed())
       throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
@@ -79,6 +95,33 @@ export class CloudLoginWindow {
       this.reset();
       throw new CloudClientError('CLOUD_SETTINGS_UNAVAILABLE');
     }
+  }
+
+  nextGeneration(): number {
+    return ++this.generation;
+  }
+
+  present(opener: WebContents, target: NonNullable<CloudLoginWindowState['target']>, generation: number, check: () => void): WebContents {
+    check();
+    const owner = this.deps.ownerKey();
+    if (!owner) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
+    if (generation < this.generation) throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
+    this.binding = { owner, target, opener, check };
+    this.generation = generation;
+    if (!this.controller.open(opener) || !this.win) {
+      this.reset();
+      throw new CloudClientError('CLOUD_SETTINGS_UNAVAILABLE');
+    }
+    return this.win.webContents;
+  }
+
+  focus(): void {
+    this.binding?.check?.();
+    if (this.binding) this.controller.open(this.binding.opener);
+  }
+
+  retireSender(sender: WebContents): void {
+    if (sender === this.binding?.opener || sender === this.win?.webContents) this.reset();
   }
 
   state(): CloudLoginWindowState {
@@ -99,10 +142,9 @@ export class CloudLoginWindow {
       this.binding.owner !== this.deps.ownerKey()
     )
       throw new CloudClientError('CLOUD_SETTINGS_SCOPE_CHANGED');
+    this.binding.check?.();
     return this.binding.target;
   }
-  /** Every generation bump invalidates this window's login sessions, so a
-   * superseded generation has nothing left to end. */
   isSuperseded(sender: WebContents, generation: number): boolean {
     this.assertSender(sender);
     return generation < this.generation;
@@ -116,14 +158,15 @@ export class CloudLoginWindow {
     this.assertCurrent(sender, generation);
     const opener = this.binding!.opener;
     this.reset();
-    // A status notification only; never navigate/focus the user's workspace.
     if (!opener.isDestroyed()) opener.send(CLOUD_LOGIN_WINDOW.completed);
   }
   reset(): void {
     this.openRequest++;
+    const bound = this.binding;
     this.binding = null;
     this.generation++;
     this.controller.hideWithOwner();
+    if (bound) this.deps.retired?.();
   }
   setLocale(locale: SupportedLocale): void {
     this.controller.setLocale(locale);

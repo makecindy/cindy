@@ -2,8 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { startGhostCardLiveIndicators } from '../ghostCardLive';
 
-// Production entry: GhostToolCard calls this on every card document load. The pulse must stop
-// costing frames when the card is off screen and must not run at all with reduced motion.
 describe('startGhostCardLiveIndicators', () => {
   afterEach(() => vi.unstubAllGlobals());
 

@@ -2,21 +2,26 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import nativeFallbackPrompt from '../codex-native-fallback-prompt.md?raw';
+import { readCodexContextWindowInfo } from '../codex-context-window.js';
 
 import {
   extractBundledCodexModelCatalog,
+  prepareCodexAccountReadCatalog,
   prepareCodexCustomContextCatalog,
   prepareCodexGuestModelCatalog,
   patchCodexModelMaxContextWindow,
   readNativeCodexCatalog,
+  prepareCodexNativeRequestCatalog,
+  supportsCodexNativeRequestTier,
   nativeCodexFallbackModel,
 } from '../codex-custom-context-catalog.js';
 
 const tempRoots: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await Promise.all(tempRoots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
@@ -39,7 +44,119 @@ async function createFixtureBinary(
   return { root, binaryPath };
 }
 
+it('requires the selected native catalog to advertise the exact request tier', async () => {
+  const bundled = {
+    models: [
+      { slug: 'shared-model', service_tiers: [{ id: 'priority' }] },
+      { slug: 'legacy-model', additional_speed_tiers: ['fast'] },
+    ],
+  };
+  const { root, binaryPath } = await createFixtureBinary(bundled);
+  const route = { codexHome: root, binaryPath, model: 'shared-model', tier: 'priority' as const };
+  expect(await supportsCodexNativeRequestTier(route)).toBe(true);
+  expect(await supportsCodexNativeRequestTier({ ...route, tier: 'ultrafast' })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, model: 'legacy-model' })).toBe(false);
+
+  const configured = { models: [{ slug: 'shared-model', service_tiers: [{ id: 'ultrafast' }] }] };
+  const sourcePath = path.join(root, 'route.json');
+  await fs.writeFile(sourcePath, JSON.stringify(configured));
+  await fs.writeFile(path.join(root, 'config.toml'), 'model_catalog_json = "route.json"');
+  const pinned = await prepareCodexNativeRequestCatalog(root, []);
+  if (pinned.kind !== 'pinned') throw new Error('Expected a pinned Codex catalog');
+  const pinnedCatalogPath = pinned.catalogPath;
+  expect(pinned.extraArgs).toEqual(['-c', 'model_catalog_json=' + JSON.stringify(pinnedCatalogPath)]);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath, tier: 'ultrafast' })).toBe(true);
+
+  await fs.writeFile(path.join(root, 'models_cache.json'), JSON.stringify(configured));
+  expect(await supportsCodexNativeRequestTier(route)).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, tier: 'ultrafast' })).toBe(false);
+  await fs.writeFile(sourcePath, JSON.stringify(bundled));
+  const replacement = await prepareCodexNativeRequestCatalog(root, ['-c', 'model_catalog_json=' + JSON.stringify(sourcePath)]);
+  if (replacement.kind !== 'pinned') throw new Error('Expected a pinned replacement');
+  const replacementPath = replacement.catalogPath;
+  expect(replacementPath).not.toBe(pinnedCatalogPath);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath: replacementPath })).toBe(true);
+  await fs.writeFile(pinnedCatalogPath, JSON.stringify(bundled));
+  expect(await supportsCodexNativeRequestTier({ ...route, pinnedCatalogPath })).toBe(false);
+});
+
+it('distinguishes a missing catalog setting from failed catalog preparation', async () => {
+  const { root } = await createFixtureBinary({ models: [{ slug: 'custom-model' }] });
+  await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'default' });
+  await expect(prepareCodexNativeRequestCatalog(root, ['-c', 'model_catalog_json="relative.json"']))
+    .resolves.toEqual({ kind: 'unconfirmed' });
+  const config = path.join(root, 'config.toml');
+  for (const content of ['model_catalog_json=[', 'model_catalog_json=123', 'model_catalog_json="missing.json"']) {
+    await fs.writeFile(config, content);
+    await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'unconfirmed' });
+  }
+  await fs.writeFile(config, 'model_catalog_json="custom.json"');
+  await fs.writeFile(path.join(root, 'custom.json'), JSON.stringify({ models: [{ slug: 'custom-model' }] }));
+  const targetDirectory = path.join(root, 'cindy-runtime', 'model-catalogs');
+  await fs.mkdir(path.dirname(targetDirectory), { recursive: true });
+  await fs.writeFile(targetDirectory, 'fixture: cannot make snapshot directory');
+  await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'unconfirmed' });
+  await fs.writeFile(config, '# default on next start');
+  await expect(prepareCodexNativeRequestCatalog(root, [])).resolves.toEqual({ kind: 'default' });
+});
+
 describe('Codex custom context model catalog', () => {
+  it('advertises Code Mode support on fallback descriptors', () => {
+    expect(nativeCodexFallbackModel('glm-5.3')).toMatchObject({ tool_mode: 'code_mode_only' });
+  });
+
+  it.each(['\n', '\r\n'] as const)('declares freeform apply_patch only for normal custom-context fallback descriptors (%j)', async lineEnding => {
+    const known = { slug: 'known-model', base_instructions: 'Use the declared native tools.',
+      apply_patch_tool_type: 'freeform', context_window: 272_000 };
+    const { root, binaryPath } = await createFixtureBinary({ models: [known] }, lineEnding);
+    await fs.appendFile(binaryPath, nativeFallbackPrompt.replace(/\r?\n/g, lineEnding));
+    const options = { binaryPath, codexHome: root, modelId: 'unknown-model', contextWindow: 272_000 };
+    const first = await prepareCodexCustomContextCatalog(options);
+    const second = await prepareCodexCustomContextCatalog(options);
+    expect(second.catalogPath).toBe(first.catalogPath);
+    const custom = JSON.parse(await fs.readFile(first.catalogPath, 'utf8'));
+    expect(custom.models[0]).toEqual(known);
+    expect(custom.models[1].apply_patch_tool_type).toBe('freeform');
+    const restrictedCustom = await prepareCodexCustomContextCatalog({ ...options, allowFallbackApplyPatch: false });
+    const restrictedEntry = JSON.parse(await fs.readFile(restrictedCustom.catalogPath, 'utf8')).models[1];
+    expect(restrictedEntry).not.toHaveProperty('apply_patch_tool_type');
+    const guest = await prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: ['unknown-model'] });
+    const generated = JSON.parse(await fs.readFile(guest.catalogPath, 'utf8')).models[0];
+    expect(custom.models[1].base_instructions).toBe(generated.base_instructions);
+    expect(generated).not.toHaveProperty('apply_patch_tool_type');
+    expect(generated).toMatchObject({ shell_type: 'unified_exec', tool_mode: 'code_mode_only', experimental_supported_tools: [] });
+    expect(generated.base_instructions).toContain('Follow the current tool declarations');
+    expect(generated.base_instructions).toContain('only when declared there');
+    expect(generated.base_instructions).toContain('shell command `apply_patch`');
+    expect(generated.base_instructions).not.toContain('Use the `apply_patch` tool to edit files (NEVER');
+  });
+
+  it.each([
+    [70, 190_400, 190_400],
+    [90, 244_800, 244_800],
+    [91, 247_520, 244_800],
+    [95, 258_400, 244_800],
+    [null, 244_800, 244_800],
+  ] as const)('preserves the requested ratio %s and reports the Codex ceiling in preview and runtime', async (pct, requested, effective) => {
+    const modelId = 'gpt-a';
+    const { root, binaryPath } = await createFixtureBinary({ models: [
+      { slug: modelId, context_window: 272_000, effective_context_window_percent: 95 },
+    ] });
+    const result = await prepareCodexCustomContextCatalog({
+      binaryPath, codexHome: root, modelId, contextWindow: 272_000,
+      resolveCompactionPct: () => pct,
+    });
+    const catalog = JSON.parse(await fs.readFile(result.catalogPath, 'utf8'));
+    expect(catalog.models[0].auto_compact_token_limit).toBe(requested);
+    const options = { codexHome: root, modelId, config: { model_catalog_json: result.catalogPath } };
+    await expect(readCodexContextWindowInfo({ ...options, compactionPctOverride: pct }))
+      .resolves.toMatchObject({ source: 'config', autoCompactTokenLimit: effective });
+    await expect(readCodexContextWindowInfo({ ...options, reportedUsableWindow: 258_400 }))
+      .resolves.toMatchObject({ source: 'runtime', autoCompactTokenLimit: effective });
+  });
+
   it('writes separate compaction thresholds per model and keeps the legacy ratio for unedited models', async () => {
     const { root, binaryPath } = await createFixtureBinary({ models: [
       { slug: 'gpt-a', context_window: 400_000, max_context_window: 1_000_000 },
@@ -55,9 +172,6 @@ describe('Codex custom context model catalog', () => {
       { slug: 'gpt-b', context_window: 200_000, auto_compact_token_limit: 180_000 },
     ]);
   });
-  // Unit: a guest's native Codex children used the unfiltered binary catalog.
-  // One granted model must keep native metadata while the ungranted sibling
-  // disappears from the actual model_catalog_json passed to app-server.
   it('writes only granted models for the guest app-server and preserves custom context metadata', async () => {
     const granted = { slug: 'gpt-5.5', base_instructions: 'native prompt', context_window: 272000 };
     const { root, binaryPath } = await createFixtureBinary({ models: [granted, { slug: 'private-model' }] });
@@ -67,6 +181,21 @@ describe('Codex custom context model catalog', () => {
     expect(prepared.extraArgs).toEqual(['-c', `model_catalog_json=${JSON.stringify(prepared.catalogPath)}`]);
     await expect(prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: [] })).rejects.toThrow('no authorized models');
   });
+  it('materializes one reusable account-only catalog without altering profile settings or model caches', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'account read catalog-'));
+    tempRoots.push(root);
+    const [first, second] = await Promise.all([prepareCodexAccountReadCatalog(root), prepareCodexAccountReadCatalog(root)]);
+    expect(second).toEqual(first);
+    const file = JSON.parse(first[1].slice('model_catalog_json='.length));
+    expect(first).toEqual(['-c', 'model_catalog_json=' + JSON.stringify(file)]);
+    expect(path.dirname(file)).toBe(path.join(root, 'cindy-runtime', 'model-catalogs'));
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ models: [nativeCodexFallbackModel('cindy-account-probe', '')] });
+    expect(await fs.readdir(root)).toEqual(['cindy-runtime']);
+    await fs.writeFile(file, 'changed');
+    await expect(prepareCodexAccountReadCatalog(root)).rejects.toThrow('corruption');
+    expect(await fs.readFile(file, 'utf8')).toBe('changed');
+  });
+
   it('extracts the complete embedded catalog across chunk boundaries', async () => {
     const catalog = {
       models: [
@@ -209,9 +338,6 @@ describe('Codex custom context model catalog', () => {
     expect(catalog.models).toContainEqual(native);
   });
 
-  // Unit: cold resume previously omitted an old wire alias absent from native
-  // discovery, hiding its larger saved budget. Exercise the persisted spawn catalog,
-  // including the smart Subagent base, while leaving the native sibling untouched.
   it.each([false, true])('keeps the previous alias budget absent from native discovery (smart=%s)', async smart => {
     const native = { slug: 'gpt-6-astra', context_window: 272_000, max_context_window: 872_000,
       base_instructions: 'native prompt', comp_hash: 'opaque' };
@@ -231,20 +357,41 @@ describe('Codex custom context model catalog', () => {
     else expect(catalog.models).toContainEqual(native);
   });
 
-  it.each(['\n', '\r\n'] as const)('preserves verified native unknown-model behavior with %j line endings', async (lineEnding) => {
+  it.each(['\n', '\r\n'] as const)('bounds binary reads and preserves unknown-model behavior with %j line endings', async (lineEnding) => {
     const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] }, lineEnding);
     const instructions = nativeFallbackPrompt.replace(/\r?\n/g, lineEnding);
+    await fs.writeFile(path.join(root, 'models_cache.json'), '{"models":[{"slug":"gpt-5.4"}]}');
+    await fs.truncate(binaryPath, 1024 * 1024 - Math.floor(Buffer.byteLength(instructions) / 2));
     await fs.appendFile(binaryPath, instructions);
-    const result = await prepareCodexCustomContextCatalog({ binaryPath, codexHome: root,
-      modelId: 'glm-5.3', contextWindow: 500_000, scanChunkBytes: 64 });
-    const catalog = JSON.parse(await fs.readFile(result.catalogPath, 'utf8'));
+    const readFile = fs.readFile.bind(fs);
+    vi.spyOn(fs, 'readFile').mockImplementation((...args) => {
+      if (args[0] === binaryPath) throw new Error('whole-executable allocation exceeds the scan budget');
+      return readFile(...args);
+    });
+    const [custom, guest] = await Promise.all([
+      prepareCodexCustomContextCatalog({ binaryPath, codexHome: root,
+        modelId: 'glm-5.3', contextWindow: 500_000 }),
+      prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: ['glm-5.3'] }),
+    ]);
+    const catalog = JSON.parse(await fs.readFile(custom.catalogPath, 'utf8'));
     expect(catalog.models[1]).toEqual({ ...nativeCodexFallbackModel('glm-5.3', instructions),
+      apply_patch_tool_type: 'freeform',
       context_window: 500_000, max_context_window: 500_000, auto_compact_token_limit: 450_000 });
+    expect(JSON.parse(await fs.readFile(guest.catalogPath, 'utf8')).models)
+      .toEqual([nativeCodexFallbackModel('glm-5.3', instructions)]);
   });
 
-  // #11025 unit: configured catalog selection must survive a BOM in either TOML
-  // layer without rewriting config or stripping a valid BOM inside a string.
-  // Previous catalog tests only supplied BOM-less files.
+  it('prefers the exact LF fallback after an earlier CRLF match', async () => {
+    const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] });
+    const instructions = nativeFallbackPrompt.replace(/\r\n/g, '\n');
+    await fs.appendFile(binaryPath, instructions.replace(/\n/g, '\r\n'));
+    await fs.truncate(binaryPath, 1024 * 1024 - 1);
+    await fs.appendFile(binaryPath, instructions);
+    const result = await prepareCodexGuestModelCatalog({ binaryPath, codexHome: root, modelIds: ['glm-5.3'] });
+    expect(JSON.parse(await fs.readFile(result.catalogPath, 'utf8')).models)
+      .toEqual([nativeCodexFallbackModel('glm-5.3', instructions)]);
+  });
+
   it.each(['config', 'profile'])('keeps user-owned catalog instructions with a BOM in %s', async layer => {
     const { root, binaryPath } = await createFixtureBinary({ models: [{ slug: 'gpt-5.4' }] });
     const native = { slug: 'glm', base_instructions: '## Planning\nYou have access to an `update_plan` tool\nUser-owned text.\n' };
@@ -265,8 +412,6 @@ describe('Codex custom context model catalog', () => {
     }
   });
 
-  // #11025 unit: only one BOM at offset zero is tolerated. A malformed explicit
-  // catalog config must still fail, never fall back to cached/bundled models.
   it.each([
     '\uFEFFmodel_catalog_json = [',
     '\uFEFF\uFEFFmodel_catalog_json = "custom.json"',
@@ -314,5 +459,27 @@ describe('Codex custom context model catalog', () => {
     await expect(fs.readFile(prepared[0].catalogPath, 'utf8')).resolves.toContain(
       '"max_context_window":700000',
     );
+  });
+
+  it('persists custom context catalog under outputCodexHome while reading external codexHome read-only', async () => {
+    const { root, binaryPath } = await createFixtureBinary({
+      models: [{ slug: 'gpt-5.6-sol', context_window: 272_000, max_context_window: 272_000 }],
+    });
+    const externalHome = path.join(root, '.codex');
+    const outputHome = path.join(root, 'cindy-codex-home');
+    await fs.mkdir(externalHome, { recursive: true });
+    await fs.mkdir(outputHome, { recursive: true });
+
+    const prepared = await prepareCodexCustomContextCatalog({
+      binaryPath,
+      codexHome: externalHome,
+      outputCodexHome: outputHome,
+      modelId: 'gpt-5.6-sol',
+      contextWindow: 700_000,
+      scanChunkBytes: 64,
+    });
+
+    expect(prepared.catalogPath.startsWith(outputHome)).toBe(true);
+    expect(await fs.readdir(externalHome)).toEqual([]);
   });
 });

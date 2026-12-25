@@ -1,9 +1,6 @@
 import { sharedTaskDeviceId, sharedTaskIdentifier, type SharedTaskEndpoint } from '@cindy/device-link-protocol';
 
 export type SharedTaskPeer = { sharedTaskId: string; deviceId: string } & SharedTaskEndpoint;
-// Local map/IPC handles only, NEVER relay addresses. Physical auth IDs are <=128
-// code units. Keeping scoped keys outside that domain makes collisions impossible,
-// including deliberately fabricated IDs. Padding costs no wire bytes.
 function key(peer: SharedTaskPeer): string {
   return JSON.stringify([peer.sharedTaskId, peer.role, peer.role === 'guest' ? peer.memberId : null, peer.deviceId]).padEnd(129, '~');
 }

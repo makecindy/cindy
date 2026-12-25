@@ -1,4 +1,9 @@
-import type { ProviderShareMemberBudget, ProviderShareBudgetStatus } from '../../shared/providerShareBudget.js';
+import type {
+  ProviderShareBudgetStatus,
+  ProviderShareMemberBudget,
+  ProviderShareMemberTokenLimit,
+  ProviderShareMemberTokenLimitStatus,
+} from '../../shared/providerShareBudget.js';
 import { unifiedModelKeyId } from '@cindy/model-providers';
 
 export interface MemberTokenSnapshot {
@@ -8,7 +13,6 @@ export interface MemberTokenSnapshot {
   nextWindowAt: number;
   models: Array<{ model: string; tokens: number }>;
 }
-/** Exact arithmetic over the available ledger, not a claim of complete upstream accounting. */
 export function memberBudgetStatus(snapshot: MemberTokenSnapshot, policy: ProviderShareMemberBudget): ProviderShareBudgetStatus {
   const models = new Map<string, number>();
   let valid = snapshot.available;
@@ -23,8 +27,6 @@ export function memberBudgetStatus(snapshot: MemberTokenSnapshot, policy: Provid
   const rules = policy.rules.map(rule => {
     const tokens = valid ? models.get(unifiedModelKeyId(rule.models[0]!)) ?? 0 : null;
     const usedPercent = total && tokens !== null ? tokens / total * 100 : null;
-    // No observations: allow a first request. 100% is unrestricted, including exactly 100%.
-    // Existing requests finish; a later request sees the newly recorded ratio.
     const wouldBlock = rule.maxPercent < 100 && (total === null || (total > 0 && tokens! * 100 >= total * rule.maxPercent));
     return { id: rule.id, models: [...rule.models], tokens, usedPercent, limitPercent: rule.maxPercent,
       wouldBlock, blocked: policy.enabled && wouldBlock };
@@ -33,4 +35,34 @@ export function memberBudgetStatus(snapshot: MemberTokenSnapshot, policy: Provid
     windowStart: snapshot.windowStart, windowEnd: snapshot.windowEnd, nextWindowAt: snapshot.nextWindowAt,
     totalTokens: total, modelUsage: valid ? [...models].map(([model, tokens]) => ({ model, tokens })) : [],
     rules, recommendedModel: policy.recommendedModel };
+}
+export function memberTokenLimitStatus(
+  snapshot: MemberTokenSnapshot,
+  policy: ProviderShareMemberTokenLimit | null,
+): ProviderShareMemberTokenLimitStatus {
+  let valid = snapshot.available;
+  let sum = 0;
+  for (const row of snapshot.models) {
+    if (!row.model || !Number.isSafeInteger(row.tokens) || row.tokens < 0) {
+      valid = false;
+      continue;
+    }
+    sum += row.tokens;
+    if (!Number.isSafeInteger(sum)) valid = false;
+  }
+  const usedTokens = valid ? sum : null;
+  const enabled = policy?.enabled === true;
+  const limitTokens = policy ? policy.maxTokens : null;
+  const wouldBlock = limitTokens !== null && (usedTokens === null || usedTokens >= limitTokens);
+  return {
+    state: usedTokens === null ? 'unavailable' : usedTokens === 0 ? 'empty' : 'recorded',
+    enabled,
+    windowStart: snapshot.windowStart,
+    windowEnd: snapshot.windowEnd,
+    nextWindowAt: snapshot.nextWindowAt,
+    usedTokens,
+    limitTokens,
+    wouldBlock,
+    blocked: enabled && wouldBlock,
+  };
 }

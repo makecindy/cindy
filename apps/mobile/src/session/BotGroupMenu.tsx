@@ -1,8 +1,3 @@
-/**
- * 群聊里贴着控件弹出的小菜单（步骤换人、输入框「+」、选电脑）。iOS 用系统 UIMenu、
- * Android 用 Cindy 自绘的 AnchoredPullDownMenu（都经 NativePullDownMenu）；iOS 包里还没有
- * MenuView 时退回同样选项的底部面板，等面板收起后再执行选中的项，避免两层遮罩叠在一起。
- */
 import { useRef, useState, type ReactElement } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { Check } from 'lucide-react-native';
@@ -46,14 +41,12 @@ export function botGroupMenuActions(sections: readonly BotGroupMenuSection[]): N
 }
 
 export function BotGroupMenu({ title, sections, onSelect, accessibilityLabel, disabled = false, testID, children }: {
-  /** Fallback sheet title. */
   title: string;
   sections: readonly BotGroupMenuSection[];
   onSelect(id: string): void;
   accessibilityLabel?: string;
   disabled?: boolean;
   testID?: string;
-  /** The trigger. `open` is set only when the fallback sheet has to be opened by the trigger itself. */
   children(open: (() => void) | undefined): ReactElement;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -62,7 +55,6 @@ export function BotGroupMenu({ title, sections, onSelect, accessibilityLabel, di
   const chosen = useRef<string | null>(null);
   const known = new Set(sections.flatMap((section) => section.options.filter((option) => !option.disabled).map((option) => option.id)));
   const select = (id: string) => { if (known.has(id)) onSelect(id); };
-  // Informational menus still open a sheet when the native trigger would disable itself.
   if (usesNativePullDownMenu() && known.size > 0) {
     return <NativePullDownMenu actions={botGroupMenuActions(sections)} onAction={select} disabled={disabled}
       accessibilityLabel={accessibilityLabel} testID={testID}>

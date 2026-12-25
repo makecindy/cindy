@@ -8,11 +8,9 @@ import type { LiveScreenEmbedBridge } from '../../../shared/remoteDesktopViewer'
 import { createLiveScreenEmbedApi } from './liveScreenEmbedApi';
 import { DesktopViewerController, type ViewerSnapshot } from './viewerController';
 
-/** A plugin's live screen stream message types. */
 const DESCRIPTION = 0x01;
 const KEY = 0x02;
 const DELTA = 0x03;
-/** A keyframe at least this often, so a reader that fell behind recovers. */
 const KEYFRAME_INTERVAL_MS = 4_000;
 const BITS_PER_PIXEL_SECOND = 2.4;
 
@@ -22,20 +20,12 @@ interface TrackProcessor {
 declare const MediaStreamTrackProcessor:
   (new (init: { track: MediaStreamTrack }) => TrackProcessor) | undefined;
 
-/**
- * Re-encodes the received picture as H.264 access units in the form a plugin's
- * own live screen stream uses (description, keyframe, delta), so the plugin's
- * page decodes a remote device exactly as it decodes a local one. The last
- * picture is kept: a still screen produces no new frames, and a page that
- * starts reading then still needs one.
- */
 class FramePump {
   private stopped = false;
   private encoder: VideoEncoder | null = null;
   private size = { width: 0, height: 0 };
   private last: VideoFrame | null = null;
   private wantKey = true;
-  /** The newest picture was skipped while the encoder was busy and is still owed. */
   private owed = false;
   private keyAt = 0;
   private stamp = 0;
@@ -69,7 +59,6 @@ class FramePump {
     }
   }
   private encode(frame: VideoFrame): void {
-    // H.264 takes even sizes only; the encoder scales the odd pixel away.
     const width = Math.max(2, frame.displayWidth - (frame.displayWidth % 2));
     const height = Math.max(2, frame.displayHeight - (frame.displayHeight % 2));
     if (!this.encoder || width !== this.size.width || height !== this.size.height) {
@@ -81,7 +70,6 @@ class FramePump {
           if (this.stopped || this.encoder !== encoder) return;
           const description = metadata?.decoderConfig?.description;
           if (description)
-            // Its own copy: the encoder may reuse the buffer it handed out.
             this.emit(
               DESCRIPTION,
               ArrayBuffer.isView(description)
@@ -95,8 +83,6 @@ class FramePump {
           const bytes = new Uint8Array(chunk.byteLength);
           chunk.copyTo(bytes);
           this.emit(chunk.type === 'key' ? KEY : DELTA, bytes);
-          // A burst may end on a skipped picture and nothing follows a still
-          // screen: the last one must always get through.
           if (this.owed && this.last && encoder.encodeQueueSize <= 1) this.encode(this.last);
         },
         error: () => {
@@ -116,8 +102,6 @@ class FramePump {
       });
       this.encoder = encoder;
     }
-    // A picture that cannot be encoded in time is skipped; the newest one is
-    // encoded as soon as the encoder has room.
     if (this.encoder.encodeQueueSize > 2) {
       this.owed = true;
       return;
@@ -129,7 +113,6 @@ class FramePump {
       this.wantKey = false;
       this.keyAt = now;
     }
-    // Its own rising timestamps: the same picture may be encoded again later.
     this.stamp = Math.max(this.stamp + 1, Math.round(now * 1000));
     const copy = new VideoFrame(frame, { timestamp: this.stamp });
     try {
@@ -140,7 +123,6 @@ class FramePump {
       copy.close();
     }
   }
-  /** A page started reading or fell behind: it needs a whole picture now. */
   keyframe(): void {
     this.wantKey = true;
     if (!this.stopped && this.last) this.encode(this.last);
@@ -156,11 +138,6 @@ class FramePump {
   }
 }
 
-/**
- * One device screen on another computer, received here and handed on to the
- * plugin page that draws it. Nothing is shown in this window: the connection's
- * own picture lives in a holder that is never visible or reachable.
- */
 class Relay {
   private readonly holder = document.createElement('div');
   private readonly api: ReturnType<typeof createLiveScreenEmbedApi>;
@@ -190,7 +167,6 @@ class Relay {
       pointerEvents: 'none',
       zIndex: '-1',
     });
-    // The connection's picture surface: the parts it looks up by id, never shown.
     const part = (tag: string, id: string, parent: HTMLElement = this.holder) => {
       const element = document.createElement(tag);
       element.id = id;
@@ -229,7 +205,6 @@ class Relay {
     }
     this.watch = setInterval(() => this.follow(), 500);
   }
-  /** Keeps the pump on the track now playing; a reconnect brings a new one. */
   private follow(): void {
     if (this.disposed) return;
     const track =
@@ -251,7 +226,6 @@ class Relay {
           if (this.pump !== pump) return;
           pump.stop();
           this.pump = null;
-          // This computer cannot encode the picture: say so instead of looping.
           if (++this.pumpFailures >= 3) this.end('DESKTOP_VIDEO_UNSUPPORTED');
         },
       );
@@ -286,7 +260,6 @@ class Relay {
   keyframe(): void {
     this.pump?.keyframe();
   }
-  /** The user's own request from the plugin page: connect again, taking over if busy. */
   retry(): void {
     if (!this.disposed) this.controller.retry();
   }
@@ -308,11 +281,6 @@ class Relay {
   }
 }
 
-/**
- * Makes this app window the one that holds plugin-drawn device screen
- * connections. Main decides which screens (a plugin's own, on the account's
- * other computers) and serves the plugin; this side only receives and re-encodes.
- */
 export function installLiveScreenRelay(): () => void {
   const bridge = window.electronAPI?.liveScreenRelay;
   const embed = window.electronAPI?.liveScreenEmbed;

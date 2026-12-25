@@ -1,5 +1,5 @@
 import type { ViewInstance } from 'react-native';
-import { createContext, useCallback, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import Animated from 'react-native-reanimated';
 import { useSegments } from 'expo-router';
@@ -10,15 +10,36 @@ import { motionDuration } from '@/theme/tokens';
 import { GestureDetector } from '@/platform/gestureHandler';
 import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { sessionPaneLayout } from './sessionPaneLayout';
+import { isPaneDetailRoute } from './taskListNavigationPolicy';
+import { SIDEBAR_COLLAPSE_THRESHOLD } from './taskListWidth';
+import { readSessionSidebarPreferences, writeSessionSidebarPreferences } from './sessionSidebarPreferences';
 import { PaneEdgeInsetProvider, useSessionPaneDivider } from './SessionPaneDivider';
 
 const PaneLayoutContext = createContext<ReturnType<typeof sessionPaneLayout> | null>(null);
 type SidebarWidthPreference = { width: number | null; setWidth(width: number): void };
 const SidebarWidthContext = createContext<SidebarWidthPreference | null>(null);
+type SidebarToggleSetter = (collapsed: boolean) => void;
+const SidebarToggleContext = createContext<SidebarToggleSetter | undefined>(undefined);
 
 export function useSessionPaneLayout() {
   const geometry = useAdaptiveWindow();
   return useContext(PaneLayoutContext) ?? sessionPaneLayout(geometry);
+}
+
+export function useSessionSidebarToggle() {
+  return useContext(SidebarToggleContext);
+}
+
+export function useSessionSidebarToggleControl() {
+  const paneLayout = useSessionPaneLayout();
+  const setCollapsed = useSessionSidebarToggle();
+  return useMemo(() => {
+    if (!paneLayout.canCollapseSidebar || !setCollapsed) return undefined;
+    return {
+      collapsed: paneLayout.sidebarCollapsed,
+      onToggle: () => setCollapsed(!paneLayout.sidebarCollapsed),
+    };
+  }, [paneLayout.canCollapseSidebar, paneLayout.sidebarCollapsed, setCollapsed]);
 }
 
 type Frame = { left: number; top: number; width: number; height: number };
@@ -33,22 +54,13 @@ const Context = createContext<{
 
 export function useResidentHomeList(embedded = false) {
   const context = useContext(Context);
-  // UIKit must find Home's list inside its covered screen during interactive
-  // back, before JS focus changes. Keep that ownership at every window width.
-  // Android retains the root host; modal drawers always stay in their surface.
   return { enabled: !!context && (embedded ? context.persistent : Platform.OS !== 'ios'), mounted: context?.mounted };
 }
 
-/** A native-docked Home already owns its whole list. Keep the list within that
- * surface in both orientations instead of moving it to the legacy root host. */
 export function LocalHomeList({ children }: { children: ReactNode }) {
   return <Context.Provider value={null}>{children}</Context.Provider>;
 }
 
-/** Preserve the resident-list owner when route content is re-hosted above this
- * provider. React context follows the render destination, so an explicit bridge
- * is required for Android root overlays that otherwise fall back to an inline
- * Home list. */
 export function useResidentHomeListContextBridge(children: ReactNode) {
   const context = useContext(Context);
   return useMemo(
@@ -57,32 +69,90 @@ export function useResidentHomeListContextBridge(children: ReactNode) {
   );
 }
 
-/** One task-list width for the side column and the floating quick-switch
- * drawer: resizing either one is the same choice, with the same default and
- * drag range. Only a constrained window or an actual hinge can override it. */
 export function useSessionSidebarWidthPreference(): SidebarWidthPreference {
   const context = useContext(SidebarWidthContext);
   const [width, setWidth] = useState<number | null>(null);
   return context ?? { width, setWidth };
 }
 
-/** The list lives above route lifetimes. Owners only supply its frame and props;
- * never key the host by route, session, or presentation width. */
 export function ResidentHomeListProvider({ children }: { children: ReactNode }) {
   const geometry = useAdaptiveWindow();
-  // Window preference, shared by retained routes and the floating drawer;
-  // rotation clamps only the displayed width, so returning to a wide window
-  // restores the user's choice.
-  const [sidebarWidth, setSidebarWidth] = useState<number | null>(null);
-  const paneLayout = useMemo(() => sessionPaneLayout(geometry, sidebarWidth), [geometry, sidebarWidth]);
-  const { persistent } = paneLayout;
+  const [sidebarWidth, setSidebarWidthState] = useState<number | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsedState] = useState(false);
+  const sidebarWidthRef = useRef<number | null>(sidebarWidth);
+  sidebarWidthRef.current = sidebarWidth;
+  const touchedWidthRef = useRef(false);
+  const touchedCollapsedRef = useRef(false);
+  const preDragWidthRef = useRef<number | null>(null);
+  const hasPreDragWidthRef = useRef(false);
+  useEffect(() => {
+    let active = true;
+    void readSessionSidebarPreferences().then(stored => {
+      if (!active || !stored) return;
+      if (!touchedWidthRef.current && stored.width !== null) {
+        if (hasPreDragWidthRef.current) {
+          preDragWidthRef.current = stored.width;
+        } else {
+          sidebarWidthRef.current = stored.width;
+          setSidebarWidthState(stored.width);
+        }
+      }
+      if (!touchedCollapsedRef.current && stored.collapsed) setSidebarCollapsedState(true);
+    });
+    return () => { active = false; };
+  }, []);
   const segments = useSegments() as string[];
+  const detailRoute = isPaneDetailRoute(segments);
+  const paneLayout = useMemo(
+    () => sessionPaneLayout(geometry, sidebarWidth, detailRoute && sidebarCollapsed),
+    [geometry, sidebarWidth, detailRoute, sidebarCollapsed],
+  );
+  const { persistent, canCollapseSidebar, sidebarCollapsed: collapsed } = paneLayout;
+  const commitSidebarWidth = useCallback((width: number) => {
+    touchedWidthRef.current = true;
+    sidebarWidthRef.current = width;
+    setSidebarWidthState(width);
+    void writeSessionSidebarPreferences({ width });
+  }, []);
+  const handleDividerStart = useCallback(() => {
+    preDragWidthRef.current = sidebarWidthRef.current;
+    hasPreDragWidthRef.current = true;
+  }, []);
+  const handleDividerResize = useCallback((width: number) => {
+    setSidebarWidthState(width);
+  }, []);
+  const handleDividerEnd = useCallback((width: number) => {
+    hasPreDragWidthRef.current = false;
+    commitSidebarWidth(width);
+  }, [commitSidebarWidth]);
+  const handleDividerCancel = useCallback(() => {
+    if (!hasPreDragWidthRef.current) return;
+    hasPreDragWidthRef.current = false;
+    sidebarWidthRef.current = preDragWidthRef.current;
+    setSidebarWidthState(preDragWidthRef.current);
+  }, []);
+  const handleDividerCollapse = useCallback((restoreWidth: number) => {
+    const wasDragging = hasPreDragWidthRef.current;
+    const restored = wasDragging ? preDragWidthRef.current : restoreWidth;
+    hasPreDragWidthRef.current = false;
+    if (!wasDragging) touchedWidthRef.current = true;
+    touchedCollapsedRef.current = true;
+    sidebarWidthRef.current = restored;
+    setSidebarWidthState(restored);
+    setSidebarCollapsedState(true);
+    void writeSessionSidebarPreferences(wasDragging ? { collapsed: true } : { width: restored, collapsed: true });
+  }, []);
+  const setSidebarCollapsed = useCallback((nextCollapsed: boolean) => {
+    if (!canCollapseSidebar) return;
+    touchedCollapsedRef.current = true;
+    setSidebarCollapsedState(nextCollapsed);
+    void writeSessionSidebarPreferences({ collapsed: nextCollapsed });
+  }, [canCollapseSidebar]);
   const homeRoute = segments.length === 0 || segments[0] === 'index'
     || (segments[0] === 'devices' && (segments.length === 1 || segments[1] === 'index'));
-  // iOS Home keeps its list in its own route; Android draws it here on the home too.
   const rootHome = Platform.OS !== 'ios';
   const visible = (rootHome && homeRoute)
-    || (persistent && isPaneDetailRoute(segments));
+    || (persistent && !collapsed && detailRoute);
   const host = useRef<ViewInstance>(null);
   const mounted = useRef(false);
   const [entry, setEntry] = useState<Entry | null>(null);
@@ -92,17 +162,26 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     setEntry(current => current?.owner === owner ? null : current);
   }, []);
   const context = useMemo(() => ({ persistent, mounted, publish, unpublish, host }), [persistent, publish, unpublish]);
-  const widthPreference = useMemo(() => ({ width: sidebarWidth, setWidth: setSidebarWidth }), [sidebarWidth]);
+  const widthPreference = useMemo(() => ({ width: sidebarWidth, setWidth: commitSidebarWidth }), [sidebarWidth, commitSidebarWidth]);
   useLayoutEffect(() => {
     mounted.current = !!entry;
   }, [entry]);
-  // The root holds both panes, so the edge's drag band can let taps through to
-  // either side. Keep the detector mounted: toggling it would remount the app.
   const divider = useSessionPaneDivider({
-    enabled: visible && !homeRoute, width: paneLayout.sidebarWidth, bounds: paneLayout.resizeBounds ?? null,
-    left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: setSidebarWidth,
+    enabled: visible && !homeRoute,
+    width: paneLayout.sidebarWidth,
+    bounds: paneLayout.resizeBounds ?? null,
+    left: paneLayout.detail.x,
+    top: geometry.insets.top,
+    bottom: geometry.insets.bottom,
+    onResize: handleDividerResize,
+    onResizeStart: handleDividerStart,
+    onResizeEnd: handleDividerEnd,
+    onResizeCancel: handleDividerCancel,
+    onCollapse: canCollapseSidebar ? handleDividerCollapse : undefined,
+    collapseThreshold: SIDEBAR_COLLAPSE_THRESHOLD,
   });
-  return <SidebarWidthContext.Provider value={widthPreference}>
+  return <SidebarToggleContext.Provider value={detailRoute && canCollapseSidebar ? setSidebarCollapsed : undefined}>
+    <SidebarWidthContext.Provider value={widthPreference}>
     <PaneLayoutContext.Provider value={paneLayout}><Context.Provider value={context}>
     <PaneEdgeInsetProvider value={divider.rowInset}>
     <GestureDetector gesture={divider.gesture}>
@@ -113,9 +192,6 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
         importantForAccessibility={visible ? 'auto' : 'no-hide-descendants'}
         style={[styles.host, entry.frame, {
           transitionProperty: ['left', 'top', 'width', 'height'],
-          // The measured slot already follows the divider. Do not start a
-          // second size animation when the final asynchronous measure arrives
-          // after release; keep the sidebar's native host above the route.
           transitionDuration: !persistent && reduceMotion === false ? motionDuration.fast : 0,
         }, { opacity: visible ? 1 : 0 }]}>
         <AnimationVisibilityProvider visible={visible}>
@@ -127,11 +203,9 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     </GestureDetector>
     </PaneEdgeInsetProvider>
   </Context.Provider></PaneLayoutContext.Provider>
-  </SidebarWidthContext.Provider>;
+  </SidebarWidthContext.Provider></SidebarToggleContext.Provider>;
 }
 
-/** A route supplies a measuring slot, not another native list. Its header stays
- * in the native navigation hierarchy, outside the list's touch bounds. */
 export function ResidentHomeList({ children, focused, top, left, right }: {
   children: ReactNode; focused: boolean; top: number; left: number; right: number;
 }) {
@@ -156,22 +230,12 @@ export function ResidentHomeList({ children, focused, top, left, right }: {
     measure();
     return () => { ++measureRevision.current; };
   }, [measure, children, focused, top, left, right]);
-  // iOS Home lives in its native route, so an unmounted drawer has no successor
-  // in this host. Android retains the root list through route-owner handoffs.
-  // Layout/prop updates keep the live list; an old owner cannot clear a new one.
   useLayoutEffect(() => {
     if (Platform.OS === 'ios') return () => { unpublish?.(owner); };
   }, [unpublish, owner]);
   return <View ref={anchor} collapsable={false} pointerEvents="none" onLayout={measure}
     style={{ flex: 1, marginTop: top, marginLeft: -left, marginRight: -right }} />;
 }
-/** Routes shown beside the resident list: tasks (including a teammate's own
- * chat) and group chats, which share one teammate list with them. */
-function isPaneDetailRoute(segments: string[]) {
-  if (segments[0] === 'sessions') return segments[1] === '[sessionId]' || segments[1] === 'new';
-  return segments[0] === 'companions' && segments[1] === 'groups' && segments[2] === '[groupId]';
-}
-
 const styles = StyleSheet.create({
   root: { flex: 1 },
   host: { position: 'absolute', zIndex: 1 },

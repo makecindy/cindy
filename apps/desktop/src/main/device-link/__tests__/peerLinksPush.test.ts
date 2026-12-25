@@ -1,12 +1,3 @@
-/**
- * peerLinksPush —— 远程连接拓扑的推送合并器。
- * 生产入口:index.ts 调一次 `attach(client)`,建链 / 断链 / 路径切换 / 上下线事件都只触发 `schedule()`,
- * 250ms 后结构变了才广播。
- * 规则依据:engineering-conventions §2(push 合并、不按 RTT 抖动广播)。
- * 现有覆盖缺口:新模块。最小失败输入:连发 5 次 schedule 只许 1 次广播;只变 rttMs 不许广播;dispose 后不许广播;
- * attach 漏订阅任一事件(index.ts 的回调被测试逐段提取执行,订阅不能写回那里)。
- * tier:unit。实测耗时:fake timers,<1s。
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPeerLinksPushScheduler, peerLinksStructureKey } from '../peerLinksPush';
 import type { DeviceLinkPeerLinksSnapshot, DeviceLinkPeerLinkView } from '../../../shared/deviceLinkIpc';
@@ -59,8 +50,6 @@ describe('createPeerLinksPushScheduler', () => {
     expect(broadcast).toHaveBeenCalledTimes(2);
   });
 
-  // MagicLizi was already reachable without a control link. Unit: an empty links list
-  // with a changing transport route must produce the same pushes as a business link.
   it('publishes transport changes before a control link is opened', () => {
     let current = snap([]);
     const broadcast = vi.fn();
@@ -90,7 +79,6 @@ describe('createPeerLinksPushScheduler', () => {
     vi.advanceTimersByTime(250);
     expect(broadcast).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
-    // 同一份结构在 dispose 之后再次 schedule 要重新广播(新链路的首个快照)。
     s.schedule();
     vi.advanceTimersByTime(250);
     expect(broadcast).toHaveBeenCalledTimes(1);
@@ -127,8 +115,6 @@ describe('createPeerLinksPushScheduler', () => {
     for (const set of handlers.values()) expect(set.size).toBe(0);
   });
 
-  // 2026-11-18 用户要求拓扑中间那台电脑也写出它实际用的连接方式。主连接重连换了传输时对端集合可能完全不变，
-  // 原来的 key 只看对端，推送会被吞掉、要等下一次 2 秒轮询。最小失败输入：links 相同、relayProtocol 从 agent-net 变为 device-link。tier:unit。
   it('本机主连接换了传输(Agent-Net ↔ Device Link)即使对端没变也广播', () => {
     const links: LinkInput[] = [{ deviceId: 'a', path: 'relay', rttMs: 10, open: true }];
     let current: DeviceLinkPeerLinksSnapshot = { ...snap(links), relayProtocol: 'agent-net' };
@@ -145,8 +131,6 @@ describe('createPeerLinksPushScheduler', () => {
     expect(broadcast).toHaveBeenLastCalledWith(current);
   });
 
-  // 2026-11-18 用户要求中转点写出 Agent-Net 走的是 UDP 还是 WS:只换了这条路(UDP 不通退回 WebSocket)也要马上推，
-  // 否则页面要等下一次轮询才改字。最小失败输入:同一 Agent-Net 主连接,relayTransport 从 udp 变成 websocket。
   it('经中转的数据在 UDP 与 WebSocket 之间切换也广播', () => {
     const links: LinkInput[] = [{ deviceId: 'a', path: 'relay', rttMs: 10, open: true }];
     let current: DeviceLinkPeerLinksSnapshot = { ...snap(links), relayProtocol: 'agent-net', relayTransport: 'udp' };
@@ -175,7 +159,6 @@ describe('createPeerLinksPushScheduler', () => {
     expect(peerLinksStructureKey(a)).toBe(peerLinksStructureKey(b));
   });
 
-  // 2026-11-22 双路延迟与手动选路偏好:偏好变化或双路测速从单路变双路时结构 key 变化并触发广播,单纯数值波动不广播。tier: unit。
   it('Agent-Net 选路偏好或双路可达状态变化会改变结构 key,纯 RTT 数值波动不变', () => {
     const base: DeviceLinkPeerLinksSnapshot = {
       links: [],
@@ -199,7 +182,6 @@ describe('createPeerLinksPushScheduler', () => {
     expect(peerLinksStructureKey(prefChanged)).not.toBe(peerLinksStructureKey(jitterOnly));
   });
 
-  // 拓扑依靠现有合并推送更新对端的中转协议。此前去重只看路径，最小失败输入是同一路由从未上报到 UDP，再切成 WS。tier: unit。
   it('对方到中转那一段的走法变化也广播', () => {
     const route = { deviceId: 'a', path: 'relay' as const, rttMs: 220 };
     let current: DeviceLinkPeerLinksSnapshot = { links: [], relayRttMs: 14, agentNetRoutes: [route] };

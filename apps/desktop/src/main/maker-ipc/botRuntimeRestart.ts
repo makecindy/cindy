@@ -1,4 +1,3 @@
-/** Host-owned restart coordination. A failed/stalled old runtime must never replay input. */
 export async function restartBotRuntime(
   sessionId: string,
   assertOwnerCurrent: () => void,
@@ -34,9 +33,26 @@ export async function restartBotRuntime(
     await Promise.race([operation, timeout]);
   } finally {
     clearTimeout(timer);
-    // If the deadline wins, withSessionRestartLock keeps the session fenced
-    // until rebuild settles. New work fails promptly; no watchdog can admit
-    // a replacement while native close still runs. assertCurrent forbids
-    // a late handoff/DB rebuild.
+  }
+}
+
+export async function rebuildAndClearPendingSwitch<TCaptured>(
+  sessionId: string,
+  assertCurrent: () => void,
+  deps: {
+    capturePending(sessionId: string): Promise<TCaptured | undefined>;
+    prepareRebuild(sessionId: string, assertCurrent: () => void): Promise<void>;
+    clearPendingIfUnchanged(sessionId: string, captured: TCaptured): Promise<boolean>;
+    onPendingCleared?(sessionId: string): void;
+  },
+): Promise<void> {
+  const pendingBeforeRebuild = await deps.capturePending(sessionId);
+  assertCurrent();
+  await deps.prepareRebuild(sessionId, assertCurrent);
+  if (pendingBeforeRebuild !== undefined) {
+    assertCurrent();
+    if (await deps.clearPendingIfUnchanged(sessionId, pendingBeforeRebuild)) {
+      deps.onPendingCleared?.(sessionId);
+    }
   }
 }

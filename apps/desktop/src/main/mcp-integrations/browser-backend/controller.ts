@@ -10,23 +10,11 @@ export interface BrowserBackendControllerOptions {
   initialKind: BackendKind;
   externalBackend: BrowserBackend;
   createRsbBackend: () => BrowserBackend;
-  /** 用户浏览器(经扩展)后端工厂;实例无状态可重建,桥接归插件槽所有。缺省 = 该目标不可选。 */
   createUserBrowserBackend?: () => BrowserBackend;
-  /** Save explicit selections inside the existing transition queue. */
   persistKind?: (kind: BackendKind) => void;
   logger: ControllerLogger;
 }
 
-/**
- * Owns the process-wide backend lifecycle above `BackendRouter`.
- *
- * `RsbWebviewBackend.dispose()` is terminal: its listeners and helper state are
- * deliberately torn down and the instance must never be installed again. The
- * controller therefore keeps the reusable external wrapper but treats every
- * RSB activation/recovery as a factory operation. Transitions are serialized so
- * two Settings actions cannot dispose a backend that a later action just made
- * active.
- */
 export class BrowserBackendController implements BrowserBackend {
   private readonly router: BackendRouter;
   private transition: Promise<void> = Promise.resolve();
@@ -47,7 +35,6 @@ export class BrowserBackendController implements BrowserBackend {
     return this.router.getCurrentBackendKind();
   }
 
-  /** Reuse existing lifecycle references; no second generation counter or queue. */
   getBackendScope(): { lifecycle: object; backend: object } {
     return { lifecycle: this.transition, backend: this.router.getBackendIdentity() };
   }
@@ -63,16 +50,12 @@ export class BrowserBackendController implements BrowserBackend {
     return this.runLifecycle(async () => {
       const changed = this.router.getCurrentBackendKind() !== kind;
       const next = changed ? this.createBackend(kind) : undefined;
-      // Save before activation: a disk failure must leave the old backend live.
-      // Factories are lazy; router swaps cannot fail on outgoing disposal.
-      // Reset supplies its clear-override operation in this same queue.
       await persistKind?.(kind);
       if (next) await this.router.setBackend(next);
       return changed;
     });
   }
 
-  /** Replace the active embedded backend even though its kind is unchanged. */
   restartEmbedded(): Promise<boolean> {
     return this.runLifecycle(async () => {
       if (this.router.getCurrentBackendKind() !== 'rsb-webview') return false;
@@ -98,11 +81,6 @@ export class BrowserBackendController implements BrowserBackend {
     return backend;
   }
 
-  /**
-   * One owner for backend and copied-login identity changes. Callers that also
-   * need the profile queue acquire it inside this operation, matching reset.
-   * Ordinary page calls bypass this lifecycle queue.
-   */
   private createUserBrowserBackend(): BrowserBackend {
     if (!this.opts.createUserBrowserBackend)
       throw new Error('user browser backend factory not configured');
@@ -117,23 +95,11 @@ export class BrowserBackendController implements BrowserBackend {
     );
     this.transition = settled;
     return result.finally(() => {
-      // Evidence produced during a same-kind change must expire on settlement,
-      // including when another change is still queued. Preserve that entire
-      // queue in the new tail instead of resetting it to an already-done promise.
       this.transition = this.transition.then(() => undefined);
     });
   }
 }
 
-/**
- * Resolve the `profile` a browser request addresses for the active backend.
- *
- * - rsb-webview has exactly one profile.
- * - external Chrome falls back to the managed profile when the agent names none.
- * - The user's own browser has no managed profile: `profile` there is an
- *   extension connection id chosen by the agent, so the managed Chrome profile
- *   name must never be substituted (it would match no connection).
- */
 export function resolveBackendProfile(
   kind: BackendKind,
   profile: string | undefined,

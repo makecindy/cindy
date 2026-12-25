@@ -3,6 +3,7 @@ import {
   isVoiceInputMacNativeKeyboardShortcut,
   isVoiceInputModifierShortcut,
   isVoiceInputModifierShortcutCode,
+  supportsFocusedVoiceInputShortcut,
   voiceInputShortcutNeedsMacNativeListener,
   type VoiceInputShortcutTrigger,
 } from '../../shared/voiceInputData';
@@ -178,9 +179,7 @@ export function isVoiceInputShortcutMatch(
   event: KeyboardEvent,
   shortcut: VoiceInputShortcut | null,
 ): boolean {
-  if (!shortcut) return false;
-  if (isVoiceInputModifierShortcut(shortcut)) return false;
-  if (shortcut.modifiers.fn) return false;
+  if (!shortcut || !supportsFocusedVoiceInputShortcut(shortcut)) return false;
   return (
     event.code === shortcut.code &&
     event.metaKey === shortcut.modifiers.meta &&
@@ -190,18 +189,24 @@ export function isVoiceInputShortcutMatch(
   );
 }
 
-export function isVoiceInputShortcutRelease(
-  event: KeyboardEvent,
-  shortcut: VoiceInputShortcut,
-): boolean {
+const SHORTCUT_MODIFIER_BY_CODE: Readonly<Record<string, 'alt' | 'ctrl' | 'meta' | 'shift' | undefined>> = {
+  AltLeft: 'alt', AltRight: 'alt',
+  ControlLeft: 'ctrl', ControlRight: 'ctrl',
+  MetaLeft: 'meta', MetaRight: 'meta',
+  ShiftLeft: 'shift', ShiftRight: 'shift',
+};
+
+export function isVoiceInputShortcutKey(event: KeyboardEvent, shortcut: VoiceInputShortcut): boolean {
   if (isVoiceInputModifierShortcut(shortcut)) return event.code === shortcut.code;
   if (shortcut.modifiers.fn) return false;
-  if (event.code === shortcut.code) return true;
-  if (shortcut.modifiers.meta && (event.code === 'MetaLeft' || event.code === 'MetaRight')) return true;
-  if (shortcut.modifiers.ctrl && (event.code === 'ControlLeft' || event.code === 'ControlRight')) return true;
-  if (shortcut.modifiers.alt && (event.code === 'AltLeft' || event.code === 'AltRight')) return true;
-  if (shortcut.modifiers.shift && (event.code === 'ShiftLeft' || event.code === 'ShiftRight')) return true;
-  return false;
+  const modifier = SHORTCUT_MODIFIER_BY_CODE[event.code];
+  return event.code === shortcut.code || Boolean(modifier && shortcut.modifiers[modifier]);
+}
+
+export function isVoiceInputShortcutRelease(event: KeyboardEvent, shortcut: VoiceInputShortcut): boolean {
+  if (!isVoiceInputShortcutKey(event, shortcut)) return false;
+  const modifier = SHORTCUT_MODIFIER_BY_CODE[event.code];
+  return event.code === shortcut.code || !modifier || !event[`${modifier}Key`];
 }
 
 export function voiceInputShortcutHasModifier(shortcut: VoiceInputShortcut): boolean {
@@ -233,27 +238,43 @@ export function isSystemReservedVoiceInputShortcut(shortcut: VoiceInputShortcut)
   return false;
 }
 
+const VOICE_SYMBOL_KEY_LABELS = new Set(['⌃', '⌥', '⇧', '⌘', '↑', '↓', '←', '→']);
+
+export function tokenizeVoiceInputShortcut(
+  shortcut: VoiceInputShortcut | null,
+): Array<{ label: string; isSymbol: boolean }> {
+  if (!shortcut) return [];
+  if (isVoiceInputModifierShortcut(shortcut)) {
+    const label = formatModifierShortcutKey(shortcut.code);
+    return [{ label, isSymbol: VOICE_SYMBOL_KEY_LABELS.has(label) }];
+  }
+  const tokens: Array<{ label: string; isSymbol: boolean }> = [];
+  if (isMacLikePlatform()) {
+    if (shortcut.modifiers.fn) tokens.push({ label: 'Fn', isSymbol: false });
+    if (shortcut.modifiers.ctrl) tokens.push({ label: '⌃', isSymbol: true });
+    if (shortcut.modifiers.alt) tokens.push({ label: '⌥', isSymbol: true });
+    if (shortcut.modifiers.shift) tokens.push({ label: '⇧', isSymbol: true });
+    if (shortcut.modifiers.meta) tokens.push({ label: '⌘', isSymbol: true });
+  } else {
+    if (shortcut.modifiers.fn) tokens.push({ label: 'Fn', isSymbol: false });
+    if (shortcut.modifiers.ctrl) tokens.push({ label: 'Ctrl', isSymbol: false });
+    if (shortcut.modifiers.alt) tokens.push({ label: 'Alt', isSymbol: false });
+    if (shortcut.modifiers.shift) tokens.push({ label: 'Shift', isSymbol: false });
+    if (shortcut.modifiers.meta) tokens.push({ label: 'Meta', isSymbol: false });
+  }
+  const keyLabel = formatShortcutKey(shortcut);
+  tokens.push({ label: keyLabel, isSymbol: VOICE_SYMBOL_KEY_LABELS.has(keyLabel) });
+  return tokens;
+}
+
 export function formatVoiceInputShortcut(shortcut: VoiceInputShortcut | null): string {
   if (!shortcut) return '';
-  if (isVoiceInputModifierShortcut(shortcut)) return formatModifierShortcutKey(shortcut.code);
-  const parts: string[] = [];
+  const labels = tokenizeVoiceInputShortcut(shortcut).map((token) => token.label);
+  if (labels.length === 1) return labels[0];
   if (isMacLikePlatform()) {
-    if (shortcut.modifiers.fn) parts.push('Fn');
-    if (shortcut.modifiers.ctrl) parts.push('⌃');
-    if (shortcut.modifiers.alt) parts.push('⌥');
-    if (shortcut.modifiers.shift) parts.push('⇧');
-    if (shortcut.modifiers.meta) parts.push('⌘');
-    parts.push(formatShortcutKey(shortcut));
-    return shortcut.modifiers.fn ? parts.join('+') : parts.join('');
+    return shortcut.modifiers.fn ? labels.join('+') : labels.join('');
   }
-
-  if (shortcut.modifiers.fn) parts.push('Fn');
-  if (shortcut.modifiers.ctrl) parts.push('Ctrl');
-  if (shortcut.modifiers.alt) parts.push('Alt');
-  if (shortcut.modifiers.shift) parts.push('Shift');
-  if (shortcut.modifiers.meta) parts.push('Meta');
-  parts.push(formatShortcutKey(shortcut));
-  return parts.join(' + ');
+  return labels.join(' + ');
 }
 
 function isMacLikePlatform(): boolean {
@@ -274,8 +295,6 @@ function getAllowedBareModifierCode(event: KeyboardEvent): string | null {
   return code;
 }
 
-// 保留键表已抽到 shared/keyboardReserved.ts (与应用级快捷键共用), 这里只做
-// VoiceInputShortcut → ReservedShortcutInput 的形状适配。
 function isMacReservedShortcut(shortcut: VoiceInputShortcut): boolean {
   return isSharedMacReservedShortcut({
     code: shortcut.code,

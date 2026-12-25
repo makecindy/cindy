@@ -1,22 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { transpileModule, ScriptTarget } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { isContextUsageUnknownError } from '../maker-ipc/contextUsageUnknownError';
 import { shouldPreserveRuntimeFallbackAutoResume } from '../maker-ipc/interruptedTurnAutoResume';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../shared/modelGroups';
 import { computeModelGroupSwitchOffer } from '../model-groups/switchOffer';
 import { createPendingAgentSwitchRegistry } from '../maker-ipc/sessionAgentSwitchHandler';
 
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
-// canApplyAutomaticRuntimeSelection is in sessionRuntimeSelectionLanding.ts (register.ts calls its factory
-// where it defined it); its port and import keep the names injected below.
 const landingSource = readFileSync(new URL('../maker-ipc/sessionRuntimeSelectionLanding.ts', import.meta.url), 'utf8')
   .replace(/\r\n?/g, '\n');
 const guard = landingSource.slice(
   landingSource.indexOf('  const canApplyAutomaticRuntimeSelection ='),
   landingSource.indexOf('  return canApplyAutomaticRuntimeSelection;'),
 );
-// The fallback body is in sessionRuntimeFallback.ts; its ports and imports keep the names injected below.
-// A Windows checkout has CRLF line endings; the slice below finds multi-line markers.
 const fallbackSource = readFileSync(new URL('../maker-ipc/sessionRuntimeFallback.ts', import.meta.url), 'utf8').replace(/\r\n?/g, '\n');
 const fallbackBodyStart = fallbackSource.indexOf('  return async (\n    sessionId: string,') + '  return '.length;
 const fallback = `const maybeApplySessionRuntimeFallback = ${fallbackSource.slice(fallbackBodyStart, fallbackSource.lastIndexOf('\n}'))}`;
@@ -39,6 +36,7 @@ function harness() {
   const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active' }] };
   const groupCandidate = vi.fn(async (): Promise<{ candidate: typeof candidate; bindCommittedRoute?: (profile: typeof candidate) => void } | null> => null);
   const deps = {
+    getSessionRuntimeControlSnapshot: () => ({ generation, pending: null, visitedRoutes: [] }),
     agentSwitchPending: pending,
     sessionRuntimeGenerationMatches: (_id: string, expected?: number) => expected === undefined || expected === generation,
     captureSessionRuntimeControlOwnerEpoch: () => 'owner',
@@ -52,6 +50,7 @@ function harness() {
     pendingSessionRuntimeFallbackRebuilds: new WeakMap(),
     withSendToSessionLock: withLock,
     performSessionAgentSwitch: switchAgent,
+    releaseProviderGroup: vi.fn(async () => {}),
     agentSwitchDeps: {},
     acceptSessionRuntimeMutation: accept,
     applySessionRuntimeSelection: apply,
@@ -65,6 +64,7 @@ function harness() {
     sessions: { status: 'status', id: 'id' }, eq: vi.fn(),
     runtimeSelectionRequiresModelWindowConfirmation: (result: { contextWindowConfirmationRequired?: number }) => result.contextWindowConfirmationRequired !== undefined,
     isRemoteModelSwitchRouteChangeError: () => false,
+    isContextUsageUnknownError,
     log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
   };
   const js = transpileModule(`${guard}\n${fallback}\nreturn { run: maybeApplySessionRuntimeFallback, allowed: canApplyAutomaticRuntimeSelection };`, {
@@ -97,7 +97,6 @@ describe('automatic runtime selection respects the user send boundary', () => {
     expect(h.groupCandidate).not.toHaveBeenCalled();
   });
 
-  // Unit: a group supplies the next model to the existing session transaction.
   it.each([false, true])('uses the session switch for a group candidate (cross-harness=%s)', async crossHarness => {
     const h = harness();
     h.readCandidate.mockResolvedValue({ isBot: false, candidate: null });
@@ -109,8 +108,27 @@ describe('automatic runtime selection respects the user send boundary', () => {
     expect(bindCommittedRoute).toHaveBeenCalledTimes(crossHarness ? 1 : 0);
   });
 
-  // Unit, model-groups §6.1: after two failed connections the automatic and banner
-  // pickers must still see C, even when Pi persisted B over the original session row.
+  it('forwards scheduledModelSwitch without mutating permanent bindings when recovering a scheduled model group', async () => {
+    const h = harness();
+    h.readCandidate.mockResolvedValue({ isBot: false, candidate: null });
+    h.groupCandidate.mockResolvedValue({
+      candidate: h.candidate,
+      scheduledModelSwitch: true,
+    } as Awaited<ReturnType<typeof h.groupCandidate>>);
+    expect(await h.run('session', 1, 1, true, undefined, { accountUnavailable: true, hasImages: false })).toMatchObject({
+      outcome: 'switched',
+    });
+    expect(h.switchAgent).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        sessionId: 'session',
+        targetAgentKind: 'claude-code',
+        scheduledModelSwitch: true,
+        preserveModelGroupBinding: true,
+      }),
+    );
+  });
+
   it('keeps the manual offer and the next automatic hop after persisting a same-harness switch', async () => {
     const h = harness();
     const candidates: ModelGroupCandidate[] = ['A', 'B', 'C'].map(id => ({
@@ -162,7 +180,6 @@ describe('automatic runtime selection respects the user send boundary', () => {
     expect(pickedKey).toBe(modelGroupCandidateKey(candidates[2]));
   });
 
-  // Unit: the ordered group must continue when B fails before the switch commits.
   it('tries C after a rejected B and binds only the committed harness', async () => {
     const h = harness();
     const bindCommittedRoute = vi.fn();
@@ -330,8 +347,6 @@ it.each(['device-b', 'share:one'])('applies a same-engine fallback at %s without
   expect(h.failed).not.toHaveBeenCalled();
 });
 
-// Execute the production close predicate: the old Session is a lease for one
-// scheduled recovery attempt, even when the replacement uses another harness.
 const preserveFallback = source.slice(
   source.indexOf('function shouldPreserveSessionRuntimeFallbackAutoResume('),
   source.indexOf('export function stopActiveGoalTurnForClear('),

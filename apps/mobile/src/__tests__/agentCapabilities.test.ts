@@ -72,7 +72,6 @@ describe('mobile agent capabilities', () => {
       'claude-sonnet-4-6',
       'claude-haiku-4-6',
     ]);
-    // 已知档 id 在 normalize 单点换成中文词表名(被控端英文 displayName 被覆盖)。
     expect(capabilities?.effortLevels.map((item) => item.label)).toEqual([
       '低',
       '中',
@@ -92,7 +91,6 @@ describe('mobile agent capabilities', () => {
 
     expect(runtime.modelOptions.map((item) => item.label)).toContain('Claude Sonnet 4.6');
     expect(runtime.currentModel?.id).toBe('claude-sonnet-4-6');
-    // 模型级 effortDisplayNames 覆盖(xhigh → 'Max')仍最优先;其余走中文词表。
     expect(runtime.effortOptions.map((item) => [item.id, item.label])).toEqual([
       ['low', '低'],
       ['medium', '中'],

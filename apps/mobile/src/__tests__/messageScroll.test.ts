@@ -7,6 +7,7 @@ import type { RemoteMessage } from '@/session/types';
 import {
   buildMessageLoadEarlierAction,
   buildSearchLoadEarlierAction,
+  computeMobileFocusViewportOffset,
   createMobileFollowEndPinState,
   DEFAULT_NEAR_BOTTOM_THRESHOLD,
   evaluateMobileAnchorVerify,
@@ -41,6 +42,9 @@ import {
   MOBILE_FOLLOW_UNPIN_DRAG_DEAD_ZONE,
   MOBILE_MVCP_SETTLE_QUIET_MS,
   resolveMobileNearBottomOnScroll,
+  resolveSessionContentBottomInset,
+  shouldAnimateMobileFocusScroll,
+  shouldPreserveMobileHistoryBrowseIntent,
   shouldRepinMobileFollowOnViewportExpand,
   shouldUnpinMobileFollowOnDrag,
 } from '@/session/messageScroll';
@@ -124,6 +128,202 @@ describe('messageScroll', () => {
       offsetY: 0,
       viewportHeight: 700,
     })).toBe(0);
+  });
+
+  it('keeps the history reading offset stable while the inline composer grows, then repins at the measured end', () => {
+    const viewportHeight = 800;
+    const bodyHeight = 2400;
+    const singleLineComposerHeight = 120;
+    const multilineComposerHeight = singleLineComposerHeight + 22 * 4;
+    const metricsFor = (composerHeight: number, offsetY: number) => {
+      const inset = resolveSessionContentBottomInset({
+        bottomOverlayHeight: composerHeight,
+        companionInlineInteraction: false,
+        inlineFeedbackInteraction: false,
+        shareSelectionActive: false,
+        composerSlot: 'editable',
+        nativeComposerFrameAvailable: true,
+        inlineGap: 12,
+      });
+      const padding = mobileMessageListBottomPadding(composerHeight, inset);
+      return { padding, metrics: { contentHeight: bodyHeight + padding, viewportHeight, offsetY } };
+    };
+
+    const singleLineEnd = mobileMessageListEndOffset(metricsFor(singleLineComposerHeight, 0).metrics);
+    let nearBottom = resolveMobileNearBottomOnScroll({
+      wasNearBottom: true,
+      metrics: metricsFor(singleLineComposerHeight, singleLineEnd).metrics,
+      scrollDelta: 0,
+      bottomOverlayHeight: singleLineComposerHeight,
+    });
+    expect(nearBottom).toBe(true);
+
+    const historyOffsetY = 900;
+    nearBottom = resolveMobileNearBottomOnScroll({
+      wasNearBottom: nearBottom,
+      metrics: metricsFor(singleLineComposerHeight, historyOffsetY).metrics,
+      scrollDelta: historyOffsetY - singleLineEnd,
+      bottomOverlayHeight: singleLineComposerHeight,
+    });
+    expect(nearBottom).toBe(false);
+    expect(shouldPreserveMobileHistoryBrowseIntent({
+      historyBrowseIntent: true, userControllingScroll: false,
+    })).toBe(true);
+
+    const grown = metricsFor(multilineComposerHeight, historyOffsetY);
+    expect(grown.padding).toBe(multilineComposerHeight);
+    expect(grown.metrics.contentHeight - metricsFor(singleLineComposerHeight, historyOffsetY).metrics.contentHeight)
+      .toBe(multilineComposerHeight - singleLineComposerHeight);
+    expect(mobileMessageListEndOffset(grown.metrics) - historyOffsetY)
+      .toBe(singleLineEnd - historyOffsetY + (multilineComposerHeight - singleLineComposerHeight));
+    nearBottom = resolveMobileNearBottomOnScroll({
+      wasNearBottom: nearBottom,
+      metrics: grown.metrics,
+      scrollDelta: 0,
+      bottomOverlayHeight: multilineComposerHeight,
+    });
+    expect(nearBottom).toBe(false);
+    expect(evaluateMobileAnchorVerify({
+      attempts: 0,
+      listVisible: true,
+      preserveVisibleContentPosition: false,
+      stickToLatest: nearBottom,
+      userControllingScroll: false,
+      waitRounds: 0,
+      metrics: grown.metrics,
+    })).toBe('settled');
+
+    const grownEnd = mobileMessageListEndOffset(grown.metrics);
+    nearBottom = resolveMobileNearBottomOnScroll({
+      wasNearBottom: nearBottom,
+      metrics: metricsFor(multilineComposerHeight, grownEnd).metrics,
+      scrollDelta: grownEnd - historyOffsetY,
+      bottomOverlayHeight: multilineComposerHeight,
+    });
+    expect(nearBottom).toBe(true);
+    expect(grown.metrics.contentHeight - grown.padding - grownEnd)
+      .toBe(viewportHeight - multilineComposerHeight);
+    expect(evaluateMobileAnchorVerify({
+      attempts: 0,
+      listVisible: true,
+      preserveVisibleContentPosition: false,
+      stickToLatest: nearBottom,
+      userControllingScroll: false,
+      waitRounds: 0,
+      metrics: metricsFor(multilineComposerHeight, grownEnd).metrics,
+    })).toBe('settled');
+  });
+
+  it('reserves composer height plus inline gap whenever a companion inline card coexists with a visible composer', async () => {
+    const { pendingInteractionsBlockRemoteComposer } = await import('@/session/interactionModel');
+    const { buildSessionOperationLayout } = await import('@/session/sessionOperationLayout');
+    const nonBlockingCases = [
+      {
+        label: 'collapsed ask_user_question',
+        pending: [{ request: { kind: 'ask_user_question', requestId: 'ask-1' } }],
+        collapsedIds: ['ask-1'],
+      },
+      {
+        label: 'expanded phone_diagnostics',
+        pending: [{ request: { kind: 'phone_diagnostics', requestId: 'diag-1' } }],
+        collapsedIds: [],
+      },
+      {
+        label: 'collapsed phone_diagnostics',
+        pending: [{ request: { kind: 'phone_diagnostics', requestId: 'diag-1' } }],
+        collapsedIds: ['diag-1'],
+      },
+      {
+        label: 'plugin_publish_confirm',
+        pending: [{ request: { kind: 'plugin_publish_confirm', requestId: 'pub-1' } }],
+        collapsedIds: [],
+      },
+      {
+        label: 'ghost_grant_confirm',
+        pending: [{ request: { kind: 'ghost_grant_confirm', requestId: 'grant-1', remoteConfirmSupported: true } }],
+        collapsedIds: [],
+      },
+      {
+        label: 'plugin_setup',
+        pending: [{ request: { kind: 'plugin_setup', requestId: 'setup-1', revision: 1 } }],
+        collapsedIds: [],
+      },
+    ];
+    for (const scenario of nonBlockingCases) {
+      const blocks = pendingInteractionsBlockRemoteComposer(scenario.pending, scenario.collapsedIds);
+      const layout = buildSessionOperationLayout({
+        hasCurrentSession: true,
+        hasActivePendingInteraction: true,
+        pendingInteractionBlocksComposer: blocks,
+      });
+      expect(layout.composerSlot, scenario.label).toBe('editable');
+      for (const nativeComposerFrameAvailable of [false, true]) {
+        const measured = resolveSessionContentBottomInset({
+          bottomOverlayHeight: 96,
+          companionInlineInteraction: true,
+          inlineFeedbackInteraction: false,
+          shareSelectionActive: false,
+          composerSlot: layout.composerSlot,
+          nativeComposerFrameAvailable,
+          inlineGap: 12,
+        });
+        expect(mobileMessageListBottomPadding(96, measured), scenario.label).toBe(108);
+        const unmeasured = resolveSessionContentBottomInset({
+          bottomOverlayHeight: 0,
+          companionInlineInteraction: true,
+          inlineFeedbackInteraction: false,
+          shareSelectionActive: false,
+          composerSlot: layout.composerSlot,
+          nativeComposerFrameAvailable,
+          inlineGap: 12,
+        });
+        expect(mobileMessageListBottomPadding(0, unmeasured), scenario.label).toBe(MOBILE_MESSAGE_LIST_BOTTOM_PADDING + 12);
+      }
+    }
+
+    const blockingCases = [
+      { request: { kind: 'ask_user_question', requestId: 'ask-2' } },
+      { request: { kind: 'permission', requestId: 'perm-1' } },
+      { request: { kind: 'plan_review', requestId: 'plan-1' } },
+    ];
+    for (const item of blockingCases) {
+      const blocks = pendingInteractionsBlockRemoteComposer([item], []);
+      const layout = buildSessionOperationLayout({
+        hasCurrentSession: true,
+        hasActivePendingInteraction: true,
+        pendingInteractionBlocksComposer: blocks,
+      });
+      expect(layout.composerSlot).toBe('pending-interaction');
+      const inset = resolveSessionContentBottomInset({
+        bottomOverlayHeight: 96,
+        companionInlineInteraction: true,
+        inlineFeedbackInteraction: false,
+        shareSelectionActive: false,
+        composerSlot: layout.composerSlot,
+        nativeComposerFrameAvailable: false,
+        inlineGap: 12,
+      });
+      expect(mobileMessageListBottomPadding(96, inset)).toBe(12);
+    }
+
+    expect(resolveSessionContentBottomInset({
+      bottomOverlayHeight: Number.NaN,
+      companionInlineInteraction: true,
+      inlineFeedbackInteraction: false,
+      shareSelectionActive: false,
+      composerSlot: 'read-only',
+      nativeComposerFrameAvailable: false,
+      inlineGap: 12,
+    })).toBe(MOBILE_MESSAGE_LIST_BOTTOM_PADDING + 12);
+    expect(resolveSessionContentBottomInset({
+      bottomOverlayHeight: -20,
+      companionInlineInteraction: true,
+      inlineFeedbackInteraction: false,
+      shareSelectionActive: false,
+      composerSlot: 'editable',
+      nativeComposerFrameAvailable: false,
+      inlineGap: 12,
+    })).toBe(MOBILE_MESSAGE_LIST_BOTTOM_PADDING + 12);
   });
 
   it('treats top overscroll as the automatic load-earlier trigger range', () => {
@@ -220,14 +420,10 @@ describe('mobileLoadEarlierPrefetchThreshold', () => {
     expect(mobileLoadEarlierPrefetchThreshold(0)).toBe(96);
     expect(mobileLoadEarlierPrefetchThreshold(Number.NaN)).toBe(96);
     expect(mobileLoadEarlierPrefetchThreshold(-10)).toBe(96);
-    // 极小视口也不低于旧默认。
     expect(mobileLoadEarlierPrefetchThreshold(20)).toBe(96);
   });
 });
 
-// 「自动加载更早」电平触发判定:回归背景是 LegendList onStartReached 的边沿被业务 guard 吞掉后,
-// 用户停在顶部、入口亮着却永远不自动加载(短加载窗口会话冷开即中招)。判定必须是纯电平语义:
-// 任一输入翻转到就绪态时重评估即可触发,不依赖「再来一次边沿」。
 describe('shouldAutoLoadEarlier', () => {
   const eligible = {
     actionDisabled: false,
@@ -246,9 +442,7 @@ describe('shouldAutoLoadEarlier', () => {
   });
 
   it('recovers after a swallowed start-reached edge once loading finishes (level semantics)', () => {
-    // 上一页在途时到达顶部:disabled 吞掉边沿 → 不触发;
     expect(shouldAutoLoadEarlier({ ...eligible, actionDisabled: true })).toBe(false);
-    // 加载结束(disabled 翻 false)重评估:无需新边沿即可续拉。
     expect(shouldAutoLoadEarlier(eligible)).toBe(true);
   });
 
@@ -308,11 +502,8 @@ describe('shouldAutoLoadEarlier', () => {
   });
 
   it('requires progress between attempts to avoid hammering a host that returns no new rows', () => {
-    // 上次尝试后首项没变(加载失败 / host cursor 未命中拉回重复页)→ 不自动重试;
     expect(shouldAutoLoadEarlier({ ...eligible, lastAttemptedProgressKey: 'message-a' })).toBe(false);
-    // prepend 真落地(首项变化)→ 允许级联拉下一页(小页填满预取区);
     expect(shouldAutoLoadEarlier({ ...eligible, lastAttemptedProgressKey: 'message-z' })).toBe(true);
-    // 空列表无进展信号,不触发。
     expect(shouldAutoLoadEarlier({ ...eligible, progressKey: null })).toBe(false);
   });
 });
@@ -339,11 +530,9 @@ describe('mobileTopPaddingCompensationOffset', () => {
   };
 
   it('keeps the viewport in place when top padding grows or shrinks mid-read', () => {
-    // 连接横幅出现:padding 112→160,视口顺移 +48 保持可见内容不动。
     expect(mobileTopPaddingCompensationOffset({
       ...midReadBase, previousTopPadding: 112, nextTopPadding: 160,
     })).toBe(2448);
-    // 横幅消失:反向 -48。
     expect(mobileTopPaddingCompensationOffset({
       ...midReadBase, previousTopPadding: 160, nextTopPadding: 112,
     })).toBe(2352);
@@ -357,22 +546,18 @@ describe('mobileTopPaddingCompensationOffset', () => {
 
   it('skips compensation whenever another positioning mechanism owns the viewport', () => {
     const change = { previousTopPadding: 112, nextTopPadding: 160 };
-    // 贴底跟随:contentSize follow 分支自行重锚。
     expect(mobileTopPaddingCompensationOffset({
       ...midReadBase, ...change, stickToLatest: true,
     })).toBeNull();
-    // preserve 窗口(load-earlier / open-settle):mVCP 锚点自行吸收,手动补偿会双重位移。
     expect(mobileTopPaddingCompensationOffset({
       ...midReadBase, ...change, preserveVisibleContentPosition: true,
     })).toBeNull();
-    // 列表尚未揭开:揭开路径自己定位。
     expect(mobileTopPaddingCompensationOffset({
       ...midReadBase, ...change, listVisible: false,
     })).toBeNull();
   });
 
   it('does not compensate at the very top or when padding is unchanged', () => {
-    // 停在最顶:让位本来就该把内容推下来给横幅腾位。
     expect(mobileTopPaddingCompensationOffset({
       ...midReadBase, offsetY: 0, previousTopPadding: 112, nextTopPadding: 160,
     })).toBeNull();
@@ -383,7 +568,6 @@ describe('mobileTopPaddingCompensationOffset', () => {
 });
 
 describe('shouldUnpinMobileFollowOnDrag', () => {
-  // 可滚容器基准:内容 2000,视口 800;拖动起点 offsetY=1200(内容末端)。
   const metricsAt = (offsetY: number) => ({ contentHeight: 2000, offsetY, viewportHeight: 800 });
 
   it('拖动中相对起点上移超过死区 → 解除(主诉求:小幅上滑即停,不看近底阈值)', () => {
@@ -407,8 +591,6 @@ describe('shouldUnpinMobileFollowOnDrag', () => {
     })).toBe(false);
   });
 
-  // 测试价值：验证 iOS 底部过滚区（offsetY > endOffset）回弹或微退不误解除跟随，
-  // 真正越过内容末端并超过死区才解除；覆盖缺口：此前仅测终点 > 起点，未测起点在过滚区，tier unit。
   it('iOS 底部过滚区回退 / 回弹到末端 → 不解除;越过末端超过死区才解除', () => {
     expect(shouldUnpinMobileFollowOnDrag({
       dragging: true, dragStartOffsetY: 1245, metrics: metricsAt(1210),
@@ -442,7 +624,6 @@ describe('shouldUnpinMobileFollowOnDrag', () => {
   });
 });
 
-// 测试价值：验证键盘收起等视口增大把滚动位置贴回最底端时允许恢复跟随，而刻意停在历史位置或视口缩小时不误恢复，tier unit。
 describe('shouldRepinMobileFollowOnViewportExpand', () => {
   it.each([
     { name: '键盘收起前微滑离底 42px，收起后贴底 → 恢复跟随', input: { previousViewportHeight: 608, nextViewportHeight: 956, contentHeight: 142106, offsetY: 141456 }, expected: true },
@@ -457,8 +638,6 @@ describe('shouldRepinMobileFollowOnViewportExpand', () => {
 });
 
 describe('resolveMobileNearBottomOnScroll', () => {
-  // 阈值:96 + 132(无浮层)= 228。内容 2000,视口 800 → end offset 1200,
-  // 阈值带 = offsetY > 972(只用于判定「保持跟随」;恢复跟随要求距末端 ≤ 容差)。
   const metricsAt = (offsetY: number) => ({ contentHeight: 2000, offsetY, viewportHeight: 800 });
 
   it('距底超出阈值 + 明确上滑 / 已解除 → false(原有离底解除行为不变)', () => {
@@ -510,28 +689,24 @@ describe('resolveMobileNearBottomOnScroll', () => {
     expect(resolveMobileNearBottomOnScroll({
       wasNearBottom: false, metrics: metricsAt(1200 - MOBILE_FOLLOW_REPIN_END_TOLERANCE), scrollDelta: 2,
     })).toBe(true);
-    // iOS 回弹越过末端同样算到底。
     expect(resolveMobileNearBottomOnScroll({
       wasNearBottom: false, metrics: metricsAt(1240), scrollDelta: 6,
     })).toBe(true);
   });
 
   it('已解除 + 停在距底几行处的向下微调/抬手位移 → 保持解除(不在近底阈值带内恢复)', () => {
-    // 距末端约三行(~70px):仍在 228px 近底阈值带内,但不是「回到底部」。
     expect(resolveMobileNearBottomOnScroll({
       wasNearBottom: false, metrics: metricsAt(1130), scrollDelta: 3,
     })).toBe(false);
     expect(resolveMobileNearBottomOnScroll({
       wasNearBottom: false, metrics: metricsAt(1200 - MOBILE_FOLLOW_REPIN_END_TOLERANCE - 1), scrollDelta: 2,
     })).toBe(false);
-    // 恢复的距离口径与底部浮层高度无关:留白已计入 contentHeight。
     expect(resolveMobileNearBottomOnScroll({
       wasNearBottom: false, metrics: metricsAt(1000), scrollDelta: 3, bottomOverlayHeight: 400,
     })).toBe(false);
   });
 
   it('bottomOverlayHeight 放大阈值(与 isNearMobileMessageListBottom 同口径)', () => {
-    // overlay 400 → 阈值 96 + 400 = 496,阈值带 = offsetY > 704。
     expect(resolveMobileNearBottomOnScroll({
       wasNearBottom: true, metrics: metricsAt(750), scrollDelta: -20, bottomOverlayHeight: 400,
     })).toBe(true);
@@ -567,9 +742,6 @@ describe('resolveMobileNearBottomOnScroll', () => {
 describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', () => {
   const allow = { shouldScroll: true, suppressionStarted: false, trippedNow: false };
   const deny = { shouldScroll: false, suppressionStarted: false, trippedNow: false };
-  // A/B 振荡到跳闸:首次评估(900)建立向上方向,首个 1200 仍同向不算翻转,
-  // 之后每次交替评估 = 1 次翻转;循环 MAX_REVERSALS + 1 步,最后一步是第
-  // MAX_REVERSALS 个翻转,恰好打开断路器。
   const floodUntilTripped = (
     state: ReturnType<typeof createMobileFollowEndPinState>,
     startAt: number,
@@ -600,7 +772,6 @@ describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', 
       expect(evaluateMobileFollowEndContentSizePin(state, { now: 1016, contentHeight: height }))
         .toEqual(deny);
     }
-    // 死区噪声不构成方向观察,也不制造假翻转。
     expect(state.reversalTimestamps).toHaveLength(0);
     expect(state.lastObservedHeight).toBe(900);
   });
@@ -610,7 +781,7 @@ describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', 
     let height = 900;
     let now = 1000;
     for (let index = 0; index < 120; index += 1) {
-      now += 16; // 60/s,远超原「补滚频率」阈值也不许跳闸
+      now += 16;
       height += 24;
       expect(evaluateMobileFollowEndContentSizePin(state, { now, contentHeight: height }))
         .toEqual(allow);
@@ -621,10 +792,8 @@ describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', 
   it('高度收缩(rewind/删消息/折叠)照常放行,单次翻转不跳闸', () => {
     const state = createMobileFollowEndPinState();
     evaluateMobileFollowEndContentSizePin(state, { now: 1000, contentHeight: 2000 });
-    // 收缩:方向翻转 1 次,但补滚照常放行。
     expect(evaluateMobileFollowEndContentSizePin(state, { now: 1100, contentHeight: 1400 }))
       .toEqual(allow);
-    // 随后恢复流式增长(再翻转 1 次)同样放行。
     expect(evaluateMobileFollowEndContentSizePin(state, { now: 1200, contentHeight: 1424 }))
       .toEqual(allow);
     expect(state.suppressedUntil).toBe(0);
@@ -644,7 +813,6 @@ describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', 
     expect(evaluateMobileFollowEndContentSizePin(state, { now: trippedAt + 16, contentHeight: 1200 }))
       .toEqual(deny);
     expect(state.suppressedUntil).toBe(suppressedUntil);
-    // 断路期振荡停息 → 窗口滚空;到期后的单调增长恢复放行。
     expect(evaluateMobileFollowEndContentSizePin(state, {
       now: suppressedUntil + 1,
       contentHeight: 1500,
@@ -654,7 +822,6 @@ describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', 
   it('断路期间振荡持续记账:断路一闭合立即重新跳闸,且不再重复报告 trippedNow', () => {
     const state = createMobileFollowEndPinState();
     const { now: trippedAt } = floodUntilTripped(state, 1000);
-    // 断路期内继续以帧间隔振荡(每次评估都是翻转,窗口内计数持续爆表)。
     let now = trippedAt;
     let toggle = true;
     while (now < state.suppressedUntil - 16) {
@@ -665,7 +832,6 @@ describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', 
       }).shouldScroll).toBe(false);
       toggle = !toggle;
     }
-    // 断路到期后的首个翻转:窗口内旧账未清,立刻重新跳闸,但告警不重复。
     const reopened = evaluateMobileFollowEndContentSizePin(state, {
       now: state.suppressedUntil + 1,
       contentHeight: toggle ? 900 : 1200,
@@ -676,7 +842,6 @@ describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', 
   it('稀疏翻转被滚动窗口过滤,永不跳闸(正常阅读/折叠节奏)', () => {
     const state = createMobileFollowEndPinState();
     let now = 1000;
-    // 每次翻转间隔超过窗口:计数永远到不了上限。
     for (let index = 0; index < MOBILE_FOLLOW_END_PIN_MAX_REVERSALS_PER_WINDOW * 3; index += 1) {
       now += MOBILE_FOLLOW_END_PIN_WINDOW_MS + 100;
       const decision = evaluateMobileFollowEndContentSizePin(state, {
@@ -686,7 +851,6 @@ describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', 
       expect(decision).toEqual(allow);
     }
     expect(state.suppressedUntil).toBe(0);
-    // 旧翻转随窗口滚出,计数不累积到上限。
     expect(state.reversalTimestamps.length).toBeLessThan(MOBILE_FOLLOW_END_PIN_MAX_REVERSALS_PER_WINDOW);
   });
 
@@ -694,18 +858,14 @@ describe('evaluateMobileFollowEndContentSizePin (贴底补滚振荡断路器)', 
     const state = createMobileFollowEndPinState();
     evaluateMobileFollowEndContentSizePin(state, { now: 1000, contentHeight: 900 });
     evaluateMobileFollowEndContentSizePin(state, { now: 1016, contentHeight: 1200 });
-    // 在 t=2000 制造一次翻转记账(900 ← 1200,方向翻转)。
     evaluateMobileFollowEndContentSizePin(state, { now: 2000, contentHeight: 900 });
     expect(state.reversalTimestamps).toEqual([2000]);
-    // 下一次翻转发生在 t=3000:windowStart = 2000,`at > windowStart` 为 false,
-    // t=2000 的旧翻转被剔除,窗口内只剩本次。
     evaluateMobileFollowEndContentSizePin(state, { now: 3000, contentHeight: 1200 });
     expect(state.reversalTimestamps).toEqual([3000]);
   });
 });
 
 describe('evaluateMobileAnchorVerify (落底校验/补滚有界重试环——冷开锚定与贴底跟随共用同一判定)', () => {
-  // 视口 800,内容 2000 → endOffset = 1200。
   const metricsAt = (offsetY: number) => ({ contentHeight: 2000, offsetY, viewportHeight: 800 });
   const baseInput = {
     attempts: 0,
@@ -784,7 +944,6 @@ describe('evaluateMobileAnchorVerify (落底校验/补滚有界重试环——�
     expect(evaluateMobileAnchorVerify({
       ...baseInput, attempts: MOBILE_ANCHOR_VERIFY_MAX_ATTEMPTS, metrics: metricsAt(0),
     })).toBe('give-up');
-    // 上限前一次仍是 retry。
     expect(evaluateMobileAnchorVerify({
       ...baseInput, attempts: MOBILE_ANCHOR_VERIFY_MAX_ATTEMPTS - 1, metrics: metricsAt(0),
     })).toBe('retry');
@@ -812,7 +971,6 @@ describe('evaluateMobileAnchorVerify (落底校验/补滚有界重试环——�
       waitRounds: MOBILE_ANCHOR_VERIFY_MAX_WAIT_ROUNDS,
       metrics: metricsAt(0),
     })).toBe('give-up');
-    // 上限前一轮仍是 wait。
     expect(evaluateMobileAnchorVerify({
       ...baseInput,
       preserveVisibleContentPosition: true,
@@ -844,5 +1002,60 @@ describe('mobile mVCP settle quiet window', () => {
     expect(mobileMessageListKeysSignature(['u1', 'a1'])).not.toBe(
       mobileMessageListKeysSignature(['u1', 'a1', 'a2']),
     );
+  });
+});
+
+describe('mobile focus jump positioning helpers', () => {
+  it('places focused questions below top overlay chrome with bounded readable lead', () => {
+    expect(computeMobileFocusViewportOffset({
+      topOverlayHeight: 116,
+      bottomOverlayHeight: 96,
+      viewportHeight: 874,
+    })).toBe(164);
+    expect(computeMobileFocusViewportOffset({
+      topOverlayHeight: 88,
+      bottomOverlayHeight: 100,
+      viewportHeight: 388,
+    })).toBe(104);
+    expect(computeMobileFocusViewportOffset({
+      topOverlayHeight: 96,
+      bottomOverlayHeight: 132,
+      viewportHeight: 0,
+    })).toBe(112);
+  });
+
+  it('animates only short jumps to already-measured targets after reveal', () => {
+    expect(shouldAnimateMobileFocusScroll({
+      listRevealed: true,
+      initialRevealAnimating: false,
+      targetMeasured: true,
+      currentOffset: 1000,
+      estimatedTargetOffset: 400,
+      viewportHeight: 800,
+    })).toBe(true);
+    expect(shouldAnimateMobileFocusScroll({
+      listRevealed: true,
+      initialRevealAnimating: false,
+      targetMeasured: false,
+      currentOffset: 1000,
+      estimatedTargetOffset: 400,
+      viewportHeight: 800,
+    })).toBe(false);
+    expect(shouldAnimateMobileFocusScroll({
+      listRevealed: true,
+      initialRevealAnimating: false,
+      targetMeasured: true,
+      currentOffset: 3000,
+      estimatedTargetOffset: 400,
+      viewportHeight: 800,
+    })).toBe(false);
+    expect(shouldAnimateMobileFocusScroll({
+      listRevealed: false,
+      initialRevealAnimating: false,
+      targetMeasured: true,
+      currentOffset: 1000,
+      estimatedTargetOffset: 900,
+      viewportHeight: 800,
+    })).toBe(false);
   });
 });

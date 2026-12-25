@@ -1,16 +1,3 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：assertModelGroupsCaller(model-groups:get/resolve/commit/bind-session/route-note 的来源闸)
- *   放行谁、拒绝谁；acceptModelGroupRouteNote(model-groups:route-note 的实现)在任务里写下的那一行说明；
- *   sanitizeModelGroupRouteNote 对远程送来的说明的收法。
- * - 规则依据：docs/product-rules/model-groups.md §6.3(同账号本人控制的设备才能用这台电脑的模式，说明由这台代写)；
- *   docs/dev-rules/protocol-compatibility/model-groups-remote-pickers.md。
- * - 现有覆盖缺口：这些接口原先只接受本机界面，没有远程来源的权限分支，也没有代写说明的实现。
- * - 最小失败输入：分享来的任务(scoped 控制端)调用被放行；本机不可信页面绕过主界面闸；
- *   任务不存在仍写说明；说明排在首条消息之前；远程送来超长或缺字段的说明被原样落库。
- * - tier：unit，依赖全部注入(来源判定、任务读取、消息落库、等待)。
- * - 实测耗时：单独运行约 1 秒（pnpm --dir apps/desktop exec vitest run src/main/model-groups/__tests__/remoteAccess.test.ts）。
- */
 import { describe, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
 
@@ -32,7 +19,6 @@ describe('assertModelGroupsCaller', () => {
     const call = () => assertModelGroupsCaller(event, { isDeviceLink: () => isDeviceLink, origin: () => origin, assertTrusted });
     if (ok) expect(call).not.toThrow();
     else expect(call).toThrow();
-    // 远程调用不走主界面闸(那里没有窗口)，本机调用一定走。
     expect(assertTrusted).toHaveBeenCalledTimes(isDeviceLink ? 0 : 1);
   });
 });
@@ -55,24 +41,34 @@ function ports(overrides: Partial<ModelGroupRouteNotePorts> = {}) {
 describe('acceptModelGroupRouteNote', () => {
   it('writes one note right after the first user message once it lands', async () => {
     const { value, created } = ports();
-    await expect(acceptModelGroupRouteNote(value, 's1', note)).resolves.toBe(true);
+    await expect(acceptModelGroupRouteNote(value, 's1', note, () => true)).resolves.toBe(true);
     await vi.waitFor(() => expect(created).toHaveLength(1));
-    // 同一个 clientId：与本机界面写的说明合并成一行；排在首条消息下面、回复上面。
     expect(created[0]).toEqual({ sessionId: 's1', clientId: 'model-group-route:s1', createdAt: 1_001, note });
   });
 
   it('rejects a session that does not exist on this computer and writes nothing', async () => {
     const { value, created } = ports({ sessionExists: async () => false });
-    await expect(acceptModelGroupRouteNote(value, 'missing', note)).resolves.toBe(false);
+    await expect(acceptModelGroupRouteNote(value, 'missing', note, () => true)).resolves.toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(created).toHaveLength(0);
   });
 
   it('still writes the note when the first message never shows up', async () => {
     const { value, created } = ports({ firstUserMessageAt: async () => null });
-    await acceptModelGroupRouteNote(value, 's2', note);
+    await acceptModelGroupRouteNote(value, 's2', note, () => true);
     await vi.waitFor(() => expect(created).toHaveLength(1));
     expect(created[0]?.createdAt).toBeUndefined();
+  });
+
+  it('drops a delayed note if the account changes while reading the first message', async () => {
+    let current = true;
+    const { value, created } = ports({
+      firstUserMessageAt: async () => { current = false; return 1_000; },
+    });
+    await acceptModelGroupRouteNote(value, 's1', note, () => current);
+    await Promise.resolve();
+    expect(current).toBe(false);
+    expect(created).toEqual([]);
   });
 });
 

@@ -3,7 +3,6 @@ import type { SshMcpDeps } from '../types.js';
 import type { SshToolRegistry } from './registry.js';
 import { errorPayload, hostBrief, okPayload, splitIpcError } from './_shared.js';
 
-/** Preserve settings errors without returning private paths or raw host exceptions. */
 function mutationError(error: unknown) {
   const { code } = splitIpcError(error);
   switch (code) {
@@ -16,7 +15,6 @@ function mutationError(error: unknown) {
   }
 }
 
-/** Native management surface; uses the same lifecycle checks as Settings. */
 export function registerSshManageHostTools(registry: SshToolRegistry, deps: SshMcpDeps): void {
   if (deps.updateHost) registry.register({
     name: 'ssh_update_host', category: 'ssh',

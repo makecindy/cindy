@@ -14,7 +14,6 @@ for name in ['terminal','chrome']:
  if item.exists() and not (backup/item.name).exists():write(backup/item.name,item.read_text())
  write(item,'[PlankDockItemPreferences]\nLauncher='+desktop.as_uri()+'\n')
 schema='net.launchpad.plank.dock.settings:/net/launchpad/plank/docks/dock1/'
-# Homes with this marker already have 40px/nozoom; preserve later preferences.
 if not (config/'cindy-desktop/plank-apps-v2').exists():
  for key,value in {'icon-size':'40','zoom-enabled':'false'}.items():subprocess.run(['gsettings','set',schema,key,value],check=True,timeout=10)
 marker.parent.mkdir(parents=True,exist_ok=True);write(marker,'System desktop entries; Plank Matte; terminal and Chrome pinned\n')

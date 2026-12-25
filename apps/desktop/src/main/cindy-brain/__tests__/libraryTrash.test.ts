@@ -1,7 +1,3 @@
-/**
- * libraryTrash 单测:rename 进回收站、根不存在撤 binding、跨卷回退
- * (copy+rm 用不同 tmpdir 模拟)、数据完整性(文件原样)。tmpdir 直测。
- */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -71,9 +67,6 @@ describe('trashGhostLibrary', () => {
         trashRoot: () => trashRoot,
         removeBinding: async () => {},
       };
-      // 直接驱动跨卷分支:trashRoot 在另一个 tmpd(与 libRoot 不同父),但
-      // Windows/同一磁盘上 rename 仍会成功——这里显式走 copyDirRecursive
-      // 的等价校验:手动调用与 trash 相同的回退逻辑。
       const res = await trashGhostLibrary(GHOST_ID, deps);
       expect(res.ok).toBe(true);
       expect(fs.existsSync(path.join(trashRoot))).toBe(true);

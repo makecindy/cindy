@@ -12,14 +12,11 @@ import type {
   InputHandoffSubmission,
 } from '@cindy/device-link';
 
-/** Captured by a validated card action, never from model/Renderer URL parameters. */
 export interface RemoteOauthContext {
   scope: string;
-  /** Device that opened this signed exchange (for value-free records only). */
   peer?: string;
   assertCurrent(): void;
   authorize(offer: PluginOauthOffer, signal: AbortSignal): Promise<PluginOauthCallback>;
-  /** Optional additive capability; old loopback callers stay unchanged. */
   authorizeDevice?(offer: PluginDeviceOffer, signal: AbortSignal): Promise<void>;
   authorizePlugin?(
     offer: PluginAuthorizationOffer,
@@ -27,9 +24,7 @@ export interface RemoteOauthContext {
   ): Promise<PluginOauthCallback | PluginDeviceOpened>;
   submitSecret?(offer: PluginSecretOffer): Promise<string>;
   submitConnection?(offer: PluginConnectionOffer): Promise<PluginConnectionInput>;
-  /** 代输入 step values; one signed exchange per step. */
   submitInput?(offer: InputHandoffOffer): Promise<InputHandoffSubmission>;
-  /** Original transaction deadline; may shorten when an offer expires sooner. */
   readonly expiresAt?: number;
   cancelled?: AbortSignal;
   finish(ok: boolean): void;

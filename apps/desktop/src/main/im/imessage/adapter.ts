@@ -8,10 +8,10 @@ import { captureImContext } from '../../../shared/imMessageSource';
 import { createLogger } from '../../logger';
 import fs from 'node:fs';
 import type { BlueBubblesIM } from '@cindy/im';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { createImOrchestrator } from '../shared/orchestrator';
-import { channelForceConfirmToolCall } from '../shared/channelToolPolicy';
+import { resolveImBotTurnPermissionPolicy } from '../../policy/executionPolicyBridgeCore.js';
 import { handleDingTalkTextInteraction } from '../dingtalk/interaction';
 import { directDeliveryFile, readDirectDelivery } from './directDelivery';
 import { archiveDirectory, readArchive } from './archive';
@@ -40,7 +40,6 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       const value = text.trim();
       if (value === '[SILENT]') return null;
       if (!value.startsWith('<heartbeat>')) return undefined;
-      // Codex emits raw message text, including URLs and literal angle brackets.
       const envelope = /^<heartbeat>\s*<automation_id>[^<>]+<\/automation_id>\s*<decision>(NOTIFY|SILENT|DONT_NOTIFY)<\/decision>\s*(?:<message>([\s\S]*)<\/message>\s*)?<\/heartbeat>$/.exec(value);
       if (!envelope || (envelope[1] === 'NOTIFY' && !envelope[2]?.trim())) {
         throw new Error('IMESSAGE_INVALID_HEARTBEAT_NOTIFICATION');
@@ -78,6 +77,19 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
         return botId === groupOwner(chat.guid) && lane.kind !== 'owner-dm' && companionLaneRouteKey('imessage', im.botContextId, lane) === routeKey;
       })?.guid;
     },
+    connectedOwnerChatForInput(botId, input) {
+      const direct = input.imessageDirectReply;
+      if (!direct || !botId) return undefined;
+      const status = im.getStatus();
+      const contextId = im.botContextId;
+      if (status.kind !== 'connected' || !contextId || status.appId !== contextId) return undefined;
+      if (botId !== options.companionBotId || direct.companionId !== botId || direct.botContextId !== contextId) return undefined;
+      const ownerChat = im.getOwnerUserId();
+      if (!ownerChat || ownerChat !== direct.userId || im.isGroup?.(ownerChat) === true) return undefined;
+      const liveOrigin = im.connectedOrigin || undefined;
+      if (liveOrigin !== direct.origin) return undefined;
+      return ownerChat;
+    },
     channelToolScopeFor: event => {
       let requestedDocument: { text: string; replyId: string } | undefined;
       const origin = im.connectedOrigin;
@@ -90,14 +102,12 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
         if (im.connectedOrigin !== origin) throw new Error('Connection changed');
         const record = readDirectDelivery(directFile);
         if (!record || record.createdAt < after) return null;
-        // BlueBubbles uses tempGuid to correlate retries. A new inbound question gets its own reply.
         const replyId = createHash('sha256').update(JSON.stringify([record.requestId, event.messageId])).digest('hex');
         requestedDocument = { text: record.text, replyId };
         return { text: record.text, createdAt: record.createdAt };
       } : undefined,
       commitChunkedFinal: directFile ? async output => {
         if (output.userId !== event.chatId || im.connectedOrigin !== origin) throw new Error('IMESSAGE_CONNECTION_CHANGED');
-        // Restore Markdown hard breaks to the bytes read by this particular request.
         const plain = (text: string) => text.replace(/[ \t]+(?=\r?\n)/g, '').trim();
         if (requestedDocument && output.terminal === 'done' && plain(output.text) === plain(requestedDocument.text)) {
           await im.sendDirectDelivery(event.chatId, requestedDocument.text, requestedDocument.replyId);
@@ -120,12 +130,10 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       const record = readBotImConnection(options.connectionId);
       const route = authorizedIMessageRoute(record, event.chatId, im.groupAuthorization(event.chatId));
       if ((route?.replyMode ?? record?.groupActivation?.[event.chatId]) === 'always') return 'proceed';
-      // Preserve uninvoked group messages as context without invoking the model.
       await IMESSAGE_GROUP_WINDOW.record({ botId: event.contextId, chatId: event.chatId, threadId: '',
         messageId: event.messageId, chatName: sanitizeGroupWindowName(event.interactionSource?.chatName ?? '') || null,
         author: { name: sanitizeGroupWindowName(event.speaker?.name ?? 'user') }, text: event.text,
         fileNames: event.attachments.map(file => file.originalName), sentAt: Date.now() }).catch(() => createLogger('im:imessage').warn('ambient context unavailable'));
-      // Skipped inputs never reach the shared message handler's image index.
       const scope = historyScope(event);
       if (scope) await recordReceivedImageMessage({
         scope, messageId: event.messageId, text: event.text, attachments: event.attachments,
@@ -154,15 +162,13 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
         contextAttachments: media.attachments,
         ...(context ? { commit: async () => { await context.commit(); } } : {}) };
     },
-    turnPermissionPolicyFor: event => event.speaker?.isOwner ? undefined : {
+    turnPermissionPolicyFor: event => resolveImBotTurnPermissionPolicy({
+      channel: 'imessage',
+      isOwner: event.speaker?.isOwner === true ? true : false,
+      chatKind: im.isGroup(event.chatId) ? 'group' : 'direct',
+      companion: true,
       origin: { kind: 'im', channel: 'imessage', taskId: event.messageId },
-      autoReviewContext: { requesterAuthority: 'guest', source: im.isGroup(event.chatId) ? 'group' : 'direct' },
-      confirmationSurface: 'desktop',
-      confirmationTimeoutMs: 30 * 60_000,
-      forceConfirmToolCall: channelForceConfirmToolCall,
-    },
-    // Full access is the owner's explicit authorization for this teammate,
-    // including guest-originated turns; other modes retain their turn policy.
+    }),
     turnPolicyOptionalForMode: mode => mode === 'bypassPermissions',
     onUserMessagePersisted: async ({ userMessageId, persisted }) => {
       if (persisted && userMessageId) im.acknowledgeIncoming(userMessageId);
@@ -172,7 +178,11 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       const target = audience === 'owner' ? im.getOwnerUserId() : userId;
       if (!target) {
         const reason = 'imessage_owner_not_connected';
-        if (request.kind === 'plan_review') return { kind: 'plan_review', behavior: 'deny', dismissed: true, reason };
+        if (request.kind === 'plan_review') {
+          const decision = { kind: 'plan_review', behavior: 'deny', dismissed: true, reason } as const;
+          interactionOptions?.recordPlanSource?.(decision, 'system');
+          return decision;
+        }
         if (request.kind === 'ask_user_question') return { kind: 'ask_user_question', answers: {}, dismissed: true };
         return interactionOptions?.sharedPermission?.result ?? { kind: 'permission', behavior: 'deny', reason };
       }
@@ -186,7 +196,7 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
             if (interaction.cancelled) return Promise.reject(new Error('BLUEBUBBLES_INTERACTION_CANCELLED'));
             return im.requestTextReply(chatId, prompt, parse, timeoutMs, shared, requestKey, audience);
           },
-        }, target, request, interactionOptions);
+        }, target, request, interactionOptions, () => target === im.getOwnerUserId());
       } finally {
         if (textInteractions.get(requestKey) === interaction) textInteractions.delete(requestKey);
       }
@@ -196,7 +206,6 @@ export function wireIMessageOrchestrator(im: BlueBubblesIM, config: ImOrchestrat
       const interaction = textInteractions.get(requestKey);
       if (interaction) interaction.cancelled = true;
       im.cancelTextReply(requestKey);
-      // Cleanup does not decide the question: preserve the central router's cancellation result.
       return false;
     },
   };

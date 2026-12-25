@@ -15,14 +15,10 @@ export interface LocalMediaGuide {
 const MAX_BYTES = 2 * 1024 * 1024;
 const keyOf = (target: MediaGuideTarget) => JSON.stringify([target.providerId, target.agent, target.modelId]);
 
-/** Small owner-scoped override file; synchronous read/compare/atomic-write is one
- * Main transaction. No defaults, missing entries or public Guides are written. */
 export function createLocalGuideStore(filePath: () => string) {
   const readAll = (): Record<string, LocalMediaGuide> => {
     const file = filePath();
     try {
-      // Read the atomic writer's surviving backup without mutating on get.
-      // A later save must merge it rather than treating it as an empty store.
       const readable = fs.existsSync(file) ? file : `${file}.bak`;
       if (fs.statSync(readable).size > MAX_BYTES) throw new Error('GUIDE_STORE_TOO_LARGE');
       const raw: unknown = JSON.parse(fs.readFileSync(readable, 'utf8'));
@@ -46,7 +42,7 @@ export function createLocalGuideStore(filePath: () => string) {
     },
     save(target: MediaGuideTarget, connectionScope: string, candidate: unknown,
       expectedRevision: string | null, evidence?: MediaGuideEvidence): LocalMediaGuide {
-      const parsed = parseMediaInvocationGuide(candidate);
+      const parsed = parseMediaInvocationGuide(candidate, { strict: true });
       if (!parsed.ok) throw new Error(`GUIDE_INVALID: ${parsed.error}`);
       if (evidence && !['documentation', 'curl', 'prompt'].includes(evidence.kind)) throw new Error('GUIDE_EVIDENCE_INVALID');
       const guides = readAll();
@@ -58,6 +54,15 @@ export function createLocalGuideStore(filePath: () => string) {
       if (Buffer.byteLength(encoded) > MAX_BYTES) throw new Error('GUIDE_STORE_TOO_LARGE');
       atomicWriteFileSync(filePath(), encoded);
       return entry;
+    },
+    clear(target: MediaGuideTarget, connectionScope: string, expectedRevision: string): void {
+      const guides = readAll();
+      const key = keyOf(target);
+      const existing = guides[key];
+      if (!expectedRevision || !existing || existing.connectionScope !== connectionScope ||
+          existing.guide.revision !== expectedRevision) throw new Error('GUIDE_REVISION_CONFLICT');
+      const { [key]: _removed, ...remaining } = guides;
+      atomicWriteFileSync(filePath(), JSON.stringify({ version: 1, guides: remaining }));
     },
   };
 }

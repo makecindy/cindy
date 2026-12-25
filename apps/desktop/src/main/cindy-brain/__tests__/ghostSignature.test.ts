@@ -1,5 +1,3 @@
-/** ghostSignature.test — 发布者签名、审核签名、篡改拒装与信任等级。 */
-
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -127,8 +125,6 @@ describe('ghostSignature · 发布者签名', () => {
     });
   });
 
-  // Unit: unchanged package bytes must not retain revoked publisher trust through
-  // inspect's parse cache. Existing signature tests only verified fresh ZIPs.
   it('refreshes inspection trust when the publisher registry changes', async () => {
     const { privateKey } = crypto.generateKeyPairSync('ed25519');
     const signed = await signGhostPackage(await unsignedPackage(), {

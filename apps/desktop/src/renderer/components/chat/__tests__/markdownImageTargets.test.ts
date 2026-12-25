@@ -49,8 +49,6 @@ describe('extractRenderedMarkdownImageTargets', () => {
   });
 
   it('finds a bare-space local image across emphasis nodes without scanning code or HTML', () => {
-    // Media storage rules, §多端与远程: actual chat display and delivery agree.
-    // Plain filenames never exercise the emphasis node embedded in this POSIX path.
     const local = '/Users/me/Library/Application Support/Cindy/generated_images/_draft_.png';
     const example = local.replace('_draft_', '_example_');
     expect(
@@ -73,6 +71,16 @@ describe('extractRenderedMarkdownImageTargets', () => {
     expect(extractRenderedMarkdownImageTargets(`Design &amp; preview: ![pic](${local})`)).toEqual([local]);
     expect(extractRenderedMarkdownImageTargets(`\\![example](${local})`)).toEqual([]);
     expect(extractRenderedMarkdownImageTargets(`*note* then ![pic](${local}) &lt;done&gt;`)).toEqual([local]);
+  });
+
+  it('keeps original gallery positions after parsing pasted list indentation', () => {
+    const child = '![Child](</tmp/child shot.png>)';
+    const later = '![Later](</tmp/later shot.png>)';
+    const markdown = `• Parent\r\n\r\n\u2003◦ ${child}\r\n\r\n${later}`;
+    expect(extractMarkdownGalleryImages(markdown)).toEqual([
+      { target: '/tmp/child shot.png', offset: markdown.indexOf(child) },
+      { target: '/tmp/later shot.png', offset: markdown.indexOf(later) },
+    ]);
   });
 
   it('reuses completed-message results and invalidates them when content changes', () => {
@@ -112,8 +120,6 @@ describe('extractRenderedMarkdownImageTargets', () => {
     ).toEqual([]);
   });
 
-  // Value: carousel slides render real images in MarkdownRenderer and must
-  // participate in document gallery order and image target extraction.
   it('extracts images inside carousel fences in document order while skipping nested carousels', () => {
     const md = [
       '![Cover](./cover.png)',
@@ -145,9 +151,6 @@ describe('extractRenderedMarkdownImageTargets', () => {
     expect(gallery[1].sectionSuffix).not.toBe(gallery[2].sectionSuffix);
   });
 
-  // Discriminating regression: duplicate images across carousel slides and after
-  // a carousel must get per-slide gallerySection + independent occurrence counts
-  // in both replyImages (chat gallery) and assignMarkdownGalleryOccurrences.
   it('assigns carousel slide sections and isolated occurrence counts for duplicate images in chat replies', () => {
     const md = [
       '````carousel',
@@ -165,8 +168,6 @@ describe('extractRenderedMarkdownImageTargets', () => {
     expect(refs[0].occurrence).toBe(0);
     expect(refs[1].section).toContain('\u0000carousel:0:1');
     expect(refs[1].occurrence).toBe(0);
-    // Standalone image after carousel stays in the base section with occurrence 0
-    // (matching MarkdownRenderer's markdownImageOccurrence), not shifted to 2.
     expect(refs[2].section).not.toContain('\u0000carousel:');
     expect(refs[2].occurrence).toBe(0);
     expect(assignMarkdownGalleryOccurrences(extractMarkdownGalleryImages(md), 'doc')).toEqual([

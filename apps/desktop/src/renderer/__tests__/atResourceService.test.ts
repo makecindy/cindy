@@ -134,6 +134,26 @@ describe('filterAtResources', () => {
     expect(results).toHaveLength(8);
     expect(results.every((item) => item.type === 'file')).toBe(true);
   });
+
+  it('finds scanned names stored in decomposed form and keeps the path as stored', async () => {
+    const stored = ['résumé.txt', '보고서.txt', 'プロジェクト.txt', '项目说明.txt'].map((name) =>
+      name.normalize('NFD'),
+    );
+    stubApi({
+      workspace: {
+        success: true,
+        truncated: false,
+        items: stored.map((name) => ({ type: 'file', name, relPath: `docs/${name}` })),
+      },
+    });
+    const scanned = await scanAtResources('/repo', 'codex');
+    const find = (query: string) => filterAtResources(scanned.items, query).map((item) => item.relPath);
+
+    for (const [index, query] of ['résumé', '보고서', 'プロジェクト', '项目说明'].entries()) {
+      expect(find(query)).toEqual([`docs/${stored[index]}`]);
+    }
+    expect(find('resume')).toEqual([`docs/${stored[0]}`]);
+  });
 });
 
 describe('createAtResourceFromNativePath', () => {
@@ -331,6 +351,15 @@ describe('scanAtResources context providers', () => {
     });
   });
 
+  it('keeps a rejected directory registration visible alongside other providers', async () => {
+    const error = 'Select and register the physical directory again.';
+    stubApi({ workspace: { success: false, items: [], error }, context: { success: true,
+      browserTabs: [{ tabId: 'visible', title: 'Docs', url: 'https://example.com' }], desktopWindows: [], unavailable: [] } });
+    const result = await scanAtResources('/project', 'pi', 20, undefined, undefined, { includeLocalContext: true });
+    expect(result.error).toBe(error);
+    expect(result.items.map(item => item.type)).toContain('browser-tab');
+  });
+
   it('keeps local context when the workspace provider fails', async () => {
     stubApi({
       workspaceError: new Error('workspace unavailable'),
@@ -419,6 +448,26 @@ describe('scanAtResources context providers', () => {
       ],
     });
     expect(window.electronAPI.localDb.sessions.list).toHaveBeenCalledWith(100, 'active');
+  });
+
+  it('clips historical task search titles without splitting emoji', async () => {
+    const emoji = '\u{1F642}';
+    const splitPrefix = 'a'.repeat(239);
+    const fitPrefix = 'b'.repeat(238);
+    stubApi({
+      taskSearch: {
+        results: [
+          { session: { id: 'split', title: splitPrefix + emoji + ' notes', status: 'active' } },
+          { session: { id: 'fit', title: fitPrefix + emoji + ' notes', status: 'active' } },
+        ],
+      },
+    });
+
+    const result = await scanAtResources('', 'codex', 2000, 'notes', undefined, {
+      includeTaskHistory: true,
+    });
+
+    expect(result.items.map(item => item.name)).toEqual([splitPrefix, fitPrefix + emoji]);
   });
 
   it('lists device-link task history on the controlled device and freezes its device id', async () => {
@@ -560,8 +609,6 @@ describe('scanAtResources context providers', () => {
 
 });
 
-// #11110: the composer sends a task hint only for a typed local buddy search,
-// and the selected result keeps the same absolute path as native picking.
 it('keeps the project name and absolute path on a local buddy file candidate', async () => {
   const workingDir = 'C:/Buddy/workspace';
   const filePath = 'C:\\projects\\current\\docs\\report.md';
@@ -569,15 +616,17 @@ it('keeps the project name and absolute path on a local buddy file candidate', a
     { type: 'file', name: 'report.md', relPath: 'backup/report.md' },
     { type: 'file', name: 'report.md', relPath: filePath, sourceLabel: 'current', sourceRelativePath: 'docs/report.md' },
   ] } });
-  const context = { sessionId: 'buddy-session', includeLocalContext: true, includeBuddyFiles: true };
+  const context = { requestSource: 'panel', sessionId: 'buddy-session', includeLocalContext: true, includeBuddyFiles: true };
   const results = await scanAtResources(workingDir, 'codex', 20, 'report', undefined, context);
-  expect(window.electronAPI.maker.scanAtResources).toHaveBeenCalledWith('codex', { workingDir, cap: 20, query: 'report', sessionId: 'buddy-session' });
+  expect(window.electronAPI.maker.scanAtResources).toHaveBeenCalledWith('codex', { workingDir, cap: 20, query: 'report', sessionId: 'buddy-session' }, 'panel');
   expect(filterAtResources(results.items, 'report')).toEqual(expect.arrayContaining([
     expect.objectContaining({ relPath: 'backup/report.md' }),
     expect.objectContaining({ ...createAtResourceFromNativePath(filePath, 'file', workingDir), sourceLabel: 'current', sourceRelativePath: 'docs/report.md' }),
   ]));
   await scanAtResources(workingDir, 'codex', 20, undefined, undefined, context);
-  expect(window.electronAPI.maker.scanAtResources).toHaveBeenLastCalledWith('codex', { workingDir, cap: 20, query: undefined });
+  expect(window.electronAPI.maker.scanAtResources).toHaveBeenLastCalledWith('codex', { workingDir, cap: 20, query: undefined }, 'panel');
+  await scanAtResources(workingDir, 'codex', 20, 'report', undefined, { ...context, includeBuddyFiles: false });
+  expect(window.electronAPI.maker.scanAtResources).toHaveBeenLastCalledWith('codex', { workingDir, cap: 20, query: 'report' }, 'panel');
   await scanAtResources(workingDir, 'codex', 20, 'report', 'other-device', { ...context, includeLocalContext: false });
   expect(window.electronAPI.deviceLink.invoke).toHaveBeenLastCalledWith('other-device', 'maker:scan-at-resources', ['codex', { workingDir, cap: 20, query: 'report' }]);
 });

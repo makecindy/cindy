@@ -807,6 +807,46 @@ describe('Responses → Anthropic request translation', () => {
     }]);
   });
 
+  it('drops thinking-only assistant turns when assistant text is whitespace-only and has no tool calls', () => {
+    const thinking = { type: 'thinking', thinking: 'waiting', signature: 'sig_1234567890' };
+    const thinkingEncoded = encodeThinkingBlock(thinking)!;
+
+    const dropped = translateResponsesRequest({
+      model: 'claude-sonnet-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+        { type: 'reasoning', encrypted_content: thinkingEncoded },
+        { role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+      ],
+    });
+    expect(dropped.request.messages).toEqual([{
+      role: 'user',
+      content: [
+        { type: 'text', text: 'start team' },
+        { type: 'text', text: '<subagent_notification>done</subagent_notification>' },
+      ],
+    }]);
+
+    const withTool = translateResponsesRequest({
+      model: 'claude-sonnet-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'check' }] },
+        { type: 'reasoning', encrypted_content: thinkingEncoded },
+        { role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'function_call', call_id: 'c1', name: 'read', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'c1', output: 'ok' },
+      ],
+    });
+    expect(withTool.request.messages[1]).toEqual({
+      role: 'assistant',
+      content: [
+        thinking,
+        { type: 'tool_use', id: 'c1', name: 'read', input: {} },
+      ],
+    });
+  });
+
   it('preserves refusal parts from assistant history as text', () => {
     const result = translateResponsesRequest({
       model: 'claude',
@@ -999,7 +1039,13 @@ describe('Responses → Anthropic request translation', () => {
   });
 
   it('cannot disable thinking on always-on models', () => {
-    for (const model of ['claude-fable-5', 'claude-mythos-5', 'claude-opus-5-5']) {
+    for (const model of [
+      'claude-fable-5',
+      'claude-mythos-5',
+      'claude-opus-5-5',
+      'claude-opus-5-6',
+      'claude-sonnet-5-6',
+    ]) {
       const result = translateResponsesRequest({
         model,
         reasoning: { effort: 'none' },
@@ -1010,8 +1056,20 @@ describe('Responses → Anthropic request translation', () => {
     }
   });
 
-  it('uses adaptive thinking for Opus 5.5 with default and explicit efforts', () => {
-    for (const model of ['claude-opus-5-5', 'anthropic/claude-opus-5.5', 'claude-opus-5-5-20260922']) {
+  it('uses adaptive thinking for Opus 5.5 and Claude 5.6 models with default and explicit efforts', () => {
+    for (const model of [
+      'claude-opus-5-5',
+      'anthropic/claude-opus-5.5',
+      'claude-opus-5-5-20260922',
+      'claude-opus-5-6',
+      'anthropic/claude-opus-5.6',
+      'claude-opus-5-6-20261221',
+      'claude-opus-5-6[1m]',
+      'claude-sonnet-5-6',
+      'anthropic/claude-sonnet-5.6',
+      'claude-sonnet-5-6-20261221',
+      'claude-sonnet-5-6[1m]',
+    ]) {
       for (const effort of [undefined, 'low', 'medium', 'high', 'xhigh', 'max']) {
         const result = translateResponsesRequest({
           model,
@@ -1025,7 +1083,17 @@ describe('Responses → Anthropic request translation', () => {
     }
   });
 
-  it.each(['claude-opus-5-5', 'anthropic/claude-opus-5.5', 'claude-opus-5-5-20260922'])(
+  it.each([
+    'claude-opus-5-5',
+    'anthropic/claude-opus-5.5',
+    'claude-opus-5-5-20260922',
+    'claude-opus-5-6',
+    'anthropic/claude-opus-5.6',
+    'claude-opus-5-6-20261221',
+    'claude-sonnet-5-6',
+    'anthropic/claude-sonnet-5.6',
+    'claude-sonnet-5-6-20261221',
+  ])(
     'rejects incompatible tool requests without disabling thinking for %s', (model) => {
       const tools = [{ type: 'function', name: 'run', parameters: { type: 'object' } }];
       const expected = new InvalidResponsesRequestError(
@@ -1139,7 +1207,6 @@ describe('Responses → Anthropic request translation', () => {
     });
     expect(((largeBlock.source as Record<string, unknown>).data as string)).toHaveLength(largePayload.length);
 
-    // Previously O(2^n) ReDoS due to `(?:;[^,]*)*` backtracking on malformed headers
     const adversarial = `data:image/png${';a=1'.repeat(40)},AAAA`;
     const startedAt = Date.now();
     expect(() => translateResponsesRequest({
@@ -1151,7 +1218,6 @@ describe('Responses → Anthropic request translation', () => {
     })).toThrow();
     expect(Date.now() - startedAt).toBeLessThan(1_000);
 
-    // Valid header with multiple parameters still extracts the primary media type
     const multiParam = translateResponsesRequest({
       model: 'claude',
       input: [{

@@ -13,19 +13,11 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
-/**
- * Extracts a Windows drive letter (e.g. "D:") for instant volume recognition.
- * Returns null on POSIX paths or UNC shares.
- */
 export function extractDriveBadge(rawPath: string): string | null {
   const match = /^([A-Za-z]):[\\/]/.exec(rawPath.trim());
   return match ? `${match[1].toUpperCase()}:` : null;
 }
 
-/**
- * Formats a full filesystem path for compact single-line display while preserving
- * the leading volume/anchor and the most meaningful trailing segments.
- */
 function elideSegment(segment: string, maxLen = 20): string {
   if (segment.length <= maxLen) return segment;
   const head = Math.max(6, Math.floor((maxLen - 1) * 0.55));
@@ -50,14 +42,12 @@ export function formatCompactPath(rawPath: string): string {
 
 export interface WorkspacePathFieldProps {
   path: string;
-  /** Optional original linked/canonical path shown as a secondary section in the popover. */
   linkedPath?: string;
   linkedPathLabel?: string;
   fullPathLabel: string;
   primaryPathLabel?: string;
   detailsText?: string;
   copyLabel: string;
-  /** Keep copy available in the full-path popover, without a second inline action. */
   hideInlineCopy?: boolean;
   openLabel?: string;
   onCopy: (value: string) => void | Promise<void>;
@@ -66,12 +56,6 @@ export interface WorkspacePathFieldProps {
   className?: string;
 }
 
-/**
- * Tactile, scannable read-only path well for buddy workspace location settings.
- *
- * Anatomy (36px height = Input md):
- *   [ Drive badge / Folder ] [ Monospace path (opens Full Path Popover) ] | [ Copy ] [ Open ]
- */
 export function WorkspacePathField({
   path,
   linkedPath,

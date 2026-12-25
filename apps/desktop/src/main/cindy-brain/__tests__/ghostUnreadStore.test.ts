@@ -1,8 +1,3 @@
-/**
- * ghostUnreadStore.test.ts — 未读账本的落盘形状归一(纯函数,不碰 electron-store)。
- * 覆盖:非法 id / 非法时刻整条丢弃、坏 summary 只丢文案不丢点、最新在前、上限截断。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -69,18 +64,14 @@ describe('ghostUnreadStore · normalizeGhostUnreadEntries', () => {
     const current = Array.from({ length: 3 }, (_, i) => ({ ghostId: `p-${i}`, at: i + 1 }));
     const r = applyGhostUnreadMark(current, { ghostId: 'newcomer', at: 99 }, 3);
     expect(r.entries.map((e) => e.ghostId)).toEqual(['newcomer', 'p-2', 'p-1']);
-    // 最老的那条被挤出账本,调用方必须据此补一条 unread:false 广播。
     expect(r.evicted).toEqual(['p-0']);
   });
 
   it('条件删除的判据:账本比"看到的那条"新时不得删', () => {
-    // clearGhostUnread 的落盘那层要 electron-store,这里直接验判据本身:
-    // renderer 清除请求与插件新点亮走两条独立 IPC,「新点亮先到、旧清除后到」
-    // 时,无条件删会把用户还没看到的新摘要抹掉(codex review)。
-    expect(isStaleGhostUnreadClear(20, 10)).toBe(true); // 账本更新 → 跳过
-    expect(isStaleGhostUnreadClear(10, 10)).toBe(false); // 就是看到的那条 → 删
-    expect(isStaleGhostUnreadClear(5, 10)).toBe(false); // 账本更旧 → 删
-    expect(isStaleGhostUnreadClear(20, undefined)).toBe(false); // 主机侧无条件熄灭
+    expect(isStaleGhostUnreadClear(20, 10)).toBe(true);
+    expect(isStaleGhostUnreadClear(10, 10)).toBe(false);
+    expect(isStaleGhostUnreadClear(5, 10)).toBe(false);
+    expect(isStaleGhostUnreadClear(20, undefined)).toBe(false);
   });
 
   it('截断到上限(未读是"当前还亮着的",不是历史流水)', () => {

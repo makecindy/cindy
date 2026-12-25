@@ -2,7 +2,6 @@ use super::*;
 use std::io::Write;
 use std::path::PathBuf;
 
-/// All replacements use this disposable install tree, never a real Cindy.
 struct Fixture {
     root: PathBuf,
     args: CliArgs,
@@ -132,8 +131,6 @@ fn rollback_failure_disables_retry_and_keeps_original_backup() {
         ..Default::default()
     };
     let error = replace_and_launch(args, &extract, &backup, &mut attempt, &mut |_| {}, |exe| {
-        // A directory at the destination forces the real rollback copy to fail
-        // on Windows and Unix without changing ACLs or needing elevation.
         fs::remove_file(exe).unwrap();
         fs::create_dir(exe).unwrap();
         anyhow::bail!("simulated failed launch and blocked restore")
@@ -159,8 +156,6 @@ fn missing_backup_is_not_reported_as_a_successful_rollback() {
         ..Default::default()
     };
     let error = replace_and_launch(args, &extract, &backup, &mut attempt, &mut |_| {}, |_| {
-        // The backup becomes unavailable after replacement. A failed walk
-        // must not look like an empty, successfully restored snapshot.
         fs::rename(&backup, &moved_backup).unwrap();
         anyhow::bail!("simulated failed launch and missing backup")
     })
@@ -292,7 +287,6 @@ fn retry_skips_original_pid_and_rejects_malformed_zip_without_touching_app() {
     let fixture = Fixture::new();
     prepare_retry_archive(&fixture.args).unwrap();
     let mut retry = retry_args(&fixture.args);
-    // Still alive: waiting on this PID would take 60s instead of reaching ZIP.
     retry.pid = std::process::id();
     fs::write(&retry.zip, b"not a zip").unwrap();
     let mut failure = None;
@@ -317,7 +311,6 @@ fn close_discards_only_its_retry_package_and_keeps_failed_rollback_backup() {
     let fixture = Fixture::new();
     let args = &fixture.args;
     prepare_retry_archive(args).unwrap();
-    // Another download can appear at the original path while the error is open.
     fs::write(&args.zip, b"later update").unwrap();
     let (_, backup) = staging_dirs(args);
     fs::create_dir(&backup).unwrap();

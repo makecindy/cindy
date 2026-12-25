@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   assertTrustedAppRendererEvent: vi.fn(),
   isTrustedAppRendererWindow: vi.fn().mockReturnValue(true),
   fromWebContents: vi.fn().mockReturnValue({}),
+  killPinnedWindowsProcessTree: vi.fn(),
+  killProcessTree: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -22,6 +24,15 @@ vi.mock('../../security/trustedAppRenderer.js', () => ({
   isTrustedAppRendererWindow: mocks.isTrustedAppRendererWindow,
 }));
 
+vi.mock('../../claude-orphan-reaper.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../claude-orphan-reaper.js')>();
+  return {
+    ...actual,
+    killPinnedWindowsProcessTree: mocks.killPinnedWindowsProcessTree,
+    killProcessTree: mocks.killProcessTree,
+  };
+});
+
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn() }),
 }));
@@ -33,6 +44,7 @@ import {
   PROCESS_MONITOR_UNSUBSCRIBE_CHANNEL,
 } from '../../../shared/processMonitor.js';
 import { buildChildrenByParent, type OsProcessRow } from '../agent-scan.js';
+import { readRegisteredProcessIdentity } from '../codex-process-registry.js';
 import { _resetProcessMonitorIpcForTests, registerProcessMonitorIpc } from '../ipc.js';
 import { ResourceUsageWindowController } from '../../resource-usage-window/controller.js';
 
@@ -101,6 +113,8 @@ beforeEach(() => {
   mocks.ipcHandle.mockClear();
   mocks.assertTrustedAppRendererEvent.mockReset();
   mocks.isTrustedAppRendererWindow.mockReset().mockReturnValue(true);
+  mocks.killPinnedWindowsProcessTree.mockReset();
+  mocks.killProcessTree.mockReset();
 });
 
 describe('process monitor IPC authorization', () => {
@@ -133,11 +147,6 @@ describe('process monitor IPC authorization', () => {
     expect(sender.send).not.toHaveBeenCalled();
   });
 
-  // Unit regression for slow prewarm: drive the real controller and IPC handlers,
-  // not just a mocked gate. The missing case is subscribe arriving after timeout
-  // but before rendererReady. Verify delivered samples, single ticking and cleanup
-  // through late ready → first snapshot → open → close/reopen → dispose in flight.
-  // Single-file Vitest run: 1.78s (2026-11-10); OS sampling is injected, time is fake.
   it('recovers a timed-out prewarm subscription without duplicate sampling or leaked timers', async () => {
     vi.useFakeTimers();
     let destroyed = false;
@@ -210,7 +219,6 @@ describe('process monitor IPC authorization', () => {
         subscribe();
         subscribe();
         await vi.advanceTimersByTimeAsync(100);
-        // One immediate sample and one interval tick, even with duplicate opens/subscribes.
         expect(sample).toHaveBeenCalledTimes(samplesBeforeOpen + 2);
         expect(deliveredSamples()).toHaveLength(samplesBeforeOpen + 2);
         expect(visible).toBe(true);
@@ -302,11 +310,9 @@ describe('process monitor IPC authorization', () => {
     sender.send.mockClear();
     mocks.isTrustedAppRendererWindow.mockReturnValue(false);
     await handlerFor(PROCESS_MONITOR_SUBSCRIBE_CHANNEL)({ sender });
-    // 等一个微任务链走完:采样发生但没有 send。
     await new Promise((r) => setTimeout(r, 0));
     expect(sender.send).not.toHaveBeenCalled();
 
-    // 失信 sender 已从订阅集合移除；恢复可信后会重新登记 destroyed 监听。
     mocks.isTrustedAppRendererWindow.mockReturnValue(true);
     await handlerFor(PROCESS_MONITOR_SUBSCRIBE_CHANNEL)({ sender });
     await vi.waitFor(() => expect(sender.once).toHaveBeenCalledTimes(2));
@@ -376,7 +382,6 @@ describe('process monitor IPC authorization', () => {
     });
 
     await handlerFor(PROCESS_MONITOR_SUBSCRIBE_CHANNEL)({ sender });
-    // 标题查询在后台缓存,首帧可能还没有;轮询后续帧直到标题出现。
     await vi.waitFor(
       () => {
         const withLabel = sender.send.mock.calls
@@ -589,6 +594,128 @@ describe('terminate ownership validation', () => {
     ).toThrow('INTERNAL');
   });
 
+  it('Windows 结构化终止结果将身份不符/失踪映射为 NOT_FOUND，超时/失败记 warn 并返回 INTERNAL', () => {
+    const snapshot = { rows: ownedRows, childrenByParent: buildChildrenByParent(ownedRows) };
+
+    for (const [outcome, expectedCode, expectWarn] of [
+      [{ status: 'identity-mismatch' as const, via: 'native' as const }, 'NOT_FOUND', false],
+      [{ status: 'not-found' as const, via: 'native' as const }, 'NOT_FOUND', false],
+      [
+        { status: 'timeout' as const, via: 'powershell' as const, reason: 'ETIMEDOUT' },
+        'INTERNAL',
+        true,
+      ],
+      [
+        { status: 'failed' as const, via: 'native' as const, reason: 'terminate-process-failed-5' },
+        'INTERNAL',
+        true,
+      ],
+    ] as const) {
+      _resetProcessMonitorIpcForTests();
+      mocks.ipcHandle.mockClear();
+      const log = { info: vi.fn(), warn: vi.fn() };
+      register({
+        platform: 'win32',
+        scanOsProcessesSync: vi.fn().mockReturnValue(snapshot),
+        classify,
+        killProcessTree: vi.fn().mockReturnValue(outcome),
+        log,
+      });
+      expect(() =>
+        handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
+          { sender: fakeSender() },
+          terminateRequest(900),
+        ),
+      ).toThrow(expectedCode);
+      if (expectWarn) {
+        expect(log.warn).toHaveBeenCalledWith(
+          'process monitor Windows tree termination failed',
+          expect.objectContaining({ pid: 900, kind: 'claude', status: outcome.status }),
+        );
+      } else {
+        expect(log.warn).not.toHaveBeenCalled();
+      }
+    }
+
+    _resetProcessMonitorIpcForTests();
+    mocks.ipcHandle.mockClear();
+    register({
+      platform: 'win32',
+      scanOsProcessesSync: vi.fn().mockReturnValue(snapshot),
+      classify,
+      killProcessTree: vi.fn().mockReturnValue({ status: 'terminated', via: 'native' }),
+    });
+    expect(
+      handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
+        { sender: fakeSender() },
+        terminateRequest(900),
+      ),
+    ).toEqual({ pid: 900, kind: 'claude' });
+  });
+
+  it('Windows 默认装配将带身份登记的终止路由到 killPinnedWindowsProcessTree 并保留结构化映射', () => {
+    const targetPid = process.pid;
+    const selfPid = targetPid === SELF_PID ? SELF_PID + 1 : SELF_PID;
+    const osIdentity = readRegisteredProcessIdentity(targetPid);
+    expect(osIdentity).not.toBeNull();
+    const rows = [osRow({ pid: targetPid, ppid: selfPid, cmdLineLower: 'claude-marker main' })];
+    const snapshot = { rows, childrenByParent: buildChildrenByParent(rows) };
+    const log = { info: vi.fn(), warn: vi.fn() };
+    register({
+      platform: 'win32',
+      selfPid,
+      scanOsProcessesSync: vi.fn().mockReturnValue(snapshot),
+      classify,
+      resolveAgentProcessRegistration: (pid) => ({
+        kind: 'claude',
+        role: 'task-host',
+        sessionId: null,
+        instanceId: `start:${pid}`,
+        osIdentity: osIdentity!,
+      }),
+      killProcessTree: undefined,
+      log,
+    });
+
+    mocks.killPinnedWindowsProcessTree.mockReturnValueOnce({
+      status: 'identity-mismatch',
+      via: 'native',
+    });
+    expect(() =>
+      handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
+        { sender: fakeSender() },
+        terminateRequest(targetPid),
+      ),
+    ).toThrow('NOT_FOUND');
+    expect(mocks.killPinnedWindowsProcessTree).toHaveBeenCalledWith(targetPid, osIdentity);
+    expect(mocks.killProcessTree).not.toHaveBeenCalled();
+    expect(log.warn).not.toHaveBeenCalled();
+
+    mocks.killPinnedWindowsProcessTree.mockReturnValueOnce({
+      status: 'timeout',
+      via: 'powershell',
+      reason: 'ETIMEDOUT',
+    });
+    expect(() =>
+      handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
+        { sender: fakeSender() },
+        terminateRequest(targetPid),
+      ),
+    ).toThrow('INTERNAL');
+    expect(log.warn).toHaveBeenCalledTimes(1);
+
+    mocks.killPinnedWindowsProcessTree.mockReturnValueOnce({
+      status: 'terminated',
+      via: 'native',
+    });
+    expect(
+      handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
+        { sender: fakeSender() },
+        terminateRequest(targetPid),
+      ),
+    ).toEqual({ pid: targetPid, kind: 'claude' });
+  });
+
   it('归属扫描失败时包装为 IPC INTERNAL 且不泄露原始错误', async () => {
     const kill = vi.fn().mockReturnValue(true);
     const log = { info: vi.fn(), warn: vi.fn() };
@@ -644,7 +771,6 @@ describe('terminate ownership validation', () => {
         pid: 900,
         ppid: SELF_PID,
         cmdLineLower: 'claude-marker replacement',
-        // POSIX lstart 只有秒级；故意与旧进程保持相同，证明它不再承担授权身份。
         startIdentity: 'same-second-lstart',
       }),
     ];
@@ -671,5 +797,60 @@ describe('terminate ownership validation', () => {
       ),
     ).toThrow('NOT_FOUND');
     expect(kill).not.toHaveBeenCalled();
+  });
+
+  it('terminates verified ACP task-host trees and rejects unregistered shared plugin workers or mismatched command lines', () => {
+    const nodeServiceCmd =
+      '/applications/cindy.app/contents/frameworks/electron helper --type=utility --utility-sub-type=node.mojom.nodeservice';
+    const acpRows = [
+      osRow({ pid: 980, ppid: SELF_PID, cmdLineLower: nodeServiceCmd }),
+      osRow({ pid: 981, ppid: 980, cmdLineLower: '/users/me/.local/bin/agy acp' }),
+      osRow({ pid: 982, ppid: 981, cmdLineLower: 'node vitest' }),
+      osRow({ pid: 985, ppid: SELF_PID, cmdLineLower: nodeServiceCmd }),
+      osRow({ pid: 986, ppid: SELF_PID, cmdLineLower: '/usr/bin/not-electron-utility' }),
+    ];
+    const signal = vi.fn();
+    let scanCount = 0;
+    register({
+      scanOsProcessesSync: vi.fn(() => {
+        scanCount += 1;
+        const rows =
+          scanCount === 1
+            ? acpRows
+            : acpRows.map((candidate) => ({ ...candidate, state: 'T' }));
+        return { rows, childrenByParent: buildChildrenByParent(rows) };
+      }),
+      classify: () => null,
+      resolveAgentProcessRegistration: (pid) => {
+        if (pid === 980 || pid === 986) {
+          return { kind: 'acp', role: 'task-host', sessionId: 'sess-1', label: 'Antigravity', instanceId: `gen:${pid}` };
+        }
+        return null;
+      },
+      signalProcess: signal,
+    });
+
+    expect(() =>
+      handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)({ sender: fakeSender() }, terminateRequest(985, 'gen:985')),
+    ).toThrow('NOT_FOUND');
+    expect(() =>
+      handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)({ sender: fakeSender() }, terminateRequest(986, 'gen:986')),
+    ).toThrow('NOT_FOUND');
+    expect(signal).not.toHaveBeenCalled();
+
+    scanCount = 0;
+    const result = handlerFor(PROCESS_MONITOR_TERMINATE_CHANNEL)(
+      { sender: fakeSender() },
+      terminateRequest(980, 'gen:980'),
+    );
+    expect(result).toEqual({ pid: 980, kind: 'acp' });
+    expect(signal.mock.calls).toEqual([
+      [980, 'SIGSTOP'],
+      [981, 'SIGSTOP'],
+      [982, 'SIGSTOP'],
+      [982, 'SIGKILL'],
+      [981, 'SIGKILL'],
+      [980, 'SIGKILL'],
+    ]);
   });
 });

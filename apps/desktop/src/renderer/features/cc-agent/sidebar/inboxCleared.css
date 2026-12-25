@@ -1,0 +1,24 @@
+.inbox-cleared-art {
+  position: absolute;
+  width: 100px;
+  height: 100px;
+  max-width: none;
+  left: -26px;
+  top: -26px;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-inbox-entry] > p {
+    animation: inbox-cleared-rise 460ms var(--motion-ease-out) 300ms backwards;
+  }
+
+  [data-inbox-entry] > p:last-child {
+    animation-delay: 390ms;
+  }
+}
+
+@keyframes inbox-cleared-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}

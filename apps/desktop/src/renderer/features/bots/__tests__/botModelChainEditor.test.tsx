@@ -12,12 +12,21 @@ const { pluginEngineState } = vi.hoisted(() => ({
     remote: null as any[] | null,
     selectableDevices: [] as Array<{ deviceId: string; name: string; online: boolean }>,
     sharedPluginDevices: [] as Array<{ deviceId: string; name: string }>,
+    hostLocations: undefined as Array<{
+      agentDeviceId: string;
+      name: string;
+      favoriteSource?: { shareId: string; memberId: string; providerId: string; owner: { region: 'global' | 'cn' } };
+    }> | undefined,
     deviceCatalogues: new Map<string, any[] | null>(),
+    requestedDeviceCatalogueIds: [] as string[],
     readDevicePluginEngines: vi.fn(),
   },
 }));
 vi.mock('@/hooks/useControllableDevices', () => ({
   useSelectableDevices: () => ({ devices: pluginEngineState.selectableDevices }),
+}));
+vi.mock('@/hooks/useControlledModelLocations', () => ({
+  useControlledModelLocations: (deviceId: string | undefined) => (deviceId ? pluginEngineState.hostLocations : undefined),
 }));
 vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
   useProviderShareAgentDevices: () => ({
@@ -27,17 +36,21 @@ vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
     nameFor: (id: string | null | undefined) =>
       pluginEngineState.sharedPluginDevices.find((item) => item.deviceId === id)?.name ?? null,
     isKnown: () => true,
-    isReceived: () => true,
+    isReceived: (id: string | null | undefined) =>
+      pluginEngineState.sharedPluginDevices.some((item) => item.deviceId === id),
   }),
 }));
 vi.mock('@/hooks/usePluginEngines', () => ({
   findPluginEngine: (list: readonly any[], providerId: string | null | undefined) =>
     list.find((item) => item.providerId === providerId) ?? null,
   requestPluginEnginesRefresh: vi.fn(),
-  useDevicesPluginEngines: (deviceIds: readonly string[]) => ({
-    catalogues: new Map(deviceIds.map((id) => [id, pluginEngineState.deviceCatalogues.get(id) ?? null])),
-    read: pluginEngineState.readDevicePluginEngines,
-  }),
+  useDevicesPluginEngines: (deviceIds: readonly string[]) => {
+    pluginEngineState.requestedDeviceCatalogueIds = [...deviceIds];
+    return {
+      catalogues: new Map(deviceIds.map((id) => [id, pluginEngineState.deviceCatalogues.get(id) ?? null])),
+      read: pluginEngineState.readDevicePluginEngines,
+    };
+  },
   usePluginEngines: () => pluginEngineState.local,
   useRemotePluginEngines: () => ({ engines: pluginEngineState.remote, refresh: vi.fn() }),
 }));
@@ -124,6 +137,7 @@ vi.mock('../botPronounContext', () => ({
 }));
 
 import { BotModelChainEditor } from '../BotModelChainEditor';
+import { modelCatalogKey } from '../../../../shared/controlledModelCatalog';
 
 afterEach(() => {
   cleanup();
@@ -135,7 +149,9 @@ afterEach(() => {
   pluginEngineState.remote = null;
   pluginEngineState.selectableDevices = [];
   pluginEngineState.sharedPluginDevices = [];
+  pluginEngineState.hostLocations = undefined;
   pluginEngineState.deviceCatalogues = new Map();
+  pluginEngineState.requestedDeviceCatalogueIds = [];
   pluginEngineState.readDevicePluginEngines.mockReset();
 });
 
@@ -148,8 +164,6 @@ describe('BotModelChainEditor', () => {
       value={[primary]} onChange={vi.fn()} />);
     expect(screen.getByTestId('bot-model-chain-editor').getAttribute('data-setting-id')).toBe('general.botModelChain');
   });
-
-  // 2026-11-26 decision: a buddy uses exactly one model; backup editing tests (list/number/reorder/remove/append) were removed.
 
   it('uses the standard configurable picker for the current harness', () => {
     render(
@@ -176,7 +190,7 @@ describe('BotModelChainEditor', () => {
       vendorKey: 'pi',
       unifiedPanel: true,
       unifiedAgents: ['pi', 'claude-code'],
-      triggerVariant: 'settings',
+      triggerVariant: 'field',
     });
   });
 
@@ -186,7 +200,6 @@ describe('BotModelChainEditor', () => {
     const restore = vi.fn();
     render(<BotModelChainEditor value={[route]} onChange={onChange} onRestoreDefault={restore} disabled />);
     expect(modelSelectorProps.mock.lastCall?.[0].disabled).toBe(true);
-    // Simulate callbacks from content portaled outside the disabled trigger.
     fireEvent.click(within(screen.getByTestId('model-selector-saved-model')).getByText('choose-official-codex-model'));
     fireEvent.click(within(screen.getByTestId('model-selector-saved-model')).getByText('set-high-effort'));
     fireEvent.click(within(screen.getByTestId('model-selector-saved-model')).getByText('enable-fast-mode'));
@@ -222,7 +235,6 @@ describe('BotModelChainEditor', () => {
   it('writes depth and fast mode to the selected route without changing its model', () => {
     const route = { harness: 'codex' as const, model: 'gpt-5.6-sol',
       providerId: 'openai', effort: 'medium', fastMode: false };
-    // 2026-11-26 decision: single-route chain; no backup row.
     const onChange = vi.fn();
     render(<BotModelChainEditor value={[route]} onChange={onChange} />);
     fireEvent.click(within(screen.getByTestId('model-selector-gpt-5.6-sol')).getByText('set-high-effort'));
@@ -233,7 +245,6 @@ describe('BotModelChainEditor', () => {
   });
 
   it('keeps remote routes editable when the roster is unknown, then applies the recovered roster', () => {
-    // useAvailableAgents retains this state after a rejected tunnel request.
     roster.availableVendors = new Set();
     roster.loaded = false;
     const onChange = vi.fn();
@@ -348,7 +359,6 @@ it('uses the selected device catalog without SSH subscription exclusions or loca
   const change = vi.fn();
   render(<BotModelChainEditor deviceId="remote-host" value={[]} onChange={change} />);
   expect(modelSelectorProps.mock.lastCall?.[0]).toMatchObject({ deviceId: 'remote-host', excludeSubscriptionDirect: false, excludeChatBridgedCodex: false });
-  // 2026-11-26 decision: choose through the primary picker; there is no backup row.
   fireEvent.click(screen.getByRole('button', { name: 'choose-official-codex-model' }));
   expect(change).toHaveBeenCalledWith([expect.objectContaining({ providerId: 'openai', harness: 'codex' })]);
 });
@@ -367,8 +377,6 @@ it('preserves the SSH catalog when execution locations cannot be browsed', () =>
     remoteAgent: undefined, excludeSubscriptionDirect: true, excludeChatBridgedCodex: true });
 });
 
-// A companion's settings must save the host plugin's exact model and show it when reopened.
-// Unit regression: use one plugin with no built-in providers in the real primary editor.
 it.each([undefined, 'controlled-host'])('saves and reopens a model offered by the companion host %s', deviceId => {
   const engine = {
     key: 'sample:engine', providerId: 'acp-plugin:sample:engine', ghostId: 'sample', harnessId: 'engine',
@@ -387,9 +395,38 @@ it.each([undefined, 'controlled-host'])('saves and reopens a model offered by th
   expect(picker().active).toEqual({ providerId: engine.providerId, modelId: 'sample-model', effort: 'high' });
 });
 
-// 依据：伙伴模型列表与会话模型列表一致，本机未安装对应插件时也能列出、选择并回显同账号远程电脑和好友分享的插件供应商。
-// 覆盖缺口：BotModelChainEditor 此前只读本机 usePluginEngines，且选中插件引擎时清空 agentDeviceId。
-// 最小失败输入：本机无插件，仅存在一条 share:friend 插件分享与一台在线同账号电脑；tier：unit。
+it.each([undefined, 'controlled-host'])('saves the merged plugin route with one update for %s', (deviceId) => {
+  const engine = {
+    key: 'sample:engine', providerId: 'acp-plugin:sample:engine', ghostId: 'sample', harnessId: 'engine',
+    name: 'Sample', availability: { state: 'available' }, models: [{ id: 'sample-model', displayName: 'Sample Model' }],
+  };
+  if (deviceId) pluginEngineState.remote = [engine];
+  else pluginEngineState.local = [engine];
+  const hostModelGroups = deviceId ? { routes: [] } : undefined;
+  const onChange = vi.fn();
+  const view = render(<BotModelChainEditor deviceId={deviceId} hostModelGroups={hostModelGroups} value={[]} onChange={onChange} />);
+  const picker = modelSelectorProps.mock.lastCall![0];
+  const selection = { providerId: engine.providerId, modelId: 'sample-model', effort: 'high' };
+
+  if (picker.pluginEngines.onSelectMerged) {
+    picker.pluginEngines.onSelectMerged(selection, 'plugin-source');
+  } else {
+    picker.pluginEngines.onSelect(selection);
+    picker.modelGroups.onAttach({ type: 'route', id: 'plugin-source' }, selection.effort);
+  }
+
+  const concreteModel = {
+    harness: 'acp', providerId: engine.providerId, model: 'sample-model', effort: 'high', fastMode: false,
+  };
+  const saved = onChange.mock.lastCall![0];
+  expect(onChange).toHaveBeenCalledTimes(1);
+  expect(saved).toEqual([{ ...concreteModel, modelGroup: 'plugin-source' }]);
+  view.rerender(<BotModelChainEditor deviceId={deviceId} hostModelGroups={hostModelGroups} value={saved} onChange={onChange} />);
+
+  modelSelectorProps.mock.lastCall![0].pluginEngines.onSelect({ ...selection, effort: 'medium' });
+  expect(onChange).toHaveBeenLastCalledWith([{ ...concreteModel, effort: 'medium' }]);
+});
+
 it('lists, saves and reopens shared and same-account remote plugin engines without local install', () => {
   const sharedEngine = {
     key: 'friend:engine', providerId: 'acp-plugin:friend:engine', ghostId: 'friend', harnessId: 'engine',
@@ -405,7 +442,6 @@ it('lists, saves and reopens shared and same-account remote plugin engines witho
   };
   pluginEngineState.selectableDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', online: true }];
   pluginEngineState.sharedPluginDevices = [{ deviceId: 'share:friend', name: '来自好友的分享' }];
-  // Initial render before picker opens: catalogues not yet fetched, yet pluginEngines must still be wired so readCatalogue fires on open.
   const onChange = vi.fn();
   const view = render(<BotModelChainEditor value={[]} onChange={onChange} />);
   const picker = () => modelSelectorProps.mock.lastCall![0].pluginEngines;
@@ -442,4 +478,77 @@ it('lists, saves and reopens shared and same-account remote plugin engines witho
     effort: 'high',
   });
   expect(pluginEngineState.readDevicePluginEngines).toHaveBeenCalledWith('share:friend');
+});
+
+it('lists, saves and reopens shared plugin engines hosted on a controlled remote computer', () => {
+  const sharedAgyEngine = {
+    key: '_root__cindy-antigravity-acp:agy',
+    providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+    ghostId: '_root__cindy-antigravity-acp',
+    harnessId: 'agy',
+    name: 'Antigravity',
+    availability: { state: 'available' },
+    remoteUse: { supported: true, enabled: true, shareSupported: true },
+    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+  };
+  const routedShareKey = modelCatalogKey('share:agy-lizi', 'xd-pc')!;
+  pluginEngineState.hostLocations = [
+    {
+      agentDeviceId: 'share:agy-lizi',
+      name: 'Google Gemini · Lizi',
+      favoriteSource: {
+        shareId: 'agy-lizi',
+        memberId: 'm1',
+        providerId: sharedAgyEngine.providerId,
+        owner: { region: 'global' },
+      },
+    },
+    {
+      agentDeviceId: 'share:openai-zhu',
+      name: 'OpenAI · zhuyuan',
+      favoriteSource: {
+        shareId: 'openai-zhu',
+        memberId: 'm2',
+        providerId: 'openai',
+        owner: { region: 'global' },
+      },
+    },
+  ];
+  pluginEngineState.deviceCatalogues = new Map([[routedShareKey, [sharedAgyEngine]]]);
+  const onChange = vi.fn();
+  const view = render(<BotModelChainEditor deviceId="xd-pc" value={[]} onChange={onChange} />);
+  const picker = () => modelSelectorProps.mock.lastCall![0].pluginEngines;
+  expect(pluginEngineState.requestedDeviceCatalogueIds).toEqual([routedShareKey]);
+  expect(picker().engines).toEqual([
+    expect.objectContaining({
+      providerId: sharedAgyEngine.providerId,
+      deviceId: 'share:agy-lizi',
+      deviceName: 'Google Gemini · Lizi',
+    }),
+  ]);
+
+  picker().onSelect({
+    providerId: sharedAgyEngine.providerId,
+    deviceId: 'share:agy-lizi',
+    modelId: 'gemini-4-neon',
+    effort: 'high',
+  });
+  const saved = onChange.mock.lastCall![0];
+  expect(saved).toEqual([{
+    harness: 'acp',
+    agentDeviceId: 'share:agy-lizi',
+    providerId: sharedAgyEngine.providerId,
+    model: 'gemini-4-neon',
+    effort: 'high',
+    fastMode: false,
+  }]);
+
+  view.rerender(<BotModelChainEditor deviceId="xd-pc" value={saved} onChange={onChange} />);
+  expect(picker().active).toEqual({
+    providerId: sharedAgyEngine.providerId,
+    deviceId: 'share:agy-lizi',
+    modelId: 'gemini-4-neon',
+    effort: 'high',
+  });
+  expect(pluginEngineState.readDevicePluginEngines).toHaveBeenCalledWith(routedShareKey);
 });

@@ -11,6 +11,8 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   exitLocalMode: vi.fn(),
   handleLogout: vi.fn(),
+  confirm: vi.fn(),
+  schedules: [] as Array<{ status: string; source?: string }>,
   authState: {
     user: {
       id: 'user-123',
@@ -38,7 +40,6 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    // 带 id 插值的 key(copyUserId.display)拼上实际值,便于断言 ID 真的渲染了出来。
     t: (key: string, params?: Record<string, unknown>) =>
       params && 'id' in params ? `${key}:${String(params.id)}` : key,
   }),
@@ -56,6 +57,14 @@ vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: { getRunningSnapshot: () => new Map() },
 }));
 
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => ({ confirm: mocks.confirm }),
+}));
+
+vi.mock('@/features/scheduler/lib/schedulerTransport', () => ({
+  listSchedulesOnDevice: async () => mocks.schedules,
+}));
+
 vi.mock('@/lib/toast', () => ({
   toast: { success: mocks.toastSuccess, error: mocks.toastError },
 }));
@@ -65,9 +74,18 @@ vi.mock('@/components/settings/ProfileEditDialog', () => ({
     open ? <div data-testid="profile-edit-dialog" /> : null,
 }));
 
-// 换绑入口有独立测试(ContactChangeAction.test.tsx);这里只确认它挂在 ID 行里。
 vi.mock('@/components/settings/ContactChangeAction', () => ({
   ContactChangeAction: () => <span data-testid="contact-change-action" />,
+}));
+
+vi.mock('@/components/sidebar/MobileDownloadDialog', () => ({
+  MobileDownloadDialog: ({ open, remoteAvailable }: { open: boolean; remoteAvailable: boolean }) => (
+    <div
+      data-testid="my-qr-code-dialog"
+      data-open={String(open)}
+      data-remote-available={String(remoteAvailable)}
+    />
+  ),
 }));
 
 import { UserProfileCard } from '@/components/settings/UserProfileCard';
@@ -106,6 +124,8 @@ describe('UserProfileCard copy user ID', () => {
     mocks.authState.mode = 'cloud';
     mocks.authState.exitLocalMode.mockReset();
     mocks.handleLogout.mockReset();
+    mocks.confirm.mockReset();
+    mocks.schedules.length = 0;
   });
 
   afterEach(() => {
@@ -127,14 +147,11 @@ describe('UserProfileCard copy user ID', () => {
     });
     expect(email.parentElement).toBe(idButton.parentElement);
     expect(email.nextElementSibling).toBe(idButton);
-    // 换绑入口紧跟在 ID 后、同一行,不再单独占一个设置分组。
     expect(idButton.nextElementSibling).toBe(screen.getByTestId('contact-change-action'));
     expect(email.className).not.toContain('flex-1');
     expect(idButton.className).toContain('cursor-pointer');
     expect(idButton.className).toContain('hover:bg-[var(--settings-profile-avatar-bg)]');
-    // 交互件圆角走 pill 档(DESIGN.md Border Radius Scale,无 6px 档)。
     expect(idButton.className).toContain('rounded-full');
-    // 可见 ID 经 aria-describedby 暴露给辅助技术(aria-label 只承载动作名)。
     const describedById = idButton.getAttribute('aria-describedby');
     expect(describedById).toBeTruthy();
     expect(document.getElementById(describedById!)?.textContent).toBe(
@@ -178,7 +195,6 @@ describe('UserProfileCard copy user ID', () => {
 
     expect(screen.queryByTestId('profile-edit-dialog')).toBeNull();
 
-    // 头像与铅笔共用 edit.open 标签;取第一个(头像)点击。
     const [avatarButton] = screen.getAllByRole('button', {
       name: 'settings.userProfile.edit.open',
     });
@@ -211,6 +227,20 @@ describe('UserProfileCard copy user ID', () => {
     expect(addAccountButton.parentElement?.className).toContain('flex-col');
   });
 
+  it('opens the scan-to-sign-in dialog from My QR code without loading it on page open', () => {
+    renderCard();
+
+    expect(screen.queryByTestId('my-qr-code-dialog')).toBeNull();
+
+    const qrButton = screen.getByRole('button', { name: 'settings.userProfile.myQrCode' });
+    expect(qrButton.id).toBe('settings-search-target-general-my-qr-code');
+    fireEvent.click(qrButton);
+
+    const dialog = screen.getByTestId('my-qr-code-dialog');
+    expect(dialog.getAttribute('data-open')).toBe('true');
+    expect(dialog.getAttribute('data-remote-available')).toBe('true');
+  });
+
   it('does not show cloud account actions in the not-signed-in card', () => {
     mocks.authState.user = null;
     mocks.authState.mode = 'local';
@@ -218,6 +248,7 @@ describe('UserProfileCard copy user ID', () => {
 
     expect(screen.queryByRole('button', { name: 'settings.logout.aria' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'sidebar.user.menuAddAccount' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'settings.userProfile.myQrCode' })).toBeNull();
   });
 
   it('shows an error toast when clipboard access fails', async () => {
@@ -246,6 +277,20 @@ describe('UserProfileCard copy user ID', () => {
     fireEvent.click(signInButton);
 
     return waitFor(() => expect(mocks.authState.exitLocalMode).toHaveBeenCalledOnce());
+  });
+
+  it('asks before leaving local mode in UserProfileCard when active schedules would pause', async () => {
+    mocks.authState.user = null;
+    mocks.authState.mode = 'local';
+    mocks.schedules.push({ status: 'active', source: 'user' });
+    mocks.confirm.mockResolvedValueOnce(false);
+    renderCard();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.userProfile.local.signIn' }));
+
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce());
+    expect(mocks.authState.exitLocalMode).not.toHaveBeenCalled();
+    expect(screen.getByTestId('location-probe').textContent).toBe('/');
   });
 
   it('shows the organization name and role only for an organization membership', () => {

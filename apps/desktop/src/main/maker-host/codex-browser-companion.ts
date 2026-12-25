@@ -12,10 +12,6 @@ const execFileAsync = promisify(execFile);
 const OPENAI_TEAM_ID = '2DC432GLL2';
 const SOURCE_PLUGIN_KEY = 'chrome@openai-bundled';
 
-/**
- * Match the signed Codex app's designated requirement, not merely a valid
- * self-signed bundle that happens to report OpenAI's TeamIdentifier.
- */
 export const OFFICIAL_MAC_BUNDLE_REQUIREMENT = [
   'anchor apple generic',
   'identifier "com.openai.codex"',
@@ -45,7 +41,6 @@ export type CodexBrowserCompanionResult =
     }
   | {
       status: 'unavailable';
-      /** Fail-closed spawn overrides prepared for this result (may be empty). */
       extraArgs: string[];
       reason: CodexBrowserCompanionUnavailableReason;
       detail: string;
@@ -56,12 +51,6 @@ export type CodexBrowserCompanionSpawnConfig = {
   extraArgs: string[];
 };
 
-/**
- * Only a verified companion may enable Cindy's privileged node_repl bridge.
- * A null result belongs to the control-plane host and must remain neutral;
- * every concrete unavailable result fails closed for the local app-server
- * (its extraArgs carry the disable override when one is applicable).
- */
 export function resolveCodexBrowserCompanionSpawnConfig(
   companion: CodexBrowserCompanionResult | null,
 ): CodexBrowserCompanionSpawnConfig {
@@ -79,7 +68,6 @@ interface PrepareCodexBrowserCompanionOptions {
   homeDir?: string;
   platform?: NodeJS.Platform;
   arch?: string;
-  /** Tests can replace macOS signature verification without spawning codesign. */
   verifyMacBundle?: (appBundle: string) => Promise<boolean>;
 }
 
@@ -125,7 +113,6 @@ async function runOfficialMacBundleVerification(appBundle: string): Promise<bool
   }
 }
 
-/** Keep the privileged verifier's trust requirement visible and testable. */
 export function buildOfficialMacBundleVerificationArgs(appBundle: string): string[] {
   return [
     '--verify',
@@ -137,7 +124,6 @@ export function buildOfficialMacBundleVerificationArgs(appBundle: string): strin
   ];
 }
 
-/** Parse the codesign descriptor as fields, never as an arbitrary substring. */
 export function hasOfficialMacTeamIdentifier(descriptor: string): boolean {
   return descriptor.split(/\r?\n/).some((line) => {
     const match = /^TeamIdentifier=([A-Za-z0-9]+)$/.exec(line.trim());
@@ -146,8 +132,6 @@ export function hasOfficialMacTeamIdentifier(descriptor: string): boolean {
 }
 
 function verifyOfficialMacBundle(appBundle: string): Promise<boolean> {
-  // Do not cache by pathname: ChatGPT.app can be replaced in place by an
-  // updater, and a stale positive verification would stop being a trust root.
   return runOfficialMacBundleVerification(appBundle);
 }
 
@@ -256,17 +240,12 @@ async function probeCodexChrome(
     args,
     stderr: 'pipe',
   });
-  // The child emits diagnostics on stderr. Drain the pipe so a noisy failure
-  // cannot block shutdown; the caller reports only the stable availability fact.
   transport.stderr?.on('data', () => undefined);
   const client = new Client({ name: 'cindy-browser-preflight', version: '0.0.0' });
   const probeTimeoutMs = Math.min(companion.startupTimeoutMs, 10_000);
   try {
     return await withTimeout((async () => {
       await client.connect(transport);
-      // The wrapper passes the isolated CODEX_HOME to node_repl, but this host
-      // process may use a different CODEX_HOME. Recover the verified path from
-      // the clean child environment instead of relying on process.env.
       const codexHomeArg = args.find((arg) => arg.startsWith('CODEX_HOME='));
       if (!codexHomeArg) return false;
       const verifiedBrowserClient = companion.browserClientPath;
@@ -316,17 +295,11 @@ async function probeCodexChrome(
       try {
         await transport.close();
       } catch {
-        // Best-effort cleanup after a failed or timed-out preflight.
       }
     }
   }
 }
 
-/**
- * Build an ephemeral, allowlisted node_repl configuration for this app-server.
- * The user's Codex config is only a descriptor source; its arbitrary commands
- * and environment variables are never copied into Cindy's isolated runtime.
- */
 async function inspectCodexBrowserCompanion(
   opts: PrepareCodexBrowserCompanionOptions,
 ): Promise<CodexBrowserCompanionResult> {
@@ -414,8 +387,6 @@ async function inspectCodexBrowserCompanion(
     codexCliPath: path.join(resources, 'codex'),
   };
   const requiredPaths = [
-    // Tests may simulate a macOS target on a Windows runner. The production
-    // macOS path is still checked against the real system executable.
     ...(platform === process.platform ? [['/usr/bin/env', fsConstants.X_OK] as const] : []),
     [nodeRepl.command, fsConstants.X_OK],
     [nodePath as string, fsConstants.X_OK],
@@ -563,16 +534,11 @@ async function inspectCodexBrowserCompanion(
     NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS: '1000',
     NODE_REPL_NODE_MODULE_DIRS: moduleDirs,
     NODE_REPL_NODE_PATH: nodePath as string,
-    // The exact signed browser-client hash is enough to enter the privileged
-    // context; its dependency graph inherits that context. Trusting the whole
-    // CODEX_HOME would also trust arbitrary third-party plugin code.
     NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S: actualHash,
     NODE_REPL_INSTRUCTIONS_USE_CASE_BROWSER:
       'Control Chrome through the official Codex Browser plugin.',
     NODE_REPL_INSTRUCTIONS_USE_CASE_CHROME:
       'Control Chrome through the official Codex Chrome plugin.',
-    // Cindy has no ChatGPT in-app-browser host. Exposing it makes getDefault()
-    // select an endpoint that can never connect; Chrome is the supported fallback.
     BROWSER_USE_AVAILABLE_BACKENDS: 'chrome',
     BROWSER_USE_CODEX_APP_BUILD_FLAVOR: 'prod',
     BROWSER_USE_CODEX_APP_VERSION: version,
@@ -593,10 +559,6 @@ async function inspectCodexBrowserCompanion(
     '-c',
     'mcp_servers.node_repl.command="/usr/bin/env"',
     '-c',
-    // `-c` maps deep-merge with an existing config, so replacing `.env` alone
-    // cannot delete stale keys. Launch through `env -i` instead: the signed
-    // node_repl receives only this allowlist even if the config contains
-    // NODE_OPTIONS, broad trusted paths, service paths, or arbitrary secrets.
     `mcp_servers.node_repl.args=${JSON.stringify(cleanEnvironmentArgs)}`,
     '-c',
     `mcp_servers.node_repl.startup_timeout_sec=${startupTimeout}`,
@@ -612,19 +574,6 @@ async function inspectCodexBrowserCompanion(
   };
 }
 
-/**
- * Codex 0.145.0's config loader requires every `mcp_servers` entry to carry a
- * complete transport even when disabled: a bare
- * `-c mcp_servers.node_repl.enabled=false` on a config whose node_repl entry
- * is missing (or transport-less) synthesizes/completes an invalid entry and
- * kills the app-server at spawn ("invalid transport", child exit 1; verified
- * against codex-cli 0.145.0). Only emit the fail-closed disable when the
- * isolated config defines the entry with a real transport — the override then
- * deep-merges onto that transport, which the loader accepts. In every other
- * case codex itself refuses to load a runnable node_repl from that config
- * (absent entry, or "Invalid configuration; using defaults"), so fail-closed
- * already holds without an override.
- */
 async function nodeReplFailClosedOverrideArgs(codexHome: string): Promise<string[]> {
   try {
     const parsed = parseToml(
@@ -639,8 +588,6 @@ async function nodeReplFailClosedOverrideArgs(codexHome: string): Promise<string
       return ['-c', 'mcp_servers.node_repl.enabled=false'];
     }
   } catch {
-    // Missing or unparseable isolated config: codex cannot load a node_repl
-    // entry from it either, so there is nothing to fail closed against.
   }
   return [];
 }
@@ -663,11 +610,6 @@ export async function prepareCodexBrowserCompanion(
   return result;
 }
 
-/**
- * Session-time health gate for the dynamic Chrome connection. Unlike static
- * provisioning, this result must not be frozen into the shared app-server:
- * Chrome can connect or disconnect while Cindy remains open.
- */
 export async function checkCodexBrowserCompanionConnection(
   opts: PrepareCodexBrowserCompanionOptions,
   probeChrome: typeof probeCodexChrome = probeCodexChrome,

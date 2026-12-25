@@ -12,12 +12,18 @@ import { ChatImageView } from '../ChatImageView';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ImageLightbox } from '../ImageLightbox';
 import { ChatSessionFileProvider } from '../ChatSessionFileContext';
-import { parseRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
+import {
+  buildRemoteMediaUrl,
+  parseRemoteMediaManualRetry,
+  parseRemoteMediaPreview,
+  parseRemoteMediaUrl,
+  stripRemoteMediaPreview,
+  stripRemoteMediaRetry,
+} from '../../../../shared/remoteMediaUrl';
 
 const PNG =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 const managed = `cindy-media://blobs/${'a'.repeat(64)}.png`;
-// Logical remote paths and xdt-file URLs are platform-independent protocol values.
 const localFile = 'xdt-file://local/?path=%2Ffixture%2Fpreview.png';
 const nativeCopy = vi.fn();
 const originalDecode = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'decode');
@@ -60,8 +66,6 @@ beforeEach(() => {
   });
   vi.spyOn(toast, 'success').mockImplementation(() => 'ok');
   vi.spyOn(toast, 'error').mockImplementation(() => 'error');
-  // JSDOM lacks image/canvas decoding. Keep production source loading, menu,
-  // encoding orchestration and clipboard bridge; isolate only the bitmap platform.
   Object.defineProperty(HTMLImageElement.prototype, 'decode', {
     configurable: true,
     value: vi.fn().mockResolvedValue(undefined),
@@ -126,8 +130,6 @@ describe('shared production image interactions', () => {
       expect(toast.success).toHaveBeenCalledWith(label('chat.media.imageCopied'));
       await downloadFromMenu(img);
       expect(save).toHaveBeenCalledWith({ url: img.getAttribute('src') });
-      // Both task and companion message toolbars expose Copy directly. It copies
-      // Markdown text, never the image or its path; the image menu stays separate.
       fireEvent.click(screen.getByRole('button', { name: label('chat.messageActionBar.copy') }));
       await waitFor(() => expect(writeText).toHaveBeenCalledWith('![preview](/fixture/preview.png)'));
       expect(nativeCopy).not.toHaveBeenCalled();
@@ -183,22 +185,24 @@ describe('shared production image interactions', () => {
     );
     const img = screen.getByAltText('preview');
     const remoteSrc = img.getAttribute('src')!;
+    const canonicalSrc = stripRemoteMediaPreview(remoteSrc);
     expect(parseRemoteMediaUrl(remoteSrc)?.origin).toEqual(
       origin.kind === 'ssh' ? { ...origin, workdir: '/fixture' } : origin,
     );
+    expect(Boolean(parseRemoteMediaPreview(remoteSrc))).toBe(origin.kind === 'device');
     await copyFromMenu(img);
     await waitFor(() => expect(nativeCopy).toHaveBeenCalledTimes(1));
-    expect(readBytes).toHaveBeenCalledWith({ url: remoteSrc });
+    expect(readBytes).toHaveBeenCalledWith({ url: canonicalSrc });
     await downloadFromMenu(img);
-    expect(save).toHaveBeenCalledWith({ url: remoteSrc });
+    expect(save).toHaveBeenCalledWith({ url: canonicalSrc });
     save.mockClear();
     fireEvent.click(img);
     await previewAction('chat.media.copyImage');
     await waitFor(() => expect(nativeCopy).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole('button', { name: label('chat.media.saveAs') }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ url: remoteSrc }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ url: canonicalSrc }));
     await previewAction('chat.media.openWithApp');
-    await waitFor(() => expect(open).toHaveBeenCalledWith({ url: remoteSrc }));
+    await waitFor(() => expect(open).toHaveBeenCalledWith({ url: canonicalSrc }));
     expect(fileCopy).not.toHaveBeenCalled();
     expect(reveal).not.toHaveBeenCalled();
     expect(webCopy).not.toHaveBeenCalled();
@@ -307,7 +311,9 @@ describe('shared production image interactions', () => {
     );
     const img = screen.getByAltText('preview');
     const remoteSrc = img.getAttribute('src')!;
+    const canonicalSrc = stripRemoteMediaPreview(remoteSrc);
     expect(parseRemoteMediaUrl(remoteSrc)?.origUrl).toBe(managed);
+    expect(parseRemoteMediaPreview(remoteSrc)).toBeDefined();
     expect(screen.getByRole('status').getAttribute('aria-label')).toBe(label('chat.imageMissing.loading'));
     expect(img.style.display).toBe('none');
     fireEvent.load(img);
@@ -315,7 +321,7 @@ describe('shared production image interactions', () => {
     expect(img.style.display).toBe('');
     await copyFromMenu(img);
     await waitFor(() => expect(nativeCopy).toHaveBeenCalled());
-    expect(readBytes).toHaveBeenCalledWith({ url: remoteSrc });
+    expect(readBytes).toHaveBeenCalledWith({ url: canonicalSrc });
     expect(fileCopy).not.toHaveBeenCalled();
   });
 
@@ -367,5 +373,21 @@ describe('shared production image interactions', () => {
     fireEvent.contextMenu(screen.getByAltText('preview'));
     expect(screen.queryByRole('menuitem')).toBeNull();
     expect(fileCopy).not.toHaveBeenCalled();
+  });
+
+  it('appends a fresh manual retry token in ImageLightbox without mutating canonical save/copy URLs', async () => {
+    const remoteSrc = buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, managed);
+    render(<ImageLightbox src={remoteSrc} onClose={vi.fn()} />);
+    const img = document.querySelector('[data-lightbox-layer] img')!;
+    expect(img.getAttribute('src')).toBe(remoteSrc);
+    fireEvent.error(img);
+    fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.retry') }));
+    await waitFor(() => {
+      const retried = document.querySelector('[data-lightbox-layer] img')?.getAttribute('src') ?? '';
+      expect(parseRemoteMediaManualRetry(retried)).toBeTruthy();
+      expect(stripRemoteMediaRetry(retried)).toBe(remoteSrc);
+    });
+    fireEvent.click(screen.getByRole('button', { name: label('chat.media.saveAs') }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ url: remoteSrc }));
   });
 });

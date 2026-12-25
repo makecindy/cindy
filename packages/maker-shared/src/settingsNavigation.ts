@@ -1,6 +1,5 @@
 import { TAB_IDS, type VisibleSettingsTab } from './settingsTabs.js';
 
-/** A navigation intent only: never a command, configuration patch or login approval. */
 export interface SettingsNavigationTarget {
   tab: VisibleSettingsTab;
   deviceId: string;
@@ -42,7 +41,6 @@ export function settingsNavigationRoute(target: SettingsNavigationTarget): strin
   if (target.section) params.set('section', target.section);
   return `/settings?${params}`;
 }
-/** Remote navigation must acknowledge the exact device before opening its viewer. */
 export async function navigateRemoteSettings(target: SettingsNavigationTarget,
   invoke: (deviceId: string, channel: string, args: unknown[]) => Promise<unknown>,
   openViewer: () => Promise<unknown> | void): Promise<void> {

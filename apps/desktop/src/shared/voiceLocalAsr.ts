@@ -1,42 +1,57 @@
-/**
- * Wire contract for local offline speech recognition (sherpa-onnx).
- *
- * All audio decoding happens on this device inside an isolated worker thread
- * using user-supplied or downloaded sherpa-onnx ONNX weights — no cloud account
- * or API key is required.
- */
+import type { DownloadProgress } from './downloadProgress';
 
 export const VOICE_LOCAL_ASR_CHANNELS = {
   getStatus: 'voice-input:local-asr:get-status',
-  chooseModelDir: 'voice-input:local-asr:choose-model-dir',
-  clearModelDir: 'voice-input:local-asr:clear-model-dir',
-  /** main → renderer push whenever the local ASR status changes. */
+  downloadModel: 'voice-input:local-asr:download-model',
+  cancelDownload: 'voice-input:local-asr:cancel-download',
   statusChanged: 'voice-input:local-asr:status-changed',
 } as const;
 
-export type VoiceLocalAsrModelKind = 'sensevoice' | 'paraformer' | 'whisper' | 'transducer';
-
-export type VoiceLocalAsrStatusError =
-  | 'unsupported_platform'
-  | 'not_configured'
-  | 'invalid_model_dir';
-
-export type VoiceLocalAsrStatus = {
-  /** False on platforms without a prebuilt sherpa-onnx-node addon. */
-  supported: boolean;
-  /** True when a valid sherpa-onnx model directory is ready for offline inference. */
-  ready: boolean;
-  /** Configured or auto-discovered local model directory path. */
-  modelDir?: string;
-  /** Basename of the detected model directory for concise display. */
-  modelDirName?: string;
-  /** Detected sherpa-onnx offline recognizer architecture. */
-  modelKind?: VoiceLocalAsrModelKind;
-  /** Last configuration/discovery problem when `ready` is false. */
-  error?: VoiceLocalAsrStatusError;
+export type VoiceLocalAsrModelAsset = {
+  role: 'model' | 'tokens';
+  fileName: string;
+  sha256: string;
+  bytes: number;
+  extension: 'onnx' | 'txt';
 };
 
-export type VoiceLocalAsrChooseDirResult =
-  | { ok: true; cancelled?: false; status: VoiceLocalAsrStatus }
-  | { ok: true; cancelled: true; status: VoiceLocalAsrStatus }
-  | { ok: false; error: 'unsupported_platform' | 'invalid_model_dir'; status: VoiceLocalAsrStatus };
+export const VOICE_LOCAL_ASR_MODEL_ASSETS: readonly VoiceLocalAsrModelAsset[] = [
+  {
+    role: 'model',
+    fileName: 'sensevoice-small-int8.onnx',
+    sha256: 'c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51',
+    bytes: 239_233_841,
+    extension: 'onnx',
+  },
+  {
+    role: 'tokens',
+    fileName: 'sensevoice-small-tokens.txt',
+    sha256: 'f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc',
+    bytes: 315_894,
+    extension: 'txt',
+  },
+];
+
+export const VOICE_LOCAL_ASR_MODEL_TOTAL_BYTES = VOICE_LOCAL_ASR_MODEL_ASSETS.reduce(
+  (sum, asset) => sum + asset.bytes,
+  0,
+);
+
+export function voiceLocalAsrModelCdnPath(asset: VoiceLocalAsrModelAsset): string {
+  return `voice-models/${asset.sha256}.${asset.extension}`;
+}
+
+export function voiceLocalAsrModelLocalName(asset: VoiceLocalAsrModelAsset): string {
+  return `${asset.sha256.slice(0, 16)}-${asset.fileName}`;
+}
+
+export type VoiceLocalAsrModelState = 'missing' | 'downloading' | 'ready' | 'failed';
+
+export type VoiceLocalAsrStatus = {
+  supported: boolean;
+  modelState: VoiceLocalAsrModelState;
+  downloadedBytes: number;
+  totalBytes: number;
+  download?: DownloadProgress;
+  downloadError?: 'network' | 'disk' | 'checksum' | 'unavailable';
+};

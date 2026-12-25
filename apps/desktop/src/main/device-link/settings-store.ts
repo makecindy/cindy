@@ -1,27 +1,6 @@
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
+import { advanceMemberEpochs, captureMemberPolicy, MemberPolicyUnavailable, MemberPolicyPending, MemberPolicyPublishedError } from './memberWriteFence.js';
 import type { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
-/**
- * device-link-settings-store —— 跨设备远程控制的 main 端持久化设置。
- *
- * 文件: <userData>/device-link-settings.json
- *
- * 字段:
- *  - remoteControlEnabled: 「允许同账号设备控制本机」全局开关,默认 false(授权语义:
- *    开关打开即授权,同账号设备无需逐次批准;详见 device-link 设计稿)
- *  - revokedControllers: 逐设备访问黑名单(被撤销访问权限的控制端 deviceId 列表)。
- *    全局开着时,名单内的设备单独被挡;持久化,被控端重启 / 离线后仍生效(恢复才解除)。
- *  - disabledControlDeviceIds: 本机不再主动控制的目标设备 deviceId 列表。它只影响本机
- *    控制其它设备的镜像 / 入口,不改变对方的被控授权。
- *  - lastKnownDeviceNames: 本机最后一次看见的有效设备名缓存。relay 离线后 Redis presence
- *    消失,DB 里只有用户手动重命名 name;未重命名设备会回落 unknown/no,这里用于本地补齐展示名。
- *
- * 模式对齐 maker-host/collaboration-settings-store.ts:同步 IO + tmp+rename 原子写 + 内存缓存。
- *
- * 多实例语义:多个实例共享同一 userData 时本文件也是共享的(device-link 单持有者
- * 仲裁场景,见 ./ownership.ts)。缓存按文件 mtime 失效——任何实例写入后,其它实例
- * 下一次 read 会检测到 mtime 变化并从盘上重载,保证被动实例改的授权(允许被控开关 /
- * 撤销控制端)能被持有 relay 连接的实例看到;持有者对变化的响应轮询在 index.ts。
- * 分享准入可显式复用最长 60 秒的文件检查窗口；普通读取与锁内写入仍即时检查。
- */
 
 import type { app } from 'electron';
 import fs from 'node:fs';
@@ -31,63 +10,154 @@ import { createLogger } from '../logger';
 import { isPreservingUnreadableSettingsFilesByDefault } from '../maker-host/override-settings-file.js';
 
 import { inspectSettingsFile, isSettingBoolean, isSettingStringList, isSettingsObject, validateOptionalSettingsFields } from '../maker-host/settings-inspection.js';
+import { controlFileVersion, observeControlCommits } from './controlCommitCore.js';
+import { DEVICE_LINK_SETTINGS_FILE } from './newProfileDefaults.js';
 
 export interface DeviceLinkSettings {
-  /** Device-local V2 preference; absent in existing files means V1. */
+  memberEpochs?: Record<string, number>;
   agentNetEnabled?: boolean;
   agentNetOnlyEncrypted?: boolean;
-  /** 同账号另一台电脑最近一次远程打开 / 关闭 Agent-Net(开关下面写「由谁在几点」);本机再改后清除。 */
   agentNetChangedBy?: { deviceId: string; deviceName: string; at: number; enabled: boolean } | null;
-  /** 远程打开 Agent-Net 后等待确认的那一次;没确认前由被切的电脑自己兜底退回(agentNetRemoteSwitch.ts)。 */
   agentNetPendingSwitch?: { switchId: string; controllerId: string; previous: boolean; deadlineAt: number; pid: number; restoring?: boolean } | null;
-  /**
-   * 开关是因为这台电脑在账号里被移除过才自动关掉的（selfHostedRelayRuntime.ts，2026-11-26）；远程连接页据此提示重新打开即可重新加入，
-   * 开关再变就清掉。只在为真时出现，旧文件与默认值的形状不变。
-   */
   agentNetRemoved?: boolean;
-  /** Full desktop viewing/input is a separate, local opt-in. */
   remoteDesktopEnabled: boolean;
+  remoteTerminalEnabled?: boolean;
   remoteControlEnabled: boolean;
-  /**
-   * 「保持电脑唤醒」:开启后 main 用 powerSaveBlocker('prevent-app-suspension')
-   * 阻止系统休眠(后台 agent 持续运行),但允许显示器熄屏 / 锁屏。默认 false。
-   * 本机本地偏好,与被控授权无关。
-   */
   keepAwake: boolean;
-  /** 被撤销访问权限的控制端 deviceId 列表(逐设备黑名单)。 */
+  keepAwakeOnBattery?: boolean;
+  remotePowerControlEnabled?: boolean;
+  wolTrustedProxyDeviceIdsByAccount?: Record<string, string[]>;
   revokedControllers: string[];
-  /** 本机主动关闭控制的目标设备 deviceId 列表(控制端本地偏好)。 */
   disabledControlDeviceIds: string[];
-  /** deviceId → last known non-placeholder display name, local-only cache. */
   lastKnownDeviceNames: Record<string, string>;
-  /** 逐设备的 Agent-Net 选路偏好覆盖（仅存非 auto 的手动选择；缺省或空时省略，保持旧文件形状不变）。 */
   peerPathPreferences?: Record<string, 'direct' | 'relay'>;
+  sshAccessEnabled?: boolean;
+  sharedTaskGuestDelegation?: boolean;
+  remoteControlRevocationVersion?: number;
+  controllerRevocationSeq?: number;
+  controllerRevocationFloor?: number;
+  controllerRevocationVersions?: Record<string, number>;
 }
+
+const DEFAULT_MAX_CONTROLLER_REVOCATION_VERSIONS = 4096;
+
+export function effectiveControllerRevocationVersion(
+  settings: Pick<DeviceLinkSettings, 'controllerRevocationVersions' | 'controllerRevocationFloor'>,
+  deviceId: string,
+): number {
+  if (!deviceId) return 0;
+  return settings.controllerRevocationVersions?.[deviceId] ?? settings.controllerRevocationFloor ?? 0;
+}
+
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
 withAvailabilityPolicyMutation: typeof withAvailabilityPolicyMutation;
+preserveUnreadable: boolean;
+maxControllerRevocationVersions?: number;
 }
+const desktopStores = new WeakMap<ReturnType<typeof createDeviceLinkSettingsStore>, () => string>();
+
+export function createDesktopDeviceLinkSettingsStore(ports: DeviceLinkSettingsStorePorts) {
+  const store = createDeviceLinkSettingsStore(ports);
+  desktopStores.set(store, ports.getUserDataDir);
+  return store;
+}
+
+const observers = new WeakMap<() => unknown, ReturnType<typeof observeControlCommits>>();
+const settingsLocks = new WeakMap<() => unknown, <T>(work: (file: string) => T) => Promise<T>>();
+
+export function observeDesktopControlSettings(store: ReturnType<typeof createDeviceLinkSettingsStore>, profile: string) {
+  const readProfile = desktopStores.get(store);
+  if (!readProfile || readProfile() !== profile) throw new Error('No Desktop settings source for profile');
+  const inspect = store.inspectDeviceLinkSettings;
+  if (observers.has(inspect)) throw new Error('Settings observer already attached');
+  const observer = observeControlCommits(profile);
+  observers.set(inspect, observer);
+  return Object.freeze({
+    committed() {
+      try {
+        if (readProfile() === profile) {
+          const evidence = observer.evidence();
+          if (evidence) return { origin: 'desktop' as const, evidence };
+          return;
+        }
+      } catch {}
+      observer.retire();
+    },
+    latest() {
+      try {
+        if (readProfile() === profile) return observer.latest();
+      } catch {}
+      observer.retire();
+    },
+    subscribe: observer.subscribe,
+    async attest() {
+      const locked = settingsLocks.get(inspect);
+      if (!locked) return;
+      return locked(file => {
+        if (readProfile() !== profile || observers.get(inspect) !== observer || file !== path.join(profile, DEVICE_LINK_SETTINGS_FILE)) return;
+        const attested = observer.attest();
+        if (!attested) return;
+        const inspected = inspect();
+        if (inspected.status !== 'ready' || Object.values(inspected.sources).every(source => source === 'default') ||
+            controlFileVersion(file) !== attested.version || observers.get(inspect) !== observer) return;
+        return attested;
+      });
+    },
+    dispose() {
+      observer.retire();
+      if (observers.get(inspect) === observer) observers.delete(inspect);
+    },
+  });
+}
+
 export function createDeviceLinkSettingsStore(ports: DeviceLinkSettingsStorePorts) {
-const { getUserDataDir, withAvailabilityPolicyMutation } = ports;
+const { getUserDataDir, withAvailabilityPolicyMutation, preserveUnreadable } = ports;
+const maxControllerRevocationVersions =
+  typeof ports.maxControllerRevocationVersions === 'number' &&
+  Number.isSafeInteger(ports.maxControllerRevocationVersions) &&
+  ports.maxControllerRevocationVersions >= 1
+    ? ports.maxControllerRevocationVersions
+    : DEFAULT_MAX_CONTROLLER_REVOCATION_VERSIONS;
 
 
 const log = createLogger('device-link-settings');
 
-/** 只读持久偏好，不探测设备、relay、powerSaveBlocker 或系统授权。 */
 function inspectDeviceLinkSettings() {
-  return inspectSettingsFile({ filePath: settingsFilePath, defaults: DEFAULTS, normalize, savedSource: 'unknown',
+  const inspection = inspectSettingsFile({
+    filePath: settingsFilePath, defaults: { ...DEFAULTS, keepAwakeOnBattery: undefined },
+    normalize, savedSource: 'unknown',
     validate: (raw) => validateOptionalSettingsFields(raw, {
-      remoteDesktopEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
+      remoteDesktopEnabled: isSettingBoolean, remoteTerminalEnabled: isSettingBoolean, remoteControlEnabled: isSettingBoolean, keepAwake: isSettingBoolean,
+      keepAwakeOnBattery: isSettingBoolean,
+      remotePowerControlEnabled: isSettingBoolean,
+      wolTrustedProxyDeviceIdsByAccount: (value) =>
+        isSettingsObject(value) && Object.values(value).every((list) => isSettingStringList(list)),
+      sshAccessEnabled: isSettingBoolean,
+      sharedTaskGuestDelegation: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
+      remoteControlRevocationVersion: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
+      controllerRevocationSeq: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
+      controllerRevocationFloor: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
+      controllerRevocationVersions: (value) =>
+        isSettingsObject(value) &&
+        Object.values(value).every((v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0),
     }),
   });
+  if (inspection.status !== 'ready' || inspection.value.keepAwakeOnBattery !== undefined) return inspection;
+  return {
+    ...inspection,
+    value: { ...inspection.value, keepAwakeOnBattery: inspection.value.keepAwake },
+    sources: { ...inspection.sources, keepAwakeOnBattery: inspection.sources.keepAwake },
+  };
 }
 
 const DEFAULTS: DeviceLinkSettings = {
-  agentNetEnabled: false,
+  agentNetEnabled: true,
   agentNetOnlyEncrypted: false,
   remoteDesktopEnabled: false,
+  remoteTerminalEnabled: false,
   remoteControlEnabled: false,
   keepAwake: false,
   revokedControllers: [],
@@ -96,33 +166,126 @@ const DEFAULTS: DeviceLinkSettings = {
 };
 
 function settingsFilePath(): string {
-  return path.join(getUserDataDir(), 'device-link-settings.json');
+  return path.join(getUserDataDir(), DEVICE_LINK_SETTINGS_FILE);
+}
+
+function assertSettingsTarget(file: string): void {
+  if (settingsFilePath() !== file) {
+    throw new Error('device-link settings target path changed before publish');
+  }
 }
 
 function normalize(raw: unknown): DeviceLinkSettings {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
   const r = raw as Record<string, unknown>;
+  const {
+    seq: controllerRevocationSeq,
+    floor: controllerRevocationFloor,
+    versions: controllerRevocationVersions,
+  } = normalizeControllerRevocationState(
+    r.controllerRevocationSeq,
+    r.controllerRevocationFloor,
+    r.controllerRevocationVersions,
+  );
   return {
-    agentNetEnabled: r.agentNetEnabled === true,
+    ...(isSettingsObject(r.memberEpochs) ? { memberEpochs: Object.fromEntries(Object.entries(r.memberEpochs)
+      .filter((entry): entry is [string, number] => Number.isSafeInteger(entry[1]) && Number(entry[1]) >= 0)) } : {}),
+    agentNetEnabled: r.agentNetEnabled !== false,
     agentNetOnlyEncrypted: r.agentNetOnlyEncrypted === true,
-    // 远程切换的两条记录只在发生过时出现，旧文件与默认值的形状不变。
     ...optional('agentNetChangedBy', normalizeAgentNetChange(r.agentNetChangedBy)),
     ...optional('agentNetPendingSwitch', normalizeAgentNetPendingSwitch(r.agentNetPendingSwitch)),
     ...(r.agentNetRemoved === true ? { agentNetRemoved: true } : {}),
     remoteDesktopEnabled: r.remoteDesktopEnabled === true,
+    remoteTerminalEnabled: r.remoteTerminalEnabled === true,
     remoteControlEnabled: r.remoteControlEnabled === true,
     keepAwake: r.keepAwake === true,
+    ...(typeof r.keepAwakeOnBattery === 'boolean' ? { keepAwakeOnBattery: r.keepAwakeOnBattery } : {}),
+    ...(r.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
+    ...optional('wolTrustedProxyDeviceIdsByAccount', normalizeAccountScopedDeviceIdLists(r.wolTrustedProxyDeviceIdsByAccount)),
     revokedControllers: Array.isArray(r.revokedControllers)
       ? r.revokedControllers.filter((x): x is string => typeof x === 'string')
       : [],
     disabledControlDeviceIds: normalizeStringList(r.disabledControlDeviceIds),
     lastKnownDeviceNames: normalizeDeviceNameMap(r.lastKnownDeviceNames),
     ...optional('peerPathPreferences', normalizePeerPathPreferences(r.peerPathPreferences)),
+    ...(typeof r.sshAccessEnabled === 'boolean' ? { sshAccessEnabled: r.sshAccessEnabled } : {}),
+    ...(r.sharedTaskGuestDelegation === true ? { sharedTaskGuestDelegation: true } : {}),
+    ...optional('remoteControlRevocationVersion', normalizeRevocationVersion(r.remoteControlRevocationVersion)),
+    ...optional('controllerRevocationSeq', controllerRevocationSeq),
+    ...optional('controllerRevocationFloor', controllerRevocationFloor),
+    ...optional('controllerRevocationVersions', controllerRevocationVersions),
   };
 }
 
-function optional<K extends 'agentNetChangedBy' | 'agentNetPendingSwitch' | 'peerPathPreferences'>(key: K, value: DeviceLinkSettings[K]): Partial<Pick<DeviceLinkSettings, K>> {
+function optional<
+  K extends
+    | 'agentNetChangedBy'
+    | 'agentNetPendingSwitch'
+    | 'peerPathPreferences'
+    | 'wolTrustedProxyDeviceIdsByAccount'
+    | 'remoteControlRevocationVersion'
+    | 'controllerRevocationSeq'
+    | 'controllerRevocationFloor'
+    | 'controllerRevocationVersions',
+>(key: K, value: DeviceLinkSettings[K]): Partial<Pick<DeviceLinkSettings, K>> {
   return value ? { [key]: value } as Partial<Pick<DeviceLinkSettings, K>> : {};
+}
+
+function normalizeAccountScopedDeviceIdLists(raw: unknown): Record<string, string[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: Record<string, string[]> = {};
+  let count = 0;
+  for (const [accountHash, list] of Object.entries(raw as Record<string, unknown>)) {
+    const key = accountHash.trim();
+    if (!key) continue;
+    const normalized = normalizeStringList(list);
+    if (normalized.length === 0) continue;
+    out[key] = normalized;
+    count += 1;
+    if (count >= 64) break;
+  }
+  return count > 0 ? out : undefined;
+}
+
+function normalizeRevocationVersion(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) return undefined;
+  return raw;
+}
+
+function normalizeControllerRevocationState(
+  rawSeq: unknown,
+  rawFloor: unknown,
+  rawVersions: unknown,
+): {
+  seq: number | undefined;
+  floor: number | undefined;
+  versions: Record<string, number> | undefined;
+} {
+  let floor = normalizeRevocationVersion(rawFloor) ?? 0;
+  const entries: Array<[string, number]> = [];
+  if (rawVersions && typeof rawVersions === 'object' && !Array.isArray(rawVersions)) {
+    for (const [deviceId, version] of Object.entries(rawVersions as Record<string, unknown>)) {
+      if (!deviceId || typeof version !== 'number' || !Number.isSafeInteger(version) || version <= 0) continue;
+      entries.push([deviceId, version]);
+    }
+  }
+  entries.sort((a, b) => a[1] - b[1]);
+  while (entries.length > maxControllerRevocationVersions) {
+    const [, evictedVersion] = entries.shift()!;
+    if (evictedVersion > floor) floor = evictedVersion;
+  }
+  let maxVersion = floor;
+  const out = new Map<string, number>();
+  for (const [deviceId, version] of entries) {
+    if (version > maxVersion) maxVersion = version;
+    out.set(deviceId, version);
+  }
+  const seq = Math.max(normalizeRevocationVersion(rawSeq) ?? 0, maxVersion);
+  return {
+    seq: seq > 0 ? seq : undefined,
+    floor: floor > 0 ? floor : undefined,
+    versions: out.size > 0 ? Object.fromEntries(out) : undefined,
+  };
 }
 
 function normalizePeerPathPreferences(raw: unknown): Record<string, 'direct' | 'relay'> | undefined {
@@ -181,14 +344,9 @@ function normalizeDeviceNameMap(raw: unknown): Record<string, string> {
 }
 
 let cached: DeviceLinkSettings | null = null;
-/** Identity also detects atomic replacements whose mtime was preserved. Missing is null. */
 let cachedIdentity: string | null = null;
 let cachedPath: string | null = null;
 let lastCheckedAt = -Infinity;
-/**
- * Writes require a readable baseline after a filesystem failure or when the Host preserves
- * malformed JSON. Both cases use fail-closed defaults while the file is unreadable.
- */
 let cachedUnreadable = false;
 const READ_RETRY_DELAY_MS = 1_000;
 let retryReadAt = 0;
@@ -203,8 +361,8 @@ function statFileIdentity(file: string): string | null {
   }
 }
 
-/** Share admission may reuse a bounded file check; other readers and writers stay fresh. */
-function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSettings {
+let publishedFloor: { file: string; epochs: Record<string, number> } | undefined;
+function readDeviceLinkSettings(forceRead: boolean | 'published' = false, maxAgeMs = 0): DeviceLinkSettings {
   const file = settingsFilePath();
   if (cachedPath !== file) {
     cached = null;
@@ -223,10 +381,10 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   try {
     identity = statFileIdentity(file);
     if (!forceRead && cached && identity === cachedIdentity) return cached;
+    if (!identity && forceRead === 'published') throw new MemberPolicyUnavailable('Member policy missing');
     if (identity !== null) contents = fs.readFileSync(file, 'utf-8');
   } catch (error) {
-    // An I/O error does not tell us whether the file is valid. Keep it intact, drop the
-    // old grant, and let the next eligible read retry even if the mtime hasn't changed.
+    if (forceRead === 'published') throw new MemberPolicyUnavailable('Member policy read failed', { cause: error });
     const now = performance.now();
     if (now >= retryReadAt) {
       log.warn('device-link-settings.json read failed → falling back to defaults', {
@@ -242,23 +400,35 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   retryReadAt = 0;
   try {
     if (contents !== undefined) {
-      cached = normalize(JSON.parse(contents));
+      const raw: unknown = JSON.parse(contents);
+      if (forceRead === 'published') {
+        if (!isSettingsObject(raw)) throw new Error('Invalid member policy');
+        validateOptionalSettingsFields(raw, { remoteControlEnabled: isSettingBoolean, revokedControllers: isSettingStringList });
+        if ('memberEpochs' in raw && (!isSettingsObject(raw.memberEpochs) || !isSettingBoolean(raw.remoteControlEnabled)
+          || !isSettingStringList(raw.revokedControllers) || !Object.values(raw.memberEpochs).every(n => Number.isSafeInteger(n) && Number(n) >= 0)))
+          throw new Error('Invalid published member policy');
+      }
+      const value = normalize(raw);
+      if (forceRead === 'published' && publishedFloor?.file === file && Object.entries(publishedFloor.epochs)
+        .some(([scope, epoch]) => (value.memberEpochs?.[scope] ?? 0) < epoch)) throw new Error('Stale member policy');
+      cached = value;
       cachedIdentity = identity;
       cachedUnreadable = false;
       return cached;
     }
   } catch (err) {
+    if (forceRead === 'published') throw new MemberPolicyUnavailable('Member policy unverified', { cause: err });
     log.warn('device-link-settings.json read failed → falling back to defaults', {
       error: err instanceof Error ? err.message : String(err),
       path: file,
     });
-    if (isPreservingUnreadableSettingsFilesByDefault()) {
+    if (preserveUnreadable || isPreservingUnreadableSettingsFilesByDefault()) {
       cached = { ...DEFAULTS };
       cachedIdentity = identity;
       cachedUnreadable = true;
       return cached;
     }
-    try { fs.unlinkSync(file); } catch { /* no-op */ }
+    try { fs.unlinkSync(file); } catch { }
   }
   cached = { ...DEFAULTS };
   cachedIdentity = null;
@@ -266,41 +436,17 @@ function readDeviceLinkSettings(forceRead = false, maxAgeMs = 0): DeviceLinkSett
   return cached;
 }
 
-// ── 跨进程写互斥(共享 userData 多实例)────────────────────────────────────────
-//
-// 写入是整文件替换(read-modify-write):没有互斥时,两个实例读到同一基线后
-// 先后 rename,后者会把前者的改动整文件覆盖掉,丢失静默发生。这里用 O_EXCL
-// 锁文件做真正的跨进程互斥:锁内完成 read-merge-write-rename(临界区全同步,
-// 进程内不可分割)。锁等待是异步 setTimeout(不阻塞主进程 event loop),同进程
-// 写者经 writeChain 先排队;持有者崩溃留下的陈旧锁按 mtime 阈值回收。
-
-/**
- * 锁文件 mtime 超过该阈值视为持有者崩溃遗留,直接回收。临界区(一次小 JSON 的
- * read + write + rename)正常是 µs 级,取 10s 意味着只有持有者在单次 fs op 上
- * 停顿超过 10s(机器已处于病态)才可能被误判 —— 阈值刻意远大于任何可信的
- * AV 扫描 / 磁盘抖动 / GC 停顿,以保证"慢但活着的持有者"不会被回收破坏互斥。
- * 代价是崩溃遗留的锁最长挡写 10s:写操作是低频用户动作,可接受。
- */
 const LOCK_STALE_MS = 10_000;
-/**
- * 锁等待上限。必须 > LOCK_STALE_MS:活着的持有者会在期限内释放,死的会被陈旧
- * 回收 —— 两种情况在本上限内都能拿到锁。仍拿不到(fs 持续报错等病态情况)则
- * **失败抛错**,绝不做无锁写:无锁的整文件写会与真正的持有者互踩,静默丢授权
- * 比显式失败更糟。等待是异步 setTimeout,不阻塞主进程 event loop。
- */
 const LOCK_WAIT_MS = 12_000;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
 }
 
-/** 获取写锁;成功返回释放函数,超时返回 null(调用方失败抛错,不做无锁写) */
 async function acquireWriteLock(file: string): Promise<(() => void) | null> {
   const lock = `${file}.lock`;
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
-    // 期限判定必须在环顶:open / stat 双双持续抛错(fs mock 不全、EPERM 等病态
-    // 情况)时,任何 continue 路径都不能绕过它,否则退化成无限热自旋。
     if (Date.now() >= deadline) return null;
     try {
       const fd = fs.openSync(lock, 'wx');
@@ -310,31 +456,25 @@ async function acquireWriteLock(file: string): Promise<(() => void) | null> {
         try {
           fs.unlinkSync(lock);
         } catch {
-          /* no-op:已被陈旧回收也无妨 */
         }
       };
     } catch {
-      /* 已被占用或 fs 异常:走下方陈旧检查 + 等待 */
     }
     try {
       const st = fs.statSync(lock);
       if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-        // 持有者崩溃遗留:回收后立刻重试(多个等待者并发 unlink 也安全,'wx' 保证只有一个建成)
         try {
           fs.unlinkSync(lock);
         } catch {
-          /* no-op */
         }
         continue;
       }
     } catch {
-      /* 锁刚被释放(下轮直接抢)或 stat 异常(不可热自旋):都小睡后重试 */
     }
     await sleep(25);
   }
 }
 
-/** 进程内写序列化:异步 acquire 之间可能交错,同进程写者先排队再抢跨进程锁 */
 let writeChain: Promise<unknown> = Promise.resolve();
 const settingsChangeListeners = new Set<(key: keyof DeviceLinkSettings) => void>();
 function onDeviceLinkSettingChanged(listener: (key: keyof DeviceLinkSettings) => void): () => void {
@@ -342,58 +482,113 @@ function onDeviceLinkSettingChanged(listener: (key: keyof DeviceLinkSettings) =>
   return () => { settingsChangeListeners.delete(listener); };
 }
 
-/**
- * 锁内单次写:取盘上最新基线 → 在最新值上跑 updater → 整文件写回。
- * updater 必须在这里(拿到锁 / 每轮重试后)执行,不能由调用方在锁外预计算整值:
- * 数组 / map 类 key 的预计算值基于旧读,锁只能序列化写入顺序,救不回"第二个
- * 写者用旧数组整体覆盖第一个写者刚加进去的元素"。返回本次实际写入的值。
- */
-function writeMergedOnce<K extends keyof DeviceLinkSettings>(
+function prepareSettingsWrite<K extends keyof DeviceLinkSettings>(
   file: string,
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
-  tag: string,
-): DeviceLinkSettings[K] {
-  // 强制丢缓存取盘上最新基线(mtime 粒度粗时缓存可能骗过 read)
+  peer?: string,
+  publish?: (file: string, serialized: string) => void,
+  preserveBattery?: boolean,
+): () => DeviceLinkSettings[K] {
+  assertSettingsTarget(file);
   const current = readDeviceLinkSettings(true);
   if (cachedUnreadable) throw new Error('device-link settings file is unreadable; refusing to overwrite it');
+  const observer = observers.get(inspectDeviceLinkSettings);
+  if (publish) observer?.retire();
+  const pending = observer?.prepare(file, current);
   const nextValue = updater(current[key]);
-  const next = { ...current, [key]: nextValue };
-  const tmp = `${file}.${process.pid}.${tag}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf-8');
-  fs.renameSync(tmp, file);
-  // 不把 next 记入缓存:rename 与下一次 stat 之间理论上仍可能被替换(锁外读者),
-  // 直接失效缓存,下一次 read 从盘上重载。
-  cached = null;
-  cachedIdentity = null;
-  return nextValue;
+  const next: DeviceLinkSettings = { ...current, [key]: nextValue };
+  if (key === 'keepAwake' && preserveBattery) next.keepAwakeOnBattery ??= current.keepAwake;
+  if (key === 'remoteControlEnabled') {
+    if (current.remoteControlEnabled && nextValue === false) {
+      next.remoteControlRevocationVersion = (current.remoteControlRevocationVersion ?? 0) + 1;
+    }
+  } else if (key === 'revokedControllers') {
+    const prevRevoked = new Set(current.revokedControllers);
+    const nextRevoked = Array.isArray(nextValue)
+      ? nextValue.filter((x): x is string => typeof x === 'string')
+      : [];
+    const added = [...new Set(nextRevoked)].filter((id) => id && !prevRevoked.has(id));
+    if (added.length > 0) {
+      const sortedExisting = Object.entries(current.controllerRevocationVersions ?? {}).sort(
+        (a, b) => a[1] - b[1],
+      );
+      const versions = new Map<string, number>(sortedExisting);
+      let floor = current.controllerRevocationFloor ?? 0;
+      let seq = Math.max(current.controllerRevocationSeq ?? 0, floor);
+      for (const v of versions.values()) {
+        if (v > seq) seq = v;
+      }
+      for (const deviceId of added) {
+        seq += 1;
+        versions.delete(deviceId);
+        while (versions.size >= maxControllerRevocationVersions) {
+          const [evictedId, evictedVersion] = versions.entries().next().value!;
+          versions.delete(evictedId);
+          if (evictedVersion > floor) floor = evictedVersion;
+        }
+        versions.set(deviceId, seq);
+      }
+      next.controllerRevocationSeq = seq;
+      if (floor > 0) next.controllerRevocationFloor = floor;
+      if (versions.size > 0) {
+        next.controllerRevocationVersions = Object.fromEntries(versions);
+      }
+    }
+  }
+  if (key === 'remoteControlEnabled' || key === 'revokedControllers') advanceMemberEpochs(current, next, key, peer);
+  return () => {
+    const serialized = JSON.stringify(next, null, 2);
+    assertSettingsTarget(file);
+    if (publish) publish(file, serialized);
+    else {
+      const tmp = `${file}.${process.pid}.locked.tmp`;
+      fs.writeFileSync(tmp, serialized, 'utf-8');
+      try {
+        assertSettingsTarget(file);
+        const committed = pending?.(tmp, next, serialized);
+        fs.renameSync(tmp, file);
+        committed?.();
+      } catch (error) {
+        try {
+          fs.unlinkSync(tmp);
+        } catch {
+        }
+        throw error;
+      }
+    }
+    cached = null;
+    cachedIdentity = null;
+    if (next.memberEpochs) publishedFloor = { file, epochs: next.memberEpochs };
+    return nextValue;
+  };
 }
 
-/**
- * 以 updater 形式更新某个 key:updater 在写锁内基于盘上最新值执行。
- * 数组 / map 类 key(revokedControllers / disabledControlDeviceIds /
- * lastKnownDeviceNames)的增删改**必须**走本函数,不要在锁外算好整值再
- * writeDeviceLinkSetting(见 writeMergedOnce 注释)。返回最终写入的值。
- */
 function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   key: K,
   updater: (current: DeviceLinkSettings[K]) => DeviceLinkSettings[K],
+  peer?: string,
+  publish?: (file: string, serialized: string) => void,
+  preserveBattery?: boolean,
 ): Promise<DeviceLinkSettings[K]> {
-  // 同进程写者先排队(异步 acquire 之间会交错),队内再抢跨进程锁
+  const queuedObserver = observers.get(inspectDeviceLinkSettings);
+  const policy = captureMemberPolicy(key, readDeviceLinkSettings);
+  const owner = policy && getCurrentDbClientSnapshot();
+  let publishedEpochs: Record<string, number> = {};
   const write = async () => {
     const file = settingsFilePath();
     const unlock = await acquireWriteLock(file);
     if (!unlock) {
-      // 等待上限内活持有者必已释放、死持有者必已可陈旧回收,走到这里只剩 fs
-      // 持续报错等病态情况。显式失败(调用方 IPC 会把错误如实带给 UI),不做
-      // 无锁写:无锁整文件写会与真正持有者互踩,静默丢授权比显式失败更糟。
       log.error('device-link settings write lock unavailable, refusing unlocked write', { key });
       throw new Error(`device-link settings write lock unavailable (key=${String(key)})`);
     }
     let written: DeviceLinkSettings[K];
     try {
-      // 临界区保持全同步(无 await):进程内不可分割,跨进程由锁保护
-      written = writeMergedOnce(file, key, updater, 'locked');
+      if (policy && owner !== getCurrentDbClientSnapshot()) throw new Error('Member settings account changed');
+      const observer = observers.get(inspectDeviceLinkSettings);
+      if (queuedObserver !== observer) observer?.retire();
+      written = prepareSettingsWrite(file, key, updater, peer, publish, preserveBattery)();
+      if (policy) publishedEpochs = publishedFloor!.epochs;
     } finally {
       unlock();
     }
@@ -404,18 +599,36 @@ function updateDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
     }
     return written;
   };
-  const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers'].includes(key)
+  const task = writeChain.then(() => ['remoteControlEnabled', 'disabledControlDeviceIds', 'revokedControllers', 'wolTrustedProxyDeviceIdsByAccount'].includes(key)
     ? withAvailabilityPolicyMutation(undefined, write) : write());
-  writeChain = task.catch(() => undefined); // 队列不因单次失败断链
-  return task;
+  writeChain = task.catch(() => undefined);
+  return policy ? task.then(async value => {
+    try { await policy(publishedEpochs); } catch (cause) {
+      if (cause instanceof MemberPolicyPending) throw cause;
+      throw new MemberPolicyPublishedError('[MEMBER_POLICY_PUBLISHED] Device settings saved; database alignment failed', { cause });
+    }
+    return value;
+  }) : task;
 }
 
-/** 整值覆盖写(布尔开关等标量 key 用;数组 / map 增删改请用 updateDeviceLinkSetting) */
+function withSettingsWriteLock<T>(work: (file: string) => T): Promise<T> {
+  const task = writeChain.then(async () => {
+    const file = settingsFilePath();
+    const unlock = await acquireWriteLock(file);
+    if (!unlock) throw new Error('device-link settings write lock unavailable');
+    try { return work(file); } finally { unlock(); }
+  });
+  writeChain = task.catch(() => undefined);
+  return task;
+}
+settingsLocks.set(inspectDeviceLinkSettings, withSettingsWriteLock);
+
 function writeDeviceLinkSetting<K extends keyof DeviceLinkSettings>(
   key: K,
   value: DeviceLinkSettings[K],
+  { preserveBattery = false }: { preserveBattery?: boolean } = {},
 ): Promise<void> {
-  return updateDeviceLinkSetting(key, () => value).then(() => undefined);
+  return updateDeviceLinkSetting(key, () => value, undefined, undefined, preserveBattery).then(() => undefined);
 }
 
 function readLastKnownDeviceNames(): Record<string, string> {
@@ -431,12 +644,7 @@ function writeLastKnownDeviceNames(names: Record<string, string>): Promise<void>
   return writeDeviceLinkSetting('lastKnownDeviceNames', { ...names });
 }
 
-/** 同一设备的名称判重与写入必须同序，避免旧删除覆盖紧随其后的同名恢复。 */
 const lastKnownDeviceNameMutationByDevice = new Map<string, Promise<unknown>>();
-/**
- * presence 已生效、但设置文件写入仍在队列/跨实例锁中等待时的同步覆盖层。
- * relay 重连 seed 必须先看到这里的最新意图，不能用旧磁盘快照覆盖当前提示。
- */
 const pendingLastKnownDeviceNameByDevice = new Map<
   string,
   { name: string | null }
@@ -471,7 +679,6 @@ async function setDeviceControlEnabled(
   const normalizedDeviceId = deviceId.trim();
   const current = readDeviceLinkSettings().disabledControlDeviceIds;
   if (!normalizedDeviceId) return current;
-  // 无变化直接返回(免写盘);有变化走锁内 updater,增删基于盘上最新数组
   const wouldChange = enabled
     ? current.includes(normalizedDeviceId)
     : !current.includes(normalizedDeviceId);
@@ -491,7 +698,6 @@ async function rememberLastKnownDeviceName(deviceId: string, name: string): Prom
     const settings = readDeviceLinkSettings();
     if (settings.lastKnownDeviceNames[deviceId] === normalizedName) return false;
     try {
-      // 锁内基于盘上最新 map 合并单条,避免用旧 map 整体覆盖并发写入的其它条目
       await updateDeviceLinkSetting('lastKnownDeviceNames', (latest) =>
         latest[deviceId] === normalizedName ? latest : { ...latest, [deviceId]: normalizedName },
       );
@@ -547,7 +753,6 @@ async function setPeerPathPreference(
 ): Promise<Record<string, 'direct' | 'relay'>> {
   const trimmed = deviceId.trim();
   if (!trimmed) return readDeviceLinkSettings().peerPathPreferences ?? {};
-  // 不在写队列外拿磁盘旧值判重：快速连点（如 auto → relay → auto）必须按队列内最新值串行落地，防止先入队的旧写覆盖最后选择。
   const next = await updateDeviceLinkSetting('peerPathPreferences', (latest) => {
     const copy: Record<string, 'direct' | 'relay'> = { ...(latest ?? {}) };
     if (preference === 'auto') delete copy[trimmed];

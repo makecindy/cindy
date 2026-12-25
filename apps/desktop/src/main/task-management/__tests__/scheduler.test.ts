@@ -2,9 +2,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createTaskArchiveScheduler } from '../scheduler.js';
 import { TASK_ARCHIVE_DAY_MS as DAY } from '../../../shared/taskManagement.js';
 
-// #10310 startup/performance follow-up, unit: engine tests cannot cover timer
-// ownership or coalesced settings/wake events. Minimal input: one ready UI and
-// a trigger during its grace period or while the previous scan is still running.
 beforeEach(() => {
   vi.useFakeTimers();
 });

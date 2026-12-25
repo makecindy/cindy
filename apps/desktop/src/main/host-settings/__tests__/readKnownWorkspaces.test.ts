@@ -20,7 +20,6 @@ vi.mock('../../authManager.js', () => ({ getAuthState: mocks.forbidden, getAcces
 
 import { readKnownWorkspaces } from '../readKnownWorkspaces.js';
 
-// Recorded before any test resets the mocks: importing the module must not inspect anything.
 const callsDuringImport = [mocks.getMakerIfReady, mocks.listActiveSessions, mocks.forbidden]
   .map((spy) => spy.mock.calls.length);
 

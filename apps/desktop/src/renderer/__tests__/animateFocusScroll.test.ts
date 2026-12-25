@@ -47,8 +47,6 @@ it.each([
   { absolute: 18000, firstFrame: 99.8 },
   { absolute: 18000, firstFrame: 92 },
 ])('does not reverse on an early first frame ($firstFrame, target $absolute)', ({ absolute, firstFrame }) => {
-  // Start away from both scroll boundaries so native clamping cannot hide a
-  // reverse movement. rAF's frame timestamp can precede performance.now().
   const f = fixture({ start: 10000, absolute, clockStart: 100 });
   f.frame(firstFrame);
   expect(f.root.scrollTop).toBe(10000);
@@ -67,7 +65,6 @@ it.each([416, -416])('keeps the visible trajectory when virtual heights change b
   const f = fixture();
   const positions: number[] = [];
   for (let t = 0; t <= 850; t += 17) {
-    // Reproduce a height correction inside the mount caused by this scroll.
     if (t === 510) f.reconcile.mockImplementationOnce(() => f.move(shift));
     positions.push(f.frame(t));
   }

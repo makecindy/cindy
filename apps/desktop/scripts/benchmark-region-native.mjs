@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Explicit Electron benchmark: production live-region entry, synthetic sources.
-// No screen access, clipboard, user profile or save-dialog automation.
 import { build } from 'esbuild';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';

@@ -52,7 +52,6 @@ describe('homeListPriority hold', () => {
     advanceViewedPriorityHold(state, undefined, ctx, 1_700_000_000_000);
     expect(state.heldPriorityRanks.has('done-1')).toBe(false);
     expect(state.recentlyViewedAtMs.get('done-1')).toBe(1_700_000_000_000);
-    // 离开后 attention 已清,自然档掉到 rest;离开时刻把它顶到其余档最前。
     const afterRead = {
       ...ctx,
       recentlyViewedAtMs: state.recentlyViewedAtMs,
@@ -165,18 +164,42 @@ describe('collectHomePriorityContext', () => {
 
   it('ranks an unread + running task as running for its current turn', () => {
     const hold = createViewedPriorityHoldState();
-    // 定时任务同时「完成未读」(scheduleInfo.unreadCount>0) 又「下一轮运行中」。
     const ctx = collectHomePriorityContext(
       [item('both', { unread: 1, running: true })],
       new Set(['both']),
       hold,
     );
 
-    // 独立收集:该任务同时进 unread 与 running 集合。
     expect(ctx.unreadSessionIds.has('both')).toBe(true);
     expect(ctx.runningSessionIds.has('both')).toBe(true);
-    // 当前轮 running 压过上一轮 done 未读;纯完成未读仍在纯 running 前面。
     expect(naturalPriorityRankForId('both', ctx)).toBe(LIVE_TASK_PRIORITY.running);
+  });
+});
+
+describe('collectHomePriorityContext · offline computer', () => {
+  it('ranks tasks and automation groups by what the computer last reported', () => {
+    const latest = item('latest');
+    const group = { ...latest, automationGroup: { items: [latest, item('earlier')] } } as RemoteSessionListItem;
+    const ctx = collectHomePriorityContext(
+      [item('wait'), item('done'), item('run'), item('idle'), group],
+      new Set(),
+      createViewedPriorityHoldState(),
+      new Map([
+        ['wait', { waiting: true as const }],
+        ['done', { unread: true as const }],
+        ['run', { running: true as const }],
+        ['earlier', { unread: true as const }],
+      ]),
+    );
+
+    const ranks = ['wait', 'done', 'run', 'idle', 'latest'].map(id => naturalPriorityRankForId(id, ctx));
+    expect(ranks).toEqual([
+      LIVE_TASK_PRIORITY.waiting,
+      LIVE_TASK_PRIORITY.unread,
+      LIVE_TASK_PRIORITY.running,
+      LIVE_TASK_PRIORITY.rest,
+      LIVE_TASK_PRIORITY.unread,
+    ]);
   });
 });
 

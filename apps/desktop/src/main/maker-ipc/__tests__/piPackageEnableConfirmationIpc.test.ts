@@ -59,7 +59,6 @@ describe('Pi package Settings authorization IPC contract', () => {
     const handler = mutationHandlerSource();
     expect(handler).toContain('await invalidateRuntimes();');
     expect(handler).toContain('piPackageMutationMayHaveChangedState(error)');
-    // Positive versus revoking mutations run through real Session behavior tests.
   });
 
   it('returns partial convergence without rewriting native mutation success', () => {

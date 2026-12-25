@@ -1,11 +1,3 @@
-/**
- * 统一 Telegram 群消息池的本地全文检索核心。
- *
- * 本模块不注册 agent tool。每次查询都必须显式给出 provider + chatId + threadId，
- * MATCH 与中文 LIKE 兜底在 SQL 内使用完全相同的 lane 条件，调用方无法先全局搜索
- * 再事后过滤。跨 lane/命名空间权限由后续工具接线在此硬边界之上继续收紧。
- */
-
 import { buildFtsMatch } from '../../localDb/chatHistorySearch.pure';
 import { getDbClient } from '../../localDb/client/current';
 import { createLogger } from '../../logger';
@@ -21,7 +13,6 @@ const FALLBACK_SNIPPET_CHARS = 240;
 export interface GroupHistorySearchLane {
   provider: string;
   chatId: string;
-  /** topic/thread id；空串表示主群流。必填，禁止省略为“全 chat”。 */
   threadId: string;
 }
 
@@ -185,10 +176,6 @@ async function searchLike(
   return mapRows(rows, 'like');
 }
 
-/**
- * 当前 lane 内检索群历史。CJK 连续文本由 unicode61 MATCH 尽力召回，再用仓内
- * Memory/Contacts 同款 LIKE 子串兜底；MATCH 满额时为 true LIKE-only 命中预留一席。
- */
 export async function searchGroupHistory(args: {
   lane: GroupHistorySearchLane;
   query: string;
@@ -213,7 +200,6 @@ export async function searchGroupHistory(args: {
   return [...matched.hits, ...fallback].slice(0, limit);
 }
 
-/** Exact lane/message lookup; filenames alone never constitute a downloadable image. */
 export async function getGroupHistoryImages(args: {
   lane: GroupHistorySearchLane;
   messageId: string;

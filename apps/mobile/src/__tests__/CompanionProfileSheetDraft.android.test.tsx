@@ -18,11 +18,12 @@ vi.mock('react-native', async () => {
     },
   };
 });
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Brain','Camera','Check','ChevronRight','Clock3','FileText','Hand','History','Info','Link2','MessageCircle','Search','Settings2','Sparkles','UserRound'].map(key => [key, () => null])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines','Brain','Camera','Check','ChevronRight','Clock3','FileText','Hand','History','Info','Link2','MessageCircle','Monitor','Search','Settings2','Sparkles','UserRound'].map(key => [key, () => null])));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: h.account }) }));
+vi.mock('@/device-link/remoteStatus', () => ({ humanizeRemoteError: () => 'Remote reason' }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, openLink: h.openLink }) }));
 vi.mock('@/device-link/remoteResources', () => ({ invokeRemoteResourceAction: (...args: unknown[]) => h.invoke(...args) }));
 vi.mock('@/components/AppText', () => ({ Text: 'span', TextInput: (p: any) => { h.inputs[p.accessibilityLabel] = p; return null; } }));
@@ -37,12 +38,12 @@ vi.mock('@/session/CompanionSheet', async () => {
 vi.mock('@/session/CompanionProfileArtifacts', () => ({ CompanionProfileArtifacts: () => null }));
 vi.mock('@/theme', async () => ({ ...await import('@/theme/tokens'), useTheme: () => ({ colors: {} }), useThemedStyles: () => ({}) }));
 vi.mock('@/session/companionProfileData', async original => ({ ...await original<object>(), loadCompanionProfile: (...args: unknown[]) => h.read(...args) }));
-// 伙伴设置页按 iOS 重组后新增的依赖(与 CompanionProfileSheet.android.test 同口径)。
 vi.mock('@/session/CompanionChoice', () => ({ CompanionChoice: () => null }));
 vi.mock('@/session/CompanionMemoryPage', () => ({ CompanionMemoryPage: () => null }));
 vi.mock('@/session/useCompanionMemory', () => ({ useCompanionMemory: () => ({ busy: false, dirty: false, flush: async () => true, back: async () => false }) }));
 vi.mock('@/session/CompanionPortraitPicker', async original => ({ ...await original<object>(), CompanionPortraitPicker: () => null }));
 vi.mock('@/session/CompanionProfileNativeView', () => ({ CompanionProfileNativeView: () => { throw new Error('iOS view on Android'); } }));
+vi.mock('@/voice-call/MobileVoiceSettingsSheet', () => ({ MobileVoiceSettingsSheet: () => null }));
 vi.mock('@/session/CompanionCreateNativeView', () => ({ CompanionCreateNativeView: () => { throw new Error('iOS view on Android'); } }));
 vi.mock('@/session/CompanionModelChain', () => ({ readCompanionModelChain: () => [], CompanionModelChain: () => null, CompanionModelPicker: () => null }));
 import { CompanionProfileSheet } from '@/session/CompanionProfileSheet';
@@ -57,7 +58,6 @@ async function render(online = true) {
   await act(async () => root!.render(createElement(CompanionProfileSheet, { visible: true, resource, collectionId: 'teammates', deviceId: 'host', deviceName: 'Mac', online, onClose: h.close, onOpenSearch() {} } as any)));
 }
 async function openProfile() {
-  // 与 iOS 相同,个人资料从首页「个人资料」行进入。
   await act(async () => h.pressables['companionProfile.profile'].onPress());
 }
 function alertButton(label: string) {
@@ -75,7 +75,7 @@ it('keeps a host-disabled action read-only like iOS', async () => {
   h.read.mockResolvedValue({ resource, panels: [profilePanel(true)] });
   await render(); await openProfile();
   expect(h.inputs.Name.editable).toBe(false);
-  expect(h.buttons['devices.companionProfile.save'].disabled).toBe(true);
+  expect(h.sheet.trailingAction).toMatchObject({ label: 'devices.common.save', disabled: true });
 });
 
 it('asks to discard an offline draft on back instead of trapping the page', async () => {
@@ -84,7 +84,6 @@ it('asks to discard an offline draft on back instead of trapping the page', asyn
   await render(false);
   await act(async () => h.sheet.onBack());
   expect(h.alert).toHaveBeenCalledOnce(); expect(h.invoke).not.toHaveBeenCalled();
-  // Keep editing: the draft and page stay.
   alertButton('devices.common.cancel').onPress?.();
   expect(h.inputs.Name.value).toBe('Unsaved'); expect(h.sheet.onBack).toBeDefined();
   await act(async () => h.sheet.onBack());

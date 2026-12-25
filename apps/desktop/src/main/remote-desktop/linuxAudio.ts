@@ -1,9 +1,34 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 
 const executable = '/usr/bin/pw-record';
-const bytesPerFrame = 8; // Stereo float32, 48 kHz.
-const maxBytes = 4800 * bytesPerFrame; // Never retain more than 100 ms.
+const bytesPerFrame = 8;
+const maxBytes = 4800 * bytesPerFrame;
+
+let rawFlag: string[] | undefined;
+const readHelp = () =>
+  new Promise<string>((resolve, reject) => {
+    execFile(executable, ['--help'], { encoding: 'utf8', timeout: 1000, maxBuffer: 64 * 1024 }, (error, stdout) =>
+      error ? reject(error) : resolve(stdout),
+    );
+  });
+export async function probeRawOutputArgs(help: () => Promise<string> = readHelp): Promise<string[]> {
+  if (rawFlag) return rawFlag;
+  try {
+    rawFlag = /(^|\s)--raw\b/m.test(await help()) ? ['--raw'] : [];
+  } catch {
+    rawFlag = ['--raw'];
+  }
+  return rawFlag;
+}
+
+export function rawOutputArgs(): string[] {
+  return rawFlag ?? ['--raw'];
+}
+
+export function resetRawOutputArgsForTesting(): void {
+  rawFlag = undefined;
+}
 
 export function supportsLinuxAudio(): boolean {
   if (process.platform !== 'linux') return false;
@@ -15,10 +40,6 @@ export function supportsLinuxAudio(): boolean {
   }
 }
 
-/** Ephemeral output-monitor capture owned by the authorized video lease.
- * PipeWire's sink capture policy follows the default output, never the microphone.
- * Bytes remain in memory and stale samples are dropped instead of building latency.
- */
 export class LinuxDesktopAudio {
   private child: ChildProcessWithoutNullStreams | null = null;
   private samples: Buffer = Buffer.alloc(0);
@@ -31,7 +52,7 @@ export class LinuxDesktopAudio {
       spawn(
         executable,
         [
-          '--raw',
+          ...rawOutputArgs(),
           '--format',
           'f32',
           '--rate',
@@ -55,14 +76,13 @@ export class LinuxDesktopAudio {
     try {
       child = this.launch();
     } catch {
-      // Audio is optional: surface failure through read(), never abort the video offer.
       this.failed = true;
       return;
     }
     this.child = child;
     this.lastRead = Date.now();
     this.lastData = this.lastRead;
-    child.stderr.resume(); // Never expose native diagnostics or sampled content.
+    child.stderr.resume();
     child.stdin.on('error', () => {});
     child.stdout.on('data', (chunk: Buffer) => {
       if (this.child !== child) return;

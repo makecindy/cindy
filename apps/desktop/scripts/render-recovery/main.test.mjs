@@ -8,8 +8,6 @@ import { describe, expect, it } from 'vitest';
 const require = createRequire(import.meta.url);
 const source = readFileSync(new URL('./main.cjs', import.meta.url), 'utf8');
 
-// Exercise the complete probe with an in-memory window and filesystem. The
-// baseline is healthy; each fault is injected only after the window recovers.
 async function probe(fault) {
   let captures = 0;
   let clicks = 0;

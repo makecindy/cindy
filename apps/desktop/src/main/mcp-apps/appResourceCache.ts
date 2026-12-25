@@ -5,7 +5,6 @@ export const MCP_APP_DOCUMENT_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 
 type CacheEntry<T> = { value: T; bytes: number };
 
-/** Owner-scoped, bounded LRU cache for prepared App resource documents. */
 export class OwnerScopedAppResourceCache<T extends { html: string }> {
   private readonly owners = new WeakMap<object, Map<string, CacheEntry<T>>>();
   constructor(

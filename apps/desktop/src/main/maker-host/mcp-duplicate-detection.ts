@@ -5,7 +5,6 @@ import { parseClaudeSettingsJson } from '@cindy/maker-core';
 import { groupMcpDuplicateConnections, type CustomMcpConfig, type McpDuplicateChoice, type McpDuplicateReport } from '../../shared/customMcp.js';
 
 type JsonObject = Record<string, unknown>;
-/** Bounded, read-only native configuration reader; missing files are empty. */
 export async function readMcpJson(file: string): Promise<unknown> {
   let handle;
   try {
@@ -67,13 +66,10 @@ function relation(a: URL, b: URL): 'endpoint' | 'similar' | undefined {
   const ap = a.pathname.replace(/\/+$/, '');
   const bp = b.pathname.replace(/\/+$/, '');
   if (ap === bp) return a.search === b.search ? 'endpoint' : 'similar';
-  // A router may expose a client-specific child route. This is only a suggestion,
-  // never proof of equivalence and never permission to disable either connection.
   if (ap && bp && (ap.startsWith(`${bp}/`) || bp.startsWith(`${ap}/`))) return 'similar';
   return;
 }
 
-/** Read-only user-scope diagnostics. Project/local overrides mask a user entry at runtime. */
 export async function detectMcpDuplicates(
   deps: McpDuplicateDetectionDeps,
   input: { env: NodeJS.ProcessEnv; workingDir?: string },
@@ -94,8 +90,6 @@ export async function detectMcpDuplicates(
       .filter((name): name is string => typeof name === 'string'));
     const settingsFiles = new Set([path.join(input.env.CLAUDE_CONFIG_DIR ?? path.join(deps.home, '.claude'), 'settings.json')]);
     if (input.workingDir) {
-      // Share CLI discovery with the runtime guard: lexical paths alone miss an
-      // external symlink target and a linked worktree's canonical repository.
       const workspaceDirs = new Set([path.resolve(input.workingDir)]);
       for (const file of await deps.workspaceSettingsFiles(input.workingDir)) {
         settingsFiles.add(file);
@@ -110,8 +104,6 @@ export async function detectMcpDuplicates(
           }
         }
       }
-      // Native project discovery can inherit ancestor .mcp.json files. Be conservative:
-      // never apply a user-scope choice to a same-name project connection.
       const scannedDirs = new Set<string>();
       for (const start of workspaceDirs) for (let dir = start; !scannedDirs.has(dir);) {
         scannedDirs.add(dir);
@@ -124,9 +116,6 @@ export async function detectMcpDuplicates(
         dir = parent;
       }
     }
-    // Re-read inherited restrictions before applying a saved source choice. Name
-    // denials are unambiguous; complex policy/allowlist semantics belong to the CLI.
-    // If we cannot establish availability, never omit Cindy's connection.
     for (const file of settingsFiles) {
       const raw = await deps.readJson(file);
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { connections: [], complete: false };
@@ -163,12 +152,10 @@ export async function detectMcpDuplicates(
     }
     return { connections, complete: true };
   } catch {
-    // Unknown formats/read failures are advisory only; preserve native behavior.
     return { connections: [], complete: false };
   }
 }
 
-/** Connected components prevent contradictory pair choices from disabling both sides. */
 export function resolveMcpDuplicateChoices(report: McpDuplicateReport): {
   skipHostServers: string[]; denyNativeServers: string[];
 } {

@@ -4,7 +4,6 @@ import { expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { PluginTaskError } from '../pluginTaskService.js';
 
-// Execute the production resolver with Windows path semantics, even on macOS.
 const source = readFileSync(new URL('../pluginWorkerDirectory.ts', import.meta.url), 'utf8');
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
 function fixture(links: Record<string, string>) {

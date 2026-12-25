@@ -15,6 +15,7 @@ vi.mock('../../maker-host/model-disable-store.js', () => ({ readModelDisableOver
 vi.mock('../../cindy-brain/mediaDisplayVisibility.js', () => ({ isCatalogMediaModelVisible: () => true }));
 import { ServerApiError } from '../../serverApiClient.desktop.js';
 import { configureProviderMediaRuntime } from '../../cindy-media/providerMediaRuntime.js';
+import { getMediaGuide } from '../../model-access/mediaModels.js';
 import { configureModelSettingsActions, manageAppModels } from '../models.js';
 
 const target = { providerId: 'relay', agent: 'pi' as const, modelId: 'new-image' };
@@ -24,12 +25,12 @@ const guide = { schemaVersion: 1, guideId: 'user-media', revision: 'draft', oper
   instructions: 'Send prompt.', inputSchema: { type: 'object' }, exampleBody: { prompt: 'cat' },
 }] };
 const request = { operation: 'mediaGuide' as const, target };
+const revisionOf = (result: { customRevision?: unknown }): string => {
+  if (typeof result.customRevision !== 'string') throw new Error('missing custom revision');
+  return result.customRevision;
+};
 
-// Unit integration through the real settings entry, resolver and owner-scoped
-// disk store: saving a Guide must not call a model or bypass the write guard.
 describe('media Guide settings operations', () => {
-  // Native media catalogs have no per-harness declaration. The supported settings
-  // entry must save/read their override without asking to configure another API (unit).
   it.each(['openai', 'gemini', 'xai', 'codex-account'])('saves a native %s Guide without a chat model declaration', async (providerId) => {
     const nativeTarget = { ...target, providerId, agent: 'codex' as const };
     configureProviderMediaRuntime({ listModels: () => [], guideScope: () => 'native-1', guideTarget: candidate => ({ ...candidate, agent: 'pi' }),
@@ -47,6 +48,15 @@ describe('media Guide settings operations', () => {
 
   it('keeps Cindy AI official-only without suggesting connection configuration', async () => {
     expect(await manageAppModels({ ...request, target: { ...target, providerId: 'xd' }, change: { action: 'save', guide, expectedRevision: null } }, async () => {}))
+      .toMatchObject({ ok: false, errorCode: 'GUIDE_OVERRIDE_NOT_SUPPORTED' });
+    expect(await manageAppModels({ ...request, target: { ...target, providerId: 'xd' }, change: { action: 'clear', expectedRevision: 'revision-1' } }, async () => {}))
+      .toMatchObject({ ok: false, errorCode: 'GUIDE_OVERRIDE_NOT_SUPPORTED' });
+    expect(fs.readdirSync(state.root)).toEqual([]);
+  });
+  it('keeps enterprise official-only Guides free of custom overrides and clears', async () => {
+    configureProviderMediaRuntime({ listModels: () => [], guideScope: () => 'enterprise-1', guideOfficialOnly: () => true,
+      invoke: async () => { throw new Error('must not generate'); } });
+    expect(await manageAppModels({ ...request, change: { action: 'clear', expectedRevision: 'revision-1' } }, async () => {}))
       .toMatchObject({ ok: false, errorCode: 'GUIDE_OVERRIDE_NOT_SUPPORTED' });
     expect(fs.readdirSync(state.root)).toEqual([]);
   });
@@ -66,8 +76,6 @@ describe('media Guide settings operations', () => {
     } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
   });
   afterEach(() => fs.rmSync(state.root, { force: true, recursive: true }));
-  // #10147: exercise setRuntime -> saved configuration -> safe read/catalog,
-  // including the reported duplicate owners, without SQLite edits or rename.
   it('persists thirteen image declarations through the supported connection entry and keeps duplicate owners', async () => {
     const baseUrl = 'https://relay.example/v1';
     let config: CustomProviderConfig = { id: 'issue-relay', name: 'Issue relay', auth: { method: 'apiKey' },
@@ -92,8 +100,6 @@ describe('media Guide settings operations', () => {
     expect(projected.imageModels).toHaveLength(13);
     expect(projected.imageModels?.every(model => model.sourceAgents?.includes('pi') && model.sourceAgents.includes('codex'))).toBe(true);
   });
-  // Public definitions are returned unchanged through the pre-existing endpoint;
-  // an incompatible path is for the agent to diagnose and override locally.
   it('reads an existing public Guide without requesting a new protocol or rewriting paths', async () => {
     const published = { ...guide, operations: [{ ...guide.operations[0], request: { ...guide.operations[0]!.request,
       path: '/volcengine/api/v3/images/generations' } }] };
@@ -122,8 +128,6 @@ describe('media Guide settings operations', () => {
     expect(result).toMatchObject({ status: 'available', source: 'custom', guide: { revision: saved.customRevision } });
     expect(fetch).not.toHaveBeenCalled();
   });
-  // Real settings -> store boundary, including an internal caller whose extra
-  // fields are outside the MCP schema: raw source text must never reach disk.
   it('saves only the evidence kind when an internal caller includes a credential-bearing example', async () => {
     const secret = 'invalid-test-settings-evidence-key';
     const evidence = { kind: 'curl' as const,
@@ -142,6 +146,96 @@ describe('media Guide settings operations', () => {
     const saved = await manageAppModels({ ...request, change: { action: 'save', guide, expectedRevision: null } }, guard);
     expect(await manageAppModels({ ...request, change: { action: 'save', guide, expectedRevision: null } }, guard)).toMatchObject({ ok: false, errorCode: 'GUIDE_REVISION_CONFLICT' });
     expect(await manageAppModels({ ...request, change: { action: 'get' } }, guard)).toMatchObject({ customRevision: saved.customRevision });
+  });
+  it('clears only the matching Guide and restores the default official image edit Guide', async () => {
+    const officialGuide = { ...guide, guideId: 'official-gemini', revision: 'official-1', operations: [
+      guide.operations[0],
+      { ...guide.operations[0], capability: 'image.edit', request: { ...guide.operations[0]!.request, path: '/edit' },
+        instructions: 'Edit the supplied image.', exampleBody: { prompt: 'edit', image: 'source' },
+        inputSchema: { type: 'object', required: ['prompt', 'image'], properties: { prompt: { type: 'string' }, image: { type: 'string' } } } },
+    ] };
+    const otherTarget = { ...target, modelId: 'other-image' };
+    configureProviderMediaRuntime({ listModels: () => [], guideScope: candidate => candidate.providerId === 'relay' && candidate.agent === 'pi' ? 'route-1' : null,
+      invoke: async () => { throw new Error('must not generate'); } });
+    configureModelSettingsActions({ owner: () => ({ dataOwnerId: 'owner', ownerGeneration: state.generation }),
+      list: async () => ({ providers: [{ id: 'relay', models: { pi: [
+        { id: target.modelId, mode: 'image_generation', modalities: { input: ['text', 'image'], output: ['image'] } },
+        { id: otherTarget.modelId, mode: 'image_generation', modalities: { input: ['text'], output: ['image'] } },
+      ] } }] }),
+    } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+    const guard = vi.fn(async () => {});
+    const saved = await manageAppModels({ ...request, change: { action: 'save', guide, expectedRevision: null } }, guard);
+    const savedRevision = revisionOf(saved);
+    const other = await manageAppModels({ ...request, target: otherTarget, change: { action: 'save', guide, expectedRevision: null } }, guard);
+    expect(await getMediaGuide(target)).toMatchObject({ source: 'custom', value: { revision: savedRevision } });
+    expect(await manageAppModels({ ...request, change: { action: 'get' } }, guard))
+      .toMatchObject({ source: 'custom', customRevision: savedRevision, guide: { revision: savedRevision } });
+    fetch.mockResolvedValueOnce({ modelId: target.modelId, guide: officialGuide });
+    expect(await manageAppModels({ ...request, change: { action: 'get', source: 'official' } }, guard))
+      .toMatchObject({ source: 'official', customRevision: savedRevision,
+        guide: { operations: expect.arrayContaining([expect.objectContaining({ capability: 'image.edit' })]) } });
+    expect(await manageAppModels({ ...request, change: { action: 'clear', expectedRevision: 'stale-revision' } }, guard))
+      .toMatchObject({ ok: false, errorCode: 'GUIDE_REVISION_CONFLICT' });
+    expect(await manageAppModels({ ...request, change: { action: 'get' } }, guard))
+      .toMatchObject({ source: 'custom', customRevision: savedRevision });
+    expect(await manageAppModels({ ...request, change: { action: 'clear', expectedRevision: savedRevision } }, guard))
+      .toMatchObject({ cleared: true, customRevision: null });
+    fetch.mockResolvedValueOnce({ modelId: target.modelId, guide: officialGuide });
+    expect(await manageAppModels({ ...request, change: { action: 'get' } }, guard))
+      .toMatchObject({ source: 'official', status: 'available', customRevision: null,
+        guide: { operations: expect.arrayContaining([expect.objectContaining({ capability: 'image.edit' })]) } });
+    fetch.mockResolvedValueOnce({ modelId: target.modelId, guide: officialGuide });
+    expect(await getMediaGuide(target)).toMatchObject({ source: 'official',
+      value: { operations: expect.arrayContaining([expect.objectContaining({ capability: 'image.edit' })]) } });
+    expect(await manageAppModels({ ...request, target: otherTarget, change: { action: 'get' } }, guard))
+      .toMatchObject({ source: 'custom', customRevision: other.customRevision });
+    expect(await manageAppModels({ ...request, change: { action: 'clear', expectedRevision: savedRevision } }, guard))
+      .toMatchObject({ ok: false, errorCode: 'GUIDE_REVISION_CONFLICT' });
+  });
+  it('rejects clearing when the connection scope changed or authority was revoked', async () => {
+    let scope = 'route-1';
+    const configureRuntime = () => configureProviderMediaRuntime({ listModels: () => [], guideScope: candidate => candidate.providerId === 'relay' && candidate.agent === 'pi' ? scope : null,
+      invoke: async () => { throw new Error('must not generate'); } });
+    configureRuntime();
+    const saved = await manageAppModels({ ...request, change: { action: 'save', guide, expectedRevision: null } }, async () => {});
+    const savedRevision = revisionOf(saved);
+    scope = 'route-2';
+    expect(await manageAppModels({ ...request, change: { action: 'clear', expectedRevision: savedRevision } }, async () => {}))
+      .toMatchObject({ ok: false, errorCode: 'GUIDE_REVISION_CONFLICT' });
+    scope = 'route-1';
+    let calls = 0;
+    const guard = async () => { if (++calls === 3) throw new Error('revoked'); };
+    expect(await manageAppModels({ ...request, change: { action: 'clear', expectedRevision: savedRevision } }, guard))
+      .toMatchObject({ ok: false });
+    expect(await manageAppModels({ ...request, change: { action: 'get' } }, async () => {}))
+      .toMatchObject({ source: 'custom', customRevision: savedRevision });
+    calls = 0;
+    const changedConnection = async () => { if (++calls === 3) { scope = 'route-2'; configureRuntime(); } };
+    expect(await manageAppModels({ ...request, change: { action: 'clear', expectedRevision: savedRevision } }, changedConnection))
+      .toMatchObject({ ok: false });
+    scope = 'route-1';
+    configureRuntime();
+    expect(await manageAppModels({ ...request, change: { action: 'get' } }, async () => {}))
+      .toMatchObject({ source: 'custom', customRevision: savedRevision });
+  });
+  it('keeps user-declared speech models out of media Guides while preset speech stays available', async () => {
+    const speechGuide = { ...guide, operations: [{ ...guide.operations[0]!, capability: 'audio.generate',
+      response: { mode: 'sync', media: [{ path: ['audio'], encoding: 'url', kind: 'audio', allowedUrlHosts: ['cdn.example'] }] } }] };
+    configureModelSettingsActions({ owner: () => ({ dataOwnerId: 'owner', ownerGeneration: state.generation }),
+      list: async () => ({ providers: [{ id: 'relay', models: { pi: [
+        { id: 'voice', mode: 'audio_speech', modalities: { input: ['text'], output: ['audio'] } },
+        { id: 'preset-voice', mode: 'audio_speech', presetMedia: true, modalities: { input: ['text'], output: ['audio'] } },
+      ] } }] }),
+    } as unknown as Parameters<typeof configureModelSettingsActions>[0]);
+    for (const change of [{ action: 'get' as const }, { action: 'validate' as const, guide: speechGuide },
+      { action: 'save' as const, guide: speechGuide, expectedRevision: null },
+      { action: 'clear' as const, expectedRevision: 'revision-1' }]) {
+      expect(await manageAppModels({ ...request, target: { ...target, modelId: 'voice' }, change }, async () => {}))
+        .toMatchObject({ ok: false, errorCode: 'AUDIO_GUIDE_UNSUPPORTED' });
+    }
+    expect(fs.readdirSync(state.root)).toEqual([]);
+    expect(await manageAppModels({ ...request, target: { ...target, modelId: 'preset-voice' }, change: { action: 'validate', guide: speechGuide } }, async () => {}))
+      .toMatchObject({ valid: true, capabilities: ['audio.generate'] });
   });
   it('does not persist after authority revocation or for another runtime', async () => {
     let calls = 0;

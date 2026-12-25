@@ -9,8 +9,6 @@ import {
 } from '../workingDir';
 
 describe('workingDir normalization', () => {
-  // #7644 (unit): grouping and settings used to share strict container matching.
-  // Mixed-case Windows containers must become searchable without changing the settings scope.
   it.each([
     ['C:/Work/Repo/.CINDY-WORKTREES/topic', 'C:/Work/Repo'],
     ['//Server/Share/Repo/.XDT-WORKTREES/topic', '//Server/Share/Repo'],
@@ -51,6 +49,24 @@ describe('workingDir normalization', () => {
     expect(normalizeWorkingDirForGrouping('/repo/.xdt-worktrees/old-one/src')).toBe('/repo');
   });
 
+  it('keeps distinct raw paths independent when revisiting many project directories', () => {
+    const cases = [
+      ['\\\\?\\UNC\\Server\\Share\\Repo\\.CINDY-WORKTREES\\a', '//Server/Share/Repo'],
+      ['D:\\Repo\\.worktrees\\feature', 'D:/Repo'],
+      ['/Repo/.worktrees/feature', '/Repo'],
+      ['/repo /.worktrees/feature', '/repo '],
+      ['/repo/.WORKTREES/feature', '/repo/.WORKTREES/feature'],
+      [' \t', null],
+    ] as const;
+    const checkPaths = () => {
+      for (const [raw, grouped] of cases) expect(normalizeWorkingDirForGrouping(raw)).toBe(grouped);
+    };
+    checkPaths();
+    checkPaths();
+    for (let i = 0; i < 1024; i++) normalizeWorkingDirForGrouping('/repo/' + i);
+    checkPaths();
+  });
+
   it('keeps user-managed worktrees on their runtime path for project settings', () => {
     expect(
       normalizeWorkingDirForProjectSettings('/repo/.cindy-worktrees/managed/src'),
@@ -75,7 +91,6 @@ describe('workingDirEquals', () => {
     expect(workingDirEquals('D:/repo/foo', 'd:/REPO/FOO', { windows: true })).toBe(true);
     expect(workingDirEquals('//server/share/foo', '//SERVER/SHARE/FOO', { windows: true })).toBe(true);
     expect(workingDirEquals('D:/repo/foo', 'd:/REPO/FOO', { windows: false })).toBe(false);
-    // POSIX 下大小写敏感:不能把两个真实存在的不同目录当成同一个。
     expect(workingDirEquals('/repo/foo', '/REPO/FOO', { windows: true })).toBe(false);
   });
 

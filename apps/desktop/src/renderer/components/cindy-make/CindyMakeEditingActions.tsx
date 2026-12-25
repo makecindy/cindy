@@ -9,7 +9,6 @@ import {
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { extractIpcError } from '@/utils/ipcError';
 
-/** Optional actions above the ordinary editor; nothing runs until clicked. */
 export function CindyMakeEditingActions({
   sessionId,
   messageId,

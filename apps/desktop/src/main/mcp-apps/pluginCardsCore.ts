@@ -35,7 +35,6 @@ export function createPluginAppPublisher(ports: {
   readAppServer(id: string): AppServerConfig | undefined;
 }) {
 const { getMcpAppsHost, readAppServer } = ports;
-/** This publishes an already-completed ghost_call; it never executes a tool a second time. */
 async function publishPluginAppResult(
   ghost: InstalledGhost,
   sessionId: string,
@@ -72,7 +71,6 @@ async function publishPluginAppResult(
       if (info) attachments.push({ type: 'resource_link', name: `${hash.slice(0, 12)}${info.ext}`,
         uri: `cindy-media://blobs/${hash}${info.ext}`, mimeType: info.mimeType, size: info.bytes });
     }
-    // Handoff copies are references only; the View signs a read URL while the copy is live.
     for (const file of handoffFiles)
       attachments.push({ type: 'resource_link', name: file.name, uri: file.ref, mimeType: file.mimeType, size: file.size });
     config.plugin.assertCurrent(sessionId);

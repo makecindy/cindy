@@ -19,10 +19,6 @@ const productionDeps: WatchDeps = {
   unwatchFile: (file, listener) => fs.unwatchFile(file, listener),
 };
 
-/**
- * Observe the profile-wide settings file so another Electron process sharing
- * the same userData can notify its renderer windows after a write or reset.
- */
 export function createDatabaseSizeWarningSettingsWatcher(
   onChange: () => void,
   deps: WatchDeps = productionDeps,

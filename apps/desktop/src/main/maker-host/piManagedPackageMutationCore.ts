@@ -27,14 +27,9 @@ export interface PiManagedPackageMutationDeps {
 
 type ManagedMutationRequest = Pick<PiPackageMutationRequest, 'action' | 'source'>;
 
-/** The store functions the managed mutation uses (desktop: pi-package-store.ts; Host: its own store instance). */
 export type PiManagedPackageMutationStore = Pick<PiPackageStore,
   'mutatePiPackage' | 'executePiNativeManagementCommand' | 'piNativeManagementFailure' | 'piPackageMutationMayHaveChangedState'>;
 
-/**
- * Pi's managed package mutation without Electron, moved verbatim from pi-managed-package-mutation.ts.
- * The desktop binds it to its package store at load; the Node Host to its own store instance.
- */
 export function createPiManagedPackageMutation(store: PiManagedPackageMutationStore) {
 const {
   mutatePiPackage,
@@ -75,8 +70,6 @@ async function mutateAuthorizedPiManagedPackage(
     const failureCode = piPackageMutationFailureCategory(error);
     const commandFailure = request.action === 'command' ? piNativeManagementFailure(error) : undefined;
     const mayHaveChangedState = piPackageMutationMayHaveChangedState(error);
-    // This wrapper can receive raw Pi/npm/Git stderr containing source
-    // credentials. Persist only stable recovery metadata, never Error.message.
     log.warn(commandFailure ? 'Pi management command failed' : 'Pi managed package native mutation failed', {
       action: request.action,
       failureCode,

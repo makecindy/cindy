@@ -1,25 +1,107 @@
-/**
- * 供应商组的界面按物理电脑聚合(2026-10-15 用户要求)：同一台电脑上登录了几个同品牌账号时，
- * 底层仍是几个独立的组内账号(各自的上限、暂停与冷却)，界面上收在同一台电脑下面；只有一个账号的电脑不分两层。
- */
-import { formatQuotaResetAt, formatQuotaResetCountdown } from '@/components/status/usageCardModel';
+import { useState, useSyncExternalStore } from 'react';
+import type { ProviderView } from '@cindy/model-providers';
 import type { useTranslation } from 'react-i18next';
+
+import { formatQuotaResetAt, formatQuotaResetCountdown } from '@/components/status/usageCardModel';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { useDevicesProviders } from '@/hooks/useDevicesProviders';
+import { useProviders } from '@/hooks/useProviders';
 
 import {
   providerGroupPhysicalDeviceKey,
+  type ProviderGroupConfig,
   type ProviderGroupMember,
   type ProviderGroupMemberStatus,
   type ProviderGroupPhysicalMember,
 } from '../../../shared/providerGroup';
+import { groupMemberQuotaTarget, type GroupMemberQuotaTarget } from './GroupMemberQuota';
+
+export const PROVIDER_GROUP_DEFAULT_EXPAND_MAX_ACCOUNTS = 4;
+
+type QuotaProviderTarget = Exclude<GroupMemberQuotaTarget, { kind: 'share' }>;
+type AccountCatalogEntry = Pick<ProviderView, 'subscriptionPoolAlias' | 'subscriptionAccountKeys'
+  | 'subscriptionPool' | 'subscriptionAccountPool'>;
+
+export function providerGroupAccountCount(
+  targets: readonly GroupMemberQuotaTarget[],
+  providerOf: (target: QuotaProviderTarget) => AccountCatalogEntry | undefined,
+): number | null {
+  const seen = new Set<string>();
+  let count = 0;
+  for (const target of targets) {
+    if (target.kind === 'share') return null;
+    const key = JSON.stringify([target.kind === 'device' ? target.deviceId : null, target.providerId]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const provider = providerOf(target);
+    if (!provider) return null;
+    if (provider.subscriptionPoolAlias === true) {
+      count += 1;
+    } else if (Array.isArray(provider.subscriptionAccountKeys) && provider.subscriptionAccountKeys.length > 0) {
+      count += provider.subscriptionAccountKeys.length;
+    } else if (provider.subscriptionPool || provider.subscriptionAccountPool) {
+      return null;
+    } else {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function shouldExpandProviderGroupByDefault(count: number | null): boolean {
+  return count !== null && count > 0 && count <= PROVIDER_GROUP_DEFAULT_EXPAND_MAX_ACCOUNTS;
+}
+
+export function useProviderGroupQuotaExpansion(
+  config: ProviderGroupConfig | null,
+  providerId: string,
+  ownerDeviceId: string | null,
+) {
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const members = config?.members ?? [];
+  const targets = members.map(member => groupMemberQuotaTarget(member, ownerDeviceId, selfDeviceId));
+  if (config?.localAccountIds?.length) {
+    const ids = members.some(member => member.kind === 'local')
+      ? config.localAccountIds
+      : [providerId, ...config.localAccountIds];
+    for (const id of ids) {
+      targets.push(groupMemberQuotaTarget({ kind: 'local', agentDeviceId: null, providerId: id }, ownerDeviceId, selfDeviceId));
+    }
+  }
+  const remoteDeviceIds = [...new Set(targets.flatMap(target => target.kind === 'device' ? [target.deviceId] : []))].sort();
+  const { providers: localProviders } = useProviders();
+  const remoteProviders = useDevicesProviders(remoteDeviceIds, { retainDisplaySnapshot: true });
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const [initialExpansion, setInitialExpansion] = useState<boolean | null>(null);
+  const [manualOpen, setManualOpen] = useState<ReadonlyMap<string, boolean>>(() => new Map());
+  const [previousOwner, setPreviousOwner] = useState(owner);
+  if (previousOwner !== owner) {
+    setPreviousOwner(owner);
+    setInitialExpansion(null);
+    setManualOpen(new Map());
+  } else if (initialExpansion === null && targets.length > 0) {
+    const count = providerGroupAccountCount(targets, (target) => {
+      const providers = target.kind === 'local' ? localProviders : remoteProviders.get(target.deviceId)?.providers;
+      return providers?.find(provider => provider.id === target.providerId);
+    });
+    if (count !== null) setInitialExpansion(shouldExpandProviderGroupByDefault(count));
+  }
+
+  return {
+    isOpen: (key: string) => manualOpen.get(key) ?? initialExpansion ?? false,
+    toggle: (key: string) => setManualOpen(previous => {
+      const open = previous.get(key) ?? initialExpansion ?? false;
+      return new Map(previous).set(key, !open);
+    }),
+  };
+}
 
 export interface ProviderGroupDeviceBucket<T> {
   key: string;
   items: T[];
 }
 
-/**
- * 按物理电脑聚合展示(分享来的按分享者那台电脑)，保留每个账号槽位的原始顺序与对象；电脑按它第一个账号出现的位置排。
- */
 export function groupProviderGroupItems<T extends ProviderGroupPhysicalMember>(
   items: readonly T[],
 ): ProviderGroupDeviceBucket<T>[] {
@@ -33,7 +115,6 @@ export function groupProviderGroupItems<T extends ProviderGroupPhysicalMember>(
   return [...buckets.values()];
 }
 
-/** 账号行的名称：那台电脑上这个供应商现在的显示名，读不到时用加入时的快照；旧组两者都没有时为 null。 */
 export function providerGroupAccountName(
   member: Pick<ProviderGroupMember, 'providerName'>,
   status: Pick<ProviderGroupMemberStatus, 'providerName'> | undefined,
@@ -43,7 +124,6 @@ export function providerGroupAccountName(
 
 type VersionStatus = Pick<ProviderGroupMemberStatus, 'appVersion' | 'guestSupport'>;
 
-/** 电脑这一层的版本：同一台电脑的几个账号是同一个应用，取读到的版本；任一账号需要更新就提示。 */
 export function providerGroupDeviceVersion(
   statuses: readonly (VersionStatus | undefined)[],
 ): VersionStatus | undefined {
@@ -65,7 +145,6 @@ export function memberStatusText(
   if (!status) return t('providerGroup.member.status.checking');
   switch (status.state) {
     case 'available':
-      // 「可用」不报负载，整列空着时就看不出每台跑了几个；状态词直接承载运行数。
       return status.running > 0
         ? t('providerGroup.member.runningCount', { count: status.running })
         : t('providerGroup.member.status.idle');
@@ -83,7 +162,6 @@ export function memberStatusText(
         const reason = t('providerGroup.member.status.quotaExhausted');
         return time ? `${reason} · ${time}` : reason;
       }
-      // 不在今天恢复的(周上限等)带上日期，不让「约 16:00 恢复」看起来像今天就能用。
       const time = status.coolingUntil ? formatQuotaResetAt(status.coolingUntil / 1000, nowMs, locale) : null;
       return time
         ? t('providerGroup.member.status.coolingUntil', { time })

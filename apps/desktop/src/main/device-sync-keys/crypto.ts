@@ -1,14 +1,3 @@
-/**
- * 同账号电脑间插件同步（`cindy-brain/deviceSyncSlot.ts`）的纯加密原语。
- *
- * - 每台设备持久化一对 X25519 密钥；
- * - 两台设备用 ECDH 得到共享秘密，再经 HKDF 派生 AES-256-GCM 密钥；
- * - AAD 绑定源/目标 deviceId 与本次 transfer，密文被挪给别的设备或元数据
- *   被篡改时都会认证失败。
- *
- * 本文件没有 Electron / 文件系统依赖，便于做确定性单测。
- */
-
 import {
   createPrivateKey,
   createPublicKey,
@@ -21,8 +10,6 @@ import {
   type KeyObject,
 } from 'node:crypto';
 
-// 派生标签沿用最初的智能通讯录同步取值：改动即改 wire，已升级与未升级的电脑之间
-// 插件同步会解密失败。插件同步另在 transferId 里做域隔离。
 const KEY_INFO_PREFIX = 'cindy:contacts-device-sync:v1';
 const IV_BYTES = 12;
 const TAG_BYTES = 16;

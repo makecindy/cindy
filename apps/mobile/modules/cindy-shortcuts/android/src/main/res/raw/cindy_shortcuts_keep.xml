@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+  tools:keep="@string/cindy_shortcuts_scheme,@xml/cindy_shortcuts,@drawable/ic_cindy_shortcut_*,@drawable/ic_cindy_tile_*" />

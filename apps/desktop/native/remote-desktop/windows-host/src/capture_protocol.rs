@@ -1,4 +1,3 @@
-//! Local broker framing only. Remote viewers keep the existing cursorOverlay wire format.
 pub const OVERLAY_RESPONSE_LIMIT: usize = 1_750_000;
 
 pub fn response_limit(init: &serde_json::Value) -> usize {

@@ -13,7 +13,7 @@ it('restores aliases only for the chosen base and preserves ordinary relative pa
   expect(resolveImportHttpPath('/health', env.DATA_URL, alias).href).toBe('https://data.example.invalid/health');
   expect(resolveImportHttpPath('rows', env.DATA_URL, alias).href).toBe('https://data.example.invalid/api/rows');
   expect(resolveImportHttpPath(projected[1]!.pathname, env.DATA_URL, alias).href).not.toContain('other-secret');
-  expect(resolveImportHttpPath('//attacker.invalid/collect', env.DATA_URL, alias).origin).not.toBe(bases[0]!.origin); // Existing origin check rejects it.
+  expect(resolveImportHttpPath('//attacker.invalid/collect', env.DATA_URL, alias).origin).not.toBe(bases[0]!.origin);
   expect(bases[0]!.pathname).toBe('/api/private-token');
 });
 
@@ -30,7 +30,6 @@ it('does not guess between conflicting service origins or bind an arbitrary secr
   const env = { DATA_URL: 'https://first.example.invalid', DATA_BASE_URL: 'https://second.example.invalid', DATA_TOKEN: 'fixture-token', PRIVATE: 'fixture-secret' };
   const environment = { version: 1 as const, env, mcp: [], credentials: [] };
   expect(importedHttpBases(environment, new Set(Object.keys(env))).every(base => !base.authVariables.length)).toBe(true);
-  // Hiding an alternative URL from the plan cannot erase the configuration ambiguity.
   expect(importedHttpBases(environment, new Set(['DATA_URL', 'DATA_TOKEN']))[0]?.authVariables).toEqual([]);
 });
 

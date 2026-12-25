@@ -1,11 +1,6 @@
-/**
- * Currency display helpers shared by the billing surfaces. Amounts arrive as
- * exact decimal strings (or integer minor units) from the server; formatting
- * must not re-introduce binary floating point rounding artifacts.
- */
+import { BILLING_CURRENCY } from '../../../shared/billingCurrency';
 
-// 计费面的币种由发行区域决定，主进程与界面共用同一个常量（见 shared/billingCurrency）。
-export { BILLING_CURRENCY } from '../../../shared/billingCurrency';
+export { BILLING_CURRENCY };
 
 const DECIMAL_PATTERN = /^([+-]?)(\d+)(?:\.(\d+))?$/;
 
@@ -40,8 +35,6 @@ function formatMinorUnits(
   const magnitude = negative ? -minor : minor;
   const whole = magnitude / scale;
   const fraction = magnitude % scale;
-  // BigInt has no negative zero, so use Number -0 only as a locale-layout
-  // sentinel when a negative amount rounds to a magnitude below one unit.
   const formattedWhole = negative ? (whole === 0n ? -0 : -whole) : whole;
   const resolved = formatter.resolvedOptions();
   const localizedFraction =
@@ -71,6 +64,17 @@ export function formatBillingAmount(amount: string, currency: string, locale?: s
   } catch {
     return `${amount} ${currency.toUpperCase()}`;
   }
+}
+
+export function formatOutstandingDebt(
+  balance: { available: string; debtCredits?: string } | null | undefined,
+  locale: string,
+): string | null {
+  if (!balance || /[1-9]/.test(balance.available)) return null;
+  const value = balance.debtCredits;
+  if (!value || !/[1-9]/.test(value)) return null;
+  if (value.startsWith('0.00')) return `-(<${formatBillingAmount('0.01', BILLING_CURRENCY, locale)})`;
+  return formatBillingAmount(`-${value}`, BILLING_CURRENCY, locale);
 }
 
 export function formatBillingMinorAmount(

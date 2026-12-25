@@ -1,10 +1,9 @@
 import type { IpcMainInvokeEvent, NativeImage } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
-import { copyPngToClipboard } from '../pngClipboard';
+import { copyPngToClipboard, readImageFromClipboard } from '../pngClipboard';
 import { MAX_CLIPBOARD_PNG_BYTES } from '../../shared/pngClipboard';
 import { throwIpcError } from '../utils/ipcValidate';
 
-// Real 1×1 PNG; dimension mutations exercise rejection before native decoding.
 const pngBytes = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=',
   'base64',
@@ -111,5 +110,43 @@ describe('copyPngToClipboard', () => {
     expect(() => copyPngToClipboard(event, { png: png() }, deps)).toThrow(
       '[INTERNAL] Unable to write PNG to clipboard',
     );
+  });
+});
+
+describe('readImageFromClipboard', () => {
+  function reader() {
+    const { image, assertTrustedSender } = harness();
+    image.toPNG = vi.fn(() => pngBytes);
+    return { image, assertTrustedSender, isFocusedSender: vi.fn(() => true), readImage: vi.fn(() => image) };
+  }
+
+  it('returns only the encoded PNG bytes and reads once', () => {
+    const deps = reader();
+    expect(readImageFromClipboard(event, [], deps)).toEqual(png());
+    expect(deps.readImage).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks trust, focus and arguments before reading', () => {
+    const deps = reader();
+    deps.assertTrustedSender.mockImplementationOnce(() => throwIpcError('PERMISSION_DENIED', 'Denied'));
+    expect(() => readImageFromClipboard(event, [], deps)).toThrow('[PERMISSION_DENIED]');
+    deps.isFocusedSender.mockReturnValueOnce(false);
+    expect(() => readImageFromClipboard(event, [], deps)).toThrow('[PERMISSION_DENIED]');
+    expect(() => readImageFromClipboard(event, [undefined, 1], deps)).toThrow('[INVALID_PARAMS]');
+    expect(deps.readImage).not.toHaveBeenCalled();
+  });
+
+  it('does not encode empty or oversized images or expose native errors', () => {
+    const deps = reader();
+    deps.readImage.mockImplementationOnce(() => { throw new Error('private data'); });
+    expect(readImageFromClipboard(event, [], deps)).toBeNull();
+    deps.image.isEmpty = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
+    deps.image.getSize = () => ({ width: 5000, height: 5000 });
+    expect(readImageFromClipboard(event, [], deps)).toBeNull();
+    expect(readImageFromClipboard(event, [], deps)).toBeNull();
+    expect(deps.image.toPNG).not.toHaveBeenCalled();
+    deps.image.getSize = () => ({ width: 1, height: 1 });
+    deps.image.toPNG = () => Buffer.alloc(MAX_CLIPBOARD_PNG_BYTES + 1);
+    expect(readImageFromClipboard(event, [], deps)).toBeNull();
   });
 });

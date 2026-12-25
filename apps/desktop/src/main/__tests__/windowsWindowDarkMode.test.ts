@@ -12,7 +12,6 @@ vi.mock('../logger', () => ({ createLogger: () => ({ warn: mocks.warn }) }));
 vi.mock('../windowsTaskbarNative', () => ({ loadWindowsTaskbarNative: vi.fn() }));
 import { resetWindowsWindowDarkModeForTest, setWindowsWindowDarkMode } from '../windowsWindowDarkMode';
 
-/** In-memory window with the same close lifetime as a BrowserWindow. */
 class Window extends EventEmitter {
   destroyed = false;
   handle = Buffer.alloc(8, Math.floor(Math.random() * 255));
@@ -27,9 +26,6 @@ const asWindow = (win: Window) => win as unknown as BrowserWindow;
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const originalPlatform = process.platform;
 
-// Unit: the Windows 11 backdrop tint follows the window's own mode, and Electron
-// resets that mode from the Windows setting whenever the setting changes. These
-// cases cover loading races, re-assertion after that reset and failure fallback.
 describe('Windows window dark mode', () => {
   beforeEach(() => {
     Object.defineProperty(process, 'platform', { value: 'win32' });

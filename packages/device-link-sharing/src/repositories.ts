@@ -4,13 +4,6 @@ import type { ProviderShareRepository, StoredProviderShare, StoredProviderShareL
   StoredProviderShareRequest, StoredGuestCredential } from './providerShares.js';
 
 export interface ResourceBinding { kind: 'shared-task' | 'provider-share'; resourceId: string; networkId: string; }
-/**
- * A Device Link (V1) provider share whose host lets Agent-Net carry its traffic
- * (docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md). The V1 share stays the only
- * membership authority: this service never stores its members, and the host device decides every lease.
- */
-/** `generation` is every lease's `memberVersion`: a new registration (or a new host device) never revives older leases. */
-/** `removedAt`: unlinked; kept briefly so a later registration continues from `generation` instead of reusing it. */
 export interface LinkedProviderShare { shareId: string; networkId: string; hostDeviceId: string; ownerAccountId: string; linkedAt: number; generation: number; removedAt?: number; }
 export interface SharingState {
   version: 1;
@@ -21,13 +14,10 @@ export interface SharingState {
   requests: StoredProviderShareRequest[];
   credentials: StoredGuestCredential[];
   bindings: ResourceBinding[];
-  /** Optional so documents written before linked shares existed read unchanged. */
   linkedShares?: LinkedProviderShare[];
 }
 export const emptySharingState = (): SharingState => ({ version: 1, tasks: [], invitations: [], shares: [],
   links: [], requests: [], credentials: [], bindings: [] });
-/** The host supplies a single-writer, durable transaction. Values returned by
- * read and transaction are snapshots, never mutable references to committed state. */
 export interface SharingStorage {
   read(): SharingState;
   revision?(): unknown;
@@ -81,7 +71,11 @@ export function createSharingRepositories(storage: SharingStorage, creationNetwo
       return p ? { shareId: p.shareId, ownerAccountId: p.ownerAccountId } : null; },
     async listOwnerShares(owner, device) { const s = storage.read();
       return s.shares.filter(p => p.status === 'active' && p.ownerAccountId === owner && p.hostDeviceId === device)
-        .map(share => ({ share, requests: s.requests.filter(r => r.shareId === share.shareId && r.status === 'pending') })); },
+        .map(share => ({
+          share,
+          requests: s.requests.filter(r => r.shareId === share.shareId && r.status === 'pending'),
+          links: s.links.filter(l => l.shareId === share.shareId && l.state === 'unused'),
+        })); },
     async listReceived(guest) { return storage.read().shares.filter(p => p.status === 'active'
       && p.members.some(m => m.guestKey === guest && (m.status === 'active' || m.status === 'paused'))); },
     transaction(owner, work) { return storage.transaction(async s => {
@@ -114,6 +108,11 @@ export function createSharingRepositories(storage: SharingStorage, creationNetwo
           if (!link || link.state !== 'unused' || link.expiresAt <= now) return false;
           link.state = 'requested'; return true;
         },
+        async revokeLink(digest, now) {
+          const link = s.links.find(l => l.digest === digest && owns(l.shareId));
+          if (!link || link.state !== 'unused' || link.expiresAt <= now) return false;
+          link.state = 'withdrawn'; return true;
+        },
         async getRequest(id) { return s.requests.find(r => r.requestId === id && owns(r.shareId)) ?? null; },
         async getRequestByLink(digest) { return s.requests.find(r => r.linkDigest === digest && owns(r.shareId)) ?? null; },
         async insertRequest(request) {
@@ -130,6 +129,11 @@ export function createSharingRepositories(storage: SharingStorage, creationNetwo
         async rotatePendingRequestToken(id, now, token) {
           const request = s.requests.find(r => r.requestId === id && owns(r.shareId));
           if (!request || request.status !== 'pending' || request.expiresAt <= now) return false;
+          request.requestTokenDigest = token; return true;
+        },
+        async rotateApprovedRequestToken(id, now, token) {
+          const request = s.requests.find(r => r.requestId === id && owns(r.shareId));
+          if (!request || request.status !== 'approved' || request.expiresAt <= now) return false;
           request.requestTokenDigest = token; return true;
         },
       });

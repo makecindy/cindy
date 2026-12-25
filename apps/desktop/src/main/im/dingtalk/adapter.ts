@@ -2,7 +2,7 @@ import { receivedWindowImages } from '../shared/receivedImageHistory';
 import fs from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
-import type { DingTalkIM, RichChannelIM } from '@cindy/im';
+import type { DingTalkIM } from '@cindy/im';
 import { decodeDingTalkLaneUserId } from '@cindy/im';
 
 import { captureImContext } from '../../../shared/imMessageSource';
@@ -10,8 +10,7 @@ import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { DINGTALK_PERSONAL_GROUP_WINDOW } from '../shared/channelGroupWindow';
 import { createLogger } from '../../logger';
 import { imChannelNoteSourceFromEvent } from '../shared/channelNote';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
-import { handleDingTalkTextInteraction } from './interaction';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import { createDingTalkTurnPermissionPolicy } from './permissionPolicy';
 import { ui } from './uiText';
 
@@ -45,8 +44,6 @@ function sanitizeSpeaker(value: string): string {
 const log = createLogger('im:dingtalk-adapter');
 
 export interface DingTalkAdapterOptions {
-  /** 伙伴自有连接: 主人私聊进伙伴主任务, 群按 lane 一条专线, 权限档是唯一开关。 */
-  /** 交给哪位伙伴: 固定 id(伙伴自有连接), 或每次现读(设置页那份个人机器人的「谁来回复」)。 */
   companionBotId?: string | (() => string | null);
 }
 
@@ -55,22 +52,17 @@ export function buildDingTalkAdapter(
   config: ImOrchestratorConfig,
   options: DingTalkAdapterOptions = {},
 ): ImChannelAdapter {
-  // 交给伙伴与否按每条消息现读: 设置页那份个人机器人可以随时在「谁来回复」里切换。
   const isCompanion = (): boolean => Boolean(
     typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId,
   );
   return {
     channel: 'dingtalk',
-    // The shared card-action subscription still expects the rich interface.
-    // Normal turn output is discriminated below and never calls card methods.
-    im: dingtalkIm as RichChannelIM,
+    im: dingtalkIm,
     output: {
-      kind: 'chunked-text',
+      kind: 'rich-card',
       im: dingtalkIm,
       commitFinal: async (output) => {
         await dingtalkIm.commitFinal(output);
-        // 群消息本地窗口(与 Telegram 同一张表): 机器人自己发出的终稿也入窗, 下次群里
-        // @ 时作为背景; 报错文案不入窗。入窗失败只告警, 不影响已发出的回复。
         const lane = decodeDingTalkLaneUserId(output.userId);
         const status = dingtalkIm.getStatus();
         const appKey = status.kind === 'connected' ? status.appId : '';
@@ -107,40 +99,65 @@ export function buildDingTalkAdapter(
     processingEmoji: '',
     silentQueue: true,
     buildVendorOptions: (userId) => ({ dingtalkChatId: userId, source: 'dingtalk' }),
-    // 伙伴自有连接: TOFU 认定的主人私聊进主任务(传输层已丢弃非主人私聊, 这里仍按 id
-    // 判一次); 群会话按 conversation 一条专线。
     companionLane: (userId) => {
       const lane = decodeDingTalkLaneUserId(userId);
       if (lane) return { kind: 'group', chatId: lane.conversationId, threadId: '' };
       const owner = dingtalkIm.getOwnerUserId();
       return owner && userId === owner ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
     },
-    handleTextInteraction: (userId, request, options) =>
-      handleDingTalkTextInteraction(dingtalkIm, userId, request, options),
-    // 对齐 Telegram / 飞书的边界：主人私聊完全遵循 session.permissionMode，
-    // 因而可以显式选择 bypassPermissions（完全访问）；群聊携带成员可控上下文，
-    // 无论谁 @ bot 都附加强确认策略，危险操作仍须主人在群里确认。
-    // 伙伴自有 bot(2026-10-16 Chris 裁决, 与 Telegram / 飞书同口径): 伙伴设置里的权限档是
-    // 唯一开关, 主人触发的轮次不另挂策略; 成员触发的轮次只在破坏性动作上要主人确认。
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      if (isCompanion() && event.speaker.isOwner) return undefined;
+      if (event.speaker.isOwner === true) return undefined;
       return createDingTalkTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    // 群里发言人已由下面的 `[发言人]` 行写明(含主人标记), 渠道说明不再重复。
     channelNoteSourceFor: (event) => imChannelNoteSourceFromEvent(event, { omitSender: true }),
-    // 群: 先把这条入窗, 再拼「自上次以来群里的消息」前缀(与 Telegram 同一张表、同一套
-    // 游标语义, 游标在消息被受理后 commit), 然后是发言人行与正文。
+    channelToolScopeFor: (event) => {
+      const lane = decodeDingTalkLaneUserId(event.senderId);
+      const chatId = event.chatId?.trim() || lane?.conversationId?.trim() || event.senderId?.trim() || '';
+      if (!chatId) return undefined;
+      const owner = dingtalkIm.getOwnerUserId?.() || '';
+      const requesterIsOwner = Boolean(owner) && (
+        lane
+          ? event.speaker?.isOwner === true && event.speaker.id === owner
+          : event.speaker
+            ? event.speaker.isOwner === true && event.speaker.id === owner
+            : event.senderId === owner
+      );
+      const companion = isCompanion();
+      const initialStatus = dingtalkIm.getStatus?.();
+      const initialAppId = initialStatus?.kind === 'connected' ? initialStatus.appId : null;
+      return {
+        channel: 'dingtalk',
+        botId: event.contextId,
+        laneUserId: event.senderId,
+        chatId,
+        chatKind: lane ? 'group' : 'direct',
+        requesterIsOwner,
+        companion,
+        assertCurrent: () => {
+          event.assertCurrent?.();
+          if (isCompanion() !== companion) throw new Error('DINGTALK_SCOPE_COMPANION_CHANGED');
+          if (typeof dingtalkIm.getStatus === 'function') {
+            const liveStatus = dingtalkIm.getStatus();
+            if (liveStatus.kind !== 'connected' || initialAppId === null || liveStatus.appId !== initialAppId) {
+              throw new Error('DINGTALK_CONNECTION_CHANGED');
+            }
+          }
+          if (requesterIsOwner && dingtalkIm.getOwnerUserId?.() !== owner) {
+            throw new Error('DINGTALK_OWNER_CHANGED');
+          }
+        },
+      };
+    },
     prepareAgentTurnText: async (event) => {
       if (!event.speaker) return null;
       const speaker = sanitizeSpeaker(event.speaker.name);
-      const speakerLine = `[发言人] ${speaker} · id:${event.speaker.id}${event.speaker.isOwner ? ' · 主人' : ''}\n`;
+      const speakerLine = `[发言人] ${speaker} · id:${event.speaker.id}${event.speaker.isOwner ? ' · 绑定用户' : ''}\n`;
       const lane = decodeDingTalkLaneUserId(event.senderId);
       if (!lane) return { agentText: `${speakerLine}${event.text}` };
       const chatName = event.interactionSource?.chatName
         ? sanitizeSpeaker(event.interactionSource.chatName) || null
         : null;
-      // 窗口是尽力而为的背景: 入窗或拼装失败只告警, 本轮照常带发言人行与正文。
       const assembly = await (async () => {
         await DINGTALK_PERSONAL_GROUP_WINDOW.record({
           botId: event.contextId,

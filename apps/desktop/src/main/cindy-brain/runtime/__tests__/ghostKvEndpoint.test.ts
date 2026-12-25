@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { GHOST_KV_MAX_BYTES, GhostKvError } from '../../ghostKvStore.js';
 import { handleGhostKvRequest, readBoundedBodyText } from '../ghostKvEndpoint.js';
 
-/** 内存假 store:端点层只关心分派与折叠,不落盘。 */
 function memStore(initial: Record<string, unknown> = {}) {
   const data: Record<string, Record<string, unknown>> = { demo: initial };
   return {
@@ -101,7 +100,7 @@ describe('cindy-brain · ghostKvEndpoint(/kv 分派纯函数)', () => {
   });
 
   it('超限 body → 413,且不进 JSON.parse(坏 JSON 超限也报 413 不报 400)', async () => {
-    const over = `{"k":"${'x'.repeat(GHOST_KV_MAX_BYTES)}`; // 超限且故意不闭合
+    const over = `{"k":"${'x'.repeat(GHOST_KV_MAX_BYTES)}`;
     const store = memStore();
     expect((await call({ method: 'PUT', body: over, store })).status).toBe(413);
     expect(store.write).not.toHaveBeenCalled();
@@ -185,7 +184,6 @@ describe('cindy-brain · ghostKvEndpoint(/kv 分派纯函数)', () => {
   });
 });
 
-/** 假流式请求:按 chunk 序列喂 reader,记录是否被 cancel。 */
 function fakeBodySource(args: { contentLength?: string; chunks?: Uint8Array[] }) {
   const chunks = [...(args.chunks ?? [])];
   let cancelled = false;
@@ -234,8 +232,8 @@ describe('cindy-brain · readBoundedBodyText(不受信 body 有界读取,防主�
   });
 
   it('无 content-length 的超限流 → 累读过上限即断流抛 TOO_LARGE 并 cancel 余流', async () => {
-    const chunk = new Uint8Array(16 * 1024).fill(120); // 16KB 'x'
-    const f = fakeBodySource({ chunks: [chunk, chunk, chunk, chunk, chunk] }); // 80KB > 64KB
+    const chunk = new Uint8Array(16 * 1024).fill(120);
+    const f = fakeBodySource({ chunks: [chunk, chunk, chunk, chunk, chunk] });
     let caught: unknown;
     try {
       await readBoundedBodyText(f.source);
@@ -249,7 +247,6 @@ describe('cindy-brain · readBoundedBodyText(不受信 body 有界读取,防主�
 
   it('正常多 chunk 读取(CJK 跨 chunk 切断也解对)', async () => {
     const whole = new TextEncoder().encode('{"名":"值"}');
-    // 故意在多字节字符中间切开
     const f = fakeBodySource({ chunks: [whole.slice(0, 5), whole.slice(5)] });
     expect(await readBoundedBodyText(f.source)).toBe('{"名":"值"}');
   });

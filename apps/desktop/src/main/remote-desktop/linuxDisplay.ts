@@ -12,8 +12,6 @@ export function linuxDisplaySocket(env: NodeJS.ProcessEnv): string | null {
   return match ? `/tmp/.X11-unix/X${Number(match[1])}` : null;
 }
 
-/** Pin a local X11 Unix socket without requiring xdotool. Rejects Wayland/XWayland
- * and remote DISPLAY strings, and detects a replaced X server socket. */
 export async function openLinuxX11Socket(env: NodeJS.ProcessEnv = process.env) {
   const environment = {
     DISPLAY: env.DISPLAY,

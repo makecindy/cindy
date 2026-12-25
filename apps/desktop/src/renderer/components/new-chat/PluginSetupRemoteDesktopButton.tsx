@@ -5,7 +5,6 @@ import { Button } from '@/components/ui/button';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { toast } from '@/lib/toast';
 
-/** Navigation only: authorization and credentials stay in the computer's own UI. */
 export function PluginSetupRemoteDesktopButton({ deviceId }: { deviceId: string }) {
   const { t } = useTranslation();
   const devices = useDeviceLinkDeviceList();

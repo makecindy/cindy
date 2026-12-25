@@ -12,6 +12,92 @@ export interface DeviceTaskWorkspace {
   workingDir: string | null;
 }
 
+export interface PendingCreatedTaskWorkspaceToken {
+  readonly id: number;
+  readonly ownerId: string;
+}
+
+interface PendingCreatedTaskWorkspaceEntry {
+  id: number;
+  ownerId: string;
+  workspace: TaskWorkspace;
+}
+
+let nextPendingWorkspaceId = 1;
+const pendingCreatedWorkspaces: PendingCreatedTaskWorkspaceEntry[] = [];
+
+function normalizeTaskWorkspace(workspace: TaskWorkspace): TaskWorkspace {
+  const deviceId =
+    typeof workspace.deviceId === 'string' && workspace.deviceId.trim().length > 0
+      ? workspace.deviceId.trim()
+      : null;
+  const deviceName =
+    deviceId !== null && typeof workspace.deviceName === 'string' && workspace.deviceName.trim().length > 0
+      ? workspace.deviceName.trim()
+      : null;
+  const workingDir = normalizeWorkingDirForProjectSettings(workspace.workingDir);
+  const remoteHostId =
+    deviceId === null &&
+    workingDir !== null &&
+    typeof workspace.remoteHostId === 'string' &&
+    workspace.remoteHostId.trim().length > 0
+      ? workspace.remoteHostId.trim()
+      : null;
+  return { deviceId, deviceName, remoteHostId, workingDir };
+}
+
+export function beginPendingCreatedTaskWorkspace(
+  ownerId: string | null,
+  workspace: TaskWorkspace,
+): PendingCreatedTaskWorkspaceToken | null {
+  if (!ownerId) return null;
+  const id = nextPendingWorkspaceId++;
+  pendingCreatedWorkspaces.push({
+    id,
+    ownerId,
+    workspace: normalizeTaskWorkspace(workspace),
+  });
+  return { id, ownerId };
+}
+
+export function endPendingCreatedTaskWorkspace(
+  token: PendingCreatedTaskWorkspaceToken | null | undefined,
+): void {
+  if (!token) return;
+  const index = pendingCreatedWorkspaces.findIndex((entry) => entry.id === token.id);
+  if (index >= 0) pendingCreatedWorkspaces.splice(index, 1);
+}
+
+export function resetPendingCreatedTaskWorkspacesForTests(): void {
+  pendingCreatedWorkspaces.length = 0;
+}
+
+function findLatestPendingWorkspace(ownerId: string): TaskWorkspace | null {
+  for (let i = pendingCreatedWorkspaces.length - 1; i >= 0; i -= 1) {
+    if (pendingCreatedWorkspaces[i].ownerId === ownerId) {
+      return { ...pendingCreatedWorkspaces[i].workspace };
+    }
+  }
+  return null;
+}
+
+function findLatestPendingDeviceWorkspace(
+  ownerId: string,
+  deviceId: string | null,
+): DeviceTaskWorkspace | null {
+  const normalizedTarget = deviceId ? deviceId.trim() : null;
+  for (let i = pendingCreatedWorkspaces.length - 1; i >= 0; i -= 1) {
+    const entry = pendingCreatedWorkspaces[i];
+    if (entry.ownerId === ownerId && entry.workspace.deviceId === normalizedTarget) {
+      return {
+        remoteHostId: entry.workspace.remoteHostId,
+        workingDir: entry.workspace.workingDir,
+      };
+    }
+  }
+  return null;
+}
+
 function storageKey(ownerId: string): string {
   return 'cindy:lastCreatedTaskWorkspace:v1:' + encodeURIComponent(ownerId);
 }
@@ -56,6 +142,8 @@ function readDeviceWorkspaceMap(ownerId: string): Record<string, DeviceTaskWorks
 
 export function getLastCreatedTaskWorkspace(ownerId: string | null): TaskWorkspace | null {
   if (!ownerId) return null;
+  const pending = findLatestPendingWorkspace(ownerId);
+  if (pending) return pending;
   try {
     const raw = localStorage.getItem(storageKey(ownerId));
     if (!raw) return null;
@@ -76,10 +164,6 @@ export function getLastCreatedTaskWorkspace(ownerId: string | null): TaskWorkspa
   }
 }
 
-/**
- * Remember the last workspace (project or explicit dialogue) chosen on a specific computer
- * for the active account. Managed worktrees collapse to their base project directory.
- */
 export function rememberDeviceTaskWorkspace(
   ownerId: string | null,
   deviceId: string | null,
@@ -101,19 +185,16 @@ export function rememberDeviceTaskWorkspace(
     map[key] = { remoteHostId, workingDir };
     localStorage.setItem(deviceWorkspacesStorageKey(ownerId), JSON.stringify(map));
   } catch {
-    // Preference storage is best effort.
   }
 }
 
-/**
- * Read the last remembered workspace for a specific computer. Falls back to the legacy
- * single-entry lastCreatedTaskWorkspace when it belongs to the same computer.
- */
 export function getLastDeviceTaskWorkspace(
   ownerId: string | null,
   deviceId: string | null,
 ): DeviceTaskWorkspace | null {
   if (!ownerId) return null;
+  const pending = findLatestPendingDeviceWorkspace(ownerId, deviceId);
+  if (pending) return pending;
   const key = deviceKey(deviceId);
   if (!key) return null;
   const remembered = readDeviceWorkspaceMap(ownerId)[key];
@@ -128,7 +209,6 @@ export function getLastDeviceTaskWorkspace(
   return null;
 }
 
-/** Resolve the target workspace when switching computers in the new-task draft. */
 export function resolveDeviceSwitchWorkspace(
   ownerId: string | null,
   deviceId: string | null,
@@ -159,7 +239,6 @@ export function resolveDeviceSwitchWorkspace(
   };
 }
 
-/** Save only the selected project and its host, never a session's temporary worktree or grants. */
 export function rememberCreatedTaskWorkspace(ownerId: string | null, workspace: TaskWorkspace): void {
   if (!ownerId) return;
   const { deviceId, deviceName, remoteHostId, workingDir } = workspace;
@@ -169,7 +248,6 @@ export function rememberCreatedTaskWorkspace(ownerId: string | null, workspace: 
       deviceId, deviceName, remoteHostId, workingDir: normalizedDir,
     }));
   } catch {
-    // The session has already been created. Preference storage is best effort.
   }
   rememberDeviceTaskWorkspace(ownerId, deviceId, {
     remoteHostId,

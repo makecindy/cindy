@@ -6,7 +6,6 @@ interface RequestScope {
   control: AbortController;
 }
 
-/** Keeps async child spawns attached to the exact call-bound stdin request. */
 export class NodeRequestScopes {
   private readonly current = new AsyncLocalStorage<RequestScope>();
   private readonly scopes = new Map<string, RequestScope>();
@@ -16,7 +15,6 @@ export class NodeRequestScopes {
     try {
       value = JSON.parse(chunk);
     } catch {
-      /* Existing stdio validation owns malformed input. */
     }
     if (
       value?.cindy?.cancelWithCall !== true ||

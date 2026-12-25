@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// One-shot migration: console.log/warn/error → logger.log/warn/error
-// + ensure `import { logger } from '@/lib/logger';` exists.
-// Skips: __tests__, lib/logger.ts itself.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { execSync } from 'node:child_process';
 
@@ -19,8 +16,6 @@ let filesTouched = 0;
 
 for (const file of files) {
   const orig = readFileSync(file, 'utf8');
-  // Map console.{log,warn,error,info,debug} → logger.{log,warn,error}
-  // Note: info/debug both map to log (renderer logger has no separate channels).
   let next = orig
     .replace(/\bconsole\.log\(/g, 'logger.log(')
     .replace(/\bconsole\.warn\(/g, 'logger.warn(')
@@ -30,11 +25,9 @@ for (const file of files) {
 
   if (next === orig) continue;
 
-  // Count replacements
   const replaced =
     (orig.match(/\bconsole\.(log|warn|error|info|debug)\(/g) || []).length;
 
-  // Ensure import — insert after the last existing top-level import.
   if (!next.includes(IMPORT_LINE)) {
     const importRegex = /^import .+;$/gm;
     let lastImportEnd = 0;
@@ -49,7 +42,6 @@ for (const file of files) {
         IMPORT_LINE +
         next.slice(lastImportEnd);
     } else {
-      // No imports yet — prepend.
       next = IMPORT_LINE + '\n' + next;
     }
   }

@@ -7,7 +7,6 @@ import {
   stashNewSessionDraftForEdit, type NewSessionCreationTask,
 } from './newSessionCreation';
 
-/** Shared by both entry screens; finish recovery even if the initiating screen leaves. */
 export async function returnNewSessionToEdit({ sessionId, deviceId, isCurrent, onReady, getToken, stashDraft = stashNewSessionDraftForEdit }: {
   sessionId: string;
   deviceId: string;
@@ -32,8 +31,6 @@ export async function returnNewSessionToEdit({ sessionId, deviceId, isCurrent, o
   const taskCurrent = () => ownerCurrent() && getNewSessionCreationTask(sessionId) === task;
   try {
     const prepared = await prepareNewSessionCreationForEdit(sessionId);
-    // Cleanup may already have deleted the worktree. Leaving only cancels navigation,
-    // not draft recovery or task dismissal; account changes still fence all writes.
     if (!prepared || !taskCurrent()) return;
     const durableFirst = getCurrentMobileOutboxRecords().find((record) =>
       record.accountId === owner.accountKey && record.deviceId === deviceId
@@ -51,7 +48,6 @@ export async function returnNewSessionToEdit({ sessionId, deviceId, isCurrent, o
       return;
     }
     stashDraft(prepared);
-    // Keep the failed row reachable until the matching form takes ownership.
     if (isCurrent()) await onReady({ deviceId, deviceName: prepared.deviceName, editSessionId: sessionId });
   } finally {
     release();

@@ -14,10 +14,6 @@ export interface BotGroupWorkTarget {
 
 const EMPTY_TARGETS: ReadonlyMap<string, BotGroupWorkTarget> = new Map();
 
-/** Resolve only our companions, through the existing authenticated group resource.
- * Execution IDs prevent another thread/turn (or the companion's private chat) being opened.
- * Other members' computers are never queried. No work text is sent to Chat Server.
- */
 export function useBotGroupWorkTargets(group: BotGroupDetail | null): ReadonlyMap<string, BotGroupWorkTarget> {
   const cloud = useCompanionCloud();
   const candidates = useMemo(() => (group?.round.speakers ?? []).flatMap(speaker => {
@@ -55,7 +51,7 @@ export function useBotGroupWorkTargets(group: BotGroupDetail | null): ReadonlyMa
               sessionId: speaker.sessionId, deviceId, deviceName: candidate.deviceName, botId: candidate.botId,
             });
           }
-        } catch { /* Unknown/old/offline hosts leave the truthful generic status and group stop available. */ }
+        } catch { }
       }));
       if (current()) setResolved({ key, targets });
       reading = false;
@@ -73,6 +69,6 @@ export function useBotGroupWorkTargets(group: BotGroupDetail | null): ReadonlyMa
       if (candidates.some(candidate => candidate.deviceId === event.deviceId)) void read();
     });
     return () => { cancelled = true; off(); offReopened?.(); };
-  }, [key]); // key contains the exact group, execution and reachable home identities.
+  }, [key]);
   return resolved.key === key ? resolved.targets : EMPTY_TARGETS;
 }

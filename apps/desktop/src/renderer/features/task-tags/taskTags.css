@@ -1,4 +1,3 @@
-/* Keep overflow discoverable even when the app hides idle scrollbars. */
 .task-tag-list-scroll {
   scrollbar-gutter: stable;
 }

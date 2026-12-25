@@ -1,11 +1,3 @@
-/**
- * #7436 native contract: production adoption/index repair -> real thread/resume
- * -> turn/start with imported history. Unit fixtures cannot enforce Codex's
- * filename/ordinal contract. Opt-in runtime tier, isolated homes + loopback model:
- * CINDY_CODEX_TEST_BINARY=<bundled binary> vitest run <this file>.
- * Separate from unit tests because this starts real processes and a local server.
- * Windows 0.159.2: 6.31s test body for all six native cases (runtime tier).
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +18,7 @@ vi.mock('../logger.js', () => ({ createLogger: () => ({ debug() {}, info() {}, w
 const binary = process.env.CINDY_CODEX_TEST_BINARY;
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
 
-it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'indexed-lineage', 'custom-lineage'] as const)(
+it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'indexed-lineage', 'custom-lineage', 'duplicate-lineage'] as const)(
   'resumes paginated history and completes the next native turn: %s', async mode => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-paginated-native-'));
     fixture.userData = path.join(root, 'cindy');
@@ -73,8 +65,6 @@ it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'in
       const hasLineage = mode.includes('lineage');
       const ancestors: Array<{ file: string; contents: string; marker: string }> = [];
       let base: { thread_id: string; end_ordinal_exclusive: number; end_byte_offset: number } | undefined;
-      // Two generations, including an archived independent rollout ID and an
-      // earlier page of this same thread. Root-only fixtures missed #7436 lineage.
       if (hasLineage) {
         for (const archived of [false, true]) {
           const parentThread = archived ? randomUUID() : id;
@@ -113,10 +103,8 @@ it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'in
       const original = fs.readFileSync(sourcePath, 'utf8');
       const target = host(targetHome);
       await target.ensureStarted();
-      // Initialize the native schema without sending a model request.
       await target.request('thread/start', { cwd: root, model: 'gpt-5.4', modelProvider: 'probe', ephemeral: true });
       if (mode === 'custom-lineage') {
-        // Existing state can reference history outside every discovery candidate.
         process.env.CODEX_HOME = path.join(root, 'unrelated-home');
         const sourceDbName = fs.readdirSync(sourceHome).find(name => /^state_\d+\.sqlite$/.test(name))!;
         const targetDbName = fs.readdirSync(targetHome).find(name => /^state_\d+\.sqlite$/.test(name))!;
@@ -130,12 +118,24 @@ it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'in
       }
       let prepared = await prepareExternalCodexSessionForResume(id);
       expect(path.basename(prepared!)).toBe(filename);
+      const privateCopies: Array<{ file: string; contents: string }> = [];
+      if (mode === 'duplicate-lineage') {
+        for (const ancestor of ancestors) {
+          const imported = path.join(targetHome, path.relative(sourceHome, ancestor.file));
+          const copy = path.join(path.dirname(imported), path.basename(imported).replace('T10-13-41-', 'T10-13-42-'));
+          fs.copyFileSync(imported, copy);
+          expect(fs.statSync(copy, { bigint: true }).ino).not.toBe(fs.statSync(imported, { bigint: true }).ino);
+          privateCopies.push({ file: copy, contents: ancestor.contents });
+        }
+        const oldest = privateCopies[0]!;
+        fs.writeFileSync(oldest.file, oldest.contents.replace('ancestor-history-', 'conflict-history-'));
+        await expect(prepareCodexRolloutForResume(id, prepared!, targetHome, true)).rejects.toThrow('ambiguous paginated history ancestor');
+        fs.writeFileSync(oldest.file, oldest.contents);
+        expect(await prepareCodexRolloutForResume(id, prepared!, targetHome, true)).toBe(prepared);
+      }
       if (mode.startsWith('indexed')) {
-        // Simulate an already-imported child from the old version, without ancestors.
         for (const ancestor of ancestors) fs.rmSync(path.join(targetHome, path.relative(sourceHome, ancestor.file)), { force: true });
-        // Windows' old extended-path fallback flattened the selected file here.
         const broken = path.join(targetHome, 'sessions', `rollout-cindy-adopted-3-${filename}`);
-        // Recreate an old release's sole selected path and index.
         fs.renameSync(prepared!, broken);
         expect(fs.existsSync(prepared!)).toBe(false);
         const dbName = fs.readdirSync(targetHome).filter(name => /^state_\d+\.sqlite$/.test(name)).sort().at(-1)!;
@@ -161,6 +161,9 @@ it.skipIf(!binary).each(['import', 'indexed', 'indexed-reverted', 'lineage', 'in
         expect(requests.some(body => body.includes(ancestor.marker))).toBe(true);
         expect(fs.readFileSync(ancestor.file, 'utf8')).toBe(ancestor.contents);
         expect(fs.readFileSync(path.join(targetHome, path.relative(sourceHome, ancestor.file)), 'utf8')).toBe(ancestor.contents);
+      }
+      for (const copy of privateCopies) {
+        expect(fs.readFileSync(copy.file, 'utf8')).toBe(copy.contents);
       }
       expect(fs.readFileSync(sourcePath, 'utf8')).toBe(original);
       expect(fs.readFileSync(prepared!, 'utf8')).toContain('Continue the imported task.');

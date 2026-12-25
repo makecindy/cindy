@@ -24,10 +24,9 @@ export function asyncBrowserRoute(handler: BrowserRouteHandler): BrowserRouteHan
  * Query string takes precedence over body for consistency with GET routes.
  */
 /** Resolve the profile context requested by query/profile parameters. */
-export function getProfileContext(
-  req: BrowserRequest,
-  ctx: BrowserRouteContext,
-): ProfileContext | { error: string; status: number } {
+export function readRequestedBrowserProfileName(
+  req: Pick<BrowserRequest, "query" | "body">,
+): string | undefined {
   let profileName: string | undefined;
 
   // Check query string first (works for GET and POST)
@@ -42,6 +41,14 @@ export function getProfileContext(
       profileName = normalizeOptionalString(body.profile);
     }
   }
+  return profileName;
+}
+
+export function getProfileContext(
+  req: BrowserRequest,
+  ctx: BrowserRouteContext,
+): ProfileContext | { error: string; status: number } {
+  const profileName = readRequestedBrowserProfileName(req);
 
   try {
     return ctx.forProfile(profileName);

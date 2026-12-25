@@ -1,11 +1,3 @@
-/**
- * 日志上报目标的构建期注入校验。
- *
- * 这一层承接了原先由 typecheck 提供的 fail-closed 保证（值写在 TS 的
- * `Record<CindyRegion, …>` 里时，「新增区域忘了做选择」会直接编译失败）。值搬进
- * gitignore 的 JSON 后，唯一能拦下漏配的地方就是这里，所以每条硬失败都必须有用例钉住——
- * 把它们改成"缺失就静默跳过"会让一次漏配变成发版后才发现的观测能力真空。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -56,25 +48,18 @@ test('mobile build env shares desktop validation and injects only the selected r
   assert.throws(() => mobileLogUploadBuildEnv({ authRegion: 'global', configPath: writeConfig('{bad'), allowMissing: true }), /不是合法 JSON/);
 });
 
-/**
- * 本文件建过的临时目录。用 `afterEach` 统一回收，与 `client-endpoint-build-env.test.mjs`
- * 同款——不用在测试执行期调 `test.after()` 注册根级钩子（那依赖 node:test 的导出形态与
- * 「运行中注册根钩子」这个未承诺的行为）。
- */
 const tempDirs = [];
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** 建一个本用例专属的临时目录（结束时由 afterEach 回收）。 */
 function makeTempDir(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
 
-/** 把一份配置写进临时文件，返回路径。逐个用例独立目录，结束即清理。 */
 function writeConfig(config) {
   const file = path.join(makeTempDir('cindy-log-upload-cfg-'), 'log-upload.json');
   fs.writeFileSync(file, typeof config === 'string' ? config : JSON.stringify(config));
@@ -135,10 +120,6 @@ test('文件不存在 ⇒ 抛错并说明真值来源', () => {
   );
 });
 
-/**
- * 2026-08-04 review P1：版本无关 / 开源打包用 allowMissing，配置文件缺失时不抛、返回 null
- * （功能整体关闭），拉仓即可打包。但只放宽「缺失」——文件在但内容损坏仍硬失败。
- */
 test('allowMissing: 文件不存在 ⇒ 返回 null（不抛）', () => {
   const dir = makeTempDir('cindy-log-upload-allowmissing-');
   assert.equal(
@@ -253,7 +234,6 @@ test('desktopLogUploadBuildEnv: 只注入本构建区域那一个目标', () => 
   const payload = JSON.parse(cnEnv[LOG_UPLOAD_TARGET_ENV]);
   assert.equal(payload.region, 'cn');
   assert.equal(payload.project, 'cn-proj');
-  // cn 包里物理上不含 global 的地址 —— 这是比"运行时按 region 选"更强的隔离。
   assert.ok(!cnEnv[LOG_UPLOAD_TARGET_ENV].includes('global-proj'));
   assert.ok(!cnEnv[LOG_UPLOAD_TARGET_ENV].includes('global-log'));
 });
@@ -278,7 +258,6 @@ test('注入串可被客户端解析回同一目标(两侧形状对齐)', () => 
     LOG_UPLOAD_TARGET_ENV
   ];
   const payload = JSON.parse(raw);
-  // 客户端 parseInjectedTarget 要求的四个字段齐全,且 endpointHost 是纯主机名。
   assert.deepEqual(Object.keys(payload).sort(), [
     'endpointHost',
     'logstore',

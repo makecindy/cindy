@@ -3,15 +3,9 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult, LiziMcpSessionContext } from '../types.js';
 import { errorPayload, okPayload } from './_payload.js';
 
-/**
- * 伙伴的主力电脑（docs/product-rules/cloud-companions.md §3.1）：伙伴属于账号，主力电脑只决定它在哪台
- * 电脑上运行。用户在任何一台电脑上能看和换的，Agent 也能（agent-user-parity.md）。换电脑会把伙伴的
- * 运行交给另一台电脑，按当前任务的权限档处理（Full Access 不拦，Auto 审阅，Ask 确认）。
- */
 export interface TeammateHomeComputerWire {
   deviceId: string;
   name: string;
-  /** The computer this tool runs on. */
   isSelf: boolean;
 }
 
@@ -19,7 +13,6 @@ export interface TeammateHomeCallbacks {
   get(params: { callerSessionId: string; teammateId: string }): Promise<ControlResult<{
     teammateId: string;
     home: TeammateHomeComputerWire | null;
-    /** local: this computer runs it; remote: its home is asked; takeOver: only this computer can continue it; unavailable: see reason. */
     mode: 'local' | 'remote' | 'takeOver' | 'unavailable';
     reason?: string;
     choices: TeammateHomeComputerWire[];

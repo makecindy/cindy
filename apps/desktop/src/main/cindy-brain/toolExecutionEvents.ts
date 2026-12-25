@@ -1,13 +1,11 @@
 import { redactSensitiveText, redactSensitiveTextDeep } from '@cindy/maker-shared/error-redaction';
 import type { GhostToolExecutionData } from '../../shared/ghost.js';
 
-/** Only the tool events already produced by the shared translators; no fabricated native progress. */
 export function isToolExecutionEvent(type: string): boolean {
   return type === 'tool_use' || type === 'tool_result' || type === 'tool_result_full'
     || type === 'agent_task_update' || type === 'error';
 }
 
-/** Copy a bounded snapshot without serializing an unbounded tool result or invoking accessors. */
 export function projectToolExecutionEvent(sessionId: string, event: {
   type: string; data?: unknown; source?: string;
 }): GhostToolExecutionData {
@@ -21,7 +19,7 @@ export function projectToolExecutionEvent(sessionId: string, event: {
   };
   const copy = (value: unknown, depth = 0): unknown => {
     if (--nodes < 0 || bytes < 32 || depth > 8) { truncated = true; return null; }
-    bytes -= 16; // Punctuation and scalar overhead, conservatively charged per node.
+    bytes -= 16;
     if (typeof value === 'string') {
       if (/^data:(?:image|audio|video)\//i.test(value)) { truncated = true; return null; }
       return text(value);
@@ -59,14 +57,12 @@ export function projectToolExecutionEvent(sessionId: string, event: {
       if (key.length > 128 || key === '__proto__') { truncated = true; continue; }
       if (key === 'processMedia') { truncated = true; continue; }
       bytes -= Buffer.byteLength(JSON.stringify(key)) + 2;
-      // Reuse the canonical credential-field rules without serializing the value.
       const probe = `${key}: cindy_observer_probe`;
       result[key] = copy(redactSensitiveText(probe) !== probe ? '[REDACTED]' : property.value, depth + 1);
     }
     return result;
   };
   const sanitized = redactSensitiveTextDeep(copy(event.data));
-  // Redaction can expand short matches. Bound the resulting snapshot as well.
   bytes = 60_000; nodes = 512; seen = new WeakSet<object>();
   const payload = copy(sanitized);
   return { sessionId, eventType: event.type, ...(event.source ? { source: event.source.slice(0, 64) } : {}),

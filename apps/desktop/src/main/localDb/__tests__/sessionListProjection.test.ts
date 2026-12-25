@@ -1,8 +1,11 @@
 import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { describe, expect, it } from 'vitest';
 
 import { extractMessagePreview, finalizePlainPreview, sessionToCamel } from '../mapper';
 import type { SessionRowWithCount } from '../mapper';
+import { sessions } from '../schema';
+import { IM_SESSION_CHANNEL_SQL } from '../sessionQueries';
 import {
   LATEST_VISIBLE_PREVIEW_FILTER_SQL,
   LIST_PREVIEW_EXTRACT_SQL,
@@ -126,7 +129,6 @@ describe('session list SQL preview extract', () => {
     db.close();
   });
 
-  // Regression: the empty import end marker hid the imported task's last reply.
   it.each(['""', ''])('skips empty assistant rows when choosing the preview (content=%j)', (content) => {
     const db = openPreviewDb();
     db.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
@@ -138,6 +140,22 @@ describe('session list SQL preview extract', () => {
 
     expect(db.prepare(extractSql).get('s1')).toEqual({ preview: 'last real reply', role: 'assistant' });
     db.close();
+  });
+
+  it('skips rewound rows when choosing the preview', () => {
+    const db = openPreviewDb();
+    try {
+      db.prepare('INSERT INTO sessions (id) VALUES (?)').run('s1');
+      const insert = db.prepare(
+        `INSERT INTO messages (id, session_id, role, content, rewind_at, created_at) VALUES (?, 's1', ?, ?, ?, ?)`,
+      );
+      insert.run('kept', 'user', JSON.stringify({ text: 'kept question' }), null, 1);
+      insert.run('rewound', 'assistant', JSON.stringify('rewound reply'), 5, 2);
+
+      expect(db.prepare(extractSql).get('s1')).toEqual({ preview: 'kept question', role: 'user' });
+    } finally {
+      db.close();
+    }
   });
 
   it('fallback message count is the exact row total', () => {
@@ -207,6 +225,7 @@ describe('sessionToCamel list preview cache', () => {
     } as SessionRowWithCount);
     expect(session.preview).toBe('cached preview');
     expect(session._count?.messages).toBe(4);
+    expect(session).toHaveProperty('lastUserTurnFromAutomation', false);
   });
 
   it('sanitizes cached listPreview the same way as SQL extracts', () => {
@@ -311,7 +330,34 @@ describe('session list projection backfill SQL', () => {
     db.close();
   });
 
-  // Existing imported tasks hold the '' written by earlier backfills; no later message repairs them.
+  it('refreshes an emptied preview without recounting the history and counts only when the count was dropped', () => {
+    const db = openPreviewDb();
+    db.prepare(
+      `INSERT INTO sessions (id, list_preview, list_preview_role, list_message_count)
+       VALUES ('edited', NULL, NULL, 5), ('dropped', NULL, NULL, NULL)`,
+    ).run();
+    const insert = db.prepare(
+      'INSERT INTO messages (id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?)',
+    );
+    insert.run('e1', 'edited', 'user', JSON.stringify({ text: 'question' }), 1);
+    insert.run('e2', 'edited', 'assistant', JSON.stringify('answer'), 2);
+    insert.run('d1', 'dropped', 'user', JSON.stringify({ text: 'question' }), 1);
+    insert.run('d2', 'dropped', 'message_tombstone', 'null', 2);
+    insert.run('d3', 'dropped', 'assistant', JSON.stringify('answer'), 3);
+
+    db.prepare(SESSION_LIST_PROJECTION_BACKFILL_SQL).run(
+      JSON.stringify([{ id: 'edited' }, { id: 'dropped' }]),
+    );
+
+    expect(
+      db.prepare('SELECT id, list_preview, list_message_count FROM sessions ORDER BY id').all(),
+    ).toEqual([
+      { id: 'dropped', list_preview: 'answer', list_message_count: 3 },
+      { id: 'edited', list_preview: 'answer', list_message_count: 5 },
+    ]);
+    db.close();
+  });
+
   it('replaces a stored empty preview and never stores an empty one again', () => {
     const db = openPreviewDb();
     db.prepare(
@@ -387,5 +433,91 @@ describe('session list projection backfill SQL', () => {
       .get('s1') as { n: number };
     expect(row.n).toBe(2);
     db.close();
+  });
+
+  it('projects IM channel for plugin IM tasks and official Slack while keeping desktop takeovers non-IM', () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          source TEXT NOT NULL DEFAULT 'desktop',
+          im_channel TEXT
+        );
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          agent_meta TEXT,
+          created_at INTEGER NOT NULL
+        );
+        CREATE TABLE plugin_task_requests (
+          id TEXT PRIMARY KEY,
+          operation TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+      `);
+      const insertSession = sqlite.prepare('INSERT INTO sessions (id, source) VALUES (?, ?)');
+      const insertMsg = sqlite.prepare(
+        'INSERT INTO messages (id, session_id, role, content, agent_meta, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      const insertReceipt = sqlite.prepare(
+        'INSERT INTO plugin_task_requests (id, operation, payload) VALUES (?, ?, ?)',
+      );
+
+      insertSession.run('plugin-wechat', 'plugin');
+      insertReceipt.run('plugin-wechat', 'create', JSON.stringify({ imProject: 'chat' }));
+      insertMsg.run(
+        'm1', 'plugin-wechat', 'user', '"hi"',
+        JSON.stringify({ sourcePlugin: { pluginId: 'cindy-wechat-groups', relay: { platform: 'wechat' } } }),
+        10,
+      );
+
+      insertSession.run('plugin-improject-only', 'plugin');
+      insertReceipt.run('plugin-improject-only', 'create', JSON.stringify({ imProject: '/repo' }));
+
+      insertSession.run('plugin-ordinary', 'plugin');
+      insertReceipt.run('plugin-ordinary', 'create', JSON.stringify({ title: 'Code review' }));
+      insertMsg.run('m2', 'plugin-ordinary', 'user', '"review"', JSON.stringify({ sourcePlugin: { pluginId: 'reviewer' } }), 10);
+
+      insertSession.run('official-slack', 'desktop');
+      insertMsg.run('m3', 'official-slack', 'user', '"check PR"', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
+
+      insertSession.run('desktop-takeover', 'desktop');
+      insertMsg.run('m4', 'desktop-takeover', 'user', '"start on desktop"', null, 10);
+      insertMsg.run('m5', 'desktop-takeover', 'user', '"continue in slack"', JSON.stringify({ hookSource: { im: 'slack' } }), 20);
+
+      insertSession.run('desktop-corrupt', 'desktop');
+      insertMsg.run('m6', 'desktop-corrupt', 'user', '"oops"', '{not-json', 10);
+
+      insertSession.run('builtin-x', 'x');
+
+      sqlite
+        .prepare('INSERT INTO sessions (id, source, im_channel) VALUES (?, ?, ?)')
+        .run('slack-slimmed', 'desktop', 'slack');
+      sqlite
+        .prepare('INSERT INTO sessions (id, source, im_channel) VALUES (?, ?, ?)')
+        .run('plugin-slimmed', 'plugin', 'wechat');
+
+      const db = drizzle(sqlite);
+      const rows = db
+        .select({ id: sessions.id, source: sessions.source, imChannel: IM_SESSION_CHANNEL_SQL })
+        .from(sessions)
+        .all();
+      const byId = new Map(rows.map((r) => [r.id, r.imChannel]));
+
+      expect(byId.get('plugin-wechat')).toBe('wechat');
+      expect(byId.get('plugin-improject-only')).toBe('im');
+      expect(byId.get('plugin-ordinary')).toBeNull();
+      expect(byId.get('official-slack')).toBe('slack');
+      expect(byId.get('desktop-takeover')).toBeNull();
+      expect(byId.get('desktop-corrupt')).toBeNull();
+      expect(byId.get('builtin-x')).toBeNull();
+      expect(byId.get('slack-slimmed')).toBe('slack');
+      expect(byId.get('plugin-slimmed')).toBe('wechat');
+    } finally {
+      sqlite.close();
+    }
   });
 });

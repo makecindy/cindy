@@ -24,14 +24,10 @@ export type VoiceInputChatMessage = {
   isStreaming?: boolean;
 };
 
-export function selectedTextForVoiceContext(text: string, mode: 'dictation' | 'rewrite'): string {
-  return mode === 'rewrite' ? text.replace(/\r\n?/g, '\n') : takeRefinementContextHead(text);
-}
-
-export function buildEditorSelectionContext(doc: PMNode, range: { from: number; to: number }, mode: 'dictation' | 'rewrite' = 'dictation') {
+export function buildEditorSelectionContext(doc: PMNode, range: { from: number; to: number }) {
   return {
     selectionBefore: takeRefinementContextTail(doc.textBetween(0, range.from, '\n', '\n')),
-    selectedText: selectedTextForVoiceContext(doc.textBetween(range.from, range.to, '\n', '\n'), mode),
+    selectedText: takeRefinementContextHead(doc.textBetween(range.from, range.to, '\n', '\n')),
     selectionAfter: takeRefinementContextHead(doc.textBetween(range.to, doc.content.size, '\n', '\n')),
   };
 }
@@ -50,13 +46,6 @@ export function buildReplyToMessageFromChatMessages(messages: VoiceInputChatMess
   return undefined;
 }
 
-/**
- * Build the only long-lived history block sent to refinement: prior voice
- * input text, oldest first. Normal chat history is deliberately excluded.
- *
- * The model only needs this as a terminology/style hint, so one bounded block
- * is simpler and less surprising than separate stable/recent fields.
- */
 export function buildVoiceInputHistoryContext(
   newestFirst: ReadonlyArray<{ text: string }>,
 ): Pick<DictationRefinementContext, 'voiceInputHistory'> {

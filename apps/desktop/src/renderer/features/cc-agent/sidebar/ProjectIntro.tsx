@@ -1,9 +1,3 @@
-/**
- * Introduction shown before someone's first project (2026-11-18 user request;
- * docs/product-rules/project-settings.md). Three cards say what a project is good for: the
- * results are files in your own folder, a new task needs no briefing, and separate work stays
- * separate. Each has a small scene that plays once.
- */
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileText, Folder, FolderOpen, FolderPlus } from 'lucide-react';
@@ -20,16 +14,10 @@ function projectIntroSeen(): boolean {
   try {
     return !!localStorage.getItem(SEEN_KEY);
   } catch {
-    // Storage that cannot be read cannot record "seen" either: do not show it every time.
     return true;
   }
 }
 
-/**
- * Someone who already works in projects needs no introduction. The sidebar and the new-task page
- * keep both lists loaded, and they are where the form opens from; a list that has not loaded is
- * unknown, which is not the same as empty.
- */
 function hasNoProjectYet(): boolean {
   const local = recentWorkdirsStore.get();
   if (
@@ -44,11 +32,6 @@ function hasNoProjectYet(): boolean {
     .some((session) => session.workspaceKind === 'project');
 }
 
-/**
- * Whether the introduction stands in front of the new-project form. Every entrance opens the
- * same form, so the form decides here instead of each entrance: true for someone with no project
- * yet, once per computer, recorded as soon as it shows, and false again once it is closed.
- */
 export function useProjectIntro(create: boolean): [boolean, () => void] {
   const [intro, setIntro] = useState(() => create && !projectIntroSeen() && hasNoProjectYet());
   useEffect(() => {
@@ -56,7 +39,6 @@ export function useProjectIntro(create: boolean): [boolean, () => void] {
     try {
       localStorage.setItem(SEEN_KEY, '1');
     } catch {
-      // Shown this once without a record.
     }
   }, [intro]);
   return [intro, () => setIntro(false)];
@@ -95,13 +77,10 @@ const PANEL = 'rounded-lg border border-[var(--border-default)] bg-[var(--confir
 const ROW = 'flex h-[11px] items-center gap-2';
 const LINE = 'h-1.5 rounded-full bg-[var(--border-default)]';
 const NAME = 'h-1.5 rounded-full bg-[var(--text-tertiary)]';
-/** The wrapper carries the motion: nothing animates on SVG. */
 const ICON = 'first-run-pop flex shrink-0 text-[var(--text-secondary)]';
-/** The same colours as a real row's dot: green for a new result, blue for waiting on you. */
 const NEW_RESULT = 'size-1.5 shrink-0 rounded-full bg-[var(--card-status-done)]';
 const AWAITING = 'size-1.5 shrink-0 rounded-full bg-[var(--card-status-awaiting)]';
 
-/** Files: the project is one folder, and what gets made arrives in it file by file. */
 function FilesScene({ start }: { start: number }) {
   return (
     <div className="flex w-[78%] items-center gap-3">
@@ -125,11 +104,9 @@ function FilesScene({ start }: { start: number }) {
   );
 }
 
-/** Context: a new task is given the project, and the project's files come with it. */
 function ContextScene({ start }: { start: number }) {
   return (
     <div className={cn('flex w-[72%] flex-col gap-2 px-2.5 py-2.5', PANEL)}>
-      {/* The project chip of the new-task composer. */}
       <span className="first-run-pop flex h-3.5 w-[58%] items-center gap-1.5 rounded-full bg-[var(--surface-chip)] px-1.5 text-[var(--text-secondary)]" style={at(start)}>
         <FolderOpen size={9} strokeWidth={2.2} className="shrink-0" />
         <span className={cn('flex-1', NAME)} />
@@ -149,7 +126,6 @@ function ContextScene({ start }: { start: number }) {
   );
 }
 
-/** Separate: two projects side by side, each collecting its own tasks. */
 function SeparateScene({ start }: { start: number }) {
   return (
     <div className="flex w-[84%] gap-2">

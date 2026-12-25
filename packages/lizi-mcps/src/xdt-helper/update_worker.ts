@@ -1,8 +1,4 @@
-/**
- * xdt-helper/update_worker.ts —— 修改已创建 worker 的展示角色名(role)与 team 内唯一标识(label)。
- * 只改身份元数据,不改 Agent/模型/权限,也不重启会话。
- */
-
+import type { OrcaRosterReceipt } from '../orca/rosterReceipt.js';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -10,7 +6,7 @@ import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../lizi_xdtHelperMcpServer.js';
 import { okPayload, errorPayload } from './_payload.js';
 
-export interface UpdateWorkerDeps {
+export interface UpdateWorkerDeps extends OrcaRosterReceipt {
   getSessionContext?: () => {
     sessionId?: string;
   };
@@ -67,6 +63,7 @@ export function registerUpdateWorkerTool(
       if (role === undefined && label === undefined) {
         return errorPayload('INVALID_PARAMS', 'role or label required');
       }
+      const receipt = await deps.captureRosterReceipt?.(ctx.sessionId);
       const result = await deps.updateWorker({
         callerLeadSessionId: ctx.sessionId,
         workerId: worker_id,
@@ -79,6 +76,7 @@ export function registerUpdateWorkerTool(
         }
         return errorPayload(result.errorCode, result.message);
       }
+      receipt?.confirmMembers([result]);
       return okPayload({
         worker_id: result.workerId,
         role: result.role,

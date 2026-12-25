@@ -4,14 +4,12 @@ import { ghostCanRead } from '../cindy-media/ledger.js';
 import { buildRangedFileResponse } from '../cindy-media/rangeResponse.js';
 import type { PluginFileAccess } from './pluginFiles.js';
 
-/** Reuse the panel's Library resolver and media ownership ledger, never page paths. */
 export function createPluginFileAccessCore(media: {
   resolveSafe(uri: string): { hash: string };
   openBlobFile(uri: string): Promise<{ file: FileHandle; totalSize: number; mimeType: string }>;
 }, deps: {
   libraryPath(instance: string, relativePath: string): Promise<string | null>;
   libraryMime(relativePath: string): string;
-  /** Live, link-checked handoff copy of this instance; null when expired or deleted. */
   openHandoff?(instance: string, ref: string): Promise<{ file: FileHandle; size: number; mimeType: string } | null>;
 }): PluginFileAccess {
   const open = async (instance: string, uri: string) => {

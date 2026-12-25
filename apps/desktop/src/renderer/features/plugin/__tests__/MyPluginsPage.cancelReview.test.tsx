@@ -17,6 +17,10 @@ const host = vi.hoisted(() => ({
 vi.mock('electron', () => ({
   ipcMain: { handle: (name: string, handler: (event: unknown, raw: unknown) => Promise<unknown>) => host.handlers.set(name, handler) },
 }));
+vi.mock('../../../../main/appSessionState', () => ({
+  activeOwnerScopeKey: () => 'synthetic:1',
+  isAppSessionBoundaryPending: () => false,
+}));
 vi.mock('../../../../main/security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 vi.mock('../../../../main/plugin-contributions/host', () => ({
   cancelPluginReview: host.cancelReview,
@@ -53,6 +57,10 @@ const pending: ContributionReleaseView = {
   content: { name: 'My Plugin', description: 'Description', iconUrl: null, permissions: [], manifestView: { releaseNotes: 'Complete version changes' } },
 };
 
+const frame = { parent: null };
+const trustedEvent = { senderFrame: frame, sender: { mainFrame: frame, isDestroyed: () => false, on: vi.fn() } };
+const scope = { assertCurrent: expect.any(Function) };
+
 function view(options: { market?: 'disabled' | 'archived'; queriedAt?: string } = {}) {
   let current = pending;
   const plugin = () => ({
@@ -68,9 +76,8 @@ function view(options: { market?: 'disabled' | 'archived'; queriedAt?: string } 
     detail: async () => ({ plugin: plugin(), history: options.market ? [{ eventId: 'archive', type: 'disabled', ...(options.market === 'archived' ? { pluginStatus: 'archived' as const } : {}), at, releaseId: null, version: null, submissionId: null, revision: null, reason: '归档处理原因' }] : [], nextCursor: null, queriedAt: options.queriedAt ?? at }),
     releases: async () => ({ releases: [current], nextCursor: null, queriedAt: at }),
     submission: async () => current,
-    // Match preload's real envelope, then exercise the actual strict Main IPC handler.
     cancelReview: vi.fn(async (pluginId, release) => {
-      const result = await host.handlers.get('plugin-contributions:cancel-review')!({}, { pluginId, release });
+      const result = await host.handlers.get('plugin-contributions:cancel-review')!(trustedEvent, { pluginId, release });
       current = result as ContributionReleaseView;
       return current;
     }),
@@ -118,7 +125,7 @@ describe('review cancellation through the real confirmation and IPC validation',
     fireEvent.click(within(dialog).getByRole('button', { name: `${prefix}.cancelReview` }));
     await waitFor(() => expect(host.cancelReview).toHaveBeenCalledExactlyOnceWith('plugin', {
       releaseId: pending.releaseId, sha256: pending.sha256, revision: pending.revision,
-    }));
+    }, undefined, scope));
     expect(await screen.findByText(`${prefix}.${status === 'cancelled' ? 'cancelReviewCompleted' : 'cancelReviewAlreadyFinal'}`)).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('button', { name: `${prefix}.cancelReview` })).toBeNull());
   });
@@ -137,8 +144,6 @@ describe('review cancellation through the real confirmation and IPC validation',
   });
 });
 
-// Production detail visibility is the acknowledgement boundary for market results.
-// Existing cancellation tests do not cover archive reasons or stale detail reads.
 describe('market result visibility', () => {
   it('shows the market reason and compatible archive event, and acknowledges it after a fresh detail read', async () => {
     review.updates = [{ pluginId: 'plugin', key: 'archive', status: 'archived', decidedAt: at, unread: true,

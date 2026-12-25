@@ -1,11 +1,3 @@
-/**
- * extractToolResultMedia.test.ts
- * ---------------------------------------------------------------------------
- * Locks in the unified media extractor used by MessageStream / AgentActionRow.
- * If this changes shape, the chat bubble rendering of tool-output media
- * silently breaks (no test → no signal).
- */
-
 import { describe, it, expect } from 'vitest';
 import {
   extractAnchorCardId,
@@ -138,10 +130,9 @@ describe('extractToolResultMedia', () => {
       _xdt_model_files: [
         { provider: 'wrong', fileId: 'a'.repeat(24) },
         { provider: 'mivo', fileId: 'short' },
-        { provider: 'mivo' }, // missing fileId
+        { provider: 'mivo' },
       ],
     });
-    // None matched → no modelFile pairing.
     expect(extractToolResultMedia(r)[0].modelFile).toBeUndefined();
   });
 
@@ -153,9 +144,6 @@ describe('extractToolResultMedia', () => {
   });
 
   it('attaches cindy-provider modelFile (意识 3D 链路:GLB 已在媒体总仓)', () => {
-    // Mirrors xd-mivo ghost poll_3d_result output: preview via cindy-media
-    // image + model paired via cindy-media GLB url. Renderer routes the
-    // preview click to ModelLightbox (blob source) instead of ImageLightbox.
     const hash = 'f'.repeat(64);
     const r = JSON.stringify({
       ok: true,
@@ -174,9 +162,6 @@ describe('extractToolResultMedia', () => {
   });
 
   it('extracts ghost-world audio tracks (xdt_audio_tracks, cindy-media 协议)', () => {
-    // Mirrors xd-mivo ghost poll_result output for Suno music: per-track
-    // cindy-media audio url + cover/title/tags/lyrics/duration metadata,
-    // hoisted to top-level by cindy-tools mcpServer.
     const audioUrl = `cindy-media://blobs/${'a'.repeat(64)}.mp3`;
     const coverUrl = `cindy-media://blobs/${'b'.repeat(64)}.jpg`;
     const r = JSON.stringify({
@@ -235,7 +220,6 @@ describe('extractToolResultMedia', () => {
     const items = extractToolResultMedia(r);
     expect(items.map((i) => i.kind)).toEqual(['image', 'audio']);
     expect(items[1].audioInCard).toBe(true);
-    // 无令牌时不打标(老消息/未入卡)。
     const plain = extractToolResultMedia(JSON.stringify({
       xdt_audio_tracks: [{ kind: 'music', xdt_audio_url: audioUrl }],
     }));
@@ -251,7 +235,6 @@ describe('extractToolResultMedia', () => {
     expect(items).toHaveLength(1);
     expect(items[0].kind).toBe('image');
     expect(items[0].imageInCard).toBe(true);
-    // 无令牌 / 非布尔 true 时不打标。
     const plain = extractToolResultMedia(JSON.stringify({ xdt_image_urls: [img] }));
     expect(plain[0].imageInCard).toBeUndefined();
     const bogus = extractToolResultMedia(JSON.stringify({
@@ -281,11 +264,10 @@ describe('extractToolResultMedia', () => {
     const r = JSON.stringify({
       xdt_image_urls: ['cindy-media://blobs/' + 'e'.repeat(64) + '.png'],
       _xdt_model_files: [
-        { provider: 'cindy', url: 'https://evil.example/x.glb' }, // wrong scheme
-        { provider: 'cindy', url: 'cindy-media://blobs/' + 'f'.repeat(64) + '.fbx' }, // no in-app viewer
-        // .gltf 不在媒体总仓扩展名白名单(协议取件必失败),同样拒绝。
+        { provider: 'cindy', url: 'https://evil.example/x.glb' },
+        { provider: 'cindy', url: 'cindy-media://blobs/' + 'f'.repeat(64) + '.fbx' },
         { provider: 'cindy', url: 'cindy-media://blobs/' + 'f'.repeat(64) + '.gltf' },
-        { provider: 'cindy' }, // missing url
+        { provider: 'cindy' },
       ],
     });
     expect(extractToolResultMedia(r)[0].modelFile).toBeUndefined();

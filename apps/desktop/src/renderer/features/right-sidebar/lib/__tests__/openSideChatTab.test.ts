@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskGuestPeer } from '@cindy/device-link';
+import { CODEX_RESUME_NOT_READY_WIRE_MESSAGE } from '@cindy/maker-shared/agent-input-projection';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { __resetTabGroupsForTest } from '../../tabGroups';
+import { __resetTabGroupsForTest, getGroupActiveTabId, setGroupActiveTabId, setTabGroup } from '../../tabGroups';
+import {
+  __resetGlobalTabsForTest,
+  addGlobalPluginTab,
+  getActiveGlobalTabId,
+  setActiveGlobalTabId,
+  setActiveSidebarSessionId,
+  subscribeRevealSessionTab,
+} from '../../globalTabs';
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(), list: vi.fn(), pin: vi.fn(), merge: vi.fn(), add: vi.fn(), patchTab: vi.fn(), getWindow: vi.fn(),
@@ -15,9 +24,13 @@ const mocks = vi.hoisted(() => ({
   patched: new Set<(payload: any, stamp?: any) => void>(),
   remote: new Set<(push: any, stamp?: any) => void>(),
   bucketListeners: new Set<(sessionId: string) => void>(),
+  activeTabId: null as string | null,
   hydrated: true,
+  untrackedCreate: null as ((parentId: string) => Promise<unknown>) | null,
 }));
-vi.mock('@/lib/makerTransport', () => ({ makerApiForSticky: () => ({ createSideChat: mocks.create, listSideChats: mocks.list }) }));
+vi.mock('@/lib/makerTransport', () => ({
+  makerApiForSticky: () => ({ createSideChat: mocks.untrackedCreate ?? mocks.create, listSideChats: mocks.list }),
+}));
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: () => mocks.device }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, applyPatch: mocks.patch, getDeviceName: () => 'Host' } }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: (id: string) => mocks.findSession(id) } }));
@@ -37,7 +50,7 @@ vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, info: mocks.info } 
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
 vi.mock('../../store', () => ({
   addTab: mocks.add, closeTab: mocks.close, setActiveTab: mocks.activate, patchTabState: mocks.patchTab,
-  ensureHydrated: vi.fn(), getBucket: () => ({ tabs: mocks.tabs, hydrated: mocks.hydrated }),
+  ensureHydrated: vi.fn(), getBucket: () => ({ tabs: mocks.tabs, activeTabId: mocks.activeTabId, hydrated: mocks.hydrated }),
   subscribe: (listener: (sessionId: string) => void) => {
     mocks.bucketListeners.add(listener); return () => mocks.bucketListeners.delete(listener);
   },
@@ -61,19 +74,18 @@ import {
   watchSideChatTabs,
 } from '../openSideChatTab';
 
-// Unit: the user entry must not leave unreachable children or route a remote child locally.
-// Existing sidebar openers do not create task branches; minimal failures are a rejected tab write
-// and a controller restart with an existing child but an empty local tab bucket.
 describe('side chat task entry', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     __resetTabGroupsForTest();
+    __resetGlobalTabsForTest();
     __resetPendingSideChatsForTest();
     window.localStorage.clear();
     setDataOwnerGeneration('owner', 1);
     mocks.created.clear(); mocks.patched.clear(); mocks.remote.clear();
-    mocks.bucketListeners.clear(); mocks.hydrated = true;
+    mocks.bucketListeners.clear(); mocks.hydrated = true; mocks.untrackedCreate = null;
     mocks.device = null;
+    mocks.activeTabId = null;
     mocks.tabs = [];
     mocks.create.mockResolvedValue({ id: 'child' });
     mocks.list.mockResolvedValue([{ id: 'child' }]);
@@ -104,8 +116,6 @@ describe('side chat task entry', () => {
     mocks.status.mockResolvedValue(undefined);
   });
 
-  // Unit: opening a side chat must reveal the tab and preserve the draft before
-  // host fork settles, then bind the resolved child onto the same tab.
   it('opens the parent sidebar immediately while forking in the background and binds the child', async () => {
     let finishFork!: (child: { id: string }) => void;
     mocks.create.mockReturnValueOnce(new Promise(resolve => { finishFork = resolve; }));
@@ -142,9 +152,6 @@ describe('side chat task entry', () => {
     expect(mocks.cache.mock.invocationCallOrder[0]).toBeLessThan(mocks.patchTab.mock.invocationCallOrder[0]);
   });
 
-  // Unit, #6529: /side used to clear the composer while dropping its files.
-  // Preserve image/file metadata without recycling shared parent files when
-  // tab persistence or background fork fails.
   it('transfers attachments and preserves them without consuming original files on failure', async () => {
     const attachments = [{ id: 'img', path: '/staged/image.png', category: 'image', annotated: true }] as any;
     expect(await openSideChatTab('parent', { prompt: 'question', attachments })).toBe(true);
@@ -176,8 +183,6 @@ describe('side chat task entry', () => {
     expect(mocks.reveal).not.toHaveBeenCalled();
   });
 
-  // Unit, #12799: a failed state write used to expose a ready child and could
-  // dispatch the queued send before the tab could be saved. Retry by child id.
   it('keeps the preview pending until binding saves and retries the same fork on failure', async () => {
     let failBinding!: (error: Error) => void;
     mocks.patchTab.mockReturnValueOnce(new Promise((_, reject) => { failBinding = reject; }));
@@ -196,8 +201,6 @@ describe('side chat task entry', () => {
     expect(mocks.create).toHaveBeenCalledOnce();
   });
 
-  // Unit, #12799: close can race the fork or the subsequent tab write. Either
-  // way the branch must be reclaimed before it can be used for a send.
   it.each(['fork', 'bind'])('deletes the child if the user closes the pending tab during %s', async phase => {
     let finishFork!: (child: { id: string }) => void;
     let finishBinding!: () => void;
@@ -222,8 +225,6 @@ describe('side chat task entry', () => {
     expect(getPendingSideChat('tab-0')).toBeUndefined();
   });
 
-  // Unit: background fork failure closes an empty pending tab automatically,
-  // but keeps the tab retryable when the user already has draft text or a queued send.
   it.each([false, true])('handles background fork failure with userContent=%s', async hasContent => {
     let failFork!: (err: Error) => void;
     mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFork = reject; }));
@@ -248,8 +249,75 @@ describe('side chat task entry', () => {
     }
   });
 
-  // Unit merge regression: menu placement must apply synchronously to the
-  // optimistic tab, and a concurrent creation push must not duplicate or steal it.
+  it('observes a fork rejected while the tab is still being saved without raising an unhandled rejection', async () => {
+    let failFork!: (err: Error) => void;
+    let finishAdd!: () => void;
+    const fork = new Promise((_, reject) => { failFork = reject; });
+    mocks.untrackedCreate = () => fork;
+    mocks.add.mockImplementationOnce((_parent, kind, state, opts?: { onOptimisticAdd?: (tabId: string) => void }) => {
+      const tab = { id: 'tab-0', kind, state };
+      mocks.tabs = [tab];
+      opts?.onOptimisticAdd?.(tab.id);
+      return new Promise(resolve => { finishAdd = () => resolve(tab); });
+    });
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const opened = openSideChatTab('parent');
+      await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledOnce());
+      const draftKey = getPendingSideChat('tab-0')!.draftKey;
+      failFork(new Error("Error invoking remote method 'maker:side-chat:v1': Error: [PRECONDITION_FAILED] Could not create a side chat from this history"));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(unhandled).not.toHaveBeenCalled();
+      finishAdd();
+      expect(await opened).toBe(true);
+      await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-0', { skipBeforeClose: true }));
+      expect(mocks.error).toHaveBeenCalledExactlyOnceWith('chat.sideChat.failed');
+      expect(mocks.clear).toHaveBeenCalledExactlyOnceWith(draftKey);
+      expect(getPendingSideChat('tab-0')).toBeUndefined();
+      expect(mocks.status).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
+  });
+
+  it.each([
+    {
+      name: 'unsupported history without implying retry',
+      wire: '[FORK_UNSUPPORTED_HISTORY] Could not create a side chat from this history',
+      expectedKey: 'chat.sideChat.historyUnavailable',
+    },
+    {
+      name: 'permanent Codex native history unavailability without echoing raw detail',
+      wire: '[CODEX_FORK_STATE_UNAVAILABLE] Native history state is unavailable',
+      expectedKey: 'chat.sideChat.historyUnavailable',
+    },
+    {
+      name: 'transient Codex resume-not-ready state',
+      wire: `[CODEX_FORK_STATE_UNAVAILABLE] ${CODEX_RESUME_NOT_READY_WIRE_MESSAGE}`,
+      expectedKey: 'chat.errorBanner.codexResumeNotReady',
+    },
+    {
+      name: 'legacy host generic precondition fallback',
+      wire: '[PRECONDITION_FAILED] Could not create a side chat from this history',
+      expectedKey: 'chat.sideChat.failed',
+    },
+  ])('classifies $name while preserving drafts and retry flow', async ({ wire, expectedKey }) => {
+    let failFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFork = reject; }));
+    expect(await openSideChatTab('parent', { prompt: 'keep draft' })).toBe(true);
+    mocks.draftHasContent.mockReturnValue(true);
+    failFork(new Error(`Error invoking remote method 'maker:side-chat:v1': Error: ${wire}`));
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledExactlyOnceWith(expectedKey));
+    expect(getPendingSideChat('tab-0')).toMatchObject({ status: 'failed', errorMessage: expectedKey });
+    expect(mocks.clear).not.toHaveBeenCalled();
+    mocks.create.mockResolvedValueOnce({ id: 'retried-child' });
+    expect(retryPendingSideChatCreation('parent', 'tab-0')).toBe(true);
+    await vi.waitFor(() => expect(mocks.tabs).toContainEqual(
+      expect.objectContaining({ id: 'tab-0', state: { sessionId: 'retried-child', deviceId: null } }),
+    ));
+  });
+
   it.each([false, true])('keeps menu placement when a duplicate restored tab exists=%s', async duplicateRestored => {
     let finishFork!: (child: { id: string }) => void;
     mocks.create.mockReturnValueOnce(new Promise(resolve => { finishFork = resolve; }));
@@ -288,10 +356,6 @@ describe('side chat task entry', () => {
     ));
   });
 
-  // Unit, #9136: the host denies maker:side-chat:v1 / list:v1 to shared-task
-  // guests and the UI fell back to the generic "try again" toast. Missed entry
-  // gates must answer locally with the real reason and send nothing. Recovery
-  // re-checks per read: a watcher can start before the guest origin resolves.
   it('answers shared-task guests locally without asking the host', async () => {
     mocks.device = sharedTaskGuestPeer('task', 'member', 'host');
     expect(await openSideChatTab('parent', { quote: 'selected answer' })).toBe(false);
@@ -301,9 +365,6 @@ describe('side chat task entry', () => {
     expect(mocks.list).not.toHaveBeenCalled();
   });
 
-  // Unit, #9136 review: /side shows this reason. An archived main task used to
-  // be told to "open from the main task"; a guest whose list snapshot lacks the
-  // origin must still be recognised from the caller's resolved device.
   it.each([
     [{ status: 'active' }, undefined, null],
     [{ status: 'active' }, sharedTaskGuestPeer('task', 'member', 'host'), 'chat.sideChat.sharedTaskUnavailable'],
@@ -311,6 +372,39 @@ describe('side chat task entry', () => {
     [{ status: 'active', source: 'review' }, null, 'chat.sideChat.mainTaskOnly'],
   ])('explains why %o on %s cannot open a side chat', (patch, deviceId, expected) => {
     expect(sideChatUnavailableKey({ id: 'parent', ...patch } as Session, deviceId)).toBe(expected);
+  });
+
+  it.each([{}, { quote: 'selected answer' }, { prompt: 'follow-up' }])(
+    'opens an independent branch from a companion main chat with %o', async options => {
+      mocks.findSession.mockReturnValue({
+        id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+      } as Session);
+      expect(await openSideChatTab('parent', options)).toBe(true);
+      expect(mocks.create).toHaveBeenCalledExactlyOnceWith('parent');
+      const draftKey = getPendingSideChat('tab-0')!.draftKey;
+      if ('prompt' in options) {
+        expect(mocks.save).toHaveBeenCalledWith(draftKey, {
+          text: { type: 'doc', text: options.prompt }, attachments: [],
+        });
+      }
+      if ('quote' in options) {
+        expect(mocks.quote).toHaveBeenCalledWith(draftKey, { text: options.quote });
+      }
+    },
+  );
+
+  it.each(['canonical', 'thread', 'group', undefined])('restores branches only for the companion main chat (%s)', async role => {
+    mocks.findSession.mockReturnValue({
+      id: 'parent', source: 'bot', status: 'active', ...(role && { companion: { id: 'bot', role } }),
+    } as Session);
+    await restoreSideChatTabs('parent');
+    if (role === 'canonical') {
+      expect(mocks.add).toHaveBeenCalledWith('parent', 'side-chat', { sessionId: 'child', deviceId: null }, { activate: false });
+    } else {
+      expect(mocks.list).not.toHaveBeenCalled();
+      expect(await openSideChatTab('parent', { quote: 'selection in a topic' })).toBe(false);
+      expect(mocks.create).not.toHaveBeenCalled();
+    }
   });
 
   it('recovers remote branches after restart without stealing the active tab', async () => {
@@ -324,8 +418,6 @@ describe('side chat task entry', () => {
     expect(mocks.add).toHaveBeenCalledTimes(1);
   });
 
-  // Unit: restart reconciliation must distinguish a linked task omitted from the
-  // recovery list from a deleted task, and must respect a deliberately closed tab.
   it('keeps an open linked tab after hydration and does not restore a closed one', async () => {
     mocks.tabs = [{ id: 'linked-tab', kind: 'side-chat', state: { sessionId: 'child' } }];
     mocks.list.mockResolvedValue([]);
@@ -339,8 +431,6 @@ describe('side chat task entry', () => {
     expect(mocks.reveal).not.toHaveBeenCalled();
   });
 
-  // Unit: the ordinary page must reopen the same hosted child on its parent,
-  // even when no renderer-local tab survives from the first visit.
   it.each([null, 'execution-host'])('returns to the same parent and reuses the child on %s', async deviceId => {
     mocks.readBatch.mockResolvedValue([
       { sessionId: 'parent', value: { id: 'parent', status: 'active' } },
@@ -378,8 +468,6 @@ describe('side chat task entry', () => {
     expect(mocks.add).not.toHaveBeenCalled();
   });
 
-  // Regression: a phone-created child has no local sidebar row. Durable local
-  // tabs alone cannot discover it; restoring the parent must query the host.
   it('discovers a phone-created branch on the execution computer', async () => {
     await restoreSideChatTabs('parent');
     expect(mocks.list).toHaveBeenCalledWith('parent');
@@ -420,8 +508,6 @@ describe('side chat task entry', () => {
     expect(mocks.status).not.toHaveBeenCalled();
   });
 
-  // Renderer tier: the archived Lead is missing from the ordinary side-chat list.
-  // A previously saved tab is still available when it missed the archive push.
   it.each([null, 'execution-host'])('keeps a saved tab for an archived Lead on reload (%s)', async deviceId => {
     mocks.device = deviceId;
     mocks.tabs = [{ id: 'saved', kind: 'side-chat', state: { sessionId: 'child', deviceId } }];
@@ -498,8 +584,6 @@ describe('side chat task entry', () => {
     expect(mocks.close).not.toHaveBeenCalled();
   });
 
-  // Unit regression: detached broadcasts are intentionally ignored. The existing
-  // push tests never transferred the tab bucket back to the main window.
   it.each([null, 'execution-host'])('reconciles missed branches after the handoff bucket is hydrated (%s)', async device => {
     mocks.device = device;
     mocks.list.mockResolvedValue([]);
@@ -515,8 +599,6 @@ describe('side chat task entry', () => {
       await restoreSideChatTabs('parent');
       expect(mocks.list).toHaveBeenCalledTimes(1);
       mocks.getWindow.mockResolvedValue({ detached: false });
-      // MainLayout resets the cache then hydrates either the persisted tab list
-      // or the remote window's handed-off snapshot.
       mocks.tabs = [{ id: 'old-tab', kind: 'side-chat', state: { sessionId: 'deleted-child' } }];
       mocks.hydrated = true;
       mocks.bucketListeners.forEach(fn => fn('parent'));
@@ -530,11 +612,6 @@ describe('side chat task entry', () => {
     expect(mocks.bucketListeners.size).toBe(0);
   });
 
-  // 2026-11-27 regression: openSideChatTab previously rejected all plugin engine sessions up front
-  // with chat.sideChat.failed, and buildPreviewSideChatSession dropped agentDeviceId. Coverage gap:
-  // existing tests mocked sessionsStore.findById to null and never passed an acp parent session.
-  // Minimal failing input: active desktop acp parent session (local or with agentDeviceId 'studio').
-  // Tier: unit.
   it.each([null, 'studio'])('opens a side chat for a plugin engine parent session and preserves agentDeviceId (%s)', async (agentDeviceId) => {
     mocks.findSession.mockReturnValue({
       id: 'parent',
@@ -582,5 +659,233 @@ describe('side chat task entry', () => {
     await vi.waitFor(() => expect(mocks.tabs).toContainEqual(
       expect.objectContaining({ id: 'tab-0', state: { sessionId: 'child', deviceId: null } }),
     ));
+  });
+
+  it.each([
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_capacity] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.capacity',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [SHARED_TASK_RECOVERY_rate] [SHARED_TASK_STAGE_allocation] Shared task recovery failed',
+      'sharedTaskRecovery.reason.rate',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] [DEVICE_LIMIT] per-device limit reached',
+      'chat.remoteError.REMOTE_AGENT_DEVICE_LIMIT',
+    ],
+    [
+      '[REMOTE_AGENT_BUSY] too many running tasks',
+      'chat.remoteError.REMOTE_AGENT_BUSY',
+    ],
+  ])('maps side-chat fork error %s to %s', async (wireError, expectedKey) => {
+    mocks.create.mockRejectedValueOnce(new Error(wireError));
+    expect(await openSideChatTab('parent')).toBe(true);
+    await vi.waitFor(() => expect(mocks.error).toHaveBeenCalledWith(expectedKey));
+  });
+
+  it('reveals the new side-chat tab over an active global plugin tab in the same group', async () => {
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setActiveGlobalTabId(rightGlobal.id);
+    const revealed: Array<[string, string]> = [];
+    const unsubscribe = subscribeRevealSessionTab((sid, tabId) => {
+      revealed.push([sid, tabId]);
+    });
+
+    try {
+      expect(await openSideChatTab('parent')).toBe(true);
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(revealed).toEqual([['parent', 'tab-0']]);
+
+      const leftGlobal = addGlobalPluginTab('plugin-left', { groupId: 'left' })!;
+      setActiveGlobalTabId(leftGlobal.id);
+      expect(await openSideChatTab('parent')).toBe(true);
+      expect(getActiveGlobalTabId()).toBe(leftGlobal.id);
+      expect(revealed).toEqual([['parent', 'tab-0'], ['parent', 'tab-1']]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('does not override a global plugin tab selected while addTab is still saving', async () => {
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', rightGlobal.id);
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let resolveAdd!: (tab: { id: string; kind: string; state: unknown }) => void;
+    let createdTab!: { id: string; kind: string; state: unknown };
+    mocks.add.mockImplementationOnce((_parent, kind, state, opts?: { onOptimisticAdd?: (tabId: string) => void }) => {
+      createdTab = { id: `tab-${mocks.tabs.length}`, kind, state };
+      mocks.tabs = [...mocks.tabs, createdTab];
+      opts?.onOptimisticAdd?.(createdTab.id);
+      return new Promise(resolve => { resolveAdd = resolve; });
+    });
+
+    const revealed: Array<[string, string]> = [];
+    const unsubscribe = subscribeRevealSessionTab((sid, tabId) => {
+      revealed.push([sid, tabId]);
+    });
+
+    try {
+      const openPromise = openSideChatTab('parent');
+      await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+
+      expect(getActiveGlobalTabId()).toBeNull();
+      expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
+      expect(revealed).toEqual([['parent', 'tab-0']]);
+
+      setGroupActiveTabId('right', 'parent', rightGlobal.id);
+      setActiveGlobalTabId(rightGlobal.id);
+
+      resolveAdd(createdTab);
+      expect(await openPromise).toBe(true);
+      expect(getActiveGlobalTabId()).toBe(rightGlobal.id);
+      expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
+      expect(revealed).toEqual([['parent', 'tab-0']]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('restores a cleared global plugin tab on addTab failure only when the user stayed on the optimistic tab', async () => {
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', rightGlobal.id);
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let rejectFirstAdd!: (err: Error) => void;
+    mocks.add.mockImplementationOnce((_parent, kind, state, opts?: { onOptimisticAdd?: (tabId: string) => void }) => {
+      const tab = { id: `tab-${mocks.tabs.length}`, kind, state };
+      mocks.tabs = [...mocks.tabs, tab];
+      opts?.onOptimisticAdd?.(tab.id);
+      return new Promise((_, reject) => { rejectFirstAdd = reject; });
+    });
+
+    const firstOpen = openSideChatTab('parent');
+    await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+    expect(getActiveGlobalTabId()).toBeNull();
+
+    rejectFirstAdd(new Error('disk full'));
+    expect(await firstOpen).toBe(false);
+    expect(getActiveGlobalTabId()).toBe(rightGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
+
+    const otherGlobal = addGlobalPluginTab('plugin-right-2', { groupId: 'right' })!;
+    let rejectSecondAdd!: (err: Error) => void;
+    mocks.add.mockImplementationOnce((_parent, kind, state, opts?: { onOptimisticAdd?: (tabId: string) => void }) => {
+      const tab = { id: `tab-${mocks.tabs.length}`, kind, state };
+      mocks.tabs = [...mocks.tabs, tab];
+      opts?.onOptimisticAdd?.(tab.id);
+      return new Promise((_, reject) => { rejectSecondAdd = reject; });
+    });
+
+    const secondOpen = openSideChatTab('parent');
+    await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(2));
+    setGroupActiveTabId('right', 'parent', otherGlobal.id);
+    setActiveGlobalTabId(otherGlobal.id);
+
+    rejectSecondAdd(new Error('disk full'));
+    expect(await secondOpen).toBe(false);
+    expect(getActiveGlobalTabId()).toBe(otherGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe(otherGlobal.id);
+  });
+
+  it('restores a cleared global plugin tab on async fork auto-close only when the user stayed on the optimistic tab', async () => {
+    mocks.tabs = [{ id: 'tab-files', kind: 'file-browser', state: null }];
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', rightGlobal.id);
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let failFirstFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFirstFork = reject; }));
+
+    expect(await openSideChatTab('parent')).toBe(true);
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-1');
+
+    failFirstFork(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-1', { skipBeforeClose: true }));
+    expect(getActiveGlobalTabId()).toBe(rightGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
+
+    const otherGlobal = addGlobalPluginTab('plugin-right-2', { groupId: 'right' })!;
+    let failSecondFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failSecondFork = reject; }));
+
+    expect(await openSideChatTab('parent')).toBe(true);
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-1');
+
+    setGroupActiveTabId('right', 'parent', otherGlobal.id);
+    setActiveGlobalTabId(otherGlobal.id);
+
+    failSecondFork(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledTimes(2));
+    expect(getActiveGlobalTabId()).toBe(otherGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe(otherGlobal.id);
+  });
+
+  it.each(['left', 'right'] as const)('handles async fork rollback with a competing %s task tab', async groupId => {
+    mocks.tabs = [
+      { id: 'old-right', kind: 'file-browser', state: null },
+      { id: 'other-task', kind: 'file-browser', state: null },
+    ];
+    setTabGroup('other-task', groupId);
+    setActiveSidebarSessionId('parent');
+    const plugin = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', plugin.id);
+    setActiveGlobalTabId(plugin.id);
+    let failFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFork = reject; }));
+
+    expect(await openSideChatTab('parent')).toBe(true);
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-2');
+    if (groupId === 'left') setGroupActiveTabId('left', 'parent', 'other-task');
+    mocks.activeTabId = 'other-task';
+    failFork(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-2', { skipBeforeClose: true }));
+    expect(getActiveGlobalTabId()).toBe(groupId === 'left' ? plugin.id : null);
+    if (groupId === 'left') {
+      expect(getGroupActiveTabId('right', 'parent')).toBe(plugin.id);
+      expect(getGroupActiveTabId('left', 'parent')).toBe('other-task');
+    }
+  });
+
+  it('does not clear another task active global plugin tab when switching tasks mid-open', async () => {
+    setActiveSidebarSessionId('parent');
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let resolveGetWindow!: (state: { detached: boolean }) => void;
+    mocks.getWindow.mockReturnValueOnce(new Promise(resolve => { resolveGetWindow = resolve; }));
+
+    const opening = openSideChatTab('parent');
+    setActiveSidebarSessionId('other-task');
+    resolveGetWindow({ detached: false });
+
+    expect(await opening).toBe(true);
+    expect(getActiveGlobalTabId()).toBe(rightGlobal.id);
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-0');
+  });
+
+  it('does not restore the cleared global plugin tab after switching to another task', async () => {
+    mocks.tabs = [{ id: 'tab-files', kind: 'file-browser', state: null }];
+    setActiveSidebarSessionId('parent');
+    const rightGlobal = addGlobalPluginTab('plugin-right', { groupId: 'right' })!;
+    setGroupActiveTabId('right', 'parent', rightGlobal.id);
+    setActiveGlobalTabId(rightGlobal.id);
+
+    let failFork!: (err: Error) => void;
+    mocks.create.mockReturnValueOnce(new Promise((_, reject) => { failFork = reject; }));
+
+    expect(await openSideChatTab('parent')).toBe(true);
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe('tab-1');
+
+    setActiveSidebarSessionId('other-task');
+    failFork(new Error('[NO_PRIOR_ASSISTANT] wait'));
+    await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledWith('parent', 'tab-1', { skipBeforeClose: true }));
+    expect(getActiveGlobalTabId()).toBeNull();
+    expect(getGroupActiveTabId('right', 'parent')).toBe(rightGlobal.id);
   });
 });

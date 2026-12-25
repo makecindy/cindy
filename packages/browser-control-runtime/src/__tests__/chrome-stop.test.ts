@@ -28,12 +28,6 @@ vi.mock(
   }),
 );
 
-/**
- * Regression: stop treated ChildProcess.killed (signal sent) as process exit,
- * immediately SIGKILLing Chrome before it could flush login data. Existing
- * launch tests never exercise shutdown. A live fake process after SIGTERM is
- * the minimal input; unit tier uses virtual time, no real process or profile.
- */
 function runningChrome(alreadySignalled = false) {
   const proc = {
     killed: alreadySignalled,
@@ -113,8 +107,6 @@ describe("managed Chrome shutdown", () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
-  // Windows SIGTERM is a force-kill too. Browser.close must precede waiting,
-  // and CDP loss must not trigger a signal while Chrome flushes its profile.
   it("closes Windows Chrome through CDP and waits for its actual exit", async () => {
     vi.stubGlobal("process", { ...process, platform: "win32" });
     vi.useFakeTimers();

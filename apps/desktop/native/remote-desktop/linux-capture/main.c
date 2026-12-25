@@ -17,7 +17,7 @@
 #include <wayland-client.h>
 
 /* Private, serial protocol: one 'f' request, one bounded base64 JPEG line.
- * The connection and shm buffer survive requests, but no frame history does.
+ * Each connection keeps its last complete picture in memory.
  * Unsupported output layouts exit so the parent can use grim's composition.
  * An `x11:<x>,<y>,<width>,<height>` output selects root-window capture of that
  * pixel rectangle on an X11 session instead (see x11.h).
@@ -27,6 +27,10 @@ struct output_info {
   uint32_t id;
   int transform;
   char name[128];
+};
+struct video_layout {
+  uint32_t output, width, height, format, flags;
+  int transform, quality, cursor_free;
 };
 struct capture {
   struct wl_display *display;
@@ -39,6 +43,10 @@ struct capture {
   uint32_t flags;
   void *pixels;
   unsigned char *scaled, *oriented;
+  unsigned char *previous;
+  size_t previous_size;
+  char *jpeg_line;
+  struct video_layout previous_layout;
   size_t size;
   int overlay, quality, cursor_free, x11;
   struct output_info output_info[32];
@@ -122,6 +130,11 @@ static void removed(void *data, struct wl_registry *registry, uint32_t name) {
 }
 static const struct wl_registry_listener registry_listener = {global, removed};
 static void release_buffer(struct capture *c) {
+  free(c->previous);
+  c->previous = NULL;
+  c->previous_size = 0;
+  free(c->jpeg_line);
+  c->jpeg_line = NULL;
   if (c->buffer)
     wl_buffer_destroy(c->buffer);
   if (c->pixels)
@@ -163,10 +176,17 @@ static void frame_buffer(void *data, struct zwlr_screencopy_frame_v1 *frame,
       return;
     }
     struct wl_shm_pool *pool = wl_shm_create_pool(c->shm, fd, (int32_t)size);
-    c->buffer = wl_shm_pool_create_buffer(
-        pool, 0, (int32_t)width, (int32_t)height, (int32_t)stride, format);
-    wl_shm_pool_destroy(pool);
+    if (pool) {
+      c->buffer = wl_shm_pool_create_buffer(
+          pool, 0, (int32_t)width, (int32_t)height, (int32_t)stride, format);
+      wl_shm_pool_destroy(pool);
+    }
     close(fd);
+    if (!c->buffer) {
+      munmap(pixels, size);
+      c->failed = 1;
+      return;
+    }
     c->pixels = pixels;
     c->size = size;
     c->width = width;
@@ -241,7 +261,7 @@ static const unsigned char *oriented_pixels(struct capture *c, int *width,
   }
   return c->oriented;
 }
-static int send_jpeg(struct capture *c) {
+static char *encode_video(struct capture *c) {
   unsigned char *jpeg = NULL;
   unsigned long length = 0;
   int bgrx = c->format == WL_SHM_FORMAT_XRGB8888 ||
@@ -251,11 +271,12 @@ static int send_jpeg(struct capture *c) {
   int width, height, stride;
   const unsigned char *pixels = oriented_pixels(c, &width, &height, &stride);
   if (!pixels)
-    return -1;
-  int status = -1;
+    return NULL;
+  char *line = NULL;
   for (int quality = c->quality ? c->quality : 65; quality >= 25;
        quality -= 20) {
     jpeg_release(jpeg);
+    jpeg = NULL;
     if (jpeg_encode(pixels, width, stride, height, bgrx, bottom_up, quality,
                     &jpeg, &length))
       goto done;
@@ -264,26 +285,39 @@ static int send_jpeg(struct capture *c) {
   }
   if (!length || length > 1000000)
     goto done;
-  static const char alphabet[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  size_t count = 4 * ((length + 2) / 3);
-  char *line = malloc(count + 1);
-  if (!line)
-    goto done;
-  for (size_t i = 0, j = 0; i < length; i += 3) {
-    uint32_t value = (uint32_t)jpeg[i] << 16;
-    if (i + 1 < length)
-      value |= (uint32_t)jpeg[i + 1] << 8;
-    if (i + 2 < length)
-      value |= jpeg[i + 2];
-    line[j++] = alphabet[value >> 18];
-    line[j++] = alphabet[(value >> 12) & 63];
-    line[j++] = i + 1 < length ? alphabet[(value >> 6) & 63] : '=';
-    line[j++] = i + 2 < length ? alphabet[value & 63] : '=';
+  line = cindy_base64(jpeg, length);
+done:
+  jpeg_release(jpeg);
+  return line;
+}
+
+static int send_jpeg(struct capture *c) {
+  size_t row = (size_t)c->width * 4, size = row * c->height;
+  struct video_layout *layout = &c->previous_layout;
+  if (!c->jpeg_line || layout->output != c->output_name ||
+      layout->width != c->width || layout->height != c->height ||
+      layout->format != c->format || layout->flags != c->flags ||
+      layout->transform != c->transform || layout->quality != c->quality ||
+      layout->cursor_free != c->cursor_free ||
+      !cindy_same_pixels(c->previous, c->pixels, row, c->stride, c->height)) {
+    free(c->jpeg_line);
+    c->jpeg_line = encode_video(c);
+    if (!c->jpeg_line)
+      return -1;
+    if (c->previous_size != size) {
+      free(c->previous);
+      c->previous = malloc(size);
+      c->previous_size = c->previous ? size : 0;
+    }
+    if (c->previous)
+      cindy_copy_pixels(c->previous, c->pixels, row, c->stride, c->height);
+    *layout = (struct video_layout){
+        .output = c->output_name, .width = c->width, .height = c->height,
+        .format = c->format, .flags = c->flags, .transform = c->transform,
+        .quality = c->quality, .cursor_free = c->cursor_free};
   }
-  line[count] = 0;
   if (c->overlay) {
-    printf("{\"jpeg\":\"%s\",\"cursor\":", line);
+    printf("{\"jpeg\":\"%s\",\"cursor\":", c->jpeg_line);
 #ifdef CINDY_X11
     if (c->x11)
       x11_cursor_json();
@@ -295,14 +329,10 @@ static int send_jpeg(struct capture *c) {
       fputs("null", stdout);
     fputs("}\n", stdout);
   } else {
-    fwrite(line, 1, count, stdout);
+    fputs(c->jpeg_line, stdout);
     fputc('\n', stdout);
   }
-  status = ferror(stdout) || fflush(stdout) ? -1 : 0;
-  free(line);
-done:
-  jpeg_release(jpeg);
-  return status;
+  return ferror(stdout) || fflush(stdout) ? -1 : 0;
 }
 #ifdef CINDY_X11
 /* Same serial request loop as the Wayland path, over the X root window. */
@@ -348,6 +378,7 @@ static int x11_main(struct capture *c) {
 done:
   /* The X image owns its pixels; never munmap them as a Wayland buffer. */
   c->pixels = NULL;
+  release_buffer(c);
   free(c->scaled);
   x11_close();
   jpeg_close();

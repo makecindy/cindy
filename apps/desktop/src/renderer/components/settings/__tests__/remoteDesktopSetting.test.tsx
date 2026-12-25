@@ -9,6 +9,28 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('offers a local disconnect for a daemon session without changing the remote desktop setting (#15119)', async () => {
+  vi.useFakeTimers();
+  const disconnect = Promise.withResolvers<void>();
+  const state = vi.fn()
+    .mockResolvedValueOnce({ enabled: true, daemonSession: 'controlling' })
+    .mockResolvedValue({ enabled: true });
+  const stop = vi.fn(() => disconnect.promise);
+  const enable = vi.fn();
+  Object.assign(window, { electronAPI: { platform: 'darwin', remoteDesktop: { state, stop, enable } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.getByText('remoteDesktop.beingControlled')).toBeTruthy();
+  const button = screen.getByRole('button', { name: 'remoteDesktop.disconnect' });
+  fireEvent.click(button);
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => disconnect.resolve());
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(enable).not.toHaveBeenCalled();
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  expect(screen.queryByRole('button', { name: 'remoteDesktop.disconnect' })).toBeNull();
+});
+
 it('probes service status only while settings are mounted and after setup', async () => {
   vi.useFakeTimers();
   let support = 'missing';
@@ -39,8 +61,6 @@ it('probes service status only while settings are mounted and after setup', asyn
   expect(state).toHaveBeenCalledTimes(calls);
 });
 
-// Unit: enabling on Windows must show fresh service status before the next poll,
-// even if an older settings read is still outstanding.
 it('shows the Windows service on enable and discards the older settings read', async () => {
   vi.useFakeTimers();
   let complete!: (value: { enabled: boolean; active: null }) => void;
@@ -66,8 +86,6 @@ it('shows the Windows service on enable and discards the older settings read', a
   expect(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' })).toBeTruthy();
 });
 
-// Unit: a user can switch off before the enable-time probe finishes. Its old
-// result must not switch remote desktop back on or expose the service action.
 it('keeps the switch off when the preceding enable-time probe finishes late', async () => {
   vi.useFakeTimers();
   const probe = Promise.withResolvers<{ enabled: boolean; windowsSupport: string }>();
@@ -85,8 +103,6 @@ it('keeps the switch off when the preceding enable-time probe finishes late', as
   expect(screen.queryByRole('button', { name: 'remoteDesktop.windowsDisable' })).toBeNull();
 });
 
-// Unit: closing settings during service setup used to start another native
-// probe when the administrator action finished, even though the row was gone.
 it('skips the service refresh if setup finishes after unmount', async () => {
   vi.useFakeTimers();
   const setup = Promise.withResolvers<void>();
@@ -100,4 +116,211 @@ it('skips the service refresh if setup finishes after unmount', async () => {
   await act(async () => setup.resolve());
   expect(windowsSupport).toHaveBeenCalledExactlyOnceWith(true);
   expect(state).toHaveBeenCalledExactlyOnceWith(true);
+});
+
+it('shows the independent service only while enabled and lets the same switch stop it', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValueOnce({ enabled: true })
+    .mockResolvedValue({ enabled: true, backgroundService: true });
+  const enable = vi.fn(async () => {});
+  Object.assign(window, { electronAPI: { platform: 'darwin', remoteDesktop: { state, enable } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.queryByText('remoteDesktop.backgroundService')).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByText('remoteDesktop.backgroundService')).toBeTruthy();
+  fireEvent.click(screen.getByRole('switch'));
+  await act(async () => {});
+  expect(enable).toHaveBeenCalledExactlyOnceWith(false);
+  expect(screen.queryByText('remoteDesktop.backgroundService')).toBeNull();
+});
+
+it('keeps ordinary desktop access enabled after canceled Windows consent and verifies retry', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValue({ enabled: true, windowsSupport: 'missing' });
+  const windowsSupport = vi.fn().mockRejectedValueOnce(new Error('cancel')).mockResolvedValue(undefined);
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, windowsSupport } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsmissing');
+  expect(windowsSupport).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' }));
+  await act(async () => {});
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+  expect(screen.getByRole('alert').textContent).toBe('remoteDesktop.windowsError');
+  state.mockResolvedValue({ enabled: true, windowsSupport: 'ready' });
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' }));
+  await act(async () => {});
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsready');
+});
+
+it('rechecks an unavailable service without invoking Windows setup', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValueOnce({ enabled: true, windowsSupport: 'unavailable' })
+    .mockResolvedValue({ enabled: true, windowsSupport: 'missing' });
+  const windowsSupport = vi.fn();
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, windowsSupport } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.recheckPermissions' }));
+  await act(async () => {});
+  expect(windowsSupport).not.toHaveBeenCalled();
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsmissing');
+});
+
+it('removes stale ready status after a failed read and recovers without setup', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValueOnce({ enabled: true, windowsSupport: 'ready' })
+    .mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ enabled: true, windowsSupport: 'missing' });
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsready');
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsunavailable');
+  expect(screen.queryByText('remoteDesktop.windowsready')).toBeNull();
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsmissing');
+});
+
+it('keeps a failed removal visible until the service is confirmed missing', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValue({ enabled: true, windowsSupport: 'ready' });
+  const windowsSupport = vi.fn().mockResolvedValue(undefined);
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, windowsSupport } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsDisable' }));
+  await act(async () => {});
+  expect(windowsSupport).toHaveBeenCalledExactlyOnceWith(false);
+  expect(screen.getByRole('alert').textContent).toBe('remoteDesktop.windowsRemovalError');
+  state.mockResolvedValue({ enabled: true, windowsSupport: 'missing' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('switch').getAttribute('aria-checked')).toBe('true');
+});
+
+it('does not show the old authorization when the post-removal check fails', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValueOnce({ enabled: true, windowsSupport: 'ready' })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ enabled: true, windowsSupport: 'missing' });
+  const windowsSupport = vi.fn().mockResolvedValue(undefined);
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, windowsSupport } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsDisable' }));
+  await act(async () => {});
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsunavailable');
+  expect(screen.getByRole('alert').textContent).toBe('remoteDesktop.windowsRemovalError');
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.recheckPermissions' }));
+  await act(async () => {});
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(windowsSupport).toHaveBeenCalledExactlyOnceWith(false);
+});
+
+it('retries a failed Windows read without suggesting Mac permissions or changing the setting', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ enabled: false });
+  const enable = vi.fn().mockRejectedValue(new Error('offline'));
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, enable } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.getByRole('alert').textContent).toBe('remoteDesktop.windowsSettingsError');
+  expect(screen.queryByRole('switch')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.retry' }));
+  await act(async () => {});
+  expect(enable).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(screen.getByRole('switch'));
+  await act(async () => {});
+  expect(screen.getByRole('alert').textContent).toBe('remoteDesktop.windowsSettingsError');
+});
+
+it('keeps a rejected deletion retryable even when the stopped service reports missing', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValueOnce({ enabled: true, windowsSupport: 'ready' })
+    .mockResolvedValue({ enabled: true, windowsSupport: 'missing' });
+  const windowsSupport = vi.fn().mockRejectedValueOnce(new Error('delete failed')).mockResolvedValue(undefined);
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, windowsSupport } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  const remove = () => fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsDisable' }));
+  remove();
+  await act(async () => {});
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(screen.getByRole('alert').textContent).toBe('remoteDesktop.windowsRemovalError');
+  expect(screen.queryByText('remoteDesktop.windowsmissing')).toBeNull();
+  remove();
+  await act(async () => {});
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsmissing');
+  expect(windowsSupport.mock.calls).toEqual([[false], [false]]);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' })).toBeTruthy();
+});
+
+it('stops probing the service while the native window is hidden and refreshes on return', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn(async () => ({ enabled: false }));
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state } } });
+  const root = document.documentElement;
+  try {
+    render(<RemoteDesktopSetting />);
+    await act(async () => {});
+    expect(state).toHaveBeenCalledTimes(1);
+    await act(async () => { root.setAttribute('data-app-hidden', ''); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(state).toHaveBeenCalledTimes(1);
+    await act(async () => { root.removeAttribute('data-app-hidden'); });
+    expect(state).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(state).toHaveBeenCalledTimes(3);
+  } finally {
+    root.removeAttribute('data-app-hidden');
+  }
+});
+
+it.each(['stopped', 'mismatch', 'refused'])('allows removal before reauthorizing a %s service', async support => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValue({ enabled: true, windowsSupport: support });
+  const windowsSupport = vi.fn().mockResolvedValue(undefined);
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, windowsSupport } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.getByRole('status').textContent).toBe(`remoteDesktop.windows${support}`);
+  expect(screen.getByText('remoteDesktop.windowsSessionHint')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' })).toBeTruthy();
+  state.mockResolvedValue({ enabled: true, windowsSupport: 'missing' });
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsDisable' }));
+  await act(async () => {});
+  expect(windowsSupport).toHaveBeenCalledExactlyOnceWith(false);
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsmissing');
+  state.mockResolvedValue({ enabled: true, windowsSupport: 'ready' });
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' }));
+  await act(async () => {});
+  expect(windowsSupport.mock.calls).toEqual([[false], [true]]);
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsready');
+});
+
+it.each(['stopped', 'mismatch', 'refused'])('allows reauthorization after cancelling removal of a %s service', async support => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValue({ enabled: true, windowsSupport: support });
+  const windowsSupport = vi.fn().mockRejectedValueOnce(new Error('cancelled')).mockResolvedValue(undefined);
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, windowsSupport } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsDisable' }));
+  await act(async () => {});
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByRole('alert').textContent).toBe('remoteDesktop.windowsRemovalError');
+  expect(screen.getByRole('button', { name: 'remoteDesktop.windowsDisable' })).toBeTruthy();
+  expect(screen.getByText('remoteDesktop.windowsSessionHint')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toBe(`remoteDesktop.windows${support}`);
+  state.mockResolvedValue({ enabled: true, windowsSupport: 'ready' });
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' }));
+  await act(async () => {});
+  expect(windowsSupport.mock.calls).toEqual([[false], [true]]);
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsready');
+  expect(screen.queryByRole('alert')).toBeNull();
 });

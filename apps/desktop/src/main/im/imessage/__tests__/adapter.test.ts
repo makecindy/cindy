@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import * as storage from '../../ownerScopedStorage';
+import * as storage from '../../../appSessionState.js';
 import { directDeliveryFile, prepareDirectDelivery } from '../directDelivery';
 import { expect, it, vi } from 'vitest';
 import { BlueBubblesIM, type IMMessageEvent } from '@cindy/im';
@@ -29,9 +29,6 @@ it('passes selected iMessage media as model input on group mentions and inline D
   }
 });
 
-// Tier 1: production adapter policy contract consumed by the shared turn runner.
-// Review #9250: guest DM/group + Full access previously failed provider preflight.
-// Shared runner tests cover dispatch, but cannot detect a missing channel hook.
 it('honors Full access for guest DMs/groups while retaining policy in other modes and guest tool scope', () => {
   const acknowledgeIncoming = vi.fn();
   const adapter = wireIMessageOrchestrator({
@@ -58,8 +55,6 @@ it('honors Full access for guest DMs/groups while retaining policy in other mode
   expect(acknowledgeIncoming).toHaveBeenCalledWith('accepted');
 });
 
-// Tier 1, #9250: exercise the production transport, adapter, text helper and shared router.
-// Previous adapter policy tests did not cover presentation failure closing the Desktop decision.
 it.each(['send-failed', 'group-only'])('keeps Desktop permission available when iMessage presentation is %s', async scenario => {
   const im = new BlueBubblesIM({} as never, {} as never);
   vi.spyOn(im, 'getOwnerUserId').mockReturnValue(scenario === 'group-only' ? null : 'owner');
@@ -77,7 +72,6 @@ it.each(['send-failed', 'group-only'])('keeps Desktop permission available when 
   try {
     const request = { kind: 'permission', requestId: `permission-${scenario}`, toolName: 'Read', input: {} } as InteractionRequest;
     const decision = requestHostInteraction(session, request, new AbortController().signal);
-    // Drain the current event-loop turn, including presentation failure; no real timed wait.
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(send).toHaveBeenCalledTimes(scenario === 'group-only' ? 0 : 1);
     expect(desktop.decision).toBeUndefined();
@@ -86,8 +80,6 @@ it.each(['send-failed', 'group-only'])('keeps Desktop permission available when 
   } finally { lease.release(); await im.dispose(); }
 });
 
-// Tier 1, PR #11402: transport tests cover verified speakers once a reply is owner-scoped.
-// Exercise the adapter that selects the audience and destination for a group-originated plan.
 it('routes plan review to the verified owner and dismisses it when the owner chat is unavailable', async () => {
   const im = new BlueBubblesIM({} as never, {} as never);
   const owner = vi.spyOn(im, 'getOwnerUserId').mockReturnValue('owner');
@@ -97,16 +89,19 @@ it('routes plan review to the verified owner and dismisses it when the owner cha
   }) as unknown as ImChannelAdapter;
   const plan = { kind: 'plan_review', requestId: 'plan', plan: 'Example plan' } as const;
   try {
-    await expect(adapter.handleTextInteraction!('group', plan)).resolves.toMatchObject({ kind: 'plan_review', behavior: 'deny' });
+    const recordPlanSource = vi.fn();
+    const answered = await adapter.handleTextInteraction!('group', plan, { recordPlanSource });
+    expect(answered).toMatchObject({ kind: 'plan_review', behavior: 'deny' });
+    expect(recordPlanSource).toHaveBeenCalledWith(answered, 'user');
     expect(reply).toHaveBeenCalledWith('owner', expect.any(String), expect.any(Function), undefined, undefined, expect.any(String), 'owner');
     owner.mockReturnValue(null);
-    await expect(adapter.handleTextInteraction!('group', plan)).resolves.toMatchObject({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    const unavailable = await adapter.handleTextInteraction!('group', plan, { recordPlanSource });
+    expect(unavailable).toMatchObject({ kind: 'plan_review', behavior: 'deny', dismissed: true });
+    expect(recordPlanSource).toHaveBeenCalledWith(unavailable, 'system');
     expect(reply).toHaveBeenCalledTimes(1);
   } finally { await im.dispose(); }
 });
 
-// Tier 1, #9250: the real router must notify the adapter on route teardown.
-// Existing shared-permission tests do not cancel non-shared multi-question text requests.
 it.each(['abort', 'release'])('clears the matching question waiter on host %s', async action => {
   const im = new BlueBubblesIM({} as never, {} as never);
   vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'question-prompt' });
@@ -132,7 +127,6 @@ it.each(['abort', 'release'])('clears the matching question waiter on host %s', 
     expect(settled).toBe(false);
     if (action === 'abort') controller.abort(); else lease.release();
     await expect(decision).resolves.toMatchObject({ kind: 'ask_user_question', answers: {} });
-    // A fresh question can use the same chat; the abandoned one cannot create its next waiter.
     const fresh = im.requestTextReply('group', 'Fresh?', text => text, 1000);
     const cancelled = expect(fresh).rejects.toThrow('BLUEBUBBLES_INTERACTION_CANCELLED');
     await new Promise<void>(resolve => setImmediate(resolve));
@@ -142,11 +136,9 @@ it.each(['abort', 'release'])('clears the matching question waiter on host %s', 
   } finally { lease.release(); await im.dispose(); }
 });
 
-// Tier 1: only the addressed DM may retrieve the original, even when another
-// connected DM on the same companion asks. Transport tests cannot see lane scope.
 it('recovers the saved direct document verbatim only for its recipient and date', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-addressed-document-'));
-  const privatePath = vi.spyOn(storage, 'ownerScopedImUserDataPath').mockImplementation((...parts) => path.join(root, ...parts));
+  const privatePath = vi.spyOn(storage, 'ownerScopedUserDataPath').mockImplementation((...parts) => path.join(root, ...parts));
   const send = vi.fn(async (_chat: string, _text: string, _requestId: string) => ({ messageId: 'accepted' }));
   const origin = 'http://127.0.0.1:1234', connectionId = '123456abcdef';
   const target = 'any;-;one@example.test';
@@ -189,4 +181,105 @@ it('recovers the saved direct document verbatim only for its recipient and date'
     privatePath.mockRestore();
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+it('matches connectedOwnerChatForInput only for the exact live iMessage owner DM', () => {
+  let status: { kind: 'connected'; appId: string } | { kind: 'disconnected' } = {
+    kind: 'connected',
+    appId: 'bb-ctx',
+  };
+  let botContextId = 'bb-ctx';
+  let ownerChat: string | null = 'iMessage;-;+15551234567';
+  let connectedOrigin: string | undefined = 'http://127.0.0.1:1234';
+  const im = {
+    getStatus: () => status,
+    get botContextId() {
+      return botContextId;
+    },
+    get connectedOrigin() {
+      return connectedOrigin;
+    },
+    getOwnerUserId: () => ownerChat,
+    isGroup: (id: string) => id.includes(';+;'),
+  };
+  const adapter = wireIMessageOrchestrator(im as never, {} as never, {
+    instanceKey: 'test',
+    companionBotId: 'buddy',
+    connectionId: 'conn',
+  }) as unknown as ImChannelAdapter;
+  const directReply = {
+    botContextId: 'bb-ctx',
+    companionId: 'buddy',
+    userId: 'iMessage;-;+15551234567',
+    origin: 'http://127.0.0.1:1234',
+  };
+  const validInput = { im: 'imessage', imessageDirectReply: directReply };
+
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBe('iMessage;-;+15551234567');
+  expect(adapter.connectedOwnerChatForInput?.('', validInput)).toBeUndefined();
+  expect(adapter.connectedOwnerChatForInput?.('other-bot', validInput)).toBeUndefined();
+  expect(adapter.connectedOwnerChatForInput?.('buddy', { im: 'imessage' })).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'wecom',
+      wecomDirectReply: { botContextId: 'bb-ctx', companionId: 'buddy', userId: 'iMessage;-;+15551234567' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, companionId: 'other-bot' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, botContextId: 'other-ctx' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, userId: 'iMessage;-;+15559999999' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, origin: 'http://127.0.0.1:9999' },
+    }),
+  ).toBeUndefined();
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: {
+        botContextId: 'bb-ctx',
+        companionId: 'buddy',
+        userId: 'iMessage;-;+15551234567',
+      },
+    }),
+  ).toBeUndefined();
+
+  status = { kind: 'disconnected' };
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
+  status = { kind: 'connected', appId: 'stale-ctx' };
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
+  status = { kind: 'connected', appId: 'bb-ctx' };
+
+  ownerChat = null;
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
+  ownerChat = 'iMessage;+;chat-group';
+  expect(
+    adapter.connectedOwnerChatForInput?.('buddy', {
+      im: 'imessage',
+      imessageDirectReply: { ...directReply, userId: ownerChat },
+    }),
+  ).toBeUndefined();
+  ownerChat = 'iMessage;-;+15551234567';
+
+  connectedOrigin = 'http://127.0.0.1:5678';
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
+  connectedOrigin = 'http://127.0.0.1:1234';
+  botContextId = '';
+  expect(adapter.connectedOwnerChatForInput?.('buddy', validInput)).toBeUndefined();
 });

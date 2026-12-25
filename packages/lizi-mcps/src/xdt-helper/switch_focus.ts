@@ -1,8 +1,3 @@
-/**
- * xdt-helper/switch_focus.ts —— 切换当前 workflow 的 focused worker。
- * 同 workflow 内同时只能 1 个 focused worker, 切换后 UI 会完全替换 pane body。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 

@@ -1,17 +1,10 @@
 // @vitest-environment jsdom
-/**
- * RouteErrorFallback 回归测试(2026-07-09 React #130 事故)。
- *
- * 验证:路由子树渲染抛错时,errorElement 渲染出产品自己的可恢复错误页
- * (标题 / 重新加载 / 回主界面 / 错误详情),而不是 react-router 的
- * 开发者默认错误页,也不会把错误继续往上抛炸掉整个应用。
- */
+import { useState } from 'react';
 import { transferableAbortController } from 'node:util';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider, useLocation } from 'react-router-dom';
 
-// 仓库同款 i18n mock:t 返回 key 本身,断言直接用 key;带插值时把参数附在后面以便断言。
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, values?: Record<string, unknown>) =>
@@ -19,12 +12,12 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { RouteErrorFallback } from '../RouteErrorFallback';
+import { captureRouteError, routeDepthTrace } from '../routeCrashDiagnostics';
 
 function Bomb(): never {
-  // 模拟事故场景:组件渲染期抛错(真实事故是渲染 <undefined/> 抛 React #130)
   throw new Error('boom: element type is invalid');
 }
 
@@ -39,18 +32,17 @@ function renderWithError(variant?: 'fullscreen' | 'section') {
   return render(<RouterProvider router={router} />);
 }
 
-// React Router's Node-native Request requires a matching native AbortSignal (newer Node rejects jsdom's).
 const NativeAbortController = transferableAbortController().constructor;
 beforeEach(() => vi.stubGlobal('AbortController', NativeAbortController));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   clearDraft(NEW_MAKER_DRAFT_KEY);
+  clearDraft(remoteNewMakerDraftKey('device-1'));
 });
 
 describe('RouteErrorFallback', () => {
   it('子树渲染抛错时展示可恢复错误页(标题 + 两个动作 + 详情折叠)', () => {
-    // React 会把渲染期错误重复打到 console.error,静音以免测试输出刷屏
     const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       renderWithError();
@@ -59,7 +51,6 @@ describe('RouteErrorFallback', () => {
       expect(screen.getByText('appError.backHome')).toBeTruthy();
       expect(screen.queryByText(/boom: element type is invalid/)).toBeNull();
       fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
-      // 错误详情里能看到原始 message(给用户复制反馈用)
       expect(screen.getByText(/boom: element type is invalid/)).toBeTruthy();
     } finally {
       silence.mockRestore();
@@ -77,21 +68,23 @@ describe('RouteErrorFallback', () => {
     }
   });
 
-  // 2026-11-26:任务页渲染死循环(React #185)只给了「重新加载」,用户无法像任务错误那样一键诊断。
-  // 诊断必须把错误与出错任务带进新建任务草稿,并在路由内离开崩溃页(草稿不跨 reload)。
-  // 伙伴任务页同样挂载任务视图;远程伙伴的链接要保留所属电脑。
   it.each([
-    { path: '/cc-agent/crashed-session', link: 'session/crashed-session' },
-    { path: '/bots/remote/device-1/bot-1/session/bot-session', link: 'session/bot-session?device=device-1' },
-  ])('诊断把崩溃详情和出错任务链接预填进新建任务并离开崩溃页: $path', ({ path, link }) => {
+    { path: '/cc-agent/crashed-session', link: 'session/crashed-session', deviceId: null, draftKey: NEW_MAKER_DRAFT_KEY },
+    { path: '/bots/remote/device-1/bot-1/session/bot-session', link: 'session/bot-session?device=device-1', deviceId: 'device-1', draftKey: remoteNewMakerDraftKey('device-1') },
+  ])('诊断把崩溃详情和出错任务链接预填进新建任务并离开崩溃页: $path', ({ path, link, deviceId, draftKey }) => {
     const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let capturedState: unknown = null;
+    function CaptureNewTask() {
+      capturedState = useLocation().state;
+      return <div>new-task-page</div>;
+    }
     try {
       const router = createMemoryRouter([
         {
           path: '/',
           errorElement: <RouteErrorFallback variant="section" />,
           children: [
-            { path: 'cc-agent/new', element: <div>new-task-page</div> },
+            { path: 'cc-agent/new', element: <CaptureNewTask /> },
             { path: 'cc-agent/:sessionId', element: <Bomb /> },
             { path: 'bots/remote/:deviceId/:botId/session/:sessionId', element: <Bomb /> },
           ],
@@ -103,13 +96,91 @@ describe('RouteErrorFallback', () => {
 
       expect(screen.getByText('new-task-page')).toBeTruthy();
       expect(screen.queryByText('appError.title')).toBeNull();
-      const prompt = JSON.stringify(getDraft(NEW_MAKER_DRAFT_KEY)?.text);
+      const prompt = JSON.stringify(getDraft(draftKey)?.text);
       expect(prompt).toContain('chat.errorBanner.diagnosePrompt');
       expect(prompt).toContain(link);
       expect(prompt).toContain('boom: element type is invalid');
       expect(prompt).toContain(`page: ${path}`);
+      expect(capturedState).toMatchObject({
+        workspacePrompt: 'dialogue',
+        workspaceTargetRequest: {
+          deviceId,
+          workingDir: null,
+          explicitNoProject: true,
+        },
+      });
     } finally {
       silence.mockRestore();
     }
   });
+});
+
+it('records one controlled React depth trace per minute through the router boundary', () => {
+  const silence = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
+  const logToMain = vi.fn();
+  vi.stubGlobal('electronAPI', { logToMain });
+  function TooltipTrigger() {
+    const [, setAnchor] = useState(0);
+    return <button ref={node => { if (node) setAnchor(value => value + 1); }} />;
+  }
+  function MessageStream(): never {
+    throw new Error('Minified React error #185; https://example.org/?token=private');
+  }
+  function renderCrash(element = <TooltipTrigger />) {
+    const router = createMemoryRouter([{
+      path: '/',
+      errorElement: <RouteErrorFallback variant="section" />,
+      element,
+    }]);
+    render(<RouterProvider router={router} />, { onCaughtError: captureRouteError });
+  }
+  try {
+    renderCrash();
+    now.mockReturnValue(159_999);
+    renderCrash(<MessageStream />);
+    const crashes = () => logToMain.mock.calls.filter(([, scope]) => scope === 'route-error-fallback');
+    expect(crashes()).toHaveLength(1);
+    expect(crashes()[0][2]).toBe('route render crashed ' + JSON.stringify({
+      variant: 'section', errorName: 'Error', code: 'REACT_185', componentStack: ['button', 'TooltipTrigger'],
+    }));
+    now.mockReturnValue(160_000);
+    renderCrash(<MessageStream />);
+    expect(crashes()).toHaveLength(2);
+    expect(crashes()[1][2]).toBe('route render crashed ' + JSON.stringify({
+      variant: 'section', errorName: 'Error', code: 'REACT_185', componentStack: ['MessageStream'],
+    }));
+  } finally {
+    silence.mockRestore();
+    now.mockRestore();
+  }
+});
+
+it('drops arbitrary names, paths and query strings and caps known frames', () => {
+  const error = new Error('Maximum update depth exceeded. private message');
+  error.name = 'PrivateName';
+  captureRouteError(error, { componentStack: [
+    '    at PrivateName (/Users/example/file.ts:1:2)',
+    '    at PopperAnchor (https://example.org/?token=private)',
+    '    at TooltipTrigger?private',
+    ...Array(30).fill('    at MessageStream (C:/private/file.js:1:2)'),
+  ].join('\n') });
+  expect(routeDepthTrace(error)).toEqual({
+    errorName: 'Error', code: 'REACT_185', componentStack: ['PopperAnchor', ...Array(15).fill('MessageStream')],
+  });
+});
+
+it('keeps known components beyond a deep run of host frames in stack order', () => {
+  const error = new Error('Minified React error #185');
+  captureRouteError(error, { componentStack: [
+    '    at button',
+    ...Array(15).fill('    at div'),
+    '    at TooltipTrigger',
+    '    at PrivateName (/private/path)',
+    '    at MessageStream',
+    '    at span',
+  ].join('\n') });
+  expect(routeDepthTrace(error)?.componentStack).toEqual([
+    'button', ...Array(13).fill('div'), 'TooltipTrigger', 'MessageStream',
+  ]);
 });

@@ -3,16 +3,6 @@ import path from 'node:path';
 import { BaseSequencer, type TestSpecification } from 'vitest/node';
 import { assignByDuration, medianWeight } from '../../../../../scripts/shared/duration-shards.mjs';
 
-/**
- * CI shards Desktop unit tests by the committed per-file timings
- * (fileTimings.json, refreshed with `pnpm update:desktop-test-timings`).
- * Only the split changes; the order inside a shard stays Vitest's default
- * (larger files first). Starting the slowest files first put several heavy
- * module graphs on cold transform caches at once, and an in-test dynamic import
- * then exceeded the 5s Linux test timeout. Without `--shard` nothing changes.
- * If the timings file cannot be read every shard falls back to Vitest's hash
- * split together, because they all read the same checkout.
- */
 export function createTimingSequencer(timingsFile: string) {
   let cached: Map<string, number> | null | undefined;
   const loadTimings = () => {

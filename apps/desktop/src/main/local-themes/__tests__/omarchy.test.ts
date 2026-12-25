@@ -24,7 +24,6 @@ import { BrowserWindow } from 'electron';
 import { watchOmarchyTheme } from '../omarchy';
 import { broadcastLocalThemes, startOmarchyThemeSync } from '../register';
 
-// 换主题推送可信窗
 const OMARCHY_DARK = JSON.stringify({
   name: 'Omarchy',
   type: 'dark',

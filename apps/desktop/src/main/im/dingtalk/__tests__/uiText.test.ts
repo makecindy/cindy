@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ui } from '../uiText';
 import { setMainLocale } from '../../../i18n.desktop';
 
-// 断言中文控制文案:显式锁定界面语言,结束后还原默认。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 

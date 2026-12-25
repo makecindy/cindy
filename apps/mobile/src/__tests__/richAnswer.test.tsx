@@ -9,8 +9,12 @@ import { buildConversationShareSvgLayout } from '@/session/conversationShareSvgL
 import { lightColors } from '@/theme/tokens';
 import { InlineVideoPlayer } from '@/session/InlineVideoPlayer';
 
+const layoutView = vi.hoisted(() => vi.fn());
 vi.mock('react-native', () => ({
-  View: ({ children }: any) => <div>{children}</div>,
+  View: ({ children, style, onLayout }: any) => {
+    if (onLayout) layoutView(Object.assign({}, ...[style].flat(Infinity)), onLayout);
+    return <div>{children}</div>;
+  },
   Pressable: ({ children, onPress, disabled }: any) => <button disabled={disabled} onClick={onPress}>{children}</button>,
   Switch: () => null,
   StyleSheet: { create: (styles: unknown) => styles },
@@ -18,7 +22,6 @@ vi.mock('react-native', () => ({
   ActivityIndicator: () => null,
 }));
 vi.mock('expo-router', () => ({ useIsFocused: () => true }));
-// Export's native dependencies are covered by videoDownloadButton.test.tsx.
 vi.mock('@/session/VideoDownloadButton', () => ({ VideoDownloadButton: () => null }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: ({ url }: any) => <video src={url} /> }));
 vi.mock('@/components/AppText', () => ({
@@ -27,7 +30,8 @@ vi.mock('@/components/AppText', () => ({
     <input aria-label={accessibilityLabel} value={value} onChange={event => onChangeText(event.target.value)} />,
 }));
 vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem: async () => null, setItem: async () => undefined } }));
-vi.mock('lucide-react-native', () => Object.fromEntries(['Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star', 'Play'].map(name => [name, () => null])));
+vi.mock('lucide-react-native', () => Object.fromEntries(['Mail', 'CalendarDays', 'Folder', 'ChartColumn', 'Check', 'Info', 'Clock', 'MapPin', 'Coffee', 'Image', 'Users', 'Star', 'Play', 'Plus', 'X', 'Maximize2', 'ExternalLink', 'ChevronDown'].map(name => [name, () => null])));
+vi.mock('@/platform/chrome/NativePullDownMenu', () => ({ usesNativePullDownMenu: () => false, NativePullDownMenu: ({ children }: any) => children }));
 vi.mock('react-native-svg', () => Object.fromEntries(['default', 'Path', 'Rect', 'Ellipse', 'Polygon', 'Polyline', 'Line', 'Circle', 'Text'].map(name => [name, () => null])));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'mobile-rich-test' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -51,8 +55,6 @@ async function render(stateKey: string, sender: ((text: string) => Promise<boole
     createElement(RichAnswer, { source, stateKey, complete, renderMarkdown: text => text }))));
 }
 
-// Unit #8085: hidden children stay mounted to retain controls. Exercise the real
-// renderer and video cover so only visible branches fetch, and hiding cancels IO.
 it('prepares videos only in visible tabs/details, including nested layout containers', async () => {
   const nodes = [
     { id: 'tabs', kind: 'tabs' },
@@ -86,12 +88,9 @@ it('prepares videos only in visible tabs/details, including nested layout contai
   await press('Second');
   expect(fetched()).toEqual(['first-video.mp4', 'pending-video.mp4', 'second-video.mp4']);
   await press('First');
-  expect(fetched()).toHaveLength(3); // Already prepared covers retain their local state.
+  expect(fetched()).toHaveLength(3);
 });
 
-// Tier 1: native rich controls previously only changed local values. Exercise the
-// production renderer's explicit send, failure/retry and virtualized receipt;
-// shared controller tests cannot prove the native button is wired correctly.
 it('submits only on tap, retains inputs after refusal and deduplicates after remount', async () => {
   const send = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
   await render('retry', send);
@@ -117,8 +116,6 @@ it('keeps incomplete and read-only answers from sending', async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
-// Unit #13479: the native renderer should explain a disabled form in a writable
-// session, and suppress the explanation when the host withdraws sending.
 it('shows the argument limit only for a complete writable form', async () => {
   const send = vi.fn(async () => true);
   const args = Array.from({ length: 33 }, () => ({ ref: 'name' }));
@@ -142,12 +139,9 @@ it('shows the argument limit only for a complete writable form', async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
-// Unit regression: route ids used to miss the live memory entry when file origin was null.
-// Edit the production control, then read its real memory through both export builders.
 it.each([null, { deviceId: 'desktop', sessionId: 'task' }])(
   'exports edited controls using the live file origin %j', async (origin) => {
     const messageKey = origin ? 'scoped-share' : 'originless-share';
-    // This is the stateKey supplied by MessageRenderer, including the rich part offset.
     const stateKey = `${origin?.deviceId ?? ''}:${origin?.sessionId ?? ''}:${messageKey}:1`;
     await render(stateKey, null);
     const input = container.querySelector('input')!;
@@ -177,8 +171,6 @@ it.each([null, { deviceId: 'desktop', sessionId: 'task' }])(
   },
 );
 
-// Tier 1: a completed-looking partial snapshot used to poison the mounted parser.
-// The same answer must recover on its final snapshot without leaving/reopening it.
 it('replaces the incomplete notice with the late full answer without remounting', async () => {
   const full = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'answer', kind: 'markdown', props: { text: 'Complete findings' } });
   const renderSnapshot = async (snapshot: string) => {
@@ -192,7 +184,6 @@ it('replaces the incomplete notice with the late full answer without remounting'
   expect(container.textContent).not.toContain('message.richAnswer.incomplete');
 });
 
-// Tier 1: malformed later suffixes must not erase text already on screen.
 it('keeps committed text visible while malformed suffixes grow without remounting', async () => {
   const full = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'answer', kind: 'markdown', props: { text: 'Readable findings' } });
   for (const suffix of ['', '{', '{"seq":', '{"seq":2']) {
@@ -210,4 +201,67 @@ it('keeps committed text visible while malformed suffixes grow without remountin
     expect(container.textContent).toContain('message.richAnswer.incomplete');
   }
   expect(container.textContent).toContain('Later findings');
+});
+
+async function renderLayout(kind: 'row' | 'grid', props: Record<string, unknown>, count = 2, hideLast = false) {
+  const nodes = [
+    { id: 'header', kind, props },
+    ...Array.from({ length: count }, (_, i) => ({
+      id: `item-${i}`, kind: i ? 'badge' : 'text', parent: 'header',
+      props: { text: 'Request', value: 'Approved', hidden: hideLast && i === count - 1 },
+    })),
+    { id: 'amount', kind: 'heading', props: { text: '¥128,000' } },
+  ];
+  const source = nodes.map((node, i) => JSON.stringify({ version: 1, seq: i + 1, op: 'create', ...node })).join('\n') + '\n';
+  layoutView.mockClear();
+  await act(async () => root.render(createElement(RichAnswer, { source, stateKey: 'header', complete: true, renderMarkdown: text => text })));
+  const layout = () => layoutView.mock.calls.findLast(([style]) => style.flexWrap);
+  return async (width: number) => {
+    await act(async () => layout()![1]({ nativeEvent: { layout: { width } } }));
+    return layout()![0];
+  };
+}
+
+it('lets a fixed header grow when its badge moves to a new line, then restores its height', async () => {
+  const resize = await renderLayout('row', { weights: [4, 1], style: { height: 28, gap: 4 } });
+  expect(await resize(601)).toMatchObject({ height: 28 });
+  expect(await resize(600)).toMatchObject({ height: 'auto', minHeight: 28, gap: 4 });
+  const restored = await resize(601);
+  expect(restored).toMatchObject({ height: 28 });
+  expect(restored).not.toHaveProperty('minHeight');
+});
+
+it('preserves explicit height bounds when a mobile grid needs an extra line', async () => {
+  const resize = await renderLayout('grid', { columns: 3, mobileColumns: 2, style: { height: 28, minHeight: 36, maxHeight: 96 } }, 3);
+  expect(await resize(298)).toMatchObject({ height: 'auto', minHeight: 36, maxHeight: 96 });
+});
+
+it.each([
+  { props: { mobileColumns: 2 } },
+  { props: { columns: 3, mobileColumns: 2 }, count: 4 },
+  { props: { layout: 'aside' } },
+  { props: { weights: [4, 1] }, hideLast: true },
+  { style: { flexDirection: 'column' } },
+  { style: { flexWrap: 'nowrap' } },
+  { style: { height: '50%' } },
+  { style: { height: 0 } },
+  { style: { minHeight: '30%' } },
+  { style: { maxHeight: 24 } },
+])('keeps the original height for $props $style', async ({ props, style, count, hideLast }) => {
+  const original = { height: 28, ...style };
+  const resize = await renderLayout('row', { ...props, style: original }, count, hideLast);
+  expect(await resize(298)).toMatchObject(original);
+});
+
+it('keeps each repeated item available inside row and grid layouts', async () => {
+  const nodes = [
+    { id: 'list', kind: 'repeat', props: { as: 'request', items: [{ title: 'Laptop' }, { title: 'Chairs' }] } },
+    { id: 'line', kind: 'row', parent: 'list', props: { columns: 2 } },
+    { id: 'title', kind: 'text', parent: 'line', props: { text: { ref: 'request.title' } } },
+  ];
+  const source = nodes.map((node, index) => JSON.stringify({ version: 1, seq: index + 1, op: 'create', ...node })).join('\n') + '\n';
+  await act(async () => root.render(createElement(RichAnswer, { source, stateKey: 'repeat-row', complete: true, renderMarkdown: text => text })));
+  expect(container.textContent).toContain('Laptop');
+  expect(container.textContent).toContain('Chairs');
+  expect(container.textContent).not.toContain('calculationUnavailable');
 });

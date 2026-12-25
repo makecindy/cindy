@@ -1,4 +1,3 @@
-// Pure parameter/schema helpers extracted from the upstream Chat adapter.
 import type { OcxProviderConfig } from "../types";
 import { lookupLocalJsonPointer } from "./xai-schema-analysis";
 interface OcxParsedRequest { options: { reasoning?: string } }
@@ -142,8 +141,6 @@ export function normalizeMoonshotSchemaNode(
   }
   if (!isXaiObjectSchema(node)) return node;
 
-  // Fail closed for this node rather than emitting a partially weakened schema: an empty
-  // object is the one shape that asserts nothing it cannot back up.
   if (depth >= MOONSHOT_MAX_SCHEMA_DEPTH || state.remainingNodes <= 0) return {};
   state.remainingNodes -= 1;
 
@@ -151,8 +148,6 @@ export function normalizeMoonshotSchemaNode(
   const hasSiblings = moonshotRefTargetKeys(node).length > 0;
 
   if (typeof ref === "string" && hasSiblings) {
-    // A cycle cannot be inlined. Keeping the bare `$ref` is the lossy-but-valid fallback:
-    // Moonshot accepts it, and the alternative (dropping the ref) would erase the recursion.
     if (state.activeRefs.has(ref) || state.remainingExpansions <= 0) return { $ref: ref };
 
     const target = lookupLocalJsonPointer(root, ref);
@@ -165,11 +160,6 @@ export function normalizeMoonshotSchemaNode(
       if (isXaiObjectSchema(resolvedTarget)) {
         for (const [key, value] of Object.entries(resolvedTarget)) merged[key] = value;
       }
-      // "Alongside the target" is conjunction, not replacement. For most keywords the node
-      // narrows the target and overwriting is the narrower reading, but `required` and
-      // `properties` are set-valued: letting the sibling win DROPPED the target's own
-      // members, so a tool requiring `a` beside a node requiring `b` shipped requiring only
-      // `b`. Those two compose; everything else keeps the narrowing overwrite.
       for (const [key, value] of Object.entries(node)) {
         if (key === "$ref") continue;
         if (MOONSHOT_DATA_VALUED_KEYWORDS.has(key)) {
@@ -185,9 +175,6 @@ export function normalizeMoonshotSchemaNode(
           merged[key] = composeProperties(merged[key] as Record<string, unknown>, normalized);
           continue;
         }
-        // Numeric bounds intersect rather than overwrite: both the node and its target
-        // apply, so the surviving bound is the stricter of the two in whichever direction
-        // that keyword tightens.
         const boundDirection = MOONSHOT_BOUND_KEYWORDS[key];
         if (boundDirection && key in merged) {
           merged[key] = intersectBound(merged[key], normalized, boundDirection);
@@ -198,11 +185,6 @@ export function normalizeMoonshotSchemaNode(
       return merged;
     }
 
-    // Unresolvable pointer: a remote ref, a malformed path, or a non-object target. Dropping
-    // the ref and keeping the siblings silently discards whatever the reference constrained,
-    // which is the one outcome we cannot detect downstream. A bare `$ref` is lossy in the
-    // other direction - it loses the node's own keywords - but it preserves the identity of
-    // what was asked for, and Moonshot accepts it.
     return { $ref: ref };
   }
 

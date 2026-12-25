@@ -1,12 +1,17 @@
 import { BUNDLED_CATALOG, type ProviderView } from '@cindy/model-providers';
 
+import { useTranslation } from 'react-i18next';
+import { SettingsSidebar } from '../../../src/renderer/components/settings/SettingsSidebar';
+import { SettingsSidebarNav } from '../../../src/renderer/components/settings/SettingsSidebarNav';
+import { TAB_IDS } from '../../../src/renderer/lib/tabLabels';
 import { ImBotSection } from '../../../src/renderer/components/settings/ImBotSection';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast/ToastContainer';
 import { getDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { beginProvidersRefresh, commitProvidersSnapshot } from '../../../src/renderer/lib/providersSnapshotStore';
 import { IM_DEFAULT_SETTINGS } from '../../../src/shared/imDefaultSettings';
 import { resolveAutomaticImSettings } from '../../../src/shared/imAutomaticModel';
-import { mountPage, subscription } from '../../ui-page/harness';
+import { forbid, mountPage, subscription } from '../../ui-page/harness';
 
 const provider: ProviderView = {
   ...BUNDLED_CATALOG.providers.find((p) => p.id === 'openai')!,
@@ -20,10 +25,23 @@ const provider: ProviderView = {
 
 const idle = { kind: 'idle' };
 
-/**
- * 主页 + 子页的真实组件, 各渠道状态由宿主接口给出: 微信与 Telegram 已连接, 其它未配置。
- * data.telegramCompanion 决定 Telegram 交给谁回复(null = Cindy)。
- */
+function ImSettingsPage() {
+  const { t } = useTranslation();
+  return (
+    <div className="flex h-screen w-full bg-[var(--settings-bg)] pb-5 text-[var(--text-primary)] max-sm:flex-col">
+      <SettingsSidebar title={t('settings.title')} onBack={() => {}}>
+        <SettingsSidebarNav tabIds={TAB_IDS.filter((id) => id !== 'billing' && id !== 'usage')}
+          activeTab="im-bot" onSelectTab={() => {}} />
+      </SettingsSidebar>
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto pl-4 pr-6 [scrollbar-gutter:stable]">
+        <div role="tabpanel" aria-labelledby="settings-tab-im-bot" className="mx-auto w-full min-w-0 max-w-[920px] px-1 pb-32 pt-7">
+          <ImBotSection targetGroup={null} />
+        </div>
+      </main>
+    </div>
+  );
+}
+
 void mountPage({
   route: '/settings?tab=im-bot',
   host: (ctx) => {
@@ -36,26 +54,32 @@ void mountPage({
     });
     const settings = {
       ...resolveAutomaticImSettings(IM_DEFAULT_SETTINGS, [provider])!,
-      automaticModel: true,
+      automaticModel: !ctx.data.fixedModel,
       isCustomized: false,
       customizedKeys: [],
       defaults: IM_DEFAULT_SETTINGS,
     };
+    if (ctx.data.buddies) (globalThis as { __imBotFixtureBuddies?: unknown }).__imBotFixtureBuddies = ctx.data.buddies;
+    let connections = ctx.data.companionConnections ?? [];
+    let personalFeishuReply = {};
+    const connectionList = () => ({ connections, personalFeishuReply });
     let telegramCompanion: string | null = ctx.data.telegramCompanion ?? null;
-    // 侧栏里的本机项目; data.telegramProject 是 Telegram 选中的项目目录(null = 对话)。
     const projects = [{ dir: '/Users/me/Projects/demo-shop', name: 'demo-shop' }, { dir: '/Users/me/Projects/notes', name: 'notes' }];
     const channelProject: Record<string, string | null> = { telegram: ctx.data.telegramProject ?? null };
     const channelState = (channel: string) => ({
-      channel, projectDir: channelProject[channel] ?? null, companionBotId: channel === 'telegram' ? telegramCompanion : null, projects,
+      channel, projectDir: channelProject[channel] ?? null, companionBotId: channel === 'telegram' ? telegramCompanion : channel === 'feishu' ? ctx.data.feishuCompanion ?? null : null, projects,
     });
     const prefs = [{ workspace: 'demo-shop', agentKind: 'codex', model: 'gpt-6.1-sol', effort: 'high', permissionMode: 'auto' }];
-    // 「群聊」总表: 一个跟随的群、一个单独选了项目并开放给群成员的群、一个群成员已暂停的群。
     const projectToken = 'a'.repeat(24);
-    const chat = (chatId: string, name: string, extra: Record<string, unknown> = {}) => ({
+    const chat = (chatId: string, name: string | null, extra: Record<string, unknown> = {}) => ({
       chatId, kind: 'group', name, avatarUrl: null, project: null, route: null, permissionMode: null,
-      members: false, membersPaused: false, ...extra,
+      members: false, membersPaused: false, memberLimit: 10, ...extra,
     });
-    let chats = [
+    const telegramChats = [
+      chat('@dm', '', {
+        kind: 'dm', name: null,
+        route: { agentKind: 'codex', model: 'gpt-6.1-sol', providerId: 'openai', agentDeviceId: null, effort: 'medium' },
+      }),
       chat('-1001', '产品讨论组', {
         project: { token: projectToken, name: 'demo-shop', available: true, config: { route: null, permissionMode: 'auto' } },
         members: true,
@@ -63,8 +87,21 @@ void mountPage({
       chat('-1002', '周末徒步群', { members: true, membersPaused: true }),
       chat('-1003', '家里人'),
     ];
-    const chatList = () => ({
-      channel: 'telegram', connected: true, source: 'local', listError: null, chats,
+    const feishuChats = [telegramChats[0], chat('oc_demo', '视频测试群', { receiveTopicVideos: false })];
+    const wecomChats = [telegramChats[0], chat('wrk-fixture-120456', null), chat('wrk-fixture-987654', null)];
+    let existingTasks = ctx.data.existingTasks ?? [];
+    let sources: Array<Record<string, unknown>> = [];
+    const chatsFor = (channel: string) => channel === 'feishu' ? feishuChats : channel === 'wecom' ? wecomChats : telegramChats;
+    function updateChat(channel: string, chatId: string, patch: Partial<ReturnType<typeof chat>>) {
+      const chats = chatsFor(channel);
+      const index = chats.findIndex((item) => item.chatId === chatId);
+      if (index < 0) throw new Error('Unknown fixture chat');
+      chats[index] = { ...chats[index], ...patch };
+      return chats[index];
+    }
+    const chatList = (channel: string) => ({
+      channel, connected: true, source: 'local', listError: null,
+      chats: chatsFor(channel),
       projects: [{ token: projectToken, name: 'demo-shop', permissionMode: 'auto' }], channelProject: null,
     });
     return {
@@ -76,15 +113,20 @@ void mountPage({
       },
       maker: {
         imDefaultSettingsGet: async () => settings,
-        imChatSettingsList: async () => chatList(),
-        imChatSettingsSet: async (_channel: string, chatId: string, patch: Record<string, unknown>) => {
-          chats = chats.map((item) => (item.chatId === chatId ? { ...item, ...('members' in patch ? { members: patch.members, membersPaused: false } : {}) } : item));
-          return chats.find((item) => item.chatId === chatId);
+        imDefaultSettingsSet: async () => settings,
+        imExistingTasksList: async () => ({ tasks: existingTasks }),
+        imExistingTasksFollowDefault: async (sessionIds: string[]) => {
+          existingTasks = existingTasks.map((task: { sessionId: string }) =>
+            sessionIds.includes(task.sessionId) ? { ...task, followsDefault: true } : task);
+          return { tasks: existingTasks, changed: sessionIds.length };
         },
-        imChatSettingsResumeMembers: async (_channel: string, chatId: string) => {
-          chats = chats.map((item) => (item.chatId === chatId ? { ...item, membersPaused: false } : item));
-          return chats.find((item) => item.chatId === chatId);
-        },
+        imChatSettingsList: async (channel: string) => chatList(channel),
+        imChatSettingsSet: async (channel: string, chatId: string, patch: Record<string, unknown>) =>
+          updateChat(channel, chatId, typeof patch.receiveTopicVideos === 'boolean' ? patch
+            : typeof patch.members === 'boolean' ? { members: patch.members, membersPaused: false }
+            : typeof patch.memberLimit === 'number' ? { memberLimit: patch.memberLimit, membersPaused: false } : {}),
+        imChatSettingsResumeMembers: async (channel: string, chatId: string) =>
+          updateChat(channel, chatId, { membersPaused: false }),
         listAvailableAgents: async () => ['claude-code', 'codex', 'pi'],
         getCapabilities: async () => ({
           availableModels: provider.models.codex.map((m) => ({ ...m, displayName: m.name })),
@@ -94,10 +136,18 @@ void mountPage({
         }),
         onProvidersChanged: subscription('providers'),
       },
+      ghosts: { listSync: () => ({ ghosts: [] }), onChanged: subscription('ghosts') },
       botImConnection: {
-        list: async () => ({ connections: ctx.data.companionConnections ?? [] }),
+        list: async () => connectionList(),
+        remove: forbid('botImConnection.remove'),
+        setFeishuReplySetting: async ({ id, setting, enabled }: { id: string; setting: string; enabled: boolean }) => {
+          if (id === 'personal') personalFeishuReply = { ...personalFeishuReply, [setting]: enabled };
+          else connections = connections.map((row: { id: string; feishuReply?: object }) =>
+            row.id === id ? { ...row, feishuReply: { ...row.feishuReply, [setting]: enabled } } : row);
+          return connectionList();
+        },
         onChanged: subscription('botImConnections'),
-        getPersonalReplyTarget: async ({ channel }: { channel: string }) => ({ channel, companionBotId: channel === 'telegram' ? telegramCompanion : null }),
+        getPersonalReplyTarget: async ({ channel }: { channel: string }) => ({ channel, companionBotId: channel === 'telegram' ? telegramCompanion : channel === 'feishu' ? ctx.data.feishuCompanion ?? null : null }),
         setPersonalReplyTarget: async ({ channel, companionBotId: next }: { channel: string; companionBotId: string | null }) => {
           if (channel === 'telegram') telegramCompanion = next;
           return { channel, companionBotId: next };
@@ -128,13 +178,38 @@ void mountPage({
         onStatusChange: subscription('discord-status'),
       },
       feishuBot: {
-        getState: async () => ({ status: 'idle', appId: null, appSecret: null, hasSecret: false, ownerOpenId: null, lifecycleAnnouncement: false }),
+        getState: async () => ctx.data.feishuPersonal
+          ? { status: 'connected', appId: 'cli_abcde123456789', hasSecret: true, ownerOpenId: 'ou_12345678', lifecycleAnnouncement: false }
+          : { status: 'idle', appId: null, appSecret: null, hasSecret: false, ownerOpenId: null, lifecycleAnnouncement: false },
         onStatusChange: subscription('feishu-status'),
         onRegistrationStatus: subscription('feishu-registration'),
       },
       wecomBot: {
-        getStatus: async () => ({ status: idle, botId: null, ownerUserId: null }),
+        getStatus: async () =>
+          ctx.data.wecomState ?? {
+            status: idle,
+            botId: null,
+            ownerUserId: null,
+            lifecycleAnnouncement: true,
+          },
         onStatusChange: subscription('wecom-status'),
+        setLifecycleAnnouncement: async () => ({ ok: true }),
+        reconnect: async () =>
+          ctx.data.wecomState ?? {
+            status: idle,
+            botId: null,
+            ownerUserId: null,
+            lifecycleAnnouncement: true,
+          },
+        registrationBegin: async () => ({
+          ok: true,
+          runId: 1,
+          verificationUrl: 'https://work.weixin.qq.com/ai/qc/c?s=fixture-demo-scode',
+          qrPageUrl: 'https://work.weixin.qq.com/ai/qc/gen?source=cindy&scode=fixture-demo-scode',
+          expiresIn: 300,
+        }),
+        registrationCancel: async () => undefined,
+        onRegistrationStatus: subscription('wecom-registration'),
       },
       wecomGroupNotification: { getState: async () => ({ configured: false, enabled: false }) },
       dingtalkBot: {
@@ -145,20 +220,31 @@ void mountPage({
       hookControl: {
         getSharedProjectPrefs: async () => ({ prefs: { prefs } }),
         onSharedProjectPrefsChanged: subscription('hook-shared-prefs'),
-        getWorkspaceProviderSources: async () => ({ entries: [] }),
+        get: async () => ({ hook: { workspaces: Object.fromEntries(projects.map(({ dir, name }) => [name, dir])) } }),
+        setSharedProjectPrefs: async (workspace: string, patch: Record<string, unknown>) => {
+          const index = prefs.findIndex((row) => row.workspace === workspace);
+          prefs[index] = { ...prefs[index], ...patch };
+          return { prefs: { prefs } };
+        },
+        setWorkspaceProviderSource: async (entry: Record<string, unknown>) => {
+          sources = [...sources.filter((row) => row.workspace !== entry.workspace), entry];
+          return { entries: sources };
+        },
+        getWorkspaceProviderSources: async () => ({ entries: sources }),
         onWorkspaceProviderSourcesChanged: subscription('hook-sources'),
         onTelegramBehaviorChanged: subscription('telegram-behavior'),
         listTelegramGroups: async () => ({ groups: [] }),
       },
     };
   },
-  render: () => (
+  render: (ctx) => (
     <ConfirmDialogProvider>
-      <main className="min-h-screen bg-[var(--surface)] px-8 py-8 text-[var(--text-primary)]">
+      <ToastContainer />
+      {ctx.data.sidebar ? <ImSettingsPage /> : <main className="min-h-screen bg-[var(--surface)] px-8 py-8 text-[var(--text-primary)]">
         <div className="mx-auto w-full max-w-[720px]">
           <ImBotSection targetGroup={null} />
         </div>
-      </main>
+      </main>}
     </ConfirmDialogProvider>
   ),
 });

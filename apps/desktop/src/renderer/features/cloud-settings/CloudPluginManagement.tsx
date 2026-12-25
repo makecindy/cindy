@@ -11,14 +11,6 @@ const RemoteSkillsPage = lazy(() =>
   })),
 );
 
-/**
- * The instance's plugins and skills, on the pages the client already uses for
- * another computer (Settings → Plugins with that computer chosen). The computer is fixed to
- * this instance. Everything goes over DeviceLink to the instance's Host, as for any other
- * computer; nothing here uses CIS or the remote desktop. The settings page shows its 「正在管理」
- * notice above this category as above every other, so these pages leave out theirs while it
- * says nothing more; their offline, loading and failure notices still show.
- */
 export function CloudPluginManagement({
   deviceId,
   name,
@@ -30,7 +22,6 @@ export function CloudPluginManagement({
 }) {
   const device = useMemo(() => ({ deviceId, name }), [deviceId, name]);
   const directory = usePluginDeviceDirectory(device);
-  // These settings belong to the instance: no other computer can be chosen from here.
   const control: CatalogDeviceControl = {
     selected: device,
     onSelect: () => {},
@@ -38,7 +29,6 @@ export function CloudPluginManagement({
     fixed: true,
   };
   const [tab, setTab] = useState<'plugins' | 'skills'>('plugins');
-  // Skills are read once their tab is opened, as on the local settings page.
   const [skillsOpened, setSkillsOpened] = useState(false);
   const select = (next: 'plugins' | 'skills') => {
     if (next === 'skills') setSkillsOpened(true);

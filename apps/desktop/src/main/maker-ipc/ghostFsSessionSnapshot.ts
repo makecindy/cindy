@@ -1,7 +1,6 @@
 import type { Session } from '@cindy/maker-core';
 import type { FsSessionSnapshot } from '../cindy-brain/fsSlot.js';
 
-/** Only live Session authority can authorize a plugin's workdir write, never the DB mirror. */
 export function resolveGhostFsSessionSnapshot(
   getSession: (sessionId: string) => Session | undefined,
   sessionId: string,

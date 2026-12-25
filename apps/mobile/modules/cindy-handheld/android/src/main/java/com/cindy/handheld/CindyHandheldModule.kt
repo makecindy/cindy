@@ -52,18 +52,6 @@ private val NAVIGATION_KEYS = setOf(
   KeyEvent.KEYCODE_BUTTON_A,
 )
 
-/**
- * Handheld (gamepad) mode for Android game handhelds.
- *
- * The module wraps the activity window callback so it sees hardware keys before
- * React Native and the composer WebView: the configured voice key becomes a
- * hold-to-talk button, L1/R1 page the visible list and the right stick scrolls it.
- * The focused task also accepts trigger + D-pad scrolling and a scoped Start
- * receipt, with the configured voice key taking priority over both shortcuts.
- * D-pad/left-stick focus movement, A (confirm) and B (back) stay with Android's
- * own focus navigation and gamepad fallback keys; a focus ring makes the
- * focused control visible. Everything passes through untouched while disabled.
- */
 class CindyHandheldModule : Module() {
   private val main = Handler(Looper.getMainLooper())
   private var enabled = false
@@ -113,7 +101,6 @@ class CindyHandheldModule : Module() {
     Constant("available") { true }
     Events("onVoiceKey", "onKeyCaptured", "onSessionSend")
 
-    // Plain map like the other local modules: Record conversion does not survive R8 here.
     AsyncFunction("configure") { config: Map<String, Any?> ->
       val nextVoiceKeyCode = (config["voiceKeyCode"] as? Number)?.toInt() ?: KeyEvent.KEYCODE_BUTTON_X
       if (nextVoiceKeyCode != voiceKeyCode) resetInput()
@@ -243,10 +230,6 @@ class CindyHandheldModule : Module() {
     installFocusAssist()
   }
 
-  /**
-   * Focus listener only (no key interception, no ring while disabled), so a
-   * controller can already reach the settings toggle before handheld mode is on.
-   */
   private fun installFocusAssist() {
     val activity = appContext.currentActivity ?: return
     if (ring?.isFor(activity) != true) {
@@ -264,7 +247,6 @@ class CindyHandheldModule : Module() {
       if (gamepad && !device.isVirtual) device.name else null
     }.distinct()
 
-  /** Skipping hidden focus targets helps any controller user, not only in handheld mode. */
   private fun focusAssistActive(): Boolean = enabled || gamepadPresent
 
   private fun displayIdOf(activity: Activity): Int {
@@ -281,8 +263,6 @@ class CindyHandheldModule : Module() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
     val manager = activity.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     if (manager.getDisplay(displayId) == null) return false
-    // MainActivity is singleTask: relaunching its task with a launch display
-    // makes the system reparent the existing task (and its React root) there.
     val intent = Intent(activity, activity.javaClass).apply {
       action = Intent.ACTION_MAIN
       addCategory(Intent.CATEGORY_LAUNCHER)
@@ -337,7 +317,6 @@ class CindyHandheldModule : Module() {
           sendEvent("onSessionSend", mapOf("scope" to sessionScope))
         }
       }
-      // Never let Android turn Start into another focused action (or stop).
       return true
     }
     if (sessionScope != null && (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN)) {
@@ -361,9 +340,6 @@ class CindyHandheldModule : Module() {
       return true
     }
     if (code in NAVIGATION_KEYS) {
-      // After a page opens, focus can stay on a control of the page underneath.
-      // Move it onto the page the user sees instead of navigating or clicking
-      // behind it; the key-up of that press is swallowed too.
       val decor = appContext.currentActivity?.window?.decorView
       val focused = decor?.findFocus()
       if (decor != null && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
@@ -388,7 +364,6 @@ class CindyHandheldModule : Module() {
 
   private val hitRect = Rect()
 
-  /** Whether another page or layer is drawn over the centre of [view]. */
   private fun isCovered(view: View, root: View): Boolean {
     val bounds = Rect()
     if (!view.getGlobalVisibleRect(bounds)) return true
@@ -396,11 +371,7 @@ class CindyHandheldModule : Module() {
     return !isAncestorOrSelf(view, top) && !isAncestorOrSelf(top, view)
   }
 
-  /** Deepest drawn view at a window point; empty transparent containers let the point through. */
   private fun topmostAt(view: View, x: Int, y: Int): View? {
-    // RN mounts this transparent, non-interactive full-window drawing surface
-    // in development builds even when no inspector highlight is being drawn.
-    // It does not cover the content or the real send button beneath it.
     if (view.javaClass.name == "com.facebook.react.views.debuggingoverlay.DebuggingOverlay") return null
     if (view.visibility != View.VISIBLE || view.alpha <= 0.01f) return null
     if (!view.getGlobalVisibleRect(hitRect) || !hitRect.contains(x, y)) return null
@@ -432,7 +403,6 @@ class CindyHandheldModule : Module() {
     return true
   }
 
-  /** Focus the top-left visible control of the page the user is looking at. */
   private fun focusTopLayer(decor: View): Boolean {
     val density = decor.resources.displayMetrics.density
     val minSide = MIN_FOCUS_TARGET_DP * density
@@ -477,11 +447,6 @@ class CindyHandheldModule : Module() {
     }
   }
 
-  /**
-   * Ends a hold whose key-up will never reach this window (permission dialog,
-   * notification shade, background). Treated as a normal release so a started
-   * recording stops and keeps its text.
-   */
   private fun releaseVoice() {
     main.removeCallbacks(holdRunnable)
     val wasActive = voiceActive
@@ -524,8 +489,6 @@ class CindyHandheldModule : Module() {
     if (!enabled) return
     if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.actionMasked != MotionEvent.ACTION_MOVE) return
     val state = controllers.getOrPut(event.deviceId) { ControllerState() }
-    // Android maps triggers to LTRIGGER/RTRIGGER or BRAKE/GAS. Use the device's
-    // neutral range/flat rather than imposing one controller's actuation threshold.
     fun pressed(axis: Int): Boolean {
       val range = event.device?.getMotionRange(axis, event.source)
       return event.getAxisValue(axis) > max(0f, range?.min ?: 0f) + (range?.flat ?: 0f)
@@ -545,9 +508,6 @@ class CindyHandheldModule : Module() {
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-      // Observe only: the same event carries the left stick / hat that Android
-      // turns into D-pad KeyEvents when left unconsumed. Those keys go through
-      // handleKey too, so trigger + HAT_Y scrolls without stealing left-stick input.
       handleMotion(event)
       return base.dispatchGenericMotionEvent(event)
     }
@@ -560,7 +520,6 @@ class CindyHandheldModule : Module() {
     }
   }
 
-  /** Draws a ring around the focused view while the user navigates with keys. */
   private inner class FocusRing(activity: Activity) :
     ViewTreeObserver.OnGlobalFocusChangeListener,
     ViewTreeObserver.OnPreDrawListener,
@@ -634,17 +593,12 @@ class CindyHandheldModule : Module() {
     private val skipped = WeakHashMap<View, Boolean>()
     private var lastRestoreCheck = 0L
 
-    /** Hidden or near-invisible views (pre-warmed 2×2 WebViews) can't be a key-navigation target. */
     private fun isUsable(view: View): Boolean {
       if (!view.isShown || !view.getGlobalVisibleRect(probe)) return false
       val min = MIN_FOCUS_TARGET_DP * density
       return probe.width() >= min && probe.height() >= min
     }
 
-    /**
-     * Take an unusable view out of key navigation for as long as handheld mode
-     * is on, and continue in the direction the user was moving.
-     */
     private fun skip(view: View, previous: View?) {
       if (skipped.size >= MAX_SKIPPED_FOCUSABLES) return
       skipped[view] = view.isFocusableInTouchMode
@@ -662,7 +616,6 @@ class CindyHandheldModule : Module() {
       }
     }
 
-    /** Give skipped views their focus back once they are real on-screen controls again. */
     private fun restoreUsable() {
       if (skipped.isEmpty()) return
       val now = System.currentTimeMillis()
@@ -706,7 +659,6 @@ class CindyHandheldModule : Module() {
     }
   }
 
-  /** Right-stick continuous scrolling and L1/R1 paging of the list the user is looking at. */
   private inner class StickScroller : Choreographer.FrameCallback {
     private var velocity = 0f
     private var stick = 0f
@@ -763,7 +715,6 @@ class CindyHandheldModule : Module() {
       val target = target()
       if (target != null) {
         val density = target.resources.displayMetrics.density
-        // Quadratic response: fine control near the centre, fast at full tilt.
         val speed = velocity * abs(velocity) * STICK_MAX_DP_PER_SECOND * density
         remainder += speed * elapsed.coerceIn(0f, 0.05f) * orientation(target)
         val step = remainder.toInt()
@@ -792,7 +743,6 @@ class CindyHandheldModule : Module() {
     private fun findScrollTarget(decor: View): View? {
       val rect = Rect()
       val minSide = MIN_SCROLL_TARGET_DP * decor.resources.displayMetrics.density
-      // Pre-warmed hidden WebViews are scrollable too; only real on-screen lists count.
       fun visibleEnough(candidate: View): Boolean =
         isVisiblyAttached(candidate) && candidate.getGlobalVisibleRect(rect) &&
           rect.width() >= minSide && rect.height() >= minSide && !isCovered(candidate, decor)
@@ -823,7 +773,6 @@ class CindyHandheldModule : Module() {
     private fun scrollsVertically(view: View): Boolean =
       view.canScrollVertically(1) || view.canScrollVertically(-1)
 
-    /** Inverted chat lists flip their scroll view; keep stick direction visual. */
     private fun orientation(view: View): Int {
       var sign = 1
       var current: View? = view

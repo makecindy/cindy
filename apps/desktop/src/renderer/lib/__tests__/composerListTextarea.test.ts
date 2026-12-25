@@ -1,13 +1,10 @@
 import { describe, it, expect } from 'vitest';
+import fc from 'fast-check';
 import {
   computeTextareaContinuation,
   computeTextareaBackspace,
 } from '../composerListTextarea';
 
-/**
- * textarea 列表适配层纯逻辑测试。用 `|` 标记光标:helper 去掉标记后返回
- * { value, caret },避免手数 offset。
- */
 function caret(marked: string): { value: string; caret: number } {
   const idx = marked.indexOf('|');
   if (idx < 0) throw new Error('测试字符串缺少光标标记 |');
@@ -52,7 +49,6 @@ describe('computeTextareaContinuation', () => {
   });
 
   it('空项(前缀后无内容)→ 清掉前缀退出列表', () => {
-    // "1. buy\n2. " 的第二行只有前缀,光标在行尾。
     const value = '1. buy\n2. ';
     const c = value.length;
     expect(computeTextareaContinuation(value, c, c)).toEqual({
@@ -74,29 +70,24 @@ describe('computeTextareaContinuation', () => {
   });
 
   it('多行文本中间行接续,后文保留', () => {
-    // "1. a\n2. b|\ntail" —— 在第二行尾接续,tail 不受影响。
     const r = continuation('1. a\n2. b|\ntail');
     expect(r).toEqual({ value: '1. a\n2. b\n3. \ntail', caret: 13 });
   });
 
   it('光标在标记后、正文前(`1. |todo`)→ 接续拆分,不退出(codex P2)', () => {
-    // 不能只看光标前("1. "),否则误判空项退出、删标记留裸 "todo"。整行有正文 → 拆分。
     expect(continuation('1. |todo')).toEqual({ value: '1. \n2. todo', caret: 7 });
   });
 
   it('真正空项(光标前后都无正文)仍退出列表', () => {
-    // "1. |" 行尾无正文 → exit(清前缀回行首)。
     expect(continuation('1. |')).toEqual({ value: '', caret: 0 });
   });
 });
 
 describe('computeTextareaBackspace', () => {
   it('空列表项在行尾退格:只删前缀、保留换行,停在空行行首', () => {
-    // "1. a\n2. " 第二行是空项,光标在末尾。
     const value = '1. a\n2. ';
     const c = value.length;
     expect(computeTextareaBackspace(value, c, c)).toEqual({ value: '1. a\n', caret: 5 });
-    // 空行上再退格不再拦截,交给默认退格回到上一行。
     expect(computeTextareaBackspace('1. a\n', 5, 5)).toBeNull();
   });
 
@@ -111,7 +102,6 @@ describe('computeTextareaBackspace', () => {
   });
 
   it('光标不在行尾 → null', () => {
-    // "2. " 中光标在前缀中间。
     expect(backspace('2.| ')).toBeNull();
   });
 
@@ -120,12 +110,78 @@ describe('computeTextareaBackspace', () => {
   });
 
   it('空项后紧跟换行(非文本末尾)也退出:只删前缀、保留前后换行', () => {
-    // "x\n- \nnext" 光标在第二行(空 bullet)行尾,其后是 \n(非 EOF)。
     const value = 'x\n- \nnext';
     expect(computeTextareaBackspace(value, 4, 4)).toEqual({ value: 'x\n\nnext', caret: 2 });
   });
 
   it('有选区 → null', () => {
     expect(computeTextareaBackspace('1. ', 0, 3)).toBeNull();
+  });
+});
+
+describe('properties from fix history', () => {
+  const opts = (seed: number, numRuns = 200) => ({ seed, numRuns });
+  const indent = fc.constantFrom('', '  ', '\t');
+  const prefix = fc.oneof(
+    fc.tuple(fc.constantFrom('-', '+', '*', '•'), fc.constantFrom(' ', '  ', '\t')).map(([m, s]) => `${m}${s}`),
+    fc.tuple(fc.integer({ min: 1, max: 999_999 }), fc.constantFrom('.', ')'), fc.constantFrom(' ', '\t')).map(([n, m, s]) => `${n}${m}${s}`),
+    fc.integer({ min: 1, max: 98 }).map((n) => `${n}、`),
+    fc.constantFrom('- [ ] ', '* [x] ', '> '),
+  );
+  const invisible = fc
+    .array(fc.constantFrom(' ', '\t', '\u00a0', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad', '\u3000'), { maxLength: 4 })
+    .map((c) => c.join(''));
+  const visible = fc.constantFrom('x', '中', 'todo', '😀');
+  const before = fc.array(fc.constantFrom('plain', '- a', '1. b', ''), { maxLength: 3 }).map((l) => (l.length ? `${l.join('\n')}\n` : ''));
+  const after = fc.array(fc.constantFrom('next', '2. c', ''), { maxLength: 2 }).map((l) => (l.length ? `\n${l.join('\n')}` : ''));
+
+  it('Enter exits an item whose body renders nothing, and continues any visible body', () => {
+    fc.assert(
+      fc.property(before, indent, prefix, invisible, after, (head, ind, pre, body, tail) => {
+        const line = `${ind}${pre}${body}`;
+        const value = `${head}${line}${tail}`;
+        const caret = head.length + line.length;
+        expect(computeTextareaContinuation(value, caret, caret)).toEqual({ value: `${head}${tail}`, caret: head.length });
+      }),
+      opts(0x2c01, 300),
+    );
+    fc.assert(
+      fc.property(before, indent, prefix, invisible, visible, after, (head, ind, pre, body, text, tail) => {
+        const line = `${ind}${pre}${body}${text}`;
+        const value = `${head}${line}${tail}`;
+        const caret = head.length + line.length;
+        const edit = computeTextareaContinuation(value, caret, caret);
+        expect(edit).not.toBeNull();
+        const inserted = edit!.value.slice(caret, edit!.caret);
+        expect(edit!.value).toBe(`${value.slice(0, caret)}${inserted}${value.slice(caret)}`);
+        expect(inserted.startsWith(`\n${ind}`)).toBe(true);
+        expect(inserted.slice(1).trim()).not.toBe('');
+      }),
+      opts(0x2c02, 300),
+    );
+  });
+
+  it('Backspace on an empty item removes only that prefix and keeps the line', () => {
+    fc.assert(
+      fc.property(before, indent, prefix, invisible, after, (head, ind, pre, body, tail) => {
+        const line = `${ind}${pre}${body}`;
+        const value = `${head}${line}${tail}`;
+        const caret = head.length + line.length;
+        expect(computeTextareaBackspace(value, caret, caret)).toEqual({ value: `${head}${tail}`, caret: head.length });
+      }),
+      opts(0x2c03, 300),
+    );
+  });
+
+  it('CJK ordinals continue only up to two digits', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 999_999_999 }), visible, (n, text) => {
+        const value = `${n}、${text}`;
+        const edit = computeTextareaContinuation(value, value.length, value.length);
+        if (n <= 99) expect(edit?.value).toBe(`${value}\n${n + 1}、`);
+        else expect(edit).toBeNull();
+      }),
+      opts(0x2c04, 300),
+    );
   });
 });

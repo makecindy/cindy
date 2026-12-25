@@ -1,4 +1,3 @@
-/** IANA identifiers stay on the wire. Offsets are display-only and follow DST. */
 export const COMMON_TIMEZONES: Record<string, string> = {
   UTC: 'utc',
   'Asia/Shanghai': 'shanghai',
@@ -27,12 +26,10 @@ export function timezoneOffset(zone: string, now = new Date()): string {
       .find((part) => part.type === 'timeZoneName')?.value;
     return value?.replace('GMT', 'UTC') ?? zone;
   } catch {
-    // Keep an existing server value visible instead of silently changing policy.
     return '';
   }
 }
 
-/** The offset as people write it, by today's rules: UTC+8, UTC+5:30, UTC−4, UTC. */
 export function shortOffset(zone: string, now = new Date()): string {
   const match = /^UTC([+-])(\d\d):(\d\d)$/.exec(timezoneOffset(zone, now));
   if (!match) return timezoneOffset(zone, now);

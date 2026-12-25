@@ -5,8 +5,6 @@ import { setTimeout as delay } from "node:timers/promises";
 
 const require = createRequire(import.meta.url);
 
-// The pinned @expo/cli patch owns discovery for both Expo and our scripts.
-// Keep a single toolchain/path decision, including DEVELOPER_DIR overrides.
 function expoViewer() {
   const root = dirname(require.resolve("@expo/cli/package.json"));
   return {
@@ -39,8 +37,6 @@ export async function inspectSimulatorViewer({
   try {
     const { appId, appPath } = await resolveApp();
     const processes = run("ps", ["-axo", "comm="]);
-    // Xcode 27's CFBundleExecutable is DevicesTrampoline; the long-lived
-    // process is DeviceHub. Match direct executables inside the selected app.
     const executableDirectory = join(appPath, "Contents/MacOS") + "/";
     const running = processes.split("\n").some((line) => {
       const command = line.trim();
@@ -82,8 +78,6 @@ export async function openSimulatorViewer(
     throw new Error(
       before.error ?? "Simulator viewer requires macOS with Xcode.",
     );
-  // Request the selected device even if the app is running. Legacy Simulator
-  // may ignore its startup UDID then; visible-window acceptance remains separate.
   await open({ udid });
   for (let attempt = 0; attempt < 20; attempt++) {
     const viewer = await inspect();

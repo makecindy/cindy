@@ -1,9 +1,11 @@
 import { useSyncExternalStore } from 'react';
 import {
   isPatchableSkippedScheduleEvent,
+  isScheduleTimingOlderThanRun,
   projectScheduleEvent,
   type ScheduleEventProjection,
 } from '@cindy/maker-shared/schedule-events';
+import { applyAutoRunTimings, type RemoteScheduleAutoRun } from '@cindy/maker-shared/session-list';
 import {
   deviceHasFailedScheduleInIndexCache,
   hasCurrentScheduleIndexRecord,
@@ -21,17 +23,9 @@ export interface RemoteScheduleEventSnapshot {
   lastProjection: ScheduleEventProjection | null;
   runsVersion: number;
   scheduleListVersion: number;
-  /** 新主机 skipped 事件携带的原位排期时间戳补丁,供列表与详情无需整表重拉即可获知最新下次时间。 */
   scheduleTimings: ReadonlyMap<string, RemoteScheduleTimingPatch>;
   sessionIndexVersion: number;
-  /** 仅在事件可能新增或变更远端会话行(带非空 sessionId / ready / unknown)时递增,避免纯排期事件拉整张 sessions:list。 */
   sessionListVersion: number;
-  /**
-   * 未读清除类事件(unreadImpact = may-clear-schedule / clear-all,即 read / all-read)
-   * 的专用计数:事件先使共享索引失效,消费方据此读取同一轮新索引。
-   * 单列一个 version 而不让消费方依赖 lastProjection 引用——后者每个事件都换新,
-   * 进 effect deps 会让 fired / deferred 等无关事件也触发昂贵的全量拉取。
-   */
   unreadClearVersion: number;
   unreadVersion: number;
   version: number;
@@ -53,11 +47,8 @@ const emptySnapshot: RemoteScheduleEventSnapshot = Object.freeze({
 
 const snapshots = new Map<string, RemoteScheduleEventSnapshot>();
 const patchedSkippedRunIds = new Map<string, Map<string, string>>();
-// Per-device mirror invalidation generation. Unlike event `version`, this survives
-// `clearDevice()` so mounted screens can observe a presence-offline cleanup even when
-// that device had not emitted a schedule event in the current process.
+const receivedSkippedRunIds = new Map<string, Map<string, string>>();
 const mirrorInvalidationVersions = new Map<string, number>();
-// Keep generations monotonic across recovery/clear without retaining per-device counters.
 let nextMirrorInvalidationGeneration = 0;
 let mirrorInvalidationSnapshot: ReadonlyMap<string, number> = new Map();
 const subs = new Set<() => void>();
@@ -96,8 +87,6 @@ export const remoteScheduleEventStore = {
     }
     const clearsUnread = projection.unreadImpact === 'may-clear-schedule'
       || projection.unreadImpact === 'clear-all';
-    // 不要求任何刷新、也不带 run 状态的事件(runtime-state 高频诊断)不换快照:否则挂载屏
-    // 每次都重渲染,且会覆盖上一个可操作事件(如 completed)的 lastProjection。
     if (
       projection.refresh.runRefresh.mode === 'none'
       && !projection.refresh.scheduleList
@@ -111,6 +100,7 @@ export const remoteScheduleEventStore = {
     if (projection.event.type === 'ready' || projection.event.type === 'unknown') {
       if (scheduleTimings.size > 0) scheduleTimings = emptyTimings;
       patchedSkippedRunIds.delete(deviceId);
+      receivedSkippedRunIds.delete(deviceId);
     } else if (
       projection.event.type === 'changed'
       || projection.event.type === 'fired'
@@ -149,16 +139,26 @@ export const remoteScheduleEventStore = {
         patchedSkippedRunIds.get(deviceId)?.delete(projection.event.scheduleId);
       }
     }
+    if (projection.event.type === 'skipped' && projection.event.nextFireAt !== undefined) {
+      const received = receivedSkippedRunIds.get(deviceId) ?? new Map<string, string>();
+      received.set(projection.event.scheduleId, projection.event.runId);
+      receivedSkippedRunIds.set(deviceId, received);
+    }
     const touchesSessionList =
       projection.event.type === 'ready'
       || projection.event.type === 'unknown'
       || projection.runPatch.sessionId !== null;
-    // Invalidate once before notifying all screens. Consumer-local force loads
-    // otherwise launch competing scans for the same authoritative event.
     noteScheduleEventInIndexCache(deviceId, {
       invalidate: projection.refresh.sessionIndex || projection.refresh.scheduleList || clearsUnread,
       sessionId: projection.runPatch.sessionId,
       scheduleListChanged: projection.refresh.scheduleList,
+      definitionsUnchanged: projection.event.type === 'changed'
+        && projection.event.skippedRunId !== undefined
+        && receivedSkippedRunIds.get(deviceId)?.get(projection.event.scheduleId) === projection.event.skippedRunId,
+      ...(projection.event.type === 'changed' ? { changedScheduleId: projection.event.scheduleId } : {}),
+      ...(projection.event.type === 'skipped' && projection.event.nextFireAt !== undefined
+        ? { timing: { scheduleId: projection.event.scheduleId, nextFireAt: projection.event.nextFireAt } }
+        : {}),
     });
     snapshots.set(deviceId, {
       lastProjection: projection,
@@ -176,6 +176,7 @@ export const remoteScheduleEventStore = {
 
   clearDevice(deviceId: string): void {
     patchedSkippedRunIds.delete(deviceId);
+    receivedSkippedRunIds.delete(deviceId);
     if (!snapshots.delete(deviceId)) return;
     emit();
   },
@@ -184,20 +185,14 @@ export const remoteScheduleEventStore = {
     remoteScheduleEventStore.invalidateDeviceMirrors([deviceId]);
   },
 
-  /**
-   * 批量失效:同一波(如 presence 整批离线)只 emit 一次。逐台失效时每台各
-   * notify 一轮,所有挂载屏被同步重渲染 N 次,设备数超过 React 嵌套更新上限
-   * 即致命退出(2026-09-10 Android 冷启动,40/80 台隔离复现)。
-   */
   invalidateDeviceMirrors(deviceIds: readonly string[]): void {
     let changed = false;
     for (const deviceId of new Set(deviceIds)) {
       if (!deviceId) continue;
-      // Presence and Home may report the same offline state independently. Only
-      // publish again after recovery clears the marker or a fresh event arrives.
       if (mirrorInvalidationVersions.has(deviceId) && !snapshots.has(deviceId)) continue;
       snapshots.delete(deviceId);
       patchedSkippedRunIds.delete(deviceId);
+      receivedSkippedRunIds.delete(deviceId);
       mirrorInvalidationVersions.set(
         deviceId,
         ++nextMirrorInvalidationGeneration,
@@ -217,6 +212,7 @@ export const remoteScheduleEventStore = {
 
   clearAll(): void {
     patchedSkippedRunIds.clear();
+    receivedSkippedRunIds.clear();
     if (snapshots.size === 0 && mirrorInvalidationVersions.size === 0) return;
     snapshots.clear();
     mirrorInvalidationVersions.clear();
@@ -261,9 +257,10 @@ export function applyRemoteScheduleTimingsToIndex<
     scheduleId: string;
     running: boolean;
     nextFireAt?: number;
+    autoRuns?: readonly RemoteScheduleAutoRun[];
     latestRunAt?: number;
     scheduleStatus?: string;
-    latestFailedRun?: { nextFireAt?: number };
+    latestFailedRun?: { scheduleId?: string; scheduleStatus?: string; nextFireAt?: number; firedAt: number; finishedAt?: number };
   },
 >(
   index: Map<string, T>,
@@ -275,30 +272,33 @@ export function applyRemoteScheduleTimingsToIndex<
   for (const [sessionId, info] of index) {
     if (allowedSessionIds && !allowedSessionIds.has(sessionId)) continue;
     const patch = timings.get(info.scheduleId);
-    if (!patch) continue;
-    if (
-      info.latestRunAt !== undefined
-      && patch.lastFinishedAt !== undefined
-      && info.latestRunAt > patch.lastFinishedAt
-    ) {
-      continue;
-    }
-    const nextRunning = patch.lastFinishedAt !== undefined ? false : info.running;
-    const nextFireAt = patch.nextFireAt !== undefined ? patch.nextFireAt : info.nextFireAt;
-    const nextLatestRunAt = Math.max(
-      info.latestRunAt ?? 0,
-      patch.lastFinishedAt ?? patch.lastFiredAt ?? 0,
-    ) || info.latestRunAt;
+    const failedScheduleId = info.latestFailedRun?.scheduleId ?? info.scheduleId;
+    const failedPatch = failedScheduleId === info.scheduleId ? patch : timings.get(failedScheduleId);
+    const nextAutoRuns = applyAutoRunTimings(info.autoRuns, timings);
+    if (!patch && !failedPatch && nextAutoRuns === info.autoRuns) continue;
+    const failedRunAt = info.latestFailedRun?.finishedAt ?? info.latestFailedRun?.firedAt;
+    const failedTimingIsCurrent = !!failedPatch && !isScheduleTimingOlderThanRun(failedPatch, failedRunAt);
+    const applyPrimary = !!patch && !isScheduleTimingOlderThanRun(patch, info.latestRunAt)
+      && (failedScheduleId !== info.scheduleId || failedTimingIsCurrent);
+    const nextRunning = applyPrimary && patch.lastFinishedAt !== undefined ? false : info.running;
+    const nextFireAt = applyPrimary && patch.nextFireAt !== undefined ? patch.nextFireAt : info.nextFireAt;
+    const nextLatestRunAt = applyPrimary
+      ? (Math.max(info.latestRunAt ?? 0, patch.lastFinishedAt ?? patch.lastFiredAt ?? 0) || info.latestRunAt)
+      : info.latestRunAt;
+    const failedScheduleStatus = info.latestFailedRun?.scheduleStatus ?? info.scheduleStatus;
+    const applyFailed = failedTimingIsCurrent && (failedScheduleId !== info.scheduleId || applyPrimary);
     const nextFailedRun =
       info.latestFailedRun
-      && info.scheduleStatus === 'active'
-      && patch.nextFireAt !== undefined
-      && info.latestFailedRun.nextFireAt !== patch.nextFireAt
-        ? { ...info.latestFailedRun, nextFireAt: patch.nextFireAt }
+      && applyFailed
+      && failedScheduleStatus === 'active'
+      && failedPatch.nextFireAt !== undefined
+      && info.latestFailedRun.nextFireAt !== failedPatch.nextFireAt
+        ? { ...info.latestFailedRun, nextFireAt: failedPatch.nextFireAt }
         : info.latestFailedRun;
     if (
       nextRunning === info.running
       && nextFireAt === info.nextFireAt
+      && nextAutoRuns === info.autoRuns
       && nextLatestRunAt === info.latestRunAt
       && nextFailedRun === info.latestFailedRun
     ) {
@@ -309,6 +309,7 @@ export function applyRemoteScheduleTimingsToIndex<
       ...info,
       running: nextRunning,
       nextFireAt,
+      ...(nextAutoRuns ? { autoRuns: nextAutoRuns } : {}),
       ...(nextLatestRunAt !== undefined ? { latestRunAt: nextLatestRunAt } : {}),
       ...(nextFailedRun !== info.latestFailedRun ? { latestFailedRun: nextFailedRun } : {}),
     });

@@ -1,4 +1,3 @@
-/** Rebuildable proposal cache, shared by sending and the session-push receiver. No native UI dependencies. */
 export interface MobileRebalanceSuggestion {
   kind: 'ask' | 'auto';
   memberKey: string;
@@ -13,7 +12,6 @@ export function rebalanceCacheKey(hostDeviceId: string, sessionId: string): stri
   return `${hostDeviceId}\u0000${sessionId}`;
 }
 
-/** Retire cached and in-flight proposals when another controller changes the task preference. */
 export function applyMobileSessionRebalancePreferencePatch(hostDeviceId: string, sessionId: string, patch: Record<string, unknown>): void {
   if (typeof patch.providerGroupRebalanceEnabled !== 'boolean') return;
   const key = rebalanceCacheKey(hostDeviceId, sessionId);

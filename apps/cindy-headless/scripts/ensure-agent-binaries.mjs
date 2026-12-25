@@ -35,7 +35,7 @@ async function download(url, output) {
 async function ensureClaude() {
   const asset = claudeMeta.runtimeAssets['linux-x64'];
   const output = path.join(cacheDir, 'claude');
-  try { if ((await stat(output)).size === asset.size && await digest(output) === asset.sha256) return output; } catch { /* download */ }
+  try { if ((await stat(output)).size === asset.size && await digest(output) === asset.sha256) return output; } catch { }
   await download(asset.url, output);
   if (await digest(output) !== asset.sha256) throw new Error('downloaded Claude binary digest mismatch');
   await chmod(output, 0o755);
@@ -73,9 +73,6 @@ async function ensurePi() {
   const archive = path.join(cacheDir, 'pi.tar.gz');
   const outputDir = path.join(cacheDir, 'pi');
   const output = path.join(outputDir, 'pi');
-  // Pi is a directory distribution. Re-extract the pinned archive on every
-  // preparation so a present executable cannot hide missing or modified
-  // sibling themes/native assets.
   if (!(await stat(archive).catch(() => null)) || await digest(archive) !== asset.sha256) {
     await download(asset.url, archive);
     if (await digest(archive) !== asset.sha256) throw new Error('downloaded Pi archive digest mismatch');

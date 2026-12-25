@@ -20,18 +20,10 @@ export type NativeSocialCredential =
       authorizationCode?: string;
       rawNonce: string;
       user?: { name?: string };
-      // Apple 首次授权返回的明文 email(后续登录为 null,服务端应从 identityToken
-      // JWT payload 自行解 email)。补传以消除客户端侧丢 email 的缺陷,对齐 App Store
-      // Guideline 4.2(不得在 Apple 登录后再向用户索要 email)。
       email?: string | null;
     }
   | { code: string };
 
-/**
- * Mirrors the acquire* preconditions below so the login page never renders a
- * provider whose credential acquisition would deterministically fail
- * (unsupported platform, or build-time client IDs not injected).
- */
 export function isNativeSocialProviderSupported(
   provider: SocialProvider,
 ): boolean {
@@ -47,12 +39,6 @@ export function isNativeSocialProviderSupported(
   return !!WECHAT_APP_ID && !!WECHAT_UNIVERSAL_LINK;
 }
 
-/**
- * Resolves whether a configured native provider should be offered on this
- * device. The current login UI offers WeChat only on Mainland China iOS after
- * the SDK confirms that WeChat is installed. Android credential acquisition
- * remains available to callers, but the login UI does not advertise it.
- */
 export async function isNativeSocialProviderAvailable(
   provider: SocialProvider,
 ): Promise<boolean> {
@@ -66,7 +52,6 @@ export async function isNativeSocialProviderAvailable(
   }
 }
 
-/** Acquires a short-lived native SDK credential. Token exchange always happens in auth-server. */
 export async function acquireNativeSocialCredential(
   provider: SocialProvider,
 ): Promise<NativeSocialCredential> {
@@ -108,8 +93,6 @@ async function acquireAppleCredential(): Promise<NativeSocialCredential> {
       : {}),
     rawNonce,
     ...(name ? { user: { name } } : {}),
-    // EMAIL scope 请求到的明文 email(仅首次授权有值,后续为 null);服务端据此
-    // 或 identityToken JWT 解析建立账号 email,避免登录后再向用户索要(Apple 审核硬要求)。
     ...(credential.email ? { email: credential.email } : {}),
   };
 }
@@ -180,10 +163,6 @@ function readErrorCode(error: unknown): string | null {
   return typeof error.code === 'string' ? error.code : null;
 }
 
-/**
- * Bounds an SDK request by foreground time only. Opening WeChat backgrounds Cindy,
- * so wall-clock timeouts would expire while the user is legitimately authorizing.
- */
 function createNativeWechatLoginTimeout(): {
   promise: Promise<never>;
   cleanup: () => void;

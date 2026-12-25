@@ -3,16 +3,6 @@ import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-/**
- * GoalIndicator —— 会话内 /goal 进行中的状态 chip(composer 上方)。
- *
- * 数据来自 useGoalStatus(getGoalStatus + onGoalStatusChanged push)。无 goal 时
- * 返回 null(不渲染、不占位)。展示:状态 + 目标文本(截断)+ 轮数 + token 用量 +
- * Pause/Resume + 清除按钮。
- *
- * 颜色全走主题 token(规则 16):常规态用 surface-chip / text-secondary;blocked /
- * budgetLimited 用 error 系(规则 16 明确豁免的语义色,跨主题一致);Resume 用 accent。
- */
 
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Pause, Play, SquarePen, Target, Trash2 } from 'lucide-react';
@@ -20,24 +10,34 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useGoalStatus } from '@/hooks/useGoalStatus';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { createLogger } from '@/lib/logger';
 import { goalApiFor } from '@/lib/makerTransport';
-import { GOAL_OVERLOAD_LAST_REASON, isGoalCapacityBackoff } from '@/utils/overloadError';
+import { resolveGoalIpcErrorMessage, type GoalActionChannel } from '@/lib/remoteCapabilityNotices';
+import { toast } from '@/lib/toast';
+import { extractIpcError } from '@/utils/ipcError';
+import {
+  GOAL_NETWORK_OUTAGE_LAST_REASON,
+  GOAL_OVERLOAD_LAST_REASON,
+  isGoalCapacityBackoff,
+  isGoalNetworkWaiting,
+} from '@/utils/overloadError';
 import { GoalAdvancedLimits, type GoalLimitValues } from './GoalAdvancedLimits';
 import { ListComposerTextarea } from './ListComposerTextarea';
 import { FieldVoiceInputNotice } from '@/voice-input/FieldVoiceInputNotice';
 import { useFieldVoiceInput } from '@/voice-input/useFieldVoiceInput';
 import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 
+const log = createLogger('GoalIndicator');
+
 interface GoalIndicatorProps {
   sessionId: string | null | undefined;
 }
 
-/** 非常规态(需用户注意)用 error 前景色。 */
 function isAttentionStatus(status: GoalStatusPayload['status']): boolean {
   return status === 'blocked' || status === 'budgetLimited' || status === 'usageLimited';
 }
 
-/** 运行时长折算小时、天后保留分钟,低位补零以保持计时宽度稳定。 */
 function formatElapsed(ms: number, t?: TFunction): string {
   return formatSessionDuration(Math.floor(ms / 1000) * 1000, t, {
     minimumSeconds: 0,
@@ -46,7 +46,6 @@ function formatElapsed(ms: number, t?: TFunction): string {
   });
 }
 
-/** 限额重置时刻 → 本地"时:分"(跨天则带日期);拿不到返回空。 */
 function formatResetTime(resetAtMs: number | null): string {
   if (resetAtMs == null || !Number.isFinite(resetAtMs)) return '';
   const d = new Date(resetAtMs);
@@ -68,7 +67,7 @@ function GoalEditor({
   sessionId: string;
   goal: GoalStatusPayload;
 }): React.ReactElement {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [stoppingVoice, setStoppingVoice] = useState(false);
@@ -108,7 +107,6 @@ function GoalEditor({
   const trimmedObjective = voice.displayText.trim();
   const isValid = trimmedObjective.length > 0;
   const busy = saving || stoppingVoice;
-  // 与 chip 的 isAttentionStatus 一致:blocked / budgetLimited / usageLimited 都算"需关注"。
   const attention = isAttentionStatus(goal.status);
 
   const save = async () => {
@@ -140,6 +138,7 @@ function GoalEditor({
     }
     setSaving(true);
     setError(null);
+    const remote = !!getStickySessionDeviceId(sessionId);
     try {
       await goalApiFor(sessionId).updateGoal(sessionId, {
         objective: finalTrimmed,
@@ -149,7 +148,16 @@ function GoalEditor({
       });
       setOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('goal.editGoal.failed'));
+      log.warn('[goal editor] updateGoal failed', err);
+      setError(
+        resolveGoalIpcErrorMessage(err, {
+          channel: 'maker:goal:update',
+          fallbackKey: 'goal.editGoal.failed',
+          remote,
+          t,
+          exists: (key) => i18n.exists(key),
+        }),
+      );
     } finally {
       submittingRef.current = false;
       setSaving(false);
@@ -180,7 +188,6 @@ function GoalEditor({
         <AlertDialog.Content
           className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex w-[min(460px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col gap-4 p-4"
           onOpenAutoFocus={(event) => {
-            // 打开时焦点直接落在目标输入框。
             event.preventDefault();
             textareaRef.current?.focus();
           }}
@@ -217,7 +224,6 @@ function GoalEditor({
                 placeholder={t('goal.editGoal.objectivePlaceholder')}
                 onChange={(event) => setObjective(event.target.value)}
                 onKeyDown={(event) => {
-                  // 跟聊天输入框一致:Enter 保存,Shift+Enter 换行;IME 组字中的 Enter 不触发。
                   if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault();
                     void save();
@@ -264,11 +270,70 @@ function GoalEditor({
   );
 }
 
+type IndicatorActionChannel = Extract<GoalActionChannel, 'maker:goal:pause' | 'maker:goal:resume' | 'maker:goal:clear'>;
+
+function createGoalActionErrorReporter(
+  sessionId: string,
+  channel: IndicatorActionChannel,
+  t: TFunction,
+  exists: (key: string) => boolean,
+) {
+  const remote = !!getStickySessionDeviceId(sessionId);
+  return (error: unknown) => {
+    log.warn(`[goal indicator] ${channel} failed`, error);
+    toast.error(resolveGoalIpcErrorMessage(error, { channel, fallbackKey: 'ipcError.INTERNAL', remote, t, exists }));
+  };
+}
+
+function ResumeGoalButton({ sessionId, waiting, onUnsupported }: {
+  sessionId: string;
+  waiting: boolean;
+  onUnsupported?: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const [pending, setPending] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const label = t(waiting ? 'goal.wake' : 'goal.resume');
+
+  async function resume() {
+    if (pending) return;
+    const reportError = createGoalActionErrorReporter(sessionId, 'maker:goal:resume', t, (key) => i18n.exists(key));
+    setPending(true);
+    try {
+      const result = await goalApiFor(sessionId).resumeGoal(sessionId);
+      if (button.current && !result?.ok) toast.error(t('ipcError.INTERNAL'));
+    } catch (error) {
+      if (!button.current) return;
+      const unsupported = extractIpcError(error)?.code === 'UNSUPPORTED_CAPABILITY';
+      if (unsupported && onUnsupported) onUnsupported();
+      else reportError(error);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <button
+      ref={button}
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={pending}
+      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80 disabled:opacity-50"
+      style={{ color: 'var(--accent-cta-bg)' }}
+      onClick={resume}
+    >
+      <Play size={12} strokeWidth={2.5} />
+    </button>
+  );
+}
+
 export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactElement | null {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const goal = useGoalStatus(sessionId);
-  // 实时运行时长:仅 active 时每秒 tick(非 active 冻结时长无意义,不显示也不计时)。
-  const active = goal?.status === 'active';
+  const waiting = goal?.status === 'active' && goal?.waitingSince != null;
+  const active = goal?.status === 'active' && !waiting;
+  const [unsupportedWake, setUnsupportedWake] = useState<string>();
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
@@ -278,18 +343,31 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
 
   if (!goal || !sessionId) return null;
 
+  const runGoalAction = (channel: IndicatorActionChannel, action: () => Promise<unknown>) => {
+    const reportError = createGoalActionErrorReporter(sessionId, channel, t, (key) => i18n.exists(key));
+    void action().catch(reportError);
+  };
+
+  const resumeKey = JSON.stringify([sessionId, goal.status, goal.waitingSince]);
+  const waitingOnHost = waiting && window.electronAPI?.hostClientMode && !getStickySessionDeviceId(sessionId);
+  const wakeByMessage = waitingOnHost &&
+    (typeof window.electronAPI.maker.resumeGoal !== 'function' || unsupportedWake === resumeKey);
   const attention = isAttentionStatus(goal.status);
-  // 过载与账号限流共用 usageLimited(都是可恢复 + 到点自动续跑), 但说法必须分开:
-  // 账号从没被限流时说「用量受限 / X 点恢复」是假信息 —— 那个时刻只是"现在 + 60s 后
-  // 重试", 不是任何额度重置点(review #844 codex P1)。
   const isCapacityBackoff = isGoalCapacityBackoff(goal.status, goal.lastReason);
-  const statusLabel = isCapacityBackoff
-    ? t('goal.status.capacityLimited')
-    : t(`goal.status.${goal.status}`);
-  // 只算一次: formatResetTime 内部会取 new Date()(判"是否今天"), 条件与插值各算一次不仅
-  // 多余, 跨午夜那一刻两次结果还可能不一致(copilot 低置信提示; 双取是既有写法)。
+  const isNetworkWaiting = isGoalNetworkWaiting(goal.status, goal.lastReason);
+  const statusLabel = waiting
+    ? t('goal.status.waiting')
+    : isCapacityBackoff
+      ? t('goal.status.capacityLimited')
+      : isNetworkWaiting
+        ? t('goal.status.networkWaiting')
+        : t(`goal.status.${goal.status}`);
   const resetTimeText = formatResetTime(goal.usageResetAt);
-  const elapsedMs = active ? Math.max(0, nowMs - goal.startedAt) : 0;
+  const elapsedMs = waiting
+    ? Math.max(0, (goal.waitingSince ?? goal.startedAt) - goal.startedAt)
+    : active
+      ? Math.max(0, nowMs - goal.startedAt)
+      : 0;
   const reason = goal.lastReason?.trim();
   const unknownReason =
     !reason ||
@@ -304,7 +382,9 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
       ? t('logic.errors.toolUseLoopDetected')
       : reason === GOAL_OVERLOAD_LAST_REASON
         ? t('goal.status.capacityLimited')
-        : failedTurn
+        : reason === GOAL_NETWORK_OUTAGE_LAST_REASON
+          ? t('goal.status.networkWaiting')
+          : failedTurn
           ? t('goal.blockedTurnFailed')
           : redactSensitiveText(reason);
 
@@ -317,7 +397,6 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
           border: `1px solid ${attention ? 'var(--error-border)' : 'var(--border-default)'}`,
         }}
       >
-        {/* 目标 icon(替代状态点):标识这是目标模式;attention 态用 error 色。 */}
         <Target
           size={13}
           strokeWidth={2}
@@ -325,22 +404,24 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
           className="shrink-0"
           style={{ color: attention ? 'var(--error-fg)' : 'var(--text-secondary)' }}
         />
-        {/* 状态标签 */}
         <span
           className="shrink-0 font-medium"
           style={{ color: attention ? 'var(--error-fg)' : 'var(--text-secondary)' }}
         >
           {statusLabel}
         </span>
-        {/* usageLimited:显示恢复 / 重试时刻(知道才显示)。过载那条是重试时刻, 不是额度重置。 */}
         {goal.status === 'usageLimited' && resetTimeText && (
           <span className="shrink-0" style={{ color: 'var(--error-fg)' }}>
-            {t(isCapacityBackoff ? 'goal.capacityRetryAt' : 'goal.usageLimitedUntil', {
-              time: resetTimeText,
-            })}
+            {t(
+              isCapacityBackoff || isNetworkWaiting
+                ? 'goal.capacityRetryAt'
+                : 'goal.usageLimitedUntil',
+              {
+                time: resetTimeText,
+              },
+            )}
           </span>
         )}
-        {/* 目标文本(截断) */}
         <span
           className="min-w-0 flex-1 truncate"
           style={{ color: 'var(--text-primary)' }}
@@ -348,14 +429,12 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
         >
           {goal.objective}
         </span>
-        {/* 续跑轮数。设了 maxTurns 时直接显示 used/max,让默认上限可见。 */}
         <span className="shrink-0 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
           {goal.maxTurns == null
             ? t('goal.turns', { used: goal.turnsUsed })
             : t('goal.turnsWithMax', { used: goal.turnsUsed, max: goal.maxTurns })}
         </span>
-        {/* 实时运行时长(仅 active 时每秒刷新) */}
-        {active && (
+        {(active || waiting) && (
           <span
             className="shrink-0 tabular-nums"
             style={{ color: 'var(--text-tertiary)' }}
@@ -364,53 +443,59 @@ export function GoalIndicator({ sessionId }: GoalIndicatorProps): React.ReactEle
             {formatElapsed(elapsedMs, t)}
           </span>
         )}
-        <GoalEditor sessionId={sessionId} goal={goal} />
-        {/* 暂停(仅 active):保留计数停续跑,可 resume */}
-        {goal.status === 'active' && (
-          <button
-            type="button"
-            aria-label={t('goal.pause')}
-            title={t('goal.pause')}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
-            style={{ color: 'var(--text-tertiary)' }}
-            onClick={() => {
-              void goalApiFor(sessionId).pauseGoal(sessionId);
-            }}
-          >
-            <Pause size={12} strokeWidth={2} />
-          </button>
+        {!wakeByMessage && (
+          <>
+            <GoalEditor sessionId={sessionId} goal={goal} />
+            {goal.status === 'active' && (
+              <button
+                type="button"
+                aria-label={t('goal.pause')}
+                title={t('goal.pause')}
+                className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
+                style={{ color: 'var(--text-tertiary)' }}
+                onClick={() => {
+                  runGoalAction('maker:goal:pause', () => goalApiFor(sessionId).pauseGoal(sessionId));
+                }}
+              >
+                <Pause size={12} strokeWidth={2} />
+              </button>
+            )}
+            {(goal.status === 'paused' ||
+              goal.status === 'blocked' ||
+              goal.status === 'usageLimited' ||
+              waiting) && (
+              <ResumeGoalButton
+                key={resumeKey}
+                sessionId={sessionId}
+                waiting={waiting}
+                onUnsupported={waitingOnHost ? () => setUnsupportedWake(resumeKey) : undefined}
+              />
+            )}
+            <button
+              type="button"
+              aria-label={t('goal.clear')}
+              title={t('goal.clear')}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
+              style={{ color: 'var(--text-tertiary)' }}
+              onClick={() => {
+                runGoalAction('maker:goal:clear', () => goalApiFor(sessionId).clearGoal(sessionId));
+              }}
+            >
+              <Trash2 size={12} strokeWidth={2} />
+            </button>
+          </>
         )}
-        {/* 恢复(paused / blocked / usageLimited):保留计数继续推进 */}
-        {(goal.status === 'paused' ||
-          goal.status === 'blocked' ||
-          goal.status === 'usageLimited') && (
-          <button
-            type="button"
-            aria-label={t('goal.resume')}
-            title={t('goal.resume')}
-            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:opacity-80"
-            style={{ color: 'var(--accent-cta-bg)' }}
-            onClick={() => {
-              void goalApiFor(sessionId).resumeGoal(sessionId);
-            }}
-          >
-            <Play size={12} strokeWidth={2.5} />
-          </button>
-        )}
-        {/* 清除 */}
-        <button
-          type="button"
-          aria-label={t('goal.clear')}
-          title={t('goal.clear')}
-          className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-elevated)]"
-          style={{ color: 'var(--text-tertiary)' }}
-          onClick={() => {
-            void goalApiFor(sessionId).clearGoal(sessionId);
-          }}
-        >
-          <Trash2 size={12} strokeWidth={2} />
-        </button>
       </div>
+      {wakeByMessage && (
+        <div
+          role="status"
+          data-goal-wake-hint
+          className="mt-1 px-2.5 text-12"
+          style={{ color: 'var(--text-secondary)' }}
+        >
+          {t('goal.wakeByMessage')}
+        </div>
+      )}
       {goal.status === 'blocked' && (
         <ErrorNotice
           key={sessionId}

@@ -1,15 +1,8 @@
 import type { LocalNetworkAccess, LocalNetworkReminder } from '../../shared/localNetwork';
 
-/** The "just turned on control" reminder stays relevant for one sitting, not forever. */
 const CONTROL_REMINDER_MS = 10 * 60_000;
-/** Path flaps are frequent; a known set of relay-only peers re-probes at most this often. */
 const RELAY_PROBE_INTERVAL_MS = 30_000;
 
-/**
- * Decides when the missing Local Network permission is worth a reminder.
- * Denied access hides LAN beacons in both directions, so "is the peer on my LAN"
- * cannot be observed; the observable cost is a connected peer stuck on the relay.
- */
 export class LocalNetworkReminderState {
   private controlAt: number | null = null;
   private relay: string[] = [];
@@ -21,7 +14,6 @@ export class LocalNetworkReminderState {
     this.controlAt = this.deps.now();
   }
 
-  /** Returns whether access should be probed again for this observation. */
   relayOnly(deviceIds: readonly string[]): boolean {
     const next = [...new Set(deviceIds)].sort();
     const added = next.some((id) => !this.relay.includes(id));
@@ -33,7 +25,6 @@ export class LocalNetworkReminderState {
     return true;
   }
 
-  /** When the control reminder stops applying, so the owner can push the change at that moment. */
   controlExpiresAt(): number | null {
     if (this.controlAt === null) return null;
     const at = this.controlAt + CONTROL_REMINDER_MS;

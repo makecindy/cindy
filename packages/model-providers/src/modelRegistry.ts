@@ -19,7 +19,6 @@ import type {
 export type ModelRegistryRevisionRelation =
   "newer" | "older" | "same" | "conflict" | "invalid-incoming";
 
-/** Same owned subscription aliases as the native API lookup; Gateway namespaces stay intact. */
 function registryRouteModelId(providerId: string, modelId: string): string {
   const rawId = modelId.replace(/\[1m\]$/, "");
   return providerId === "openai"
@@ -29,8 +28,6 @@ function registryRouteModelId(providerId: string, modelId: string): string {
       : rawId;
 }
 
-/** Catalog-recommended engine for one source and model: exact IDs win over the longest prefix.
- * The result is advice only; callers still choose among engines this route actually offers. */
 export function resolveRecommendedAgent(
   registry: ModelRegistry | undefined,
   providerId: string,
@@ -47,9 +44,6 @@ export function resolveRecommendedAgent(
   )?.agent;
 }
 
-/** Explicit entries win, then the most specific rule for this exact provider route.
- * Missing data stays unknown; a retired or explicitly unverified entry suppresses family rules.
- */
 export function resolveModelNativeApi(
   registry: ModelRegistry | undefined,
   providerId: string,
@@ -58,8 +52,6 @@ export function resolveModelNativeApi(
 ): import("./modelAccessBean.js").ModelNativeApi | null | undefined {
   if (!registry) return undefined;
   const rawId = modelId.replace(/\[1m\]$/, "");
-  // Subscription bridges and Pi expose the same route with different wire prefixes.
-  // Normalize only these owned identities; never strip arbitrary Gateway namespaces.
   const id =
     providerId === "openai"
       ? rawId.replace(/^chatgpt\//, "")
@@ -86,8 +78,6 @@ export function resolveModelNativeApi(
   if (explicit.length) return explicit.length === 1 ? explicit[0] : null;
   const effectiveMode = mode ?? entries.map(entry => registryEntryDefaults(registry, entry).mode)
     .find(value => value !== undefined) ?? findBaseModel(registry, id)?.defaults.mode;
-  // Family prefixes describe chat APIs, not every model sharing the name (e.g. gpt-*-tts).
-  // Keep media protocols unknown unless they are declared; mode is not a transport adapter.
   return registry.nativeApiRules
     ?.filter(
       (rule) =>
@@ -101,11 +91,6 @@ export function resolveModelNativeApi(
     ?.nativeApi;
 }
 
-/** Model identity only, using exact declarations or server-declared family prefixes.
- * Reuse the declarations already used by Gateway; do not turn an execution API
- * into a manufacturer declaration or copy a Gateway endpoint/capability override.
- * Unknown/private namespaces stay unknown; connection transport is never evidence.
- */
 export function resolveCatalogModelNativeApi(
   registry: ModelRegistry | undefined,
   modelId: string,
@@ -129,8 +114,6 @@ export function resolveCatalogModelNativeApi(
   const declared = resolveModelNativeApi(registry, 'xd', canonicalId, effectiveMode);
   if (declared !== undefined) return declared;
   if (canonicalId.includes('/')) return undefined;
-  // Direct catalogs may omit the vendor namespace (gemini-*, claude-*, qwen*).
-  // Apply only existing declared family prefixes; never strip an unknown input namespace.
   const rules = registry.nativeApiRules?.flatMap(rule => {
     const slash = rule.modelIdPrefix.lastIndexOf('/');
     const prefix = rule.modelIdPrefix.slice(slash + 1);
@@ -147,12 +130,6 @@ export function resolveCatalogModelNativeApi(
 export type ModelRegistrySnapshotDecision =
   "accept-incoming" | "preserve-current" | "preserve-current-conflict";
 
-/**
- * Compares immutable Registry revisions by instant, then compares equal-revision content after
- * normalizing equivalent timestamp representations. The protocol parser still requires canonical
- * UTC ISO; this defensive normalization keeps every LKG/refresh guard consistent for typed or
- * previously persisted inputs that can be parsed as the same instant.
- */
 export function compareModelRegistryRevisions(
   incoming: ModelRegistry,
   current: ModelRegistry,
@@ -165,8 +142,6 @@ export function compareModelRegistryRevisions(
   if (incomingRevision > currentRevision) return "newer";
 
   const canonicalUpdatedAt = new Date(incomingRevision).toISOString();
-  // Same revision, negotiated projection upgrade. Compare the exact old contract,
-  // never waive a conflict within one schema or downgrade an accepted V6 snapshot.
   if (incoming.schemaVersion === 6 && current.schemaVersion === 5 &&
       modelRegistryCanonicalJson({ ...projectRegistryV5(incoming), updatedAt: canonicalUpdatedAt }) === modelRegistryCanonicalJson({ ...current, updatedAt: canonicalUpdatedAt })) return 'newer';
   if (incoming.schemaVersion === 5 && current.schemaVersion === 6 &&
@@ -182,11 +157,6 @@ export function compareModelRegistryRevisions(
   return incomingDigest === currentDigest ? "same" : "conflict";
 }
 
-/**
- * Chooses between two complete Catalog snapshots using the Registry as the only monotonic
- * revision. A registry-less incoming snapshot must never erase a current snapshot that already
- * carries Registry state; callers preserve the complete current Catalog rather than mixing layers.
- */
 export function decideModelRegistrySnapshot(
   incoming: ModelRegistry | undefined,
   current: ModelRegistry | undefined,
@@ -211,14 +181,12 @@ export interface ModelReferencePriceSelection {
   currency?: import("./modelAccessBean.js").ModelCurrency;
   inputTokens?: number;
   variant?: ModelPriceVariant;
-  /** ISO date or Date; defaults to the current day. */
   at?: string | Date;
 }
 export interface ResolveBaseModelReferencePriceOptions extends ModelReferencePriceSelection {
   priceGroup?: string;
 }
 export interface ResolveModelReferencePriceOptions extends ModelReferencePriceSelection {
-  /** Subscription value uses manufacturer tariffs even when a route has its own price. */
   officialOnly?: boolean;
   agent?: ModelAccessV2Agent;
 }
@@ -323,12 +291,6 @@ export function findModelRegistryRoute(
   };
 }
 
-/**
- * Resolves the currently effective official reference-price band.
- *
- * Availability is intentionally out of scope: callers must still use the active provider
- * catalog / Gateway model list to decide whether the account can actually invoke the model.
- */
 export function resolveModelReferencePrice(
   registry: ModelRegistry | null | undefined,
   providerId: string,
@@ -355,7 +317,6 @@ export function resolveModelReferencePrice(
   return undefined;
 }
 
-/** Reads a manufacturer's price without requiring any supplier route or account. */
 export function resolveBaseModelReferencePrice(
   registry: ModelRegistry | null | undefined,
   modelId: string,
@@ -371,7 +332,6 @@ export function resolveBaseModelReferencePrice(
     const price = selectReferencePrice(group.prices, options);
     return price ? [{ model: model!, group, price, prices: group.prices }] : [];
   });
-  // Market/currency ambiguity is unknown, never array order or a currency conversion.
   return matches.length === 1 ? matches[0] : undefined;
 }
 

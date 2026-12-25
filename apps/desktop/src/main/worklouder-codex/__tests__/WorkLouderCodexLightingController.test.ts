@@ -58,7 +58,6 @@ describe('WorkLouderCodexLightingController', () => {
     controller.applySettings(settings({ agentSource: 'priority' }));
     await controller.resumeTaskSlots();
 
-    // Agent Island keeps an Orca Lead running while its Workers still owe reports.
     controller.updateSessionActivity([
       {
         sessionId: 'lead-outside',
@@ -536,7 +535,6 @@ describe('WorkLouderCodexLightingController', () => {
       { sessionId: 'task-0', phase: 'completed', compactDetail: '', attention: true },
     ]);
 
-    // The board still sends its physical key names: AG01 is the first task key, AG00 is a command.
     const frame = sink.update.mock.lastCall?.[0];
     expect(frame?.threads).toHaveLength(6);
     expect(frame?.threads[1]?.brightness).toBeGreaterThan(0);
@@ -765,9 +763,6 @@ describe('WorkLouderCodexLightingController', () => {
     controller.start();
     await controller.resumeTaskSlots();
 
-    // The knob follows the sidebar list: turning right walks down it, turning
-    // left walks up. ENC_CW is the clockwise/right direction, the same one
-    // `custom` mode maps to `right`.
     hidRef.current?.({ key: 'ENC_CW', act: 2 });
     expect(dispatch).toHaveBeenLastCalledWith({
       type: 'command',
@@ -893,7 +888,6 @@ describe('WorkLouderCodexLightingController', () => {
       return stick;
     }
 
-    // Angles come from joystickDirection(): up is 0.625–0.875.
     const up = (distance: number) => ({ angle: 0.75, distance });
     const centre = { angle: 0.75, distance: 0 };
 
@@ -903,12 +897,9 @@ describe('WorkLouderCodexLightingController', () => {
       stickRef.current?.(up(0.75));
       stickRef.current?.(up(1));
 
-      // Both events scroll — the old code only fired as the stick crossed into
-      // a direction, so holding it did nothing after the first report.
       const scrolls = dispatch.mock.calls.filter((call) => call[0].type === 'scroll');
       expect(scrolls).toHaveLength(2);
       expect(scrolls[0][0].direction).toBe('up');
-      // Pushed further reads as more pressure.
       expect(scrolls[1][0].intensity).toBeGreaterThan(scrolls[0][0].intensity);
     });
 
@@ -917,9 +908,6 @@ describe('WorkLouderCodexLightingController', () => {
       try {
         const { stickRef, dispatch } = await makeReadyStick();
 
-        // A real push, taken from device logs: it ramps in, sits silent while
-        // held, eases off, then lands on zero when let go. The 0.24 lead-in is
-        // below the activation point, so it correctly does not scroll.
         stickRef.current?.(up(0.24));
         stickRef.current?.(up(1));
         vi.advanceTimersByTime(2_190);
@@ -927,7 +915,6 @@ describe('WorkLouderCodexLightingController', () => {
         stickRef.current?.({ angle: 0, distance: 0 });
 
         const kinds = dispatch.mock.calls.map((call) => call[0].type);
-        // Nothing during the silence, and no early stop before the release.
         expect(kinds).toEqual(['scroll', 'scroll', 'scroll-stop']);
       } finally {
         vi.useRealTimers();
@@ -951,9 +938,6 @@ describe('WorkLouderCodexLightingController', () => {
 
         stickRef.current?.(up(1));
         dispatch.mockClear();
-        // Measured against the hardware: holding the stick still reports
-        // nothing for seconds at a time. Treating that silence as a release is
-        // exactly what made held-to-scroll stop after a moment.
         vi.advanceTimersByTime(3_000);
 
         expect(dispatch).not.toHaveBeenCalled();
@@ -969,9 +953,6 @@ describe('WorkLouderCodexLightingController', () => {
 
         stickRef.current?.(up(1));
         dispatch.mockClear();
-        // Release has its own signal, so this only covers the device going
-        // away while pushed — unplugged, asleep, or a dropped packet. Without
-        // it the page would scroll forever.
         vi.advanceTimersByTime(30_000);
 
         expect(dispatch).toHaveBeenCalledWith({ type: 'scroll-stop' });
@@ -983,7 +964,6 @@ describe('WorkLouderCodexLightingController', () => {
     it('leaves the sideways directions as one-shot actions', async () => {
       const { stickRef, dispatch } = await makeReadyStick();
 
-      // Left is 0.375–0.625; it toggles a sidebar, which must not repeat.
       stickRef.current?.({ angle: 0.5, distance: 1 });
       stickRef.current?.({ angle: 0.5, distance: 1 });
 
@@ -1051,7 +1031,6 @@ describe('WorkLouderCodexLightingController', () => {
       controller.playWindowReveal();
       expect(sink.update.mock.lastCall?.[0]?.ambient.effect).toBe(WorkLouderLightingEffect.Snake);
 
-      // Status lighting must not punch through the greeting mid-sweep.
       controller.updateSessionActivity([
         {
           sessionId: 'running-session',
@@ -1344,8 +1323,6 @@ describe('WorkLouderCodexLightingController', () => {
     controller.applySettings(settings(createWorkLouderCodexDefaultSettings('creator-micro-2')));
     await controller.resumeTaskSlots();
 
-    // ACT10 is one of Creator's blank caps with a bound voice action — no
-    // printed MIC keycap is involved, unlike Codex's merged microphone key.
     expect(controller.getState().settings.layout.slots.ACT10).toEqual({
       keycapId: 'EMPT1',
       action: { type: 'voice' },
@@ -1355,7 +1332,6 @@ describe('WorkLouderCodexLightingController', () => {
     hidRef.current?.({ key: 'ACT10', act: 0 });
     expect(dispatch).toHaveBeenCalledWith({ type: 'voice', phase: 'release' });
 
-    // The neighbouring blank key stays inert: EMPT has no built-in action.
     dispatch.mockClear();
     hidRef.current?.({ key: 'ACT11', act: 1 });
     expect(dispatch).not.toHaveBeenCalled();

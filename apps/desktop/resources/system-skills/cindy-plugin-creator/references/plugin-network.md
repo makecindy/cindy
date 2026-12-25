@@ -19,6 +19,13 @@ origin 只含协议、主机和端口，不带尾斜杠、路径、查询、片�
 不能免除这些声明，重定向每一跳也必须满足同样约束。
 
 自备 `source:'user'` 密钥的 `inject.hosts` 可精确引用完整 origin；旧域名注入不会扩到新端口。
+
+同一凭证要以不同请求头进入不同服务（例如 MCP 网关要 `Authorization: Bearer` 加
+`X-User-Token`，开放接口要 `X-Api-Token`）时，`inject` 写成 1–4 项的数组，每项仍是
+`{ header, format, hosts? }`。请求命中哪几项的范围就注入哪几项，同一凭证内头名不得重复
+（大小写不敏感）；插件自己设置的这些头一律先被剥除。更新时每一项都必须落在已批准的
+某一项之内（同头名、同模板、域名不扩大），新增请求头或扩大域名需要重新确认。
+`oidc-token` 与 `gh-cli` 只能写单个对象。旧版 Cindy 不认数组写法会拒装，单对象写法保持不变。
 凭证只通过 HTTPS/WSS 注入，HTTP/WS 没有例外。明文请求只能访问字面量私网/回环 IP、
 localhost 及其子域，且不得注入托管凭证；普通内网主机名和公网明文地址一律拒绝。
 宿主在安装/更新和随包批准时提前拒绝不合规声明；零运行依赖的 manifest 解析只检查格式，
@@ -141,7 +148,7 @@ PAT。支持宿主管理连接入口时还返回可选的 `hostManagedSetup:true
 此来源的注入形态固定为 `api.github.com` 的
 `Authorization: Bearer {value}`,不允许 exchange,也不要放进 `setup.requires`。
 
-**Cindy 企业身份断言(source:"oidc-token",可选)**:适用于接入 Cindy Connection
+**Cindy 企业身份断言(source:"oidc-token",可选)**:公共插件见 4.7.4。适用于接入 Cindy Connection
 Auth 的企业服务。主机只在当前登录账号属于组织 Membership，且满足以下任一安装基座时
 按需向 auth-server 换取短时 Connection JWT：①当前组织的 Plugin Market organization
 安装记录(source 必须是服务端 `market`)，且 namespace 属于当前组织、已批准整包 sha256 与记录一致；②企业作者
@@ -345,51 +352,6 @@ const r = await cindy.fetch({
 文件名由主机消毒(只留文件名本体、剥路径与控制字符),你从头到尾拿不到
 绝对路径与文件字节;伪造/过期/写满的票据统一"票据无效"。
 
-**多连接(connections,可选)**:对接**自建实例**类服务(GitLab 私服、自托管
-API 等"每个用户地址都不一样"的场景)时用——静态 hosts 白名单写不出用户的
-域名,改声明"连接类型",地址与凭证由用户在你的 settingsHtml 里**成对多条**
-添加。声明形态见 §2 样例(`network.connections`,0–2 条声明;每条 1–64 字
-label + inject 注入形态 + 可选 maxConnections);声明了 connections 时 hosts
-可缺省(静态域名与动态连接至少有其一),声明 connections 必须同时声明
-settingsHtml。语义要点:
-
-- **动态白名单**:用户添加的每条地址并入本插件的放行域(精确匹配裸域,
-  不吃通配;https + 默认端口限制照旧)。**每次新增地址,主机都会弹一个
-  受信确认弹窗**(系统模态,不是你的页面)向用户摊牌"该插件请求添加连接
-  地址 xxx"——用户拒绝则添加失败(CONFIRM_DENIED),你的设置页如实提示即可;
-  同一地址更新 token/label 不再弹(放行面没变)。
-- **凭证只注入对应地址**:每条连接的 token 只会注入到那条连接自己的域名
-  请求(按声明的 inject.header/format);跳转到另一个连接地址时注入的是
-  那个地址自己的 token。inject 不允许声明 hosts(校验拒装)。
-- **cindy.fetch 无新参数**:照常发请求即可,URL 命中哪个连接就注入哪个
-  连接的凭证;地址没添加过 → 结构化"白名单外"错误(message 带"去设置页
-  添加连接"指引),token 缺失 → 结构化"凭证未配置"错误,原样转告用户。
-
-settingsHtml 里经 `/connections` 协议通道完成收单(token 只写不读,与
-/secrets 同纪律;tail = 主机截存的尾 4 位指纹,仅够用户回忆):
-
-```js
-// 状态回查(每条声明:上限 + 已添加的连接;零 token 字节):
-const list = await (await fetch('/connections')).json();
-// → [{ key:'gitlab', label:'GitLab 实例', maxConnections:4,
-//      connections:[{ id, host:'gitlab.example.com', label, isDefault, tail }] }]
-// 添加/更新一条连接(host = 小写裸域;新地址会触发主机受信确认弹窗,给用户等待提示):
-const r = await (await fetch('/connections/gitlab', {
-  method: 'POST',
-  body: JSON.stringify({ host: 'gitlab.example.com', token: 'glpat-xxx', label: '公司主库' }),
-})).json();
-// → { ok:true, connection } 或 { ok:false, error:
-//    'INVALID_HOST'|'INVALID_TOKEN'|'CONFIRM_DENIED'|'LIMIT'|'VAULT_WRITE_FAILED' }
-// 同 host 再 POST = 更新语义:只换 token/label,连接 id 稳定不变。
-// 删除 / 设默认连接:
-await fetch('/connections/gitlab/<connectionId>', { method: 'DELETE' });      // 204(幂等)
-await fetch('/connections/gitlab/default', { method: 'POST', body: JSON.stringify({ connectionId }) });  // 204
-```
-
-上限:connections 声明 ≤2 条;每条声明下用户可添加 ≤8 条连接(作者可用
-maxConnections 收紧到 1–8);token ≤4096 字符。新连接添加成功时主机会自动
-弹「连接地址已添加」的系统提示(带你的身份头,无需声明 notify)。
-
 其它硬边界:每个插件同时在途 4 个请求;媒体取件/上传共用全局串行闸,同时只
 处理一单(忙时返回结构化"正忙",稍后重试即可);重定向最多 3 跳且逐跳重验
 白名单。长任务可用下面的流式连接，或用"提交 + 轮询"两个工具拆开做;在一次
@@ -477,7 +439,7 @@ upload.library 与 upload.hashes 二选一，最多 4 个文件，单件 64 MiB�
 401 时的令牌重试按本章各凭证规则（exchange / OAuth 对写请求也会重试一次）；插件代码不要再自行重试
 有副作用的调用，后端仍按请求编号去重。页面调用及文件预览见[§4.23](plugin-interactive-pages.md)。
 
-### MCP Apps 页面生成手册头
+### 交互视图生成手册的请求头
 
 主机给 `cindy.fetch` 自动加 `Cindy-MCP-Apps-Manual`（手册 CDN 地址，
 `mcp-apps/manual/<客户端版本号>/<sha256>.md`）与 `Cindy-MCP-Apps-Manual-Sha256`，供后端生成页面的模型使用。
@@ -553,3 +515,223 @@ Grant(飞书、GitHub、微软等,常见于「扫码 / 命令行登录」)时,�
 会忽略它、退回授权码 + loopback 流程,依赖设备码的插件应把 `minCindyVersion` 设到支持它的版本;
 与 `tokenBroker` / `brokerBounce` 互斥;服务端插件市场同步支持前,声明本字段的插件只适合本地
 `.cindy` 安装。
+
+## 4.7.4 公共插件使用 Cindy 身份(oidc-token)
+
+**公共插件使用 Cindy 身份(source:"oidc-token",试点期仅官方插件)**:公共插件也可以声明
+`source:"oidc-token"`,让自己的后端知道"这是哪位 Cindy 用户"。注入形态、精确域名规则和上面的企业身份
+完全相同(固定 `Authorization: Bearer {value}`、`inject.hosts` 为非空精确域名、无 `url`/`exchange`/`oauth`/`input`)。
+签哪种令牌由安装来源决定:作者不能选择,插件代码也读不到令牌。
+
+- **谁能用**:从官方 Cindy 插件市场以公共范围安装、且仍在架上的插件。个人身份下自动提供,不需要单独授权。
+  企业身份下,只有企业管理员把该插件添加给成员(成员在添加范围内)时才提供:
+  企业添加即授权,企业没添加的插件在企业身份下不签发。个人私有插件、手动导入、本地分享和自定义市场的插件不签发。
+- **用户看到什么**:安装确认和插件详情里的 Cindy 身份权限行不列接收域名;这些域名作为插件的网络权限("访问网络地址")
+  单独展示。更新时新增的接收域名若已在 `network.hosts` 里,不会触发新的用户确认;若同时新增了网络域名,
+  则和任何网络域名变化一样需要用户确认。
+- **试点期发布规则**(仅针对声明了 oidc-token 的公共插件,首期只对官方插件开放):
+  - 不得同时声明 `source:"login-email"`。
+  - `inject.hosts` 不得是共享托管子域,即任何人都能注册子域的域名,例如 `*.vercel.app`、`*.github.io`,
+    以及国内的 `*.aliyuncs.com`、`*.myqcloud.com`、`*.gitee.io`。
+- **客户端版本**:旧版 Cindy 不支持公共插件使用 Cindy 身份,装上也拿不到令牌。按 §2 的规则把 `minCindyVersion`
+  设为首个包含这项能力的实际发行版本(或你开发测试所用的版本),不要猜版本号。
+- **首期只有插件专属 ID（企业身份另含企业标识）**:令牌只含插件专属的固定 ID,不含邮箱、手机号、姓名、角色等个人信息。
+  `ctx` 标明当前是个人身份(`personal`)还是企业身份(`org`),与 Cindy 其它令牌同名同值;
+  企业身份(`ctx: "org"`)下令牌另含 `org`(企业 ID)与 `orgSlug`(永久企业标识,与企业连接令牌同名同值,企业管理员添加该插件时已告知),
+  个人身份下不含这两个字段。需要邮箱等个人信息的申请流程是后续能力,首期没有对应字段。
+- **签发方(issuer)**:国际区 `https://auth.cindy.app/api/auth/plugin-identity`,国内区
+  `https://auth.cindy.com.cn/api/auth/plugin-identity`。发现文档在 `<issuer>/.well-known/openid-configuration`,
+  公钥集在 `<issuer>/.well-known/jwks.json`。这套签名密钥与 Cindy 其它令牌的密钥相互独立,不要用其它 JWKS 验它。
+- **令牌内容**:
+  - header:`{ "alg": "RS256", "kid": "...", "typ": "plugin-identity+jwt" }`。
+  - payload:`iss`(上面的签发方)、`aud`(`cindy:public:<插件id>`)、`typ`(`plugin-identity`)、
+    `ctx`(`personal` 或 `org`)、`sub`(插件专属用户 ID,目前以 `pid1_` 开头,格式以后可能变化)、
+    `rel`(规范化的版本 release id)、`iat`、`exp`(签发后 10 分钟)、`jti`;
+    `ctx` 为 `org` 时另含 `org`(企业 ID)与 `orgSlug`(永久企业标识)。
+  - 同一个用户在不同插件下的 `sub` 不同;个人身份和每个企业身份各有各的 `sub`。
+  - `sub` 不随换设备、重装插件、插件更新或令牌重签而变。会变的情况:用户注销 Cindy 账号后重新注册;成员被移出企业后
+    又被重新加入(企业身份下的 `sub` 会换新);国际区与国内区是两个签发方,同一个人的 `sub` 不同。用户注销时,
+    Cindy 目前不会通知你的后端。
+- **后端验签要求**(插件作者自己的服务必须全部做到):
+  1. 按(签发方, aud)**成对**配置。只配你确实拥有的插件 id 在对应区域的组合,不要接受任意 aud,也不要跳过 aud 校验。
+  2. 只允许 RS256,用该签发方 JWKS 里按 `kid` 取到的公钥验签,拒绝 `none` 和 HS 系列。公钥集最多缓存 5 分钟,
+     遇到不认识的 `kid` 时重新拉取:密钥紧急轮换时旧公钥会立即移出公钥集,缓存越久,泄露的旧密钥被认得越久。
+     很多库的默认缓存更长(jose 10 分钟、keyfunc 1 小时),下面的示例都显式设为 5 分钟。
+  3. 核对 header 的 `typ` 为 `plugin-identity+jwt`,payload 的 `typ` 为 `plugin-identity`。
+  4. 核对 `iss`、`aud`、`exp`、`iat`(`iat` 不得在未来,允许少量时钟偏差)。`sub` 只要求是非空字符串,
+     不要检查它的格式或前缀。
+  5. 用户主键用(`iss`, `sub`),不要只用 `sub`。国际区与国内区是两个签发方,同一用户的 `sub` 不同。
+  6. 默认拒收 `aud` 以 `cindy:dev:` 开头的调试令牌,只在你自己的开发环境里单独配置放行。
+  7. 可以用 `rel` 只放行你认可的版本;不需要时不要依赖它。
+  8. 想在企业身份下提供不同功能或按企业隔离时,核对 `ctx === "org"` 并使用令牌中已签名的 `org` / `orgSlug`(不要依赖未签名的宿主上下文)。
+  9. 令牌只证明"这是哪位 Cindy 用户",**不能**证明请求来自你的插件代码。任何 Cindy 用户都能为任意已上架的插件换到
+     令牌,不需要安装它;任何拿到令牌的人在 10 分钟内都能向你的后端出示它。所以不要只因 `aud` 对得上就授予权限,
+     不要用它授权高风险写操作,需要更强保证时加你自己的请求签名或二次确认。也不要把这个签发方配置成云厂商
+     (如 AWS、阿里云、腾讯云)或 Vault 的 OIDC 身份联合信任,否则任何 Cindy 用户都能拿到对应的云权限。
+  10. 不要把令牌写入日志,也不要转发给第三方。
+- **令牌代表谁**:令牌代表运行插件的那台电脑上当前登录的 Cindy 账号,不一定是发起操作的人。例如在群聊里,
+  别人可以让这台电脑上的 Cindy 调用你的插件,你的后端看到的仍是这台电脑的账号。
+- **更换接收域名**:Cindy 只向"用户已装版本"和"当前版本"都声明过的域名签发。换域名请分两步:先发一个同时声明新旧
+  域名的版本;等用户都更新后,再发一个去掉旧域名的版本。一次直接换掉的话,还没更新的用户会一直拿不到令牌
+  (新域名不在原 `network.hosts` 里时,用户自己装的插件会因新增网络域名暂停自动更新,等用户确认)。
+- **Forge 调试令牌**:用 Forge 安装 `local` 开发副本并手输插件 id 确认后,个人身份会签发调试令牌:
+  `aud` 为 `cindy:dev:<插件id>`,`sub` 以 `pdev1_` 开头,`ctx` 恒为 `personal`,不带 `rel`,同样只有插件专属 ID,不含联系方式或企业信息。
+  确认只对这一次安装的包、清单和接收域名有效:重新安装、更新或改了接收域名都要再次确认。取消或跳过确认时副本照常安装,
+  只是不签发调试令牌;企业身份下不签发调试令牌。
+  已存在的插件 id 只签给其个人身份作者或贡献授权持有人。生产后端默认拒收这种令牌。
+
+Node(`jose`):
+
+```js
+import { createRemoteJWKSet, jwtVerify } from "jose";
+
+const ISSUER = "https://auth.cindy.app/api/auth/plugin-identity";
+const AUDIENCE = "cindy:public:your-plugin-id";
+// 公钥集最多缓存 5 分钟(jose 默认 10 分钟)
+const jwks = createRemoteJWKSet(new URL(`${ISSUER}/.well-known/jwks.json`), { cacheMaxAge: 5 * 60 * 1000 });
+
+export async function verifyCindyIdentity(token) {
+  const { payload, protectedHeader } = await jwtVerify(token, jwks, {
+    issuer: ISSUER,
+    audience: AUDIENCE,
+    algorithms: ["RS256"],
+    clockTolerance: 30,
+    requiredClaims: ["sub", "iat", "exp", "jti", "rel", "ctx"],
+  });
+  if (protectedHeader.typ !== "plugin-identity+jwt") throw new Error("bad header typ");
+  if (payload.typ !== "plugin-identity") throw new Error("bad payload typ");
+  if (typeof payload.sub !== "string" || payload.sub.length === 0) throw new Error("bad sub");
+  if (payload.ctx !== "personal" && payload.ctx !== "org") throw new Error("bad ctx");
+  return { userKey: `${payload.iss}|${payload.sub}`, release: payload.rel, ctx: payload.ctx };
+}
+```
+
+Python(`PyJWT[crypto]`):
+
+```python
+import jwt
+from jwt import PyJWKClient
+
+ISSUER = "https://auth.cindy.app/api/auth/plugin-identity"
+AUDIENCE = "cindy:public:your-plugin-id"
+jwks = PyJWKClient(f"{ISSUER}/.well-known/jwks.json", lifespan=300)  # 公钥集最多缓存 5 分钟
+
+def verify_cindy_identity(token: str) -> dict:
+    header = jwt.get_unverified_header(token)
+    if header.get("typ") != "plugin-identity+jwt":
+        raise ValueError("bad header typ")
+    key = jwks.get_signing_key_from_jwt(token).key
+    payload = jwt.decode(
+        token, key, algorithms=["RS256"], issuer=ISSUER, audience=AUDIENCE, leeway=30,
+        options={"require": ["sub", "iat", "exp", "jti", "rel", "ctx"]},
+    )
+    if payload.get("typ") != "plugin-identity":
+        raise ValueError("bad payload typ")
+    if not isinstance(payload.get("sub"), str) or not payload["sub"]:
+        raise ValueError("bad sub")
+    if payload.get("ctx") not in ("personal", "org"):
+        raise ValueError("bad ctx")
+    return {"user_key": f'{payload["iss"]}|{payload["sub"]}', "release": payload["rel"], "ctx": payload["ctx"]}
+```
+
+Go(`github.com/golang-jwt/jwt/v5` + `github.com/MicahParks/keyfunc/v3`):
+
+```go
+package identity
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/MicahParks/keyfunc/v3"
+	"github.com/golang-jwt/jwt/v5"
+)
+
+const (
+	issuer   = "https://auth.cindy.app/api/auth/plugin-identity"
+	audience = "cindy:public:your-plugin-id"
+)
+
+// 公钥集每 5 分钟刷新一次(keyfunc 默认 1 小时)
+var jwks, _ = keyfunc.NewDefaultOverrideCtx(context.Background(),
+	[]string{issuer + "/.well-known/jwks.json"},
+	keyfunc.Override{RefreshInterval: 5 * time.Minute})
+
+func Verify(token string) (userKey, release, kind string, err error) {
+	claims := jwt.MapClaims{}
+	parsed, err := jwt.ParseWithClaims(token, claims, jwks.Keyfunc,
+		jwt.WithValidMethods([]string{"RS256"}),
+		jwt.WithIssuer(issuer),
+		jwt.WithAudience(audience),
+		jwt.WithIssuedAt(),
+		jwt.WithExpirationRequired(),
+		jwt.WithLeeway(30*time.Second),
+	)
+	if err != nil {
+		return "", "", "", err
+	}
+	if parsed.Header["typ"] != "plugin-identity+jwt" || claims["typ"] != "plugin-identity" {
+		return "", "", "", errors.New("bad typ")
+	}
+	sub, _ := claims["sub"].(string)
+	if sub == "" {
+		return "", "", "", errors.New("bad sub")
+	}
+	kind, _ = claims["ctx"].(string)
+	if kind != "personal" && kind != "org" {
+		return "", "", "", errors.New("bad ctx")
+	}
+	release, _ = claims["rel"].(string)
+	return issuer + "|" + sub, release, kind, nil
+}
+```
+
+示例里的插件 id 是占位符,换成你自己的;国内区把签发方换成 `https://auth.cindy.com.cn/api/auth/plugin-identity`,并分别配置。
+
+## 4.7.5 多连接(connections)
+
+**多连接(connections,可选)**:对接**自建实例**类服务(GitLab 私服、自托管
+API 等"每个用户地址都不一样"的场景)时用——静态 hosts 白名单写不出用户的
+域名,改声明"连接类型",地址与凭证由用户在你的 settingsHtml 里**成对多条**
+添加。声明形态见 §2 样例(`network.connections`,0–2 条声明;每条 1–64 字
+label + inject 注入形态 + 可选 maxConnections);声明了 connections 时 hosts
+可缺省(静态域名与动态连接至少有其一),声明 connections 必须同时声明
+settingsHtml。语义要点:
+
+- **动态白名单**:用户添加的每条地址并入本插件的放行域(精确匹配裸域,
+  不吃通配;https + 默认端口限制照旧)。**每次新增地址,主机都会弹一个
+  受信确认弹窗**(系统模态,不是你的页面)向用户摊牌"该插件请求添加连接
+  地址 xxx"——用户拒绝则添加失败(CONFIRM_DENIED),你的设置页如实提示即可;
+  同一地址更新 token/label 不再弹(放行面没变)。
+- **凭证只注入对应地址**:每条连接的 token 只会注入到那条连接自己的域名
+  请求(按声明的 inject.header/format);跳转到另一个连接地址时注入的是
+  那个地址自己的 token。inject 不允许声明 hosts(校验拒装)。
+- **cindy.fetch 无新参数**:照常发请求即可,URL 命中哪个连接就注入哪个
+  连接的凭证;地址没添加过 → 结构化"白名单外"错误(message 带"去设置页
+  添加连接"指引),token 缺失 → 结构化"凭证未配置"错误,原样转告用户。
+
+settingsHtml 里经 `/connections` 协议通道完成收单(token 只写不读,与
+/secrets 同纪律;tail = 主机截存的尾 4 位指纹,仅够用户回忆):
+
+```js
+// 状态回查(每条声明:上限 + 已添加的连接;零 token 字节):
+const list = await (await fetch('/connections')).json();
+// → [{ key:'gitlab', label:'GitLab 实例', maxConnections:4,
+//      connections:[{ id, host:'gitlab.example.com', label, isDefault, tail }] }]
+// 添加/更新一条连接(host = 小写裸域;新地址会触发主机受信确认弹窗,给用户等待提示):
+const r = await (await fetch('/connections/gitlab', {
+  method: 'POST',
+  body: JSON.stringify({ host: 'gitlab.example.com', token: 'glpat-xxx', label: '公司主库' }),
+})).json();
+// → { ok:true, connection } 或 { ok:false, error:
+//    'INVALID_HOST'|'INVALID_TOKEN'|'CONFIRM_DENIED'|'LIMIT'|'VAULT_WRITE_FAILED' }
+// 同 host 再 POST = 更新语义:只换 token/label,连接 id 稳定不变。
+// 删除 / 设默认连接:
+await fetch('/connections/gitlab/<connectionId>', { method: 'DELETE' });      // 204(幂等)
+await fetch('/connections/gitlab/default', { method: 'POST', body: JSON.stringify({ connectionId }) });  // 204
+```
+
+上限:connections 声明 ≤2 条;每条声明下用户可添加 ≤8 条连接(作者可用
+maxConnections 收紧到 1–8);token ≤4096 字符。新连接添加成功时主机会自动
+弹「连接地址已添加」的系统提示(带你的身份头,无需声明 notify)。

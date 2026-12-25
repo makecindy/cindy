@@ -26,10 +26,6 @@ export interface NoticeExplainContent {
   actions: readonly string[];
 }
 
-/**
- * 移动端统一的「了解原因」底部说明面板（对齐桌面 NoticeExplainPopover）：
- * 以自然语言解释发生了什么、常见成因与可执行的下一步处理建议。
- */
 export function NoticeExplainSheet({
   visible,
   onClose,
@@ -84,9 +80,6 @@ export function NoticeExplainSheet({
   );
 }
 
-/**
- * 错误卡片次操作区用的「ⓘ 了解原因」轻按钮（与「错误详情」并排）。
- */
 export function NoticeExplainButton({
   content,
   label,

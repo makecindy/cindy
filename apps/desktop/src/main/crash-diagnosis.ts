@@ -1,14 +1,36 @@
-import { ipcMain } from 'electron';
+import { app, ipcMain } from 'electron';
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
-import type { CrashDiagnosisEvidence, CrashDiagnosisSummary } from '../shared/crashDiagnosis';
+import type { CrashDiagnosisCause, CrashDiagnosisEvidence, CrashDiagnosisSummary } from '../shared/crashDiagnosis';
 import { getPreviousRunReports, type PreviousRunReport } from './startup-diagnostics';
 import { assertTrustedAppRendererEvent } from './security/trustedAppRenderer';
 import { collectLogsFromDisk } from './log-upload/collectRuntime';
 import type { CollectRequest } from './log-upload/collect';
 import type { CollectResult } from './log-upload/types';
 import { isFatalCrashReason } from './log-upload/crashTriggers';
+import { consumeLatchedStartupInterruptedResumeMarkerForRenderer } from './maker-host/startupInterruptedResume.js';
 
-/** Reuse the startup verdict; expected shutdowns and live sibling processes never prompt. */
+const WINDOW_PROCESS_KILLED_SHUTDOWN_REASON = 'render-process-gone:killed';
+
+function latestReport(rows: readonly PreviousRunReport[]): PreviousRunReport | undefined {
+  let latest: PreviousRunReport | undefined;
+  let latestAt = -Infinity;
+  for (const row of rows) {
+    const m = row.marker;
+    const at = Date.parse(m?.exitedAt ?? m?.shutdownAt ?? m?.heartbeatAt ?? '');
+    if (!latest || (Number.isFinite(at) && at >= latestAt)) {
+      latest = row;
+      latestAt = Number.isFinite(at) ? at : latestAt;
+    }
+  }
+  return latest;
+}
+
+function classifyCause(rows: readonly PreviousRunReport[]): CrashDiagnosisCause | undefined {
+  return latestReport(rows)?.marker?.shutdownReason === WINDOW_PROCESS_KILLED_SHUTDOWN_REASON
+    ? 'window-process-killed'
+    : undefined;
+}
+
 export function createCrashDiagnosisService(deps: {
   reports(): readonly PreviousRunReport[];
   currentRunStartedAt: number;
@@ -28,11 +50,13 @@ export function createCrashDiagnosisService(deps: {
     if (dismissed || !rows.length) return null;
     return {
       count: rows.length,
-      // Do not return marker paths, PIDs, or arbitrary additional marker fields.
-      details: rows.slice(-10).map(({ kind, marker: m }) => redactSensitiveText(JSON.stringify({
+      cause: classifyCause(rows),
+      details: rows.slice(-10).map(({ kind, marker: m, aliveAtLeastSec }) => redactSensitiveText(JSON.stringify({
         kind, version: m?.version, startedAt: m?.startedAt,
         lastHeartbeatAt: m?.heartbeatAt, shutdownAt: m?.shutdownAt,
         exitedAt: m?.exitedAt, reason: m?.shutdownReason, exitCode: m?.exitCode,
+        aliveAtLeastSec,
+        heartbeatIntervalSec: m?.heartbeatIntervalMs ? Math.round(m.heartbeatIntervalMs / 1000) : null,
       }))).join('\n'),
     };
   }
@@ -48,10 +72,8 @@ export function createCrashDiagnosisService(deps: {
         return Number.isFinite(at) ? [at] : [];
       });
       preparation = (async () => {
-        // Unknown time: don't substitute unrelated recent logs for crash evidence.
         if (!anchors.length) return { ...info, logs: '', logsUnavailable: true };
         try {
-          // Manual source allowlist: no agent stream or raw dumps, no upload side effect.
           const result = await deps.collect({ reason: 'manual', anchors });
           const distance = (ts: string) => Math.min(...anchors.map((at) => Math.abs(Date.parse(ts) - at)));
           const nearby = result.records.filter((r) =>
@@ -93,5 +115,9 @@ export function initCrashDiagnosisService(): void {
   ipcMain.handle('crash-diagnosis:dismiss', (event) => {
     assertTrustedAppRendererEvent(event);
     service.dismiss();
+  });
+  ipcMain.handle('startup:consume-resume-interrupted-tasks', (event) => {
+    assertTrustedAppRendererEvent(event);
+    return consumeLatchedStartupInterruptedResumeMarkerForRenderer(app.getPath('userData'));
   });
 }

@@ -1,23 +1,15 @@
 import { createLogger } from '@/lib/logger';
+import { getDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import type { Session } from '@/lib/ccAgent.types';
 import { buildSessionDeepLink, strictEncodeURIComponent } from '@/lib/deepLink';
+import { normalizeSearchText } from '@cindy/maker-shared/search-text';
 import {
   conversationSearchTitle,
   type ConversationSearchResponse,
 } from '../../shared/conversationSearch';
 
 const log = createLogger('AtResourceService');
-/**
- * @-mention resource data layer — command-palette F2 / F5.
- *
- * Responsibilities:
- *   - Call maker → BaseAgent resource scanning and shape results into `AtResourceItem`.
- *   - Fuzzy-match + rank items against the user's query (what the user typed
- *     after the `@` trigger character).
- *   - Handle name conflicts (agent vs file with same name → agent wins).
- *
- * This module is pure TS, no React. The panel component consumes it.
- */
 
 export type AtResourceType =
   | 'file-picker'
@@ -33,30 +25,16 @@ export type AtResourceType =
 
 export interface AtResourceItem {
   type: AtResourceType;
-  /** Display name:
-   *  - file → basename with extension
-   *  - dir  → basename (no trailing slash; UI adds it for visual hint)
-   *  - agent → filename without `.md`
-   */
   name: string;
-  /** Workspace-relative path, an explicitly picked absolute path, or a stable Cindy context deep link. Used for:
-   *  - display "apps/server/src/routes" (minus basename) in right column
-   *  - serialization on submit: `@relPath` / `@relPath/` / `@.claude/agents/<name>.md`
-   */
   relPath: string;
-  /** Agent description from YAML frontmatter (agents only). */
   description?: string;
-  /** Source project or plugin name for candidates outside the current working directory. */
   sourceLabel?: string;
   sourceRelativePath?: string;
-  /** Stable Plugin id. Present on plugin rows only. */
   pluginId?: string;
-  /** Installed plugin icon as a validated data URL. Present on plugin rows when declared. */
   iconDataUrl?: string;
-  /** @internal Pre-computed lowercase for filter performance. */
   _nameLower?: string;
-  /** @internal Pre-computed lowercase for filter performance. */
   _relPathLower?: string;
+  _storedLower?: { name: string; relPath: string };
 }
 
 export interface ScanResult {
@@ -68,6 +46,48 @@ export interface ScanResult {
 
 export const AT_MENTION_SEARCH_RESULT_LIMIT = 8;
 export const AT_MENTION_EMPTY_WORKSPACE_SCAN_CAP = 2000;
+const AT_BASE_SCAN_CACHE_TTL_MS = 2 * 60_000;
+const atBaseScanCache = createOwnerScopedLruCache<string, ScanResult>(32);
+
+function atBaseScanCacheKey(
+  workingDir: string,
+  agentKind: PaletteAgentKind,
+  remoteDeviceId: string | undefined,
+  includeLocalContext: boolean,
+): string {
+  return JSON.stringify([remoteDeviceId ?? null, workingDir, agentKind, includeLocalContext]);
+}
+
+export function peekCachedAtBaseScan(
+  workingDir: string,
+  agentKind: PaletteAgentKind,
+  remoteDeviceId: string | undefined,
+  includeLocalContext: boolean,
+  owner: DataOwnerGeneration = getDataOwnerGeneration(),
+): ScanResult | null {
+  const entry = atBaseScanCache.getEntry(
+    atBaseScanCacheKey(workingDir, agentKind, remoteDeviceId, includeLocalContext),
+    owner,
+  );
+  if (!entry || Date.now() - entry.updatedAt > AT_BASE_SCAN_CACHE_TTL_MS) return null;
+  return entry.value;
+}
+
+export function rememberAtBaseScan(
+  workingDir: string,
+  agentKind: PaletteAgentKind,
+  remoteDeviceId: string | undefined,
+  includeLocalContext: boolean,
+  result: ScanResult,
+  owner: DataOwnerGeneration = getDataOwnerGeneration(),
+): void {
+  if (!result.success) return;
+  atBaseScanCache.set(
+    atBaseScanCacheKey(workingDir, agentKind, remoteDeviceId, includeLocalContext),
+    result,
+    owner,
+  );
+}
 export const AT_FILE_PICKER_RESOURCE: AtResourceItem = {
   type: 'file-picker',
   name: '',
@@ -87,17 +107,12 @@ const EMPTY_QUERY_SECTIONS: ReadonlyArray<ReadonlySet<AtResourceType>> = [
 export type PaletteAgentKind = 'claude-code' | 'codex' | 'pi';
 
 export interface AtResourceScanContext {
-  /** Current local task. Its built-in browser tabs are the only tabs exposed. */
+  requestSource?: string;
   sessionId?: string;
-  /** False for SSH/device-link so candidates never leak from the controller machine. */
   includeLocalContext?: boolean;
-  /** Let Main resolve linked roots for an explicit local buddy query. */
   includeBuddyFiles?: boolean;
-  /** Historical tasks are read from the execution device's local database. */
   includeTaskHistory?: boolean;
-  /** Resolved i18n label used to match and display untitled tasks. */
   unnamedLabel?: string;
-  /** Emit usable sources immediately while slower providers are still loading. */
   onPartial?: (result: ScanResult) => void;
 }
 
@@ -115,7 +130,7 @@ function desktopWindowReference(
 
 function oneLineText(value: unknown, maxLength: number): string {
   return typeof value === 'string'
-    ? value.replace(/\s+/g, ' ').trim().slice(0, maxLength)
+    ? value.replace(/\s+/g, ' ').trim().slice(0, maxLength).replace(/[\uD800-\uDBFF]$/u, '')
     : '';
 }
 
@@ -149,6 +164,20 @@ function normalizedBrowserPageTitle(value: string): string {
 type RawWorkspaceScan = Awaited<ReturnType<typeof window.electronAPI.maker.scanAtResources>>;
 type RawContextScan = Awaited<ReturnType<typeof window.electronAPI.maker.listAtContext>>;
 
+export function resourceSearchKeys(
+  name: string,
+  relPath: string,
+): Pick<AtResourceItem, '_nameLower' | '_relPathLower' | '_storedLower'> {
+  const stored = { name: name.toLowerCase(), relPath: relPath.toLowerCase() };
+  const _nameLower = normalizeSearchText(name);
+  const _relPathLower = normalizeSearchText(relPath);
+  return {
+    _nameLower,
+    _relPathLower,
+    ...(stored.name !== _nameLower || stored.relPath !== _relPathLower ? { _storedLower: stored } : {}),
+  };
+}
+
 function normalizeWorkspaceResources(res: RawWorkspaceScan | null): AtResourceItem[] {
   const agents: AtResourceItem[] = [];
   const files: AtResourceItem[] = [];
@@ -161,8 +190,7 @@ function normalizeWorkspaceResources(res: RawWorkspaceScan | null): AtResourceIt
     agents.push({
       type: 'agent', name: item.name, relPath: item.relPath,
       description: item.description,
-      _nameLower: item.name.toLowerCase(),
-      _relPathLower: item.relPath.toLowerCase(),
+      ...resourceSearchKeys(item.name, item.relPath),
     });
   }
   for (const item of res?.items ?? []) {
@@ -176,14 +204,12 @@ function normalizeWorkspaceResources(res: RawWorkspaceScan | null): AtResourceIt
         type: 'file', name: item.name, relPath: item.relPath,
         ...(item.sourceLabel ? { sourceLabel: item.sourceLabel } : {}),
         ...(item.sourceRelativePath ? { sourceRelativePath: item.sourceRelativePath } : {}),
-        _nameLower: item.name.toLowerCase(),
-        _relPathLower: (item.sourceRelativePath ?? item.relPath).toLowerCase(),
+        ...resourceSearchKeys(item.name, item.sourceRelativePath ?? item.relPath),
       });
     } else if (item.type === 'dir') {
       dirs.push({
         type: 'dir', name: item.name, relPath: item.relPath,
-        _nameLower: item.name.toLowerCase(),
-        _relPathLower: item.relPath.toLowerCase(),
+        ...resourceSearchKeys(item.name, item.relPath),
       });
     }
   }
@@ -202,8 +228,7 @@ function normalizeContextResources(contextResult: RawContextScan | null): AtReso
       name: tab.title,
       relPath,
       description: tab.url,
-      _nameLower: tab.title.toLowerCase(),
-      _relPathLower: `${tab.url} ${tab.tabId}`.toLowerCase(),
+      ...resourceSearchKeys(tab.title, `${tab.url} ${tab.tabId}`),
     });
   }
   const seenDesktopWindows = new Set<string>();
@@ -225,8 +250,10 @@ function normalizeContextResources(contextResult: RawContextScan | null): AtReso
       name: appWindow.title,
       relPath,
       description: appWindow.appName,
-      _nameLower: appWindow.title.toLowerCase(),
-      _relPathLower: `${appWindow.appName} ${appWindow.pid} ${appWindow.windowId}`.toLowerCase(),
+      ...resourceSearchKeys(
+        appWindow.title,
+        `${appWindow.appName} ${appWindow.pid} ${appWindow.windowId}`,
+      ),
     });
   }
   return contextual;
@@ -256,9 +283,10 @@ function normalizeHistoricalTaskResources(
       name: title,
       relPath,
       ...(description ? { description } : {}),
-      _nameLower: title.toLowerCase(),
-      _relPathLower: `${title} ${description} ${oneLineText(session.workingDir, 2_000)}`
-        .toLowerCase(),
+      ...resourceSearchKeys(
+        title,
+        `${title} ${description} ${oneLineText(session.workingDir, 2_000)}`,
+      ),
     });
   }
   return historicalTasks;
@@ -283,9 +311,10 @@ function normalizeHistoricalTaskSearchResources(
       name: title,
       relPath: buildSessionDeepLink(taskId, { deviceId }),
       ...(description ? { description } : {}),
-      _nameLower: title.toLowerCase(),
-      _relPathLower: `${title} ${description} ${oneLineText(session.workingDir, 2_000)}`
-        .toLowerCase(),
+      ...resourceSearchKeys(
+        title,
+        `${title} ${description} ${oneLineText(session.workingDir, 2_000)}`,
+      ),
     });
   }
   return historicalTasks;
@@ -317,7 +346,6 @@ async function searchRemoteHistoricalTasks(
       unnamedLabel,
     );
   } catch {
-    // Older controlled clients do not allow the conversation-search channel.
     const sessions = await window.electronAPI.deviceLink.invoke(
       deviceId,
       'local-db:sessions:list',
@@ -327,24 +355,11 @@ async function searchRemoteHistoricalTasks(
   }
 }
 
-/**
- * Load candidate @-resources from independent workspace/context providers.
- * Partial provider failures keep the remaining candidates usable; the caller
- * receives `success:false` only when every applicable provider failed.
- *
- * De-dup rule (F5 spec): when an agent and a file share the same `name`,
- * the agent wins. This is extremely rare in practice but we log a warning
- * as the spec requires.
- */
 export async function scanAtResources(
   workingDir: string,
   agentKind: PaletteAgentKind,
   cap = 2000,
   query?: string,
-  /**
-   * device-link 远程会话:传被控设备 deviceId → 经隧道在**被控端**扫描其文件
-   * (workingDir 是被控端路径)。不传 = 本机扫描。channel 与本地完全一致,被控端跑同一 handler。
-   */
   deviceId?: string,
   context?: AtResourceScanContext,
 ): Promise<ScanResult> {
@@ -353,7 +368,7 @@ export async function scanAtResources(
   if (!workingDir && !includeLocalContext && !includeTaskHistory) {
     return { success: false, error: 'workingDir not bound', items: [], truncated: false };
   }
-  const localSearchSessionId = context?.includeBuddyFiles && includeLocalContext && query?.trim() ? context.sessionId : undefined;
+  const buddySessionId = context?.includeBuddyFiles && includeLocalContext && query?.trim() ? context.sessionId : undefined;
   const workspacePromise: Promise<RawWorkspaceScan | null> = workingDir
     ? deviceId
       ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:scan-at-resources', [
@@ -361,8 +376,8 @@ export async function scanAtResources(
           { workingDir, cap, query },
         ]) as Promise<RawWorkspaceScan>)
       : window.electronAPI.maker.scanAtResources(agentKind, {
-          workingDir, cap, query, ...(localSearchSessionId ? { sessionId: localSearchSessionId } : {}),
-        })
+          workingDir, cap, query, ...(buddySessionId ? { sessionId: buddySessionId } : {}),
+        }, context?.requestSource)
     : Promise.resolve(null);
   const contextPromise = includeLocalContext
     ? window.electronAPI.maker.listAtContext({
@@ -496,9 +511,6 @@ export async function scanAtResources(
     };
   }
 
-  // Split into buckets so we can apply the agent-wins rule, then
-  // reassemble in a deterministic order (agents first in the raw list —
-  // the UI will re-rank during filtering anyway).
   const workspace = normalizeWorkspaceResources(res);
 
   const contextual = normalizeContextResources(contextResult);
@@ -508,37 +520,32 @@ export async function scanAtResources(
     : [];
   return {
     success: true,
+    ...(workspaceFailed && res?.error ? { error: res.error } : {}),
     items: [...contextual, ...historicalTasks, ...workspace],
     truncated: !!res?.truncated,
   };
 }
 
-/**
- * Lightweight fuzzy scorer. Returns a positive number (higher = better) if
- * the query characters appear in order inside `name` or `relPath`. Returns
- * -1 for no match.
- *
- * Scoring priorities (per F2 spec "filename优先于路径"):
- *   +1000 — name starts with query (exact prefix)
- *   +500  — name contains query as a contiguous substring
- *   +100  — name matches fuzzy in-order
- *   +50   — path (not name) matches fuzzy in-order
- *
- * Length tiebreak: shorter names score slightly higher (closer to prefix).
- */
 export function scoreAtResourceItem(item: AtResourceItem, q: string): number {
   return scoreItem(item, q);
 }
 
 function scoreItem(item: AtResourceItem, q: string): number {
-  if (!q) return 1; // empty query = everything matches with baseline score
-  const name = item._nameLower ?? item.name.toLowerCase();
-  const rel = item._relPathLower ?? item.relPath.toLowerCase();
+  if (!q) return 1;
+  const score = scoreText(
+    item._nameLower ?? normalizeSearchText(item.name),
+    item._relPathLower ?? normalizeSearchText(item.relPath),
+    q,
+  );
+  return item._storedLower
+    ? Math.max(score, scoreText(item._storedLower.name, item._storedLower.relPath, q))
+    : score;
+}
 
+function scoreText(name: string, rel: string, q: string): number {
   if (name.startsWith(q)) return 1000 - name.length;
   if (name.includes(q)) return 500 - name.length;
 
-  // Fuzzy: all chars of q appear in order in name?
   if (fuzzyInOrder(name, q)) return 100 - name.length;
   if (fuzzyInOrder(rel, q)) return 50 - rel.length / 10;
   return -1;
@@ -568,7 +575,6 @@ function emptyQueryResources(items: AtResourceItem[], limit: number): AtResource
   return selected;
 }
 
-/** Return a path prefix when a directory can remain inside the active @ query. */
 export function getAtDirectoryCompletionQuery(
   item: AtResourceItem,
   allowWhitespace = false,
@@ -579,7 +585,6 @@ export function getAtDirectoryCompletionQuery(
   return `${relPath}/`;
 }
 
-/** Build an item returned by the native picker without importing Node path APIs. */
 export function createAtResourceFromNativePath(
   selectedPath: string,
   kind: 'file' | 'directory',
@@ -605,7 +610,6 @@ export function createAtResourceFromNativePath(
   return { type: kind === 'directory' ? 'dir' : 'file', name, relPath };
 }
 
-/** Keep usable candidates visible while a narrower async query is still loading. */
 export function mergeAtResourceItems(
   previous: readonly AtResourceItem[],
   incoming: readonly AtResourceItem[],
@@ -621,17 +625,12 @@ export function mergeAtResourceItems(
   return merged;
 }
 
-/**
- * Empty queries expose only a small curated set of contextual resources.
- * Once the user types, every source — including files and directories — is
- * ranked in the same pool and capped to a compact global result list.
- */
 export function filterAtResources(
   items: AtResourceItem[],
   query: string,
   limit?: number,
 ): AtResourceItem[] {
-  const q = query.trim().toLowerCase();
+  const q = normalizeSearchText(query.trim());
   const resultLimit = limit ?? (
     q ? AT_MENTION_SEARCH_RESULT_LIMIT : EMPTY_QUERY_RESULT_LIMIT
   );
@@ -647,8 +646,6 @@ export function filterAtResources(
     || a.item.name.localeCompare(b.item.name)
     || a.item.relPath.localeCompare(b.item.relPath)
   ));
-  // Cap rendered items — the panel is max ~9 visible rows; rendering
-  // beyond `resultLimit` wastes DOM nodes and causes jank on large projects.
   if (scored.length > resultLimit) scored.length = resultLimit;
   return scored.map((s) => s.item);
 }

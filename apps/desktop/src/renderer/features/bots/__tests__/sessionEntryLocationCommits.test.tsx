@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 灵动岛卡片的处置等到 React Router 真正提交目标地址后才发。这里用真实的内存路由
- * (含延迟加载的目标)驱动入口导航器,与 MainLayout 用同一个上报 hook。
- */
 import { transferableAbortController } from 'node:util';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import { useState } from 'react';
@@ -16,7 +12,6 @@ const targets: Record<string, BotSessionEntryTarget> = {
   lane: { route: '/bots/groups/g-1', consumesAlert: true },
   slow: { route: '/bots/groups/slow', consumesAlert: true },
 };
-/** Sessions unknown to the in-memory projection whose re-read waits for releaseLookup. */
 const slowLookups = new Set(['lane-slow-lookup']);
 
 const routers: Array<ReturnType<typeof createMemoryRouter>> = [];
@@ -73,8 +68,6 @@ const flush = () => act(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
-// React Router's Node-native Request requires a matching native AbortSignal (jsdom's
-// does not satisfy it on newer Node, e.g. 25.x).
 const nativeAbortController = transferableAbortController();
 beforeEach(() => {
   vi.stubGlobal('AbortController', nativeAbortController.constructor);
@@ -82,7 +75,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  // Abort pending navigations / loaders while the native signal globals are still in place.
   for (const router of routers.splice(0)) router.dispose();
   vi.unstubAllGlobals();
 });
@@ -104,7 +96,6 @@ describe('island card disposal waits for the router to commit the target', () =>
     await screen.findByText('new task');
     await act(async () => open()('slow', undefined, 'entry-2'));
     await flush();
-    // Still loading: the location has not been committed yet.
     expect(router.state.location.pathname).toBe('/cc-agent/new');
     expect(consumeAlert).not.toHaveBeenCalled();
     await act(async () => { void router.navigate('/elsewhere'); });

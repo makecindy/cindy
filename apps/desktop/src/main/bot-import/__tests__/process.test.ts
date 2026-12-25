@@ -103,7 +103,6 @@ it('preserves OAuth token-type metadata in source files while masking credential
   expect(output).toContain('Use Bearer or DPoP authorization.');
   for (const secret of ['fixture-access-secret', 'fixture-nested-secret', 'fixture-unknown-secret', 'fixture-array-secret']) expect(output).not.toContain(secret);
   expect(JSON.stringify(tokens)).toBe(before);
-  // Public metadata never exempts the same literal supplied as an actual token.
   expect(redactEnvironmentValues('Bearer', importedContentRedactions({ ...environment, env: { API_TOKEN: 'Bearer' } }))).not.toBe('Bearer');
 });
 
@@ -134,19 +133,22 @@ it('keeps locale/region configuration and ordinary words intact while masking un
   expect(redactEnvironmentData(value, env)).toEqual({ ...value, detail: 'English status in us-east-1; private [PRIVATE] / [ARBITRARY]' });
   expect(redactEnvironmentValues('status open username us en', { PRIVATE: 'us', UNKNOWN: 'en' })).toBe('status open username [PRIVATE] [UNKNOWN]');
   expect(redactEnvironmentValues('xy_read read_xy xylophone', { PRIVATE: 'xy' })).toBe('[PRIVATE]_read read_[PRIVATE] xylophone');
-  // A known locale value does not override an explicit connection credential.
   expect(redactEnvironmentValues('en', connectionRedactions({ name: 'fixture', headers: { Authorization: 'Bearer en' } }, { LANG: 'en' }))).not.toBe('en');
 });
 it.each(['darwin', 'win32'] as const)('inherits only OS basics and explicit imports on %s', platform => {
   const result = importedProcessEnvironment({ DATA_TOKEN: 'fixture-import-token', HTTPS_PROXY: 'fixture-selected-proxy', PATH: 'selected-bin' }, {
     [platform === 'win32' ? 'Path' : 'PATH']: 'host-bin', HOME: 'fixture-home', SystemRoot: 'fixture-system',
+    ...(platform === 'win32' ? { SystemDrive: 'D:', ProgramData: 'D:\\ProgramData' } : {}),
     GITHUB_TOKEN: 'fixture-host-token', HTTPS_PROXY: 'fixture-host-proxy', NODE_OPTIONS: '--require=private.js', PYTHONPATH: 'host-private-code',
   }, platform);
   expect(result).toMatchObject({ HOME: 'fixture-home', PATH: 'selected-bin', DATA_TOKEN: 'fixture-import-token', HTTPS_PROXY: 'fixture-selected-proxy' });
   expect(result).not.toHaveProperty('GITHUB_TOKEN');
   expect(result).not.toHaveProperty('NODE_OPTIONS');
   expect(result).not.toHaveProperty('PYTHONPATH');
-  if (platform === 'win32') { expect(result.SYSTEMROOT).toBe('fixture-system'); expect(result).not.toHaveProperty('Path'); }
+  if (platform === 'win32') {
+    expect(result).toMatchObject({ SYSTEMROOT: 'fixture-system', SYSTEMDRIVE: 'D:', PROGRAMDATA: 'D:\\ProgramData' });
+    expect(result).not.toHaveProperty('Path');
+  }
 });
 
 it('preserves bounded ordinary settings even when deselected, while explicit same-value credentials stay masked', () => {
@@ -194,8 +196,6 @@ it('only exempts explicit routing paths, not arbitrary local or remote path shap
   expect(redactEnvironmentValues('native-mcp', explicit)).not.toBe('native-mcp');
 });
 
-// Unit regression: split credentials must use the same boundaries as whole-file
-// projection, including astral Unicode and replacement labels containing secrets.
 it('matches whole-file redaction at every chunk boundary without corrupting Unicode', () => {
   const env = { FIRST: 'overlap-secret', LONG: 'overlap-secret-extended', SHORT: 'us', UNICODE: '密钥', ASTRAL: '𐐀x', COLLISION: 'FIRST' };
   const text = 'overlap-secret-extended overlap-secret status us 密钥库 密钥 𐐀x 𐐀us FIRST 尾😀';

@@ -1,13 +1,3 @@
-/**
- * Phase 5 verification: detach + reattach replay.
- *
- * Scenarios:
- *   - attach with sinceSeq=0 replays everything from buffer
- *   - attach with sinceSeq=N replays only events with seq > N
- *   - buffer capacity drop → replayLossy flag
- *   - client B replaces client A, A receives 'replaced' notification, B gets replay
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -52,7 +42,6 @@ describe('detach + reattach replay', () => {
     const registry = new SessionRegistry({ sdkQueryFactory: buildFakeFactory() });
     registry.create({ sessionId: 's1', cwd: '/w', model: 'm', env: {} });
 
-    // Wait for init event to be buffered.
     await waitFor(() => registry.list()[0].lastSeq >= 1);
 
     const events: Array<{ kind: string; payload: unknown }> = [];
@@ -62,7 +51,6 @@ describe('detach + reattach replay', () => {
     const r = registry.attach('s1', notify);
     expect(r.replayedCount).toBe(0);
     expect(r.currentSeq).toBe(1);
-    // No replay → events empty until next live event.
     expect(events).toEqual([]);
   });
 
@@ -70,7 +58,6 @@ describe('detach + reattach replay', () => {
     const registry = new SessionRegistry({ sdkQueryFactory: buildFakeFactory() });
     registry.create({ sessionId: 's1', cwd: '/w', model: 'm', env: {} });
 
-    // Drive 3 events: init + (push 1 msg → assistant + result).
     await waitFor(() => registry.list()[0].lastSeq >= 1);
     registry.sendMessage('s1', { type: 'user', text: 'hi' });
     await waitFor(() => registry.list()[0].lastSeq >= 3);
@@ -123,12 +110,10 @@ describe('detach + reattach replay', () => {
   it('buffer capacity dropping → replayLossy when sinceSeq below bufferFirstSeq', async () => {
     const registry = new SessionRegistry({
       sdkQueryFactory: buildFakeFactory(),
-      bufferCapacity: 2, // tiny buffer to force drops
+      bufferCapacity: 2,
     });
     registry.create({ sessionId: 's1', cwd: '/w', model: 'm', env: {} });
 
-    // Init = seq 1. Push 2 user messages → 4 more events (echo+result × 2).
-    // Total 5 events; with cap 2 only seq 4, 5 remain in buffer.
     await waitFor(() => registry.list()[0].lastSeq >= 1);
     registry.sendMessage('s1', { type: 'user', text: 'a' });
     await waitFor(() => registry.list()[0].lastSeq >= 3);
@@ -139,7 +124,6 @@ describe('detach + reattach replay', () => {
     const notify = (_: string, p: unknown): void => {
       events.push(p);
     };
-    // sinceSeq=0 → client thinks it's resuming from start, but buffer only has 4,5.
     const r = registry.attach('s1', notify, { sinceSeq: 0 });
     expect(r.replayLossy).toBe(true);
     expect(r.replayedCount).toBe(2);
@@ -162,15 +146,12 @@ describe('detach + reattach replay', () => {
     });
 
     registry.attach('s1', notifyA);
-    // A is now attached; live events go to it. Trigger one more event.
     registry.sendMessage('s1', { type: 'user', text: 'x' });
     await waitFor(() => registry.list()[0].lastSeq >= 3);
 
-    // B attaches with sinceSeq=0 → A gets replaced, B gets full replay.
     const r = registry.attach('s1', notifyB, { sinceSeq: 0 });
-    expect(r.replayedCount).toBe(3); // init + assistant + result
+    expect(r.replayedCount).toBe(3);
     expect(bEvents.filter((e) => e.kind === 'event')).toHaveLength(3);
-    // A received at least one 'replaced'.
     expect(aEvents.some((e) => e.kind === 'replaced')).toBe(true);
   });
 });

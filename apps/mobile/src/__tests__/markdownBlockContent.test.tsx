@@ -16,9 +16,6 @@ import {
 
 type RenderBlock = (block: MobileMarkdownBlock, leadingGap: boolean) => ReactNode;
 
-// Host spans stand in for the native text spans. The production memo component
-// and immutable incremental parser are real; this measures React work, not RN
-// layout, native selection, or device frame rate.
 const renderText: RenderBlock = (block, leadingGap) => {
   if (!('inlines' in block)) return <span>{block.type}</span>;
   return <>
@@ -40,7 +37,6 @@ function Body({ parse, renderBlock, baseline = false, options }: {
       {(group.type === 'text_run' ? group.blocks : [group.block]).map((block, index) => {
         const leadingGap = index > 0 && !('textRunContinuation' in block && block.textRunContinuation);
         return baseline
-          // The previous renderer eagerly built every block's inline tree.
           ? <Fragment key={block.key}>{renderBlock(block, leadingGap)}</Fragment>
           : <MarkdownBlockContent key={block.key} block={block} leadingGap={leadingGap} renderBlock={renderBlock} />;
       })}
@@ -86,7 +82,6 @@ describe('streaming Markdown React block boundaries', () => {
       expect(host.firstElementChild).toBe(run);
       expect(run?.firstElementChild).toBe(firstSpan);
       expect(host.querySelectorAll('[data-text-run]')).toHaveLength(1);
-      // Memo boundaries add no host wrappers inside the selectable text run.
       expect([...run!.children].every((child) => child.tagName === 'SPAN')).toBe(true);
       return { blocks: renderBlock.mock.calls.length, durationMs, text: host.textContent };
     };
@@ -181,7 +176,6 @@ describe('streaming Markdown React block boundaries', () => {
     remoteSessionStore.setDeviceSessions('computer', 'Computer', sessions);
     act(() => root.render(<LinkedBody document={parse} />));
     bodyRenders.mockClear();
-    // Unit regression: a title-only consumer must not render on other task activity.
     for (let n = 0; n < 30; n += 1) {
       act(() => remoteSessionStore.applySessionPatch('computer', 'other', { updatedAt: String(n) }));
     }

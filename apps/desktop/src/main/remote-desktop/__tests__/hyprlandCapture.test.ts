@@ -79,6 +79,7 @@ it('uses persistent capture without grim and retries unavailable helpers only af
   await expect(capture.frame('wayland-portal')).resolves.toBe(jpeg.toString('base64'));
   await capture.frame('wayland-portal');
   expect(h.exec).not.toHaveBeenCalled();
+  expect(h.access).not.toHaveBeenCalled();
   h.native.mockRejectedValue(new Error('unsupported layout'));
   h.exec.mockImplementation((_file, _args, _options, done) => done(null, jpeg));
   await capture.frame('wayland-portal');

@@ -1,10 +1,3 @@
-/** Test value: large repositories must not fail branch status reads on a 5s timeout or stream
- * tens of thousands of dirty files on every read.
- * Existing checkout.git-integration.test.ts runs small real-Git repos only and never exercises
- * scan timeout propagation, bounded fingerprint fallback, or concurrent status coalescing.
- * Minimal inputs: mocked gitExec with real disposable files in os.tmpdir().
- * Tier: unit (no Git subprocesses or Electron); measured standalone: 65ms; imports createCheckoutService once.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,8 +60,10 @@ function stubBasicGit(
   mocks.gitExec.mockImplementation(async (args: readonly string[], _cwd?: string, opts?: { timeoutMs?: number }) => {
     const custom = overrides.onCall?.(args, opts);
     if (custom !== undefined) return custom;
-    if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return { stdout: `${repo}\n`, stderr: '' };
-    if (args[0] === 'rev-parse' && args[2] === '--git-common-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'rev-parse' && args.includes('--show-toplevel')) {
+      expect(args).toEqual(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--absolute-git-dir']);
+      return { stdout: [repo, gitDir, gitDir, ''].join('\n'), stderr: '' };
+    }
     if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return { stdout: `${gitDir}\n`, stderr: '' };
     if (args[0] === 'rev-parse' && args[1] === '--verify') return { stdout: 'deadbeef\n', stderr: '' };
     if (args[0] === 'check-ref-format') return { stdout: '', stderr: '' };
@@ -153,7 +148,6 @@ it('falls back from content streaming to lstat metadata when dirty count or byte
 
   const streamSpy = vi.spyOn(fs, 'createReadStream');
 
-  // Within limits: content-hashed, so rewriting identical bytes with a newer mtime preserves fingerprint.
   const exact = createCheckoutService(async () => [], {
     fingerprintContentFileLimit: 3,
     fingerprintContentByteBudget: 1024,
@@ -167,7 +161,6 @@ it('falls back from content streaming to lstat metadata when dirty count or byte
   const s2 = await exact.status(repo);
   expect(s2.fingerprint).toBe(s1.fingerprint);
 
-  // Over file-count limit: skips createReadStream completely and detects edits via lstat metadata.
   streamSpy.mockClear();
   const cappedByCount = createCheckoutService(async () => [], {
     fingerprintContentFileLimit: 2,
@@ -182,14 +175,12 @@ it('falls back from content streaming to lstat metadata when dirty count or byte
   expect(streamSpy).not.toHaveBeenCalled();
   expect(m3.fingerprint).not.toBe(m1.fingerprint);
 
-  // Over byte budget for an oversized file: skips streaming the large file while hashing smaller ones.
   streamSpy.mockClear();
   const cappedByBytes = createCheckoutService(async () => [], {
     fingerprintContentFileLimit: 10,
     fingerprintContentByteBudget: 20,
   });
   await cappedByBytes.status(repo);
-  // f1.bin is 24 bytes (> 20 byte budget, skipped); f2.bin is 16 bytes (streamed, leaves 4 bytes); f3.bin is 16 bytes (> 4, skipped).
   expect(streamSpy).toHaveBeenCalledTimes(1);
   expect(streamSpy.mock.calls[0]?.[0]).toBe(path.join(repo, 'f2.bin'));
   expect(streamSpy.mock.calls[0]?.[1]).toEqual({ start: 0, end: 20 });
@@ -209,7 +200,6 @@ it('caps actual bytes read and falls back to fresh lstat when a file grows betwe
   const streamSpy = vi.spyOn(fs, 'createReadStream').mockImplementation((filePath, opts) => {
     if (!grewOnce && filePath === growing) {
       grewOnce = true;
-      // Simulate a writer expanding the file well past the 20-byte budget after lstat ran.
       fs.writeFileSync(growing, 'x'.repeat(4096));
     }
     const stream = realCreateReadStream(filePath, opts);
@@ -224,12 +214,10 @@ it('caps actual bytes read and falls back to fresh lstat when a file grows betwe
     fingerprintContentByteBudget: 20,
   });
   const s1 = await service.status(repo);
-  // Only growing.log was opened, read capped at budget + 1 (21 bytes), and small.txt skipped once budget hit 0.
   expect(streamSpy).toHaveBeenCalledTimes(1);
   expect(streamSpy.mock.calls[0]?.[0]).toBe(growing);
   expect(bytesActuallyRead).toBeLessThanOrEqual(21);
 
-  // Subsequent status hashes the now-4096-byte growing.log via lstat metadata (matching s1) and detects further growth.
   streamSpy.mockClear();
   const s2 = await service.status(repo);
   expect(streamSpy).toHaveBeenCalledTimes(1);
@@ -264,15 +252,166 @@ it('coalesces concurrent external status scans for the same repo and target with
   const second = service.status(repo);
   const targeted = service.status(repo, 'feature');
 
-  // Wait for both rev-parse prefixes to reach status().
   await vi.waitFor(() => expect(statusCalls).toBe(2));
   releaseStatus();
   const [r1, r2, r3] = await Promise.all([first, second, targeted]);
   expect(r1).toEqual(r2);
   expect(r3.current).toBe('main');
   expect(statusCalls).toBe(2);
+  expect(mocks.gitExec.mock.calls.filter(([args]) => args.includes('--show-toplevel'))).toHaveLength(2);
 
-  // Settled reads are never cached: a subsequent call runs fresh.
   await service.status(repo);
   expect(statusCalls).toBe(3);
+});
+
+it('does not restore linked counts from a status read superseded by checkout', async () => {
+  const repo = makeRepoDir();
+  const linked = path.join(repo, 'linked');
+  fs.mkdirSync(linked);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let scans = 0;
+  stubBasicGit(repo, {
+    onCall(args) {
+      if (args[0] === 'worktree') {
+        return { stdout: 'worktree ' + linked + '\0HEAD abcd\0branch refs/heads/topic\0\0' };
+      }
+      if (args[0] !== 'status' || !args.includes('--untracked-files=normal')) return;
+      if (++scans === 1) {
+        entered.resolve();
+        return release.promise.then(() => ({ stdout: '' }));
+      }
+      return { stdout: ' M file.ts\0' };
+    },
+  });
+  const service = createCheckoutService(async () => []);
+  const previous = service.status(repo);
+  await entered.promise;
+  try {
+    const result = await service.switch(repo, 'feature', 'older', '', 'carry');
+    expect(result.blocked).toBe('changed');
+  } finally {
+    release.resolve();
+  }
+  await previous;
+  expect((await service.status(repo)).linkedWorktrees?.[0].dirtyFiles).toBe(1);
+  expect(scans).toBe(2);
+});
+
+it('populates linkedWorktrees with managed flag, dirtyFiles count, and external worktree sessions on menu status refresh', async () => {
+  const repo = makeRepoDir();
+  const managedWt = path.join(repo, '.cindy-worktrees', 'feat-pay');
+  const externalWt = path.join(root, `external-wt-${++seq}`);
+  fs.mkdirSync(managedWt, { recursive: true });
+  fs.mkdirSync(externalWt, { recursive: true });
+
+  const porcelainList = [
+    `worktree ${repo}\0HEAD aaaa\0branch refs/heads/main\0`,
+    `worktree ${managedWt}\0HEAD bbbb\0branch refs/heads/feat/pay\0`,
+    `worktree ${externalWt}\0HEAD cccc\0branch refs/heads/feat/ext\0`,
+    '',
+  ].join('\0');
+
+  mocks.gitExec.mockImplementation(async (args: readonly string[], cwd?: string) => {
+    const gitDir = path.join(repo, '.git');
+    if (args[0] === 'rev-parse' && args.includes('--show-toplevel')) {
+      expect(args).toEqual(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--absolute-git-dir']);
+      return { stdout: [repo, gitDir, gitDir, ''].join('\n'), stderr: '' };
+    }
+    if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'symbolic-ref') return { stdout: 'main\n', stderr: '' };
+    if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelainList, stderr: '' };
+    if (args[0] === 'status') {
+      if (cwd === managedWt) return { stdout: ' M pay.ts\0?? draft.ts\0', stderr: '' };
+      if (cwd === externalWt) return { stdout: '', stderr: '' };
+      return { stdout: '', stderr: '' };
+    }
+    return { stdout: '', stderr: '' };
+  });
+
+  const service = createCheckoutService(async () => [
+    { id: 's-ext', name: 'External task', running: true, workDir: externalWt },
+  ]);
+
+  const status = await service.status(repo);
+  expect(status.occupied).toEqual(['feat/pay', 'feat/ext']);
+  expect(status.linkedWorktrees).toEqual([
+    {
+      branch: 'feat/pay',
+      path: managedWt,
+      managed: true,
+      dirtyFiles: 2,
+      sessions: [],
+    },
+    {
+      branch: 'feat/ext',
+      path: externalWt,
+      managed: false,
+      dirtyFiles: 0,
+      sessions: [{ id: 's-ext', name: 'External task', running: true }],
+    },
+  ]);
+
+  const repeated = await service.status(repo);
+  expect(repeated.linkedWorktrees).toEqual(status.linkedWorktrees);
+  const calls = (dir: string) => mocks.gitExec.mock.calls.filter(([args, cwd]) => args[0] === 'status' && cwd === dir);
+  expect(calls(managedWt)).toHaveLength(1);
+  expect(calls(repo)).toHaveLength(2);
+  const targeted = await service.status(repo, 'feat/pay');
+  expect(targeted.linkedWorktrees?.every((wt) => wt.dirtyFiles === undefined)).toBe(true);
+});
+
+it('disables fsmonitor and trips consecutive timeout circuit on linked worktree dirty probes without disabling main checkout fsmonitor', async () => {
+  const repo = makeRepoDir();
+  const linkedDirs = Array.from({ length: 12 }, (_, index) => {
+    const dir = path.join(repo, '.cindy-worktrees', `linked-${String(index).padStart(2, '0')}`);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  });
+
+  const porcelainList = [
+    `worktree ${repo}\0HEAD aaaa\0branch refs/heads/main\0`,
+    ...linkedDirs.map((dir, index) => `worktree ${dir}\0HEAD bbbb\0branch refs/heads/feat/linked-${index}\0`),
+    '',
+  ].join('\0');
+
+  let mainStatusOpts: { disableFsMonitor?: boolean } | undefined;
+  const linkedStatusCalls: Array<{ cwd?: string; opts?: { disableFsMonitor?: boolean } }> = [];
+
+  mocks.gitExec.mockImplementation(async (args: readonly string[], cwd?: string, opts?: { disableFsMonitor?: boolean }) => {
+    const gitDir = path.join(repo, '.git');
+    if (args[0] === 'rev-parse' && args.includes('--show-toplevel')) {
+      expect(args).toEqual(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir', '--absolute-git-dir']);
+      return { stdout: [repo, gitDir, gitDir, ''].join('\n'), stderr: '' };
+    }
+    if (args[0] === 'rev-parse' && args[1] === '--absolute-git-dir') return { stdout: `${gitDir}\n`, stderr: '' };
+    if (args[0] === 'symbolic-ref') return { stdout: 'main\n', stderr: '' };
+    if (args[0] === 'worktree' && args[1] === 'list') return { stdout: porcelainList, stderr: '' };
+    if (args[0] === 'status') {
+      if (cwd === repo) {
+        mainStatusOpts = opts;
+        return { stdout: '', stderr: '' };
+      }
+      linkedStatusCalls.push({ cwd, opts });
+      await Promise.resolve();
+      throw new GitExecError({ args, exitCode: null, stdout: '', stderr: 'timed out after 1500ms', timedOut: true });
+    }
+    return { stdout: '', stderr: '' };
+  });
+
+  const service = createCheckoutService(async () => []);
+  const status = await service.status(repo);
+
+  expect(mainStatusOpts?.disableFsMonitor).toBeUndefined();
+  expect(linkedStatusCalls.length).toBeLessThanOrEqual(4);
+  expect(linkedStatusCalls.every((call) => call.opts?.disableFsMonitor === true)).toBe(true);
+  expect(status.linkedWorktrees).toHaveLength(12);
+  const calls = linkedStatusCalls.length;
+  expect(calls).toBeGreaterThan(0);
+  await service.status(repo);
+  expect(linkedStatusCalls).toHaveLength(calls);
+  vi.spyOn(performance, 'now').mockReturnValue(performance.now() + 6_000);
+  await service.status(repo);
+  expect(linkedStatusCalls.length).toBeGreaterThan(calls);
+  expect(status.linkedWorktrees?.every((wt) => wt.dirtyFiles === undefined)).toBe(true);
 });

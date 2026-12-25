@@ -1,3 +1,4 @@
+import { parseDesktopFileRequest, type DesktopFileRequest } from "./desktopFiles";
 import {
   parseClipboardContentRequest,
   type ClipboardContentRequest,
@@ -8,12 +9,14 @@ import {
   parseDesktopIceCandidates,
   type RemoteDesktopIceRequest,
 } from "./remoteDesktopIce";
-/** Additive, same-account business channel. Never broadcast screen data or input. */
+import {
+  isDesktopIceRegion,
+  isDesktopIceRouteOverride,
+  type DesktopIceRouteOverride,
+} from "./remoteDesktopIceConfig";
 export const REMOTE_DESKTOP_CHANNEL = "device-link:remote-desktop:v1";
 export const REMOTE_DESKTOP_LEASE_MS = 12_000;
-/** Leave time for the next 3s renewal tick inside the unchanged lease. */
 export const REMOTE_DESKTOP_HEARTBEAT_TIMEOUT_MS = 5_000;
-/** Human inactivity, independent of transport heartbeats. Zero disables it. */
 export const REMOTE_DESKTOP_IDLE_MINUTES = [0, 1, 5, 10, 15, 30] as const;
 export const REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES = 5;
 export function isRemoteDesktopIdleMinutes(value: unknown): value is number {
@@ -33,13 +36,11 @@ export type DesktopInput =
   | { kind: "key"; code: string; down: boolean }
   | { kind: "text"; text: string }
   | { kind: "release" }
-  /** Live screen leases only: every current contact, 0..1 in the shown picture. */
   | {
       kind: "touch";
       touches: LiveScreenTouch[];
       edge?: LiveScreenEdge;
     }
-  /** Live screen leases only: a button the screen's descriptor lists. */
   | { kind: "press"; button: string };
 
 export type LiveScreenTouchPhase =
@@ -61,6 +62,14 @@ const TOUCH_PHASES: readonly string[] = [
 const EDGES: readonly string[] = ["bottom", "top", "left", "right"];
 export const LIVE_SCREEN_MAX_TOUCHES = 10;
 export const LIVE_SCREEN_BUTTON_ID = /^[a-z0-9-]{1,32}$/;
+
+export const DESKTOP_EXTENDED_KEY_CODES = [
+  "CapsLock",
+  "ShiftRight",
+  "ControlRight",
+  "AltRight",
+  "MetaRight",
+] as const;
 
 export const DESKTOP_KEY_CODES = [
   ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").map((key) => `Key${key}`),
@@ -96,6 +105,7 @@ export const DESKTOP_KEY_CODES = [
   "Comma",
   "Period",
   "Slash",
+  ...DESKTOP_EXTENDED_KEY_CODES,
 ] as const;
 const codes = new Set<string>(DESKTOP_KEY_CODES);
 const unit = (v: unknown): v is number =>
@@ -162,12 +172,10 @@ export function isDesktopInput(value: unknown): value is DesktopInput {
   }
 }
 
-/** Input kinds that act on a plugin-provided live screen, never the desktop. */
 export function isLiveScreenOnlyInput(input: DesktopInput): boolean {
   return input.kind === "touch" || input.kind === "press";
 }
 
-/** Viewer intent; the host owns the concrete encoder and capture parameters. */
 export type RemoteDesktopVideoQuality = "auto" | "saver" | "hd";
 export const REMOTE_DESKTOP_VIDEO_QUALITIES: readonly RemoteDesktopVideoQuality[] =
   ["auto", "saver", "hd"];
@@ -180,7 +188,6 @@ type LegacyVideoBitrate = 0 | 2_000_000 | 8_000_000 | 20_000_000;
 const LEGACY_BITRATES: readonly number[] = [
   0, 2_000_000, 8_000_000, 20_000_000,
 ];
-/** Older hosts only accept `bitrate` and ignore `quality`; send both. */
 export function remoteDesktopVideoSettingsWire(
   settings: RemoteDesktopVideoSettings,
 ): RemoteDesktopVideoSettings & { bitrate: LegacyVideoBitrate } {
@@ -200,7 +207,6 @@ export interface RemoteDesktopDisplayMode {
   width: number;
   height: number;
   current: boolean;
-  /** Reported by the host OS; absent on older hosts or when unknown. */
   native?: boolean;
 }
 export interface RemoteDesktopDisplay {
@@ -209,6 +215,22 @@ export interface RemoteDesktopDisplay {
   width: number;
   height: number;
 }
+
+export function distinguishDesktopDisplays(displays: RemoteDesktopDisplay[]): RemoteDesktopDisplay[] {
+  const counts = new Map<string, number>();
+  for (const { name } of displays) counts.set(name, (counts.get(name) ?? 0) + 1);
+  if (counts.size === displays.length) return displays;
+  const numbers = new Map<string, number>();
+  return displays.map((display) => {
+    const { name } = display;
+    if (!name || counts.get(name) === 1) return display;
+    let n = numbers.get(name) ?? 0;
+    do n++; while (counts.has(`${name} (${n})`));
+    numbers.set(name, n);
+    return { ...display, name: `${name} (${n})` };
+  });
+}
+
 export interface RemoteDesktopWindow {
   id: string;
   title: string;
@@ -220,82 +242,134 @@ export interface RemoteDesktopCapabilities {
   canControl: boolean;
   platform: string;
   displays: RemoteDesktopDisplay[];
-  /** Optional so older desktops retain their original connection behavior. */
   permissions?: RemoteDesktopPermissions;
-  /** Supports resume and preserves explicit local disconnects during recovery. */
   automaticReconnect?: boolean;
-  /** Explicit same-account replacement of the active viewer. */
   connectionTakeover?: boolean;
-  /** Can lock the host on exit. New hosts also honor the lease's lockOnExit policy. */
   lockOnExit?: boolean;
-  /** Host enforces human inactivity and locks before ending the lease. */
   idleLock?: boolean;
-  /**
-   * The host applies its own away time to idle viewers and ignores `idleTimeoutMinutes`
-   * (docs/product-rules/privacy-screen.md). Viewers hide their idle setting; for hosts
-   * without it they keep sending the old default.
-   */
   hostIdle?: boolean;
-  /** How a protected end leaves the host: its privacy screen, or a real lock. Older hosts: lock. */
   exitProtection?: 'privacy-screen' | 'lock';
   videoSettings?: boolean;
   trickleIce?: boolean;
+  iceRegion?: boolean;
+  iceTransportPolicy?: boolean;
   systemAudio?: boolean;
   displayModes?: boolean;
-  /** System mode changes can keep the lease and restore on disconnect. */
   resolutionRestore?: boolean;
-  /** Can temporarily lay out the desktop at the viewer's requested dimensions. */
   viewerDisplay?: boolean;
   viewerDisplayRestore?: boolean;
-  /**
-   * Small control requests may also arrive over the media peer's `input-v1`
-   * data channel (see {@link isRemoteDesktopChannelRequest}). Viewers must not
-   * send them otherwise: older hosts end the session on unknown channel data.
-   */
   channelRequests?: boolean;
-  /** Accepts heartbeats over input-v1 and retains live media through signaling loss. */
   signalingContinuity?: boolean;
-  /** Display changes requested with `keepVideo` may keep the live video stream. */
   liveDisplaySwitch?: boolean;
-  /**
-   * `start` and display changes accept `control: true`: the host takes control
-   * (starts input) within the same request and replies `controlling: true`, so
-   * the viewer needs no separate `control` request.
-   */
+  multiDisplay?: boolean;
   autoControl?: boolean;
   backgroundViewing?: boolean;
   cursorOverlay?: boolean;
   clipboardText?: boolean;
   clipboardContent?: boolean;
-  /** Can identify the text field at a delivered click on the controlled display. */
   editableClick?: boolean;
+  windowDisplay?: boolean;
   clipboardSync?: boolean;
-  /** Bounded single-message clipboard payloads, with legacy chunk fallback. */
   clipboardInline?: boolean;
+  desktopFiles?: true;
+  desktopFileStream?: true;
+  desktopFileDirect?: true;
   privacyScreen?: boolean;
+  privacyScreenOnStart?: boolean;
   hostMute?: boolean;
-  /**
-   * Accepts `viewerHidden`: the host stops sending video while the viewer is
-   * hidden, keeping audio, input and the lease. Each new offer starts unpaused.
-   */
   viewerHidden?: boolean;
-  /** Explicit host actions, independent of user-configured keyboard bindings. */
   windowActions?: boolean;
   workspaceNavigation?: boolean;
   omarchyMenu?: boolean;
-  /**
-   * Accepts `start` with `handoff`: a live view of only the window a pending
-   * 代输入 step is about, with input confined to that window. The host picks the
-   * window; a viewer can never name one.
-   */
   handoffWindow?: boolean;
-  /**
-   * Accepts `screens` and `start` with `screen`: a live view of a device screen
-   * a plugin provides (for example a simulator), with `touch` / `press` input
-   * routed to that plugin. Older hosts drop `screen` and end sessions on the
-   * new input kinds, so viewers send neither without this flag.
-   */
   liveScreens?: boolean;
+  extendedKeys?: boolean;
+  switchInputSource?: boolean;
+  sessionControl?: boolean;
+  standaloneLock?: boolean;
+}
+export type RemoteDesktopSessionKind = "desktop" | "handoff" | "screen";
+export interface RemoteDesktopActiveSession {
+  peerDeviceId: string;
+  displayIds: string[];
+  controlling: boolean;
+  privacyActive?: true;
+  kind: RemoteDesktopSessionKind;
+}
+export interface RemoteDesktopSessionsReply {
+  sessions: RemoteDesktopActiveSession[];
+}
+export interface RemoteDesktopForceStopReply {
+  stopped: number;
+  locked?: boolean;
+}
+export interface RemoteDesktopStandaloneLockReply {
+  locked: true;
+}
+export function parseRemoteDesktopSessionsReply(
+  value: unknown,
+): RemoteDesktopSessionsReply | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const rawSessions = (value as { sessions?: unknown }).sessions;
+  if (!Array.isArray(rawSessions)) return null;
+  const sessions: RemoteDesktopActiveSession[] = [];
+  for (const item of rawSessions) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const row = item as Record<string, unknown>;
+    if (
+      typeof row.peerDeviceId !== "string" ||
+      !row.peerDeviceId.trim() ||
+      row.peerDeviceId.trim().length > 256
+    )
+      continue;
+    if (typeof row.controlling !== "boolean") continue;
+    const kind =
+      row.kind === "desktop" || row.kind === "handoff" || row.kind === "screen"
+        ? row.kind
+        : null;
+    if (!kind) continue;
+    const displayIds = Array.isArray(row.displayIds)
+      ? [
+          ...new Set(
+            row.displayIds.filter(
+              (id): id is string =>
+                typeof id === "string" && id.length > 0 && id.length <= 128,
+            ),
+          ),
+        ]
+      : [];
+    sessions.push({
+      peerDeviceId: row.peerDeviceId.trim(),
+      displayIds,
+      controlling: row.controlling,
+      ...(row.privacyActive === true ? { privacyActive: true as const } : {}),
+      kind,
+    });
+  }
+  return { sessions };
+}
+export function parseRemoteDesktopForceStopReply(
+  value: unknown,
+): RemoteDesktopForceStopReply | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (
+    typeof row.stopped !== "number" ||
+    !Number.isSafeInteger(row.stopped) ||
+    row.stopped < 0
+  )
+    return null;
+  return {
+    stopped: row.stopped,
+    ...(typeof row.locked === "boolean" ? { locked: row.locked } : {}),
+  };
+}
+export function parseRemoteDesktopStandaloneLockReply(
+  value: unknown,
+): RemoteDesktopStandaloneLockReply | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  return row.locked === true ? { locked: true } : null;
 }
 export type LiveScreenPlatform =
   "ios" | "ipados" | "tvos" | "visionos" | "android";
@@ -306,24 +380,16 @@ export const LIVE_SCREEN_PLATFORMS: readonly LiveScreenPlatform[] = [
   "visionos",
   "android",
 ];
-/** One screen offered by an enabled plugin, as listed by `screens`. */
 export interface RemoteLiveScreen {
-  /** Physical install key: routing only, never proof of source identity. */
   plugin: string;
-  /** Host-attested logical source/id, canonical pluginStoragePart; absent on older hosts. */
   pluginIdentity?: string;
   pluginName: string;
   id: string;
   name: string;
   platform: LiveScreenPlatform;
   state: "running" | "starting" | "off";
-  /** Tasks the plugin has bound this screen to. */
   taskIds: string[];
 }
-/**
- * The running screens in a host's `screens` reply. The reply is untrusted:
- * entries of any other shape are dropped.
- */
 export function runningLiveScreens(value: unknown): RemoteLiveScreen[] {
   const list = (value as { screens?: unknown } | null)?.screens;
   if (!Array.isArray(list)) return [];
@@ -346,7 +412,6 @@ export function runningLiveScreens(value: unknown): RemoteLiveScreen[] {
       item.taskIds.every((id: unknown) => typeof id === "string"),
   );
 }
-/** The running screens a host's `screens` reply binds to one task. */
 export function taskLiveScreens(
   value: unknown,
   taskId: string,
@@ -377,14 +442,12 @@ export interface LiveScreenButton {
   icon: LiveScreenButtonIcon;
   label: string;
 }
-/** Host-verified description of the plugin screen a live screen lease shows. */
 export interface RemoteDesktopLeaseScreen {
   plugin: string;
   pluginIdentity?: string;
   id: string;
   name: string;
   platform: LiveScreenPlatform;
-  /** Share of the shorter side, 0..0.5. */
   cornerRadius: number;
   maxTouches: number;
   keyboard: boolean;
@@ -409,20 +472,20 @@ export function desktopPermissionReady(
 ): boolean {
   return status === "granted" || status === "notRequired";
 }
+export interface RemoteWindowDisplay {
+  id: string;
+  serial: number;
+}
 export interface RemoteDesktopLease {
   lease: string;
   display: RemoteDesktopDisplay;
   controlling: boolean;
-  /** Acknowledges the requested virtual mode when OS logical geometry differs. */
+  privacyActive?: true;
   viewerDisplayRequest?: { width: number; height: number };
-  /** The display change kept the existing video stream; no new offer is needed. */
   videoKept?: boolean;
-  /** A 代输入 live view: the video is this one window, and input stays inside it. */
   window?: RemoteDesktopLeaseWindow;
-  /** A plugin live screen: the video is that screen, and input goes to the plugin. */
   screen?: RemoteDesktopLeaseScreen;
 }
-/** Host-verified description of the single window a 代输入 live view shows. */
 export interface RemoteDesktopLeaseWindow {
   app: string;
   title?: string;
@@ -446,23 +509,29 @@ export type RemoteDesktopRequest =
   | { op: "clipboardSync"; lease: string; enabled: boolean }
   | { op: "clipboardVersion"; lease: string }
   | { op: "editableClick"; lease: string; sequence: number }
+  | { op: "moveWindowHere"; lease: string }
+  | { op: "switchInputSource"; lease: string }
+  | { op: "switchDisplay"; lease: string; displayId: string; serial?: number }
   | RemoteDesktopIceRequest
   | ClipboardContentRequest
+  | DesktopFileRequest
   | { op: "capabilities" }
-  /** Only to hosts advertising `liveScreens`. */
   | { op: "screens" }
+  | { op: "sessions" }
+  | { op: "forceStop"; peerDeviceId?: string; lockScreen?: boolean }
+  | { op: "lockScreen" }
   | { op: "permissions"; action: "check" | "guide" }
   | {
       op: "start";
       displayId: string;
       resume?: boolean;
       takeover?: boolean;
+      multiDisplay?: boolean;
       control?: boolean;
+      privacyScreenOnStart?: true;
       lockOnExit?: boolean;
       idleTimeoutMinutes?: number;
-      /** 代输入 request id; only to hosts advertising `handoffWindow`. */
       handoff?: string;
-      /** A listed plugin screen; only to hosts advertising `liveScreens`. */
       screen?: { plugin: string; id: string; pluginIdentity?: string };
     }
   | {
@@ -472,10 +541,6 @@ export type RemoteDesktopRequest =
       idleTimeoutMinutes?: number;
     }
   | { op: "stop"; lease: string; lockScreen?: boolean }
-  /**
-   * A live screen's upright size, answered once it differs from `known` (or
-   * after a few seconds), so the viewer follows a turn as it happens.
-   */
   | {
       op: "screenShape";
       lease: string;
@@ -489,6 +554,8 @@ export type RemoteDesktopRequest =
       lease: string;
       sdp: string;
       attemptId?: string;
+      iceRegion?: string;
+      iceRoute?: DesktopIceRouteOverride;
       cursorOverlay?: boolean;
       settings?: RemoteDesktopVideoSettings;
     }
@@ -537,14 +604,36 @@ export function parseRemoteDesktopRequest(
       ? { lockOnExit: v.lockOnExit }
       : {};
   };
-  // Optional on start and display changes; older hosts drop it and the viewer
-  // asks for control separately.
   const control = () => {
     if (v.control !== undefined && typeof v.control !== "boolean")
       throw new Error("INVALID_REQUEST");
     return v.control === true ? { control: true as const } : {};
   };
-  if (v.op === "capabilities" || v.op === "screens") return { op: v.op };
+  if (
+    v.op === "capabilities" ||
+    v.op === "screens" ||
+    v.op === "sessions" ||
+    v.op === "lockScreen"
+  )
+    return { op: v.op };
+  if (v.op === "forceStop") {
+    if (
+      v.peerDeviceId !== undefined &&
+      (typeof v.peerDeviceId !== "string" ||
+        !v.peerDeviceId.trim() ||
+        v.peerDeviceId.trim().length > 256)
+    )
+      throw new Error("INVALID_REQUEST");
+    if (v.lockScreen !== undefined && typeof v.lockScreen !== "boolean")
+      throw new Error("INVALID_REQUEST");
+    return {
+      op: "forceStop",
+      ...(typeof v.peerDeviceId === "string"
+        ? { peerDeviceId: v.peerDeviceId.trim() }
+        : {}),
+      ...(v.lockScreen === true ? { lockScreen: true } : {}),
+    };
+  }
   if (v.op === "permissions" && (v.action === "check" || v.action === "guide"))
     return { op: v.op, action: v.action };
   if (
@@ -556,7 +645,22 @@ export function parseRemoteDesktopRequest(
       throw new Error("INVALID_REQUEST");
     if (v.takeover !== undefined && typeof v.takeover !== "boolean")
       throw new Error("INVALID_REQUEST");
+    if (v.multiDisplay !== undefined && typeof v.multiDisplay !== "boolean")
+      throw new Error("INVALID_REQUEST");
     if (v.takeover === true && v.resume === true)
+      throw new Error("INVALID_REQUEST");
+    if (
+      v.multiDisplay === true &&
+      (v.handoff !== undefined || v.screen !== undefined)
+    )
+      throw new Error("INVALID_REQUEST");
+    if (
+      v.privacyScreenOnStart !== undefined &&
+      (v.privacyScreenOnStart !== true ||
+        v.control !== true ||
+        v.screen !== undefined ||
+        v.handoff !== undefined)
+    )
       throw new Error("INVALID_REQUEST");
     if (
       v.handoff !== undefined &&
@@ -595,6 +699,8 @@ export function parseRemoteDesktopRequest(
           }
         : {}),
       ...(v.takeover === true ? { takeover: true } : {}),
+      ...(v.multiDisplay === true ? { multiDisplay: true } : {}),
+      ...(v.privacyScreenOnStart === true ? { privacyScreenOnStart: true } : {}),
       ...(typeof v.resume === "boolean" ? { resume: v.resume } : {}),
       ...control(),
       ...lockOnExit(),
@@ -642,20 +748,38 @@ export function parseRemoteDesktopRequest(
     return { op: v.op, lease, enabled: v.enabled };
   if (v.op === "editableClick" && Number.isSafeInteger(v.sequence) && (v.sequence as number) >= 0)
     return { op: v.op, lease, sequence: v.sequence as number };
+  if (v.op === "moveWindowHere") return { op: v.op, lease };
+  if (v.op === "switchInputSource") return { op: v.op, lease };
+  if (
+    v.op === "switchDisplay" &&
+    typeof v.displayId === "string" &&
+    v.displayId.length > 0 &&
+    v.displayId.length <= 128 &&
+    (v.serial === undefined || (Number.isSafeInteger(v.serial) && (v.serial as number) >= 0))
+  )
+    return {
+      op: v.op, lease, displayId: v.displayId,
+      ...(typeof v.serial === "number" ? { serial: v.serial } : {}),
+    };
   if (v.op === "clipboardVersion") return { op: v.op, lease };
   if (v.op === "viewerHidden" && typeof v.hidden === "boolean")
     return { op: v.op, lease, hidden: v.hidden };
   if (v.op === "ice") {
     if (!isDesktopAttemptId(v.attemptId) || !isDesktopIceCursor(v.after))
       throw new Error("INVALID_REQUEST");
+    const candidates = parseDesktopIceCandidates(v.candidates);
+    if (v.retire !== undefined && (v.retire !== true || v.after !== 0 || candidates.length))
+      throw new Error("INVALID_REQUEST");
     return {
       op: "ice",
       lease,
       attemptId: v.attemptId,
       after: v.after,
-      candidates: parseDesktopIceCandidates(v.candidates),
+      candidates,
+      ...(v.retire === true ? { retire: true } : {}),
     };
   }
+  if (v.op === "desktopFiles") return parseDesktopFileRequest(v, lease);
   if (v.op === "clipboardContent")
     return parseClipboardContentRequest(v, lease);
   if (v.op === "clipboard") {
@@ -715,7 +839,6 @@ export function parseRemoteDesktopRequest(
     typeof v.enabled === "boolean"
   )
     return { op: v.op, lease, enabled: v.enabled };
-  // Optional on display changes only; older hosts drop it and tear down video.
   const keepVideo = () => {
     if (v.keepVideo !== undefined && typeof v.keepVideo !== "boolean")
       throw new Error("INVALID_REQUEST");
@@ -764,15 +887,19 @@ export function parseRemoteDesktopRequest(
       throw new Error("INVALID_REQUEST");
     if (v.attemptId !== undefined && !isDesktopAttemptId(v.attemptId))
       throw new Error("INVALID_REQUEST");
+    if (v.iceRegion !== undefined && (!v.attemptId || !isDesktopIceRegion(v.iceRegion)))
+      throw new Error("INVALID_REQUEST");
+    if (v.iceRoute !== undefined && !isDesktopIceRouteOverride(v.iceRoute))
+      throw new Error("INVALID_REQUEST");
     const overlay = {
       ...(v.cursorOverlay === true ? { cursorOverlay: true } : {}),
       ...(v.attemptId === undefined ? {} : { attemptId: v.attemptId }),
+      ...(v.iceRegion === undefined ? {} : { iceRegion: v.iceRegion }),
+      ...(v.iceRoute === undefined ? {} : { iceRoute: v.iceRoute }),
     };
     if (v.settings === undefined)
       return { op: v.op, lease, sdp: v.sdp, ...overlay };
     const settings = v.settings as Record<string, unknown> | null;
-    // Older viewers send only `bitrate`; newer ones send `quality` plus a
-    // legacy bitrate, which also covers tiers this host does not know yet.
     const quality = REMOTE_DESKTOP_VIDEO_QUALITIES.includes(
       settings?.quality as RemoteDesktopVideoQuality,
     )
@@ -814,12 +941,6 @@ export function parseRemoteDesktopRequest(
   throw new Error("INVALID_REQUEST");
 }
 
-/**
- * Control requests the viewer may send over the media data channel instead of
- * the device-link relay. They are small, lease-scoped and keep their ordering
- * with input. Lease setup, signalling, frames, credentials, display changes
- * (which restart the channel) and large listings stay on the relay.
- */
 export const REMOTE_DESKTOP_CHANNEL_OPS: ReadonlySet<string> = new Set([
   "control",
   "heartbeat",
@@ -831,10 +952,12 @@ export const REMOTE_DESKTOP_CHANNEL_OPS: ReadonlySet<string> = new Set([
   "clipboardSync",
   "clipboardVersion",
   "editableClick",
+  "moveWindowHere",
+  "switchInputSource",
   "screenShape",
+  "switchDisplay",
 ]);
 export const REMOTE_DESKTOP_CHANNEL_MAX_ID_CHARS = 64;
-/** Fits one SCTP message on every shipped receiver. */
 export const REMOTE_DESKTOP_CHANNEL_MAX_BYTES = 32_768;
 export const REMOTE_DESKTOP_CHANNEL_TIMEOUT_MS = 8_000;
 
@@ -855,13 +978,11 @@ export function isRemoteDesktopChannelRequest(
   );
 }
 
-/** Viewer to host, over `input-v1`. */
 export interface RemoteDesktopChannelRequestMessage {
   type: "request";
   id: string;
   request: RemoteDesktopRequest;
 }
-/** Host to viewer, over `input-v1`. `error` is a stable code. */
 export type RemoteDesktopChannelReply =
   | { type: "reply"; id: string; ok: true; result: unknown }
   | { type: "reply"; id: string; ok: false; error: string };
@@ -875,7 +996,6 @@ export function isRemoteDesktopChannelId(value: unknown): value is string {
   );
 }
 
-/** Parses an incoming channel request; null when it is not one. */
 export function parseRemoteDesktopChannelRequest(
   value: unknown,
 ): RemoteDesktopChannelRequestMessage | null {
@@ -888,7 +1008,6 @@ export function parseRemoteDesktopChannelRequest(
   return { type: "request", id: v.id, request };
 }
 
-/** Parses a channel reply; null when it is not one. */
 export function parseRemoteDesktopChannelReply(
   value: unknown,
 ): RemoteDesktopChannelReply | null {

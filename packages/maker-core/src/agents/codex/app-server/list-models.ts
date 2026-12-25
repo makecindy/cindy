@@ -1,6 +1,5 @@
 import type { CodexModelListItem, CodexModelListResponse } from './protocol.js';
 
-/** A complete, bounded snapshot; never publish a partial page or follow a cursor forever. */
 export async function listCodexModels(
   readPage: (cursor: string | null) => Promise<CodexModelListResponse>,
 ): Promise<CodexModelListItem[]> {

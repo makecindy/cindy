@@ -2,7 +2,6 @@ import { useTranslation } from 'react-i18next';
 import type { CindyMakePersonalBuildState } from '../../../shared/cindyMakeSession';
 import { parseCindyMakeBuildDiagnostic } from '../../../shared/cindyMakeBuildDiagnostic';
 
-/** Failure stays outside the collapsed log on every build surface, including legacy receipts. */
 export function CindyMakeBuildFailure({
   build,
   error,

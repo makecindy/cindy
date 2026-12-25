@@ -16,7 +16,6 @@ interface Dependencies {
   };
 }
 
-/** Reuses the target Host's preference stores and compares revisions before a write. */
 export class RemotePluginPreferences {
   constructor(private readonly deps: Dependencies) {}
 

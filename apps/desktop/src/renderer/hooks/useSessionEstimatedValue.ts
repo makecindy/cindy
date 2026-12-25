@@ -1,25 +1,27 @@
-/**
- * useSessionEstimatedValue — 订阅当前 Codex 订阅会话的"本会话价值"。
- *
- * 订阅价值不能写入 sessions.total_cost_usd（那是 scheduler / API 账单的真实 cost）。
- * 这里从 assistant message 的结构化 turnMoney 估算值汇总，历史初值走 main
- * 侧 SQLite 汇总，实时增量走 usage:message-turn-cost。旧 turnCostUsd 只作为
- * 历史 USD 候选；与当前会话账本币种不兼容时由统一展示投影丢弃。
- */
-
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import { isStreamingContentOnlyUpdate } from '@/components/chat/streamingMessageProjection';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { estimatedSessionValueFor } from '@/lib/makerTransport';
 import { legacyEstimateMoney, turnEstimateAmounts } from '../../shared/turnEstimateAmounts';
+import { mediaValueEstimates } from '../../shared/mediaValueEstimates';
 import {
   addCompatibleRegionalMoney,
-  normalizeRegionalMoney,
   sumMoneyByCurrency,
   type RegionalMoney,
 } from '../../shared/regionalMoney';
+import {
+  hasSubscriptionEstimateSource,
+  normalizeTurnEstimateMoney,
+  type TurnEstimateMoney,
+} from '../../shared/turnEstimateAmounts';
 
 interface EstimatedValueStoreSnapshot {
   messages: ChatMessage[];
@@ -29,7 +31,6 @@ interface EstimatedValueStoreSnapshot {
 
 interface EstimatedValueStoreSyncResult {
   costs: Map<string, RegionalMoney[]>;
-  /** Loaded window clientIds, oldest first; the next sync uses the order. */
   storeClientIds: string[];
 }
 
@@ -37,27 +38,29 @@ interface EstimatedValueTurnCostPayload {
   clientId: string;
   turnMoney?: unknown;
   turnCostUsd?: number;
-  /**
-   * 无报价轮(main 的 recordTurnUsageOnMessage)只推 turnUsageDetails,整组金额字段
-   * 缺省 —— 与 MessageTurnCostPayload 保持一致的可选性。下面的
-   * `turnCostIsEstimate !== true` 早退本就把这类轮次挡在估值汇总之外。
-   */
   turnCostIsEstimate?: boolean;
   turnUsageDetails?: unknown;
+  mediaValueEstimates?: unknown;
 }
 
 type EstimateEntry = { clientId: string; money: RegionalMoney; additionalEstimates?: RegionalMoney[] };
 
 function estimateFromChatMessage(message: ChatMessage): EstimateEntry | null {
+  if (message.role === 'user') {
+    return message.mediaValueEstimates
+      ? resolveEstimatedValueTurnCostEntry({ clientId: message.clientId, mediaValueEstimates: message.mediaValueEstimates })
+      : null;
+  }
   return message.role === 'assistant' ? resolveEstimatedValueTurnCostEntry(message) : null;
 }
 
-function areMoneyEqual(a: RegionalMoney, b: RegionalMoney): boolean {
+function areMoneyEqual(a: TurnEstimateMoney, b: TurnEstimateMoney): boolean {
   if (
     a.amount !== b.amount ||
     a.currency !== b.currency ||
     a.approximate !== b.approximate ||
-    a.kind !== b.kind
+    a.kind !== b.kind ||
+    a.subscriptionSourceConfirmed !== b.subscriptionSourceConfirmed
   ) {
     return false;
   }
@@ -96,13 +99,6 @@ export function shouldApplyEstimatedValueEntry(
   return hasVisibleClientId(snapshot, clientId);
 }
 
-/**
- * The loaded chat window is only the newest slice of a task: it is trimmed,
- * reseeded with the latest page and replaced on reconnect. Rows that leave the
- * top of the window (older than the oldest row still loaded) remain persisted,
- * so their DB-backed value stays in the total. Explicit removals apply even
- * when the row is outside the loaded range or the display snapshot is stale.
- */
 export function syncEstimatedValueCostsFromStoreSnapshot(
   currentCosts: ReadonlyMap<string, RegionalMoney[]>,
   previousStoreClientIds: readonly string[],
@@ -147,15 +143,32 @@ export function resolveEstimatedValueTurnCostEntry(
   payload: EstimatedValueTurnCostPayload,
 ): EstimateEntry | null {
   if (!payload.clientId) return null;
+  if (payload.mediaValueEstimates !== undefined) {
+    const [media, ...moreMedia] = mediaValueEstimates(payload.mediaValueEstimates);
+    return media ? { clientId: payload.clientId, money: media, ...(moreMedia.length > 0 && { additionalEstimates: moreMedia }) } : null;
+  }
   const [money, ...additionalEstimates] = turnEstimateAmounts({ ...payload, turnCost: payload.turnMoney });
   return money ? { clientId: payload.clientId, money, ...(additionalEstimates.length > 0 && { additionalEstimates }) } : null;
 }
 
 function sumCosts(costs: Map<string, RegionalMoney[]>): RegionalMoney[] {
-  return sumMoneyByCurrency([...costs.values()].flat().filter(money => money.amount > 0));
+  const estimates = [...costs.values()].flat().filter(money => money.amount > 0);
+  const otherEstimateCurrencies = new Set(estimates
+    .filter(money => !hasSubscriptionEstimateSource(money))
+    .map(money => money.currency));
+  return sumMoneyByCurrency(estimates).map(total => {
+    if (otherEstimateCurrencies.has(total.currency)) {
+      return { ...total, estimateReasons: total.estimateReasons?.filter(reason => reason !== 'subscription-value') };
+    }
+    return total.estimateReasons?.includes('legacy-usd')
+      ? { ...total, subscriptionSourceConfirmed: true }
+      : total;
+  });
 }
 
 const NOOP_UNSUBSCRIBE = () => {};
+
+const sessionEstimatedValueCache = createOwnerScopedLruCache<string, RegionalMoney[]>(64);
 
 export function useSessionEstimatedAmounts(
   sessionId: string | undefined,
@@ -168,7 +181,10 @@ export function useSessionEstimatedAmounts(
   const storeClientIdsRef = useRef<string[]>([]);
   const transcriptClearedRef = useRef(false);
   const removedClientIdsRef = useRef(new Set<string>());
-  const [valueMoney, setValueMoney] = useState<RegionalMoney[]>([]);
+  const ownerForCache = getDataOwnerGeneration();
+  const [valueMoney, setValueMoney] = useState<RegionalMoney[]>(() => (
+    enabled && sessionId ? (sessionEstimatedValueCache.get(sessionId, ownerForCache) ?? []) : []
+  ));
   const subscribeSnapshot = useCallback(
     (cb: () => void) =>
       !enabled || !sessionId || displaySnapshot
@@ -176,9 +192,26 @@ export function useSessionEstimatedAmounts(
         : makerChatStore.subscribe(sessionId, cb),
     [displaySnapshot, enabled, sessionId],
   );
+  const stableStoreSnapshotRef = useRef<{
+    sessionId: string;
+    snapshot: EstimatedValueStoreSnapshot;
+  } | null>(null);
   const getSnapshot = useCallback<() => EstimatedValueStoreSnapshot | null>(() => {
     if (!enabled || !sessionId) return null;
-    return displaySnapshot ?? makerChatStore.getSnapshot(sessionId);
+    if (displaySnapshot) return displaySnapshot;
+    const live = makerChatStore.getSnapshot(sessionId);
+    const cached = stableStoreSnapshotRef.current;
+    if (
+      cached &&
+      cached.sessionId === sessionId &&
+      cached.snapshot.historyLoaded === live.historyLoaded &&
+      cached.snapshot.hasMoreMessages === live.hasMoreMessages &&
+      isStreamingContentOnlyUpdate(cached.snapshot.messages, live.messages)
+    ) {
+      return cached.snapshot;
+    }
+    stableStoreSnapshotRef.current = { sessionId, snapshot: live };
+    return live;
   }, [displaySnapshot, enabled, sessionId]);
   const storeSnapshot = useSyncExternalStore(subscribeSnapshot, getSnapshot, getSnapshot);
 
@@ -191,7 +224,8 @@ export function useSessionEstimatedAmounts(
     storeClientIdsRef.current = [];
     transcriptClearedRef.current = false;
     removedClientIdsRef.current.clear();
-    setValueMoney([]);
+    const cached = enabled && sessionId ? sessionEstimatedValueCache.get(sessionId) : undefined;
+    setValueMoney(cached ?? []);
   }, [enabled, sessionId]);
 
   useEffect(() => {
@@ -199,7 +233,6 @@ export function useSessionEstimatedAmounts(
     return makerChatStore.subscribeToMessageRemovals(sessionId, (clientIds) => {
       let changed = false;
       for (const clientId of clientIds) {
-        // A history read or turn-cost push already in flight can still contain this row.
         removedClientIdsRef.current.add(clientId);
         if (displaySnapshotRef.current?.chatRealtime === false) continue;
         if (costsRef.current.delete(clientId)) changed = true;
@@ -212,6 +245,8 @@ export function useSessionEstimatedAmounts(
     if (!enabled || !sessionId || !storeSnapshot) return;
     if (isAuthoritativeEmptyTranscript(storeSnapshot)) {
       transcriptClearedRef.current = true;
+      sessionEstimatedValueCache.delete(sessionId);
+      setValueMoney((previous) => (previous.length > 0 ? [] : previous));
     }
     const result = syncEstimatedValueCostsFromStoreSnapshot(
       costsRef.current,
@@ -223,16 +258,23 @@ export function useSessionEstimatedAmounts(
     storeClientIdsRef.current = result.storeClientIds;
     if (areCostMapsEqual(costsRef.current, result.costs)) return;
     costsRef.current = result.costs;
-    setValueMoney(sumCosts(result.costs));
+    const summed = sumCosts(result.costs);
+    if (summed.length > 0 || transcriptClearedRef.current) {
+      sessionEstimatedValueCache.set(sessionId, summed);
+    }
+    setValueMoney(summed);
   }, [enabled, sessionId, storeSnapshot]);
 
   useEffect(() => {
     if (!enabled || !sessionId) return undefined;
+    const owner = getDataOwnerGeneration();
     let cancelled = false;
     const applyCosts = (next: Map<string, RegionalMoney[]>): void => {
-      if (cancelled || areCostMapsEqual(costsRef.current, next)) return;
+      if (cancelled || !isDataOwnerGenerationCurrent(owner) || areCostMapsEqual(costsRef.current, next)) return;
       costsRef.current = next;
-      setValueMoney(sumCosts(next));
+      const summed = sumCosts(next);
+      sessionEstimatedValueCache.set(sessionId, summed, owner);
+      setValueMoney(summed);
     };
     const canMerge = (clientId: string): boolean => {
       if (cancelled || !clientId || removedClientIdsRef.current.has(clientId)) return false;
@@ -261,7 +303,6 @@ export function useSessionEstimatedAmounts(
         applyCosts(next);
       },
     );
-    // 按会话来源路由:device-link 远程会话查被控端(本地库无该会话的行,查本机恒 0)。
     void estimatedSessionValueFor(sessionId)
       .then((snapshot) => {
         if (cancelled) return;
@@ -269,13 +310,13 @@ export function useSessionEstimatedAmounts(
         for (const entry of snapshot.entries) {
           if (updatedDuringRead?.has(entry.clientId) || !canMerge(entry.clientId)) continue;
           const normalized =
-            normalizeRegionalMoney(entry.money) ??
+            normalizeTurnEstimateMoney(entry.money) ??
             (typeof entry.costUsd === 'number'
               ? legacyEstimateMoney(entry.costUsd)
               : null);
           if (!normalized) continue;
           const amounts = entry.additionalEstimates?.length
-            ? [normalized, ...entry.additionalEstimates.map(normalizeRegionalMoney)
+            ? [normalized, ...entry.additionalEstimates.map(normalizeTurnEstimateMoney)
                 .filter((value): value is RegionalMoney => value?.kind === 'value-estimate' && value.amount > 0)]
             : turnEstimateAmounts({ turnCost: normalized, turnCostIsEstimate: true, turnUsageDetails: entry.turnUsageDetails });
           if (amounts.length) next.set(entry.clientId, amounts);
@@ -283,7 +324,6 @@ export function useSessionEstimatedAmounts(
         applyCosts(next);
       })
       .catch(() => {
-        // 历史汇总失败不影响实时增量；本 hook 只是展示辅助信息。
       })
       .finally(() => { updatedDuringRead = null; });
 

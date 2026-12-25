@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { windowStateElements } from '../windowStateElements.js';
 
-// Rows copied from a real cua-driver 0.37.0 read of the smoke fixture window.
 const REAL_MARKDOWN = [
   '- [0] AXWindow "Cindy Computer Use Smoke" [actions=[raise]]',
   '  - [1] AXWebArea "Cindy Computer Use Smoke"',
@@ -23,6 +22,24 @@ describe('windowStateElements', () => {
       's00000036:6',
     );
     expect(elements.find((e) => e.element_token === 's00000036:8')).toMatchObject({ role: 'AXButton', label: undefined });
+  });
+
+  it('reads Windows controls under the same smoke roles', () => {
+    const elements = windowStateElements({
+      snapshot_id: 's00000006',
+      tree_markdown: [
+        '- Window "Cindy Computer Use Smoke"',
+        '    - [4] Document "Cindy Computer Use Smoke" [id=RootWebArea actions=[set_value,text,scroll]]',
+        '      - Text "Computer Use regression fixture"',
+        '      - [6] Edit "Smoke message" [id=message actions=[set_value,text]]',
+        '      - [7] Button "Increment smoke count" [id=increment actions=[invoke]]',
+      ].join('\n'),
+    });
+    expect(elements).toEqual([
+      { element_token: 's00000006:4', role: 'Document', label: 'Cindy Computer Use Smoke' },
+      { element_token: 's00000006:6', role: 'AXTextArea', label: 'Smoke message' },
+      { element_token: 's00000006:7', role: 'AXButton', label: 'Increment smoke count' },
+    ]);
   });
 
   it('falls back to elements when the Markdown tree is empty or absent', () => {

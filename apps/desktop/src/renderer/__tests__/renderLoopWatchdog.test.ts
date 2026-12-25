@@ -1,10 +1,3 @@
-/**
- * renderLoopWatchdog.test.ts
- * ---------------------------------------------------------------------------
- * 渲染循环看门狗(睡醒白屏取证)的行为测试。全部通过注入面用假 timer / 假 rAF /
- * 假 visibilityState 驱动,不需要真实 DOM 帧管线。
- */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const loggerMock = vi.hoisted(() => ({
@@ -25,7 +18,6 @@ import {
   type RenderLoopWatchdogTarget,
 } from '../lib/renderLoopWatchdog';
 
-/** 手动推进的假环境:timer 按注册顺序显式触发,rAF 回调显式派发。 */
 function createHarness(initialVisibility: DocumentVisibilityState = 'visible') {
   let nowMs = 0;
   let visibility: DocumentVisibilityState = initialVisibility;
@@ -100,13 +92,11 @@ function createHarness(initialVisibility: DocumentVisibilityState = 'visible') {
     fireInterval() {
       for (const cb of [...intervals.values()]) cb();
     },
-    /** 派发所有 pending rAF 回调(模拟合成器出帧)。 */
     flushFrames() {
       const cbs = [...rafs.values()];
       rafs.clear();
       for (const cb of cbs) cb(nowMs);
     },
-    /** 触发所有 pending timeout(模拟探针超时到点)。 */
     flushTimeouts() {
       const cbs = [...timeouts.values()];
       timeouts.clear();
@@ -142,7 +132,6 @@ describe('renderLoopWatchdog', () => {
     const h = createHarness();
     const dispose = installRenderLoopWatchdog(h.target);
 
-    // 期望 5s 一 tick,实际 12s 才触发 → 漂移 7s
     h.advance(12_000);
     h.fireInterval();
 
@@ -157,7 +146,7 @@ describe('renderLoopWatchdog', () => {
     const h = createHarness('hidden');
     const dispose = installRenderLoopWatchdog(h.target);
 
-    h.advance(60_000); // 模拟 intensive throttling 下 1 分钟才 tick 一次
+    h.advance(60_000);
     h.fireInterval();
 
     expect(loggerMock.warn).not.toHaveBeenCalled();
@@ -169,13 +158,12 @@ describe('renderLoopWatchdog', () => {
     const dispose = installRenderLoopWatchdog(h.target);
 
     h.advance(60_000);
-    h.setVisibility('visible'); // 重置漂移基准 + 跳过下个 tick
-    h.flushFrames(); // 可见探针正常出帧,不产生停摆告警
-    h.advance(55_000); // 节流期排下的 tick 姗姗来迟
+    h.setVisibility('visible');
+    h.flushFrames();
+    h.advance(55_000);
     h.fireInterval();
     expect(loggerMock.warn).not.toHaveBeenCalled();
 
-    // 下一个 tick 恢复正常判定:再卡 10s 应告警
     h.advance(15_000);
     h.fireInterval();
     expect(loggerMock.warn).toHaveBeenCalledWith(
@@ -190,22 +178,20 @@ describe('renderLoopWatchdog', () => {
     const dispose = installRenderLoopWatchdog(h.target);
 
     h.advance(5_000);
-    h.fireInterval(); // 发出探针
+    h.fireInterval();
     h.advance(2_000);
-    h.flushTimeouts(); // 探针超时,帧一直没来
+    h.flushTimeouts();
 
     expect(loggerMock.warn).toHaveBeenCalledWith(
       '可见状态下动画帧探针超时',
       expect.objectContaining({ probeTimeoutMs: 2_000 }),
     );
 
-    // 停摆期间再 tick 不重复报警(episode 去重)
     loggerMock.warn.mockClear();
     h.advance(5_000);
     h.fireInterval();
     expect(loggerMock.warn).not.toHaveBeenCalled();
 
-    // 帧恢复 → 记恢复,带停摆时长(从探针发出时刻起算)
     h.advance(3_000);
     h.flushFrames();
     expect(loggerMock.warn).toHaveBeenCalledWith(
@@ -220,8 +206,8 @@ describe('renderLoopWatchdog', () => {
     const dispose = installRenderLoopWatchdog(h.target);
 
     h.advance(5_000);
-    h.fireInterval(); // 发出探针
-    h.setVisibility('hidden'); // 隐藏会取消探针
+    h.fireInterval();
+    h.setVisibility('hidden');
     h.advance(2_000);
     h.flushTimeouts();
 
@@ -243,7 +229,7 @@ describe('renderLoopWatchdog', () => {
     const h = createHarness();
     const dispose = installRenderLoopWatchdog(h.target);
     h.advance(5_000);
-    h.fireInterval(); // 留下悬空探针
+    h.fireInterval();
 
     dispose();
     expect(h.pendingIntervalCount()).toBe(0);

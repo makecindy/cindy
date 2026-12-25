@@ -48,7 +48,6 @@ export function GitSafetySection() {
   );
 }
 
-/** Shared native view. Local and cloud controllers provide the same state/actions. */
 export function GitSafetySectionView({
   mode,
   isCustomized,
@@ -62,7 +61,6 @@ export function GitSafetySectionView({
   saving: boolean;
   handleModeChange: (next: GitSafetyMode) => void;
   handleReset: () => void;
-  /** Cloud settings: a group that could not be read says so here, in place of the heading's action. */
   headingStatus?: React.ReactNode;
 }) {
   const { t } = useTranslation();
@@ -76,7 +74,6 @@ export function GitSafetySectionView({
           hint={t(gitSafetySettings.autoSnapshotTitle.descriptionKey)}
           trailing={
             <div className="cindy-segmented-row-actions">
-              {/* Per-setting reset sits left of the control (CONTROLS decision 3). */}
               <DefaultOverrideControls isCustomized={isCustomized} disabled={saving} onReset={handleReset} />
               <SegmentedControl data-setting-id={gitSafetySettings.autoSnapshotTitle.id}
                 value={mode}

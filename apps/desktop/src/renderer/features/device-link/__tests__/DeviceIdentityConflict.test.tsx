@@ -1,16 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 测试价值
- * - 生产入口与可观察结果：DeviceIdentityConflictRow(「我的设备」本机卡片)与 DeviceIdentityConflictNotice
- *   (主窗口提醒)；用户看到的按钮 / 提示，以及是否真的发出「换身份」请求。
- * - Bug／规则依据：2026-11-23 两台 Windows 共用 MachineGuid；用户要求只有出问题的电脑才提示，
- *   且换身份必须由用户确认后才发生。
- * - 现有覆盖缺口：remoteControlDevicesDeepLink.test.tsx 把 MyDevicesPanel 整个替身掉，不渲染本机卡片。
- * - 最小失败输入：没有冲突时出现按钮；或用户在确认框里取消后仍发出请求。
- * - tier：unit(jsdom，preload 与确认框为内存替身)。
- * - 单独成文件：仓内没有渲染这两个组件的测试文件，jsdom 也不能并进主进程那份 node 环境的判定测试。
- * - 实测耗时：约 2.8 秒(pnpm --dir apps/desktop exec vitest run 本文件)。
- */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

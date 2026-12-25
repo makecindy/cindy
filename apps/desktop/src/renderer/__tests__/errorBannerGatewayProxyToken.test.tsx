@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * ErrorBanner — LiteLLM 网关 token 失效:
- *   原文(VerificationTokenTable / Invalid proxy server token)不得直接展示;
- *   换成可读提示,原文折叠在「查看原始错误」。
- */
-
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';

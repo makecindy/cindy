@@ -7,7 +7,6 @@ import {
 } from '@/session/remoteMediaResolveQueue';
 import type { MobileResolvedRemoteMedia } from '@/session/remoteMedia';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -28,13 +27,11 @@ function imageRequest(name: string): RemoteMediaRequest {
   return { kind: 'image', url: `xdt-image://cache/${name}` };
 }
 
-/** 手动挡 resolve:返回可逐个放行的 deferred 列表。 */
 function manualResolver() {
   const pending: Array<{
     media: RemoteMediaRequest;
     resolve: (m: MobileResolvedRemoteMedia) => void;
     reject: (e: unknown) => void;
-    /** 队列绑定到本次请求缓存键的落盘回写钩子(见 RemoteMediaResolveHooks)。 */
     hooks?: RemoteMediaResolveHooks;
   }> = [];
   const resolve = vi.fn((
@@ -52,6 +49,67 @@ async function flush(): Promise<void> {
 }
 
 describe('remoteMediaResolveQueue', () => {
+  it('keeps adaptive playback out of original exports and evicts both versions together', async () => {
+    const url = 'xdt-video://local/movie.mp4';
+    const resolve = vi.fn(async (media: RemoteMediaRequest) => resolvedMedia(
+      media.adaptivePlayback ? 'preview' : 'original',
+      { mimeType: 'video/mp4', ...(media.adaptivePlayback ? { playbackPreview: 'mobile' as const } : {}) },
+    ));
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const media = { kind: 'video' as const, url };
+    const adaptive = { ...media, adaptivePlayback: true as const };
+    const stalled = { ...media, adaptivePlayback: 'stalled' as const };
+    const [preview, original] = await Promise.all([queue.request(adaptive), queue.request(media)]);
+    expect(preview.playbackPreview).toBe('mobile');
+    expect(original.playbackPreview).toBeUndefined();
+    expect(queue.peekFresh(url)).toEqual(original);
+    await queue.request(adaptive);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    await queue.request(stalled);
+    await queue.request(stalled);
+    expect(resolve).toHaveBeenCalledTimes(3);
+    queue.evict(url);
+    await queue.request(adaptive);
+    await queue.request(stalled);
+    expect(resolve).toHaveBeenCalledTimes(5);
+  });
+
+  it('uses the reserved slot for an existing video preview on tap without duplicate work', async () => {
+    const { resolve, pending } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const video = (url: string) => ({ kind: 'video' as const, url });
+    const first = queue.request(video('a'), { prefetch: true });
+    const next = queue.request(video('b'), { prefetch: true });
+    let promote!: () => void;
+    const tapped = queue.request(video('c'), { prefetch: true, onQueued: fn => { promote = fn; } });
+    expect(queue.stats()).toEqual({ queued: 2, inFlight: 1 });
+    promote();
+    promote();
+    expect(pending.map(entry => entry.media.url)).toEqual(['a', 'c']);
+    pending[1].resolve(resolvedMedia('c'));
+    pending[0].resolve(resolvedMedia('a'));
+    await Promise.all([first, tapped]);
+    await flush();
+    expect(pending.map(entry => entry.media.url)).toEqual(['a', 'c', 'b']);
+    pending[2].resolve(resolvedMedia('b'));
+    await next;
+  });
+
+  it.each([true, false])('releases a late stream only after all viewers leave (shared=%s)', async shared => {
+    const { resolve, pending } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const controller = new AbortController();
+    const media = { kind: 'video' as const, url: 'xdt-video://cache/clip.mp4' };
+    const preview = queue.request(media, { prefetch: true, signal: controller.signal });
+    const viewer = shared ? queue.request(media, { front: true }) : undefined;
+    const result = resolvedMedia('clip', { ossKey: '', mimeType: 'video/mp4', closeUnusedStream: vi.fn() });
+    controller.abort();
+    pending[0].resolve(result);
+    await Promise.all([preview, viewer]);
+    expect(result.closeUnusedStream).toHaveBeenCalledTimes(shared ? 0 : 1);
+    expect(queue.peekFresh(media.url)).toBe(shared ? result : null);
+  });
+
   it('keys thumbnail and full-image requests for the same url separately', async () => {
     const { pending, resolve } = manualResolver();
     const queue = createRemoteMediaResolveQueue({ resolve });
@@ -59,7 +117,6 @@ describe('remoteMediaResolveQueue', () => {
     const thumb = queue.request({ ...imageRequest('a.png'), thumbnail: true });
     const full = queue.request(imageRequest('a.png'));
     await flush();
-    // 同 url 的缩略图与原图是不同产物,各自触发一次取件,不互相合并。
     expect(resolve).toHaveBeenCalledTimes(2);
     expect(pending[0]?.media.thumbnail).toBe(true);
     expect(pending[1]?.media.thumbnail).toBeUndefined();
@@ -70,11 +127,9 @@ describe('remoteMediaResolveQueue', () => {
     expect(thumbResolved.mimeType).toBe('image/webp');
     expect(fullResolved.mimeType).toBe('image/png');
 
-    // 缓存同样分键:重复请求各自命中自己的缓存,不再触发新取件。
     await expect(queue.request({ ...imageRequest('a.png'), thumbnail: true })).resolves.toBe(thumbResolved);
     await expect(queue.request(imageRequest('a.png'))).resolves.toBe(fullResolved);
     expect(resolve).toHaveBeenCalledTimes(2);
-    // peekFresh 的 url 参数按原图键解释。
     expect(queue.peekFresh(imageRequest('a.png').url)).toBe(fullResolved);
   });
 
@@ -82,18 +137,15 @@ describe('remoteMediaResolveQueue', () => {
     const { pending, resolve } = manualResolver();
     const queue = createRemoteMediaResolveQueue({ resolve });
 
-    // 未命中:立即拒绝,不触发取件,也不写负缓存。
     await expect(queue.request(imageRequest('a.png'), { cachedOnly: true })).rejects.toThrow('这个媒体还没有缓存到手机上');
     expect(resolve).not.toHaveBeenCalled();
 
-    // 负缓存未被污染:随后的正常请求照常起飞。
     const p1 = queue.request(imageRequest('a.png'));
     await flush();
     expect(resolve).toHaveBeenCalledTimes(1);
     pending[0]?.resolve(resolvedMedia('a.png'));
     const full = await p1;
 
-    // 命中:直接返回缓存,不再触发取件。
     await expect(queue.request(imageRequest('a.png'), { cachedOnly: true })).resolves.toBe(full);
     expect(resolve).toHaveBeenCalledTimes(1);
   });
@@ -114,7 +166,6 @@ describe('remoteMediaResolveQueue', () => {
 
     await resolveOne('a.png');
     await resolveOne('b.png');
-    // Refresh A so B becomes the oldest entry.
     expect(queue.peekFresh(imageRequest('a.png').url)).not.toBeNull();
     await resolveOne('c.png');
 
@@ -176,14 +227,11 @@ describe('remoteMediaResolveQueue', () => {
 
     pending[0]?.resolve(resolvedMedia('a.png'));
     await flush();
-    // viewer 插队,先于 b 起飞
     expect(resolve.mock.calls[1]?.[0]?.url).toBe('xdt-image://cache/viewer.png');
     pending[1]?.resolve(resolvedMedia('viewer.png'));
     await viewer;
   });
 
-  // #6517 review P1, unit: a viewer's cache-only front request must promote an
-  // existing queued original without creating another download or waiter.
   it.each([false, true])('promotes an already queued url on a front request (cachedOnly: %s)', async (cachedOnly) => {
     const { pending, resolve } = manualResolver();
     const queue = createRemoteMediaResolveQueue({ resolve }, { maxConcurrent: 1 });
@@ -236,11 +284,9 @@ describe('remoteMediaResolveQueue', () => {
       await expect(p2).rejects.toThrow('desktop offline');
       expect(resolve).toHaveBeenCalledTimes(1);
 
-      // TTL 内直接拒,不再打桌面端
       await expect(queue.request(imageRequest('a.png'))).rejects.toThrow('desktop offline');
       expect(resolve).toHaveBeenCalledTimes(1);
 
-      // TTL 过后可重试
       vi.advanceTimersByTime(20_001);
       fail = false;
       await expect(queue.request(imageRequest('a.png'))).resolves.toMatchObject({ previewable: true });
@@ -261,17 +307,55 @@ describe('remoteMediaResolveQueue', () => {
     await flush();
     expect(queue.stats()).toEqual({ inFlight: 1, queued: 1 });
 
-    // 排队中的 abort → 移出队列并 reject
     queuedCtl.abort();
     await expect(queued).rejects.toThrow('取消');
     expect(queue.stats()).toEqual({ inFlight: 1, queued: 0 });
 
-    // in-flight 的 abort → 任其完成并写缓存
     inflightCtl.abort();
     pending[0]?.resolve(resolvedMedia('a.png'));
     await expect(inflight).resolves.toMatchObject({ ossKey: 'key/a.png' });
     expect(queue.peekFresh('xdt-image://cache/a.png')).not.toBeNull();
     expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('detaches cancelled thumbnail waiters before a shared in-flight resolve finishes', async () => {
+    const { pending, resolve } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const thumb = { ...imageRequest('shared.png'), thumbnail: true };
+    const visible = queue.request(thumb);
+    const delivered = vi.fn();
+    const cancelled = vi.fn();
+    for (let i = 0; i < 8; i++) {
+      const controller = new AbortController();
+      void queue.request(thumb, { signal: controller.signal }).then(delivered, cancelled);
+      controller.abort();
+    }
+    await Promise.resolve();
+    expect(cancelled).toHaveBeenCalledTimes(8);
+    expect(cancelled).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('取消') }));
+    expect(queue.stats()).toEqual({ inFlight: 1, queued: 0 });
+
+    const result = resolvedMedia('shared.png');
+    pending[0]!.resolve(result);
+    await expect(visible).resolves.toBe(result);
+    expect(delivered).not.toHaveBeenCalled();
+    await expect(queue.request(thumb, { cachedOnly: true })).resolves.toBe(result);
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a returning row rejoin the same thumbnail after its last waiter leaves', async () => {
+    const { pending, resolve } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const thumb = { ...imageRequest('return.png'), thumbnail: true };
+    const controller = new AbortController();
+    const first = queue.request(thumb, { signal: controller.signal });
+    controller.abort();
+    const returning = queue.request(thumb);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const result = resolvedMedia('return.png');
+    pending[0]!.resolve(result);
+    await expect(first).rejects.toThrow('取消');
+    await expect(returning).resolves.toBe(result);
   });
 
   it('keeps a queued url alive when only one of multiple waiters aborts', async () => {
@@ -303,7 +387,6 @@ describe('remoteMediaResolveQueue', () => {
 
     const first = await queue.request(imageRequest('a.png'));
     expect(first.url).toBe('https://oss.example/v1');
-    // 第三参是队列绑定的落盘回写钩子,每次 resolve 都带(见 RemoteMediaResolveHooks)。
     const localCopyHooks = expect.objectContaining({ onLocalCopy: expect.any(Function) });
     expect(resolve).toHaveBeenNthCalledWith(1, expect.objectContaining({ url: 'xdt-image://cache/a.png' }), undefined, localCopyHooks);
     const refreshed = await queue.request(imageRequest('a.png'), { forceRefresh: true });
@@ -370,18 +453,15 @@ describe('remoteMediaResolveQueue', () => {
     pending[0]?.reject(new Error('desktop offline'));
     await expect(p1).rejects.toThrow('desktop offline');
 
-    // 负缓存窗口内:被动请求仍被拒绝
     clock += 1_000;
     await expect(queue.request(imageRequest('a.png'))).rejects.toThrow('desktop offline');
 
-    // forceRefresh(显式重试)穿透负缓存,真正发起取件
     const p2 = queue.request(imageRequest('a.png'), { forceRefresh: true });
     await flush();
     expect(resolve).toHaveBeenCalledTimes(2);
     pending[1]?.resolve(resolvedMedia('a.png'));
     await expect(p2).resolves.toMatchObject({ ossKey: 'key/a.png' });
 
-    // 负缓存已被清除:后续普通请求不再被旧错误挡住
     const p3 = queue.request(imageRequest('a.png'));
     await expect(p3).resolves.toMatchObject({ ossKey: 'key/a.png' });
   });
@@ -391,19 +471,18 @@ describe('remoteMediaResolveQueue', () => {
     const onOrphanResolved = vi.fn();
     const queue = createRemoteMediaResolveQueue({ resolve, onOrphanResolved }, { maxConcurrent: 1 });
 
-    const p1 = queue.request(imageRequest('a.png')); // in-flight
-    const p2 = queue.request(imageRequest('b.png')); // 排队(无 signal,模拟 lightbox 预取)
+    const p1 = queue.request(imageRequest('a.png'));
+    const p2 = queue.request(imageRequest('b.png'));
     await flush();
     expect(queue.stats()).toEqual({ inFlight: 1, queued: 1 });
 
     queue.releaseAll();
-    // 排队项直接拒绝,resolve 不会为它被调用
     await expect(p2).rejects.toThrow('已取消取回远程媒体');
     pending[0]?.resolve(resolvedMedia('a.png'));
     await expect(p1).resolves.toMatchObject({ ossKey: 'key/a.png' });
     await flush();
-    expect(resolve).toHaveBeenCalledTimes(1); // b.png 从未起飞
-    expect(onOrphanResolved).toHaveBeenCalledTimes(1); // 只有 in-flight 的 a.png 走 orphan
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(onOrphanResolved).toHaveBeenCalledTimes(1);
   });
 
   it('defers cleanup of a refresh-replaced entry until final releaseAll', async () => {
@@ -416,21 +495,18 @@ describe('remoteMediaResolveQueue', () => {
     pending[0]?.resolve(resolvedMedia('a.png', { ossKey: 'key/old' }));
     await p1;
 
-    // forceRefresh 重取,拿到不同 ossKey → 旧对象退出 cache,但仍可能被挂载行持有。
     const p2 = queue.request(imageRequest('a.png'), { forceRefresh: true });
     await flush();
     pending[1]?.resolve(resolvedMedia('a.png', { ossKey: 'key/new' }));
     await p2;
     expect(onOrphanResolved).not.toHaveBeenCalled();
 
-    // 同 ossKey 覆盖(被控端去重返回同一对象)→ 不误删仍在用的对象
     const p3 = queue.request(imageRequest('a.png'), { forceRefresh: true });
     await flush();
     pending[2]?.resolve(resolvedMedia('a.png', { ossKey: 'key/new' }));
     await p3;
     expect(onOrphanResolved).not.toHaveBeenCalled();
 
-    // 真正离场时旧对象和当前对象一起交还宿主,且按 ossKey 去重。
     expect(queue.releaseAll().map((m) => m.ossKey).sort()).toEqual(['key/new', 'key/old']);
   });
 
@@ -440,16 +516,14 @@ describe('remoteMediaResolveQueue', () => {
 
     const plain = queue.request(imageRequest('a.png'));
     await flush();
-    // 普通取件已起飞后,onError 自愈发起强制重取:不能并入本轮
     const forced = queue.request(imageRequest('a.png'), { forceRefresh: true, front: true });
     await flush();
     expect(resolve).toHaveBeenCalledTimes(1);
-    expect(resolve.mock.calls[0]?.[1]).toBeUndefined(); // 本轮不带 skipCache
+    expect(resolve.mock.calls[0]?.[1]).toBeUndefined();
 
     pending[0]?.resolve(resolvedMedia('a.png', { ossKey: 'key/stale' }));
     await expect(plain).resolves.toMatchObject({ ossKey: 'key/stale' });
 
-    // 本轮完成后 follow-up 立刻以 skipCache 重飞,强制等待者拿到新结果
     await flush();
     expect(resolve).toHaveBeenCalledTimes(2);
     expect(resolve.mock.calls[1]?.[1]).toEqual({ skipCache: true });
@@ -469,8 +543,6 @@ describe('remoteMediaResolveQueue', () => {
     pending[0]?.resolve(resolvedMedia('a.png', { ossKey: 'key/bad' }));
     await p1;
 
-    // Image onError 后的强制重取失败(桌面离线):坏条目必须逐出,
-    // 否则后续被动请求会继续命中已证伪的对象。
     const p2 = queue.request(imageRequest('a.png'), { forceRefresh: true });
     await flush();
     pending[1]?.reject(new Error('desktop offline'));
@@ -478,7 +550,6 @@ describe('remoteMediaResolveQueue', () => {
     expect(queue.peekFresh('xdt-image://cache/a.png')).toBeNull();
     expect(onOrphanResolved).not.toHaveBeenCalled();
 
-    // 负缓存过期后,新的被动请求走全新取件而不是旧缓存
     clock += 30_000;
     const p3 = queue.request(imageRequest('a.png'));
     await flush();
@@ -497,11 +568,9 @@ describe('remoteMediaResolveQueue', () => {
     await flush();
     expect(queue.stats().inFlight).toBe(1);
 
-    // 退屏:缓存里还没有任何条目,releaseAll 拿不到 in-flight 的结果
     const released = queue.releaseAll();
     expect(released).toEqual([]);
 
-    // in-flight 完成 → 结果不进缓存,交给 orphan 回调补 DELETE
     pending[0]?.resolve(resolvedMedia('a.png'));
     await expect(p1).resolves.toMatchObject({ ossKey: 'key/a.png' });
     expect(onOrphanResolved).toHaveBeenCalledTimes(1);
@@ -509,8 +578,6 @@ describe('remoteMediaResolveQueue', () => {
     expect(queue.peekFresh('xdt-image://cache/a.png')).toBeNull();
   });
 
-  // 落盘完成后的缓存升级(PR #1125 review):presign 会被当 fresh 缓存反复命中,
-  // 同键请求再也不会重进磁盘 lookup,盘上的本地副本永远轮不到用。
   describe('local-copy upgrade', () => {
     const localCopy = (ossKey: string): MobileResolvedRemoteMedia => ({
       url: 'file:///cache/a.png',
@@ -530,13 +597,11 @@ describe('remoteMediaResolveQueue', () => {
       pending[0]?.resolve(resolvedMedia('a.png'));
       await expect(p1).resolves.toMatchObject({ url: 'https://oss.example/a.png?sig=1' });
 
-      // 后台落盘完成 → 队列条目升级成本地文件
       pending[0]?.hooks?.onLocalCopy(localCopy('key/a.png'));
 
       await expect(queue.request(imageRequest('a.png'))).resolves.toMatchObject({
         url: 'file:///cache/a.png',
       });
-      // 关键:没有再次进入取件(否则就等于每次点开都重下一整张原图)
       expect(resolve).toHaveBeenCalledTimes(1);
       expect(queue.peekFresh('xdt-image://cache/a.png')?.url).toBe('file:///cache/a.png');
     });
@@ -551,7 +616,6 @@ describe('remoteMediaResolveQueue', () => {
       await p1;
       pending[0]?.hooks?.onLocalCopy(localCopy('key/a.png'));
 
-      // 升级后对象仍在世,必须照常出现在退屏清理里
       expect(queue.releaseAll()).toEqual([
         expect.objectContaining({ url: 'file:///cache/a.png', ossKey: 'key/a.png' }),
       ]);
@@ -566,13 +630,11 @@ describe('remoteMediaResolveQueue', () => {
       pending[0]?.resolve(resolvedMedia('a.png', { ossKey: 'key/old' }));
       await p1;
 
-      // 强制重取换到新对象
       const p2 = queue.request(imageRequest('a.png'), { forceRefresh: true });
       await flush();
       pending[1]?.resolve(resolvedMedia('a.png', { ossKey: 'key/new' }));
       await p2;
 
-      // 旧对象的落盘迟到:ossKey 不匹配,必须丢弃,不能把新条目覆盖成旧字节
       pending[0]?.hooks?.onLocalCopy(localCopy('key/old'));
       expect(queue.peekFresh('xdt-image://cache/a.png')).toMatchObject({
         ossKey: 'key/new',
@@ -591,7 +653,6 @@ describe('remoteMediaResolveQueue', () => {
       queue.releaseAll();
 
       pending[0]?.hooks?.onLocalCopy(localCopy('key/a.png'));
-      // 退屏后缓存归统一清理接管,升级不得凭空复活条目
       expect(queue.peekFresh('xdt-image://cache/a.png')).toBeNull();
     });
 
@@ -604,9 +665,155 @@ describe('remoteMediaResolveQueue', () => {
       pending[0]?.reject(new Error('boom'));
       await expect(p1).rejects.toThrow('boom');
 
-      // 取件失败没有缓存条目;迟到的落盘升级不得凭空建一条
       pending[0]?.hooks?.onLocalCopy(localCopy('key/a.png'));
       expect(queue.peekFresh('xdt-image://cache/a.png')).toBeNull();
     });
   });
+});
+
+it('joins an in-flight thumbnail for a preview without starting another request', async () => {
+  const { pending, resolve } = manualResolver();
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const thumb = { ...imageRequest('already-loading.png'), thumbnail: true };
+  const controller = new AbortController();
+  const row = queue.request(thumb, { signal: controller.signal }).catch(() => null);
+  const preview = queue.request(thumb, { cachedOnly: true });
+  controller.abort();
+  const hit = resolvedMedia('small.webp');
+  pending[0]!.resolve(hit);
+  await expect(preview).resolves.toBe(hit);
+  expect(await row).toBeNull();
+  expect(resolve).toHaveBeenCalledTimes(1);
+});
+
+it('returns an already queued thumbnail to both row and viewer without taking another transfer slot', async () => {
+  const { pending, resolve } = manualResolver();
+  const hit = resolvedMedia('cached-thumb.webp');
+  const lookupDiskImage = vi.fn(async () => hit);
+  const queue = createRemoteMediaResolveQueue({ resolve, lookupDiskImage }, { maxConcurrent: 1 });
+  const blocker = queue.request(imageRequest('busy.png'));
+  const thumb = { ...imageRequest('row.png'), thumbnail: true };
+  const row = queue.request(thumb);
+  const first = queue.request(thumb, { cachedOnly: true });
+  const second = queue.request(thumb, { cachedOnly: true });
+  await expect(Promise.all([first, second, row])).resolves.toEqual([hit, hit, hit]);
+  await expect(queue.request(thumb, { cachedOnly: true })).resolves.toBe(hit);
+  expect(lookupDiskImage).toHaveBeenCalledTimes(1);
+  pending[0]!.resolve(resolvedMedia('busy.png'));
+  await blocker;
+  expect(resolve).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a slot available while prefetching the two neighbors and promotes the selected one', async () => {
+  const { pending, resolve } = manualResolver();
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const left = queue.request(imageRequest('left.png'), { prefetch: true });
+  const right = queue.request(imageRequest('right.png'), { prefetch: true });
+  expect(queue.stats()).toEqual({ inFlight: 1, queued: 1 });
+  await queue.request(imageRequest('right.png'), { front: true, cachedOnly: true }).catch(() => undefined);
+  expect(pending.map(item => item.media.url)).toEqual([imageRequest('left.png').url, imageRequest('right.png').url]);
+  pending[0]!.resolve(resolvedMedia('left.png'));
+  pending[1]!.resolve(resolvedMedia('right.png'));
+  await Promise.all([left, right]);
+});
+
+it('keeps the last tap ahead of a slow disk miss and shares a probe on immediate reopen', async () => {
+  const { pending, resolve } = manualResolver();
+  const late = Promise.withResolvers<null>();
+  const lookupDiskImage = vi.fn(async (media: RemoteMediaRequest) => media.url.endsWith('old.png') ? late.promise : null);
+  const queue = createRemoteMediaResolveQueue({ resolve, lookupDiskImage }, { maxConcurrent: 1 });
+  const first = queue.request(imageRequest('block.png'));
+  const old = queue.request(imageRequest('old.png'), { front: true });
+  const current = queue.request(imageRequest('new.png'), { front: true });
+  const reopened = queue.request(imageRequest('new.png'), { front: true });
+  late.resolve(null);
+  await flush();
+  expect(lookupDiskImage).toHaveBeenCalledTimes(2);
+  pending[0]!.resolve(resolvedMedia('block.png'));
+  await first;
+  await flush();
+  expect(pending[1]!.media.url).toBe(imageRequest('new.png').url);
+  pending[1]!.resolve(resolvedMedia('new.png'));
+  await Promise.all([current, reopened]);
+  await flush();
+  pending[2]!.resolve(resolvedMedia('old.png'));
+  await old;
+});
+
+it('does not deliver the previous account’s pending disk or transfer result after switching accounts', async () => {
+  const { pending, resolve } = manualResolver();
+  const hit = Promise.withResolvers<MobileResolvedRemoteMedia>();
+  let owner = 'a';
+  const queue = createRemoteMediaResolveQueue({
+    resolve, sourceKey: url => owner + url, lookupDiskImage: () => hit.promise,
+  }, { maxConcurrent: 1 });
+  const image = imageRequest('first.png');
+  const network = queue.request(image);
+  const disk = queue.request({ ...image, thumbnail: true }, { cachedOnly: true });
+  owner = 'b';
+  const current = queue.request(image);
+  const stale = resolvedMedia('stale.png');
+  hit.resolve(stale);
+  pending[0]!.resolve(stale);
+  expect((await Promise.allSettled([network, disk])).map(result => result.status)).toEqual(['rejected', 'rejected']);
+  await flush();
+  expect(queue.peekFresh(image.url)).toBeNull();
+  const fresh = resolvedMedia('fresh.png');
+  pending[1]!.resolve(fresh);
+  await expect(current).resolves.toBe(fresh);
+});
+
+it.each(['abort', 'release', 'cached'])('keeps a shared stream until its last recipient is done (%s)', async mode => {
+  const { recordPeerMediaPlayback } = await import('@/device-link/peerFileRegistry');
+  const { resolveMobileRemoteMedia } = await import('@/session/remoteMedia');
+  const fetched = { ossKey: '', size: 2_000_000, mimeType: 'video/mp4' };
+  const close = vi.fn(async () => {});
+  recordPeerMediaPlayback(fetched, { url: 'http://127.0.0.1:10000/opaque', isOpen: () => !close.mock.calls.length, close });
+  const media = { kind: 'video' as const, url: 'xdt-file://open?path=/movie.mp4' };
+  const resolve = vi.fn(() => resolveMobileRemoteMedia(media,
+    { fetchRemoteMedia: async () => fetched, presignGet: vi.fn() }));
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const first = queue.request(media);
+  if (mode === 'cached') await first;
+  const [left, right] = await Promise.all([first, queue.request(media)]);
+  expect(resolve).toHaveBeenCalledOnce();
+  if (mode === 'release') left.protectLocalFile!()();
+  else left.closeUnusedStream!();
+  left.closeUnusedStream!();
+  expect(close).not.toHaveBeenCalled();
+  expect(right.isAvailable!()).toBe(true);
+  const release = right.protectLocalFile!();
+  release();
+  release();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it('revalidates every file request, reports progress to live waiters, and never hands files to media viewers', async () => {
+  const { pending, resolve } = manualResolver();
+  const queue = createRemoteMediaResolveQueue({ resolve, shouldRevalidate: media => media.kind === 'file' });
+  const file = { kind: 'file' as const, url: 'xdt-file://open?path=/clip.mp4' };
+  const left = new AbortController();
+  const cancelled = vi.fn();
+  const progress = vi.fn();
+  void queue.request(file, { signal: left.signal, onProgress: cancelled }).catch(cancelled);
+  await flush();
+  left.abort();
+  await flush();
+  expect(cancelled).toHaveBeenCalledExactlyOnceWith(expect.any(Error));
+  const returned = queue.request(file, { onProgress: progress });
+  pending[0]!.hooks!.onProgress(5, 10);
+  expect(progress).toHaveBeenCalledExactlyOnceWith(5, 10);
+  expect(cancelled).toHaveBeenCalledOnce();
+  pending[0]!.resolve(resolvedMedia('clip.mp4', { url: 'file:///staged/1' }));
+  await returned;
+  expect(resolve).toHaveBeenCalledTimes(1);
+
+  const video = queue.request({ kind: 'video', url: file.url });
+  const again = queue.request(file);
+  await flush();
+  expect(resolve).toHaveBeenCalledTimes(3);
+  pending[1]!.resolve(resolvedMedia('clip.mp4', { url: 'http://127.0.0.1/clip' }));
+  pending[2]!.resolve(resolvedMedia('clip.mp4', { url: 'file:///staged/2' }));
+  expect((await video).url).toBe('http://127.0.0.1/clip');
+  expect((await again).url).toBe('file:///staged/2');
 });

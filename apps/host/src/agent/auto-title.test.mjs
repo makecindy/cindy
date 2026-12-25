@@ -272,6 +272,22 @@ test('ACP auto-title keeps the placeholder when the auxiliary chain fails withou
   assert.equal((await f.readSession('s-plugin')).title, text);
 });
 
+test('a plugin task title starts from its first input, becomes the smart title, and is skipped while the profile is held', async t => {
+  const f = await fixture(t, { nextAiTitle: async () => ({ ok: true, text: 'Release plan' }) });
+  await f.seedSession('s-plugin-task');
+  await f.seedSession('s-plugin-held');
+  f.setHeld('desktop took profile');
+  f.autoTitle.schedulePluginTaskTitle('s-plugin-held', 'Plan the release', 'claude-code');
+  f.setHeld(null);
+  f.autoTitle.schedulePluginTaskTitle('s-plugin-task', '   ', 'claude-code');
+  f.autoTitle.schedulePluginTaskTitle('s-plugin-task', 'Plan the release', 'codex');
+  await waitFor(async () => (await f.readSession('s-plugin-task')).title === 'Release plan');
+  assert.equal((await f.readSession('s-plugin-held')).title, DEFAULT_DRAFT_SESSION_TITLE);
+  assert.equal(f.oneShotPrompts.length, 1);
+  const titlePatches = f.events.filter(e => e.type === 'session_changed' && e.sessionId === 's-plugin-task' && e.patch?.title);
+  assert.deepEqual(titlePatches.map(e => e.patch.title), ['Plan the release', 'Release plan']);
+});
+
 test('Browser runAutoTitle skips placeholder write when user-message screening hook is active', async t => {
   const f = await fixture(t, { screeningActive: () => true });
   await f.seedSession('s-screened');
@@ -317,11 +333,13 @@ test('Mixed session update records manual rename before async follow-up writes s
   await waitFor(() => f.oneShotPrompts.length === 1);
 
   const update = createHostSessionUpdate({
+    isBusyForArchive: () => false,
     publish: () => { releaseAi(); },
     persistSessionFields: async () => { await run; },
     restoreTaskToActive: async () => {},
     setModel: async () => ({}),
     onManualTitleWrite: id => f.autoTitle.markManuallyRenamed(id),
+    onPinned: () => {},
     move: {
       lookupSessionWorktreeBinding: async () => null,
       closeIdleSessionForMove: async () => true,

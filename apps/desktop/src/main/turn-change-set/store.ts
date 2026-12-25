@@ -1,5 +1,8 @@
+import { bindHistoryRoot, digestHistoryBytes } from './workspaceHistoryWriteCore.js';
+import { applyHistoryPatch, type HistoryPathChange } from './turnChangeApplyCore.js';
 import { createId } from '@paralleldrive/cuid2';
-import { createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
+import { applyPatch, createTwoFilesPatch, formatPatch, parsePatch, reversePatch } from 'diff';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -22,7 +25,7 @@ import type {
 import { TURN_CHANGE_SET_MAX_DIFF_BYTES } from '../../shared/turnChangeSet.js';
 import type { FileDiff } from '../../shared/gitReviewWire.js';
 import { parseGitDiffs } from '../git-review/diffParser.js';
-import { GitRunError, runGit } from '../git-review/gitRunner.js';
+import { GitRunError, runGit, withGitReviewDispatchCheck, checkGitReviewDispatch } from '../git-review/gitRunner.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { userDataPath } from '../userDataPath.js';
 import { createLogger } from '../logger.js';
@@ -42,13 +45,13 @@ const MAX_CAPTURED_FILES = 200;
 const MAX_SUMMARY_FILES = 50;
 const MAX_CAPTURE_FILE_BYTES = 10 * 1024 * 1024;
 const MAX_CAPTURE_TOTAL_BYTES = 12 * 1024 * 1024;
-// Bounds the whole copy-on-write cycle, including both preimages and after-images.
 const MAX_CAPTURE_IO_BYTES = 24 * 1024 * 1024;
 const MAX_DETAIL_STORAGE_BYTES = 16 * 1024 * 1024;
 const MAX_SESSION_DETAIL_BYTES = 32 * 1024 * 1024;
 const MAX_STORED_SESSION_DIRS = 32;
 const INDEX_FILE = 'index.json';
 const ACTION_STATE_FILE = 'action-state.json';
+const DETAIL_INTENT_SUFFIX = '.intent';
 
 interface CapturedFile {
   absolutePath: string;
@@ -218,9 +221,6 @@ function filterSensitiveDiffBlocks(
   const safeBlocks: string[] = [];
   for (const block of blocks) {
     const files = parseDiffs(pending.id, block);
-    // Diff payloads are persisted in the sidecar before any Undo/Reapply
-    // validation runs.  Fail closed here so malformed or out-of-workspace
-    // paths can never be written to userData or exposed by the review UI.
     if (
       files.length !== 1
       || files.some((file) => (
@@ -253,16 +253,11 @@ function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
   ) {
     return false;
   }
-  // An after-image read while another turn overlapped in the same workspace may
-  // contain the other turn's writes; applying it in either direction could undo
-  // work this turn never did. Keep overlapped captures review-only.
   if (value.incompleteReasons.includes('concurrent-workspace')) return false;
   if (/^(?:GIT binary patch|Binary files .* differ)$/m.test(value.unifiedDiff)) return false;
   if (/^(?:old mode|new mode)\s+/m.test(value.unifiedDiff)) return false;
   if (/\b160000\b/.test(value.unifiedDiff)) return false;
   const fileModes = [...value.unifiedDiff.matchAll(/^(?:new file mode|deleted file mode)\s+(\d+)$/gm)];
-  // Reformatting add/delete patches makes them work outside Git repositories, but
-  // does not carry executable-bit metadata. Keep those records review-only.
   if (fileModes.some((match) => match[1] !== '100644')) return false;
 
   const diffs = parseDiffs(value.id, value.unifiedDiff);
@@ -273,10 +268,6 @@ function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
     if (diff.oldPath && !safeRelativeTarget(value.cwd, diff.oldPath)) return false;
     if (diff.status === 'renamed' && !diff.oldPath) return false;
     if (diff.status === 'modified' && diff.hunks.length === 0) return false;
-    // A zero-context insertion/deletion inside an existing file cannot prove
-    // that its location stayed attached to the same surrounding content after
-    // unrelated line shifts. Whole-file add/delete remains safe because Git
-    // validates the file's existence or complete contents.
     if (
       (diff.status === 'modified' || diff.status === 'renamed')
       && diff.hunks.some((hunk) => hunk.oldLines === 0 || hunk.newLines === 0)
@@ -291,6 +282,7 @@ function isReversiblePatch(value: PersistedTurnChangeSetV1): boolean {
 function toSummary(
   value: PersistedTurnChangeSetV1,
   workspaceState: TurnChangeWorkspaceState = 'applied',
+  isReversible = isReversiblePatch(value),
 ): TurnChangeSetSummary {
   return {
     id: value.id,
@@ -301,7 +293,7 @@ function toSummary(
     cwd: value.cwd,
     state: value.state,
     workspaceState,
-    isReversible: isReversiblePatch(value),
+    isReversible,
     incompleteReasons: value.incompleteReasons,
     createdAt: value.createdAt,
     completedAt: value.completedAt,
@@ -383,13 +375,15 @@ function parsePersisted(raw: string): PersistedTurnChangeSetV1 | null {
 
 async function readActionState(sessionId: string): Promise<TurnChangeActionStateV1> {
   try {
-    const raw = await fs.readFile(path.join(sessionDir(sessionId), ACTION_STATE_FILE), 'utf8');
-    const parsed = JSON.parse(raw) as Partial<TurnChangeActionStateV1>;
-    if (parsed.version !== 1 || !parsed.states || typeof parsed.states !== 'object') {
-      return { version: 1, states: {} };
+    const base = userDataPath();
+    const raw = bindHistoryRoot(base).read(path.relative(base, path.join(sessionDir(sessionId), ACTION_STATE_FILE)));
+    if (!raw) return { version: 1, states: {} };
+    const parsed = JSON.parse(raw.toString('utf8')) as Partial<TurnChangeActionStateV1>;
+    if (parsed.version !== 1 || !parsed.states || typeof parsed.states !== 'object' || Array.isArray(parsed.states)) {
+      throw new Error('Invalid stored workspace states');
     }
-    const states: TurnChangeActionStateV1['states'] = {};
-    for (const [id, entry] of Object.entries(parsed.states).slice(-MAX_LIST_ROWS)) {
+    const states: TurnChangeActionStateV1['states'] = Object.create(null);
+    for (const [id, entry] of Object.entries(parsed.states)) {
       if (
         !id
         || id.length > 256
@@ -397,7 +391,7 @@ async function readActionState(sessionId: string): Promise<TurnChangeActionState
         || typeof entry !== 'object'
         || !WORKSPACE_STATES.has(entry.workspaceState)
         || !isFiniteNonNegative(entry.updatedAt)
-      ) continue;
+      ) throw new Error('Invalid stored workspace state');
       states[id] = {
         workspaceState: entry.workspaceState,
         updatedAt: entry.updatedAt,
@@ -406,7 +400,7 @@ async function readActionState(sessionId: string): Promise<TurnChangeActionState
     return { version: 1, states };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      log.warn('turn change-set action state read failed', { sessionId, error });
+      throw error;
     }
     return { version: 1, states: {} };
   }
@@ -423,11 +417,13 @@ async function persistWorkspaceState(
   sessionId: string,
   id: string,
   workspaceState: TurnChangeWorkspaceState,
+  check: () => void,
 ): Promise<void> {
   await enqueueStorageWrite(async () => {
     const current = await readActionState(sessionId);
     current.states[id] = { workspaceState, updatedAt: Date.now() };
-    writeActionStateFile(sessionId, current);
+    const base = userDataPath();
+    bindHistoryRoot(base).publish(path.relative(base, path.join(sessionDir(sessionId), ACTION_STATE_FILE)), current, check);
   });
 }
 
@@ -497,8 +493,6 @@ async function readIndexState(sessionId: string): Promise<TurnChangeIndexV3> {
           const rawDetail = await fs.readFile(currentDetailPath, 'utf8').catch(() => null);
           const detail = rawDetail === null ? null : parsePersisted(rawDetail);
           isReversible = detail ? isReversiblePatch(detail) : false;
-          // A transient read failure must remain retryable. Otherwise the next normal
-          // persist could write a false capability into v3 permanently.
           if (rawDetail !== null) {
             legacyReversibleCapabilityByDetailPath.set(currentDetailPath, isReversible);
           }
@@ -541,8 +535,6 @@ export function normalizeTurnChangeSetWorkspaceKey(cwd: string): string {
   try {
     resolved = realpathSync.native(lexical);
   } catch {
-    // A removed workspace cannot be mutated; retain the stable lexical key so
-    // concurrent failure paths still serialize with one another.
   }
   return process.platform === 'win32' ? resolved.toLocaleLowerCase('en-US') : resolved;
 }
@@ -567,11 +559,6 @@ function cancelPendingBegin(sessionId: string): void {
   beginEpochBySession.set(sessionId, (beginEpochBySession.get(sessionId) ?? 0) + 1);
 }
 
-/**
- * Tracks in-flight after-image persistence per workspace. The next dispatch in the
- * same directory waits for prior snapshots to seal before its turn may mutate files.
- * This wait is bounded capture I/O — never the duration of a running turn.
- */
 function registerWorkspaceSeal(cwd: string, operation: Promise<unknown>): void {
   const key = normalizeTurnChangeSetWorkspaceKey(cwd);
   const settled = operation.then(() => undefined, () => undefined);
@@ -592,13 +579,6 @@ async function waitForWorkspaceSeals(cwd: string): Promise<void> {
   }
 }
 
-/**
- * Optimistic concurrency for one shared workdir: overlapping turns are never
- * serialized (a turn has no bounded duration). Instead every capture that overlaps
- * another session's active capture is marked — the record stays reviewable, but an
- * after-image read during overlap may contain the other turn's writes, so both
- * sides become review-only (see isReversiblePatch).
- */
 function markConcurrentWorkspaceCapture(sessionId: string): void {
   const key = pendingWorkspaceBySession.get(sessionId);
   const own = pendingBySession.get(sessionId);
@@ -658,14 +638,12 @@ function trackAction<T>(promise: Promise<T>): Promise<T> {
   return promise;
 }
 
-/** Drains destructive workspace actions before an account owner is torn down. */
 export async function waitForTurnChangeSetActions(): Promise<void> {
   while (activeActionPromises.size > 0) {
     await Promise.allSettled([...activeActionPromises]);
   }
 }
 
-/** Drains queued sidecar persistence before the Desktop process exits. */
 export async function waitForTurnChangeSetPersistence(): Promise<void> {
   while (sessionWriteChains.size > 0) {
     await Promise.allSettled([...sessionWriteChains.values()]);
@@ -712,19 +690,17 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
   await enqueueStorageWrite(async () => {
     const dir = sessionDir(value.sessionId);
     await fs.mkdir(dir, { recursive: true });
+    const base = userDataPath();
+    const records = bindHistoryRoot(base);
+    records.pin(path.relative(base, dir));
     const detailContents = `${JSON.stringify(value)}\n`;
     const currentDetailBytes = byteLength(detailContents);
     if (currentDetailBytes > MAX_DETAIL_STORAGE_BYTES) {
       throw new Error('Turn change-set detail exceeds storage limit');
     }
-    // Detail ids are immutable and unique. Write them asynchronously before publishing the
-    // bounded index so a multi-megabyte patch never blocks Electron's main thread.
-    const currentDetailPath = detailPath(value.sessionId, value.id);
-    await fs.writeFile(currentDetailPath, detailContents, {
-      encoding: 'utf8',
-      mode: 0o600,
-      flag: 'wx',
-    });
+    const currentDetail = path.relative(base, detailPath(value.sessionId, value.id));
+    if (records.read(currentDetail) !== null) throw new Error('Turn change-set detail already exists');
+    records.publishText(currentDetail, detailContents, () => {});
     let indexPublished = false;
     try {
       const previous = await readIndexState(value.sessionId);
@@ -746,31 +722,35 @@ async function persistValue(value: PersistedTurnChangeSetV1): Promise<void> {
       const nextDetailBytes = Object.fromEntries(
         next.map((entry) => [entry.id, detailBytes[entry.id] ?? 0]),
       );
-      atomicWriteFileSync(
-        path.join(dir, INDEX_FILE),
+      records.publishText(
+        path.relative(base, path.join(dir, INDEX_FILE)),
         `${JSON.stringify({ version: 3, entries: next, detailBytes: nextDetailBytes } satisfies TurnChangeIndexV3)}\n`,
+        () => {},
       );
       indexPublished = true;
-      const storedFiles = await fs.readdir(dir).catch(() => []);
-      await Promise.all(storedFiles.map((name) => {
-        if (name === INDEX_FILE || name === ACTION_STATE_FILE || !name.endsWith('.json')) {
-          return Promise.resolve();
-        }
-        const id = name.slice(0, -'.json'.length);
-        return retainedIds.has(id)
-          ? Promise.resolve()
-          : fs.rm(path.join(dir, name), { force: true });
-      }));
+      for (const entry of combined) {
+        if (retainedIds.has(entry.id)) continue;
+        const detail = path.relative(base, detailPath(value.sessionId, entry.id));
+        records.remove(detail);
+        records.remove(detail + DETAIL_INTENT_SUFFIX);
+      }
+      const indexedIds = new Set(combined.map((entry) => entry.id));
+      for (const name of await fs.readdir(dir).catch(() => [])) {
+        if (name === INDEX_FILE || name === ACTION_STATE_FILE || !name.endsWith('.json')) continue;
+        if (indexedIds.has(name.slice(0, -'.json'.length))) continue;
+        records.remove(path.relative(base, path.join(dir, name)));
+      }
       await pruneActionState(value.sessionId, retainedIds);
       await pruneStoredSessionDirs(value.sessionId);
     } catch (error) {
-      if (!indexPublished) await fs.rm(currentDetailPath, { force: true }).catch(() => undefined);
+      if (!indexPublished) {
+        try { records.remove(currentDetail); } catch {}
+      }
       throw error;
     }
   });
 }
 
-/** The desktop injects its window fan-out; the host leaves it unset. */
 let windowBroadcast: ((payload: TurnChangeSetUpdatedPayload, ownerStamp?: unknown) => void) | null = null;
 
 export function setTurnChangeSetWindowBroadcast(
@@ -819,7 +799,6 @@ function ensurePending(
   return pending;
 }
 
-/** Establishes the Cindy product-turn identity before vendor dispatch. */
 export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promise<void> {
   if (input.remote) {
     clearPendingTurnChangeSets(input.sessionId);
@@ -827,7 +806,7 @@ export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promis
   }
   const existing = pendingBySession.get(input.sessionId);
   if (existing) {
-    if (existing.anchorClientId === input.anchorClientId) return;
+    if (existing.anchorClientId === input.anchorClientId && broadcastTap.isDataOwnerBroadcastScopeCurrent(existing.ownerScope)) return;
     log.warn('replacing unfinished turn change-set at dispatch boundary', {
       sessionId: input.sessionId,
       previousAnchorClientId: existing.anchorClientId,
@@ -836,13 +815,11 @@ export async function beginTurnChangeSet(input: BeginTurnChangeSetInput): Promis
     pendingBySession.delete(input.sessionId);
     unregisterPendingWorkspace(input.sessionId);
   }
+  const ownerScope = broadcastTap.captureDataOwnerBroadcastScope();
   const epoch = beginEpochBySession.get(input.sessionId) ?? 0;
-  // Bounded waits only: prior after-image seals and user-triggered undo/reapply in
-  // this workspace. Dispatch never waits for another session's running turn — an
-  // overlapping turn degrades both captures instead (markConcurrentWorkspaceCapture).
   await waitForWorkspaceSeals(input.cwd);
   await waitForWorkspaceActions(input.cwd);
-  if ((beginEpochBySession.get(input.sessionId) ?? 0) !== epoch) return;
+  if ((beginEpochBySession.get(input.sessionId) ?? 0) !== epoch || !broadcastTap.isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
   const raced = pendingBySession.get(input.sessionId);
   if (raced && raced.anchorClientId !== null && raced.anchorClientId !== input.anchorClientId) {
     pendingBySession.delete(input.sessionId);
@@ -932,16 +909,11 @@ async function readTextFileForCapture(
   }
 }
 
-/** Low-I/O copy-on-write capture for tools whose target path is known before execution. */
 export async function captureKnownFileBefore(input: KnownFileWriteCapture): Promise<void> {
   if (input.remote) return;
   const pending = ensurePending(input.sessionId, input.provider, input.cwd);
   const target = safeRelativeTarget(input.cwd, input.targetPath);
   if (!target) {
-    // Literal out-of-workspace targets are deliberately skipped without recording
-    // a reason because the workspace tree was never touched. The realpath escape
-    // check below still records 'outside-workspace' when a workspace path resolves
-    // beyond that tree, which is worth flagging.
     return;
   }
   if (detectSensitivePath(target.relativePath, { allowEnvTemplates: true })) {
@@ -987,12 +959,6 @@ export async function captureKnownFileBefore(input: KnownFileWriteCapture): Prom
   return captureTask;
 }
 
-/**
- * Records an exact text preimage supplied by a structured diff (for example ACP
- * `tool_call_update` content diffs under `bypassPermissions`). Honors all workspace
- * containment, sensitivity, file-count and byte-budget guards, and never overwrites
- * an earlier authoritative preimage for the same file within the same turn.
- */
 export async function recordKnownFilePreimage(input: KnownFilePreimageCapture): Promise<void> {
   if (input.remote) return;
   const pending = ensurePending(input.sessionId, input.provider, input.cwd);
@@ -1049,7 +1015,6 @@ export async function recordKnownFilePreimage(input: KnownFilePreimageCapture): 
   return captureTask;
 }
 
-/** Marks an executed tool whose filesystem writes cannot be determined ahead of time. */
 export function noteOpaqueTurnChange(input: OpaqueTurnChangeCapture): void {
   if (input.remote) return;
   const pending = ensurePending(input.sessionId, input.provider, input.cwd);
@@ -1071,11 +1036,8 @@ export function noteTurnDiffEvent(sessionId: string, event: AgentEvent, remote =
   pending.incompleteReasons.delete('sensitive-file');
   pending.incompleteReasons.delete('diff-too-large');
   const safeDiff = filterSensitiveDiffBlocks(pending, data.diff);
-  // A diff the host dropped at the app-server line limit is always above this limit too.
   if (data.omitted === 'oversized' || byteLength(safeDiff) > TURN_CHANGE_SET_MAX_DIFF_BYTES) {
     pending.nativeDiff = null;
-    // Without the immutable detail payload, showing file rows would imply that they
-    // can be reviewed exactly. Keep only an explicit partial-coverage card instead.
     pending.nativeFiles = [];
     addIncompleteReason(pending, 'diff-too-large');
     return;
@@ -1147,20 +1109,12 @@ async function persistPending(
 ): Promise<void> {
   await Promise.all(pending.captureTasks.values());
   if (terminalState === 'partial') addIncompleteReason(pending, 'turn-failed');
-  // Remote workspaces are deliberately unsupported in this phase. Do not retain a
-  // patch that no local renderer is allowed to review.
   if (pending.incompleteReasons.has('remote-session')) return;
   const unifiedDiff = pending.nativeDiff !== undefined
     ? (pending.nativeDiff ?? '')
     : await buildCapturedPatch(pending);
   const diffs = unifiedDiff ? parseDiffs(pending.id, unifiedDiff) : [];
   const files = diffs.length > 0 ? summarizeDiffs(diffs) : pending.nativeFiles;
-  // An opaque tool with no known paths is still important turn metadata. Persist a
-  // zero-file partial entry so the UI never silently represents it as fully tracked.
-  // 'turn-failed' and 'concurrent-workspace' alone are not such evidence: a turn
-  // that failed or merely overlapped another session without any capture activity
-  // (no tools, no files) has nothing to record, so persisting an empty partial card
-  // would claim untracked changes that never existed.
   if (
     files.length === 0
     && [...pending.incompleteReasons].every(
@@ -1175,6 +1129,8 @@ async function persistPending(
   const incompleteReasons = [...pending.incompleteReasons];
   let value: PersistedTurnChangeSetV1 = {
     version: 1,
+    dataOwnerId: broadcastTap.isDataOwnerBroadcastScopeCurrent(pending.ownerScope)
+      ? pending.ownerScope.ownerStamp?.dataOwnerId ?? undefined : undefined,
     reversibleFormat: 'exact-text-v1',
     id: pending.id,
     sessionId,
@@ -1217,13 +1173,10 @@ export function finalizeTurnChangeSet(
     .finally(() => {
       unregisterPendingWorkspace(sessionId);
     });
-  // The next dispatch in this workspace must not let its turn mutate files while
-  // this after-image is still being read (registered synchronously on purpose).
   registerWorkspaceSeal(pending.cwd, write);
   return write;
 }
 
-/** Prevents the next product turn from mutating files before the prior after-image is sealed. */
 export async function waitForTurnChangeSetSeal(sessionId: string): Promise<void> {
   await (sessionWriteChains.get(sessionId) ?? Promise.resolve());
 }
@@ -1309,8 +1262,6 @@ async function validatePatchTargets(value: PersistedTurnChangeSetV1): Promise<vo
 }
 
 function patchApplyArgs(revert: boolean, check: boolean): string[] {
-  // The patch already records its line endings. Global autocrlf must not rewrite
-  // a non-Git workspace (or make check/apply disagree with the captured bytes).
   const args = ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', 'apply'];
   if (revert) args.push('-R');
   if (check) args.push('--check');
@@ -1335,8 +1286,6 @@ function directionalPatch(
   revert: boolean,
 ): { patch: string; useReverseFlag: boolean } {
   if (!usesPortableTextPatch(value)) {
-    // Rename metadata is not represented by `diff`'s StructuredPatch type.
-    // Preserve the vendor patch verbatim and let Git reverse it as one unit.
     return { patch: value.unifiedDiff, useReverseFlag: revert };
   }
   const patches = parsePatch(value.unifiedDiff);
@@ -1412,23 +1361,24 @@ async function applyRecordedPatch(
   }
 }
 
-/** Applies the immutable turn patch without mutating chat history or Git's index. */
 export function applyTurnChangeSetAction(
   sessionId: string,
   id: string,
   action: TurnChangeAction,
   ownerScope = broadcastTap.captureDataOwnerBroadcastScope(),
   assertCanApply?: () => Promise<void>,
+  assertHistoryWrite?: () => void,
 ): Promise<TurnChangeActionResult> {
+  assertHistoryWrite?.();
+  const runOriginalContext = AsyncLocalStorage.snapshot();
   const releaseSessionDir = retainSessionDir(sessionId);
   const operation = (async () => {
     try {
-      // If pruning was already in flight when the lease was acquired, let that
-      // storage operation settle before reading the immutable detail.
       await storageWriteChain.catch(() => undefined);
       return await enqueueSessionWrite(sessionId, async () => {
         assertOwnerScopeCurrent(ownerScope);
         const workingDir = await loadLocalSessionWorkspace(sessionId);
+        const workspace = bindHistoryRoot(workingDir);
         return enqueueWorkspaceAction(workingDir, async () => {
           assertOwnerScopeCurrent(ownerScope);
           if (pendingBySession.has(sessionId)) {
@@ -1441,11 +1391,11 @@ export function applyTurnChangeSetAction(
           }
           const expectedState: TurnChangeWorkspaceState = action === 'undo' ? 'applied' : 'undone';
           const nextState: TurnChangeWorkspaceState = action === 'undo' ? 'undone' : 'applied';
-          if (currentSummary.workspaceState !== expectedState) {
-            throw new TurnChangeSetActionError('wrong-state', 'The recorded patch state has changed.');
-          }
-
-          const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
+          const base = userDataPath();
+          const records = bindHistoryRoot(base);
+          const detail = path.relative(base, detailPath(sessionId, id));
+          const raw = records.read(detail);
+          const value = raw && parsePersisted(raw.toString('utf8'));
           if (!value || value.id !== id || value.sessionId !== sessionId) {
             throw new TurnChangeSetActionError('not-found', 'The recorded turn change set was not found.');
           }
@@ -1459,34 +1409,67 @@ export function applyTurnChangeSetAction(
           await validatePatchTargets(value);
 
           const revert = action === 'undo';
-          const canApply = await canApplyRecordedPatch(value, revert);
-          assertOwnerScopeCurrent(ownerScope);
-          if (!canApply) {
-            // A workspace mutation may have succeeded immediately before a state-file write failed.
-            // Heal that narrow crash window when the opposite direction proves the target state.
-            const targetAlreadyApplied = await canApplyRecordedPatch(value, !revert);
-            assertOwnerScopeCurrent(ownerScope);
-            if (!targetAlreadyApplied) {
-              throw new TurnChangeSetActionError(
-                'conflict',
-                'The workspace no longer matches the recorded patch.',
-              );
-            }
-            await assertCanApply?.();
-            assertOwnerScopeCurrent(ownerScope);
-            await persistWorkspaceState(sessionId, id, nextState);
-            const summary = toSummary(value, nextState);
-            broadcastUpdated({ sessionId, summary }, ownerScope);
-            return { action, changed: false, summary };
+          for (const file of value.files) {
+            workspace.read(file.path);
+            if (file.oldPath && file.oldPath !== file.path) workspace.read(file.oldPath);
           }
-
+          const check = () => {
+            assertHistoryWrite?.();
+            assertOwnerScopeCurrent(ownerScope);
+            const latest = records.read(detail);
+            if (!latest?.equals(raw!)) throw new TurnChangeSetActionError('conflict', 'Recorded patch changed');
+          };
+          const record = detail + DETAIL_INTENT_SUFFIX;
+          if (currentSummary.workspaceState !== expectedState) {
+            const pending = records.read(record);
+            const intent = pending && JSON.parse(pending.toString('utf8'));
+            if (!intent || intent.completed !== false || intent.direction !== action)
+              throw new TurnChangeSetActionError('wrong-state', 'The recorded patch state has changed.');
+          }
+          const canApply = await canApplyRecordedPatch(value, revert);
+          const reverseOnly = !canApply && await canApplyRecordedPatch(value, !revert);
+          if (!canApply && !reverseOnly && !records.read(record))
+            throw new TurnChangeSetActionError('conflict', 'The workspace no longer matches the recorded patch.');
           await assertCanApply?.();
-          assertOwnerScopeCurrent(ownerScope);
-          await applyRecordedPatch(value, revert);
-          await persistWorkspaceState(sessionId, id, nextState);
+          const changed = await applyHistoryPatch({
+            records, workspace, record, detailDigest: digestHistoryBytes(raw!), direction: action, assertCurrent: check,
+            prepare() {
+              const changes: HistoryPathChange[] = [];
+              const backwards = reverseOnly ? !revert : revert;
+              for (const diff of parseDiffs(value.id, value.unifiedDiff)) {
+                const src = backwards ? diff.path : diff.oldPath ?? diff.path;
+                const dst = backwards ? diff.oldPath ?? diff.path : diff.path;
+                const bytes = workspace.read(src);
+                const patches = parsePatch(diff.rawPatch);
+                const remove = diff.status === (backwards ? 'added' : 'deleted');
+                const add = diff.status === (backwards ? 'deleted' : 'added');
+                if ((add && bytes) || (!add && !bytes) || (src !== dst && workspace.read(dst)))
+                  throw new TurnChangeSetActionError('conflict', 'Workspace file changed');
+                let result = bytes?.toString('utf8') ?? '';
+                if (patches[0]?.hunks.length) {
+                  const next = applyPatch(result, backwards ? reversePatch(patches)[0]! : patches[0]!);
+                  if (next === false) throw new TurnChangeSetActionError('conflict', 'Workspace content changed');
+                  result = next;
+                }
+                const before = bytes ? digestHistoryBytes(bytes) : null;
+                const after = remove ? null : digestHistoryBytes(result);
+                if (src !== dst) changes.push({ path: src, before, after: null }, { path: dst, before: null, after });
+                else changes.push({ path: src, before, after });
+              }
+              return reverseOnly ? changes.map(c => ({ ...c, before: c.after, after: c.before })) : changes;
+            },
+            apply: beforeSend => withGitReviewDispatchCheck((cwd, args) => {
+              runOriginalContext(checkGitReviewDispatch, cwd, args);
+              beforeSend();
+            }, () => applyRecordedPatch(value, revert)),
+            publish: async beforeRename => {
+              await assertCanApply?.();
+              await persistWorkspaceState(sessionId, id, nextState, beforeRename);
+            },
+          });
           const summary = toSummary(value, nextState);
           broadcastUpdated({ sessionId, summary }, ownerScope);
-          return { action, changed: true, summary };
+          return { action, changed, summary };
         });
       });
     } finally {
@@ -1502,16 +1485,16 @@ export function clearPendingTurnChangeSets(sessionId: string): void {
   cancelPendingBegin(sessionId);
 }
 
-async function validAnchorIds(sessionId: string, summaries: readonly TurnChangeSetSummary[]): Promise<Set<string>> {
+async function validAnchorIds(sessionId: string, summaries: readonly TurnChangeSetSummary[], readDb = getDbClient): Promise<Set<string>> {
   if (summaries.length === 0) return new Set();
-  const sessionRows = await getDbClient().query<{ id: string }>(
+  const sessionRows = await readDb().query<{ id: string }>(
     'SELECT id FROM sessions WHERE id = ? LIMIT 1',
     [sessionId],
   );
   if (sessionRows.length === 0) return new Set();
   const ids = [...new Set(summaries.map((summary) => summary.anchorClientId))];
   const placeholders = ids.map(() => '?').join(', ');
-  const rows = await getDbClient().query<{ clientId: string }>(
+  const rows = await readDb().query<{ clientId: string }>(
     `SELECT client_id AS clientId FROM messages
       WHERE session_id = ? AND role = 'user' AND rewind_at IS NULL
         AND client_id IN (${placeholders})`,
@@ -1520,46 +1503,76 @@ async function validAnchorIds(sessionId: string, summaries: readonly TurnChangeS
   return new Set(rows.map((row) => row.clientId));
 }
 
-/**
- * A zero-file entry whose incomplete reasons are at most 'turn-failed' carries no
- * change information (see persistPending). Earlier builds persisted such entries for
- * every failed turn; hide them on read so legacy sidecars self-heal without a
- * migration. The reasons-empty shape is deliberately included: no build has ever
- * persisted it (the write guard drops it), and if a corrupted sidecar produced one
- * it would render an equally information-free "+0 -0" card, so it is hidden too.
- */
 function isEmptyFailedTurnEntry(summary: TurnChangeSetSummary): boolean {
   return summary.fileCount === 0
     && summary.incompleteReasons.every((reason) => reason === 'turn-failed');
 }
 
-export async function listTurnChangeSets(sessionId: string): Promise<TurnChangeSetSummary[]> {
+export async function listTurnChangeSets(sessionId: string, readDb = getDbClient): Promise<TurnChangeSetSummary[]> {
   const summaries = await readIndex(sessionId);
-  const anchors = await validAnchorIds(sessionId, summaries);
+  const anchors = await validAnchorIds(sessionId, summaries, readDb);
   return summaries.filter((summary) =>
     anchors.has(summary.anchorClientId) && !isEmptyFailedTurnEntry(summary));
+}
+
+async function readIndexedDetail(
+  summary: TurnChangeSetSummary,
+  requiredDataOwnerId?: string,
+): Promise<PersistedTurnChangeSetV1 | null> {
+  const { id, sessionId } = summary;
+  try {
+    const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
+    if (!value || value.id !== id || value.sessionId !== sessionId) return null;
+    if (requiredDataOwnerId !== undefined && value.dataOwnerId !== requiredDataOwnerId) return null;
+    const detailIdentity = toSummary(value, 'applied', false);
+    const summaryIdentity = { ...summary, workspaceState: 'applied' as const, isReversible: false };
+    return isDeepStrictEqual(detailIdentity, summaryIdentity) ? value : null;
+  } catch (error) {
+    log.warn('turn change-set detail read failed', { sessionId, id, error });
+    return null;
+  }
+}
+
+export async function listAccountTurnChangeSets(
+  sessionId: string,
+  requiredDataOwnerId: string,
+  readDb: typeof getDbClient,
+  assertCurrent: () => void,
+): Promise<TurnChangeSetSummary[]> {
+  assertCurrent();
+  const summaries = await listTurnChangeSets(sessionId, readDb);
+  assertCurrent();
+  const owned: TurnChangeSetSummary[] = [];
+  for (const summary of summaries) {
+    const value = await readIndexedDetail(summary, requiredDataOwnerId);
+    assertCurrent();
+    if (value) owned.push(summary);
+  }
+  return owned;
 }
 
 export async function getTurnChangeSets(
   sessionId: string,
   ids: string[],
+  readDb = getDbClient,
+  requiredDataOwnerId?: string,
 ): Promise<TurnChangeSetDetail[]> {
   if (ids.length === 0) return [];
   if (ids.length > MAX_DETAIL_IDS) throw new Error('Too many turn change sets requested');
-  const summaries = await listTurnChangeSets(sessionId);
+  const summaries = await listTurnChangeSets(sessionId, readDb);
   const allowed = new Map(summaries.map((summary) => [summary.id, summary]));
   const details: TurnChangeSetDetail[] = [];
   for (const id of ids) {
     const summary = allowed.get(id);
     if (!summary) continue;
+    const value = await readIndexedDetail(summary, requiredDataOwnerId);
+    if (!value) continue;
     try {
-      const value = parsePersisted(await fs.readFile(detailPath(sessionId, id), 'utf8'));
-      if (!value || value.id !== id || value.sessionId !== sessionId) continue;
-      const detailSummary = toSummary(value, summary.workspaceState);
-      const detailIdentity = { ...detailSummary, workspaceState: 'applied' as const, isReversible: false };
-      const summaryIdentity = { ...summary, workspaceState: 'applied' as const, isReversible: false };
-      if (!isDeepStrictEqual(detailIdentity, summaryIdentity)) continue;
-      details.push({ ...detailSummary, diffs: parseDiffs(value.id, value.unifiedDiff) });
+      details.push({
+        ...summary,
+        isReversible: isReversiblePatch(value),
+        diffs: parseDiffs(value.id, value.unifiedDiff),
+      });
     } catch (error) {
       log.warn('turn change-set detail read failed', { sessionId, id, error });
     }

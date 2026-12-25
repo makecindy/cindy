@@ -22,7 +22,6 @@ function makeGate(opts?: {
   return { gate, setLimit: (n) => (limit = n) };
 }
 
-/** 让已 resolve 的 promise 回调有机会跑完(fake timers 下 microtask 仍即时)。 */
 async function settled(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
@@ -90,12 +89,10 @@ describe('command concurrency gate', () => {
     const waiting = gate.acquire({ toolUseId: 'c', sessionId: 's1' });
     expect(gate.snapshot().queued).toBe(1);
 
-    // limit 热更调高:下一个 acquire 先 pump,老等待者 c 先占新槽,新命令 d 排它后面
     setLimit(3);
     const next = gate.acquire({ toolUseId: 'd', sessionId: 's1' });
     await settled();
     await expect(waiting).resolves.toBe('queued');
-    // d 进来时 c 已被 pump 放行,槽位 3/3 满,d 排队
     expect(gate.snapshot()).toEqual({ running: 3, queued: 1 });
     gate.release('a', 'test');
     await expect(next).resolves.toBe('queued');
@@ -109,7 +106,6 @@ describe('command concurrency gate', () => {
     const d = gate.acquire({ toolUseId: 'd', sessionId: 's1' });
     expect(gate.snapshot()).toEqual({ running: 2, queued: 2 });
 
-    // limit 热更调高:没有任何 acquire/release 事件,repump 轮询必须自己唤醒队列
     setLimit(4);
     vi.advanceTimersByTime(1000);
     await expect(c).resolves.toBe('queued');
@@ -126,7 +122,6 @@ describe('command concurrency gate', () => {
     setLimit(0);
     vi.advanceTimersByTime(1000);
     await expect(waiting).resolves.toBe('queued');
-    // 队列清空后 repump 轮询自停:继续推进时间不应产生任何状态变化
     vi.advanceTimersByTime(10_000);
     expect(gate.snapshot()).toEqual({ running: 3, queued: 0 });
   });
@@ -139,7 +134,6 @@ describe('command concurrency gate', () => {
 
     vi.advanceTimersByTime(1001);
     await expect(waiting).resolves.toBe('wait-timeout');
-    // 超时放行仍登记 running,如实反映超载
     expect(gate.snapshot()).toEqual({ running: 3, queued: 0 });
     expect(silentLog.warn).toHaveBeenCalledWith(
       expect.stringContaining('timed out'),
@@ -160,7 +154,6 @@ describe('command concurrency gate', () => {
     controller.abort();
     await expect(waiting).resolves.toBe('aborted');
     expect(gate.snapshot()).toEqual({ running: 2, queued: 0 });
-    // 之后到达的 release(c) 不应误伤任何在途槽位
     gate.release('c', 'test');
     expect(gate.snapshot()).toEqual({ running: 2, queued: 0 });
   });
@@ -204,7 +197,6 @@ describe('command concurrency gate', () => {
     gate.releaseSession('s1', 'session-end');
     await settled();
     await expect(s1Waiter).resolves.toBe('aborted');
-    // s1 释放了一个槽,s2 的等待者顶上
     await expect(s2Waiter).resolves.toBe('queued');
     expect(gate.snapshot()).toEqual({ running: 2, queued: 0 });
   });
@@ -215,7 +207,6 @@ describe('command concurrency gate', () => {
     await gate.acquire({ toolUseId: 'b', sessionId: 's1' });
 
     vi.advanceTimersByTime(61_000);
-    // 下一次 acquire 触发 sweep:两个僵尸槽被回收,新命令直接放行
     await expect(gate.acquire({ toolUseId: 'c', sessionId: 's1' })).resolves.toBe('immediate');
     expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
     expect(silentLog.warn).toHaveBeenCalledWith(
@@ -249,13 +240,91 @@ describe('command concurrency gate', () => {
     const waiting = gate.acquire({ toolUseId: 'd', sessionId: 's1' });
     expect(gate.snapshot()).toEqual({ running: 3, queued: 1 });
     gate.release('a', 'test');
-    // 3 → 2,仍在 limit=1 之上,d 继续等
     expect(gate.snapshot()).toEqual({ running: 2, queued: 1 });
     gate.release('b', 'test');
-    // 2 → 1,仍不低于 limit=1,d 继续等
     expect(gate.snapshot()).toEqual({ running: 1, queued: 1 });
     gate.release('c', 'test');
     await expect(waiting).resolves.toBe('queued');
     expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+  });
+
+  it('release with expectedSessionId refuses to release slots or waiters owned by another scope', async () => {
+    const { gate } = makeGate();
+    await gate.acquire({ toolUseId: 'a', sessionId: 'query-1' });
+    await gate.acquire({ toolUseId: 'b', sessionId: 'query-2' });
+    const waiting = gate.acquire({ toolUseId: 'c', sessionId: 'query-2' });
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 1 });
+
+    gate.release('b', 'stale-release', 'query-1');
+    gate.release('c', 'stale-release', 'query-1');
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 1 });
+
+    gate.release('b', 'tool-result', 'query-2');
+    await expect(waiting).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 0 });
+
+    gate.release('c', 'tool-result', 'query-2');
+    gate.release('a', 'tool-result', 'query-1');
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('releaseSession with mainThreadOnly preserves active subagent slots in the same scope', async () => {
+    const { gate } = makeGate({ limit: () => 2 });
+    await gate.acquire({ toolUseId: 'main-1', sessionId: 'query-1' });
+    await gate.acquire({ toolUseId: 'sub-1', sessionId: 'query-1', subagentId: 'agent-1' });
+    const mainQueued = gate.acquire({ toolUseId: 'main-2', sessionId: 'query-1' });
+    const subQueued = gate.acquire({ toolUseId: 'sub-2', sessionId: 'query-1', subagentId: 'agent-1' });
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 2 });
+
+    gate.releaseSession('query-1', 'turn-end', { mainThreadOnly: true });
+    await settled();
+    await expect(mainQueued).resolves.toBe('aborted');
+    await expect(subQueued).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 2, queued: 0 });
+
+    gate.releaseSession('query-1', 'query-closed');
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('isolates identical toolUseIds across distinct scopes during acquire and release', async () => {
+    const { gate } = makeGate({ limit: () => 1 });
+    await expect(gate.acquire({ toolUseId: 'call_42', sessionId: 'query-1' })).resolves.toBe(
+      'immediate',
+    );
+    const second = gate.acquire({ toolUseId: 'call_42', sessionId: 'query-2' });
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 1 });
+
+    gate.release('call_42', 'wrong-scope', 'query-3');
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 1 });
+
+    gate.release('call_42', 'tool-result', 'query-1');
+    await expect(second).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+
+    gate.release('call_42', 'tool-result', 'query-1');
+    expect(gate.snapshot()).toEqual({ running: 1, queued: 0 });
+
+    gate.release('call_42', 'tool-result', 'query-2');
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
+  });
+
+  it('releaseSession with subagentId clears only that subagent without affecting main thread or sibling subagents', async () => {
+    const { gate } = makeGate({ limit: () => 3 });
+    await gate.acquire({ toolUseId: 'main-1', sessionId: 'query-1' });
+    await gate.acquire({ toolUseId: 'sub-a-1', sessionId: 'query-1', subagentId: 'agent-a' });
+    await gate.acquire({ toolUseId: 'sub-b-1', sessionId: 'query-1', subagentId: 'agent-b' });
+    const subAQueued = gate.acquire({ toolUseId: 'sub-a-2', sessionId: 'query-1', subagentId: 'agent-a' });
+    const subBQueued = gate.acquire({ toolUseId: 'sub-b-2', sessionId: 'query-1', subagentId: 'agent-b' });
+    expect(gate.snapshot()).toEqual({ running: 3, queued: 2 });
+
+    gate.releaseSession('query-1', 'subagent-ended', { subagentId: 'agent-a' });
+    await settled();
+    await expect(subAQueued).resolves.toBe('aborted');
+    await expect(subBQueued).resolves.toBe('queued');
+    expect(gate.snapshot()).toEqual({ running: 3, queued: 0 });
+
+    gate.release('main-1', 'test', 'query-1');
+    gate.releaseSession('query-1', 'subagent-ended', { subagentId: 'agent-b' });
+    expect(gate.snapshot()).toEqual({ running: 0, queued: 0 });
   });
 });

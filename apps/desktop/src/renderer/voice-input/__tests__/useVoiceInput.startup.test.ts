@@ -20,14 +20,26 @@ const mocks = vi.hoisted(() => ({
   startEngine: vi.fn<() => Promise<void>>(),
   stopEngine: vi.fn(),
   drainEngine: vi.fn(),
-  engines: [] as Array<{ emit: (chunk: PcmChunk) => void; keepAlive: boolean }>,
+  engines: [] as Array<{
+    emit: (chunk: PcmChunk) => void;
+    keepAlive: boolean;
+    options: {
+      keepAlive: boolean;
+      onStateChange?: (event: string, details?: Record<string, unknown>) => void;
+      onInterrupted?: (message: string) => void;
+    };
+  }>,
   prepareMicrophone: vi.fn(),
   releasePreparation: vi.fn(),
+  logDebug: vi.fn(),
+  logInfo: vi.fn(),
+  logWarn: vi.fn(),
+  prewarmAudio: vi.fn().mockResolvedValue(undefined),
   promptExpired: vi.fn(),
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.translate }) }));
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() }),
+  createLogger: () => ({ debug: mocks.logDebug, info: mocks.logInfo, warn: mocks.logWarn }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { warning: vi.fn(), error: vi.fn() } }));
 vi.mock('@/hooks/useCodexSessionExpiredPrompt', () => ({
@@ -49,7 +61,7 @@ vi.mock('@/hooks/useVoiceInputUsageStats', () => ({
 }));
 vi.mock('../workletUrl', () => ({ getVoiceInputWorkletUrl: () => '' }));
 vi.mock('../audioContextPool', () => ({
-  prewarmVoiceInputAudio: vi.fn().mockResolvedValue(undefined),
+  prewarmVoiceInputAudio: mocks.prewarmAudio,
 }));
 vi.mock('../WebMicAudioEngine', () => ({
   WebMicAudioEngine: class {
@@ -115,9 +127,6 @@ function chunk(index: number, amplitude = 512): PcmChunk {
   };
 }
 
-// useVoiceInput.start() 同步 claim 录音后立刻返回是否占用;启动流程(采集、授权
-// 确认、连接)在后台继续,测试里捕获的 starting 是 claim 结果,启动收尾由 act
-// 的刷新覆盖。
 function mount() {
   const connection = deferred<{ ok: true; runId: string }>();
   const mute = deferred<{ ok: true }>();
@@ -166,8 +175,12 @@ beforeEach(() => {
   mocks.stopEngine.mockReset();
   mocks.drainEngine.mockReset();
   mocks.promptExpired.mockReset();
+  mocks.prewarmAudio.mockReset().mockResolvedValue(undefined);
   mocks.releasePreparation.mockReset();
   mocks.prepareMicrophone.mockReset().mockReturnValue(mocks.releasePreparation);
+  mocks.logDebug.mockClear();
+  mocks.logInfo.mockClear();
+  mocks.logWarn.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -176,9 +189,6 @@ afterEach(() => {
 });
 
 describe('local voice capture independent of startup checks and cloud', () => {
-  // discussion_r4560895062 / unit: existing drains fail after a run already
-  // exists; Send may instead wait for startup, then its extra audio barrier.
-  // The real stop promise must reject that same attempt, not release Send.
   it('rejects Send when ASR fails in the post-start audio barrier', async () => {
     const h = mount();
     await act(async () => { h.mute.resolve({ ok: true }); h.result.current.start(); });
@@ -207,9 +217,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.stop).not.toHaveBeenCalled();
   });
 
-  // discussion_r4560047246: the real stop promise must reject Send when
-  // readiness fails after PCM arrives. Existing failures happen before stop
-  // or after a runId exists, missing this pending-start continuation (unit).
   it('rejects Send when readiness fails while stop waits for the pending start', async () => {
     const h = mount();
     const readiness = deferred<{ ok: false; error: string }>();
@@ -239,9 +246,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.stop).not.toHaveBeenCalled();
   });
 
-  // #6656 / discussion_r4548420426. Unit: the real stop promise gates Send.
-  // Existing tests only fail after stop IPC; ASR can fail earlier while the
-  // worklet or append-audio barrier drains. That same attempt must reject.
   it.each(['worklet', 'audio queue'] as const)('rejects Send when ASR errors during %s drain', async barrier => {
     const h = mount();
     await act(async () => {
@@ -277,10 +281,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.stop).not.toHaveBeenCalled();
   });
 
-  // #6656 / discussion_r4525445800: Main can emit refining/error before its
-  // stop IPC resolves. Existing startup tests never changed state during that
-  // reply. Unit: the real hook's public promise must gate Send until completion
-  // and reject failure, while a cancelled generation still ignores its reply.
   it('keeps the send continuation waiting for refinement after the stop IPC', async () => {
     mocks.settings.refinementEnabled = true;
     const h = mount();
@@ -363,9 +363,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'cancelled-stop' });
   });
 
-  // discussion_r4526952158: Main may dispose a failed ASR run and still reject
-  // cancel IPC. Admission is already revoked, so local cleanup cannot rely on
-  // a later done event; the public control must become usable again.
   it('finishes local cancellation and allows another recording when cancel IPC rejects', async () => {
     const h = mount();
     await act(async () => {
@@ -388,10 +385,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     await act(async () => { await h.result.current.cancel(); });
   });
 
-  // PR #6656 error cleanup also serves rich editors, whose event admission
-  // differs from textarea owners. Prior startup cases ended healthy runs.
-  // Minimal unit input: accepted run -> state(error) -> error -> unmount;
-  // native cancel must keep its run ID and must not dismiss the error notice.
   it('cleans a failed rich-editor run without turning its error into a successful completion', async () => {
     const h = mount();
     await act(async () => {
@@ -431,7 +424,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
       await vi.advanceTimersByTimeAsync(COMPOSER_LONG_PRESS_VOICE_INPUT_MS);
     });
     expect(h.api.prewarm).not.toHaveBeenCalled();
-    // Opening even an authorized device can switch Bluetooth headphones to call audio.
     expect(mocks.prepareMicrophone).not.toHaveBeenCalled();
     expect(mocks.startEngine).not.toHaveBeenCalled();
     expect(h.api.muteSystemAudio).not.toHaveBeenCalled();
@@ -578,6 +570,156 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.result.current.state).toBe('done');
   });
 
+  it('prompts to check the microphone after nine seconds of sent silence stops without recognition', async () => {
+    const h = mount();
+    const endCue = vi.fn();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'long-silence' });
+      await h.result.current.start();
+      for (let i = 0; i < 225; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    await act(async () => {
+      await h.result.current.stop({ onReadyForEndCue: endCue });
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBe('voiceInputOverlay.noSoundDetectedCheckMicrophone');
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'long-silence' });
+    expect(h.api.restoreSystemAudio).toHaveBeenCalled();
+    expect(endCue).toHaveBeenCalledOnce();
+    expect(mocks.logWarn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        stage: 'stop',
+        reason: 'long_silent_recording',
+        silentAudioMs: 9000,
+        promptShown: true,
+      }),
+    );
+  });
+
+  it('does not prompt to check the microphone after a short silent press', async () => {
+    const h = mount();
+    const endCue = vi.fn();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'short-silence' });
+      await h.result.current.start();
+      for (let i = 0; i < 25; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    await act(async () => {
+      await h.result.current.stop({ onReadyForEndCue: endCue });
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBeNull();
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'short-silence' });
+    expect(endCue).toHaveBeenCalledOnce();
+    expect(mocks.logInfo).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        stage: 'stop',
+        reason: 'silent_recording',
+        silentAudioMs: 1000,
+        promptShown: false,
+      }),
+    );
+  });
+
+  it('does not prompt to check the microphone when stopped before any frame arrives', async () => {
+    const h = mount();
+    const endCue = vi.fn();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'no-frames' });
+      await h.result.current.start();
+    });
+    await act(async () => {
+      await h.result.current.stop({ onReadyForEndCue: endCue });
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBeNull();
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'no-frames' });
+    expect(endCue).toHaveBeenCalledOnce();
+  });
+
+  it('does not prompt to check the microphone on an explicit cancel after long silence', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'cancelled-silence' });
+      await h.result.current.start();
+      for (let i = 0; i < 225; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    await act(async () => {
+      await h.result.current.cancel();
+    });
+    expect(h.result.current.state).toBe('done');
+    expect(h.result.current.lastError).toBeNull();
+    expect(h.api.stop).not.toHaveBeenCalled();
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'cancelled-silence' });
+  });
+
+  it('does not prompt to check the microphone when sound arrived after long silence', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'late-sound' });
+      await h.result.current.start();
+      for (let i = 0; i < 224; i += 1) mocks.engines[0].emit(chunk(i, 0));
+      mocks.engines[0].emit(chunk(224, 512));
+    });
+    let stopping!: Promise<void>;
+    await act(async () => {
+      stopping = h.result.current.stop();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+      await stopping;
+    });
+    expect(h.api.stop).toHaveBeenCalledOnce();
+    expect(h.api.cancel).not.toHaveBeenCalled();
+    expect(h.result.current.lastError).toBeNull();
+  });
+
+  it('does not prompt to check the microphone when recognition text arrived after long silence', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'late-text' });
+      await h.result.current.start();
+      for (let i = 0; i < 225; i += 1) mocks.engines[0].emit(chunk(i, 0));
+    });
+    act(() =>
+      h.api.onEvent.mock.calls.at(-1)![0]({
+        type: 'draft',
+        runId: 'late-text',
+        text: '你好',
+        source: 'partial',
+        segment: {
+          id: 'segment',
+          source: 'mic',
+          status: 'draft',
+          text: '你好',
+          updatedAt: 0,
+        },
+      }),
+    );
+    let stopping!: Promise<void>;
+    await act(async () => {
+      stopping = h.result.current.stop();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+      await stopping;
+    });
+    expect(h.api.stop).toHaveBeenCalledOnce();
+    expect(h.api.cancel).not.toHaveBeenCalled();
+    expect(h.result.current.lastError).toBeNull();
+  });
+
   it('preserves quiet sound present only in the final drained sub-chunk', async () => {
     const h = mount();
     await act(async () => {
@@ -602,9 +744,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.appendAudio).toHaveBeenLastCalledWith(chunk(1, 40));
   });
 
-  // Regression, 2026-11-11: the cue used to start together with the microphone
-  // request. Starting idle speakers delayed the first captured audio by about
-  // 450 ms, so the cue now follows the first retained PCM.
   it('retains all 8 seconds while both cloud and system mute are pending; signals ready and plays the cue only after PCM', async () => {
     const h = mount();
     const cue = vi.fn();
@@ -645,8 +784,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     });
     expect(mocks.startEngine).toHaveBeenCalledTimes(1);
     expect(h.api.start).not.toHaveBeenCalled();
-    // System mute touches the speakers too: without a cue it still waits for
-    // the microphone, which has not produced a frame yet.
     expect(h.api.muteSystemAudio).not.toHaveBeenCalled();
     await act(async () => {
       h.mute.resolve({ ok: true });
@@ -830,11 +967,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.api.appendAudio).toHaveBeenCalledExactlyOnceWith(chunk(0));
   });
 
-  // 测试价值：真实 useVoiceInput 连续 start/stop 后必须仍能停止当前麦克风。
-  // 依据：2026-11-09 旧 done 把新输入置为 done，后续 start 覆盖仍在采集的 engine。
-  // 缺口：已有 immediate-restart 测试只模拟旧 start 返回，没有旧 run 的 IPC 事件。
-  // 最小输入：A stop → B start → A done → B start 返回 → B stop；另保留早到 auth。
-  // tier: unit，mock 设备/IPC、假时钟；修复前定向墙钟 1.47s（16 过/1 失败）。
   it('ignores a cancelled run finishing while the next microphone is already open', async () => {
     const h = mount();
     await act(async () => { h.result.current.start(); });
@@ -847,7 +979,6 @@ describe('local voice capture independent of startup checks and cloud', () => {
     await act(async () => { h.result.current.start(); });
     const stopCount = mocks.stopEngine.mock.calls.length;
     await act(async () => {
-      // main can finish the cancelled connection after the next capture starts.
       h.connection.resolve({ ok: true, runId: 'old' });
     });
     act(() => {
@@ -891,5 +1022,192 @@ describe('local voice capture independent of startup checks and cloud', () => {
     expect(h.result.current.isCaptureReady).toBe(false);
     expect(h.result.current.isBusy).toBe(false);
     expect(h.api.start).not.toHaveBeenCalled();
+  });
+
+  it('defers shared AudioContext prewarm on mount until voice input is prepared for both editor and textTarget', () => {
+    const h = mount();
+    expect(h.api.prewarm).toHaveBeenCalledOnce();
+    expect(mocks.prewarmAudio).not.toHaveBeenCalled();
+
+    h.result.current.prepare();
+    expect(mocks.prewarmAudio).toHaveBeenCalledOnce();
+
+    mocks.prewarmAudio.mockClear();
+    h.api.prewarm.mockClear();
+    const fieldHook = renderHook(() =>
+      useVoiceInput(null, false, undefined, {
+        textTarget: {
+          getText: () => '',
+          getSelection: () => ({ from: 0, to: 0 }),
+          replace: () => ({ start: 0, end: 0 }),
+          focus: () => {},
+        },
+      }),
+    );
+    expect(h.api.prewarm).toHaveBeenCalledOnce();
+    expect(mocks.prewarmAudio).not.toHaveBeenCalled();
+
+    fieldHook.result.current.prepare();
+    expect(mocks.prewarmAudio).toHaveBeenCalledOnce();
+    expect(h.api.prewarm).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels an already-started ASR run immediately when silent stop runs while capture is still starting', async () => {
+    const capture = deferred<void>();
+    mocks.startEngine.mockReturnValueOnce(capture.promise);
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'stalled-capture-run' });
+      h.result.current.start();
+    });
+    expect(h.api.start).toHaveBeenCalledOnce();
+    expect(h.api.cancel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await h.result.current.stop();
+    });
+
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'stalled-capture-run' });
+    expect(mocks.stopEngine).toHaveBeenCalled();
+
+    await act(async () => {
+      capture.resolve();
+    });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a late-resolving ASR run immediately after cancel without waiting for capture start', async () => {
+    const capture = deferred<void>();
+    mocks.startEngine.mockReturnValueOnce(capture.promise);
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.result.current.start();
+    });
+    expect(h.api.start).toHaveBeenCalledOnce();
+
+    await act(async () => {
+      await h.result.current.cancel();
+    });
+    expect(h.api.cancel).not.toHaveBeenCalled();
+
+    await act(async () => {
+      h.connection.resolve({ ok: true, runId: 'late-asr-run' });
+    });
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'late-asr-run' });
+
+    await act(async () => {
+      capture.resolve();
+    });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels an already-started ASR run immediately on unmount while capture is still starting', async () => {
+    const capture = deferred<void>();
+    mocks.startEngine.mockReturnValueOnce(capture.promise);
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'unmount-stalled-run' });
+      h.result.current.start();
+    });
+    expect(h.api.start).toHaveBeenCalledOnce();
+
+    h.unmount();
+    expect(h.api.cancel).toHaveBeenCalledExactlyOnceWith({ runId: 'unmount-stalled-run' });
+
+    await act(async () => {
+      capture.resolve();
+    });
+    expect(h.api.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs capture failures at warn with controlled fields and still reports the interruption', async () => {
+    const h = mount();
+    await act(async () => {
+      h.mute.resolve({ ok: true });
+      h.connection.resolve({ ok: true, runId: 'capture-failed-run' });
+      h.result.current.start();
+    });
+    const callbacks = mocks.engines[0].options;
+    act(() => {
+      callbacks.onStateChange?.('audio_frame_stalled', {
+        elapsedMs: 2250,
+        contextState: 'suspended',
+        tracks: [
+          {
+            label: 'USB headset',
+            enabled: true,
+            muted: false,
+            readyState: 'live',
+            settings: { deviceId: 'secret-device' },
+          },
+        ],
+        error: 'raw error',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledWith('microphone capture failed', {
+      event: 'audio_frame_stalled',
+      elapsedMs: 2250,
+      contextState: 'suspended',
+      tracks: [{ enabled: true, muted: false, readyState: 'live' }],
+    });
+    expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toMatch(/USB headset|secret-device|raw error/);
+
+    act(() => {
+      callbacks.onStateChange?.('track_ended', {
+        label: 'USB headset',
+        enabled: false,
+        muted: true,
+        readyState: 'ended',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenLastCalledWith('microphone capture failed', {
+      event: 'track_ended',
+      track: { enabled: false, muted: true, readyState: 'ended' },
+    });
+    expect(JSON.stringify(mocks.logWarn.mock.calls)).not.toContain('USB headset');
+
+    act(() => {
+      callbacks.onStateChange?.('track_muted', {
+        label: 'USB headset',
+        enabled: true,
+        muted: true,
+        readyState: 'live',
+      });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledTimes(2);
+    expect(mocks.logDebug).toHaveBeenCalledWith(
+      'microphone engine',
+      'track_muted',
+      expect.objectContaining({ label: 'USB headset' }),
+    );
+
+    act(() => {
+      callbacks.onStateChange?.('context_state_changed', { state: 'interrupted', sampleRate: 48000 });
+    });
+    expect(mocks.logWarn).toHaveBeenLastCalledWith('microphone capture failed', {
+      event: 'context_state_changed',
+      contextState: 'interrupted',
+      sampleRate: 48000,
+    });
+    act(() => {
+      callbacks.onStateChange?.('context_state_changed', { state: 'running', sampleRate: 48000 });
+    });
+    expect(mocks.logWarn).toHaveBeenCalledTimes(3);
+    expect(mocks.logDebug).toHaveBeenLastCalledWith(
+      'microphone engine',
+      'context_state_changed',
+      expect.objectContaining({ state: 'running' }),
+    );
+
+    await act(async () => {
+      callbacks.onInterrupted?.('Microphone input stopped unexpectedly. Please try again.');
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(h.result.current.state).toBe('error');
+    expect(h.result.current.lastError).toBe('Microphone input stopped unexpectedly. Please try again.');
+    expect(h.api.cancel).toHaveBeenCalledWith({ runId: 'capture-failed-run' });
   });
 });

@@ -17,8 +17,28 @@ export type XdtMobileAudioErrorEvent = {
   captureId?: string;
 };
 
+export type XdtMobilePlaybackLevelEvent = {
+  itemId: string;
+  level: number;
+  playedMs: number;
+};
+
+export type XdtMobilePlaybackFinishedEvent = {
+  itemId: string;
+  playedMs: number;
+};
+
+export type XdtMobileRealtimeAudioStartOptions = {
+  sampleRate?: number;
+  bufferSize?: number;
+  captureId?: string;
+  voiceProcessing?: boolean;
+  allowBackground?: boolean;
+  playbackSampleRate?: number;
+};
+
 export type XdtMobileRealtimeAudioModule = {
-  start(options?: { sampleRate?: number; bufferSize?: number; captureId?: string }): Promise<{
+  start(options?: XdtMobileRealtimeAudioStartOptions): Promise<{
     backend?: 'ios-native' | 'android-native';
     inputPortTypes: string[];
     inputSampleRate: number;
@@ -26,15 +46,27 @@ export type XdtMobileRealtimeAudioModule = {
     ioBufferDurationMs?: number;
     sessionActivatedAt?: number;
     engineStartedAt?: number;
+    voiceProcessingActive?: boolean;
   } | void>;
   stop(): Promise<void>;
   stopAndDrain?(afterIndex: number, stoppedAt: number): Promise<XdtMobileAudioChunkEvent[]>;
   prewarm(): Promise<void>;
+  enqueuePlayback?(
+    itemId: string,
+    base64Pcm16: string,
+    sampleRate: number,
+    done: boolean,
+  ): Promise<boolean>;
+  stopPlayback?(): Promise<{ itemId?: string | null; playedMs: number }>;
+  setCaptureMuted?(muted: boolean): Promise<void>;
+  playCue?(kind: 'connected' | 'disconnect' | 'reconnected'): Promise<void>;
 };
 
 type XdtMobileRealtimeAudioEvents = {
   onAudioChunk: (event: XdtMobileAudioChunkEvent) => void;
   onAudioError: (event: XdtMobileAudioErrorEvent) => void;
+  onPlaybackLevel: (event: XdtMobilePlaybackLevelEvent) => void;
+  onPlaybackFinished: (event: XdtMobilePlaybackFinishedEvent) => void;
 };
 
 type NativeEventSource<TEvents extends Record<string, (event: never) => void>> = {
@@ -58,7 +90,15 @@ export function addAudioErrorListener(listener: (event: XdtMobileAudioErrorEvent
   return nativeModule.addListener('onAudioError', listener);
 }
 
-export async function startRealtimeAudio(options?: { sampleRate?: number; bufferSize?: number }): Promise<void> {
+export function addPlaybackLevelListener(listener: (event: XdtMobilePlaybackLevelEvent) => void) {
+  return nativeModule.addListener('onPlaybackLevel', listener);
+}
+
+export function addPlaybackFinishedListener(listener: (event: XdtMobilePlaybackFinishedEvent) => void) {
+  return nativeModule.addListener('onPlaybackFinished', listener);
+}
+
+export async function startRealtimeAudio(options?: XdtMobileRealtimeAudioStartOptions): Promise<void> {
   await nativeModule.start(options);
 }
 

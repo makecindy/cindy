@@ -1,5 +1,3 @@
-/** ghostConfirmDialogBridge.test — confirm 槽 main↔renderer 往返桥的单测。 */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -81,14 +79,13 @@ describe('ghostConfirmDialogBridge · fail closed', () => {
     expect(bridge.resolve('not-a-real-id', true)).toBe(false);
     const pending = bridge.request(ASK);
     expect(bridge.resolve(sent[0].requestId, true)).toBe(true);
-    expect(bridge.resolve(sent[0].requestId, false)).toBe(false); // 二次回包无效
+    expect(bridge.resolve(sent[0].requestId, false)).toBe(false);
     expect(await pending).toBe(true);
   });
 
   it('cancelAll 清在途:全清 / 只清某个插件', async () => {
     const { bridge } = makeBridge({ timeoutMs: 60_000 });
     const a = bridge.request(ASK);
-    // 第一单还在场时桥本身不拦(单飞在 confirmSlot),这里直接再投一单验证按 ghostId 清
     const b = bridge.request({ ...ASK, ghostId: 'g2' });
     expect(bridge.pendingCount).toBe(2);
 
@@ -98,6 +95,45 @@ describe('ghostConfirmDialogBridge · fail closed', () => {
 
     bridge.cancelAll();
     expect(await b).toBe(false);
+    expect(bridge.pendingCount).toBe(0);
+  });
+
+  it('forwards custom title, target window id, dismiss callbacks, and window close cancellation', async () => {
+    const dismiss = vi.fn();
+    let onClose: (() => void) | undefined;
+    const stopWatching = vi.fn();
+    const sendToWindow = vi.fn((_payload: GhostConfirmPush, _targetId?: number) => ({
+      windowId: 42,
+      dismiss,
+      onClosed: (callback: () => void) => {
+        onClose = callback;
+        return stopWatching;
+      },
+    }));
+    const bridge = new GhostConfirmDialogBridge({ sendToWindow, timeoutMs: 60_000 });
+
+    const first = bridge.request({ ...ASK, title: '接回以前的作品数据？' }, 42);
+    expect(sendToWindow).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '接回以前的作品数据？', body: ASK.body }),
+      42,
+    );
+    const firstId = sendToWindow.mock.calls[0][0].requestId;
+    expect(bridge.resolve(firstId, true, 99)).toBe(false);
+    expect(bridge.pendingCount).toBe(1);
+    expect(bridge.resolve(firstId, true, 42)).toBe(true);
+    expect(await first).toBe(true);
+    expect(stopWatching).toHaveBeenCalledTimes(1);
+    expect(dismiss).not.toHaveBeenCalled();
+
+    const second = bridge.request({ ...ASK, title: '删除作品数据？' }, 42);
+    const secondId = sendToWindow.mock.calls[1][0].requestId;
+    bridge.cancelAll();
+    expect(await second).toBe(false);
+    expect(dismiss).toHaveBeenCalledWith(secondId);
+
+    const third = bridge.request(ASK, 42);
+    onClose?.();
+    expect(await third).toBe(false);
     expect(bridge.pendingCount).toBe(0);
   });
 });

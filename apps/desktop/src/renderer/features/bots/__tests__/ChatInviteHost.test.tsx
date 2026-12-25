@@ -3,10 +3,10 @@ import { StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite } from '../ChatInviteHost';
+import { ChatInviteHost, reportMalformedChatInvite, requestChatInvite, requestPublicGroup } from '../ChatInviteHost';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
-const api = vi.hoisted(() => ({ previewInvite: vi.fn(), acceptInvite: vi.fn(), status: vi.fn() }));
+const api = vi.hoisted(() => ({ previewInvite: vi.fn(), acceptInvite: vi.fn(), hiddenGroups: vi.fn(), status: vi.fn() }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../botGroupStore', () => ({ refreshBotGroups: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn() } }));
@@ -20,6 +20,7 @@ function mount() {
 async function retry() { await act(async () => { fireEvent.click(screen.getByRole('button', { name: k('retryInvite') })); }); }
 beforeEach(() => {
   api.status.mockResolvedValue({ personalMask: false });
+  api.hiddenGroups.mockResolvedValue({ ok: true, groups: [] });
   vi.clearAllMocks();
   setDataOwnerGeneration('owner-a');
   api.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Invited group', inviterName: 'Host', joined: false });
@@ -27,10 +28,9 @@ beforeEach(() => {
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: { chatServer: api } } });
 });
 afterEach(async () => {
-  // Dismiss via the same user action as production, including queued invitations.
   cleanup();
   await act(async () => { mount(); });
-  while (screen.queryByRole('dialog')) fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
+  while (screen.queryByRole('dialog') || screen.queryByRole('alertdialog')) fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
   cleanup();
 });
 
@@ -85,6 +85,79 @@ it('opens an already joined group directly without accepting again', async () =>
   expect(api.acceptInvite).not.toHaveBeenCalled();
 });
 
+it.each(['server', 'host'])('opens a joined group when an older %s lacks hidden group support', async source => {
+  api.previewInvite.mockResolvedValueOnce({ ok: true, groupId: 'room', name: 'Group', joined: true });
+  if (source === 'server') api.hiddenGroups.mockResolvedValueOnce({ ok: false, errorCode: 'LIFECYCLE_UNAVAILABLE' });
+  else api.hiddenGroups.mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] unavailable'));
+  requestChatInvite(token); mount();
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/bots/groups/room'));
+  expect(api.acceptInvite).not.toHaveBeenCalled();
+});
+
+function hiddenInvitation(name = 'Group', revision = 2) {
+  api.previewInvite.mockResolvedValueOnce({ ok: true, groupId: 'room', name, joined: true });
+  api.hiddenGroups.mockResolvedValueOnce({ ok: true, groups: [{ id: 'other', name: 'Other', revision: 7 }, { id: 'room', name, revision }] });
+}
+
+it('offers to unhide the feedback group without rejoining or navigating before confirmation', async () => {
+  hiddenInvitation('Feedback', 3);
+  let finish!: (value: unknown) => void;
+  api.hiddenGroups.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  requestPublicGroup('cindy'); mount();
+  const restore = await screen.findByRole('button', { name: 'bots.groupChat.lifecycle.unhide' });
+  expect(api.previewInvite).toHaveBeenCalledExactlyOnceWith({ link: 'cindy://public-group/cindy' });
+  expect(api.hiddenGroups).toHaveBeenCalledExactlyOnceWith({ type: 'list' });
+  fireEvent.click(restore); fireEvent.click(restore);
+  expect(api.hiddenGroups).toHaveBeenCalledTimes(2);
+  expect(api.hiddenGroups).toHaveBeenLastCalledWith({ type: 'restore', id: 'room', revision: 3 });
+  expect(screen.getByTestId('location').textContent).toBe('/');
+  await act(async () => finish({ ok: true, groups: [] }));
+  expect(screen.getByTestId('location').textContent).toBe('/bots/groups/room');
+  expect(api.acceptInvite).not.toHaveBeenCalled();
+});
+
+it('keeps a group hidden when its link is dismissed', async () => {
+  hiddenInvitation();
+  requestChatInvite(token); mount();
+  await screen.findByRole('alertdialog');
+  fireEvent.click(screen.getByRole('button', { name: 'bots.close' }));
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  expect(screen.getByTestId('location').textContent).toBe('/');
+  expect(api.hiddenGroups).toHaveBeenCalledExactlyOnceWith({ type: 'list' });
+  expect(api.acceptInvite).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('discards the previous account’s confirmation when restore is in flight: %s', async pending => {
+  hiddenInvitation('Old group');
+  requestChatInvite(token); mount();
+  const restore = await screen.findByRole('button', { name: 'bots.groupChat.lifecycle.unhide' });
+  let finish!: (value: unknown) => void;
+  if (pending) {
+    api.hiddenGroups.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    fireEvent.click(restore);
+  }
+  act(() => setDataOwnerGeneration('owner-b'));
+  if (pending) await act(async () => finish({ ok: true, groups: [] }));
+  expect(screen.queryByText('Old group')).toBeNull();
+  expect(screen.getByTestId('location').textContent).toBe('/');
+  expect(api.hiddenGroups).toHaveBeenCalledTimes(pending ? 2 : 1);
+});
+
+it.each(['REVISION_CONFLICT', 'RESULT_UNKNOWN'])('requires a new preview instead of repeating a restore after %s', async errorCode => {
+  hiddenInvitation();
+  api.hiddenGroups.mockResolvedValueOnce({ ok: false, errorCode });
+  requestChatInvite(token); mount();
+  fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.lifecycle.unhide' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('bots.groupChat.lifecycle.restoreUnverified');
+  expect(screen.getByTestId('location').textContent).toBe('/');
+  hiddenInvitation('Group', 4);
+  await retry();
+  expect(api.previewInvite).toHaveBeenCalledTimes(2);
+  expect(api.hiddenGroups).toHaveBeenCalledTimes(3);
+  expect(api.hiddenGroups).toHaveBeenLastCalledWith({ type: 'list' });
+  expect(api.acceptInvite).not.toHaveBeenCalled();
+});
+
 it('reports a malformed clicked link once, without contacting the service', async () => {
   reportMalformedChatInvite(); reportMalformedChatInvite();
   mount();
@@ -130,7 +203,6 @@ it('discards an old account preview while preserving its target through account 
   await act(async () => finish({ ok: true, groupId: 'old-room', name: 'Private old result', inviterName: 'Old', joined: false }));
   expect(screen.queryByText('Private old result')).toBeNull();
   expect(screen.queryByRole('button', { name: k('accept') })).toBeNull();
-  // The new account previews the same target afresh.
   expect(api.previewInvite).toHaveBeenCalledTimes(2);
   expect(api.previewInvite).toHaveBeenLastCalledWith({ link });
   expect(api.acceptInvite).not.toHaveBeenCalled();

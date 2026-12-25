@@ -1,10 +1,3 @@
-/**
- * 并发改名与容量裁剪。
- *
- * 「不要有 Bug 造成词典重复增长」是这套同步最硬的约束。改名尤其危险:它是唯一一个
- * 把已积累的证据搬到另一个键下的操作,搬的方式稍有不慎,两台设备各搬一次就翻倍。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -23,7 +16,6 @@ import {
 
 describe('并发改名', () => {
   it('两台已收敛的电脑把同一个词改成同一个新名,频次不翻倍', () => {
-    // 先造出一个频次 5、带别名的词,并让两台电脑都持有它。
     let base = createEmptySyncState();
     let clock = createHlcClock('node-a', 1_000);
     for (let round = 0; round < 5; round += 1) {
@@ -38,7 +30,6 @@ describe('并发改名', () => {
     }
     expect(materializeDictionary(base).entries[0].frequency).toBe(5);
 
-    // 两台电脑各自把它改名成 Vibe Coding —— 互相还没同步。
     const a = renameTerm(base, createHlcClock('node-a', 5_000), {
       termKey: 'web coding',
       nextText: 'Vibe Coding',
@@ -53,9 +44,7 @@ describe('并发改名', () => {
     const merged = mergeSyncStates(a.state, b.state);
     const entries = materializeDictionary(merged).entries;
     expect(entries.map((entry) => entry.text)).toEqual(['Vibe Coding']);
-    // 关键:没有发生任何一次学习,频次就必须还是 5。
     expect(entries[0].frequency).toBe(5);
-    // 别名也不能翻倍。
     expect(entries[0].aliases.map((alias) => `${alias.text}:${alias.count}`)).toEqual(['webcoding:5']);
   });
 
@@ -121,7 +110,6 @@ describe('自动候选容量裁剪', () => {
     let state = createEmptySyncState();
     let clock = createHlcClock('node-a', 1_000);
 
-    // 一条手动词条(频次 1,是最弱的)+ 一条正式的自动词条。
     const manual = seedTerm(state, clock, {
       text: '内部代号',
       source: 'manual',
@@ -141,7 +129,6 @@ describe('自动候选容量裁剪', () => {
     state = entry.state;
     clock = entry.clock;
 
-    // 5 条自动候选,证据数各不相同。
     for (let index = 0; index < 5; index += 1) {
       const seeded = seedTerm(state, clock, {
         text: `候选-${index}`,
@@ -158,11 +145,8 @@ describe('自动候选容量裁剪', () => {
     expect(pruned.changed).toBe(true);
 
     const materialized = materializeDictionary(pruned.state);
-    // 手动与正式词条一条不少。
     expect(materialized.entries.map((item) => item.text).sort()).toEqual(['内部代号', '正式词']);
-    // 只留下证据最多的两条候选。
     expect(materialized.candidates.map((item) => item.text).sort()).toEqual(['候选-3', '候选-4']);
-    // 裁剪不写抑制:这些词日后再被学到应该能正常回来。
     expect(materialized.suppressedTexts).toEqual([]);
   });
 
@@ -224,7 +208,6 @@ describe('搬移 tag 的形状', () => {
       nowMs: 2_000,
     });
 
-    // 状态整体必须仍然合法:同步出去的每一帧都要过这道校验。
     expect(isValidSyncState(renamed.state)).toBe(true);
     for (const record of Object.values(renamed.state.records)) {
       for (const tag of Object.keys(record.incarnations)) {
@@ -255,8 +238,6 @@ describe('搬移 tag 的形状', () => {
       }
     }
 
-    // 定长派生:所有 tag 长度都一样(原始 tag 的 nodeId 段长度恰好也可能不同,
-    // 这里只要求搬移之后不再增长)。
     expect(Math.max(...lengths) - Math.min(...lengths)).toBeLessThanOrEqual(
       'node-a'.length - 'mv0000000'.length + 'mv0000000'.length,
     );

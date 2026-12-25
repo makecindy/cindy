@@ -1,0 +1,118 @@
+name: docs
+
+# 用户文档站（apps/docs）的检查与发布通知。
+#
+# - PR：检查 frontmatter / 成对页面 / sources 路径，并构建国际版和中国版
+#   （构建时校验站内链接）。
+# - main：构建通过后通知官网仓库 makecindy/cindy-site 发布文档站。
+#   通知需要 repository secret `DOCS_SITE_DISPATCH_TOKEN`（只授予 cindy-site
+#   contents:write 的 fine-grained token 或 GitHub App token，用于
+#   repository_dispatch）。没配也不影响发布：官网仓库每小时兜底检查一次
+#   apps/docs 是否有新提交。
+#
+# 文档站自身不进 client-ci：scripts/ci-changes.mjs 把 apps/docs/** 视为
+# 不影响客户端回归的路径。
+
+on:
+  pull_request:
+    paths:
+      - 'apps/docs/**'
+      - 'docs/faq*.md'
+      - 'docs/privacy-and-telemetry*.md'
+      - 'docs/offline-buddy-setup*.md'
+      - 'apps/desktop/src/renderer/i18n/locales/**/common.json'
+      - '.github/workflows/docs.yml'
+      - '.github/workflows/docs-sync.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'apps/docs/**'
+      - 'docs/faq*.md'
+      - 'docs/privacy-and-telemetry*.md'
+      - 'docs/offline-buddy-setup*.md'
+      - 'apps/desktop/src/renderer/i18n/locales/**/common.json'
+      - '.github/workflows/docs.yml'
+  schedule:
+    - cron: '19 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+env:
+  ASTRO_TELEMETRY_DISABLED: '1'
+
+jobs:
+  build:
+    name: docs (${{ matrix.market }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        market: [global, cn]
+    defaults:
+      run:
+        working-directory: apps/docs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          package_json_file: apps/docs/package.json
+          run_install: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/docs/pnpm-lock.yaml
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Load published guide data for the weekly audit
+        if: github.event_name == 'schedule'
+        run: |
+          (cd ../.. && bash apps/docs/scripts/snapshot-store.sh read)
+          node scripts/snapshot.mjs restore
+
+      - name: Check content
+        shell: bash
+        if: matrix.market == 'global'
+        run: |
+          pnpm check 2>&1 | tee "$RUNNER_TEMP/docs-check.log"
+          if [[ "$GITHUB_EVENT_NAME" = schedule ]]; then
+            sed -n 's/^warning: /- /p' "$RUNNER_TEMP/docs-check.log" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          pnpm build:${{ matrix.market }}
+          node scripts/check-edition.mjs dist ${{ matrix.market }}
+
+  notify-site:
+    needs: build
+    if: github.event_name == 'push' && github.repository == 'makecindy/cindy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ask cindy-site to publish the docs
+        env:
+          GH_TOKEN: ${{ secrets.DOCS_SITE_DISPATCH_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::notice::DOCS_SITE_DISPATCH_TOKEN is not set; cindy-site will pick up $SHA on its hourly check."
+            exit 0
+          fi
+          gh api repos/makecindy/cindy-site/dispatches \
+            -f event_type=cindy-docs-updated \
+            -f "client_payload[sha]=$SHA"

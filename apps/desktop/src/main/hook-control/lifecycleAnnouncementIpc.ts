@@ -10,10 +10,6 @@ interface LifecycleAnnouncementLogger {
   warn(message: string, error?: unknown): void;
 }
 
-/**
- * Persist a lifecycle-notification preference without leaking filesystem details
- * across the Electron IPC boundary.
- */
 export function setLifecycleAnnouncementFromIpc(
   manager: LifecycleAnnouncementManager,
   enabled: boolean,

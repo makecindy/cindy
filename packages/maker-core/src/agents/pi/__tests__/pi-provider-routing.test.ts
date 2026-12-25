@@ -21,6 +21,7 @@ import { CINDY_BRIDGE_EXTENSION_SOURCE } from "../cindy-bridge-source.js";
 import { CINDY_SUBAGENT_EXTENSION_SOURCE } from "../cindy-subagent-source.js";
 import { piCacheRouteKey } from '../cache-compatibility.js';
 import * as piSubagentRuns from '../pi-subagent-runs.js';
+import { Session } from "../../../session.js";
 
 const captured = vi.hoisted(() => ({
   args: [] as string[],
@@ -37,6 +38,7 @@ const captured = vi.hoisted(() => ({
     | undefined
   >,
   closes: 0,
+  closeError: undefined as Error | undefined,
   onExit: undefined as
     | undefined
     | ((info: {
@@ -47,6 +49,8 @@ const captured = vi.hoisted(() => ({
   initialModel: undefined as string | undefined,
   runtimeProvider: undefined as string | undefined,
   runtimeModel: undefined as string | undefined,
+  switchSessionProvider: undefined as string | undefined,
+  switchSessionModel: undefined as string | undefined,
   remoteModels: new Map<string, string>(),
   refreshAckMode: 'ok' as 'ok' | 'invalid',
   hasRefreshCommand: true,
@@ -68,7 +72,6 @@ vi.mock("../transport.js", () => ({
     env: Record<string, string | undefined>;
     onProcessSpawned?: (pid: number) => void | (() => void);
   }) => {
-    // spawn 参数断言移到 transport 工厂(spawn 行为在 stdio transport)。
     captured.spawnBinaryPath = opts.binaryPath;
     captured.args = [...opts.args];
     captured.env = { ...(opts.env ?? {}) };
@@ -183,21 +186,30 @@ vi.mock("../rpc-client.js", () => {
         }
         if (response.success && command.type === "get_commands" &&
             !Array.isArray((response.data as { commands?: unknown } | undefined)?.commands)) {
-          // Match the real RPC envelope and provenance contract. Malformed
-          // defaults start catalog retries that can leak into a later case's
-          // shared request buffer on slower runners (Windows unit shard 1/4).
           return { type: 'response', command: 'get_commands', success: true,
             data: { commands: captured.hasRefreshCommand
-              ? [{ name: 'cindy-native-provider-refresh', source: 'extension',
-                sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
-                  'extensions', 'cindy-native-provider-refresh.ts') } }] : [] } };
+              ? [
+                  { name: 'cindy-native-provider-refresh', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                  { name: 'cindy-runtime-settings-reload', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                ] : [] } };
+        }
+        if (response.success && command.type === "prompt"
+            && command.message === "/cindy-runtime-settings-reload") {
+          const file = path.join(String(captured.env.PI_CODING_AGENT_DIR), 'settings.json');
+          const remote = captured.remoteModels.get(file)
+            ?? [...captured.remoteModels].find(([name]) => name.endsWith('/settings.json'))?.[1];
+          this.nativeSettings = JSON.parse(remote ?? readFileSync(file, 'utf8'));
         }
         if (response.success && command.type === "set_model") {
           captured.runtimeProvider = String(command.provider);
           captured.runtimeModel = String(command.modelId);
         } else if (response.success && command.type === "switch_session") {
-          captured.runtimeProvider = captured.initialProvider;
-          captured.runtimeModel = captured.initialModel;
+          captured.runtimeProvider = captured.switchSessionProvider ?? captured.initialProvider;
+          captured.runtimeModel = captured.switchSessionModel ?? captured.initialModel;
         }
         if (response.success && command.type === "get_state") {
           const data = (response.data ?? {}) as Record<string, unknown>;
@@ -223,6 +235,7 @@ vi.mock("../rpc-client.js", () => {
       async close(): Promise<void> {
         this.isClosed = true;
         captured.closes += 1;
+        if (captured.closeError) throw captured.closeError;
       }
     },
   };
@@ -272,10 +285,6 @@ describe("Pi provider-aware model routing", () => {
   const openSessions = new Set<Awaited<ReturnType<PiAgent['startSession']>>>();
   let restoreStartSession = () => {};
 
-  /**
-   * runtime 文件名带每运行时 nonce(dev + 打包版 / passive 共用 userData 时的跨实例隔离),
-   * 所以按「前缀 + sessionId」找,不能再拼死名字。前缀含 sessionId → 不会串到别的用例。
-   */
   const runtimeFileOf = (prefix: string, sessionId: string): string => {
     const dir = path.join(agentHome, "runtime");
     const name = readdirSync(dir).find((f) =>
@@ -297,11 +306,14 @@ describe("Pi provider-aware model routing", () => {
     captured.onEvent = undefined;
     captured.requestOptions = [];
     captured.closes = 0;
+    captured.closeError = undefined;
     captured.onExit = undefined;
     captured.initialProvider = undefined;
     captured.initialModel = undefined;
     captured.runtimeProvider = undefined;
     captured.runtimeModel = undefined;
+    captured.switchSessionProvider = undefined;
+    captured.switchSessionModel = undefined;
     captured.remoteModels.clear();
     captured.refreshAckMode = 'ok';
     captured.hasRefreshCommand = true;
@@ -324,9 +336,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   afterEach(async () => {
-    // Closing only the mock RPC process does not dispose the real handle's
-    // retry lifecycle. Stop remaining sessions before deleting their fixtures;
-    // explicit closes remove themselves, so teardown never double-closes them.
     try {
       await Promise.all([...openSessions].map((handle) => handle.close()));
     } finally {
@@ -337,10 +346,8 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
-  // #12920, unit: the existing switch tests only cover a running task. At
-  // startup an inherited Codex model missing from both Pi catalogs must fail
-  // before spawning Pi, while the same saved route may still open.
-  it('rejects an unsupported inherited model only for a new Maker task', async () => {
+  it('rejects a missing model on the selected native source for new and existing tasks', async () => {
+    const models = [{ id: 'gpt-6-sol', wireId: 'gpt-6-sol' }];
     const agent = new PiAgent({
       auth: {
         getState: async () => ({ authenticated: true }),
@@ -356,7 +363,7 @@ describe("Pi provider-aware model routing", () => {
         providers: [{
           id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
           baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
-          models: [{ id: 'gpt-6-sol' }],
+          models,
         }],
         env: {},
       }),
@@ -367,11 +374,124 @@ describe("Pi provider-aware model routing", () => {
       .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
     expect(captured.spawnBinaryPath).toBeUndefined();
 
-    const existing = await agent.startSession({ ...options, isNewMakerTask: async () => false });
-    await existing.close();
+    await expect(agent.startSession({ ...options, isNewMakerTask: async () => false }))
+      .rejects.toThrow("Model 'chatgpt/gpt-6.2-sol' is unavailable in the current Pi catalog.");
+    expect(captured.spawnBinaryPath).toBeUndefined();
+
+    models.push({ id: options.model, wireId: 'gpt-6.2-sol' });
+    const restored = await agent.startSession({ ...options, isNewMakerTask: async () => false });
+    expect(captured.initialProvider).toBe('openai-codex');
+    expect(captured.initialModel).toBe('gpt-6.2-sol');
+    await restored.close();
   });
 
-  // Standard: the actual Pi launch passes the host account to auth and both authenticated proxy scopes.
+  describe('cold subscription routing', () => {
+    const model = 'chatgpt/gpt-6.2-sol';
+    function coldAgent(route: 'missing' | 'absent' | 'failed' | 'retained' | 'alias') {
+      return new PiAgent({
+        auth: {
+          getState: async () => ({ authenticated: true }),
+          triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {},
+          getAuthEnv: async () => ({}),
+        },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:9' },
+        binaryPath: path.join(agentHome, 'pi'),
+        logger: noopLogger,
+        resolvePiAgentHome: () => agentHome,
+        capabilityAdditions: { availableModels: [] },
+        resolvePiRuntimeModels: () => [],
+        resolvePiRuntimeModelDescriptor: () => route === 'retained' ? {
+          id: model, displayName: 'Retained', contextWindow: 200_000, efforts: ['low'], defaultEffort: 'low',
+        } : null,
+        resolvePiGatewayModelApi: () => 'openai-responses',
+        resolvePiNativeProviders: async () => {
+          if (route === 'failed') throw new Error('catalog read failed');
+          return {
+            providers: route === 'missing' || route === 'alias' ? [{
+              id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
+              baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
+              models: [{ id: 'native-sol' }],
+              modelIdAliases: route === 'alias' ? { [model]: 'native-sol' } : undefined,
+            }] : [],
+            env: {},
+          };
+        },
+      });
+    }
+
+    function savedTask(resume: boolean) {
+      const resumeSessionId = resume ? path.join(agentHome, 'saved.jsonl') : undefined;
+      if (resumeSessionId) writeFileSync(resumeSessionId, '{"type":"session","id":"saved"}\n');
+      return { workingDir: cwd, model, resumeSessionId, isNewMakerTask: async () => false };
+    }
+
+    it.each([
+      ['missing', undefined, false], ['missing', undefined, true],
+      ['absent', 'openai', false], ['absent', 'openai', true],
+    ] as const)('prompts before spawn for %s (source %s, resume %s)', async (route, providerId, resume) => {
+      await expect(coldAgent(route).startSession({ ...savedTask(resume), providerId }))
+        .rejects.toThrow("Choose a different model for this task.");
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps the explicit native-source rejection on resume', async () => {
+      await expect(coldAgent('missing').startSession({ ...savedTask(true), providerId: 'openai' }))
+        .rejects.toMatchObject({ message: `Model '${model}' is unavailable in the current Pi catalog.` });
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps explicit gateway selection separate from an unstored source', async () => {
+      await expect(coldAgent('absent').startSession({ ...savedTask(true), providerId: null }))
+        .rejects.toThrow('[PI_GATEWAY_PROTOCOL_UNAVAILABLE]');
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it.each([
+      ['alias', undefined], ['retained', 'openai'], ['failed', undefined], ['failed', 'openai'],
+    ] as const)('preserves %s routing on resume (source %s)', async (route, providerId) => {
+      const task = { ...savedTask(true), providerId };
+      const handle = await coldAgent(route).startSession(task);
+      expect(captured.requests).toContainEqual({ type: 'switch_session', sessionPath: task.resumeSessionId });
+      expect(captured.initialProvider).toBe(route === 'alias' ? 'openai-codex' : 'cindy');
+      expect(captured.initialModel).toBe(route === 'alias' ? 'native-sol' : model);
+      await handle.close();
+    });
+  });
+
+  it('projects the upgraded subscription model into the next Pi launch', async () => {
+    const oldModel = 'gpt-6.1-sol';
+    const newModel = 'gpt-6.2-sol';
+    const oldBinary = path.join(agentHome, 'pi-1.5.2');
+    const newBinary = path.join(agentHome, 'pi-1.7.0');
+    let activeBinary = oldBinary;
+    const deps = byomDeps(async ({ runtimeBinaryPath }) => ({
+      providers: [{
+        id: 'openai-codex', sourceProviderId: 'openai', name: 'ChatGPT',
+        baseUrl: 'http://127.0.0.1:9', inheritModels: true,
+        models: (runtimeBinaryPath === newBinary ? [oldModel, newModel] : [oldModel]).map(id => ({
+          id: `chatgpt/${id}`, wireId: id, api: 'openai-codex-responses' as const,
+        })),
+      }], env: {},
+    }));
+    const agent = new PiAgent({ ...deps, get binaryPath() { return activeBinary; } });
+    for (const [binary, model, expectedModels] of [
+      [oldBinary, oldModel, [oldModel]], [newBinary, newModel, [oldModel, newModel]],
+    ] as const) {
+      activeBinary = binary;
+      const session = await agent.startSession({
+        sessionId: 'managed-upgrade', workingDir: cwd, providerId: 'openai', model: `chatgpt/${model}`,
+      });
+      try {
+        const config = JSON.parse(readFileSync(path.join(captured.env.PI_CODING_AGENT_DIR!, 'models.json'), 'utf8'));
+        expect(config.providers['openai-codex'].models.map((entry: { id: string }) => entry.id)).toEqual(expectedModels);
+        expect(captured.spawnBinaryPath).toBe(binary);
+        expect(captured.args[captured.args.indexOf('--provider') + 1]).toBe('openai-codex');
+        expect(captured.args[captured.args.indexOf('--model') + 1]).toBe(model);
+      } finally { await session.close(); }
+    }
+  });
+
   it('binds the selected subscription account to the root and same-provider child proxy tokens', async () => {
     const account: NativeSubscriptionAccount = { id: 'fixture-b', configDir: '/fixture/.codex-b',
       assertCurrent: () => {}, readState: async () => ({ authenticated: true }) };
@@ -403,6 +523,23 @@ describe("Pi provider-aware model routing", () => {
     expect(release).toHaveBeenCalledTimes(register.mock.calls.length);
   });
 
+  it("keeps the Pi extension transpile cache off the system temp dir", async () => {
+    const agent = new PiAgent({
+      auth: { getState: async () => ({ authenticated: true, authSource: 'api-key' as const }),
+        triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: { endpoint: 'http://127.0.0.1:9' }, binaryPath: path.join(agentHome, 'pi'),
+      logger: noopLogger, resolvePiAgentHome: () => agentHome,
+      resolvePiNativeProviders: async () => ({ providers: [{ id: 'relay', name: 'Relay',
+        baseUrl: 'https://relay.example/v1', api: 'openai-responses' as const,
+        models: [{ id: 'private-sol', supportsFastMode: true }, { id: 'no-fast' }] }], env: {} }),
+    });
+    const handle = await agent.startSession({ sessionId: 'jiti-cache-off-temp', workingDir: cwd,
+      permissionMode: 'bypassPermissions', model: 'private-sol', providerId: 'relay' });
+    try {
+      expect(captured.env.JITI_FS_CACHE).toBe('0');
+    } finally { await handle.close(); }
+  });
+
   it("keeps native Fast in the host even when a Full Access shell can rewrite old preference files", async () => {
     let fast = false;
     const agent = new PiAgent({
@@ -419,7 +556,6 @@ describe("Pi provider-aware model routing", () => {
       getPriceVariant: () => fast ? 'priority' : 'standard' });
     expect(captured.env.CINDY_PI_MODEL_REQUEST_PREFS_FILE).toBeUndefined();
     expect(readdirSync(path.join(agentHome, 'runtime')).some(name => name.startsWith('request-prefs-'))).toBe(false);
-    // Even a known/replayed legacy path and attacker-authored fast=true are inert.
     const file = path.join(agentHome, 'runtime', 'request-prefs-attacker.json');
     writeFileSync(file, JSON.stringify({ fast: true, models: [{ provider: 'relay', id: 'private-sol' }] }));
     const source = CINDY_BRIDGE_EXTENSION_SOURCE.slice(
@@ -504,14 +640,12 @@ describe("Pi provider-aware model routing", () => {
       captured.requests.filter((request) => request.type === 'set_thinking_level');
     expect(thinkingCalls().at(-1)).toEqual({ type: 'set_thinking_level', level: 'max' });
 
-    // ① 带显式 effort 的跨模型切换：set_model 后下发该档。
     const afterStartup = thinkingCalls().length;
     await handle.setModel!('model-b', { providerId: 'native-b', effort: 'low' });
     expect(thinkingCalls().slice(afterStartup)).toContainEqual({
       type: 'set_thinking_level', level: 'low',
     });
 
-    // ② 不带 effort 切回：恢复会话原档位（mutableEffort 已被①更新为 low）。
     const beforeRestore = thinkingCalls().length;
     await handle.setModel!('model-a', { providerId: 'native-a' });
     expect(captured.requests.slice(beforeRestore)).toContainEqual({
@@ -571,19 +705,15 @@ describe("Pi provider-aware model routing", () => {
       effort: 'max',
     });
 
-    // ① set_thinking_level 超时/链路抛错：模型路由已确认，setModel 必须照常完成，
-    //    不能把已成功的切换变成失败（否则子代理快照收尾被跳过，pending 卡死委派）。
     captured.failThinkingLevel = 'throw';
     await expect(handle.setModel!('model-b', { providerId: 'native-b', effort: 'low' }))
       .resolves.toBeUndefined();
     expect(handle.getEffort!()).toBe('max');
 
-    // ② set_thinking_level 被拒：mutableEffort 不跟随未生效的目标档。
     captured.failThinkingLevel = 'reject';
     await handle.setModel!('model-a', { providerId: 'native-a', effort: 'low' });
     expect(handle.getEffort!()).toBe('max');
 
-    // ③ 成功路径不受影响：恢复生效后 getEffort 报新档。
     captured.failThinkingLevel = null;
     await handle.setModel!('model-b', { providerId: 'native-b', effort: 'low' });
     expect(handle.getEffort!()).toBe('low');
@@ -666,7 +796,6 @@ describe("Pi provider-aware model routing", () => {
     };
     const agent = new PiAgent(deps);
 
-    // 同名模型显式选 OpenAI 订阅时必须走 compat gateway，而不是被任一 BYOM 抢走。
     const handle = await agent.startSession({
       sessionId: "provider-routing",
       workingDir: cwd,
@@ -681,7 +810,6 @@ describe("Pi provider-aware model routing", () => {
     ).toEqual(["--provider", "cindy"]);
     expect(authProviderIds).toEqual(["openai"]);
 
-    // models.json 现落在每会话隔离的 configHome(PI_CODING_AGENT_DIR),不再在共享 agentHome 根。
     const models = JSON.parse(
       readFileSync(
         path.join(captured.env.PI_CODING_AGENT_DIR as string, "models.json"),
@@ -763,7 +891,16 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("uses explicit output caps and a context-bounded fallback for gateway and native models", async () => {
+    const minimax = {
+      id: "minimax/minimax-m4",
+      displayName: "MiniMax M4",
+      contextWindow: 1_000_000,
+      maxOutputTokens: 524_288,
+      efforts: [],
+      defaultEffort: null,
+    };
     const availableModels: ModelDescriptor[] = [
+      minimax,
       {
         id: "gateway-fallback-model",
         displayName: "Gateway fallback",
@@ -774,8 +911,8 @@ describe("Pi provider-aware model routing", () => {
       {
         id: "gateway-explicit-model",
         displayName: "Gateway explicit",
-        contextWindow: 200_000,
-        maxOutputTokens: 90_000,
+        contextWindow: 1_000_000,
+        maxOutputTokens: 524_288,
         efforts: [],
         defaultEffort: null,
       },
@@ -856,7 +993,7 @@ describe("Pi provider-aware model routing", () => {
       sessionId: "max-tokens-gateway",
       workingDir: cwd,
       model: "gateway-fallback-model",
-      providerId: "openai",
+      providerId: "xd",
     });
     const gatewayModels = JSON.parse(
       readFileSync(
@@ -868,13 +1005,14 @@ describe("Pi provider-aware model routing", () => {
     };
     expect(gatewayModels.providers.cindy?.models).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({ id: minimax.id, contextWindow: 1_000_000, maxTokens: 262_144 }),
         expect.objectContaining({
           id: "gateway-fallback-model",
           maxTokens: 65_536,
         }),
         expect.objectContaining({
           id: "gateway-explicit-model",
-          maxTokens: 90_000,
+          maxTokens: 524_288,
         }),
         expect.objectContaining({
           id: "gateway-small-context-model",
@@ -884,6 +1022,7 @@ describe("Pi provider-aware model routing", () => {
     );
     await gatewayHandle.close();
 
+    minimax.maxOutputTokens = 32_000;
     const nativeHandle = await agent.startSession({
       sessionId: "max-tokens-native",
       workingDir: cwd,
@@ -898,6 +1037,9 @@ describe("Pi provider-aware model routing", () => {
     ) as {
       providers: Record<string, { models?: Array<Record<string, unknown>> }>;
     };
+    expect(nativeModels.providers.cindy?.models).toContainEqual(
+      expect.objectContaining({ id: minimax.id, contextWindow: 1_000_000, maxTokens: 32_000 }),
+    );
     expect(nativeModels.providers.native?.models).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -1095,9 +1237,6 @@ describe("Pi provider-aware model routing", () => {
             ],
           },
           {
-            // #11460: a custom provider has no row in Pi's bundled catalog, so every
-            // model here is a full entry. Custom providers legitimately have no price
-            // sheet, yet Pi still dereferences `model.cost.tiers` when a turn finishes.
             id: "mify",
             sourceProviderId: "mify",
             name: "Mify",
@@ -1170,10 +1309,6 @@ describe("Pi provider-aware model routing", () => {
       }),
     ]);
     expect(models.providers.xai?.models?.[0]).not.toHaveProperty("api");
-    // #11460: Pi charges every finished turn through `calculateCost`, which reads
-    // `model.cost.tiers` without a guard, and pi-harness.md §5 makes the host catalog
-    // the only source of rates with "缺省按 0". No row may omit `cost` — otherwise the
-    // turn dies on `undefined is not an object (evaluating 'model.cost.tiers')`.
     expect(models.providers.mify?.models).toEqual([
       expect.objectContaining({
         id: "xiaomi/mimo-v2.6-flash",
@@ -1445,7 +1580,6 @@ describe("Pi provider-aware model routing", () => {
                 },
               },
               {
-                // Public model ID differs from wire ID; only the wire identity is learned.
                 id: "glm-5.3",
                 wireId: "glm-5.3-wire",
                 api: "openai-completions",
@@ -1456,7 +1590,6 @@ describe("Pi provider-aware model routing", () => {
             ],
           },
           {
-            // BYOM：models.json 键是命名空间化 runtime id，会话/自愈键是 sourceProviderId。
             id: "cindy-byom-opencode-go",
             sourceProviderId: "opencode-go",
             name: "OpenCode Go (BYOM)",
@@ -1497,12 +1630,10 @@ describe("Pi provider-aware model routing", () => {
           maxTokensField: "max_tokens",
         }),
       }),
-      // The learned wire model is distinct from the public model alias.
       expect.objectContaining({
         id: "glm-5.3-wire",
       }),
     ]);
-    // BYOM 命名空间 provider 用 sourceProviderId 命中同一条学习结果。
     expect(models.providers["cindy-byom-opencode-go"]?.models).toEqual([
       expect.objectContaining({
         id: "glm-5.3-flash",
@@ -1538,17 +1669,12 @@ describe("Pi provider-aware model routing", () => {
         const message = { role: 'user', content: [{ type: 'text', text: 'try cache' }] };
         captured.onEvent!({ type: 'message_start', message });
         const key = createHash('sha256').update(JSON.stringify(message)).digest('hex');
-        // Older registries still acknowledge the exact direct-input snapshot.
         captured.onEvent!({ type: 'extension_ui_request', method: 'input', title: 'cindy:cache-input',
           id: 'cache-input', placeholder: JSON.stringify({ key, direct: mode !== 'queued' }) });
-        // Expiry or another session's learning during the request must not
-        // change whether this input actually started with the override.
         active = !expected;
-        captured.onEvent!({ type: 'agent_start' }); // Pi's native retry, no new user.
+        captured.onEvent!({ type: 'agent_start' });
         captured.onEvent!({ type: 'message_start', message: { role: 'assistant', content: [] } });
-        // Consumed steer is another user message in the same execution. It
-        // must neither refresh the receipt nor treat an auto-retry as input.
-        captured.onEvent!({ type: 'agent_start' }); // continue() may flush steering as its first message.
+        captured.onEvent!({ type: 'agent_start' });
         captured.onEvent!({ type: 'queue_update', steering: ['steer'], followUp: [] });
         captured.onEvent!({ type: 'queue_update', steering: [], followUp: [] });
         const steer = { role: 'user', content: [{ type: 'text', text: 'steer' }] };
@@ -1952,8 +2078,6 @@ describe("Pi provider-aware model routing", () => {
     expect(
       captured.requests.filter((request) => request.type === "set_model"),
     ).toEqual([]);
-    // The snapshot also persists the alias route table for Subagent model
-    // normalization, so assert the rebuilt identity rather than exact shape.
     expect(JSON.parse(readFileSync(snapshotPath, "utf8"))).toMatchObject({
       model: "grok-4.6",
       provider: "xai",
@@ -2029,7 +2153,6 @@ describe("Pi provider-aware model routing", () => {
       unknown
     >;
     expect(cleared).toMatchObject({ model: "grok-4.6", provider: "xai" });
-    // The point of this test: the stuck pending flag must be gone.
     expect(cleared.pending).toBeUndefined();
     await handle.close();
   });
@@ -2889,7 +3012,6 @@ describe("Pi provider-aware model routing", () => {
     expect(resolvedProviders).toEqual(["native-a"]);
     captured.requests.length = 0;
     await handle.setModel!("xai/grok-4.6", { providerId: null });
-    // Changing the gateway connection identity may refresh its cache route rules.
     expect(resolvedProviders.slice(1).every(id => id === null)).toBe(true);
     expect(captured.requests).toContainEqual({
       type: "set_model",
@@ -3177,7 +3299,6 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  // #12298: 断开的订阅来源不得进子代理路由 —— 按它的名字派发会在首次上游请求时必败。
   it("keeps a disconnected subscription source out of the subagent model routes", async () => {
     const deps = byomDeps(
       async () => ({
@@ -3215,7 +3336,6 @@ describe("Pi provider-aware model routing", () => {
         },
       ],
     );
-    // 宿主知道自己这条来源已断开(账号断开或被移除)。
     deps.isNativeProviderSourceConnected = sourceProviderId => sourceProviderId !== "openai";
     const handle = await new PiAgent(deps).startSession({
       sessionId: "subagent-disconnected-subscription",
@@ -3234,9 +3354,7 @@ describe("Pi provider-aware model routing", () => {
         Array<{ provider: string; model: string; sourceProviderId?: string }>
       >;
     };
-    // 断开来源的两个名字都不再出现在路由里。
     expect(runtime.modelRoutes["chatgpt/gpt-5.5-pro"]).toBeUndefined();
-    // 另一个仍连接的同名来源照常可指定。
     expect(runtime.modelRoutes["gpt-5.5-pro"]).toEqual([
       {
         provider: "magpie",
@@ -3315,7 +3433,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("keeps subscription sources in the subagent model routes when the host has no connection state", async () => {
-    // 宿主没给判据(读不到结论)→ 不剔除:宁可多列也不误伤可用来源。
     const deps = byomDeps(
       async () => ({
         providers: [
@@ -3381,10 +3498,6 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  // greptile P1 on #12329: the startup filter alone is not enough — a live catalog
-  // refresh rebuilds every native route from the provider list, which carries no
-  // connection state, so a disconnected source would re-enter modelRoutes and
-  // restore the #12298 dispatch-then-fail path.
   it("keeps a disconnected subscription source out of the routes after a live catalog refresh", async () => {
     let magpieUrl = "http://magpie.test";
     const deps = byomDeps(
@@ -3425,19 +3538,65 @@ describe("Pi provider-aware model routing", () => {
       (JSON.parse(readFileSync(runtimeFileOf("subagent", "subagent-refresh-disconnected"), "utf8")) as {
         modelRoutes: Record<string, Array<{ provider: string; model: string }>>;
       }).modelRoutes;
-    // 启动时过滤已生效:断开来源不在路由里。
     expect(readRoutes()["chatgpt/gpt-5.5-pro"]).toBeUndefined();
-    // 改动当前 provider 的端点 → 预演判为 refresh,刷新会按 provider 清单整体重建路由。
     magpieUrl = "http://magpie-b.test";
     expect(await handle.previewModelSwitch?.("gpt-5.5-pro", { providerId: "magpie" }))
       .toMatchObject({ action: "refresh" });
     await handle.setModel!("gpt-5.5-pro", { providerId: "magpie" });
     const routes = readRoutes();
-    // 刷新后断开来源仍不得回到路由里;仍连接的来源照常在。
     expect(routes["chatgpt/gpt-5.5-pro"]).toBeUndefined();
     expect(routes["gpt-5.5-pro"]).toEqual([
       { provider: "magpie", model: "gpt-5.5-pro", sourceProviderId: "magpie" },
     ]);
+    await handle.close();
+  });
+
+  it("keeps parent-only native auth out of child routes after a live catalog refresh", async () => {
+    const providerId = "google-ai-ultra";
+    const model = "gemini-4-neon";
+    const sessionId = "subagent-refresh-native-auth";
+    const authFile = path.join(agentHome, "profile-auth.json");
+    writeFileSync(authFile, "{}", { mode: 0o600 });
+    const gatewayModel: ModelDescriptor = {
+      id: "new-gateway-model",
+      displayName: "New Gateway Model",
+      contextWindow: 200_000,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const deps = byomDeps(async () => ({
+      providers: [{
+        id: providerId,
+        name: "Native fixture",
+        baseUrl: "http://native.test",
+        nativeAuth: { file: authFile, assertCurrent: () => {}, persistSessionAuth: () => {} },
+        inheritModels: true,
+        models: [{ id: model, contextWindow: 200_000 }],
+      }],
+      env: {},
+    }), []);
+    let gatewayModels: ModelDescriptor[] = [];
+    deps.resolvePiRuntimeModels = () => gatewayModels;
+    deps.isNativeProviderSourceConnected = () => true;
+    captured.requestHandler = async (command) => ({
+      success: true,
+      data: command.type === "get_available_models"
+        ? { models: [{ provider: providerId, id: model, contextWindow: 200_000 }] }
+        : command.type === "get_state"
+          ? { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } }
+          : {},
+    });
+    const handle = await new PiAgent(deps).startSession({ sessionId, workingDir: cwd, model, providerId });
+    const readRoutes = (): Record<string, Array<{ provider: string; model: string }>> =>
+      JSON.parse(readFileSync(runtimeFileOf("subagent", sessionId), "utf8")).modelRoutes;
+
+    expect(readRoutes()[model]).toBeUndefined();
+    gatewayModels = [gatewayModel];
+    expect(await handle.previewModelSwitch?.(model, { providerId })).toMatchObject({ action: "refresh" });
+    await handle.setModel!(model, { providerId });
+    const routes = readRoutes();
+    expect(routes[gatewayModel.id]).toEqual([{ provider: "cindy", model: gatewayModel.id }]);
+    expect(routes[model]).toBeUndefined();
     await handle.close();
   });
 
@@ -3713,7 +3872,6 @@ describe("Pi provider-aware model routing", () => {
       binaryPath: path.join(agentHome, "pi"),
       logger: noopLogger,
       capabilityAdditions: {
-        // 模拟 flat availableModels 已因 non-reasoning BYOM 同 id 冲突收敛为空。
         availableModels: [
           {
             id: "shared-model",
@@ -3926,7 +4084,6 @@ describe("Pi provider-aware model routing", () => {
       },
       resolvePiAgentHome: () => agentHome,
       resolvePiGatewayModelApi: () => 'openai-responses',
-      // catalog api 与网关 wire 不一致时 spec 只剩 api，不得把 max 静默丢光。
       resolvePiGatewayModelSpec: () => ({ api: 'openai-responses' }),
     };
 
@@ -3964,8 +4121,6 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  // #9043: startSession must preserve the native off capability independently
-  // of the server effort list. Missing off means supported in Pi, not disabled.
   it.each([null, 'low', undefined])('preserves explicit Gateway off capability %s', async off => {
     const handle = await new PiAgent({
       auth: {
@@ -4085,7 +4240,6 @@ describe("Pi provider-aware model routing", () => {
     ) as {
       providers: Record<string, { models?: Array<{ id: string; compat?: Record<string, unknown> }> }>;
     };
-    // gateway 路由也必须吃上自愈结果，否则学习一次却不生效、还被防循环闩锁永久关闭。
     expect(models.providers.cindy?.models).toEqual([
       expect.objectContaining({
         id: 'z-ai/glm-5.3-flash',
@@ -4127,7 +4281,6 @@ describe("Pi provider-aware model routing", () => {
         ],
       },
       resolvePiAgentHome: () => agentHome,
-      // undefined = 该模型不受 XD v3 管理；不是 XD 协议缺失。
       resolvePiGatewayModelApi: () => undefined,
       resolvePiNativeProviders: async () => ({
         providers: [
@@ -4324,7 +4477,6 @@ describe("Pi provider-aware model routing", () => {
       workingDir: cwd,
       model: "shared-model",
       providerId: "native-a",
-      // 旧任务保存的 high 已在用户收窄能力后失效；必须走当前路由默认 xhigh，不能发 high→null。
       effort: "high",
     });
 
@@ -4358,8 +4510,6 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  // #9037: native snapshots expose max, while Cindy may retain the user's ultra selection.
-  // Exercise real PiAgent controls and assert their wire levels, not a copy of the mapper.
   it.each(['setEffort', 'atomic switch', 'retained switch'] as const)(
     'preserves ultra as native max through %s and thinking re-enable',
     async (operation) => {
@@ -4516,9 +4666,6 @@ describe("Pi provider-aware model routing", () => {
   );
 
   it('does not carry ultra onto a gateway tier that only declares max', async () => {
-    // codex P1：ultra→max 只对 native Pi 快照成立（Pi 没有 ultra）。网关快照是
-    // Server/XD 下放的权威能力表：只声明 max 的模型不得因为映射而"接受" ultra，
-    // 否则切过去仍记着 ultra，getEffort() 报出目标并不支持的档位。
     const handle = await new PiAgent(byomDeps(undefined, [
       { id: 'ultra-model', displayName: 'Ultra', contextWindow: 200_000, efforts: ['low', 'max', 'ultra'], defaultEffort: 'low' },
       { id: 'max-model', displayName: 'Max', contextWindow: 200_000, efforts: ['low', 'max'], defaultEffort: 'low' },
@@ -4532,7 +4679,6 @@ describe("Pi provider-aware model routing", () => {
       const levels = captured.requests.slice(before)
         .filter((request) => request.type === 'set_thinking_level')
         .map((request) => String(request.level));
-      // 不能把 ultra 下发成 max 并继续记着 ultra；按目标默认档收敛。
       expect(levels).toEqual(['low']);
       expect(handle.getEffort!()).toBe('low');
     } finally {
@@ -4584,7 +4730,6 @@ describe("Pi provider-aware model routing", () => {
       level: "low",
     });
 
-    // provider 保存后 renderer 目录可能已出现 xhigh，但这个活动 Pi 进程仍读旧 models.json。
     await expect(handle.setEffort!("xhigh")).rejects.toThrow(
       /applied model catalog/,
     );
@@ -4659,7 +4804,6 @@ describe("Pi provider-aware model routing", () => {
     });
     const beforeSwitch = captured.requests.length;
 
-    // renderer catalog 热更新后把目标模型显示成 high；活动 Pi 的 models.json 仍只允许 low。
     await expect(
       handle.setModel!("target-model", {
         providerId: "native-a",
@@ -4684,7 +4828,6 @@ describe("Pi provider-aware model routing", () => {
             name: "Native A",
             baseUrl: "http://a.test",
             api: "openai-responses",
-            // buildPiNativeProvidersFromConfigs omits reasoning for this model; models.json writes false.
             models: [{ id: "local-model" }],
           },
         ],
@@ -4752,8 +4895,6 @@ describe("Pi provider-aware model routing", () => {
 
     await handle.setModel!("model-b", { providerId: "native-a", thinkingEnabled: true });
 
-    // Pi 的 set_model 不重置 thinking level：必须在切换完成后按保留档位重下发，
-    // 否则上一个模型的 off/旧档位会漂移给新模型。
     const switched = captured.requests.slice(beforeSwitch);
     const setModelIndex = switched.findIndex(
       (request) => request.type === "set_model" && request.modelId === "model-b",
@@ -4858,7 +4999,6 @@ describe("Pi provider-aware model routing", () => {
       thinkingEnabled: true,
     });
 
-    // 目标模型声明为不支持思考：明确发 off，不能把上一个模型的档位带过去。
     const switched = captured.requests.slice(beforeSwitch);
     expect(switched).toContainEqual({ type: "set_thinking_level", level: "off" });
     await handle.close();
@@ -4907,8 +5047,6 @@ describe("Pi provider-aware model routing", () => {
 
     await handle.setModel!("model-b", { providerId: "native-a", thinkingEnabled: true });
 
-    // high 不在目标快照：不能保持旧档位（在新模型的 map 里是 null = 关思考），
-    // 必须回落到目标可用档位。
     const switched = captured.requests.slice(beforeSwitch);
     expect(switched).toContainEqual({ type: "set_thinking_level", level: "low" });
     await handle.close();
@@ -5018,7 +5156,6 @@ describe("Pi provider-aware model routing", () => {
             }
           : null,
     });
-    // 无 effort 目录的 BYOM 会话：selection 不带档位、会话也没有保留档位。
     const handle = await agent.startSession({
       sessionId: "thinking-no-effort-on-switch",
       workingDir: cwd,
@@ -5029,8 +5166,6 @@ describe("Pi provider-aware model routing", () => {
 
     await handle.setModel!("model-b", { providerId: "native-a", thinkingEnabled: true });
 
-    // 用户明确要开思考、目标也支持：即使没有可用的期望档位也必须按目标快照收敛，
-    // 不能什么都不发——否则上一个模型的 off 会原样留下（推理进正文）。
     expect(captured.requests.slice(beforeSwitch)).toContainEqual({
       type: "set_thinking_level",
       level: "medium",
@@ -5039,10 +5174,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("re-declares the session effort when the switch target only exists after session start", async () => {
-    // 2026-10-09 实测：用户在会话中途新建 provider/模型后直接热切。该路由不在
-    // 启动快照里——preview 必须走 live-refresh 重建能力表，收敛块随后按会话档位
-    // 显式下发 set_thinking_level。这条链一旦断裂（快照外就沉默、或误判目标不
-    // 支持思考而发 off），切模后的首轮就没有思考声明，模型会把推理写进正文。
     let includeLate = false;
     const lateProvider = {
       id: "late-prov",
@@ -5105,17 +5236,10 @@ describe("Pi provider-aware model routing", () => {
     includeLate = true;
     const beforeSwitch = captured.requests.length;
 
-    // 无 intent 载体（旁路入口 / UI 只选模型的形状）：档位仍必须按会话档位显式
-    // 重发。2026-10-06 lead 案例就是切换没带载体 → 上游 off 原样继承 →
-    // usage.reasoning 归零、推理整段写进正文。
     await handle.setModel!("late-model", { providerId: "late-prov" });
 
     const switched = captured.requests.slice(beforeSwitch);
-    // 目标不在启动快照 → 必须发生一次 native catalog 重建（get_available_models
-    // 或 models.json 重写），否则后面的档位收敛无从谈起。
     expect(switched.some((request) => request.type === "set_model")).toBe(true);
-    // 档位必须显式下发为会话档位：既不能沉默（一条都没有），更不能误判成
-    // 「不支持思考」而主动发 off。
     expect(switched).toContainEqual({ type: "set_thinking_level", level: "max" });
     expect(switched).not.toContainEqual({ type: "set_thinking_level", level: "off" });
     await handle.close();
@@ -5160,8 +5284,6 @@ describe("Pi provider-aware model routing", () => {
 
     await handle.setThinkingEnabled!(true);
 
-    // 显式打开思考要回到会话当前的期望档位（high），而不是固定 xhigh：否则用户
-    // 选好的档位被抹平，紧随其后的切模还会按被抹平的档位归一化。
     expect(captured.requests.slice(before)).toContainEqual({
       type: "set_thinking_level",
       level: "high",
@@ -5209,7 +5331,6 @@ describe("Pi provider-aware model routing", () => {
     await handle.setThinkingEnabled!(false);
     await handle.setThinkingEnabled!(true);
 
-    // 关掉思考不丢档位记忆：再打开要回到用户选的 high，而不是启动档位/默认档。
     expect(
       captured.requests
         .slice(before)
@@ -5285,7 +5406,6 @@ describe("Pi provider-aware model routing", () => {
 
     await handle.setModel!("model-b", { providerId: "native-a", thinkingEnabled: true });
 
-    // 瞬时拒绝重试一次：两次下发都发出去，切模本身仍然成功。
     expect(
       captured.requests
         .slice(before)
@@ -5337,9 +5457,6 @@ describe("Pi provider-aware model routing", () => {
 
     await handle.setModel!("model-b", { providerId: "native-a" });
 
-    // 旁路入口（scheduler / IM 回滚 / 插件任务 / 会话恢复）不带 thinking 载体，也必须按会话
-    // 档位重新下发一次：历史实现的「没有意图就不动」让 Pi 保留旧档位，实测表现是切模后
-    // usage.reasoning 归零、推理整段写进正文（2026-10-06 Orca lead 切 commandcode 实报）。
     const switched = captured.requests.slice(beforeSwitch);
     expect(switched).toContainEqual({ type: "set_thinking_level", level: "high" });
     await handle.close();
@@ -5388,7 +5505,6 @@ describe("Pi provider-aware model routing", () => {
 
     await handle.setModel!("model-b", { providerId: "native-a" });
 
-    // 载体缺失只补「开」：目标自身没有档位时不猜、不写（要关思考的调用方会显式传 false）。
     expect(
       captured.requests
         .slice(beforeSwitch)
@@ -5441,8 +5557,6 @@ describe("Pi provider-aware model routing", () => {
 
     await handle.setModel!("model-b", { providerId: "native-a" });
 
-    // 用户明确关过思考：无载体切换不得悄悄重新开启（scheduler 复用会话即此类入口），
-    // 也不得把用户关掉后的关闭状态改写成档位。
     expect(
       captured.requests
         .slice(beforeSwitch)
@@ -5452,8 +5566,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it.each([false, true])("keeps the remembered tier across a non-thinking model's low placeholder, explicitly off=%s", async (explicitlyOff) => {
-    // 同路由重选不支持思考的模型：下发 xhigh 会让请求"成功"但改动档位记忆，
-    // 用户之后切回支持 xhigh 的模型就被静默改成 xhigh。
     const denseMap = {
       minimal: "minimal",
       low: "low",
@@ -5505,14 +5617,12 @@ describe("Pi provider-aware model routing", () => {
       .map((request) => String(request.level));
     expect(levels).toEqual(explicitlyOff ? [] : ["off"]);
     expect(handle.getEffort!()).toBe("high");
-    // Capability-off restores on return; explicit-off stays off until explicitly re-enabled.
     const beforeBack = captured.requests.length;
     await handle.setModel!("model-a", { providerId: "native-a" });
     const restored = captured.requests
       .slice(beforeBack)
       .filter((request) => request.type === "set_thinking_level")
       .map((request) => String(request.level));
-    // 至少下发一次 high（开启逻辑与切模收尾都可能各下一次，后者是幂等的）。
     if (explicitlyOff) {
       expect(restored).toEqual([]);
       await handle.setThinkingEnabled!(true);
@@ -5522,20 +5632,13 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("picks a tier the current model supports when re-enabling thinking", () => {
-    // 用户先在 high 关闭思考、再不带到档位切到不支持 high 的模型：记忆档位仍是 high，
-    // 重新开启时直接下发会被拒（开启失败）或与当前能力对不上。
     expect(pickSupportedEffort(["low", "medium"], "high", "low")).toBe("low");
-    // 记忆档位本身受支持时优先用它（不要把用户选的档位降掉）。
     expect(pickSupportedEffort(["low", "high"], "high", "low")).toBe("high");
-    // 快照未声明档位（undefined）时保持旧行为：用记忆档位。
     expect(pickSupportedEffort(undefined, "high", "low")).toBe("high");
-    // 全都不支持时不猜档位，由调用方回落到历史默认。
     expect(pickSupportedEffort(["low"], "high", null)).toBeNull();
   });
 
   it("applies an explicit thinking intent on a same-route setModel", async () => {
-    // 同路由早返回原来直接 return：会话当前关思考、调用方重选同一模型并传
-    // thinkingEnabled:true 时，请求"成功"但 Pi 仍关闭，发送结算还会清掉这份选择。
     const denseMap = {
       minimal: "minimal",
       low: "low",
@@ -5582,10 +5685,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("serializes setThinkingEnabled behind an in-flight model switch", async () => {
-    // 2026-10-17 Greptile P1：setModel 走 runExclusivePiRpc 而 setThinkingEnabled 直发。
-    // 切模进行中用户关闭思考：不排队的话，切模收尾仍按更早的 thinkingEnabled:true
-    // 载体重新下发开启并清掉关闭标记——用户看到关闭成功、实际被覆盖。修复后整个
-    // setThinkingEnabled 同队列串行，意图按时间序线性化，后发者胜。
     const denseMap = {
       minimal: "minimal",
       low: "low",
@@ -5646,21 +5745,17 @@ describe("Pi provider-aware model routing", () => {
     });
     const beforeSwitch = captured.requests.length;
     const switchPromise = handle.setModel!("model-b", { providerId: "native-a", thinkingEnabled: true });
-    // 等切模真正进入临界区、卡在门控的 set_model 上（对齐真实竞态：切模已持锁进行中）。
     await vi.waitFor(() => {
       if (!captured.requests.slice(beforeSwitch).some((r) => r.type === "set_model")) {
         throw new Error("switch has not reached set_model yet");
       }
     });
 
-    // 切模进行中发起关闭：修复后它必须排队等切模收尾完成，最后落地。
     const togglePromise = handle.setThinkingEnabled!(false);
     releaseSwitch();
     await Promise.all([switchPromise, togglePromise]);
 
-    // 用户的关闭是更新的意图，必须最后生效；收尾按旧载体下发的开启在其之前。
     expect(thinkingOrder[thinkingOrder.length - 1]).toBe("off");
-    // 终态标记保持「用户已关」：随后的无载体切模不得再发任何档位。
     const beforeFinal = captured.requests.length;
     await handle.setModel!("model-a", { providerId: "native-a" });
     expect(
@@ -5670,9 +5765,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("remembers an explicitly chosen effort when a switch keeps thinking off", async () => {
-    // 2026-10-18 Greptile P1：思考关着时档位不下发（下发会重开思考），但用户本次
-    // selection 里显式选的档位是独立决定，必须记入期望档位——否则重开思考时回到
-    // 更早的旧值（high），与界面选中的档位不一致。
     const denseMap = {
       minimal: "minimal",
       low: "low",
@@ -5723,12 +5815,10 @@ describe("Pi provider-aware model routing", () => {
     const levels = () =>
       captured.requests.filter((r) => r.type === "set_thinking_level").map((r) => String(r.level));
 
-    // 载体 low + thinkingEnabled:false：off 下发，但 low 要被记住。
     await handle.setModel!("model-b", { providerId: "native-a", effort: "low", thinkingEnabled: false });
     await handle.setThinkingEnabled!(true);
     expect(levels()[levels().length - 1]).toBe("low");
 
-    // 既有标记关闭 + 仅带 effort 的载体：不下发档位（标记仍关），但 high 同样要被记住。
     await handle.setThinkingEnabled!(false);
     const before = captured.requests.length;
     await handle.setModel!("model-a", { providerId: "native-a", effort: "high" });
@@ -5800,14 +5890,12 @@ describe("Pi provider-aware model routing", () => {
       effort: "high",
     });
     await handle.setThinkingEnabled!(false);
-    // 重开思考被拒绝：抛错的同时不得把「明确关闭」标记提前清掉（Pi 实际仍是 off）。
     failNextThinking = true;
     await expect(handle.setThinkingEnabled!(true)).rejects.toThrow(/set_thinking_level/);
     const beforeSwitch = captured.requests.length;
 
     await handle.setModel!("model-b", { providerId: "native-a" });
 
-    // 一次已报错的操作不得在之后的无载体切模里意外生效：保持关闭。
     expect(
       captured.requests
         .slice(beforeSwitch)
@@ -5868,7 +5956,6 @@ describe("Pi provider-aware model routing", () => {
         ],
       ),
     );
-    // 宿主带的用户意图：启动即关；这次 off 下发被拒（只告警）。
     failNextThinking = true;
     const handle = await agent.startSession({
       sessionId: "thinking-off-marker-survives-rejected-startup",
@@ -5882,8 +5969,6 @@ describe("Pi provider-aware model routing", () => {
 
     await handle.setModel!("model-b", { providerId: "native-a" });
 
-    // 启动 off 被拒只告警，但意图标记必须保留：无载体切模不得重开用户关闭的思考，
-    // 否则恢复失败一次就永久丢失「明确关闭」。
     expect(
       captured.requests
         .slice(beforeSwitch)
@@ -5947,7 +6032,6 @@ describe("Pi provider-aware model routing", () => {
       effort: "high",
     });
 
-    // 档位收敛失败不能把已经确认的模型切换改判成失败（否则上层会回滚 route）。
     await expect(
       handle.setModel!("model-b", { providerId: "native-a", thinkingEnabled: true }),
     ).resolves.toBeUndefined();
@@ -6123,6 +6207,89 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
+  it('reapplies the requested physical model after a resumed router selection', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-router-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'cindy-runtime-router';
+    captured.switchSessionModel = 'selected-task';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-router-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      const switchIndex = captured.requests.findIndex(request => request.type === 'switch_session');
+      const reapplyIndex = captured.requests.findIndex(request => request.type === 'set_model');
+      expect(switchIndex).toBeGreaterThanOrEqual(0);
+      expect(reapplyIndex).toBeGreaterThan(switchIndex);
+      expect(captured.requests[reapplyIndex]).toEqual({
+        type: 'set_model', provider: 'native-a', modelId: 'local-model',
+      });
+      expect(captured.runtimeProvider).toBe('native-a');
+      expect(captured.runtimeModel).toBe('local-model');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps a matching resumed physical model without rewriting its history', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-physical-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'native-a';
+    captured.switchSessionModel = 'local-model';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-physical-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      expect(captured.requests.some(request => request.type === 'switch_session')).toBe(true);
+      expect(captured.requests.some(request => request.type === 'set_model')).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps an inherited native model hot when its window relies on Pi compaction defaults', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'pi-native', sourceProviderId: 'native-account', name: 'Inherited', baseUrl: 'http://b.test',
+        inheritModels: true, modelIdAliases: { 'catalog-alias': 'catalog-model' },
+        models: [{ id: 'catalog-model', wireId: 'wire-model' }] },
+    ], env: {} }));
+    captured.requestHandler = async (command) => {
+      if (command.type === 'get_available_models') return { success: true, data: { models: [
+        { provider: 'pi-native', id: 'wire-model', contextWindow: 400_000 },
+      ] } };
+      return { success: true, data: command.type === 'get_state'
+        ? { sessionFile: '/mock/s.jsonl', model: { contextWindow: 400_000 } }
+        : {} };
+    };
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'inherited-default-compaction', workingDir: cwd,
+      model: 'catalog-alias', providerId: 'native-account',
+    });
+    try {
+      const settings = JSON.parse(readFileSync(
+        path.join(captured.env.PI_CODING_AGENT_DIR!, 'settings.json'), 'utf8',
+      )) as { compaction?: { reserveTokens?: number; modelOverrides?: Record<string, unknown> } };
+      expect(settings.compaction?.reserveTokens).toBeUndefined();
+      expect(settings.compaction?.modelOverrides?.['cindy-runtime-router/selected-task']).toBeUndefined();
+      expect(await handle.previewModelSwitch?.('catalog-alias', { providerId: 'native-account' }))
+        .toMatchObject({ action: 'hot', targetContextWindow: 400_000 });
+      expect(await handle.requiresModelSwitchRebuild?.('catalog-alias', { providerId: 'native-account' }))
+        .toBe(false);
+      await handle.setModel!('catalog-alias', { providerId: 'native-account' });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps a learned inherited window below a later Cindy working-window override', async () => {
     let workingWindow: number | undefined;
     const deps = byomDeps(async () => ({ providers: [
@@ -6170,8 +6337,6 @@ describe("Pi provider-aware model routing", () => {
       reserveTokens?: number;
       modelOverrides?: Record<string, { reserveTokens?: number }>;
     } };
-    // Pi 0.x uses this global reserve: retain the 400K physical capacity and
-    // express the 150K working window as its 112.5K used-token threshold.
     expect(rebuiltSettings.compaction?.reserveTokens).toBe(287_500);
     expect(rebuiltSettings.compaction?.modelOverrides?.['pi-native/wire-model']?.reserveTokens)
       .toBe(37_500);
@@ -6222,8 +6387,6 @@ describe("Pi provider-aware model routing", () => {
       sessionId: 'binary-window-v1', workingDir: cwd, model: 'local-model', providerId: 'native-a',
       makerMemoryEnabled: true, makerMemoryIndexSnapshot: '',
     });
-    // Publish v2 after startSession freezes v1, while the async memory-scope
-    // lookup still precedes native-provider resolution.
     await binaryFrozen;
     binaryPath = v2Path;
     const first = await firstStart;
@@ -6318,7 +6481,6 @@ describe("Pi provider-aware model routing", () => {
       reader.mockClear();
       resuming = handle.resumeBackgroundTask!('terminal-task', 'continue')
         .then(runId => runId, error => error);
-      // Let the resume reach its read boundary while refresh is held mid-write.
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(reader.mock.calls.some(([file]) => String(file) === modelsFile)).toBe(false);
       expect(resumeSpy).not.toHaveBeenCalled();
@@ -6699,7 +6861,6 @@ describe("Pi provider-aware model routing", () => {
   }
 
   it("fails closed for an explicit BYOM route when native provider resolution throws (no silent gateway fallback)", async () => {
-    // 显式选自定义 provider 但配置/safeStorage 暂时读不到:必须抛,不能静默改发 Cindy 网关。
     const agent = new PiAgent(
       byomDeps(async () => {
         throw new Error("safeStorage temporarily unavailable");
@@ -6716,14 +6877,10 @@ describe("Pi provider-aware model routing", () => {
       message: expect.stringMatching(/BYOM provider 'my-local' cannot serve model 'local-model'/),
       cause: expect.not.objectContaining({ name: "PiByomRouteAbsentError" }),
     });
-    // 未走到 spawn(--provider 参数从未拼装)。
     expect(captured.args).toEqual([]);
   });
 
   it("fails closed when an explicit BYOM provider exists but no longer offers the model", async () => {
-    // 用户编辑配置后从现有 provider 删/改了当前 model:provider 仍在,但不含该 model。
-    // resolveProviderForModel 会静默回落 cindy(local-model 网关目录里也有 → 会“成功”);
-    // 显式 BYOM 必须 fail closed,不能悄悄把请求发往网关(codex review P1)。
     const agent = new PiAgent(
       byomDeps(async () => ({
         providers: [
@@ -6782,8 +6939,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("fails closed when setModel selects a BYOM provider added after the session started", async () => {
-    // 启动快照只含 native-a;会话中途选一个启动后才新增的自定义 provider 必须抛(提示重启),
-    // 不能静默回落 cindy 网关(codex review P1)。
     const agent = new PiAgent(
       byomDeps(async () => ({
         providers: [
@@ -6807,7 +6962,6 @@ describe("Pi provider-aware model routing", () => {
     await expect(
       handle.setModel!("local-model", { providerId: "added-later" }),
     ).rejects.toThrow(/not available in the current catalog/);
-    // 已在快照里的 provider 仍可正常切换。
     await expect(
       handle.setModel!("local-model", { providerId: "native-a" }),
     ).resolves.toBeUndefined();
@@ -6815,7 +6969,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("fails closed when setModel picks a model the pinned BYOM provider does not offer", async () => {
-    // provider 在启动快照里,但用户切到一个该 provider 不提供的 model:同样不得静默回落网关。
     const agent = new PiAgent(
       byomDeps(async () => ({
         providers: [
@@ -6893,8 +7046,6 @@ describe("Pi provider-aware model routing", () => {
             }));
           } else {
             await expect(sent).rejects.toMatchObject({ code: "PI_IMAGE_INPUT_UNSUPPORTED" });
-            // Runtime capability discovery can issue get_commands in the background.
-            // Rejected images must never reach Pi as user input.
             expect(captured.requests.filter((request) =>
               request.type === "prompt" || request.type === "steer",
             )).toHaveLength(0);
@@ -7082,7 +7233,6 @@ describe("Pi provider-aware model routing", () => {
       }),
     );
 
-    // 网关纯文本模型在 Pi/provider 调用前拒绝所有带图形态；文本指令不能绕过能力门。
     await handle.setModel!("gateway-text", { providerId: null });
     captured.requests.length = 0;
     for (const message of [
@@ -7104,7 +7254,6 @@ describe("Pi provider-aware model routing", () => {
       ),
     ).toBe(false);
 
-    // 未声明能力默认放行图片；活动会话仍只认启动时写入 models.json 的能力快照。
     await handle.setModel!("gateway-unknown", { providerId: null });
     captured.requests.length = 0;
     await handle.send(imageMessage);
@@ -7119,7 +7268,6 @@ describe("Pi provider-aware model routing", () => {
     await handle.setModel!("gateway-text", { providerId: null });
     await expect(handle.send(imageMessage)).resolves.toBeUndefined();
 
-    // 明确支持图片的网关模型保留全部图片块，多图不被剥离或改写。
     await handle.setModel!("gateway-vision", { providerId: null });
     captured.requests.length = 0;
     await handle.send(multiImageMessage);
@@ -7133,8 +7281,6 @@ describe("Pi provider-aware model routing", () => {
       }),
     );
 
-    // 轮 40-w4-t6 CRITICAL:用户显式图片读取失败 → fail-before-dispatch(抛错),
-    // 不再静默降级文本占位(否则 DB/UI 与 Pi 实际输入分叉)。
     await handle.setModel!("local-model", { providerId: "native-text" });
     captured.requests.length = 0;
     await expect(
@@ -7143,7 +7289,6 @@ describe("Pi provider-aware model routing", () => {
         content: [{ type: "image", path: path.join(cwd, "missing.png") }],
       }),
     ).rejects.toThrow(/failed to read image attachment/);
-    // 未发送任何 prompt(失败在 dispatch 前)
     expect(captured.requests.some((request) => request.type === "prompt")).toBe(false);
     await handle.close();
   });
@@ -7359,6 +7504,484 @@ describe("Pi provider-aware model routing", () => {
     },
   );
 
+  it("refuses a queued extra directory after the original writer retires", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-extra-dirs", workingDir: cwd, model: "local-model", permissionMode: "ask",
+    });
+    try {
+      const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+      const previous = readFileSync(file, "utf8");
+      let active = true;
+      const assertCurrent = () => { if (!active) throw Error("writer retired"); };
+      const writes = vi.spyOn(fs, "writeFile");
+      try {
+        const update = handle.setExtraDirs!(["/refs/new"], null, undefined, { assertCurrent });
+        active = false;
+        await expect(update).rejects.toThrow("writer retired");
+        active = true;
+        const change = handle.setExtraDirs!(["/refs/rollback"], null, undefined, { rollback: true, assertCurrent });
+        const mode = handle.setPermissionMode!("auto");
+        active = false;
+        await Promise.all([change, mode].map(write => expect(write).rejects.toThrow("writer retired")));
+        expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(0);
+        expect(readFileSync(file, "utf8")).toBe(previous);
+      } finally { writes.mockRestore(); }
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("restores the permission file when a lease retires during a write with a queued generation", async () => {
+    const handle = await new PiAgent({
+      ...byomDeps(async () => ({ providers: [], env: {} })),
+      spawnPiSubagentRunner: undefined,
+    }).startSession({
+      sessionId: "lease-permission-rollback", workingDir: cwd, model: "local-model", extraDirs: ["/refs/previous"],
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    const writeFile = fs.writeFile;
+    let active = true;
+    let queued!: Promise<void>;
+    const writes = vi.spyOn(fs, "writeFile").mockImplementationOnce(async (...args) => {
+      await writeFile(...args);
+      queued = expect(handle.setPermissionMode!("auto")).rejects.toThrow("writer retired");
+      active = false;
+    });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], "/refs/rejected", undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("writer retired");
+      await queued;
+      expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(2);
+      expect(readFileSync(file, "utf8")).toBe(previous);
+      expect(captured.closes).toBe(0);
+      await handle.setPermissionMode!("auto");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ...JSON.parse(previous), mode: "auto" });
+    } finally {
+      writes.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("rolls back to the last persisted generation even when it finished with a newer write queued", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-persisted", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const writeFile = fs.writeFile;
+    let active = true;
+    let queued!: Promise<void>;
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        queued = expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+          assertCurrent: () => { if (!active) throw Error("writer retired"); },
+        })).rejects.toThrow("writer retired");
+      })
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        active = false;
+      });
+    try {
+      await handle.setExtraDirs!(["/refs/previous"], "/refs/previous");
+      await queued;
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+        readOnlyRoots: ["/refs/previous"], libraryRoot: "/refs/previous",
+      });
+      await handle.setPermissionMode!("auto");
+      expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
+        mode: "auto", readOnlyRoots: ["/refs/previous"], libraryRoot: "/refs/previous",
+      });
+    } finally {
+      writes.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it.each(["subagent publish failed", "writer retired"])("restores subagent permissions and stops owned runs on %s", async (failure) => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-subagent-permission-rollback", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockResolvedValue(1);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns.mockResolvedValue([{
+          version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-subagent-permission-rollback",
+          runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+        }]);
+        if (failure === "subagent publish failed") throw Error(failure);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow(failure);
+      const [root, , runtimeOwnerId] = publish.mock.calls[0]!;
+      expect(publish).toHaveBeenNthCalledWith(2, root, JSON.parse(previous), runtimeOwnerId);
+      expect(stopRuns).toHaveBeenCalledWith(root, "owned-task", "stop", { runtimeOwnerId });
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("closes Pi and blocks queued and future permission writes when rollback fails", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-rollback-failed", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const writeFile = fs.writeFile;
+    let active = true;
+    let queued!: Promise<void>;
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        queued = expect(handle.setExtraDirs!(["/refs/newer"])).rejects.toThrow("Pi permission rollback failed");
+        active = false;
+      })
+      .mockRejectedValueOnce(new Error("rollback disk unavailable"));
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toMatchObject({
+        message: "Pi permission rollback failed",
+        errors: [new Error("writer retired"), new Error("rollback disk unavailable")],
+      });
+      await queued;
+      await expect(handle.setPermissionMode!("auto")).rejects.toThrow("Pi permission rollback failed");
+      expect(writes.mock.calls.filter(([target]) => target === file)).toHaveLength(2);
+      expect(existsSync(file)).toBe(false);
+      expect(captured.closes).toBe(1);
+    } finally {
+      writes.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("reports a failed Pi shutdown and unstopped subagent runs after rollback fails", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-shutdown-failed", workingDir: cwd, model: "local-model",
+    });
+    const writeFile = fs.writeFile;
+    let active = true;
+    const closeError = new Error("remote daemon session may still be running");
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        active = false;
+      })
+      .mockRejectedValueOnce(new Error("rollback disk unavailable"));
+    const stopRuns = vi.spyOn(piSubagentRuns, "stopPiSubagentRunsForAccountBoundary").mockResolvedValue(false);
+    captured.closeError = closeError;
+    try {
+      const failure = await handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      }).then(() => undefined, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(AggregateError);
+      if (!(failure instanceof AggregateError)) throw new Error("expected AggregateError");
+      expect(failure.message).toBe("Pi permission rollback failed and shutdown did not complete");
+      expect(failure.errors).toEqual([
+        new Error("writer retired"), new Error("rollback disk unavailable"),
+        closeError, new Error("Pi subagent runs did not stop"),
+      ]);
+      expect(stopRuns).toHaveBeenCalledTimes(1);
+      await expect(handle.setPermissionMode!("auto")).rejects.toBe(failure);
+    } finally {
+      captured.closeError = undefined;
+      writes.mockRestore();
+      stopRuns.mockRestore();
+      await handle.close().catch(() => undefined);
+    }
+  });
+
+  it("reports owned subagent runs that cannot be stopped after a successful rollback", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-run-stop-failed", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const stopError = new Error("subagent control unavailable");
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockRejectedValue(stopError);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns.mockResolvedValue([{
+          version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-failed",
+          runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+        }]);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toMatchObject({
+        message: "Pi permission rollback could not stop subagent runs",
+        errors: [new Error("writer retired"), stopError],
+      });
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("reports owned subagent runs that return zero stop receipts while still active", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-run-stop-zero", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockResolvedValue(0);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns.mockResolvedValue([{
+          version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-zero",
+          runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+        }]);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toMatchObject({
+        message: "Pi permission rollback could not stop subagent runs",
+        errors: [new Error("writer retired"), new Error("Pi subagent run owned-run did not confirm stop")],
+      });
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("accepts a zero stop receipt when the owned subagent run already reached a terminal state", async () => {
+    const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-run-stop-terminal", workingDir: cwd, model: "local-model",
+    });
+    const file = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const previous = readFileSync(file, "utf8");
+    let active = true;
+    const listRuns = vi.spyOn(piSubagentRuns, "listPiSubagentRuns");
+    const stopRuns = vi.spyOn(piSubagentRuns, "controlPiSubagentRuns").mockResolvedValue(0);
+    const publish = vi.spyOn(piSubagentRuns, "syncPiSubagentPermissions")
+      .mockImplementationOnce(async (_root, _snapshot, runtimeOwnerId) => {
+        listRuns
+          .mockResolvedValueOnce([{
+            version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-terminal",
+            runtimeOwnerId, runnerInstanceId: "runner", state: "running", startedAt: 1, updatedAt: 1, tasks: [],
+          }])
+          .mockResolvedValueOnce([{
+            version: 1, runId: "owned-run", taskId: "owned-task", parentSessionId: "lease-permission-run-stop-terminal",
+            runtimeOwnerId, runnerInstanceId: "runner", state: "completed", startedAt: 1, updatedAt: 2, tasks: [],
+          }]);
+        active = false;
+        return 1;
+      });
+    try {
+      await expect(handle.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("writer retired");
+      expect(readFileSync(file, "utf8")).toBe(previous);
+    } finally {
+      listRuns.mockRestore();
+      stopRuns.mockRestore();
+      publish.mockRestore();
+      await handle.close();
+    }
+  });
+
+  it("isolates local successor permission files when a retiring handle deletes its own file on rollback failure", async () => {
+    const start = () => new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
+      sessionId: "lease-permission-successor", workingDir: cwd, model: "local-model",
+    });
+    const retiring = await start();
+    const retiringFile = captured.env.CINDY_PI_PERMISSION_FILE!;
+    const successor = await start();
+    const successorFile = captured.env.CINDY_PI_PERMISSION_FILE!;
+    expect(successorFile).not.toBe(retiringFile);
+    const successorContent = readFileSync(successorFile, "utf8");
+    const writeFile = fs.writeFile;
+    let active = true;
+    const writes = vi.spyOn(fs, "writeFile")
+      .mockImplementationOnce(async (...args) => {
+        await writeFile(...args);
+        active = false;
+      })
+      .mockRejectedValueOnce(new Error("rollback disk unavailable"));
+    try {
+      await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, {
+        assertCurrent: () => { if (!active) throw Error("writer retired"); },
+      })).rejects.toThrow("Pi permission rollback failed");
+      expect(existsSync(retiringFile)).toBe(false);
+      expect(readFileSync(successorFile, "utf8")).toBe(successorContent);
+      expect(captured.closes).toBe(1);
+    } finally {
+      writes.mockRestore();
+      await successor.close();
+      await retiring.close();
+    }
+  });
+
+  it("uses a deterministic remote permission file path and atomic CAS rollback/delete so retiring handles never touch a successor", async () => {
+    const files = new Map<string, string>();
+    const removed: string[] = [];
+    const remoteEnvs: Array<Record<string, string | undefined>> = [];
+    const remoteStub: import("../transport.js").PiTransport = {
+      writeLine: async () => {}, onLine: () => () => {}, onStderr: () => () => {}, onClose: () => () => {},
+      close: async () => {}, pid: 4321, isClosed: () => false, remoteBinaryPath: "/remote/pi",
+      killRemoteSession: async () => {},
+    };
+    let afterPermissionWrite: ((file: string, content: string, expectedWriter?: string) => Promise<void> | void) | undefined;
+    let failPermissionWrite: ((file: string, content: string, expectedWriter?: string) => Error | undefined) | undefined;
+    let failPermissionRm: ((file: string, expectedWriter: string) => Error | undefined) | undefined;
+    const readWriter = (file: string): unknown => {
+      const raw = files.get(file);
+      if (raw === undefined) return undefined;
+      try {
+        return (JSON.parse(raw) as { _writer?: unknown })._writer;
+      } catch {
+        return undefined;
+      }
+    };
+    const fileOps = {
+      mkdirp: async () => {},
+      writeFile: async (file: string, content: string) => {
+        files.set(file, content);
+      },
+      writeFileAtomic: async (file: string, content: string, opts?: { mode?: number; expectedWriter?: string }) => {
+        const writeError = failPermissionWrite?.(file, content, opts?.expectedWriter);
+        if (writeError) throw writeError;
+        if (opts?.expectedWriter !== undefined && readWriter(file) !== opts.expectedWriter) {
+          return false;
+        }
+        files.set(file, content);
+        await afterPermissionWrite?.(file, content, opts?.expectedWriter);
+        return true;
+      },
+      rmFileIfWriterMatches: async (file: string, expectedWriter: string) => {
+        const rmError = failPermissionRm?.(file, expectedWriter);
+        if (rmError) throw rmError;
+        if (readWriter(file) !== expectedWriter) return false;
+        removed.push(file);
+        files.delete(file);
+        return true;
+      },
+      stat: async (file: string) => file.includes("/perm-") ? (files.has(file) ? { isFile: true } : null) : { isFile: true },
+      rm: async (file: string) => {
+        removed.push(file);
+        files.delete(file);
+      },
+      listDir: async () => [],
+      readFile: async (file: string) => {
+        const content = files.get(file);
+        if (content === undefined) throw new Error(`missing ${file}`);
+        return content;
+      },
+      sha256File: async () => { throw new Error("Unexpected remote file hash"); },
+    };
+    const base = byomDeps(async () => ({ providers: [], env: {} }));
+    const start = () => new PiAgent({
+      ...base,
+      runtimeConfig: { ...base.runtimeConfig, remoteEndpoint: "https://gateway.example.test" },
+      resolveRemotePiBinaryPath: async () => "/remote/pi",
+      getRemotePiTransport: async (_hostId, opts) => {
+        remoteEnvs.push({ ...(opts.env ?? {}) });
+        return remoteStub;
+      },
+      getRemotePiFileOps: () => fileOps,
+    }).startSession({
+      sessionId: "remote-permission-owner", workingDir: cwd, model: "local-model",
+      permissionMode: "auto", remoteHostId: "remote-host",
+    });
+    const retiring = await start();
+    const retiringFile = remoteEnvs[0]!.CINDY_PI_PERMISSION_FILE!;
+    const successorHandle = await start();
+    const successorFile = remoteEnvs[1]!.CINDY_PI_PERMISSION_FILE!;
+    expect(successorFile).toBe(retiringFile);
+    expect(remoteEnvs[1]).toEqual(remoteEnvs[0]);
+    expect(retiringFile).toContain(remoteEnvs[0]!.CINDY_PI_PERMISSION_HASH!);
+    let active = true;
+    const retire = { assertCurrent: () => { if (!active) throw Error("writer retired"); } };
+    let tightenedSuccessor = "";
+    afterPermissionWrite = async (target, _content, expectedWriter) => {
+      if (target !== retiringFile || expectedWriter !== undefined) return;
+      afterPermissionWrite = undefined;
+      await successorHandle.setPermissionMode!("ask");
+      tightenedSuccessor = files.get(successorFile)!;
+      active = false;
+    };
+    try {
+      await expect(retiring.setExtraDirs!(["/refs/rejected"], null, undefined, retire)).rejects.toThrow("writer retired");
+      expect(JSON.parse(tightenedSuccessor).mode).toBe("ask");
+      expect(files.get(successorFile)).toBe(tightenedSuccessor);
+      expect(removed).not.toContain(successorFile);
+
+      active = true;
+      const rollbackWriteError = new Error("remote rollback write failed");
+      afterPermissionWrite = async (target, _content, expectedWriter) => {
+        if (target !== retiringFile || expectedWriter !== undefined) return;
+        afterPermissionWrite = undefined;
+        await successorHandle.setPermissionMode!("ask");
+        tightenedSuccessor = files.get(successorFile)!;
+        active = false;
+      };
+      failPermissionWrite = (target, _content, expectedWriter) => (
+        target === retiringFile && expectedWriter !== undefined ? rollbackWriteError : undefined
+      );
+      const successorSafeFailure = await retiring.setExtraDirs!(["/refs/rejected-2"], null, undefined, retire)
+        .then(() => undefined, (error: unknown) => error);
+      expect(successorSafeFailure).toBeInstanceOf(AggregateError);
+      if (!(successorSafeFailure instanceof AggregateError)) throw new Error("expected AggregateError");
+      expect(successorSafeFailure.message).toBe("Pi permission rollback failed");
+      expect(successorSafeFailure.errors).toEqual([new Error("writer retired"), rollbackWriteError]);
+      expect(files.get(successorFile)).toBe(tightenedSuccessor);
+      expect(removed).not.toContain(successorFile);
+      await successorHandle.close();
+
+      const solo = await start();
+      let soloActive = true;
+      const soloRetire = { assertCurrent: () => { if (!soloActive) throw Error("writer retired"); } };
+      const rmError = new Error("remote rm failed (exit 1)");
+      afterPermissionWrite = (target, _content, expectedWriter) => {
+        if (target === retiringFile && expectedWriter === undefined) soloActive = false;
+      };
+      failPermissionWrite = (target, _content, expectedWriter) => (
+        target === retiringFile && expectedWriter !== undefined ? rollbackWriteError : undefined
+      );
+      failPermissionRm = (target) => target === retiringFile ? rmError : undefined;
+      const rmFailure = await solo.setExtraDirs!(["/refs/rejected-3"], null, undefined, soloRetire)
+        .then(() => undefined, (error: unknown) => error);
+      expect(rmFailure).toBeInstanceOf(AggregateError);
+      if (!(rmFailure instanceof AggregateError)) throw new Error("expected AggregateError");
+      expect(rmFailure.message).toBe("Pi permission rollback failed and shutdown did not complete");
+      expect(rmFailure.errors).toEqual([new Error("writer retired"), rollbackWriteError, rmError]);
+      await solo.close();
+    } finally {
+      afterPermissionWrite = undefined;
+      failPermissionWrite = undefined;
+      failPermissionRm = undefined;
+      await retiring.close();
+    }
+  });
+
   it("projects only the persisted task library grant into native read context", async () => {
     const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
       sessionId: "library-native-context", workingDir: cwd, model: "local-model", permissionMode: "ask",
@@ -7398,10 +8021,8 @@ describe("Pi provider-aware model routing", () => {
     captured.requests.length = 0;
     await handle.send({ type: "user", content: "/skill:code-review please" });
     const prompt = captured.requests.find((r) => r.type === "prompt");
-    // /skill: 必须仍在 prompt 起始(未被 Extra Dir 引用段挤走),否则 Pi 不加载技能。
     expect(String(prompt?.message).startsWith("/skill:code-review")).toBe(true);
 
-    // 对照:普通消息仍前置 Extra Dir 引用段。
     captured.requests.length = 0;
     await handle.send({ type: "user", content: "just a normal message" });
     const normal = captured.requests.find((r) => r.type === "prompt");
@@ -7514,8 +8135,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("routes a null providerId to the gateway even when a BYOM offers the same model", async () => {
-    // null = 显式清除来源(session-provider-store 语义);Main 在恢复/setModel 时传它。绝不能
-    // 按模型自动挑同名 BYOM,否则默认路由的会话把提示词发往用户未选的 BYOM 端点(codex review P1)。
     const agent = new PiAgent(
       byomDeps(async () => ({
         providers: [
@@ -7542,7 +8161,6 @@ describe("Pi provider-aware model routing", () => {
         captured.args.indexOf("--provider") + 2,
       ),
     ).toEqual(["--provider", "cindy"]);
-    // setModel 传 null 同样固定走网关(不落到 native-a)。
     captured.requests.length = 0;
     await handle.setModel!("local-model", { providerId: null });
     expect(captured.runtimeProvider).toBe("cindy");
@@ -7550,8 +8168,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("serializes rapid permission-mode switches so the file converges to the latest intent", async () => {
-    // 并发/连续切档:串行化 + 代际跳过保证权限档最终 = 最后一次意图(ask),较早的 bypass 写
-    // 不得在其后 stale 覆盖(否则 bridge 现读到 bypassPermissions,而 host/UI 已是 Ask)。
     const agent = new PiAgent(
       byomDeps(async () => ({ providers: [], env: {} })),
     );
@@ -7569,7 +8185,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("recovers the permission-write chain after a failed write (no permanent poisoning)", async () => {
-    // 瞬时 fs 故障不得永久污染串行链:否则文件系统恢复后的重写也追加不进去,bridge 一直卡在旧档。
     const fsp = await import("node:fs");
     const agent = new PiAgent(
       byomDeps(async () => ({ providers: [], env: {} })),
@@ -7581,13 +8196,11 @@ describe("Pi provider-aware model routing", () => {
       permissionMode: "ask",
     });
     const permFile = runtimeFileOf("perm", "perm-recover");
-    // 下一次写(尝试放宽到 Full)失败一次；旧文件仍是安全的 ask，此后恢复真实写。
     const spy = vi
       .spyOn(fsp.promises, "writeFile")
       .mockRejectedValueOnce(new Error("transient EIO"));
     await handle.setPermissionMode!("bypassPermissions").catch(() => {});
     spy.mockRestore();
-    // 若链被污染,这次 auto 写的 .then 永不执行,文件会停在 ask;恢复后应写成 auto。
     await handle.setPermissionMode!("auto");
     expect(JSON.parse(readFileSync(permFile, "utf8")).mode).toBe("auto");
     await handle.close();
@@ -7648,7 +8261,7 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  it.each(['413', 'gateway-400', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
+  it.each(['413', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'item-limit-cindy-output', 'item-limit-cindy-mismatch', 'item-limit-responses-output', 'item-limit-output', 'item-limit-other-400', 'item-limit-nothing-to-compact', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
     'prepares an identity-bound Pi retry without duplicating accepted input: %s', async mode => {
       let navigated = false;
       const controller = new AbortController();
@@ -7665,8 +8278,15 @@ describe("Pi provider-aware model routing", () => {
             { entry: { id: 'accepted', parentId: 'parent', type: 'message', message: { role: 'user' } }, children: [
               { entry: { id: 'failure', parentId: 'accepted', type: 'message', message: {
                 role: 'assistant', stopReason: 'error',
-                content: mode === 'output' ? [{ type: 'toolCall', name: 'bash' }] : [],
+                content: mode === 'output' || mode === 'item-limit-output' || mode === 'item-limit-responses-output' || mode === 'item-limit-cindy-output' ? [{ type: 'toolCall', name: 'bash' }] : [],
+                ...(mode.startsWith('item-limit-cindy') ? { provider: mode === 'item-limit-cindy-mismatch' ? 'native-a' : 'cindy' } : {}),
                 errorMessage: mode === 'other-error' ? 'network error'
+                : mode.startsWith('item-limit-cindy') ? 'cindy API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-json' || mode === 'item-limit-output' ? '400: {"code":"InvalidParameter","message":"The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1","param":"","type":"BadRequest"}'
+                : mode === 'item-limit-text' || mode === 'item-limit-nothing-to-compact' ? 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1'
+                : mode === 'item-limit-responses' || mode === 'item-limit-responses-output' ? 'OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-azure' ? 'Azure OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-other-400' ? '400: {"code":"InvalidParameter","message":"The parameter `input` specified in the request are not valid: Invalid input: expected string","type":"BadRequest"}'
                 : mode === 'gateway-400' ? '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216","type":"BadRequest.TooLarge"}}'
                 : '413 length limit exceeded',
               } }, children: mode === 'settings-changed' ? [{
@@ -7696,7 +8316,7 @@ describe("Pi provider-aware model routing", () => {
         if (command.type === 'compact' && mode === 'cancelled-after-compaction') {
           controller.abort();
         }
-        if (command.type === 'compact' && mode === 'nothing-to-compact') {
+        if (command.type === 'compact' && (mode === 'nothing-to-compact' || mode === 'item-limit-nothing-to-compact')) {
           return { success: false, error: 'Nothing to compact' };
         }
         return { success: true, data: {} };
@@ -7707,9 +8327,9 @@ describe("Pi provider-aware model routing", () => {
       const promise = handle.send({ type: 'user', content: 'same input' }, {
         retryTranscriptUserEntryId: 'accepted', signal: controller.signal,
       });
-      const needsRollover = ['compaction-413', 'compaction-timeout', 'compaction-error', 'nothing-to-compact'].includes(mode);
+      const needsRollover = ['compaction-413', 'compaction-timeout', 'compaction-error', 'nothing-to-compact', 'item-limit-nothing-to-compact'].includes(mode);
       const cancelled = ['compaction-cancelled', 'cancelled-after-compaction'].includes(mode);
-      const blocked = needsRollover || cancelled || ['cancelled-navigation', 'output', 'oversized-after-tree'].includes(mode);
+      const blocked = needsRollover || cancelled || ['cancelled-navigation', 'output', 'item-limit-output', 'item-limit-responses-output', 'item-limit-cindy-output', 'oversized-after-tree'].includes(mode);
       if (mode === 'oversized-after-tree') await expect(promise).rejects.toThrow('RPC response exceeded 16 MiB and was discarded.');
       else if (needsRollover) await expect(promise).rejects.toThrow('PI_REQUEST_BODY_RECOVERY_EXHAUSTED');
       else if (cancelled) await expect(promise).rejects.toThrow('cancelled before acceptance');
@@ -7717,22 +8337,17 @@ describe("Pi provider-aware model routing", () => {
       else await promise;
       expect(captured.requests.filter(r => r.type === 'prompt' && r.message === 'same input')).toHaveLength(blocked ? 0 : 1);
       expect(captured.requests.filter(r => r.type === 'compact')).toHaveLength(
-        needsRollover || cancelled || ['413', 'gateway-400', 'settings-changed'].includes(mode) ? 1 : 0,
+        needsRollover || cancelled || ['413', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'settings-changed'].includes(mode) ? 1 : 0,
       );
       expect(handle.getUsageSnapshot?.().needsRollover === true).toBe(
         needsRollover,
       );
-      // Tree navigation preserves live settings; retry must not restore the
-      // model/effort that was selected when the failed input was first sent.
       expect(captured.requests.slice(retryStart).filter(r =>
         r.type === 'set_model' || r.type === 'set_thinking_level')).toEqual([]);
       await handle.close();
     },
   );
 
-  // #11339, unit: a stopped Pi turn can leave a hidden native extension
-  // marker as the retry parent. The RPC must confirm that raw leaf and send
-  // the retried prompt once; existing tests only navigated to visible parents.
   it('confirms retry navigation to a hidden native subagent history parent', async () => {
     let navigated = false;
     const marker = {
@@ -7873,7 +8488,6 @@ describe("Pi provider-aware model routing", () => {
       "disk unavailable",
     );
     spy.mockRestore();
-    // 子进程 bridge 仍会从旧文件读到 Full access；必须终止会话，不能只收紧 host 镜像。
     expect(captured.closes).toBe(1);
     await handle.close();
   });
@@ -7919,6 +8533,36 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
+  it.each(["armed", "snapshot"])("distinguishes a completed Pi plan turn from the next selection (%s)", async source => {
+    installPlanModeExtension();
+    const agent = new PiAgent(byomDeps(async () => ({ providers: [], env: {} })));
+    const handle = await agent.startSession({ sessionId: "plan-settled", workingDir: cwd, model: "local-model" });
+    const session = new Session({ id: "plan-settled", agentKind: "pi", workDir: cwd, handle,
+      capabilities: agent.capabilities, logger: noopLogger, turnStallMs: 0 });
+    try {
+      await session.setPlanMode(true);
+      if (source === "snapshot") await session.setPlanMode(false);
+      await session.send("plan this", source === "snapshot" ? { planMode: true } : undefined);
+      captured.onEvent?.({ type: "agent_start" });
+      expect(session.getPlanMode()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+      captured.onEvent?.({ type: "agent_end", messages: [] });
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+      captured.onEvent?.({ type: "agent_settled" });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal().kind).toBe("done"));
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+      expect(session.getPlanMode()).toBe(false);
+      expect(session.hasCompletedPiPlanTurn).toBe(true);
+      await session.send("next message");
+      expect(session.stablePlanModeState?.enabled).toBe(false);
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+    } finally {
+      await session.close();
+    }
+  });
+
   it("keeps a consumed plan snapshot active when a late checkbox clear arrives", async () => {
     installPlanModeExtension();
     const handle = await new PiAgent(byomDeps(async () => ({ providers: [], env: {} }))).startSession({
@@ -7951,7 +8595,6 @@ describe("Pi provider-aware model routing", () => {
     await handle.send(message);
     expect(handle.getPlanMode!()).toBe(false);
     expect(handle.getExecutionPlanMode!()).toBe(true);
-    // Retrying must not toggle the native read-only turn back to ordinary mode.
     expect(captured.requests.filter((request) => request.message === "/plan")).toHaveLength(1);
     expect(captured.requests.filter((request) => request.message === message.content)).toHaveLength(2);
     await handle.close();
@@ -7969,7 +8612,6 @@ describe("Pi provider-aware model routing", () => {
       ? { success: false, error: "plan setup failed" }
       : { success: true, data: {} };
     if (failure.startsWith("sync")) {
-      // A failed native switch makes the mirror unknown; the send must resync.
       await expect(handle.setPlanMode!(true)).rejects.toThrow("plan setup failed");
     }
     captured.requests = [];
@@ -8124,7 +8766,6 @@ describe("Pi provider-aware model routing", () => {
       expect(handle.getExecutionPlanMode!()).toBeNull();
       expect(captured.closes).toBe(0);
 
-      // A later retry recovers the native choice, including an existing plan.
       entriesAvailable = true;
       await expect(handle.send(message)).rejects.toThrow("prompt rejected");
       expect(handle.getPlanMode!()).toBe(enabled);
@@ -8169,7 +8810,7 @@ describe("Pi provider-aware model routing", () => {
         };
       }
       if (command.type === "prompt" && command.message === "/plan") {
-        persistedEnabled = !persistedEnabled; // Pi 已执行，但本地 transport 随后超时。
+        persistedEnabled = !persistedEnabled;
         if (failNextToggle) {
           failNextToggle = false;
           throw new Error("rpc timeout");
@@ -8188,7 +8829,6 @@ describe("Pi provider-aware model routing", () => {
 
     await expect(handle.setPlanMode!(true)).rejects.toThrow("rpc timeout");
     expect(handle.getPlanMode!()).toBeNull();
-    // 下一次同目标先读回 persisted=true，不能再 toggle 一次把 Pi 反向关掉。
     await handle.setPlanMode!(true);
     expect(
       captured.requests.filter(
@@ -8200,7 +8840,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("does not fail closed for a gateway/subscription route when native resolution throws", async () => {
-    // openai(订阅直连)在 nativeProviders 缺席是正常的,应照常走网关块,不触发 BYOM 拦截。
     const agent = new PiAgent(
       byomDeps(async () => {
         throw new Error("resolve failed");
@@ -8222,9 +8861,6 @@ describe("Pi provider-aware model routing", () => {
   });
 
   it("rejects a loopback-only BYOM provider for remote Pi sessions (fail-fast)", async () => {
-    // 轮 42 P2(codex-connector):远端 Pi + baseUrl 指向本机 loopback 的 BYOM
-    // (Ollama @ localhost 等)在创建时拒绝 —— 远端进程在 SSH 主机上连 localhost
-    // 是远端自己, 用户本机服务不可达, 首回合必然失败/错配。
     const remoteStub: import("../transport.js").PiTransport = {
       writeLine: async () => {},
       onLine: () => () => {},
@@ -8270,13 +8906,9 @@ describe("Pi provider-aware model routing", () => {
         remoteHostId: "remote-host",
       }),
     ).rejects.toThrow(/\[REMOTE_LOCAL_ONLY_PROVIDER\]/);
-    // 未走到 spawn(transport 从未创建)。
     expect(captured.args).toEqual([]);
   });
 
-  // #9148: the existing rejection covered only an absent reachability capability.
-  // Exercise actual PiAgent startup/configuration and model switching, not a copied gate.
-  // unit tier: remote file/RPC ports are in-memory; no SSH, native Pi or HTTP is claimed.
   it.each(["explicit", "inferred"])("starts a reachable remote loopback BYOM (%s route) without forwarding it", async (route) => {
     const modelBaseUrl = "http://127.0.0.2:23425/v1";
     const probe = vi.fn(async (_host: string, url: string) => url === modelBaseUrl);
@@ -8294,6 +8926,7 @@ describe("Pi provider-aware model routing", () => {
     }], env: {} }));
     const agent = new PiAgent({
       ...deps,
+      runtimeConfig: { ...deps.runtimeConfig, remoteEndpoint: "" },
       probeRemotePiProviderEndpoint: probe,
       getRemotePiAgentProxyEnv: async () => ({ HTTP_PROXY: 'http://proxy.test:8080',
         NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: 'corp.test' }),
@@ -8321,18 +8954,15 @@ describe("Pi provider-aware model routing", () => {
     try {
       expect(probe).toHaveBeenCalledExactlyOnceWith("shared-network-host", modelBaseUrl);
       const models = JSON.parse([...captured.remoteModels].find(([file]) => file.endsWith("/models.json"))![1]);
+      expect(models.providers.cindy).toBeUndefined();
       expect(models.providers["shared-loopback"].baseUrl).toBe(baseUrl);
       expect(models.providers["shared-loopback"].models).toContainEqual(expect.objectContaining({ id: "wire-model", baseUrl: modelBaseUrl }));
-      // #11573 P1: successful --noproxy probe must agree with the keyed Pi
-      // process, for the selected alias and an initially unselected catalog route.
       expect(captured.env.NO_PROXY?.split(',')).toEqual(expect.arrayContaining([
         '127.0.0.2', '127.0.0.3', '127.0.0.5', '127.0.0.9', '127.0.0.1', 'localhost', '::1', 'corp.test',
       ]));
       expect(captured.env.no_proxy).toBeUndefined();
       expect(captured.env.HTTP_PROXY).toBe('http://proxy.test:8080');
       expect(captured.env.NO_PROXY?.split(',')).not.toContain('*');
-      // Recheck on an explicit route operation: success at startup must not become a
-      // permanent exemption if the service disappears, nor affect the current route.
       probe.mockResolvedValue(false);
       captured.requests.length = 0;
       await expect(handle.setModel!("local-model", { providerId: "shared-loopback" }))
@@ -8351,14 +8981,12 @@ describe("Pi provider-aware model routing", () => {
       await expect(handle.setModel!('local-model', { providerId: 'shared-loopback' })).rejects.toThrow(/restart/);
       expect([...captured.remoteModels]).toEqual(filesBeforeRefresh);
       expect(probe).toHaveBeenCalledTimes(probesBeforeRefresh);
-      // A resolver changing after a safe preview must also fail before writes.
       baseUrl = 'http://127.0.0.2:23425/v2';
       refreshedBaseUrl = 'http://127.0.0.4:23425/v1';
       await expect(handle.setModel!('local-model', { providerId: 'shared-loopback' })).rejects.toThrow(/proxy bypass/);
       expect([...captured.remoteModels]).toEqual(filesBeforeRefresh);
       refreshedBaseUrl = undefined;
       baseUrl = 'http://127.0.0.9:23425/v1';
-      // A late successful probe must not write a route snapshot after teardown.
       let releaseProbe!: (reachable: boolean) => void;
       let enteredProbe!: () => void;
       const probing = new Promise<void>(resolve => { enteredProbe = resolve; });
@@ -8386,7 +9014,7 @@ describe("Pi provider-aware model routing", () => {
     const modelBaseUrl = 'http://127.0.0.5:23425/v1?secret=invalid-test-secret';
     const probe = vi.fn(async (_host: string, url: string) => {
       if (mode === "probe-error") throw new Error("invalid-test-secret");
-      return url !== modelBaseUrl; // The provider default responds; the selected model does not.
+      return url !== modelBaseUrl;
     });
     const agent = new PiAgent({
       ...byomDeps(async () => ({ providers: [{ id: "local", name: "Local",
@@ -8684,8 +9312,6 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
     expect(disposed).toBe(1);
 
-    // Reconstruct the agent to model a Desktop restart. The host-owned
-    // derivation survives while maker-core process-local state does not.
     const reattached = await new PiAgent(agentDeps).startSession({
       sessionId: "remote-xai-forward",
       workingDir: cwd,
@@ -9097,10 +9723,6 @@ describe("Pi provider-aware model routing", () => {
     expect(expected).toMatch(/^[0-9a-f]{16}$/);
   });
 
-  // The append system prompt rides in a configHome file, so the command line no
-  // longer carries its text. Remote launch identity therefore has to hash the
-  // content itself, or a changed prompt would attach to the process that booted
-  // with the old one.
   it("hashes the append system prompt into remote spawn env so a changed prompt restarts", async () => {
     const remoteStub: import("../transport.js").PiTransport = {
       writeLine: async () => {},

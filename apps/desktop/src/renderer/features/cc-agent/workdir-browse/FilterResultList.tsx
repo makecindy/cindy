@@ -1,14 +1,4 @@
 import { FileTypeIcon } from '@/components/ui/file-type-icon';
-/**
- * FilterResultList —— 文件名筛选结果列表。
- *
- * 每行 basename(主) + dirname(副,小一号),点击选中文件触发 onSelectFile。
- * 跟 FileTreeView 同视觉风格(h-28px / rounded-lg / hover bg-sidebar-item-hover /
- * selected bg-sidebar-item-active)。
- *
- * 抽到 workdir-browse/ 下,RSB plugin 和 doc 模式 sidebar 共用。
- */
-
 
 import { useTranslation } from 'react-i18next';
 
@@ -17,15 +7,8 @@ import { FILTER_RESULT_LIMIT } from './lib/filterFiles';
 
 export interface FilterResultListProps {
   files: readonly string[];
-  /** ripgrep cap 截断或前端展示上限截断 —— 显示"结果过多"提示行。 */
   truncated: boolean;
-  /** 首次索引加载中(no cached files yet)。 */
   isLoading: boolean;
-  /**
-   * 文件名索引失败原因(useProjectFileList.error 透传)。非空且无可展示文件时
-   * 显示失败占位而不是"无匹配"——静默空结果会被误读成"目录里没有这个文件"。
-   * 'RG_UNAVAILABLE' 是稳定 token(远端无 ripgrep),映射专属文案。
-   */
   indexError?: string | null;
   selectedPath: string | null;
   onSelectFile: (relPath: string) => void;

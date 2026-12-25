@@ -1,15 +1,19 @@
 import { FILE_PEER_LOCAL, type FilePeerHostApi, type FilePeerCommand } from '../shared/filePeer';
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, sharedTexture } from 'electron';
+import { MacDesktopTexture } from './macDesktopTexture';
 import { RECORDING_AUDIO, type RecordingAudioApi } from '../shared/recordingAudio';
-import { DIRECT_LINK_LOCAL, type DirectLinkHostApi } from '../shared/directLink';
+import { DIRECT_LINK_LOCAL, AGENT_NET_RTC_LOCAL, type DirectLinkHostApi } from '../shared/directLink';
 import type { DirectRuntimeCommand } from '@cindy/device-link';
+import type { AgentNetRtcBridgeCommand } from '@cindy/agent-net/portable';
 import {
+  DESKTOP_GPU_CAPTURE_CANVAS,
+  DESKTOP_GPU_CAPTURE_FRAME,
   DESKTOP_LOCAL,
   type DesktopCaptureApi,
   type DesktopHostCommand,
 } from '../shared/remoteDesktop';
 
-/** No settings, filesystem, chat, credentials or general IPC in the capture process. */
+let macTexture: MacDesktopTexture | undefined;
 const api: DesktopCaptureApi = {
   registerHost: () => ipcRenderer.invoke(DESKTOP_LOCAL.REGISTER),
   stop: () => ipcRenderer.invoke(DESKTOP_LOCAL.CAPTURE_STOP),
@@ -22,20 +26,55 @@ const api: DesktopCaptureApi = {
     };
   },
   reply: (id, result) => ipcRenderer.invoke(DESKTOP_LOCAL.REPLY, id, result),
-  input: (lease, sequence, events) =>
-    ipcRenderer.invoke(DESKTOP_LOCAL.INPUT, lease, sequence, events),
+  input: (lease, sequence, events, unordered) =>
+    ipcRenderer.invoke(DESKTOP_LOCAL.INPUT, lease, sequence, events, unordered === true),
   request: (lease, request) => ipcRenderer.invoke(DESKTOP_LOCAL.CHANNEL_REQUEST, lease, request),
   viewHeartbeat: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.VIEW_HEARTBEAT, lease),
-  nativeFrame: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.NATIVE_FRAME, lease),
+  diagnostic: (lease, entry) => ipcRenderer.invoke(DESKTOP_LOCAL.DIAGNOSTIC, lease, entry),
+  nativeFrame: (lease, keyframe) => macTexture?.enabled
+    ? ipcRenderer.invoke(DESKTOP_LOCAL.NATIVE_FRAME, lease, keyframe === true, true)
+    : ipcRenderer.invoke(DESKTOP_LOCAL.NATIVE_FRAME, lease, keyframe === true),
   nativeAudio: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.NATIVE_AUDIO, lease),
   liveScreenFrames: (lease, keyframe) =>
     ipcRenderer.invoke(DESKTOP_LOCAL.LIVE_SCREEN_FRAMES, lease, keyframe),
+  gpuCapture: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.GPU_CAPTURE, lease),
+  stopGpuCapture: (lease, offerId) => ipcRenderer.invoke(DESKTOP_LOCAL.GPU_CAPTURE, lease, 'stop', offerId),
+  gpuFallback: (lease) => ipcRenderer.invoke(DESKTOP_LOCAL.GPU_CAPTURE, lease, true),
 };
-// The one-shot reply port is held by this preload and carries only the final byte counts.
-function onFinishTraffic(channel: string, finish: () => Promise<{ sent: number; received: number }>): void {
+function receiveGpuCaptureFrames(): void {
+  let context: CanvasRenderingContext2D | null = null;
+  let target: HTMLCanvasElement | null = null;
+  sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }) => {
+    let frame: VideoFrame | null = null;
+    try {
+      const canvas = document.getElementById(DESKTOP_GPU_CAPTURE_CANVAS);
+      if (!(canvas instanceof HTMLCanvasElement)) return;
+      frame = importedSharedTexture.getVideoFrame();
+      const resized = canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight;
+      if (resized) {
+        canvas.width = frame.displayWidth;
+        canvas.height = frame.displayHeight;
+      }
+      if (canvas !== target || resized || !context) {
+        target = canvas;
+        context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+      }
+      if (!context) return;
+      context.drawImage(frame, 0, 0);
+      canvas.dispatchEvent(new Event(DESKTOP_GPU_CAPTURE_FRAME));
+    } finally {
+      frame?.close();
+      importedSharedTexture.release();
+    }
+  });
+}
+function onFinishTraffic(
+  channel: string,
+  finish: () => Promise<{ sent: number; received: number; agentNet?: { sent: number; received: number } }>,
+): void {
   ipcRenderer.once(channel, event => {
     const port = event.ports[0];
-    if (port) void finish().then(({ sent, received }) => port.postMessage({ sent, received })).finally(() => port.close());
+    if (port) void finish().then((result) => port.postMessage(result)).finally(() => port.close());
   });
 }
 if (location.search === '?mode=recording') {
@@ -49,12 +88,19 @@ if (location.search === '?mode=recording') {
   const direct: DirectLinkHostApi = {
     onFinishTraffic: finish => onFinishTraffic(DIRECT_LINK_LOCAL.FINISH_TRAFFIC, finish),
     traffic: (sent, received) => { void ipcRenderer.invoke(DIRECT_LINK_LOCAL.TRAFFIC, sent, received).catch(() => {}); },
+    agentNetTraffic: (sent, received) => { void ipcRenderer.invoke(AGENT_NET_RTC_LOCAL.TRAFFIC, sent, received).catch(() => {}); },
     register: () => ipcRenderer.invoke(DIRECT_LINK_LOCAL.REGISTER),
     event: (event) => { void ipcRenderer.invoke(DIRECT_LINK_LOCAL.EVENT, event).catch(() => {}); },
     onCommand: (listener) => {
       const wrapped = (_event: Electron.IpcRendererEvent, command: DirectRuntimeCommand) => listener(command);
       ipcRenderer.on(DIRECT_LINK_LOCAL.COMMAND, wrapped);
       return () => { ipcRenderer.removeListener(DIRECT_LINK_LOCAL.COMMAND, wrapped); };
+    },
+    agentNetRtcEvent: (event) => { void ipcRenderer.invoke(AGENT_NET_RTC_LOCAL.EVENT, event).catch(() => {}); },
+    onAgentNetRtcCommand: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, command: AgentNetRtcBridgeCommand) => listener(command);
+      ipcRenderer.on(AGENT_NET_RTC_LOCAL.COMMAND, wrapped);
+      return () => { ipcRenderer.removeListener(AGENT_NET_RTC_LOCAL.COMMAND, wrapped); };
     },
   };
   contextBridge.exposeInMainWorld('directLinkHost', direct);
@@ -81,4 +127,15 @@ if (location.search === '?mode=recording') {
       ipcRenderer.invoke(FILE_PEER_LOCAL.INVOKE, connection, payload, body),
   };
   contextBridge.exposeInMainWorld('filePeerHost', files);
-} else contextBridge.exposeInMainWorld('desktopCapture', api);
+} else {
+  if (process.platform === 'win32') receiveGpuCaptureFrames();
+  if (process.platform === 'darwin' && typeof sharedTexture?.setSharedTextureReceiver === 'function') {
+    const receiver = new MacDesktopTexture();
+    sharedTexture.setSharedTextureReceiver(async ({ importedSharedTexture }, id: unknown) =>
+      receiver.receive(importedSharedTexture, id));
+    window.addEventListener('pagehide', () => receiver.clear(), { once: true });
+    macTexture = receiver;
+    api.drawNativeTexture = (id, canvasId) => receiver.draw(id, canvasId);
+  }
+  contextBridge.exposeInMainWorld('desktopCapture', api);
+}

@@ -1,7 +1,9 @@
+import { conversationSearchPluginSource } from '@cindy/maker-shared/conversation-search';
+import type { PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import { useRetainedHomeState, type HomeViewSession } from './homeViewSession';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { unresponsiveDevicesStore } from '@/device-link/unresponsiveDevicesStore';
 import {
   CONVERSATION_SEARCH_LIMIT,
@@ -19,6 +21,7 @@ import {
   type ConversationSearchProjectSelection,
 } from '@/session/conversationSearch';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
+import type { RemoteSessionListItem } from '@/session/sessionList';
 import { useStableValue } from '@/utils/useStableValue';
 import type { ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
 import type {
@@ -40,6 +43,7 @@ export function useConversationSearch({
   lockedWorkingDirs,
   projects,
   projectAliases,
+  pluginSources,
 }: {
   origins: readonly ConversationSearchDeviceOrigin[];
   enabled: boolean;
@@ -47,12 +51,14 @@ export function useConversationSearch({
   lockedWorkingDirs?: string[] | null;
   projects?: readonly ConversationSearchProjectOption[];
   projectAliases?: ProjectAliasDisplayIndex;
+  pluginSources?: PluginSessionFilter;
 }): {
   query: string;
   setQuery: (value: string) => void;
   status: ConversationSearchStatus;
   poolCapped: boolean;
   results: ConversationSearchListItem[];
+  canOpenSession: (item: RemoteSessionListItem) => boolean;
   sortBy: ConversationSearchSortBy;
   setSortBy: (value: ConversationSearchSortBy) => void;
   statusFilter: ConversationSearchStatusFilter;
@@ -67,7 +73,8 @@ export function useConversationSearch({
   activeFilterCount: number;
   resetFilters: () => void;
 } {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
+  const pluginSource = useMemo(() => conversationSearchPluginSource(pluginSources), [pluginSources]);
   const { t } = useTranslation();
   const [query, setQuery] = useRetainedHomeState(retainedState, 'search.query', '');
   const [status, setStatus] = useState<ConversationSearchStatus>('idle');
@@ -106,6 +113,17 @@ export function useConversationSearch({
     ),
     (a, b) => JSON.stringify(a) === JSON.stringify(b),
   );
+  const inDeviceScope = useMemo(() => {
+    const deviceIds = new Set(scopedOrigins.map(origin => origin.deviceId));
+    return (item: RemoteSessionListItem) => deviceIds.has(item.session.deviceLinkDeviceId ?? '');
+  }, [scopedOrigins]);
+  const visibleResults = useMemo(() => results.filter(inDeviceScope), [results, inDeviceScope]);
+  const currentScope = useRef(inDeviceScope);
+  useLayoutEffect(() => {
+    currentScope.current = inDeviceScope;
+  }, [inDeviceScope]);
+  const canOpenSession = useCallback((item: RemoteSessionListItem) =>
+    !('searchLocallyCached' in item) || currentScope.current(item), []);
 
   useEffect(() => {
     if (!projects) return;
@@ -130,8 +148,6 @@ export function useConversationSearch({
     setProjectSelection('all');
   }, []);
 
-  // Publish "searching" before paint, including the debounce interval. Otherwise
-  // an empty local projection can briefly claim there are no matching tasks.
   useLayoutEffect(() => {
     const trimmed = query.trim();
     setPoolCapped(false);
@@ -143,7 +159,6 @@ export function useConversationSearch({
     }
 
     setStatus('searching');
-    setResults([]);
     const seq = ++requestSeq.current;
     const isCurrent = () => seq === requestSeq.current;
     const publishResults = (page: ConversationSearchResponse) => {
@@ -170,6 +185,7 @@ export function useConversationSearch({
           sortBy,
           unnamedLabel,
           filters: {
+            ...(pluginSource && { pluginSource }),
             agentKind: agentFilter,
             lastActivity: lastActivityFilter,
             status: statusFilter,
@@ -181,6 +197,7 @@ export function useConversationSearch({
           isCurrent,
           onProgress: publishResults,
           getCachedSessions: () => remoteSessionStore.getSessions(),
+          listKnownSessions: deviceId => remoteSessionStore.getDeviceSessions(deviceId),
           projectAliases,
           isDeviceUnresponsive: (deviceId) => unresponsiveDevicesStore.has(deviceId),
         },
@@ -204,6 +221,7 @@ export function useConversationSearch({
     enabled,
     invoke,
     lastActivityFilter,
+    pluginSource,
     scopedOrigins,
     query,
     sortBy,
@@ -218,7 +236,8 @@ export function useConversationSearch({
     setQuery,
     status,
     poolCapped,
-    results,
+    results: visibleResults,
+    canOpenSession,
     sortBy,
     setSortBy,
     statusFilter,

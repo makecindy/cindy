@@ -5,17 +5,21 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { IncomingShareBridge } from '@/session/IncomingShareBridge';
 
 const mock = vi.hoisted(() => ({
+  os: 'ios' as 'ios' | 'android' | 'web',
   linkReceived: undefined as ((event: { url: string }) => void) | undefined,
+  nativeUpdated: undefined as (() => void) | undefined,
+  nativeUnsubscribe: vi.fn(),
   foreground: undefined as ((state: string) => void) | undefined,
-  cleanup: vi.fn(), receive: vi.fn(), stop: vi.fn(),
+  cleanup: vi.fn(), hydrate: vi.fn(), receive: vi.fn(), stop: vi.fn(),
+  resolveResumeSource: vi.fn(),
   ownerChanged: undefined as (() => void) | undefined,
   switching: false, appState: 'active', unsubscribe: vi.fn(),
-  batch: null as { id: string; destination?: string } | null,
+  batch: null as { id: string; stageToken?: object; destination?: string } | null,
   segments: [] as string[], navigate: vi.fn(),
   auth: { initialized: true, isAuthenticated: true },
 }));
 vi.mock('react-native', () => ({
-  Platform: { OS: 'ios' },
+  Platform: { get OS() { return mock.os; } },
   AppState: {
     get currentState() { return mock.appState; },
     addEventListener: (_event: string, listener: (state: string) => void) => {
@@ -32,11 +36,23 @@ vi.mock('@/auth/authOwnerGeneration', () => ({
   getMobileAuthOwner: () => ({ switching: mock.switching }),
   subscribeMobileAuthOwner: (listener: () => void) => { mock.ownerChanged = listener; return mock.unsubscribe; },
 }));
+vi.mock('@/session/mobileSessionResume', () => ({
+  resolveResumeSource: (...args: unknown[]) => mock.resolveResumeSource(...args),
+}));
 vi.mock('@/session/incomingShare', () => ({
-  receiveIncomingShare: mock.receive, useIncomingShareBatch: () => mock.batch,
+  currentIncomingShareBatch: () => mock.batch,
+  hydrateIncomingShareLedger: mock.hydrate,
+  receiveIncomingShare: mock.receive,
+  useIncomingShareBatch: () => mock.batch,
   watchIncomingShareAccount: () => mock.stop,
 }));
-vi.mock('@/session/incomingShareNative', () => ({}));
+vi.mock('@/session/incomingShareNative', () => ({
+  consumeOpenFileFailure: () => false,
+  subscribeIncomingShareUpdates: (listener: () => void) => {
+    mock.nativeUpdated = listener;
+    return mock.nativeUnsubscribe;
+  },
+}));
 vi.mock('@/session/incomingShareCleanup', () => ({ cleanupExpiredIncomingShares: mock.cleanup }));
 
 let root: Root;
@@ -45,11 +61,13 @@ let mounted: boolean;
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 beforeEach(() => {
   vi.clearAllMocks();
-  mock.ownerChanged = undefined; mock.linkReceived = undefined; mock.foreground = undefined;
+  mock.os = 'ios';
+  mock.ownerChanged = undefined; mock.linkReceived = undefined; mock.nativeUpdated = undefined; mock.foreground = undefined;
   mock.batch = null; mock.segments = [];
   mock.auth = { initialized: true, isAuthenticated: true };
   mock.switching = false; mock.appState = 'active';
   mock.cleanup.mockReset().mockResolvedValue(undefined);
+  mock.hydrate.mockReset().mockResolvedValue(undefined);
   mock.receive.mockReset().mockResolvedValue(undefined);
   container = document.createElement('div'); document.body.append(container);
   root = createRoot(container); mounted = true;
@@ -68,8 +86,6 @@ function deferred() {
   return { promise, resolve };
 }
 
-// Bug: foreground and the delayed URL event reset the chosen share target.
-// Exercise real React effects through the production bridge, at native/router boundaries.
 it('does not reopen the chooser when the share URL arrives after selecting a target', async () => {
   mock.batch = { id: 'shared' };
   await render();
@@ -144,9 +160,6 @@ it('refreshes only when an account switch settles in foreground', async () => {
   expect(mock.receive).toHaveBeenCalledTimes(2);
 });
 
-// Bug (App Store crash logs, 2026-11): iOS ends a background-launched app with 0xdead10cc when it
-// is suspended while the native inbox read holds the App Group file lock. Minimal input: the
-// bridge mounts while AppState is 'background'. The read must wait for the foreground event.
 it('defers the first native read of a background launch until the app is foreground', async () => {
   mock.appState = 'background';
   await render();
@@ -163,4 +176,89 @@ it('ignores unrelated links and retries a native read on a later share notificat
   expect(mock.receive).toHaveBeenCalledOnce();
   mock.linkReceived!({ url: 'cindy://expo-sharing' }); await flush();
   expect(mock.receive).toHaveBeenCalledTimes(2);
+});
+
+it('receives native shares and opens the chooser on Android as well as iOS', async () => {
+  mock.os = 'android';
+  mock.batch = { id: 'android-share-1' };
+  await render();
+  expect(mock.cleanup).toHaveBeenCalledOnce();
+  expect(mock.receive).toHaveBeenCalledOnce();
+  expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
+  mock.linkReceived!({ url: 'cindycn://expo-sharing' }); await flush();
+  expect(mock.receive).toHaveBeenCalledTimes(2);
+});
+
+it('does not re-hijack navigation for an already presented retained batch after handling a newer share', async () => {
+  mock.batch = { id: 'first' }; await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(1);
+  mock.batch = { id: 'second' }; await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(2);
+  mock.batch = { id: 'first' }; await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(2);
+});
+
+it('waits while add-account is active and opens the chooser once the user leaves it', async () => {
+  mock.batch = { id: 'while-adding' };
+  mock.segments = ['add-account'];
+  await render();
+  expect(mock.navigate).not.toHaveBeenCalled();
+  mock.segments = [];
+  await render();
+  expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
+});
+
+it('unblocks cold-start resume on share read failure and presents a fresh legacy share with identical id', async () => {
+  mock.receive.mockRejectedValueOnce(new Error('native read error'));
+  await render();
+  expect(mock.hydrate).toHaveBeenCalledOnce();
+  expect(mock.resolveResumeSource).toHaveBeenCalledWith('share', false);
+
+  const firstToken = {};
+  mock.batch = { id: '["same legacy text"]', stageToken: firstToken };
+  await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(1);
+  mock.batch = { id: '["same legacy text"]', stageToken: firstToken };
+  await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(1);
+  mock.batch = { id: '["same legacy text"]', stageToken: {} };
+  await render();
+  expect(mock.navigate).toHaveBeenCalledTimes(2);
+});
+
+it('navigates to incoming-share once after cold-start unauthenticated login settles through switching (#14708)', async () => {
+  const token = {};
+  mock.auth = { initialized: true, isAuthenticated: false };
+  mock.segments = ['(auth)', 'login'];
+  mock.batch = { id: 'cold-start-share-1', stageToken: token };
+  await render();
+  expect(mock.navigate).not.toHaveBeenCalled();
+
+  mock.switching = true;
+  mock.ownerChanged!();
+  await flush();
+  await render();
+  expect(mock.navigate).not.toHaveBeenCalled();
+  expect(mock.receive).toHaveBeenCalledTimes(1);
+
+  mock.switching = false;
+  mock.auth = { initialized: true, isAuthenticated: true };
+  mock.segments = [];
+  mock.ownerChanged!();
+  await flush();
+  await render();
+  expect(mock.receive).toHaveBeenCalledTimes(2);
+  expect(mock.navigate).toHaveBeenCalledExactlyOnceWith('/incoming-share');
+});
+
+it('refreshes when native open-file intake emits an incoming share update while active', async () => {
+  await render();
+  expect(mock.receive).toHaveBeenCalledTimes(1);
+  expect(typeof mock.nativeUpdated).toBe('function');
+  mock.nativeUpdated!();
+  await flush();
+  expect(mock.receive).toHaveBeenCalledTimes(2);
+  await act(() => root.unmount());
+  mounted = false;
+  expect(mock.nativeUnsubscribe).toHaveBeenCalledOnce();
 });

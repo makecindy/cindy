@@ -10,16 +10,10 @@ import {
 export interface InstalledMarketManifestIdentity {
   manifest: GhostManifest;
   rawManifestSha256: string;
-  /** Digest written by released clients; keep it stable for downgrade reads. */
   legacyManifestDigest: string;
   legacyManifestDigests: readonly string[];
 }
 
-/**
- * Convert the single-read installed snapshot into the market identity view.
- * Historical digests stay inside this adapter so normal callers cannot grow
- * their own compatibility candidate lists.
- */
 export function installedMarketManifestIdentity(
   snapshot: InstalledGhostManifestSnapshot,
 ): InstalledMarketManifestIdentity {
@@ -36,11 +30,6 @@ export function installedMarketManifestIdentity(
   };
 }
 
-/**
- * New records are matched only by exact raw ghost.json bytes. Records written
- * by released clients enter the isolated legacy path until stable-owner
- * reconciliation can safely backfill the raw identity.
- */
 export function verifyInstalledMarketManifest(
   record: PluginMarketInstallationRecord,
   identity: InstalledMarketManifestIdentity,
@@ -55,7 +44,6 @@ export function verifyInstalledMarketManifest(
   return options.allowLegacyRecordWithoutDigest === true;
 }
 
-/** A missing raw field may be backfilled only from an exact released digest. */
 export function legacyManifestIdentityMatches(
   record: PluginMarketInstallationRecord,
   identity: InstalledMarketManifestIdentity,
@@ -67,7 +55,6 @@ export function legacyManifestIdentityMatches(
   );
 }
 
-/** Compare a receipt's normalized Manifest with the installed legacy projections. */
 export function installedIdentityMatchesManifest(
   identity: InstalledMarketManifestIdentity,
   manifest: GhostManifest,
@@ -75,19 +62,28 @@ export function installedIdentityMatchesManifest(
   return identity.legacyManifestDigests.includes(ghostManifestDigest(manifest));
 }
 
+export function installedIdentityMatchesEvidence(
+  identity: InstalledMarketManifestIdentity,
+  evidence: { approvedManifest: GhostManifest; declaredDownloadHosts?: readonly string[] },
+): boolean {
+  const { approvedManifest, declaredDownloadHosts } = evidence;
+  return installedIdentityMatchesManifest(identity, declaredDownloadHosts
+    ? { ...approvedManifest, network: { ...approvedManifest.network, hosts: [...declaredDownloadHosts] } }
+    : approvedManifest);
+}
+
 interface OrganizationInstallationEvidenceInput {
   records: readonly PluginMarketInstallationRecord[];
-  evidence: { packageSha256: string | null; approvedManifest: GhostManifest; legacyMigrated: boolean } | null;
+  evidence: { packageSha256: string | null; approvedManifest: GhostManifest; declaredDownloadHosts?: readonly string[]; legacyMigrated: boolean } | null;
   identity: InstalledMarketManifestIdentity | null;
 }
 
-/** Old receipts may lack a package hash; require both stored market and approved manifest identities. */
 export function hasVerifiedLegacyMarketInstallation(
   input: OrganizationInstallationEvidenceInput,
 ): boolean {
   const { evidence, identity } = input;
   if (!evidence?.legacyMigrated || evidence.packageSha256 !== null || !identity ||
-      !installedIdentityMatchesManifest(identity, evidence.approvedManifest)) return false;
+      !installedIdentityMatchesEvidence(identity, evidence)) return false;
   if (input.records.length !== 1) return false;
   const record = input.records[0]!;
   return record.installed && /^[a-f0-9]{64}$/.test(record.sha256) &&
@@ -110,7 +106,7 @@ function matchesApprovedOrganizationInstallation(
       (record.namespace !== undefined && !isValidPluginNamespace(record.namespace)) ||
       (evidence.packageSha256 !== null && evidence.packageSha256 !== record.sha256) ||
       (evidence.packageSha256 === null && !evidence.legacyMigrated) ||
-      !installedIdentityMatchesManifest(identity, evidence.approvedManifest)) return false;
+      !installedIdentityMatchesEvidence(identity, evidence)) return false;
   return verifyInstalledMarketManifest(record, identity) ||
     (record.rawManifestSha256 === undefined && record.manifestDigest === undefined &&
       (evidence.packageSha256 === record.sha256 ||

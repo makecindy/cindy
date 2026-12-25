@@ -1,11 +1,12 @@
-import type { OpenPathResult } from '../shared/openPathResult';
+import type { OpenPathResult, TaskEditor } from '../shared/openPathResult';
 
-/** Keep invoke transport failures inside the existing openPath result boundary. */
 export async function invokeOpenPath(
-  invoke: (channel: string, target: string) => Promise<OpenPathResult>,
+  invoke: (channel: string, target: string, editor?: TaskEditor) => Promise<OpenPathResult>,
   target: string,
+  editor?: TaskEditor,
 ): Promise<OpenPathResult> {
   try {
+    if (editor !== undefined) return await invoke('shell:open-path', target, editor);
     return await invoke('shell:open-path', target);
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause);
@@ -13,8 +14,6 @@ export async function invokeOpenPath(
       /^Error invoking remote method ['"]shell:open-path['"]: (?:Error: )?/,
       '',
     );
-    // Classify only rejected IPC calls; main's path/OS errors pass through unchanged.
-    // No handler registered can mean version skew or broken initialization.
     const lifecycle =
       /^(?:reply was never sent[.!]?|Render frame was disposed(?: before WebFrameMain could be accessed)?[.!]?)$/.test(
         message,

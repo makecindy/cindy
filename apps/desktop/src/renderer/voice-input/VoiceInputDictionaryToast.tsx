@@ -28,7 +28,6 @@ function parseDictionaryToastEntries(params: URLSearchParams): DictionaryToastEn
           .filter((entry): entry is DictionaryToastEntry => Boolean(entry));
       }
     } catch {
-      // Fall through to the legacy single-entry query shape.
     }
   }
 

@@ -1,6 +1,4 @@
-/** Small drag slop: enough for finger jitter, below an intentional scroll gesture. */
 export const SHARE_SELECTION_TAP_MAX_DISTANCE = 8;
-/** Finish before React Native's default 500 ms long-press boundary. */
 export const SHARE_SELECTION_TAP_MAX_DURATION_MS = 450;
 
 export interface ShareSelectionTapPoint {

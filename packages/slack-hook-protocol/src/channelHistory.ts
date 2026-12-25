@@ -1,4 +1,3 @@
-/** Shared by personal IM ingress and official hooks; mirrored in both repositories. */
 export const CHANNEL_HISTORY_MAX_MESSAGES = 50;
 export const CHANNEL_HISTORY_MAX_CHARS = 16_000;
 export const CHANNEL_HISTORY_ATTACHMENT_TEXT_MAX_CHARS = 4_000;
@@ -15,7 +14,6 @@ export function truncateChannelHistory(
   return text.slice(0, max - CHANNEL_HISTORY_TRUNCATED.length) + CHANNEL_HISTORY_TRUNCATED;
 }
 
-/** UTC is explicit: server deployment region must not change message timestamps. */
 export function channelHistoryTime(ms: number): string {
   const date = new Date(ms);
   return Number.isFinite(date.getTime()) && ms > 0
@@ -26,7 +24,6 @@ export function channelHistoryTime(ms: number): string {
     : '[时间未知]';
 }
 
-/** Input is chronological. Select the quote first, then recent messages; return chronological order. */
 export function selectChannelHistory<T>(
   items: readonly T[],
   options: {

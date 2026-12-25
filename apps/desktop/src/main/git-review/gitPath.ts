@@ -1,10 +1,3 @@
-/**
- * Git path and object id guards for git-review IPC trust boundaries.
- *
- * Renderer payloads are untrusted: paths must stay repo-relative git paths and
- * object ids must be raw hashes before they are passed to fs or git commands.
- */
-
 export function isSafeGitPath(gitPath: string): boolean {
   if (!gitPath || gitPath.startsWith('/') || gitPath.includes('\\') || /^[a-zA-Z]:/.test(gitPath)) return false;
   return gitPath.split('/').every((segment) => {

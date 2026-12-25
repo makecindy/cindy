@@ -11,16 +11,27 @@ interface Dependencies {
   store: OverrideSettingsFile<AppearanceSettings>;
   resolveTheme(selection: ThemeSelection, retainWallpaper: (url: string) => void): Promise<ThemeAppearanceDefaults>;
   wallpaper(): { url: string; fallbackUrl?: string };
+  playlistSelection?(): Pick<AppearanceSettings, 'wallpaperId'> & Partial<Pick<AppearanceSettings, 'customWallpaperUrl'>> | undefined;
+  stopPlaylist?(): Promise<void>;
   cleanupMedia?(): Promise<void>;
 }
 
-/** Existing settings owner with a rebuildable projection of the renderer's package choice. */
 export class AppearanceService {
-  private projection: { selection: ThemeSelection; values: ThemeAppearanceDefaults } | undefined;
+  private projection: { selection: ThemeSelection; values: ThemeAppearanceDefaults; external?: boolean } | undefined;
   private readonly preparing = new Set<Set<string>>();
   private selectionGeneration = 0;
   private refreshGeneration = 0;
   constructor(private readonly deps: Dependencies) {}
+
+  setClientThemeProjection(selection: ThemeSelection | undefined, values?: ThemeAppearanceDefaults): void {
+    ++this.selectionGeneration;
+    ++this.refreshGeneration;
+    if (!selection || !values || !Object.keys(values).length) {
+      this.projection = undefined;
+    } else {
+      this.projection = { selection, values: structuredClone(values), external: true };
+    }
+  }
 
   private themeKey(selection: ThemeSelection): string { return JSON.stringify(selection); }
   private raw() { return this.deps.store.readState(); }
@@ -31,7 +42,6 @@ export class AppearanceService {
   }
   private compose(raw: OverrideSettingsState<AppearanceSettings>): OverrideSettingsState<AppearanceSettings> {
     if (!this.hasThemeDefaults()) {
-      // Preserve the original settings value and customized-state shape.
       const media = this.deps.wallpaper();
       return { ...raw, value: { ...raw.value, customWallpaperUrl: media.url,
         ...(media.fallbackUrl ? { customWallpaperFallbackUrl: media.fallbackUrl } : {}),
@@ -59,17 +69,29 @@ export class AppearanceService {
     value.customizedKeys = customizedKeys;
     return { defaults, value, customizedKeys, isCustomized: customizedKeys.length > 0 };
   }
-  readState() { return this.compose(this.raw()); }
+  readState() {
+    const state = this.compose(this.raw());
+    const selection = this.deps.playlistSelection?.();
+    if (selection) {
+      state.value = { ...state.value, singleWallpaperUrlDuringPlaylist: this.deps.wallpaper().url, ...selection };
+      delete state.value.customWallpaperFallbackUrl;
+    }
+    return state;
+  }
   read() { return this.readState().value; }
   snapshot(): AppearanceSnapshot {
     const settings = structuredClone(this.readState().value);
     return Object.freeze({ revision: appearanceRevision(settings), settings: freeze(settings) });
   }
   async update(updater: (current: AppearanceSettings, overrides: AppearanceOverrides) => AppearanceOverrides) {
+    let selectsWallpaper = false;
     await this.deps.store.updateAtomic(raw => {
       const overrides = Object.fromEntries(raw.customizedKeys.map(key => [key, raw.value[key as keyof AppearanceSettings]]));
-      return updater(this.compose(raw).value, overrides);
+      const patch = updater(this.compose(raw).value, overrides);
+      selectsWallpaper = Object.hasOwn(patch, 'wallpaperId');
+      return patch;
     });
+    if (selectsWallpaper) await this.deps.stopPlaylist?.();
     return this.read();
   }
   patch(patch: AppearanceOverrides) { return this.update(() => patch); }
@@ -95,6 +117,7 @@ export class AppearanceService {
     return this.read();
   }
   refresh(): Promise<AppearanceSettings> | undefined {
+    if (this.projection?.external) return undefined;
     const selection = this.projection?.selection;
     if (!selection) return undefined;
     return this.refreshSelected(selection);
@@ -103,7 +126,6 @@ export class AppearanceService {
     const refresh = ++this.refreshGeneration, generation = this.selectionGeneration;
     const prepared = await this.prepare(selection);
     try {
-      // Preparation may finish after a newer selection; never replace its defaults.
       if (refresh === this.refreshGeneration && generation === this.selectionGeneration &&
           this.projection && this.themeKey(this.projection.selection) === this.themeKey(selection))
         this.projection = { selection, values: prepared.values };
@@ -113,6 +135,7 @@ export class AppearanceService {
   }
   async reset(): Promise<AppearanceSettings> {
     await this.deps.store.resetAtomic();
+    await this.deps.stopPlaylist?.();
     return this.read();
   }
   referencedWallpapers(): string[] {

@@ -33,11 +33,7 @@ export const nativeHookSettings = {
     if (!context?.store.commitPreferences || !context.fingerprint) throw new HostSettingsError('NOT_READY');
     const patch = Object.fromEntries([...change.clear.map(key => [key === 'lifecycleAnnouncement' ? 'lifecycleAnnouncementOverride' : key, null]),
       ...Object.entries(change.set).map(([key, value]) => [key === 'lifecycleAnnouncement' ? 'lifecycleAnnouncementOverride' : key, value])]);
-    // All validation and the native rename are synchronous: no owner switch or
-    // hook callback can run between the revision check and the one-file commit.
     options.assertCurrent?.();
-    // The native writer returns the exact committed view; no fallible disk read
-    // is needed to decide whether persistence succeeded.
     const committed = context.store.commitPreferences(patch);
     const result = project(committed, context.fingerprint);
     let applicationFailed = false;

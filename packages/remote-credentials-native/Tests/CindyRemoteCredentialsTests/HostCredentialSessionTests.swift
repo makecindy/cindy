@@ -16,7 +16,6 @@ import XCTest
     try left.accept(offer: right.offer()); try right.accept(offer: left.offer())
     let host = HostCredentialSession(channel: right, account: account, limiter: limiter, verify: verify)
     if probeBeforeReady {
-      // HostCredentialServer.validate reads this before the first ready packet.
       XCTAssertNil(host.authenticationSession)
       XCTAssertNil(host.authenticationSession)
       try right.active()
@@ -49,7 +48,7 @@ import XCTest
     XCTAssertNil(host.authenticationSession)
     await assertThrowsAsync(try await host.receive(client.seal(body: Data(), purpose: "request")))
     let id = UUID().uuidString.lowercased(), body = try attempt(id)
-    _ = try await host.receive(client.seal(body: body, purpose: "authenticate")) // Simulate a lost result.
+    _ = try await host.receive(client.seal(body: body, purpose: "authenticate"))
     let authorization = try XCTUnwrap(host.authenticationSession)
     let query = try JSONSerialization.data(withJSONObject: ["id": id])
     guard case .reply(let reply) = try await host.receive(client.seal(body: query, purpose: "authentication-status")) else {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
@@ -47,7 +47,6 @@ describe('PermissionPrompt i18n', () => {
       />,
     );
 
-    // Say what happens instead of the harness tool name or its English title.
     expect(screen.getByText('允许运行这条命令？')).toBeTruthy();
     expect(screen.getByText('Get-ChildItem')).toBeTruthy();
     expect(screen.getByText('拒绝')).toBeTruthy();
@@ -90,7 +89,6 @@ describe('PermissionPrompt i18n', () => {
     expect(screen.getByText('允许 WebFetch？')).toBeTruthy();
   });
 
-  // 2026-10-24: Auto asks showed no reason, so users could not tell why they were asked.
   it('shows why Auto review asked and names the plugin being called', () => {
     render(
       <PermissionPrompt
@@ -109,8 +107,6 @@ describe('PermissionPrompt i18n', () => {
     expect(screen.getByText('add_repo_collaborator {"username":"octo"}')).toBeTruthy();
   });
 
-  // The shared MCP classifier used to overwrite this Host-owned title with “plugin”.
-  // Real permission card, unit tier: preserve the title, exact operation and allow-once response.
   it('preserves the Host title and operation for an internal MCP confirmation', () => {
     const onRespond = vi.fn();
     render(<PermissionPrompt permission={{ requestId: 'mcp-permission',
@@ -161,7 +157,6 @@ describe('PermissionPrompt i18n', () => {
     expect(screen.getByText(/来源：Telegram · 开发群/)).toBeTruthy();
     expect(screen.queryByText('Automatic review could not finish, so this action needs your confirmation.')).toBeNull();
   });
-  // #8706 unit: the real confirmation card must choose safe localized quota guidance.
   it('explains quota exhaustion on the confirmation card', () => {
     render(<PermissionPrompt permission={{ requestId: 'quota', toolName: 'exec', input: { command: 'npm run build' },
       autoReviewUnavailable: true, autoReviewQuotaExhausted: true }} onRespond={vi.fn()} />);
@@ -169,7 +164,6 @@ describe('PermissionPrompt i18n', () => {
     expect(screen.queryByText(/完全访问/)).toBeNull();
   });
 
-  // #8706 unit: MCP App has its own rendering surface, separate from the main card.
   it.each([undefined, 'PRIVATE_UPSTREAM_BODY'])('localizes quota exhaustion in MCP App approval details (reason=%s)', autoReviewReason => {
     const snapshot = { ...makerChatStore.getSnapshot('quota-app'), pendingAppPermissions: [{
       requestId: 'quota-app', toolName: 'read', input: {}, autoReviewUnavailable: true,
@@ -182,6 +176,47 @@ describe('PermissionPrompt i18n', () => {
       expect(screen.getByText(/自动审批模型的配额已耗尽/)).toBeTruthy();
       expect(screen.queryByText(/PRIVATE_UPSTREAM_BODY|完全访问/)).toBeNull();
     } finally { getSnapshot.mockRestore(); }
+  });
+
+  it('shows the remote device label in the title for cross-device ghost_call prompts while keeping local prompts unchanged', async () => {
+    const { rerender } = render(
+      <PermissionPrompt
+        permission={{
+          requestId: 'remote-plugin-zh',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'feishu', device: 'dev-office', tool: 'read_messages', args: { limit: 5 } },
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('允许在「dev-office」上使用插件「feishu」？')).toBeTruthy();
+
+    await act(async () => {
+      await i18n.changeLanguage('en');
+    });
+    rerender(
+      <PermissionPrompt
+        permission={{
+          requestId: 'remote-plugin-en',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'feishu', device: 'dev-office', tool: 'read_messages', args: { limit: 5 } },
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('Allow the feishu plugin on dev-office?')).toBeTruthy();
+
+    rerender(
+      <PermissionPrompt
+        permission={{
+          requestId: 'local-plugin-en',
+          toolName: 'mcp:cindy:ghost_call',
+          input: { ghost_id: 'feishu', device: 'local', tool: 'read_messages' },
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.getByText('Allow the feishu plugin?')).toBeTruthy();
   });
 
 });

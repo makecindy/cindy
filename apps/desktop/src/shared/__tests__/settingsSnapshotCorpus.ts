@@ -1,6 +1,5 @@
 import { SETTINGS_SNAPSHOT_COMPATIBILITY_FIXTURE, SETTINGS_SNAPSHOT_V2_COMPATIBILITY_FIXTURE } from '../settingsSnapshot.js';
 
-/** 两仓逐值相同的边界 corpus；不引用另一仓实现，不从待测 schema 生成合法答案。 */
 export interface SettingsSnapshotCorpusCase { name: string; input: unknown; valid: boolean; rawBytes?: number }
 const clone = <T>(value: T): T => structuredClone(value);
 const v2 = () => clone(SETTINGS_SNAPSHOT_V2_COMPATIBILITY_FIXTURE);

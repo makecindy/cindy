@@ -27,7 +27,6 @@ const outsideSelectionCase = vi.hoisted(() => () => {
 });
 
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'selection-test' } }) }));
-// Keep the actual task card, with a settled offline record and no live queries.
 vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBots: () => [] }));
 vi.mock('@/features/bots/BotSessionTaskLink', () => ({ useBotTaskSession: () => ({
   resolved: true, targetId: null, row: null, session: null, activity: null,
@@ -37,28 +36,22 @@ vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({}), usePrRefsForSession: () => [],
   usePrStatuses: () => ({ statuses: new Map(), successfulStatuses: new Map() }),
 }));
-// Use the same production helpers through narrow entries; the shared barrel
-// eagerly imports unrelated task/runtime modules in the unit runner.
 vi.mock('@cindy/maker-shared', async () => {
   const { leadingSlashInvocation } = await import('@cindy/maker-shared/composer-palette');
   const { normalizeTaskTags, reconcileTaskTags } = await import('../../../../../packages/maker-shared/src/taskTags');
   const sessionPrRefs = await import('../../../../../packages/maker-shared/src/sessionPrRefs');
+  const prDetails = await import('../../../../../packages/maker-shared/src/prDetails');
   const workingStatus = await import('../../../../../packages/maker-shared/src/workingStatus');
-  return { leadingSlashInvocation, normalizeTaskTags, reconcileTaskTags, ...sessionPrRefs, ...workingStatus };
+  return { leadingSlashInvocation, normalizeTaskTags, reconcileTaskTags, ...sessionPrRefs, ...prDetails, ...workingStatus };
 });
 vi.mock('@cindy/device-link', async () => ({
+  ...await import('../../../../../packages/device-link/src/composerDraft'),
   ...await import('../../../../../packages/device-link/src/sharedTaskPeer'),
   ...await import('../../../../../packages/device-link/src/metadataContinuity'),
-  // BotStartedTasks reads the buddy roster, which loads favorite length limits
-  // from this barrel. Keep that real submodule instead of the unused client graph.
   ...await import('../../../../../packages/device-link/src/modelFavorites'),
 }));
-// Selection never edits/resends messages or controls an Agent session. Keep the
-// real message bodies/actions, without booting those unrelated dependency trees.
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: {} }));
 vi.mock('../components/chat/UserMessageEditBox', () => ({ UserMessageEditBox: outsideSelectionCase }));
-// No attachments or expanded previews in these cases. Fail if a case starts
-// using a replacement instead of silently masking its rendered output.
 vi.mock('../components/chat/ImageLightbox', () => ({ ImageLightbox: outsideSelectionCase }));
 vi.mock('../components/chat/ToolPayloadLightbox', () => ({ ToolPayloadLightbox: outsideSelectionCase }));
 vi.mock('../components/chat/ModelLightbox', () => ({ ModelLightbox: outsideSelectionCase }));
@@ -72,15 +65,12 @@ vi.mock('@/i18n', async () => {
   await i18n.init({ lng: 'en', resources: {} });
   return { i18n, DEFAULT_LOCALE: 'en' };
 });
-// Costs/timestamps still use the real action bar. These cases have no model name.
 vi.mock('../../shared/usageModelLabel', () => ({ formatModelShort: outsideSelectionCase }));
 vi.mock('@/lib/modelShortLabel', () => ({ formatModelShortLabel: outsideSelectionCase }));
 vi.mock('../components/chat/AutomationOriginBadge', () => ({
   AutomationOriginBadge: outsideSelectionCase,
-  // Keep the real source row and its text; label navigation is outside selection.
   MessageSourceLabelShell: ({ label }: { label: string }) => label,
 }));
-// Plugin cards are absent from these text-only messages; avoid loading their editors.
 vi.mock('../components/chat/GhostToolCard', () => ({
   CARD_EXPAND_TOGGLE_EVENT: 'xdt-card-expand-toggle',
   GhostToolCard: outsideSelectionCase,
@@ -91,7 +81,6 @@ vi.mock('react-i18next', async (importOriginal) => {
   return { ...(await importOriginal<typeof import('react-i18next')>()), useTranslation: () => ({ t, i18n: { language: 'en' } }) };
 });
 
-// Windows checkout(core.autocrlf)下源码是 CRLF;统一归一成 LF,含 \n 的多行片段断言才跨平台成立。
 const readTextLf = (path: string): string => readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
 
 const userMessageSource = readTextLf(
@@ -123,8 +112,6 @@ describe('SelectionQuoteButton — quote rendering and menu placement', () => {
     expect(userMessageSource).toContain('!longMessageCollapsed,');
   });
 
-  // The second action changes menu width. Exercise the real selection/portal
-  // path: fixed 100px margins could let the wider menu cross the viewport edge.
   it.each([240, 320])('keeps a %ipx selection menu inside both viewport edges', async (menuWidth) => {
     vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
     vi.stubGlobal('electronAPI', { onSelectionContextMenuAddToChat: () => () => {} });
@@ -175,10 +162,6 @@ describe('SelectionQuoteButton — quote rendering and menu placement', () => {
   });
 });
 
-// User request: sent message bodies must offer the same selection actions as replies.
-// Existing coverage asserted the exclusion or exercised a plain div, so it could not
-// catch UserMessage opting out. Unit/DOM: select text in the real message components
-// and observe the composer quote or side-chat request. jsdom only needs layout geometry.
 describe('SelectionQuoteButton — message body selection actions', () => {
   const sessionId = 'message-body-selection';
   const pendingDraftKey = 'side-chat-pending:selection';
@@ -200,6 +183,7 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     cleanup();
     clearDraft(sessionId);
     clearDraft(pendingDraftKey);
+    localStorage.removeItem('chat.selectionMenuPlacement');
     window.getSelection()?.removeAllRanges();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -219,8 +203,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
                 createdAt: '2026-11-09T10:00:00Z', sharedAuthorName: 'Message author',
                 ...userProps,
               }),
-              // Stream-owned metadata must not depend on being nested inside
-              // UserMessage/AssistantMessage to stay out of a selected quote.
               createElement(BotMessageTimelineHeader, { startsUnread: true, groupTimestamp: 1794218400000 }),
               createElement(MessageSourceLabels, { sourceGroup: { groupId: 'group-1', name: 'Planning' }, align: 'start' }),
               createElement(AssistantMessage, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
@@ -230,7 +212,7 @@ describe('SelectionQuoteButton — message body selection actions', () => {
               }),
               cards,
               nextUser && createElement(UserMessage, { pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, workingDir: '', content: nextUser }),
-              createElement(SelectionQuoteButton, { sessionId, draftKey, containerRef, onAskInSideChat }),
+              createElement(SelectionQuoteButton, { sessionId, draftKey, containerRef, dismissOnCopy: true, onAskInSideChat }),
             ),
             createElement('p', null, 'Outside the message stream'),
           ),
@@ -240,14 +222,15 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     return containerRef.current!;
   }
 
-  function selectText(start: HTMLElement, end = start, startOffset = 0, endOffset?: number) {
+  function selectText(start: HTMLElement, end = start, startOffset = 0, endOffset?: number,
+    rects = [new DOMRect(120, 100, 160, 20)]) {
     const startNode = document.createTreeWalker(start, NodeFilter.SHOW_TEXT).nextNode()!;
     const endNode = document.createTreeWalker(end, NodeFilter.SHOW_TEXT).nextNode()!;
     const range = document.createRange();
     range.setStart(startNode, startOffset);
     range.setEnd(endNode, endOffset ?? endNode.textContent!.length);
     Object.defineProperty(range, 'getClientRects', {
-      value: () => [new DOMRect(120, 100, 160, 20)],
+      value: () => rects,
     });
     const selection = window.getSelection()!;
     selection.removeAllRanges();
@@ -256,6 +239,41 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     act(() => { vi.advanceTimersByTime(16); });
     return selection;
   }
+
+  it.each([
+    ['auto', 100, 60],
+    ['below', 100, 128],
+    ['below', 238, 198],
+    ['auto', 50, 78],
+  ] as const)('places the %s selection menu at the available edge of a line at %i', async (placement, y, expected) => {
+    vi.stubGlobal('innerHeight', 300);
+    if (placement === 'below') localStorage.setItem('chat.selectionMenuPlacement', placement);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 240, 32));
+    await renderMessages();
+    const message = screen.getByText(userText);
+    selectText(message, message, 0, undefined, [new DOMRect(120, y, 160, 20)]);
+    const button = screen.getByRole('button', { name: 'chat.quote.addToChat' });
+    expect(button.parentElement!.style.top).toBe(`${expected}px`);
+    fireEvent.click(button);
+    expect(getDraft(sessionId)?.text?.content?.[0]?.content?.[0]?.attrs?.text).toBe(userText);
+  });
+
+  it('positions the selection menu outside a backward multiline selection and responds to another window', async () => {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 240, 64));
+    await renderMessages();
+    const message = screen.getByText(userText);
+    const selection = window.getSelection()!;
+    vi.spyOn(selection, 'anchorOffset', 'get').mockReturnValue(userText.length);
+    vi.spyOn(selection, 'focusOffset', 'get').mockReturnValue(0);
+    selectText(message, message, 0, undefined, [new DOMRect(120, 140, 100, 20), new DOMRect(100, 160, 160, 20)]);
+    const menu = screen.getByRole('button', { name: 'chat.quote.addToChat' }).parentElement!;
+    expect(menu.style.top).toBe('68px');
+    act(() => {
+      localStorage.setItem('chat.selectionMenuPlacement', 'below');
+      window.dispatchEvent(new StorageEvent('storage', { key: 'chat.selectionMenuPlacement' }));
+    });
+    expect(menu.style.top).toBe('188px');
+  });
 
   it.each(['floating button', 'native menu'])('quotes a user message through the %s', async (action) => {
     await renderMessages();
@@ -275,8 +293,22 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     expect(screen.queryByRole('button', { name: 'chat.quote.addToChat' })).toBeNull();
   });
 
-  // Unit, #12799: the child can receive a reply while its composer still
-  // owns a preview draft. The selected reply belongs to that draft.
+  it('keeps the copied selection when a pending mouseup frame would reopen the quote button', async () => {
+    await renderMessages();
+    const message = screen.getByText(assistantText);
+    const selection = selectText(message);
+    const quote = { name: 'chat.quote.addToChat' };
+    fireEvent.copy(screen.getByText('Outside the message stream'));
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+    fireEvent.mouseUp(message);
+    fireEvent.copy(message);
+    act(() => { vi.advanceTimersByTime(16); });
+    expect(selection.toString()).toBe(assistantText);
+    expect(screen.queryByRole('button', quote)).toBeNull();
+    selectText(screen.getByText(userText));
+    expect(screen.getByRole('button', quote)).toBeTruthy();
+  });
+
   it('adds a selected reply to the active side-chat draft', async () => {
     await renderMessages(undefined, assistantText, undefined, undefined, undefined, pendingDraftKey);
     selectText(screen.getByText(assistantText));
@@ -304,10 +336,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     expect(screen.queryByRole('button', { name: 'chat.sideChat.title' })).toBeNull();
   });
 
-  // PR #9503 discussion_r4511756287: the old test omitted metadata and asserted
-  // against Selection.toString(), accepting the timestamp as expected content.
-  // Unit/DOM: a real user row with a timestamp must quote only its selected body;
-  // selecting its author label alone must not create either selection action.
   it('omits message metadata from a cross-message native quote', async () => {
     await renderMessages();
     const selection = selectText(screen.getByText(userText), screen.getByText(assistantText));
@@ -318,9 +346,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     ]);
   });
 
-  // PR #9503 discussion_r4514435440: source labels and timeline separators are
-  // stream siblings, not children of a message scope. The same real components
-  // now exercise that missing boundary in cross-body cases and standalone picks.
   it.each(['user', 'assistant', 'source', 'unread', 'time'] as const)('does not offer quote actions for %s message metadata', async (source) => {
     await renderMessages(vi.fn(async () => true));
     const target = source === 'time'
@@ -338,9 +363,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     expect(selection.isCollapsed).toBe(false);
   });
 
-  // PR #9503 discussion_r4511952066: selecting through a complete assistant row
-  // must exclude its action bar and status notice as well as user-row metadata.
-  // Earlier ranges ended inside the assistant body, before those siblings.
   it.each(['quote', 'side chat'])('omits intervening assistant metadata from a cross-user %s', async (action) => {
     const onAskInSideChat = vi.fn(async () => true);
     const nextUser = 'Please continue';
@@ -369,13 +391,8 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     ]);
   });
 
-  // PR #9503 discussion_r4512060775: real QuoteChip summaries and diff gutters
-  // are intentionally non-selectable, but the cross-message walker read them.
-  // Unit/DOM: supply the CSS utilities missing in jsdom, then assert both output
-  // paths exclude that text while retaining bodies that restore select-text.
   it.each(['quote', 'side chat'])('omits non-selectable quote chips and diff gutters from a cross-message %s', async (action) => {
     const style = document.createElement('style');
-    // Match the global descendant rule followed by Tailwind utility overrides.
     style.textContent = '.select-text, .select-text * { user-select: text; } .select-none { user-select: none; }';
     document.head.appendChild(style);
     try {
@@ -384,8 +401,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
       const content = `${userText}\n\n${formatQuoteForSend({ text: 'Original quote\nsecond line' })}`;
       const stream = await renderMessages(onAskInSideChat, '```diff\n- before\n+ after\n```', nextUser,
         { content, quotesEncoded: true });
-      // A non-selectable outer container must not suppress descendants whose
-      // production message bodies explicitly restore text selection.
       stream.style.userSelect = 'none';
       selectText(screen.getByText(userText), screen.getByText(nextUser));
       if (action === 'quote') {
@@ -404,9 +419,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     }
   });
 
-  // PR #9503 discussion_r4514841384: cross-message reconstruction appended a
-  // tab after every cell, including partial endpoints and the last cell in a row.
-  // Unit/DOM: real Markdown table output must delimit cells, not trail each row.
   it.each(['partial cell', 'whole table'] as const)('preserves table separators for a cross-message %s selection', async (source) => {
     const onAskInSideChat = vi.fn(async (_quote: string) => true);
     const nextUser = 'Please continue';
@@ -424,9 +436,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     }
   });
 
-  // PR #9503 discussion_r4514983426: closed native details keep normal computed
-  // styles on their hidden descendants. Use actual rich-answer disclosures in
-  // both states to check only rendered text reaches the selection actions.
   it.each([false, true])('quotes only visible disclosure content when open=%s', async (open) => {
     const onAskInSideChat = vi.fn(async (_quote: string) => true);
     const nextUser = 'Please continue';
@@ -447,9 +456,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     }
   });
 
-  // PR #9503 discussion_r4515218826: KaTeX includes both a clipped MathML
-  // accessibility copy and visible glyphs. Unit/DOM: actual Markdown output
-  // must contribute the selected visual text once, including partial endpoints.
   it.each([false, true])('quotes a formula once without expanding a partial selection=%s', async (partial) => {
     const onAskInSideChat = vi.fn(async (_quote: string) => true);
     const nextUser = 'Please continue';
@@ -467,9 +473,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     }
   });
 
-  // PR #9503 discussion_r4515218839: native select options are not selected
-  // message text. Unit/DOM: preserve the real RichAnswer label and following
-  // body, but omit the field's current value, placeholder and unused choices.
   it('omits a native select subtree from a cross-message quote', async () => {
     const nextUser = 'Please continue';
     const operations = [
@@ -489,9 +492,6 @@ describe('SelectionQuoteButton — message body selection actions', () => {
       .toBe(`${userText}\nChoose a fruit\n\nFollowing body\n\n${nextUser}`);
   });
 
-  // PR #9503 discussion_r4515827011: a real range label uses spaced flex
-  // children. Unit/DOM with production CSS: preserve that gap in both actions,
-  // but keep column controls on separate lines and partial endpoints partial.
   it.each([false, true])('preserves rich control layout in a cross-message quote (partial=%s)', async (partial) => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const style = installRichAnswerClipboardStyles();
@@ -520,11 +520,7 @@ describe('SelectionQuoteButton — message body selection actions', () => {
     }
   });
 
-  // PR #9503 discussion_r4515427401: production media controls and screen-reader
-  // task status have normal computed display/visibility. Unit/DOM: cross-message
-  // quotes keep selectable card content, but omit explicit copy-excluded subtrees.
   it('omits production media controls and screen-reader task status from a cross-message quote', async () => {
-    // jsdom has no layout observer for the real media scrubbers.
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     const nextUser = 'Please continue';
     const track = { audioUrl: 'https://example.com/audio.mp3', coverUrl: '', lyrics: '', durationSeconds: 30 };

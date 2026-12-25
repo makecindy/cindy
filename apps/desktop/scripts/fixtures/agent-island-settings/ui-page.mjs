@@ -22,7 +22,6 @@ export default {
     await ui.capture('reset');
     const complete = page.locator('#agent-island-sound-complete');
     const card = page.locator('#settings-search-settings-agentIsland-soundLabel').locator('..').locator('..').locator('..');
-    // Shared Select (DESIGN §4): open the listbox and pick by visible label.
     const pick = async id => {
       await complete.click();
       await page.getByRole('option', { name: await ui.t(`settings.agentIsland.soundOptions.${id}`), exact: true }).click();

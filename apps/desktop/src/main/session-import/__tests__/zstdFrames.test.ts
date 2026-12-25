@@ -1,8 +1,3 @@
-/**
- * Unit: the production line reader and DSH adapter must read appended zstd frames.
- * A header-only first frame reproduced a missing session and silent history loss.
- * Synthetic temporary files also cover checksum, truncation and skippable frames.
- */
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,18 +27,14 @@ it('reads every frame and rejects corrupt or truncated input', async () => {
     expect(await read()).toBe('first\nsecond\nthird\n');
     await writeFile(file, Buffer.concat([bytes, Buffer.from([0x50, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 1])]));
     await expect(read()).rejects.toThrow();
-    // A skippable frame claiming >1 GiB must fail without allocating its payload.
     await writeFile(file, Buffer.from([0x50, 0x2a, 0x4d, 0x18, 0x01, 0x00, 0x00, 0x40]));
     await expect(read()).rejects.toThrow('Invalid Zstandard skippable frame');
-    // Bit 4 of the frame descriptor is Unused_bit: decoders must ignore it, so
-    // history carrying it still has to import. Bit 3 is Reserved_bit.
     const unusedBit = Buffer.from(bytes); unusedBit[4]! |= 0x10;
     await writeFile(file, unusedBit);
     expect(await read()).toBe('first\nsecond\n');
     const reservedBit = Buffer.from(bytes); reservedBit[4]! |= 0x08;
     await writeFile(file, reservedBit);
     await expect(read()).rejects.toThrow('Invalid Zstandard frame descriptor');
-    // Reserved block type is invalid even when it is marked as the last block.
     await writeFile(file, Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00, 0x07, 0x00, 0x00]));
     await expect(read()).rejects.toThrow('Invalid Zstandard block');
   } finally { await rm(dir, { recursive: true, force: true }); }
@@ -54,8 +45,6 @@ it('scans and reads messages across appended DeepSeek frames', async () => {
   const dir = path.join(home, '.dsh/sessions/project/example');
   const frame = (x: object) => zstdCompressSync(Buffer.from(JSON.stringify(x) + '\n'));
   try {
-    // DSH_HOME takes priority over homeDir, so an inherited value would point the
-    // scan at another directory (possibly the developer's real history).
     vi.stubEnv('DSH_HOME', path.join(home, '.dsh'));
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, 'session.v4.jsonl.zstd'), Buffer.concat([
@@ -75,15 +64,12 @@ it('scans and reads messages across appended DeepSeek frames', async () => {
   }
 });
 
-// Regression: reading a prefix must not read the whole frame, or the scan pays
-// the full history size just to see a first line or a 512 KiB summary.
 it('stops reading a large frame once the consumer stops', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-zstd-prefix-'));
   const file = path.join(dir, 'sample.zstd');
   const block = 64 * 1024;
-  const blocks = 64; // 4 MiB of raw blocks in one frame
+  const blocks = 64;
   try {
-    // Single-segment frame declaring its 4 MiB content size in four bytes.
     const contentSize = Buffer.alloc(4);
     contentSize.writeUInt32LE(block * blocks);
     const parts: Buffer[] = [Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0xa0]), contentSize];
@@ -100,8 +86,6 @@ it('stops reading a large frame once the consumer stops', async () => {
       expect((chunk as Buffer).length).toBeGreaterThan(0);
       break;
     }
-    // The whole frame is 4 MiB; a prefix read must stay near one block plus
-    // decoder buffering instead of walking every block header first.
     expect(read).toBeLessThan(1024 * 1024);
 
     const all = [];
@@ -110,8 +94,6 @@ it('stops reading a large frame once the consumer stops', async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 10000);
 
-// Regression: closing a prefix consumer must stop the frame read, not leave a
-// prefetched read draining the rest of the frame in the background.
 it('stops reading after a prefix consumer closes', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-zstd-close-'));
   const file = path.join(dir, 'sample.zstd');
@@ -120,7 +102,7 @@ it('stops reading after a prefix consumer closes', async () => {
     const contentSize = Buffer.alloc(4);
     contentSize.writeUInt32LE(head.length);
     const blockHeader = head.length << 3;
-    const empty = Buffer.alloc(2_000_000 * 3); // ~6 MB of empty blocks after the text
+    const empty = Buffer.alloc(2_000_000 * 3);
     await writeFile(file, Buffer.concat([
       Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0xa0]),
       contentSize,
@@ -144,12 +126,10 @@ it('stops reading after a prefix consumer closes', async () => {
   } finally { await rm(dir, { recursive: true, force: true }); }
 }, 10000);
 
-// Regression: a small frame with many empty blocks must not stall session discovery.
 it('reads a frame with many tiny blocks within the scan budget', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cindy-zstd-blocks-'));
   const file = path.join(dir, 'sample.zstd');
   try {
-    // Single-segment frame with a five-byte raw block followed by 200,000 empty blocks.
     const prefix = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x20, 5, 0x28, 0, 0, ...Buffer.from('test\n')]);
     const empty = Buffer.alloc(200_000 * 3);
     const last = Buffer.from([1, 0, 0]);

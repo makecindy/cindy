@@ -1,89 +1,146 @@
+import { HomeReadingRow } from './HomeReadingRow';
 import { TEAMMATE_AVATAR } from '@cindy/maker-shared/teammate-status';
-/**
- * 首页伙伴段的一行（伙伴与群聊共用，对齐任务行的几何）：固定 78 高；44 头像距左 16，文字列从 72 开始，
- * 右内边距 16；分割线画在文字列底边，从 72 一直到屏幕右缘，最后一行不画。
- *
- * 第一行：名字（18/28 500）+ 同名时的「· 电脑名」+ 右侧时间位。时间位只放一样东西：时间。第二行：预览（15/26）+ 可选未读数量。
- * 伙伴与群聊的头像右下角共用实心状态点，待确认也通过预览前缀呈现。见 apps/mobile/docs/mobile-design-guide.md §3 的列表节奏例外。
- */
 import type { ReactElement, ReactNode } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import { Pressable, StyleSheet, View, type AccessibilityActionEvent, type AccessibilityActionInfo } from 'react-native';
+import { BellOff, Pin } from 'lucide-react-native';
 import { Text } from '@/components/AppText';
 import { StatusDot } from '@/components/MobilePrimitives';
-import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
+import { useWallpaper } from '@/theme/wallpaper';
+import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
+import { useMinuteNow } from '@/utils/useMinuteNow';
+import { resolveSidebarActiveFill } from './HomeActiveSelectionContext';
+import { formatRemoteSessionSidebarTime } from './sessionList';
 import { SessionRightSpinner } from './SessionRightSpinner';
+import { SESSION_ROW_LONG_PRESS_MS } from './sessionRowGestures';
 
 export const COMPANION_ROW_HEIGHT = 78;
 export const COMPANION_ROW_AVATAR_SIZE = TEAMMATE_AVATAR.row;
-/** Shared 10pt status point; its 2pt isolation border is outside this size. */
 export const COMPANION_ROW_DOT_SIZE = TEAMMATE_AVATAR.dot;
 const LEFT_INSET = spacing.lg;
+const TRAILING_ACTION_TOUCH_SIZE = 44;
+const TRAILING_ACTION_RESERVE = iconSize.sm + spacing.xs;
+const TRAILING_ACTION_BOTTOM_INSET =
+  (COMPANION_ROW_HEIGHT - lineHeight.listTitle - lineHeight.subtitle) / 2
+  + (lineHeight.subtitle - iconSize.sm) / 2;
 
-export type CompanionRowTrailing = { kind: 'time'; text: string } | { kind: 'working' };
+export const COMPANION_TRAILING_ACTION_STYLE = {
+  width: TRAILING_ACTION_TOUCH_SIZE,
+  height: TRAILING_ACTION_TOUCH_SIZE,
+  alignItems: 'flex-end',
+  justifyContent: 'flex-end',
+  paddingRight: spacing.md,
+  paddingBottom: TRAILING_ACTION_BOTTOM_INSET,
+} as const;
+
+export type CompanionRowTrailing = { kind: 'time'; timestamp?: number } | { kind: 'working' };
 
 export function CompanionListRow({
-  avatar, title, titleBadge, device, trailing, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
-  unread = false, unreadCount, mentioned = false, unreadLabel, disabled = false, last = false, accessibilityLabel, onPress, testID,
+  avatar, title, titleBadge, pinned = false, device, trailing, trailingAction, preview, previewTone = 'secondary', previewPrefix, previewPrefixTestID,
+  unread = false, unreadCount, mentioned = false, mutedLabel, unreadLabel, active, disabled = false, last = false, accessibilityLabel,
+  accessibilityActions, onAccessibilityAction, onPress, onLongPress, testID,
 }: {
-  /** Content of the 44pt avatar box (the caller draws the shared status dot). */
   avatar: ReactNode;
   title: string;
-  /** Compact inline badge beside the title (e.g. External group mark for enterprise viewers). */
   titleBadge?: ReactNode;
-  /** Computer name, only when two rows share a name. */
+  pinned?: boolean;
   device?: string;
   trailing: CompanionRowTrailing;
-  /** Plain text, or a live element (the working copy) that renders outside the text node. */
+  trailingAction?: ReactNode;
   preview: string | ReactElement;
   previewTone?: 'secondary' | 'tertiary';
-  /** 「等你确认」「需要关注」「离线」 — what needs the user, before the preview. */
   previewPrefix?: string;
   previewPrefixTestID?: string;
   unread?: boolean;
   unreadCount?: number;
   mentioned?: boolean;
+  mutedLabel?: string;
   unreadLabel?: string;
+  active?: boolean;
   disabled?: boolean;
   last?: boolean;
   accessibilityLabel: string;
+  accessibilityActions?: readonly AccessibilityActionInfo[];
+  onAccessibilityAction?(event: AccessibilityActionEvent): void;
   onPress(): void;
+  onLongPress?(): void;
   testID?: string;
 }) {
+  const { colors, mode } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  return <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ disabled }}
-    disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.row, pressed && !disabled && styles.pressed]} testID={testID}>
-    <View style={styles.avatar}>{avatar}</View>
-    <View style={[styles.body, !last && styles.divider]}>
+  const wallpaper = useWallpaper();
+  const readingSurface = useWallpaperReadingSurface(wallpaper);
+  const activeFill = active ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
+  const { i18n } = useTranslation();
+  const date = trailing.kind === 'time' && trailing.timestamp !== undefined ? new Date(trailing.timestamp) : undefined;
+  const validDate = date && Number.isFinite(date.getTime()) ? date : undefined;
+  const spokenLabel = validDate ? [accessibilityLabel, validDate.toLocaleString(i18n.language)].filter(Boolean).join(', ') : accessibilityLabel;
+  const hasInlineSuffix = Boolean(titleBadge || device);
+  const fillsTitleRow = !titleBadge || Boolean(device);
+  const bodyContent = (
+    <>
       <View style={styles.titleRow}>
-        <Text numberOfLines={1} style={styles.title}>{title}</Text>
+        {pinned ? <Pin size={iconSize.sm} strokeWidth={iconStroke.thin} color={colors.textTertiary} testID="companion.row.pinned" /> : null}
+        <Text numberOfLines={1} style={[styles.title, !hasInlineSuffix && styles.titleFill]}>{title}</Text>
         {titleBadge}
-        {device ? <Text numberOfLines={1} style={styles.device}>{`· ${device}`}</Text> : null}
-        <View style={styles.spacer} />
+        {device ? <Text numberOfLines={1} style={[styles.device, styles.deviceFill]}>{`· ${device}`}</Text> : null}
+        <View style={fillsTitleRow ? styles.trailingGap : styles.spacer} />
         <View style={styles.trailing}>
           {trailing.kind === 'working'
             ? <SessionRightSpinner testID="companion.row.working" />
-            : <Text numberOfLines={1} style={styles.time}>{trailing.text}</Text>}
+            : validDate ? <CompanionTime iso={validDate.toISOString()} /> : null}
         </View>
       </View>
-      <View style={styles.previewRow}>
+      <View style={[styles.previewRow, trailingAction ? styles.previewRowWithAction : null]}>
         {typeof preview === 'string'
           ? <Text numberOfLines={1} style={[styles.preview, previewTone === 'tertiary' && styles.previewQuiet]}>
             {previewPrefix ? <Text style={styles.prefix} testID={previewPrefixTestID}>{`${previewPrefix} · `}</Text> : null}
             {preview}
           </Text>
           : <View style={styles.previewSlot}>{preview}</View>}
+        {mutedLabel ? <BellOff size={iconSize.sm} strokeWidth={iconStroke.regular} color={colors.textTertiary} accessibilityLabel={mutedLabel} testID="companion.row.muted" /> : null}
         {unread ? unreadCount !== undefined
-          ? <Text style={styles.unreadCount} accessibilityLabel={unreadLabel} testID="companion.row.unread">
+          ? <Text style={[styles.unreadCount, mentioned && styles.unreadCountMentioned]} accessibilityLabel={unreadLabel} testID="companion.row.unread">
             {`${mentioned ? '@ ' : ''}${unreadCount > 99 ? '99+' : unreadCount}`}
           </Text>
           : <View style={styles.unread} accessibilityLabel={unreadLabel} testID="companion.row.unread" /> : null}
       </View>
+    </>
+  );
+  if (!trailingAction) {
+    return <HomeReadingRow accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
+      accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction}
+      disabled={disabled} onPress={onPress} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
+      rowStyle={styles.row} style={({ pressed }) => [active && { backgroundColor: activeFill }, pressed && !disabled && styles.pressed]} testID={testID}>
+      <View style={styles.avatar}>{avatar}</View>
+      <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
+    </HomeReadingRow>;
+  }
+  return (
+    <View style={[styles.rowWithAction, readingSurface, active && { backgroundColor: activeFill }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={spokenLabel} accessibilityState={{ disabled, ...(active === undefined ? {} : { selected: active }) }}
+        accessibilityActions={accessibilityActions} onAccessibilityAction={onAccessibilityAction}
+        disabled={disabled} onPress={onPress} onLongPress={onLongPress} delayLongPress={onLongPress ? SESSION_ROW_LONG_PRESS_MS : undefined}
+        style={({ pressed }) => [styles.rowMain, pressed && !disabled && styles.pressed]} testID={testID}>
+        <View style={styles.avatar}>{avatar}</View>
+        <View style={[styles.body, !last && styles.divider]}>{bodyContent}</View>
+      </Pressable>
+      <View pointerEvents="box-none" style={styles.trailingActionSlot}>
+        {trailingAction}
+      </View>
     </View>
-  </Pressable>;
+  );
 }
 
-/** Presence dot on the avatar's bottom-right, ringed with the page surface (desktop BotConnectionStatus). */
-/** The shared status dot in a page-coloured ring, so it stays legible over the avatar. */
+function CompanionTime({ iso }: { iso: string }) {
+  const styles = useThemedStyles(makeStyles);
+  useMinuteNow();
+  return <Text numberOfLines={1} style={styles.time}>
+    {formatRemoteSessionSidebarTime(iso)}
+  </Text>;
+}
+
 export function CompanionPresenceDot({ connected, testID = 'teammate.connection' }: { connected: boolean | null; testID?: string }) {
   const styles = useThemedStyles(makeStyles);
   return <View testID={testID} style={styles.presence}>
@@ -93,24 +150,38 @@ export function CompanionPresenceDot({ connected, testID = 'teammate.connection'
 
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, height: COMPANION_ROW_HEIGHT, paddingLeft: LEFT_INSET },
+  rowWithAction: { position: 'relative', height: COMPANION_ROW_HEIGHT },
+  rowMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingLeft: LEFT_INSET },
   pressed: { opacity: 0.72 },
   avatar: { width: COMPANION_ROW_AVATAR_SIZE, height: COMPANION_ROW_AVATAR_SIZE },
   body: { flex: 1, minWidth: 0, alignSelf: 'stretch', justifyContent: 'center', paddingRight: spacing.lg },
+  trailingActionSlot: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    width: TRAILING_ACTION_TOUCH_SIZE,
+    height: TRAILING_ACTION_TOUCH_SIZE,
+    alignItems: 'flex-end',
+    justifyContent: 'flex-end',
+  },
   divider: { borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: lineHeight.listTitle },
-  // Home list rhythm exception (mobile guide §3): 18/28 title, 15/26 preview, 13/22 metadata.
   title: { flexShrink: 1, color: colors.textPrimary, fontSize: typeScale.subtitle, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.medium },
-  // Aligned to the title line (alignment exception): the name keeps its width, the computer name truncates first.
+  titleFill: { flex: 1, minWidth: 0 },
   device: { flexShrink: 3, color: colors.textTertiary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.listTitle, fontWeight: fontWeight.regular },
+  deviceFill: { flexGrow: 1, minWidth: 0 },
   spacer: { flexGrow: 1, minWidth: spacing.sm },
+  trailingGap: { width: spacing.sm },
   trailing: { minWidth: COMPANION_ROW_DOT_SIZE, alignItems: 'flex-end', justifyContent: 'center' },
   time: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.regular, fontVariant: ['tabular-nums'] },
   previewRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, height: lineHeight.subtitle },
+  previewRowWithAction: { paddingRight: TRAILING_ACTION_RESERVE },
   preview: { flex: 1, minWidth: 0, color: colors.textSecondary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.subtitle, fontWeight: fontWeight.regular },
   previewQuiet: { color: colors.textTertiary },
   previewSlot: { flex: 1, minWidth: 0, flexDirection: 'row' },
   prefix: { color: colors.textPrimary, fontSize: typeScale.bodySmall, lineHeight: lineHeight.subtitle, fontWeight: fontWeight.medium },
-  unreadCount: { color: colors.botUnread, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
+  unreadCount: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.body, fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
+  unreadCountMentioned: { color: colors.groupMentionText },
   unread: { width: COMPANION_ROW_DOT_SIZE, height: COMPANION_ROW_DOT_SIZE, borderRadius: radius.pill, backgroundColor: colors.botUnread },
   presence: { position: 'absolute', right: 0, bottom: 0, padding: 2, borderRadius: radius.pill, backgroundColor: colors.surface },
 });

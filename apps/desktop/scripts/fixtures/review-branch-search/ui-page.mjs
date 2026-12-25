@@ -1,7 +1,5 @@
 import assert from 'node:assert/strict';
 
-// #10633: jsdom cannot measure popup wrapping or narrow sidebar toolbar overlap.
-// Render the production selector/header, with two names differing only at the suffix.
 export default {
   name: 'review-branch-search',
   entry: './fixture.tsx',

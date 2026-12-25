@@ -208,7 +208,7 @@ function preflightOpenAiCompatibleAsr(credential, { timeoutMs, label }) {
     const timer = setTimeout(() => fail(new Error(`ASR websocket timed out after ${timeoutMs}ms`)), timeoutMs);
     const cleanup = () => {
       clearTimeout(timer);
-      try { socket.close(); } catch { /* noop */ }
+      try { socket.close(); } catch { }
     };
     const fail = (error) => {
       cleanup();
@@ -252,7 +252,7 @@ function preflightVolcengineAsr(credential, { timeoutMs, label }) {
     const cleanup = () => {
       clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
-      try { socket.close(); } catch { /* noop */ }
+      try { socket.close(); } catch { }
     };
     const done = (message) => {
       if (settled) return;
@@ -427,9 +427,9 @@ function buildSessionUpdateMessage(credential) {
 function encodeVolcengineFullClientRequest(payload) {
   const body = gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'));
   const header = Buffer.from([
-    0x11, // version 1, header size 1 word
-    0x10, // full client request, no sequence
-    0x11, // json + gzip
+    0x11,
+    0x10,
+    0x11,
     0x00,
   ]);
   const payloadSize = Buffer.alloc(4);

@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { ghostNetworkHostPatternWithinCap, type GhostManifest } from '../../shared/ghost.js';
+import { ghostSecretInjectHosts, ghostSecretInjectionsWithinCap, type GhostManifest, type GhostSecretInjectDecl } from '../../shared/ghost.js';
 import { GHOST_SAVED_CREDENTIAL_MARKER, ghostSavedCredentialReferenceKey as referenceKey, isReusableSavedSecret,
   type GhostAccountReuseGroup, type GhostAccountReuseResult, type GhostSavedCredentialReference,
   type GhostReusableSavedCredential } from '../../shared/pluginAccountReuse.js';
@@ -18,16 +18,12 @@ interface Deps {
   withMutationLock<T>(id: string, task: () => T | Promise<T>): Promise<T>;
 }
 
-/** Existing owner-scoped vault, source catalogue and trusted selection; no
- * credential copies or grant store. The ordinary key carries a non-secret
- * marker so unused credentials keep their existing single-read path. */
 export class GhostSavedCredentialManager {
   constructor(private readonly deps: Deps) {}
 
   private reference(id: string, key: string, strict = false): GhostSavedCredentialReference | null {
     const read = strict ? this.deps.vault.readStrict ?? this.deps.vault.read : this.deps.vault.read;
     if (read(id, key) !== GHOST_SAVED_CREDENTIAL_MARKER) return null;
-    // Cleanup must not mistake a keyring/IO failure for an absent reference.
     const raw = strict ? read(id, referenceKey(key)) : undefined;
     try {
       const ref = JSON.parse((strict ? raw : read(id, referenceKey(key))) ?? 'null') as GhostSavedCredentialReference | null;
@@ -37,8 +33,6 @@ export class GhostSavedCredentialManager {
     } catch { return null; }
   }
 
-  /** Only an explicit uninstall/source archive calls this, never resolve().
-   * Archive keys belong to the existing reversible user-data transaction. */
   async relocateSourceReferences(from: string, to: string | null, targets: readonly { instanceKey: string; keys: readonly string[] }[]): Promise<void> {
     for (const target of targets) {
       const suffix = referenceKey('');
@@ -68,17 +62,15 @@ export class GhostSavedCredentialManager {
     const connection = source.manifest.network?.connections?.find(item => item.key === ref.secretKey);
     const row = ref.kind === 'connection' && connection
       ? this.deps.connections.list(ref.instanceKey, ref.secretKey).find(item => item.id === ref.accountId) : null;
-    const inject = ref.kind === 'secret' ? secret?.inject : connection?.inject;
+    const inject: GhostSecretInjectDecl | readonly GhostSecretInjectDecl[] | undefined = ref.kind === 'secret' ? secret?.inject
+      : connection && row ? { header: connection.inject.header, format: connection.inject.format, hosts: [row.host] } : undefined;
     if (!inject || (ref.kind === 'secret' && ref.accountId !== 'saved') ||
-        (ref.kind === 'connection' && !row) ||
-        inject.header.toLowerCase() !== targetSecret.inject.header.toLowerCase() || inject.format !== targetSecret.inject.format ||
         !isDeepStrictEqual(targetSecret.exchange, ref.kind === 'secret' ? secret?.exchange : undefined)) return null;
-    const hosts = targetSecret.inject.hosts ?? target.manifest.network!.hosts.filter(host => !host.includes('://'));
-    const sourceHosts = row ? [row.host] : secret!.inject.hosts ?? source.manifest.network!.hosts.filter(host => !host.includes('://'));
-    if (!hosts.length || !hosts.every(host => sourceHosts.some(cap => ghostNetworkHostPatternWithinCap(host, cap)))) return null;
+    const hosts = ghostSecretInjectHosts(targetSecret.inject, target.manifest.network!.hosts);
+    if (!hosts.length || !ghostSecretInjectionsWithinCap(targetSecret.inject, target.manifest.network!.hosts,
+      inject, source.manifest.network?.hosts ?? [], (a, b) => a.toLowerCase() === b.toLowerCase())) return null;
     const value = row ? this.deps.connections.resolveTokenByHost(ref.instanceKey, ref.secretKey, row.host)
       : this.deps.vault.read(ref.instanceKey, ref.secretKey);
-    // Never follow another reference or expose Host identity / OAuth / Node-only secrets.
     if (!value || value === GHOST_SAVED_CREDENTIAL_MARKER) return null;
     const option: GhostReusableSavedCredential = { ...ref, pluginName: source.name,
       label: row ? row.label ?? row.host : secret!.label, scopes: [] };
@@ -106,7 +98,7 @@ export class GhostSavedCredentialManager {
       label: resolved?.option.label ?? ref.secretKey, status: resolved ? 'connected' : 'expired' }] : [] };
   }
 
-  async reuse(id: string, key: string, ref: GhostSavedCredentialReference): Promise<GhostAccountReuseResult> {
+  async reuse(id: string, key: string, ref: GhostSavedCredentialReference, assertCurrent?: () => void): Promise<GhostAccountReuseResult> {
     const candidate = this.candidate(id, key, ref);
     const target = this.deps.captureTarget(id);
     const sourceTarget = this.deps.captureTarget(ref.instanceKey);
@@ -115,6 +107,7 @@ export class GhostSavedCredentialManager {
       const current = this.candidate(id, key, ref);
       if (target !== this.deps.captureTarget(id) || sourceTarget !== this.deps.captureTarget(ref.instanceKey) ||
           !current || !isDeepStrictEqual(candidate.hosts, current.hosts)) return { ok: false, error: 'INVALID_CONFIG' };
+      assertCurrent?.();
       const previous = this.deps.vault.read(id, referenceKey(key));
       if (!this.deps.vault.store(id, referenceKey(key), JSON.stringify(ref))) return { ok: false, error: 'VAULT_WRITE_FAILED' };
       if (!this.deps.vault.store(id, key, GHOST_SAVED_CREDENTIAL_MARKER)) {

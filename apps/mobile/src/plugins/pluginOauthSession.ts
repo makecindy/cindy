@@ -9,11 +9,6 @@ import { authenticateMobilePluginOauth } from "./pluginOauthClient";
 import { pinMobilePluginIdentity } from "./pluginOauthPins";
 import { pluginOauthPlatformCrypto } from "./pluginOauthPlatformCrypto";
 
-/**
- * Verifies the execution computer belongs to this account, pins its identity,
- * and opens the signed v3 channel for one action. Shared by plugin setup and
- * 代输入 so both use the exact same trust path.
- */
 export async function openMobilePluginOauthSession(input: {
   deviceId: string;
   peer: string;

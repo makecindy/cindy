@@ -29,11 +29,6 @@ export function permissionModeCommandContext(
   };
 }
 
-/**
- * Shared by Feishu cards and text-only IM channels. Runtime is changed first so
- * the active turn observes the new mode immediately; a failed DB write rolls it
- * back to keep runtime and persistence consistent.
- */
 export async function changeSessionPermissionMode(args: {
   sessionId: string;
   mode: PermissionMode;
@@ -81,8 +76,6 @@ export async function changeSessionPermissionMode(args: {
         try {
           await live.setPermissionMode(previousMode);
         } catch {
-          // The original failure is more useful to the caller. Rollback remains
-          // best effort, matching the existing Feishu card behavior.
         }
       }
       return {

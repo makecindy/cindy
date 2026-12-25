@@ -73,7 +73,6 @@ describe('chatQuoteStore', () => {
       { text: 'kept', sourcePath: 'src/x.ts' },
     ]);
 
-    // 冷启动:内存清空后 hydrate 从 AsyncStorage 回填并通知订阅方。
     __testing.reset();
     const { getQuotes, hydrateQuotes, subscribeQuotes } = await import('@/session/chatQuoteStore');
     const seen: number[] = [];
@@ -134,8 +133,6 @@ describe('chatQuoteStore', () => {
     expect(resolveOrderedQuoteDraft('s1', 'edited', quotes)).toBeNull();
     expect(resolveOrderedQuoteDraft('s1', orderedDraft.projectedText, [quotes[1], quotes[0]])).toBeNull();
 
-    // 发送失败期间新采集的引用不在原 encodedBody 里，必须丢弃旧顺序基线，
-    // 否则重试会误命中并静默漏发 C。
     const expandedQuotes = [...quotes, { text: 'C' }];
     setOrderedQuoteDraft('s-extra', expandedQuotes, orderedDraft);
     expect(resolveOrderedQuoteDraft('s-extra', orderedDraft.projectedText, expandedQuotes)).toBeNull();
@@ -147,7 +144,6 @@ describe('chatQuoteStore', () => {
     await hydrateQuotes('s1');
     expect(resolveOrderedQuoteDraft('s1', orderedDraft.projectedText, quotes)).toEqual(orderedDraft);
 
-    // 普通引用更新明确让旧顺序基线失效。
     setQuotes('s1', quotes);
     expect(resolveOrderedQuoteDraft('s1', orderedDraft.projectedText, quotes)).toBeNull();
   });
@@ -159,6 +155,39 @@ describe('chatQuoteStore', () => {
     expect(getQuotes('s1')).toEqual([]);
   });
 
+  it('rehydrates an evicted session from storage once more than 64 sessions were used', async () => {
+    vi.useFakeTimers();
+    const { __testing, appendQuote, getQuotes, hydrateQuotes } = await import('@/session/chatQuoteStore');
+    for (let i = 1; i <= 64; i += 1) {
+      store.set(__testing.storageKeyForSession(`s${i}`), JSON.stringify([{ text: `q${i}` }]));
+      await hydrateQuotes(`s${i}`);
+    }
+    appendQuote('s1', { text: 'updated' });
+    await vi.advanceTimersByTimeAsync(__testing.persistDebounceMs + 10);
+    store.set(__testing.storageKeyForSession('s65'), JSON.stringify([{ text: 'q65' }]));
+    await hydrateQuotes('s65');
+    vi.useRealTimers();
+    expect(getQuotes('s2')).toEqual([]);
+    await hydrateQuotes('s2');
+    expect(getQuotes('s2')).toEqual([{ text: 'q2' }]);
+  });
+
+  it('discards a delayed hydrate after the cleared marker was trimmed by many other clears', async () => {
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const { __testing, clearQuotes, getQuotes, hydrateQuotes } = await import('@/session/chatQuoteStore');
+    store.set(__testing.storageKeyForSession('target'), JSON.stringify([{ text: 'stale' }]));
+    let release!: (value: string | null) => void;
+    vi.mocked(storage.getItem).mockImplementationOnce(() => new Promise<string | null>((resolve) => { release = resolve; }));
+    const pending = hydrateQuotes('target');
+    clearQuotes('target');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    for (let i = 0; i < 300; i += 1) clearQuotes(`other-${i}`);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release(JSON.stringify([{ text: 'stale' }]));
+    await pending;
+    expect(getQuotes('target')).toEqual([]);
+  });
+
   it('truncateQuoteText caps at QUOTE_MAX_CHARS with an ellipsis', async () => {
     const { QUOTE_MAX_CHARS, truncateQuoteText } = await import('@/session/chatQuoteStore');
     const long = 'x'.repeat(QUOTE_MAX_CHARS + 20);
@@ -166,5 +195,14 @@ describe('chatQuoteStore', () => {
     expect(truncated).toHaveLength(QUOTE_MAX_CHARS + 1);
     expect(truncated.endsWith('…')).toBe(true);
     expect(truncateQuoteText('short')).toBe('short');
+  });
+
+  it.each(['😀', '𠮷'])('does not leave half of %s at the selected quote limit', async (symbol) => {
+    const { QUOTE_MAX_CHARS, truncateQuoteText } = await import('@/session/chatQuoteStore');
+    const crossing = 'a'.repeat(QUOTE_MAX_CHARS - 1);
+    const fitting = 'b'.repeat(QUOTE_MAX_CHARS - symbol.length);
+    expect(truncateQuoteText(crossing + symbol + '\n最后一行')).toBe(crossing + '…');
+    expect(truncateQuoteText(fitting + symbol + '\n最后一行')).toBe(fitting + symbol + '…');
+    expect(truncateQuoteText(fitting + symbol)).toBe(fitting + symbol);
   });
 });

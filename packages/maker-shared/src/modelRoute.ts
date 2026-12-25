@@ -7,10 +7,6 @@ function isPluginEngineProviderId(value: unknown): value is string {
   return separator > 0 && separator < key.length - 1 && !/\s/.test(key);
 }
 
-/** Persisted model selection shared by settings, defaults and companion chains.
- * Missing location is the task's own computer; a share uses the ordinary share:<id> location.
- * No credentials or provider metadata belong in this record.
- */
 export interface ModelRoute {
   harness: 'claude' | 'codex' | 'pi';
   model: string;
@@ -18,11 +14,6 @@ export interface ModelRoute {
   effort: string;
   fastMode: boolean | 'ultrafast';
   agentDeviceId?: string | null;
-  /**
-   * A model group (route id in model-groups.json on the computer that runs this route)
-   * picks the concrete source at run time. The other fields stay a usable route: older
-   * peers drop this field and run them, as does a computer without that group.
-   */
   modelGroup?: string;
 }
 
@@ -83,15 +74,52 @@ export function normalizeCompanionModelRoute(value: unknown): CompanionModelRout
   };
 }
 
+export function isSameAcpModelRoute(
+  current: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null; accountId?: string | null } | null | undefined,
+  target: { agentKind?: string | null; providerId?: string | null; agentDeviceId?: string | null; accountId?: string | null },
+): boolean {
+  const targetHasAccount = target.accountId != null;
+  const sameAccount = !targetHasAccount || current?.accountId === target.accountId;
+  return current?.agentKind === 'acp' && target.agentKind === 'acp'
+    && !!current.providerId && current.providerId === target.providerId
+    && (current.agentDeviceId ?? null) === (target.agentDeviceId ?? null)
+    && sameAccount;
+}
+
 export function modelRouteLocationKey(agentDeviceId: string | null | undefined): string {
   return agentDeviceId ? `\u0000${agentDeviceId}` : '';
 }
 
-// Older peers discard unknown route fields. Encode the location into the source on
-// remote forms so they fail closed instead of spending a local account with the same ID.
 const REMOTE_SOURCE_PREFIX = 'model-route:';
 export function serializeModelRoutes(routes: readonly CompanionModelRoute[]): string {
   return JSON.stringify(routes.map(route => route.agentDeviceId
     ? { ...route, providerId: REMOTE_SOURCE_PREFIX + JSON.stringify([route.agentDeviceId, route.providerId]) }
     : route));
+}
+
+export interface TurnModelChange {
+  fromModel: string;
+  toModel: string;
+  fromProviderId?: string | null;
+  toProviderId?: string | null;
+  fromProviderDeviceId?: string;
+  toProviderDeviceId?: string;
+  modelOnly: true;
+}
+
+export interface TurnModelProvider {
+  id: string;
+  name?: string | null;
+  removed?: boolean;
+}
+
+export function formatTurnModelChange(data: Record<string, unknown>, providers?: readonly TurnModelProvider[], catalogDeviceId?: string | null): string {
+  function label(provider: unknown, model: unknown, deviceId: unknown): string {
+    const modelName = typeof model === 'string' ? model : '';
+    if (typeof provider !== 'string' || !provider) return modelName;
+    const source = catalogDeviceId && deviceId === catalogDeviceId
+      ? providers?.find(entry => entry.id === provider && !entry.removed) : undefined;
+    return `${source?.name?.trim() || provider} · ${modelName}`;
+  }
+  return `${label(data.fromProviderId, data.fromModel, data.fromProviderDeviceId)} → ${label(data.toProviderId, data.toModel, data.toProviderDeviceId)}`;
 }

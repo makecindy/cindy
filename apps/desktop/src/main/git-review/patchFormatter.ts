@@ -1,10 +1,3 @@
-/**
- * Converts selected parsed diff lines back into an apply-able unified patch.
- *
- * The selection key is the parser's original line index inside each hunk. That
- * keeps renderer layout concerns out of the patch contract.
- */
-
 import type { DiffLine, DiffSelection, FileDiff, Hunk } from './types.js';
 
 const NO_NEWLINE_MARKER = '\\ No newline at end of file';

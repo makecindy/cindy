@@ -1,12 +1,5 @@
 import type { ContextUsageData } from '../../types/context-usage.js';
 
-/**
- * The SDK's per-tool isLoaded flag tracks search-loaded definitions even when
- * ToolSearch is off. Its MCP category uses the runtime search decision (including
- * auto thresholds and compatibility fallback), so require that evidence before
- * presenting an individual tool as deferred. Missing evidence means unknown,
- * not loaded. Token counts and category/total math remain the SDK's own values.
- */
 export function normalizeClaudeContextUsage(usage: ContextUsageData): ContextUsageData {
   const hasDeferredMcp = Array.isArray(usage.categories) && usage.categories.some(category => {
     const isMcp = ('id' in category && category.id === 'mcp_tools_deferred')

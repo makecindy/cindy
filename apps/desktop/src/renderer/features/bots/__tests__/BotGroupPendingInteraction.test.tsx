@@ -48,7 +48,6 @@ vi.mock('@/components/new-chat/PermissionPrompt', () => ({
 vi.mock('@/components/new-chat/AskUserQuestionPrompt', () => ({
   AskUserQuestionPrompt: ({ sessionId }: { sessionId: string }) => <div>{`ask:${sessionId}`}</div>,
 }));
-// Handoff rendering has its own tests; it is not involved in the missing-card path.
 vi.mock('@/features/input-handoff/InputHandoffCard', () => ({
   InputHandoffCard: () => <div>handoff</div>,
 }));
@@ -88,7 +87,7 @@ describe('BotGroupPendingInteraction', () => {
     mocks.light = { ...EMPTY, pendingPermission: { requestId: 'r1', toolName: 'Bash', input: {} } };
     render(<BotGroupPendingInteraction sessionId="lane" bot={bot} />);
     fireEvent.click(screen.getByRole('button', { name: 'permission:咪咪' }));
-    expect(mocks.respondToPermission).toHaveBeenCalledWith('lane', { behavior: 'allow' });
+    expect(mocks.respondToPermission).toHaveBeenCalledExactlyOnceWith('lane', { behavior: 'allow' }, { requestId: 'r1' });
   });
 
   it('reuses the question card for the lane', () => {
@@ -111,8 +110,6 @@ describe('BotGroupPendingInteraction', () => {
     render(<BotGroupPendingInteraction sessionId="lane" bot={bot} />);
     expect(screen.getByRole('status')).toBeTruthy();
     expect(mocks.ensureInitialMessages).not.toHaveBeenCalled();
-    // #7583, unit: a plan confirmation has no inline card; the existing tests
-    // only checked its label, leaving the user without a way to answer it.
     fireEvent.click(screen.getByRole('button', { name: 'bots.groupChat.progress.viewProcess' }));
     expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/lane');
   });
