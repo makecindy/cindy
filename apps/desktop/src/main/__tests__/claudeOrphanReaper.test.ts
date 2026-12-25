@@ -1005,4 +1005,32 @@ describe('killPinnedWindowsProcessTree', () => {
       'load failed at <redacted-path> <- <redacted-path> <- <redacted-path>',
     );
   });
+
+  it('killPinnedWindowsProcessTreeAsync maps async execFile numeric exit codes to structured outcomes', async () => {
+    const cases = [
+      [42, { status: 'identity-mismatch', via: 'powershell' }],
+      [43, { status: 'not-found', via: 'powershell' }],
+      [44, { status: 'timeout', via: 'powershell', reason: 'taskkill-wait-timeout' }],
+    ] as const;
+    for (const [exitCode, expected] of cases) {
+      const execFile = vi.fn((...args: unknown[]) => {
+        const callback = args[3] as (error: unknown) => void;
+        callback(
+          Object.assign(new Error(`Command failed: exit ${exitCode}`), {
+            code: exitCode,
+            killed: false,
+            signal: null,
+          }),
+        );
+      });
+      const { killPinnedWindowsProcessTreeAsync } = await importReaper({
+        platform: 'win32',
+        execFile,
+        nativePinnedKill: () => ({ status: 'fallback', reason: 'open-process-access-denied' }),
+      });
+
+      await expect(killPinnedWindowsProcessTreeAsync(4321, validIdentity)).resolves.toEqual(expected);
+      expect(execFile).toHaveBeenCalledTimes(1);
+    }
+  });
 });

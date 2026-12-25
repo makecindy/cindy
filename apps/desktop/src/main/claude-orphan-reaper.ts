@@ -525,13 +525,19 @@ function classifyPowerShellPinnedKillError(
   ) {
     return { status: 'timeout', via: 'powershell', reason: describeSafeWin32Error(err) };
   }
-  if (execErr?.status === WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE) {
+  const exitCode =
+    typeof execErr?.status === 'number'
+      ? execErr.status
+      : typeof execErr?.code === 'number'
+        ? execErr.code
+        : null;
+  if (exitCode === WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE) {
     return { status: 'identity-mismatch', via: 'powershell' };
   }
-  if (execErr?.status === WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE) {
+  if (exitCode === WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE) {
     return { status: 'not-found', via: 'powershell' };
   }
-  if (execErr?.status === WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE) {
+  if (exitCode === WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE) {
     return { status: 'timeout', via: 'powershell', reason: 'taskkill-wait-timeout' };
   }
   return { status: 'failed', via: 'powershell', reason: describeSafeWin32Error(err) };
