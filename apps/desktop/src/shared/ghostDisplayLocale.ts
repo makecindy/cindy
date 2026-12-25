@@ -9,6 +9,9 @@ export function usesGhostDisplayLocale(channel: string): boolean {
 export function usesHostUiLocale(channel: string): boolean {
   return usesGhostDisplayLocale(channel)
     || channel === 'maker:remote-ssh:connect'
+    || channel === 'maker:remote-ssh:install-agent'
+    || channel === 'maker:remote-ssh:prepare-codex-daemon'
+    || channel === 'maker:remote-ssh:list-codex-models'
     || channel === 'local-db:bots:generate-draft'
     || channel === 'ghosts:library-delete'
     || channel === 'ghosts:library-pick-location'
