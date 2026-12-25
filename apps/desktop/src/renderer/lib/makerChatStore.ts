@@ -16805,14 +16805,20 @@ async function steerMessageCore(
       return false;
     })
     .catch((err) => {
-      const message = remoteErrorMessageForBanner(err);
+      const imageUnsupported = isModelImageInputUnsupportedError(err);
+      if (imageUnsupported) {
+        if (getStartingInputClientId(sessionId) === queued.clientId) clearSessionStarting(sessionId);
+        toast.error(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+      }
       rollbackOptimisticSteer();
       setState(sessionId, (s) => ({
         ...s,
-        error: message,
-        usageLimitRecovery: null,
-        recoverableError: null,
-        errorRetryText: null,
+        ...(!imageUnsupported && {
+          error: remoteErrorMessageForBanner(err),
+          usageLimitRecovery: null,
+          recoverableError: null,
+          errorRetryText: null,
+        }),
       }));
       return false;
     });

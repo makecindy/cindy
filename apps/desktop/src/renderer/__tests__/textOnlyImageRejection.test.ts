@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   enqueue: vi.fn(),
+  steer: vi.fn(),
+  getProjection: vi.fn(),
   autoTitle: vi.fn(async () => ({ applied: true, done: true })),
   toastError: vi.fn(),
 }));
@@ -56,7 +58,10 @@ describe('sending an image to a text-only local Codex task', () => {
     resetSessionStartingStoreForTests();
     makerChatStore.__resetAutoNameStateForTest();
     vi.stubGlobal('window', {
-      electronAPI: { maker: { autoTitle: mocks.autoTitle, input: { enqueue: mocks.enqueue } } },
+      electronAPI: { maker: {
+        autoTitle: mocks.autoTitle,
+        input: { enqueue: mocks.enqueue, steer: mocks.steer, getProjection: mocks.getProjection },
+      } },
     });
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -75,6 +80,23 @@ describe('sending an image to a text-only local Codex task', () => {
     expect(getStartingInputClientId('rejected')).toBeUndefined();
     expect(mocks.autoTitle).not.toHaveBeenCalled();
     expect(onRejected).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a running-task image steer without an error banner, a leftover message or a title', async () => {
+    const reason = createModelImageInputUnsupportedError().message;
+    mocks.steer.mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'maker:input:steer': Error: [PRECONDITION_FAILED] ${reason}`),
+    );
+    makerChatStore.mirrorSessionFields('steer-rejected', { agentKind: 'codex' });
+    await expect(makerChatStore.steerMessage(
+      'steer-rejected', 'Look at this', 'text-model', 'medium', 'default', '/work', [image()],
+    )).resolves.toBe(false);
+    await flush();
+
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(i18n.t('ipcError.MODEL_IMAGE_INPUT_UNSUPPORTED'));
+    expect(makerChatStore.getSnapshot('steer-rejected')).toMatchObject({ error: null, messages: [], pendingQueue: [] });
+    expect(getStartingInputClientId('steer-rejected')).toBeUndefined();
+    expect(mocks.autoTitle).not.toHaveBeenCalled();
   });
 
   it('keeps the error banner for other failures', async () => {
