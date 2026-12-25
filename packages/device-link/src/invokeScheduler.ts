@@ -139,11 +139,10 @@ export class InvokeScheduler {
     const queueLimit = backgroundBulk
       ? MAX_BACKGROUND_BULK_QUEUED
       : (background && !sessionList) || file ? MAX_BACKGROUND_QUEUED : MAX_QUEUED;
-    const interactiveCapacity = MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE
-      + (this.hasSlowBackground(state, this.now()) ? FOREGROUND_SLOW_BG_EXTRA_ACTIVE : 0);
+    const capacity = this.admissionCapacity(state, this.now());
     if (
       state.jobs.length >= queueLimit
-      && !(resolved === 'interactive' && state.active < interactiveCapacity)
+      && !(resolved === 'interactive' && state.active < capacity.interactive)
     ) {
       this.report(peerId, 'full', diagnostic);
       return Promise.reject(
@@ -328,6 +327,17 @@ export class InvokeScheduler {
     );
   }
 
+  private admissionCapacity(state: PeerQueue, now: number) {
+    const slowBackgroundExtra = this.hasSlowBackground(state, now) ? FOREGROUND_SLOW_BG_EXTRA_ACTIVE : 0;
+    return {
+      foreground: MAX_ACTIVE,
+      slowBackgroundForeground: MAX_ACTIVE + slowBackgroundExtra,
+      latestOrTaskDetail: MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1 + slowBackgroundExtra,
+      interactive: MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE + slowBackgroundExtra,
+      slowBackgroundExtra,
+    };
+  }
+
   private scheduleSlowBgWake(deviceId: string, state: PeerQueue, now: number): void {
     this.clearSlowBgTimer(state);
     if (state.background >= MAX_BACKGROUND_ACTIVE + BACKGROUND_FAST_EXTRA_ACTIVE) return;
@@ -355,25 +365,25 @@ export class InvokeScheduler {
   private drain(deviceId: string, state: PeerQueue): void {
     while (state.jobs.length) {
       const now = this.now();
-      const slowBgExtra = this.hasSlowBackground(state, now) ? FOREGROUND_SLOW_BG_EXTRA_ACTIVE : 0;
+      const capacity = this.admissionCapacity(state, now);
       let index = -1;
-      if (state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE + slowBgExtra) {
+      if (state.active < capacity.interactive) {
         index = state.jobs.findIndex((job) => job.priority === "interactive");
       }
-      if (index < 0 && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1 + slowBgExtra) {
+      if (index < 0 && state.active < capacity.latestOrTaskDetail) {
         const running = [...state.running];
         const pages = running.filter(job => job.latestPage);
         if (!pages.length) index = state.jobs.findIndex(job => job.latestPage);
-        else if (pages.length === 1 && pages[0].latestTask && state.active <= MAX_ACTIVE + slowBgExtra) {
+        else if (pages.length === 1 && pages[0].latestTask && state.active <= MAX_ACTIVE + capacity.slowBackgroundExtra) {
           const current = pages[0];
           index = state.jobs.findIndex(job => job.latestPage && !!job.latestTask
             && (job.peerId !== current.peerId || job.latestTask !== current.latestTask));
         }
-        if (index < 0 && state.active === MAX_ACTIVE && !running.some(job => job.taskDetails)) {
+        if (index < 0 && !running.some(job => job.taskDetails)) {
           index = state.jobs.findIndex(job => job.detailWaitElapsed);
         }
       }
-      if (index < 0 && state.active < MAX_ACTIVE) {
+      if (index < 0 && state.active < capacity.foreground) {
         index = state.jobs.findIndex(job => job.priority === 'foreground' && (!job.file || state.files < MAX_FILE_ACTIVE));
         if (index >= 0) {
           const details = !state.detailPromoted && !state.jobs[index].taskDetails
@@ -437,7 +447,7 @@ export class InvokeScheduler {
         }
       } else if (
         index < 0
-        && state.active < MAX_ACTIVE + FOREGROUND_SLOW_BG_EXTRA_ACTIVE
+        && state.active < capacity.slowBackgroundForeground
         && state.background > 0
       ) {
         const hasSlowBg = this.hasSlowBackground(state, now);
@@ -445,7 +455,7 @@ export class InvokeScheduler {
           const hasRunningLatestPage = [...state.running].some(job => job.latestPage);
           if (!hasRunningLatestPage) {
             index = state.jobs.findIndex((job) =>
-              job.priority === 'foreground' && !job.file && !job.latestPage,
+              job.priority === 'foreground' && !job.file && !job.latestPage && !job.taskDetails,
             );
           }
         }

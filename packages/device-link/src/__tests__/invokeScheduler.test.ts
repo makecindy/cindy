@@ -649,6 +649,51 @@ it('rescues a waiting foreground detail only after the latest page gets first ch
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each(['mobile', 'renderer'] as const)('rescues a waiting detail after a slow-background foreground borrow on %s', async source => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const regularGate = deferred();
+  const backgroundGate = deferred();
+  const started: string[] = [];
+  const background = scheduler.run('host', 'background', 30_000, () => backgroundGate.promise,
+    { channel: 'maker:slow-read', request: 'slow-read' });
+  const ordinary = Array.from({ length: 11 }, (_, index) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(`ordinary-${index}`); return regularGate.promise; }));
+  const history = scheduler.run('host', 'foreground', 30_000,
+    () => { started.push('history'); return regularGate.promise; },
+    { channel: 'local-db:messages:view', request: 'history', source, latestHistory: false });
+  let detail: Promise<void> | undefined;
+  let send: Promise<void> | undefined;
+  try {
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 12, queued: 1 });
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(started).toContain('history');
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 13, queued: 0 });
+
+    detail = scheduler.run('host', 'foreground', 12_000, () => {
+      started.push('detail');
+      return regularGate.promise;
+    }, { channel: 'local-db:sessions:get', source, request: 'session-detail' });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(started).not.toContain('detail');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(started.at(-1)).toBe('detail');
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 14, queued: 0 });
+
+    send = scheduler.run('host', 'interactive', 12_000, () => {
+      started.push('send');
+      return regularGate.promise;
+    });
+    expect(started.at(-1)).toBe('send');
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 15, queued: 0 });
+  } finally {
+    regularGate.resolve();
+    backgroundGate.resolve();
+    await Promise.all([background, ...ordinary, history, ...(detail ? [detail] : []), ...(send ? [send] : [])]);
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('cancels a waiting detail without opening the spare slot or leaving its timer behind', async () => {
   vi.useFakeTimers();
   const scheduler = new InvokeScheduler();
