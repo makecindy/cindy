@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DeviceLinkError,
@@ -27,7 +28,13 @@ export interface HostCrossRegionInvokeOptions {
   assertScheduledModelCurrent?: () => void;
   skipScheduledModelRetry?: true;
   cancelBeforeWrite?: AbortSignal;
+  cancelWait?: AbortSignal;
   liveProviderMetadata?: true;
+}
+
+export interface HostCrossRegionRenewOptions {
+  preSend?: () => void;
+  signal?: AbortSignal;
 }
 
 export interface HostCrossRegionAvailabilityOptions {
@@ -65,6 +72,17 @@ function linkOpenPayload(handle: HostCrossRegionPeerHandle) {
   };
 }
 
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const off = addAbortListener(signal, () => {
+    aborted.reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+  });
+  void promise.catch(() => undefined);
+  return Promise.race([promise, aborted.promise]).finally(() => { off[Symbol.dispose](); });
+}
+
 export function createHostCrossRegionInvokePorts(
   session: HostCrossRegionInvokeSession | HostCrossRegionLiveCore,
   wrapContinuity?: HostCrossRegionContinuityWrapper,
@@ -79,13 +97,27 @@ export function createHostCrossRegionInvokePorts(
   const canCancelCrossRegionInvokeBeforeWrite = (peerKey: string): boolean =>
     session.hasReadyLink(peerKey);
 
-  async function renewCrossRegionProviderShareLink(peerKey: string): Promise<void> {
+  async function renewCrossRegionProviderShareLink(peerKey: string, options?: HostCrossRegionRenewOptions): Promise<void> {
+    const signal = options?.signal;
     const handle = session.capturePeerHandle(peerKey);
-    handle.assertActive();
-    await handle.client.waitUntilOnline(handle.onlineWaitMs);
-    handle.assertActive();
-    await handle.client.openLink(peerKey, linkOpenPayload(handle), undefined, { preSend: handle.assertActive });
-    handle.assertActive();
+    const check = options?.preSend || signal
+      ? () => {
+          signal?.throwIfAborted();
+          handle.assertActive();
+          options?.preSend?.();
+        }
+      : undefined;
+    if (check) check();
+    else handle.assertActive();
+    await raceAbort(handle.client.waitUntilOnline(handle.onlineWaitMs), signal);
+    if (check) check();
+    else handle.assertActive();
+    await raceAbort(
+      handle.client.openLink(peerKey, linkOpenPayload(handle), undefined, { preSend: check ?? handle.assertActive }),
+      signal,
+    );
+    if (check) check();
+    else handle.assertActive();
   }
 
   async function invokeLive(
@@ -108,6 +140,7 @@ export function createHostCrossRegionInvokePorts(
       ...(options?.assertScheduledModelCurrent ? { assertScheduledModelCurrent: options.assertScheduledModelCurrent } : {}),
       ...(options?.skipScheduledModelRetry ? { skipScheduledModelRetry: options.skipScheduledModelRetry } : {}),
       ...(options?.cancelBeforeWrite ? { cancelBeforeWrite: options.cancelBeforeWrite } : {}),
+      ...(options?.cancelWait ? { cancelWait: options.cancelWait } : {}),
       preSend,
       onRequestWritten,
     };
