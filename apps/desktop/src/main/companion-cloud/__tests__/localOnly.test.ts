@@ -501,6 +501,45 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(await off.runtime.readOwnRoomHistory('bot_mia')).toBeNull();
   });
 
+  it('hides messages at or before the clear boundary from cloud room history and cloud search', async () => {
+    const baseMs = Date.parse('2026-08-10T00:00:00Z');
+    let clearAt = baseMs + 10_000;
+    const row = (id: string, seq: number, at: number, text: string) => ({
+      id, seq: String(seq), authorId: 'human', createdAt: new Date(at).toISOString(), content: [{ type: 'text', text }],
+    });
+    const t = setup({
+      handler: (route, method, _data, actorId) => {
+        if (route === '/preferences' && method === 'GET') {
+          return actorId === 'actor-2'
+            ? [{ key: 'companion.session-clear.v1', value: { clearedAtMs: clearAt }, revision: 1 }]
+            : [];
+        }
+        if (route.includes(`/conversations/${ROOM}/search?`)) {
+          return [row('s-new', 3, baseMs + 11_000, 'needle new'), row('s-clear', 2, baseMs + 10_000, 'needle clear'), row('s-old', 1, baseMs + 9_000, 'needle old')];
+        }
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          return [row('m-new', 3, baseMs + 11_000, 'new'), row('m-clear', 2, baseMs + 10_000, 'clear'), row('m-old', 1, baseMs + 9_000, 'old')];
+        }
+        if (route.includes('/conversations/room-other/search?')) {
+          return [row('o-new', 2, baseMs + 11_000, 'needle new'), row('o-old', 1, baseMs + 9_000, 'needle old')];
+        }
+        return [];
+      },
+    });
+    t.local.host.sessionClearedAt = vi.fn(async () => clearAt);
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+    t.actors.push({ id: 'actor-2', kind: 'bot', externalId: 'bot_other', name: 'Other', homeDeviceId: 'laptop' });
+    t.state.update('bot_other', 'actor-2', entry => { entry.roomId = 'room-other'; });
+
+    expect((await t.runtime.searchOwnRoom('bot_mia', 'needle'))?.hits.map(hit => hit.messageId)).toEqual(['s-new']);
+    expect((await t.runtime.readOwnRoomHistory('bot_mia'))?.messages.map(message => message.id)).toEqual(['m-new']);
+    expect((await t.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits.map(hit => hit.messageId)).toEqual(['s-new']);
+    expect((await t.runtime.searchOtherRooms('needle', { teammateId: 'bot_other' })).hits.map(hit => hit.messageId)).toEqual(['o-new']);
+
+    clearAt = baseMs + 20_000;
+    expect((await t.runtime.readOwnRoomHistory('bot_mia'))?.messages).toEqual([]);
+  });
+
   it.each([false, true])('leaves a companion owned by another installation on this device untouched (clear = %s)', async clearCloud => {
     const installRecord = { installationId: 'install-b', deviceId: 'desk' };
     const profileRecord = { name: 'Mia' };
