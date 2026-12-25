@@ -29,7 +29,8 @@ import {
   type OutboundProxyTarget,
 } from './outbound-proxy.js';
 import {
-  decodeZstdJsonRequest, encodedRequestLimit, isZstdEncoded, REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES, tryAcquireDecodingSlot,
+  decodeZstdJsonBuffer, decodeZstdJsonRequest, encodedRequestLimit, isZstdEncoded, isZstdFrame,
+  REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES, tryAcquireDecodingSlot,
 } from './request-body-decoding.js';
 import { Socks5HttpAgent, Socks5HttpsAgent } from './socks5.js';
 import { describeUpstreamRequestFailure } from './upstream-failure.js';
@@ -3478,13 +3479,15 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         originalLifecycle?.onComplete?.(status);
       },
     };
+    const shouldDecodeZstdForRetry = (body: Buffer) => !decodedAtIngress && !opts.requestSizeRetry
+      && isZstdEncoded(headers) && isZstdFrame(body);
     const recoverSize = async (body: Buffer, error: RequestSizeError, signal: AbortSignal): Promise<Buffer | null> => {
       if (!requestSizeController || !sizeControlEnabled || requestSizeController.enabled?.() === false) return null;
       if (error.kind === 'unsupported-image-format') {
         const restored = await requestSizeController.retry?.(body, error, requestCtx, signal);
         return restored && restored.length <= maxBodyBytes ? restored : null;
       }
-      const releaseSlot = decodedAtIngress ? tryAcquireDecodingSlot() : undefined;
+      const releaseSlot = decodedAtIngress || shouldDecodeZstdForRetry(body) ? tryAcquireDecodingSlot() : undefined;
       if (releaseSlot === null) return null;
       try {
         return await recoverSizeFromSource(body, error, signal);
@@ -3495,41 +3498,60 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
     const recoverSizeFromSource = async (body: Buffer, error: RequestSizeError, signal: AbortSignal): Promise<Buffer | null> => {
       if (!requestSizeController) return null;
       const replaySource = await replayStore.read(signal);
-      const source = replaySource ?? body;
-      const parsed = requestModelHint(source);
+      let source = replaySource ?? body;
+      let parsed: unknown;
+      let decodedZstd = false;
+      if (!replaySource && shouldDecodeZstdForRetry(body)) {
+        const decoded = await decodeZstdJsonBuffer({ headers, body, maxBodyBytes, signal });
+        if (typeof decoded === 'string') return null;
+        source = decoded.body;
+        parsed = decoded.parsed;
+        decodedZstd = true;
+      } else {
+        parsed = requestModelHint(source);
+      }
       const format = sizeIdentity?.format ?? requestSizeController.format?.(requestCtx, parsed);
       if (!format) return null;
       const imageRoute = sizeIdentity?.route ?? requestSizeController.route?.(requestCtx, parsed) ?? {};
       const key = sizeIdentity?.key ?? requestSizeRouteKey(requestCtx, parsed, format, imageRoute);
+      const budgetBody = decodedZstd ? source : body;
       const proposed = requestSizeBudgetAfterRejection(learnedRequestSizeRoutes.get(key), error,
-        { bytes: body.length, images: error.kind === 'image-count' || error.limitCount !== undefined ? countInlineRequestImages(body) : 0 },
+        { bytes: budgetBody.length, images: error.kind === 'image-count' || error.limitCount !== undefined ? countInlineRequestImages(budgetBody) : 0 },
         requestSizeModelFamily(imageRoute.modelId));
       let recovered: Buffer | null;
+      const encodedHeader = headers['content-encoding'];
+      let completed = false;
       settlement.setTransformsCompleted(false);
       try {
-        if (opts.requestSizeRetry) recovered = await opts.requestSizeRetry(body, error, signal);
-        else {
-          if (!replaySource && decodedAtIngress) return null;
-          const controlled = await requestSizeController.control(source, format, {
-            route: imageRoute, signal, context: requestCtx, ...proposed, reason: `retry:${error.kind}`, allowRemoval: true,
-          });
-          if (!controlled) return null;
-          signal.throwIfAborted();
-          let restored = controlled.body;
-          if (requestGuard) restored = requestGuard.transformBody(restored);
-          const parsedRestored = restored === controlled.body ? controlled.parsedBody : undefined;
-          const bypass = opts.bypassRequestTransforms?.(parsedRestored, transformCtx) === true;
-          recovered = bypass ? restored : await runTransforms(restored, contentType, transforms, transformCtx, logger, parsedRestored) ?? restored;
-          if (decision?.transformRequestBody) recovered = (await decision.transformRequestBody(recovered, transformCtx)).body;
-          if (requestGuard) recovered = requestGuard.transformBody(recovered, transformCtx);
+        try {
+          if (opts.requestSizeRetry) recovered = await opts.requestSizeRetry(body, error, signal);
+          else {
+            if (!replaySource && decodedAtIngress) return null;
+            if (decodedZstd) delete headers['content-encoding'];
+            const controlled = await requestSizeController.control(source, format, {
+              route: imageRoute, signal, context: requestCtx, ...proposed, reason: `retry:${error.kind}`, allowRemoval: true,
+            });
+            if (!controlled) return null;
+            signal.throwIfAborted();
+            let restored = controlled.body;
+            if (requestGuard) restored = requestGuard.transformBody(restored);
+            const parsedRestored = restored === controlled.body ? controlled.parsedBody : undefined;
+            const bypass = opts.bypassRequestTransforms?.(parsedRestored, transformCtx) === true;
+            recovered = bypass ? restored : await runTransforms(restored, contentType, transforms, transformCtx, logger, parsedRestored) ?? restored;
+            if (decision?.transformRequestBody) recovered = (await decision.transformRequestBody(recovered, transformCtx)).body;
+            if (requestGuard) recovered = requestGuard.transformBody(recovered, transformCtx);
+          }
+        } finally {
+          settlement.setTransformsCompleted(true);
         }
+        signal.throwIfAborted();
+        if (!recovered || recovered.equals(body) || recovered.length > maxBodyBytes) return null;
+        pendingBudget = { key, rule: proposed };
+        completed = true;
+        return recovered;
       } finally {
-        settlement.setTransformsCompleted(true);
+        if (decodedZstd && !completed) headers['content-encoding'] = encodedHeader!;
       }
-      signal.throwIfAborted();
-      if (!recovered || recovered.equals(body) || recovered.length > maxBodyBytes) return null;
-      pendingBudget = { key, rule: proposed };
-      return recovered;
     };
 
     forward(
