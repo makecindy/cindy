@@ -46,6 +46,8 @@ const HEADING_BY_DEPTH = [
 ] as const;
 
 const PAGE_BREAK_RE = /^<!--\s*pagebreak\s*-->$/i;
+const LINE_BREAK_RE = /^<br\s*\/?>$/i;
+const LEADING_LINE_BREAK_RE = /^<br\s*\/?>[ \t]*(?:\r?\n|$)/i;
 
 interface InlineStyle {
   bold?: boolean;
@@ -120,6 +122,15 @@ function inlineRuns(
         out.push(new TextRun({ text: `[图片: ${label}]`, italics: true, ...style }));
         break;
       }
+      case 'html': {
+        const raw = (token as Tokens.HTML | Tokens.Tag).raw;
+        out.push(
+          LINE_BREAK_RE.test(raw)
+            ? new TextRun({ text: '', break: 1 })
+            : new TextRun({ text: raw, ...style }),
+        );
+        break;
+      }
       default: {
         const nested = (token as { tokens?: Token[] }).tokens;
         if (nested && nested.length > 0) {
@@ -178,7 +189,15 @@ function listParagraphs(
     const marker = numbering ? { numbering } : { bullet: { level } };
     let markerWritten = false;
     const writeMarker = (children: ParagraphChild[]): void => {
-      out.push(new Paragraph({ children, ...marker, spacing: { after: 60 } }));
+      out.push(
+        new Paragraph({
+          children: item.task
+            ? [new TextRun({ text: item.checked ? '☑ ' : '☐ ' }), ...children]
+            : children,
+          ...marker,
+          spacing: { after: 60 },
+        }),
+      );
       markerWritten = true;
     };
 
@@ -359,10 +378,21 @@ function blocksFromTokens(
         );
         break;
       case 'html': {
-        const raw = ((token as Tokens.HTML).raw ?? '').trim();
+        let raw = ((token as Tokens.HTML).raw ?? '').trim();
+        let strippedLineBreak = false;
+        while (LEADING_LINE_BREAK_RE.test(raw)) {
+          out.push(new Paragraph({ children: [], ...quoteStyle }));
+          raw = raw.replace(LEADING_LINE_BREAK_RE, '').trimStart();
+          strippedLineBreak = true;
+        }
+        if (raw.length === 0) {
+          break;
+        }
         if (PAGE_BREAK_RE.test(raw)) {
           out.push(new Paragraph({ children: [new PageBreak()] }));
-        } else if (raw.length > 0) {
+        } else if (strippedLineBreak) {
+          out.push(...blocksFromTokens(marked.lexer(raw), ctx, inQuote));
+        } else {
           out.push(new Paragraph({ children: [new TextRun({ text: raw })] }));
         }
         break;

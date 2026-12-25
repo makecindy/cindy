@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { GHOST_SCHEME, ghostPanelLoopbackEmbedAllowed, type InstalledGhost, type GhostAppContextResult, type GhostAgentModelsResult, type GhostModelPreferencesResult, type GhostMediaModelsResult, type GhostMediaModelType } from '../../../shared/ghost.js';
 import type { PluginModelPickerResult } from '../../../shared/pluginModelPicker.js';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity.js';
+import { restrictSvg } from '../../cindy-media/svgDocument.js';
 import { GHOST_BOOT_PATH, GHOST_MAIL_SDK_PATH, ghostBootHtml, ghostFileMime, resolveGhostFilePath } from './ghostFiles.js';
 import mailComposeRuntimeSource from './mailComposeRuntime.js?raw';
 import { handleGhostKvRequest, readBoundedBodyText } from './ghostKvEndpoint.js';
@@ -67,7 +68,7 @@ export function createGhostPageHandler(ports: GhostPagePorts) {
       const url = new URL(request.url);
       if (`${url.protocol}//${url.host}` !== origin) return new Response(null, { status: 403 });
       if (url.pathname.startsWith('/media/')) {
-        return ports.serveGhostMedia(storagePart, url.pathname.slice('/media/'.length), request.headers.get('range'));
+        return restrictSvg(await ports.serveGhostMedia(storagePart, url.pathname.slice('/media/'.length), request.headers.get('range')));
       }
       if (url.pathname.startsWith('/library/')) {
         return ports.serveGhostLibraryFile(storagePart, decodeURIComponent(url.pathname.slice('/library/'.length)), request.headers.get('range'));

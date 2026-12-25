@@ -1156,8 +1156,9 @@ it('guides plugin-managed sign-in to the task computer without showing plugin de
 
 describe.each(SUPPORTED_LOCALES)('attachment transfer reasons in %s', locale => {
   const genericKey = 'session.remoteError.DEVICE_LINK_MEDIA_TRANSFER_FAILED';
-  const reasons = ['download_timeout', 'download_http_403', 'download_http_503', 'integrity_mismatch',
-    'peer_denied', 'peer_unavailable', 'local_storage_failed', 'source_unavailable'];
+  const reasons = ['download_timeout', 'download_empty', 'download_failed', 'download_http_403', 'download_http_503',
+    'integrity_mismatch', 'peer_denied', 'peer_cancelled', 'peer_unavailable', 'local_storage_failed',
+    'source_unavailable', 'media_backend_unavailable'];
   const failure = (reason: string) => `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`;
 
   it.each(reasons)('explains %s on every surface and keeps retry, dismiss and details', async reason => {
