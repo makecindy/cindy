@@ -632,6 +632,24 @@ describe('writeFile text encoding', () => {
     }
   });
 
+  it('rejects saving when a file opened as UTF-8 is replaced by non-UTF-8 bytes before save', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    try {
+      const file = path.join(root, 'list.csv');
+      await fsWriteFile(file, 'name\n');
+      const opened = await readFile(root, 'list.csv');
+      const gbk = Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x0a]);
+      await fsWriteFile(file, gbk);
+      const error = await writeFile(root, 'list.csv', `${opened.content}edited\n`, opened.resolvedPath)
+        .then(() => null, (reason: unknown) => reason);
+      expect(await fsReadFile(file)).toEqual(gbk);
+      expect(String(error)).toContain('FILE_NOT_UTF8');
+      expect(await fsReaddir(root)).toEqual(['list.csv']);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     ['UTF-8 with a BOM', '\ufeff中文\n'],
     ['an empty file', ''],
