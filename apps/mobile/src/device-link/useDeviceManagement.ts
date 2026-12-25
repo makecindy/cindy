@@ -324,7 +324,7 @@ export function useDeviceManagement(accountFetch: ApiFetch, focused: boolean, vi
       if (removeFromHomeDirectory) {
         clearHome = Promise.all([
           removeDeletedHomeDevice(owner.accountId, target.deviceId, directoryScopeKey),
-          clearHomeDeviceSelection(owner.accountKey, target.deviceId, isHomeDirectoryCurrent),
+          clearHomeDeviceSelection(owner.accountKey, target.deviceId, isHomeDirectoryCurrent, directoryScopeKey),
         ]);
       }
       remoteSessionStore.setDeviceIdentity(

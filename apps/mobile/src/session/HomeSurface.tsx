@@ -8,7 +8,7 @@ import { useOrcaQuestionRows } from './useOrcaQuestionRows';
 import { ProjectPickerIcon } from './ProjectPickerIcon';
 import { ProjectSettingsSheet } from './ProjectSettingsSheet';
 import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
-import { getMobileAgentNetPreferences } from '@/device-link/agentNetPreferences';
+import { getMobileAgentNetPreferences, mobileAgentNetRequiresEncryption } from '@/device-link/agentNetPreferences';
 import { useProjectArchiveAction } from './useProjectArchiveAction';
 import { useStableHomeSections, type HomeDisplayOrder } from './homeStableOrder';
 import { playHaptic } from '@/platform/haptics';
@@ -710,7 +710,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const preferenceOwnerRef = useRef(preferenceOwner);
   preferenceOwnerRef.current = preferenceOwner;
   const saveHomeViewPreferences = useCallback((
-    patch: Omit<HomeViewPreferencePatch, 'projectFilter' | 'teammateFilter' | 'pluginFilter' | 'selectedDeviceOwner'> & {
+    patch: Omit<HomeViewPreferencePatch, 'projectFilter' | 'teammateFilter' | 'pluginFilter' | 'selectedDeviceOwner' | 'selectedDeviceDirectory'> & {
       projectFilter?: HomeProjectFilter; teammateFilter?: HomeTeammateFilter; pluginFilter?: PluginSessionFilter;
     },
     filterMode: 'tasks' | 'inbox' = 'tasks',
@@ -718,7 +718,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     const owner = getMobileAuthOwner();
     const { projectFilter, teammateFilter, pluginFilter, ...rest } = patch;
     const stored: HomeViewPreferencePatch = { ...rest,
-      ...(rest.selectedDevice === undefined ? {} : { selectedDeviceOwner: owner.accountKey }),
+      ...(rest.selectedDevice === undefined ? {} : {
+        selectedDeviceOwner: owner.accountKey,
+        selectedDeviceDirectory: getHomeDeviceDirectoryScopeKey(owner.accountKey),
+      }),
       ...(projectFilter === undefined ? {} : { projectFilter: { owner: preferenceOwnerRef.current, value: projectFilter } }),
       ...(teammateFilter === undefined ? {} : { teammateFilter: { owner: preferenceOwnerRef.current, value: teammateFilter } }),
       ...(pluginFilter === undefined ? {} : { pluginFilter: { owner: preferenceOwnerRef.current, value: pluginFilter } }),
@@ -1852,7 +1855,8 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         setRefreshing(true);
         return;
       }
-      if (directoryComplete && (res.accountDirectory === true || getActiveSelfHostedRelay() !== null)) {
+      if (directoryComplete && (res.accountDirectory === true
+        || (getActiveSelfHostedRelay() !== null && res.encryptedOnly !== true && !mobileAgentNetRequiresEncryption()))) {
         reconcileHomeDeviceDeletions(deletionScopeKey, res.devices, deletionsAtRequestStart);
       }
       const keepDevice = ({ deviceId }: DeviceView) => !getHomeDeviceDeletions(deletionScopeKey).has(deviceId);
@@ -3583,9 +3587,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setSelectedDeviceId(null);
     setRestoredDeviceName(null);
     if (!selectedDeviceDeleted) {
-      void clearHomeDeviceSelection(homeAuthOwner.accountKey, storedSelectedDeviceId, isSelectionScopeCurrent);
+      void clearHomeDeviceSelection(homeAuthOwner.accountKey, storedSelectedDeviceId, isSelectionScopeCurrent, homeDeviceDirectoryScopeKey);
     }
-  }, [home.deviceFilters, home.selectedDeviceId, homeAuthOwner, homeCacheUserId, initialHomeSettled,
+  }, [home.deviceFilters, home.selectedDeviceId, homeAuthOwner, homeCacheUserId, homeDeviceDirectoryScopeKey, initialHomeSettled,
     listVisible, selectedDeviceDeleted, selectedDeviceId, selectionAgentNetGeneration, selectionRelayRoute, storedSelectedDeviceId, viewSession]);
   const activeConnectionIssue = status !== 'online' && isBlockingConnectionIssue(connectionIssue)
     ? connectionIssue

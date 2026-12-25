@@ -196,6 +196,33 @@ describe('homeViewPreferenceStore', () => {
     expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
     await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice: null, sortBy: 'priority' });
   });
+
+  it('clears a stored device selection only for the directory that saved it', async () => {
+    const { clearHomeDeviceSelection, readHomeViewPreferences, saveHomeViewPreferences } =
+      await import('@/session/homeViewPreferenceStore');
+    const selectedDevice = { deviceId: 'shared-id', name: 'Authorized Mac' };
+    const savedOwner = 'global/owner-a';
+    const officialDirectory = JSON.stringify([savedOwner, 'official']);
+    const relayDirectory = JSON.stringify([savedOwner, 'relay-a']);
+    await saveHomeViewPreferences({
+      selectedDevice, selectedDeviceOwner: savedOwner, selectedDeviceDirectory: officialDirectory, sortBy: 'priority',
+    });
+    vi.mocked(AsyncStorage.setItem).mockClear();
+
+    await clearHomeDeviceSelection(savedOwner, selectedDevice.deviceId, () => true, relayDirectory);
+    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice, sortBy: 'priority' });
+
+    await clearHomeDeviceSelection(savedOwner, selectedDevice.deviceId, () => true, officialDirectory);
+    expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
+    await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice: null, sortBy: 'priority' });
+
+    await saveHomeViewPreferences({ selectedDevice, selectedDeviceOwner: savedOwner, sortBy: 'priority' });
+    vi.mocked(AsyncStorage.setItem).mockClear();
+    await clearHomeDeviceSelection(savedOwner, selectedDevice.deviceId, () => true, relayDirectory);
+    expect(AsyncStorage.setItem).toHaveBeenCalledTimes(1);
+    await expect(readHomeViewPreferences(OWNER, savedOwner)).resolves.toMatchObject({ selectedDevice: null });
+  });
   beforeEach(async () => {
     vi.clearAllMocks();
     store.clear();

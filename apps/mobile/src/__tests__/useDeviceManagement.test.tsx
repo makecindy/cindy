@@ -474,6 +474,7 @@ it('cleans the active relay scope after a confirmed relay deletion', async () =>
     await saveHomeViewPreferences({
       selectedDevice: { deviceId: device.deviceId, name: device.name },
       selectedDeviceOwner: accountKey,
+      selectedDeviceDirectory: relayScope,
     });
     await render();
     act(() => state.openDelete(device));
@@ -485,6 +486,51 @@ it('cleans the active relay scope after a confirmed relay deletion', async () =>
     expect((await getCachedHomeListSnapshot(accountId, officialScope)).map(({ deviceId }) => deviceId))
       .toEqual([device.deviceId]);
     expect((await readHomeViewPreferences(accountId, accountKey)).selectedDevice).toBeNull();
+  } finally {
+    setActiveSelfHostedRelay(null);
+  }
+});
+
+it('keeps a device selected in another directory when deleting it through a relay', async () => {
+  const accountId = 'relay-delete-official-selection-account';
+  setMobileAuthOwner(accountId, 'cn');
+  const accountKey = getMobileAuthOwner().accountKey;
+  setActiveSelfHostedRelay(null);
+  const officialScope = getHomeDeviceDirectoryScopeKey(accountKey);
+  const selectedDevice = { deviceId: device.deviceId, name: device.name };
+  await cacheHomeListSnapshot(accountId, [
+    cachedDeviceTask(accountId, device.deviceId, 'Official task'),
+  ], officialScope);
+  await saveHomeViewPreferences({
+    selectedDevice,
+    selectedDeviceOwner: accountKey,
+    selectedDeviceDirectory: officialScope,
+  });
+  const relay = {
+    relayId: 'relay-delete-official-selection',
+    name: 'Relay Delete Official Selection',
+    baseUrl: 'https://relay-delete-official-selection.example.invalid',
+    credential: null,
+    signing: null,
+  };
+  setActiveSelfHostedRelay(relay);
+  try {
+    const relayScope = getHomeDeviceDirectoryScopeKey(accountKey);
+    await cacheHomeListSnapshot(accountId, [
+      cachedDeviceTask(accountId, device.deviceId, 'Relay task'),
+      cachedDeviceTask(accountId, 'relay-offline', 'Relay offline task'),
+    ], relayScope);
+    await render();
+    act(() => state.openDelete(device));
+    apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: true });
+    await act(async () => { expect(await state.confirmDelete()).toBe(true); });
+
+    expect(getHomeDeviceDeletions(relayScope).has(device.deviceId)).toBe(true);
+    expect((await getCachedHomeListSnapshot(accountId, relayScope)).map(({ deviceId }) => deviceId))
+      .toEqual(['relay-offline']);
+    expect((await getCachedHomeListSnapshot(accountId, officialScope)).map(({ deviceId }) => deviceId))
+      .toEqual([device.deviceId]);
+    expect((await readHomeViewPreferences(accountId, accountKey)).selectedDevice).toEqual(selectedDevice);
   } finally {
     setActiveSelfHostedRelay(null);
   }
