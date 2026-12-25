@@ -14,7 +14,7 @@ import {
   type GoalCounters,
 } from '../controller';
 import { buildContinuationDirective, buildFirstTurnDirective } from '../directive';
-import { MAX_CONSECUTIVE_OVERLOAD_TURNS } from '../usageLimit';
+import { GOAL_RESUME_LAUNCH_RETRY_BACKOFF_MS, MAX_CONSECUTIVE_OVERLOAD_TURNS } from '../usageLimit';
 import { onUiSessionIntervention, publishUiSessionIntervention, resetUiContinuationListenersForTest } from '../../maker-ipc/uiContinuationSignal';
 import { createMakerSteerTransaction, type MakerSteerTransactionDeps } from '../../maker-ipc/makerSteerTransaction';
 import { createWireNoteMemory } from '../../maker-ipc/wireNoteMemory';
@@ -5457,8 +5457,7 @@ describe('GoalController', () => {
     h.session.emitErrorTurn({ message: 'Selected model is at capacity.' });
     await tick();
     expect((await h.storage.get('s1'))?.status).toBe('usageLimited');
-    const resetAtBefore = (await h.storage.get('s1'))?.usageResetAt ?? null;
-    expect(resetAtBefore).not.toBeNull();
+    expect((await h.storage.get('s1'))?.usageResetAt).not.toBeNull();
     h.notices.length = 0;
 
     h.setHydratable(false);
@@ -5470,7 +5469,7 @@ describe('GoalController', () => {
     expect(h.notices).toEqual([]);
     const after = await h.storage.get('s1');
     expect(after?.status).toBe('usageLimited');
-    expect(after?.usageResetAt).toBe(resetAtBefore);
+    expect(after?.usageResetAt).toBe(1000 + GOAL_RESUME_LAUNCH_RETRY_BACKOFF_MS[0]);
 
     h.setHydratable(true);
     await (

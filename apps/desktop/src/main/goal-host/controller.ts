@@ -19,6 +19,7 @@ import {
   classifyTurnOverload,
   classifyTurnUsageLimit,
   readStructuredUsageResetAt,
+  GOAL_RESUME_LAUNCH_RETRY_BACKOFF_MS,
 } from './usageLimit';
 import { parseVerdict, type GoalVerdict } from './verdict';
 import {
@@ -375,6 +376,10 @@ export class GoalController {
   >();
   private readonly clarificationApplied = new Map<string, object>();
   private readonly usageResumeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly usageResumeLaunchRetries = new Map<
+    string,
+    { attempts: number; noticePosted: boolean }
+  >();
   private readonly deferredManualResumes = new Set<string>();
   private readonly deferredManualResumeTimers = new Map<
     string,
@@ -1213,6 +1218,7 @@ export class GoalController {
       this.consecutiveOverloadTurns.delete(sessionId);
       this.networkOutageState.delete(sessionId);
       this.dispatchRejectionRetries.delete(sessionId);
+      this.usageResumeLaunchRetries.delete(sessionId);
     }
     const budgetAlreadyExhausted = exceedsGoalBudget(state);
     const adoptedGeneration = lookupBoundary.generation;
@@ -1226,7 +1232,8 @@ export class GoalController {
         if (wakingTargeted && stillOwner) {
           this.waitingSessions.set(sessionId, { sinceMs: this.now() });
         } else if (stillOwner) {
-          this.turns.delete(sessionId);
+          if (opts?.auto) await this.retryUsageResumeLaunch(sessionId, state, lookupBoundary, true);
+          if (this.turns.get(sessionId) === lookupBoundary) this.turns.delete(sessionId);
         }
         if (!opts?.auto) {
           this.cancelDeferredManualResume(sessionId, { restoreUsageResume: true });
@@ -1236,6 +1243,7 @@ export class GoalController {
       if (this.turns.get(sessionId) !== lookupBoundary) return;
       if (!ensured) {
         if (opts?.auto) {
+          await this.retryUsageResumeLaunch(sessionId, state, lookupBoundary, true);
           if (this.turns.get(sessionId) === lookupBoundary) this.turns.delete(sessionId);
           return;
         }
@@ -1293,6 +1301,7 @@ export class GoalController {
     }
     if (!opts?.auto) this.completeDeferredManualResume(sessionId);
     this.cancelUsageResume(sessionId);
+    this.usageResumeLaunchRetries.delete(sessionId);
     const resumedBoundary = freshTurn(
       false,
       lookupBoundary.pendingPersistence,
@@ -1617,6 +1626,7 @@ export class GoalController {
     this.startupCoveredSessionIds.clear();
     this.consecutiveOverloadTurns.clear();
     this.networkOutageState.clear();
+    this.usageResumeLaunchRetries.clear();
     this.dispatchRejectionRetries.clear();
     this.disposePromise = Promise.allSettled(pendingWrites).then(() => {
       this.disposed = true;
@@ -1648,6 +1658,7 @@ export class GoalController {
     this.goalTurnsInFlight.delete(sessionId);
     this.dispatchRejectionRetries.delete(sessionId);
     this.unpersistedDispatchFailures.delete(sessionId);
+    this.usageResumeLaunchRetries.delete(sessionId);
     this.turns.delete(sessionId);
   }
 
@@ -2408,7 +2419,7 @@ export class GoalController {
   }
 
   async resumeRestoredQuota(matches: (sessionId: string) => Promise<boolean>): Promise<void> {
-    for (const [sessionId, timer] of this.usageResumeTimers) {
+    for (const [sessionId, timer] of [...this.usageResumeTimers]) {
       const state = await this.deps.storage.get(sessionId).catch(() => null);
       if (
         state?.status !== 'usageLimited' ||
@@ -2492,6 +2503,57 @@ export class GoalController {
     if (state.networkFirstFailedAt != null) return state.networkFirstFailedAt;
     if (this.deps.sleepGate?.isEnforcing?.() && await this.isLocalSleepExecution(state.sessionId)) return null;
     return Number.isFinite(state.updatedAt) && state.updatedAt > 0 ? state.updatedAt : now;
+  }
+
+  private async retryUsageResumeLaunch(
+    sessionId: string,
+    state: GoalState,
+    boundary: TurnAccumulator,
+    noticePosted: boolean,
+  ): Promise<void> {
+    const isCurrent = (): boolean =>
+      !this.disposed && !this.disposing && this.turns.get(sessionId) === boundary;
+    if (!isCurrent() || state.status !== 'usageLimited') return;
+    const previous = this.usageResumeLaunchRetries.get(sessionId);
+    const attempts = previous?.attempts ?? 0;
+    const now = this.now();
+    if (attempts >= GOAL_RESUME_LAUNCH_RETRY_BACKOFF_MS.length) {
+      this.usageResumeLaunchRetries.delete(sessionId);
+      this.networkOutageState.delete(sessionId);
+      this.deps.logger.warn('[goal] auto resume launch retries exhausted', { sessionId, attempts });
+      try {
+        const blocked = await this.trackPersistence(
+          boundary,
+          this.deps.storage.update(sessionId, {
+            status: 'blocked',
+            lastReason: 'turn dispatch failed: unable to restore the agent session',
+            usageResetAt: null,
+            networkFirstFailedAt: null,
+            networkOnlineAttempts: 0,
+            updatedAt: now,
+          }),
+        );
+        if (isCurrent() && blocked) this.emit(blocked, 'usageLimited');
+      } catch (error) {
+        this.deps.logger.error('[goal] failed to persist exhausted auto resume', {
+          sessionId,
+          error: String(error),
+        });
+      }
+      return;
+    }
+    const nextResetAt = now + GOAL_RESUME_LAUNCH_RETRY_BACKOFF_MS[attempts];
+    this.usageResumeLaunchRetries.set(sessionId, {
+      attempts: attempts + 1,
+      noticePosted: noticePosted || previous?.noticePosted === true,
+    });
+    const rescheduled = await this.trackPersistence(
+      boundary,
+      this.deps.storage.update(sessionId, { usageResetAt: nextResetAt }),
+    ).catch(() => null);
+    if (!isCurrent()) return;
+    if (rescheduled) this.emit(rescheduled, 'usageLimited');
+    this.scheduleUsageResume(sessionId, nextResetAt);
   }
 
   private async autoResumeFromUsageLimit(sessionId: string): Promise<void> {
@@ -2585,6 +2647,8 @@ export class GoalController {
         });
         if (networkOutageTrack) {
           await rescheduleNetworkOutage(networkOutageTrack);
+        } else {
+          await this.retryUsageResumeLaunch(sessionId, state, lifecycleBoundary, false);
         }
         return;
       }
@@ -2607,7 +2671,11 @@ export class GoalController {
         );
         if (!isCurrent()) return;
       }
-      if (this.deps.persistGoalNotice && !budgetAlreadyExhausted) {
+      if (
+        this.deps.persistGoalNotice &&
+        !budgetAlreadyExhausted &&
+        !this.usageResumeLaunchRetries.get(sessionId)?.noticePosted
+      ) {
         const noticeKind =
           state.lastReason === OVERLOAD_LAST_REASON
             ? 'capacity-resumed'

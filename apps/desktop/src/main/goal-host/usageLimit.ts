@@ -76,6 +76,14 @@ export const OVERLOAD_RESUME_DELAY_MS = 60_000;
 
 export const MAX_CONSECUTIVE_OVERLOAD_TURNS = 3;
 
+export const GOAL_RESUME_LAUNCH_RETRY_BACKOFF_MS: readonly number[] = [
+  5_000,
+  30_000,
+  2 * 60_000,
+  10 * 60_000,
+  30 * 60_000,
+];
+
 export const OVERLOAD_LAST_REASON = 'model service at capacity';
 
 export const NETWORK_OUTAGE_LAST_REASON = 'network unavailable';
