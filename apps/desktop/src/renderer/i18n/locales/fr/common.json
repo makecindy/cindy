@@ -20862,6 +20862,11 @@
       "locateProject": "Localiser le projet",
       "shiftClick": "Maj+clic"
     },
+    "draftFrame": {
+      "defaultTitle": "Brouillon",
+      "copy": "Copier",
+      "copied": "Copié"
+    },
     "ghostSummon": {
       "directiveLabel": "Directive ajoutée pour le modèle",
       "legend": "En surbrillance = injecté depuis le manifeste du plugin · le reste est le modèle système fixe",

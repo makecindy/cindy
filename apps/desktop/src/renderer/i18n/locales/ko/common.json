@@ -20577,6 +20577,11 @@
       "locateProject": "프로젝트로 이동",
       "shiftClick": "Shift+클릭"
     },
+    "draftFrame": {
+      "defaultTitle": "초안",
+      "copy": "복사",
+      "copied": "복사됨"
+    },
     "ghostSummon": {
       "directiveLabel": "모델에 추가된 지시문",
       "legend": "강조 표시 = 플러그인 매니페스트에서 주입된 값 · 나머지는 시스템 고정 템플릿",

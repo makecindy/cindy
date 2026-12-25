@@ -20568,6 +20568,11 @@
       "locateProject": "定位其案",
       "shiftClick": "Shift+点"
     },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "录之",
+      "copied": "已录"
+    },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
       "legend": "高亮 = 法器注入(出自身份卡)· 余为系统定式",

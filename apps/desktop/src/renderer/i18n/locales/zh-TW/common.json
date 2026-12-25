@@ -20576,6 +20576,11 @@
       "locateProject": "定位到專案",
       "shiftClick": "Shift+點擊"
     },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "複製",
+      "copied": "已複製"
+    },
     "ghostSummon": {
       "directiveLabel": "追加給模型的指令",
       "legend": "高亮 = 插件注入(來自身份卡)· 其餘為系統固定模板",

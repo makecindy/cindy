@@ -7,6 +7,7 @@ import '@/styles/chatContentDirection.css';
 import { VideoSitePreview } from './VideoSitePreview';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { splitRichAnswer, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
+import { DraftFrameCard } from './DraftFrameCard';
 import { RichAnswer } from './RichAnswer';
 import { WorkspaceMediaSrc } from './useWorkspaceMediaPath';
 
@@ -2230,9 +2231,13 @@ function MessageMarkdown(incoming: MarkdownRendererProps) {
       node.kind === 'audio' ? <InlineXdtAudioPlayer src={src} sessionId={props.currentSessionId} /> : <ChatVideoView src={src} filename={richString(node, 'alt', 'video')} variant="tool-output" sessionId={remote ? props.currentSessionId : undefined} />);
   };
   const parts = useMemo(() => props.renderRichAnswers ? splitRichAnswer(source) : [], [source, props.renderRichAnswers]);
-  if (!parts.some(part => part.kind === 'rich')) return <MarkdownRendererBase {...props} content={source}
+  if (parts.every(part => part.kind === 'markdown')) return <MarkdownRendererBase {...props} content={source}
     messagePart={props.renderRichAnswers ? 0 : undefined} gallerySection={section(0)} />;
-  return <div className="rich-answer-body">{parts.map(part => part.kind === 'rich'
+  return <div className="rich-answer-body">{parts.map(part => part.kind === 'draft'
+    ? <DraftFrameCard key={part.key} title={part.draft?.title} width={part.draft?.width} align={part.draft?.align} rawBody={part.source}>
+        <MarkdownRendererBase {...props} content={part.source} isStreaming={!part.complete && props.isStreaming} mediaStreaming={props.isStreaming ?? false} streamFadeKey={`${props.streamFadeKey}:${part.key}`} gallerySection={section(part.key)} />
+      </DraftFrameCard>
+    : part.kind === 'rich'
     ? <RichAnswer renderMedia={renderMediaFor(part.key)} resolveImage={(raw, render) => resolveMediaFor(raw, 'image', render)} key={part.key} source={part.source} complete={part.complete || !props.isStreaming}
         stateKey={`${props.streamFadeKey ?? instanceKey}:${part.key}`}
         renderMarkdown={(content, id) => <MarkdownRendererBase {...props} svgPreview={false} content={content} streamFadeKey={`${props.streamFadeKey}:${part.key}:${id}`} gallerySection={section(part.key, id)} />} />

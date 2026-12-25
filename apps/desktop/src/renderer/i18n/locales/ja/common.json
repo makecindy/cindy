@@ -20577,6 +20577,11 @@
       "locateProject": "プロジェクトを表示",
       "shiftClick": "Shift+クリック"
     },
+    "draftFrame": {
+      "defaultTitle": "下書き",
+      "copy": "コピー",
+      "copied": "コピー済み"
+    },
     "ghostSummon": {
       "directiveLabel": "モデルに追加された指示",
       "legend": "ハイライト = プラグインのマニフェスト由来の注入値 · それ以外はシステム固定テンプレート",

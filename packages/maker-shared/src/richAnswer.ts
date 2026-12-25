@@ -1,6 +1,13 @@
 export { RICH_COLOR_ROLES, richColor, richVisualStyle, richVector, type RichColorRole, type RichPalette } from "./richAnswerVisual";
 export { youtubeVideo } from "./youtubeVideo";
 export const RICH_ANSWER_LANGUAGE = "cindy-ui";
+export const DRAFT_FRAME_LANGUAGE = "cindy-draft";
+export type DraftFrameAlign = "left" | "center" | "right" | "justify";
+export interface DraftFrameAttrs {
+  title?: string;
+  width?: string;
+  align?: DraftFrameAlign;
+}
 export const RICH_ANSWER_KINDS = [
   "text",
   "markdown",
@@ -68,11 +75,12 @@ export interface RichDocument {
   rejectedCount: number;
 }
 export type RichPart = {
-  kind: "markdown" | "rich";
+  kind: "markdown" | "rich" | "draft";
   key: number;
   source: string;
   complete: boolean;
   bodyStart?: number;
+  draft?: DraftFrameAttrs;
 };
 const ID = /^[a-zA-Z0-9_-]{1,80}$/;
 const MAX_SOURCE = 2_000_000;
@@ -134,7 +142,124 @@ function inlineRichCloseStart(source: string, fence: string): number {
   return start < fenceStart || source[start - 1] === "}" ? start : -1;
 }
 
-const RICH_ANSWER_FAST_CHECK_RE = /cindy-ui/i;
+const RICH_ANSWER_FAST_CHECK_RE = /cindy-(?:ui|draft)/i;
+const DRAFT_FRAME_OPEN_RE = /^cindy-draft(?:[ \t]+([\s\S]*))?$/i;
+const DRAFT_WIDTH_PRESETS: Readonly<Record<string, string>> = {
+  narrow: "52ch",
+  medium: "68ch",
+  wide: "82ch",
+};
+
+function normalizeDraftTitle(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.replace(/[\r\n\0]+/g, " ").trim().slice(0, 160);
+  return cleaned || undefined;
+}
+
+function normalizeDraftWidth(raw: unknown): string | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    const clamped = Math.min(1200, Math.max(240, Math.round(raw)));
+    return `${clamped}px`;
+  }
+  if (typeof raw !== "string") return undefined;
+  const token = raw.trim().toLowerCase();
+  if (own(DRAFT_WIDTH_PRESETS, token)) return DRAFT_WIDTH_PRESETS[token];
+  const match = token.match(/^(\d{1,4})(ch|px)$/);
+  if (!match) return undefined;
+  const amount = Number(match[1]);
+  const unit = match[2];
+  const clamped = unit === "ch"
+    ? Math.min(120, Math.max(20, amount))
+    : Math.min(1200, Math.max(240, amount));
+  return `${clamped}${unit}`;
+}
+
+function normalizeDraftAlign(raw: unknown): DraftFrameAlign | undefined {
+  if (typeof raw !== "string") return undefined;
+  const token = raw.trim().toLowerCase();
+  if (token === "left" || token === "center" || token === "right" || token === "justify") {
+    return token;
+  }
+  return undefined;
+}
+
+function assignDraftAttr(target: DraftFrameAttrs, key: string, raw: unknown): void {
+  const lower = key.toLowerCase();
+  if (lower === "title") {
+    const title = normalizeDraftTitle(raw);
+    if (title) target.title = title;
+  } else if (lower === "width") {
+    const width = normalizeDraftWidth(raw);
+    if (width) target.width = width;
+  } else if (lower === "align") {
+    const align = normalizeDraftAlign(raw);
+    if (align) target.align = align;
+  }
+}
+
+export function parseDraftFrameAttrs(raw: string): DraftFrameAttrs {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  const attrs: DraftFrameAttrs = {};
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (record(parsed)) {
+        assignDraftAttr(attrs, "title", parsed.title);
+        assignDraftAttr(attrs, "width", parsed.width);
+        assignDraftAttr(attrs, "align", parsed.align);
+      }
+    } catch {
+      return {};
+    }
+    return attrs;
+  }
+  let index = 0;
+  const len = trimmed.length;
+  while (index < len) {
+    while (index < len && /\s/.test(trimmed[index])) index++;
+    if (index >= len) break;
+    const keyStart = index;
+    while (index < len && /[a-zA-Z0-9_-]/.test(trimmed[index])) index++;
+    const key = trimmed.slice(keyStart, index);
+    if (!key || index >= len || trimmed[index] !== "=") {
+      while (index < len && !/\s/.test(trimmed[index])) index++;
+      continue;
+    }
+    index++;
+    if (index >= len) break;
+    const quote = trimmed[index];
+    if (quote === '"' || quote === "'") {
+      index++;
+      let valueText = "";
+      let closed = false;
+      while (index < len) {
+        const ch = trimmed[index];
+        if (ch === "\\" && index + 1 < len) {
+          const next = trimmed[index + 1];
+          if (next === quote || next === "\\") {
+            valueText += next;
+            index += 2;
+            continue;
+          }
+        }
+        if (ch === quote) {
+          closed = true;
+          index++;
+          break;
+        }
+        valueText += ch;
+        index++;
+      }
+      if (closed) assignDraftAttr(attrs, key, valueText);
+    } else {
+      const valStart = index;
+      while (index < len && !/\s/.test(trimmed[index])) index++;
+      assignDraftAttr(attrs, key, trimmed.slice(valStart, index));
+    }
+  }
+  return attrs;
+}
 
 export function splitRichAnswer(source: string): RichPart[] {
   if (!source) return [];
@@ -144,9 +269,11 @@ export function splitRichAnswer(source: string): RichPart[] {
   const parts: RichPart[] = [];
   let cursor = 0,
     start = 0,
-    richStart = -1;
-  let richBodyStart = 0;
-  let fence: { char: string; count: number; rich: boolean } | undefined;
+    blockStart = -1;
+  let blockBodyStart = 0;
+  let fence:
+    | { char: string; count: number; kind: "code" | "rich" | "draft"; draft?: DraftFrameAttrs }
+    | undefined;
   for (const line of source.split(/(?<=\n)/)) {
     const body = line.replace(/\r?\n$/, "");
     if (!fence) {
@@ -154,7 +281,11 @@ export function splitRichAnswer(source: string): RichPart[] {
       if (open) {
         const info = open[2].trim();
         const inlineRich = info.match(/^cindy-ui[ \t]+(\{[\s\S]*)$/i);
-        const isRich = info.toLowerCase() === RICH_ANSWER_LANGUAGE || inlineRich !== null;
+        const isBacktickFence = open[1][0] === "`";
+        const hasBacktickInInfo = isBacktickFence && open[2].includes("`");
+        const isRich =
+          inlineRich !== null || (!hasBacktickInInfo && info.toLowerCase() === RICH_ANSWER_LANGUAGE);
+        const draftMatch = isRich || hasBacktickInInfo ? null : info.match(DRAFT_FRAME_OPEN_RE);
         if (isRich) {
           if (cursor > start)
             parts.push({
@@ -177,50 +308,87 @@ export function splitRichAnswer(source: string): RichPart[] {
               cursor += line.length;
               continue;
             }
-            richBodyStart = cursor + body.indexOf("{");
+            blockBodyStart = cursor + body.indexOf("{");
           } else {
-            richBodyStart = cursor + line.length;
+            blockBodyStart = cursor + line.length;
           }
           fence = {
             char: open[1][0],
             count: open[1].length,
-            rich: true,
+            kind: "rich",
           };
-          richStart = cursor;
+          blockStart = cursor;
           start = cursor + line.length;
-        } else {
+        } else if (draftMatch) {
+          if (cursor > start)
+            parts.push({
+              kind: "markdown",
+              key: start,
+              source: source.slice(start, cursor),
+              complete: true,
+            });
+          blockBodyStart = cursor + line.length;
           fence = {
             char: open[1][0],
             count: open[1].length,
-            rich: false,
+            kind: "draft",
+            draft: parseDraftFrameAttrs(draftMatch[1] ?? ""),
+          };
+          blockStart = cursor;
+          start = cursor + line.length;
+        } else if (!hasBacktickInInfo) {
+          fence = {
+            char: open[1][0],
+            count: open[1].length,
+            kind: "code",
           };
         }
       }
     } else if (
       new RegExp(`^ {0,3}${fence.char}{${fence.count},}\\s*$`).test(body)
     ) {
-      if (fence.rich && richStart >= 0) {
+      if (fence.kind === "rich" && blockStart >= 0) {
         parts.push({
           kind: "rich",
-          key: richStart,
-          bodyStart: richBodyStart,
-          source: source.slice(richBodyStart, cursor),
+          key: blockStart,
+          bodyStart: blockBodyStart,
+          source: source.slice(blockBodyStart, cursor),
           complete: true,
         });
         start = cursor + line.length;
-        richStart = -1;
+        blockStart = -1;
+      } else if (fence.kind === "draft" && blockStart >= 0) {
+        parts.push({
+          kind: "draft",
+          key: blockStart,
+          bodyStart: blockBodyStart,
+          source: source.slice(blockBodyStart, cursor).replace(/\r?\n$/, ""),
+          complete: true,
+          draft: fence.draft,
+        });
+        start = cursor + line.length;
+        blockStart = -1;
       }
       fence = undefined;
     }
     cursor += line.length;
   }
-  if (richStart >= 0)
+  if (blockStart >= 0 && fence?.kind === "rich")
     parts.push({
       kind: "rich",
-      key: richStart,
-      bodyStart: richBodyStart,
-      source: source.slice(richBodyStart),
+      key: blockStart,
+      bodyStart: blockBodyStart,
+      source: source.slice(blockBodyStart),
       complete: false,
+    });
+  else if (blockStart >= 0 && fence?.kind === "draft")
+    parts.push({
+      kind: "draft",
+      key: blockStart,
+      bodyStart: blockBodyStart,
+      source: source.slice(blockBodyStart),
+      complete: false,
+      draft: fence.draft,
     });
   else if (start < source.length)
     parts.push({
@@ -233,6 +401,8 @@ export function splitRichAnswer(source: string): RichPart[] {
 }
 export const hasRichAnswer = (source: string): boolean =>
   splitRichAnswer(source).some((p) => p.kind === "rich");
+export const hasDraftFrame = (source: string): boolean =>
+  splitRichAnswer(source).some((p) => p.kind === "draft");
 
 export class RichAnswerStream {
   private source = "";
@@ -1650,10 +1820,10 @@ function trimMarkdownBoundaryLines(source: string): string {
 
 export function richAnswerText(source: string): string {
   const parts = splitRichAnswer(source);
-  if (!parts.some((part) => part.kind === "rich")) return source;
+  if (!parts.some((part) => part.kind !== "markdown")) return source;
   const rendered: string[] = [];
   for (const part of parts) {
-    if (part.kind === "markdown") {
+    if (part.kind === "markdown" || part.kind === "draft") {
       const trimmed = trimMarkdownBoundaryLines(part.source);
       if (trimmed.trim()) rendered.push(trimmed);
       continue;
@@ -1804,9 +1974,12 @@ export function richAnswerText(source: string): string {
   return rendered.join("\n\n");
 }
 export function compactRichAnswer(source: string): string {
-  return splitRichAnswer(source)
-    .map((part) => {
-      if (part.kind === "markdown") return part.source;
+  const parts = splitRichAnswer(source);
+  return parts
+    .map((part, index) => {
+      if (part.kind !== "rich") {
+        return source.slice(part.key, parts[index + 1]?.key ?? source.length);
+      }
       const doc = new RichAnswerStream().update(part.source, true);
       const events: string[] = [];
       const visit = (id: string, parent?: string) => {

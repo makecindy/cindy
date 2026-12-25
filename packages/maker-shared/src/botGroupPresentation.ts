@@ -1300,7 +1300,7 @@ export function botGroupBodyParts(content: string, authorKind?: BotGroupMessageV
   const parts = splitRichAnswer(content);
   return parts.flatMap((part, index) => {
     const source = content.slice(part.key, parts[index + 1]?.key ?? content.length);
-    if (part.kind === 'markdown') return [{ kind: 'markdown' as const, content: source }];
+    if (part.kind !== 'rich') return [{ kind: 'markdown' as const, content: part.kind === 'draft' ? part.source : source }];
     const doc = new RichAnswerStream().update(part.source, true);
     if (doc.issues) return [{ kind: 'markdown' as const, content: source }];
     const values = richResolvedValues(doc);
