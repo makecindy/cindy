@@ -1495,12 +1495,15 @@ async function listContainingRefs(
   }
 }
 
-async function isBranchCheckedOutInWorktree(baseRepo: string, headRef: string): Promise<boolean> {
+async function isBranchUnclaimedForCleanup(baseRepo: string, headRef: string, head: string): Promise<boolean> {
   try {
-    const { stdout } = await gitExec(['worktree', 'list', '--porcelain'], baseRepo);
-    return stdout.split(/\r?\n/).some((line) => line.trim() === `branch ${headRef}`);
+    const { stdout } = await gitExec(
+      ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)', headRef],
+      baseRepo,
+    );
+    return stdout.trimEnd() === `${headRef}\0${head}\0\0`;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -1514,9 +1517,9 @@ async function cleanupCleanManagedBranch(
   if (!isManagedWorktreeBranchForName(branchName, record.meta.name)) return false;
   const containing = await listContainingRefs(record.meta.baseRepo, snapshot.head, ['refs/heads', 'refs/remotes']);
   if (!containing || !containing.some((ref) => ref !== headRef)) return false;
-  if (await isBranchCheckedOutInWorktree(record.meta.baseRepo, headRef)) return false;
+  if (!(await isBranchUnclaimedForCleanup(record.meta.baseRepo, headRef, snapshot.head))) return false;
   try {
-    await gitExec(['update-ref', '-d', headRef, snapshot.head], record.meta.baseRepo);
+    await gitExec(['update-ref', '-d', headRef, snapshot.head, '--no-deref'], record.meta.baseRepo);
     return true;
   } catch {
     return false;

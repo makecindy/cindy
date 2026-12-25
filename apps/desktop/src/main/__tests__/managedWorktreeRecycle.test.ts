@@ -704,12 +704,15 @@ describe('shared worktree recycling', () => {
       if (args[0] === 'for-each-ref' && args.includes('--contains')) {
         return { stdout: 'refs/heads/cindy/one\nrefs/heads/main\n' };
       }
+      if (args[0] === 'for-each-ref' && args[1] === '--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)') {
+        return { stdout: `${args[2]}\0${headSha}\0\0\n` };
+      }
       if (args[0] === 'worktree' && args[1] === 'list') return { stdout: `worktree ${meta.baseRepo}\nbranch refs/heads/main\n` };
       return originalGit(args);
     });
 
     expect(await recycle()).toBe(true);
-    expect(git).toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha], meta.baseRepo);
+    expect(git).toHaveBeenCalledWith(['update-ref', '-d', 'refs/heads/cindy/one', headSha, '--no-deref'], meta.baseRepo);
     expect(git).toHaveBeenCalledWith(['update-ref', `${recoveryRef}-head`, headSha, '0'.repeat(40)], meta.baseRepo);
     expect(releaseSnapshot).toHaveBeenCalledWith(meta.baseRepo, { ref: recoveryRef, commit: commitSha });
     const record = (await readRecycleRecord(meta.path))!;
