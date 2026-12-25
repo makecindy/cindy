@@ -2447,7 +2447,8 @@ export class AgentIslandService {
     }
     const cached = this.inboxFacts.get(sessionId);
     if (cached) this.inboxFacts.set(sessionId, { stamp: '', facts: cached.facts });
-    const hadCachedOrLoading = Boolean(cached) || this.inboxFactsLoading.delete(sessionId);
+    const hadLoading = this.inboxFactsLoading.delete(sessionId);
+    const hadCachedOrLoading = Boolean(cached) || hadLoading;
     if (policyChanged) {
       this.publish();
     } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length) {
