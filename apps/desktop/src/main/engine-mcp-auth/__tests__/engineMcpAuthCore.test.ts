@@ -661,6 +661,24 @@ describe('engine MCP authorization notices', () => {
     expect(auth.list()).toMatchObject([{ ...expected, sessionIds: ['other'] }]);
   });
 
+  it('does not let a new process of the same task settle the login its old process started', async () => {
+    const { auth, open } = setup();
+    const { startLogin, completed } = loginPort();
+    const source = open('source', { startLogin });
+    source.report('docs', 'expired');
+    open('other', { startLogin }).report('docs', 'expired');
+    await flush();
+    const { id } = auth.list()[0]!;
+    await expect(auth.login(id, 'source')).resolves.toEqual({ status: 'opened' });
+    source.close();
+    open('source', { startLogin }).report('docs', 'ready');
+    await flush();
+    expect(auth.list()).toMatchObject([{ id, state: 'waiting', action: 'none', sessionIds: ['other'] }]);
+    completed.resolve(false);
+    await flush();
+    expect(auth.list()).toMatchObject([{ id, state: 'needs-login', action: 'login', loginFailed: true, sessionIds: ['other'] }]);
+  });
+
   it('announces a recovery even when the task closes right after reporting it', async () => {
     const { auth, open, publish } = setup();
     const runtime = open('one');

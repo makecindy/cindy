@@ -65,7 +65,7 @@ async function start(initial: ReturnType<typeof server>[]) {
   query.mockImplementation(() => { queries.push(makeQuery()); return queries.at(-1); });
   const report = vi.fn();
   const close = vi.fn();
-  const openMcpAuthRuntime = vi.fn((_context: McpAuthRuntimeContext) => ({ report, close }));
+  const openMcpAuthRuntime = vi.fn((_context: McpAuthRuntimeContext) => ({ report: vi.fn(report), close: vi.fn(close) }));
   const deps: AgentDeps = {
     auth: {
       getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }),
@@ -161,7 +161,11 @@ it('ends the old process login and starts over when a rewind replaces the Claude
   setStatuses([server('docs', 'connected')]);
   await handle!.send({ type: 'user', content: 'continue' });
   await vi.waitFor(() => expect(openMcpAuthRuntime).toHaveBeenCalledTimes(2));
-  expect(report.mock.calls).toEqual([['docs', 'required'], ['docs', 'ready']]);
+  const [oldRuntime, newRuntime] = openMcpAuthRuntime.mock.results.map(result => result.value);
+  expect(oldRuntime.report.mock.calls).toEqual([['docs', 'required']]);
+  expect(oldRuntime.close).toHaveBeenCalled();
+  expect(newRuntime.report.mock.calls).toEqual([['docs', 'ready']]);
+  expect(newRuntime.close).not.toHaveBeenCalled();
   const second = openMcpAuthRuntime.mock.calls[1]![0];
   expect(second.processKey).not.toBe(first.processKey);
   expect((await second.resolveConnection('docs'))!.order).toBeGreaterThan(old!.order!);
