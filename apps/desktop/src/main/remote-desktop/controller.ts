@@ -435,13 +435,15 @@ export class RemoteDesktopController {
     return !this.deps.authorized(active.peer)
       || !this.authenticationCurrent(active.peer, active.authenticationSession)
       || this.isForcedRevocation(this.deferredStopReason)
-      || this.isForcedRevocation(this.stoppingReason);
+      || this.isForcedRevocation(this.stoppingReason)
+      || this.deferredLeaseStops.has(active.lease);
   }
   private stoppingReason: DesktopStopReason | null = null;
   private deferredStopReason: DesktopStopReason | null = null;
   private deferredStopPeer: string | undefined;
   private deferredStopLockScreen = false;
   private deferredStopPromise: Promise<void> | null = null;
+  private readonly deferredLeaseStops = new Set<string>();
   private startingPeer: string | null = null;
   private clipboardPending = false;
   private syncGeneration = 0;
@@ -873,9 +875,15 @@ export class RemoteDesktopController {
     if (this.locking) {
       const waiting = this.stopping;
       if (!waiting) return Promise.resolve();
+      if (this.stoppingReason !== 'remote-force-stop') return waiting;
+      if (this.hasActiveLease(active) && !this.deferredLeaseStops.has(active.lease)) {
+        this.deferredLeaseStops.add(active.lease);
+        void this.revokeControl(true, true, active);
+      }
       return waiting
         .catch(() => {})
         .then(() => {
+          this.deferredLeaseStops.delete(active.lease);
           if (!this.hasActiveLease(active)) return;
           return this.stopLease(active, lockScreen, reason);
         });
@@ -1123,6 +1131,7 @@ export class RemoteDesktopController {
       item.controlGeneration++;
     }
     this.settleInputRecovery('cancelled');
+    this.deferredLeaseStops.clear();
     this.leases.clear();
     let restoring: Promise<void>;
     try {

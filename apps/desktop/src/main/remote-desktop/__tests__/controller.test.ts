@@ -3769,8 +3769,10 @@ describe('multi-display concurrent leases', () => {
       h.deps.changed = vi.fn(() => { void h.controller.state; });
       if (operation === 'stopDisplay') h.controller.stopDisplay('1', 'display-changed');
       else h.controller.stopLeaseById(lease1.lease, 'display-changed');
-      expect(h.controller.hasLease(lease1.lease)).toBe(true);
+      expect(h.controller.hasLease(lease1.lease)).toBe(false);
       expect(h.controller.hasLease(lease2.lease)).toBe(true);
+      expect(() => h.controller.input(lease1.lease, 1, [{ kind: 'move', x: 0.5, y: 0.5 }])).toThrow();
+      expect(h.deps.input).not.toHaveBeenCalled();
       rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
       await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
       expect(h.controller.hasLease(lease1.lease)).toBe(false);
@@ -4302,6 +4304,25 @@ describe('multi-display concurrent leases', () => {
     await expect(
       h.controller.request('phone', { op: 'start', displayId: '1', resume: true }),
     ).rejects.toThrow('DESKTOP_STOPPED');
+  });
+
+  it('propagates a failed ordinary lock to every concurrent stop request', async () => {
+    const h = harness();
+    let entered!: () => void;
+    let rejectLock!: (error: Error) => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+    });
+    const { lease } = await h.start();
+    const first = h.controller.request('phone', { op: 'stop', lease, lockScreen: true });
+    await enteredPromise;
+    const second = h.controller.request('phone', { op: 'stop', lease, lockScreen: true });
+    rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    await expect(first).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    await expect(second).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    expect(h.deps.lockScreen).toHaveBeenCalledOnce();
   });
 
   it('honors a local stop requested while remote forceStop lock is pending', async () => {
