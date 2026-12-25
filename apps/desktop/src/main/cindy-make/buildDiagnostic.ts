@@ -1,6 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import {
   parseCindyMakeBuildDiagnostic,
+  sanitizeMakeBuildMessage,
   type CindyMakeBuildDiagnostic,
 } from '../../shared/cindyMakeBuildDiagnostic.js';
 
@@ -15,7 +16,11 @@ const DECISIVE_ERROR_LINE = /fatal error|\bENOSPC\b/i;
 function selectDiagnosticLines(errors: string[]): string[] {
   if (errors.length === 1) return errors;
 
-  const messageLength = errors.reduce((length, line) => length + line.length, errors.length - 1);
+  const displayLengths = errors.map((line) => {
+    const length = sanitizeMakeBuildMessage(line).length;
+    return length < DIAGNOSTIC_MESSAGE_LIMIT ? length : Math.max(length, line.length);
+  });
+  const messageLength = displayLengths.reduce((sum, length) => sum + length, errors.length - 1);
   if (errors.length <= DIAGNOSTIC_LINE_LIMIT && messageLength <= DIAGNOSTIC_MESSAGE_LIMIT) {
     return errors;
   }
@@ -24,8 +29,7 @@ function selectDiagnosticLines(errors: string[]): string[] {
   let selectedLength = 0;
   const addLine = (index: number) => {
     if (selectedIndexes.has(index) || selectedIndexes.size >= DIAGNOSTIC_LINE_LIMIT) return;
-    const line = errors[index]!;
-    const nextLength = selectedLength + line.length + (selectedIndexes.size ? 1 : 0);
+    const nextLength = selectedLength + displayLengths[index]! + (selectedIndexes.size ? 1 : 0);
     if (nextLength > DIAGNOSTIC_MESSAGE_LIMIT) return;
     selectedIndexes.add(index);
     selectedLength = nextLength;
@@ -35,10 +39,7 @@ function selectDiagnosticLines(errors: string[]): string[] {
   const decisiveIndex = heapIndex >= 0
     ? heapIndex
     : errors.findLastIndex((line) => DECISIVE_ERROR_LINE.test(line));
-  if (
-    decisiveIndex >= 0 &&
-    errors[decisiveIndex]!.length > DIAGNOSTIC_MESSAGE_LIMIT
-  ) {
+  if (decisiveIndex >= 0 && displayLengths[decisiveIndex]! > DIAGNOSTIC_MESSAGE_LIMIT) {
     return [errors[decisiveIndex]!];
   }
   if (decisiveIndex >= 0) addLine(decisiveIndex);

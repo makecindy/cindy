@@ -161,6 +161,13 @@ describe('personal build failure diagnostics', () => {
     expect(output.failure(1).message).toHaveLength(2000);
   });
 
+  it.each(['Error', 'FATAL ERROR'])('budgets a shortened %s line by its displayed length', (prefix) => {
+    const output = createMakeBuildOutput();
+    output.append(prefix + ': file /' + 'x'.repeat(2200) + '\nError: wrapper failed');
+
+    expect(output.failure(1).message).toBe(prefix + ': file <path>\nError: wrapper failed');
+  });
+
   it('falls back to shared truncation when every error line exceeds the budget', () => {
     const output = createMakeBuildOutput();
     const errors = [
