@@ -135,6 +135,7 @@ export interface HostCoordinatorContext {
   withGroupDispatch?(id: string, clientId: string | undefined, autoResume: boolean, send: () => ReturnType<Deps['sendToAgent']>): ReturnType<Deps['sendToAgent']>;
   onGroupDispatchRejected?(id: string, item: AgentInputQueuedMessage): void;
   mayStartQueuedDispatch(id: string): boolean;
+  assertQueuedDispatchAllowed?(id: string): void;
   noteAborting(sessionId: string, aborting: Promise<void>): void;
   publish: Deps['emitProjection'];
   publishAuthStateChanged?(payload: Record<string, unknown>): void;
@@ -178,6 +179,14 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     disposition === 'failed'
       ? ctx.autoResume.autoResumeBookkeeping.surfaceSuppressedErrorForRetry(id, item.clientId)
       : ctx.autoResume.autoResumeBookkeeping.flushSuppressedErrorForRetry(id, item.clientId);
+  const assertQueuedDispatch = (id: string) => {
+    if (ctx.assertQueuedDispatchAllowed) {
+      ctx.assertQueuedDispatchAllowed(id);
+      return;
+    }
+    ctx.assertCurrent();
+    if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
+  };
   return explicitPorts<HostCoordinatorDeps>({
     now: Date.now,
     assertNewInputAccepted: deps.maintenance?.assertAccepting,
@@ -192,8 +201,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       try {
         await runSchedulerQueuedPreparation(clientId, ctx.schedulePreparations,
           () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
-        ctx.assertCurrent();
-        if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
+        assertQueuedDispatch(id);
         let scheduledRemoteDeviceId: string | null = null;
         if (createOpts && typeof createOpts === 'object') {
           if (ctx.workerInputs || ctx.remoteStartupRecovery) {
@@ -211,6 +219,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
             ctx.markModelGroupInput?.(createOpts, mode);
           }
         }
+        assertQueuedDispatch(id);
         const dispatch = () => executor.send(id, message, createOpts, sendOpts);
         const send = () => ctx.withSshDispatch ? ctx.withSshDispatch(createOpts, dispatch) : dispatch();
         let result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
