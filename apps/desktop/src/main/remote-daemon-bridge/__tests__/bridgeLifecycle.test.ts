@@ -9,7 +9,7 @@ import { computeDirectorySha256, VersionedDaemonStore } from '../../../../../rem
 import {
   installPlatformService, migrateWindowsDaemonTask, spawnDetachedCurrentDaemon, uninstallPlatformService, type ServiceCommandRunner,
 } from '../../../../../remote-daemon/src/service/serviceManager.js';
-import { WINDOWS_TASK_RETRY_EXIT_CODE } from '../../../../../remote-daemon/src/service/platformService.js';
+import { WINDOWS_TASK_LAUNCHER, WINDOWS_TASK_RETRY_EXIT_CODE } from '../../../../../remote-daemon/src/service/platformService.js';
 import { stageRemoteDaemonExtraResource } from '../../../../forge-remote-daemon.js';
 import { createDeviceLinkSettingsStore, type DeviceLinkSettingsStorePorts } from '../../device-link/settings-store.js';
 
@@ -321,7 +321,7 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
     expect(mod.getActiveRemoteDaemonBridge()?.isConnected).toBe(true);
   });
 
-  it('logs a fixed task migration stage and reason code when the Windows task update fails', async () => {
+  it.each([true, false])('reports exhausted task retries once with writable migration log: %s', async (writable) => {
     const mod = await import('../index.desktop.js');
     const rootDir = path.join(tmpRoot, 'running-task-update');
     const bundledRelease = await writeBundleFixture(tmpRoot);
@@ -337,18 +337,36 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
         status: 'idle', blockReasons: [], stagedAt: null, lastBusyAt: null, disconnectGraceMs: 0, applyAttempts: 0,
       },
     });
-    vi.mocked(migrateWindowsDaemonTask).mockRejectedValueOnce(
-      Object.assign(new Error('scheduler busy'), { code: WINDOWS_TASK_RETRY_EXIT_CODE }),
+    const service = await vi.importActual<typeof import('../../../../../remote-daemon/src/service/serviceManager.js')>(
+      '../../../../../remote-daemon/src/service/serviceManager.js',
     );
+    await fs.mkdir(path.join(rootDir, 'state'), { recursive: true });
+    await fs.writeFile(path.join(rootDir, 'state', WINDOWS_TASK_LAUNCHER), 'launcher');
+    const logs = path.join(rootDir, 'logs');
+    if (!writable) await fs.writeFile(logs, 'blocked');
+    const runCommand = vi.fn(async () => {
+      throw Object.assign(new Error('scheduler busy'), { code: WINDOWS_TASK_RETRY_EXIT_CODE });
+    });
+    vi.mocked(migrateWindowsDaemonTask).mockImplementationOnce(options => {
+      platform.mockRestore();
+      return service.migrateWindowsDaemonTask({ ...options, runCommand });
+    });
     const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     try {
       expect(await mod.ensureAndAttachIndependentRemoteDaemon({
         rootDir, bundledRelease, authorized: () => true, desktopStandby: true, registerService: true, serviceName: 'cindycn',
         onInvoke: async () => null,
       })).toBe(true);
-      expect(desktopLog.warn).toHaveBeenCalledWith('could not update the Windows remote desktop task action', {
-        stage: 'command', code: 'RETRY_EXHAUSTED',
-      });
+      expect(runCommand).toHaveBeenCalledTimes(2);
+      const failure = { stage: 'command', code: 'RETRY_EXHAUSTED' };
+      const warning = 'could not update the Windows remote desktop task action';
+      if (writable) {
+        const log = await fs.readFile(path.join(logs, 'task-migration.log'), 'utf8');
+        expect(JSON.parse(log)).toEqual({ operation: 'taskMigration', ...failure });
+        expect(desktopLog.warn.mock.calls.filter(([message]) => message === warning)).toEqual([]);
+      } else {
+        expect(desktopLog.warn).toHaveBeenCalledWith(warning, failure);
+      }
     } finally {
       platform.mockRestore();
       connect.mockRestore();

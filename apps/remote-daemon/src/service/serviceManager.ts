@@ -158,7 +158,11 @@ async function installWindowsLauncher(store: VersionedDaemonStore, release?: Ins
   }
 }
 
-const windowsTaskMigrationFailures = new WeakMap<Error, WindowsTaskMigrationFailure>();
+const windowsTaskMigrationFailures = new WeakMap<Error, { failure: WindowsTaskMigrationFailure; written: boolean }>();
+
+export function wasWindowsTaskMigrationFailureLogged(error: unknown): boolean {
+  return error instanceof Error && windowsTaskMigrationFailures.get(error)?.written === true;
+}
 
 function classifyLauncherError(error: unknown): WindowsTaskMigrationCode {
   if (error instanceof Error) {
@@ -175,7 +179,7 @@ function isWindowsTaskRetryExit(error: unknown): boolean {
 export function describeWindowsTaskMigrationFailure(error: unknown): WindowsTaskMigrationFailure {
   if (error instanceof Error) {
     const recorded = windowsTaskMigrationFailures.get(error);
-    if (recorded) return recorded;
+    if (recorded) return recorded.failure;
     if (error.message === 'REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH') return { stage: 'launcher', code: 'DIGEST_MISMATCH' };
     if (error.message === 'REMOTE_DAEMON_LAUNCHER_INVALID') return { stage: 'launcher', code: 'LAUNCHER_INVALID' };
     const code = (error as { code?: unknown }).code;
@@ -203,8 +207,9 @@ export async function migrateWindowsDaemonTask(options: {
     nodeExecutable, brandSlug: options.brandSlug,
   });
   const reportFailure = async (error: unknown, stage: WindowsTaskMigrationStage, code: WindowsTaskMigrationCode) => {
-    await report(stage, code);
-    if (error instanceof Error) windowsTaskMigrationFailures.set(error, { stage, code });
+    const record = { failure: { stage, code }, written: false };
+    await report(stage, code, () => { record.written = true; });
+    if (error instanceof Error) windowsTaskMigrationFailures.set(error, record);
   };
   if (!options.authorized()) {
     await report('authorize', 'ABORTED');

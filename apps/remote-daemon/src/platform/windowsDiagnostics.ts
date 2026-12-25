@@ -44,8 +44,8 @@ export interface WindowsTaskMigrationFailure {
 
 export function createWindowsTaskMigrationLog(logsDir: string) {
   const append = createDiagnosticWriter(logsDir, 'task-migration.log');
-  return (stage: WindowsTaskMigrationStage, code: WindowsTaskMigrationCode) =>
-    append({ operation: 'taskMigration', stage, code });
+  return (stage: WindowsTaskMigrationStage, code: WindowsTaskMigrationCode, onWritten?: () => void) =>
+    append({ operation: 'taskMigration', stage, code }, onWritten);
 }
 
 type WindowsStartupEvent =
@@ -72,7 +72,7 @@ function createDiagnosticWriter(logsDir: string, filename: string) {
   const file = path.join(logsDir, filename);
   let pending = Promise.resolve();
 
-  return (record: object) => {
+  return (record: object, onWritten?: () => void) => {
     const line = JSON.stringify(record) + '\n';
     pending = pending.then(async () => {
       const dir = await fs.lstat(logsDir).catch((error: NodeJS.ErrnoException) => {
@@ -89,6 +89,7 @@ function createDiagnosticWriter(logsDir: string, filename: string) {
       const rotate = info && info.size >= 64 * 1024;
       if (rotate) await fs.rename(file, file + '.1');
       await fs.appendFile(file, line, { mode: 0o600, flag: !info || rotate ? 'ax' : 'a' });
+      onWritten?.();
     }).catch(() => undefined);
     return pending;
   };
