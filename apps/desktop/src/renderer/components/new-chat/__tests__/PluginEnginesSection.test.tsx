@@ -2414,6 +2414,72 @@ describe('a task running on a plugin engine', () => {
     }
   });
 
+  it('shows the enabled plugin account quota instead of the paused default in the session panel', async () => {
+    const now = Date.now();
+    const usage = (remainingPercent: number) => ({
+      updatedAt: now,
+      windows: [{ label: 'Gemini Models · weekly', remainingPercent, windowMinutes: 10080, models: ['gemini-4-neon'] }],
+    });
+    const reporting = engine('_root__cindy-antigravity-acp:agy', 'Antigravity', {
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'browser', label: 'Browser', kind: 'browser' }] },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+    });
+    const previous = window.electronAPI;
+    const getPluginEngineUsage = vi.fn(async () => usage(15));
+    const invoke = vi.fn(async (_device: string, channel: string, args: { providerId: string }[]) => {
+      if (channel !== 'maker:subscription-accounts') return usage(15);
+      return {
+        providerId: args[0]?.providerId,
+        configured: true,
+        accounts: [
+          { id: 'default', paused: true, status: 'ready', running: 0, limit: 1, usage: { plugin: usage(15) } },
+          { id: 'second', paused: false, status: 'ready', running: 0, limit: 1, usage: { plugin: usage(73) } },
+        ],
+      };
+    });
+    window.electronAPI = {
+      ...previous,
+      maker: { ...previous?.maker, getPluginEngineUsage },
+      deviceLink: {
+        ...previous?.deviceLink,
+        invoke,
+        onRemotePush: () => () => {},
+        onStatusChanged: () => () => {},
+      },
+    } as unknown as typeof window.electronAPI;
+    try {
+      render(
+        React.createElement(ModelSelector, { purpose: 'chat',
+          modelId: 'gemini-4-neon',
+          effort: 'medium',
+          onModelChange: vi.fn(),
+          onEffortChange: vi.fn(),
+          deviceId: 'device-remote-host',
+          actualRoute: true,
+          remoteAgent: undefined,
+          pluginEngineSession: {
+            providerId: reporting.providerId,
+            engine: reporting,
+            engineName: reporting.name,
+            modelId: 'gemini-4-neon',
+            readCatalogue: vi.fn(),
+            onSelectModel: vi.fn(),
+          },
+        }),
+      );
+      fireEvent.click(screen.getByRole('button', { name: /Select model/ }));
+      expect(await screen.findByLabelText(/Gemini · 73%/)).toBeTruthy();
+      expect(screen.queryByLabelText(/Gemini · 15%/)).toBeNull();
+      expect(invoke).toHaveBeenCalledWith('device-remote-host', 'maker:subscription-accounts', [
+        { action: 'read', providerId: reporting.providerId },
+      ]);
+      expect(getPluginEngineUsage).not.toHaveBeenCalled();
+    } finally {
+      window.electronAPI = previous;
+    }
+  });
+
   it('advances the local clock while open to hide expired plugin windows without re-fetching', async () => {
     vi.useFakeTimers();
     const baseNow = new Date('2026-11-23T10:00:00.000Z').getTime();

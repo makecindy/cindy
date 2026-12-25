@@ -1714,6 +1714,7 @@ export function PluginEngineSessionPanel({
         effortOf={(row) => resolvePluginEngineEffort(engine, row.id, pending?.effort ?? picker.effort, 'session')}
         onChooseEffort={chooseEffort}
         usageScope={usageScope ?? { deviceId: deviceId ?? null }}
+        previewAccounts
         showsSourceRow={false}
         interactionDisabled={!!disabled}
         {...(favoritesController ? { favorites: favoritesController } : {})}
