@@ -130,10 +130,6 @@ export function useMobileLocalAttachments(
   const pastePlaceholderBatchesRef = useRef<number[]>([]);
   // 只增不减：占位后来失败、超时或被拒绝也不会抵消「说话期间新增过」的判断。
   const pastePlaceholdersBegunRef = useRef(0);
-  // 只在占位被粘贴图片真正接手时增加，用来抵消该占位变成的那一个附件。
-  const pastePlaceholdersFulfilledRef = useRef(0);
-  // 占位超时后图片才落地时，仍要能认出它是那个占位。
-  const expiredPastePlaceholderBatchesRef = useRef<number[]>([]);
   const pastePlaceholderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pastePlaceholderWaitersRef = useRef<(() => void)[]>([]);
   const optionsRef = useRef(options);
@@ -165,7 +161,6 @@ export function useMobileLocalAttachments(
     if (total > 0) {
       pastePlaceholderTimerRef.current = setTimeout(() => {
         pastePlaceholderTimerRef.current = null;
-        expiredPastePlaceholderBatchesRef.current.push(...pastePlaceholderBatchesRef.current);
         pastePlaceholderBatchesRef.current = [];
         setPastePlaceholderCount(0);
         flushPastePlaceholderWaiters();
@@ -293,7 +288,6 @@ export function useMobileLocalAttachments(
   const discardAllPendingUploads = useCallback(() => {
     controller.removeAll();
     pastePlaceholderBatchesRef.current = [];
-    expiredPastePlaceholderBatchesRef.current = [];
     setPastePlaceholderCount(0);
     if (pastePlaceholderTimerRef.current) {
       clearTimeout(pastePlaceholderTimerRef.current);
@@ -554,8 +548,6 @@ export function useMobileLocalAttachments(
     }
     for (const uri of ownedUris) pastedImageLocalUrisRef.current.add(uri);
     const replacesPastePlaceholder = getPastePlaceholderTotal() > 0;
-    pastePlaceholdersFulfilledRef.current += pastePlaceholderBatchesRef.current[0]
-      ?? expiredPastePlaceholderBatchesRef.current.shift() ?? 0;
     shiftPastePlaceholderBatch();
     const claimed = claimAttachmentSlots();
     if (!claimed) {
@@ -670,15 +662,13 @@ export function useMobileLocalAttachments(
         ...controller.claimableTasks().map(({ localId }) => localId),
       ]);
       const initialKeys = currentKeys();
-      const initialPlaceholders = getPastePlaceholderTotal();
       const initialBegun = pastePlaceholdersBegunRef.current;
-      const initialFulfilled = pastePlaceholdersFulfilledRef.current;
-      return () => {
-        // 开始说话前就在等的占位，被粘贴图片接手后变成的附件不算新增；失败或超时的占位不抵消任何新附件。
-        const expected = Math.min(initialPlaceholders, pastePlaceholdersFulfilledRef.current - initialFulfilled);
-        const added = [...currentKeys()].filter((key) => !initialKeys.has(key)).length;
-        return added > expected || pastePlaceholdersBegunRef.current > initialBegun;
-      };
+      // 保守判断：说话期间出现任何新附件或新的粘贴占位，都不自动发送。
+      // 开始说话前就在等的粘贴图若在说话期间才落地，也按新增处理，文字退回输入框，可以手动再发。
+      return () => (
+        [...currentKeys()].some((key) => !initialKeys.has(key))
+        || pastePlaceholdersBegunRef.current > initialBegun
+      );
     },
   };
 }

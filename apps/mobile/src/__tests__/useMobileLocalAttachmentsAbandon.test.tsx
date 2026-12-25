@@ -253,7 +253,8 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(afterUpload()).toBe(true);
     const duringPaste = watch();
     await act(async () => { await harness.latest().addPastedImages(['file:///cache/paste.png']); });
-    expect(duringPaste()).toBe(false);
+    // 保守：开始说话前就在等的粘贴图在说话期间才落地，也按新增处理，不自动发送。
+    expect(duringPaste()).toBe(true);
     act(() => harness.latest().enqueueUploads([imageCandidate('next.png', vi.fn())], { token: 'token' }));
     expect(duringPaste()).toBe(true);
 
@@ -274,7 +275,7 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(watch()).toBe(true);
   });
 
-  it('does not block a voice send when the paste that was already waiting lands after the placeholder timed out', async () => {
+  it('treats a paste that lands during speech as new even when its placeholder already timed out', async () => {
     vi.useFakeTimers();
     try {
       const harness = mount('session-a');
@@ -283,7 +284,7 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
       act(() => { vi.advanceTimersByTime(61_000); });
       expect(harness.latest().hasPastePlaceholders()).toBe(false);
       await act(async () => { await harness.latest().addPastedImages(['file:///cache/late-paste.png']); });
-      expect(watch()).toBe(false);
+      expect(watch()).toBe(true);
     } finally {
       vi.useRealTimers();
     }
