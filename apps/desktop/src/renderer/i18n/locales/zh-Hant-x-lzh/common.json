@@ -17377,7 +17377,10 @@
           "dirUnmapped": "此差事所在之目錄已不屬任何一案，此訊未行。請於側欄將其目錄增為一案，再遣一次。",
           "worktreeRetry": "獨立 worktree 未備，項目未改。可重發再試。",
           "preparingWorktree": "方備 worktree…",
-          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "方備 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 之模型今不可用，此訊未行。請於 {{appName}} 之「規制 → 模型供方 → 智慧路由」為其另擇一模型，再遣一次。",
+          "companionNoModel": "{{name}} 尚無可用之模型，此訊未行。請於 {{appName}} 之「規制 → 模型供方 → 智慧路由」為其擇一模型，再遣一次。",
+          "companionUnavailable": "司答之同伴今不可用，此訊未行。請於 {{appName}} 之「規制 → IM 機器人」重擇「得訊之後」所付，再遣一次。"
         }
       },
       "wecom": {

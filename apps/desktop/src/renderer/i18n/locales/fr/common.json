@@ -17638,7 +17638,10 @@
           "dirUnmapped": "Le répertoire de cette tâche n'appartient plus à aucun projet : ce message n'a pas été exécuté. Ajoutez son répertoire comme projet dans la barre latérale, puis renvoyez-le.",
           "worktreeRetry": "Impossible de préparer un espace de travail isolé. Le projet reste intact. Renvoyez la demande pour réessayer.",
           "preparingWorktree": "Préparation du worktree…",
-          "preparingWorktreeProgress": "Préparation du worktree ({{percent}} %)…"
+          "preparingWorktreeProgress": "Préparation du worktree ({{percent}} %)…",
+          "companionModelUnavailable": "Le modèle de {{name}} est indisponible pour le moment : ce message n'a pas été traité. Dans {{appName}}, allez dans Paramètres → Fournisseurs → Routage intelligent, choisissez un autre modèle, puis renvoyez le message.",
+          "companionNoModel": "{{name}} n'a pas encore de modèle utilisable : ce message n'a pas été traité. Dans {{appName}}, allez dans Paramètres → Fournisseurs → Routage intelligent, choisissez un modèle, puis renvoyez le message.",
+          "companionUnavailable": "L'ami chargé de répondre est indisponible pour le moment : ce message n'a pas été traité. Dans {{appName}}, allez dans Paramètres → Bots de messagerie, refaites votre choix sous « À la réception d’un message », puis renvoyez le message."
         }
       },
       "wecom": {
