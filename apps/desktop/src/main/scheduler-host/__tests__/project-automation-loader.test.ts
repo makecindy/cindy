@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 
-import { Scheduler, type CreateScheduleInput, type Schedule, type ScheduleStorage } from '@cindy/maker-scheduler';
+import { resolveSystemTimezone, Scheduler, type CreateScheduleInput, type Schedule, type ScheduleStorage } from '@cindy/maker-scheduler';
 
 import {
   __testing,
@@ -599,7 +599,7 @@ function projectSchedule(notify: Schedule['notify']): Schedule {
     projectConfigId: 'daily',
     kind: 'cron',
     cronExpr: '0 9 * * *',
-    timezone: 'Asia/Shanghai',
+    timezone: resolveSystemTimezone(),
     recurring: true,
     manual: false,
     agentKind: 'claude-code',
@@ -875,4 +875,45 @@ describe('project automation explicit Harness reconciliation', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+it('defaults project automations without a timezone to the system timezone', async () => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-timezone-'));
+  const originalResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+  const resolvedOptions = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockImplementation(
+    function (this: Intl.DateTimeFormat) {
+      return { ...originalResolvedOptions.call(this), timeZone: 'America/New_York' };
+    },
+  );
+  try {
+    const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const content = JSON.stringify({ version: 1, schedules: [projectConfig()] });
+    await fs.writeFile(file, content);
+    const create = vi.fn(async (input: CreateScheduleInput) => ({
+      ...projectSchedule({ desktop: true, feishu: false }),
+      ...input,
+      id: 'schedule-timezone',
+    }));
+    const loader = new ProjectAutomationLoader({
+      scheduler: {
+        create,
+        update: vi.fn(),
+        delete: vi.fn(),
+      } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['scheduler'],
+      storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+      getDb: () => ({
+        select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+        insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
+      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+      logger: { warn: vi.fn(), debug: vi.fn() },
+      getTeammateProjectState: async () => 'active',
+    });
+
+    expect(await loader.reconcile(dir, loader.computeHash(content))).toMatchObject({ inserted: 1 });
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ timezone: 'America/New_York' }));
+  } finally {
+    resolvedOptions.mockRestore();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });

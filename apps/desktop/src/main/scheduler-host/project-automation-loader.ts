@@ -5,13 +5,14 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { and, eq, isNotNull } from 'drizzle-orm';
 
-import type {
-  CreateScheduleInput,
-  Logger,
-  Schedule,
-  ScheduleNotifyConfig,
-  Scheduler,
-  UpdateScheduleInput,
+import {
+  resolveSystemTimezone,
+  type CreateScheduleInput,
+  type Logger,
+  type Schedule,
+  type ScheduleNotifyConfig,
+  type Scheduler,
+  type UpdateScheduleInput,
 } from '@cindy/maker-scheduler';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 
@@ -699,7 +700,7 @@ function scheduleConfigToCreateInput(
     projectConfigId: config.id,
     kind: 'cron',
     cronExpr: config.cronExpr,
-    timezone: config.timezone ?? 'Asia/Shanghai',
+    timezone: config.timezone?.trim() || resolveSystemTimezone(),
     recurring: config.recurring ?? true,
     manual: config.manual ?? false,
     intervalMs: config.intervalMs,
