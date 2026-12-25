@@ -1763,6 +1763,12 @@ describe('purgeController under a share write guard', () => {
     return { reached, held, hit, release };
   }
 
+  async function flushAsync() {
+    for (let i = 0; i < 3; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
   function generation() {
     const state = { current: true };
     const guard = () => { if (!state.current) throw new Error('share writer expired'); };
@@ -1938,7 +1944,7 @@ describe('purgeController under a share write guard', () => {
       await Promise.resolve();
 
       const openC = host.handle(guestC, { op: 'open', runId: runC, agentKind: 'claude-code', payload: { json: openPayload('task-c') } });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await flushAsync();
 
       holdWrite1.release();
       await holdPurgeWrite.reached;
@@ -1954,7 +1960,7 @@ describe('purgeController under a share write guard', () => {
       await openC;
       expect(outcome).toBe('share writer expired');
 
-      await new Promise((resolve) => setTimeout(resolve, 30));
+      await flushAsync();
       expect(fs.readFileSync(index(), 'utf8')).toBe(diskBeforeReject);
       expect(indexWritesWhileLost).toBe(0);
 
@@ -1989,6 +1995,7 @@ describe('purgeController under a share write guard', () => {
       await vi.waitFor(() => expect(records().map((r) => r.controller)).toEqual([GUEST]));
 
       const write = fsp.writeFile.bind(fsp);
+      let failPurgeTmpPayload = '';
       vi.spyOn(fsp, 'writeFile').mockImplementation(async (target, ...rest) => {
         const isIdx = String(target).startsWith(index() + '.');
         if (isIdx && stage === 'hold-first') {
@@ -1997,6 +2004,7 @@ describe('purgeController under a share write guard', () => {
           await holdWrite1.held;
         } else if (isIdx && stage === 'fail-purge') {
           stage = 'done';
+          failPurgeTmpPayload = String(rest[0]);
           throw new Error('simulated disk write failure');
         }
         await write(target, ...rest);
@@ -2011,13 +2019,14 @@ describe('purgeController under a share write guard', () => {
       await Promise.resolve();
 
       const openC = host.handle(guestC, { op: 'open', runId: runC, agentKind: 'claude-code', payload: { json: openPayload('task-c') } });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await flushAsync();
 
       holdWrite1.release();
       const outcome = await purging.then(() => 'resolved', (error: Error) => error.message);
       await openB;
       await openC;
       expect(outcome).toBe('simulated disk write failure');
+      expect((Object.values(JSON.parse(failPurgeTmpPayload)) as Array<{ controller: string }>).map((r) => r.controller).sort()).toEqual([guestB, guestC].sort());
       await vi.waitFor(() => {
         expect(records().map((r) => r.controller).sort()).toEqual([GUEST, guestB, guestC].sort());
       });
@@ -2077,7 +2086,7 @@ describe('purgeController under a share write guard', () => {
         point.release();
         const outcome = await purging.then(() => 'resolved', (error: Error) => error.message);
         expect(outcome).toBe('share writer expired');
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        await flushAsync();
         expect(fs.readFileSync(index(), 'utf8')).toBe(diskBefore);
         expect(forgets).toEqual([]);
 
