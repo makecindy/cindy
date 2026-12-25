@@ -9,7 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as pinnedDirectory from '../../utils/pinnedDirectory.js';
 import { createCompanionWallpaperCommands } from '../../companionWallpaperCommandsCore.js';
 import { stagePinnedAttachment } from '../stagedAttachmentCore.js';
-import { createDraftProtection, removeMediaCandidates } from '../storageMaintenanceCore.js';
+import { createDraftProtection, createStorageMaintenance, removeMediaCandidates } from '../storageMaintenanceCore.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
 
 let root: string;
@@ -301,4 +301,41 @@ it('P1-6 keeps the main navigation suspended when only a subframe fails to load'
     sender.emit('did-fail-load', {}, -3, 'aborted', 'https://main.example', true);
     expect(getAllRegisteredDraftUrls()).toEqual(['first']);
   } finally { sender.emit('destroyed'); }
+});
+
+it('reports interrupted remote-media cleanup when drain becomes invalid after eviction starts', async () => {
+  let drained = true;
+  let released = false;
+  const finish = Object.assign(() => { released = true; }, {
+    drain: async () => {},
+    assertDrained: () => { if (!drained) throw new Error('drain lost'); },
+  });
+  const maintenance = createStorageMaintenance({
+    database: () => undefined,
+    protection: async () => ({ live: new Set(), complete: true, assertCurrent: () => {} }),
+    legacyRoot: () => root,
+    recycler: {
+      TMP_FILE_MAX_AGE_MS: 1,
+      scanCache: async () => ({ totalBytes: 0, count: 0, limitBytes: 0, excessBytes: 0, evictable: [] }),
+      scanZeroRef: async () => ({ count: 0, bytes: 0, hashes: [], protectedCount: 0 }),
+      deleteZeroRefBlobs: async () => ({ deleted: 0, freedBytes: 0, skipped: 0 }),
+      evictCacheBlobs: async ({ hashes, assertStillValid }) => {
+        drained = false;
+        try { assertStillValid?.(); } catch { return { deleted: 1, freedBytes: 4, skipped: hashes.length - 1 }; }
+        return { deleted: hashes.length, freedBytes: 8, skipped: 0 };
+      },
+    },
+    blobStore: { listStaleTmpFiles: async () => [], cleanupTmpFiles: async () => ({ removed: 0, skipped: 0, freedBytes: 0 }) },
+    legacyDeadDirs: { scanDeadDirs: async () => [], cleanDeadDirs: async () => ({ removed: [], skipped: [], freedBytes: 0 }) },
+    log: { warn: () => {}, info: () => {}, error: () => {} },
+    captureRemoteMediaOwner: () => () => {},
+    beginRemoteMediaCacheCleanup: () => finish,
+  });
+  const result = await maintenance.cleanup({
+    scope: 'remote-media', draftUrls: [], zeroRefHashes: [],
+    evictCacheHashes: ['a', 'b'], deadDirNames: [], cleanTmpFiles: false,
+  });
+  expect(released).toBe(true);
+  expect(result.protectionComplete).toBe(false);
+  expect(result.cacheEvicted).toEqual({ deleted: 1, freedBytes: 4, skipped: 1 });
 });

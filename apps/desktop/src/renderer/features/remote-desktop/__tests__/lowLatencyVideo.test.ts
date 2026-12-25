@@ -350,3 +350,18 @@ it('clips only the padding while preserving the input surface', async () => {
   expect(video.style.width).toBe(image.style.width);
   expect(canvas.style.clipPath).toBe('');
 });
+
+it('reveals a decoded static video frame when requestVideoFrameCallback stays idle', async () => {
+  const video = mount('after-idle');
+  const cancelFrame = vi.fn();
+  Object.assign(video, {
+    requestVideoFrameCallback: vi.fn(() => 42),
+    cancelVideoFrameCallback: cancelFrame,
+  });
+  await connect(video);
+  expect(messages.some((m) => m.type === 'streaming')).toBe(false);
+  await vi.advanceTimersByTimeAsync(350);
+  expect(cancelFrame).toHaveBeenCalledWith(42);
+  expect(messages.some((m) => m.type === 'videoFrameReady')).toBe(true);
+  expect(messages.some((m) => m.type === 'streaming')).toBe(true);
+});

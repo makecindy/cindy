@@ -12,6 +12,7 @@ vi.mock('../settings-store.desktop', () => ({
 }));
 
 import { __testing, setSessionsSubscribedListener, pushSessionActivityToController } from '../dispatch.desktop';
+import * as pluginEnginesIpc from '../../maker-ipc/pluginEnginesIpc';
 import { isOrcaWorkerActivityPayload, SessionActivityRelay } from '../../agent-island/sessionActivityRelay';
 import type { AgentIslandSessionActivity } from '../../../shared/agentIsland';
 import * as subscriptions from '../subscriptions';
@@ -608,5 +609,66 @@ describe('shared task workdir watch', () => {
     });
     expect(frame.ok).toBe(false);
     expect(subscriptions.getControllerTopics(guestA)).toEqual([]);
+  });
+
+  it('enriches pluginEngineDisplay on route patches for shared-task guests only', async () => {
+    const spy = vi.spyOn(pluginEnginesIpc, 'listPluginEngineViewsForAdmission').mockResolvedValue([
+      {
+        key: 'cindy-antigravity-acp:agy',
+        providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+        ghostId: 'cindy-antigravity-acp',
+        harnessId: 'agy',
+        name: 'Google Gemini',
+        harnessBrand: 'antigravity',
+        availability: { state: 'available' },
+        models: [
+          {
+            id: 'gemini-neon',
+            displayName: 'Gemini Neon',
+            efforts: ['low', 'high'],
+            defaultEffort: 'high',
+          },
+        ],
+        permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+        defaultPermissionMode: 'ask',
+      },
+    ]);
+    try {
+      const transport = client();
+      __testing.setActiveClient(transport as never);
+      subscriptions.subscribe(guestA, ['session:task-a']);
+      subscriptions.subscribe('own-task', ['sessions']);
+      __testing.forwardPush('local-db:sessions:patched', {
+        sessionId: 'task-a',
+        patch: {
+          agentKind: 'acp',
+          providerId: 'acp-plugin:cindy-antigravity-acp:agy',
+          model: 'gemini-neon',
+          effort: 'high',
+        },
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      const guestCall = transport.sendPush.mock.calls.find(
+        (call) => call[0] === guestA && call[1] === 'local-db:sessions:patched',
+      );
+      const ownCall = transport.sendPush.mock.calls.find(
+        (call) => call[0] === 'own-task' && call[1] === 'local-db:sessions:patched',
+      );
+      expect(guestCall?.[2]).toMatchObject({
+        sessionId: 'task-a',
+        patch: {
+          model: 'gemini-neon',
+          pluginEngineDisplay: {
+            engineName: 'Google Gemini',
+            modelName: 'Gemini Neon',
+            effort: 'high',
+            harnessBrand: 'antigravity',
+          },
+        },
+      });
+      expect((ownCall?.[2] as { patch?: Record<string, unknown> })?.patch).not.toHaveProperty('pluginEngineDisplay');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { useWallpaper } from '@/theme/wallpaper';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
@@ -135,7 +135,7 @@ function SwipeableSessionRowInner({
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
-  const handledIm = inboxMode && isHandledImTask(session);
+  const handledIm = inboxMode && isHandledCompletedTask(session);
   const completeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   const instanceId = useId();
@@ -638,7 +638,7 @@ const LeftActionsPanel = memo(function LeftActionsPanel({
           accessibilityRole="button"
           onPress={onPin}
           onPressIn={handlePrepareDisclosure}
-          style={({ pressed }) => [styles.actionPressable, pressed && mobileInteractionStyles.pressed]}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.pinAction` : undefined}
         >
           <View style={styles.pinIconWrap}>
@@ -659,7 +659,7 @@ const LeftActionsPanel = memo(function LeftActionsPanel({
             accessibilityLabel={readLabel}
             accessibilityRole="button"
             onPress={onRead}
-            style={({ pressed }) => [styles.actionPressable, pressed && mobileInteractionStyles.pressed]}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.readAction` : undefined}
           >
             <Animated.View
@@ -864,7 +864,7 @@ const RightActionsPanel = memo(function RightActionsPanel({
           accessibilityLabel={secondaryLabel}
           accessibilityRole="button"
           onPress={onOptions}
-          style={({ pressed }) => [styles.actionPressable, pressed && mobileInteractionStyles.pressed]}
+          style={({ pressed }) => actionPressableStyle(styles, pressed)}
           testID={testID ? `${testID}.optionsAction` : undefined}
         >
           <View style={styles.rightIconWrap}>
@@ -886,7 +886,7 @@ const RightActionsPanel = memo(function RightActionsPanel({
             accessibilityRole="button"
             onPress={onArchive}
             onPressIn={handlePrepareDisclosure}
-            style={({ pressed }) => [styles.actionPressable, pressed && mobileInteractionStyles.pressed]}
+            style={({ pressed }) => actionPressableStyle(styles, pressed)}
             testID={testID ? `${testID}.archiveAction` : undefined}
           >
             <Animated.View
@@ -912,6 +912,10 @@ const RightActionsPanel = memo(function RightActionsPanel({
 });
 
 type SwipeStyles = ReturnType<typeof makeStyles>;
+
+function actionPressableStyle(styles: SwipeStyles, pressed: boolean) {
+  return [styles.actionPressable, pressed && styles.actionPressed, pressed && mobileInteractionStyles.pressed];
+}
 
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
@@ -1024,6 +1028,10 @@ const makeStyles = (colors: ThemeColors) =>
     },
     actionPressable: {
       flex: 1,
+    },
+    actionPressed: {
+      backgroundColor: colors.overlay,
+      borderRadius: radius.pill,
     },
     leadingActionLabelWrap: {
       bottom: 0,

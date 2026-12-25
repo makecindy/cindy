@@ -10,6 +10,7 @@ import { createWebSocketMessageTransform } from '@cindy/anthropic-compat-proxy';
 import type { RequestSizeController, RoutingTransform } from '@cindy/anthropic-compat-proxy';
 import { createAttachmentRecoveryService } from '../oversizedAttachmentRecoveryCore.js';
 import { createAnthropicCompatProxyHost, type AnthropicCompatProxyHostPorts } from '../anthropicCompatProxyHostCore.js';
+import { clearUsagePricing, registerUsagePricing } from '../model-usage-pricing.js';
 import { setSessionProvider, clearSessionProvider } from '../session-provider-store.js';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -518,5 +519,63 @@ it('compresses PNGs in an incremental Codex WebSocket frame without removing ima
     clearSessionProvider('image-ws-session');
     host.unregister('image-ws-session');
     await host.disposeCodexProxy();
+  }
+});
+
+it('refreshes Codex proxy dispatch timestamp on revalidateBeforeDispatch recovery retries', async () => {
+  vi.useFakeTimers();
+  const firstAttemptMs = Date.parse('2026-12-21T11:59:58+08:00');
+  const retryAttemptMs = Date.parse('2026-12-21T12:00:05+08:00');
+  vi.setSystemTime(firstAttemptMs);
+  const host = createCodexProxyHost(ports());
+  const sessionId = 'codex-retry-ts-session';
+  const threadId = 'codex-retry-ts-thread';
+  const resolvePricing = registerUsagePricing(sessionId, true);
+  host.registerComposed(sessionId, threadId, '');
+  current.kind = 'codex-retry-ts';
+  try {
+    await host.ensureCodexProxyReady();
+    const options = captured.findLast(entry => entry.kind === current.kind)!.options as unknown as {
+      routingTransform: RoutingTransform;
+      revalidateBeforeDispatch: (decision: unknown, ctx: { reqId: number; method: string; url: string; headers: Record<string, string> }) => unknown;
+      responseObserver: ResponseObserver;
+    };
+    const headers = { 'thread-id': threadId };
+    const reqCtx = { reqId: 71, method: 'POST', url: '/v1/chat/completions', headers };
+    const body = { model: 'deepseek-chat', messages: [{ role: 'user', content: 'hi' }] };
+    const decision = await options.routingTransform(body, reqCtx);
+    expect(options.revalidateBeforeDispatch(decision, reqCtx)).toBeNull();
+    vi.setSystemTime(retryAttemptMs);
+    expect(options.revalidateBeforeDispatch(decision, reqCtx)).toBeNull();
+    const sink = options.responseObserver({
+      reqId: 71,
+      method: 'POST',
+      url: '/v1/chat/completions',
+      upstreamBase: 'https://api.deepseek.com',
+      status: 200,
+      requestHeaders: headers,
+      responseHeaders: { 'content-type': 'application/json' },
+      requestBody: Buffer.from(JSON.stringify(body)),
+    });
+    sink?.onData?.(Buffer.from(JSON.stringify({
+      id: 'chatcmpl-retry-ok',
+      model: 'deepseek-chat',
+      usage: { prompt_tokens: 100, completion_tokens: 20 },
+    })));
+    sink?.onEnd?.();
+    expect(resolvePricing({
+      inputTokens: 100,
+      outputTokens: 20,
+      cacheReadTokens: 0,
+      threadId,
+    })).toMatchObject({
+      model: 'deepseek-chat',
+      requestedAt: retryAttemptMs,
+    });
+  } finally {
+    clearUsagePricing(sessionId);
+    host.unregister(sessionId);
+    await host.disposeCodexProxy();
+    vi.useRealTimers();
   }
 });

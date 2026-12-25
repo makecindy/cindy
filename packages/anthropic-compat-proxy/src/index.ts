@@ -1,7 +1,7 @@
 export { createAnthropicCompatProxy } from './server.js';
 export { createMissingReasoningItemRecoveryRule } from './missing-reasoning-recovery.js';
 export { recoverInlineAttachments, recoverOversizedMessage } from './oversized-attachments.js';
-export type { OversizedBody, RecoveredAttachment, AttachmentKeeper } from './oversized-attachments.js';
+export type { OversizedBody, RecoveredAttachment, AttachmentKeeper, RecoverableBodyDiagnostics } from './oversized-attachments.js';
 export type { OversizedRequestRecovery } from './types.js';
 export {
   controlRequestSize,
@@ -11,7 +11,9 @@ export {
   readInlineImageBase64Hint,
   requestSizeBudgetAfterRejection,
   requestSizeModelFamily,
+  summarizeInlineRequestImages,
   hashImageBytes,
+  readRequestSizeControlDiagnostics,
   routeInfoFor,
   DEFAULT_QUICK_PATH_BYTES,
   DEFAULT_REQUEST_SIZE_TARGET,
@@ -20,15 +22,20 @@ export {
 } from './request-size-control.js';
 export type {
   ImageRouteInfo,
+  InlineImageSourceStats,
   InlineImagePrepareInput,
   InlineImagePreprocessor,
   PreparedImage,
   RequestSizePolicy,
   RequestSizeBudget,
+  RequestSizeControlDiagnostics,
+  RequestSizeControlObserver,
+  RequestSizeControlStage,
   RequestSizeResult,
   WireFormat,
 } from './request-size-control.js';
 export { classifyRequestSizeError } from './request-size-errors.js';
+export { sha256HexChunked } from './incremental-hash.js';
 export type { RequestSizeError, RequestSizeErrorKind } from './request-size-errors.js';
 export {
   CINDY_CLI_PROXY_BRIDGE_ENV_KEY,
@@ -58,12 +65,15 @@ export {
   lowerToolReferencesFromBody,
   createDuplicateToolUseIdRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantOpaque500RecoveryRule,
   createEmptyTextRecoveryRule,
   createEmptyThinkingRecoveryRule,
   createAnthropicContextManagementRecoveryRule,
   createEncryptedContentRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
+  createResponsesCumulativeAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createResponsesItemIdPrefixRecoveryRule,
@@ -78,6 +88,7 @@ export {
   repairToolExchangeStructureFromBody,
   replaceToolResultImagesWithNotice,
   stripEmptyAssistantMessagesFromBody,
+  stripEmptyResponsesAssistantMessagesFromBody,
   stripEmptyTextFromBody,
   stripEmptyThinkingFromBody,
   stripEncryptedContentFromBody,
@@ -89,6 +100,8 @@ export {
   shortenResponsesItemId,
   stripToolUseProviderSpecificFields,
   stripToolUseProviderSpecificFieldsFromBody,
+  stripUnparsedToolInput,
+  stripUnparsedToolInputFromBody,
 } from './transform.js';
 export {
   createXaiModelInputRecoveryRule,

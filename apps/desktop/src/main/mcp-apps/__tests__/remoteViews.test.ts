@@ -62,7 +62,7 @@ function linkFixture(): {
     cancelSubscriptionReplay: vi.fn(), linkedShareUpgrade: null, client: { closeLink }, stopFilePeers,
     daemonOutboundLinks: new Set<string>(), isDelegatedToLiveDaemon: () => false,
     closeOutboundLinkViaRemoteDaemon: vi.fn(),
-    broadcast: vi.fn(), DEVICE_LINK_PUSH,
+    refreshRemoteStatus: vi.fn(), broadcast: vi.fn(), DEVICE_LINK_PUSH,
   };
   const api = new Function(...Object.keys(deps), closeCode +
     '; return { closeEpoch: getRemoteLinkCloseEpoch, close: closeRemoteLink, onClose: onRemoteLinkClosed };')(...Object.values(deps));
@@ -121,6 +121,29 @@ describe('Main-bound remote MCP App Views', () => {
     expect(f.invoke.mock.calls.filter(call => call[2].op === 'file-read').every(call => call[2].viewId === 'remote-view')).toBe(true);
     expect((await f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/', { headers: { range: 'bytes=999999-' } }))).status).toBe(416);
     expect((await f.views.readFile('local-unknown', token, new Request('https://cindy.invalid/'))).status).toBe(404);
+  });
+
+  it('serves an empty remote file for GET and HEAD while rejecting byte ranges', async () => {
+    const f = fixture();
+    f.invoke.mockImplementation(async (_device, _session, input, preSend) => {
+      preSend();
+      if (input.op === 'open') return { ...document, files: 1 };
+      if (input.op === 'file-read') return { offset: 0, size: 0, mimeType: 'text/plain', data: '' };
+      return {};
+    });
+    const local = await f.open();
+    const token = '00000000-0000-4000-8000-000000000001';
+    const read = (init: RequestInit) => f.views.readFile(local.viewId, token, new Request('https://cindy.invalid/', init));
+    for (const method of ['GET', 'HEAD']) {
+      const response = await read({ method });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-length')).toBe('0');
+      expect(response.headers.get('content-type')).toBe('text/plain');
+      expect((await response.arrayBuffer()).byteLength).toBe(0);
+    }
+    const range = await read({ headers: { range: 'bytes=0-' } });
+    expect(range.status).toBe(416);
+    expect(range.headers.get('content-range')).toBe('bytes */0');
   });
 
   it('keeps file URLs out of views whose executor did not grant files', async () => {

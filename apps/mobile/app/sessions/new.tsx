@@ -1,5 +1,7 @@
+import { useComposerKeyboardVoice } from '@/session/useComposerKeyboardVoice';
 import { ComposerPalettePanel } from '@/session/ComposerPalettePanel';
 import { startSlashPaletteLoad } from '@/session/loadSlashPalette';
+import { useAtResourcePalette } from '@/session/useAtResourcePalette';
 import { getColdStartRevision, getColdStartValue, subscribeColdStart } from '@/session/mobileColdStartCache';
 import { useWallpaper } from '@/theme/wallpaper';
 import { useWallpaperReadingSurface } from '@/theme/useWallpaperReadingSurface';
@@ -27,6 +29,7 @@ import {
   reconcileNewSessionCatalogDraft,
   reconcileNewSessionSubmitDraft,
   revalidateNewSessionDraftAfterAuth,
+  restoreNewSessionEffortPreference,
   restoreNewSessionFastPreference,
 } from '@/session/newSessionRuntimeReconciliation';
 import { useNewSessionWorktreeSync } from '@/session/useNewSessionWorktreeSync';
@@ -137,13 +140,15 @@ import {
   releaseCreatedSessionEditorState,
   replaceCreatedSessionRoute,
 } from '@/session/sessionDrawerNavigation';
-import { useSessionPaneLayout } from '@/session/ResidentHomeList';
+import { useSessionPaneLayout, useSessionSidebarToggleControl } from '@/session/ResidentHomeList';
+import { SessionSidebarToggleButton } from '@/session/SessionSidebarToggleButton';
 import { readComposerEntry, useComposerDock } from '@/session/composerMorph';
 import { useComposerPillOpen } from '@/session/useComposerPillOpen';
 import { getLocales } from 'expo-localization';
 import { VoiceSendPreview } from '@/session/VoiceSendPreview';
 import { canHoldToTalk } from '@/session/composerHoldToTalk';
 import { createMobileHybridHoldToTalkDriver } from '@/session/mobileHybridHoldToTalk';
+import { trackLateVoiceRefinement, type LateVoiceRefinement } from '@/session/lateVoiceRefinement';
 import {
   createMobileOnDeviceAsrProvider,
   warmOnDeviceSpeechAssets,
@@ -153,7 +158,10 @@ import {
   recordObservedSpokenText,
   resolveMobileOnDeviceSpeechLocale,
 } from '@/session/mobileSpokenLocaleStore';
-import { MinimizedVoiceToolbar, MinimizedVoiceTranscript, type VoiceDraftSnapshot } from '@/session/MinimizedVoiceComposer';
+import { MinimizedVoiceToolbar, MinimizedVoiceTranscript } from '@/session/MinimizedVoiceComposer';
+import type { VoiceDraftSnapshot } from '@/session/voiceDraftText';
+import { useVoiceSendBubble } from '@/session/useVoiceSendBubble';
+import { buildVoiceSendPreviewItem } from '@/session/voiceSendPreviewItem';
 import {
   useComposerHoldToTalk,
   type ComposerHoldToTalkOptions,
@@ -263,12 +271,7 @@ import { useMobileLocalAttachments } from '@/session/useMobileLocalAttachments';
 import {
   useIncomingShareBatchForDestination,
 } from '@/session/incomingShare';
-import {
-  AT_RESOURCE_QUERY_DEBOUNCE_MS,
-  buildComposerPaletteCacheKey,
-  readAtResourceScanCache,
-  writeAtResourceScanCache,
-} from '@/session/composerPaletteCache';
+import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import {
   buildAgentCapabilitiesCacheKey,
   commitAgentCapabilities,
@@ -311,6 +314,7 @@ import { buildDraftWorkerInitialTask } from '@cindy/maker-shared/orca-team';
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from '@/session/ContextSheetMediaSelection';
 import { contextSheetMediaUploadCandidates } from '@/session/contextSheetMediaUpload';
 import { RecentPhotosStrip } from '@/session/ContextSheetMediaViews';
+import { useRecentPhotosPrefetch } from '@/session/useRecentPhotosPrefetch';
 import { ContextSheetGoalCreateForm } from '@/session/ContextSheetGoalView';
 import type { MobileGoalLimitsInput } from '@cindy/maker-shared/device-link-contract';
 import { ComposerAttachmentCollapsedBadge, ComposerAttachmentTray } from '@/session/ComposerAttachmentTray';
@@ -323,10 +327,7 @@ import {
 } from '@/session/useComposerImageAnnotations';
 import { buildMediaPayload } from '@/session/messagePayload';
 import type { MobileMessageGalleryImage } from '@/session/messageGallery';
-import {
-  prefetchContextSheetMediaAssets,
-  type ContextSheetMediaAsset,
-} from '@/session/useContextSheetMediaAssets';
+import type { ContextSheetMediaAsset } from '@/session/useContextSheetMediaAssets';
 import { canBrowsePhotoLibraryDirectly } from '@/session/photoLibraryPolicy';
 import {
   detectComposerTrigger,
@@ -543,7 +544,6 @@ import {
   pluginEngineModelName,
   resolveNewSessionPluginEngineSelection,
   resolvePluginEngineEffort,
-  useControlledRemotePluginEngines,
   usePluginEngines,
   PLUGIN_ENGINE_DEFAULT_MODEL,
   type MobilePluginEngineSelection,
@@ -551,6 +551,7 @@ import {
   isBoundByokRoute,
   isBoundByokSelectionAvailable,
 } from '@/session/pluginEngines';
+import { useNewSessionRemotePluginEngines } from '@/session/useNewSessionRemotePluginEngines';
 import { PluginEngineMark } from '@/session/PluginEngineMark';
 import { ComposerModelEffortPill, type ComposerEffortShortcut } from '@/session/ComposerModelEffortPill';
 import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
@@ -583,12 +584,11 @@ import {
 } from '@/session/newSessionWorktree';
 import { useMobileBranchSync } from '@/session/useMobileBranchSync';
 import { useMobileCheckout } from '@/session/useMobileCheckout';
+import { useNewSessionWorktreeBranchList, type WorktreeBranchListSnapshot } from '@/session/useNewSessionWorktreeBranchList';
 import {
   captureWorktreeRepoCacheScope,
-  getCachedWorktreeBranches,
   getCachedWorktreeDetectCwd,
   invalidateWorktreeRepoCache,
-  putCachedWorktreeBranches,
   putCachedWorktreeDetectCwd,
 } from '@/session/worktreeRepoCache';
 import { WorktreeBranchSheet } from '@/session/WorktreeBranchSheet';
@@ -599,7 +599,8 @@ import {
 } from '@/session/remoteRecentWorkdirs';
 import { mobileAgentLabel, mobileAgentVendor } from '@/session/sessionAgentSwitch';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
-import { draftModelMemoryFor, hydrateDraftModelMemory } from '@/session/draftModelMemory';
+import { draftModelMemoryFor, hydrateDraftModelMemory, useDraftModelMemoryVersion } from '@/session/draftModelMemory';
+import { mergedModelMemory, rememberModelChoice, routeContainsModel, type ModelChoice, type ModelSource } from '@/session/mergedModelMemory';
 import { composerModelLabel, effortLabelFromRuntime, rowFastEditable } from '@/session/modelPickerRows';
 import { isModelCatalogPending, recordModelDisplayName, useModelDisplayName } from '@/session/modelDisplayNameCache';
 import { useRemoteAgentCatalogs, useRemoteAgentCatalogsWithStatus } from '@/session/useRemoteAgentCatalogs';
@@ -610,6 +611,8 @@ import { fontWeight, iconSize, iconStroke, lineHeight, navigationChrome, radius,
 const COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD = 34;
 const COMPOSER_RESIZE_CHROME_HEIGHT = 34;
 const COMPOSER_CARD_CHROME_HEIGHT = 78;
+const COMPOSER_ATTACHMENT_ERROR_MAX_LINES = 2;
+const COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT = lineHeight.caption * COMPOSER_ATTACHMENT_ERROR_MAX_LINES + 6;
 const NEW_SESSION_SCREEN_TOP_PADDING = Platform.OS === 'android' ? 0 : spacing.xl;
 const cachedAvailableAgentKindsByDevice = new Map<string, ReadonlySet<NewSessionAgentKind>>();
 subscribeMobileAuthOwner(() => {
@@ -638,15 +641,6 @@ function flatModelsForUnsupportedHost(
   return getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agentKind))?.availableModels;
 }
 
-interface WorktreeBranchListSnapshot {
-  target: { deviceId: string; workingDir: string };
-  branches: string[];
-  remoteDefaultBranch?: string;
-  remoteBranches?: string[];
-  loading: boolean;
-  failed: boolean;
-}
-
 interface WorktreeBranchPreferenceWriteTransaction {
   seq: number;
   key: string;
@@ -673,6 +667,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
   const paneLayout = useSessionPaneLayout();
+  const sidebarToggle = useSessionSidebarToggleControl();
   const wallpaper = useWallpaper();
   const readingSurface = useWallpaperReadingSurface(wallpaper);
   const headerHeight = useOptionalHeaderHeight();
@@ -996,11 +991,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     ),
     [pluginEngineChoice, selectedDeviceId],
   );
-  const remotePluginEngines = useControlledRemotePluginEngines({
+  const remotePluginEngines = useNewSessionRemotePluginEngines({
     controlledDeviceId: selectedDeviceId,
-    enabled: pluginEngineDraftEligible && (modelSheetOpen || pluginEngineKeepDeviceIds.length > 0),
+    eligible: pluginEngineDraftEligible,
+    pickerOpen: modelSheetOpen,
     pushRefreshActive: pluginPushRefreshActive,
-    discoverAll: pluginEngineDraftEligible && modelSheetOpen,
     invoke,
     keepDeviceIds: pluginEngineKeepDeviceIds,
     connectionEpoch,
@@ -1567,6 +1562,30 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     getCapabilities: (kind) => collabForm.maker.getCapabilities(kind as AgentKind),
   }), [collabForm.maker, collabWorkerDeviceId, openLink]);
   const draftMemory = useMemo(() => draftModelMemoryFor(selectedDeviceId), [selectedDeviceId]);
+  const draftMemoryVersion = useDraftModelMemoryVersion();
+  const rememberedDraftEffortFor = useCallback((
+    agentKind: NewSessionAgentKind,
+    providerId: string | null,
+    model: string,
+  ): string | undefined => {
+    if (!providerId || !model) return undefined;
+    const source = { agent: agentKind, providerId, modelId: model, agentDeviceId: null };
+    if (!activeDraftSourceRoute || !routeContainsModel(activeDraftSourceRoute, source)) {
+      return draftMemory.getEffort(agentKind, providerId, model);
+    }
+    return mergedModelMemory((agent) => agent === 'acp' ? null : {
+      current: { ...source, agent, agentDeviceId: null },
+      route: activeDraftSourceRoute,
+    }, (agentDeviceId) => agentDeviceId ? remoteAgentModelMemoryFor(agentDeviceId) : draftMemory).getEffort(agentKind, providerId, model);
+  }, [activeDraftSourceRoute, draftMemory]);
+  const rememberDraftChoice = useCallback((source: ModelSource, choice: ModelChoice) => {
+    rememberModelChoice(
+      source,
+      activeDraftSourceRoute,
+      (agentDeviceId) => (agentDeviceId ? remoteAgentModelMemoryFor(agentDeviceId) : draftMemory),
+      choice,
+    );
+  }, [activeDraftSourceRoute, draftMemory]);
   useEffect(() => {
     void hydrateDraftModelMemory();
   }, []);
@@ -1826,6 +1845,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     flatModelsForUnsupportedHost,
     targetAgentHasFast,
     draftMemory,
+    getRememberedEffort: rememberedDraftEffortFor,
     autoDefaultDeviceRef,
     setDraft,
     settleRuntime,
@@ -2341,7 +2361,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       syncedComposerDraftRef.current?.syncText(firstMessageRef.current);
     }
   }, [editRecoveredDraft, firstMessageStore]);
-  const holdToTalkCreatePendingRef = useRef<string | null>(null);
+  const holdToTalkCreatePendingRef = useRef<HoldToTalkPendingCreate | null>(null);
   const openVoiceOverlayRef = useRef<(() => boolean) | null>(null);
   const voiceOverlayAvailableRef = useRef(false);
   const holdToTalkDraftSnapshotRef = useRef<{
@@ -2379,7 +2399,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
     if (!merged.insertion) {
       if (merged.shouldSend) {
-        holdToTalkCreatePendingRef.current = merged.draft;
+        holdToTalkCreatePendingRef.current = { firstMessage: merged.draft, transcript: action.text };
       } else if (action.type === 'edit') {
         if (composerPillOpen.onCollapsedPress) composerPillOpen.onCollapsedPress();
         else requestAnimationFrame(() => firstMessageInputRef.current?.focus());
@@ -2391,7 +2411,11 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       insertedRange: merged.insertion,
     };
     const end = merged.insertion.end;
-    holdToTalkCreatePendingRef.current = merged.shouldSend ? merged.draft : null;
+    holdToTalkCreatePendingRef.current = merged.shouldSend ? {
+      firstMessage: merged.draft,
+      transcript: action.text,
+      ...(action.type === 'send' && action.lateRefinement ? { lateRefinement: action.lateRefinement } : {}),
+    } : null;
     patchDraft({ firstMessage: merged.draft });
     voiceDictationMarks.mark(NEW_SESSION_VOICE_DICTATION_SCOPE);
     firstMessageSelectionRef.current = { start: end, end };
@@ -2756,6 +2780,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [capabilities, draft.agentKind, draft.model, draft.providerId, draft.fastMode, selectedDeviceId, draftMemory, modelRows, deviceProviders.ready]);
+
+  useEffect(() => {
+    restoreNewSessionEffortPreference({
+      selectedDeviceId, draft, activeSourceId: activeSourceIdRef.current,
+      modelRows: modelRowsRef.current, availableModels: capabilities?.availableModels, draftMemory,
+      getRememberedEffort: rememberedDraftEffortFor,
+      userTouched: userTouchedRuntimeRef.current,
+      setDraft,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.agentKind, draft.model, draft.providerId, draft.effort, selectedDeviceId, draftMemory, draftMemoryVersion, modelRows, deviceProviders.ready, rememberedDraftEffortFor, capabilities?.availableModels]);
 
   useEffect(() => {
     if (!selectedDeviceId) {
@@ -3196,10 +3231,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     });
     return true;
   }, [boundByokEngines, creating, selectedDeviceId, newSessionPreferences?.lastPermissionMode, draft.agentKind, draft.permissionMode, persistModelPreferences, writeHostModelGroupChoice]);
-  const refreshDraftPluginEngines = useCallback(() => {
-    pluginEngines.refresh();
-    remotePluginEngines.refresh();
-  }, [pluginEngines.refresh, remotePluginEngines.refresh]);
   const configurePluginEngineForDraft = useCallback((selection: MobilePluginEngineSelection): boolean => {
     if (creating || !selectedDeviceId) return false;
     if (isBoundByokRoute(selection.providerId) && (selection.deviceId
@@ -3233,10 +3264,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             : null,
           onSelect: selectPluginEngineForDraft,
           onConfigure: configurePluginEngineForDraft,
-          onOpen: refreshDraftPluginEngines,
+          onOpen: pluginEngines.refresh,
         }
       : undefined
-  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, refreshDraftPluginEngines, selectPluginEngineForDraft]);
+  ), [activePluginEngine, allDraftPluginEngines, configurePluginEngineForDraft, pluginEngineDraftEligible, pluginEngines.refresh, selectPluginEngineForDraft]);
   const selectModelGroupForDraft = useCallback((id: string, effort?: string): boolean => {
     if (creating || !selectedDeviceId || isSharedTaskPeer(selectedDeviceId)) return false;
     const normalizedId = sanitizeCustomModelGroupId(id);
@@ -3313,13 +3344,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (remoteAgentPick && selectedDeviceId) {
       const nextPick = { ...remoteAgentPick, effort };
       setRemoteAgentChoice({ controlledDeviceId: selectedDeviceId, pick: nextPick });
-      if (effort && remoteAgentPick.providerId) {
-        remoteAgentModelMemoryFor(remoteAgentPick.deviceId).setEffort(
-          remoteAgentPick.agentKind,
-          remoteAgentPick.providerId,
-          remoteAgentPick.model,
-          effort,
-        );
+      if (remoteAgentPick.providerId) {
+        rememberDraftChoice({
+          agent: remoteAgentPick.agentKind,
+          providerId: remoteAgentPick.providerId,
+          modelId: remoteAgentPick.model,
+          agentDeviceId: remoteAgentPick.deviceId,
+        }, { effort });
       }
       persistModelPreferences({
         remoteAgentForDevice: {
@@ -3332,23 +3363,25 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
     setDraft((current) => {
       const pid = current.providerId ?? activeSourceIdRef.current;
-      if (effort && pid) draftMemory.setEffort(current.agentKind, pid, current.model, effort);
+      if (pid) {
+        rememberDraftChoice({ agent: current.agentKind, providerId: pid, modelId: current.model, agentDeviceId: null }, { effort });
+      }
       return { ...current, effort };
     });
     requestHostChoiceWrite(false);
-  }, [draftMemory, persistModelPreferences, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
+  }, [persistModelPreferences, rememberDraftChoice, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
   const changeSelectedFastMode = useCallback((enabled: boolean | 'ultrafast') => {
     userTouchedRuntimeRef.current = true;
     if (remoteAgentPick && selectedDeviceId) {
       const nextPick = { ...remoteAgentPick, fastMode: enabled };
       setRemoteAgentChoice({ controlledDeviceId: selectedDeviceId, pick: nextPick });
       if (remoteAgentPick.providerId) {
-        remoteAgentModelMemoryFor(remoteAgentPick.deviceId).setFast(
-          remoteAgentPick.agentKind,
-          remoteAgentPick.providerId,
-          remoteAgentPick.model,
-          enabled,
-        );
+        rememberDraftChoice({
+          agent: remoteAgentPick.agentKind,
+          providerId: remoteAgentPick.providerId,
+          modelId: remoteAgentPick.model,
+          agentDeviceId: remoteAgentPick.deviceId,
+        }, { fast: enabled });
       }
       persistModelPreferences({
         remoteAgentForDevice: {
@@ -3361,11 +3394,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     }
     setDraft((current) => {
       const pid = current.providerId ?? activeSourceIdRef.current;
-      if (pid) draftMemory.setFast(current.agentKind, pid, current.model, enabled);
+      if (pid) {
+        rememberDraftChoice({ agent: current.agentKind, providerId: pid, modelId: current.model, agentDeviceId: null }, { fast: enabled });
+      }
       return { ...current, fastMode: enabled };
     });
     requestHostChoiceWrite(false);
-  }, [draftMemory, persistModelPreferences, remoteAgentModelMemoryFor, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
+  }, [persistModelPreferences, rememberDraftChoice, remoteAgentPick, requestHostChoiceWrite, selectedDeviceId]);
   const changePluginEngineDraftEffort = useCallback((nextEffort: string) => {
     if (creating || !selectedDeviceId || !activePluginEngine) return;
     const validEffort = resolvePluginEngineEffort(activePluginEngine.engine, activePluginEngine.modelId, nextEffort);
@@ -3378,10 +3413,16 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ...(activePluginEngine.engine.deviceId ? { deviceId: activePluginEngine.engine.deviceId } : {}),
     };
     setPluginEngineChoice((current) => (current ? { ...current, selection } : current));
+    rememberDraftChoice({
+      agent: 'acp',
+      providerId: activePluginEngine.providerId,
+      modelId: activePluginEngine.modelId,
+      agentDeviceId: activePluginEngine.engine.deviceId ?? null,
+    }, { effort: validEffort });
     persistModelPreferences({
       pluginEngineForDevice: { deviceId: selectedDeviceId, selection },
     });
-  }, [activePluginEngine, creating, persistModelPreferences, selectedDeviceId]);
+  }, [activePluginEngine, creating, persistModelPreferences, rememberDraftChoice, selectedDeviceId]);
   const composerEffortShortcut = useMemo<ComposerEffortShortcut | null>(() => {
     if (draftModelWarning) return null;
     const labelOf = (level: string) => t(`models.options.effortLevels.${level}`, { defaultValue: level });
@@ -3435,13 +3476,12 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         const nextPick = { ...remoteAgentPick, ...patch };
         setRemoteAgentChoice({ controlledDeviceId: selectedDeviceId, pick: nextPick });
         if (remoteAgentPick.providerId) {
-          const memory = remoteAgentModelMemoryFor(remoteAgentPick.deviceId);
-          if (patch.effort !== undefined) {
-            memory.setEffort(remoteAgentPick.agentKind, remoteAgentPick.providerId, remoteAgentPick.model, patch.effort);
-          }
-          if (patch.fastMode !== undefined) {
-            memory.setFast(remoteAgentPick.agentKind, remoteAgentPick.providerId, remoteAgentPick.model, patch.fastMode);
-          }
+          rememberDraftChoice({
+            agent: remoteAgentPick.agentKind,
+            providerId: remoteAgentPick.providerId,
+            modelId: remoteAgentPick.model,
+            agentDeviceId: remoteAgentPick.deviceId,
+          }, { effort: patch.effort, fast: patch.fastMode });
         }
         persistModelPreferences({
           remoteAgentForDevice: {
@@ -3515,6 +3555,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     draft.model,
     draftModelGroupQuickEffort,
     draftModelWarning,
+    rememberDraftChoice,
     remoteAgentModelName,
     remoteAgentPick,
     remoteAgentPillProvider,
@@ -3864,107 +3905,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchPreferenceSyncKey,
   ]);
 
-  const loadWorktreeBranches = useCallback((force = false) => {
-    if (!selectedDeviceId || worktreeEligibility.status !== 'eligible') return;
-    const target = {
-      deviceId: selectedDeviceId,
-      workingDir: draft.workingDir.trim(),
-    };
-    const currentMatches = worktreeBranchList != null
-      && worktreeBranchList.target.deviceId === target.deviceId
-      && worktreeBranchList.target.workingDir.trim() === target.workingDir;
-    if (
-      !force
-      && currentMatches
-      && !worktreeBranchList.loading
-      && !worktreeBranchList.failed
-    ) return;
-
-    const seq = ++worktreeBranchListSeqRef.current;
-    const cachedBranches = getCachedWorktreeBranches(selectedDeviceId, worktreeEligibility.baseRepo);
-    const preserved = currentMatches && worktreeBranchList.branches.length > 0
-      ? {
-          branches: worktreeBranchList.branches,
-          remoteDefaultBranch: worktreeBranchList.remoteDefaultBranch,
-          remoteBranches: worktreeBranchList.remoteBranches,
-        }
-      : cachedBranches
-        ? {
-            branches: cachedBranches.branches,
-            remoteDefaultBranch: cachedBranches.remoteDefaultBranch,
-            remoteBranches: cachedBranches.remoteBranches,
-          }
-        : null;
-    setWorktreeBranchList({
-      target,
-      branches: preserved?.branches ?? [],
-      remoteDefaultBranch: preserved?.remoteDefaultBranch,
-      remoteBranches: preserved?.remoteBranches,
-      loading: true,
-      failed: false,
-    });
-    const cacheScope = captureWorktreeRepoCacheScope();
-    void withTransientRemoteRetry(async () => {
-      await openLink(selectedDeviceId);
-      return maker.worktree.listBranches(worktreeEligibility.baseRepo);
-    }, { maxAttempts: 2 })
-      .then((result) => {
-        const latestTarget = worktreeBranchTargetRef.current;
-        if (!shouldAcceptWorktreeBranchListResult({
-          requestSeq: seq,
-          latestSeq: worktreeBranchListSeqRef.current,
-          requestTarget: target,
-          latestTarget,
-        })) return;
-        const branches = Array.from(new Set(
-          (result.branches ?? [])
-            .filter((branch): branch is string => typeof branch === 'string')
-            .map((branch) => branch.trim())
-            .filter(Boolean),
-        ));
-        const remoteDefaultBranch =
-          typeof result.remoteDefaultBranch === 'string' && result.remoteDefaultBranch.trim()
-            ? result.remoteDefaultBranch.trim()
-            : undefined;
-        putCachedWorktreeBranches(cacheScope, selectedDeviceId, worktreeEligibility.baseRepo, {
-          branches,
-          remoteDefaultBranch,
-          remoteBranches: result.remoteBranches,
-        });
-        setWorktreeBranchList({
-          target,
-          branches,
-          remoteDefaultBranch,
-          remoteBranches: result.remoteBranches,
-          loading: false,
-          failed: false,
-        });
-      })
-      .catch(() => {
-        const latestTarget = worktreeBranchTargetRef.current;
-        if (!shouldAcceptWorktreeBranchListResult({
-          requestSeq: seq,
-          latestSeq: worktreeBranchListSeqRef.current,
-          requestTarget: target,
-          latestTarget,
-        })) return;
-        setWorktreeBranchList({
-          target,
-          branches: preserved?.branches ?? [],
-          remoteDefaultBranch: preserved?.remoteDefaultBranch,
-          remoteBranches: preserved?.remoteBranches,
-          loading: false,
-          failed: !(preserved && preserved.branches.length > 0),
-        });
-      });
-  }, [
-    draft.workingDir,
+  const loadWorktreeBranches = useNewSessionWorktreeBranchList({
+    selectedDeviceId,
+    workingDir: draft.workingDir,
+    worktreeEligibility,
     maker,
     openLink,
-    selectedDeviceId,
     worktreeBranchList,
-    worktreeEligibility,
-  ]);
+    setWorktreeBranchList,
+    worktreeBranchListSeqRef,
+    worktreeBranchTargetRef,
+  });
   loadWorktreeBranchesRef.current = loadWorktreeBranches;
 
   const openWorktreeBranchPicker = useCallback(() => {
@@ -4285,7 +4236,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         onCloudTranscriptObserved: (text) => {
           recordObservedSpokenText(text, { appLanguage: i18n.language, deviceLanguageTag });
         },
-        connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),
+        connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
         refinerTargetProvider: (providerId: string, options?: { refreshAccessToken?: boolean }) =>
           voiceContext.createRefinerTarget(providerId, options),
         refineRequestBudget: () => voiceContext.refineRequestBudget(),
@@ -4430,7 +4381,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         signal: retryAbort.signal,
         credential,
         requestedAt: Date.now(),
-        connectionProvider: (providerId: string) => voiceContext.createAsrConnection(providerId),
+        connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
         refinerTargetProvider: (providerId: string, options?: { refreshAccessToken?: boolean }) =>
           voiceContext.createRefinerTarget(providerId, options),
         refineRequestBudget: () => voiceContext.refineRequestBudget(),
@@ -4498,6 +4449,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       setVoiceError(formatRemoteError(err));
     });
   }, []);
+
+  const onKeyboardVoice = useComposerKeyboardVoice({
+    active: () => voiceRecordingActiveRef.current,
+    start: startVoiceRecording,
+    stop: () => { void finishVoiceRecording(); },
+    cancel: cancelVoiceForDeviceSwitch,
+  });
 
   const toggleVoiceRecording = useCallback(() => {
     if (voiceRecordingActiveRef.current || voiceState === 'listening') {
@@ -4812,6 +4770,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           catalogReady: catalogReadyRef.current,
           visibilityOverrides: deviceProvidersRef.current.modelVisibilityOverrides,
           flatModels: flatModelsForUnsupportedHost(selectedDeviceId, nextKind, deviceProvidersRef.current.unsupported),
+          getRememberedEffort: rememberedDraftEffortFor,
         });
         const rememberedFast = next.providerId
           ? (draftMemory.getFast(next.agentKind, next.providerId, next.model) ?? false)
@@ -5127,11 +5086,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   useEffect(() => {
     if (contextSheetOpen) mediaTapAcceptedRef.current = false;
   }, [contextSheetOpen]);
-  useEffect(() => {
-    if (contextSheetMediaLibraryEnabled) {
-      void prefetchContextSheetMediaAssets('recent');
-    }
-  }, [contextSheetMediaLibraryEnabled]);
+  useRecentPhotosPrefetch();
 
   const pluginPlanModeSupported = activePluginEngine?.engine.permissionModes.some((mode) => mode.id === 'plan') === true;
   const planModeCapability = activePluginEngine ? pluginPlanModeSupported : runtimeOptions.planModeSupported;
@@ -5153,7 +5108,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     patchDraft({ permissionMode: remembered && remembered !== 'plan' ? remembered : fallback });
   }, [draft.permissionMode, patchDraft, planModeCapability, runtimeOptions.permissionOptions]);
 
-  const createMessageSession = useCallback(async () => {
+  const createMessageSession = useCallback(async (lateRefinement?: LateVoiceRefinement, clientId?: string) => {
     if (leaveForeignOutboxRecovery()) return;
     if (
       creatingRef.current
@@ -5304,7 +5259,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       });
       if (!legacyPlan && !editingRecovery) {
         const fastSessionId = createNewSessionId();
-        const fastClientId = createOutboxClientId();
+        const fastClientId = clientId ?? createOutboxClientId();
         const wantsDeferredWorktree =
           worktreeIntent.applicable
           && worktreeIntent.enabled
@@ -5498,6 +5453,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           } : undefined,
         );
         if (!savedRecord || !isCurrentOwner() || !ensureDeviceAlive()) return;
+        trackLateVoiceRefinement(savedRecord.item, lateRefinement);
         if (!effectiveDraft.pluginEngine && effectiveDraft.model.trim()) {
           const targetDeviceId = effectiveDraft.agentDeviceId ?? deviceAtCreate;
           const handoffDisplayName = effectiveDraft.agentDeviceId ? remoteAgentModelName : catalogModelName;
@@ -5555,7 +5511,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         if (optimisticSession.title && optimisticSession.title !== DEFAULT_DRAFT_SESSION_TITLE) {
           remoteSessionStore.setPendingTitlePreview(fastSessionId, optimisticSession.title);
         }
-        noteLocalSend(fastClientId);
+        if (!clientId) noteLocalSend(fastClientId);
         endBackgroundDelivery = beginNewSessionBackgroundDelivery(
           authOwnerAtCreate,
           deviceAtCreate,
@@ -5692,6 +5648,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                       cachedShares: getCachedProviderShareCatalogs(deviceAtCreate),
                       devices: deviceOptions,
                     }, t),
+                    i18nInstance.resolvedLanguage ?? i18nInstance.language,
                   ),
                 );
               }
@@ -6210,6 +6167,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     if (leaveForeignOutboxRecovery()) return;
     if (creatingRef.current || goalBusy || mainCheckoutBusyRef.current) return;
     if (runtimePendingRef.current) return;
+    if (attachmentsRef.current.length > 0 || hasAttachmentInput()) {
+      setGoalError(t('session.screen.goalCommandAttachments'));
+      return;
+    }
     if (!selectedDeviceId) {
       setGoalError(t('session.new.selectDeviceError'));
       return;
@@ -6350,6 +6311,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
               devices: deviceOptions,
             }, t),
+            i18nInstance.resolvedLanguage ?? i18nInstance.language,
           ),
         );
         return;
@@ -6367,6 +6329,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   cachedShares: selectedDeviceId ? getCachedProviderShareCatalogs(selectedDeviceId) : undefined,
                   devices: deviceOptions,
                 }, t),
+                i18nInstance.resolvedLanguage ?? i18nInstance.language,
               )
             : t('session.new.enterModel'),
         );
@@ -6942,6 +6905,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     remotePluginEngines.engines,
     deviceOptions,
     goalBusy,
+    hasAttachmentInput,
     leaveForeignOutboxRecovery,
     maker,
     navigation,
@@ -6965,14 +6929,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     resolveWorktreeCreateErrorKey,
   ]);
 
-  const create = useCallback(async () => {
+  const create = useCallback(async (lateRefinement?: LateVoiceRefinement, clientId?: string) => {
     const parsed = parseMobileDesktopCommand(firstMessageRef.current, slashCommands);
     if (parsed?.name !== 'goal' || pendingGoalSkillRef.current === 'goal') {
-      await createMessageSession();
+      await createMessageSession(lateRefinement, clientId);
       return;
     }
     if (creatingRef.current || voiceIsBusy || mainCheckoutBusyRef.current) return;
-    if (attachmentsRef.current.length > 0 || pendingUploads.length > 0) {
+    if (attachmentsRef.current.length > 0 || hasAttachmentInput()) {
       setError(t('session.screen.goalCommandAttachments'));
       return;
     }
@@ -6985,14 +6949,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     setContextSheetView('goal');
     setContextSheetOpen(true);
     if (command.action === 'set') await createGoalSession({ objective: command.objective });
-  }, [attachmentsRef, createGoalSession, createMessageSession, pendingUploads.length, slashCommands, t, voiceIsBusy]);
+  }, [attachmentsRef, createGoalSession, createMessageSession, hasAttachmentInput, slashCommands, t, voiceIsBusy]);
 
   return (
     <SafeAreaView edges={paneLayout.persistent
       ? composerDock.enabled ? ['top'] : ['top', 'bottom']
           : composerDock.enabled ? ['left', 'right'] : simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="newSession.screen">
       {Platform.OS === 'ios' && paneLayout.persistent ? (
-        <SystemNavigationBack label={t('shared.back')} onPress={handleBack} />
+        <SystemNavigationBack label={t('shared.back')} onPress={handleBack} sidebarToggle={sidebarToggle} />
       ) : Platform.OS === 'ios' ? (
         <>
           <Stack.Screen options={{ headerShown: true, headerBackVisible: false, headerShadowVisible: false, title: '',
@@ -7015,6 +6979,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         <View style={[styles.screen, paneHeader && styles.paneScreen, composerDock.enabled && { paddingHorizontal: composerGeometry.horizontalInset }]}>
           {Platform.OS !== 'ios' || paneHeader || buildLabel ? (
             <View style={[styles.topBar, paneHeader && styles.paneTopBar]}>
+            <View style={styles.topBarLeading}>
             {paneHeader ? (
                 <NativeChromeBackButton
               label={t('shared.back')} onPress={handleBack} testID="newSession.backButton"
@@ -7027,6 +6992,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               testID="newSession.backButton"
             />
               ) : null}
+            {sidebarToggle && !systemBack ? (
+              <SessionSidebarToggleButton
+                collapsed={sidebarToggle.collapsed}
+                onPress={sidebarToggle.onToggle}
+                testID="newSession.sidebarToggle"
+              />
+            ) : null}
+            </View>
             {buildLabel ? (
               <Text numberOfLines={1} style={styles.buildLabel}><Text style={readingSurface}>{buildLabel}</Text></Text>
             ) : null}
@@ -7491,7 +7464,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 selectAtResource={selectAtResource}
               />
               {attachmentError ? (
-                <Text style={styles.errorText} testID="newSession.attachmentStatus">
+                <Text numberOfLines={COMPOSER_ATTACHMENT_ERROR_MAX_LINES} style={styles.errorText} testID="newSession.attachmentStatus">
                   {attachmentError}
                 </Text>
               ) : null}
@@ -7508,11 +7481,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 worktreeControlCaptionKey={worktreeControlCaptionKey}
                 mainCheckoutBusy={mainCheckoutBusy}
                 attachmentsCount={attachments.length}
+                hasAttachmentError={attachmentError !== null}
                 pendingUploadsCount={pendingUploads.length}
                 voiceStartPending={voiceStartPending}
                 voiceState={voiceState}
                 voiceError={voiceError}
                 voiceSpeakerFiltered={voiceSpeakerFiltered}
+                onKeyboardVoice={onKeyboardVoice}
+                keyboardVoiceEnabled={pluginScreenFocused && !!selectedDeviceId && !creating && voiceUiAvailable}
                 voiceUiAvailable={voiceUiAvailable}
                 voiceIsListening={voiceIsListening}
                 voiceIsProcessing={voiceIsProcessing}
@@ -7543,6 +7519,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 composerCardMaxHeight={composerCardMaxHeight}
                 keyboardState={keyboardState}
                 windowHeight={windowDimensions.height}
+                screenWidth={windowDimensions.width}
                 firstMessageInputRef={firstMessageInputRef}
                 firstMessageSelectionRef={firstMessageSelectionRef}
                 holdToTalkCreatePendingRef={holdToTalkCreatePendingRef}
@@ -8208,32 +8185,32 @@ function NewSessionComposerPalette({
   const [slashPaletteLoading, setSlashPaletteLoading] = useState(false);
   const [slashFailed, setSlashFailed] = useState(false);
   const [slashRetry, setSlashRetry] = useState(0);
-  const [atRetry, setAtRetry] = useState(0);
   const partialSlash = useRef<{ key: string; items: MobileSlashCommand[] } | null>(null);
-  const [atResources, setAtResources] = useState<MobileAtResourceItem[]>([]);
-  const [atPaletteLoading, setAtPaletteLoading] = useState(false);
-  const [atFailed, setAtFailed] = useState(false);
-  const [atResourcesTruncated, setAtResourcesTruncated] = useState(false);
-  const atLoadSeqRef = useRef(0);
-
   const setSlashCommands = useCallback((next: MobileSlashCommand[]) => {
     setLocalSlashCommands((current) => (current.length === 0 && next.length === 0 ? current : next));
     onSlashCommandsChange(next);
   }, [onSlashCommandsChange]);
 
   const composerTrigger = useMemo(() => detectComposerTrigger(firstMessage), [firstMessage]);
-  const composerAtQuery = composerTrigger.kind === 'at' ? composerTrigger.query : '';
   const visibleSlashCommands = useMemo(
     () => composerTrigger.kind === 'slash'
       ? filterSlashCommands(mergeMobileGoalCommand(slashCommands, t('session.common.goalMode')), composerTrigger.query, 'all')
       : [],
     [composerTrigger, slashCommands, t],
   );
+  const atPalette = useAtResourcePalette({
+    deviceId: selectedDeviceId,
+    agentKind: draftAgentKind,
+    workingDir: workspaceKind === 'project' ? workingDir.trim() : undefined,
+    query: composerTrigger.kind === 'at' ? composerTrigger.query : undefined,
+    maker,
+    openLink,
+  });
   const visibleAtResources = useMemo(
     () => composerTrigger.kind === 'at'
-      ? filterAtResources(atResources, composerTrigger.query, 5)
+      ? filterAtResources(atPalette.items, composerTrigger.query, 5)
       : [],
-    [atResources, composerTrigger],
+    [atPalette.items, composerTrigger],
   );
 
   useEffect(() => {
@@ -8271,98 +8248,6 @@ function NewSessionComposerPalette({
     });
   }, [slashRetry, composerTrigger.kind, selectedDeviceId, activePluginEngine, draftAgentKind, workingDir, workspaceKind, maker, openLink, pendingGoalSkillRef, setSlashCommands]);
 
-  useEffect(() => {
-    const trimmedWorkingDir = workspaceKind === 'project' ? workingDir.trim() : '';
-    if (!selectedDeviceId || composerTrigger.kind !== 'at' || !trimmedWorkingDir) {
-      atLoadSeqRef.current += 1;
-      setAtResources([]);
-      setAtPaletteLoading(false);
-      setAtFailed(false);
-      setAtResourcesTruncated(false);
-      return;
-    }
-    const agentKind = draftAgentKind;
-    const paletteCacheKey = buildComposerPaletteCacheKey(selectedDeviceId, agentKind, trimmedWorkingDir);
-    const query = composerAtQuery.trim();
-    const cachedScan = readAtResourceScanCache(paletteCacheKey);
-    if (cachedScan) {
-      setAtResources([...cachedScan.result.items]);
-      setAtResourcesTruncated(cachedScan.result.truncated);
-      setAtFailed(false);
-      if (cachedScan.fresh && !cachedScan.result.truncated) {
-        atLoadSeqRef.current += 1;
-        setAtPaletteLoading(false);
-        return;
-      }
-    }
-    const remoteQuery = cachedScan?.result.truncated ? query || undefined : undefined;
-    const seq = ++atLoadSeqRef.current;
-    if (!cachedScan) {
-      setAtResources([]);
-      setAtResourcesTruncated(false);
-    }
-    setAtPaletteLoading(!cachedScan);
-    setAtFailed(false);
-    const timer = setTimeout(() => {
-      void withTransientRemoteRetry(async () => {
-        await openLink(selectedDeviceId);
-        return maker.scanAtResources(agentKind, {
-          workingDir: trimmedWorkingDir,
-          cap: 2000,
-          query: remoteQuery,
-        });
-      })
-        .then((result) => {
-          if (atLoadSeqRef.current !== seq) return;
-          if (!result.success) {
-            if (!cachedScan) {
-              setAtResources([]);
-              setAtResourcesTruncated(false);
-            }
-            setAtFailed(true);
-            return;
-          }
-          const items = Array.isArray(result.items) ? result.items : [];
-          const truncated = result.truncated === true;
-          setAtResources(items);
-          setAtResourcesTruncated(truncated);
-          setAtFailed(false);
-          if (!remoteQuery) {
-            writeAtResourceScanCache(paletteCacheKey, { items, truncated });
-            if (truncated && query) {
-              void withTransientRemoteRetry(async () => {
-                await openLink(selectedDeviceId);
-                return maker.scanAtResources(agentKind, {
-                  workingDir: trimmedWorkingDir,
-                  cap: 2000,
-                  query,
-                });
-              })
-                .then((followup) => {
-                  if (atLoadSeqRef.current !== seq) return;
-                  if (!followup.success) { setAtFailed(true); return; }
-                  setAtResources(Array.isArray(followup.items) ? followup.items : []);
-                  setAtResourcesTruncated(followup.truncated === true);
-                })
-                .catch(() => { if (atLoadSeqRef.current === seq) setAtFailed(true); });
-            }
-          }
-        })
-        .catch(() => {
-          if (atLoadSeqRef.current !== seq) return;
-          if (!cachedScan) {
-            setAtResources([]);
-            setAtResourcesTruncated(false);
-          }
-          setAtFailed(true);
-        })
-        .finally(() => {
-          if (atLoadSeqRef.current === seq) setAtPaletteLoading(false);
-        });
-    }, query === '' ? 0 : AT_RESOURCE_QUERY_DEBOUNCE_MS);
-    return () => { clearTimeout(timer); atLoadSeqRef.current += 1; };
-  }, [atRetry, composerTrigger.kind, composerAtQuery, selectedDeviceId, draftAgentKind, workingDir, workspaceKind, maker, openLink]);
-
   return (
     <>
       <ComposerPluginPalette
@@ -8376,7 +8261,7 @@ function NewSessionComposerPalette({
       {composerTrigger.kind === 'slash' ? (
         <ComposerPalettePanel
           emptyText={t('session.common.noMatchingCommands')}
-          failed={slashFailed}
+          failure={slashFailed ? 'retryable' : null}
           onRetry={() => setSlashRetry(value => value + 1)}
           loading={slashPaletteLoading}
           testID="newSession.slashPalette"
@@ -8395,10 +8280,10 @@ function NewSessionComposerPalette({
       ) : null}
       {composerTrigger.kind === 'at' ? (
         <ComposerPalettePanel
-          emptyText={atResourcesTruncated ? t('session.common.keepTypingToNarrow') : t('session.common.noMatchingResources')}
-          failed={atFailed}
-          onRetry={() => setAtRetry(value => value + 1)}
-          loading={atPaletteLoading}
+          emptyText={atPalette.truncated ? t('session.common.keepTypingToNarrow') : t('session.common.noMatchingResources')}
+          failure={atPalette.failure}
+          onRetry={atPalette.retry}
+          loading={atPalette.loading}
           testID="newSession.atPalette"
         >
           {visibleAtResources.map((item) => (
@@ -8417,6 +8302,12 @@ function NewSessionComposerPalette({
   );
 }
 
+interface HoldToTalkPendingCreate {
+  firstMessage: string;
+  transcript: string;
+  lateRefinement?: LateVoiceRefinement;
+}
+
 interface NewSessionComposerInputProps {
   store: NewSessionDraftTextStore;
   selectedDraft: NewSessionDraft;
@@ -8429,11 +8320,14 @@ interface NewSessionComposerInputProps {
   worktreeControlCaptionKey: string | null;
   mainCheckoutBusy: boolean;
   attachmentsCount: number;
+  hasAttachmentError: boolean;
   pendingUploadsCount: number;
   voiceStartPending: boolean;
   voiceState: MobileVoiceState;
   voiceError: string | null;
   voiceSpeakerFiltered: boolean;
+  onKeyboardVoice: ReturnType<typeof useComposerKeyboardVoice>;
+  keyboardVoiceEnabled: boolean;
   voiceUiAvailable: boolean;
   voiceIsListening: boolean;
   voiceIsProcessing: boolean;
@@ -8464,16 +8358,20 @@ interface NewSessionComposerInputProps {
   composerCardMaxHeight: number;
   keyboardState: ReturnType<typeof useMobileKeyboardState>;
   windowHeight: number;
+  screenWidth: number;
   firstMessageInputRef: RefObject<TextInputInstance | null>;
   firstMessageSelectionRef: RefObject<{ start: number; end: number }>;
-  holdToTalkCreatePendingRef: RefObject<string | null>;
+  holdToTalkCreatePendingRef: RefObject<HoldToTalkPendingCreate | null>;
   handleHoldToTalkStart: () => void;
-  voiceDraftSnapshotRef: RefObject<VoiceDraftSnapshot | null>;
+  voiceDraftSnapshotRef: RefObject<(VoiceDraftSnapshot & {
+    initialAttachments?: readonly unknown[];
+    initialUploadCount?: number;
+  }) | null>;
   handleHoldToTalkAction: ComposerHoldToTalkOptions['onAction'];
   openVoiceOverlayRef: RefObject<(() => boolean) | null>;
   voiceOverlayAvailableRef: RefObject<boolean>;
   holdToTalkHybridDriver?: HoldToTalkHybridDriver | null;
-  create: () => Promise<void>;
+  create: (lateRefinement?: LateVoiceRefinement, clientId?: string) => Promise<void>;
   isShareTargetFocused: boolean;
   accessoryAbove: ReactNode;
   leading: ReactNode;
@@ -8495,11 +8393,14 @@ function NewSessionComposerInput({
   worktreeControlCaptionKey,
   mainCheckoutBusy,
   attachmentsCount,
+  hasAttachmentError,
   pendingUploadsCount,
   voiceStartPending,
   voiceState,
   voiceError,
   voiceSpeakerFiltered,
+  onKeyboardVoice,
+  keyboardVoiceEnabled,
   voiceUiAvailable,
   voiceIsListening,
   voiceIsProcessing,
@@ -8530,6 +8431,7 @@ function NewSessionComposerInput({
   composerCardMaxHeight,
   keyboardState,
   windowHeight,
+  screenWidth,
   firstMessageInputRef,
   firstMessageSelectionRef,
   holdToTalkCreatePendingRef,
@@ -8577,15 +8479,6 @@ function NewSessionComposerInput({
     () => isNewSessionDraftMissingPayloadOnly(selectedDraftWithText, draftContent),
     [selectedDraftWithText, draftContent],
   );
-  const composerHasMessage = firstMessage.trim().length > 0;
-  const composerShowCreateButton = showCreateProgress
-    || composerHasMessage
-    || attachmentsCount > 0
-    || pendingUploadsCount > 0
-    || voiceStartPending
-    || voiceState === 'listening'
-    || voiceState === 'submitting'
-    || voiceState === 'refining';
   const canSubmitDraft = (!createValidation || (voiceIsListening && createValidationIsMissingPayload))
     && !creationPending
     && !creating
@@ -8597,12 +8490,6 @@ function NewSessionComposerInput({
     expanded: voiceIsListening || voiceStartPending || voiceProcessingIndicator.stopping,
     counting: voiceIsListening,
   });
-  const composerVoicePlacement = voiceUiAvailable
-    ? resolveMobileComposerVoiceButtonPlacement({
-      hasTrailingAction: composerShowCreateButton,
-    })
-    : undefined;
-  const composerInputContentHeight = firstMessageInputContentHeight;
   const composerVoiceHoldActive = resolveComposerVoiceHoldActive({
     armed: composerVoiceHoldArmed,
     draftText: firstMessage,
@@ -8626,8 +8513,47 @@ function NewSessionComposerInput({
     onAction: handleHoldToTalkAction,
     onShortPress: composerPillOpen.onCollapsedPress ?? (() => firstMessageInputRef.current?.focus()),
     hybridDriver: holdToTalkHybridDriver,
+    draftSnapshotRef: voiceDraftSnapshotRef,
     testID: 'newSession.holdToTalk',
   });
+  const voiceSendBubble = useVoiceSendBubble({
+    scope: 'new-session',
+    buildItem: (input) => {
+      const snapshot = voiceDraftSnapshotRef.current;
+      if (input.initial && !input.confirmed && snapshot && (
+        snapshot.initialDraft !== firstMessage
+        || (snapshot.initialAttachments?.length ?? 0) !== attachmentsCount
+        || (snapshot.initialUploadCount ?? 0) !== pendingUploadsCount
+      )) return null;
+      return snapshot && buildVoiceSendPreviewItem({
+        ...input, sessionId: 'new-session',
+        snapshot: { ...snapshot, initialDocument: textComposerDocument(snapshot.initialDraft) },
+      });
+    },
+  });
+  const { readClientId: readVoiceBubbleClientId, update: updateVoiceBubble } = voiceSendBubble;
+  const draftMovedToBubble = voiceSendBubble.item !== null && !firstMessageInputFocused;
+  const visibleFirstMessage = draftMovedToBubble ? '' : firstMessage;
+  const composerInputContentHeight = draftMovedToBubble
+    ? MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT : firstMessageInputContentHeight;
+  const composerShowCreateButton = !draftMovedToBubble && (showCreateProgress
+    || visibleFirstMessage.trim().length > 0
+    || attachmentsCount > 0
+    || pendingUploadsCount > 0
+    || voiceStartPending
+    || voiceState === 'listening'
+    || voiceState === 'submitting'
+    || voiceState === 'refining');
+  const composerVoicePlacement = voiceUiAvailable
+    ? resolveMobileComposerVoiceButtonPlacement({
+      hasTrailingAction: composerShowCreateButton,
+    })
+    : undefined;
+  const voiceSendPending = holdToTalk.pendingSend !== null || holdToTalk.finishingEdit;
+  const voiceSendProcessing = useMobileVoiceProcessingIndicator(
+    voiceSendPending && voiceSendBubble.item === null ? 'submitting' : 'idle',
+  ).showProcessing;
+  const voiceButtonDisabled = creating || voiceIsProcessing || voiceSendPending;
   const composerCardActive = firstMessageInputFocused || composerPillOpen.opening || composerDragOpen
     || composerImageHoldActive
     || modelSheetOpen
@@ -8636,7 +8562,7 @@ function NewSessionComposerInput({
     || voiceIsBusy
     || composerVoiceHoldActive
     || holdToTalk.minimized !== null
-    || (holdToTalk.keepCardOpen && firstMessage.length > 0);
+    || (holdToTalk.keepCardOpen && visibleFirstMessage.length > 0);
   useComposerCardTransition(composerCardActive, keyboardState, modelSheetOpen || permissionSheetOpen);
   const handleComposerSnapToAuto = useCallback(() => {
     holdToTalk.closeCard();
@@ -8645,7 +8571,8 @@ function NewSessionComposerInput({
     firstMessageInputRef.current?.blur();
   }, [collapseComposerImages, firstMessageInputRef, holdToTalk.closeCard, setComposerVoiceHoldArmed]);
   const composerChromeHeight = (composerCardActive ? COMPOSER_CARD_CHROME_HEIGHT : COMPOSER_RESIZE_CHROME_HEIGHT)
-    + composerAttachmentTrayHeight;
+    + composerAttachmentTrayHeight
+    + (hasAttachmentError ? COMPOSER_ATTACHMENT_ERROR_RESERVED_HEIGHT : 0);
   const composerResize = useComposerResize({
     bodyDragEnabled: holdToTalk.minimized === null && !creating && (!composerCardActive || composerAttachmentTrayHeight === 0),
     onDragOpenChange: handleComposerDragOpenChange,
@@ -8671,8 +8598,8 @@ function NewSessionComposerInput({
   }, [firstMessage, composerResizeReset, setComposerVoiceHoldArmed]);
   const composerInputIsMultiline = composerResize.dragging
     || composerResize.mode === 'manual'
-    || (firstMessage.length > 0
-      && (firstMessage.includes('\n') || composerInputContentHeight > COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD));
+    || (visibleFirstMessage.length > 0
+      && (visibleFirstMessage.includes('\n') || composerInputContentHeight > COMPOSER_INPUT_MULTILINE_CONTENT_THRESHOLD));
   const composerInputScrollEnabled = composerResize.scrollEnabled;
   const voiceDraftShowsListeningPrompt = voiceIsListening && firstMessage.length === 0;
   const composerListeningPlaceholder = buildSessionComposerLayout({
@@ -8685,7 +8612,7 @@ function NewSessionComposerInput({
     sending: creating,
     voiceState,
   }).input.placeholder;
-  const canCreate = canSubmitDraft && holdToTalk.pendingSend == null;
+  const canCreate = canSubmitDraft && !voiceSendPending;
   openVoiceOverlayRef.current = holdToTalk.tapOverlayAvailable ? holdToTalk.openTapOverlay : null;
   voiceOverlayAvailableRef.current = holdToTalk.tapOverlayAvailable;
   const composerPlaceholder = holdToTalk.available && !voiceIsBusy && !voiceStartPending
@@ -8734,13 +8661,25 @@ function NewSessionComposerInput({
     setVoiceDraftCaretFrame({ left: 0, top: 0 });
   }, [firstMessage.length, voiceIsListening]);
 
+  const creatingRef = useRef(creating);
+  useLayoutEffect(() => {
+    creatingRef.current = creating;
+    const pending = holdToTalkCreatePendingRef.current;
+    if (holdToTalk.pendingSend !== null) updateVoiceBubble(holdToTalk.pendingSend);
+    else if (pending !== null) updateVoiceBubble(firstMessage === pending.firstMessage ? pending.transcript : null, true);
+    else if (!creating) updateVoiceBubble(null);
+  }, [creating, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef, updateVoiceBubble]);
+
   useEffect(() => {
     if (holdToTalk.pendingSend !== null) return;
     const pending = holdToTalkCreatePendingRef.current;
     if (pending === null) return;
     holdToTalkCreatePendingRef.current = null;
-    if (firstMessage === pending) void create();
-  }, [create, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef]);
+    if (firstMessage !== pending.firstMessage) return;
+    void create(pending.lateRefinement, readVoiceBubbleClientId()).finally(() => {
+      if (!creatingRef.current) updateVoiceBubble(null);
+    });
+  }, [create, firstMessage, holdToTalk.pendingSend, holdToTalkCreatePendingRef, readVoiceBubbleClientId, updateVoiceBubble]);
 
   const renderCreateButton = () => (
     <Pressable
@@ -8833,10 +8772,10 @@ function NewSessionComposerInput({
         accessibilityLabel={voiceIsListening ? t('session.common.voiceStopRecording') : t('session.new.voiceInput')}
         accessibilityRole="button"
         accessibilityState={{
-          busy: (!creating && voiceIsProcessing) || undefined,
-          disabled: creating || voiceIsProcessing || undefined,
+          busy: (!creating && voiceIsProcessing) || voiceSendProcessing || undefined,
+          disabled: voiceButtonDisabled || undefined,
         }}
-        disabled={creating || voiceIsProcessing}
+        disabled={voiceButtonDisabled}
         hitSlop={10}
         onPress={() => {
           if (voiceStartedOnPressInRef.current) {
@@ -8868,7 +8807,7 @@ function NewSessionComposerInput({
         ]}
         testID="newSession.voiceButton"
       >
-        {voiceProcessingIndicator.showProcessing ? (
+        {voiceProcessingIndicator.showProcessing || voiceSendProcessing ? (
           <ActivityIndicator color={colors.textSecondary} size="small" />
         ) : voiceRecordingTimer.label !== null ? (
           <VoiceRecordingPillContent label={voiceRecordingTimer.label} testID="newSession.voiceRecordingPill" />
@@ -8881,7 +8820,7 @@ function NewSessionComposerInput({
 
   return (
     <>
-      {holdToTalk.pendingSend != null && <VoiceSendPreview text={holdToTalk.pendingSend} />}
+      <VoiceSendPreview item={voiceSendBubble.item} screenWidth={screenWidth} />
       {voiceStatusVisible ? (
         <View style={styles.voiceStatusRow}>
           <Text style={styles.voiceStatusText} testID="newSession.voiceStatus">
@@ -8919,6 +8858,8 @@ function NewSessionComposerInput({
         minHeight: COMPOSER_CARD_CHROME_HEIGHT + MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT,
       }]}>
         <ResizableComposerInputRow resize={composerResize}
+          onKeyboardVoice={onKeyboardVoice}
+          keyboardVoiceEnabled={keyboardVoiceEnabled}
           accessibilityLabel={t('session.new.firstMessagePlaceholder')}
           bodyScrollGesture={composerResize.scrollGesture}
           bodyScrollEnabled={!composerResize.dragging}
@@ -8943,7 +8884,7 @@ function NewSessionComposerInput({
           ) : null}
           inputOverlay={renderComposerInputOverlay()}
           holdToTalk={holdToTalk.element}
-          {...newSessionVoiceComposerProps({ platform: Platform.OS, voiceIsListening, firstMessage, firstMessageSelection, composerPlaceholder, voiceStopGestureSelectionGuardRef, voicePendingSelectionEchoesRef, finishVoiceRecording })}
+          {...newSessionVoiceComposerProps({ platform: Platform.OS, voiceIsListening, firstMessage: visibleFirstMessage, firstMessageSelection, composerPlaceholder, voiceStopGestureSelectionGuardRef, voicePendingSelectionEchoesRef, finishVoiceRecording })}
           inputTestID="newSession.firstMessageInput"
           maxHeight={composerResize.inputMaxHeight}
           multilineShape={!composerCardActive && composerInputIsMultiline}
@@ -8952,7 +8893,9 @@ function NewSessionComposerInput({
             setComposerVoiceHoldArmed(false);
           }}
           onChangeText={(text) => changeNewSessionVoiceText(voiceSelectionInput, text)}
-          onSelectionChange={(event) => changeNewSessionVoiceSelection(voiceSelectionInput, event.nativeEvent.selection)}
+          onSelectionChange={(event) => {
+            if (!draftMovedToBubble) changeNewSessionVoiceSelection(voiceSelectionInput, event.nativeEvent.selection);
+          }}
           onContentSizeChange={handleFirstMessageInputContentSizeChange}
           onFocus={() => { holdToTalk.closeCard(); setFirstMessageInputFocused(true); }}
           onPasteImages={(uris) => void addPastedImageAttachments(uris)}
@@ -9057,6 +9000,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     minHeight: 62,
+  },
+  topBarLeading: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.xs,
   },
   paneScreen: {
     paddingTop: spacing.lg,

@@ -73,6 +73,7 @@ export async function startD4WindowIpcServer<TFamily extends keyof typeof HOST_I
   profileHoldGeneration: () => number;
   assertWritable: () => void;
   subscribeInvalidation?: (listener: () => void) => () => void;
+  serverHooks?: Record<string, unknown>;
   extraSources: (helpers: {
     captureDocument: (ctx: Parameters<ReturnType<typeof createHostConfirmations>['captureDocument']>[0]) => ReturnType<ReturnType<typeof createHostConfirmations>['captureDocument']>;
     confirmations: ReturnType<typeof createHostConfirmations>;
@@ -130,16 +131,20 @@ export async function startD4WindowIpcServer<TFamily extends keyof typeof HOST_I
     ipcRoute: route,
     readSessionOwnerStamp: readOwnerStamp,
     isOwnerReady: () => !options.isBoundaryPending() && readOwnerStamp().dataOwnerId !== null,
+    ...(options.serverHooks ?? {}),
     connectController(caller: string, send: () => boolean) {
       const close = confirmations.connect(caller, send);
       const register = close.registerDocument;
       return Object.assign(close, {
         registerDocument(document: string, deliver: () => boolean) {
-          return register(document, readOwnerStamp(), deliver);
+          const handle = register(document, readOwnerStamp(), deliver);
+          if (handle) documents.set(document, handle);
+          return handle;
         },
       });
     },
   });
+  const documents = new Map<string, { resolve(kind: 'confirm', requestId: string, approved: boolean): boolean }>();
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>(resolve => {
     server.close(() => resolve());
@@ -147,7 +152,7 @@ export async function startD4WindowIpcServer<TFamily extends keyof typeof HOST_I
   }));
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  async function openWindow() {
+  async function openWindow(window: { approve?: () => boolean } = {}) {
     const streamId = randomUUID();
     const documentId = randomUUID();
     const owner = readOwnerStamp();
@@ -163,7 +168,13 @@ export async function startD4WindowIpcServer<TFamily extends keyof typeof HOST_I
       confirmations: true,
       open: (query, signal) => fetch(baseUrl + '/events' + query, { headers, signal }),
       onState(status) { if (status.status === 'connected') ready.resolve(); },
-      onEvent() {},
+      onEvent(event) {
+        if (!window.approve || event.type !== 'plugin_push' || event.channel !== 'ghosts:confirm-request') return;
+        const requestId = (event.payload as { requestId?: string } | undefined)?.requestId;
+        if (!requestId) return;
+        const approved = window.approve();
+        queueMicrotask(() => documents.get(documentId)?.resolve('confirm', requestId, approved));
+      },
       onError: ready.reject,
     });
     t.after(() => stream.stop());
@@ -195,5 +206,5 @@ export async function startD4WindowIpcServer<TFamily extends keyof typeof HOST_I
     return { streamId, documentId, documentTicket, invoke, close: () => stream.stop() };
   }
 
-  return { authority, confirmations, captureDocument, assemblyCtx, openWindow };
+  return { authority, confirmations, captureDocument, assemblyCtx, openWindow, baseUrl, token };
 }

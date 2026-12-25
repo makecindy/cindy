@@ -42,6 +42,7 @@ interface BrowseRepositoryScope extends BrowseScope {
   backgroundGitBudget?: () => ReadOnlyGitBudget;
   resolveCheckout(path: string, signal?: AbortSignal): Promise<WorktreeBrowseRepository | null>;
   resolveMissingCheckout(path: string, signal?: AbortSignal): Promise<string | null>;
+  unverifiableCheckout?(path: string): string | undefined;
 }
 
 function withSpawnAdmission(budget: ReadOnlyGitBudget, opts: GitExecOpts | undefined): ReadOnlyGitBudget {
@@ -108,6 +109,7 @@ export function createWorktreeBrowseReads(profileDir: string) {
         return checkout.physical;
       },
       resolveMissingCheckout: input.resolveMissingCheckout,
+      unverifiableCheckout: input.unverifiableCheckout,
       readActiveSessionPaths: async () => active,
       listFailedRecyclePaths: async () => (await readRecords()).filter(record =>
         !['removed', 'restoring', 'restored'].includes(record.phase) && !record.meta.ephemeral

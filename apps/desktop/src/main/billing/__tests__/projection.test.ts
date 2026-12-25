@@ -162,9 +162,19 @@ describe('billing response projection', () => {
     ).toThrow();
   });
 
+  it('keeps debt separate from spendable promotional credit, including zero and unknown debt', () => {
+    const balance = { planCredits: '0', purchasedCredits: '0', promotionalCredits: '10', available: '10', scale: 9, observedAt: now };
+    expect(projectModelAccessBalance(balance)).not.toHaveProperty('debtCredits');
+    for (const debtCredits of ['0', '25.000000001']) {
+      expect(projectModelAccessBalance({ ...balance, debtCredits })).toEqual({ ...balance, debtCredits });
+    }
+    expect(() => projectModelAccessBalance({ ...balance, debtCredits: '-1' })).toThrow();
+  });
+
   it('projects exact pool usage and independent promotional grant states', () => {
     expect(
       projectModelAccessCreditUsage({
+        debtCredits: '7.14596',
         available: '6',
         plan: { remaining: '3', used: '7', total: '10' },
         purchased: { remaining: '2', used: '3', total: '5' },
@@ -209,6 +219,7 @@ describe('billing response projection', () => {
         serviceKey: 'must not cross IPC',
       }),
     ).toEqual({
+      debtCredits: '7.14596',
       available: '6',
       plan: { remaining: '3', used: '7', total: '10' },
       purchased: { remaining: '2', used: '3', total: '5' },

@@ -458,7 +458,7 @@
     },
     {
       "name": "notification_settings",
-      "value": "세션 완료 알림"
+      "value": "작업 및 채팅 알림"
     },
     {
       "name": "last_input",
@@ -1421,6 +1421,14 @@
       "value": "Enter 키"
     },
     {
+      "name": "task_desktop_backspace",
+      "value": "백스페이스"
+    },
+    {
+      "name": "task_desktop_switch_ime",
+      "value": "원격 입력기 전환"
+    },
+    {
       "name": "task_desktop_text",
       "value": "컴퓨터에 텍스트 입력"
     },
@@ -2342,7 +2350,15 @@
     },
     {
       "name": "feedback_push_enabled",
-      "value": "작업 알림이 켜져 있습니다"
+      "value": "작업 및 채팅 알림이 켜져 있습니다"
+    },
+    {
+      "name": "feedback_push_task_only",
+      "value": "작업 알림만 켜져 있습니다. 현재 채팅 알림을 사용할 수 없습니다."
+    },
+    {
+      "name": "feedback_push_chat_only",
+      "value": "채팅 알림만 켜져 있습니다. 현재 작업 알림을 사용할 수 없습니다."
     },
     {
       "name": "feedback_push_signature",

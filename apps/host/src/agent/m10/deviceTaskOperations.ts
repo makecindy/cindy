@@ -4,11 +4,13 @@ import { getCurrentDbClientSnapshot, getDbClient } from '../../../../desktop/src
 import { isProvisionalSession } from '../../../../desktop/src/main/localDb/provisionalSessions.js';
 import { cleanupSessionRuntimeForTerminalStatus } from '../../../../desktop/src/main/localDb/sessionRuntimeCleanup.js';
 import { withSessionRouteLock } from '../../../../desktop/src/main/localDb/sessionRouteLock.js';
+import type { RemoteSubscriptionArchiveProtection } from '../../../../desktop/src/main/device-link/subscriptions.js';
 import {
   ARCHIVE_CANDIDATE_SELECT,
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from '../../../../desktop/src/main/task-management/eligibility.js';
+import { mergeRemoteArchiveProtection } from '../../../../desktop/src/main/task-management/remoteProtectionCore.js';
 import {
   isHandoffTakenOverByUser,
   loadBotCreatedIds,
@@ -40,7 +42,9 @@ export interface DeviceTaskOperationPorts {
   authority: HostTaskWriteAdmissionDeps;
   documents(): readonly TaskArchiveDocument[];
   runtime(): TaskArchiveRuntime | null;
-  remoteUnknown(): boolean;
+  remoteProtection(): RemoteSubscriptionArchiveProtection;
+  hostDrafts(): readonly string[];
+  onRemoteProtectionRelaxed(listener: () => void): () => void;
   canRun(): boolean;
   notice(value: TaskArchiveNotice): void;
   changed(ownerId: string): void;
@@ -107,7 +111,13 @@ export function createDeviceTaskOperations(ports: DeviceTaskOperationPorts) {
       report.value.viewed.forEach((id) => viewed.add(id));
       report.value.drafts.forEach((id) => drafts.add(id));
     }
-    return { ready, viewed, drafts, remoteUnknown: ports.remoteUnknown() };
+    return mergeRemoteArchiveProtection(
+      { ready, viewed, drafts },
+      {
+        readRemoteSubscriptionProtection: () => ports.remoteProtection(),
+        readHostDraftSessionKeys: () => ports.hostDrafts(),
+      },
+    );
   }
 
   const restorer = createHostTaskRestore({ getOwner: currentOwnerScope, publish: ports.publish });
@@ -205,6 +215,16 @@ export function createDeviceTaskOperations(ports: DeviceTaskOperationPorts) {
     scheduler.setReady(ready);
   }
 
+  function requestCheck(force = true): void {
+    refreshReadiness();
+    if (!force && !engine.isCheckDue()) return;
+    scheduler.request(force);
+  }
+
+  const disposeRemoteProtectionListener = ports.onRemoteProtectionRelaxed(() => {
+    requestCheck(false);
+  });
+
   function createOwner(document: TaskArchiveDocument, stamp: HostIpcOwnerStamp): DeviceArchiveOwner {
     const ownerId = stamp.dataOwnerId!;
     const assertCurrent = () => {
@@ -286,11 +306,9 @@ export function createDeviceTaskOperations(ports: DeviceTaskOperationPorts) {
     check: (force = true) => engine.check(force),
     settled: engine.settled,
     refreshReadiness,
-    requestCheck(force = true): void {
-      refreshReadiness();
-      scheduler.request(force);
-    },
+    requestCheck,
     dispose(): void {
+      disposeRemoteProtectionListener();
       scheduler.setReady(false);
       reports.clear();
       owners.clear();

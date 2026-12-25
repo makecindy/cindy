@@ -19,7 +19,7 @@ import {
   sessionRuntimeGenerationMatches,
   type SessionRuntimeProfile,
 } from './sessionRuntimeControl.js';
-import { pendingHarnessRuntimeMutation } from './sessionRuntimeHarnessSelection.js';
+import { pendingHarnessRuntimeMutation, userStagedSelectionProjection } from './sessionRuntimeHarnessSelection.js';
 import { projectAcpRuntimeProfiles } from './localSessionRuntimeReader.js';
 import type { ApplySessionRuntimeSelection, createHandleSetModel } from './sessionRuntimeSelectionApply.js';
 
@@ -75,6 +75,7 @@ export function createReadSessionRuntimeProfiles(ports: {
   const readSessionRuntimeProfiles = async (sessionId: string) => {
     const meta = await maker.getSessionMeta(sessionId);
     if (!meta || !hasBuiltinAgentKind(meta)) return null;
+    const pendingIntent = agentSwitchPending.get(sessionId);
     let baseline: SessionRuntimeProfile = {
       agentDeviceId: null,
       agentKind: meta.agentKind,
@@ -130,7 +131,8 @@ export function createReadSessionRuntimeProfiles(ports: {
             (getSessionEffort(sessionId) as SessionRuntimeProfile['effort']) ?? meta.effort ?? null,
           fastMode: live ? getSessionFastMode(sessionId) : (meta.fastMode ?? false),
         };
-    const pendingMutation = pendingHarnessRuntimeMutation(agentSwitchPending.get(sessionId), control.generation, effective.agentDeviceId)
+    const pendingMutation = pendingHarnessRuntimeMutation(pendingIntent, control.generation, effective.agentDeviceId)
+      ?? userStagedSelectionProjection(pendingIntent, control.generation, effective.agentDeviceId)
       ?? control.pending;
     return { baseline, effective, control, pendingMutation };
   };

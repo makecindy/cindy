@@ -48,7 +48,7 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({ getDesktopP
 vi.mock('../../maker-host/active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [] }), getActiveCatalogRevision: () => context.catalogRevision }));
 vi.mock('../../maker-host/provider-route.js', () => ({ getProviderRouteMutationStamp: () => context.routeStamp }));
 vi.mock('../../usage/ledgerCurrency.js', () => ({ currentLedgerCurrency: () => 'USD' }));
-vi.mock('../../usage/accountReferencePrice.js', () => ({ accountReferencePriceQuote: () => ({ currency: 'USD', inputPerMtok: 2, outputPerMtok: 10, source: 'reference' }) }));
+vi.mock('../../usage/accountReferencePrice.js', () => ({ accountReferencePriceQuote: () => ({ currency: 'USD', inputPerMtok: 2, outputPerMtok: 10, source: 'reference' }), isOfficialDeepSeekDirectTarget: () => false }));
 vi.mock('../../cindy-brain/index.js', () => ({ getHostPluginPreferenceContext: () => [{ id: 'fixture-plugin', name: 'Fixture Plugin', supported: { cindy: true, agent: true, model: true, mainView: true }, options: { 'image.generate': [{ id: 'fixture-image', label: 'Fixture Image' }] } }], notifyHostPluginPreferenceChanged: vi.fn() }));
 vi.mock('../../maker-host/provider-order-store.js', () => ({ readProviderOrder: () => [] }));
 vi.mock('../../utility-model/oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
@@ -436,4 +436,26 @@ it('preserves modelGroup on effort-only IM updates and clears modelGroup on defa
   expect(afterReset.status).toBe('ready');
   expect((afterReset as { value: Record<string, unknown>; isCustomized: boolean }).value.modelGroup).toBeUndefined();
   expect((afterReset as { isCustomized: boolean }).isCustomized).toBe(false);
+});
+
+it('maps unsupported time-of-use modelPrices writes to INVALID_PARAMS', async () => {
+  const result = await updateHostSettings(caller, await request('modelPrices', {
+    set: {
+      entries: [{
+        harness: 'pi',
+        providerId: route.providerId,
+        modelId: route.modelId,
+        currency: 'USD',
+        inputPerMtok: 3,
+        outputPerMtok: 9,
+        cacheReadPerMtok: 0.3,
+        cacheCreatePerMtok: null,
+        timeOfUse: {
+          schedule: 'deepseek-official',
+          offPeak: { inputPerMtok: 1.5, outputPerMtok: 4.5, cacheReadPerMtok: 0.15, cacheCreatePerMtok: null },
+        },
+      }],
+    },
+  }));
+  expect(result).toMatchObject({ saved: false, code: 'INVALID_PARAMS' });
 });

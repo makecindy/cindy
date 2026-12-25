@@ -10,10 +10,18 @@ import { expect, it, vi } from 'vitest';
 import { getRemoteSessionPreviewCollapse, toRemoteSessionListItem } from '@cindy/maker-shared/session-list';
 import {
   configureReorderDragPan,
+  createDragOrHoldOptionsController,
   REORDER_DRAG_HOLD_MS,
 } from '@/session/dragOrHoldOptions';
+import { projectDropIndexFromY, resolveVirtualizedDropIndex } from '@/session/homeProjectOrder';
+import { reorderPinnedItemByDropIndex } from '@/session/homeSections';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
 import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
+import { i18n } from '@/i18n';
+import { SUPPORTED_LOCALES } from '@/i18n/locale';
+import { automationGroupPreview } from '@/session/automationGroupPreview';
+import { buildMobileHomePresentation } from '@/session/mobileHome';
+import type { RemoteAutomationSessionGroup } from '@/session/sessionList';
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8'),
   ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -52,7 +60,7 @@ function evaluatePanMoveBeforeLongPress(
 }
 
 function createRecordedPan() {
-  const callbacks: Record<string, ((event?: unknown) => void) & { __closure?: object }> = {};
+  const callbacks: Record<string, ((event?: unknown, success?: boolean) => void) & { __closure?: object }> = {};
   const config: RecordedPanConfig = {};
   const pan: Record<string, (...args: any[]) => unknown> = {};
   for (const method of [
@@ -155,13 +163,67 @@ it('keeps task data out of the project drag worklet and requires long press befo
 
   pinnedPan.callbacks.onStart({ absoluteY: 220 });
   pinnedPan.callbacks.onUpdate({ absoluteY: 260 });
-  pinnedPan.callbacks.onFinalize();
+  pinnedPan.callbacks.onFinalize({}, false);
   expect(pinnedStart).toHaveBeenCalledWith(220);
   expect(pinnedMove).toHaveBeenCalledWith(260);
   expect(pinnedFinish).toHaveBeenCalledOnce();
+  expect(pinnedFinish).toHaveBeenCalledWith(false);
 });
 
-function renderChildren(count: number, anchor: number, old = false, activeSelection: HomeActiveSelection = {}) {
+it('discards a cancelled pinned drag and saves only the next successful drop', () => {
+  const { callbacks, pan } = createRecordedPan();
+  const row = (y: number) => ({
+    measureInWindow: (measure: (x: number, y: number, width: number, height: number) => void) => measure(0, y, 320, 50),
+  });
+  const setPinnedOrder = vi.fn(), saveHomeViewPreferences = vi.fn(), setPinnedDrag = vi.fn();
+  const pinnedDragRef = { current: null };
+  const identity = (value: unknown) => value;
+  const dependencies = {
+    useStableCallback: identity, useCallback: identity, useMemo: (factory: () => unknown) => factory(),
+    Gesture: { Pan: () => pan }, runOnJS: identity, configureReorderDragPan,
+    swipeRegistry: { closeOpenRow: vi.fn() }, playHaptic: vi.fn(),
+    pinnedSessionId: 'a', visiblePins: ['a', 'b'].map(id => ({ session: { id, pinnedAt: 't' } })),
+    pinnedRowRefs: { current: new Map([['a', row(0)], ['b', row(50)]]) }, homeRootRef: { current: row(0) },
+    pinnedDragHoldControllerRef: { current: createDragOrHoldOptionsController() },
+    pinnedDragEpochRef: { current: 0 }, pinnedDragRef, pinnedDragY: { value: 0 }, setPinnedDrag,
+    accountGeneration: 1, homeAccountGenerationRef: { current: 1 }, preferenceOwner: 'owner',
+    projectDropIndexFromY, resolveVirtualizedDropIndex, reorderPinnedItemByDropIndex,
+    viewPrefsTouchedRef: { current: false }, pinnedOrder: [], setPinnedOrder, saveHomeViewPreferences,
+  };
+  const code = ts.transpileModule(`
+    const onPinnedDragStart = ${extractGestureInitializer('HomeScreenContent', 'beginPinnedDrag')};
+    const onPinnedDragMove = ${extractGestureInitializer('HomeScreenContent', 'movePinnedDrag')};
+    const onPinnedDragEnd = ${extractGestureInitializer('HomeScreenContent', 'endPinnedDrag')};
+    const handlePinnedDragStart = absoluteY => onPinnedDragStart({ absoluteY, key: pinnedSessionId, title: 'A' });
+    ${extractGestureInitializer('HomeListRowInner', 'pinnedDragGesture')};
+  `, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  new Function(...Object.keys(dependencies), code)(...Object.values(dependencies));
+
+  const dragAcrossRow = () => {
+    callbacks.onStart({ absoluteY: 22 });
+    callbacks.onUpdate({ absoluteY: 102 });
+    expect(setPinnedDrag).toHaveBeenLastCalledWith(expect.objectContaining({ hoverIndex: 1 }));
+  };
+  dragAcrossRow();
+  callbacks.onFinalize({}, false);
+  expect(pinnedDragRef.current).toBeNull();
+  expect(setPinnedDrag).toHaveBeenLastCalledWith(null);
+  expect(dependencies.viewPrefsTouchedRef.current).toBe(false);
+  expect(setPinnedOrder).not.toHaveBeenCalled();
+  expect(saveHomeViewPreferences).not.toHaveBeenCalled();
+
+  dragAcrossRow();
+  callbacks.onFinalize({}, true);
+  const keys = ['b\0t', 'a\0t'];
+  expect(setPinnedOrder).toHaveBeenCalledExactlyOnceWith(keys);
+  expect(saveHomeViewPreferences).toHaveBeenCalledExactlyOnceWith({ pinnedOrder: { owner: 'owner', keys } });
+});
+
+function renderChildren(count: number, anchor: number, old = false, activeSelection: HomeActiveSelection = {}, entry: {
+  group?: RemoteAutomationSessionGroup;
+  onOpenGroup?: (group: RemoteAutomationSessionGroup) => void;
+  t?: (key: string, params?: Record<string, unknown>) => string;
+} = {}) {
   const now = Date.now();
   const items = Array.from({ length: count }, (_, i) => toRemoteSessionListItem({
     id: `s${i}`, title: `Run ${i}`, status: 'active', agentKind: 'codex', model: 'model', workingDir: '/repo',
@@ -173,8 +235,8 @@ function renderChildren(count: number, anchor: number, old = false, activeSelect
     exports: {},
     require: () => jsxRuntime,
     useHomeStyles: () => ({}), useTheme: () => ({ colors: {} }),
-    useTranslation: () => ({ t: () => '' }), useRemoteHomeStatusVersion: () => 0,
-    useHomeActiveSelection: () => activeSelection,
+    useTranslation: () => ({ t: entry.t ?? (() => '') }), useRemoteHomeStatusVersion: () => 0,
+    useHighlightedHomeSessionId: () => activeSelection.highlightSidebarSelection ? activeSelection.sessionId : undefined,
     getRemoteSessionPreviewCollapse, PROJECT_PREVIEW_LIMIT: 5,
     remoteSessionStore: { isSessionRunning: () => false },
     useContext: () => ({ scrollY: { value: 0 }, viewportHeight: 800 }), HomeListViewportContext: {},
@@ -189,9 +251,9 @@ function renderChildren(count: number, anchor: number, old = false, activeSelect
     HomeReadingRow: 'button', Pressable: 'button', Text: 'text', ChevronRight: 'chevron', iconSize: {}, iconStroke: {},
   };
   const render = new Function(...Object.keys(dependencies), `${compiled}; return AutomationGroupChildren;`)(...Object.values(dependencies));
-  const group = { key: 'group', items, sessionCount: count };
+  const group = entry.group ?? { key: 'group', items, sessionCount: count };
   const tree = render({ group, testID: 'fixture',
-    onOpenSession, onOpenGroup: () => {}, inBlock: true, swipe: { registry: {}, onArchive: vi.fn() } });
+    onOpenSession, onOpenGroup: entry.onOpenGroup ?? (() => {}), inBlock: true, swipe: { registry: {}, onArchive: vi.fn() } });
   const elements: ReactElement<Record<string, any>>[] = [];
   function visit(node: ReactNode) {
     Children.forEach(node, child => {
@@ -235,6 +297,67 @@ it('preserves small previews and the view-all action for old runs', () => {
   const { elements } = renderChildren(200, -1, true);
   expect(elements.filter(node => node.type === 'row')).toHaveLength(5);
   expect(elements.filter(node => node.type === 'button')).toHaveLength(1);
+});
+
+const viewAllRunsLabels: Record<string, string> = {
+  de: 'Alle Ausführungen anzeigen',
+  en: 'View all runs',
+  es: 'Ver todas las ejecuciones',
+  fr: 'Voir toutes les exécutions',
+  id: 'Lihat semua eksekusi',
+  ja: 'すべての実行を表示',
+  ko: '실행 모두 보기',
+  'pt-BR': 'Ver todas as execuções',
+  'pt-PT': 'Ver todas as execuções',
+  'zh-CN': '查看全部运行',
+  'zh-Hans-x-lzh': '尽览所行',
+  'zh-Hant-x-lzh': '盡覽所行',
+  'zh-TW': '檢視全部執行',
+};
+
+it.each([
+  { name: 'active runs only', statusFilter: 'active', active: 60, archived: 0, pinned: 0 },
+  { name: 'archived runs with active siblings', statusFilter: 'archived', active: 4, archived: 60, pinned: 0 },
+  { name: 'archived runs with a pinned sibling', statusFilter: 'archived', active: 0, archived: 60, pinned: 1 },
+] as const)('labels the view-all entry without the filtered count for $name', async ({ statusFilter, active, archived, pinned }) => {
+  expect(Object.keys(viewAllRunsLabels).sort()).toEqual([...SUPPORTED_LOCALES].sort());
+  const now = Date.UTC(2026, 1, 1);
+  const time = new Date(now - 30 * 86400000).toISOString();
+  const run = (id: string, status: 'active' | 'archived', pinnedAt: string | null = null) => ({
+    id, title: '[Schedule] Weekly', source: 'scheduler', status, pinnedAt, agentKind: 'codex' as const, model: 'model',
+    workingDir: '/repo', workspaceKind: 'project' as const, deviceLinkDeviceId: 'device', createdAt: time, updatedAt: time,
+  });
+  const sessions = [
+    ...Array.from({ length: active }, (_, i) => run(`active-${i}`, 'active')),
+    ...Array.from({ length: archived }, (_, i) => run(`archived-${i}`, 'archived')),
+    ...Array.from({ length: pinned }, (_, i) => run(`pinned-${i}`, 'archived', time)),
+  ];
+  const home = buildMobileHomePresentation({ sessions, statusFilter, now });
+  const item = home.projects[0].sessions[0];
+  const group = item.automationGroup!;
+  expect(group.sessionCount).toBe(60);
+  expect(home.pinned).toHaveLength(pinned);
+  const language = i18n.language;
+  try {
+    for (const locale of SUPPORTED_LOCALES) {
+      await i18n.changeLanguage(locale);
+      const onOpenGroup = vi.fn();
+      const { elements } = renderChildren(0, -1, true, {}, { group, onOpenGroup, t: (key, params) => i18n.t(key, params) });
+      const [entry, ...others] = elements.filter(node => node.type === 'button');
+      expect(others).toHaveLength(0);
+      const text = elements.filter(node => node.type === 'text').map(node => node.props.children);
+      expect(text, locale).toEqual([viewAllRunsLabels[locale]]);
+      expect(entry.props.accessibilityLabel, locale).toBe(viewAllRunsLabels[locale]);
+      expect(entry.props.accessibilityLabel, locale).not.toMatch(/\d/);
+      expect(entry.props.accessibilityRole).toBe('button');
+      entry.props.onPress();
+      expect(onOpenGroup).toHaveBeenCalledExactlyOnceWith(group);
+      expect(automationGroupPreview(item, group.sessionCount, i18n.t, now), locale).toContain('60');
+      expect(i18n.t('devices.list.viewAllRuns', { count: 6 }), locale).toContain('6');
+    }
+  } finally {
+    await i18n.changeLanguage(language);
+  }
 });
 
 it('keeps only the selected old run in the iPad sidebar preview without reordering other runs', () => {
@@ -303,7 +426,7 @@ it('connects native layout and scroll measurements through the real tracker to r
     exports: {}, require: () => jsxRuntime,
     useHomeStyles: () => ({}), useTheme: () => ({ colors: {} }),
     useTranslation: () => ({ t: () => '' }), useRemoteHomeStatusVersion: () => 0,
-    useHomeActiveSelection: () => ({}),
+    useHighlightedHomeSessionId: () => undefined,
     getRemoteSessionPreviewCollapse, PROJECT_PREVIEW_LIMIT: 5,
     remoteSessionStore: { isSessionRunning: () => false },
     useContext, HomeListViewportContext: Viewport, useState, useMemo, useStableNumberArray: (values: readonly number[]) => values,

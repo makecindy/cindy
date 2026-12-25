@@ -21,9 +21,10 @@ const reply = [
 ].map(value => `data: ${JSON.stringify(value)}\n\n`).join('') + 'data: [DONE]\n\n';
 
 describe('Pi-owned transport for Cindy harnesses', () => {
-  it('drops empty thinking signatures while retaining substantive assistant output', () => {
+  it('drops empty thinking signatures and whitespace-only text blocks while retaining substantive assistant output', () => {
     expect(sanitizePiAssistantContent([
       { type: 'thinking', thinking: 'stale', thinkingSignature: '' },
+      { type: 'text', text: '\n  ' },
       { type: 'text', text: 'keep this' },
     ] as never)).toEqual([{ type: 'text', text: 'keep this' }]);
   });
@@ -237,11 +238,18 @@ describe('Pi-owned transport for Cindy harnesses', () => {
     expect(runtime.modelsUrl).toBe(`${root}/v1/models`);
   });
 
-  it.each(['anthropic-messages', 'openai-responses', 'openai-completions'] as const)(
-    'serializes Kimi V6 %s through the installed official adapter', async api => {
+  it.each([
+    ['k3.1-pro', 'anthropic-messages'],
+    ['k3.1-pro', 'openai-responses'],
+    ['k3.1-pro', 'openai-completions'],
+    ['k3.2-flash', 'anthropic-messages'],
+    ['k3.2-flash', 'openai-responses'],
+    ['k3.2-flash', 'openai-completions'],
+  ] as const)(
+    'serializes Kimi V6 %s (%s) through the installed official adapter', async (modelId, api) => {
       const provider = buildUserProvider({ id: 'kimi-v6', name: 'Kimi', runtimes: { codex: {
         baseUrl: 'https://api.kimi.com/coding/v1', catalogPresetId: 'moonshot-kimi-code', wireProtocol: 'openai-chat',
-        models: [{ id: 'k3.1-pro', name: 'K3.1', interfaceId: `moonshot-kimi-code-${api}` }],
+        models: [{ id: modelId, name: modelId, interfaceId: `moonshot-kimi-code-${api}` }],
       } } }, { modelRegistry: BUNDLED_CATALOG.modelRegistry });
       const model = provider.models.codex![0];
       const row = invocationModelRecord(model, model.route!.baseUrl)!;
@@ -251,7 +259,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
         destination = String(url);
         sent = JSON.parse(String(init?.body));
         const events = [
-          { type: 'message_start', message: { id: 'msg-fixture', type: 'message', role: 'assistant', model: 'k3.1-pro', content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } },
+          { type: 'message_start', message: { id: 'msg-fixture', type: 'message', role: 'assistant', model: modelId, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } } },
           { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 0 } },
           { type: 'message_stop' },
         ];
@@ -266,7 +274,7 @@ describe('Pi-owned transport for Cindy harnesses', () => {
       expect(destination.split('?')[0]).toBe('https://api.kimi.com/coding' + (api === 'anthropic-messages' ? '/v1/messages' : api === 'openai-responses' ? '/v1/responses' : '/v1/chat/completions'));
       expect(result).toContain('response.completed');
       expect(result).not.toContain('response.failed');
-      expect(sent).toMatchObject({ model: 'k3.1-pro' });
+      expect(sent).toMatchObject({ model: modelId });
       expect(Array.isArray(sent?.[api === 'openai-responses' ? 'input' : 'messages'])).toBe(true);
     },
   );
@@ -493,6 +501,47 @@ it('keeps native Gemini tool signatures across two turns through Responses histo
     expect(JSON.stringify(sent[1])).toContain('c2lnbmF0dXJl');
     expect(JSON.stringify(sent[1])).toContain('functionResponse');
     expect(JSON.stringify(sent[1])).not.toContain('cindy-pi-history-v1');
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+it('preserves native Gemini tool signatures when a tool-call turn also emitted whitespace-only text', async () => {
+  const { createServer } = await import('node:http');
+  const { once } = await import('node:events');
+  const sent: Record<string, unknown>[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      sent.push(JSON.parse(Buffer.concat(chunks).toString()));
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const parts = sent.length === 1
+        ? [{ text: '\n' }, { functionCall: { id: 'weather-call', name: 'weather', args: { city: 'Shanghai' } }, thoughtSignature: 'c2lnbmF0dXJl' }]
+        : [{ text: 'Sunny' }];
+      res.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15 } })}\n\n`);
+    });
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  try {
+    const address = server.address() as import('node:net').AddressInfo;
+    const row = { ...PROVIDER_MODEL_CATALOG.providers.google.find(row => row.id.startsWith('gemini-3'))!,
+      upstream: `http://127.0.0.1:${address.port}/v1beta` };
+    const send = createPiProviderFetch({ row, providerId: 'user-google-connection', apiKey: 'fixture-key',
+      fetchImpl: globalThis.fetch });
+    const firstInput = [{ role: 'user', content: [{ type: 'input_text', text: 'What is the weather?' }] }];
+    const tools = [{ type: 'function', name: 'weather', parameters: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] } }];
+    const first = await (await send('https://unused.invalid', { body: JSON.stringify({ model: row.id, input: firstInput, tools, stream: true }) })).text();
+    const events = first.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    const final = events.find(event => event.type === 'response.completed')?.response;
+    expect(final, first).toBeDefined();
+    const tool = final.output.find((item: Record<string, unknown>) => item.type === 'function_call');
+    const second = await (await send('https://unused.invalid', { body: JSON.stringify({ model: row.id, tools, stream: true,
+      input: [...firstInput, ...final.output, { type: 'function_call_output', call_id: tool.call_id, output: 'Sunny' }],
+    }) })).text();
+    expect(second).toContain('Sunny');
+    expect(JSON.stringify(sent[1])).toContain('c2lnbmF0dXJl');
+    const modelTurn = (sent[1] as { contents?: Array<{ role?: string; parts?: Array<Record<string, unknown>> }> }).contents
+      ?.find(item => item.role === 'model');
+    expect(modelTurn?.parts?.some(part => typeof part.text === 'string' && part.text.trim().length === 0)).toBe(false);
   } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 

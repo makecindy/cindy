@@ -68,6 +68,7 @@ interface Pending {
 }
 
 export const RESULT_STALL_MS = 15_000;
+export const EXPIRED_BEFORE_DELIVERY = 'request expired before delivery';
 
 const MAX_CANCELLED_REQUESTS = 1024;
 const MAX_RESULT_CLOCK_ANCHOR_RTT_MS = 2_000;
@@ -310,7 +311,7 @@ export class SessionPeer {
             try {
               this.send(arrivedOn, 'result', {
                 t: 'result', id: message.id,
-                result: failure('INVOKE_TIMEOUT', 'request expired before delivery'),
+                result: failure('INVOKE_TIMEOUT', EXPIRED_BEFORE_DELIVERY),
                 at: performance.now(),
               });
             } catch { }

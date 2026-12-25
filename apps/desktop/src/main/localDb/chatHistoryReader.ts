@@ -1,11 +1,11 @@
-import { and, asc, desc, eq, gt, gte, lt, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, lt, inArray, isNotNull, isNull, ne, not, or, sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 
 import type { HistoryCompanion } from '@cindy/mcps';
 import { COMPANION_DIRECT_CLIENT_PREFIX, COMPANION_HISTORY_CLIENT_PREFIX } from '../companion-cloud/mirror.js';
 import { historyCompanionJson, parseHistoryCompanion, teammateHistoryFilter } from './historyCompanion';
 import type { DbClient } from './client/DbClient.js';
 import { getDbClient } from './client/current';
-import { historyPageWithinBudget } from './historyPageBudget';
+import { HistoryPageBudget, historyPageWithinBudget } from './historyPageBudget';
 import { sessions, messages } from './schema';
 import { fetchMessageCounts } from './messageCounts.js';
 import { messageToCamel } from './mapper';
@@ -13,6 +13,7 @@ import { parseOrcaRemoteLead, type OrcaRemoteLead } from '../../shared/orcaRemot
 import { parseSessionCreatedBy, type SessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { remoteVisibleSessionSql } from './ipc/botRemoteVisibility.js';
 import {
+  historyWorkingDirKey,
   managedDialogueRootLikePatterns,
   normalizeHistoryWorkingDir,
   resolveStoredWorkingDirCandidates,
@@ -93,27 +94,36 @@ export async function listWorkdirsForHistory(
     .groupBy(sessions.workingDir)
     .orderBy(orderFn(lastTs), orderFn(sessions.workingDir));
 
+  const compareDir = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const merged = new Map<string, WorkdirAggregate>();
   for (const r of rows) {
-    const key = normalizeHistoryWorkingDir(r.workingDir) ?? (r.workingDir as string);
+    const display = normalizeHistoryWorkingDir(r.workingDir) ?? (r.workingDir as string);
+    const key = historyWorkingDirKey(r.workingDir) ?? display;
     const agentKinds = (r.agentKinds ?? '').split(',').filter((s) => s.length > 0);
+    const rowFirst = Number(r.firstSessionAt);
+    const rowLast = Number(r.lastSessionAt);
     const existing = merged.get(key);
     if (!existing) {
       merged.set(key, {
-        workingDir: key,
+        workingDir: display,
         sessionCount: Number(r.sessionCount),
-        firstSessionAt: Number(r.firstSessionAt),
-        lastSessionAt: Number(r.lastSessionAt),
+        firstSessionAt: rowFirst,
+        lastSessionAt: rowLast,
         agentKinds,
       });
       continue;
     }
+    if (
+      rowLast > existing.lastSessionAt ||
+      (rowLast === existing.lastSessionAt && compareDir(display, existing.workingDir) < 0)
+    ) {
+      existing.workingDir = display;
+    }
     existing.sessionCount += Number(r.sessionCount);
-    existing.firstSessionAt = Math.min(existing.firstSessionAt, Number(r.firstSessionAt));
-    existing.lastSessionAt = Math.max(existing.lastSessionAt, Number(r.lastSessionAt));
+    existing.firstSessionAt = Math.min(existing.firstSessionAt, rowFirst);
+    existing.lastSessionAt = Math.max(existing.lastSessionAt, rowLast);
     existing.agentKinds = [...new Set([...existing.agentKinds, ...agentKinds])];
   }
-  const compareDir = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
   const ordered = [...merged.values()].sort((a, b) => {
     const byTime = params.order === 'asc'
       ? a.lastSessionAt - b.lastSessionAt
@@ -353,7 +363,10 @@ export function compareHistoryMessageOrder(a: HistoryCursor, b: HistoryCursor, o
   return order === 'desc' ? -diff : diff;
 }
 
-function excludeRoomCopies(room: NonNullable<GetMessagesParams['roomOrder']>) {
+function excludeRoomCopies(
+  room: NonNullable<GetMessagesParams['roomOrder']>,
+  column: (value: SQLWrapper) => SQLWrapper,
+) {
   const startsWith = (prefix: string) => sql`substr(${messages.clientId}, 1, ${prefix.length}) = ${prefix}`;
   const directBody = sql`substr(${messages.clientId}, ${COMPANION_DIRECT_CLIENT_PREFIX.length + 1})`;
   const directSeparator = sql`instr(${directBody}, ':')`;
@@ -365,9 +378,71 @@ function excludeRoomCopies(room: NonNullable<GetMessagesParams['roomOrder']>) {
       THEN ${directSource}
     END`;
   return not(and(
-    inArray(messages.sessionId, room.sessionIds),
+    inArray(column(messages.sessionId), room.sessionIds),
     sql`coalesce(${sourceId}, '') IN (SELECT value FROM json_each(${JSON.stringify(room.sourceIds)}))`,
   )!);
+}
+
+const HYDRATION_BATCH_MAX_BYTES = 1024 * 1024;
+const HYDRATION_ALLOWANCE_GROWTH = 4;
+
+interface HistoryMessageScope {
+  sessionIds: string[] | null;
+  dropSessionTableConds: boolean;
+  workdirCandidates: string[] | null;
+}
+
+const indexedColumn = (column: SQLWrapper): SQLWrapper => column;
+const unindexedColumn = (column: SQLWrapper): SQLWrapper => sql`+${column}`;
+
+function historyMessageConds(
+  params: GetMessagesParams,
+  scope: HistoryMessageScope,
+  column: (column: SQLWrapper) => SQLWrapper,
+): Array<SQL | undefined> {
+  const conds: Array<SQL | undefined> = [];
+  if (!params.includeRewound) conds.push(isNull(column(messages.rewindAt)));
+  if (scope.sessionIds !== null && scope.sessionIds.length > 0) {
+    conds.push(inArray(column(messages.sessionId), scope.sessionIds));
+  }
+  if (!scope.dropSessionTableConds) {
+    if (scope.workdirCandidates !== null) {
+      conds.push(inArray(column(sessions.workingDir), scope.workdirCandidates));
+    }
+    if (params.agentKind !== null) conds.push(eq(column(sessions.agentKind), params.agentKind));
+  }
+  if (params.fromMs !== null) conds.push(gte(column(messages.createdAt), params.fromMs));
+  if (params.toMs !== null) conds.push(lt(column(messages.createdAt), params.toMs));
+  if (params.pluginProgressInputId !== undefined) {
+    const progress = sql`json_extract(${messages.agentMeta}, '$.pluginProgressInputId') = ${params.pluginProgressInputId}`;
+    conds.push(eq(column(messages.role), 'assistant'),
+      params.pluginOutputMessageId === undefined ? progress : or(progress, eq(column(messages.clientId), params.pluginOutputMessageId)),
+      sql`json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL`);
+  }
+  if (params.roles !== null && params.roles.length > 0) {
+    conds.push(inArray(column(messages.role), params.roles));
+  }
+  return conds;
+}
+
+function hydrationBatchEnd(
+  candidates: ReadonlyArray<{ storedBytes: number }>,
+  start: number,
+  remaining: number,
+  growth: number,
+): number {
+  const allowance = Math.min(HYDRATION_BATCH_MAX_BYTES, remaining * growth);
+  let estimated = Number(candidates[start].storedBytes) || 0;
+  let end = start + 1;
+  while (end < candidates.length) {
+    const next = Number(candidates[end].storedBytes) || 0;
+    const withinAllowance = estimated + next <= allowance;
+    const mayFitAtBudgetEdge = estimated < remaining && next <= remaining;
+    if (!withinAllowance && !mayFitAtBudgetEdge) break;
+    estimated += next;
+    end++;
+  }
+  return end;
 }
 
 export async function getMessagesForHistory(
@@ -411,29 +486,6 @@ export async function getMessagesForHistory(
     }
   }
 
-  const conds = [];
-  if (!params.includeRewound) conds.push(isNull(messages.rewindAt));
-  if (sessionIdsToFilter !== null && sessionIdsToFilter.length > 0) {
-    conds.push(inArray(messages.sessionId, sessionIdsToFilter));
-  }
-  if (!dropSessionTableConds) {
-    if (workdirCandidates !== null) {
-      conds.push(inArray(sessions.workingDir, workdirCandidates));
-    }
-    if (params.agentKind !== null) conds.push(eq(sessions.agentKind, params.agentKind));
-  }
-  if (params.fromMs !== null) conds.push(gte(messages.createdAt, params.fromMs));
-  if (params.toMs !== null) conds.push(lt(messages.createdAt, params.toMs));
-  if (params.pluginProgressInputId !== undefined) {
-    const progress = sql`json_extract(${messages.agentMeta}, '$.pluginProgressInputId') = ${params.pluginProgressInputId}`;
-    conds.push(eq(messages.role, 'assistant'),
-      params.pluginOutputMessageId === undefined ? progress : or(progress, eq(messages.clientId, params.pluginOutputMessageId)),
-      sql`json_extract(${messages.agentMeta}, '$.failedSamplingAttempt') IS NULL`);
-  }
-  if (params.roles !== null && params.roles.length > 0) {
-    conds.push(inArray(messages.role, params.roles));
-  }
-
   const useCloudOrder = params.tieBreaker === 'cloud-id';
   const roomOrder = useCloudOrder && params.roomOrder?.sessionIds.length && params.roomOrder.sourceIds.length
     ? params.roomOrder
@@ -445,49 +497,40 @@ export async function getMessagesForHistory(
       THEN ${HISTORY_CLOUD_ID_PREFIX} || substr(${messages.clientId}, ${COMPANION_HISTORY_CLIENT_PREFIX.length + 1})
       ELSE ${messages.id} END`
     : messages.id;
-  const pageConds = [...conds];
-  if (roomOrder) pageConds.push(excludeRoomCopies(roomOrder));
+  const sortOrder = useRowidOrder ? messageRowid : idOrder;
+  const pageCondition = (column: (value: SQLWrapper) => SQLWrapper) => {
+    const excludeCopies = roomOrder && excludeRoomCopies(roomOrder, column);
+    if (!params.cursor) return excludeCopies;
+    const { createdAt, id, rowid } = params.cursor;
+    const past = sql.raw(params.order === 'desc' ? '<' : '>');
+    const sortValue = useRowidOrder && rowid !== undefined ? rowid : id;
+    return and(excludeCopies, sql`(${column(messages.createdAt)}, ${column(sortOrder)}) ${past} (${createdAt}, ${sortValue})`);
+  };
 
-  if (params.cursor) {
-    const { createdAt: c, id, rowid } = params.cursor;
-    const compare = params.order === 'desc' ? lt : gt;
-    const tieBreaker = useRowidOrder && rowid !== undefined
-      ? compare(messageRowid, rowid)
-      : compare(sql<string>`${idOrder}`, id);
-    if (params.order === 'desc') {
-      pageConds.push(
-        or(
-          lt(messages.createdAt, c),
-          and(eq(messages.createdAt, c), tieBreaker),
-        ),
-      );
-    } else {
-      pageConds.push(
-        or(
-          gt(messages.createdAt, c),
-          and(eq(messages.createdAt, c), tieBreaker),
-        ),
-      );
-    }
-  }
-
+  const scope = { sessionIds: sessionIdsToFilter, dropSessionTableConds, workdirCandidates };
   const fetchLimit = params.limit + 1;
 
-  const selectMessages = () => db.select({
-      m: messages,
+  const selectCandidates = () => db
+    .select({
+      id: messages.id,
+      sortId: idOrder,
       rowid: messageRowid,
-      sWorkingDir: sessions.workingDir,
-      sAgentKind: sessions.agentKind,
-      sTitle: sessions.title,
+      createdAt: messages.createdAt,
+      storedBytes: sql<number>`octet_length(${messages.content})
+        + COALESCE(octet_length(${messages.agentMeta}), 0)
+        + COALESCE(octet_length(${sessions.title}), 0)
+        + COALESCE(octet_length(${sessions.workingDir}), 0)`,
     })
     .from(messages)
     .innerJoin(sessions, eq(messages.sessionId, sessions.id));
 
-  const rows = await selectMessages()
-    .where(and(...pageConds))
-    .orderBy(orderFn(messages.createdAt), orderFn(useRowidOrder ? messageRowid : idOrder))
+  const conds = historyMessageConds(params, scope, indexedColumn);
+  const candidates = await selectCandidates()
+    .where(and(...conds, pageCondition(indexedColumn)))
+    .orderBy(orderFn(messages.createdAt), orderFn(sortOrder))
     .limit(fetchLimit);
 
+  const projectedCandidateIds = new Set<string>();
   if (roomOrder) {
     const cursor = params.cursor;
     const ids = [...roomOrder.positions]
@@ -496,46 +539,87 @@ export async function getMessagesForHistory(
       .slice(0, fetchLimit)
       .map(([id]) => id);
     if (ids.length) {
-      const projected = await selectMessages().where(and(...conds,
+      const projected = await selectCandidates().where(and(...conds,
         sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
       ));
-      rows.push(...projected);
-      const position = ({ m }: typeof rows[number]) => roomOrder.positions.get(m.id)
-        ?? { createdAt: m.createdAt, id: historyCloudSortId(m) };
-      rows.sort((a, b) => compareHistoryMessageOrder(position(a), position(b), params.order));
+      for (const candidate of projected) projectedCandidateIds.add(candidate.id);
+      candidates.push(...projected);
+      const position = (candidate: typeof candidates[number]) => roomOrder.positions.get(candidate.id)
+        ?? { createdAt: candidate.createdAt, id: candidate.sortId };
+      candidates.sort((a, b) => compareHistoryMessageOrder(position(a), position(b), params.order));
     }
   }
 
-  const sliced = rows.slice(0, params.limit);
-  const items: HistoryMessage[] = historyPageWithinBudget(sliced.map((r) => {
-    const camel = messageToCamel(r.m);
-    const position = roomOrder?.positions.get(camel.id);
-    return {
-      id: camel.id,
-      clientId: camel.clientId,
-      sessionId: camel.sessionId,
-      sessionWorkingDir: r.sWorkingDir,
-      sessionAgentKind: r.sAgentKind,
-      sessionTitle: r.sTitle,
-      role: camel.role,
-      content: camel.content,
-      toolUseId: camel.toolUseId,
-      agentMeta: camel.agentMeta,
-      createdAt: position?.createdAt ?? r.m.createdAt,
-      rewindAt: r.m.rewindAt,
-      ...(position ? { historySortId: position.id } : {}),
-    };
-  }));
-  const hasMore = rows.length > items.length;
-  const last = items[items.length - 1];
+  const sliced = candidates.slice(0, params.limit);
+  const budget = new HistoryPageBudget();
+  const items: HistoryMessage[] = [];
+  const recheckConds = historyMessageConds(params, scope, unindexedColumn);
+  const regularPageCondition = pageCondition(unindexedColumn);
+  let consumed = 0;
+  let allowanceGrowth = 1;
+  pageLoop: while (consumed < sliced.length && !budget.full) {
+    const batchEnd = hydrationBatchEnd(sliced, consumed, budget.remaining, allowanceGrowth);
+    const batch = sliced.slice(consumed, batchEnd);
+    const batchIds = batch.map((candidate) => candidate.id);
+    const projectedIds = batchIds.filter((id) => projectedCandidateIds.has(id));
+    const recheckPage = projectedIds.length > 0
+      ? or(regularPageCondition, inArray(unindexedColumn(messages.id), projectedIds))
+      : regularPageCondition;
+    const rows = await db
+      .select({
+        m: messages,
+        sWorkingDir: sessions.workingDir,
+        sAgentKind: sessions.agentKind,
+        sTitle: sessions.title,
+      })
+      .from(messages)
+      .innerJoin(sessions, eq(messages.sessionId, sessions.id))
+      .where(and(inArray(messages.id, batchIds), ...recheckConds, recheckPage));
+    const rowsById = new Map(rows.map((row) => [row.m.id, row]));
+    for (const candidate of batch) {
+      const row = rowsById.get(candidate.id);
+      if (row) {
+        const item = historyMessageFromRow(row, roomOrder?.positions.get(candidate.id));
+        if (!budget.tryAdd(item)) break pageLoop;
+        items.push(item);
+      }
+      consumed++;
+    }
+    allowanceGrowth *= HYDRATION_ALLOWANCE_GROWTH;
+  }
+  const hasMore = candidates.length > consumed;
+  const last = sliced[consumed - 1];
+  const lastPosition = last && roomOrder?.positions.get(last.id);
   const nextCursor: HistoryCursor | null = hasMore && last
     ? {
-      createdAt: last.createdAt,
-      id: useCloudOrder ? historyCloudSortId(last) : last.id,
-      ...(useRowidOrder && typeof sliced[items.length - 1]?.rowid === 'number'
-        ? { rowid: sliced[items.length - 1].rowid }
-        : {}),
+      createdAt: lastPosition?.createdAt ?? last.createdAt,
+      id: lastPosition?.id ?? last.sortId,
+      ...(useRowidOrder && typeof last.rowid === 'number' ? { rowid: last.rowid } : {}),
     }
     : null;
   return { items, nextCursor, hasMore };
+}
+
+function historyMessageFromRow(r: {
+  m: typeof messages.$inferSelect;
+  sWorkingDir: string | null;
+  sAgentKind: string;
+  sTitle: string;
+}, position?: HistoryCursor): HistoryMessage {
+  const camel = messageToCamel(r.m);
+  return {
+    id: camel.id,
+    clientId: camel.clientId,
+    sessionId: camel.sessionId,
+    sessionWorkingDir: r.sWorkingDir,
+    sessionAgentKind: r.sAgentKind,
+    sessionTitle: r.sTitle,
+    role: camel.role,
+    content: camel.content,
+    toolUseId: camel.toolUseId,
+    agentMeta: camel.agentMeta,
+    createdAt: position?.createdAt ?? r.m.createdAt,
+    rewindAt: r.m.rewindAt,
+    ...(position ? { historySortId: position.id } : {}),
+  };
 }

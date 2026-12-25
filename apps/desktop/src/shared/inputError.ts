@@ -29,6 +29,14 @@ export function isImageInputUnsupportedError(value: unknown): boolean {
   return isPiImageInputUnsupportedError(value) || isModelImageInputUnsupportedError(value);
 }
 
+const INVALID_ENCRYPTED_CONTENT_RE =
+  /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content could not be (?:decrypted|verified|parsed)/i;
+
+export function isInvalidEncryptedContentError(value: unknown): boolean {
+  const message = value instanceof Error ? value.message : String(value ?? '');
+  return readErrorCode(value) === 'invalid_encrypted_content' || INVALID_ENCRYPTED_CONTENT_RE.test(message);
+}
+
 export function createModelImageInputUnsupportedError(): Error & { code: typeof MODEL_IMAGE_INPUT_UNSUPPORTED_CODE } {
   return Object.assign(
     new Error(
@@ -37,6 +45,12 @@ export function createModelImageInputUnsupportedError(): Error & { code: typeof 
     ),
     { code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE as typeof MODEL_IMAGE_INPUT_UNSUPPORTED_CODE },
   );
+}
+
+export function isAcpInlineMediaLimit(message: unknown, reason?: unknown): boolean {
+  if (reason && reason !== 'acp-request-failed') return false;
+  return typeof message === 'string'
+    && /^ACP session\/prompt failed \(-32603\):.*\brequest inline media budget exceeded\b/is.test(message);
 }
 
 export function isPiPromptRpcTimeoutError(data: unknown): boolean {

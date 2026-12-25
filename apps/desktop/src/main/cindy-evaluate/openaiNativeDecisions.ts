@@ -1,4 +1,4 @@
-import { usageTokenCount, type AuxiliaryTokens } from '../../shared/auxiliaryUsage.js';
+import type { AuxiliaryTokens } from '../../shared/auxiliaryUsage.js';
 import type { NativeDecisionUsage } from '../../shared/decisionModels.js';
 import { isMemberBudgetPaused } from '../../shared/providerShareBudget.js';
 import { getChatgptBridgeAuthForDispatch } from '../maker-host/anthropic-responses-bridge-host.js';
@@ -7,119 +7,17 @@ import { readCustomProviderKey } from '../secrets/providerSecretStore.js';
 import { acquireSubscriptionAccount } from '../subscription-accounts/runtime.js';
 import { MAX_BYTES, prepareState, responseJson, type EvaluationContext } from './decisionInput.js';
 import { OPENAI_DECISION_ENDPOINT, OPENAI_DECISION_EXECUTION, OPENAI_DECISION_MODEL } from './decisionModelExecution.js';
-import { isRecord, readDecisionQuestions, type DecisionQuestion } from './decisionQuestions.js';
+import { readDecisionQuestions } from './decisionQuestions.js';
 import { EvaluationError } from './errors.js';
+import { buildApiKeyHeaders } from './nativeDecisionAuth.js';
+import { readAnswers, readUsage, toInput, toQuestion } from './nativeDecisionWire.js';
 import { evaluationFailure, type EvaluationFailure } from './ownModelFailure.js';
 import { readOwnDecisionRouteHeaders, resolveOwnDecisionModel, type OwnDecisionModel } from './ownModels.js';
 
 const NATIVE_TIMEOUT_MS = 60_000;
 
-function readApiKeyHeaders(model: OwnDecisionModel): Record<string, string> {
-  const configured = new Headers(readOwnDecisionRouteHeaders(model));
-  const key = readCustomProviderKey(model.provider_id, model.agentKind)?.trim();
-  const legacyKey = configured.get('x-api-key');
-  const authorization = key ? `Bearer ${key}`
-    : configured.get('authorization') || (legacyKey ? `Bearer ${legacyKey}` : null);
-  const headers: Record<string, string> = {};
-  if (authorization) headers.Authorization = authorization;
-  for (const name of ['OpenAI-Organization', 'OpenAI-Project']) {
-    const value = configured.get(name);
-    if (value) headers[name] = value;
-  }
-  return headers;
-}
-
-function toQuestion(question: DecisionQuestion, name: string) {
-  const { instructions } = question;
-  if (question.type === 'noul') {
-    const criteria = [instructions];
-    if (question.criteria?.true) criteria.push(`The condition is true when: ${question.criteria.true}`);
-    if (question.criteria?.false) criteria.push(`The condition is false when: ${question.criteria.false}`);
-    return { name, type: 'predicate', instructions: criteria.join('\n') };
-  }
-  if (question.type === 'choice') {
-    return { name, type: 'choice', instructions,
-      choices: question.options.map(([value, description]) => ({ value, description })) };
-  }
-  return { name, type: 'score', instructions,
-    levels: question.levels.map((description, index) => ({ label: String(index), description })) };
-}
-
-function toInput(state: unknown) {
-  if (typeof state === 'string') return state;
-  if (!Array.isArray(state) || !state.length) return JSON.stringify(state);
-  return [{ role: 'user', content: state.map(item => {
-    if (isRecord(item) && item.type === 'image_url' && isRecord(item.image_url)) {
-      return { type: 'input_image', image_url: item.image_url.url };
-    }
-    const text = isRecord(item) && item.type === 'text' && typeof item.text === 'string'
-      ? item.text : typeof item === 'string' ? item : JSON.stringify(item);
-    return { type: 'input_text', text };
-  }) }];
-}
-
-function isProbability(value: unknown): value is number {
-  return typeof value === 'number' && value >= 0 && value <= 1;
-}
-
-function readProbabilities(raw: unknown, values: Array<string | number>): Record<string, number> | null {
-  if (!Array.isArray(raw) || raw.length !== values.length) return null;
-  const remaining = new Set(values);
-  const entries: Array<[string, number]> = [];
-  for (const item of raw) {
-    if (!isRecord(item) || !isProbability(item.probability)
-      || (typeof item.value !== 'string' && typeof item.value !== 'number')
-      || !remaining.delete(item.value)) return null;
-    entries.push([String(item.value), item.probability]);
-  }
-  return Object.fromEntries(entries);
-}
-
-function readAnswer(answer: Record<string, unknown>, question: DecisionQuestion): unknown {
-  if (question.type === 'noul') {
-    return answer.type === 'predicate' && isProbability(answer.probability)
-      ? { type: 'noul', noul: answer.probability } : null;
-  }
-  if (answer.type !== question.type || !isProbability(answer.confidence)) return null;
-  const { confidence } = answer;
-  if (question.type === 'choice') {
-    const probabilities = readProbabilities(answer.probabilities, question.options.map(([value]) => value));
-    return probabilities && typeof answer.choice === 'string' && Object.hasOwn(probabilities, answer.choice)
-      ? { type: 'choice', choice: answer.choice, probabilities, confidence } : null;
-  }
-  const probabilities = readProbabilities(answer.probabilities, question.levels.map((_, index) => index));
-  const { score } = answer;
-  if (!probabilities || typeof score !== 'number' || !Number.isFinite(score) || score < 0 || score > question.levels.length - 1) return null;
-  const legend = Object.fromEntries(question.levels.map((label, index) => [String(index), label]));
-  return { type: 'score', score, probabilities, confidence, legend };
-}
-
-function readAnswers(raw: unknown, questions: ReadonlyMap<string, DecisionQuestion>): Record<string, unknown> | null {
-  if (!Array.isArray(raw) || raw.length !== questions.size) return null;
-  const byName = new Map<string, Record<string, unknown>>();
-  for (const item of raw) {
-    if (!isRecord(item) || typeof item.name !== 'string' || byName.has(item.name)) return null;
-    byName.set(item.name, item);
-  }
-  const answers: Array<[string, unknown]> = [];
-  for (const [index, [id, question]] of [...questions].entries()) {
-    const answer = byName.get(`q${index}`);
-    const parsed = answer && readAnswer(answer, question);
-    if (!parsed) return null;
-    answers.push([id, parsed]);
-  }
-  return Object.fromEntries(answers);
-}
-
-function readUsage(raw: unknown): NativeDecisionUsage | null {
-  if (!isRecord(raw) || raw.output_tokens !== 0) return null;
-  const input = usageTokenCount(raw.input_tokens);
-  if (input === undefined) return null;
-  const details = isRecord(raw.input_tokens_details) ? raw.input_tokens_details : {};
-  const cached = usageTokenCount(details.cached_tokens) ?? 0;
-  const writes = usageTokenCount(details.cache_write_tokens) ?? 0;
-  if (cached + writes > input) return null;
-  return { input_tokens: input, output_tokens: 0, cached_tokens: cached, cache_write_tokens: writes };
+export function readApiKeyHeaders(model: OwnDecisionModel): Record<string, string> {
+  return buildApiKeyHeaders(readOwnDecisionRouteHeaders(model), readCustomProviderKey(model.provider_id, model.agentKind));
 }
 
 export function nativeDecisionUsageTokens(usage: NativeDecisionUsage): Required<AuxiliaryTokens> {

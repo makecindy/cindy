@@ -9,6 +9,7 @@ import {
 import {
   ColdPiRehydrationError,
   describeMissingColdPiConnection,
+  isMissingSavedCustomProvider,
   reportColdPiRehydrationFailure,
 } from '../coldPiRehydrationFailure';
 
@@ -94,6 +95,36 @@ describe('cold Pi rehydration for window verification (#5508)', () => {
     await expect(describeMissingColdPiConnection({ ...input, providerExists: async () => { throw new Error('busy'); } })).resolves.toBeNull();
     await expect(describeMissingColdPiConnection({ ...input, providers: [{ id: providerId }] })).resolves.toBeNull();
     await expect(describeMissingColdPiConnection({ ...input, error: new Error('timeout') })).resolves.toBeNull();
+    const builtinErr = await failure(harness({ bootstrapSession: async () => {
+      throw new PiByomRouteAbsentError('openai', 'native route absent');
+    } }).rehydrate('s-1'));
+    await expect(describeMissingColdPiConnection({
+      ...input, error: builtinErr, currentProviderId: 'openai',
+    })).resolves.toBeNull();
+  });
+
+  it('verifies missing saved custom providers while failing closed for builtins, BYOK, invalid IDs, and DB errors', async () => {
+    await expect(isMissingSavedCustomProvider({
+      providerId: 'deleted-custom_1', providers: [{ id: 'healthy-custom' }], providerExists: async () => false,
+    })).resolves.toBe(true);
+    for (const providerId of [
+      'openai', 'anthropic', 'gemini', 'xai', 'xd', 'cindy',
+      'byok-openai', 'openai-sub-1234abcd', 'anthropic-sub-deadbeef',
+      'org:team', 'acp-plugin:a:b', '', null, undefined,
+    ]) {
+      const providerExists = vi.fn(async () => false);
+      await expect(isMissingSavedCustomProvider({ providerId, providers: [], providerExists })).resolves.toBe(false);
+      expect(providerExists).not.toHaveBeenCalled();
+    }
+    await expect(isMissingSavedCustomProvider({
+      providerId: 'healthy-custom', providers: [{ id: 'healthy-custom' }], providerExists: async () => false,
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomProvider({
+      providerId: 'still-stored', providers: [], providerExists: async () => true,
+    })).resolves.toBe(false);
+    await expect(isMissingSavedCustomProvider({
+      providerId: 'db-failed', providers: [], providerExists: async () => { throw new Error('sqlite busy'); },
+    })).resolves.toBe(false);
   });
 
   it('does nothing when the runtime is already live', async () => {

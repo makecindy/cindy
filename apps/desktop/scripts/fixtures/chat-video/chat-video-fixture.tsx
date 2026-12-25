@@ -1,7 +1,7 @@
 import { mountPage } from '../../ui-page/harness';
 import { ChatVideoView } from '../../../src/renderer/components/chat/ChatVideoView';
 import { VideoLightbox } from '../../../src/renderer/components/chat/VideoLightbox';
-import { useLayoutEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 import '../../../src/renderer/components/chat/rich-answer.css';
 
 const src =
@@ -9,8 +9,11 @@ const src =
 
 function MenuSample({ lightbox }: { lightbox: boolean }) {
   useLayoutEffect(() => {
-    document.querySelector('video')!.src = src;
-  }, []);
+    if (!lightbox) document.querySelector('video')!.src = src;
+  }, [lightbox]);
+  useEffect(() => {
+    if (lightbox) document.querySelector('video')!.src = src;
+  }, [lightbox]);
   const localSrc = 'cindy-media://blobs/ui-video.webm';
   return (
     <>

@@ -104,6 +104,7 @@ export interface RoutingDescriptor {
   supportsResponsesCustomTools?: boolean;
   supportsDeferredTools?: boolean;
   supportsImageGeneration?: boolean;
+  mediaProtocol?: string;
   imageApi?: "openai-images";
   videoApi?: ProviderVideoApi;
   imageModel?: { wireModel: string; litellmModel: string; supportsEdit: boolean };
@@ -159,7 +160,9 @@ export interface ModelInterfaceSnapshot {
   nativeApis?: import('./modelAccessBean.js').ModelNativeApi[] | null;
 }
 export interface CatalogModel {
+  presetMedia?: true;
   byokPluginEngine?: import("./byok.js").ByokPluginEngineModel;
+  byokPluginOnly?: boolean;
   supportsChatOutput?: true;
   opaqueModelId?: true;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -261,6 +264,7 @@ export interface ProviderMediaModel extends Pick<
 }
 
 export interface Provider {
+  byokMediaModels?: (import("./byok.js").ByokMediaModel & { disabled?: boolean })[];
   byokPluginEngine?: import("./byok.js").ByokPluginEngineBinding;
   byokPluginModels?: CatalogModel[];
   byokPluginBindingInvalid?: true;
@@ -321,6 +325,7 @@ export interface ProviderPresetModel extends ProviderRuntimeModelConfig {
 }
 
 export interface ProviderPresetRuntime {
+  media?: import("./mediaDirectory.js").PresetMedia;
   wireProtocol?: ProviderWireProtocol;
   baseUrl: string;
   requestPath?: string;

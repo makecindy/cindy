@@ -43,18 +43,42 @@ function removeIfEmptyDir(dirPath: string): void {
   }
 }
 
-export function pruneHostPackagedRuntime(
-  stagingDir: string,
-  options: { platform?: string; arch?: string } = {},
-): { nodePtyNativePath: string } {
-  const platform = options.platform ?? process.platform;
-  const arch = options.arch ?? process.arch;
+function prepareLinuxNodePtyPrebuild(nodePtyDir: string, arch: string): string {
+  const target = `linux-${arch}`;
+  const nativePath = path.join(nodePtyDir, 'prebuilds', target, 'pty.node');
+  if (!isNonEmptyFile(nativePath)) {
+    throw new Error(`[host:build] node-pty native addon for ${target} is missing or empty: ${nativePath}`);
+  }
+  const prebuildsDir = path.join(nodePtyDir, 'prebuilds');
+  for (const entry of fs.readdirSync(prebuildsDir, { withFileTypes: true })) {
+    if (entry.name !== target) fs.rmSync(path.join(prebuildsDir, entry.name), { recursive: true, force: true });
+  }
+  fs.rmSync(path.join(nodePtyDir, 'build'), { recursive: true, force: true });
+  fs.rmSync(path.join(nodePtyDir, 'third_party', 'conpty'), { recursive: true, force: true });
+  removeIfEmptyDir(path.join(nodePtyDir, 'third_party'));
+  return nativePath;
+}
+
+function prepareHostNodePty(stagingDir: string, platform: string, arch: string): string {
+  if (platform === 'linux') {
+    return prepareLinuxNodePtyPrebuild(path.join(stagingDir, 'node_modules', 'node-pty'), arch);
+  }
   const nodePty = preparePackagedNodePty(stagingDir, platform, arch);
   if (nodePty.rebuild && !isNonEmptyFile(nodePty.nativePath)) {
     throw new Error(
       `[host:build] node-pty native addon for ${platform}-${arch} is missing or empty: ${nodePty.nativePath}`,
     );
   }
+  return nodePty.nativePath;
+}
+
+export function pruneHostPackagedRuntime(
+  stagingDir: string,
+  options: { platform?: string; arch?: string } = {},
+): { nodePtyNativePath: string } {
+  const platform = options.platform ?? process.platform;
+  const arch = options.arch ?? process.arch;
+  const nodePtyNativePath = prepareHostNodePty(stagingDir, platform, arch);
   const nodePtyDir = path.join(stagingDir, 'node_modules', 'node-pty');
   pruneDebugSymbols(path.join(nodePtyDir, 'build'));
   removeIfEmptyDir(path.join(nodePtyDir, 'prebuilds'));
@@ -62,5 +86,5 @@ export function pruneHostPackagedRuntime(
   removeIfEmptyDir(path.join(nodePtyDir, 'build', 'Debug'));
   removeIfEmptyDir(path.join(nodePtyDir, 'build'));
   prunePackagedRuntime(stagingDir);
-  return { nodePtyNativePath: nodePty.nativePath };
+  return { nodePtyNativePath };
 }

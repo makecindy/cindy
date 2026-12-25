@@ -6,12 +6,15 @@ import {
   createActiveStripTransform,
   createDuplicateToolUseIdRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantOpaque500RecoveryRule,
   createEmptyTextRecoveryRule,
   createEmptyThinkingRecoveryRule,
   createAnthropicContextManagementRecoveryRule,
   createEncryptedContentRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
+  createResponsesCumulativeAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createToolExchangeAdjacencyRecoveryRule,
@@ -24,6 +27,7 @@ import {
   repairToolExchangeAdjacencyFromBody,
   repairToolExchangeStructureFromBody,
   stripEmptyAssistantMessagesFromBody,
+  stripEmptyResponsesAssistantMessagesFromBody,
   stripEmptyTextFromBody,
   stripEmptyThinkingFromBody,
   stripEncryptedContentFromBody,
@@ -37,6 +41,8 @@ import {
   shortenResponsesItemId,
   stripToolUseProviderSpecificFields,
   stripToolUseProviderSpecificFieldsFromBody,
+  stripUnparsedToolInput,
+  stripUnparsedToolInputFromBody,
 } from './transform.js';
 import type { RequestTransformCtx } from './types.js';
 
@@ -560,6 +566,36 @@ describe('stripNonCanonicalResponsesItemIdsFromBody (issue #4738)', () => {
       { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'tool', arguments: '{}' },
       { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
     ]);
+  });
+
+  it('strips unknown tool item IDs from mixed history in one pass', () => {
+    const kept = [
+      { type: 'custom_tool_call', id: 'fc_convertible', call_id: 'call_a', input: '{}' },
+      { type: 'custom_tool_call_output', id: 'ctco_native', call_id: 'call_a', output: 'ok' },
+      { type: 'function_call', id: 'call_legacy', call_id: 'call_b', arguments: '{}' },
+      { type: 'function_call_output', id: 'msg_legacy', call_id: 'call_b', output: 'ok' },
+      { type: 'item_reference', id: 'provider_fc_0' },
+      { type: 'compaction', id: 'provider_compaction' },
+    ];
+    const stripped = [
+      { type: 'message', role: 'assistant', content: [] },
+      { type: 'reasoning', summary: [] },
+      { type: 'custom_tool_call', call_id: 'call_c', input: 'raw' },
+      { type: 'custom_tool_call_output', call_id: 'call_c', output: '{"id":"provider_fc_0"}' },
+      { type: 'function_call', call_id: 'call_d', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_d', output: 'ok' },
+    ];
+    const body = {
+      input: [
+        ...stripped.map((item, index) => ({ ...item, id: `provider_${index}_fc_0` })),
+        ...kept,
+      ],
+      metadata: { id: 'provider_fc_0' },
+      tools: [{ id: 'provider_fc_0' }],
+    };
+    expect(stripNonCanonicalResponsesItemIdsFromBody(buf(body))).toEqual(
+      buf({ ...body, input: [...stripped, ...kept] }),
+    );
   });
 
   it('returns null when every history id is already canonical or absent, and for non-JSON', () => {
@@ -1093,6 +1129,48 @@ describe('Responses tool audio recovery', () => {
   });
 });
 
+describe('Responses cumulative audio recovery', () => {
+  const rule = createResponsesCumulativeAudioRecoveryRule();
+  const audio = { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' };
+  const file = { type: 'input_file', file_data: 'fixture-file' };
+  const oldOutput = { type: 'function_call_output', call_id: 'call-old', output: [audio, file] };
+  const user = { role: 'user', content: [audio, { type: 'input_text', text: 'Continue' }] };
+  const currentOutput = { type: 'custom_tool_call_output', call_id: 'call-new', output: [audio, file] };
+  const input = [{ role: 'user', content: [audio] }, oldOutput, user, currentOutput];
+
+  it('only replaces historical tool audio on the outbound copy', () => {
+    const body = buf({ input, metadata: { audio } });
+    const original = Buffer.from(body);
+    const rewritten = rule.strip(body)!;
+    expect(JSON.parse(rewritten.toString())).toEqual({
+      input: [input[0], { ...oldOutput, output: [
+        { type: 'input_text', text: '[Historical tool audio omitted after the upstream rejected the combined audio input size. Re-read the recording if needed.]' }, file,
+      ] }, user, currentOutput],
+      metadata: { audio },
+    });
+    expect(body).toEqual(original);
+    expect(rule.strip(rewritten)).toBeNull();
+  });
+
+  it('requires an explicit size rejection and a reliable user boundary', () => {
+    expect(rule.matches('The combined audio input is too large. Please shorten the recordings or send fewer recordings together.')).toBe(true);
+    expect(rule.matches('Audio input is not available.')).toBe(false);
+    expect(rule.matches('Invalid audio format.')).toBe(false);
+    expect(rule.matches('Request body too large.')).toBe(false);
+    expect(rule.applyOnUnmatchedRetry).toBe(false);
+    expect(rule.allowExtraRules).toBe(false);
+    for (const body of [
+      Buffer.from('invalid'), buf(null), buf({ input: 'text' }),
+      buf({ input: [oldOutput, currentOutput] }),
+      buf({ input: [user, currentOutput] }),
+      buf({ input: [...input, { role: 'user', content: [] }] }),
+      buf({ input: [...input, { type: 'reasoning', role: 'user', content: 'invalid' }] }),
+      buf({ input, previous_response_id: 'resp_previous' }),
+      buf({ input, conversation: 'conv_previous' }),
+    ]) expect(rule.strip(body)).toBeNull();
+  });
+});
+
 describe('createThreadStripController', () => {
   it('marks active threads and clears them when model changes', () => {
     const controller = createThreadStripController();
@@ -1259,7 +1337,7 @@ describe('recovery rule factories', () => {
     expect(rule.strip(buf({ input: [{ encrypted_content: 'x' }] }))).not.toBeNull();
   });
 
-  it('responses item id prefix rule matches the OpenAI msg/rs prefix error only and strips non-canonical ids (issue #4738)', () => {
+  it('responses item id prefix rule matches OpenAI msg/rs prefix errors and strips non-canonical ids (issue #4738)', () => {
     const rule = createResponsesItemIdPrefixRecoveryRule();
     expect(rule.id).toBe('responses_item_id_prefix');
     expect(rule.enabled()).toBe(true);
@@ -1270,6 +1348,17 @@ describe('recovery rule factories', () => {
     expect(rule.matches('invalid_encrypted_content')).toBe(false);
     expect(rule.strip(buf({ input: [{ type: 'message', id: 'chatcmpl-x_msg_0', role: 'assistant', content: [] }] }))).not.toBeNull();
     expect(rule.strip(buf({ input: [{ type: 'message', id: 'msg_x', role: 'assistant', content: [] }] }))).toBeNull();
+  });
+
+  it.each(['ctc', 'ctco', 'fc', 'fco'])('matches unknown Responses tool IDs when %s is expected', (prefix) => {
+    const rule = createResponsesItemIdPrefixRecoveryRule();
+    expect(rule.matches(`Invalid 'input[6].id': 'provider_fc_0'. Expected an ID that begins with '${prefix}'.`)).toBe(true);
+    expect(rule.matches(JSON.stringify({ error: { message:
+      `Invalid "input[6].id": "provider_fc_0". Expected an ID that begins with "${prefix}_".`,
+    } }))).toBe(true);
+    for (const existing of ['fc_', 'fco_', 'ctc_', 'ctco_', 'call_', 'msg_']) {
+      expect(rule.matches(`Invalid 'input[6].id': '${existing}old'. Expected an ID that begins with '${prefix}'.`)).toBe(false);
+    }
   });
 
   it('responses item id length rule matches the OpenAI 64-char id error and shortens oversized ids (issue #4227)', () => {
@@ -1340,6 +1429,134 @@ describe('recovery rule factories', () => {
         buf({ messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: '', signature: '' }] }] }),
       ),
     ).not.toBeNull();
+  });
+
+  it('stripEmptyResponsesAssistantMessagesFromBody strips blank assistant turns and orphaned reasoning while keeping tool calls and fail-closed items', () => {
+    const poisoned = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+        { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'waiting' }] },
+        { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+      ],
+    });
+    const cleaned = stripEmptyResponsesAssistantMessagesFromBody(poisoned);
+    expect(cleaned).not.toBeNull();
+    expect(JSON.parse(cleaned!.toString('utf8')).input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'start team' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '<subagent_notification>done</subagent_notification>' }] },
+    ]);
+
+    const withToolCall = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: 'run tool' },
+        { type: 'reasoning', id: 'rs_2', summary: [{ type: 'summary_text', text: 'plan' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '   ' }] },
+        { type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+      ],
+    });
+    const cleanedTool = stripEmptyResponsesAssistantMessagesFromBody(withToolCall);
+    expect(cleanedTool).not.toBeNull();
+    expect(JSON.parse(cleanedTool!.toString('utf8')).input).toEqual([
+      { type: 'message', role: 'user', content: 'run tool' },
+      { type: 'reasoning', id: 'rs_2', summary: [{ type: 'summary_text', text: 'plan' }] },
+      { type: 'function_call', call_id: 'call_1', name: 'read', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call_1', output: 'ok' },
+    ]);
+
+    const withMixedParts = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [
+            { type: 'output_text', text: '\n' },
+            { type: 'output_text', text: 'kept' },
+          ],
+        },
+      ],
+    });
+    const cleanedMixed = stripEmptyResponsesAssistantMessagesFromBody(withMixedParts);
+    expect(cleanedMixed).not.toBeNull();
+    expect(JSON.parse(cleanedMixed!.toString('utf8')).input).toEqual([
+      {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'kept' }],
+      },
+    ]);
+
+    const unknownField = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '\n' }], tool_calls: [{ id: 'c1' }] },
+      ],
+    });
+    expect(stripEmptyResponsesAssistantMessagesFromBody(unknownField)).toBeNull();
+
+    const withMcpCall = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: 'call mcp' },
+        { type: 'reasoning', id: 'rs_mcp', summary: [{ type: 'summary_text', text: 'plan mcp' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'mcp_call', id: 'mcp_1', server_label: 'docs', name: 'search', arguments: '{}' },
+      ],
+    });
+    const cleanedMcp = stripEmptyResponsesAssistantMessagesFromBody(withMcpCall);
+    expect(cleanedMcp).not.toBeNull();
+    expect(JSON.parse(cleanedMcp!.toString('utf8')).input).toEqual([
+      { type: 'message', role: 'user', content: 'call mcp' },
+      { type: 'reasoning', id: 'rs_mcp', summary: [{ type: 'summary_text', text: 'plan mcp' }] },
+      { type: 'mcp_call', id: 'mcp_1', server_label: 'docs', name: 'search', arguments: '{}' },
+    ]);
+
+    const clean = buf({
+      model: 'gpt-6.2-sol',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'hello' }] },
+      ],
+    });
+    expect(stripEmptyResponsesAssistantMessagesFromBody(clean)).toBeNull();
+    expect(stripEmptyResponsesAssistantMessagesFromBody(buf({ messages: [{ role: 'assistant', content: '\n' }] }))).toBeNull();
+  });
+
+  it('empty-responses-assistant recovery rules enforce status, bounded buffering, and opaque 500 exclusions', () => {
+    const explicitRule = createEmptyResponsesAssistantMessageRecoveryRule();
+    expect(explicitRule.id).toBe('empty_responses_assistant_message');
+    expect(explicitRule.statusCodes).toEqual([400, 422, 500]);
+    expect(explicitRule.boundedErrorBody).toBe(true);
+    expect(explicitRule.applyOnUnmatchedRetry).toBe(false);
+    expect(explicitRule.allowExtraRules).toBe(false);
+    expect(explicitRule.matches('messages.3.content.0: text content blocks must contain non-whitespace text')).toBe(true);
+    expect(explicitRule.matches("Invalid request: the message at position 2 with role 'assistant' must not be empty")).toBe(true);
+    expect(explicitRule.matches('input[3].content[0].text cannot be empty')).toBe(true);
+    expect(explicitRule.matches('Internal server error')).toBe(false);
+
+    const opaque500Rule = createEmptyResponsesAssistantOpaque500RecoveryRule();
+    expect(opaque500Rule.id).toBe('empty_responses_assistant_opaque_500');
+    expect(opaque500Rule.statusCodes).toEqual([500]);
+    expect(opaque500Rule.boundedErrorBody).toBe(true);
+    expect(opaque500Rule.applyOnUnmatchedRetry).toBe(false);
+    expect(opaque500Rule.allowExtraRules).toBe(false);
+    expect(opaque500Rule.matches('Internal server error')).toBe(true);
+    expect(opaque500Rule.matches('rate limit exceeded')).toBe(false);
+    expect(opaque500Rule.matches('server overloaded')).toBe(false);
+    expect(opaque500Rule.matches('invalid_api_key')).toBe(false);
+    expect(opaque500Rule.matches('maximum context length exceeded')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"type":"rate_limit_error","code":"rate_limit_exceeded"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"type":"overloaded_error"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"type":"authentication_error"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"insufficient_quota"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"context_length_exceeded"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"usage_limit_exceeded"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"billing_error"}}')).toBe(false);
+    expect(opaque500Rule.matches('{"error":{"code":"budget_exceeded"}}')).toBe(false);
   });
 
   it('image-generation-id rule matches only its error text, is always-on by default, and strips malformed items', () => {
@@ -2237,5 +2454,112 @@ describe('Anthropic context management recovery (#7041)', () => {
     }
     expect(rule.applyOnUnmatchedRetry).toBe(false);
     expect(rule.allowExtraRules).toBe(false);
+  });
+});
+
+describe('stripUnparsedToolInputFromBody', () => {
+  const parseFailure = '<tool_use_error>InputValidationError: Bash was called with input that could not be parsed as JSON.\n'
+    + 'You sent (first 19 of 19 bytes): {"command":"echo hi\nRetry with valid JSON.</tool_use_error>';
+  const schemaFailure = '<tool_use_error>InputValidationError: Bash failed due to the following issue:\n'
+    + 'The parameter `command` type is expected as `string` but provided as `number`</tool_use_error>';
+
+  it('keeps earlier and later results when a tool ID is reused', () => {
+    const read = { role: 'assistant', content: [{ type: 'tool_use', id: 'a', name: 'Read', input: { file_path: 'log' } }] };
+    const result = (is_error: boolean) => ({
+      role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', is_error, content: parseFailure }],
+    });
+    const broken = { role: 'assistant', content: [
+      { type: 'tool_use', id: 'a', name: 'Bash', input: { __unparsedToolInput: { raw: '{', len: 1 } } },
+    ] };
+    const messages = [read, result(false), broken, result(true), read, result(true)];
+    const cleaned = stripUnparsedToolInputFromBody(buf({ messages }));
+    expect(JSON.parse(cleaned!.toString()).messages).toEqual([read, result(false), read, result(true)]);
+  });
+
+  it('removes the unparsed tool_use and its paired parse-failure result while keeping valid calls and schema errors', () => {
+    const body = buf({
+      model: 'claude-test',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'run it' }] },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'checking' },
+            { type: 'tool_use', id: 'toolu_bad', name: 'Bash', input: { __unparsedToolInput: { raw: '{"command":"echo hi', len: 19 } } },
+            { type: 'tool_use', id: 'toolu_schema', name: 'Bash', input: { command: 123 } },
+          ],
+        },
+        {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'toolu_bad', is_error: true, content: parseFailure },
+            { type: 'tool_result', tool_use_id: 'toolu_schema', is_error: true, content: schemaFailure },
+          ],
+        },
+      ],
+    });
+    const out = stripUnparsedToolInputFromBody(body);
+    expect(out).not.toBeNull();
+    const parsed = JSON.parse(out!.toString()) as { messages: Array<{ role: string; content: unknown[] }> };
+    expect(parsed.messages).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'run it' }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'checking' },
+          { type: 'tool_use', id: 'toolu_schema', name: 'Bash', input: { command: 123 } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'toolu_schema', is_error: true, content: schemaFailure }],
+      },
+    ]);
+    expect(stripUnparsedToolInputFromBody(out!)).toBeNull();
+  });
+
+  it('drops messages that become empty and leaves clean or unrelated requests untouched', () => {
+    const target = buf({
+      model: 'claude-test',
+      messages: [
+        { role: 'user', content: 'run it' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_bad', name: 'Bash', input: { __unparsedToolInput: { raw: '{', len: 1 } } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bad', is_error: true, content: parseFailure }] },
+      ],
+    });
+    const parsed = JSON.parse(stripUnparsedToolInputFromBody(target)!.toString()) as { messages: unknown[] };
+    expect(parsed.messages).toEqual([{ role: 'user', content: 'run it' }]);
+
+    const clean = buf({
+      model: 'claude-test',
+      messages: [
+        { role: 'user', content: 'run it' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_ok', name: 'Bash', input: { command: 'echo hi' } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_ok', is_error: false, content: 'hi' }] },
+      ],
+    });
+    expect(stripUnparsedToolInputFromBody(clean)).toBeNull();
+    expect(stripUnparsedToolInputFromBody(buf({ messages: [{ role: 'assistant', content: [{ type: 'tool_use', id: 'x', input: { command: 123 } }] }] }))).toBeNull();
+    expect(stripUnparsedToolInputFromBody(Buffer.from('invalid'))).toBeNull();
+    expect(stripUnparsedToolInputFromBody(buf({ input: [] }))).toBeNull();
+  });
+
+  it('keeps a parse-failure result whose tool_use is not unparsed and supports the parsed-object transform', () => {
+    const body = {
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_schema', name: 'Bash', input: { command: 123 } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_schema', is_error: true, content: parseFailure }] },
+      ],
+    };
+    expect(stripUnparsedToolInputFromBody(buf(body))).toBeNull();
+    expect(stripUnparsedToolInput(body, ctx)).toBeNull();
+
+    const unparsed = {
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_bad', name: 'Bash', input: { __unparsedToolInput: { raw: '{', len: 1 } } }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bad', is_error: true, content: parseFailure }] },
+      ],
+    };
+    expect(stripUnparsedToolInput(unparsed, ctx)).toEqual({ messages: [] });
   });
 });

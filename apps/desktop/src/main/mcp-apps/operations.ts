@@ -23,6 +23,7 @@ export const mcpAppOperationSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('file-read'), viewId: id, token: z.string().uuid(),
     offset: z.number().int().nonnegative().max(MCP_APP_FILE_MAX_BYTES - 1).multipleOf(MCP_APP_FILE_BLOCK_BYTES) }).strict(),
   z.object({ op: z.literal('open-resource'), source: z.object({ instanceId: id, viewId: id,
+    messageActionId: id.optional(),
     composerAction: z.object({ id: z.string().uuid(), contributionId: id }).strict().optional(),
   }), openId: id.optional(), context: McpUiHostContextSchema.default({}) }),
   z.object({ op: z.literal('cancel-open'), openId: id }),
@@ -185,10 +186,11 @@ export function createNodeMcpAppInvoker(
   host: McpAppsHost,
   assertCurrent: () => void,
   isSameAccount: () => boolean,
+  sessionPage?: (sessionId: string) => Promise<McpAppResourceBinding>,
 ) {
   return async (caller: string, sessionId: string, input: unknown): Promise<unknown> => {
     assertCurrent();
-    const result = await handleMcpAppOperation(host, caller, sessionId, input, undefined, undefined, undefined, isSameAccount());
+    const result = await handleMcpAppOperation(host, caller, sessionId, input, undefined, sessionPage, undefined, isSameAccount());
     assertCurrent();
     return result;
   };

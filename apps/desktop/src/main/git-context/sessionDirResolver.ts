@@ -37,14 +37,16 @@ export function extractLeadingCdDir(
   pathPlatform: NodeJS.Platform = process.platform,
 ): string | null {
   const match = /^\s*cd\s+(?:--\s+)?(?:'([^'\n]+)'|"([^"\n]+)"|([^\s;&|]+))\s*&&/.exec(command);
-  const dir = match?.[1] ?? match?.[2] ?? match?.[3];
+  const quotedDir = match?.[1] ?? match?.[2];
+  const dir = quotedDir ?? match?.[3];
+  const isQuotedWin32DrivePath = pathPlatform === 'win32' &&
+    quotedDir !== undefined && /^[a-zA-Z]:[\\/]/.test(quotedDir) && !match?.[2]?.endsWith('\\');
   const remaining = match ? command.slice(match[0].length) : '';
   const hasLaterDirectorySwitch = /(?:^|[\s;&|()'"])(?:cd|pushd|popd)(?=[\s;&|()'"]|$)/.test(remaining);
   // eslint-disable-next-line no-control-regex -- Reject control bytes in shell-derived directories.
-  if (dir && !hasLaterDirectorySwitch && !/[\x00-\x1f$`\\*?{}]/.test(dir) && path.isAbsolute(dir)) {
-    return posixDriveToWin32(dir, pathPlatform);
-  }
-  return null;
+  if (!dir || hasLaterDirectorySwitch || /[\x00-\x1f$`*?{}]/.test(dir)) return null;
+  if (dir.includes('\\')) return isQuotedWin32DrivePath ? path.win32.normalize(dir) : null;
+  return path.isAbsolute(dir) ? posixDriveToWin32(dir, pathPlatform) : null;
 }
 
 export function extractDirCandidate(

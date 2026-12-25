@@ -6,14 +6,8 @@ import {
 } from '../agent/wave4/regionalRegistrationCore.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
+import type { readWechatChannelSettings } from '../../../desktop/src/main/im/wechat/channelSettings.js';
 import type { HostFamilyAssembly } from './context.js';
-
-const imStatusFields = {
-  kind: 'required',
-  appId: 'optional',
-  reason: 'optional',
-  code: 'optional',
-} as const;
 
 const wecomConfigFields = {
   result: {
@@ -22,7 +16,9 @@ const wecomConfigFields = {
     ownerUserId: 'required',
     lifecycleAnnouncement: 'required',
   } satisfies ResultFields<Omit<WecomConfigState, 'saveErrorStatus'>>,
-  'result.status': imStatusFields,
+  'result.status|0': { kind: 'required' },
+  'result.status|1': { kind: 'required', appId: 'required' },
+  'result.status|2': { kind: 'required', reason: 'required', code: 'optional' },
 } as const;
 
 const wecomSetConfigFields = {
@@ -33,8 +29,12 @@ const wecomSetConfigFields = {
     ownerUserId: 'required',
     lifecycleAnnouncement: 'required',
   } satisfies ResultFields<WecomConfigState>,
-  'result.status': imStatusFields,
-  'result.saveErrorStatus': imStatusFields,
+  'result.status|0': { kind: 'required' },
+  'result.status|1': { kind: 'required', appId: 'required' },
+  'result.status|2': { kind: 'required', reason: 'required', code: 'optional' },
+  'result.saveErrorStatus|0': { kind: 'required' },
+  'result.saveErrorStatus|1': { kind: 'required', appId: 'required' },
+  'result.saveErrorStatus|2': { kind: 'required', reason: 'required', code: 'optional' },
 } as const;
 
 const wecomRegistrationBeginFields = {
@@ -53,6 +53,10 @@ const okFields = {
   result: { ok: 'required' },
 } as const;
 
+const startedFields = {
+  result: { started: 'required' },
+} as const;
+
 const lifecycleAnnouncementFields = {
   result: {
     ok: 'required',
@@ -63,6 +67,16 @@ const lifecycleAnnouncementFields = {
 const resultFields = {
   'botImConnection:wecom-registration-begin': wecomRegistrationBeginFields,
   'botImConnection:wecom-registration-cancel': okFields,
+  'wechatBot:authorize': startedFields,
+  'wechatBot:cancel-authorization': okFields,
+  'wechatBot:set-working-directory': {
+    result: {
+      version: 'required',
+      workingDir: 'required',
+      companionBotId: 'optional',
+      workingDirAvailable: 'required',
+    } satisfies ResultFields<ReturnType<typeof readWechatChannelSettings>>,
+  },
   'wecomBot:disconnect': wecomConfigFields,
   'wecomBot:get-status': wecomConfigFields,
   'wecomBot:reconnect': wecomConfigFields,
@@ -74,11 +88,13 @@ const resultFields = {
 
 type Channel = keyof typeof resultFields & RegionalRegistrationChannel;
 
-export interface RegionalRegistrationSources {
-  readonly captureRegionalRegistration: (
-    request: HostIpcHandlerContext,
-    channel: Channel,
-  ) => (args: readonly unknown[]) => Promise<unknown>;
+declare module './family-ports.js' {
+  interface HostFamilySources {
+    readonly captureRegionalRegistration: (
+      request: HostIpcHandlerContext,
+      channel: Channel,
+    ) => (args: readonly unknown[]) => Promise<unknown>;
+  }
 }
 
 export const wave4ImRegionalRegistrationFamily = {
@@ -88,14 +104,11 @@ export const wave4ImRegionalRegistrationFamily = {
   },
   nativeOwnerPushChannels: [...REGIONAL_REGISTRATION_PUSH_CHANNELS],
   resultFields,
-  bind(ctx: RegionalRegistrationSources) {
+  bind(ctx) {
     const bind = (name: Channel): HostIpcBinding => (args, request) => {
       getHostDocumentLifetime(request);
       return ctx.captureRegionalRegistration(request, name)(args);
     };
     return Object.fromEntries((Object.keys(resultFields) as Channel[]).map(name => [name, bind(name)]));
   },
-} satisfies Omit<HostFamilyAssembly, 'ports' | 'bind'> & {
-  readonly ports: { readonly [K in keyof RegionalRegistrationSources]: 'lazy' };
-  bind(ctx: RegionalRegistrationSources): Record<string, HostIpcBinding>;
-};
+} satisfies HostFamilyAssembly;

@@ -7,7 +7,7 @@ import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../ac
 import { createTurnNotificationRegistry, setTurnSilenceProbe, stampTurnCompletionPolicy } from '../../../maker-ipc/turnNotificationState';
 
 import type { AgentEvent, InteractionDecision, InteractionRequest, InteractionResolver, Session, SessionSendResult } from '@cindy/maker-core';
-import type { ChannelIM } from '@cindy/im';
+import { BlueBubblesIM, type ChannelIM } from '@cindy/im';
 import type { AgentHandoffHistoryRow } from '../../../localDb/agentHandoffHistory';
 
 const mocks = vi.hoisted(() => ({
@@ -345,6 +345,34 @@ async function runTurn(scopeKey: string, text = 'hello'): Promise<void> {
 
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
+
+it('reports pending inbound input only for the target session while a turn is in flight', async () => {
+  const maker = getMaker() as unknown as { createSession: ReturnType<typeof vi.fn> };
+  const originalCreate = maker.createSession.getMockImplementation()!;
+  let release!: (result: SessionSendResult) => void;
+  maker.createSession.mockImplementation(async (args: { id?: string }) => {
+    const session = await originalCreate(args);
+    const harness = harnesses.get(session.id)!;
+    harness.send.mockImplementationOnce(async (
+      _message: unknown,
+      opts?: { beforeProviderStart?: () => Promise<void>; onAccepted?: () => Promise<void> | void },
+    ) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      return await new Promise<SessionSendResult>((resolve) => { release = resolve; });
+    });
+    return session;
+  });
+  const sessionId = sessionIdFor('T1', 'U1', '200.1');
+  const turn = runTurn('200.1');
+  await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+  expect(runner.hasPendingSessionInput?.(sessionId)).toBe(true);
+  expect(runner.hasPendingSessionInput?.('another-session')).toBe(false);
+  release({ accepted: true } as SessionSendResult);
+  harnesses.get(sessionId)!.emit({ type: 'done', data: null } as AgentEvent);
+  await turn;
+  await vi.waitFor(() => expect(runner.hasPendingSessionInput?.(sessionId)).toBe(false));
+});
 
 const questionCases = (['telegram', 'feishu', 'discord'] as const).flatMap(channel =>
   (['async', 'blocking'] as const).flatMap(mode =>
@@ -801,6 +829,265 @@ describe('turnRunner 渠道任务后台结果回传', () => {
     }
   });
 
+  it.each(['rich-card', 'chunked-text'] as const)('%s 预启动转发不附带已显式交付的成品图', async (kind) => {
+    const stub = streamingHandleStub();
+    mocks.slackIm.startStreamingText.mockResolvedValue(stub);
+    if (kind === 'chunked-text') {
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind, im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+      } }, fakeRepo, fakeCards);
+    }
+    const h = makeSessionHarness('delivered-artifact-background');
+    runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+    const absPath = path.resolve('original.png');
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath });
+    h.emit({ type: 'tool_result_full', data: {
+      fullText: JSON.stringify({ xdt_image_url: 'xdt-image://original' }),
+    } });
+    h.emit({ type: 'tool_result_full', data: {
+      fullText: JSON.stringify({ ok: true, messageId: 'media-1', deliveredArtifacts: [absPath] }),
+    } });
+    h.emit({ type: 'text', data: { text: '已单独发送原图', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    if (kind === 'rich-card') {
+      await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledOnce());
+      expect(stub.addExtraImageAbsPath).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledWith(
+        'U1', '已单独发送原图', { threadTs: undefined },
+      ));
+      expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each([
+    { name: 'images over the limit', count: 6, results: [], unsent: 2 },
+    { name: 'a rejected size and a failed upload', count: 3, results: ['TOO_LARGE', 'UPLOAD_FAIL'], unsent: 2 },
+    { name: 'both', count: 5, results: ['SEND_REJECTED:-1'], unsent: 2 },
+    { name: 'nothing for an unknown delivery', count: 2, results: ['SEND_FAIL'], unsent: 0 },
+    { name: 'nothing when every image is sent', count: 4, results: [], unsent: 0 },
+  ])('chunked-text background output reports $name', async ({ count, results, unsent }) => {
+    runner = createTurnRunner({ ...fakeAdapter, output: {
+      kind: 'chunked-text', im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+    } }, fakeRepo, fakeCards);
+    const h = makeSessionHarness('image-limit-background');
+    runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+    mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({ absPath: path.resolve(url.slice('xdt-image://'.length)) }));
+    const reasons = [...results];
+    const steps: string[] = [];
+    mocks.slackIm.sendFile.mockImplementation(async () => {
+      steps.push('file');
+      const reason = reasons.shift();
+      return reason ? { ok: false, reason, messageId: '' } : { ok: true, messageId: 'file' };
+    });
+    mocks.slackIm.sendMarkdownText.mockImplementation(async () => { steps.push('text'); });
+    try {
+      h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({
+        xdt_image_urls: Array.from({ length: count }, (_, index) => `xdt-image://image-${index}.png`),
+      }) } });
+      h.emit({ type: 'done', data: {} });
+      const files = Array.from({ length: Math.min(count, 4) }, () => 'file');
+      await vi.waitFor(() => expect(steps).toEqual(unsent ? [...files, 'text'] : files));
+      await runner.disposeAllSessions();
+      expect(mocks.slackIm.sendMarkdownText.mock.calls).toEqual(unsent
+        ? [['U1', `有 ${unsent} 张图片未能作为附件发送。`, { threadTs: undefined }]] : []);
+    } finally {
+      mocks.slackIm.sendFile.mockImplementation(async () => ({ ok: true, messageId: 'file' }));
+      mocks.slackIm.sendMarkdownText.mockReset();
+    }
+  });
+
+  describe('images left out of both the reply text and the attachments', () => {
+    const imageBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const imageUrl = (name: string) => `cindy-media://blobs/${name}.png`;
+    const imagePath = (url: string) => path.resolve('/synthetic', url.replace(/^[\w-]+:\/\/blobs\//, ''));
+    const missing = new Set<string>();
+    let steps: string[];
+
+    beforeEach(async () => {
+      steps = [];
+      missing.clear();
+      const actual = await vi.importActual<typeof import('../localMarkdownImages')>('../localMarkdownImages');
+      mocks.materializeLocalMarkdownImages.mockImplementation((params: Parameters<typeof actual.materializeLocalMarkdownImages>[0]) =>
+        actual.materializeLocalMarkdownImages(params, {
+          realpath: async (value) => {
+            if (missing.has(value)) throw new Error('ENOENT');
+            return value;
+          },
+          stat: async () => ({ isFile: () => true, size: imageBytes.length }),
+          readFile: async () => imageBytes,
+          materialize: async (_sessionId, text) => text,
+          resolveMediaUrl: (url) => ({ absPath: imagePath(url) }),
+        }));
+      mocks.resolveXdtImageUrl.mockImplementation((url: string) => ({ absPath: imagePath(url) }));
+      mocks.slackIm.sendMarkdownText.mockImplementation(async (_userId: string, text: string) => { steps.push(text); });
+      mocks.slackIm.sendFile.mockImplementation(async () => { steps.push('file'); return { ok: true, messageId: 'file' }; });
+    });
+    afterEach(async () => {
+      await runner.disposeAllSessions();
+      mocks.slackIm.sendFile.mockReset().mockImplementation(async () => ({ ok: true, messageId: 'file' }));
+      mocks.slackIm.sendMarkdownText.mockReset();
+    });
+
+    const emitImages = (h: SessionHarness, toolImages: number, text: string) => {
+      if (toolImages) h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({
+        xdt_image_urls: Array.from({ length: toolImages }, (_, index) => imageUrl(`tool${index}`)),
+      }) } });
+      h.emit({ type: 'text', data: { text, isFinal: true } });
+    };
+    const startBackground = () => {
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal: vi.fn(async () => undefined),
+      } }, fakeRepo, fakeCards);
+      const h = makeSessionHarness('merged-image-notice');
+      runner.attachSessionOutput(h.session, 'U1', undefined, 'other-task');
+      return h;
+    };
+    const bodyImage = `说明 ![图](${imageUrl('body')})`;
+
+    it.each([
+      { name: 'merges both counts', limit: 4, tools: 5, text: bodyImage, ending: 'done', expected: '说明 图\n\n有 2 张图片未能作为附件发送。', reported: true },
+      { name: 'keeps the merged notice ahead of an error', limit: 4, tools: 6, text: bodyImage, ending: 'error',
+        expected: expect.stringMatching(/^说明 图\n\n有 3 张图片未能作为附件发送。\n\n[\s\S]*synthetic failure/), reported: true },
+      { name: 'keeps the text count when attachments fit', limit: 4, tools: 4, text: bodyImage, ending: 'done', expected: '说明 图\n\n有 1 张图片未能作为附件发送。', reported: true },
+      { name: 'leaves a pure attachment overflow to the channel', limit: 4, tools: 6, text: '说明', ending: 'done', expected: '说明', reported: undefined },
+      { name: 'does not count an attached image again', limit: 4, tools: 5, text: `说明 ![图](${imageUrl('tool4')})`, ending: 'done', expected: '说明 图', reported: undefined },
+      { name: 'keeps the text count for a channel without a limit', limit: undefined, tools: 5, text: bodyImage, ending: 'done', expected: '说明 图\n\n有 1 张图片未能作为附件发送。', reported: undefined },
+    ])('main reply $name', async ({ limit, tools, text, ending, expected, reported }) => {
+      const commitFinal = vi.fn(async (_output: Parameters<Extract<ImChannelAdapter['output'], { kind: 'chunked-text' }>['commitFinal']>[0]) => undefined);
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal, ...(limit ? { maxReplyImages: limit } : {}),
+      } }, fakeRepo, fakeCards);
+      await runTurn('100.1');
+      const h = harnesses.get(sessionIdFor('T1', 'U1', '100.1'))!;
+      Object.assign(h.session, { getStatus: () => 'active', hasStartedClosing: () => false });
+      emitImages(h, tools, text);
+      h.emit(ending === 'done' ? { type: 'done', data: {} } : { type: 'error', data: { message: 'synthetic failure', isTerminal: true } });
+      await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const committed = commitFinal.mock.calls[0]![0];
+      expect(committed.text).toEqual(expected);
+      expect(committed.unsentImagesReported).toBe(reported);
+      expect(committed.mediaAbsPaths).toHaveLength(tools);
+    });
+
+    it.each([
+      { name: 'text and overflow', tools: 5, text: bodyImage, reasons: [], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 2 张图片未能作为附件发送。'] },
+      { name: 'text, overflow and a rejected file', tools: 5, text: bodyImage, reasons: ['TOO_LARGE'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 3 张图片未能作为附件发送。'] },
+      { name: 'text and a rejected file', tools: 4, text: bodyImage, reasons: ['UPLOAD_FAIL'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 2 张图片未能作为附件发送。'] },
+      { name: 'text and an unknown delivery', tools: 4, text: bodyImage, reasons: ['SEND_FAIL'], expected: ['说明 图', 'file', 'file', 'file', 'file', '有 1 张图片未能作为附件发送。'] },
+      { name: 'text without any attachment', tools: 0, text: '说明 ![图](/synthetic/missing.png)', reasons: [], expected: ['说明 图\n\n有 1 张图片未能作为附件发送。'] },
+    ])('background output reports $name once', async ({ tools, text, reasons, expected }) => {
+      const pending: string[] = [...reasons];
+      mocks.slackIm.sendFile.mockImplementation(async () => {
+        steps.push('file');
+        const reason = pending.shift();
+        return reason ? { ok: false, reason, messageId: '' } : { ok: true, messageId: 'file' };
+      });
+      const h = startBackground();
+      emitImages(h, tools, text);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(steps).toHaveLength(expected.length));
+      await runner.disposeAllSessions();
+      expect(steps).toEqual(expected);
+    });
+
+    const overlapCases = [
+      { name: 'a missing overflow image', tools: 5, gone: ['tool4'], text: `![图](${imageUrl('tool4')})`, body: '图', unsent: 1 },
+      { name: 'repeats and aliases of a missing overflow image', tools: 5, gone: ['tool4'],
+        text: `![图](${imageUrl('tool4')}) ![图](${imageUrl('tool4')}) ![图](xdt-image://blobs/tool4.png) ![图](/synthetic/./tool4.png) ![图](/synthetic/sub/../tool4.png)`,
+        body: '图 图 图 图 图', unsent: 1 },
+      { name: 'an overflow image named by a rejected local path', tools: 5, gone: [], text: '![图](/synthetic/tool4.png)', body: '图', unsent: 1 },
+      { name: 'different missing images', tools: 5, gone: ['tool4', 'body'],
+        text: `![图](${imageUrl('tool4')}) ![图](${imageUrl('body')})`, body: '图 图', unsent: 2 },
+      { name: 'one of two overflow images', tools: 6, gone: ['tool4'], text: `![图](${imageUrl('tool4')})`, body: '图', unsent: 2 },
+      { name: 'both overflow images', tools: 6, gone: ['tool4', 'tool5'],
+        text: `![图](${imageUrl('tool4')}) ![图](${imageUrl('tool5')})`, body: '图 图', unsent: 2 },
+      { name: 'a missing image within the limit and another overflow image', tools: 5, gone: ['tool0'],
+        text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 2 },
+      { name: 'a missing overflow image beside external and relative images', tools: 5, gone: ['tool4'],
+        text: `![图](${imageUrl('tool4')}) ![外部](https://example.org/tool4.png) ![相对](./tool4.png)`,
+        body: '图 ![外部](https://example.org/tool4.png) ![相对](./tool4.png)', unsent: 1 },
+    ];
+
+    it.each(overlapCases)('main reply counts $name once', async ({ tools, gone, text, body, unsent }) => {
+      for (const name of gone) missing.add(imagePath(imageUrl(name)));
+      const commitFinal = vi.fn(async (_output: Parameters<Extract<ImChannelAdapter['output'], { kind: 'chunked-text' }>['commitFinal']>[0]) => undefined);
+      runner = createTurnRunner({ ...fakeAdapter, output: {
+        kind: 'chunked-text', im: fakeAdapter.im, commitFinal, maxReplyImages: 4,
+      } }, fakeRepo, fakeCards);
+      await runTurn('100.1');
+      const h = harnesses.get(sessionIdFor('T1', 'U1', '100.1'))!;
+      Object.assign(h.session, { getStatus: () => 'active', hasStartedClosing: () => false });
+      emitImages(h, tools, text);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledTimes(1));
+      const committed = commitFinal.mock.calls[0]![0];
+      expect(committed.text).toBe(`${body}\n\n有 ${unsent} 张图片未能作为附件发送。`);
+      expect(committed.unsentImagesReported).toBe(true);
+      expect(committed.mediaAbsPaths).toEqual(Array.from({ length: tools }, (_, index) => imagePath(imageUrl(`tool${index}`))));
+    });
+
+    it.each([
+      ...overlapCases.map((item) => ({ ...item, reason: 'UPLOAD_FAIL' })),
+      { name: 'a missing attachment that fails to upload', tools: 4, gone: ['tool0'], text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 1, reason: 'UPLOAD_FAIL' },
+      { name: 'a missing attachment with an unknown delivery', tools: 4, gone: ['tool0'], text: `![图](${imageUrl('tool0')})`, body: '图', unsent: 1, reason: 'SEND_FAIL' },
+      { name: 'different images missing from the text and the upload', tools: 4, gone: ['tool0', 'body'],
+        text: `![图](${imageUrl('body')})`, body: '图', unsent: 2, reason: 'UPLOAD_FAIL' },
+    ])('background output counts $name once ($reason)', async ({ tools, gone, text, body, unsent, reason }) => {
+      for (const name of gone) missing.add(imagePath(imageUrl(name)));
+      const attempted: string[] = [];
+      mocks.slackIm.sendFile.mockImplementation((async (_userId: string, absPath: string) => {
+        steps.push('file');
+        attempted.push(absPath);
+        return missing.has(absPath) ? { ok: false, reason, messageId: '' } : { ok: true, messageId: 'file' };
+      }) as unknown as typeof mocks.slackIm.sendFile);
+      const h = startBackground();
+      emitImages(h, tools, text);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(steps).toHaveLength(6));
+      await runner.disposeAllSessions();
+      expect(steps).toEqual([body, 'file', 'file', 'file', 'file', `有 ${unsent} 张图片未能作为附件发送。`]);
+      expect(attempted).toEqual(Array.from({ length: 4 }, (_, index) => imagePath(imageUrl(`tool${index}`))));
+    });
+
+    it('background output still reports images missing from the text when an attachment throws', async () => {
+      mocks.slackIm.sendFile.mockRejectedValue(new Error('synthetic failure'));
+      const h = startBackground();
+      emitImages(h, 4, bodyImage);
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('transpond finalize failed')));
+      expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1);
+      expect(steps).toEqual(['说明 图', '有 1 张图片未能作为附件发送。']);
+    });
+
+    it.each([
+      { name: 'a rejected file', tools: 3, reasons: ['UPLOAD_FAIL'], noticeFails: false, unsent: 1 },
+      { name: 'a rejected file and overflow', tools: 6, reasons: ['TOO_LARGE'], noticeFails: false, unsent: 3 },
+      { name: 'overflow alone', tools: 5, reasons: [], noticeFails: false, unsent: 1 },
+      { name: 'a rejected file while the notice fails too', tools: 3, reasons: ['UPLOAD_FAIL'], noticeFails: true, unsent: 1 },
+      { name: 'only an unknown delivery', tools: 3, reasons: ['SEND_FAIL'], noticeFails: false, unsent: 0 },
+    ])('background output keeps the known count when a later attachment throws after $name', async ({ tools, reasons, noticeFails, unsent }) => {
+      const pending: string[] = [...reasons];
+      mocks.slackIm.sendFile.mockImplementation(async () => {
+        steps.push('file');
+        const reason = pending.shift();
+        if (reason) return { ok: false, reason, messageId: '' };
+        throw new Error('synthetic attachment failure');
+      });
+      if (noticeFails) mocks.slackIm.sendMarkdownText.mockImplementation(async (_userId: string, text: string) => {
+        steps.push(text);
+        if (text !== '说明') throw new Error('synthetic notice failure');
+      });
+      const h = startBackground();
+      emitImages(h, tools, '说明');
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith('transpond finalize failed (non-fatal): synthetic attachment failure'));
+      await runner.disposeAllSessions();
+      expect(steps).toEqual(['说明', ...Array.from({ length: reasons.length + 1 }, () => 'file'),
+        ...(unsent ? [`有 ${unsent} 张图片未能作为附件发送。`] : [])]);
+    });
+  });
+
   it('远端后台轮次不把媒体路径作为本地文件发送', async () => {
     const h = makeSessionHarness('remote-background');
     Object.assign(h.session, { remoteHostId: 'ssh-host' });
@@ -1042,6 +1329,233 @@ describe('turnRunner 渠道任务后台结果回传', () => {
       await vi.waitFor(() => expect(stub.finalize).toHaveBeenCalledExactlyOnceWith('conclusion'));
       expect(mocks.slackIm.startStreamingText).toHaveBeenCalledExactlyOnceWith('U1', undefined, { activeOnly: true, threadTs: undefined });
     } else expect(mocks.slackIm.startStreamingText).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('rechecks the recovered iMessage owner-dm destination before relaying text and image attachments (current=%s)', async current => {
+    const h = makeSessionHarness('imessage-owner-dm-recovery');
+    const commitFinal = vi.fn(async () => undefined);
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    const finalRouteCurrent = vi.fn(async () => current);
+    const request = { sessionId: h.session.id, clientId: 'imessage-input-1' };
+    const toolImagePath = path.resolve('tool-result.png');
+    const markdownImagePath = path.resolve('markdown-result.png');
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: toolImagePath });
+    mocks.materializeLocalMarkdownImages.mockResolvedValueOnce({
+      text: '异步任务完成\n\n成品图',
+      absPaths: [markdownImagePath],
+    });
+    const route = { attached: false, replyInputBound: true, replyRequest: request, finalRouteCurrent };
+    for (let i = 0; i < 2; i++) runner.attachSessionOutput(h.session, 'iMessage;-;+15551234567', route, 'other-task');
+    h.emit({ type: 'text', turnScope: 'background', data: { text: 'internal report' } });
+    h.emit({
+      type: 'tool_result_full',
+      data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://tool-result' }) },
+    });
+    h.emit({
+      type: 'text',
+      data: { text: '异步任务完成\n\n![成品图](/tmp/markdown-result.png)', isFinal: true },
+    });
+    h.emit({ type: 'done', data: {} });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(current ? 3 : 1));
+    if (current) {
+      await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(2));
+      expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledExactlyOnceWith(
+        'iMessage;-;+15551234567',
+        '异步任务完成\n\n成品图',
+        { threadTs: undefined },
+      );
+      expect(mocks.slackIm.sendFile).toHaveBeenNthCalledWith(
+        1,
+        'iMessage;-;+15551234567',
+        toolImagePath,
+        undefined,
+        { threadTs: undefined },
+      );
+      expect(mocks.slackIm.sendFile).toHaveBeenNthCalledWith(
+        2,
+        'iMessage;-;+15551234567',
+        markdownImagePath,
+        undefined,
+        { threadTs: undefined },
+      );
+    } else {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+      expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['route-changed', 'send-failed'] as const)('stops sending later callback attachments when %s occurs mid-batch', async mode => {
+    const h = makeSessionHarness(`imessage-owner-dm-mid-batch-${mode}`);
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    let routeValid = true;
+    const finalRouteCurrent = vi.fn(async () => routeValid);
+    const firstImagePath = path.resolve('first-attachment.png');
+    const secondImagePath = path.resolve('second-attachment.png');
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: firstImagePath });
+    mocks.materializeLocalMarkdownImages.mockResolvedValueOnce({
+      text: '多图回调',
+      absPaths: [secondImagePath],
+    });
+    mocks.slackIm.sendFile.mockImplementationOnce(async () => {
+      if (mode === 'route-changed') {
+        routeValid = false;
+        return { ok: true, messageId: 'file' };
+      }
+      return { ok: false, messageId: '' };
+    });
+    runner.attachSessionOutput(
+      h.session,
+      'iMessage;-;+15551234567',
+      { attached: false, replyInputBound: true, replyRequest: { sessionId: h.session.id, clientId: 'imessage-input-2' }, finalRouteCurrent },
+      'other-task',
+    );
+    h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://first' }) } });
+    h.emit({ type: 'text', data: { text: '多图回调\n\n![第二张](/tmp/second-attachment.png)', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(mocks.slackIm.sendFile).toHaveBeenCalledExactlyOnceWith(
+      'iMessage;-;+15551234567',
+      firstImagePath,
+      undefined,
+      { threadTs: undefined },
+    );
+    expect(finalRouteCurrent).toHaveBeenCalledTimes(mode === 'route-changed' ? 3 : 2);
+  });
+
+  it.each([false, true])('suppresses literal NO_REPLY sentinel in restored iMessage owner-dm callbacks (withAttachment=%s)', async withAttachment => {
+    const h = makeSessionHarness(`imessage-owner-dm-no-reply-${withAttachment}`);
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    const finalRouteCurrent = vi.fn(async () => true);
+    const imagePath = path.resolve('no-reply-attachment.png');
+    if (withAttachment) {
+      mocks.resolveXdtImageUrl.mockReturnValue({ absPath: imagePath });
+    }
+    runner.attachSessionOutput(
+      h.session,
+      'iMessage;-;+15551234567',
+      { attached: false, replyInputBound: true, replyRequest: { sessionId: h.session.id, clientId: 'imessage-input-no-reply' }, finalRouteCurrent },
+      'other-task',
+    );
+    if (withAttachment) {
+      h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://only-file' }) } });
+    }
+    h.emit({ type: 'text', data: { text: '  NO_REPLY  ', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    if (withAttachment) {
+      await vi.waitFor(() => expect(mocks.slackIm.sendFile).toHaveBeenCalledTimes(1));
+      expect(mocks.slackIm.sendFile).toHaveBeenCalledExactlyOnceWith(
+        'iMessage;-;+15551234567',
+        imagePath,
+        undefined,
+        { threadTs: undefined },
+      );
+      expect(finalRouteCurrent).toHaveBeenCalledTimes(2);
+    } else {
+      await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(1));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+    }
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+  });
+
+  it.each(['**NO_REPLY**', '```\n```'])('suppresses BlueBubbles-formatted empty or NO_REPLY callback text %j', async text => {
+    const im = new BlueBubblesIM({} as never, {} as never);
+    const sendText = vi.spyOn(im, 'sendText').mockResolvedValue({ messageId: 'text' });
+    try {
+      const h = makeSessionHarness(`imessage-owner-dm-formatted-${text.length}`);
+      runner = createTurnRunner(
+        {
+          ...fakeAdapter,
+          channel: 'imessage',
+          im: im as unknown as ChannelIM,
+          output: { kind: 'chunked-text', im: im as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+        },
+        fakeRepo,
+        fakeCards,
+      );
+      const finalRouteCurrent = vi.fn(async () => true);
+      runner.attachSessionOutput(
+        h.session,
+        'iMessage;-;+15551234567',
+        { attached: false, replyInputBound: true, replyRequest: { sessionId: h.session.id, clientId: 'imessage-input-formatted' }, finalRouteCurrent },
+        'other-task',
+      );
+      h.emit({ type: 'text', data: { text, isFinal: true } });
+      h.emit({ type: 'done', data: {} });
+      await vi.waitFor(() => expect(finalRouteCurrent).toHaveBeenCalledTimes(1));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(sendText).not.toHaveBeenCalled();
+    } finally {
+      sendText.mockRestore();
+      await im.dispose();
+    }
+  });
+
+  it('keeps subsequent desktop turns and desktop-initiated callbacks silent on an iMessage owner-dm session', async () => {
+    const h = makeSessionHarness('imessage-owner-dm-silent-followup');
+    runner = createTurnRunner(
+      {
+        ...fakeAdapter,
+        channel: 'imessage',
+        output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal: vi.fn(async () => undefined) },
+      },
+      fakeRepo,
+      fakeCards,
+    );
+    const request = { sessionId: h.session.id, clientId: 'imessage-input-1' };
+    runner.attachSessionOutput(
+      h.session,
+      'iMessage;-;+15551234567',
+      { attached: false, replyInputBound: true, replyRequest: request, finalRouteCurrent: async () => true },
+      'other-task',
+    );
+    h.emit({ type: 'text', data: { text: '首次回调结果', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+    await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledTimes(1));
+    mocks.slackIm.sendMarkdownText.mockClear();
+    mocks.slackIm.sendFile.mockClear();
+    mocks.resolveXdtImageUrl.mockReturnValue({ absPath: path.resolve('desktop-only.png') });
+
+    runner.noteChannelTurnSource(h.session, undefined);
+    h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://desktop' }) } });
+    h.emit({ type: 'text', data: { text: '桌面端新对话', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+
+    runner.noteChannelTurnSource(h.session, 'other-task');
+    h.emit({ type: 'tool_result_full', data: { fullText: JSON.stringify({ xdt_image_url: 'xdt-image://desktop-task' }) } });
+    h.emit({ type: 'text', data: { text: '桌面端异步回调', isFinal: true } });
+    h.emit({ type: 'done', data: {} });
+
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+    expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
   });
 
   it('重启后仅恢复输出监听，不新建会话；重复恢复不会重复回复', async () => {

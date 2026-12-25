@@ -3,10 +3,11 @@ import { Button } from '@/components/ui/button';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X, Folder, FolderSymlink, ChevronLeft, RotateCw } from 'lucide-react';
+import { X, Folder, FolderSymlink, ChevronLeft, RotateCw, RefreshCw } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import type { MakerVendor } from '@/lib/ccAgent.types';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { toast } from '@/lib/toast';
@@ -45,9 +46,15 @@ function withinProject(root: string | null, path: string) {
   return path.slice(1).split('/').every(part => part && part !== '.' && part !== '..');
 }
 
-function traversesListedSymlink(entries: readonly BrowseEntry[], path: string) {
-  return entries.some(entry => entry.kind === 'symlink' &&
-    (path === entry.childPath || path.startsWith(entry.childPath + '/')));
+function traversesListedSymlink(links: readonly string[], path: string) {
+  return links.some(link => path === link || path.startsWith(link + '/'));
+}
+
+function replaceListedSymlinks(links: readonly string[], { resolvedPath, entries }: BrowseListResult) {
+  return [
+    ...links.filter(link => link.slice(0, link.lastIndexOf('/')) !== resolvedPath),
+    ...entries.filter(entry => entry.kind === 'symlink').map(entry => entry.childPath),
+  ];
 }
 
 interface Props {
@@ -57,11 +64,18 @@ interface Props {
   fixedDeviceId?: string;
   existingOnly?: boolean;
   initialMode?: 'existing' | 'browse';
-  existingDeviceProjects?: { deviceId: string; rows: readonly ExistingRemoteProject[]; loading: boolean };
+  existingDeviceProjects?: {
+    deviceId: string;
+    rows: readonly ExistingRemoteProject[];
+    loading: boolean;
+    failed: boolean;
+    onRetry: () => void;
+  };
   title?: string;
   confirmText?: string;
   errorText?: string;
   agentVendor?: MakerVendor;
+  sshUnavailableReason?: string | null;
   onProjectAdded: (target: RemoteProjectTarget) => void | Promise<void>;
 }
 
@@ -77,6 +91,7 @@ export function AddRemoteProjectDialog({
   confirmText,
   errorText,
   agentVendor,
+  sshUnavailableReason,
   onProjectAdded,
 }: Props) {
   const { t } = useTranslation();
@@ -88,7 +103,7 @@ export function AddRemoteProjectDialog({
   const { sessions } = useCCSessions();
 
   const excludeSsh = false;
-  const targets = useMemo<RemoteTarget[]>(() => {
+  const listedTargets = useMemo<RemoteTarget[]>(() => {
     const ssh: RemoteTarget[] = excludeSsh
       ? []
       : sshHosts.map((h) => {
@@ -115,10 +130,14 @@ export function AddRemoteProjectDialog({
       : [...ssh, ...dev];
   }, [excludeSsh, sshHosts, devices, fixedDeviceId]);
 
-  const sshTargets = useMemo(() => targets.filter((tg) => tg.kind === 'ssh'), [targets]);
-  const deviceTargets = useMemo(() => targets.filter((tg) => tg.kind === 'device'), [targets]);
+  const sshTargets = useMemo(() => listedTargets.filter((tg) => tg.kind === 'ssh'), [listedTargets]);
+  const deviceTargets = useMemo(() => listedTargets.filter((tg) => tg.kind === 'device'), [listedTargets]);
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const targets = useMemo(
+    () => sshUnavailableReason ? listedTargets.filter((tg) => tg.kind !== 'ssh') : listedTargets,
+    [listedTargets, sshUnavailableReason],
+  );
   const selectedTarget = useMemo(
     () => targets.find((tg) => tg.key === selectedKey) ?? null,
     [targets, selectedKey],
@@ -127,10 +146,14 @@ export function AddRemoteProjectDialog({
   const [mode, setMode] = useState<'existing' | 'browse'>(initialMode);
   const [deviceExisting, setDeviceExisting] = useState<ExistingRemoteProject[]>([]);
   const [existingLoading, setExistingLoading] = useState(false);
-  const [path, setPath] = useState<string>('');
+  const [existingFailedKey, setExistingFailedKey] = useState<string | null>(null);
+  const [existingReloadNonce, setExistingReloadNonce] = useState(0);
+  const [{ value: path, typed: pathWasTyped }, setPath] = useState({ value: '', typed: false });
+  const selectPath = useCallback((value: string) => setPath({ value, typed: false }), []);
   const [authorizedRoot, setAuthorizedRoot] = useState<string | null>(null);
   const [parent, setParent] = useState<string | null>(null);
   const [entries, setEntries] = useState<BrowseEntry[]>([]);
+  const [listedSymlinks, setListedSymlinks] = useState<string[]>([]);
   const [drives, setDrives] = useState<NonNullable<BrowseListResult['drives']>>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -203,11 +226,12 @@ export function AddRemoteProjectDialog({
   const resetRoot = useCallback(() => {
     requestSeqRef.current += 1;
     setAuthorizedRoot(null);
-    setPath('');
+    selectPath('');
     setEntries([]);
+    setListedSymlinks([]);
     setParent(null);
     setLoadingList(false);
-  }, []);
+  }, [selectPath]);
 
   const refreshList = useCallback(
     async (browseApi: RemoteBrowseAdapter, targetPath: string, {
@@ -231,8 +255,15 @@ export function AddRemoteProjectDialog({
         if (!isCurrent()) return;
         setParent(browseApi.selectProject && res.resolvedPath === root ? null : res.parent);
         setEntries(res.entries);
+        if (browseApi.selectProject) {
+          const listing = res;
+          setListedSymlinks(links => replaceListedSymlinks(links, listing));
+        }
         setDrives(res.drives ?? []);
-        if (res.resolvedPath) setPath(current => current === targetPath ? res.resolvedPath : current);
+        const resolvedPath = res.resolvedPath;
+        if (resolvedPath) {
+          setPath(current => current.value === targetPath ? { ...current, value: resolvedPath } : current);
+        }
         setLoadingList(false);
         for (let attempt = 0; res.drivesPending && attempt < 3; attempt += 1) {
           try { res = await browseApi.listDir(res.resolvedPath); }
@@ -262,27 +293,34 @@ export function AddRemoteProjectDialog({
     if (!open) return;
     setAuthorizedRoot(null);
     setMode(initialMode);
-    setPath('');
+    selectPath('');
     setEntries([]);
+    setListedSymlinks([]);
     setDrives([]);
     setParent(null);
-  }, [open, selectedTarget?.key, initialMode]);
+  }, [open, selectedTarget?.key, initialMode, selectPath]);
 
   useEffect(() => {
     if (!open || !selectedTarget || selectedTarget.kind !== 'device' || hasProvided) {
       setDeviceExisting([]);
       setExistingLoading(false);
+      setExistingFailedKey(null);
       return;
     }
     let cancelled = false;
+    const targetKey = selectedTarget.key;
     setExistingLoading(true);
+    setExistingFailedKey(null);
     setDeviceExisting([]);
     void (async () => {
       try {
         const projects = await loadDeviceLinkExistingProjects(selectedTarget.deviceId);
         if (!cancelled) setDeviceExisting(projects);
       } catch {
-        if (!cancelled) setDeviceExisting([]);
+        if (!cancelled) {
+          setDeviceExisting([]);
+          setExistingFailedKey(targetKey);
+        }
       } finally {
         if (!cancelled) setExistingLoading(false);
       }
@@ -290,20 +328,36 @@ export function AddRemoteProjectDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, selectedTarget?.key, hasProvided]);
+  }, [open, selectedTarget?.key, hasProvided, existingReloadNonce]);
+
+  const failedDevice =
+    open && selectedTarget?.kind === 'device' && (provided?.failed ?? existingFailedKey === selectedTarget.key)
+      ? selectedTarget
+      : null;
+
+  const retryExistingProjects = useCallback(() => {
+    if (provided) {
+      provided.onRetry();
+      return;
+    }
+    if (existingLoading || !open || !selectedTarget || selectedTarget.kind !== 'device') return;
+    setExistingLoading(true);
+    setExistingFailedKey(null);
+    setExistingReloadNonce((n) => n + 1);
+  }, [provided, existingLoading, open, selectedTarget]);
 
   useEffect(() => {
     if (!open || mode !== 'browse' || !adapter || adapter.selectProject) return;
     requestSeqRef.current += 1;
     setEntries([]);
     setParent(null);
-    setPath('~');
+    selectPath('~');
     void refreshList(adapter, '~');
-  }, [open, mode, adapter, refreshList]);
+  }, [open, mode, adapter, refreshList, selectPath]);
 
   function refreshFromInput() {
     if (!adapter) return;
-    if (adapter.selectProject && traversesListedSymlink(entries, path)) {
+    if (adapter.selectProject && traversesListedSymlink(listedSymlinks, path)) {
       toast.error(t('newChat.addRemoteProject.toast.listFailed'));
       return;
     }
@@ -311,35 +365,38 @@ export function AddRemoteProjectDialog({
   }
 
   const handleEntryClick = useCallback((entry: BrowseEntry) => {
-    setPath(entry.childPath);
-  }, []);
+    selectPath(entry.childPath);
+  }, [selectPath]);
 
   const handleEntryDouble = useCallback(
     (entry: BrowseEntry) => {
-      setPath(entry.childPath);
+      selectPath(entry.childPath);
       if (adapter) void refreshList(adapter, entry.childPath);
     },
-    [adapter, refreshList],
+    [adapter, refreshList, selectPath],
   );
 
   const isEntrySelected = useCallback((entry: BrowseEntry): boolean => path === entry.childPath, [path]);
 
   const handleParent = useCallback(() => {
     if (parent == null || !adapter) return;
-    setPath(parent);
+    selectPath(parent);
     void refreshList(adapter, parent);
-  }, [parent, adapter, refreshList]);
+  }, [parent, adapter, refreshList, selectPath]);
 
   const handleAddProject = useCallback(async (explicitPath?: string) => {
     if (!selectedTarget || !adapter) return;
-    const dir = (explicitPath ?? path).trim();
-    if (!dir) {
+    const candidatePath = explicitPath ?? path;
+    const trimmedPath = candidatePath.trim();
+    if (!trimmedPath) {
       toast.error(t('newChat.addRemoteProject.toast.pathEmpty'));
       return;
     }
+    const preservePath = selectedTarget.kind === 'ssh' && (explicitPath !== undefined || !pathWasTyped);
+    const dir = preservePath ? candidatePath : trimmedPath;
     if (choosingRoot && !existingProjects.some(project => project.path === dir)) return;
     if (adapter.selectProject && !choosingRoot &&
-        (!withinProject(authorizedRoot, dir) || traversesListedSymlink(entries, dir))) {
+        (!withinProject(authorizedRoot, dir) || traversesListedSymlink(listedSymlinks, dir))) {
       toast.error(t('newChat.addRemoteProject.toast.addFailed'));
       return;
     }
@@ -356,7 +413,7 @@ export function AddRemoteProjectDialog({
       }
       if (choosingRoot && mode === 'browse') {
         setAuthorizedRoot(dir);
-        setPath(dir);
+        selectPath(dir);
         await refreshList(adapter, dir, { root: dir });
         return;
       }
@@ -414,10 +471,10 @@ export function AddRemoteProjectDialog({
     } finally {
       setBusy(false);
     }
-  }, [selectedTarget, adapter, path, confirm, onProjectAdded, onOpenChange, t, errorText, existingOnly,
-    choosingRoot, existingProjects, authorizedRoot, entries, mode, refreshList, resetRoot]);
+  }, [selectedTarget, adapter, path, pathWasTyped, selectPath, confirm, onProjectAdded, onOpenChange, t, errorText, existingOnly,
+    choosingRoot, existingProjects, authorizedRoot, listedSymlinks, mode, refreshList, resetRoot]);
 
-  const noTargets = targets.length === 0;
+  const noTargets = listedTargets.length === 0;
   const emptyIsPiSshFiltered = false;
 
   return (
@@ -505,8 +562,8 @@ export function AddRemoteProjectDialog({
                     {sshTargets.length > 0 && (
                       <optgroup label={t('newChat.addRemoteProject.sourceGroupSsh')}>
                         {sshTargets.map((tg) => (
-                          <option key={tg.key} value={tg.key}>
-                            {tg.label}
+                          <option key={tg.key} value={tg.key} disabled={!!sshUnavailableReason}>
+                            {sshUnavailableReason ? `${tg.label} · ${sshUnavailableReason}` : tg.label}
                           </option>
                         ))}
                       </optgroup>
@@ -521,6 +578,11 @@ export function AddRemoteProjectDialog({
                       </optgroup>
                     )}
                   </select>
+                  {sshUnavailableReason && sshTargets.length > 0 && (
+                    <span className="text-12" style={{ color: 'var(--text-secondary)' }}>
+                      {sshUnavailableReason}
+                    </span>
+                  )}
                   {selectedKey === null && requestedDeviceUnavailable && (
                     <span className="text-12" style={{ color: 'var(--text-secondary)' }}>
                       {t('newChat.addRemoteProject.requestedDeviceUnavailable')}
@@ -538,7 +600,7 @@ export function AddRemoteProjectDialog({
                     setMode(next);
                     if (next === 'existing') {
                       if (adapter?.selectProject) resetRoot();
-                      else setPath('');
+                      else selectPath('');
                     }
                   }}
                   options={[
@@ -555,6 +617,41 @@ export function AddRemoteProjectDialog({
                     {(provided?.loading ?? existingLoading) ? (
                       <div className="text-12 py-8 text-center" style={{ color: 'var(--text-tertiary)' }}>
                         {t('newChat.addRemoteProject.existingLoading')}
+                      </div>
+                    ) : failedDevice ? (
+                      <div className="p-3">
+                        <ErrorNotice
+                          role="alert"
+                          message={t('newChat.folderPicker.remoteProjectsLoadFailed', {
+                            device: failedDevice.deviceName,
+                          })}
+                          actions={
+                            <>
+                              <Button
+                                size="sm"
+                                compact
+                                type="button"
+                                disabled={busy || existingLoading}
+                                onClick={retryExistingProjects}
+                              >
+                                <RefreshCw size={12} />
+                                {t('newChat.folderPicker.retryRemoteProjects')}
+                              </Button>
+                              {!choosingRoot && (
+                                <Button
+                                  size="sm"
+                                  compact
+                                  tone="quiet"
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setMode('browse')}
+                                >
+                                  {t('newChat.addRemoteProject.tabBrowse')}
+                                </Button>
+                              )}
+                            </>
+                          }
+                        />
                       </div>
                     ) : existingProjects.length === 0 ? (
                       <div className="flex flex-col items-center gap-2 py-8">
@@ -573,11 +670,12 @@ export function AddRemoteProjectDialog({
                     ) : (
                       existingProjects.map((project) => {
                         const selected = path === project.path;
+                        const quoteName = selectedTarget?.kind === 'ssh' && project.name.trim() !== project.name;
                         return (
                           <button
                             key={project.path}
                             type="button"
-                            onClick={() => setPath(project.path)}
+                            onClick={() => selectPath(project.path)}
                             onDoubleClick={() => void handleAddProject(project.path)}
                             title={project.path}
                             disabled={busy}
@@ -593,7 +691,9 @@ export function AddRemoteProjectDialog({
                           >
                             <Folder size={14} className="shrink-0" style={{ color: 'var(--text-tertiary)' }} />
                             <span className="flex min-w-0 flex-col">
-                              <span className="truncate">{project.name}</span>
+                              <span className="truncate" style={quoteName ? { whiteSpace: 'pre' } : undefined}>
+                                {quoteName ? JSON.stringify(project.name) : project.name}
+                              </span>
                               <span
                                 className="truncate text-11"
                                 style={{
@@ -635,7 +735,7 @@ export function AddRemoteProjectDialog({
                         <input
                           type="text"
                           value={path}
-                          onChange={(e) => setPath(e.target.value)}
+                          onChange={(e) => setPath({ value: e.target.value, typed: true })}
                           onKeyDown={(e) => {
                             if (e.key === 'Enter' && !e.nativeEvent.isComposing) refreshFromInput();
                           }}
@@ -667,7 +767,7 @@ export function AddRemoteProjectDialog({
                     {drives.length > 1 ? <div className="flex shrink-0 flex-wrap gap-2" role="group" aria-label={t('newChat.addRemoteProject.path')}>
                       {drives.map(drive => <Button key={drive.path} variant="secondary" size="sm"
                         type="button" disabled={busy || loadingList} aria-pressed={drive.current}
-                        onClick={() => { setPath(drive.path); if (adapter) void refreshList(adapter, drive.path); }}>
+                        onClick={() => { selectPath(drive.path); if (adapter) void refreshList(adapter, drive.path); }}>
                         {drive.name}
                       </Button>)}
                     </div> : null}

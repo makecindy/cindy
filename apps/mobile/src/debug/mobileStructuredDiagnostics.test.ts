@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { RuntimeHealthSignal } from './jsStallWatchdog';
 
 const env = vi.hoisted(() => {
   let resolveTestFlight: (value: boolean) => void = () => undefined;
@@ -13,6 +14,8 @@ const env = vi.hoisted(() => {
       resolveTestFlight = resolve;
     }),
     resolveTestFlight: (value: boolean) => resolveTestFlight(value),
+    stall: null as null | { severe(stalledMs: number): void; burst(signal: RuntimeHealthSignal): void },
+    heapMiBTotal: 0,
   };
 });
 
@@ -77,6 +80,18 @@ vi.mock('@/update/canaryChannelStore', () => ({
   subscribeCanaryChannel: () => () => undefined,
 }));
 
+vi.mock('./jsStallWatchdog', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./jsStallWatchdog')>();
+  return {
+    ...original,
+    startSevereJsStallMonitor: (...args: Parameters<typeof original.startSevereJsStallMonitor>) => {
+      env.stall = { severe: args[0], burst: args[2]!.reportHealth };
+      return original.startSevereJsStallMonitor(...args);
+    },
+  };
+});
+vi.mock('./runtimePressure', () => ({ readJsStallContext: () => ({ heapMiBTotal: env.heapMiBTotal, storeSubscriberCount: 7 }) }));
+
 describe('mobile structured diagnostics wiring', () => {
   beforeEach(() => {
     vi.stubEnv('EXPO_PUBLIC_CINDY_LOG_UPLOAD_TARGET', JSON.stringify({
@@ -129,6 +144,38 @@ describe('mobile structured diagnostics wiring', () => {
     expect(env.store.has(DIAGNOSTIC_QUEUE_STORAGE_KEY)).toBe(false);
   });
 
+  it('attaches what the runtime held at that moment to both kinds of stall', async () => {
+    const wiring = await import('./mobileStructuredDiagnostics');
+    const { DIAGNOSTIC_QUEUE_STORAGE_KEY } = await import('@cindy/maker-shared/diagnostic-events');
+    env.consent = 'allowed';
+    const stop = wiring.startMobileStructuredDiagnostics();
+    try {
+      await wiring.setAutoDiagnosticsEnabled(true);
+      wiring.setMobileDiagnosticsAuthScope('acct-1');
+      await vi.waitFor(() => expect(env.stall).not.toBeNull());
+      env.heapMiBTotal = 900;
+      env.stall!.severe(6_000);
+      env.heapMiBTotal = 1_200;
+      env.stall!.burst({ code: 'JS_STALL_BURST', durationMs: 2_000, stallCount: 3, foregroundElapsedMs: 9_000 });
+      await vi.waitFor(() => {
+        const { entries } = JSON.parse(env.store.get(DIAGNOSTIC_QUEUE_STORAGE_KEY) ?? '{"entries":[]}') as {
+          entries: Array<{ event: { code?: string; meta?: Record<string, unknown> } }>;
+        };
+        expect(entries.map(({ event }) => event)).toEqual([
+          expect.objectContaining({ code: 'JS_STALL_SEVERE', meta: expect.objectContaining({
+            durationMs: 6_000, heapMiBTotal: 900, storeSubscriberCount: 7,
+          }) }),
+          expect.objectContaining({ code: 'JS_STALL_BURST', meta: expect.objectContaining({
+            stallCount: 3, heapMiBTotal: 1_200, storeSubscriberCount: 7,
+          }) }),
+        ]);
+      });
+      await wiring.setAutoDiagnosticsEnabled(false);
+    } finally {
+      stop();
+    }
+  });
+
   it('only samples Android scenes with consent and auto diagnostics, clearing on revocation', async () => {
     const { Platform } = await import('react-native');
     const native = await import('./nativeCrashDiagnostics');
@@ -165,6 +212,41 @@ describe('mobile structured diagnostics wiring', () => {
       native.setCrashDiagnosticsTestOverrides({ nativeModule: null });
     }
     expect(env.consentListeners.size).toBe(0);
+  });
+
+  it('publishes the background scene with the latest link state without waiting for paused timers', async () => {
+    const { Platform } = await import('react-native');
+    const native = await import('./nativeCrashDiagnostics');
+    const wiring = await import('./mobileStructuredDiagnostics');
+    const update = vi.fn(async () => undefined);
+    const os = vi.spyOn(Platform, 'OS', 'get');
+    os.mockReturnValue('android');
+    native.setCrashDiagnosticsTestOverrides({ nativeModule: () => ({ updateCrashScene: update }) });
+    env.consent = 'allowed';
+    const realNow = Date.now.bind(Date);
+    let skew = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skew);
+    wiring.setMobileDiagnosticsRoute('/plugins');
+    const stop = wiring.startMobileStructuredDiagnostics();
+    try {
+      await wiring.setAutoDiagnosticsEnabled(true);
+      await vi.waitFor(() => expect(update).toHaveBeenCalledWith('active', 'plugins', expect.any(String), expect.any(String)));
+      wiring.setMobileDiagnosticsDeviceLinkStatus('online');
+      skew += 2_000;
+      env.appStateListeners.forEach(listener => listener('background'));
+      expect(update).toHaveBeenLastCalledWith('active>background', 'plugins', expect.any(String), expect.stringMatching(/^2[0-9u]{7}:\d+$/));
+      const calls = update.mock.calls.length;
+      skew += 11_000;
+      wiring.setMobileDiagnosticsDeviceLinkStatus('stopped');
+      expect(update).toHaveBeenCalledTimes(calls + 1);
+      expect(update).toHaveBeenLastCalledWith('active>background', 'plugins', expect.any(String), expect.stringMatching(/^0[0-9u]{7}:\d+$/));
+    } finally {
+      stop();
+      clock.mockRestore();
+      os.mockRestore();
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null });
+      wiring.setMobileDiagnosticsDeviceLinkStatus(null);
+    }
   });
 
   it('queues a pending iOS launch crash when consent is granted during the same run', async () => {

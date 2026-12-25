@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import okhttp3.OkHttpClient
@@ -23,40 +24,32 @@ import java.time.Instant
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-internal data class ChatConnection(val owner: String, val actor: String, val base: String, val token: String,
-  val title: String, val stopLabel: String, val preview: Boolean, val language: String = "en",
-  val taskBase: String = "", val taskUser: String = "") {
-  fun sameTransport(other: ChatConnection) =
-    owner == other.owner && base == other.base && actor == other.actor && token == other.token
-}
-
 class ChatConnectionService : Service() {
   companion object {
-    @Volatile private var configuration: ChatConnection? = null
-    @Volatile var running = false; private set
+    internal val state = ChatConnectionServiceState()
+    private val configuration: ChatConnection? get() = state.configuration
+    val running: Boolean get() = state.running
     @Volatile var refreshRequested: ((Boolean) -> Unit)? = null
-    @Volatile private var authParked = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var configurationChanged: (() -> Unit)? = null
     internal fun requestRefresh(force: Boolean) {
-      if (force) authParked = true
+      if (force) state.markAuthParked()
       mainHandler.post { refreshRequested?.invoke(force) }
     }
     internal fun markAuthParked() {
-      authParked = true
+      state.markAuthParked()
     }
     internal fun onRefreshListenerAttached() {
-      if (authParked) requestRefresh(true)
+      if (state.authParked) requestRefresh(true)
     }
     internal fun configure(value: ChatConnection) {
-      if (configuration == value) return
-      if (configuration?.token != value.token) authParked = false
-      configuration = value; configurationChanged?.invoke()
+      state.configure(value)
     }
-    fun clear() { configuration = null; running = false; authParked = false }
+    fun clear() { state.clear() }
+    private const val TAG = "ChatConnectionService"
     private const val CHANNEL = "chat-background"
     private const val ID = 7041
     private const val STOP = "app.cindy.notifications.STOP"
+    internal const val EXTRA_START_GENERATION = "app.cindy.notifications.START_GENERATION"
   }
   private val handler = Handler(Looper.getMainLooper())
   private val executor = Executors.newSingleThreadExecutor()
@@ -71,6 +64,7 @@ class ChatConnectionService : Service() {
   private var cursor = Instant.now().minusSeconds(60).toString()
   private var cursorId = "00000000-0000-0000-0000-000000000000"
   private var drainPending = false
+  private fun executeIfActive(task: () -> Unit): Boolean = submitIfActive(executor, { stopped }, task)
   private fun scheduleDrain() {
     handler.post {
       if (stopped || drainPending) return@post
@@ -78,7 +72,7 @@ class ChatConnectionService : Service() {
       handler.postDelayed({
         drainPending = false
         active?.takeIf { current(it) }?.let { config ->
-          executor.execute { try { drain(config) } catch (_: Exception) { socket?.close(1000, "Reconnect") } }
+          executeIfActive { try { drain(config) } catch (_: Exception) { socket?.close(1000, "Reconnect") } }
         }
       }, 2000)
     }
@@ -92,44 +86,79 @@ class ChatConnectionService : Service() {
       if (next != active) {
         if (failedAuthToken != null && failedAuthToken != next.token) failedAuthToken = null
         tasks.configure(next)
-        executor.execute { connect(next) }
+        executeIfActive { connect(next) }
       }
       handler.postDelayed(this, 60000)
     }
   }
   override fun onBind(intent: Intent?): IBinder? = null
   override fun onCreate() {
-    super.onCreate(); running = true
-    configurationChanged = { handler.removeCallbacks(refresh); handler.post(refresh) }
+    super.onCreate()
+    state.onServiceCreated { handler.removeCallbacks(refresh); handler.post(refresh) }
+  }
+  private fun promoteToForeground(config: ChatConnection?): Boolean {
+    return try {
+      val title = config?.title?.takeIf { it.isNotBlank() }
+        ?: packageManager.getApplicationLabel(applicationInfo).toString()
+      val manager = getSystemService(NotificationManager::class.java)
+      if (Build.VERSION.SDK_INT >= 26) {
+        manager?.createNotificationChannel(NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_LOW))
+      }
+      val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
+        PendingIntent.getActivity(this, ID, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+      }
+      val builder = NotificationCompat.Builder(this, CHANNEL)
+        .setSmallIcon(android.R.drawable.stat_notify_chat)
+        .setContentTitle(title)
+        .setContentIntent(open)
+        .setOngoing(true)
+        .setSilent(true)
+      if (config != null) {
+        val stop = PendingIntent.getService(
+          this,
+          ID,
+          Intent(this, ChatConnectionService::class.java).setAction(STOP),
+          PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        builder.addAction(0, config.stopLabel, stop)
+      }
+      ServiceCompat.startForeground(
+        this,
+        ID,
+        builder.build(),
+        if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
+      )
+      true
+    } catch (error: Exception) {
+      Log.w(TAG, "stage=start-foreground error=${error.javaClass.simpleName}")
+      false
+    }
+  }
+  private fun stopSelfCleanly(startId: Int) {
+    handler.removeCallbacks(refresh)
+    runCatching {
+      ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+    stopSelf(startId)
   }
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    if (intent?.action == STOP) {
-      getSharedPreferences("cindy-chat-background", MODE_PRIVATE).edit().putBoolean("paused", true).apply()
-      clear(); stopSelf(); return START_NOT_STICKY
-    }
-    val config = configuration
-    if (config == null || getSharedPreferences("cindy-chat-background", MODE_PRIVATE).getBoolean("paused", false)) {
-      stopSelf(); return START_NOT_STICKY
-    }
-    val manager = getSystemService(NotificationManager::class.java)
-    if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(NotificationChannel(CHANNEL, config.title, NotificationManager.IMPORTANCE_LOW))
-    val stop = PendingIntent.getService(this, ID, Intent(this, ChatConnectionService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-    val open = packageManager.getLaunchIntentForPackage(packageName)?.let {
-      PendingIntent.getActivity(this, ID, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-    }
-    val notification = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_chat)
-      .setContentTitle(config.title).setContentIntent(open).setOngoing(true).setSilent(true)
-      .addAction(0, config.stopLabel, stop).build()
-    ServiceCompat.startForeground(this, ID, notification,
-      if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
-    handler.removeCallbacks(refresh); handler.post(refresh)
+    val prefs = getSharedPreferences("cindy-chat-background", MODE_PRIVATE)
+    state.handleStartCommand(
+      isStopAction = intent?.action == STOP,
+      intentGeneration = intent?.getLongExtra(EXTRA_START_GENERATION, 0L) ?: 0L,
+      isPaused = prefs.getBoolean("paused", false),
+      promoteForeground = { config -> promoteToForeground(config) },
+      markPaused = { prefs.edit().putBoolean("paused", true).apply() },
+      stopCleanly = { stopSelfCleanly(startId) },
+      startRefresh = { handler.removeCallbacks(refresh); handler.post(refresh) },
+    )
     return START_NOT_STICKY
   }
   override fun onDestroy() {
-    stopped = true; running = false; active = null; configurationChanged = null; tasks.close()
+    stopped = true; state.onServiceDestroyed(); active = null; tasks.close()
     handler.removeCallbacksAndMessages(null); socket?.cancel(); socket = null
     http.dispatcher.cancelAll(); executor.shutdownNow()
-    stopForeground(STOP_FOREGROUND_REMOVE)
+    runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
     super.onDestroy()
   }
   private fun current(config: ChatConnection) = !stopped && configuration?.owner == config.owner &&
@@ -180,9 +209,9 @@ class ChatConnectionService : Service() {
       }
       override fun onMessage(ws: WebSocket, text: String) {
         if (!current(config) || text.length > 512 * 1024) return
-        executor.execute {
+        executeIfActive {
           try {
-            if (!current(config)) return@execute
+            if (!current(config)) return@executeIfActive
             val frame = JSONObject(text)
             when (frame.optString("type")) {
               "ready" -> {
@@ -235,7 +264,7 @@ class ChatConnectionService : Service() {
       return
     }
     val delay = retry; retry = minOf(retry * 2, 30000)
-    handler.postDelayed({ configuration?.takeIf { current(config) }?.let { next -> executor.execute { connect(next) } } }, delay)
+    handler.postDelayed({ configuration?.takeIf { current(config) }?.let { next -> executeIfActive { connect(next) } } }, delay)
   }
   private fun drain(config: ChatConnection) {
     for (page in 0 until 10) {

@@ -1,4 +1,4 @@
-import { MAX_CONTROL_BYTES, requestPayload, sharingIdentityPayload, stripTrailingSlashes } from '@cindy/agent-net-protocol';
+import { AgentNetClockOffsetStore, MAX_CONTROL_BYTES, extractDateHeader, requestPayload, sharedAgentNetClockOffsets, sharingIdentityPayload, stripTrailingSlashes } from '@cindy/agent-net-protocol';
 import { concatBytes, decodeUtf8, fromBase64Url, toBase64Url, utf8 } from './portableBytes.js';
 import type { AgentNetSigner } from './portableClient.js';
 
@@ -14,6 +14,7 @@ export interface SharingClientOptions {
   getIdentityCard(nonce: string): Promise<{ card: string; expiresAt: string }>;
   memberAuthorization?(method: string, path: string, bytes: string): string | Promise<string>;
   fetch?: typeof fetch;
+  clockOffsets?: AgentNetClockOffsetStore;
   ownerPinnedHttp?: boolean;
   privateSharing?: boolean;
 }
@@ -62,6 +63,7 @@ export function sharingRetryDeadline(headers: Headers): number | undefined {
 }
 export class AgentNetSharingClient {
   readonly base: string;
+  private readonly clockOffsets: AgentNetClockOffsetStore;
   private closed = false;
   private cached: { card: string; expiresAt: number } | null = null;
   private cardRequest: Promise<string> | null = null;
@@ -72,6 +74,7 @@ export class AgentNetSharingClient {
     if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:'
       && (options.ownerPinnedHttp || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))))) throw new Error('SECURE_AGENT_NET_URL_REQUIRED');
     this.base = stripTrailingSlashes(options.base);
+    this.clockOffsets = options.clockOffsets ?? sharedAgentNetClockOffsets;
   }
   private current(check?: () => boolean) {
     if (this.closed || check?.() === false) throw new Error('AGENT_NET_OWNER_CHANGED');
@@ -94,6 +97,9 @@ export class AgentNetSharingClient {
     return this.cardRequest;
   }
   async request<T = unknown>(resource: string, options: SharingRequestOptions): Promise<T> {
+    return this.requestWithClockRetry<T>(resource, options, false);
+  }
+  private async requestWithClockRetry<T = unknown>(resource: string, options: SharingRequestOptions, retriedClockSkew: boolean, deadlineAt?: number): Promise<T> {
     this.current(options.isCurrent);
     const resourcePath = /^\/api\/device-link\/(shared-tasks|provider-shares)(\/|$)/.test(resource)
       ? resource.replace('/api/device-link/', '/api/agent-net/sharing/')
@@ -106,7 +112,8 @@ export class AgentNetSharingClient {
     const card = this.options.privateSharing ? undefined : await this.card(); this.current(options.isCurrent);
     const { signer } = this.options;
     const entropy = await signer.random(); this.current(options.isCurrent);
-    const proof = { at: Date.now(), nonce: entropy.slice(0, 24) };
+    const signedOffset = this.clockOffsets.offsetMs(this.base);
+    const proof = { at: Date.now() + signedOffset, nonce: entropy.slice(0, 24) };
     if (!/^[A-Za-z0-9_-]{24}$/.test(proof.nonce)) throw new Error('INVALID_NATIVE_RANDOM');
     const signature = await signer.sign(requestPayload(options.method, this.options.privateSharing
       ? JSON.stringify(['private-sharing/1', this.options.networkId, this.options.rootPublicKey, path]) : path, toBase64Url(this.options.hash(utf8(body))), proof));
@@ -120,22 +127,30 @@ export class AgentNetSharingClient {
       const signer = options.applicant;
       if (signer.identity.deviceId !== (this.options.privateSharing ? 'guest:' + this.options.signer.identity.signingKey : this.options.signer.identity.deviceId)) throw new Error('APPLICANT_DEVICE_MISMATCH');
       const entropy = await signer.random(); this.current(options.isCurrent);
-      const proof = { at: Date.now(), nonce: entropy.slice(0, 24) };
+      const proof = { at: Date.now() + signedOffset, nonce: entropy.slice(0, 24) };
       if (!/^[A-Za-z0-9_-]{24}$/.test(proof.nonce)) throw new Error('INVALID_NATIVE_RANDOM');
       const signature = await signer.sign(requestPayload(options.method, path, toBase64Url(this.options.hash(utf8(body))), proof));
       this.current(options.isCurrent); applicant = toBase64Url(utf8(JSON.stringify({ ...proof, signature })));
     }
-    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 15_000);
+    const activeDeadline = deadlineAt ?? performance.now() + 15_000;
+    const remainingMs = activeDeadline - performance.now();
+    const controller = new AbortController();
+    const timer = remainingMs > 0 ? setTimeout(() => controller.abort(), remainingMs) : null;
+    if (remainingMs <= 0) controller.abort();
     const abort = () => controller.abort();
     if (options.signal?.aborted) controller.abort(); else options.signal?.addEventListener('abort', abort, { once: true });
     this.requests.add(controller);
     if (options.observeResponse) this.receipts.add(controller);
+    let shouldRetryClockSkew = false;
     try {
       const response = await (this.options.fetch ?? fetch)(this.base + path, { method: options.method,
         headers: { authorization, ...(member ? { 'x-agent-net-authorization': member } : {}),
           ...(applicant ? { 'x-agent-net-applicant': applicant } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal });
       if (!options.observeResponse) this.current(options.isCurrent);
+      const clockAdjusted = response.redirected
+        ? this.clockOffsets.hasDiverged(this.base, signedOffset)
+        : this.clockOffsets.syncFromDateHeader(this.base, extractDateHeader(response.headers), signedOffset);
       const text = await readBoundedSharingText(response, () => { if (!options.observeResponse) this.current(options.isCurrent); });
       let value: any;
       try {
@@ -145,14 +160,30 @@ export class AgentNetSharingClient {
       }
       if (!response.ok) {
         this.current(options.isCurrent);
-        if (response.status === 401) this.cached = null;
-        throw new AgentNetSharingError(response.status, typeof value?.error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(value.error.code)
-          ? value.error.code : 'AGENT_NET_SHARING_FAILED', response.status === 429 ? sharingRetryDeadline(response.headers) : undefined);
+        const errorCode = typeof value?.error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(value.error.code)
+          ? value.error.code : 'AGENT_NET_SHARING_FAILED';
+        const retryableAuthCode = (response.status === 401
+            && (errorCode === 'ACCOUNT_AUTH_INVALID' || errorCode === 'PRIVATE_IDENTITY_INVALID' || errorCode === 'PROOF_INVALID'))
+          || (response.status === 403 && Boolean(options.applicant)
+            && (errorCode === 'PERMISSION_DENIED' || errorCode === 'FORBIDDEN'));
+        if (!retriedClockSkew && clockAdjusted && activeDeadline - performance.now() > 0 && retryableAuthCode) {
+          shouldRetryClockSkew = true;
+        } else {
+          if (response.status === 401) this.cached = null;
+          throw new AgentNetSharingError(response.status, errorCode,
+            response.status === 429 ? sharingRetryDeadline(response.headers) : undefined);
+        }
+      } else {
+        options.observeResponse?.(value);
+        this.current(options.isCurrent);
+        return value as T;
       }
-      options.observeResponse?.(value);
+    } finally { if (timer) clearTimeout(timer); controller.abort(); options.signal?.removeEventListener('abort', abort); this.requests.delete(controller); this.receipts.delete(controller); }
+    if (shouldRetryClockSkew) {
       this.current(options.isCurrent);
-      return value as T;
-    } finally { clearTimeout(timer); controller.abort(); options.signal?.removeEventListener('abort', abort); this.requests.delete(controller); this.receipts.delete(controller); }
+      return this.requestWithClockRetry<T>(resource, options, true, activeDeadline);
+    }
+    throw new AgentNetSharingError(401, 'AGENT_NET_SHARING_FAILED');
   }
   close() { this.closed = true; this.cached = null;
     for (const request of this.requests) if (!this.receipts.has(request)) request.abort();

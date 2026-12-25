@@ -3,6 +3,7 @@ import { PanResponder, type ViewInstance } from 'react-native';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { measure, runOnJS, runOnUI, useAnimatedReaction, useAnimatedRef, useAnimatedStyle, useDerivedValue, useSharedValue } from 'react-native-reanimated';
 import { Gesture } from '@/platform/gestureHandler';
+import { useStableCallback } from '@/hooks/useStableCallback';
 import { COMPOSER_TEXT_LINE_HEIGHT, COMPOSER_TEXT_VERTICAL_PADDING } from '@/session/composerTextMetrics';
 import {
   COMPOSER_RESIZE_DRAG_ACTIVATION_THRESHOLD,
@@ -82,13 +83,13 @@ export function useComposerResize(input: UseComposerResizeInput) {
     })(nextGeometry, completedGesture);
   }, [active, awaitingCollapse, bounds.minContentHeight, bounds.maxContentHeight, completedGesture, gestureId, input.autoMaxContentHeight, input.collapsed, input.minFrameHeight, model.mode, model.visibleContentHeight, geometry]);
 
-  const begin = useCallback((id: number, fromCollapsed: boolean) => {
+  const begin = useStableCallback((id: number, fromCollapsed: boolean) => {
     if (!mounted.current || id !== gestureId.value) return;
     latest.current.onGrabberTouchActiveChange?.(true);
     if (fromCollapsed) latest.current.onDragOpenChange?.(true);
     setDragging(true);
-  }, [gestureId]);
-  const finish = useCallback((height: number, initialHeight: number, translationY: number, successful: boolean, id: number, fromCollapsed: boolean) => {
+  });
+  const finish = useStableCallback((height: number, initialHeight: number, translationY: number, successful: boolean, id: number, fromCollapsed: boolean) => {
     if (!mounted.current || id !== gestureId.value) return;
     const current = latest.current;
     const currentBounds = computeComposerResizeBounds(current);
@@ -113,7 +114,7 @@ export function useComposerResize(input: UseComposerResizeInput) {
     setDragging(false);
     setCompletedGesture(id);
     current.onGrabberTouchActiveChange?.(false);
-  }, [awaitingCollapse, gestureId]);
+  });
 
   const drag = useMemo(() => {
     const beginAt = (absoluteY: number, fromCollapsed = false) => {

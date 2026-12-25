@@ -1,0 +1,10 @@
+appId: ${APP_ID}
+---
+- tapOn:
+    id: "session.backButton"
+- extendedWaitUntil:
+    visible:
+      id: "deviceDetail.projectSessionList"
+    timeout: 15000
+- assertVisible:
+    id: "deviceDetail.projectSearchInput"

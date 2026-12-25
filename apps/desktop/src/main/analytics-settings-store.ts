@@ -46,8 +46,12 @@ function parseAnalyticsRecord(fileContent: string): Record<string, unknown> | nu
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const obj = parsed as Record<string, unknown>;
+  return analyticsRecord(parsed);
+}
+
+function analyticsRecord(raw: unknown): Readonly<Record<string, unknown>> | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
   if (Object.keys(obj).length === 0) return null;
   for (const field of BOOLEAN_FIELDS) {
     if (field in obj && typeof obj[field] !== 'boolean') return null;
@@ -140,6 +144,12 @@ export function isAnalyticsAllowed(): boolean {
   if (!isReportingBuild()) return false;
   const value = store.read();
   return value.privacyConsentAccepted && value.analyticsEnabled;
+}
+
+export function isAnalyticsAllowedInMemory(): boolean {
+  if (recordProbe !== 'valid' || !isReportingBuild()) return false;
+  const record = analyticsRecord(store.readCachedOverrides());
+  return record?.privacyConsentAccepted === true && (record.analyticsEnabled ?? DEFAULTS.analyticsEnabled) === true;
 }
 
 export function readCompanyTokenReportingPreference(): boolean | null {

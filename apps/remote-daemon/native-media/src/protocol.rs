@@ -110,6 +110,8 @@ pub enum VideoSourceConfig {
         height: u32,
         #[serde(default = "default_fps")]
         fps: u32,
+        #[serde(default)]
+        audio: bool,
     },
     H264Command {
         executable: String,

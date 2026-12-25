@@ -158,7 +158,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
   }
   const coordinator = () => ports.input.orcaCoordinator() as import('../../../desktop/src/main/maker-ipc/agent-input-coordinator.js').AgentInputCoordinator;
   const publishWorkerChanged = createWorkerChangePublisher(current, ports.publish);
-  const publishCreated = (sessionId: string) => ports.publish({ type: 'session_created', sessionId });
+  const publishCreated = (sessionId: string) => ports.publish({ type: 'session_changed', action: 'create', sessionId });
   const confirm = new OrcaWorkerPermissionConfirmBridge({
     timeoutMs: ports.confirmationTimeoutMs,
     broadcast: (channel, payload) => {
@@ -1192,7 +1192,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     started(id: string, opts: MakerSessionCreateOpts) {
       markOrcaMcpHydratedIfNeeded(id, opts);
-      if (opts.orcaRole === 'worker') markKnownOrcaWorkerSession(id);
+      if (opts.orcaRole === 'worker' || opts.vendorOptions?.orcaRemoteWorker === true) markKnownOrcaWorkerSession(id);
     },
     maintenanceStarts: () => workerCreations.size + [...pendingTeamStarts.values()].reduce((n, scope) => n + scope.count, 0),
     async approveSavedTeamBatch(batch: SavedTeamBatchApproval) {

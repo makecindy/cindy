@@ -7,26 +7,43 @@ import { promisify } from 'node:util';
 import { gunzip } from 'node:zlib';
 import * as tar from 'tar';
 import { pinTransferEntry } from '../device-link/remoteAttachmentCore.js';
-import { inventoryWorktree, sameWorktreeFiles } from '../worktree/recoveryArchiveIO.js';
+import { inventoryWorktree, sameRestoredWorktreeFiles } from '../worktree/recoveryArchiveIO.js';
 import { selectPortableEntries } from './portableEntries.js';
+import { readTaskMoveBindings, type TaskMoveBindingsBundle } from './moveBindingsBundle.js';
 import { assertMemoryCapacity } from './resources.js';
 import { checkGitDescription, reservedTaskPath } from './taskGitCore.js';
 import type { PortableWorkspace } from './workspace.js';
 
 function invalid(): never { throw new Error('MIGRATION_INVALID_MANIFEST'); }
 
-export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: string) {
+function readMove(move: unknown, allowMove: boolean, sourceSessionId?: string) {
+  if (move === undefined) return;
+  if (!allowMove || !move || typeof move !== 'object' || Array.isArray(move) ||
+      typeof (move as { autoContinue?: unknown }).autoContinue !== 'boolean') invalid();
+  const { autoContinue, bindings, sourceWorkingDir, ...unknown } = move as Record<string, unknown> & { autoContinue: boolean };
+  if (Object.keys(unknown).length) throw new Error('MIGRATION_UNSUPPORTED');
+  if (bindings === undefined && sourceWorkingDir === undefined) return { autoContinue };
+  if (!sourceSessionId) throw new Error('MIGRATION_UNSUPPORTED');
+  if (typeof sourceWorkingDir !== 'string' || sourceWorkingDir.length > 4096 || sourceWorkingDir.includes('\0') ||
+      !(path.posix.isAbsolute(sourceWorkingDir) || path.win32.isAbsolute(sourceWorkingDir))) invalid();
+  const moved = readTaskMoveBindings(bindings, new Set([sourceSessionId]));
+  if (!moved || (!moved.schedules.length && !moved.goals.length)) invalid();
+  return { autoContinue, bindings: moved, sourceWorkingDir };
+}
+
+export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: string, sourceSessionId?: string) {
   const workspace = JSON.parse(bytes.toString('utf8')) as PortableWorkspace & {
-    move?: { autoContinue: boolean }; workers?: unknown; additionalWorkspaces?: unknown; transcripts?: unknown[];
+    move?: { autoContinue: boolean; bindings?: TaskMoveBindingsBundle; sourceWorkingDir?: string };
+    workers?: unknown; additionalWorkspaces?: unknown; transcripts?: unknown[];
   };
   const archive = workspace?.archive;
   if (workspace?.git !== undefined) {
     if (!allowMove || !workspace.move || !handoff || !workspace.git) invalid();
     checkGitDescription(workspace.git, handoff);
   }
-  if (workspace?.version !== 1 || workspace.gitMove ||
-      (workspace.move !== undefined && (!allowMove || !['{"autoContinue":false}', '{"autoContinue":true}'].includes(JSON.stringify(workspace.move)))) ||
-      workspace.workers || workspace.additionalWorkspaces || workspace.transcripts?.length ||
+  if (workspace?.version !== 1) invalid();
+  const move = readMove(workspace.move, allowMove, sourceSessionId);
+  if (workspace.gitMove || workspace.workers || workspace.additionalWorkspaces || workspace.transcripts?.length ||
       typeof archive?.file !== 'string' || !/^[a-f0-9-]{1,128}\.tar\.gz\.enc$/.test(archive.file) ||
       typeof workspace.key !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(workspace.key) ||
       typeof archive.iv !== 'string' || Buffer.from(archive.iv, 'base64').length !== 12 ||
@@ -37,7 +54,7 @@ export function readPeerWorkspace(bytes: Buffer, allowMove = false, handoff?: st
   const entries = Object.entries(archive.files);
   if (entries.length > 4096 || entries.some(([name, entry]) => name.split('/').some(reservedTaskPath) || entry?.kind === 'link') ||
       selectPortableEntries(archive.files, [], '/').skipped.length) invalid();
-  return workspace;
+  return { ...workspace, move };
 }
 
 export async function restorePeerWorkspace(
@@ -126,6 +143,6 @@ export async function restorePeerWorkspace(
   const expected = Object.fromEntries(entries.map(([name, entry]) => [
     name.split('/').join(path.sep), { ...entry, mode: entry.mode & modeMask },
   ]));
-  if (!sameWorktreeFiles(await inventoryWorktree(dir, unpackedBytes), expected)) invalid();
+  if (!sameRestoredWorktreeFiles(await inventoryWorktree(dir, unpackedBytes), expected)) invalid();
   check();
 }

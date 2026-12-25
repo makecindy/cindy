@@ -99,7 +99,7 @@ const nativeSrcDir = target
   : path.join(root, 'dist', 'native');
 const platformSpec = {
   darwin: {
-    required: ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu'],
+    required: ['cindy-remote-media', 'cindy-macos-h264-capture', 'cindy-macos-desktop-input', 'cindy-recovery-key', 'cindy-remote-desktop-menu', 'cindy-viewer-display'],
     optional: ['cindy-macos-remote-credentials'],
   },
   win32: {

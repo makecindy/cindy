@@ -24,7 +24,14 @@ interface MacSurface {
   change: number;
 }
 interface MacScreen {
-  open(display: number, fps: number, edge: number, overlay: boolean, excluded: number[]): object;
+  open(
+    display: number,
+    fps: number,
+    edge: number,
+    overlay: boolean,
+    excluded: number[],
+    onUserStopped?: () => void,
+  ): object;
   next(session: object, keyframe: boolean, timeout: number, measure?: boolean): Promise<MacSurface | null>;
   release(owner: object): void;
   close(session: object): void;
@@ -38,6 +45,7 @@ export interface MacGpuOptions {
   cursorHelper?: string;
   adaptive?: boolean;
   current(): boolean;
+  onUserStopped?: () => void;
 }
 
 export function macGpuCaptureEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -117,8 +125,12 @@ export class MacGpuCapture {
     private readonly source: MacScreen = loadMacScreen(),
     private readonly textures = sharedTexture,
   ) {
-    const { display, fps, edge, cursorHelper, excluded } = options;
-    this.session = source.open(Number(display), fps, edge, !!cursorHelper, excluded);
+    const { display, fps, edge, cursorHelper, excluded, onUserStopped } = options;
+    this.session = onUserStopped
+      ? source.open(Number(display), fps, edge, !!cursorHelper, excluded, () => {
+          if (!this.closed) onUserStopped();
+        })
+      : source.open(Number(display), fps, edge, !!cursorHelper, excluded);
     try {
       if (cursorHelper) this.cursor = openCursor(cursorHelper, display);
     } catch (error) {

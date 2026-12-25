@@ -3,9 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRegionalOwnership, type RegionalEvidence, type RegionalGuard } from '../regionalOwnershipCore.js';
+import { heldRegionalLocks } from './regionalLockProbe.js';
 
 const roots: string[] = [];
-afterEach(() => { vi.restoreAllMocks(); for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => {
+  vi.restoreAllMocks();
+  const dirs = roots.splice(0);
+  expect(heldRegionalLocks(dirs), 'regional lock still held at teardown').toEqual([]);
+  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+});
 
 function fixture() {
   const profile = mkdtempSync(join(tmpdir(), 'regional-ledger-'));

@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import type { ProviderView } from '@cindy/model-providers';
 
 import { remoteAgentProviders } from '@/components/new-chat/unifiedModelSelection';
+import { selfDeviceName } from '@/components/settings/deviceLabels';
 import type { PluginModelRouteNote } from '@/lib/ccAgent.types';
 import {
   getDataOwnerGeneration,
@@ -26,7 +27,11 @@ import {
   type ModelGroupLocationName,
 } from '../../../shared/modelGroupRouteNoteText';
 import { providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
-import { pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines';
+import {
+  pluginEngineHostProviderIdFromProviderId,
+  pluginEngineKeyFromProviderId,
+  resolveHostRoutedPluginProviderModel,
+} from '../../../shared/pluginEngines';
 
 import {
   MODEL_GROUPS_DEFAULTS,
@@ -422,26 +427,32 @@ export interface ModelGroupLocationNameOptions {
   remoteLocations?: readonly { deviceId: string; name?: string | null }[];
 }
 
+export function routeSourceNameForSelf(taskDeviceId?: string | null) {
+  return (device: DeviceLinkDeviceView) =>
+    taskDeviceId && taskDeviceId !== device.deviceId ? selfDeviceName(device) : device.selfName || device.name;
+}
+
 export function deviceLinkNameSources(
   list: readonly DeviceLinkDeviceView[] | null | undefined,
+  nameForSelf = routeSourceNameForSelf(),
 ): { deviceId: string; name: string }[] {
   if (!list) return [];
   return list
     .filter((device) => !isMobilePlatform(device.platform))
     .map((device) => ({
       deviceId: device.deviceId,
-      name: device.isSelf ? device.selfName || device.name : device.name,
+      name: device.isSelf ? nameForSelf(device) : device.name,
     }));
 }
 
 export function modelGroupLocationNameFrom(
   devices: readonly { deviceId: string; name?: string | null }[],
   shareNameOrOptions?: ((agentDeviceId: string) => string | null) | ModelGroupLocationNameOptions,
-): ModelGroupLocationName {
+): (agentDeviceId: string, fallbackName?: string | null) => string {
   const options: ModelGroupLocationNameOptions = typeof shareNameOrOptions === 'function'
     ? { shareName: shareNameOrOptions }
     : (shareNameOrOptions ?? {});
-  return (agentDeviceId) => {
+  return (agentDeviceId, fallbackName) => {
     const received = options.isReceivedShare?.(agentDeviceId);
     if (received !== false) {
       const shared = options.shareName?.(agentDeviceId);
@@ -461,7 +472,7 @@ export function modelGroupLocationNameFrom(
       const fallbackShare = options.shareName?.(agentDeviceId);
       if (fallbackShare) return fallbackShare;
     }
-    return deviceDisplayName(agentDeviceId, undefined, []);
+    return deviceDisplayName(agentDeviceId, fallbackName);
   };
 }
 
@@ -486,6 +497,7 @@ export interface ModelGroupCandidateNames {
   provider: ProviderView | undefined;
   remoteCatalog?: { providers: readonly ProviderView[]; retained?: boolean };
   pluginEngine?: PluginEngineChoice;
+  harnessName?: string;
   modelName: string;
   sourceName: string;
   sourceLabel: string;
@@ -511,12 +523,53 @@ export function useModelGroupCandidateNames(
   const pluginEngines = usePickerPluginEngines({ enabled: hasAcp, rememberedDeviceIds: acpRemoteIds, hostDeviceId: useModelGroupsTarget()?.deviceId });
   return useCallback((candidate: CandidateRef, fallback?: { modelName?: string; sourceName?: string }) => {
     if (candidate.agentKind === 'acp') {
+      const key = pluginEngineKeyFromProviderId(candidate.providerId);
+      const hostProviderId = pluginEngineHostProviderIdFromProviderId(candidate.providerId);
       const exactEngine = pluginEngines.findEngine(candidate.providerId, candidate.agentDeviceId);
-      const anyEngine = exactEngine ?? pluginEngines.engines.find((item) => item.providerId === candidate.providerId) ?? null;
+      const anyEngine = exactEngine
+        ?? pluginEngines.engines.find((item) => item.providerId === candidate.providerId || (key !== null && item.key === key))
+        ?? null;
+      const hasAccountSourceName = !!candidate.accountId && !!fallback?.sourceName && fallback.sourceName !== candidate.providerId;
+      if (hostProviderId) {
+        const provider = !candidate.agentDeviceId
+          ? providers.find((item) => item.id === hostProviderId)
+          : undefined;
+        const resolved = !candidate.agentDeviceId && exactEngine && provider
+          ? resolveHostRoutedPluginProviderModel(exactEngine, provider, candidate.model)
+          : null;
+        const fallbackHostModel = resolved?.model ?? (provider
+          ? (['codex', 'pi', 'claude-code'] as const)
+            .map((agent) => provider.models[agent]?.find((item) => item.id === candidate.model))
+            .find((item) => item !== undefined)
+          : undefined);
+        const sourceName = hasAccountSourceName
+          ? fallback!.sourceName!
+          : provider?.name
+            ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
+              ? fallback.sourceName
+              : hostProviderId);
+        const modelName = fallbackHostModel?.name
+          ?? (fallback?.modelName && fallback.modelName !== candidate.model ? fallback.modelName : candidate.model);
+        const harnessName = exactEngine?.name ?? anyEngine?.name ?? t('newChat.pluginEngines.genericName');
+        return {
+          provider,
+          pluginEngine: exactEngine ?? anyEngine ?? undefined,
+          harnessName,
+          modelName,
+          sourceName,
+          sourceLabel: modelGroupSourceLabel({ sourceName, agentDeviceId: candidate.agentDeviceId }, locationName, t),
+          ...(candidate.agentDeviceId ? { location: locationName(candidate.agentDeviceId) } : {}),
+          known: !candidate.agentDeviceId && !!exactEngine && !!provider,
+          connected: !candidate.agentDeviceId
+            && !!exactEngine
+            && !exactEngine.suspended
+            && exactEngine.availability.state !== 'unavailable'
+            && !!resolved,
+        };
+      }
       const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
       const sharedLabel = shareId ? receivedShares.find((share) => share.shareId === shareId)?.providerLabel : undefined;
       const modelEntry = (exactEngine ?? anyEngine)?.models.find((item) => item.id === candidate.model);
-      const hasAccountSourceName = !!candidate.accountId && !!fallback?.sourceName && fallback.sourceName !== candidate.providerId;
       const sourceName = hasAccountSourceName
         ? fallback!.sourceName!
         : exactEngine?.name
@@ -632,8 +685,9 @@ export function writeModelGroupRouteNote(
   t: TFunction,
   locale: string,
   locationName: ModelGroupLocationName,
+  harnessName?: (route: { agentKind: ModelGroupCandidate['agentKind']; providerId: string }) => string | undefined,
 ): void {
-  const built = buildModelGroupRouteNote(result, keptModelName, t, locale, locationName);
+  const built = buildModelGroupRouteNote(result, keptModelName, t, locale, locationName, harnessName);
   if (!built) return;
   const note: PluginModelRouteNote = built;
   const { messages } = window.electronAPI.localDb;

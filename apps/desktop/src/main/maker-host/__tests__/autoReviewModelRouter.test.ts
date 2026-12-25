@@ -13,7 +13,7 @@ import {
   createAutoReviewModelRouter,
 } from '../auto-review-model-router.js';
 
-const logger = () => ({ debug: vi.fn(), warn: vi.fn() });
+const logger = () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn() });
 
 function failed(
   candidate: (typeof DEDICATED_AUTO_REVIEW_CANDIDATES)[number],

@@ -44,6 +44,7 @@ export function connectHostPlatformClient(
     signal: AbortSignal,
   ) => Promise<unknown>,
   pluginPickDialog?: (request: unknown, owner: HostPluginPickOwner, signal: AbortSignal) => Promise<unknown>,
+  pluginTaskFocus?: (request: unknown, owner: HostPluginPickOwner, signal: AbortSignal) => Promise<unknown>,
 ) {
   if (!config.instanceId) throw Error('PLATFORM_HOST_IDENTITY_REQUIRED');
   const id = randomUUID();
@@ -97,6 +98,7 @@ export function connectHostPlatformClient(
         retryMs = 250;
         const registrationId = registeredDesktopClientId();
         return { protocol: 1, mediaChannel: media.channel, id, pid: process.pid, frozen: pause !== null, imTaskDefaults: Boolean(imTaskDefaults), pluginTransferStatus: true, pluginPickDialog: Boolean(pluginPickDialog),
+          pluginWorkspace: Boolean(pluginPickDialog && pluginTaskFocus),
           ...(registrationId && { sshWindowRegistrationId: registrationId }),
         };
       }
@@ -210,6 +212,16 @@ export function connectHostPlatformClient(
           check(); signal.throwIfAborted();
           return reply;
         }
+        case 'plugin.focusTask': {
+          const auth = getAuthState();
+          if (!pluginTaskFocus || op.ownerId !== ownerId) throw Error('PLATFORM_PLUGIN_FOCUS_UNAVAILABLE');
+          if (auth.ownerBoundaryPending || auth.dataOwnerId !== ownerId || !Number.isSafeInteger(auth.ownerGeneration)) {
+            throw Error('PLATFORM_OWNER_CHANGED');
+          }
+          const reply = await pluginTaskFocus(op, { ownerId, ownerGeneration: auth.ownerGeneration }, signal);
+          check(); signal.throwIfAborted();
+          return reply;
+        }
         case 'computer.status': return computer.getStatus();
         case 'computer.describe': return computer.describeDesktop?.();
         case 'computer.secureTarget': return computer.isSecureTarget?.(op.target);
@@ -222,11 +234,17 @@ export function connectHostPlatformClient(
           }
           return true;
         }
-        case 'computer.call':
+        case 'computer.call': {
           if (typeof op.name !== 'string' || !COMPUTER_TOOL_NAMES.some(name => name === op.name) || !op.args || typeof op.args !== 'object' || Array.isArray(op.args)) throw Error('PLATFORM_OPERATION_INVALID');
           if (typeof op.context?.sessionId === 'string' && op.context.sessionId.trim()) computerSessions.add(op.context.sessionId.trim());
-          return computer.callTool(op.name as Parameters<typeof computer.callTool>[0], op.args, { ...op.context, signal })
-            .catch(encodeComputerRpcError);
+          let managedPng: string | undefined;
+          const result = await computer.callTool(op.name as Parameters<typeof computer.callTool>[0], op.args, {
+            ...op.context, signal,
+            onManagedScreenshot: op.includeManagedPng === true ? (png: string) => { managedPng = png; } : undefined,
+          }).catch(encodeComputerRpcError);
+          return op.includeManagedPng === true && result && typeof result === 'object'
+            ? { ...result, managedPng } : result;
+        }
         case 'browser.call':
           return browser.call(op.request);
         case 'browser.dispose':

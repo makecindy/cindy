@@ -12,7 +12,7 @@ import { createHmac } from 'node:crypto';
 import { MEDIA_ENCRYPTED_HEADER_BYTES, MEDIA_TRANSFER_DIRECT, MEDIA_TRANSFER_HEADER } from '@cindy/agent-net-protocol';
 import { DIRECT_GRANT_MAX_MS, RelayMediaStorageError, type RelayMediaStorage } from '../mediaStorage.js';
 import WebSocket from 'ws';
-import { API, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, providerShareMembershipsValid } from '@cindy/agent-net-protocol';
+import { API, AgentNetClockOffsetStore, encodeDatagrams, sharingOriginsPayload, delegationPayload, MAX_CONTROL_BYTES, PROVIDER_SHARE_MEMBERSHIPS_FEATURE, providerShareMembershipsValid } from '@cindy/agent-net-protocol';
 import { startAgentNetRelay, type Bootstrap, type RelayHandle, type RelayOptions } from '../server.js';
 import { generateIdentity, issueCertificate, publicBytes, createJoinRequest, approveJoin, createDelegation, createRequestProof, signature, type Identity,
   createTenantJoinRequest, verifyTenantPairingProof, tenantVerifyCode } from '../identity.js';
@@ -1417,5 +1417,41 @@ describe('independent V2 relay', () => {
       JSON.stringify({ type: 'presence', remoteControlEnabled: true, capabilities: [], remoteDesktopEnabled: 'yes' }),
     );
     expect(await badClosed).toEqual([1008, expect.any(String), undefined]);
+  });
+
+  it('sends Date on WS upgrade 401 so a 135s-fast client calibrates once and subsequent clients succeed immediately', async () => {
+    const f = await fixture();
+    const fastClockOffsets = new AgentNetClockOffsetStore(() => Date.now() + 135_000);
+    let upgradeRejects = 0;
+    const rawFetch = fetch;
+    const httpStatuses: number[] = [];
+    const trackedFetch: typeof fetch = async (input, init) => {
+      const response = await rawFetch(input, init);
+      httpStatuses.push(response.status);
+      return response;
+    };
+    const first = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.bootstrap.rootPublicKey, undefined, {
+      clockOffsets: fastClockOffsets,
+      fetch: trackedFetch,
+      createWebSocket: (url, options) => {
+        const ws = new WebSocket(url, options);
+        ws.once('unexpected-response', (_req, res) => {
+          if (res.statusCode === 401 && typeof res.headers.date === 'string') upgradeRejects++;
+        });
+        return ws;
+      },
+    });
+    const uplink = await first.connect();
+    f.uplinks.push(uplink);
+    expect(upgradeRejects).toBe(1);
+    expect(Math.abs(fastClockOffsets.offsetMs(f.relay.url) + 135_000)).toBeLessThanOrEqual(5_000);
+
+    const second = new AgentNetClient(f.relay.url, f.owner, f.certificate, f.bootstrap.rootPublicKey, undefined, {
+      clockOffsets: fastClockOffsets,
+      fetch: trackedFetch,
+    });
+    const directory = await second.directory();
+    expect(directory.some((entry) => entry.certificate.deviceId === f.certificate.deviceId)).toBe(true);
+    expect(httpStatuses).toEqual([200]);
   });
 });

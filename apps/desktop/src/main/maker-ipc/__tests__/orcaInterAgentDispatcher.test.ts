@@ -2143,11 +2143,15 @@ it('passes the dispatcher Agent receipt through the host worker adapter', async 
   }));
   const compiled = ts.transpileModule(`return ({${register.slice(start, end)}}).dispatchWorkerMessage;`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const dispatchWorkerMessage = new Function('dispatchOrEnqueueOrcaInterAgentMessage', compiled)(dispatched);
+  const cancelWaitingWorker = vi.fn();
+  const dispatchWorkerMessage = new Function(
+    'dispatchOrEnqueueOrcaInterAgentMessage', 'activeStartupAutoResumeRunner', compiled,
+  )(dispatched, { cancelWaitingWorker });
   await expect(dispatchWorkerMessage({
     targetSessionId: 'worker-session', message: 'Continue', workerId: 'worker-1',
     dispatchMeta: { source: 'orca', context: 'switched-agent-receipt' },
   })).resolves.toMatchObject({ ok: true, agentKind: 'pi' });
+  expect(cancelWaitingWorker).toHaveBeenCalledExactlyOnceWith('worker-session');
 });
 
 it.each(directSwitchCases)('applies a deferred Agent switch before direct $name', async ({ source, from, to }) => {
@@ -2418,6 +2422,32 @@ describe('Orca reports in general next-turn batching', () => {
     expect(h.snapshots.some(items => items.map(item => item.clientId).join(',') === 'r1,r2,r3')).toBe(true);
     expect(h.discarded).not.toHaveBeenCalled();
   });
+
+  it.each(['sleeping', 'asleep after preparation', 'awake', 'manual'] as const)(
+    'uses the existing queue for remote automatic reports only when held: %s', async mode => {
+      let held = mode === 'sleeping' || mode === 'manual';
+      const h = createHarness({
+        getSessionRowSnapshot: async () => ({ title: 'Remote', status: 'active', userSendAt: null, agentDeviceId: 'share:provider' }),
+        shouldDeferRemoteAutoBridge: route => held && route.agentDeviceId === 'share:provider',
+        prepareUnhealthySession: async () => {
+          if (mode === 'asleep after preparation') held = true;
+          return false;
+        },
+      });
+      const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        targetSessionId: 'target-session', rawContent: 'done', source: 'worker', senderLabel: 'Worker', workerId: 'worker-1',
+        ...(mode === 'manual' ? {} : { autoBridge: true as const }),
+        meta: { source: 'orca', context: 'automatic-report' },
+      });
+      const queued = mode === 'sleeping' || mode === 'asleep after preparation';
+      expect(result).toMatchObject({ ok: true, mode: queued ? 'queued' : 'dispatched' });
+      expect(h.queuedItems).toHaveLength(queued ? 1 : 0);
+      expect(h.order.includes('send-called')).toBe(!queued);
+      if (queued) expect(h.queuedItems[0]).toMatchObject({
+        origin: { kind: 'orca', autoBridge: true }, createOpts: { agentDeviceId: 'share:provider' },
+      });
+    },
+  );
 
   it('stamps only host auto-bridge reports on queued and direct paths', async () => {
     const params = { targetSessionId: 'target-session', rawContent: 'done', source: 'worker' as const, senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'auto-bridge-mark' } };

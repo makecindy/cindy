@@ -18,7 +18,7 @@ function remoteLeadKey(id: string, deviceId: string): string {
   return JSON.stringify([deviceId, id]);
 }
 
-function remoteLeadHasRunningWorker(id: string, deviceId: string): boolean {
+export function remoteLeadHasRunningWorker(id: string, deviceId: string): boolean {
   const workers = remoteProjectsStore.getActiveWorkerLinks();
   const revision = getRemoteSessionPhaseRevision();
   if (workers !== cachedWorkerLinks || revision !== cachedWorkerActivityRevision) {

@@ -172,9 +172,8 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
       'Build machine',
       '+5',
     ]);
-    await labels
-      .getByRole('button', { name: await ui.t('ccAgent.sidebar.deviceView.moreDevices') })
-      .click();
+    const more = labels.getByRole('button', { name: await ui.t('ccAgent.sidebar.deviceView.moreDevices') });
+    await more.click();
     const menu = page.getByRole('menu');
     await menu.waitFor();
     const menuBox = await menu.boundingBox();
@@ -196,11 +195,27 @@ export const writeSidebarOwnerStorage = (key, _owner, value) => { __stored.set(k
     await ui.capture('error-in-menu');
     const after = await nameWidths();
     assert.ok(after[0] <= after[1], `highlighted name needs ${after[0]}px, has ${after[1]}px`);
-    await menu.getByRole('menuitem', { name: 'Cloud computer', exact: true }).hover();
+    const cloud = menu.getByRole('menuitem', { name: 'Cloud computer', exact: true });
+    const expectFocus = (locator) => locator.and(page.locator(':focus')).waitFor({ timeout: 2500 });
+    await cloud.hover();
+    await expectFocus(cloud);
     await page.getByRole('tooltip').waitFor({ state: 'hidden', timeout: 2500 });
     await page.keyboard.press('ArrowDown');
-    assert.ok(await imac.evaluate((el) => el === document.activeElement));
+    await expectFocus(imac);
     await page.getByRole('tooltip').filter({ hasText: error }).waitFor({ timeout: 2500 });
     assert.deepEqual(await nameWidths(), before);
+    await page.keyboard.press('Escape');
+    await page.getByRole('tooltip').waitFor({ state: 'hidden', timeout: 2500 });
+    await ui.capture('escape-from-status');
+    await menu.waitFor({ state: 'hidden', timeout: 2500 });
+    await expectFocus(more);
+    await page.keyboard.press('Enter');
+    await menu.waitFor();
+    await expectFocus(menu.getByRole('menuitem').first());
+    await page.keyboard.press('ArrowDown');
+    await expectFocus(cloud);
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden', timeout: 2500 });
+    await expectFocus(more);
   },
 };

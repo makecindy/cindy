@@ -73,6 +73,7 @@ export function createHostGroupExecutionBinder(ports: HostGroupExecutionBinderPo
     sessionCreated: ports.sessionCreated,
     sessionPatched: ports.sessionPatched,
     pendingInteraction: ports.pendingInteraction,
+    acknowledgeAttention: ports.acknowledgeAttention,
     readLocalActivity: ports.readLocalActivity,
     openDefaults,
   });

@@ -264,3 +264,21 @@ test('without the option the Host keeps writing its own settings through /remote
     });
   }
 });
+
+test('the linked share binding exposes presence and scoped options without credentials', { timeout: 10_000 }, async t => {
+  const f = await fixture(t, 'host');
+  const binding = f.host.linkedShareBinding();
+  assert.ok(binding);
+  assert.equal(f.host.linkedShareBinding(), binding);
+  assert.ok(Object.isFrozen(binding));
+  const options = binding.scopedOptions();
+  assert.equal('getWsUrl' in options, false);
+  assert.equal('getToken' in options, false);
+  assert.equal(typeof options.getHello, 'function');
+  assert.equal(typeof options.createWebSocket, 'function');
+  assert.notEqual(binding.scopedOptions(), options);
+  const off = binding.onPresenceChanged(() => undefined);
+  assert.equal(typeof off, 'function');
+  off();
+  assert.deepEqual(f.effects.filter(name => name !== 'detectCloudGuest'), []);
+});

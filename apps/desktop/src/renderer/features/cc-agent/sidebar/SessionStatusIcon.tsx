@@ -139,6 +139,7 @@ export interface SessionStatusIconProps {
   size?: number;
   showAttentionDot?: boolean;
   attentionToneOverride?: 'error' | 'awaiting' | 'done';
+  nameAttentionDot?: boolean;
 }
 
 export function SessionStatusIcon({
@@ -155,6 +156,7 @@ export function SessionStatusIcon({
   size,
   showAttentionDot = true,
   attentionToneOverride,
+  nameAttentionDot = false,
 }: SessionStatusIconProps) {
   const { t } = useTranslation();
   const isGhostBusy = useGhostSessionBusy(session.id);
@@ -201,7 +203,15 @@ export function SessionStatusIcon({
   const projectRingIsPrimaryStatus = showProjectRunningRing && !hasSeparateStatusIndicator;
   if (hideVendor && !showRunningIndicator && !showDraftIndicator && !(showAttentionDot && hasAttentionDot)) return null;
 
-  return (
+  const attentionDotName = !nameAttentionDot || !showAttentionDot || !hasAttentionDot
+    ? null
+    : attentionTone === 'error'
+      ? t('ccAgent.sidebar.status.error', 'Failed — click to view')
+      : attentionTone === 'awaiting'
+        ? t('ccAgent.sidebar.status.needsAttention', 'Awaiting your input')
+        : t('ccAgent.sidebar.status.done', 'Completed — click to view');
+
+  const icon = (
     <span className={cn("relative shrink-0 inline-flex items-center justify-center", identityIcon ? (size ? undefined : "size-4") : "size-3")} aria-hidden={showRunningIndicator || projectRingIsPrimaryStatus ? undefined : true}>
       {identityIcon ? (
         identityIconKind === 'dialogue' ? (
@@ -332,5 +342,12 @@ export function SessionStatusIcon({
         </span>
       )}
     </span>
+  );
+
+  return (
+    <>
+      {attentionDotName && <span className="sr-only">{attentionDotName}</span>}
+      {icon}
+    </>
   );
 }

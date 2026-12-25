@@ -1,3 +1,4 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../shared/piGoogleAiUltra.js';
 import { connectionArtworkFields, type ConnectionArtwork } from '@cindy/model-providers/branding';
 import type { ProviderPickerModel } from '@cindy/device-link';
 import { createLogger } from '../logger.js';
@@ -209,7 +210,7 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
         connected[p.id] = deps.subscriptionAccountConnected?.(p.id) ?? false;
       } else if (p.auth.native === 'codex') {
         connected[p.id] = deps.codexAccountConnected?.(p.id, subscriptionOptions) ?? false;
-      } else if (p.auth.method === 'oauth' && p.auth.oauth && !(p.id in connected)) {
+      } else if ((p.id === PI_GOOGLE_AI_ULTRA_PROVIDER || (p.auth.method === 'oauth' && p.auth.oauth)) && !(p.id in connected)) {
         connected[p.id] = deps.genericOAuthConnected?.(p.id) ?? false;
       } else if (isCustomRoutedProvider(p)) {
         connected[p.id] = deps.customApiKeyConnected?.(p) ?? false;

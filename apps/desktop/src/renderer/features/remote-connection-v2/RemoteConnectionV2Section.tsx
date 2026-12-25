@@ -1,13 +1,16 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { History } from 'lucide-react';
+import { History, RefreshCw } from 'lucide-react';
 import { useDeleteDeviceDialog } from '@/components/settings/useDeleteDeviceDialog';
 import { deviceLabel } from '@/components/settings/deviceLabels';
 
+import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsCard } from '@/components/ui/settings-rows';
+import { Spinner } from '@/components/ui/spinner';
 import type { SelfHostedRelayController } from '@/components/settings/RelayServicePanel';
 import { resolveActiveConnectionIssue } from '@/components/settings/myDevicesModel';
 import type { RemoteDevicesDeepLink } from '@/components/settings/useRemoteDevicesDeepLink';
@@ -250,6 +253,10 @@ export function RemoteConnectionV2Section({
 
   const linkStatusText = t(`settings.devices.linkStatus.${s.linkStatus}`);
   const offlineToggleVisible = model.stats.offline >= 2;
+  const hasListError = Boolean(s.listError);
+  const loadingDevices = !hasListError && s.devices === null && s.linkStatus !== 'stopped';
+  const showEmpty = !hasListError && !loadingDevices && s.devices !== null && model.nodes.length === 0;
+  const showTopology = s.devices !== null || (!hasListError && !loadingDevices);
 
   const tabControl = providerTabEnabled ? (
     <SegmentedControl<'devices' | 'providers'>
@@ -311,34 +318,65 @@ export function RemoteConnectionV2Section({
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-12">
               <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                 {tabControl}
-                <span className="text-[var(--text-secondary)]">{statsLine(model, t)}</span>
+                {s.devices !== null ? (
+                  <span className="text-[var(--text-secondary)]">{statsLine(model, t)}</span>
+                ) : null}
                 <RemoteSwitchBatch nodes={model.nodes} entries={remoteSwitch.entries} />
               </span>
               {statusRight}
             </div>
             <SettingsCard>
               <div className="px-2 py-3">
-                {model.nodes.length === 0 ? (
+                {hasListError ? (
+                  <div className={showTopology ? 'mb-3 px-1' : 'px-1 py-2'}>
+                    <ErrorNotice
+                      role="alert"
+                      message={s.listError}
+                      actions={
+                        <Button
+                          size="sm"
+                          compact
+                          type="button"
+                          disabled={s.refreshing}
+                          onClick={() => void s.refresh(true)}
+                        >
+                          {s.refreshing ? <Spinner icon={RefreshCw} size={12} /> : <RefreshCw size={12} />}
+                          {t('commonUi.retry')}
+                        </Button>
+                      }
+                    />
+                  </div>
+                ) : loadingDevices ? (
+                  <div
+                    role="status"
+                    className="flex items-center justify-center gap-2 px-2 py-8 text-13 text-[var(--text-secondary)]"
+                  >
+                    <Spinner size={14} />
+                    <span>{t('ccAgent.common.loading')}</span>
+                  </div>
+                ) : showEmpty ? (
                   <p className="px-2 py-6 text-center text-13 text-[var(--text-secondary)]">
                     {t('settings.remoteControl.v2.empty')}
                   </p>
                 ) : null}
-                <RemoteConnectionTopology
-                  model={model}
-                  linkStatus={s.linkStatus}
-                  issue={activeIssue ? t(`settings.devices.connectionIssue.${activeIssue.kind}`) : null}
-                  standby={s.standby}
-                  onToggleOffline={() => setShowOffline((v) => !v)}
-                  onRemoteDesktop={onRemoteDesktop}
-                  onDelete={(node, restoreFocus) => requestDelete({ deviceId: node.id, name: deviceLabel(node, t) }, restoreFocus)}
-                  focusDeviceId={focusDeviceId}
-                  focusRequestKey={deepLink.focusRequestKey}
-                  ready={s.devices !== null && peerLinks.takenAt > 0}
-                  switches={remoteSwitch.entries}
-                  onSwitch={onSwitch}
-                  onPathPreferenceChange={onPathPreferenceChange}
-                  onUpdate={setUpdateTarget}
-                />
+                {showTopology ? (
+                  <RemoteConnectionTopology
+                    model={model}
+                    linkStatus={s.linkStatus}
+                    issue={activeIssue ? t(`settings.devices.connectionIssue.${activeIssue.kind}`) : null}
+                    standby={s.standby}
+                    onToggleOffline={() => setShowOffline((v) => !v)}
+                    onRemoteDesktop={onRemoteDesktop}
+                    onDelete={(node, restoreFocus) => requestDelete({ deviceId: node.id, name: deviceLabel(node, t) }, restoreFocus)}
+                    focusDeviceId={focusDeviceId}
+                    focusRequestKey={deepLink.focusRequestKey}
+                    ready={s.devices !== null && peerLinks.takenAt > 0}
+                    switches={remoteSwitch.entries}
+                    onSwitch={onSwitch}
+                    onPathPreferenceChange={onPathPreferenceChange}
+                    onUpdate={setUpdateTarget}
+                  />
+                ) : null}
               </div>
               {offlineToggleVisible ? (
                 <div className="flex justify-end border-t border-[var(--settings-theme-card-border)] px-3 py-1.5">

@@ -230,6 +230,21 @@ static double changedShare(const ChangeGrid *grid) {
 - (void)requestExit:(int)code; // May be called from any queue.
 @end
 
+static BOOL isUserStoppedStreamError(NSError *error) {
+  if (@available(macOS 12.3, *)) {
+    NSError *current = error;
+    for (int depth = 0; current && depth < 4; depth++) {
+      if ([current.domain isEqualToString:SCStreamErrorDomain] &&
+          current.code == SCStreamErrorUserStopped) {
+        return YES;
+      }
+      id underlying = current.userInfo[NSUnderlyingErrorKey];
+      current = [underlying isKindOfClass:[NSError class]] ? underlying : nil;
+    }
+  }
+  return NO;
+}
+
 @implementation CaptureLifetime
 - (instancetype)initWithShutdownTimeout:(int64_t)timeout exitHandler:(void (^)(int))exitHandler {
   if ((self = [super init])) {
@@ -272,7 +287,7 @@ static double changedShare(const ChangeGrid *grid) {
     dispatch_async(self->_queue, ^{
       if (self->_finished) return;
       self->_starting = NO;
-      if (error) [self requestExit:5];
+      if (error) [self requestExit:isUserStoppedStreamError(error) ? 6 : 5];
       else if (self.stopping) [self stopStream];
     });
   }];
@@ -287,6 +302,8 @@ static double changedShare(const ChangeGrid *grid) {
         dispatch_time(DISPATCH_TIME_NOW, self->_shutdownTimeout), DISPATCH_TIME_FOREVER, 0);
       dispatch_source_set_event_handler(self->_deadline, ^{ [self finishExit]; });
       dispatch_resume(self->_deadline);
+    } else if (code == 6 && self->_exitCode == 5) {
+      self->_exitCode = 6;
     }
     // stopCapture must follow start's completion; stopping a not-yet-started
     // stream cannot prevent a late successful start in the system service.
@@ -335,7 +352,10 @@ API_AVAILABLE(macos(12.3))
       return;
     }
     if (status && status.integerValue == SCFrameStatusStopped) {
-      [self.lifetime requestExit:5];
+      CaptureLifetime *lifetime = self.lifetime;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), lifetime.queue, ^{
+        if (!lifetime.stopping) [lifetime requestExit:5];
+      });
       return;
     }
     CVPixelBufferRef buffer = CMSampleBufferGetImageBuffer(sample);
@@ -369,7 +389,9 @@ API_AVAILABLE(macos(12.3))
     free(rects);
   }
 }
-- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error { [self.lifetime requestExit:5]; }
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+  [self.lifetime requestExit:isUserStoppedStreamError(error) ? 6 : 5];
+}
 @end
 
 static NSString *standardCursorShape(NSCursor *cursor) {

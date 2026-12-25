@@ -183,6 +183,73 @@ describe('resolveSidebarSessionClickAction (Plan A)', () => {
       }),
     ).toEqual({ kind: 'navigate', anchorId: 's2', clearSelection: true });
   });
+
+  it('keeps macOS Meta and Windows Ctrl primary modifiers symmetrical across selection and new-window flows', () => {
+    const getVisibleIds = () => ['s1', 's2', 's3', 's4'];
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's2',
+        modifiers: { ctrlKey: true, button: 0 },
+        selectedIds: new Set(),
+        anchorId: 's1',
+        getVisibleIds,
+        platform: 'win32',
+      }),
+    ).toEqual({ kind: 'open-new-window' });
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's2',
+        modifiers: { metaKey: true, button: 0 },
+        selectedIds: new Set(),
+        anchorId: 's1',
+        getVisibleIds,
+        platform: 'win32',
+      }),
+    ).toEqual({ kind: 'navigate', anchorId: 's2', clearSelection: false });
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's2',
+        modifiers: { ctrlKey: true, button: 0 },
+        selectedIds: new Set(),
+        anchorId: 's1',
+        getVisibleIds,
+        platform: 'darwin',
+      }),
+    ).toEqual({ kind: 'navigate', anchorId: 's2', clearSelection: false });
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's4',
+        modifiers: { shiftKey: true, ctrlKey: true, button: 0 },
+        selectedIds: new Set(['s1']),
+        anchorId: 's3',
+        getVisibleIds,
+        platform: 'win32',
+      }),
+    ).toEqual({
+      kind: 'update-selection',
+      selectedIds: new Set(['s1', 's3', 's4']),
+      anchorId: 's3',
+    });
+
+    expect(
+      resolveSidebarSessionClickAction({
+        id: 's3',
+        modifiers: { shiftKey: true, button: 0 },
+        selectedIds: new Set(),
+        anchorId: 'hidden-anchor',
+        getVisibleIds,
+        platform: 'win32',
+      }),
+    ).toEqual({
+      kind: 'update-selection',
+      selectedIds: new Set(['s3']),
+      anchorId: 'hidden-anchor',
+    });
+  });
 });
 
 describe('companionWindowBootRoute', () => {

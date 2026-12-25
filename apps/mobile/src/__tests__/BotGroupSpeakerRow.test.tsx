@@ -19,14 +19,39 @@ const h = vi.hoisted(() => ({
   resourceChanged: vi.fn(() => () => {}),
   focused: true,
   remoteGroup: null as BotGroupRemoteChatData | null,
+  elapsed: 'Working',
+  elapsedCalls: [] as Array<{ running: boolean; startedAtMs?: number }>,
 }));
 
 vi.mock('react-native', () => ({
-  View: ({ children, testID, accessibilityLabel }: any) => el('div', { 'data-testid': testID, 'aria-label': accessibilityLabel }, children),
+  View: ({ children, testID, accessibilityLabel, style }: any) => {
+    const flat = Object.assign({}, ...[style].flat());
+    const picked: Record<string, unknown> = {};
+    for (const key of ['flexDirection', 'justifyContent', 'alignItems', 'flexShrink', 'marginLeft', 'minWidth', 'flex']) {
+      if (flat[key] !== undefined) picked[key] = flat[key];
+    }
+    return el('div', {
+      'data-testid': testID,
+      'aria-label': accessibilityLabel,
+      style: picked,
+    }, children);
+  },
   ScrollView: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
-  Pressable: ({ children, testID, onPress, accessibilityLabel, accessibilityState, disabled }: any) => el('button', {
-    'data-testid': testID, 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded, onClick: onPress, disabled,
-  }, children),
+  Pressable: ({ children, testID, onPress, accessibilityLabel, accessibilityState, disabled, style }: any) => {
+    const resolved = typeof style === 'function' ? style({ pressed: false }) : style;
+    const flat = Object.assign({}, ...[resolved].flat());
+    return el('button', {
+      'data-testid': testID,
+      'aria-label': accessibilityLabel,
+      'aria-expanded': accessibilityState?.expanded,
+      onClick: onPress,
+      disabled,
+      style: {
+        flexShrink: flat.flexShrink,
+        alignSelf: flat.alignSelf,
+      },
+    }, children);
+  },
   AccessibilityInfo: { isScreenReaderEnabled: vi.fn(async () => false), addEventListener: () => ({ remove() {} }) },
   Platform: { OS: 'ios', select: (value: Record<string, unknown>) => value.ios ?? value.default },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
@@ -35,8 +60,17 @@ vi.mock('react-native', () => ({
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: ({ action }: any) => el('button', { onClick: action.onPress }, action.label) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: h.push }), useFocusEffect: (effect: () => void) => useEffect(() => h.focused ? effect() : undefined, [effect, h.focused]) }));
 vi.mock('lucide-react-native', () => ({ CircleAlert: () => null, Sparkles: () => null, ChevronDown: () => null, ChevronUp: () => null, Square: () => null }));
-vi.mock('@/theme', () => ({ useThemedStyles: () => ({}), useTheme: () => ({ colors: {} }), iconStroke: { regular: 1.5 } }));
-vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', null, children) }));
+vi.mock('@/theme', () => ({ useThemedStyles: (factory: (colors: object) => unknown) => factory({}), useTheme: () => ({ colors: {} }), iconStroke: { regular: 1.5 } }));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ children, style, numberOfLines, ellipsizeMode }: any) => {
+    const flat = Object.assign({}, ...[style].flat());
+    return el('span', {
+      'data-lines': numberOfLines,
+      'data-ellipsis': ellipsizeMode,
+      style: { flexShrink: flat.flexShrink, minWidth: flat.minWidth },
+    }, children);
+  },
+}));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: h.invoke, subscribe: h.subscribe, unsubscribe: h.unsubscribe,
   openLink: h.openLink, getPresenceAvailability: h.availability, onRemoteResourceChanged: h.resourceChanged }) }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
@@ -58,7 +92,19 @@ vi.mock('@/session/remoteSessionStore', async (importOriginal) => {
 vi.mock('@/session/useCompanionGenerationCopy', () => ({
   useCompanionGenerationCopy: (input: { phase: string | null; active: boolean }) => { h.copy(input); return input.active ? `copy:${input.phase}` : null; },
 }));
-vi.mock('@/session/TeammateProcess', () => ({ useTeammateElapsedTitle: () => 'Working', TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children), TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title), TeammateProcess: ({ title, children }: any) => el('section', null, el('span', { 'data-testid': 'status' }, title), children) }));
+vi.mock('@/session/TeammateProcess', () => ({
+  useTeammateElapsedTitle: (running: boolean, startedAtMs?: number) => {
+    h.elapsedCalls.push({ running, startedAtMs });
+    return h.elapsed;
+  },
+  TeammateWorkSegment: ({ title, children }: any) => el('div', null, title, children),
+  TeammateProcessLink: ({ title, onPress }: any) => el('button', { onClick: onPress }, title),
+  TeammateProcess: ({ title, titleContent, titleAccessory, children }: any) => el('section', { 'data-testid': 'process' },
+    el('span', { 'data-testid': 'status' }, title),
+    titleContent != null ? el('span', { 'data-testid': 'title-content' }, titleContent) : null,
+    titleAccessory != null ? el('span', { 'data-testid': 'title-accessory' }, titleAccessory) : null,
+    children),
+}));
 vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/session/useBotGroupRemoteMedia', () => ({ useBotGroupRemoteMedia: () => async (media: any) => ({ url: media.url }) }));
 vi.mock('@/session/MessageRenderer', () => ({ WorkToolActivityRow: ({ activity }: any) => el('p', null, activity.message.normalized.label, activity.toolResult) }));
@@ -87,6 +133,8 @@ beforeEach(async () => {
   vi.clearAllMocks(); h.pending = {}; h.live = {}; h.panel = null;
   h.focused = true;
   h.remoteGroup = null;
+  h.elapsed = 'Working';
+  h.elapsedCalls = [];
   remoteSessionStore.clear();
   h.invoke.mockResolvedValue([{ request: { requestId: 'r1' } }]);
   node = document.createElement('div'); root = createRoot(node);
@@ -142,7 +190,7 @@ it('shows the teammate’s pending prompt inline instead of the working line', a
 it('says it is waiting when the host reports a prompt the phone cannot show yet', async () => {
   h.live.s1 = { sessionId: 's1', phase: 'needs-interaction', compactDetail: '' };
   await render({});
-  expect(node.querySelector('[data-testid="status"]')?.textContent).toContain(i18n.t('groupChat.waitingConfirm', { name: '' }));
+  expect(node.querySelector('[data-testid="status"]')?.textContent).toContain(i18n.t('groupChat.waitingConfirm', { name: '' }).trim());
   expect(h.panel).toBeNull();
 });
 
@@ -191,7 +239,7 @@ function workGroup(): BotGroupRemoteChatData {
       { botId: 'other', sessionId: 's2', executionId: 'e2', isSelfRequested: false, executionStatus: 'running', activity: 'reply' },
     ] } } as BotGroupRemoteChatData;
 }
-async function renderWork(group: BotGroupRemoteChatData, online = true, controls: { onStop?: () => Promise<void>; stopping?: boolean } = {}) {
+async function renderWork(group: BotGroupRemoteChatData, online = true, controls: { onStop?: () => Promise<void>; stopping?: boolean; onMentionMember?: (botId: string) => void } = {}) {
   await act(async () => root.render(el(BotGroupWorkArea, { group, deviceId: 'mac', online, identityFor: (botId, name) => ({ botId, name }), onError: vi.fn(), ...controls })));
 }
 it.each([undefined, 'bot-group:group:e1:3:abu', 'chat-only-queue'].flatMap(inputClientId => [false, true].map(remote => ({ inputClientId, remote }))))('loads existing process history with host input $inputClientId (remote=$remote)', async ({ inputClientId, remote }) => {
@@ -223,9 +271,78 @@ it('names each requester on concurrent Cindy progress rows', async () => {
   ];
   await renderWork(group, false);
   const rows = node.querySelectorAll('[data-testid="botGroup.speaking"]');
-  expect(rows[0]?.textContent).toContain('Cindy · for Ann');
-  expect(rows[1]?.textContent).toContain('Cindy · for Chris');
-  expect(rows[0]?.getAttribute('aria-label')).toContain('Cindy · for Ann');
+  expect(rows[0]?.querySelector('[data-testid="botGroup.speaking.header"]')?.textContent).toBe('Cindy');
+  expect(rows[1]?.querySelector('[data-testid="botGroup.speaking.header"]')?.textContent).toBe('Cindy');
+  expect(rows[0]?.textContent).not.toContain('·');
+  expect(rows[1]?.textContent).not.toContain('·');
+  expect(rows[0]?.textContent).not.toContain('for Ann');
+  expect(rows[1]?.textContent).not.toContain('for Chris');
+  expect(rows[0]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('Reply to Ann');
+  expect(rows[0]?.querySelector('[data-testid="title-accessory"]')?.textContent).toBe('Queued');
+  expect(rows[1]?.querySelector('[data-testid="status"]')?.textContent).toBe('Replying to Chris');
+  expect(rows[1]?.querySelector('[data-testid="title-accessory"]')).toBeNull();
+  expect(rows[0]?.getAttribute('aria-label')).toContain('Cindy');
+  expect(rows[0]?.getAttribute('aria-label')).toContain('Reply to Ann');
+  expect(rows[0]?.getAttribute('aria-label')).not.toContain('·');
+  expect(rows[1]?.getAttribute('aria-label')).toContain('Replying to Chris');
+  expect(rows[1]?.getAttribute('aria-label')).not.toContain('·');
+});
+
+it('separates requester and state on subtitle across waiting, stopping, and elapsed states and falls back when unrequested', async () => {
+  await i18n.changeLanguage('zh-CN');
+  const group = workGroup();
+  group.members[0]!.name = 'Cindy';
+  group.round.speakers = [
+    { ...group.round.speakers[0]!, executionId: 'e-run', requesterName: 'Ann', executionStatus: 'running' },
+    { ...group.round.speakers[0]!, executionId: 'e-wait', requesterName: 'Ann', executionStatus: 'needs_input' },
+    { ...group.round.speakers[0]!, executionId: 'e-stop', requesterName: 'Ann', stopping: true, executionStatus: 'stopping' },
+    { ...group.round.speakers[0]!, executionId: 'e-plain', executionStatus: 'running' },
+    { ...group.round.speakers[0]!, executionId: 'e-time', requesterName: 'Ann', executionStatus: 'running', startedAt: 1_000 },
+  ];
+  h.elapsed = '已处理 12 秒';
+  await renderWork(group, false);
+  const rows = node.querySelectorAll('[data-testid="botGroup.speaking"]');
+  expect(rows[0]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('正在回复 Ann');
+  expect(rows[0]?.querySelector('[data-testid="title-accessory"]')).toBeNull();
+  expect(rows[0]?.textContent).not.toContain('已处理 12 秒');
+  expect(rows[1]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('回复 Ann');
+  expect(rows[1]?.querySelector('[data-testid="title-accessory"]')?.textContent).toBe(i18n.t('groupChat.waitingConfirm', { name: '' }).trim());
+  expect(rows[2]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('回复 Ann');
+  expect(rows[2]?.querySelector('[data-testid="title-accessory"]')?.textContent).toBe(i18n.t('groupChat.speaking.stopping'));
+  expect(rows[3]?.querySelector('[data-testid="status"]')?.textContent).toBe('已处理 12 秒');
+  expect(rows[3]?.textContent).not.toContain('回复');
+  expect(rows[3]?.textContent).not.toContain('正在回复');
+  expect(rows[4]?.querySelector('[data-testid="title-content"]')?.textContent).toBe('回复 Ann');
+  expect(rows[4]?.querySelector('[data-testid="title-accessory"]')?.textContent).toBe('已处理 12 秒');
+});
+
+it('places the stop button at the trailing end of the nickname header row without shrinking', async () => {
+  await i18n.changeLanguage('en');
+  const group = workGroup();
+  const longName = 'A very long assistant nickname that should truncate cleanly';
+  group.members[0] = { ...group.members[0]!, name: longName, status: 'active' } as any;
+  group.round.speakers = [
+    { ...group.round.speakers[0]!, requesterName: 'Ann', executionStatus: 'running' },
+  ];
+  const onStop = vi.fn(async () => undefined);
+  const onMentionMember = vi.fn();
+  await renderWork(group, true, { onStop, onMentionMember });
+  const row = node.querySelector('[data-testid="botGroup.speaking"]')!;
+  const header = row.querySelector<HTMLElement>('[data-testid="botGroup.speaking.header"]')!;
+  const process = row.querySelector<HTMLElement>('[data-testid="process"]')!;
+  const name = header.querySelector<HTMLElement>('[data-lines="1"]')!;
+  const stop = header.querySelector<HTMLButtonElement>('[data-testid="botGroup.work.stop"]')!;
+  expect(name.textContent).toBe(longName);
+  expect(name.dataset.ellipsis).toBe('tail');
+  expect(name.style.flexShrink).toBe('1');
+  expect(stop).not.toBeNull();
+  expect(process.contains(stop)).toBe(false);
+  expect(header.compareDocumentPosition(process) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(name.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(stop.parentElement?.style.flexShrink).toBe('0');
+  expect(stop.parentElement?.style.marginLeft).toBe('auto');
+  expect(stop.style.flexShrink).toBe('0');
+  expect(row.querySelector('[data-testid="botGroup.avatarMention.abu"]')?.getAttribute('aria-label')).toBe(longName);
 });
 it('shows every execution directly, including two executions for the same teammate offline', async () => {
   const group = workGroup();
@@ -311,7 +428,7 @@ it('does not claim it is still thinking or processing while a confirmation is pe
   h.invoke.mockResolvedValue([]);
   h.pending.s1 = [{ request: { requestId: 'permission', kind: 'permission' } }];
   await render({ groupId: 'g', executionId: 'e', startedAt: 1 });
-  expect(node.textContent).toContain(i18n.t('groupChat.waitingConfirm', { name: '' }));
+  expect(node.textContent).toContain(i18n.t('groupChat.waitingConfirm', { name: '' }).trim());
   expect(node.textContent).not.toContain(i18n.t('chat.teammateProcess.processing'));
   expect(node.textContent).not.toContain(i18n.t('chat.teammateProcess.thinking'));
 });

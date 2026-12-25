@@ -10,7 +10,7 @@ Type `/` at the start of a line (or after a space) in the composer to open the c
 1. **Your installed skills and Cindy's built-in Skills** (highest priority) — anything in your global or project skills directory, including the built-in `/cindy-skill-creator` (see the Skills topic).
 2. **Built-in app commands:**
    - `/help` — show a help card listing every available command with usage examples.
-   - `/clear` — clear the current session context in place (wipes its messages and state without creating a new session; the session stays in the sidebar).
+   - `/clear` — reset the context and hide earlier messages from the chat view. This does not delete saved messages. Queued messages that have not been sent may be discarded. The session stays in the sidebar.
    - `/side` — open a side chat with this session's context; any text after it becomes the draft question.
    - `/cmd <command>` — run a shell command in the working directory and show the output in the chat (for a session on another of your computers, it runs on that computer).
    - `/issue [description]` — send feedback or a bug report to the Cindy team (see below).

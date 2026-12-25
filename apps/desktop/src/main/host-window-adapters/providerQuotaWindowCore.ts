@@ -58,7 +58,7 @@ function fields<T extends object, K extends keyof T>(input: T, ...keys: K[]): Pi
     const value = input[key];
     if (typeof value === 'string') {
       if (!/^[\w .%+-]{1,128}$/.test(value)) deny();
-      if (['totalBalance', 'grantedBalance', 'toppedUpBalance', 'total', 'remaining'].includes(String(key))) {
+      if (['totalBalance', 'grantedBalance', 'toppedUpBalance', 'total', 'remaining', 'balance', 'used', 'limit'].includes(String(key))) {
         if (!/^-?\d+(?:\.\d+)?$/.test(value)) deny();
       } else if (!['kind', 'id', 'currency', 'level', 'planId', 'planCode', 'unit', 'state', 'plan'].includes(String(key))) deny();
     } else if (value !== null && typeof value !== 'boolean' && !Number.isFinite(value)) deny();
@@ -91,6 +91,9 @@ function snapshot(s: Snapshot): Snapshot {
       'totalCredits', 'usedCredits', 'remainingCredits', 'usedPercent', 'autoRenew');
     case 'copilot-quota': return fields(s, 'kind', 'fetchedAt', 'plan', 'unit', 'state', 'hasQuota', 'used',
       'remaining', 'percentRemaining', 'resetsAt');
+    case 'vercel-gateway-credits': return { ...fields(s, 'kind', 'fetchedAt', 'balance'),
+      tokenPass: s.tokenPass && { ...fields(s.tokenPass, 'remaining', 'resetsAt'),
+        window: s.tokenPass.window && fields(s.tokenPass.window, 'used', 'limit', 'resetsAt') } };
     default: return deny();
   }
 }
@@ -109,7 +112,7 @@ function project(raw: Result, source: Source, provider: Provider): Result {
   if (raw.status === 'ready' && result.status === 'ready' && raw.agent && PROVIDER_ACCOUNT_USAGE_AGENTS.includes(raw.agent)) result.agent = raw.agent;
   const kind = raw.status === 'ready' ? raw.snapshot.kind : raw.usageKind;
   if (kind) {
-    if (typeof kind !== 'string' || !/^(?:(?:qianfan-personal|bailian-personal|bailian-coding|zhipu-coding-plan|kimi-coding|opencode-go|command-code|stepfun-plan|mimo-token-plan|copilot)-quota|deepseek-balance)$/.test(kind)) deny();
+    if (typeof kind !== 'string' || !/^(?:(?:qianfan-personal|bailian-personal|bailian-coding|zhipu-coding-plan|kimi-coding|opencode-go|command-code|stepfun-plan|mimo-token-plan|copilot)-quota|deepseek-balance|vercel-gateway-credits)$/.test(kind)) deny();
     if ((kind.startsWith('bailian-') ? 'bailian' : kind === 'qianfan-personal-quota' ? 'qianfan' : 'credential') !== source) deny();
     if (result.status === 'unavailable') result.usageKind = kind;
   }

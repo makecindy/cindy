@@ -15,6 +15,7 @@ import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/h
 import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
+import type { RemoteSessionCreation } from '../../../desktop/src/shared/remoteSessionCreation.js';
 import type { SessionHandoffHostDiagnosticsDeps, SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
@@ -261,6 +262,7 @@ export function createHostSessionHandoff(ports: {
     }
   }
 
+  const localProviders = new WeakMap<RemoteSessionCreation, string>();
   const create = createRemoteSessionOpener({
     openSession,
     captureOwner: () => captureOwner(true),
@@ -286,8 +288,9 @@ export function createHostSessionHandoff(ports: {
       const agent = input.agentKind ?? source?.agentKind;
       const views = await ports.readProviders();
       assertOwner();
+      const localProvider = localProviders.get(input);
       const execution = resolveSessionExecutionSelection({
-        selection: { ...input, fastMode: input.fast },
+        selection: { ...input, fastMode: input.fast, ...(localProvider ? { providerId: localProvider } : {}) },
         source,
         availableAgents: ports.agents(),
         availableModels: agent ? views.flatMap(provider => provider.models[agent] ?? []) : [],
@@ -360,6 +363,10 @@ export function createHostSessionHandoff(ports: {
   return {
     send: (params: SessionHandoffSendParams) => send(params),
     sendFirstGroupTaskInput, create, listProjects,
+    createOnLocalProvider(id: string, input: RemoteSessionCreation, providerId: string, guard: TaskActionDeliveryGuard) {
+      localProviders.set(input, providerId);
+      return create(id, input, guard);
+    },
     capturePrivateTopicDelivery,
     sendPrivateTopic: (params: SessionHandoffSendParams, proof: PrivateTopicDelivery) => send(params, undefined, proof),
     ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),

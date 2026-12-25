@@ -10,7 +10,8 @@ import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
 import { assertHtmlSnapshotActive, collectHtmlSnapshot, htmlSnapshotLocation, HTML_SNAPSHOT_MAX_ENTRIES, HTML_SNAPSHOT_MAX_BYTES, snapshotDocumentPaths } from './htmlDirectorySnapshot';
-import { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from './htmlPreviewCsp';
+import { HTML_SNAPSHOT_CSP } from './htmlPreviewCsp';
+import { prepareSnapshotFile } from './htmlSnapshotFile';
 import { fetchRemoteAbsFileOnce, type RemoteAbsFileFetchDeps } from './remoteAbsFileFetch';
 import type { RemoteMediaSshContext } from './fileBrowserGallery';
 import { createTransferProgressMeter, type TransferProgress } from './transferProgress';
@@ -89,13 +90,8 @@ async function materializeResource(deps: HtmlPreviewDeps, root: string, relative
       if (destination.size !== media.size) throw new Error('PREVIEW_CHANGED');
       progress(media.size, media.size);
       const mime = MIME[relative.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream';
-      const html = mime === 'text/html' ? new TextDecoder('utf-8', { fatal: true }).decode(await destination.bytes()) : undefined;
-      assertHtmlSnapshotActive(signal);
-      await cache?.store(relative, destination, mime);
-      assertHtmlSnapshotActive(signal);
-      if (html !== undefined) {
-        destination.writeSync(withSnapshotHtmlCsp(html));
-      }
+      const html = await prepareSnapshotFile(destination, mime, signal,
+        cache ? () => cache.store(relative, destination, mime) : undefined);
       return { filename, mime, bytes: media.size, html,
         route: media.inlineBase64 !== undefined ? 'inline' : media.url.startsWith('file://') ? 'direct' : 'upload' };
     } finally { if (media.url.startsWith('file://')) releasePeerMedia(media.url); }
@@ -241,14 +237,9 @@ async function prepareLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
         }
         progress(file.size, file.size);
         const mime = MIME[file.relPath.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream';
-        const text = mime === 'text/html' ? new TextDecoder('utf-8', { fatal: true }).decode(await destination.bytes()) : undefined;
-        assertHtmlSnapshotActive(signal);
-        await cache?.store(file.relPath, destination, mime);
-        assertHtmlSnapshotActive(signal);
-        if (text !== undefined) {
-          destination.writeSync(withSnapshotHtmlCsp(text));
-          if (file.relPath === entry) onEntryHtml?.(text);
-        }
+        const text = await prepareSnapshotFile(destination, mime, signal,
+          cache ? () => cache.store(file.relPath, destination, mime) : undefined);
+        if (file.relPath === entry && text !== undefined) onEntryHtml?.(text);
         manifest.push([file.relPath, String(index), mime]);
       } finally { for (const key of uploaded) deps.deleteOssObject(key); }
     }
@@ -262,15 +253,12 @@ async function prepareLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
 }
 
 async function restoreCachedResource(cache: MobileHtmlPreviewCache, relative: string,
-  destination: File, maxBytes?: number) {
+  destination: File, signal: AbortSignal, maxBytes?: number) {
   try {
     const size = await cache?.copy(relative, destination, maxBytes);
     if (size != null) {
       const mime = MIME[relative.split('.').pop()!.toLowerCase()] ?? 'application/octet-stream';
-      const html = mime === 'text/html' ? new TextDecoder('utf-8', { fatal: true }).decode(await destination.bytes()) : undefined;
-      if (html !== undefined) {
-        destination.writeSync(withSnapshotHtmlCsp(html));
-      }
+      const html = await prepareSnapshotFile(destination, mime, signal);
       return { size, mime, html };
     }
     return null;
@@ -305,7 +293,7 @@ async function restoreLegacy(absPath: string, deps: HtmlPreviewDeps, signal: Abo
     let remaining = HTML_SNAPSHOT_MAX_BYTES;
     for (const [index, file] of files.entries()) {
       const destination = new File(dir, String(index));
-      const cached = await restoreCachedResource(cache, file.relPath, destination, remaining);
+      const cached = await restoreCachedResource(cache, file.relPath, destination, signal, remaining);
       assertHtmlSnapshotActive(signal);
       if (!cached) {
         if (file.relPath === entry) { await close(); return null; }
@@ -344,7 +332,7 @@ async function prepareOnDemand(absPath: string, deps: HtmlPreviewDeps,
         return { mime: preparedEntry.mime, bytes: preparedEntry.file.size, route: 'refreshed' };
       }
       const destination = new File(dir, filename);
-      const cached = preferCache ? await restoreCachedResource(cache, relative, destination) : null;
+      const cached = preferCache ? await restoreCachedResource(cache, relative, destination, requestSignal) : null;
       assertHtmlSnapshotActive(requestSignal);
       if (cached) {
         const { size, mime } = cached;

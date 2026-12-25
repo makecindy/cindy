@@ -44,12 +44,28 @@ func validateSpeechMerger() {
   check("late correction", late.add(Piece(lane: .accurate, isFinal: true, text: "周六", start: 3, end: 4)), "会议改到周六带电脑")
 
   var split = SpeechTranscriptMerger()
-  _ = split.add(Piece(lane: .live, isFinal: false, text: "明天上午开会", start: 0, end: 4))
+  let initial = split.add(Piece(lane: .live, isFinal: false, text: "明天上午开会", start: 0, end: 4))
   let short = split.add(Piece(lane: .live, isFinal: true, text: "明天", start: 0, end: 1))
   check("split preview", short, "明天上午开会")
   if short.submission != "明天" { print("preview leaked into submission") }
+  let event = short.transcriptEvent(sessionId: "split")
+  if event["text"] as? String != "明天上午开会" || event["submissionText"] as? String != "明天" {
+    print("stream lost the submission boundary")
+  }
   check("empty accurate", split.add(Piece(lane: .accurate, isFinal: true, text: "", start: 0, end: 1)), "明天上午开会")
-  check("tail revised", split.add(Piece(lane: .live, isFinal: false, text: "下午开会", start: 1, end: 4)), "明天下午开会")
+  let revised = split.add(Piece(lane: .live, isFinal: false, text: "下午开会", start: 1, end: 4))
+  check("tail revised", revised, "明天下午开会")
+  if revised.transcriptEvent(sessionId: "split")["submissionText"] != nil { print("stale preview boundary") }
+  var stream = SpeechTranscriptStream()
+  if !stream.update(initial) { print("initial snapshot missing") }
+  var cancelled = stream
+  cancelled.close()
+  if cancelled.update(short) { print("cancelled session emitted") }
+  stream.finishInput()
+  if !stream.update(short) || stream.update(short) { print("split while finishing must emit once") }
+  var timedOut = stream
+  if timedOut.close() != "明天" || timedOut.update(revised) { print("late revision after timeout") }
+  if !stream.update(revised) || stream.close() != "明天下午开会" { print("lost revision while finishing") }
   let first = Piece(lane: .accurate, isFinal: true, text: "明天", start: 0, end: 1)
   _ = split.add(first)
   check("duplicate aligned", split.add(first), "明天下午开会")

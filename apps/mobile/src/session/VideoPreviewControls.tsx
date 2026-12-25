@@ -24,8 +24,9 @@ function clock(seconds: number) {
 
 const foreground = darkColors.mediaPlayForeground;
 
-export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: VideoPreviewOptions & {
+export function VideoPreviewControls({ player, fullscreen, onControlsVisible, onPlay }: VideoPreviewOptions & {
   player: VideoPlayer;
+  onPlay(): void;
   fullscreen(): void;
 }) {
   const { width, height } = useWindowDimensions();
@@ -116,7 +117,10 @@ export function VideoPreviewControls({ player, fullscreen, onControlsVisible }: 
           {button(t(isPlaying ? 'files.preview.pauseVideo' : 'message.richAnswer.playVideo'), () => {
             if (isPlaying) player.pause();
             else if (duration && player.currentTime >= duration) player.replay();
-            else player.play();
+            else {
+              player.play();
+              onPlay();
+            }
           }, <Toggle size={iconSize.xl} color={darkColors.surface} fill={darkColors.surface} />, true)}
           {skip(false)}
           {compact && timeline}

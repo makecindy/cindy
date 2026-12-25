@@ -11,12 +11,17 @@ import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { estimatedSessionValueFor } from '@/lib/makerTransport';
 import { legacyEstimateMoney, turnEstimateAmounts } from '../../shared/turnEstimateAmounts';
+import { mediaValueEstimates } from '../../shared/mediaValueEstimates';
 import {
   addCompatibleRegionalMoney,
-  normalizeRegionalMoney,
   sumMoneyByCurrency,
   type RegionalMoney,
 } from '../../shared/regionalMoney';
+import {
+  hasSubscriptionEstimateSource,
+  normalizeTurnEstimateMoney,
+  type TurnEstimateMoney,
+} from '../../shared/turnEstimateAmounts';
 
 interface EstimatedValueStoreSnapshot {
   messages: ChatMessage[];
@@ -35,20 +40,27 @@ interface EstimatedValueTurnCostPayload {
   turnCostUsd?: number;
   turnCostIsEstimate?: boolean;
   turnUsageDetails?: unknown;
+  mediaValueEstimates?: unknown;
 }
 
 type EstimateEntry = { clientId: string; money: RegionalMoney; additionalEstimates?: RegionalMoney[] };
 
 function estimateFromChatMessage(message: ChatMessage): EstimateEntry | null {
+  if (message.role === 'user') {
+    return message.mediaValueEstimates
+      ? resolveEstimatedValueTurnCostEntry({ clientId: message.clientId, mediaValueEstimates: message.mediaValueEstimates })
+      : null;
+  }
   return message.role === 'assistant' ? resolveEstimatedValueTurnCostEntry(message) : null;
 }
 
-function areMoneyEqual(a: RegionalMoney, b: RegionalMoney): boolean {
+function areMoneyEqual(a: TurnEstimateMoney, b: TurnEstimateMoney): boolean {
   if (
     a.amount !== b.amount ||
     a.currency !== b.currency ||
     a.approximate !== b.approximate ||
-    a.kind !== b.kind
+    a.kind !== b.kind ||
+    a.subscriptionSourceConfirmed !== b.subscriptionSourceConfirmed
   ) {
     return false;
   }
@@ -131,12 +143,27 @@ export function resolveEstimatedValueTurnCostEntry(
   payload: EstimatedValueTurnCostPayload,
 ): EstimateEntry | null {
   if (!payload.clientId) return null;
+  if (payload.mediaValueEstimates !== undefined) {
+    const [media, ...moreMedia] = mediaValueEstimates(payload.mediaValueEstimates);
+    return media ? { clientId: payload.clientId, money: media, ...(moreMedia.length > 0 && { additionalEstimates: moreMedia }) } : null;
+  }
   const [money, ...additionalEstimates] = turnEstimateAmounts({ ...payload, turnCost: payload.turnMoney });
   return money ? { clientId: payload.clientId, money, ...(additionalEstimates.length > 0 && { additionalEstimates }) } : null;
 }
 
 function sumCosts(costs: Map<string, RegionalMoney[]>): RegionalMoney[] {
-  return sumMoneyByCurrency([...costs.values()].flat().filter(money => money.amount > 0));
+  const estimates = [...costs.values()].flat().filter(money => money.amount > 0);
+  const otherEstimateCurrencies = new Set(estimates
+    .filter(money => !hasSubscriptionEstimateSource(money))
+    .map(money => money.currency));
+  return sumMoneyByCurrency(estimates).map(total => {
+    if (otherEstimateCurrencies.has(total.currency)) {
+      return { ...total, estimateReasons: total.estimateReasons?.filter(reason => reason !== 'subscription-value') };
+    }
+    return total.estimateReasons?.includes('legacy-usd')
+      ? { ...total, subscriptionSourceConfirmed: true }
+      : total;
+  });
 }
 
 const NOOP_UNSUBSCRIBE = () => {};
@@ -283,13 +310,13 @@ export function useSessionEstimatedAmounts(
         for (const entry of snapshot.entries) {
           if (updatedDuringRead?.has(entry.clientId) || !canMerge(entry.clientId)) continue;
           const normalized =
-            normalizeRegionalMoney(entry.money) ??
+            normalizeTurnEstimateMoney(entry.money) ??
             (typeof entry.costUsd === 'number'
               ? legacyEstimateMoney(entry.costUsd)
               : null);
           if (!normalized) continue;
           const amounts = entry.additionalEstimates?.length
-            ? [normalized, ...entry.additionalEstimates.map(normalizeRegionalMoney)
+            ? [normalized, ...entry.additionalEstimates.map(normalizeTurnEstimateMoney)
                 .filter((value): value is RegionalMoney => value?.kind === 'value-estimate' && value.amount > 0)]
             : turnEstimateAmounts({ turnCost: normalized, turnCostIsEstimate: true, turnUsageDetails: entry.turnUsageDetails });
           if (amounts.length) next.set(entry.clientId, amounts);

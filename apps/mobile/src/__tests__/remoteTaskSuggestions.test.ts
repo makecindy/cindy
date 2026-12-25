@@ -8,7 +8,7 @@ import {
   remoteTaskSuggestionsMode,
   REMOTE_TASK_SUGGESTION_BATCHES,
 } from "@/session/remoteTaskSuggestionsModel";
-import type { MobileHomePresentation } from "@/session/mobileHome";
+import { buildMobileHomePresentation, type MobileHomePresentation } from "@/session/mobileHome";
 import type { RemoteSessionListItem } from "@/session/sessionList";
 import { deviceDisplayName } from "@/device-link/deviceName";
 
@@ -89,6 +89,46 @@ describe("remote task suggestions visibility", () => {
   });
 });
 
+describe("pinned sessions in the suggestion count", () => {
+  type HomeSession = Parameters<typeof buildMobileHomePresentation>[0]["sessions"][number];
+  const session = (id: string, extra: Partial<HomeSession> = {}) => ({
+    id, title: id, status: "active", workspaceKind: "dialogue", agentKind: "claude-code",
+    createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", ...extra,
+  }) as HomeSession;
+  const pinnedAt = "2026-12-02T00:00:00.000Z";
+  const inProject = { workspaceKind: "project", workingDir: "/project" } as const;
+  const count = (sessions: HomeSession[], inboxMode: boolean) => countHomeSuggestionSessions(
+    buildMobileHomePresentation({ sessions, inboxMode, statusFilter: inboxMode ? "all" : "active" }));
+
+  it.each([
+    ["dialogues", {}],
+    ["project tasks", inProject],
+  ])("counts pinned %s once in the inbox and on the home list", (_label, extra) => {
+    const sessions = [session("a", { ...extra, pinnedAt }), session("b", { ...extra, pinnedAt })];
+    expect(count(sessions, false)).toBe(2);
+    expect(count(sessions, true)).toBe(2);
+    expect(mode(count(sessions, true))).toBe("footer");
+  });
+
+  it("counts a mix of pinned and unpinned tasks once and still hides at four", () => {
+    const sessions = [session("a", { pinnedAt }), session("b", { ...inProject, pinnedAt }), session("c", inProject)];
+    for (const inboxMode of [false, true]) {
+      expect(count(sessions, inboxMode)).toBe(3);
+      expect(mode(count([...sessions, session("d")], inboxMode))).toBeNull();
+    }
+  });
+
+  it("keeps every run of a collapsed automation group in the count", () => {
+    const runs = ["r1", "r2"].map(id => session(id, { title: "[定时] 日报", source: "scheduler" }));
+    const sessions = [...runs, session("a", { pinnedAt })];
+    const home = buildMobileHomePresentation({ sessions });
+    expect(home.chats).toHaveLength(1);
+    expect(home.chats[0].automationGroup?.sessionCount).toBe(2);
+    expect(count(sessions, false)).toBe(3);
+    expect(count(sessions, true)).toBe(3);
+  });
+});
+
 describe("suggestion route IDs", () => {
   it("accepts only known task templates, not arbitrary route content", () => {
     for (const id of REMOTE_TASK_SUGGESTION_BATCHES.flat())
@@ -153,8 +193,8 @@ describe("home recommendation connection readiness", () => {
 describe("recommendation route target", () => {
   it("passes the checked computer explicitly for both empty and template actions", () => {
     const source = readTextLf(resolve(process.cwd(), "src/session/HomeSurface.tsx"), "utf8");
-    const openBody = source.match(/const openNewSession = useCallback\([^\n]*=> \{([\s\S]*?)\n  \}, \[guardedPush, t\]\);/)?.[1];
-    const suggestedBody = source.match(/const openSuggestedSession = useCallback\([^\n]*=> \{([\s\S]*?)\n  \}, \[openNewSession/)?.[1];
+    const openBody = source.match(/const openNewSession = useStableCallback\([^\n]*=> \{([\s\S]*?)\n  \}\);/)?.[1];
+    const suggestedBody = source.match(/const openSuggestedSession = useStableCallback\([^\n]*=> \{([\s\S]*?)\n  \}\);/)?.[1];
     expect(openBody).toBeTruthy();
     expect(suggestedBody).toBeTruthy();
     expect(source.match(/onSelect=\{openSuggestedSession\}/g)).toHaveLength(2);

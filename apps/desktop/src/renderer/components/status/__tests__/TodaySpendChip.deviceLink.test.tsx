@@ -76,6 +76,7 @@ vi.mock('react-i18next', () => ({
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
         'todaySpend.sessionCostLabel': '本任务 {{cost}}',
+        'todaySpend.sessionEstimateLabel': '本任务估算费用 {{cost}}',
         'todaySpend.codex.sessionValueLabel': '本任务价值 {{cost}}',
         'todaySpend.codex.sessionTokensLine': '本任务已用 {{tokens}} token',
         'todaySpend.codex.noUsageLabel': '暂无用量',
@@ -629,6 +630,48 @@ describe('TodaySpendChip remote Agent account', () => {
     })]);
   });
 
+  it('首次读取途中关闭设备控制:额度入口与读取失败时一致,不停在转圈', async () => {
+    let onControl: (event: unknown) => void = () => {};
+    let finish: (value: unknown) => void = () => {};
+    const invoke = vi.fn().mockRejectedValue(new Error('[DEVICE_LINK_TIMEOUT] timeout'));
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: {
+        openExternal: mocks.openExternal,
+        deviceLink: {
+          invoke, onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+          getState: async () => ({ disabledControlDeviceIds: [] }),
+          onControlTargetChanged: (listener: typeof onControl) => { onControl = listener; return () => {}; },
+        },
+      },
+    });
+    const chip = (task: string) => (
+      <SessionSubscriptionAccountProvider providerId="anthropic" routeProviderId="anthropic"
+        deviceId="device-agent" sessionId={task} nativeSessionId={task}>
+        <TodaySpendChip vendorKey="cc" providerId="anthropic" modelId="claude-fable-5[1m]"
+          sessionId={task} usageAccount={{ kind: 'device', deviceId: 'device-agent' }} />
+      </SessionSubscriptionAccountProvider>
+    );
+    const failed = render(chip('session-read-failed'));
+    await act(async () => {});
+    const expected = failed.container.innerHTML;
+    expect(expected).not.toBe('');
+    failed.unmount();
+
+    invoke.mockReset().mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const { container } = render(chip('session-read-interrupted'));
+    await act(async () => {});
+    act(() => onControl({ deviceId: 'device-agent', enabled: false, disabledControlDeviceIds: ['device-agent'] }));
+    await act(async () => { finish({ providerId: 'anthropic', state: 'bound',
+      account: { isDefault: false, number: 1, identity: 'late@example.test', paused: false, status: 'ready',
+        usage: { claude: { source: 'oauth-endpoint', fiveHour: { utilization: 30 } } } } }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+
+    expect(invoke).toHaveBeenCalledOnce();
+    expect(container.innerHTML).toBe(expected);
+    expect(container.querySelector('.animate-spin, [aria-busy="true"], [role="progressbar"]')).toBeNull();
+  });
+
   it('远程控制的任务把 Agent 放在第三台电脑:读第三台,不读被控电脑', () => {
     mocks.remoteClaudeSnapshot = agentSnapshot;
 
@@ -785,7 +828,7 @@ describe('TodaySpendChip on a subscription account pool', () => {
     ['openai', null, 'apiKey', null, 'OpenAI API'],
     ['openai', null, 'apiKey', 500, 'OpenAI API本任务已用 500 token'],
     ['openai', null, 'apiKey', 500, 'OpenAI API本任务 $1.25', 1.25, 'actual-cost'],
-    ['openai', null, 'apiKey', 500, 'OpenAI API本任务价值 $16.31', 16.31, 'value-estimate'],
+    ['openai', null, 'apiKey', 500, 'OpenAI API本任务估算费用 $16.31', 16.31, 'value-estimate'],
     ['mixed-provider', 'peer', 'apiKey', null, 'OpenAI API'],
     ['mixed-provider', null, 'subscription', null, '5h 剩余 70%'],
     ['openai', null, undefined, null, '暂无用量'],
@@ -1160,7 +1203,7 @@ describe('TodaySpendChip SSH remote Codex usage chip (#12149)', () => {
 
     const { container } = renderSshCodexChip();
 
-    expect(container.textContent).toContain('本任务');
+    expect(container.textContent).toContain('本任务估算费用 $1.25');
     expect(container.textContent).not.toContain('本任务已用 500 token');
   });
 

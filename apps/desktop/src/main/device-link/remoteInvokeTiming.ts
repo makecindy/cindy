@@ -1,5 +1,7 @@
+export type WorkdirReadStage = 'workdirRows' | 'workdirSessions' | 'workdirStat';
+
 export class RemoteInvokeTiming {
-  readonly stages: Partial<Record<'authorizeBefore' | 'handler' | 'authorizeAfter' | 'persist' | 'project' | 'decorate', number>> = {};
+  readonly stages: Partial<Record<'authorizeBefore' | 'handler' | 'authorizeAfter' | 'persist' | 'project' | 'decorate' | WorkdirReadStage, number>> = {};
 
   activeStage: keyof RemoteInvokeTiming['stages'] | undefined;
 

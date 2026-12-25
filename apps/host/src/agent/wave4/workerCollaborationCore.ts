@@ -20,6 +20,7 @@ import { buildHookCommand } from '../../../../desktop/src/main/scheduler-host/ho
 import { parseCindyNodeScriptPath } from '../../../../desktop/src/main/scheduler-host/pre-run-hook-protocol.js';
 import { executePreRunHook } from '../../../../desktop/src/main/scheduler-host/pre-run-hook.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import type { RemoteSubscriptionArchiveProtection } from '../../../../desktop/src/main/device-link/subscriptions.js';
 import { TASK_ARCHIVE_NOTICE, TASK_MANAGEMENT_CHANGED } from '../../../../desktop/src/shared/taskManagement.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { DocumentRegistration } from '../../assembly/request-document.js';
@@ -61,7 +62,9 @@ export interface CollaborationScope {
 
 export interface TaskArchiveHostPorts {
   runtime(): TaskArchiveRuntime | null;
-  remoteUnknown(): boolean;
+  remoteProtection(): RemoteSubscriptionArchiveProtection;
+  hostDrafts(): readonly string[];
+  onRemoteProtectionRelaxed(listener: () => void): () => void;
   canRun(): boolean;
   publish(event: Record<string, unknown>): void;
   warn(message: string): void;
@@ -492,7 +495,9 @@ export function createWorkerCollaborationCore(ports: WorkerCollaborationCorePort
       },
       documents: () => ports.documents(),
       runtime: () => target.runtime(),
-      remoteUnknown: () => target.remoteUnknown(),
+      remoteProtection: () => target.remoteProtection(),
+      hostDrafts: () => target.hostDrafts(),
+      onRemoteProtectionRelaxed: listener => target.onRemoteProtectionRelaxed(listener),
       canRun: () => target.canRun(),
       notice: value => target.publish({ type: 'plugin_push', channel: TASK_ARCHIVE_NOTICE, payload: value }),
       changed: ownerId => target.publish({ type: 'plugin_push', channel: TASK_MANAGEMENT_CHANGED, payload: { ownerId } }),

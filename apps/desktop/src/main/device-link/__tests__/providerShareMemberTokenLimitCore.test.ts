@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   executeMemberTokenLimitCommand,
+  executeOwnerTokenLimitCommand,
   parseMemberTokenLimitCommand,
   readOwnedMemberTokenLimitStatus,
   type MemberTokenLimitCommandPorts,
+  type OwnerTokenLimitCommandPorts,
 } from '../providerShareMemberTokenLimitCore.js';
 
 function makePorts(): MemberTokenLimitCommandPorts {
@@ -29,6 +31,19 @@ function makePorts(): MemberTokenLimitCommandPorts {
       wouldBlock: limit !== null && 20_000_000 >= limit.maxTokens,
       blocked: limit?.enabled === true && 20_000_000 >= limit.maxTokens,
     }),
+    afterLimitSaved: vi.fn(async () => undefined),
+  };
+}
+
+
+function makeOwnerPorts(): OwnerTokenLimitCommandPorts {
+  let limit: { basis: 'member-input-output-30d'; enabled: boolean; maxTokens: number } | null = null;
+  return {
+    requireRunning: vi.fn(), captureOwner: () => () => undefined,
+    refreshHost: vi.fn(async () => undefined), preloadUsage: vi.fn(async () => undefined),
+    providerName: vi.fn(async () => 'Anthropic'), readLimit: () => limit,
+    setLimit: vi.fn(async (_provider, next) => { limit = next; }),
+    readStatus: () => ({ state: 'empty', enabled: limit?.enabled === true, windowStart: '2026-09-29', windowEnd: '2026-10-28', nextWindowAt: 1000, usedTokens: 0, limitTokens: limit?.maxTokens ?? null, wouldBlock: false, blocked: false }),
     afterLimitSaved: vi.fn(async () => undefined),
   };
 }
@@ -112,6 +127,14 @@ describe('providerShareMemberTokenLimitCore', () => {
       () => undefined,
       ports,
     )).rejects.toThrow('NOT_FOUND');
+  });
+
+  it('supports an owner token limit without requiring a shared member', async () => {
+    expect(parseMemberTokenLimitCommand({ action: 'get-owner-token-limit', providerId: 'anthropic' })).toEqual({ action: 'get-owner-token-limit', providerId: 'anthropic' });
+    const ports = makeOwnerPorts();
+    const saved = await executeOwnerTokenLimitCommand({ action: 'set-owner-token-limit', providerId: 'anthropic', tokenLimit: { basis: 'member-input-output-30d', enabled: true, maxTokens: 42 } }, () => undefined, ports);
+    expect(saved).toMatchObject({ tokenLimit: { maxTokens: 42 }, status: { enabled: true } });
+    expect(ports.afterLimitSaved).toHaveBeenCalledTimes(1);
   });
 
   it('returns owned member token limit status only when enabled and fails safely on read errors', () => {

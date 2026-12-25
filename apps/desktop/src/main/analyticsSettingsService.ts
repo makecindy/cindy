@@ -30,6 +30,10 @@ const log = createLogger('analytics-settings');
 
 let suspended = false;
 let native: ReturnType<typeof createAnalyticsTransfer> | undefined;
+export function isAnalyticsPreferenceWritePending(): boolean {
+  return native?.busy() === true;
+}
+
 export async function invokeAnalyticsPreference(...args: Parameters<ReturnType<typeof createAnalyticsTransfer>['write']>) {
   if (!native || suspended) throwIpcError('PRECONDITION_FAILED', 'Statistics service unavailable');
   return native.write(...args);

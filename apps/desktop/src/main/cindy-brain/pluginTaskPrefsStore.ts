@@ -190,12 +190,25 @@ function mergeLegacyPin(current: PluginTaskConfig, pin: string): LegacyPinMerge 
   delete rest.agentDeviceId;
   const next = normalizeConfig({
     ...rest,
-    agentKind: route.agentKind === 'claude-code' ? 'cc' : 'codex',
+    agentKind: route.agentKind === 'claude-code' ? 'cc' : route.agentKind,
     providerId: route.providerId,
     model: route.model,
   });
   if (next.model === undefined || next.providerId === undefined) return { kind: 'ignored' };
   return { kind: 'migrated', config: next };
+}
+
+function projectLegacyPin(
+  current: PluginTaskConfig,
+  legacy: Record<string, string | null> | null,
+  ghostId: string,
+): PluginTaskConfig {
+  const pin = legacy && Object.hasOwn(legacy, ghostId) ? legacy[ghostId] : null;
+  if (typeof pin === 'string') {
+    const merged = mergeLegacyPin(current, pin);
+    if (merged.kind === 'migrated') return merged.config;
+  }
+  return { ...current };
 }
 
 function projectLegacyPins(
@@ -205,7 +218,7 @@ function projectLegacyPins(
   const projected: Record<string, PluginTaskConfig> = { ...errand };
   for (const [ghostId, pin] of Object.entries(legacy)) {
     if (pin === null) continue;
-    const merged = mergeLegacyPin(projected[ghostId] ?? {}, pin);
+    const merged = mergeLegacyPin(Object.hasOwn(projected, ghostId) ? projected[ghostId]! : {}, pin);
     if (merged.kind === 'migrated') projected[ghostId] = merged.config;
   }
   return projected;
@@ -224,15 +237,15 @@ function readLegacyPinsForProjection(): Record<string, string | null> | null {
 
 const legacyPinMigrationDone = new Set<string>();
 
-function migrateLegacyOneshotPins(): void {
-  if (!desktopTaskWriter.accepting) return;
+function migrateLegacyOneshotPins(): boolean {
+  if (!desktopTaskWriter.accepting) return false;
   let scope: string;
   try {
     scope = ownerScopedUserDataPath(GHOST_CINDY_PREFS_FILE);
   } catch {
-    return;
+    return false;
   }
-  if (legacyPinMigrationDone.has(scope)) return;
+  if (legacyPinMigrationDone.has(scope)) return true;
   try {
     const legacy = readLegacyOneshotPins();
     if (legacy) {
@@ -244,7 +257,7 @@ function migrateLegacyOneshotPins(): void {
       const dropped: string[] = [];
       for (const [ghostId, pin] of Object.entries(legacy)) {
         if (pin === null) continue;
-        const merged = mergeLegacyPin(errand[ghostId] ?? {}, pin);
+        const merged = mergeLegacyPin(Object.hasOwn(errand, ghostId) ? errand[ghostId]! : {}, pin);
         if (merged.kind === 'kept') {
           kept.push(ghostId);
           continue;
@@ -266,29 +279,31 @@ function migrateLegacyOneshotPins(): void {
       });
     }
     legacyPinMigrationDone.add(scope);
+    return true;
   } catch (error) {
     log.warn('legacy plugin oneshot pin migration failed; will retry', {
       error: error instanceof Error ? error.message : String(error),
     });
+    return false;
   }
 }
 
 export function readPluginTaskConfig(ghostId: string, options?: { allowMigrate?: boolean }): PluginTaskConfig {
-  if (options?.allowMigrate !== false) migrateLegacyOneshotPins();
+  const migrated = options?.allowMigrate !== false && migrateLegacyOneshotPins();
+  const legacy = migrated ? null : readLegacyPinsForProjection();
   store.invalidateIfChanged();
-  return store.read().errand[ghostId] ?? {};
+  const errand = store.read().errand;
+  const current = Object.hasOwn(errand, ghostId) ? errand[ghostId]! : {};
+  if (!migrated) return projectLegacyPin(current, legacy, ghostId);
+  return { ...current };
 }
 
 export function readAllPluginTaskConfigs(options?: { allowMigrate?: boolean }): Record<string, PluginTaskConfig> {
-  if (options?.allowMigrate !== false) {
-    migrateLegacyOneshotPins();
-  }
+  const migrated = options?.allowMigrate !== false && migrateLegacyOneshotPins();
+  const legacy = migrated ? null : readLegacyPinsForProjection();
   store.invalidateIfChanged();
   let errand = store.read().errand;
-  if (options?.allowMigrate === false) {
-    const legacy = readLegacyPinsForProjection();
-    if (legacy) errand = projectLegacyPins(errand, legacy);
-  }
+  if (!migrated && legacy) errand = projectLegacyPins(errand, legacy);
   const copy: Record<string, PluginTaskConfig> = {};
   for (const [ghostId, cfg] of Object.entries(errand)) {
     copy[ghostId] = { ...cfg };
@@ -297,9 +312,9 @@ export function readAllPluginTaskConfigs(options?: { allowMigrate?: boolean }): 
 }
 
 export function readAllPluginTaskConfigsStrict(): Record<string, PluginTaskConfig> {
+  const legacy = readLegacyOneshotPinsStrict();
   store.invalidateIfChanged();
   let errand = store.readStrict().errand;
-  const legacy = readLegacyOneshotPinsStrict();
   if (legacy) errand = projectLegacyPins(errand, legacy);
   const copy: Record<string, PluginTaskConfig> = {};
   for (const [ghostId, cfg] of Object.entries(errand)) {

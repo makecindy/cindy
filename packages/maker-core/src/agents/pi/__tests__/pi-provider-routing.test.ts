@@ -49,6 +49,8 @@ const captured = vi.hoisted(() => ({
   initialModel: undefined as string | undefined,
   runtimeProvider: undefined as string | undefined,
   runtimeModel: undefined as string | undefined,
+  switchSessionProvider: undefined as string | undefined,
+  switchSessionModel: undefined as string | undefined,
   remoteModels: new Map<string, string>(),
   refreshAckMode: 'ok' as 'ok' | 'invalid',
   hasRefreshCommand: true,
@@ -186,16 +188,28 @@ vi.mock("../rpc-client.js", () => {
             !Array.isArray((response.data as { commands?: unknown } | undefined)?.commands)) {
           return { type: 'response', command: 'get_commands', success: true,
             data: { commands: captured.hasRefreshCommand
-              ? [{ name: 'cindy-native-provider-refresh', source: 'extension',
-                sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
-                  'extensions', 'cindy-native-provider-refresh.ts') } }] : [] } };
+              ? [
+                  { name: 'cindy-native-provider-refresh', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                  { name: 'cindy-runtime-settings-reload', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                ] : [] } };
+        }
+        if (response.success && command.type === "prompt"
+            && command.message === "/cindy-runtime-settings-reload") {
+          const file = path.join(String(captured.env.PI_CODING_AGENT_DIR), 'settings.json');
+          const remote = captured.remoteModels.get(file)
+            ?? [...captured.remoteModels].find(([name]) => name.endsWith('/settings.json'))?.[1];
+          this.nativeSettings = JSON.parse(remote ?? readFileSync(file, 'utf8'));
         }
         if (response.success && command.type === "set_model") {
           captured.runtimeProvider = String(command.provider);
           captured.runtimeModel = String(command.modelId);
         } else if (response.success && command.type === "switch_session") {
-          captured.runtimeProvider = captured.initialProvider;
-          captured.runtimeModel = captured.initialModel;
+          captured.runtimeProvider = captured.switchSessionProvider ?? captured.initialProvider;
+          captured.runtimeModel = captured.switchSessionModel ?? captured.initialModel;
         }
         if (response.success && command.type === "get_state") {
           const data = (response.data ?? {}) as Record<string, unknown>;
@@ -298,6 +312,8 @@ describe("Pi provider-aware model routing", () => {
     captured.initialModel = undefined;
     captured.runtimeProvider = undefined;
     captured.runtimeModel = undefined;
+    captured.switchSessionProvider = undefined;
+    captured.switchSessionModel = undefined;
     captured.remoteModels.clear();
     captured.refreshAckMode = 'ok';
     captured.hasRefreshCommand = true;
@@ -367,6 +383,80 @@ describe("Pi provider-aware model routing", () => {
     expect(captured.initialProvider).toBe('openai-codex');
     expect(captured.initialModel).toBe('gpt-6.2-sol');
     await restored.close();
+  });
+
+  describe('cold subscription routing', () => {
+    const model = 'chatgpt/gpt-6.2-sol';
+    function coldAgent(route: 'missing' | 'absent' | 'failed' | 'retained' | 'alias') {
+      return new PiAgent({
+        auth: {
+          getState: async () => ({ authenticated: true }),
+          triggerLogin: async () => ({ authenticated: true }),
+          logout: async () => {},
+          getAuthEnv: async () => ({}),
+        },
+        runtimeConfig: { endpoint: 'http://127.0.0.1:9' },
+        binaryPath: path.join(agentHome, 'pi'),
+        logger: noopLogger,
+        resolvePiAgentHome: () => agentHome,
+        capabilityAdditions: { availableModels: [] },
+        resolvePiRuntimeModels: () => [],
+        resolvePiRuntimeModelDescriptor: () => route === 'retained' ? {
+          id: model, displayName: 'Retained', contextWindow: 200_000, efforts: ['low'], defaultEffort: 'low',
+        } : null,
+        resolvePiGatewayModelApi: () => 'openai-responses',
+        resolvePiNativeProviders: async () => {
+          if (route === 'failed') throw new Error('catalog read failed');
+          return {
+            providers: route === 'missing' || route === 'alias' ? [{
+              id: 'openai-codex', sourceProviderId: 'openai', name: 'OpenAI',
+              baseUrl: 'http://127.0.0.1:9', api: 'openai-codex-responses',
+              models: [{ id: 'native-sol' }],
+              modelIdAliases: route === 'alias' ? { [model]: 'native-sol' } : undefined,
+            }] : [],
+            env: {},
+          };
+        },
+      });
+    }
+
+    function savedTask(resume: boolean) {
+      const resumeSessionId = resume ? path.join(agentHome, 'saved.jsonl') : undefined;
+      if (resumeSessionId) writeFileSync(resumeSessionId, '{"type":"session","id":"saved"}\n');
+      return { workingDir: cwd, model, resumeSessionId, isNewMakerTask: async () => false };
+    }
+
+    it.each([
+      ['missing', undefined, false], ['missing', undefined, true],
+      ['absent', 'openai', false], ['absent', 'openai', true],
+    ] as const)('prompts before spawn for %s (source %s, resume %s)', async (route, providerId, resume) => {
+      await expect(coldAgent(route).startSession({ ...savedTask(resume), providerId }))
+        .rejects.toThrow("Choose a different model for this task.");
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps the explicit native-source rejection on resume', async () => {
+      await expect(coldAgent('missing').startSession({ ...savedTask(true), providerId: 'openai' }))
+        .rejects.toMatchObject({ message: `Model '${model}' is unavailable in the current Pi catalog.` });
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it('keeps explicit gateway selection separate from an unstored source', async () => {
+      await expect(coldAgent('absent').startSession({ ...savedTask(true), providerId: null }))
+        .rejects.toThrow('[PI_GATEWAY_PROTOCOL_UNAVAILABLE]');
+      expect(captured.spawnBinaryPath).toBeUndefined();
+    });
+
+    it.each([
+      ['alias', undefined], ['retained', 'openai'], ['failed', undefined], ['failed', 'openai'],
+    ] as const)('preserves %s routing on resume (source %s)', async (route, providerId) => {
+      const task = { ...savedTask(true), providerId };
+      const handle = await coldAgent(route).startSession(task);
+      expect(captured.requests).toContainEqual({ type: 'switch_session', sessionPath: task.resumeSessionId });
+      expect(captured.initialProvider).toBe(route === 'alias' ? 'openai-codex' : 'cindy');
+      expect(captured.initialModel).toBe(route === 'alias' ? 'native-sol' : model);
+      await handle.close();
+    });
   });
 
   it('projects the upgraded subscription model into the next Pi launch', async () => {
@@ -3461,6 +3551,55 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
+  it("keeps parent-only native auth out of child routes after a live catalog refresh", async () => {
+    const providerId = "google-ai-ultra";
+    const model = "gemini-4-neon";
+    const sessionId = "subagent-refresh-native-auth";
+    const authFile = path.join(agentHome, "profile-auth.json");
+    writeFileSync(authFile, "{}", { mode: 0o600 });
+    const gatewayModel: ModelDescriptor = {
+      id: "new-gateway-model",
+      displayName: "New Gateway Model",
+      contextWindow: 200_000,
+      efforts: [],
+      defaultEffort: null,
+    };
+    const deps = byomDeps(async () => ({
+      providers: [{
+        id: providerId,
+        name: "Native fixture",
+        baseUrl: "http://native.test",
+        nativeAuth: { file: authFile, assertCurrent: () => {}, persistSessionAuth: () => {} },
+        inheritModels: true,
+        models: [{ id: model, contextWindow: 200_000 }],
+      }],
+      env: {},
+    }), []);
+    let gatewayModels: ModelDescriptor[] = [];
+    deps.resolvePiRuntimeModels = () => gatewayModels;
+    deps.isNativeProviderSourceConnected = () => true;
+    captured.requestHandler = async (command) => ({
+      success: true,
+      data: command.type === "get_available_models"
+        ? { models: [{ provider: providerId, id: model, contextWindow: 200_000 }] }
+        : command.type === "get_state"
+          ? { sessionFile: "/mock/s.jsonl", model: { contextWindow: 200_000 } }
+          : {},
+    });
+    const handle = await new PiAgent(deps).startSession({ sessionId, workingDir: cwd, model, providerId });
+    const readRoutes = (): Record<string, Array<{ provider: string; model: string }>> =>
+      JSON.parse(readFileSync(runtimeFileOf("subagent", sessionId), "utf8")).modelRoutes;
+
+    expect(readRoutes()[model]).toBeUndefined();
+    gatewayModels = [gatewayModel];
+    expect(await handle.previewModelSwitch?.(model, { providerId })).toMatchObject({ action: "refresh" });
+    await handle.setModel!(model, { providerId });
+    const routes = readRoutes();
+    expect(routes[gatewayModel.id]).toEqual([{ provider: "cindy", model: gatewayModel.id }]);
+    expect(routes[model]).toBeUndefined();
+    await handle.close();
+  });
+
   it("fails closed when provider-less aliases are ambiguous", async () => {
     const agent = new PiAgent(
       byomDeps(async () => ({
@@ -6068,6 +6207,89 @@ describe("Pi provider-aware model routing", () => {
     }
   });
 
+  it('reapplies the requested physical model after a resumed router selection', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-router-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'cindy-runtime-router';
+    captured.switchSessionModel = 'selected-task';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-router-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      const switchIndex = captured.requests.findIndex(request => request.type === 'switch_session');
+      const reapplyIndex = captured.requests.findIndex(request => request.type === 'set_model');
+      expect(switchIndex).toBeGreaterThanOrEqual(0);
+      expect(reapplyIndex).toBeGreaterThan(switchIndex);
+      expect(captured.requests[reapplyIndex]).toEqual({
+        type: 'set_model', provider: 'native-a', modelId: 'local-model',
+      });
+      expect(captured.runtimeProvider).toBe('native-a');
+      expect(captured.runtimeModel).toBe('local-model');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps a matching resumed physical model without rewriting its history', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-physical-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'native-a';
+    captured.switchSessionModel = 'local-model';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-physical-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      expect(captured.requests.some(request => request.type === 'switch_session')).toBe(true);
+      expect(captured.requests.some(request => request.type === 'set_model')).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps an inherited native model hot when its window relies on Pi compaction defaults', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'pi-native', sourceProviderId: 'native-account', name: 'Inherited', baseUrl: 'http://b.test',
+        inheritModels: true, modelIdAliases: { 'catalog-alias': 'catalog-model' },
+        models: [{ id: 'catalog-model', wireId: 'wire-model' }] },
+    ], env: {} }));
+    captured.requestHandler = async (command) => {
+      if (command.type === 'get_available_models') return { success: true, data: { models: [
+        { provider: 'pi-native', id: 'wire-model', contextWindow: 400_000 },
+      ] } };
+      return { success: true, data: command.type === 'get_state'
+        ? { sessionFile: '/mock/s.jsonl', model: { contextWindow: 400_000 } }
+        : {} };
+    };
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'inherited-default-compaction', workingDir: cwd,
+      model: 'catalog-alias', providerId: 'native-account',
+    });
+    try {
+      const settings = JSON.parse(readFileSync(
+        path.join(captured.env.PI_CODING_AGENT_DIR!, 'settings.json'), 'utf8',
+      )) as { compaction?: { reserveTokens?: number; modelOverrides?: Record<string, unknown> } };
+      expect(settings.compaction?.reserveTokens).toBeUndefined();
+      expect(settings.compaction?.modelOverrides?.['cindy-runtime-router/selected-task']).toBeUndefined();
+      expect(await handle.previewModelSwitch?.('catalog-alias', { providerId: 'native-account' }))
+        .toMatchObject({ action: 'hot', targetContextWindow: 400_000 });
+      expect(await handle.requiresModelSwitchRebuild?.('catalog-alias', { providerId: 'native-account' }))
+        .toBe(false);
+      await handle.setModel!('catalog-alias', { providerId: 'native-account' });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('keeps a learned inherited window below a later Cindy working-window override', async () => {
     let workingWindow: number | undefined;
     const deps = byomDeps(async () => ({ providers: [
@@ -8039,7 +8261,7 @@ describe("Pi provider-aware model routing", () => {
     await handle.close();
   });
 
-  it.each(['413', 'gateway-400', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
+  it.each(['413', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'item-limit-cindy-output', 'item-limit-cindy-mismatch', 'item-limit-responses-output', 'item-limit-output', 'item-limit-other-400', 'item-limit-nothing-to-compact', 'settings-changed', 'other-error', 'compaction-413', 'compaction-timeout', 'compaction-error', 'compaction-cancelled', 'cancelled-after-compaction', 'nothing-to-compact', 'cancelled-navigation', 'new-window', 'output', 'oversized-after-tree'])(
     'prepares an identity-bound Pi retry without duplicating accepted input: %s', async mode => {
       let navigated = false;
       const controller = new AbortController();
@@ -8056,8 +8278,15 @@ describe("Pi provider-aware model routing", () => {
             { entry: { id: 'accepted', parentId: 'parent', type: 'message', message: { role: 'user' } }, children: [
               { entry: { id: 'failure', parentId: 'accepted', type: 'message', message: {
                 role: 'assistant', stopReason: 'error',
-                content: mode === 'output' ? [{ type: 'toolCall', name: 'bash' }] : [],
+                content: mode === 'output' || mode === 'item-limit-output' || mode === 'item-limit-responses-output' || mode === 'item-limit-cindy-output' ? [{ type: 'toolCall', name: 'bash' }] : [],
+                ...(mode.startsWith('item-limit-cindy') ? { provider: mode === 'item-limit-cindy-mismatch' ? 'native-a' : 'cindy' } : {}),
                 errorMessage: mode === 'other-error' ? 'network error'
+                : mode.startsWith('item-limit-cindy') ? 'cindy API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-json' || mode === 'item-limit-output' ? '400: {"code":"InvalidParameter","message":"The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1","param":"","type":"BadRequest"}'
+                : mode === 'item-limit-text' || mode === 'item-limit-nothing-to-compact' ? 'The parameter `input` specified in the request are not valid: Invalid input: Maximum of 1000 items allowed in input. Request id: req-synthetic-1'
+                : mode === 'item-limit-responses' || mode === 'item-limit-responses-output' ? 'OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-azure' ? 'Azure OpenAI API error (400): {"message":"Invalid input: Maximum of 1000 items allowed in input."}'
+                : mode === 'item-limit-other-400' ? '400: {"code":"InvalidParameter","message":"The parameter `input` specified in the request are not valid: Invalid input: expected string","type":"BadRequest"}'
                 : mode === 'gateway-400' ? '400 {"error":{"message":"Exceeded limit on max bytes to request body : 16777216","type":"BadRequest.TooLarge"}}'
                 : '413 length limit exceeded',
               } }, children: mode === 'settings-changed' ? [{
@@ -8087,7 +8316,7 @@ describe("Pi provider-aware model routing", () => {
         if (command.type === 'compact' && mode === 'cancelled-after-compaction') {
           controller.abort();
         }
-        if (command.type === 'compact' && mode === 'nothing-to-compact') {
+        if (command.type === 'compact' && (mode === 'nothing-to-compact' || mode === 'item-limit-nothing-to-compact')) {
           return { success: false, error: 'Nothing to compact' };
         }
         return { success: true, data: {} };
@@ -8098,9 +8327,9 @@ describe("Pi provider-aware model routing", () => {
       const promise = handle.send({ type: 'user', content: 'same input' }, {
         retryTranscriptUserEntryId: 'accepted', signal: controller.signal,
       });
-      const needsRollover = ['compaction-413', 'compaction-timeout', 'compaction-error', 'nothing-to-compact'].includes(mode);
+      const needsRollover = ['compaction-413', 'compaction-timeout', 'compaction-error', 'nothing-to-compact', 'item-limit-nothing-to-compact'].includes(mode);
       const cancelled = ['compaction-cancelled', 'cancelled-after-compaction'].includes(mode);
-      const blocked = needsRollover || cancelled || ['cancelled-navigation', 'output', 'oversized-after-tree'].includes(mode);
+      const blocked = needsRollover || cancelled || ['cancelled-navigation', 'output', 'item-limit-output', 'item-limit-responses-output', 'item-limit-cindy-output', 'oversized-after-tree'].includes(mode);
       if (mode === 'oversized-after-tree') await expect(promise).rejects.toThrow('RPC response exceeded 16 MiB and was discarded.');
       else if (needsRollover) await expect(promise).rejects.toThrow('PI_REQUEST_BODY_RECOVERY_EXHAUSTED');
       else if (cancelled) await expect(promise).rejects.toThrow('cancelled before acceptance');
@@ -8108,7 +8337,7 @@ describe("Pi provider-aware model routing", () => {
       else await promise;
       expect(captured.requests.filter(r => r.type === 'prompt' && r.message === 'same input')).toHaveLength(blocked ? 0 : 1);
       expect(captured.requests.filter(r => r.type === 'compact')).toHaveLength(
-        needsRollover || cancelled || ['413', 'gateway-400', 'settings-changed'].includes(mode) ? 1 : 0,
+        needsRollover || cancelled || ['413', 'gateway-400', 'item-limit-json', 'item-limit-text', 'item-limit-responses', 'item-limit-azure', 'item-limit-cindy', 'settings-changed'].includes(mode) ? 1 : 0,
       );
       expect(handle.getUsageSnapshot?.().needsRollover === true).toBe(
         needsRollover,

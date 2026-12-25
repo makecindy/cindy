@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
 import { getDbClient } from '../localDb/client/current.js';
@@ -31,7 +31,7 @@ import { companionHasLocalData } from './localData.js';
 import { companionCapabilitiesPatch, portableCompanionCapabilities, type CompanionArrivalNotice } from './capabilities.js';
 import { MIRROR_ATTACHMENT_MAX_BYTES, type CompanionMirrorCursor, type CompanionMirrorRow } from './mirror.js';
 import { replyArtifactAttachments, replyTextWithFiles } from './replyArtifacts.js';
-import { mirrorColumns, readTurnImageUrls, visibleRows } from './turnImages.js';
+import { mirrorColumns, readTurnReplyArtifacts, visibleRows } from './turnImages.js';
 import type { CompanionCloudHost } from './runtime.js';
 import { companionInstallationId, companionShadowStore, createCompanionCloudState } from './state.js';
 import { CompanionProfileRepairError } from './profileRepair.js';
@@ -396,15 +396,13 @@ async function readReplyBlob(input: CompanionCloudHostPorts, url: string, sessio
 
 export async function readMirrorRowsAfter(sessionId: string, cursor: CompanionMirrorCursor, limit: number): Promise<CompanionMirrorRow[]> {
   return getDbClient().drizzle.select(mirrorColumns).from(messages)
-    .where(and(visibleRows(sessionId), or(gt(messages.createdAt, cursor.createdAt),
-      and(eq(messages.createdAt, cursor.createdAt), gt(messages.id, cursor.id)))))
+    .where(and(visibleRows(sessionId), sql`(${messages.createdAt}, ${messages.id}) > (${cursor.createdAt}, ${cursor.id})`))
     .orderBy(asc(messages.createdAt), asc(messages.id)).limit(limit);
 }
 
 export async function readMirrorRowsBefore(sessionId: string, cursor: CompanionMirrorCursor, limit: number): Promise<CompanionMirrorRow[]> {
   return getDbClient().drizzle.select(mirrorColumns).from(messages)
-    .where(and(visibleRows(sessionId), or(lt(messages.createdAt, cursor.createdAt),
-      and(eq(messages.createdAt, cursor.createdAt), lt(messages.id, cursor.id)))))
+    .where(and(visibleRows(sessionId), sql`(${messages.createdAt}, ${messages.id}) < (${cursor.createdAt}, ${cursor.id})`))
     .orderBy(desc(messages.createdAt), desc(messages.id)).limit(limit);
 }
 
@@ -528,10 +526,11 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
     rowsAfter: (sessionId, cursor, limit) => samplingRows(sessionId, () => readMirrorRowsAfter(sessionId, cursor, limit)),
     latestRows: (sessionId, limit, options) => samplingRows(sessionId, () => readLatestMirrorRows(sessionId, limit, options)),
     pruneHotWindowBatch: args => runAsBackgroundDbRpc(() => getDbClient().tx('messages.pruneCompanionHotWindow', args)),
-    replyAttachments: (_botId, sessionId, row, text) => replyArtifactAttachments(row, text, sessionId, {
+    replyAttachments: (_botId, sessionId, row, text, unavailable) => replyArtifactAttachments(row, text, sessionId, {
       roots: readTaskFileRoots,
       blob: (url, sessionId) => readReplyBlob(input, url, sessionId),
-      turnImages: (sessionId, row) => readTurnImageUrls(getDbClient().drizzle, sessionId, row),
+      unavailable,
+      turnArtifacts: (sessionId, row) => readTurnReplyArtifacts(getDbClient().drizzle, sessionId, row),
       maxBytes: MIRROR_ATTACHMENT_MAX_BYTES,
       ...(input.log ? { log: input.log } : {}),
     }),

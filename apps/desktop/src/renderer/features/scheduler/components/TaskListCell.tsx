@@ -127,6 +127,8 @@ export function TaskListCell({
     });
   } else if (s.status === 'paused') {
     subtitle = t('scheduler.cell.subtitlePaused');
+  } else if (isExpiredSch) {
+    subtitle = [t('scheduler.deadline.expired'), lastText].filter(Boolean).join(' · ');
   } else if (s.manual) {
     subtitle = lastText ?? (prRule ? t(`scheduler.prTrigger.${prRule.change}`) : s.webhookTrigger
       ? t(s.webhookTrigger.source?.preset === 'plugin' ? 'scheduler.webhook.pluginTitle' : 'scheduler.webhook.title') : t('scheduler.cell.subtitleManual'));

@@ -7,7 +7,7 @@ import {
   type MobileScheduleDraft,
   type ScheduleDraftValidation,
 } from '@cindy/maker-shared/schedule-form';
-import { toMillis } from '@cindy/maker-shared/schedule-model';
+import { SCHEDULE_STATUS_RANK, toMillis } from '@cindy/maker-shared/schedule-model';
 import type {
   RemoteSchedule,
   RemoteScheduleStatus,
@@ -98,12 +98,6 @@ export function applyTimingPatchToSchedule(
 export const LIST_INITIAL_VISIBLE_COUNT = 50;
 export const LIST_VISIBLE_PAGE_STEP = 50;
 
-const SCHEDULE_STATUS_RANK: Record<RemoteScheduleStatus, number> = {
-  active: 0,
-  expired: 0,
-  paused: 1,
-};
-
 export function isHydratedScheduleFresh(
   summary: RemoteSchedule,
   hydrated: RemoteSchedule | null | undefined,
@@ -157,8 +151,7 @@ export function selectHostedAutomations(input: {
     const item = items[i]!;
     if (deviceId && item.deviceId !== deviceId) continue;
     const status = item.schedule.status;
-    if (statusFilter === 'active' && status === 'paused') continue;
-    if (statusFilter === 'paused' && status !== 'paused') continue;
+    if (statusFilter !== 'all' && status !== statusFilter) continue;
     if (normalizedQuery) {
       const matched =
         item.schedule.name.toLowerCase().includes(normalizedQuery) ||
@@ -198,7 +191,7 @@ export function countHostedAutomationsByStatus(
     if (deviceId && item.deviceId !== deviceId) continue;
     all += 1;
     if (item.schedule.status === 'paused') paused += 1;
-    else active += 1;
+    else if (item.schedule.status === 'active') active += 1;
   }
   return { all, active, paused };
 }
@@ -334,6 +327,20 @@ export function applyCadenceToScheduleDraft(
     cronExpr: cadence.cronExpr.trim(),
     intervalMinutes: '',
     intervalMinutesTouched: cadenceTouched,
+  };
+}
+
+export function applyScheduleDesktopNotificationCapability(
+  payload: RemoteScheduleWriteInput,
+  supportsScheduleDesktopNotification?: boolean,
+): RemoteScheduleWriteInput {
+  if (supportsScheduleDesktopNotification !== false || !payload.notify?.desktop) return payload;
+  return {
+    ...payload,
+    notify: {
+      ...payload.notify,
+      desktop: false,
+    },
   };
 }
 

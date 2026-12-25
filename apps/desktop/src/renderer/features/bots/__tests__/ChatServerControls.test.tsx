@@ -15,8 +15,7 @@ import { GroupMaskProvider, resetDesktopMentionReadStoreForTests } from '../Grou
 import { GroupMaskIndicator } from '../GroupMaskControls';
 import { GroupMaskSettings } from '../GroupMaskSettings';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
-import { GroupMaskContext, useGroupMask, useGroupMentionHistory, useReadVisibleMention, type GroupMaskPresentation } from '../groupMaskPresentation';
-import { captureGroupMentionReadingIntent, claimGroupMentionPaneReading, useGroupMentionPaneFocus } from '../useGroupMentionPaneFocus';
+import { GroupMaskContext, useGroupMask, useGroupMentionHistory, useGroupMentionPopoverPresence, useReadVisibleMention, type GroupMaskPresentation } from '../groupMaskPresentation';
 import { useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { botGroupThreadDraftKey } from '../botGroupAttachments';
 import { discardDraft, getAllDraftAttachmentUrls, getDraft, saveDraft } from '@/lib/composerDraftStore';
@@ -83,7 +82,7 @@ beforeEach(() => {
   mocks.previewInvite.mockResolvedValue({ ok: true, groupId: 'room', name: 'Invited group', inviterName: 'Host' });
   mocks.acceptInvite.mockResolvedValue({ ok: true, groupId: 'room' });
   mocks.manage.mockResolvedValue({ ok: true });
-  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
     chatServer: mocks, onBotGroupChanged: () => () => {},
   } } });
 });
@@ -275,6 +274,7 @@ describe('chat interaction controls', () => {
       Object.defineProperty(window, 'electronAPI', {
         configurable: true,
         value: {
+          onSelectionContextMenuAddToChat: () => () => {},
           onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
             authChanged = cb;
             return () => { if (authChanged === cb) authChanged = undefined; };
@@ -336,6 +336,7 @@ describe('chat interaction controls', () => {
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        onSelectionContextMenuAddToChat: () => () => {},
         onAuthStateChange: (cb: NonNullable<typeof authChanged>) => {
           authChanged = cb;
           return () => { if (authChanged === cb) authChanged = undefined; };
@@ -570,79 +571,54 @@ describe('chat interaction controls', () => {
     expect(read).toHaveBeenCalledTimes(2);
   });
 
-  it('claims the located timeline from a portal without moving keyboard focus', () => {
-    function Pane({ pane }: { pane: 'main' | 'aside' }) {
+  it('pauses visible mention reads while the mention popover is open and resumes automatically when it closes', () => {
+    vi.useFakeTimers();
+    const read = vi.fn();
+    const observers = new Map<Element, IntersectionObserverCallback>();
+    vi.stubGlobal('IntersectionObserver', class {
+      private element?: Element;
+      constructor(private callback: IntersectionObserverCallback) {}
+      observe(element: Element) { this.element = element; observers.set(element, this.callback); }
+      disconnect() { if (this.element && observers.get(this.element) === this.callback) observers.delete(this.element); }
+    });
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    onTestFinished(() => { focus.mockRestore(); visibility.mockRestore(); vi.useRealTimers(); });
+    function Original({ id, topic }: { id: string; topic?: string }) {
       const ref = useRef<HTMLDivElement>(null);
-      const reading = useGroupMentionPaneFocus(ref, pane, 'topic');
-      const Tag = pane;
-      return <Tag><div ref={ref} data-testid={pane} data-reading={reading}>
-        <button type="button">original</button><textarea aria-label={pane + ' draft'} />
-      </div></Tag>;
+      useReadVisibleMention('room', topic, id, ref);
+      return <div ref={ref} data-testid={id}>{id}</div>;
     }
-    render(<><Pane pane="main" /><Pane pane="aside" /><button type="button">portal mention</button></>);
-    const main = screen.getByTestId('main'), aside = screen.getByTestId('aside');
-    const draft = screen.getByLabelText('main draft');
-    act(() => draft.focus());
-    fireEvent.change(draft, { target: { value: 'Keep drafting' } });
-    expect(main.dataset.reading).toBe('true');
-    expect(aside.dataset.reading).toBe('false');
-    fireEvent.pointerDown(screen.getByText('portal mention'));
-    expect(main.dataset.reading).toBe('false');
-    expect(aside.dataset.reading).toBe('false');
-    act(() => claimGroupMentionPaneReading(within(main).getByText('original')));
-    expect(main.dataset.reading).toBe('true');
-    expect(aside.dataset.reading).toBe('false');
-    expect(document.activeElement).toBe(draft);
-    expect((draft as HTMLTextAreaElement).value).toBe('Keep drafting');
-    act(() => claimGroupMentionPaneReading(within(aside).getByText('original')));
-    expect(main.dataset.reading).toBe('false');
-    expect(aside.dataset.reading).toBe('true');
-    expect(document.activeElement).toBe(draft);
-    fireEvent.pointerDown(main);
-    expect(main.dataset.reading).toBe('true');
-    expect(aside.dataset.reading).toBe('false');
-  });
-
-  it.each(['focus', 'pointer', 'wheel'] as const)('replays a child layout reading claim for both panes until later %s', interaction => {
-    function Original({ locate }: { locate: boolean }) {
-      const ref = useRef<HTMLButtonElement>(null);
-      useLayoutEffect(() => {
-        if (locate && ref.current) claimGroupMentionPaneReading(ref.current);
-      }, [locate]);
-      return <button ref={ref} type="button">cached original</button>;
+    function PopoverToggle() {
+      const [open, setOpen] = useState(false);
+      useGroupMentionPopoverPresence(open);
+      return <button type="button" onClick={() => setOpen(value => !value)}>Toggle mention popover</button>;
     }
-    function Aside({ panelKey, locate }: { panelKey: string; locate: boolean }) {
-      const ref = useRef<HTMLElement>(null);
-      const reading = useGroupMentionPaneFocus(ref, 'aside', panelKey);
-      return <aside ref={ref} data-testid="aside" data-reading={reading}><Original locate={locate} /></aside>;
-    }
-    function Chat({ panelKey, locate = false }: { panelKey: string | null; locate?: boolean }) {
-      const ref = useRef<HTMLElement>(null);
-      const reading = useGroupMentionPaneFocus(ref, 'main', panelKey);
-      return <>
-        <main ref={ref} data-testid="main" data-reading={reading}>
-          <textarea aria-label="draft" defaultValue="Keep drafting" /><button type="button">main original</button>
-        </main>
-        {panelKey && <Aside panelKey={panelKey} locate={locate} />}
-      </>;
-    }
-    const view = renderUI(<Chat panelKey={null} />);
-    const draft = screen.getByLabelText<HTMLTextAreaElement>('draft');
-    act(() => draft.focus());
-    view.rerender(<Chat panelKey="cached-topic" locate />);
-    expect(screen.getByTestId('main').dataset.reading).toBe('false');
-    expect(screen.getByTestId('aside').dataset.reading).toBe('true');
-    expect(document.activeElement).toBe(draft);
-    expect(draft.value).toBe('Keep drafting');
-    const original = screen.getByText('main original');
-    if (interaction === 'focus') act(() => original.focus());
-    else if (interaction === 'pointer') fireEvent.pointerDown(original);
-    else fireEvent.wheel(original);
-    expect(screen.getByTestId('main').dataset.reading).toBe('true');
-    expect(screen.getByTestId('aside').dataset.reading).toBe('false');
-    view.rerender(<Chat panelKey="different-topic" />);
-    expect(screen.getByTestId('main').dataset.reading).toBe('true');
-    expect(screen.getByTestId('aside').dataset.reading).toBe('false');
+    const mask = { groupId: 'room', unreadMentions: [
+      { messageId: 'reply', threadRootId: 'thread' },
+    ], markMentionsRead: read } as unknown as GroupMaskPresentation;
+    render(<GroupMaskContext.Provider value={mask}>
+      <Original id="reply" topic="thread" />
+      <PopoverToggle />
+    </GroupMaskContext.Provider>);
+    const reply = screen.getByTestId('reply');
+    const intersect = (target: Element, callback: IntersectionObserverCallback) => act(() => callback(
+      [{ target, time: 0, isIntersecting: true, intersectionRect: { height: 40, width: 100 }, boundingClientRect: { height: 60 }, rootBounds: { height: 200 } } as IntersectionObserverEntry],
+      {} as IntersectionObserver,
+    ));
+    intersect(reply, observers.get(reply)!);
+    act(() => { vi.advanceTimersByTime(500); });
+    fireEvent.click(screen.getByText('Toggle mention popover'));
+    expect(observers.size).toBe(0);
+    act(() => { vi.advanceTimersByTime(800); });
+    expect(read).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Toggle mention popover'));
+    expect(observers.has(reply)).toBe(true);
+    intersect(reply, observers.get(reply)!);
+    act(() => { vi.advanceTimersByTime(799); });
+    expect(read).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(read).toHaveBeenCalledExactlyOnceWith(['reply']);
   });
 
   it('keeps the original single followed-thread shortcut', () => {
@@ -1105,18 +1081,18 @@ describe('chat interaction controls', () => {
 
   it('retains the loaded Thread when a full adjacent page of replies arrives', async () => {
     const replies = (start: number) => Array.from({ length: 50 }, (_, i) => ({
-      ...message, id: `reply-${start + i}`, sequence: start + i, content: `Reply ${start + i}`, reactions: [],
+      ...message, id: `reply-${start + i}`, sequence: start + i, content: `Reply ${start + i}`,
+      reactions: start + i === 51 ? message.reactions : [],
     }));
     mocks.thread.mockResolvedValueOnce({ ok: true, root: message, replies: replies(2), hasMore: false })
       .mockResolvedValue({ ok: true, root: message, replies: replies(52), hasMore: true });
     render(<ChatThreadPanel group={group} rootId="root" onClose={vi.fn()} />);
-    const oldRow = (await screen.findByText('Reply 2')).closest('article');
-    const root = screen.getByText('Root message').closest('article')!;
-    fireEvent.click(within(root).getByRole('button', { name: k('reactionCount') }));
+    const oldRow = (await screen.findByText('Reply 51')).closest('article')!;
+    fireEvent.click(within(oldRow).getByRole('button', { name: k('reactionCount') }));
     act(() => shareSelectionStore.enter('bot-group:room:thread:root'));
     await screen.findByText('Reply 101');
-    expect(screen.getByText('Reply 2').closest('article')).toBe(oldRow);
-    expect(screen.getByText('Reply 51')).toBeTruthy();
+    expect(screen.getByText('Reply 51').closest('article')).toBe(oldRow);
+    expect(screen.getByText('Reply 2')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'bots.groupChat.timeline.loadEarlier' })).toBeNull();
   });
 
@@ -1230,7 +1206,7 @@ describe('chat interaction controls', () => {
       ? new Promise(resolve => { olderReads.push(resolve); })
       : Promise.resolve({ ok: true, root: message, replies: [latest], hasMore: true }));
     let push!: (event: { groupId: string }, stamp: unknown) => void;
-    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { onSelectionContextMenuAddToChat: () => () => {}, maker: {
       chatServer: mocks, onBotGroupChanged: (listener: typeof push) => { push = listener; return () => {}; },
     } } });
 
@@ -1410,7 +1386,7 @@ describe('chat interaction controls', () => {
     expect(document.activeElement).toBe(draft);
   });
 
-  it.each([false, true])('locates an older topic mention without overriding newer editing (%s)', async editing => {
+  it.each([false, true])('locates an older topic mention while preserving draft editing (%s)', async editing => {
     const room = { ...group, id: 'deferred-topic-' + editing, historyRevision: 'deferred-topic-' + editing };
     const old = { ...message, id: 'older-personal-reply', sequence: 2, threadRootId: 'root', content: '@Me older reply', reactions: [] };
     const latest = { ...old, id: 'latest-reply', sequence: 20, content: 'Latest reply' };
@@ -1424,11 +1400,9 @@ describe('chat interaction controls', () => {
     const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return this.dataset.botGroupMessageId === old.id ? new DOMRect(0, 30, 200, 40) : new DOMRect();
     });
-    const claimed = vi.fn();
-    document.addEventListener('cindy:group-mention-pane-reading', claimed);
-    onTestFinished(() => { bounds.mockRestore(); document.removeEventListener('cindy:group-mention-pane-reading', claimed); });
+    onTestFinished(() => { bounds.mockRestore(); });
     const view = render(<ChatThreadPanel group={room} rootId="root" onClose={vi.fn()} focus={{
-      messageId: old.id, nonce: 1, personalMention: true, readingIntent: captureGroupMentionReadingIntent(),
+      messageId: old.id, nonce: 1, personalMention: true,
     }} />);
     await screen.findByText('Latest reply');
     const timeline = view.container.querySelector<HTMLElement>('[data-group-mention-viewport]')!;
@@ -1441,7 +1415,6 @@ describe('chat interaction controls', () => {
     }
     await act(async () => { finish(); await gate; });
     await waitFor(() => expect(timeline.querySelector('[data-bot-group-message-id="older-personal-reply"] [data-group-locate-highlight]:not([hidden])')).not.toBeNull());
-    expect(claimed).toHaveBeenCalledTimes(editing ? 0 : 1);
     if (editing) {
       expect(document.activeElement).toBe(draft);
       expect(draft.value).toBe('Keep topic draft');
@@ -1822,7 +1795,7 @@ describe('chat interaction controls', () => {
       const view = render(<ChatThreadPanel group={restricted('member')} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
-      expect(labels()).toEqual(['Me', 'Ann', 'Ann', 'Bo']);
+      expect(labels()).toEqual(['Ann', 'Ann', 'Bo', 'Me']);
       for (const role of ['admin', 'owner'] as const) {
         view.rerender(<Tooltip.Provider><ChatThreadPanel group={restricted(role)} rootId="root" onClose={vi.fn()} /></Tooltip.Provider>);
         expect(labels()[0]).toBe('bots.groupChat.mention.allbots.groupChat.mention.allHint');
@@ -1966,7 +1939,7 @@ describe('chat interaction controls', () => {
       render(<ChatThreadPanel group={{ ...group, members } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
       const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
       type(input, '@');
-      expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Dash', 'Bo']);
+      expect(labels()).toEqual(['bots.groupChat.mention.allbots.groupChat.mention.allHint', 'Bo', 'Dash']);
       type(input, '@Da');
       expect(labels()).toEqual(['Dash']);
       type(input, '@Dash @Bo 看下');
@@ -1975,7 +1948,7 @@ describe('chat interaction controls', () => {
       expect(mocks.reply.mock.calls[0]![0].mentions).toEqual({ all: false, botIds: ['me', 'bo'] });
     });
 
-    it('keeps thread mention order after sending and preserves role order in search', async () => {
+    it('surfaces thread participants and labels own buddy while ranking exact matches first in search', async () => {
       mocks.reply.mockResolvedValue({ ok: true, messageId: 'reply' });
       const roster = [
         { botId: 'h-kate', actorId: 'h-kate', name: 'Kate', actorKind: 'human' as const, role: 'member' as const, status: 'active' as const, avatar: '', avatarColor: '' },
@@ -1992,28 +1965,28 @@ describe('chat interaction controls', () => {
       type(input, '@');
       const expectedOrder = [
         'Kimibots.groupChat.mention.groupBuddyTag',
-        '小满bots.groupChat.server.settings.teammateTag',
+        '小满bots.groupChat.mention.myBuddyTag',
         'ss5 (whoissp)bots.groupChat.server.settings.teammateTag',
         'bots.groupChat.mention.allbots.groupChat.mention.allHint',
-        'Mebots.groupChat.server.settings.owner',
         'Kbots.groupChat.server.settings.owner',
         'Timonbots.groupChat.server.settings.admin',
         'Kate',
+        'Mebots.groupChat.server.settings.owner',
       ];
       expect(labels()).toEqual(expectedOrder);
       type(input, '@k');
       expect(labels()).toEqual([
-        'Kimibots.groupChat.mention.groupBuddyTag',
         'Kbots.groupChat.server.settings.owner',
+        'Kimibots.groupChat.mention.groupBuddyTag',
         'Kate',
       ]);
       const divider = () => screen.getByRole('listbox').querySelector('hr');
-      expect(divider()?.nextElementSibling?.textContent).toContain('Kbots.');
+      expect(divider()).toBeNull();
       expect(screen.getByRole('option', { selected: true }).textContent).toContain('Kbots.');
       fireEvent.keyDown(input, { key: 'Tab' });
       expect(input.value).toBe('@K ');
       type(input, '@Ｋ');
-      fireEvent.keyDown(input, { key: 'ArrowUp' });
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
       fireEvent.keyDown(input, { key: 'Enter' });
       expect(input.value).toBe('@Kimi ');
       type(input, '@小满');
@@ -2023,12 +1996,19 @@ describe('chat interaction controls', () => {
       expect(labels()).toEqual(['Kbots.groupChat.server.settings.owner', 'Kate']);
       expect(divider()).toBeNull();
       rerender(<Tooltip.Provider>{panel(true)}</Tooltip.Provider>);
+      mocks.thread.mockResolvedValue({
+        ok: true,
+        root: message,
+        replies: [{ ...message, id: 'reply', sequence: 2, isSelf: true, authorBotId: 'self-me', content: '@Kate 帮我看一下', mentions: { all: false, botIds: ['h-kate'] } }],
+        hasMore: false,
+      });
       type(input, '@Kate 帮我看一下');
       fireEvent.keyDown(input, { key: 'Enter' });
       await waitFor(() => expect(mocks.reply).toHaveBeenCalledOnce());
       await waitFor(() => expect(input.value).toBe(''));
+      await screen.findByText(/帮我看一下/);
       type(input, '@');
-      expect(labels()).toEqual(expectedOrder);
+      expect(labels()[0]).toBe('Katebots.groupChat.mention.inThreadHint');
     });
 
     const pickAt = (input: HTMLTextAreaElement, caret: number, option: number) => {
@@ -2042,7 +2022,7 @@ describe('chat interaction controls', () => {
         type(input, '@'); fireEvent.click(screen.getAllByRole('option')[1]!); type(input, '@Ann @', 6); fireEvent.click(screen.getAllByRole('option')[3]!);
       }, edit: (input: HTMLTextAreaElement) => pickAt(input, 4, 0), text: '@Ann @Bo ', first: ['ann-chris', 'bo'], second: ['ann-chris', 'bo'], reused: true },
       { row: 'pick the same teammate for a typed mention', draft: (input: HTMLTextAreaElement) => type(input, '@Bo '),
-        edit: (input: HTMLTextAreaElement) => pickAt(input, 3, 1), text: '@Bo ', first: ['bo'], second: ['bo'], reused: true },
+        edit: (input: HTMLTextAreaElement) => pickAt(input, 3, 0), text: '@Bo ', first: ['bo'], second: ['bo'], reused: true },
     ])('retries a failed reply after "$row" with reused clientId = $reused', async ({ draft, edit, text, first, second, reused }) => {
       const input = renderThread();
       mocks.reply.mockResolvedValueOnce({ ok: false, errorCode: 'REQUEST_TIMEOUT' });
@@ -2168,6 +2148,44 @@ describe('chat interaction controls', () => {
       const unlockButtons = screen.getAllByRole('button', { name: 'bots.groupChat.timeline.unlockTopic' });
       fireEvent.click(unlockButtons[unlockButtons.length - 1]!);
       await waitFor(() => expect(onToggleLockTopic).toHaveBeenCalledWith(expect.objectContaining({ id: 'root', locked: true })));
+    });
+
+    it('renames a topic from the ChatThreadPanel more menu, blocks empty values, handles untitled legacy topics, and hides entry without permission', async () => {
+      const replyMsg: BotGroupMessageView = { ...message, id: 'reply-1', sequence: 2, threadRootId: 'root', content: 'Contract note' };
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, title: '合同草稿', canRenameTopic: true }, replies: [replyMsg], hasMore: false });
+      const onRenameTopic = vi.fn(async () => true);
+      const topicGroup = { ...group, chatMode: 'topic' as const, supportsTopicMode: true, supportsTopicRename: true };
+      const { unmount } = render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} onRenameTopic={onRenameTopic} />);
+      await screen.findByText('Contract note');
+      expect(screen.getByRole('heading', { name: '合同草稿' })).toBeTruthy();
+
+      const moreBtn = screen.getByTestId('bot-group-thread-more-menu');
+      fireEvent.pointerDown(moreBtn);
+      fireEvent.click(moreBtn);
+      const renameItem = await screen.findByTestId('bot-group-thread-rename-item');
+      fireEvent.click(renameItem);
+
+      const input = await screen.findByTestId('bot-group-rename-topic-input') as HTMLInputElement;
+      expect(input.value).toBe('合同草稿');
+      const saveBtn = screen.getByTestId('bot-group-rename-topic-save') as HTMLButtonElement;
+      expect(saveBtn.disabled).toBe(true);
+
+      fireEvent.change(input, { target: { value: '   ' } });
+      expect(saveBtn.disabled).toBe(true);
+      expect(screen.getByRole('alert').textContent).toBe('bots.groupChat.timeline.renameTopicEmpty');
+
+      fireEvent.change(input, { target: { value: '  2026-正式采购合同  ' } });
+      expect(saveBtn.disabled).toBe(false);
+      fireEvent.click(saveBtn);
+      await waitFor(() => expect(onRenameTopic).toHaveBeenCalledWith(expect.objectContaining({ id: 'root' }), '2026-正式采购合同'));
+      await waitFor(() => expect(screen.getByRole('heading', { name: '2026-正式采购合同' })).toBeTruthy());
+      unmount();
+
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, title: null, canRenameTopic: false }, replies: [replyMsg], hasMore: false });
+      render(<ChatThreadPanel group={topicGroup as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} onRenameTopic={onRenameTopic} />);
+      await screen.findByText('Contract note');
+      expect(screen.getByRole('heading', { name: 'bots.groupChat.server.topic' })).toBeTruthy();
+      expect(screen.queryByTestId('bot-group-thread-more-menu')).toBeNull();
     });
 
     it('renders the root message immediately from loaded group messages while replies are still loading', async () => {

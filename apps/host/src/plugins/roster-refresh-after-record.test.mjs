@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -14,9 +15,11 @@ import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-b
 import { readGhostRecommendationEntries, recordGhostAdded } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.ts';
 import { installApprovedGhostPackage } from '../../../desktop/src/main/cindy-brain/ghostPackageInstallCore.ts';
 import { obtainGhostInstallConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallConsent.ts';
+import { sortInstalledForDisplay } from '../../../desktop/src/renderer/features/plugin/lib/ghostPluginViewModel.ts';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.ts';
 import { installedGhostStoragePart, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { createPluginCompletion } from '../agent/wave4/plugin43/lifecycle.ts';
+import { createHostPluginLifecycle } from '../assembly/plugin-lifecycle-stage5.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostGhostManager } from '../plugins-installed.ts';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
@@ -68,6 +71,7 @@ async function client(t, { failRosterPublish = false } = {}) {
   configureGhostSnapshotProcess(createSnapshotProcess);
   const pushes = [];
   const refreshes = [];
+  const recommendations = [];
   const warnings = [];
   const log = { trace() {}, debug() {}, info() {}, warn(message) { warnings.push(message); }, error() {}, fatal() {}, child() { return this; } };
   let held = false;
@@ -87,6 +91,7 @@ async function client(t, { failRosterPublish = false } = {}) {
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
     publish: (channel, payload) => {
+      if (channel === 'ghosts:recommendations-changed') recommendations.push(payload);
       if (channel !== 'ghosts:changed') return;
       if (failRosterPublish) throw new Error('synthetic publish failure');
       refreshes.push(payload.ghosts);
@@ -99,7 +104,7 @@ async function client(t, { failRosterPublish = false } = {}) {
   clock.mock.restore();
   ready = true;
   return {
-    profile, manager, runtime, pushes, refreshes, warnings, log, cardId: installedGhostStoragePart(card),
+    profile, manager, runtime, pushes, refreshes, recommendations, warnings, log, cardId: installedGhostStoragePart(card),
     clock: at => t.mock.method(Date, 'now', () => at), hold: () => { held = true; },
     activity: () => activity(pushes.at(-1)),
   };
@@ -198,7 +203,81 @@ test('a failed addition record keeps the remote install and sends no extra list'
   await fs.writeFile(store, entries);
 });
 
+async function forge(c, version = '1.0.0', isCurrent) {
+  const file = await writeArchive(c.profile, 'cmp-probe', 'Zeta Skill Probe', version);
+  const inspected = await c.manager.inspect(file);
+  return c.runtime.forgeInstall.installOrUpdateLocalGhostPackageFromForge(file, {
+    ghostId: inspected.manifest.id, packageSha256: inspected.packageSha256,
+    mutationOwner: c.runtime.captureMutationOwner(), consentPrompt: async () => true, isCurrent,
+  });
+}
+
+test('Forge refreshes the visible list once after each install and update record', async t => {
+  const c = await client(t);
+  const clock = c.clock(LATER);
+  const installed = await forge(c);
+  clock.mock.restore();
+  assert.equal(installed.action, 'installed');
+  assert.deepEqual(c.activity(), { 'cmp-card': [EARLIER, undefined], 'cmp-probe': [LATER, undefined] });
+  const visible = c.pushes.at(-1).map(({ manifest, installedAt, updatedAt }) =>
+    ({ id: manifest.id, name: manifest.name, installedAt, updatedAt }));
+  assert.deepEqual(sortInstalledForDisplay(visible).map(item => item.id), ['cmp-probe', 'cmp-card']);
+  assert.equal(c.refreshes.length, 1);
+  assert.equal(c.recommendations.length, 1);
+
+  const updatedClock = c.clock(UPDATED);
+  const updated = await forge(c, '1.0.1');
+  updatedClock.mock.restore();
+  assert.equal(updated.action, 'updated');
+  assert.equal(installedGhostStoragePart(updated.ghost), installedGhostStoragePart(installed.ghost));
+  assert.deepEqual(c.activity(), { 'cmp-card': [EARLIER, undefined], 'cmp-probe': [LATER, UPDATED] });
+  assert.equal(c.refreshes.length, 2);
+});
+
+test('a failed Forge history write keeps the install and recommendation notification without a refresh', async t => {
+  const c = await client(t);
+  const store = ownerScopedUserDataPath('ghost-recommendations.json');
+  await fs.rm(store);
+  await fs.mkdir(store);
+  const result = await forge(c);
+  assert.equal(result.action, 'installed');
+  assert.ok(c.runtime.getGhost(installedGhostStoragePart(result.ghost)));
+  assert.ok(c.warnings.includes('ghost recommendation install history unavailable'));
+  assert.equal(c.recommendations.length, 1);
+  assert.equal(c.refreshes.length, 0);
+});
+
+for (const interruption of ['account switch', 'profile hold', 'task revocation']) {
+  test(`Forge skips the refresh after a post-commit ${interruption}`, async t => {
+    const c = await client(t);
+    const install = c.manager.install.bind(c.manager);
+    let current = true;
+    t.mock.method(c.manager, 'install', async (...args) => {
+      const result = await install(...args);
+      if (interruption === 'account switch') t.after(beginAppSessionBoundary());
+      if (interruption === 'profile hold') c.hold();
+      if (interruption === 'task revocation') current = false;
+      return result;
+    });
+    assert.equal((await forge(c, '1.0.0', () => current)).action, 'installed');
+    assert.equal(c.pushes.length, 1);
+    assert.equal(c.refreshes.length, 0);
+  });
+}
+
 const rosterWarning = 'plugin roster refresh failed after history write';
+
+test('a failed Forge roster push keeps the install time and recommendation notification', async t => {
+  const c = await client(t, { failRosterPublish: true });
+  const clock = c.clock(LATER);
+  const result = await forge(c);
+  clock.mock.restore();
+  assert.equal(result.action, 'installed');
+  const id = installedGhostStoragePart(result.ghost);
+  assert.equal(readGhostRecommendationEntries().find(entry => entry.id === id).installedAt, LATER);
+  assert.equal(c.recommendations.length, 1);
+  assert.deepEqual(c.warnings, [rosterWarning]);
+});
 
 test('a failed list refresh keeps the recorded update and warns without exposing the error', async t => {
   const c = await client(t, { failRosterPublish: true });
@@ -335,4 +414,60 @@ test('a hold raised right after the addition is recorded sends no timed list', a
   }, { reject: fail, committed: async (installed, b) => { id = installedGhostStoragePart(installed); await completion.finish(scope, installed, !b, true); } });
   assert.equal(readGhostRecommendationEntries().some(entry => entry.id === id), true);
   assert.equal(c.refreshes.length, 0);
+});
+
+const marketResourceId = 'c' + 'a'.repeat(24);
+const marketReleaseId = version => 'c' + (version === '1.0.1' ? '2' : '1').repeat(24);
+const marketServerRoot = 'https://plugins.invalid';
+
+async function marketAccess(c, ghostId, name, version) {
+  const archive = await writeArchive(c.profile, ghostId, name, version);
+  const bytes = await fs.readFile(archive);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const manifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: ghostId, name, kind: 'chip', version, entry: 'main.js',
+    tools: [{ name: 'echo', description: 'synthetic tool', parameters: { type: 'object' } }] };
+  const releaseId = marketReleaseId(version);
+  const detail = {
+    id: marketResourceId, ghostId, scope: 'public', publisherKind: 'personal', namespace: null, organizationId: null,
+    defaultInstall: false, name, description: null, author: null,
+    currentRelease: { id: releaseId, version, sha256, sizeBytes: bytes.length, publishedAt: '2026-07-23T00:00:00.000Z', manifest },
+  };
+  return {
+    releaseId, detail,
+    access: {
+      api: {
+        resolve: async () => ({ results: [{ status: 'available', key: 'selected', plugin: detail }] }),
+        detail: async () => detail,
+        download: async () => ({ url: 'https://objects.invalid/package', expiresAt: new Date(Date.now() + 60_000).toISOString(),
+          pluginId: marketResourceId, ghostId, releaseId, namespace: null, sizeBytes: bytes.length, sha256 }),
+      },
+      fetch: async () => new Response(bytes), endpoint: () => marketServerRoot,
+      effects: { assertDocumentCurrent() {}, progress() {}, markInstalled() {} },
+    },
+  };
+}
+
+test('a market plugin update refreshes the visible list after the update time is recorded', async t => {
+  const c = await client(t);
+  const lease = { profile: realpathSync.native(c.profile), assertCurrent() {} };
+  const lifecycle = createHostPluginLifecycle({ runtime: c.runtime, log: c.log, seedRoots: () => [], provisionIdentity: () => null,
+    packaged: true, admission: () => lease });
+  const v1 = await marketAccess(c, 'cmp-market', 'Market Fixture', '1.0.0');
+  const clock = c.clock(LATER);
+  await lifecycle.installMarket(marketResourceId, { expectedReleaseId: v1.releaseId, allowSourceReplacement: false }, async () => true, v1.access);
+  clock.mock.restore();
+  assert.equal(c.refreshes.length, 1);
+  const installed = c.runtime.getGhost(installedGhostStoragePart(c.manager.list().find(ghost => ghost.manifest.id === 'cmp-market')));
+  assert.equal(installed.manifest.version, '1.0.0');
+  const v2 = await marketAccess(c, 'cmp-market', 'Market Fixture', '1.0.1');
+  const marketUpdated = 1_900_000_000_000;
+  const updatedClock = c.clock(marketUpdated);
+  await lifecycle.installMarket(marketResourceId, { expectedReleaseId: v2.releaseId,
+    expectedInstalledApproval: ghostInstallApprovalToken(installed.approval), allowSourceReplacement: false }, async () => true, v2.access);
+  updatedClock.mock.restore();
+  const updated = c.runtime.getGhost(installedGhostStoragePart(installed));
+  assert.equal(updated.manifest.version, '1.0.1');
+  assert.equal(readGhostRecommendationEntries().find(entry => entry.id === installedGhostStoragePart(updated)).updatedAt, marketUpdated);
+  assert.equal(c.refreshes.length, 2);
+  assert.equal(c.activity()['cmp-market'][1], marketUpdated);
 });

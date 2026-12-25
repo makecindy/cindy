@@ -3,7 +3,7 @@ import { generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
 import { createHostFrameDecoder } from '@cindy/maker-shared/host-event-stream';
-import { hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_WINDOW_KEY_HEADER, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.ts';
 import { createEventHub } from './events.mjs';
 import { createHostConfirmations } from './host-confirmations.ts';
@@ -22,8 +22,9 @@ function documentId() {
   return time.slice(0, 8) + '-' + time.slice(8) + '-7' + randomUUID().slice(15);
 }
 
-async function fixture(t, { trusted = true, hook } = {}) {
+async function fixture(t, { trusted = true, hook, bindWindowKey } = {}) {
   const token = randomUUID(), events = createEventHub();
+  const warnings = [];
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   let active = owner, offset = 0;
   const published = [], writes = [], peers = new Map();
@@ -45,7 +46,8 @@ async function fixture(t, { trusted = true, hook } = {}) {
     } },
   });
   const server = createHostServer({ instanceId: 'host', token, ipcRoute, events, readSessionOwnerStamp: () => active,
-    nativeWindowPublicKey: trusted ? publicKey : undefined,
+    nativeWindowPublicKey: trusted ? publicKey : undefined, bindNativeWindowKey: bindWindowKey,
+    serverLog: { warn: (message, fields) => warnings.push({ message, fields }), info() {}, debug() {}, error() {} },
     connectController(caller, send) {
       const disconnect = confirmations.connect(caller, send);
       return Object.assign(() => disconnect(), {
@@ -121,7 +123,8 @@ async function fixture(t, { trusted = true, hook } = {}) {
       },
     };
   }
-  return { base, subscribe, events, writes, published, confirmations,
+  return { base, subscribe, events, writes, published, confirmations, warnings, token,
+    publicKeySpki: publicKey.export({ type: 'spki', format: 'der' }).toString('base64url'),
     changeAccount() { active = { ...owner, ownerGeneration: owner.ownerGeneration + 1 }; },
     restoreAccount() { active = owner; },
     expire() { offset += DOCUMENT_LIFETIME_MS + 1; },
@@ -306,4 +309,90 @@ test('a failed or asynchronous registration is revoked before dispatch and canno
     assert.equal(f.published.length, 1);
     assert.equal(f.writes.length, 0);
   }
+});
+
+test('window verification refusals log fixed stage and reason codes without request data', async t => {
+  const f = await fixture(t);
+  const a = await f.subscribe(), b = await f.subscribe();
+  const warning = (stage, reason) => ({ message: 'request rejected before admission', fields: { stage, reason } });
+  const expectWarning = async (request, stage, reason) => {
+    f.warnings.length = 0;
+    const reply = await request();
+    assert.equal(reply.status, 403);
+    assert.deepEqual(f.warnings, [warning(stage, reason)]);
+  };
+  const doc = documentId();
+  const open = a.signed(doc, 'main');
+  await expectWarning(() => a.post(doc, { operation: 'open', windowRole: 'main' }), 'window_role', 'WINDOW_ROLE_ASSERTED');
+  await expectWarning(() => a.post(doc, { operation: 'mark-retiring', captureRetireProof: {} }, {}, channel),
+    'capture_retire', 'CAPTURE_RETIRE_CHANNEL');
+  await expectWarning(() => a.post(doc, { operation: 'open', captureRetireProof: {} }),
+    'capture_retire', 'CAPTURE_RETIRE_OPERATION');
+  await expectWarning(() => a.post(doc, open, {}, channel), 'window_binding', 'WINDOW_BINDING_CHANNEL');
+  await expectWarning(() => a.post(doc, { ...open, operation: 'renew' }), 'window_binding', 'WINDOW_BINDING_OPERATION');
+  await expectWarning(() => a.post(doc, open, { origin: f.base }), 'window_binding', 'WINDOW_BINDING_NOT_NATIVE_DOCUMENT');
+  await expectWarning(() => a.post(doc, { ...open, owner: { ...owner, ownerGeneration: owner.ownerGeneration + 1 } }),
+    'window_binding', 'WINDOW_BINDING_STREAM_NOT_CURRENT');
+  await expectWarning(() => a.post(doc, { ...open, windowBinding: { ...open.windowBinding, version: 2 } }),
+    'window_binding', 'WINDOW_BINDING_VERSION');
+  await expectWarning(() => a.post(doc, { ...open, windowBinding: { ...open.windowBinding, streamId: b.id } }),
+    'window_binding', 'WINDOW_BINDING_STREAM_MISMATCH');
+  const other = documentId();
+  await expectWarning(() => a.post(doc, a.signed(other, 'main')), 'window_binding', 'WINDOW_BINDING_DOCUMENT_MISMATCH');
+  await expectWarning(() => a.post(doc, { ...open, windowBinding: { ...open.windowBinding,
+    ownerStamp: { ...owner, ownerGeneration: owner.ownerGeneration + 1 } } }), 'window_binding', 'WINDOW_BINDING_OWNER_MISMATCH');
+  await expectWarning(() => a.post(doc, { ...open, windowBinding: { ...open.windowBinding, proof: undefined } }),
+    'window_binding', 'WINDOW_BINDING_PROOF_MALFORMED');
+  await expectWarning(() => a.post(doc, { ...open, windowBinding: { ...open.windowBinding, kind: 'unexpected' } }),
+    'window_binding', 'WINDOW_BINDING_KIND_INVALID');
+  await expectWarning(() => a.post(doc, a.signed(doc, 'tool')), 'window_binding', 'WINDOW_ROLE_INVALID');
+  await expectWarning(() => a.post(doc, a.signed(doc, 'main', 1, generateKeyPairSync('ed25519').privateKey)),
+    'window_binding', 'WINDOW_SIGNATURE_INVALID');
+  await expectWarning(() => a.post(doc, { ...open, windowBinding: { ...open.windowBinding, kind: 'capture-traffic', windowRole: 'tool' } }),
+    'window_binding', 'CAPTURE_WINDOW_ROLE_INVALID');
+  await expectWarning(() => a.post(doc, { ...open, windowBinding: { ...open.windowBinding, kind: 'capture-traffic', windowRole: 'capture-direct' } }),
+    'window_binding', 'CAPTURE_WINDOW_STREAMS_INVALID');
+  await expectWarning(() => a.post(doc, { ...open, windowBinding: { ...open.windowBinding, kind: 'capture-traffic', windowRole: 'capture-direct',
+    streams: [{ transport: 'direct-link', reporter: 'r', generation: 1, stream: 's' }] } }), 'window_binding', 'CAPTURE_WINDOW_SIGNATURE_INVALID');
+  f.warnings.length = 0;
+  await a.bind();
+  assert.deepEqual(f.warnings, []);
+  const stale = documentId();
+  await expectWarning(() => a.post(stale, a.signed(stale, 'main', 2)), 'window_binding', 'WINDOW_BINDING_GENERATION_MISMATCH');
+  const secretDoc = documentId();
+  f.warnings.length = 0;
+  const signed = a.signed(secretDoc, 'main');
+  assert.equal((await a.post(secretDoc, { ...signed, windowBinding: { ...signed.windowBinding, proof: 'x'.repeat(86) } })).status, 403);
+  assert.deepEqual(f.warnings, [warning('window_binding', 'WINDOW_SIGNATURE_INVALID')]);
+  assert.ok(!JSON.stringify(f.warnings).includes(secretDoc));
+  assert.ok(!JSON.stringify(f.warnings).includes(a.id));
+  assert.ok(!JSON.stringify(f.warnings).includes(f.token));
+
+  f.warnings.length = 0;
+  const duplicate = await f.subscribe('&wallpaperProgress=1&protocol=2');
+  assert.deepEqual(f.warnings, [warning('window_stream', 'WINDOW_STREAM_CONFIRMATION_PROTOCOL_INVALID')]);
+  await duplicate.close();
+
+  const legacy = await fixture(t, { trusted: false });
+  legacy.warnings.length = 0;
+  const legacyStream = await legacy.subscribe();
+  assert.deepEqual(legacy.warnings, [warning('window_stream', 'WINDOW_STREAM_KEY_UNAVAILABLE')]);
+  const legacyDoc = documentId();
+  legacy.warnings.length = 0;
+  assert.equal((await legacyStream.post(legacyDoc, legacyStream.signed(legacyDoc, 'main'))).status, 403);
+  assert.deepEqual(legacy.warnings, [warning('window_binding', 'WINDOW_PROOF_CHALLENGE_UNAVAILABLE')]);
+});
+
+test('window key refusals log fixed stage and reason codes', async t => {
+  const warning = (stage, reason) => ({ message: 'request rejected before admission', fields: { stage, reason } });
+  const f = await fixture(t);
+  f.warnings.length = 0;
+  assert.equal((await fetch(f.base + '/health', { headers: { [HOST_WINDOW_KEY_HEADER]: 'invalid' } })).status, 403);
+  assert.deepEqual(f.warnings, [warning('window_key', 'WINDOW_KEY_INVALID')]);
+  const rejected = await fixture(t, { bindWindowKey: () => false });
+  rejected.warnings.length = 0;
+  const reply = await fetch(rejected.base + '/health', { headers: { authorization: 'Bearer ' + rejected.token,
+    'x-cindy-host-instance': 'host', [HOST_WINDOW_KEY_HEADER]: rejected.publicKeySpki } });
+  assert.equal(reply.status, 403);
+  assert.deepEqual(rejected.warnings, [warning('window_key', 'WINDOW_KEY_BIND_REJECTED')]);
 });

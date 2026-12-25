@@ -14,6 +14,12 @@ export const SESSION_MODEL_SELECTION_FIELDS = [
   'modelGroupBinding',
 ] as const;
 
+export const SESSION_CONTROL_FIELDS = [
+  'permissionMode',
+  'planModeEnabled',
+  'extraDirs',
+] as const;
+
 export interface SessionModelSwitchStorePort {
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void;
   requestReseed(deviceId: string): void;
@@ -197,28 +203,34 @@ export async function refreshAuthoritativeSessionModelState(args: {
   store: Pick<SessionModelSwitchStorePort, 'applySessionPatch'>;
   guard: Pick<LatestWriteGuard, 'captureSnapshot'>;
   pendingWrites: Pick<PendingWriteTracker, 'pendingFields'>;
+  extraFields?: readonly string[];
   isCurrent?: () => boolean;
 }): Promise<void> {
-  const { deviceId, sessionId, maker, store, guard, pendingWrites, isCurrent } = args;
+  const { deviceId, sessionId, maker, store, guard, pendingWrites, extraFields, isCurrent } = args;
   const fence = guard.captureSnapshot(sessionId, SESSION_MODEL_SELECTION_FIELDS);
+  const modelFieldSet = new Set<string>(SESSION_MODEL_SELECTION_FIELDS);
+  const extraKeys = (extraFields ?? []).filter((field) => !modelFieldSet.has(field));
+  const extraFence = extraKeys.length > 0 ? guard.captureSnapshot(sessionId, extraKeys) : null;
   const [freshSessionResult, freshIntentResult] = await Promise.allSettled([
     maker.getSession(sessionId),
     maker.getSessionAgentSwitchIntent(sessionId),
   ]);
   if (isCurrent && !isCurrent()) return;
 
+  const freshSession = freshSessionResult.status === 'fulfilled' && freshSessionResult.value
+    ? freshSessionResult.value
+    : null;
   const patch: Partial<RemoteSession> = {};
-  if (freshSessionResult.status === 'fulfilled' && freshSessionResult.value) {
-    Object.assign(patch, pickAuthoritativeModelSnapshotPatch(freshSessionResult.value));
+  if (freshSession) {
+    Object.assign(patch, pickAuthoritativeModelSnapshotPatch(freshSession));
   }
   if (freshIntentResult.status === 'fulfilled') {
     Object.assign(patch, sessionAgentSwitchIntentPatch(freshIntentResult.value));
   }
-  if (Object.keys(patch).length === 0) return;
-
+  const activePending = pendingWrites.pendingFields(sessionId);
   const blocked = new Set<string>([
     ...fence.staleFields(),
-    ...pendingWrites.pendingFields(sessionId),
+    ...activePending.filter((field) => modelFieldSet.has(field)),
   ]);
   if (blocked.size > 0) {
     for (const key of AUTHORITATIVE_RUNTIME_DESCRIPTOR_KEYS) blocked.add(key);
@@ -226,6 +238,17 @@ export async function refreshAuthoritativeSessionModelState(args: {
   const filtered: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(patch)) {
     if (!blocked.has(key)) filtered[key] = value;
+  }
+  if (freshSession && extraKeys.length > 0) {
+    const extraBlocked = new Set<string>([
+      ...(extraFence?.staleFields() ?? []),
+      ...activePending,
+    ]);
+    for (const key of extraKeys) {
+      if (!extraBlocked.has(key) && Object.prototype.hasOwnProperty.call(freshSession, key)) {
+        filtered[key] = freshSession[key as keyof RemoteSession];
+      }
+    }
   }
   if (Object.keys(filtered).length > 0) {
     store.applySessionPatch(deviceId, sessionId, filtered as Partial<RemoteSession>);

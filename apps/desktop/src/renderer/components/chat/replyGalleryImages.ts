@@ -19,6 +19,7 @@ export interface ReplyImageRef {
   target: string;
   section: string;
   occurrence: number;
+  caption?: string;
 }
 
 export type ReplyImageCache = Map<string, { content: string; images: ReplyImageRef[] }>;
@@ -37,8 +38,8 @@ function rendersAsImage(target: string): boolean {
   return !SCHEME_RE.test(target) || WINDOWS_ABSOLUTE_RE.test(target) || RENDERED_SCHEME_RE.test(target);
 }
 
-function richImageMarkdown(doc: RichDocument): { id: string; markdown: string }[] {
-  const out: { id: string; markdown: string }[] = [];
+function richImageMarkdown(doc: RichDocument): { id: string; markdown: string; caption?: string }[] {
+  const out: { id: string; markdown: string; caption?: string }[] = [];
   const seen = new Set<string>();
   const visit = (id: string) => {
     const node = doc.nodes.get(id);
@@ -47,7 +48,10 @@ function richImageMarkdown(doc: RichDocument): { id: string; markdown: string }[
     const invalidImage = node.kind === 'image' && isInvalidRichImageSource(richString(node, 'src').trim());
     if ((node.kind === 'image' && !invalidImage) || node.kind === 'markdown') {
       const markdown = richMarkdown(node);
-      if (markdown) out.push({ id, markdown });
+      if (markdown) {
+        const caption = node.kind === 'image' ? richString(node, 'caption').trim() : undefined;
+        out.push({ id, markdown, caption });
+      }
     }
     for (const child of node.children) visit(child);
   };
@@ -55,8 +59,9 @@ function richImageMarkdown(doc: RichDocument): { id: string; markdown: string }[
   return out;
 }
 
-function sectionImages(markdown: string, section: string): ReplyImageRef[] {
-  return assignMarkdownGalleryOccurrences(extractMarkdownGalleryImages(markdown), section);
+function sectionImages(markdown: string, section: string, caption?: string): ReplyImageRef[] {
+  const images = assignMarkdownGalleryOccurrences(extractMarkdownGalleryImages(markdown), section);
+  return caption === undefined ? images : images.map((image) => ({ ...image, caption }));
 }
 
 export function replyImages(content: string, messageKey: string): ReplyImageRef[] {
@@ -68,8 +73,8 @@ export function replyImages(content: string, messageKey: string): ReplyImageRef[
       continue;
     }
     const doc = new RichAnswerStream().update(part.source, true);
-    for (const { id, markdown } of richImageMarkdown(doc))
-      images.push(...sectionImages(markdown, replySectionId(messageKey, part.key, id)));
+    for (const { id, markdown, caption } of richImageMarkdown(doc))
+      images.push(...sectionImages(markdown, replySectionId(messageKey, part.key, id), caption));
   }
   return images;
 }
@@ -105,7 +110,7 @@ export function replyGalleryImages(
     return normalized ? rewriteToRemoteMediaOrigin(normalized, mediaOrigin) : undefined;
   };
   const images: GalleryImage[] = [];
-  for (const { target, section, occurrence } of cachedReplyImages(content, options.cache, messageKey)) {
+  for (const { target, section, occurrence, caption } of cachedReplyImages(content, options.cache, messageKey)) {
     if (!rendersAsImage(target)) continue;
     const src = address(peekWorkspaceMediaSrc(target, options.workingDir, options.resolveInWorkspace));
     if (!src) continue;
@@ -114,6 +119,7 @@ export function replyGalleryImages(
       target,
       occurrence: { section, index: occurrence },
       scope,
+      caption,
       ...(usesWorkspaceLookup(target, options.workingDir, options.resolveInWorkspace)
         ? { workspace: { path: target, workingDir: options.workingDir, address } }
         : {}),

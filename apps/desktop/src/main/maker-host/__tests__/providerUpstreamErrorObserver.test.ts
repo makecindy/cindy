@@ -1,8 +1,27 @@
+import { createServer, request, type RequestOptions, type IncomingMessage } from 'node:http';
 import { gzipSync } from 'node:zlib';
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 
-import type { ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
+import { createAnthropicCompatProxy, type ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
+
+const upstreamRequest = vi.hoisted(() => vi.fn());
+vi.mock('node:https', async importOriginal => ({
+  ...await importOriginal<typeof import('node:https')>(),
+  request: upstreamRequest,
+}));
+
+const logMock = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../logger-adapter.js', () => ({
+  createMakerLogger: () => ({
+    trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: logMock.warn, error: vi.fn(),
+    child: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: logMock.warn, error: vi.fn() }),
+  }),
+  desktopMakerLogger: {
+    trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: logMock.warn, error: vi.fn(),
+    child: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: logMock.warn, error: vi.fn() }),
+  },
+}));
 
 import {
   createProviderUpstreamErrorObserver,
@@ -433,5 +452,235 @@ describe('reportProviderUpstreamError (localHandler 桥接路径)', () => {
       '529:RATE_LIMITED',
       '429:RATE_LIMITED',
     ]);
+  });
+});
+
+describe('Zhipu 1113 quota notice', () => {
+  const zhipu = 'https://open.bigmodel.cn/api/anthropic';
+  const quota = '{"error":{"code":"1113","message":"fixture"}}';
+
+  it.each([
+    [zhipu, 429, quota, 'QUOTA_EXCEEDED'],
+    [zhipu, 429, '{"error":{"code":1113}}', 'QUOTA_EXCEEDED'],
+    ['https://open.bigmodel.cn:443/api/coding/paas/v4', 429, quota, 'QUOTA_EXCEEDED'],
+    [zhipu, 429, '{"error":{"code":"1302"}}', 'RATE_LIMITED'],
+    [zhipu, 429, '{"error":{}}', 'RATE_LIMITED'],
+    [zhipu, 429, '{"code":"1113"}', 'RATE_LIMITED'],
+    [zhipu, 429, 'null', 'RATE_LIMITED'],
+    [zhipu, 429, 'not json', 'RATE_LIMITED'],
+    [zhipu, 529, quota, 'RATE_LIMITED'],
+    ['', 429, quota, 'RATE_LIMITED'],
+    ['local-handler', 429, quota, 'RATE_LIMITED'],
+    ['http://open.bigmodel.cn/api/anthropic', 429, quota, 'RATE_LIMITED'],
+    ['https://open.bigmodel.cn:8443/api/anthropic', 429, quota, 'RATE_LIMITED'],
+    ['https://open.bigmodel.cn.example.org/api/anthropic', 429, quota, 'RATE_LIMITED'],
+    ['https://relay.example/open.bigmodel.cn', 429, quota, 'RATE_LIMITED'],
+    ['https://api.z.ai/api/anthropic', 429, quota, 'RATE_LIMITED'],
+  ] as const)('classifies the notice from %s with HTTP %s and body %s', (upstreamBase, status, body, code) => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    const health: unknown[] = [];
+    setProviderUpstreamErrorBroadcaster((event) => events.push(event));
+    setProviderUpstreamHealthCapture(() => async (result, retryAt) => { health.push({ ...result, retryAt }); });
+    const observer = createProviderUpstreamErrorObserver({
+      agent: 'claude-code', resolveUserProviderId: () => 'fixture', now: () => 1000,
+    });
+
+    drive(observer, ctx({ upstreamBase, status, responseHeaders: { 'retry-after': '7' } }), Buffer.from(body));
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ status, code, retryable: code === 'RATE_LIMITED' });
+    expect(health).toEqual([{ ok: false, code: 'RATE_LIMITED', retryAt: 8000 }]);
+  });
+});
+
+describe('Zhipu 1113 bridge report', () => {
+  const zhipu = 'https://open.bigmodel.cn/api/paas/v4/chat/completions';
+
+  it.each([
+    [zhipu, '1113', 'QUOTA_EXCEEDED'],
+    [zhipu, '1302', 'RATE_LIMITED'],
+    [undefined, '1113', 'RATE_LIMITED'],
+    ['http://open.bigmodel.cn/api', '1113', 'RATE_LIMITED'],
+    ['https://open.bigmodel.cn.example.org/api', '1113', 'RATE_LIMITED'],
+  ] as const)('reports %s with business code %s as %s', (upstreamUrl, business, code) => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    setProviderUpstreamErrorBroadcaster((event) => events.push(event));
+
+    reportProviderUpstreamError({
+      agent: 'codex', providerId: `bridge-${business}-${upstreamUrl}`, status: 429,
+      bodyText: JSON.stringify({ error: { code: business } }), upstreamUrl,
+    });
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ code, retryable: code === 'RATE_LIMITED' });
+    expect(events[0]).not.toHaveProperty('upstreamUrl');
+  });
+});
+
+describe('provider upstream failure diagnostic', () => {
+  const privateMarkers = [
+    'fixture-private-key',
+    'private-body-marker',
+    'private-session-marker',
+    '/api/anthropic',
+    '/v1/messages',
+    'relay.example',
+  ];
+
+  it.each([
+    {
+      name: 'Zhipu quota error',
+      upstreamBase: 'https://open.bigmodel.cn/api/anthropic',
+      url: '/v1/messages?beta=true',
+      status: 429,
+      body: '{"error":{"code":"1113","message":"private-body-marker"}}',
+      code: 'QUOTA_EXCEEDED',
+      reason: 'ZHIPU_QUOTA_1113',
+    },
+    {
+      name: 'Zhipu ordinary rate limit',
+      upstreamBase: 'https://open.bigmodel.cn/api/anthropic',
+      url: '/v1/messages?beta=true',
+      status: 429,
+      body: '{"error":{"code":"1302","message":"private-body-marker"}}',
+      code: 'RATE_LIMITED',
+      reason: 'RATE_LIMITED',
+    },
+    {
+      name: 'custom relay authentication failure',
+      upstreamBase: 'https://relay.example/v1',
+      url: '/v1/messages',
+      status: 401,
+      body: '{"error":{"message":"private-body-marker"}}',
+      code: 'AUTH_INVALID',
+      reason: 'AUTH_INVALID',
+    },
+  ])('logs only fixed stage and reason codes for $name', ({ upstreamBase, url, status, body, code, reason }) => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    setProviderUpstreamErrorBroadcaster(event => events.push(event));
+    logMock.warn.mockClear();
+    const observer = createProviderUpstreamErrorObserver({
+      agent: 'claude-code',
+      resolveUserProviderId: () => 'fixture',
+      now: () => 1000,
+    });
+
+    drive(observer, ctx({
+      upstreamBase,
+      url,
+      status,
+      requestHeaders: { 'x-claude-code-session-id': 'private-session-marker' },
+      outboundHeaders: { authorization: 'Bearer fixture-private-key', 'x-api-key': 'fixture-private-key' },
+    }), Buffer.from(body));
+
+    expect(logMock.warn).toHaveBeenCalledTimes(1);
+    const [message, payload] = logMock.warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(message).toBe('provider upstream failure');
+    expect(payload).toEqual({ stage: 'upstream-response', reason });
+    expect(Object.keys(payload).sort()).toEqual(['reason', 'stage']);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ code, status });
+    const logged = JSON.stringify(logMock.warn.mock.calls);
+    for (const marker of privateMarkers) expect(logged).not.toContain(marker);
+  });
+
+  it.each([
+    ['1113', 'ZHIPU_QUOTA_1113'],
+    ['1302', 'RATE_LIMITED'],
+  ])('logs only fixed stage and reason codes for bridge reports with business code %s', (business, reason) => {
+    logMock.warn.mockClear();
+    reportProviderUpstreamError({
+      agent: 'codex',
+      providerId: 'fixture',
+      sessionId: 'private-session-marker',
+      status: 429,
+      bodyText: JSON.stringify({ error: { code: business, message: 'private-body-marker' } }),
+      upstreamUrl: 'https://open.bigmodel.cn/api/anthropic',
+      now: () => 1000,
+    });
+
+    expect(logMock.warn).toHaveBeenCalledTimes(1);
+    const [message, payload] = logMock.warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(message).toBe('provider upstream failure');
+    expect(payload).toEqual({ stage: 'upstream-response', reason });
+    expect(Object.keys(payload).sort()).toEqual(['reason', 'stage']);
+    const logged = JSON.stringify(logMock.warn.mock.calls);
+    for (const marker of privateMarkers) expect(logged).not.toContain(marker);
+  });
+
+  it('distinguishes Zhipu 1113 from 1302 when proxy non-2xx logs are identical', async () => {
+    const proxyWarnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(chunk));
+      request.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        const code = body.includes('quota-marker') ? '1113' : '1302';
+        response.writeHead(429, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { code, message: 'private-body-marker' } }));
+      });
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('missing fixture address');
+    upstreamRequest.mockImplementation((options: RequestOptions, callback: (res: IncomingMessage) => void) =>
+      request({ ...options, hostname: '127.0.0.1', port: address.port, agent: false, protocol: 'http:' }, callback),
+    );
+    const proxy = await createAnthropicCompatProxy({
+      upstream: 'https://open.bigmodel.cn/api/anthropic',
+      responseObserver: createProviderUpstreamErrorObserver({
+        agent: 'claude-code',
+        resolveUserProviderId: () => 'fixture',
+        now: (() => {
+          let time = 1000;
+          return () => (time += 31_000);
+        })(),
+      }),
+      logger: {
+        warn: (message: string, fields?: Record<string, unknown>) => {
+          proxyWarnings.push({ message, fields: fields ?? {} });
+        },
+      },
+    });
+    try {
+      logMock.warn.mockClear();
+      for (const marker of ['quota-marker', 'rate-marker']) {
+        const response = await fetch(`${proxy.url}/v1/messages`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-claude-code-session-id': 'private-session-marker' },
+          body: JSON.stringify({ model: 'glm-5.4', messages: [{ role: 'user', content: marker }] }),
+          signal: AbortSignal.timeout(5_000),
+        });
+        expect(response.status).toBe(429);
+        await response.text();
+      }
+      expect(upstreamRequest).toHaveBeenCalledTimes(2);
+      for (const [options] of upstreamRequest.mock.calls) {
+        expect(options).toMatchObject({ hostname: 'open.bigmodel.cn', path: '/api/anthropic/v1/messages' });
+      }
+      const non2xx = proxyWarnings
+        .filter(entry => entry.message === '◀ upstream response (non-2xx)')
+        .map(entry => entry.fields);
+      expect(non2xx).toHaveLength(2);
+      const normalized = non2xx.map(({ reqId: _reqId, ...fields }) => fields);
+      expect(normalized[0]).toEqual(normalized[1]);
+      expect(normalized[0]).toEqual(expect.objectContaining({ status: 429, contentType: 'application/json' }));
+      expect(normalized[0]).not.toHaveProperty('errorType');
+      expect(JSON.stringify(non2xx)).not.toContain('1113');
+      expect(JSON.stringify(non2xx)).not.toContain('1302');
+      expect(logMock.warn).toHaveBeenCalledTimes(2);
+      expect(logMock.warn.mock.calls).toEqual([
+        ['provider upstream failure', { stage: 'upstream-response', reason: 'ZHIPU_QUOTA_1113' }],
+        ['provider upstream failure', { stage: 'upstream-response', reason: 'RATE_LIMITED' }],
+      ]);
+    } finally {
+      upstreamRequest.mockReset();
+      await proxy.dispose();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
   });
 });

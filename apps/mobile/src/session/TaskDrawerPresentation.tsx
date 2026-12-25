@@ -196,7 +196,7 @@ export function TaskDrawerPresentationProvider({ children }: { children: ReactNo
   }, [retiringModal, handleModalDismissed]);
   const context = useMemo(() => ({ motion, publish, release, navigate, isExiting }), [motion, publish, release, navigate, isExiting]);
   const supported = !!NativeTaskDrawerHost && !!NativeHistorySlot;
-  const dockOnExit = exiting && exitAllowDock.current && pane.persistent;
+  const dockOnExit = exiting && exitAllowDock.current && pane.persistent && !pane.sidebarCollapsed;
   const immediateExit = exiting && !dockOnExit && !exitAllowDock.current;
   const surface = useMemo(() => entry && (exiting ? cloneElement(entry.element, {
     open: dockOnExit, persistent: dockOnExit,

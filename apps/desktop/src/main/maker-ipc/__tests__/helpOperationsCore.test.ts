@@ -98,24 +98,41 @@ describe('help ask core', () => {
     expect(maker.oneShot).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['feishu-bot', 'integrations'])('explains Feishu group access when help routes to %s alone', async (topic) => {
+  async function answerPromptFor(topic: string, content: string): Promise<string> {
     const { value, maker } = ports();
     maker.oneShot.mockResolvedValueOnce(topic);
-    await createHelpAsk(value)({
-      messages: [{ role: 'user', content: 'Why can’t other members ask my Feishu bot questions?' }],
-      locale: 'en',
-    });
+    await createHelpAsk(value)({ messages: [{ role: 'user', content }], locale: 'en' });
+    return vi.mocked(value.requestUtilityText).mock.calls[1]?.[0] ?? '';
+  }
 
-    const prompt = vi.mocked(value.requestUtilityText).mock.calls[1]?.[0];
-    expect(prompt).toContain('When messages arrive');
-    expect(prompt).toContain('Start new sessions');
-    expect(prompt).toMatch(/buddy[^\n]*(?:hides[^\n]*Groups and DMs|Groups and DMs[^\n]*hidden)/i);
+  it.each(['feishu-bot', 'integrations'])('explains group member access under a buddy when help routes to %s alone', async (topic) => {
+    const prompt = await answerPromptFor(topic, 'A buddy replies through my bot. How can other group members ask it questions?');
+
     expect(prompt).toContain('Members can ask too');
-    expect(prompt).toMatch(/buddy[^\n]*only the bound user/i);
+    expect(prompt).toMatch(/under \*\*Group\*\*[^\n]*when a buddy replies/);
+    expect(prompt).toContain("You don't need to switch back to **Start new sessions**");
+    expect(prompt).toContain('Follow buddy');
+    expect(prompt).toMatch(/saved separately for \*\*Start new sessions\*\* and for each buddy[^\n]*check \*\*Members can ask too\*\*/);
+    expect(prompt).toMatch(/Auto review at most[^\n]*pause until you @mention the bot there or click \*\*Resume\*\*/);
+    expect(prompt).toMatch(/buddy's separate connection[^\n]*no \*\*Members can ask too\*\* switch/i);
+    expect(prompt).toMatch(/separate Cindy Host/);
+    expect(prompt).not.toMatch(/can't (?:be )?change(?:d)? (?:them )?from this app/i);
+    expect(prompt).not.toMatch(/buddy[^\n]*(?:hides[^\n]*Groups and DMs|Groups and DMs[^\n]*hidden)/i);
     if (topic === 'feishu-bot') {
+      expect(prompt).not.toMatch(/only the bound user can ask/i);
       expect(prompt).toContain('`im:chat:read`');
       expect(prompt).toContain('`im:chat:readonly`');
+      expect(prompt).toContain('Neither permission enables member questions');
     }
+  });
+
+  it('explains how a WeCom group gets listed without claiming a Host limits buddy-reply members', async () => {
+    const prompt = await answerPromptFor('integrations', 'Why can’t other members ask my WeCom bot questions?');
+
+    expect(prompt).toMatch(/WeCom[^\n]*bound user must @mention the bot there once/);
+    expect(prompt).toMatch(/separate Cindy Host[^\n]*Host manages the bot and its group settings/);
+    expect(prompt).not.toMatch(/only the bound user can ask/i);
+    expect(prompt).not.toMatch(/can't (?:be )?change(?:d)? from this app/i);
   });
 
   it('never falls back to the session agent for a custom chain', async () => {

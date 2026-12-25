@@ -23,11 +23,28 @@ export interface StoredMediaInvocation {
   updatedAt: number;
 }
 
+export interface MediaValueTarget {
+  sessionId: string;
+  clientId: string;
+  key: string;
+  modelName?: string;
+}
+
 export interface MediaInvocationReceipt {
   settlementRef?: string;
+  valueTarget?: MediaValueTarget;
   submission?: unknown;
   poll?: unknown;
   result?: unknown;
+}
+
+function readMediaValueTarget(value: unknown): MediaValueTarget | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const { sessionId, clientId, key, modelName } = value as Record<string, unknown>;
+  return typeof sessionId === 'string' && sessionId && typeof clientId === 'string' && clientId &&
+    typeof key === 'string' && key
+    ? { sessionId, clientId, key, ...(typeof modelName === 'string' && modelName ? { modelName } : {}) }
+    : undefined;
 }
 
 const SUBMISSION_RECEIPT_PREFIX = '{"__cindyMediaReceipt":"submission"';
@@ -38,8 +55,10 @@ export function readMediaInvocationReceipt(json?: string): MediaInvocationReceip
   if (value && typeof value === 'object' && !Array.isArray(value) && '__cindyMediaReceipt' in value &&
       (value.__cindyMediaReceipt === 'submission' || value.__cindyMediaReceipt === 'result')) {
     const receipt = value as MediaInvocationReceipt;
+    const valueTarget = readMediaValueTarget(receipt.valueTarget);
     return {
       ...(typeof receipt.settlementRef === 'string' && receipt.settlementRef ? { settlementRef: receipt.settlementRef } : {}),
+      ...(valueTarget ? { valueTarget } : {}),
       submission: receipt.submission,
       poll: receipt.poll,
       result: receipt.result,

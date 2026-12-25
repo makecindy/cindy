@@ -157,9 +157,9 @@ export async function resetAppearanceSettingsFields(input, rawFields, assertWrit
   return resetAppearanceFields(input.dataDir, file, rawFields, assertWritable, writeJsonAtomic);
 }
 
-export async function updateAppearanceSettingsAtomic(input, updater, assertWritable = () => {}) {
+export async function updateAppearanceSettingsAtomic(input, updater, assertWritable = () => {}, publishLocked) {
   const file = profileSettingPaths(input.dataDir, input.ownerId).appearance;
-  return updateAppearanceOverrides(input.dataDir, file, assertWritable, writeJsonAtomic, updater);
+  return updateAppearanceOverrides(input.dataDir, file, assertWritable, writeJsonAtomic, updater, publishLocked);
 }
 
 export function writeLayout(input, layout) {

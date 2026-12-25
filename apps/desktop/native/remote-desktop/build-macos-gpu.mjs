@@ -5,7 +5,7 @@ import { buildMacAddon } from '../build-mac-addon.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 export function buildMacGpuCapture(output, arch = process.arch) {
   buildMacAddon(path.join(here, 'macos-gpu.mm'), output, arch, [
-    'Foundation', 'CoreGraphics', 'CoreMedia', 'CoreVideo', 'IOSurface', 'ScreenCaptureKit',
+    'Foundation', 'CoreGraphics', 'CoreMedia', 'CoreVideo', 'IOKit', 'IOSurface', 'ScreenCaptureKit',
   ]);
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

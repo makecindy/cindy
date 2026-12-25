@@ -7,6 +7,7 @@ export type BuiltinTabKindId =
   | 'file-browser'
   | 'web-browser'
   | 'mail-preview'
+  | 'media-preview'
   | 'retired-feature'
   | 'terminal'
   | 'review'

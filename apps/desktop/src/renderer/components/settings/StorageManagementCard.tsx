@@ -15,7 +15,7 @@ import {
   subscribeDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
 import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
-import { mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { getAllDraftAttachmentUrls } from '@/lib/composerDraftStore';
 import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 import { formatBytes } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
@@ -104,7 +104,19 @@ const FIXED_CACHE_DIRS: readonly {
 type CleanPhase =
   | { kind: 'idle' }
   | { kind: 'scanned'; scan: ScanResult }
-  | { kind: 'done'; result: CleanupResult };
+  | { kind: 'result'; result: CleanupResult };
+
+function isLocalProtectionUnavailable(scan: ScanResult) {
+  return scan.protectionComplete === false && window.electronAPI.hostClientMode !== true;
+}
+
+function cleanupSummary(result: CleanupResult) {
+  return {
+    size: formatBytes(result.freedBytes),
+    skipped: result.zeroRef.skipped + result.cacheEvicted.skipped +
+      result.deadDirs.skipped.length + (result.tmpFilesSkipped ?? 0),
+  };
+}
 
 export function StorageOverviewView({
   databaseBytes,
@@ -423,6 +435,7 @@ export function StorageManagementCard() {
   useEffect(() => {
     if (loadedOwnerRef.current !== dataOwner) {
       loadedOwnerRef.current = dataOwner;
+      setPhase({ kind: 'idle' });
       const cached = storageStatsCache.get(STORAGE_STATS_CACHE_KEY, dataOwner);
       setStats(cached?.stats ?? null);
       setDatabaseBytes(cached?.databaseBytes ?? null);
@@ -455,14 +468,44 @@ export function StorageManagementCard() {
     }
   };
 
+  const cleanupMessage = (result: CleanupResult, brief = false) => {
+    const summary = cleanupSummary(result);
+    if (result.protectionComplete === false) {
+      return t('settings.about.storage.cleanupInterrupted', summary);
+    }
+    const removed = result.tmpFilesRemoved;
+    const skipped = result.tmpFilesSkipped ?? 0;
+    const otherRemoved = result.zeroRef.deleted + result.cacheEvicted.deleted + result.deadDirs.removed.length;
+    if (result.freedBytes === 0 && otherRemoved === 0 && summary.skipped === skipped && removed + skipped > 0) {
+      return skipped > 0
+        ? t('settings.about.storage.cleanupTmpIncomplete', { removed, skipped })
+        : t('settings.about.storage.cleanupTmpDone', { removed });
+    }
+    if (skipped > 0) return t('settings.about.storage.cleanupPartial', summary);
+    return brief
+      ? t('settings.about.storage.cleanupDoneToast', { size: summary.size })
+      : t('settings.about.storage.cleanupResult', summary);
+  };
+
+  const notifyCleanup = (result: CleanupResult) => {
+    const message = cleanupMessage(result, true);
+    if (result.protectionComplete === false || (result.tmpFilesSkipped ?? 0) > 0) toast.error(message);
+    else toast.success(message);
+    void refreshStats();
+  };
+
   const handleClearRemoteMedia = async () => {
     if (cleanupBusyRef.current) return;
     cleanupBusyRef.current = true;
     try {
-      const owner = getDataOwnerGeneration();
       const api = window.electronAPI.cindyMediaStorage;
       const scan = await api.scan({ draftUrls: getAllDraftAttachmentUrls(), scope: 'remote-media' });
+      if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       if (!scan.success) throw new Error('scan failed');
+      if (isLocalProtectionUnavailable(scan)) {
+        toast.error(t('settings.about.storage.cleanupProtectionUnavailable'));
+        return;
+      }
       const bytes = scan.cache.evictable.reduce((sum, entry) => sum + entry.bytes, 0);
       if (!await confirm({
         title: t('settings.about.storage.remoteMediaClearTitle'),
@@ -472,13 +515,13 @@ export function StorageManagementCard() {
       })) return;
       const result = await cleanupStorageInBatches((params) => api.cleanup(params), {
         scope: 'remote-media', readDraftUrls: getAllDraftAttachmentUrls,
-        isCurrent: () => isDataOwnerGenerationCurrent(owner),
+        isCurrent: () => isDataOwnerGenerationCurrent(dataOwner),
         evictCacheHashes: scan.cache.evictable.map((entry) => entry.hash),
         zeroRefHashes: [], deadDirNames: [], cleanTmpFiles: false,
       });
-      toast.success(t('settings.about.storage.cleanupDoneToast', { size: formatBytes(result.freedBytes) }));
-      void refreshStats();
+      if (isDataOwnerGenerationCurrent(dataOwner)) notifyCleanup(result);
     } catch {
+      if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       toast.error(t('settings.about.storage.cleanupFailed'));
       void refreshStats();
     } finally {
@@ -493,12 +536,16 @@ export function StorageManagementCard() {
       const scan = await window.electronAPI.cindyMediaStorage.scan({
         draftUrls: getAllDraftAttachmentUrls(),
       });
+      if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       if (!scan.success) {
+        setPhase({ kind: 'idle' });
         toast.error(scan.error || t('settings.about.storage.scanFailed'));
         return;
       }
       setPhase({ kind: 'scanned', scan });
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(dataOwner)) return;
+      setPhase({ kind: 'idle' });
       toast.error(err instanceof Error ? err.message : t('settings.about.storage.scanFailed'));
     } finally {
       cleanupBusyRef.current = false;
@@ -506,24 +553,22 @@ export function StorageManagementCard() {
   };
 
   const handleCleanup = async (scan: ScanResult) => {
-    if (cleanupBusyRef.current) return;
+    if (cleanupBusyRef.current || isLocalProtectionUnavailable(scan) || !isDataOwnerGenerationCurrent(dataOwner)) return;
     cleanupBusyRef.current = true;
     try {
-      const owner = getDataOwnerGeneration();
       const result = await cleanupStorageInBatches((params) => window.electronAPI.cindyMediaStorage.cleanup(params), {
         readDraftUrls: getAllDraftAttachmentUrls,
-        isCurrent: () => isDataOwnerGenerationCurrent(owner),
+        isCurrent: () => isDataOwnerGenerationCurrent(dataOwner),
         zeroRefHashes: scan.zeroRef.hashes,
         evictCacheHashes: scan.cache.evictable.map((e) => e.hash),
         deadDirNames: scan.deadDirs.filter((d) => d.eligible).map((d) => d.name),
         cleanTmpFiles: scan.tmpFileCount > 0,
       });
-      setPhase({ kind: 'done', result });
-      toast.success(
-        t('settings.about.storage.cleanupDoneToast', { size: formatBytes(result.freedBytes) }),
-      );
-      void refreshStats();
+      if (!isDataOwnerGenerationCurrent(dataOwner)) return;
+      setPhase({ kind: 'result', result });
+      notifyCleanup(result);
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(dataOwner)) return;
       toast.error(err instanceof Error ? err.message : t('settings.about.storage.cleanupFailed'));
       void refreshStats();
     } finally {
@@ -553,6 +598,7 @@ export function StorageManagementCard() {
     scan.cache.evictable.reduce((sum, e) => sum + e.bytes, 0) +
     scan.deadDirs.filter((d) => d.eligible).reduce((sum, d) => sum + d.bytes, 0);
 
+  const scanBlocked = phase.kind === 'scanned' && isLocalProtectionUnavailable(phase.scan);
   const hasCleanable = (scan: ScanResult): boolean =>
     scan.zeroRef.count > 0 ||
     scan.cache.evictable.length > 0 ||
@@ -708,7 +754,11 @@ export function StorageManagementCard() {
           >
             {phase.kind === 'scanned' && (
               <div className="flex flex-col gap-1.5 rounded-lg bg-[var(--surface-chip-alt)] px-3 py-2.5">
-                {hasCleanable(phase.scan) ? (
+                {scanBlocked ? (
+                  <p role="status" className="text-12 text-[var(--settings-section-sublabel)]">
+                    {t('settings.about.storage.cleanupProtectionUnavailable')}
+                  </p>
+                ) : hasCleanable(phase.scan) ? (
                   <>
                     <ReportLine
                       visible={phase.scan.zeroRef.count > 0}
@@ -749,48 +799,45 @@ export function StorageManagementCard() {
                         count: phase.scan.tmpFileCount,
                       })}
                     />
-                    <div className="mt-1 flex items-center justify-end gap-2">
-                      <Button
-                        data-settings-search-action="Cancel pending storage cleanup scan"
-                        variant="secondary"
-                        size="sm"
-                        compact
-                        onClick={() => setPhase({ kind: 'idle' })}
-                      >
-                        {t('settings.about.storage.cancelButton')}
-                      </Button>
-                      <Button
-                        data-settings-search-action="Confirm and delete scanned reclaimable storage artifacts"
-                        variant="cta"
-                        size="sm"
-                        compact
-                        onClick={() => handleCleanup(phase.scan)}
-                      >
-                        {cleanableBytes(phase.scan) > 0
-                          ? t('settings.about.storage.confirmCleanup', {
-                              size: formatBytes(cleanableBytes(phase.scan)),
-                            })
-                          : t('settings.about.storage.confirmCleanupNoSize')}
-                      </Button>
-                    </div>
                   </>
                 ) : (
                   <p className="text-12 text-[var(--settings-section-sublabel)]">
                     {t('settings.about.storage.nothingToClean')}
                   </p>
                 )}
+                {(scanBlocked || hasCleanable(phase.scan)) && (
+                  <div className="mt-1 flex items-center justify-end gap-2">
+                    <Button
+                      data-settings-search-action="Cancel pending storage cleanup scan"
+                      variant="secondary"
+                      size="sm"
+                      compact
+                      onClick={() => setPhase({ kind: 'idle' })}
+                    >
+                      {t('settings.about.storage.cancelButton')}
+                    </Button>
+                    <Button
+                      data-settings-search-action="Confirm and delete scanned reclaimable storage artifacts"
+                      variant="cta"
+                      size="sm"
+                      compact
+                      disabled={scanBlocked}
+                      onClick={() => handleCleanup(phase.scan)}
+                    >
+                      {!scanBlocked && cleanableBytes(phase.scan) > 0
+                        ? t('settings.about.storage.confirmCleanup', {
+                            size: formatBytes(cleanableBytes(phase.scan)),
+                          })
+                        : t('settings.about.storage.confirmCleanupNoSize')}
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
 
-            {phase.kind === 'done' && (
-              <p className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)]">
-                {t('settings.about.storage.cleanupResult', {
-                  size: formatBytes(phase.result.freedBytes),
-                  skipped:
-                    phase.result.zeroRef.skipped +
-                    phase.result.cacheEvicted.skipped +
-                    phase.result.deadDirs.skipped.length,
-                })}
+            {phase.kind === 'result' && (
+              <p role="status" className="text-12 leading-[1.4] text-[var(--settings-section-sublabel)]">
+                {cleanupMessage(phase.result)}
               </p>
             )}
           </SettingsField>
@@ -920,6 +967,13 @@ function DatabaseSlimmingSection({
   const [reportOpen, setReportOpen] = useState(false);
   const [executionLocked, setExecutionLocked] = useState(false);
   const busyRef = useRef(false);
+  const restartWaitAliveRef = useRef(true);
+  useEffect(() => {
+    restartWaitAliveRef.current = true;
+    return () => {
+      restartWaitAliveRef.current = false;
+    };
+  }, []);
   const activeTasksConfirmationPendingRef = useRef(false);
   const interactionLockReleaseRef = useRef<(() => void) | null>(null);
 
@@ -1118,6 +1172,19 @@ function DatabaseSlimmingSection({
     }
   };
 
+  const awaitRestartOutcome = async (attempt: string) => {
+    for (;;) {
+      if (!restartWaitAliveRef.current) return null;
+      try {
+        const reply = await window.electronAPI.localDb.maintenance.restartOutcome(attempt);
+        return reply.outcome;
+      } catch (error) {
+        const code = extractIpcError(error)?.code;
+        if (code !== 'RESULT_UNKNOWN' && code !== 'CONNECTION_TIMEOUT') return null;
+      }
+    }
+  };
+
   const handleSchedule = async () => {
     if (phase.kind !== 'scanned' || busyRef.current || executionLocked) return;
     busyRef.current = true;
@@ -1136,7 +1203,15 @@ function DatabaseSlimmingSection({
         busyRef.current = false;
         setExecutionLocked(false);
         setReportOpen(true);
+        return;
       }
+      if (!result.restartAttempt) return;
+      const outcome = await awaitRestartOutcome(result.restartAttempt);
+      if (outcome !== 'refused' || !restartWaitAliveRef.current) return;
+      busyRef.current = false;
+      setExecutionLocked(false);
+      setReportOpen(true);
+      toast.error(t('settings.about.storage.dbSlimmingRestartRefused'));
     } catch (error) {
       busyRef.current = false;
       setExecutionLocked(false);

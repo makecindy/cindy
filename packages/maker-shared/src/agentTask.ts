@@ -374,7 +374,7 @@ export function normalizeAgentTaskUpdate(
     status,
     ...(typeof raw.title === 'string' && raw.title ? { title: raw.title } : {}),
     ...(typeof raw.description === 'string' && raw.description ? { description: raw.description } : {}),
-    ...(typeof raw.summary === 'string' && raw.summary ? { summary: raw.summary } : {}),
+    ...(typeof raw.summary === 'string' && (raw.summary || provider === 'acp') ? { summary: raw.summary } : {}),
     ...(typeof raw.outputFile === 'string' && raw.outputFile ? { outputFile: raw.outputFile } : {}),
     ...(usage && Object.keys(usage).length > 0 ? { usage } : {}),
     ...(typeof raw.lastToolName === 'string' && raw.lastToolName ? { lastToolName: raw.lastToolName } : {}),
@@ -401,6 +401,7 @@ export function normalizeAgentTaskUpdate(
 
 export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: AgentTaskUpdate): AgentTaskUpdate {
   if (!prev) return next;
+  const resumed = next.provider === 'acp' && next.status === 'running' && prev.status !== 'running';
   const hasNewToolActivity = next.lastToolName !== undefined || next.recentActivities !== undefined;
   const lastToolSummary = next.lastToolSummary !== undefined
     ? next.lastToolSummary
@@ -413,7 +414,7 @@ export function mergeAgentTaskUpdate(prev: AgentTaskUpdate | undefined, next: Ag
     usage: next.usage ?? prev.usage,
     title: next.title ?? prev.title,
     description: next.description ?? prev.description,
-    summary: next.summary ?? prev.summary,
+    summary: resumed ? next.summary : next.summary ?? prev.summary,
     outputFile: next.outputFile ?? prev.outputFile,
     lastToolName: next.lastToolName ?? prev.lastToolName,
     lastToolSummary,

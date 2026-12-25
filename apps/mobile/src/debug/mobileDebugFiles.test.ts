@@ -81,6 +81,9 @@ vi.mock("expo-file-system", () => {
   };
 });
 import { File } from "expo-file-system";
+import { diagnosticHoldId, startHoldToTalkDiagnostics } from "./holdToTalkDiagnostics";
+import { setMobileDebugSink } from "./mobileDebugLog";
+import { serializeMobileDebugRecord } from "./mobileDebugRecord";
 import {
   appendMobileDebugFile,
   clearMobileDebugFiles,
@@ -100,6 +103,55 @@ beforeEach(() => {
   disk.read.mockClear();
 });
 describe("bounded debug files readable from the app container", () => {
+  it("preserves native hold interruption sources and timings in the phone archive without a mounted input", async () => {
+    const sessionId = "a1b2c3d4-1234-4567-89ab-111122223333";
+    const remove = vi.fn();
+    const addListener = vi.fn((_name: string, _callback: (event: unknown) => void) => ({ remove }));
+    expect(startHoldToTalkDiagnostics(() => ({ addListener }))).toBeUndefined();
+    expect(addListener).not.toHaveBeenCalled();
+    const stop = startHoldToTalkDiagnostics(() => ({ holdInterruptionDiagnosticsSupported: true, addListener }));
+    expect(addListener).toHaveBeenCalledExactlyOnceWith("onHoldInterruption", expect.any(Function));
+    const emit = addListener.mock.calls[0]![1];
+    const sources = [
+      "touchCancelled", "gestureCancelled", "gestureFailed", "windowDetached",
+      "windowChanged", "releaseWhileDetached", "appBackground", "audioInterruption",
+    ];
+    setMobileDebugSink((level, scope, args) => appendMobileDebugFile(serializeMobileDebugRecord(level, scope, args)));
+    try {
+      for (const source of sources) {
+        emit({
+          source, holdId: "A1B2C3D4", nativeElapsedMs: 505, touchElapsedMs: 805,
+          tapMode: false, targetInWindow: source !== "windowDetached",
+          ...(source === "audioInterruption" ? { audioReason: 0 } : {}),
+          sessionId, transcript: "private", unexpected: "private",
+        });
+      }
+      emit({ source: "private", holdId: sessionId, tapMode: "private", nativeElapsedMs: -1, audioReason: NaN });
+    } finally {
+      stop?.();
+      setMobileDebugSink(undefined);
+    }
+    expect(remove).toHaveBeenCalledOnce();
+    const chunks: Uint8Array[] = [];
+    await compressMobileDebugRange(0, Date.now(), { onChunk: chunk => { chunks.push(chunk); } });
+    const contents = ungzip(Buffer.concat(chunks), { to: "string" });
+    const records = contents.trim().split("\n").map(line => JSON.parse(line));
+    expect(records).toHaveLength(sources.length + 1);
+    sources.forEach((source, index) => {
+      expect(records[index]).toEqual({
+        at: expect.any(Number), level: "warn", scope: "voice",
+        args: ["hold-to-talk native interruption", {
+          source, holdId: diagnosticHoldId(sessionId), nativeElapsedMs: 505, touchElapsedMs: 805,
+          tapMode: false, targetInWindow: source !== "windowDetached",
+          ...(source === "audioInterruption" ? { audioReason: 0 } : {}),
+        }],
+      });
+    });
+    expect(records.at(-1).args[1]).toEqual({ source: "unknown" });
+    expect(contents).not.toContain(sessionId);
+    expect(contents).not.toContain("private");
+  });
+
   it("includes only complete records in the chosen range", async () => {
     const now = Date.now();
     const old = JSON.stringify({ at: now - 100_000, args: ["old"] });

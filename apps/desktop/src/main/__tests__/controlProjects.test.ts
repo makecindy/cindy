@@ -149,16 +149,18 @@ describe('/ctr control project/session picker', () => {
     const sqlite = new Database(':memory:');
     try {
       sqlite.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, source TEXT,
-        status TEXT, working_dir TEXT, project_dir TEXT, orca_role TEXT, user_send_at INTEGER,
+        status TEXT, working_dir TEXT, project_dir TEXT, orca_role TEXT, orca_remote_lead TEXT, user_send_at INTEGER,
         updated_at INTEGER, pinned_at INTEGER)`);
-      const insert = sqlite.prepare('INSERT INTO sessions (id, title, source, status, working_dir, orca_role, user_send_at, updated_at, pinned_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-      for (const [id, source, role, dir] of [
+      const insert = sqlite.prepare('INSERT INTO sessions (id, title, source, status, working_dir, orca_role, user_send_at, updated_at, pinned_at, orca_remote_lead) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      for (const [id, source, role, dir, remote] of [
         ['main', 'desktop', null, '/workspace/main'],
         ['child', 'side-chat', null, '/workspace/main'],
         ['review', 'review', null, '/workspace/main'],
         ['worker', 'desktop', 'worker', '/workspace/main'],
         ['child-only-project', 'side-chat', null, '/workspace/follow-up'],
-      ]) insert.run(id, id, source, 'active', dir, role, 1000, 1000, null);
+        ['remote-worker', 'desktop', null, '/workspace/main', { leadDeviceId: 'a', leadSessionId: 'lead' }],
+        ['remote-worker-only-project', 'desktop', null, '/workspace/remote', { leadDeviceId: 'a', leadSessionId: 'lead' }],
+      ]) insert.run(id, id, source, 'active', dir, role, 1000, 1000, null, remote ? JSON.stringify(remote) : null);
       dbMock.drizzle = drizzle(sqlite);
       expect((await listProjectsForControl()).map(row => row.workingDir)).toEqual(['/workspace/main']);
       expect((await listRecentSessionsForPicker()).map(row => row.id)).toEqual(['main']);

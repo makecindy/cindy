@@ -1,6 +1,6 @@
 import type { DownloadProgress } from './downloadProgress';
 import type { GhostManifest, InstalledGhost } from './ghost';
-import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics, PluginRatingStatistics, PluginInstallSource } from '@cindy/plugin-protocol';
+import type { GhostReadmeContent, PluginCatalogCounts, PluginDownloadStatistics, PluginIconMetadata, PluginUsageStatistics, PluginRatingStatistics, PluginInstallChannel } from '@cindy/plugin-protocol';
 import { hasUserVisibleText } from './visibleText.js';
 
 
@@ -209,7 +209,7 @@ const PLUGIN_MARKET_INSTALL_ENTRIES = [
   'market_detail', 'task_scene_recommendation', 'composer_plugin_suggestion', 'composer_skill_setup',
   'official_model_setup', 'gemini_subscription_setup', 'computer_use_guide', 'live_screen_guide',
   'schedule_recovery_guide', 'retired_feature_replacement', 'market_share',
-] as const satisfies readonly PluginInstallSource[];
+] as const satisfies readonly PluginInstallChannel[];
 
 export type PluginMarketInstallEntry = (typeof PLUGIN_MARKET_INSTALL_ENTRIES)[number];
 

@@ -75,6 +75,55 @@ describe('model list pagination', () => {
   const openRouter = 'https://openrouter.ai/api/v1/models';
   const batch = { id: 'fast:batch', endpoints: ['/api/v1/batches'] };
 
+  describe.each(['next', 'links.next'])('OpenRouter supplement pagination via %s', field => {
+    const link = (next: string) => field === 'next' ? { next } : { links: { next } };
+    const speech = openRouter + '?output_modalities=speech';
+    const image = openRouter + '?output_modalities=image';
+    const row = (id: string, output: string) => ({ id, architecture: { input_modalities: ['text'], output_modalities: [output] } });
+    const ordinary = { data: [row('both', 'text')] };
+
+    it.each(['?page=2', '?page=2&output_modalities=image'])('keeps the requested modality for %s', async next => {
+      const read = vi.fn(async (url: string) => {
+        if (url === speech) return { data: [], ...link('?page=2') };
+        if (url === image) return { data: [], ...link(next) };
+        const output = new URL(url).searchParams.get('output_modalities') ?? 'text';
+        return { data: [row(output === 'speech' ? 'voice' : 'both', output)] };
+      });
+      const result = await collectModelDiscoveryPagesWithStatus(ordinary, openRouter, read);
+      expect(read.mock.calls.flat()).toEqual([
+        speech, openRouter + '?page=2&output_modalities=speech', image, openRouter + '?page=2&output_modalities=image',
+      ]);
+      expect(result).toMatchObject({ complete: true, models: [
+        { id: 'both', discoveredMetadata: { modalities: { output: ['text', 'image'] } } },
+        { id: 'voice', discoveredMetadata: { mode: 'audio_speech' } },
+      ] });
+    });
+
+    it.each([
+      '?page=2&output_modalities=speech', '?output_modalities=', '?output_modalities=image&output_modalities=speech',
+      'https://other.example/api/v1/models?page=2', '/other?page=2', 'https://user@openrouter.ai/api/v1/models?page=2',
+      '?output_modalities=image',
+    ])('stops before fetching an unsafe, ambiguous or repeated image link %s', async next => {
+      const read = vi.fn(async (url: string) => url === image ? { data: [], ...link(next) } : { data: [] });
+      const result = await collectModelDiscoveryPagesWithStatus(ordinary, openRouter, read);
+      expect(read.mock.calls.flat()).toEqual([speech, image]);
+      expect(result.complete).toBe(false);
+      expect(result.models?.[0]).not.toHaveProperty('openRouterTextOnly');
+    });
+
+    it.each(['timeout', 'repeat'])('keeps a partial result on a later %s', async failure => {
+      const read = vi.fn(async (url: string) => {
+        if (url === speech) return { data: [] };
+        if (url !== image && failure === 'timeout') throw new Error('timeout');
+        return { data: [], ...link('?page=2') };
+      });
+      const result = await collectModelDiscoveryPagesWithStatus(ordinary, openRouter, read);
+      expect(read.mock.calls.flat()).toEqual([speech, image, openRouter + '?page=2&output_modalities=image']);
+      expect(result.complete).toBe(false);
+      expect(result.models?.[0]).not.toHaveProperty('openRouterTextOnly');
+    });
+  });
+
   it('counts filtered OpenRouter IDs towards the upstream total without offering batch models', async () => {
     const page = { data: [{ id: 'fast' }, batch], total_count: 2, links: { next: null } };
     const result = await collectModelDiscoveryPagesWithStatus(page, openRouter, async () => ({ data: [] }));
@@ -132,6 +181,128 @@ describe('model list pagination', () => {
     expect(result.models?.[3]?.discoveredCost).toBeUndefined();
   });
 
+  it.each([
+    ['ignores the image filter', { data: [{ id: 'both', architecture: { input_modalities: ['text'], output_modalities: ['text'] } }] }, false],
+    ['carries an error with an empty list', { error: { code: 503 }, data: [] }, false],
+    ['has no list', {}, false],
+    ['is a confirmed empty list', { data: [], error: null }, true],
+    ['lists only another image model', { data: [{ id: 'canvas', architecture: { input_modalities: ['text'], output_modalities: ['image'] } }] }, true],
+  ] as const)('withdraws image output only on image catalog evidence when the reply %s', async (_name, image, withdraws) => {
+    const ordinary = { data: [{ id: 'both', architecture: { input_modalities: ['text'], output_modalities: ['text'] } }] };
+    const result = await collectModelDiscoveryPagesWithStatus(ordinary, openRouter, async url =>
+      url.endsWith('=image') ? image : { data: [] });
+    expect(result.complete).toBe(withdraws);
+    expect(result.models?.find(model => model.id === 'both')?.openRouterTextOnly).toBe(withdraws || undefined);
+  });
+
+  it.each([
+    ['null', null, true],
+    ['an empty string', '', true],
+    ['false', false, false],
+    ['a message', 'busy', false],
+    ['an empty object', {}, false],
+    ['an object with details', { code: 503, message: 'busy', metadata: { retry: true } }, false],
+  ] as const)('reads an empty image list with %s in its error field like the catalog request does', async (_name, error, empty) => {
+    const ordinary = { data: [{ id: 'both', architecture: { input_modalities: ['text'], output_modalities: ['text'] } }] };
+    const result = await collectModelDiscoveryPagesWithStatus(ordinary, openRouter, async url =>
+      url.endsWith('=image') ? { data: [], error } : { data: [] });
+    expect(result.complete).toBe(empty);
+    expect(result.models?.[0]?.openRouterTextOnly).toBe(empty || undefined);
+  });
+
+  describe('when a supplement page lists models beside an error field', () => {
+    const entry = (id: string, output: string[]) => ({ id, architecture: { input_modalities: ['text'], output_modalities: output } });
+    const chat = entry('chat', ['text']);
+    const both = entry('both', ['text']);
+    const image = [entry('both', ['image']), entry('canvas', ['image'])];
+    const speech = [entry('voice', ['speech'])];
+    const read = (replies: { ordinary?: object; image?: object; speech?: object; next?: object }) => {
+      const urls: string[] = [];
+      const result = collectModelDiscoveryPagesWithStatus({ data: [chat, both], ...replies.ordinary }, openRouter, async url => {
+        urls.push(url);
+        return url.endsWith('cursor=next') ? replies.next : url.endsWith('=image')
+          ? replies.image ?? { data: image } : replies.speech ?? { data: speech };
+      });
+      return result.then(value => ({ ...value, urls, ids: value.models?.map(model => model.id),
+        textOnly: value.models?.filter(model => model.openRouterTextOnly).map(model => model.id) }));
+    };
+    const all = ['chat', 'both', 'voice', 'canvas'];
+
+    it.each([
+      ['false', false], ['an empty object', {}], ['a message', 'busy'], ['an object with details', { code: 503 }],
+    ] as const)('adds the listed models without withdrawing others when the field holds %s', async (_name, error) => {
+      const images = await read({ image: { data: image, error } });
+      expect(images).toMatchObject({ complete: false, ids: all, textOnly: [] });
+      expect(images.models?.[1]?.discoveredMetadata).toMatchObject({ mode: 'image_generation', modalities: { output: ['text', 'image'] } });
+      expect(await read({ speech: { data: speech, error } })).toMatchObject({ complete: false, ids: all, textOnly: ['chat'] });
+    });
+
+    it.each(['first', 'second'] as const)('reads every page and stays incomplete when the %s one has the field', async position => {
+      const result = await read({
+        image: { data: image.slice(0, 1), next_cursor: 'next', ...(position === 'first' && { error: false }) },
+        next: { data: image.slice(1), ...(position === 'second' && { error: false }) },
+      });
+      expect(result).toMatchObject({ complete: false, ids: all, textOnly: [] });
+      expect(result.urls).toEqual([openRouter + '?output_modalities=speech', openRouter + '?output_modalities=image',
+        openRouter + '?output_modalities=image&cursor=next']);
+    });
+
+    it.each([
+      ['an empty list', { data: [], error: { code: 503 } }],
+      ['no list', { error: { code: 503 } }],
+      ['no usable model', { data: [{ name: 'broken' }, null], error: false }],
+    ] as const)('keeps earlier models but stays incomplete when a later page has %s', async (_name, next) => {
+      expect(await read({ image: { data: image, next_cursor: 'next' }, next })).toMatchObject({ complete: false, ids: all, textOnly: [] });
+      expect(await read({ speech: { data: speech, next_cursor: 'next' }, next })).toMatchObject({ complete: false, ids: all, textOnly: ['chat'] });
+    });
+
+    it('reads the page after an empty one with the field', async () => {
+      const result = await read({ image: { data: [], error: { code: 503 }, next_cursor: 'next' }, next: { data: image } });
+      expect(result).toMatchObject({ complete: false, ids: all, textOnly: [] });
+      expect(result.urls).toHaveLength(3);
+    });
+
+    it.each([null, ''])('stays complete when the field holds %j', async error => {
+      expect(await read({ image: { data: image, error }, speech: { data: speech, error } }))
+        .toMatchObject({ complete: true, ids: all, textOnly: ['chat'] });
+    });
+
+    it('leaves the ordinary list complete', async () => {
+      expect(await read({ ordinary: { error: false } })).toMatchObject({ complete: true, ids: all, textOnly: ['chat'] });
+    });
+  });
+
+  describe('when the ordinary list already has an image model', () => {
+    const entry = (id: string, output: string[]) => ({ id, architecture: { input_modalities: ['text'], output_modalities: output } });
+    const chat = entry('chat', ['text']);
+    const native = entry('native', ['text', 'image']);
+    const canvas = entry('canvas', ['image']);
+    const voice = entry('voice', ['speech']);
+
+    it.each([
+      ['repeats the ordinary list', { data: [chat, native] }, false],
+      ['repeats the ordinary list in another order', { data: [native, chat] }, false],
+      ['repeats the ordinary list over two pages', { data: [chat], next_cursor: 'next' }, false],
+      ['lists only the image model', { data: [native] }, true],
+      ['adds an image model to a mixed list', { data: [chat, native, canvas] }, true],
+      ['declares image output the ordinary list lacks', { data: [entry('chat', ['image']), native] }, true],
+    ] as const)('judges the image filter when the reply %s', async (_name, image, complete) => {
+      const result = await collectModelDiscoveryPagesWithStatus({ data: [chat, native] }, openRouter, async url =>
+        url.endsWith('=speech') ? { data: [voice] } : url.endsWith('cursor=next') ? { data: [native] } : image);
+      expect(result.complete).toBe(complete);
+      if (!complete) {
+        expect(result.models?.map(model => model.id)).toEqual(['chat', 'native', 'voice']);
+        expect(result.models?.[0]).not.toHaveProperty('openRouterTextOnly');
+      }
+    });
+
+    it('accepts an image catalog that matches an ordinary list of image models only', async () => {
+      const result = await collectModelDiscoveryPagesWithStatus({ data: [native] }, openRouter, async url =>
+        ({ data: url.endsWith('=image') ? [native] : [] }));
+      expect(result.complete).toBe(true);
+    });
+  });
+
   it('keeps the ordinary and speech results when the image supplement fails', async () => {
     const result = await collectModelDiscoveryPagesWithStatus({ data: ['ordinary'] },
       'https://openrouter.ai/api/v1/models', async url => {
@@ -147,6 +318,14 @@ describe('model list pagination', () => {
       expect(await collectModelDiscoveryPages({ data: ['ordinary'] }, url, fetch)).toHaveLength(1);
       expect(fetch).not.toHaveBeenCalled();
     });
+
+  it('leaves pagination of a user-configured OpenRouter query to the supplied link', async () => {
+    const read = vi.fn(async () => ({ data: ['two'] }));
+    const result = await collectModelDiscoveryPagesWithStatus({ data: ['one'], next: '?page=2' },
+      openRouter + '?output_modalities=speech&tenant=example', read);
+    expect(read).toHaveBeenCalledExactlyOnceWith(openRouter + '?page=2');
+    expect(result.complete).toBe(true);
+  });
 
   it('treats a failed OpenRouter speech catalog as incomplete', async () => {
     const result = await collectModelDiscoveryPagesWithStatus({ data: ['one'] },
