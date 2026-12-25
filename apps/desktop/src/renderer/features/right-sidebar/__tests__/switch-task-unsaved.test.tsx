@@ -272,3 +272,24 @@ it.each([
   expect(editorNodes()).toHaveLength(editors);
   if (typed) expect(editor.state.doc.toString()).toBe('original my edit later');
 });
+
+it.each([
+  [' later', 2, 'original my edit later'],
+  ['', 1, 'original my edit'],
+])('keeps text typed during an in-flight autosave when closing and choosing Save (typed: "%s")', async (typed, expectedWrites, expectedDisk) => {
+  const finishFirstSave = holdNextWrite();
+  const { tab, editor } = await openAndEdit('notes.md');
+  await advance(AUTOSAVE_WINDOW_MS);
+  expect(writes()).toHaveLength(1);
+  expect(writes()[0]).toMatchObject({ content: 'original my edit' });
+  if (typed) await append(editor, typed);
+  let closing!: Promise<unknown>;
+  await act(async () => { closing = Promise.resolve(closeTab('task-a', tab.id)); });
+  await act(async () => { fireEvent.click(await screen.findByRole('button', { name: 'Save' })); });
+  await finishFirstSave();
+  await act(async () => { await closing; });
+  expect(editorNodes()).toHaveLength(0);
+  expect(writes()).toHaveLength(expectedWrites);
+  if (typed) expect(writes()[1]).toMatchObject({ content: expectedDisk });
+  expect(disk.get('notes.md')).toBe(expectedDisk);
+});

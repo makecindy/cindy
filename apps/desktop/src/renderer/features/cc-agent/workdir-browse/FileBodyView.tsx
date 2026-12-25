@@ -180,6 +180,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const saveTargetRef = useRef({});
+  const saveInFlightRef = useRef<{ target: object; promise: Promise<boolean> } | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const editorRef = useRef<PlaintextEditorHandle>(null);
   const getSelectedSourceText = useCallback(
@@ -436,6 +437,12 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   }): Promise<boolean> => {
     if (!allowEdit) return true;
     if (!relPath) return true;
+    const target = saveTargetRef.current;
+    while (saveInFlightRef.current?.target === target) {
+      const pending = saveInFlightRef.current.promise;
+      await pending.catch(() => false);
+      if (saveTargetRef.current !== target) return false;
+    }
     const editorValue = editorRef.current?.getValue();
     if (editorValue == null) return true;
     const normalize = (s: string) => s.replace(/\r\n/g, '\n');
@@ -462,54 +469,61 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     const next = originalUsesCRLF
       ? editorValue.replace(/\r?\n/g, '\r\n')
       : editorValue;
-    const target = saveTargetRef.current;
     const isCurrent = () => saveTargetRef.current === target;
     setSaving(true);
     savingRef.current = true;
     setSaveError(null);
-    try {
-      const res = await fileBrowserApiFor(deviceId).writeFile({
-        workdir,
-        remoteHostId,
-        relPath,
-        content: next,
-        expectedResolvedPath: initialResolvedPathRef.current,
-      });
-      if (!res.ok) {
-        const message = res.message.includes('FILE_TARGET_CHANGED')
-          ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
-          : res.message.includes('FILE_NOT_UTF8')
-            ? t('ccAgent.workdirBrowse.fileBody.notUtf8') : res.message;
-        if (isCurrent()) setSaveError(message);
-        toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
-        return false;
-      }
-      if (isCurrent()) {
-        setBaseline(next, res.resolvedPath ?? initialResolvedPathRef.current);
-        latestDiskContentRef.current = next;
-        onSaved?.({
+    const run = (async () => {
+      try {
+        const res = await fileBrowserApiFor(deviceId).writeFile({
+          workdir,
+          remoteHostId,
+          relPath,
           content: next,
-          size: res.size,
-          mtimeMs: res.mtimeMs,
-          truncated: false,
-          resolvedPath: initialResolvedPathRef.current,
+          expectedResolvedPath: initialResolvedPathRef.current,
         });
+        if (!res.ok) {
+          const message = res.message.includes('FILE_TARGET_CHANGED')
+            ? t('ccAgent.workdirBrowse.fileBody.targetChanged')
+            : res.message.includes('FILE_NOT_UTF8')
+              ? t('ccAgent.workdirBrowse.fileBody.notUtf8') : res.message;
+          if (isCurrent()) setSaveError(message);
+          toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message }));
+          return false;
+        }
+        if (isCurrent()) {
+          setBaseline(next, res.resolvedPath ?? initialResolvedPathRef.current);
+          latestDiskContentRef.current = next;
+          onSaved?.({
+            content: next,
+            size: res.size,
+            mtimeMs: res.mtimeMs,
+            truncated: false,
+            resolvedPath: initialResolvedPathRef.current,
+          });
+        }
+        if (!opts?.silent) {
+          toast.success(t('ccAgent.workdirBrowse.fileBody.saved'));
+        }
+        return isCurrent() && !hasUnsavedEdits();
+      } catch (err) {
+        const msg = String(err);
+        if (isCurrent()) setSaveError(msg);
+        toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
+        return false;
+      } finally {
+        if (isCurrent()) {
+          setDirty(hasUnsavedEdits());
+          setSaving(false);
+          savingRef.current = false;
+        }
       }
-      if (!opts?.silent) {
-        toast.success(t('ccAgent.workdirBrowse.fileBody.saved'));
-      }
-      return isCurrent() && !hasUnsavedEdits();
-    } catch (err) {
-      const msg = String(err);
-      if (isCurrent()) setSaveError(msg);
-      toast.error(t('ccAgent.workdirBrowse.fileBody.saveFailed', { message: msg }));
-      return false;
+    })();
+    saveInFlightRef.current = { target, promise: run };
+    try {
+      return await run;
     } finally {
-      if (isCurrent()) {
-        setDirty(hasUnsavedEdits());
-        setSaving(false);
-        savingRef.current = false;
-      }
+      if (saveInFlightRef.current?.promise === run) saveInFlightRef.current = null;
     }
   }, [allowEdit, relPath, workdir, remoteHostId, deviceId, onSaved, t, setBaseline, hasUnsavedEdits]);
 
