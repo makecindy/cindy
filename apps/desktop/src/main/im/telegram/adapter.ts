@@ -73,7 +73,8 @@ export function buildTelegramAdapter(
   const connectedBotContext = (botId: string) => {
     const companion = typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId;
     const status = telegramIm.getStatus?.();
-    return botId && companion === botId && status?.kind === 'connected' ? status.appId : null;
+    return botId && companion === botId && status?.kind === 'connected' && telegramIm.getOwnerUserId()
+      ? status.appId : null;
   };
   return {
     channel: 'telegram',
@@ -117,6 +118,10 @@ export function buildTelegramAdapter(
       const lane = parseLaneRouteKey(prefix, routeKey);
       if (!lane || lane.kind === 'guest-dm') return undefined;
       if (!/^-?\d+$/.test(lane.chatId) || (lane.threadId !== null && !/^\d+$/.test(lane.threadId))) return undefined;
+      const canonicalRouteKey = lane.threadId === null
+        ? `${prefix}g:${lane.chatId}`
+        : `${prefix}g:${lane.chatId}:t:${lane.threadId}`;
+      if (routeKey !== canonicalRouteKey) return undefined;
       return encodeTelegramLaneUserId(lane.chatId, lane.threadId);
     },
     companionLane: (userId) => {

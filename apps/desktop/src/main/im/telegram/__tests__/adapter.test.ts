@@ -123,8 +123,9 @@ describe('Telegram group history access scope', () => {
 
   it('resolves connectedChatForLane only for the matching live companion bot group and topic routes', () => {
     const status = vi.fn().mockReturnValue({ kind: 'connected', appId: '777' });
+    const owner = vi.fn().mockReturnValue('123');
     const adapter = buildTelegramAdapter(
-      { getStatus: status, getOwnerUserId: () => '123' } as never,
+      { getStatus: status, getOwnerUserId: owner } as never,
       {} as never,
       { companionBotId: 'bot-mimi' },
     );
@@ -136,10 +137,14 @@ describe('Telegram group history access scope', () => {
       ['bot-mimi', 'im:telegram:777:dm:555'],
       ['bot-mimi', 'im:telegram:777:g:not-numeric'],
       ['bot-mimi', 'im:telegram:777:g:-1001:t:x'],
+      ['bot-mimi', 'im:telegram:777:g:-1001:t:'],
       ['bot-mimi', `im:telegram:official:${'a'.repeat(64)}`],
     ] as const) {
       expect(adapter.connectedChatForLane?.(bot, key)).toBeUndefined();
     }
+    owner.mockReturnValue('');
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBeUndefined();
+    owner.mockReturnValue('123');
     status.mockReturnValue({ kind: 'disconnected' });
     expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBeUndefined();
   });
