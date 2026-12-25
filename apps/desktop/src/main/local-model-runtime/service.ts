@@ -606,7 +606,7 @@ export function createLocalModelService(deps: LocalModelServiceDeps = {}): Local
       removalGeneration,
       abort: new AbortController(),
       stopReason: null,
-      digests: new Set<string>(),
+      digests: new Set<string>(restored?.digests ?? []),
     };
     actives.set(name, op);
     let checkpointTimer: ReturnType<typeof setTimeout> | null = null;

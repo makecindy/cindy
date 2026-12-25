@@ -547,3 +547,29 @@ it('reclaims the partial of a download interrupted by an account switch when the
   await expect(readFile(f.partial)).rejects.toMatchObject({ code: 'ENOENT' });
   expect(await f.store.read(name)).toBeNull();
 });
+
+it('keeps the previous partial ownership on the resumed attempt checkpoint so a later account switch can still discard it', async () => {
+  await using f = await fixture();
+  await f.pause();
+  const saved = await f.store.read(name);
+  expect(saved?.digests).toEqual([digest]);
+  expect(saved?.identity?.partials?.length).toBe(1);
+  const gate = Promise.withResolvers<void>();
+  f.state.onPull = () => gate.promise;
+  const pending = f.call('pull', name).catch(e => e);
+  await vi.waitFor(async () => {
+    const current = await f.store.read(name);
+    expect(current).not.toBeNull();
+    expect(current?.identity?.attempt).not.toBe(saved?.identity?.attempt);
+  }, { timeout: 3000 });
+  expect(await f.store.read(name)).toMatchObject({ digests: [digest] });
+  const finish = beginAppSessionBoundary();
+  f.change();
+  finish();
+  gate.resolve();
+  expect(await pending).toBeInstanceOf(Error);
+  f.state.owner = { dataOwnerId: 'first', generation: 3 };
+  await f.call('discard-paused', name);
+  await expect(readFile(f.partial)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await f.store.read(name)).toBeNull();
+});
