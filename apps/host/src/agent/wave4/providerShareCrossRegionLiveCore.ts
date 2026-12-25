@@ -566,10 +566,25 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
           ws.on('open', () => {
             opened = true;
             openedAtMono = clock.mono();
-            if (state.client === client && !isClientStopped(client)) {
-              activeSocket = ws;
-              state.activeSocketCredential = socketCredential;
+            if (!current(rt) || rt.regions.get(state.region) !== state || state.client !== client || isClientStopped(client)) return;
+            if (state.credential !== null && socketCredential !== state.credential) {
+              try {
+                stopRegionClient(state);
+                createRegionClient(rt, state);
+              } catch (error) {
+                ports.log?.warn('cross-region credential switch reconnect failed', { region: state.region, code: safeErrorCode(error) });
+                const nextFailures = state.failures + 1;
+                const delayMs = computeFailureBackoffMs(state, { rateLimited: false }, clock.wall(), nextFailures, state.rateLimitFailures);
+                state.failures = nextFailures;
+                applyCrossRegionListFailure(state, false);
+                scheduleTimer(rt, state, delayMs, false);
+                emitChanged(rt);
+              }
+              return;
             }
+            activeSocket = ws;
+            state.activeSocketCredential = socketCredential;
+            notifyStateChanged();
           });
           ws.on('error', err => {
             if (handled || opened || !isUpgrade401Error(err)) return;
@@ -817,7 +832,8 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
           if (!target.client) {
             createRegionClient(rt, target);
           } else if (!directoryCredential && previousCredential !== credential && !isClientStopped(target.client)) {
-            if (ports.createWebSocket && target.activeSocketCredential !== null && target.activeSocketCredential !== credential) {
+            if (ports.createWebSocket && target.activeSocketCredential !== credential
+              && (target.activeSocketCredential !== null || target.client.getStatus() === 'online')) {
               stopRegionClient(target);
               createRegionClient(rt, target);
             } else if (target.client.getStatus() !== 'online') {
@@ -848,7 +864,6 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
         } else {
           if (sessionPhase === 'received' && target.credential !== null) {
             target.credential = null;
-            target.activeSocketCredential = null;
             target.expiresAt = 0;
             target.credentialGeneration += 1;
             notifyStateChanged();
