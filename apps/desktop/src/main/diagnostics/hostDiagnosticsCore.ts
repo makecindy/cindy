@@ -320,12 +320,18 @@ export async function readHostMainLogTail(
     }
 
     if (fromFileStart) {
+      escapedFormat = await startsWithFormatSentinel({
+        size: async () => tail.length,
+        read: async (offset, length) => tail.subarray(offset, offset + length),
+      });
       rawText = tail.toString('utf8');
     } else {
       const newline = tail.indexOf(10);
       const prefixEnd = startOffset + newline + 1;
+      const scanFile = createFormatScanFile(randomFile, prefixEnd);
       const prefixValid = newline >= 0
-        && await validateMainLogPrefix(createFormatScanFile(randomFile, prefixEnd), prefixEnd);
+        && await startsWithFormatSentinel(scanFile)
+        && await validateMainLogPrefix(scanFile, prefixEnd);
       if (!tail.equals(await randomFile.read(startOffset, readLen))) {
         return { ok: false, errorCode: 'LOG_UNAVAILABLE', message: `${fileName} 在读取期间发生变化，请重试。` };
       }

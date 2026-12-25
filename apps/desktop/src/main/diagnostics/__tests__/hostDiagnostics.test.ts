@@ -28,6 +28,7 @@ async function makeTempDir(): Promise<string> {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   setRemoteBotSessionLookup(null);
   await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
 });
@@ -44,6 +45,7 @@ async function writeLargeMainLog(
   const violationAt = options.violationAt === undefined
     ? body.length
     : body.indexOf('\n[', options.violationAt) + 1;
+  if (options.violationAt !== undefined) expect(violationAt).toBeGreaterThan(options.violationAt);
   await fs.writeFile(
     path.join(logDir, `main-${date}.log`),
     [
@@ -57,6 +59,20 @@ async function writeLargeMainLog(
     ].join(''),
     'utf8',
   );
+}
+
+async function afterEachHandleRead(file: string, onRead: (completedReads: number) => void): Promise<void> {
+  const probe = await fs.open(file, 'r');
+  const handlePrototype = Object.getPrototypeOf(probe) as typeof probe;
+  await probe.close();
+  const originalRead = handlePrototype.read;
+  let completedReads = 0;
+  vi.spyOn(handlePrototype, 'read').mockImplementation(async function (this: typeof probe, ...args: unknown[]) {
+    const result = await Reflect.apply(originalRead, this, args);
+    completedReads += 1;
+    onRead(completedReads);
+    return result;
+  } as typeof probe.read);
 }
 
 function makeGhost(overrides: Partial<InstalledGhost> = {}): InstalledGhost {
@@ -285,23 +301,37 @@ describe('hostDiagnosticsCore', () => {
     await writeLargeMainLog(logDir, date, { bodyBytes: MIB / 4 });
 
     let clock = 0;
-    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
-    const probe = await fs.open(path.join(logDir, `main-${date}.log`), 'r');
-    const handlePrototype = Object.getPrototypeOf(probe) as typeof probe;
-    await probe.close();
-    const originalRead = handlePrototype.read;
-    const read = vi.spyOn(handlePrototype, 'read').mockImplementation(async function (this: typeof probe, ...args: unknown[]) {
-      const result = await Reflect.apply(originalRead, this, args);
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    await afterEachHandleRead(path.join(logDir, `main-${date}.log`), () => {
       clock += 25_000;
-      return result;
-    } as typeof probe.read);
-    try {
-      const slow = await readHostMainLogTail({ getLogDir: () => logDir }, { date });
-      expect(slow).toMatchObject({ ok: false, errorCode: 'LOG_UNAVAILABLE', message: expect.stringContaining('时限') });
-    } finally {
-      read.mockRestore();
-      now.mockRestore();
+    });
+
+    const slow = await readHostMainLogTail({ getLogDir: () => logDir }, { date });
+    expect(slow).toMatchObject({ ok: false, errorCode: 'LOG_UNAVAILABLE', message: expect.stringContaining('时限') });
+  });
+
+  it.each(['long', 'short'])('returns nothing when a %s log loses its format sentinel right after the header read', async (size) => {
+    const logDir = await makeTempDir();
+    const date = '2026-11-23';
+    const file = path.join(logDir, `main-${date}.log`);
+    if (size === 'long') {
+      await writeLargeMainLog(logDir, date);
+    } else {
+      await fs.writeFile(file, [
+        `[${date}T10:00:00.000+13:00] [INFO ] [logger] #cindy-log-format:2`,
+        `[${date}T10:00:02.000+13:00] [INFO ] [lifecycle] last record`,
+        '',
+      ].join('\n'), 'utf8');
     }
+    const original = await fs.readFile(file, 'utf8');
+    const replacement = original.replace('#cindy-log-format:2', 'no-format-sentinel!').replace('last record', 'next record');
+    expect(replacement).toHaveLength(original.length);
+    await afterEachHandleRead(file, (completedReads) => {
+      if (completedReads === 1) writeFileSync(file, replacement);
+    });
+
+    expect(await readHostMainLogTail({ getLogDir: () => logDir }, { date })).toMatchObject({ ok: true, entries: [] });
+    expect(await fs.readFile(file, 'utf8')).toBe(replacement);
   });
 
   it('withholds the tail when a skipped line exceeds the line-length bound', async () => {
@@ -322,19 +352,15 @@ describe('hostDiagnosticsCore', () => {
       ? original.slice(0, MIB)
       : original.replace('\nunescaped', '\n nescaped').replace('last record', 'next record');
 
-    const now = vi.spyOn(performance, 'now').mockImplementationOnce(() => {
+    vi.spyOn(performance, 'now').mockImplementationOnce(() => {
       writeFileSync(file, replacement);
       return 0;
     }).mockReturnValue(0);
-    try {
-      expect(await readHostMainLogTail({ getLogDir: () => logDir }, { date })).toMatchObject({
-        ok: false,
-        errorCode: 'LOG_UNAVAILABLE',
-        message: expect.stringContaining('发生变化'),
-      });
-    } finally {
-      now.mockRestore();
-    }
+    expect(await readHostMainLogTail({ getLogDir: () => logDir }, { date })).toMatchObject({
+      ok: false,
+      errorCode: 'LOG_UNAVAILABLE',
+      message: expect.stringContaining('发生变化'),
+    });
   });
 
   it('reads retained dates beyond the 14-day availableDates display cap, enforces the 32 KiB response cap, and handles constructor plugin IDs', async () => {
