@@ -642,6 +642,76 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('includes per-account discovered models missing from the published plugin catalog', async () => {
+    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    h.harnesses = [{
+      ...h.harnesses[0]!,
+      models: [
+        { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['high'], defaultEffort: 'high' },
+      ],
+    }];
+    h.status.set(A, {
+      state: 'signed-in', identity: { email: 'a@example.com' },
+      models: ['gemini-helium', 'gemini-4-hydrogen', 'claude-sonnet-5-5', 'gpt-oss-120b-medium'],
+    });
+    h.status.set(B, {
+      state: 'signed-in', identity: { email: 'b@example.com' },
+      models: ['gemini-helium', 'gemini-4-hydrogen'],
+    });
+    let remote = false;
+    let list!: () => ReturnType<typeof import('../../maker-ipc/pluginEnginesIpc.js').listPluginEngineViews>;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.LIST) list = listener as never;
+      },
+      assertTrusted: () => {},
+      isDeviceLinkInvoke: () => remote,
+      broadcast: () => {},
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
+      },
+    });
+    try {
+      const ultra = await acquirePluginEngineAccount(PROVIDER, 'claude-sonnet-5-5', [], { routedAccountId: A });
+      ultra!.observeModels([
+        { id: 'gemini-helium', displayName: 'Gemini Helium', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gpt-oss-120b-medium', displayName: 'GPT-OSS 120B (Medium)' },
+      ]);
+      ultra!.release();
+      const starter = await acquirePluginEngineAccount(PROVIDER, 'gemini-4-hydrogen', [], { routedAccountId: B });
+      starter!.observeModels([
+        { id: 'gemini-helium', displayName: 'Gemini Helium', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', efforts: ['high'], defaultEffort: 'high' },
+      ]);
+      starter!.release();
+      expect(list()[0]!.models).toEqual([
+        { id: 'gemini-helium', displayName: 'Gemini Helium', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'claude-sonnet-5-5', displayName: 'Claude Sonnet 5.5', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'gpt-oss-120b-medium', displayName: 'GPT-OSS 120B (Medium)' },
+      ]);
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const expectedIds = ['gemini-helium', 'gemini-4-hydrogen', 'claude-sonnet-5-5', 'gpt-oss-120b-medium'];
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(list()[0]!.models.map((model) => model.id)).toEqual(expectedIds));
+        remote = true;
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(list()[0]!.models.map((model) => model.id)).toEqual(expectedIds));
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      dispose();
+    }
+  });
+
   it('removes stale, withdrawn, paused and disconnected model sources and ignores late reports from a previous login', async () => {
     const read = () => readPluginEnginePoolModels(PROVIDER).map(model => model.id);
     const refresh = () => runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: A });
