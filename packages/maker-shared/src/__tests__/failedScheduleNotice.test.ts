@@ -156,6 +156,23 @@ describe('historical schedule failure notice', () => {
     const afterLookup = [...afterPlugin, healthy('healthy-pr', 6, 'pr-status')];
     expect(activeScheduleFailures(afterLookup)).toEqual(new Set(['host-exec']));
   });
+  it('recovers an unbound interrupted app-restart row that persisted only the host-only verification result', () => {
+    const hostOnly = { decision: 'run', automationHost: { hostOnly: true } };
+    const rows: RemoteScheduleRun[] = [
+      { id: 'host-restart', scheduleId: 'a', status: 'interrupted', firedAt: 1,
+        errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: hostOnly },
+      { id: 'script-restart', scheduleId: 'a', status: 'interrupted', firedAt: 2,
+        errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: { decision: 'run' } },
+      { id: 'post-check-restart', scheduleId: 'a', status: 'interrupted', firedAt: 3,
+        errorMsg: 'app restarted', costAttribution: 'unavailable',
+        preRunHookResult: { decision: 'run', checkSucceeded: true } },
+    ];
+    const healthy: RemoteScheduleRun = {
+      id: 'healthy-script', scheduleId: 'a', status: 'skipped', firedAt: 4,
+      preRunHookResult: { decision: 'skip', checkSucceeded: true, automationHost: { hostOnly: true } },
+    };
+    expect(activeScheduleFailures([...rows, healthy])).toEqual(new Set(['script-restart', 'post-check-restart']));
+  });
   it.each(['readOnly', 'tailError', 'interrupted', 'continuationPending', 'error', 'credentialWait', 'streaming', 'running'])(
     'yields to %s', (field) => {
       expect(shouldShowFailedScheduleNotice(visible)).toBe(true);

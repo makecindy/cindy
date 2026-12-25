@@ -2112,6 +2112,38 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
     } finally { harness.close(); }
   });
 
+  it('recovers an unbound interrupted app-restart row that persisted only the host-only verification result', async () => {
+    const harness = createStorageHarness();
+    try {
+      await harness.storage.insert(baseSchedule({ id: 'host-restart-sched', primaryHostKey: 'public/cindy-contacts' }));
+      const hostOnly = {
+        status: 'passed', decision: 'run', exitCode: 0, durationMs: 0,
+        stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+        timedOut: false, aborted: false,
+        automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+      } as const;
+      await harness.storage.insertRun({ id: 'host-restart', scheduleId: 'host-restart-sched', firedAt: 1,
+        status: 'interrupted', errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: hostOnly });
+      const scriptHook = {
+        status: 'passed', decision: 'run', exitCode: 0, durationMs: 0,
+        stdout: '', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+        timedOut: false, aborted: false,
+      } as const;
+      await harness.storage.insertRun({ id: 'script-restart', scheduleId: 'host-restart-sched', firedAt: 2,
+        status: 'interrupted', errorMsg: 'app restarted', costAttribution: 'unavailable', preRunHookResult: scriptHook });
+      await harness.storage.insertRun({ id: 'healthy-script', scheduleId: 'host-restart-sched', firedAt: 3, status: 'skipped',
+        preRunHookResult: {
+          status: 'skipped', decision: 'skip', exitCode: 2, durationMs: 1,
+          stdout: 'ok', stderr: '', stdoutTruncated: false, stderrTruncated: false,
+          timedOut: false, aborted: false, checkSucceeded: true,
+          automationHost: { reason: 'HOST_VERIFIED', hostOnly: true },
+        } });
+      const remaining = (await harness.storage.listRuns('host-restart-sched', 50))
+        .filter((run) => run.status === 'interrupted' && !run.failureRecovered).map((run) => run.id);
+      expect(remaining).toEqual(['script-restart']);
+    } finally { harness.close(); }
+  });
+
   it('projects public unread runs for the requested session and observes recovery on the same automation', async () => {
     const harness = createStorageHarness();
     try {

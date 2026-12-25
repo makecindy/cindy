@@ -78,7 +78,11 @@ function failedPrecheckSourceSql(alias: RunTable) {
     END
     WHEN ${row}.status = 'interrupted' AND ${row}.error_msg = 'app restarted'
       AND (${row}.session_id IS NULL OR trim(${row}.session_id) = '')
-      AND ${row}.pre_run_hook_result IS NULL AND ${row}.cost_attribution = 'unavailable' THEN 'any'
+      AND (${row}.pre_run_hook_result IS NULL
+        OR (json_valid(${row}.pre_run_hook_result)
+          AND json_extract(${row}.pre_run_hook_result, '$.automationHost.hostOnly') = 1
+          AND json_extract(${row}.pre_run_hook_result, '$.decision') = 'run'))
+      AND ${row}.cost_attribution = 'unavailable' THEN 'any'
   END`;
 }
 

@@ -1048,7 +1048,8 @@ function failedCheckSource(run: RemoteScheduleRun): Exclude<CheckRecoverySource,
       || msg.startsWith('PR_VERIFICATION_FAILED: ')) return 'pr-status';
   }
   if (run.status === 'interrupted' && run.errorMsg === 'app restarted'
-    && !run.sessionId?.trim() && !run.preRunHookResult && run.costAttribution === 'unavailable') return 'any';
+    && !run.sessionId?.trim() && (run.preRunHookResult == null || isVerifiedHostOnlyPrecheck(run.preRunHookResult))
+    && run.costAttribution === 'unavailable') return 'any';
   return undefined;
 }
 
