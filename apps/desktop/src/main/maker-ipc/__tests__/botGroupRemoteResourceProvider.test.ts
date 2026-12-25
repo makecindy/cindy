@@ -205,6 +205,42 @@ describe('bot group remote resources', () => {
     });
   });
 
+  describe('topic rename bridging', () => {
+    const renameInvoke = (input: Record<string, unknown>) => remoteResourceRegistry.invoke(context, {
+      client: client([BOT_GROUP_CHAT_PRIMITIVE]), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID, actionId: 'renameTopic', resourceRef: ref('g1'), input });
+    const topicGroup = (overrides: Partial<BotGroupDetail> = {}) => detail({ serverBacked: true, chatMode: 'topic', supportsTopicMode: true, supportsTopicRename: true,
+      messages: [{ ...detail().messages[0]!, id: 'root', title: '草稿合同', canRenameTopic: true }], ...overrides });
+
+    it('declares topic rename management only for server groups that support topic rename', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      const declared = await remoteResourceRegistry.get(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') });
+      expect(declared.blocks?.[0]).toMatchObject({ data: { supportsTopicRename: true, supportsTopicRenameManagement: true, messages: [{ id: 'root', canRenameTopic: true }] } });
+      for (const group of [topicGroup({ supportsTopicRename: undefined }), topicGroup({ serverBacked: false })]) {
+        service.getGroup.mockResolvedValue({ ok: true, group });
+        const resource = await remoteResourceRegistry.get(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), ref: ref('g1') });
+        expect((resource.blocks?.[0]?.data as Record<string, unknown>).supportsTopicRenameManagement).toBeUndefined();
+      }
+    });
+
+    it('forwards the direct renameTopic action and refuses invalid inputs or missing declarations', async () => {
+      service.getGroup.mockResolvedValue({ ok: true, group: topicGroup() });
+      await expect(renameInvoke({ messageId: 'root', title: '正式合同 A' })).resolves.toEqual({ effects: [{ kind: 'refresh-resource', ref: ref('g1') }] });
+      expect(service.chatServer.manage).toHaveBeenCalledWith({ groupId: 'g1', action: { type: 'renameTopic', messageId: 'root', title: '正式合同 A' } });
+
+      service.chatServer.manage.mockResolvedValueOnce({ ok: false, errorCode: 'TOPIC_RENAME_FORBIDDEN' });
+      await expect(renameInvoke({ messageId: 'root', title: '越权改名' })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'TOPIC_RENAME_FORBIDDEN' });
+
+      await expect(renameInvoke({ messageId: 'root', title: 123 })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'INVALID_PARAMS' });
+
+      const provider = createBotGroupRemoteResourceProvider(() => service as unknown as BotGroupChatService, {
+        captureScope: () => () => true,
+        remoteVisibility: async botIds => new Map(botIds.map(botId => [botId, true])),
+      });
+      await expect(provider.invoke!(context, { client: client([BOT_GROUP_CHAT_PRIMITIVE]), collectionId: BOT_GROUP_REMOTE_COLLECTION_ID,
+        actionId: 'renameTopic', resourceRef: ref('g1'), input: { messageId: 'root', title: '正式合同' } })).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'UNSUPPORTED_OPERATION' });
+    });
+  });
+
   it('omits archived groups from phone lists while keeping authorized history readable', async () => {
     const archived = detail({ serverBacked: true, archived: true });
     service.listGroups.mockResolvedValue({ ok: true, groups: [archived, summary({ id: 'active' })] });

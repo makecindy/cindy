@@ -70,7 +70,7 @@ export function createAsyncQuestionInputDispatcher({ maker, inputCoordinator, bu
     const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
     if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
     if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
-      const outcome = await inputCoordinator.steerControlInput(session.id, { item }, {
+      const outcome = await inputCoordinator.steerControlInput(session.id, { item, touchUserSend: true }, {
         session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
       });
       if (outcome === 'steered' || outcome === 'queued') {

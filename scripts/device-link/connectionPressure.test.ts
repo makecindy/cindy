@@ -398,3 +398,92 @@ it.each([
     await relay.close();
   }
 });
+
+it('coalesces duplicate remote session-switch RPCs and keeps foreground messages responsive under a 4-slot slow background stall', async () => {
+  vi.useFakeTimers();
+  const held: Array<{ channel: string; reply: () => void }> = [];
+  const wireRequests: string[] = [];
+  let caller: SessionPeer | null = null;
+  const links = new AgentNetSessionLinks({
+    session: () => caller,
+    connectionEpoch: () => 1,
+    selfDeviceId: () => 'mac-client',
+    path: () => 'direct',
+    rttMs: () => 2,
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  let toCaller: Receive;
+  let toServer: Receive;
+  caller = new SessionPeer({
+    role: 'call',
+    laneFor: agentNetSessionLane,
+    ...links.handlers(host),
+    wire: {
+      bufferedAmount: 0,
+      onData(cb) { toCaller = cb; },
+      write(lane, bytes) { queueMicrotask(() => toServer(lane, bytes)); },
+    },
+  });
+  const server = new SessionPeer({
+    role: 'serve',
+    laneFor: agentNetSessionLane,
+    wire: {
+      bufferedAmount: 0,
+      onData(cb) { toServer = cb; },
+      write(lane, bytes) { queueMicrotask(() => toCaller(lane, bytes)); },
+    },
+    onOpen(id) { server.accept(id, { ok: true }); },
+    onRequest({ id, channel }) {
+      wireRequests.push(channel);
+      const reply = () => server.respond(id, { ok: true, result: { ok: true, result: channel } });
+      if (
+        channel === 'maker:subscription-accounts'
+        || channel === 'maker:list-plugin-engines'
+        || channel === 'maker:composer-draft:get'
+        || channel === 'maker:get-pending-interactions'
+        || channel === 'maker:model-catalog:read'
+      ) {
+        held.push({ channel, reply });
+      } else {
+        reply();
+      }
+    },
+  });
+
+  try {
+    await links.openLink(host, {});
+    const slowBg = [
+      links.invoke(host, { channel: 'maker:subscription-accounts', args: [{ action: 'read', providerId: 'openai' }] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:subscription-accounts', args: [{ action: 'read', providerId: 'anthropic' }] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:model-catalog:read', args: [{ op: 'locations' }] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:list-plugin-engines', args: [] }, 15_000, { diagnosticSource: 'renderer' }),
+    ];
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const switchBurst = [
+      links.invoke(host, { channel: 'maker:list-plugin-engines', args: [] }, 15_000, { background: false, diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:composer-draft:get', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:composer-draft:get', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:get-pending-interactions', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:get-pending-interactions', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+      links.invoke(host, { channel: 'maker:get-pending-interactions', args: ['sess-remote'] }, 15_000, { diagnosticSource: 'renderer' }),
+    ];
+    const latestRead = links.invoke(host, { channel: latest, args: ['sess-remote', { tail: 40 }] }, 15_000, { diagnosticSource: 'renderer' });
+    const fastBgRead = links.invoke(host, { channel: 'maker:session-background-activity', args: ['sess-remote'] }, 15_000, { background: true, diagnosticSource: 'renderer' });
+
+    await expect(latestRead).resolves.toEqual({ ok: true, result: latest });
+    await expect(fastBgRead).resolves.toEqual({ ok: true, result: 'maker:session-background-activity' });
+
+    expect(wireRequests.filter((ch) => ch === 'maker:list-plugin-engines')).toHaveLength(1);
+    expect(wireRequests.filter((ch) => ch === 'maker:composer-draft:get')).toHaveLength(1);
+    expect(wireRequests.filter((ch) => ch === 'maker:get-pending-interactions')).toHaveLength(1);
+
+    for (const entry of held.splice(0)) entry.reply();
+    await Promise.all([...slowBg, ...switchBurst]);
+  } finally {
+    links.stop();
+    caller.dispose('DEVICE_OFFLINE');
+    server.dispose('DEVICE_OFFLINE');
+    vi.useRealTimers();
+  }
+});

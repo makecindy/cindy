@@ -26,6 +26,10 @@ export function hostLocalAgentControl(entries: readonly HostIpcEntry[]) {
   return localAgentRegistration(entries, true).control!;
 }
 
+export function hostLocalAgentControls(entries: readonly HostIpcEntry[]) {
+  return localAgentRegistration(entries, true).controls;
+}
+
 export function superviseLocalAgentWindow(input: {
   main(): BrowserWindow | null;
   proxy: HostIpcProxy;

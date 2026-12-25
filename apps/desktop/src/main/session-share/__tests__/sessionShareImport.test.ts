@@ -1511,7 +1511,7 @@ describe('sessionShareImport', () => {
       expectedSessionFile,
     );
     expect(codexMock.importCalls).toHaveLength(0);
-    expect(dbMock.queryCalls[0].params).toEqual(['pi', expectedSessionFile, path.join(piSessionsRoot, PI_SID), null, path.join(piSessionsRoot, PI_SID)]);
+    expect(dbMock.queryCalls[0].params).toEqual(['pi', expectedSessionFile, path.join(piSessionsRoot, PI_SID), `pi:${sharedId(PI_SID)}`, path.join(piSessionsRoot, PI_SID)]);
   });
 
   it.each(['cc', 'codex'] as const)('uses only the bundled messages for %s when native history is absent', async agentKind => {

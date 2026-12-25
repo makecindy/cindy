@@ -30,7 +30,7 @@ vi.mock('@/hooks/useModelPricing', () => ({
 vi.mock('@/hooks/useModelContextLimit', () => ({
   useModelContextLimit: (target: unknown) => {
     mockModelContextLimitTarget(target);
-    return mockModelContextLimit();
+    return mockModelContextLimit(target);
   },
 }));
 vi.mock('react-i18next', () => ({
@@ -324,6 +324,55 @@ describe('ContextWindowBudgetChip', () => {
     expect(screen.getByText('25%')).toBeTruthy();
     expect(mockGetModelsForVendor).not.toHaveBeenCalled();
   });
+
+  it('uses the receiving share default for both displays until the applied window arrives', async () => {
+    mockModelContextLimit.mockReturnValue({ limit: 600_000, isCustomized: true });
+    const ring = (sdkContextWindow: number) => <ContextCapacityRing sessionId={SESSION_ID}
+      contextTokens={120_000} model="grok-4.6" vendorKey="cc" providerId="xd" agentDeviceId="share:team"
+      sdkContextWindow={sdkContextWindow} providers={routeCatalog} />;
+    const view = render(ring(0));
+    expect(await screen.findByText('20%')).toBeTruthy();
+    await openTierCard();
+    expect(checkedOf(document, '600000')).toBe(true);
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('20');
+    view.rerender(ring(400_000));
+    expect(screen.getByText('30%')).toBeTruthy();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('30');
+    expect(checkedOf(document, '600000')).toBe(true);
+  });
+
+  it('isolates the receiving preference when switching shares and task computers', async () => {
+    mockModelContextLimit.mockImplementation((target) => ({
+      limit: target?.agentDeviceId === 'share:first' ? 600_000 : null,
+    }));
+    const ring = (agentDeviceId: string, deviceId?: string) => <ContextCapacityRing sessionId={SESSION_ID}
+      contextTokens={120_000} model="grok-4.6" vendorKey="cc" providerId="xd" agentDeviceId={agentDeviceId}
+      sdkContextWindow={0} deviceId={deviceId} providers={routeCatalog} />;
+    const view = render(ring('share:first'));
+    expect(await screen.findByText('20%')).toBeTruthy();
+    view.rerender(ring('share:second'));
+    expect(screen.getByText('12%')).toBeTruthy();
+    view.rerender(ring('share:first', 'task-computer'));
+    expect(screen.getByText('12%')).toBeTruthy();
+    view.rerender(ring('share:first'));
+    expect(screen.getByText('20%')).toBeTruthy();
+  });
+
+  it.each([[800_000, '15%'], [1_200_000, '12%']] as const)(
+    'uses the saved share tier %i within catalog capacity after reopening', async (budget, percent) => {
+      mockModelContextLimit.mockReturnValue({ limit: 600_000, isCustomized: true });
+      installElectronApi(vi.fn().mockResolvedValue(boundsView({ budget, budgetCustomized: true })));
+      const ring = <ContextCapacityRing sessionId={SESSION_ID} contextTokens={120_000} model="grok-4.6"
+        vendorKey="cc" providerId="xd" agentDeviceId="share:team" sdkContextWindow={0} providers={routeCatalog} />;
+      const first = render(ring);
+      await openTierCard();
+      expect(checkedOf(document, String(Math.min(budget, 1_000_000)))).toBe(true);
+      expect(screen.getByText(percent)).toBeTruthy();
+      first.unmount();
+      render(ring);
+      expect(await screen.findByText(percent)).toBeTruthy();
+    },
+  );
 
   it.each([undefined, 'task-computer'])('keeps the saved tier without a matching model on task computer %s', async deviceId => {
     const budgetOnly = boundsView({ defaultWindow: null, maxWindow: null, budget: 268_000, budgetCustomized: true });

@@ -70,7 +70,7 @@ test('the wired inbound serves a linked read and refuses a local-looking caller'
     lifetime: new AbortController().signal, localDeviceId: () => 'self-1', sameAccount: () => true, captureController: () => () => true,
     readOwner: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }), ownerKey: () => 'key-a', isBoundaryPending: () => false,
     isProfileHeld: () => false, holdGeneration: () => 0, assertWritable() {}, isRemoteAllowed: () => true,
-    readGroup: () => GROUP, scope: () => null, now: () => 1, replaceReportedUsage() {}, sessionGroup: async () => ({}) as never,
+    readGroup: () => GROUP, scope: () => null, now: () => 1, acceptReportedUsage: async () => true, sessionGroup: async () => ({}) as never,
     writes: { captureLinked: () => async () => ({}) }, accounts: { executeLinked: async () => ({ ok: true }) }, reads: reads(calls),
   } as unknown as HostProviderGroupInboundDeps;
   const inbound = createHostProviderGroupInbound(deps);
@@ -89,7 +89,7 @@ test('the fast policy ports become the pick binder unless one is given directly'
     isProfileHeld: () => false, holdGeneration: () => 0, assertWritable() {}, isRemoteAllowed: () => true, readGroup: () => GROUP,
     scope: () => ({
       router: { async pick() { return { kind: 'member', member: LOCAL, label: 'This' }; } }, externalLoad: { recordPick() {} }, isCurrent: () => true,
-    }), now: () => 1, replaceReportedUsage() {}, sessionGroup: async () => ({}) as never,
+    }), now: () => 1, acceptReportedUsage: async () => true, sessionGroup: async () => ({}) as never,
     writes: { captureLinked: () => async () => ({}) }, accounts: { executeLinked: async () => ({ ok: true }) }, reads: reads([]),
   };
   const pick = { action: 'pick', providerId: 'anthropic', agentKind: 'claude-code', model: 'm', sessionId: 's1', exclude: [] };
