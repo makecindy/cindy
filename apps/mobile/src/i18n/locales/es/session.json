@@ -168,6 +168,7 @@
   "recovery": {
     "partial": "No se pudieron cargar algunas opciones",
     "listFailed": "No se pudo cargar la lista",
+    "projectFolderRequired": "No puedes buscar en esta carpeta desde el móvil. Abre una tarea en una carpeta de proyecto que hayas añadido y escribe @.",
     "checking": "Comprobando el reintento…",
     "followingPaused": "Envío de mensajes posteriores en pausa",
     "retained": "Sin enviar · Mensaje conservado",
@@ -880,6 +881,7 @@
     "inputNotSupported": "Este ordenador no permite enviar este tipo de mensaje a la tarea.",
     "invalidInput": "El ordenador ha rechazado el mensaje porque contiene datos no válidos.",
     "taskClearedBeforeSend": "La tarea se ha vaciado o se está vaciando. El mensaje sigue guardado en este dispositivo.",
+    "pluginEngineLeadOnly": "El otro equipo solo acepta mensajes para esta tarea con motor de plugin desde el equipo del Lead.",
     "taskCleared": "Esta tarea se borró después de que enviaras el mensaje. El mensaje guardado se conservó para que lo revises.",
     "restoreFailed": "No se pudieron restaurar los mensajes guardados. No se eliminaron. Reinicia la aplicación y vuelve a intentarlo.",
     "recoveryTarget": "Conserva la computadora original mientras recuperas esta tarea. Sus mensajes posteriores siguen guardados.",

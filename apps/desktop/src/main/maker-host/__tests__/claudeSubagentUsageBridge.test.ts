@@ -1071,6 +1071,7 @@ it.each([
   { delivery: 'background', input: 42_000, write: 0, finalInput: 0, finalWrite: 2_000, read: 40_000, output: 120 },
   { delivery: 'replay', input: 183_375, write: 0, finalInput: 11_744, finalWrite: 0, read: 201_010, output: 4_091 },
   { delivery: 'split omitted', input: 500, write: 60, finalInput: 0, finalWrite: 20, read: 0, output: 10 },
+  { delivery: 'split oversized', input: 500, write: 60, finalInput: 0, finalWrite: 20, read: 0, output: 10 },
   { delivery: 'split zero', input: 500, write: 60, finalInput: 0, finalWrite: 50, read: 0, output: 10 },
   { delivery: 'missing', input: 100, write: 0, finalInput: 0, finalWrite: 0, read: 0, output: 10 },
   { delivery: 'missing', input: 100, write: 0, finalInput: 100, finalWrite: 0, read: 0, output: 10 },
@@ -1102,7 +1103,9 @@ it.each([
   };
   const final = {
     input_tokens: finalInput, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: finalWrite,
-    ...(delivery === 'split zero' ? { cache_creation: { ephemeral_1h_input_tokens: 0 } } : {}),
+    ...(delivery === 'split zero' ? { cache_creation: { ephemeral_1h_input_tokens: 0 } }
+      : delivery === 'split oversized' ? { cache_creation: { ephemeral_1h_input_tokens: 40 } }
+        : {}),
   };
   emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'main', model, usage: main } } });
   emit({ type: 'stream_event', event: { type: 'message_delta', usage: main } });
@@ -1206,7 +1209,7 @@ it.each([
   { name: 'zero cache write bounds provisional 1h split', fields: { cache_creation_input_tokens: 0 }, expected: { inputTokens: 0, cacheCreateTokens: 0, cacheCreate1hTokens: 0 } },
   { name: 'lower cache write bounds provisional 1h split', fields: { cache_creation_input_tokens: 20 }, expected: { inputTokens: 0, cacheCreateTokens: 20, cacheCreate1hTokens: 20 } },
   { name: 'explicit zero 1h split overrides provisional 1h split', fields: { cache_creation_input_tokens: 50, cache_creation: { ephemeral_1h_input_tokens: 0 } }, expected: { inputTokens: 0, cacheCreateTokens: 50, cacheCreate1hTokens: 0 } },
-  { name: 'invalid final 1h split exceeding total is rejected', fields: { cache_creation_input_tokens: 20, cache_creation: { ephemeral_1h_input_tokens: 40 } }, expected: undefined },
+  { name: 'final 1h split exceeding total is clamped to total', fields: { cache_creation_input_tokens: 20, cache_creation: { ephemeral_1h_input_tokens: 40 } }, expected: { inputTokens: 0, cacheCreateTokens: 20, cacheCreate1hTokens: 20 } },
 ])('reconciles cache-write splits on final message_delta ($name)', ({ fields, expected }) => {
   const bridge = new ClaudeSubagentUsageBridge();
   const sdkSessionId = 'sdk-cache-split';
