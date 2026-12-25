@@ -88,14 +88,36 @@ enum IncomingShareOpenFileIntake {
     return candidatePath.hasPrefix(prefix)
   }
 
+  static func systemTempInboxDir(temporaryDirectory: URL, bundleIdentifier: String?) -> URL? {
+    guard let bundleIdentifier, !bundleIdentifier.isEmpty,
+          !bundleIdentifier.contains("/"), bundleIdentifier != ".", bundleIdentifier != ".." else { return nil }
+    return temporaryDirectory.appendingPathComponent(bundleIdentifier + "-Inbox", isDirectory: true)
+  }
+
+  static func trustedInboxDir(_ inbox: URL) -> URL? {
+    let parent = inbox.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+    let expected = parent.appendingPathComponent(inbox.lastPathComponent, isDirectory: true).standardizedFileURL
+    let resolved = inbox.resolvingSymlinksInPath().standardizedFileURL
+    return resolved.path == expected.path ? resolved : nil
+  }
+
+  static func isInsideSystemInbox(_ url: URL, allowedInboxDir: URL?, tempInboxDir: URL?) -> Bool {
+    let resolved = url.resolvingSymlinksInPath().standardizedFileURL
+    return [allowedInboxDir, tempInboxDir].contains { inbox in
+      guard let inbox, let trusted = trustedInboxDir(inbox) else { return false }
+      return isInsideDirectory(resolved, directory: trusted)
+    }
+  }
+
   static func isAllowedSourceURL(
     _ url: URL,
     privateRoots: [URL],
+    tempInboxDir: URL? = nil,
     allowedInboxDir: URL?
   ) -> Bool {
     guard url.isFileURL else { return false }
     let resolved = url.resolvingSymlinksInPath().standardizedFileURL
-    if let allowedInboxDir, isInsideDirectory(resolved, directory: allowedInboxDir) {
+    if isInsideSystemInbox(resolved, allowedInboxDir: allowedInboxDir, tempInboxDir: tempInboxDir) {
       return true
     }
     for root in privateRoots {
@@ -209,6 +231,7 @@ enum IncomingShareOpenFileIntake {
     from url: URL,
     containerDir: URL,
     privateRoots: [URL],
+    tempInboxDir: URL? = nil,
     allowedInboxDir: URL?,
     maxCopyBytes: Int64 = maxCopyBytes,
     availableBytes: (() -> Int64?)? = nil,
@@ -254,11 +277,13 @@ enum IncomingShareOpenFileIntake {
 
     func copyAttempt(_ sourceURL: URL) -> Bool {
       let resolved = sourceURL.resolvingSymlinksInPath().standardizedFileURL
-      guard isAllowedSourceURL(resolved, privateRoots: privateRoots, allowedInboxDir: allowedInboxDir) else {
+      guard isAllowedSourceURL(
+        resolved, privateRoots: privateRoots, tempInboxDir: tempInboxDir, allowedInboxDir: allowedInboxDir
+      ) else {
         copyFailureReason = "disallowed_uri"
         return false
       }
-      if let allowedInboxDir, isInsideDirectory(resolved, directory: allowedInboxDir) {
+      if isInsideSystemInbox(resolved, allowedInboxDir: allowedInboxDir, tempInboxDir: tempInboxDir) {
         sourceWasInbox = true
       }
       let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])

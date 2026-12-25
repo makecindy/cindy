@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isAgentSwitchEchoConfigConsistent, resolveAgentSwitchAckAction } from '../components/new-chat/agentSwitchConfirmation';
 import { callbacksFromSessionModule } from '../features/cc-agent/__tests__/loadSidebarCallback';
 import { assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
@@ -19,6 +19,13 @@ function visit(node: ts.Node) {
 }
 visit(source);
 
+const originalWindow = (globalThis as { window?: unknown }).window;
+afterEach(() => {
+  const global = globalThis as { window?: unknown };
+  if (originalWindow === undefined) delete global.window;
+  else global.window = originalWindow;
+});
+
 function setup(options: { agent?: string; role?: string; used?: number; current?: number;
   target?: number; remote?: boolean; hostGuard?: boolean; displayedAgent?: string;
   agentLocationAware?: boolean; ownerRebuild?: boolean; agentDeviceId?: string } = {}) {
@@ -28,6 +35,17 @@ function setup(options: { agent?: string; role?: string; used?: number; current?
   const release = vi.fn();
   const finish = vi.fn();
   const context = { contextTokens: options.used ?? 240000, contextWindow: options.current ?? 1000000, isRunning: false };
+  (globalThis as { window?: unknown }).window = {
+    electronAPI: {
+      maker: {
+        getSessionContextWindowBounds: vi.fn(async () => ({
+          providerId: 'provider', defaultWindow: 200000, maxWindow: 200000, modelLimit: null,
+          budget: null, budgetCustomized: false, defaultEffectiveWindow: 200000,
+          maxEffectiveWindow: 200000, effectiveWindowsReported: true,
+        })),
+      },
+    },
+  };
   const bindings = {
     hostSupportsRemoteModelWindowRebuild: options.ownerRebuild === true,
     sessionId: 's1', sessionOrcaRole: options.role ?? 'worker', settingsLocked: false,
@@ -193,6 +211,7 @@ describe('Orca same-Agent window preflight', () => {
     expect(await h.pick('claude-code', 'old-model', 'small-provider')).toBe(true);
     expect(h.bindings.resolveProviderModelContextWindow).toHaveBeenCalledWith({
       providers: [], providerId: 'small-provider', modelId: 'old-model', agentKind: 'claude-code',
+      sessionBudget: null, modelLimit: null,
     });
     expect(h.switchSessionAgent).toHaveBeenCalledWith('s1', 'claude-code', 'old-model', 'small-provider', 'high', false,
       { confirmedContextWindow: 200000 }, undefined);

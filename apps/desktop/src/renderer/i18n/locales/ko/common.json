@@ -1373,8 +1373,12 @@
   "remoteDesktop": {
     "windowsTitle": "잠금 화면 제어",
     "windowsready": "현재 Cindy 실행에 허용되었습니다. Cindy를 다시 시작하면 관리자 승인이 다시 필요합니다.",
-    "windowsmissing": "일반 데스크톱은 추가 승인이 필요 없습니다. 잠금 화면이나 관리자 메시지를 제어하려면 이 PC에서 관리자 승인을 받으세요. Cindy를 다시 시작하거나 업데이트하면 다시 승인해야 합니다.",
-    "windowsinstallRequired": "Cindy의 설치 위치를 찾을 수 없습니다. Cindy를 다시 시작한 후 다시 시도하세요.",
+    "windowsmissing": "일반 데스크톱은 추가 승인이 필요 없습니다. 잠금 화면이나 관리자 메시지를 제어하려면 이 PC에서 관리자 승인을 받으세요.",
+    "windowsstopped": "서비스가 등록되어 있지만 중지되었습니다.",
+    "windowsmismatch": "등록된 서비스가 현재 Cindy 버전과 일치하지 않습니다.",
+    "windowsrefused": "서비스가 실행 중이지만 연결을 수락하지 않았습니다.",
+    "windowsinstallRequired": "잠금 화면 제어 구성 요소를 준비해야 합니다.",
+    "windowsSessionHint": "관리자 승인은 이번 실행에만 유효합니다. Cindy를 다시 시작하거나 업데이트하면 다시 승인하세요.",
     "windowsunavailable": "잠금 화면 제어 상태를 확인할 수 없습니다. 다시 확인하세요.",
     "windowsEnable": "승인 후 활성화",
     "windowsDisable": "서비스 제거",
@@ -2159,6 +2163,8 @@
       "tasks": "작업",
       "tokenUnit": "token",
       "noTasksToday": "오늘은 아직 작업이 없어요",
+      "pinPanel": "카드 고정",
+      "unpinPanel": "카드 고정 해제",
       "tabUnread": "읽지 않음",
       "tabOngoing": "진행 중",
       "tabUsage": "오늘 사용량",
@@ -2687,21 +2693,13 @@
         "width": "콘텐츠 너비",
         "hint": "채팅 영역의 양쪽 여백을 뺀 너비를 기준으로 합니다. 좁은 패널에서는 자동으로 조정됩니다."
       },
+      "selectionMenuPlacement": {
+        "label": "텍스트 선택 메뉴 위치",
+        "auto": "자동",
+        "below": "아래쪽 우선"
+      },
       "title": "외관",
       "modeLabel": "표시 모드",
-      "limitedAppearance": {
-        "label": "화면 효과",
-        "mascot": "홀리데이 고양이",
-        "options": {
-          "off": "없음",
-          "christmas": "화이트 크리스마스"
-        },
-        "menu": {
-          "hideMascot": "고양이 숨기기",
-          "closeAll": "모두 끄기",
-          "openSettings": "외관 설정 열기"
-        }
-      },
       "appIcon": {
         "label": "Dock 아이콘",
         "description": "Dock에 표시할 앱 아이콘을 선택합니다",
@@ -3033,6 +3031,18 @@
           "label": "프라이버시 화면 표시까지의 시간",
           "hint": "키보드와 마우스를 이 시간만큼 건드리지 않으면 프라이버시 화면을 표시합니다. 기본값은 시스템의 화면 끄기 시간입니다.",
           "system": "화면 끄기 시간"
+        },
+        "appearance": {
+          "label": "프라이버시 화면 모양",
+          "hint": "기본값은 일러스트, 로고, 상태를 표시합니다. 완전 검정은 검은 화면만 표시합니다. 사용자 지정 이미지는 선택한 이미지를 모든 디스플레이에 전체 화면으로 표시합니다.",
+          "default": "기본",
+          "black": "완전 검정",
+          "custom": "사용자 지정 이미지",
+          "customHint": "프라이버시 화면이 표시되는 동안 모든 디스플레이에 이 이미지를 전체 화면으로 표시합니다.",
+          "customPreview": "사용자 지정 프라이버시 화면 이미지",
+          "change": "이미지 변경",
+          "clear": "이미지 지우기",
+          "customImageInvalid": "이 이미지를 사용할 수 없습니다. 20 MB 이하, 40,000,000 픽셀 이하의 PNG, JPEG, WebP 이미지를 선택하세요."
         },
         "hintWindows": "사용하지 않아도 컴퓨터가 절전 모드로 전환되지 않게 합니다. 이 컴퓨터의 작업이 실행 중이거나 곧 시작될 때는 화면을 켜진 상태로 유지합니다. 작업이 없으면 화면이 꺼지거나 잠길 수 있습니다. 자리를 비우면 프라이버시 화면이 가리고, 화면이 잠기지 않은 동안 AI는 계속 작업할 수 있습니다. 키를 누르거나 클릭하면 잠깁니다.",
         "hintLinux": "시스템이 더 이상 화면을 자동으로 끄거나 잠그지 않습니다. 자리를 비우면 프라이버시 화면이 가리고 AI는 계속 작업합니다. 키를 누르거나 클릭하면 잠깁니다.",
@@ -3798,7 +3808,8 @@
             "hint": "ASR 서비스가 구현한 메시지 형식을 선택하세요.",
             "ariaLabel": "사용자 지정 실시간 ASR 프로토콜",
             "openai": "OpenAI 전사",
-            "qwen": "Qwen 실시간 ASR"
+            "qwen": "Qwen 실시간 ASR",
+            "openaiHttpBatch": "OpenAI 호환 HTTP 배치 전사"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3809,7 +3820,8 @@
           "model": {
             "label": "ASR 모델",
             "hint": "서비스가 허용하는 정확한 음성 인식 모델 ID를 입력하세요.",
-            "placeholder": "음성 인식 모델 ID"
+            "placeholder": "음성 인식 모델 ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API 키",
@@ -3820,7 +3832,25 @@
             "savedPlaceholder": "키 저장됨 — 새 값을 입력하면 교체됩니다",
             "clear": "키 삭제"
           },
-          "save": "음성 서비스 저장"
+          "save": "음성 서비스 저장",
+          "httpBatchNotice": "녹음이 끝나면 OpenAI 호환 POST /v1/audio/transcriptions 엔드포인트를 호출합니다. 전용 URL과 키를 입력하거나 설정된 OpenAI 호환 모델 제공자를 재사용할 수 있습니다.",
+          "providerSource": {
+            "label": "연결 소스",
+            "hint": "전용 HTTP URL과 키를 입력하거나 설정된 OpenAI 호환 모델 제공자를 재사용하세요.",
+            "ariaLabel": "사용자 지정 HTTP 배치 ASR 연결 소스",
+            "standalone": "사용자 지정 URL 및 API 키",
+            "standaloneHint": "아래에 입력한 URL과 로컬에 암호화 저장된 API 키 사용",
+            "unsupported": "이 모델 제공자는 HTTP 배치 전사를 지원하지 않습니다.",
+            "missingKey": "이 모델 제공자에 저장된 API 키가 없습니다.",
+            "unavailable": "선택한 모델 제공자를 사용할 수 없거나 더 이상 설정되어 있지 않습니다.",
+            "activeEndpoint": "선택한 모델 제공자의 자격 증명 및 주소 재사용: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "기본 URL 또는 엔드포인트 URL",
+            "hint": "https:// 기본 URL(로컬 루프백만 http:// 허용) 또는 전체 /v1/audio/transcriptions URL을 입력하세요. /v1은 중복되지 않습니다.",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "자격 증명, #프래그먼트, 지원하지 않는 쿼리 매개변수 없이 유효한 https:// URL(로컬 루프백만 http:// 허용)을 입력하세요."
+          }
         },
         "credential": {
           "gatewayKey": "AI 게이트웨이가 선택한 실시간 ASR 경로를 지원해야 합니다",
@@ -3834,7 +3864,8 @@
           "elevenlabsMissing": "ElevenLabs 키(환경 변수)가 설정되지 않아 이 모델을 사용할 수 없습니다.",
           "customAsrConfigMissing": "음성 입력을 시작하기 전에 실시간 ASR 서비스 설정을 모두 입력하고 저장하세요.",
           "customAsrKeyMissing": "사용자 지정 실시간 ASR 서비스의 API 키를 입력하고 저장하세요.",
-          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요."
+          "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요.",
+          "customAsrProviderUnavailable": "선택한 모델 제공자를 사용할 수 없거나 HTTP 배치 전사를 지원하지 않습니다."
         },
         "manageProviders": "모델 제공자 열기",
         "reset": "기본값으로 복원",
@@ -5104,7 +5135,6 @@
           "pricing": "가격",
           "pricingLabel": "가격",
           "noPricing": "이 경로의 가격 데이터가 없습니다",
-          "mediaPrice": "100만 토큰당 {{price}}, 실제 사용량에 따라 청구",
           "perMtok": "/ 100만 tokens",
           "discount": "할인",
           "reasoningToggle": "자동 · 생각 켜기/끄기",
@@ -5633,7 +5663,14 @@
         "manualAdd": "모델 직접 추가",
         "manualId": "모델 ID",
         "saveProvider": "제공자 저장",
-        "removeModel": "모델 제거"
+        "piOnlyHint": "이 연결은 우선 Pi에서만 사용됩니다. 저장한 후 “{{edit}}”에서 Claude Code 또는 Codex를 설정하세요.",
+        "removeModel": "모델 제거",
+        "manualContextWindow": "컨텍스트 상한 (선택 사항)",
+        "manualContextWindowHint": "모델이 실제로 지원하는 용량에 따라 토큰 수 또는 K, M을 입력하세요. 모르면 비워 두세요.",
+        "manualContextWindowUnverified": "컨텍스트 윈도우 미확인",
+        "manualContextWindowUnverifiedHint": "컨텍스트 윈도우가 확인되지 않았습니다. 여기서 선택적으로 입력하거나 저장 후 모델의 ‘고급 설정’에서 설정할 수 있습니다.",
+        "editContextWindow": "상한 설정",
+        "manualContextWindowValue": "컨텍스트 상한: {{tokens}} tokens"
       },
       "byok": {
         "managed": "조직에서 연결 및 모델 관리",
@@ -6509,6 +6546,8 @@
       },
       "emptySlot": "선택 안 함",
       "customHint": "선택한 순서대로 시도하며, 내장 모델을 사용할 수 없을 때는 자동 리뷰에도 사용합니다. 선택한 제공자에게 메시지와 참조 콘텐츠, Agent의 공개 텍스트(참고용), 작업·동작의 상세 정보(차단된 동작 포함), 요청자의 신원과 권한, 파일 경로, 운영 체제를 포함한 리뷰 맥락이 전송됩니다.",
+      "autoReviewBillingHint": "앱의 자동 리뷰는 보조 모델보다 먼저 내장 리뷰 모델을 사용합니다. 먼저 유료 Cindy AI 리뷰 모델, 그다음 사용할 수 있는 내장 OpenAI 구독 리뷰 모델입니다. 따라서 보조 모델만 바꾼다고 리뷰가 Cindy AI 잔액을 사용하지 않는 것은 아닙니다. 사용자 지정 보조 체인은 이러한 내장 후보를 사용할 수 없게 된 뒤에만 시도됩니다. 엔진 자체의 네이티브 리뷰는 이 앱 자동 리뷰와 별개입니다.",
+      "autoReviewDisableCindyHint": "Cindy AI를 전혀 사용하지 않으려면 모델 제공자에서 Cindy AI 제공자를 비활성화하고 사용자 지정에서 다른 제공자의 모델을 선택하세요. 제공자 비활성화는 전역적으로 적용됩니다. 해당 제공자의 모델은 리뷰나 보조 기능뿐 아니라 어디에서도 사용할 수 없으며 자동 추천도 사용할 수 없습니다. 그래도 사용할 수 있는 OpenAI 구독 리뷰 모델이 사용자 지정 폴백보다 먼저 시도됩니다.",
       "compatibilityHint": "호환되는 텍스트 모델만 표시됩니다. 이미지 전용 소스와 Google 기본 프로토콜 등 지원되지 않는 프로토콜은 표시되지 않습니다. Gemini 텍스트 모델은 OpenAI Chat을 사용하는 Google Gemini API 연결을 추가하세요.",
       "claudeSubscriptionHint": "Claude 구독은 내장 Claude Code 엔진에서 사용할 수 있습니다. 여기서 Claude 모델을 사용하려면 API 키가 설정된 호환 제공자를 선택하세요. API 사용 요금은 구독과 별도로 청구됩니다.",
       "signInHint": "Cindy에 로그인하면 자동 추천을 사용할 수 있습니다. 로그인하지 않은 상태에서는 「사용자 지정」에서 설정된 다른 제공자의 모델을 선택하세요.",
@@ -6721,6 +6760,15 @@
       "choose": "디렉터리 선택",
       "clear": "기본값 지우기",
       "failed": "기본 작업 디렉터리를 저장하지 못했습니다. 다시 시도해 주세요."
+    },
+    "taskEditor": {
+      "title": "외부 편집기",
+      "label": "선호하는 편집기",
+      "hint": "로컬 작업의 폴더 이름 옆에 버튼을 표시해 현재 디렉터리나 worktree를 이 편집기에서 열 수 있습니다.",
+      "off": "버튼 숨기기",
+      "saveFailed": "편집기 설정을 저장할 수 없습니다",
+      "open": "{{editor}}(으)로 현재 작업 디렉터리 열기",
+      "openFailed": "{{editor}}(으)로 이 디렉터리를 열 수 없습니다. 앱이 설치되어 있고 디렉터리가 아직 있는지 확인하세요."
     },
     "linkOpen": {
       "title": "링크 열기",
@@ -7578,6 +7626,7 @@
           "NOT_OWNER": "이 중계는 배포하거나 시작한 컴퓨터에서만 관리할 수 있습니다.",
           "BUSY": "배포가 진행 중입니다. 잠시 기다려 주세요.",
           "INVALID_ADDRESS": "http://와 포트 없이 공인 IP 또는 도메인을 입력하세요.",
+          "BOOTSTRAP_SAVE_FAILED": "파일을 저장할 수 없습니다. 쓰기 가능한 폴더를 선택하세요.",
           "NO_DEPLOYMENT": "아직 서버에 배포하지 않았습니다.",
           "OWNER_MISMATCH": "중계가 보낸 인증서를 공유 링크의 소유자가 발급하지 않았습니다. 가짜 중계에 연결되었을 수 있어 참여를 중단했습니다.",
           "OWNER_UNAVAILABLE": "'{{device}}'에서 응답이 없습니다. 그 컴퓨터에서 Cindy가 켜져 있고 온라인인지 확인하거나 공유 링크를 받아 주세요.",
@@ -7740,6 +7789,7 @@
           "version": "중계 버전",
           "latest": "최신 버전",
           "remove": "이 중계 제거",
+          "exportBootstrap": "Agent-Net 초기화 파일 내보내기",
           "protocolsBoth": "Device Link와 Agent-Net 지원",
           "protocolsLegacy": "Device Link만 지원",
           "upgradeForSharing": "업그레이드하면 다른 계정과 공유할 수 있습니다",
@@ -9235,7 +9285,7 @@
       },
       "sections": {
         "defaults": "새 작업 기본값",
-        "defaultsHint": "메시지로 새 작업을 열 때 이 설정을 씁니다.",
+        "defaultsHint": "메시지로 새 작업을 열 때 이 설정을 씁니다. 모델을 바꾸면 기존 작업도 다음 메시지부터 함께 바뀝니다.",
         "chats": "그룹과 DM",
         "chatsHint": "행을 열면 그 채팅만의 프로젝트, 모델, 권한을 정할 수 있습니다. 정하지 않은 항목은 위의 기본값을 따릅니다.",
         "more": "추가 설정",
@@ -9249,6 +9299,35 @@
         "emptyDescription": "먼저 하나를 연결하세요. 나중에 더 추가할 수 있습니다.",
         "addTitle": "봇 추가",
         "officialBadge": "공식"
+      },
+      "existing": {
+        "notFollowing_one": "기존 작업 {{count}}개가 이 모델을 따르지 않습니다",
+        "notFollowing_other": "기존 작업 {{count}}개가 이 모델을 따르지 않습니다",
+        "follow": "이 모델로 바꾸기",
+        "followed_one": "작업 {{count}}개가 다음 메시지부터 이 모델을 씁니다",
+        "followed_other": "작업 {{count}}개가 다음 메시지부터 이 모델을 씁니다",
+        "followFailed": "기존 작업의 모델을 바꾸지 못했습니다. 다시 시도하세요."
+      },
+      "changeAll": {
+        "title": "모든 모델 바꾸기",
+        "hint": "봇, 프로젝트, 기존 작업을 한 번에 같은 모델로 바꿉니다",
+        "model": "새 모델",
+        "bots": "봇",
+        "none": "없음",
+        "projects": "프로젝트",
+        "projectsHint": "모델을 따로 설정하지 않은 프로젝트는 기본값을 따라 함께 바뀝니다",
+        "projectsValue_one": "따로 설정 {{count}}개",
+        "projectsValue_other": "따로 설정 {{count}}개",
+        "tasks": "기존 작업",
+        "tasksHint": "다음 메시지부터 새 모델을 씁니다",
+        "tasksValue_one": "{{count}}개",
+        "tasksValue_other": "{{count}}개",
+        "unchanged": "그룹이나 DM에서 따로 고른 모델과 모든 권한은 그대로입니다.",
+        "confirm": "모두 바꾸기",
+        "done_one": "모두 바꿨습니다. 기존 작업 {{count}}개가 다음 메시지부터 새 모델을 씁니다",
+        "done_other": "모두 바꿨습니다. 기존 작업 {{count}}개가 다음 메시지부터 새 모델을 씁니다",
+        "partial": "바꾸지 못했습니다: {{names}}. 기존 작업은 아직 바뀌지 않았습니다. 다시 시도하세요.",
+        "unsupported": "{{names}}: 이 모델을 지원하지 않아 그대로 두었습니다."
       }
     },
     "shortcuts": {
@@ -9664,6 +9743,10 @@
         "globalOccupied": "다른 앱에서 사용 중입니다. 다른 조합을 선택하세요"
       },
       "items": {
+        "show-main-window": {
+          "label": "메인 창 표시",
+          "description": "다른 앱을 사용하는 중에도 {{appName}} 창을 맨 앞으로 가져옵니다"
+        },
         "away-guard": {
           "label": "프라이버시 화면 열기",
           "description": "즉시 모든 화면을 가려 AI가 계속 작업하도록 하고, 키를 누르거나 클릭하면 Mac을 잠급니다"
@@ -10196,6 +10279,7 @@
         "rerecord": "다시 입력"
       },
       "yielded": {
+        "savedVoice": "이 계정에서는 음성 입력이 이 키 조합을 사용하고 있습니다. 음성 입력에서 이 키를 더 이상 사용하지 않으면 저장한 단축키가 다시 작동합니다.",
         "shortcut": "기존 “{{name}}” 설정과 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다.",
         "voice": "음성 입력 단축키와 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다."
       },
@@ -11897,10 +11981,21 @@
       }
     },
     "mcp": {
+      "oauthSave": "저장 후 OAuth 로그인",
+      "oauthSignIn": "OAuth 로그인",
+      "oauthConnected": "OAuth 연결됨",
+      "oauthFailed": "저장했습니다. OAuth 로그인에 실패했습니다. 주소를 확인하고 다시 시도하세요.",
+      "oauthRemote": "OAuth가 필요하면 이 컴퓨터의 설정 → 외부 도구에서 로그인하세요.",
       "title": "외부 도구",
       "subtitle": "직접 만든 원격 MCP 서버를 연결합니다. HTTP / Streamable HTTP 서버는 Claude와 Codex 모두에서 사용 가능하며, SSE는 Claude 전용입니다.",
       "cancel": "취소",
       "save": "저장",
+      "initialize": {
+        "oauth": "Bearer 인증이 필요합니다. OAuth 토큰을 확인하세요.",
+        "unauthorized": "인증에 실패했습니다. 자격 증명을 확인하세요.",
+        "server": "서버 오류입니다. 나중에 다시 시도하세요.",
+        "network": "연결에 실패했습니다. 네트워크와 URL을 확인하세요."
+      },
       "editAria": "편집",
       "deleteAria": "삭제",
       "addCustom": {
@@ -13364,7 +13459,7 @@
       "filterRgUnavailable": "원격 머신에 ripgrep이 설치되어 있지 않아 파일명 필터를 사용할 수 없습니다",
       "filterIndexFailed": "파일 인덱싱에 실패했습니다",
       "filterTruncated": "결과가 너무 많아 처음 {{limit}}개만 표시합니다. 키워드를 좁혀 주세요",
-      "deviceTooOld": "상대 기기의 {{appName}} 버전이 오래되어 원격 파일 탐색을 지원하지 않습니다. 업데이트 후 다시 시도해 주세요",
+      "channelNotAllowed": "원격 기기가 원격 파일 탐색을 제공하지 않거나 허용하지 않습니다",
       "loadFailed": "파일 트리를 불러오지 못했습니다",
       "unsupportedDropFile": "이 형식의 파일은 아직 미리 볼 수 없습니다",
       "multipleDropFilesUnsupported": "파일은 한 번에 하나만 드롭할 수 있습니다"
@@ -14372,14 +14467,14 @@
     "profile": {
       "title": "프로필",
       "changeAvatar": "아바타 변경",
-      "avatarFailed": "아바타를 변경할 수 없습니다. 5MB 미만의 PNG, JPEG 또는 WebP 이미지를 선택하세요.",
+      "avatarFailed": "아바타를 변경할 수 없습니다. 5MB 미만의 PNG, JPEG, WebP 또는 GIF 이미지를 선택하세요.",
       "summary": "자기소개",
       "summaryPlaceholder": "예: 웹소설 쓰기를 사랑하는 소설가. 유머가 있고 등장인물의 속마음을 상상하는 것을 좋아해요.",
       "keepAnimation": "애니메이션 유지",
-      "avatarOriginal": "자르지 않고 애니메이션 전체를 저장하며 EXIF 및 XMP 메타데이터는 삭제합니다.",
+      "avatarOriginal": "자르지 않고 애니메이션 전체를 저장합니다.",
       "avatarStaticCrop": "자르면 한 프레임만 남아 프로필 사진이 움직이지 않습니다.",
       "avatarAnimationTooLarge": "애니메이션이 5 MB를 초과합니다. 정지 이미지로만 자를 수 있습니다.",
-      "avatarSelectionFailed": "이미지를 읽지 못했어요. 5 MB 이하의 PNG, JPEG, WebP 이미지를 선택해 주세요.",
+      "avatarSelectionFailed": "이미지를 읽지 못했어요. 5 MB 이하의 PNG, JPEG, WebP, GIF 이미지를 선택해 주세요.",
       "personality": "성격과 대화 방식",
       "sourceLength": "{{length}} / {{limit}} UTF-16 코드 단위(앞뒤 공백 제외).",
       "sourceExcess": "한도를 {{excess}}단위 초과했습니다. 내용을 줄여야 저장할 수 있습니다.",
@@ -14810,7 +14905,10 @@
         "allBotsHint": "동반자만",
         "memberAction": "@ {{name}}",
         "openDirectChat": "1:1 채팅 열기",
-        "copyName": "이름 복사"
+        "copyName": "이름 복사",
+        "myBuddyTag": "내 동반자",
+        "inThreadHint": "이 스레드",
+        "recentHint": "최근"
       },
       "composer": {
         "label": "그룹 채팅 메시지",
@@ -15433,6 +15531,11 @@
           "accessChatHint": "그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
           "accessToolsTitle": "도구와 정보도 사용",
           "accessToolsHint": "{{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "ownedMemberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
+          "ownedMemberAccessToolsHint": "다른 멤버가 요청할 때는 {{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "memberAccessNoneHint": "이 그룹에서는 소유자만 응답을 요청할 수 있어요.",
+          "memberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 소유자의 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
+          "memberAccessToolsHint": "다른 멤버가 요청할 때는 기존 도구와 소유자의 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로 적용돼요.",
           "capabilitiesRow": "{{name}}의 도구와 권한",
           "accessMenu": "이 그룹 권한",
           "botControls": {
@@ -15642,6 +15745,11 @@
         "dissolve": "그룹 해산",
         "dissolveNote": "해산 후에는 복구할 수 없습니다. 모든 멤버의 메시지 전송과 진행 중인 작업이 중단되고 초대가 만료되며 목록에서 자동으로 제거됩니다. 기록은 숨겨진 그룹 채팅이나 검색에서 다시 찾을 수 있습니다.",
         "hide": "내 목록에서 제거",
+        "hideLocally": "이 기기에서 숨기기",
+        "hideOnAllDevices": "모든 기기에서 제거",
+        "locallyHiddenGroups": "이 기기에서 숨긴 그룹 채팅",
+        "locallyHiddenGroupsEmpty": "이 기기에서 숨긴 그룹 채팅이 없습니다",
+        "hideLocallyFailed": "이 기기에서 그룹 채팅을 숨기거나 표시하지 못했습니다.",
         "hiddenGroups": "숨긴 그룹 채팅",
         "hiddenGroupsEmpty": "숨긴 그룹 채팅이 없습니다",
         "checkingRestore": "그룹 채팅이 이미 복원되었을 수 있습니다. 최신 목록을 확인하고 있습니다.",
@@ -16590,6 +16698,8 @@
       "nestedCount_other": "작업 {{count}}개",
       "viewAllTasks_other": "전체 {{count}}개 보기",
       "collapseNested": "작업 접기",
+      "needsResponse_other": "{{count}}건 응답 필요",
+      "expandNested": "작업 펼치기",
       "separateWindowNotice": "실시간 진행 상황은 메인 창에서 확인해 주세요.",
       "addAutomation": "새로 만들기",
       "noAutomations": "연결된 자동화가 없습니다",
@@ -18146,6 +18256,7 @@
       "viewAvailableEngines": "이 모델에서 사용 가능한 엔진 보기…",
       "effortStatus": {
         "unknown": "이 연결에서는 강도 단계 정보를 제공하지 않았습니다",
+        "unknownManual": "이 모델의 고급 설정에서 강도 단계를 수동으로 선택할 수 있습니다.",
         "fixed": "고정",
         "none": "조절 가능한 단계 없음"
       },
@@ -18448,6 +18559,7 @@
       "taskInactive": "이 작업은 현재 메시지를 받을 수 없습니다.",
       "inputNotSupported": "이 컴퓨터는 이 작업에 이런 유형의 메시지를 보내는 기능을 지원하지 않습니다.",
       "taskClearedBeforeSend": "작업이 비워졌거나 비워지는 중입니다. 메시지는 이 기기에 저장되어 있습니다.",
+      "pluginEngineLeadOnly": "상대 컴퓨터는 이 플러그인 엔진 작업의 메시지를 Lead의 컴퓨터에서만 받습니다.",
       "invalidInput": "내용이 올바르지 않아 컴퓨터에서 메시지를 거부했습니다.",
       "maintenanceRetry": "호스트가 유지보수를 준비하고 있습니다. 초안은 보관되었습니다. 잠시 후 다시 시도해 주세요.",
       "profileInUseByDesktop": "이 데이터는 단독으로 실행 중인 Cindy 데스크톱 앱이 사용하고 있습니다. 앱을 종료한 후 다시 보내세요.",
@@ -19568,7 +19680,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "이 채팅에 사용 가능한 모델을 선택하거나, 주 컴퓨터의 설정 → 모델 제공자 → 스마트 라우팅에서 동반자의 모델을 설정한 뒤 원래 메시지를 다시 시도하세요.",
-      "companionDefaultModelHint": "{{message}} 방금 동반자들의 기본 모델을 변경했다면 「제공자 → 스마트 라우팅」에서 원래 모델로 되돌릴 수 있습니다.",
+      "companionDefaultModelHint": "{{message}} 방금 동반자들의 기본 모델을 변경했다면 「제공자 → 스마트 라우팅」에서 원래 모델로 되돌릴 수 있습니다. 그래도 전환되지 않으면 동반자 설정에서 「동반자 다시 시작」을 선택해 컨텍스트를 다시 준비하세요(대화 기록과 대기 중인 메시지는 유지되고, 실패한 대기 중 모델 선택은 정리됩니다). 다시 시작한 뒤 사용 가능한 모델이나 더 작은 컨텍스트 창의 모델을 다시 선택해 보내세요.",
       "companionRequestTooLarge": "이 동반자 대화가 로컬 프록시 요청 크기 한도를 초과했습니다. 텍스트 진행 상황과 대기열을 유지한 채 압축하거나 재구성해 이어갈 수 있습니다.",
       "requestStillTooLarge": "압축 또는 재구성 후에도 요청이 크기 한도를 초과합니다. 다시 전송하지 않았습니다. 메시지를 줄이거나 큰 첨부 파일을 제거한 뒤 다시 시도해 주세요.",
       "compactAndRecoverCompanion": "압축하고 동반자 대화 복구",
@@ -19590,10 +19702,13 @@
       "sharedTurnBusy": "메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터가 아직 이전 메시지를 처리하고 있습니다. 잠시 후 다시 시도하세요.",
       "sharedTurnStopped": "메시지를 보내지 못했습니다. Agent를 실행하는 컴퓨터가 보내기 전에 중지했습니다.",
       "acpPluginUpdateInterrupted": "엔진 플러그인을 업데이트하기 위해 중지하여 이번 응답이 중단되었습니다. 플러그인이 다시 시작되면 원래 작업에서 계속할 수 있습니다.",
+      "acpInlineMediaLimit": "이 대화의 이미지와 기타 미디어의 총 크기가 엔진 한도를 초과했습니다.",
+      "continueWithText": "텍스트만으로 계속하기",
       "acpExecutorStepInterrupted": "플러그인 엔진에서 내부 실행 상태 오류가 발생해 이번 응답이 중단되었습니다. 이 작업에서 다시 시도하거나 계속하면 새 엔진 프로세스로 이어서 진행합니다.",
       "byokModelRelayRevoked": "기업 BYOK 모델 사용 권한이 더 이상 유효하지 않습니다. 계속 사용할 수 있는지 확인한 후 다시 시도하세요.",
       "byokPluginBindingRemoved": "관리자가 이 모델의 플러그인 엔진을 비활성화했습니다. 계속하려면 다른 모델을 선택하세요.",
       "acpModelNotOffered": "플러그인 엔진을 시작할 때 선택한 모델을 사용할 수 없었습니다.",
+      "piModelUnavailable": "선택한 모델이 현재 Pi 모델 카탈로그에 없습니다. 다른 모델을 선택한 후 다시 시도하세요.",
       "turnPolicyUnsupported": "이 엔진은 이 채팅에서 필요한 메시지별 권한 확인을 지원하지 않습니다. Codex 등 다른 엔진으로 바꾼 뒤 원래 채팅에서 다시 보내세요.",
       "chooseAnotherModel": "다른 모델 선택",
       "imageOmitted": "이미지 ‘{{name}}’이(가) 손상되어 건너뛰었습니다. 텍스트는 유지됩니다. 필요하면 다른 이미지를 보내세요.",
@@ -19667,6 +19782,7 @@
       "networkReconnecting": "연결이 끊어졌습니다. 다시 연결하는 중({{attempt}}/{{maxAttempts}})…",
       "overloadRetrying": "모델 프로바이더가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
       "rateLimitRetrying": "요청이 속도 제한에 걸렸습니다. 자동으로 다시 시도하는 중({{attempt}}/{{maxAttempts}})…",
+      "rateLimitRetryingWithReset": "요청이 속도 제한에 걸렸습니다. 자동으로 다시 시도하는 중({{attempt}}/{{maxAttempts}}). {{resetAt}} 이후 다시 시도할 수 있을 것으로 예상됩니다.",
       "overloadBusy": "모델 프로바이더가 일시적으로 혼잡해 가용 용량이 없습니다. 「다시 시도」를 누르거나 다른 모델로 전환하세요.",
       "overloadBusyNoRetry": "모델 프로바이더가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterrupted": "모델 프로바이더의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",
@@ -19820,6 +19936,7 @@
       "enablePlugin": "플러그인 켜기",
       "dismissTitle": "이전 실패 알림 닫기"
     },
+    "worktreeCheckoutPending": "체크아웃 대기 중입니다. 예약된 브랜치 {{branch}}는 작업 공간을 체크아웃할 때 생성됩니다. 그 전에는 플러그인 호출과 외부 접근이 제한됩니다. 이 상태에서 도구가 보이지 않아도 플러그인 설치, 권한 또는 게이트웨이 상태를 판단할 수 없습니다.",
     "worktreeRestoreBanner": {
       "text": "이 작업의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
       "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",
@@ -20400,6 +20517,7 @@
       "addPrToHeader": "상단에 추가",
       "prAlreadyInHeader": "이미 상단에 표시됨",
       "prAddedToHeader": "상단에 추가했습니다. 상태도 이 작업과 함께합니다.",
+      "prAssociated": "이 작업에 연결했습니다",
       "prAssociatedNotInHeader": "연결됨, 상단에는 표시되지 않음",
       "prSaved": "연결을 저장했습니다.",
       "prSavedNotInHeader": "연결을 저장했습니다. 상단의 세 자리가 모두 찼습니다. 작업 상단의 PR 관리에서 이 PR을 고정할 수 있습니다.",
@@ -21181,6 +21299,7 @@
     },
     "layout": {
       "new": "새로 만들기",
+      "newHint": "새로 만드는 것은 일반 작업이며 동반자에게 자동으로 배정되지 않습니다",
       "automations": "자동화",
       "markAllAsRead": "모두 읽음으로 표시",
       "markedAsRead_one": "{{count}}개 실행을 읽음으로 표시했습니다",
@@ -21387,6 +21506,7 @@
         "acp": "플러그인 엔진"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "프로젝트",
         "flat": "평면 목록",
         "device": "기기",
@@ -21395,6 +21515,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "프로젝트 안에서 worktree별로 묶기",
         "device": "최상위",
         "dialogue": "프로젝트가 없는 작업",
         "automation": "자동화 실행",
@@ -21843,6 +21964,7 @@
       },
       "railNavCount": "작업 {{count}}개",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "프로젝트",
         "dialogue": "대화",
         "automation": "자동화",
@@ -25213,6 +25335,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "역할 및 식별자",
         "customRole": "사용자 지정",
         "roleName": "사용자 지정 역할 이름",
         "customRoleRequired": "사용자 지정 역할 이름을 입력하세요",
@@ -25669,6 +25792,7 @@
       "cleared": "목표를 지웠습니다"
     },
     "wake": "목표 깨우기",
+    "wakeByMessage": "계속하려면 메시지를 보내세요.",
     "networkResumeNotice": "네트워크가 복구되어 목표를 계속 진행합니다"
   },
   "review": {
@@ -28468,6 +28592,10 @@
   "crashDiagnosis": {
     "title": "Cindy가 예기치 않게 종료되었습니다",
     "description": "원인을 진단할까요? 종료 정보와 민감 정보를 제거한 로그를 작업 초안으로 준비합니다. 확인 후 전송할 수 있습니다. 강제 종료나 정전으로도 발생할 수 있습니다.",
+    "windowProcessKilled": {
+      "title": "Cindy의 창 프로세스가 외부에서 종료되었습니다",
+      "description": "다른 프로그램이나 시스템이 창 프로세스를 강제로 종료하여 Cindy가 닫혔습니다. 원인을 진단할까요? 종료 정보와 민감 정보를 제거한 로그를 작업 초안으로 준비합니다. 확인 후 전송할 수 있습니다."
+    },
     "diagnose": "문제 진단",
     "later": "나중에",
     "logExcerpt": "관련 로그(발췌, 일부 누락 가능)",

@@ -1373,8 +1373,12 @@
   "remoteDesktop": {
     "windowsTitle": "锁屏控制",
     "windowsready": "已为本次运行的 Cindy 开启。重新启动 Cindy 后需要再次由管理员授权。",
-    "windowsmissing": "普通桌面无需额外授权。要操作锁屏界面或管理员提示，请在这台电脑上确认管理员授权。重启或更新 Cindy 后需重新授权。",
-    "windowsinstallRequired": "找不到 Cindy 的安装位置，请重新启动 Cindy 后重试。",
+    "windowsmissing": "普通桌面无需额外授权。要操作锁屏界面或管理员提示，请在这台电脑上确认管理员授权。",
+    "windowsstopped": "服务已注册，但已停止。",
+    "windowsmismatch": "已注册的服务与当前版本不匹配。",
+    "windowsrefused": "服务正在运行，但未接受本次连接。",
+    "windowsinstallRequired": "需要先准备锁屏控制组件。",
+    "windowsSessionHint": "管理员授权仅在本次运行期间有效，重启或更新 Cindy 后需重新授权。",
     "windowsunavailable": "暂时无法确认锁屏控制状态，请重新检测。",
     "windowsEnable": "授权开启",
     "windowsDisable": "移除服务",
@@ -2159,6 +2163,8 @@
       "tasks": "任务",
       "tokenUnit": "token",
       "noTasksToday": "今天还没有任务",
+      "pinPanel": "固定卡片",
+      "unpinPanel": "取消固定",
       "tabUnread": "未读",
       "tabOngoing": "进行中",
       "tabUsage": "今日用量",
@@ -2687,21 +2693,13 @@
         "width": "内容宽度",
         "hint": "按对话区扣除两侧留白后的宽度计算。窄栏会自动调整。"
       },
+      "selectionMenuPlacement": {
+        "label": "选中文字时的菜单位置",
+        "auto": "自动",
+        "below": "优先下方"
+      },
       "title": "外观",
       "modeLabel": "显示模式",
-      "limitedAppearance": {
-        "label": "界面特效",
-        "mascot": "节日猫咪",
-        "options": {
-          "off": "无",
-          "christmas": "圣诞白雪"
-        },
-        "menu": {
-          "hideMascot": "隐藏猫咪",
-          "closeAll": "关闭所有",
-          "openSettings": "前往外观设置"
-        }
-      },
       "appIcon": {
         "label": "Dock 图标",
         "description": "选择应用在 Dock 中使用的图标",
@@ -3033,6 +3031,18 @@
           "label": "离开多久后打开隐私屏",
           "hint": "键盘鼠标没人碰这么久后，盖上隐私屏。默认与系统熄屏时间一致。",
           "system": "按系统熄屏时间"
+        },
+        "appearance": {
+          "label": "隐私屏外观",
+          "hint": "默认显示插画、标志和状态提示，纯黑只显示黑屏，自定义图片在所有显示器上全屏显示你选择的图片。",
+          "default": "默认画面",
+          "black": "纯黑",
+          "custom": "自定义图片",
+          "customHint": "隐私屏显示期间，所有显示器都会全屏显示这张图片。",
+          "customPreview": "自定义隐私屏图片",
+          "change": "更换图片",
+          "clear": "清除图片",
+          "customImageInvalid": "无法使用这张图片。请选择不超过 20 MB、总像素不超过 40,000,000 的 PNG、JPEG 或 WebP 图片。"
         },
         "hintWindows": "开启后阻止电脑空闲休眠。本机任务运行或即将开始时保持屏幕常亮。没有任务时，屏幕仍可能熄灭或锁定。离开后改由隐私屏遮住屏幕，屏幕未锁定时 AI 可以继续操作；有人按键或点按会锁定。",
         "hintLinux": "系统不再自动熄屏和锁定，离开后改由隐私屏遮住屏幕，AI 可以继续操作；有人按键或点按才会锁定。",
@@ -3798,7 +3808,8 @@
             "hint": "请选择 ASR 服务实际实现的消息格式。",
             "ariaLabel": "自定义实时 ASR 协议",
             "openai": "OpenAI 转写协议",
-            "qwen": "Qwen 实时 ASR"
+            "qwen": "Qwen 实时 ASR",
+            "openaiHttpBatch": "OpenAI 兼容 HTTP 批量转写"
           },
           "websocketUrl": {
             "label": "WebSocket 地址",
@@ -3809,7 +3820,8 @@
           "model": {
             "label": "ASR 模型",
             "hint": "填写该服务实际接受的语音识别模型 ID。",
-            "placeholder": "语音识别模型 ID"
+            "placeholder": "语音识别模型 ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API Key",
@@ -3820,7 +3832,25 @@
             "savedPlaceholder": "Key 已保存；输入新值可替换",
             "clear": "移除 Key"
           },
-          "save": "保存语音服务"
+          "save": "保存语音服务",
+          "httpBatchNotice": "录音结束后调用 OpenAI 兼容的 POST /v1/audio/transcriptions 接口转写。可填写独立地址和 Key，或复用已配置的 OpenAI 兼容模型供应商。",
+          "providerSource": {
+            "label": "连接来源",
+            "hint": "可填写独立 HTTP 地址和 Key，或复用已配置的 OpenAI 兼容模型供应商。",
+            "ariaLabel": "自定义 HTTP 批量 ASR 连接来源",
+            "standalone": "独立地址和 API Key",
+            "standaloneHint": "使用下方填写的地址和本地加密保存的 API Key",
+            "unsupported": "该模型供应商不支持 HTTP 批量转写。",
+            "missingKey": "该模型供应商尚未保存可用的 API Key。",
+            "unavailable": "所选模型供应商已失效或未配置。",
+            "activeEndpoint": "将复用所选模型供应商的凭证与地址：{{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base URL 或完整接口地址",
+            "hint": "填写 https:// 基础地址（本机回环可用 http://）或完整 /v1/audio/transcriptions 地址，会自动规范化且不重复拼接 /v1。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "请输入有效的 https:// 地址（仅本机回环允许 http://），不能包含内嵌凭据、#片段或不支持的查询参数。"
+          }
         },
         "credential": {
           "gatewayKey": "需要 AI 网关支持所选实时 ASR 路由",
@@ -3834,7 +3864,8 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（环境变量），当前模型无法使用。",
           "customAsrConfigMissing": "请先完整填写并保存实时 ASR 服务配置，再开始语音输入。",
           "customAsrKeyMissing": "请为自定义实时 ASR 服务填写并保存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。"
+          "codexRealtimeUnsupported": "Codex 登录不能用于实时语音识别，请选择受支持的 ASR 服务。",
+          "customAsrProviderUnavailable": "所选模型供应商不可用或不支持 HTTP 批量转写，请重新选择或改用独立配置。"
         },
         "manageProviders": "前往模型供应商",
         "reset": "恢复默认",
@@ -5104,7 +5135,6 @@
           "pricing": "报价",
           "pricingLabel": "报价",
           "noPricing": "该路由没有报价数据",
-          "mediaPrice": "每百万 tokens {{price}}，按实际用量计费",
           "perMtok": "/ 百万 tokens",
           "discount": "折扣",
           "reasoningToggle": "自动 · 思考开关",
@@ -5633,7 +5663,14 @@
         "manualAdd": "手动添加模型",
         "manualId": "模型 ID",
         "saveProvider": "保存供应商",
-        "removeModel": "移除模型"
+        "piOnlyHint": "此连接将先用于 Pi。保存后，可在「{{edit}}」中配置 Claude Code 或 Codex。",
+        "removeModel": "移除模型",
+        "manualContextWindow": "上下文上限（选填）",
+        "manualContextWindowHint": "按模型实际支持的容量填写 token 数，或使用 K、M、万；未知可留空。",
+        "manualContextWindowUnverified": "上下文窗口未核实",
+        "manualContextWindowUnverifiedHint": "上下文窗口未核实。可在此选填，也可保存后在模型的「高级设置」中填写。",
+        "editContextWindow": "填写上限",
+        "manualContextWindowValue": "上下文上限：{{tokens}} tokens"
       },
       "byok": {
         "managed": "由企业管理连接与模型",
@@ -6509,6 +6546,8 @@
       },
       "emptySlot": "未选择",
       "customHint": "所选模型按顺序尝试；内置审核模型不可用时，也用于自动审核兜底。所选供应商会收到审核上下文，包括消息与引用内容、Agent 的公开文字（仅作参考）、任务与操作详情及拦截记录、身份与权限、文件路径和操作系统。",
+      "autoReviewBillingHint": "Cindy 应用的自动审核会先使用内置审核模型，再用辅助模型：先是付费的 Cindy AI 审核模型，其次是可用的内置 OpenAI 订阅审核模型。因此，只更换辅助模型并不能避免审核消耗 Cindy AI 余额。自定义辅助链只会在这些内置候选都不可用后才被尝试。引擎自身的原生审核与这里的应用自动审核是两回事。",
+      "autoReviewDisableCindyHint": "如果完全不用 Cindy AI，请在模型供应商中停用 Cindy AI 供应商，并在自定义中选择其他供应商的模型。停用供应商是全局的：该供应商的模型在所有地方都不可用，不只是自动审核和辅助功能，自动推荐也无法使用。即便如此，可用的 OpenAI 订阅审核模型仍会先于你的自定义兜底被尝试。",
       "compatibilityHint": "这里只列出兼容的文本模型。仅生图来源和暂不支持的协议（包括 Google 原生协议）不会出现。使用 Gemini 文本模型时，添加采用 OpenAI Chat 的 Google Gemini API 连接。",
       "claudeSubscriptionHint": "Claude 订阅适用于内置 Claude Code 引擎。要在此使用 Claude 模型，请选择已配置 API 密钥的兼容供应商。API 用量与订阅分开计费。",
       "signInHint": "登录 Cindy 后可使用自动推荐；未登录时请在自定义中选择已配置的其他供应商模型。",
@@ -6686,6 +6725,15 @@
       "choose": "选择目录",
       "clear": "清除默认目录",
       "failed": "保存默认工作目录失败，请重试"
+    },
+    "taskEditor": {
+      "title": "外部编辑器",
+      "label": "首选编辑器",
+      "hint": "在本机任务的目录名旁显示按钮，用所选编辑器打开当前目录或 worktree。",
+      "off": "隐藏按钮",
+      "saveFailed": "无法保存编辑器偏好",
+      "open": "用 {{editor}} 打开当前工作目录",
+      "openFailed": "无法用 {{editor}} 打开此目录，请确认已安装该应用且目录仍然存在。"
     },
     "linkOpen": {
       "title": "打开链接",
@@ -7578,6 +7626,7 @@
           "NOT_OWNER": "只有部署或开启这个中转的电脑才能管理它。",
           "BUSY": "正在部署，请稍候。",
           "INVALID_ADDRESS": "请填写公网 IP 或域名，不带 http:// 和端口。",
+          "BOOTSTRAP_SAVE_FAILED": "无法保存初始化文件，请选择可写的位置重试。",
           "NO_DEPLOYMENT": "还没有部署到服务器。",
           "OWNER_MISMATCH": "中转返回的证书不是分享链接里的分享者签发的，可能连到了别人伪造的中转，已停止加入。",
           "OWNER_UNAVAILABLE": "「{{device}}」没有回应。请确认它开着 Cindy 并已联网，或请它分享链接给你。",
@@ -7740,6 +7789,7 @@
           "version": "中转版本",
           "latest": "已是最新",
           "remove": "移除这个中转",
+          "exportBootstrap": "导出 Agent-Net 初始化文件",
           "protocolsBoth": "支持 Device Link 和 Agent-Net",
           "protocolsLegacy": "只支持 Device Link",
           "upgradeForSharing": "升级后可分享给其他账号",
@@ -9131,7 +9181,7 @@
         "saveFailed": "保存群设置失败",
         "notConnected": "机器人连上后才能列出它所在的群。下面只列出已经单独设置过的群。",
         "empty": "机器人还没有加入任何群。把机器人拉进群后，再来这里设置。",
-        "listPermission": "读不到机器人所在的群：请在飞书开放平台给这个应用开通「获取群组信息」权限。下面先列出机器人用过的群。",
+        "listPermission": "读不到机器人所在的群：请在飞书开放平台给这个应用开通「查看群信息」（im:chat:read）或「获取群组信息」（im:chat:readonly）中的任一权限，即可读取群列表。下面先列出机器人用过的群。",
         "listUnavailable": "暂时读不到机器人所在的群，下面先列出机器人用过的群。",
         "unnamed": "未命名的群（{{id}}）",
         "summaryModel": "单独设置了模型",
@@ -9235,7 +9285,7 @@
       },
       "sections": {
         "defaults": "新任务默认",
-        "defaultsHint": "收到消息开新任务时用这些设置。",
+        "defaultsHint": "收到消息开新任务时用这些设置。换模型后，已有任务从下一条消息起也会跟着换。",
         "chats": "群聊和私聊",
         "chatsHint": "点开某一行可以单独设置项目、模型和权限，没单独设置的跟随上面的默认。",
         "more": "更多设置",
@@ -9249,6 +9299,35 @@
         "emptyDescription": "选一种方式连上，之后还可以再加。",
         "addTitle": "添加机器人",
         "officialBadge": "官方"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} 个已有任务不跟随这里的模型",
+        "notFollowing_other": "{{count}} 个已有任务不跟随这里的模型",
+        "follow": "也换成这个模型",
+        "followed_one": "{{count}} 个任务从下一条消息起用这里的模型",
+        "followed_other": "{{count}} 个任务从下一条消息起用这里的模型",
+        "followFailed": "没能更换已有任务的模型，请再试一次。"
+      },
+      "changeAll": {
+        "title": "更换所有模型",
+        "hint": "把机器人、项目和已有任务一次换成同一个模型",
+        "model": "换成",
+        "bots": "机器人",
+        "none": "无",
+        "projects": "项目",
+        "projectsHint": "没单独选模型的项目跟随默认，也会一起换",
+        "projectsValue_one": "{{count}} 个单独选了模型",
+        "projectsValue_other": "{{count}} 个单独选了模型",
+        "tasks": "已有任务",
+        "tasksHint": "从下一条消息起用新模型",
+        "tasksValue_one": "{{count}} 个",
+        "tasksValue_other": "{{count}} 个",
+        "unchanged": "群聊和私聊里单独选的模型不变，所有权限也不变。",
+        "confirm": "全部更换",
+        "done_one": "已全部更换，{{count}} 个已有任务从下一条消息起用新模型",
+        "done_other": "已全部更换，{{count}} 个已有任务从下一条消息起用新模型",
+        "partial": "这些没换成：{{names}}。已有任务还没换，请再试一次。",
+        "unsupported": "{{names}} 不支持这个模型，保持不变。"
       }
     },
     "shortcuts": {
@@ -9658,6 +9737,10 @@
         "globalOccupied": "已被其他应用占用，请换一个组合键"
       },
       "items": {
+        "show-main-window": {
+          "label": "显示主窗口",
+          "description": "在其他应用中，也可以将 {{appName}} 主窗口切到前台"
+        },
         "away-guard": {
           "label": "打开隐私屏",
           "description": "立即遮住所有屏幕，AI 继续工作；有人按键或点按就锁屏"
@@ -10196,6 +10279,7 @@
         "rerecord": "重录"
       },
       "yielded": {
+        "savedVoice": "此账号的语音输入正在使用这个快捷键。按键空出后，你设置的快捷键会自动恢复。",
         "shortcut": "默认键位因与既有「{{name}}」绑定冲突已自动让位，点击右侧可重新设置",
         "voice": "默认键位因与语音输入快捷键冲突已自动让位，点击右侧可重新设置"
       },
@@ -11897,10 +11981,21 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存并用 OAuth 登录",
+      "oauthSignIn": "OAuth 登录",
+      "oauthConnected": "OAuth 已连接",
+      "oauthFailed": "已保存。OAuth 登录失败，请核对地址后重试。",
+      "oauthRemote": "如需 OAuth，请在这台电脑的设置 → 外部工具中登录。",
       "title": "外部工具",
       "subtitle": "接入你自己的远程 MCP 服务器。HTTP / Streamable HTTP 服务器 Claude 和 Codex 均可调用；SSE 仅支持 Claude。",
       "cancel": "取消",
       "save": "保存",
+      "initialize": {
+        "oauth": "需要 Bearer 授权，请检查 OAuth 令牌。",
+        "unauthorized": "未授权，请检查凭据。",
+        "server": "服务器出错，请稍后重试。",
+        "network": "连接失败，请检查网络和地址。"
+      },
       "editAria": "编辑",
       "deleteAria": "删除",
       "addCustom": {
@@ -13364,7 +13459,7 @@
       "filterRgUnavailable": "远端机器未安装 ripgrep，文件名筛选不可用",
       "filterIndexFailed": "文件索引失败",
       "filterTruncated": "结果过多，仅显示前 {{limit}} 条；请使用更具体的关键词",
-      "deviceTooOld": "对方设备的 {{appName}} 版本过旧，不支持远程文件浏览，请升级后重试",
+      "channelNotAllowed": "远端设备未提供或未允许远程文件浏览",
       "loadFailed": "文件树加载失败",
       "unsupportedDropFile": "暂时不支持展示该格式的文件",
       "multipleDropFilesUnsupported": "一次只能拖入一个文件"
@@ -14372,14 +14467,14 @@
     "profile": {
       "title": "资料",
       "changeAvatar": "更换头像",
-      "avatarFailed": "无法更换头像，请选择小于 5 MB 的 PNG、JPEG 或 WebP 图片。",
+      "avatarFailed": "无法更换头像，请选择小于 5 MB 的 PNG、JPEG、WebP 或 GIF 图片。",
       "summary": "自我介绍",
       "summaryPlaceholder": "例如：一个热爱写网文的小说家，有点幽默，喜欢琢磨人物的小心思。",
       "keepAnimation": "保留动图",
-      "avatarOriginal": "动图将完整保存，不做裁剪，并移除 EXIF 和 XMP 附带信息。",
+      "avatarOriginal": "动图将完整保存，不做裁剪。",
       "avatarStaticCrop": "裁剪后只保留一帧，头像将不再播放。",
       "avatarAnimationTooLarge": "动图超过 5 MB，只能裁剪为静态头像。",
-      "avatarSelectionFailed": "头像未能读取，请选择 5 MB 以内的 PNG、JPEG 或 WebP 图片",
+      "avatarSelectionFailed": "头像未能读取，请选择 5 MB 以内的 PNG、JPEG、WebP 或 GIF 图片",
       "personality": "性格与说话习惯",
       "sourceLength": "{{length}} / {{limit}} 个 UTF-16 单元（不计首尾空白）。",
       "sourceExcess": "超出 {{excess}} 个单元，缩短后才能保存。",
@@ -14810,7 +14905,10 @@
         "allBotsHint": "仅伙伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "打开私聊",
-        "copyName": "复制名称"
+        "copyName": "复制名称",
+        "myBuddyTag": "我的伙伴",
+        "inThreadHint": "当前话题",
+        "recentHint": "最近相关"
       },
       "composer": {
         "label": "群聊消息",
@@ -15433,6 +15531,11 @@
           "accessChatHint": "只根据群里的消息回答，不读你的记忆和私人资料，也不调用工具。",
           "accessToolsTitle": "可以用工具和资料",
           "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。",
+          "ownedMemberAccessChatHint": "其他成员提问时，只根据群里的消息回答，不读你的记忆和私人资料，也不调用工具。",
+          "ownedMemberAccessToolsHint": "其他成员提问时，可以使用 {{name}} 已有的工具和你的私人资料，结果全群可见。原有的操作审批照常；撤回后，已经做完的操作不能撤销。",
+          "memberAccessNoneHint": "群里只有所属成员能让它回应。",
+          "memberAccessChatHint": "其他成员提问时，只根据群里的消息回答，不读所属成员的记忆和私人资料，也不调用工具。",
+          "memberAccessToolsHint": "其他成员提问时，可以使用它已有的工具和所属成员的私人资料，结果全群可见。原有的操作审批照常。",
           "capabilitiesRow": "{{name}} 的工具与授权",
           "accessMenu": "在本群的权限",
           "botControls": {
@@ -15642,6 +15745,11 @@
         "dissolve": "解散群聊",
         "dissolveNote": "解散后无法恢复。所有成员将无法发送消息，进行中的工作会停止，邀请会失效，且群聊将自动从你的列表移出。如需查看历史消息，可在已隐藏的群聊或搜索中找回。",
         "hide": "从我的列表移除",
+        "hideLocally": "在本机隐藏",
+        "hideOnAllDevices": "在所有设备上移除",
+        "locallyHiddenGroups": "已在本机隐藏的群聊",
+        "locallyHiddenGroupsEmpty": "没有已在本机隐藏的群聊",
+        "hideLocallyFailed": "未能在本机隐藏或显示此群聊",
         "hiddenGroups": "已隐藏的群聊",
         "hiddenGroupsEmpty": "没有已隐藏的群聊",
         "checkingRestore": "群聊可能已恢复，正在核对最新列表。",
@@ -16590,6 +16698,8 @@
       "nestedCount_other": "{{count}} 个任务",
       "viewAllTasks_other": "查看全部 {{count}} 个",
       "collapseNested": "收起伙伴任务",
+      "needsResponse_other": "{{count}} 项需回应",
+      "expandNested": "展开伙伴任务",
       "separateWindowNotice": "请在主窗口中查看实时任务进展。",
       "addAutomation": "新建",
       "noAutomations": "暂无关联自动化任务",
@@ -18146,6 +18256,7 @@
       "viewAvailableEngines": "查看此模型可用的执行引擎…",
       "effortStatus": {
         "unknown": "此连接未提供档位信息",
+        "unknownManual": "可在该模型的「高级设置」中手动选择推理强度。",
         "fixed": "固定",
         "none": "没有可切换的档位"
       },
@@ -18448,6 +18559,7 @@
       "taskInactive": "这个任务当前无法接收消息。",
       "inputNotSupported": "这台电脑暂不支持向这个任务发送这类消息。",
       "taskClearedBeforeSend": "任务已清空或正在清空，消息仍保存在本机。",
+      "pluginEngineLeadOnly": "那台电脑只接收 Lead 所在电脑发给这个插件引擎任务的消息。",
       "invalidInput": "这条消息有无效内容，电脑未接收。",
       "maintenanceRetry": "Cindy 后台服务正在准备维护。草稿已保留，请稍后重试。",
       "profileInUseByDesktop": "这份数据正被单独运行的 Cindy 电脑端使用。请先退出它，再发送。",
@@ -19568,7 +19680,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "为此对话选择一个可用模型，或到主力电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」配置后重试原消息。",
-      "companionDefaultModelHint": "{{message}}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。",
+      "companionDefaultModelHint": "{{message}}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。若仍无法切换，请到伙伴设置里选择「重启伙伴」重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型再发送。",
       "companionRequestTooLarge": "当前伙伴对话的历史请求超过本机 Proxy 大小限制。可压缩或重建当前对话以保留文字进度与待发队列，再继续对话。",
       "requestStillTooLarge": "压缩或重建后请求仍超过大小限制，请精简当前消息或移除大附件后再试，已避免重复发送。",
       "compactAndRecoverCompanion": "压缩并恢复当前伙伴对话",
@@ -19590,10 +19702,13 @@
       "sharedTurnBusy": "本次消息未发送：运行 Agent 的电脑还在处理上一条消息。请稍后重试。",
       "sharedTurnStopped": "本次消息未发送：运行 Agent 的电脑在发出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
+      "acpInlineMediaLimit": "对话中的图片等媒体总量已超出引擎上限。",
+      "continueWithText": "仅用文字继续",
       "acpExecutorStepInterrupted": "插件引擎内部执行状态异常，本轮回复已中断。在此任务中重试或继续，Cindy 会自动重建引擎进程。",
       "byokModelRelayRevoked": "企业 BYOK 模型的使用授权已失效。请确认仍有使用权限后重试。",
       "byokPluginBindingRemoved": "管理员已停用此模型的插件引擎。请选择其他模型继续。",
       "acpModelNotOffered": "上次启动时，插件引擎未提供所选模型。",
+      "piModelUnavailable": "所选模型当前不在 Pi 的模型目录中。请换个模型后重试。",
       "turnPolicyUnsupported": "当前引擎不支持此对话所需的逐条权限确认。请换用其他引擎（如 Codex），再从原对话发送消息。",
       "chooseAnotherModel": "换个模型",
       "imageOmitted": "图片“{{name}}”已损坏，已跳过。文字已保留，如有需要可重新发送其他图片。",
@@ -19667,6 +19782,7 @@
       "networkReconnecting": "网络连接中断，正在重新连接（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "模型供应商暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "请求受到限流，正在自动重试（{{attempt}}/{{maxAttempts}}），预计 {{resetAt}} 后可重试…",
       "overloadBusy": "模型供应商暂时繁忙，当前没有可用容量。可点击「重试」，或换一个模型。",
       "overloadBusyNoRetry": "模型供应商暂时繁忙，当前没有可用容量。可稍后重试，或换一个模型。",
       "streamInterrupted": "模型供应商返回回复时中途中断，可点击「重试」。",
@@ -19820,6 +19936,7 @@
       "enablePlugin": "启用插件",
       "dismissTitle": "关闭历史失败提示"
     },
+    "worktreeCheckoutPending": "工作区待检出。正式检出时才会创建预留分支 {{branch}}。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。",
     "worktreeRestoreBanner": {
       "text": "该任务的 worktree「{{name}}」已被回收（目录不存在）。",
       "textAutoRestoreFailed": "发消息时未能自动恢复 worktree「{{name}}」：{{message}}。",
@@ -20400,6 +20517,7 @@
       "addPrToHeader": "添加到顶栏",
       "prAlreadyInHeader": "已在顶栏",
       "prAddedToHeader": "已添加到顶栏，状态会跟着任务走",
+      "prAssociated": "已关联到任务",
       "prAssociatedNotInHeader": "已关联，未在顶栏",
       "prSaved": "已保存关联",
       "prSavedNotInHeader": "已保存关联；顶栏前三条已满，可在任务顶栏的 PR 管理里固定它",
@@ -21181,6 +21299,7 @@
     },
     "layout": {
       "new": "新建",
+      "newHint": "新建的是普通任务，不会自动分配给伙伴",
       "automations": "自动化",
       "markAllAsRead": "全部标记为已读",
       "markedAsRead_one": "已标记 {{count}} 条运行为已读",
@@ -21387,6 +21506,7 @@
         "acp": "插件引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "项目",
         "flat": "平铺",
         "device": "设备",
@@ -21395,6 +21515,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "项目内按 worktree 分组",
         "device": "最外层",
         "dialogue": "没有项目的任务",
         "automation": "自动化运行的任务",
@@ -21843,6 +21964,7 @@
       },
       "railNavCount": "{{count}} 个任务",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "项目",
         "dialogue": "对话",
         "automation": "自动化",
@@ -25213,6 +25335,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "角色与标识",
         "customRole": "自定义",
         "roleName": "自定义角色名",
         "customRoleRequired": "请输入自定义角色名",
@@ -25672,6 +25795,7 @@
       "cleared": "目标已清除"
     },
     "wake": "唤醒目标",
+    "wakeByMessage": "发送一条消息即可继续。",
     "networkResumeNotice": "网络已恢复，继续推进目标"
   },
   "review": {
@@ -28471,6 +28595,10 @@
   "crashDiagnosis": {
     "title": "Cindy 上次意外退出了",
     "description": "要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。强制退出或断电也可能导致意外退出。",
+    "windowProcessKilled": {
+      "title": "Cindy 上次的窗口进程被外部终止了",
+      "description": "窗口进程被其他程序或系统强制结束，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。"
+    },
     "diagnose": "诊断问题",
     "later": "暂不处理",
     "logExcerpt": "相关日志（节选，可能不完整）",

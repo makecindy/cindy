@@ -1,6 +1,15 @@
 import ExpoModulesCore
 import UIKit
 
+private func incomingShareFailureException(_ error: Error) -> Exception {
+  let info = IncomingShareFailure.info(for: error)
+  return Exception(
+    name: "IncomingShareError",
+    description: info.description,
+    code: info.code
+  )
+}
+
 private final class CindyIncomingShareUpdateBridge: @unchecked Sendable {
   static let shared = CindyIncomingShareUpdateBridge()
   private let lock = NSLock()
@@ -200,16 +209,24 @@ public final class CindyIncomingShareModule: Module {
     }.runOnQueue(.main)
 
     let read = { (wait: Bool) throws -> String? in
-      try self.withBackgroundLockGuard(wait: wait) { storage in
-        IncomingShareSlot.read(try storage.snapshot()) {
-          try storage.clear($0)
-        }.flatMap { String(data: $0, encoding: .utf8) }
+      do {
+        return try self.withBackgroundLockGuard(wait: wait) { storage in
+          IncomingShareSlot.read(try storage.snapshot()) {
+            try storage.clear($0)
+          }.flatMap { String(data: $0, encoding: .utf8) }
+        }
+      } catch {
+        throw incomingShareFailureException(error)
       }
     }
     let ioQueue = DispatchQueue(label: "cindy.incoming-share.read")
     let clear = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
-      try self.withBackgroundLockGuard(wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
-        try storage.clear(Data(expected.utf8))
+      do {
+        return try self.withBackgroundLockGuard(wait: wait, retryTimeoutMs: retryTimeoutMs) { storage in
+          try storage.clear(Data(expected.utf8))
+        }
+      } catch {
+        throw incomingShareFailureException(error)
       }
     }
     let discard = { (expected: String, wait: Bool, retryTimeoutMs: Int) throws -> Bool in
@@ -283,6 +300,9 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
     let tempURL = FileManager.default.temporaryDirectory
     let inboxURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
       .appendingPathComponent("Inbox", isDirectory: true)
+    let tempInboxURL = IncomingShareOpenFileIntake.systemTempInboxDir(
+      temporaryDirectory: tempURL, bundleIdentifier: Bundle.main.bundleIdentifier
+    )
     let privateRoots = [homeURL, tempURL, containerURL]
 
     Self.openFileQueue.async {
@@ -294,6 +314,7 @@ public final class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubsc
         from: url,
         containerDir: containerURL,
         privateRoots: privateRoots,
+        tempInboxDir: tempInboxURL,
         allowedInboxDir: inboxURL,
         isCancelled: lifetime.isExpired,
         onCoordinatorChange: lifetime.setCoordinator

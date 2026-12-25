@@ -268,6 +268,31 @@ describe("native crash diagnostics parsing and storage", () => {
     expect(update).toHaveBeenCalledExactlyOnceWith("active", "home", "", "");
   });
 
+  it("keeps every launch JS acknowledgement when two acknowledgements overlap", async () => {
+    const now = 1_750_000_000_000;
+    const launchStorage = memoryLaunchStorage();
+    const gate = Promise.resolve();
+    launchStorage.readAsync = async () => {
+      const snapshot = launchStorage.value;
+      await gate;
+      await gate;
+      return snapshot;
+    };
+    setCrashDiagnosticsTestOverrides({ nativeModule: () => null, launchStorage });
+    persistLaunchWindowJsCrash("render", { name: "TypeError", line1: 1, column1: 10 }, now - 10_000);
+    persistLaunchWindowJsCrash("uncaught", { name: "RangeError", line1: 2, column1: 20 }, now - 5_000);
+    const { launchJsCrashes } = await readStoredCrashDiagnostics(now);
+    expect(launchJsCrashes).toHaveLength(2);
+    const [first, second] = launchJsCrashes;
+    await Promise.all([
+      acknowledgeStoredCrashDiagnostics({ jsIds: [first!.id] }, now),
+      acknowledgeStoredCrashDiagnostics({ jsIds: [second!.id] }, now),
+    ]);
+    const stored = parseLaunchJsCrashRecords(launchStorage.value ?? "[]", now);
+    expect(stored).toHaveLength(2);
+    expect(stored.every((item) => item.autoReported)).toBe(true);
+  });
+
   it("keeps launch storage reads read-only, overwrites existing files safely, and supports pre-writeSync builds", async () => {
     const dirs = new Set<string>();
     const files = new Map<string, string>();
