@@ -937,6 +937,21 @@ export function pluginUsageState(
   };
 }
 
+function sharedGeminiCoolingScopes(
+  engineKey: string,
+  usage: GhostHarnessUsage | null | undefined,
+  scope: string,
+  resetAt: number | null,
+  now: number,
+): string[] {
+  if (!scope.startsWith('model:gemini-') || resetAt === null || resetAt <= now
+    || !isAntigravityProviderId(pluginEngineProviderId(engineKey))) return [];
+  const model = scope.slice('model:'.length);
+  const matches = usage?.windows?.filter(window => window.resetsAt === resetAt && window.models?.includes(model));
+  if (matches?.length !== 1 || !matches[0]?.models) return [];
+  return matches[0].models.map(coolingScope).filter(key => key !== scope && key.startsWith('model:gemini-'));
+}
+
 function accountCooling(state: Pick<RuntimeState, 'cooling'>, engineKey: string, accountId: string, model: string | undefined) {
   const scopes = currentCooling(state.cooling.get(accountKey(engineKey, accountId)), Date.now());
   const accountWide = scopes[''];
@@ -1522,15 +1537,22 @@ export async function acquirePluginEngineAccount(
         ? now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS
         : resetAt !== null && resetAt > now ? resetAt : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
       const scopes = currentCooling(state.cooling.get(key), now);
-      const previous = scopes[scope] ?? 0;
-      delete scopes[scope];
-      scopes[scope] = Math.max(previous, until);
+      const siblings = sharedGeminiCoolingScopes(engineKey, state.usage.get(key)?.usage, scope, resetAt, now);
+      const affected = new Set([scope]);
+      if (siblings.length && new Set([...Object.keys(scopes), scope, ...siblings]).size <= PROVIDER_GROUP_COOLING_SCOPE_CAP) {
+        for (const sibling of siblings) affected.add(sibling);
+      }
+      for (const affectedScope of affected) {
+        const previous = scopes[affectedScope] ?? 0;
+        delete scopes[affectedScope];
+        scopes[affectedScope] = Math.max(previous, until);
+      }
       const trimmed = Object.fromEntries(Object.entries(scopes).slice(-PROVIDER_GROUP_COOLING_SCOPE_CAP));
       state.cooling.set(key, trimmed);
       const prevRecorded = state.coolingRecordedAt.get(key) ?? {};
       const nextRecorded: Record<string, number> = {};
       for (const keptScope of Object.keys(trimmed)) {
-        if (keptScope === scope) nextRecorded[keptScope] = now;
+        if (affected.has(keptScope)) nextRecorded[keptScope] = now;
         else if (prevRecorded[keptScope] !== undefined) nextRecorded[keptScope] = prevRecorded[keptScope];
       }
       state.coolingRecordedAt.set(key, nextRecorded);
