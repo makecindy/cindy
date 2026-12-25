@@ -13703,6 +13703,14 @@
         "unified": "統合",
         "split": "分割"
       },
+      "addComment": "コメントを追加",
+      "removeComment": "コメントを削除",
+      "oldSide": "変更前",
+      "newSide": "変更後",
+      "requestChanges": "以下のレビューコメントに沿ってコードを修正してください。",
+      "commentFailed": "送信できませんでした。タスクを確認して再試行してください。",
+      "clearComments": "送信後にクリア",
+      "sendComments": "コメントを送信",
       "noNewlineAtEof": "\\ ファイル末尾に改行がありません",
       "commitMenu": {
         "loading": "コミットを読み込み中…",

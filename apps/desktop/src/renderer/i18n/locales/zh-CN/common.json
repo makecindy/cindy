@@ -13703,6 +13703,14 @@
         "unified": "统一",
         "split": "分栏"
       },
+      "addComment": "添加批注",
+      "removeComment": "删除批注",
+      "oldSide": "旧文件",
+      "newSide": "新文件",
+      "requestChanges": "请根据以下审查批注修改代码。",
+      "commentFailed": "批注发送失败，请检查任务状态后重试。",
+      "clearComments": "发送后清空",
+      "sendComments": "发送批注",
       "noNewlineAtEof": "\\ 文件末尾没有换行符",
       "commitMenu": {
         "loading": "正在加载提交…",
