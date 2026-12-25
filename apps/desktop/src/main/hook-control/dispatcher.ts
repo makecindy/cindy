@@ -81,7 +81,7 @@ import {
 import type { TurnProgressMeta } from '../im/shared/turnPresenter.js';
 import { imText, imTextIn } from '../im/shared/imText.js';
 import { matchSystemLocaleTag } from '../../shared/locale.js';
-import { CompanionDispatchFailure } from './companionDispatchFailure.js';
+import { CompanionDispatchFailure, companionUnavailableSessionId } from './companionDispatchFailure.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
 import { registerImActivityProbe } from '../worktree/imActivity.js';
@@ -1433,7 +1433,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       requestId: payload.requestId,
       result: 'accepted',
       reason: null,
-      sessionId: `companion-unavailable:${payload.requestId}`,
+      sessionId: companionUnavailableSessionId(payload.requestId),
       queuePosition: null,
     };
     const turnEnd: TurnEndPayload = {

@@ -7212,27 +7212,37 @@ describe('官方渠道交给伙伴但伙伴不能接活', () => {
     dispatcher.dispose();
   });
 
-  it('Telegram 表情从受理收尾为失败, 同一请求重投只回放终态', async () => {
-    const terminalLedger = memoryTerminalLedger();
-    const first = companionDispatcher('telegram', new CompanionDispatchFailure('no-model', 'Nova'), terminalLedger);
-    const out = collector();
-    first.dispatcher.onConnected(first.connectionId, out.send, [HOOK_FEATURE_MESSAGE_OPS]);
-    first.dispatcher.setEmojiReactionsMode('minimal');
-    first.dispatcher.handleDispatch(first.connectionId, companionPayload('telegram'), out.send);
-    await tick(30);
-    expect(reactionEmojis(out.sent)).toEqual(['👀', '👎']);
-    expect(terminalLedger.records).toHaveLength(1);
-    expect(terminalLedger.records[0]).toMatchObject({ ack: { result: 'accepted' }, turnEnd: { status: 'error' }, delivery: 'sent' });
-    first.dispatcher.dispose();
+  it('Telegram 表情从受理收尾为失败, 终态写入真实账本, 重启后带合成会话重投只回放终态', async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'hook-companion-ledger-'));
+    const openLedger = () => createHookRequestLedger({ filePath: path.join(directory, 'ledger.json'), log: noopLog });
+    try {
+      const first = companionDispatcher('telegram', new CompanionDispatchFailure('no-model', 'Nova'), openLedger());
+      const out = collector();
+      first.dispatcher.onConnected(first.connectionId, out.send, [HOOK_FEATURE_MESSAGE_OPS]);
+      first.dispatcher.setEmojiReactionsMode('minimal');
+      first.dispatcher.handleDispatch(first.connectionId, companionPayload('telegram'), out.send);
+      await tick(30);
+      expect(reactionEmojis(out.sent)).toEqual(['👀', '👎']);
+      const ack = out.last('task.ack')!.payload;
+      const end = out.last('turn.end')!.payload;
+      expect(openLedger().get(first.connectionId, 'req-1')).toMatchObject({ ack, turnEnd: end, delivery: 'sent' });
+      first.dispatcher.dispose();
 
-    const second = companionDispatcher('telegram', new Error('must not resolve again'), terminalLedger);
-    const replay = collector();
-    second.dispatcher.handleDispatch(second.connectionId, companionPayload('telegram'), replay.send);
-    await tick(30);
-    expect(second.resolver).not.toHaveBeenCalled();
-    expect(replay.sent.map(m => m.type)).toEqual(['task.ack', 'turn.end']);
-    expect(replay.last('turn.end')?.payload).toEqual(out.last('turn.end')?.payload);
-    second.dispatcher.dispose();
+      const second = companionDispatcher('telegram', new Error('must not resolve again'), openLedger());
+      const replay = collector();
+      second.dispatcher.handleDispatch(second.connectionId,
+        fromWire({ ...companionPayload('telegram'), sessionId: ack.sessionId, workspace: null }), replay.send);
+      await tick(30);
+      expect(second.resolver).not.toHaveBeenCalled();
+      expect(second.fake.calls).toHaveLength(0);
+      expect(replay.sent.map(m => m.type)).toEqual(['task.ack', 'turn.end']);
+      expect(replay.last('task.ack')?.payload).toEqual(ack);
+      expect(replay.last('turn.end')?.payload).toEqual(end);
+      expect(end).toMatchObject({ sessionId: null, status: 'error' });
+      second.dispatcher.dispose();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 
