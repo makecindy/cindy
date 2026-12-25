@@ -2747,7 +2747,18 @@
         "importWriteError": "主题无法保存，请查磁盘空间与权柄",
         "importInternalError": "此卷无法读取或处理，请重择之",
         "openDirFailed": "启目录未成：{{error}}",
-        "refreshed": "此机主题已重整"
+        "refreshed": "此机主题已重整",
+        "installed": "已納之題",
+        "installedNote": "每題可獨去；同包他題仍存，待其包無餘題方清包檔。",
+        "remove": "去 {{name}}（{{type}}）",
+        "removeConfirm": "去 {{name}}（{{type}}）乎？",
+        "removeDetail": "所去者僅此一題。同包他題仍可用；此包無餘題時，並清其包檔。",
+        "removeConfirmAction": "去此題",
+        "removeSuccess": "已去 {{name}}（{{type}}）",
+        "removeFailed": "未能去 {{name}}（{{type}}），請察題目錄之權而後試",
+        "removeNotFound": "{{name}}（{{type}}）已不在所納之列，已重整其目",
+        "removeBusy": "別有題務方行，少頃再試",
+        "removeInvalid": "此題不可於此去之"
       },
       "font": {
         "reset": "复预设",

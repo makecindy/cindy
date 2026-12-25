@@ -80,6 +80,16 @@ export type LocalThemeOpenDirResult =
   | { success: true; path: string }
   | { success: false; error: string };
 
+export type LocalThemeRemoveErrorCode =
+  | 'THEME_REMOVE_INVALID'
+  | 'THEME_REMOVE_NOT_FOUND'
+  | 'THEME_REMOVE_BUSY'
+  | 'THEME_REMOVE_FAILED';
+
+export type LocalThemeRemoveResult =
+  | { success: true; id: string; packageRemoved: boolean }
+  | { success: false; code: LocalThemeRemoveErrorCode };
+
 export interface LocalThemeDocument {
   id: string;
   name: string;

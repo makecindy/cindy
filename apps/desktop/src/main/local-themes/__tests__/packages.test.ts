@@ -18,7 +18,7 @@ vi.mock('../../app-settings/preferences', () => ({ manageAppPreferences: task.re
 
 import { inspectCindyFile } from '../../cindy-files/cindyFilesCore';
 import { getLocalThemesDir, loadLocalThemes, loadLocalThemesSync, resetLocalThemesMigrationForTest } from '../loader';
-import { installThemePackage, readThemePackageResource } from '../packages';
+import { installThemePackage, readThemePackageResource, removeInstalledTheme } from '../packages';
 import { importThemePackageFromTask } from '../agent';
 import * as atomicWrites from '../../utils/atomicWriteFile';
 
@@ -399,5 +399,128 @@ describe('theme package installation and loading', () => {
     expect(result.diagnostics).toHaveLength(1);
     await expect(installThemePackage(inspected, dir)).rejects.toThrow();
     expect(fs.readFileSync(outside)).toEqual(icon);
+  });
+});
+
+describe('theme package removal', () => {
+  const wireId = (id: string) => `${id}-local`;
+  const installedIndex = (dir: string) => JSON.parse(fs.readFileSync(path.join(dir, '.packages', 'installed.json'), 'utf8'));
+
+  it('removes one theme from a shared package while keeping the other theme and its package files', async () => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+
+    expect(await removeInstalledTheme(wireId(light.id), dir)).toEqual({
+      success: true, id: wireId(light.id), packageRemoved: false,
+    });
+
+    expect(installedIndex(dir)).toEqual({
+      formatVersion: 1,
+      themes: [{ id: dark.id, packageSha256: inspected.packageSha256, themePath: 'themes/1.json' }],
+    });
+    const loaded = loadLocalThemesSync();
+    expect(loaded.diagnostics).toEqual([]);
+    expect(loaded.themes.map(theme => theme.id)).toEqual([wireId(dark.id)]);
+    expect(fs.readFileSync(loaded.themes[0].brand!.icon!)).toEqual(icon);
+    expect(fs.existsSync(path.join(dir, '.packages', inspected.packageSha256, 'themes/0.json'))).toBe(true);
+  });
+
+  it('removes the shared package directory after its last reference and leaves other packages intact', async () => {
+    const dir = getLocalThemesDir();
+    const first = await packageFile();
+    const second = await packageFile([{ ...light, id: 'other-light', family: 'other' }], { 'assets/icon.png': icon });
+    await installThemePackage(first, dir);
+    await installThemePackage(second, dir);
+
+    await removeInstalledTheme(wireId(light.id), dir);
+    expect(await removeInstalledTheme(wireId(dark.id), dir)).toEqual({
+      success: true, id: wireId(dark.id), packageRemoved: true,
+    });
+
+    expect(fs.existsSync(path.join(dir, '.packages', first.packageSha256))).toBe(false);
+    expect(fs.existsSync(path.join(dir, '.packages', second.packageSha256, 'themes/0.json'))).toBe(true);
+    expect(installedIndex(dir)).toEqual({
+      formatVersion: 1,
+      themes: [{ id: 'other-light', packageSha256: second.packageSha256, themePath: 'themes/0.json' }],
+    });
+    expect(loadLocalThemesSync().themes.map(theme => theme.id)).toEqual([wireId('other-light')]);
+  });
+
+  it('serializes concurrent removals without dropping the remaining reference', async () => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+
+    const results = await Promise.all([
+      removeInstalledTheme(wireId(light.id), dir),
+      removeInstalledTheme(wireId(dark.id), dir),
+    ]);
+
+    expect(results).toEqual([
+      expect.objectContaining({ success: true }),
+      expect.objectContaining({ success: true }),
+    ]);
+    expect(installedIndex(dir)).toEqual({ formatVersion: 1, themes: [] });
+    expect(fs.existsSync(path.join(dir, '.packages', inspected.packageSha256))).toBe(false);
+    expect(loadLocalThemesSync().themes).toEqual([]);
+  });
+
+  it('keeps the index and package intact when the atomic index update fails', async () => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+    const index = path.join(dir, '.packages', 'installed.json');
+    const before = fs.readFileSync(index);
+    const write = vi.spyOn(atomicWrites, 'atomicWriteFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('Write failed'), { code: 'EIO' });
+    });
+
+    expect(await removeInstalledTheme(wireId(light.id), dir)).toEqual({
+      success: false, code: 'THEME_REMOVE_FAILED',
+    });
+
+    expect(write).toHaveBeenCalledOnce();
+    expect(fs.readFileSync(index)).toEqual(before);
+    expect(loadLocalThemesSync().themes).toHaveLength(2);
+    expect(fs.existsSync(path.join(dir, '.packages', inspected.packageSha256, 'themes/0.json'))).toBe(true);
+  });
+
+  it('reports missing or malformed theme IDs without changing installed files', async () => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile();
+    await installThemePackage(inspected, dir);
+    const index = path.join(dir, '.packages', 'installed.json');
+    const before = fs.readFileSync(index);
+
+    expect(await removeInstalledTheme(wireId('missing'), dir)).toEqual({
+      success: false, code: 'THEME_REMOVE_NOT_FOUND',
+    });
+    expect(await removeInstalledTheme(light.id, dir)).toEqual({
+      success: false, code: 'THEME_REMOVE_INVALID',
+    });
+    expect(await removeInstalledTheme('', dir)).toEqual({
+      success: false, code: 'THEME_REMOVE_INVALID',
+    });
+
+    expect(fs.readFileSync(index)).toEqual(before);
+    expect(fs.existsSync(path.join(dir, '.packages', inspected.packageSha256, 'themes/0.json'))).toBe(true);
+  });
+
+  it('refuses to clean up a package directory that has been replaced by a symlink', async () => {
+    const dir = getLocalThemesDir();
+    const inspected = await packageFile([light]);
+    await installThemePackage(inspected, dir);
+    const packages = path.join(dir, '.packages');
+    const target = path.join(packages, inspected.packageSha256);
+    const outside = path.join(root, 'outside-package');
+    fs.renameSync(target, outside);
+    fs.symlinkSync(outside, target, process.platform === 'win32' ? 'junction' : 'dir');
+
+    expect(await removeInstalledTheme(wireId(light.id), dir)).toEqual({
+      success: false, code: 'THEME_REMOVE_FAILED',
+    });
+    expect(fs.existsSync(path.join(outside, 'themes/0.json'))).toBe(true);
+    expect(installedIndex(dir).themes).toHaveLength(1);
   });
 });

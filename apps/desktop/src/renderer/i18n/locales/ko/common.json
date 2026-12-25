@@ -2747,7 +2747,18 @@
         "importWriteError": "테마를 저장할 수 없습니다. 디스크 공간과 권한을 확인하세요.",
         "importInternalError": "파일을 읽거나 처리할 수 없습니다. 다시 선택해 보세요.",
         "openDirFailed": "폴더를 열지 못했습니다: {{error}}",
-        "refreshed": "로컬 테마를 새로고쳤습니다"
+        "refreshed": "로컬 테마를 새로고쳤습니다",
+        "installed": "가져온 테마",
+        "installedNote": "테마를 하나씩 제거할 수 있습니다. 같은 패키지의 다른 테마는 유지되며, 해당 패키지의 마지막 테마를 제거했을 때만 패키지 파일을 정리합니다.",
+        "remove": "{{name}}({{type}}) 제거",
+        "removeConfirm": "{{name}}({{type}})을 제거할까요?",
+        "removeDetail": "이 테마만 제거됩니다. 같은 패키지의 다른 테마는 계속 사용할 수 있으며, 해당 패키지에 남은 테마가 없을 때 패키지 파일도 정리됩니다.",
+        "removeConfirmAction": "테마 제거",
+        "removeSuccess": "{{name}}({{type}})을 제거했습니다",
+        "removeFailed": "{{name}}({{type}})을 제거하지 못했습니다. 테마 폴더 권한을 확인한 뒤 다시 시도하세요.",
+        "removeNotFound": "{{name}}({{type}})은(는) 더 이상 설치되어 있지 않습니다. 목록을 새로 고쳤습니다.",
+        "removeBusy": "다른 테마 작업이 진행 중입니다. 잠시 후 다시 시도하세요.",
+        "removeInvalid": "이 테마는 여기서 제거할 수 없습니다."
       },
       "font": {
         "reset": "기본값으로 재설정",

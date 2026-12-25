@@ -268,6 +268,7 @@ import {
 } from '../shared/applicationMenuCommands';
 import type {
   LocalThemeOpenDirResult,
+  LocalThemeRemoveResult,
   LocalThemesResult,
   LocalThemeWriteRequest,
   LocalThemeWriteResult,
@@ -1369,6 +1370,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     openDir: (): Promise<LocalThemeOpenDirResult> => ipcRenderer.invoke('local-themes:open-dir'),
     importExternal: (): Promise<LocalThemeImportResult> =>
       ipcRenderer.invoke('local-themes:import') as Promise<LocalThemeImportResult>,
+    remove: (id: string): Promise<LocalThemeRemoveResult> =>
+      ipcRenderer.invoke('local-themes:remove', id) as Promise<LocalThemeRemoveResult>,
     onChanged: (cb: (payload: LocalThemesResult) => void): (() => void) =>
       fanOutLocalThemesChanged((data) => cb(data as LocalThemesResult)),
   },

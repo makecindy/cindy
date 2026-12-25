@@ -2782,7 +2782,18 @@
         "importWriteError": "Tidak dapat menyimpan tema. Periksa ruang disk dan izin.",
         "importInternalError": "Berkas tidak dapat dibaca atau diproses. Coba pilih lagi.",
         "openDirFailed": "Gagal membuka direktori: {{error}}",
-        "refreshed": "Tema lokal sudah disegarkan"
+        "refreshed": "Tema lokal sudah disegarkan",
+        "installed": "Tema yang diimpor",
+        "installedNote": "Hapus tema satu per satu. Tema lain dalam paket yang sama tetap tersedia; berkas paket baru dihapus setelah tema terakhir dari paket tersebut dihapus.",
+        "remove": "Hapus {{name}} ({{type}})",
+        "removeConfirm": "Hapus {{name}} ({{type}})?",
+        "removeDetail": "Hanya tema ini yang dihapus. Tema lain dalam paket yang sama tetap tersedia; berkas paket dihapus saat tidak ada lagi tema darinya yang tersisa.",
+        "removeConfirmAction": "Hapus tema",
+        "removeSuccess": "{{name}} ({{type}}) dihapus",
+        "removeFailed": "Tidak dapat menghapus {{name}} ({{type}}). Periksa izin folder tema lalu coba lagi.",
+        "removeNotFound": "{{name}} ({{type}}) sudah tidak terpasang. Daftar telah diperbarui.",
+        "removeBusy": "Perubahan tema lain sedang berlangsung. Coba lagi sebentar lagi.",
+        "removeInvalid": "Tema ini tidak dapat dihapus dari sini."
       },
       "font": {
         "reset": "Pulihkan default",

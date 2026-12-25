@@ -3,13 +3,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES } from '@cindy/plugin-protocol';
 import { CINDY_PACKAGE_MANIFEST, CindyFileError, isCindyPackagePath, parseCindyPackageManifest, type CindyThemePackageManifest } from '../../shared/cindyFile';
-import { parseLocalThemeDocument, type LocalThemeDocument } from '../../shared/local-themes';
+import { parseLocalThemeDocument, isLocalThemeId, LOCAL_THEME_SUFFIX, type LocalThemeDocument, type LocalThemeRemoveResult } from '../../shared/local-themes';
 import { appearanceResourceReferences, type AppearanceResourceDefinition } from '../../shared/appearanceDefinition';
 import { APPEARANCE_RESOURCE_MAX_BYTES, inspectAppearanceResource, prepareAppearanceResource } from '../appearance/resources';
 import { CINDY_MANIFEST_MAX_BYTES, readCindyZipEntry, type InspectedCindyFile } from '../cindy-files/cindyFilesCore';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
 import { isRealPathWithinRoot, readBoundedFileNoFollow, readBoundedFileNoFollowSync } from '../utils/readBoundedFile';
+import { createLogger } from '../logger';
+
+const log = createLogger('local-themes/packages');
 
 const PACKAGES_DIR = '.packages';
 const INSTALL_INDEX = 'installed.json';
@@ -316,4 +319,65 @@ export async function readThemePackageResource(themesDir: string, id: string, re
   if (!bytes) throw new CindyFileError('invalid');
   const { hash } = inspectAppearanceResource(bytes, resource.kind);
   return { bytes, resource, packageSha256: ref.packageSha256, hash };
+}
+
+export async function removeInstalledTheme(themeId: string, themesDir: string): Promise<LocalThemeRemoveResult> {
+  if (typeof themeId !== 'string' || themeId.length > 256 || !isLocalThemeId(themeId)) {
+    return { success: false, code: 'THEME_REMOVE_INVALID' };
+  }
+  const rawId = themeId.slice(0, -LOCAL_THEME_SUFFIX.length);
+  if (!rawId.trim()) return { success: false, code: 'THEME_REMOVE_INVALID' };
+  let root: string;
+  let packages: string;
+  try {
+    root = fs.realpathSync.native(themesDir);
+    packages = packageDirectory(root, PACKAGES_DIR);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { success: false, code: 'THEME_REMOVE_NOT_FOUND' };
+    log.warn('Could not open installed theme packages for removal:', error);
+    return { success: false, code: 'THEME_REMOVE_FAILED' };
+  }
+  try {
+    return await withCrossProcessLock(path.join(packages, 'install.lock'), { label: 'theme-install' }, async (status) => {
+      if (!status.held) return { success: false, code: 'THEME_REMOVE_BUSY' };
+      if (packageDirectory(root, PACKAGES_DIR) !== packages) return { success: false, code: 'THEME_REMOVE_FAILED' };
+      const current = readInstalledReferences(packages);
+      const removed = current.find(ref => ref.id === rawId);
+      if (!removed) return { success: false, code: 'THEME_REMOVE_NOT_FOUND' };
+      const remaining = current.filter(ref => ref.id !== rawId);
+      let packageDir: string | null = null;
+      if (!remaining.some(ref => ref.packageSha256 === removed.packageSha256)) {
+        try {
+          packageDir = packageDirectory(packages, removed.packageSha256);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+      const content = JSON.stringify({ formatVersion: 1, themes: remaining });
+      if (Buffer.byteLength(content) > INDEX_MAX_BYTES) return { success: false, code: 'THEME_REMOVE_FAILED' };
+      const index = path.join(packages, INSTALL_INDEX);
+      const matches = () => readBoundedFileNoFollowSync(index, INDEX_MAX_BYTES, { containWithin: packages })?.equals(Buffer.from(content));
+      const beforeWrite = () => {
+        if (packageDirectory(root, PACKAGES_DIR) !== packages) throw new CindyFileError('invalid');
+      };
+      beforeWrite();
+      if (!matches()) {
+        atomicWriteFileSync(index, content, { beforeWrite, durable: true });
+        if (!matches()) throw new CindyFileError('invalid');
+      }
+      let packageRemoved = false;
+      if (packageDir) {
+        try {
+          fs.rmSync(packageDir, { recursive: true, force: false, maxRetries: 3, retryDelay: 20 });
+          packageRemoved = true;
+        } catch (error) {
+          log.warn(`Removed theme reference but could not clean package ${removed.packageSha256}:`, error);
+        }
+      }
+      return { success: true, id: themeId, packageRemoved };
+    });
+  } catch (error) {
+    log.warn('Could not remove installed theme:', error);
+    return { success: false, code: 'THEME_REMOVE_FAILED' };
+  }
 }

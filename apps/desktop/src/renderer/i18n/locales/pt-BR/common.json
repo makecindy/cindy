@@ -2833,7 +2833,18 @@
         "importWriteError": "Não foi possível salvar o tema. Verifique o espaço em disco e as permissões.",
         "importInternalError": "Não foi possível ler ou processar o arquivo. Tente selecioná-lo novamente.",
         "openDirFailed": "Falha ao abrir a pasta: {{error}}",
-        "refreshed": "Temas locais atualizados"
+        "refreshed": "Temas locais atualizados",
+        "installed": "Temas importados",
+        "installedNote": "Remova os temas um de cada vez. Os outros temas do mesmo pacote continuam disponíveis; os arquivos do pacote só são apagados depois que o último tema dele é removido.",
+        "remove": "Remover {{name}} ({{type}})",
+        "removeConfirm": "Remover {{name}} ({{type}})?",
+        "removeDetail": "Apenas este tema é removido. Os outros temas do mesmo pacote continuam disponíveis; os arquivos do pacote são apagados quando não resta nenhum tema dele.",
+        "removeConfirmAction": "Remover tema",
+        "removeSuccess": "{{name}} ({{type}}) removido",
+        "removeFailed": "Não foi possível remover {{name}} ({{type}}). Verifique as permissões da pasta de temas e tente novamente.",
+        "removeNotFound": "{{name}} ({{type}}) não está mais instalado. A lista foi atualizada.",
+        "removeBusy": "Outra alteração de tema está em andamento. Tente novamente em instantes.",
+        "removeInvalid": "Este tema não pode ser removido daqui."
       },
       "font": {
         "reset": "Restaurar padrão",

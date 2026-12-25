@@ -2747,7 +2747,18 @@
         "importWriteError": "無法儲存主題，檢查磁碟空間與權限",
         "importInternalError": "無法讀取或處理該檔案，嘗試重新選擇",
         "openDirFailed": "開啟目錄失敗：{{error}}",
-        "refreshed": "已重新整理本地主題"
+        "refreshed": "已重新整理本地主題",
+        "installed": "已匯入的主題",
+        "installedNote": "每個主題可以單獨移除；同一主題套件裡的其他主題會保留，最後一個主題被移除後才會清理套件檔案。",
+        "remove": "移除 {{name}}（{{type}}）",
+        "removeConfirm": "移除 {{name}}（{{type}}）？",
+        "removeDetail": "只會移除這一套主題。同一主題套件中的其他主題仍可使用；當這個套件裡沒有任何剩餘主題時，會一併清理套件檔案。",
+        "removeConfirmAction": "移除主題",
+        "removeSuccess": "已移除 {{name}}（{{type}}）",
+        "removeFailed": "無法移除 {{name}}（{{type}}），請檢查主題目錄權限後重試",
+        "removeNotFound": "{{name}}（{{type}}）已不在已安裝清單中，清單已重新整理",
+        "removeBusy": "另一個主題操作正在進行，請稍後重試",
+        "removeInvalid": "無法從介面移除此主題"
       },
       "font": {
         "reset": "恢復預設",

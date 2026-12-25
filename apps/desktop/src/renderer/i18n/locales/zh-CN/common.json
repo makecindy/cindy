@@ -2747,7 +2747,18 @@
         "importWriteError": "无法保存主题，检查磁盘空间与权限",
         "importInternalError": "无法读取或处理该文件，尝试重新选择",
         "openDirFailed": "打开目录失败：{{error}}",
-        "refreshed": "已刷新本地主题"
+        "refreshed": "已刷新本地主题",
+        "installed": "已导入的主题",
+        "installedNote": "每个主题可以单独移除；同一主题包里的其他主题会保留，最后一个主题被移除后才会清理包文件。",
+        "remove": "移除 {{name}}（{{type}}）",
+        "removeConfirm": "移除 {{name}}（{{type}}）？",
+        "removeDetail": "只会移除这一套主题。同一主题包中的其他主题仍可使用；当这个包里没有任何剩余主题时，会一并清理包文件。",
+        "removeConfirmAction": "移除主题",
+        "removeSuccess": "已移除 {{name}}（{{type}}）",
+        "removeFailed": "无法移除 {{name}}（{{type}}），请检查主题目录权限后重试",
+        "removeNotFound": "{{name}}（{{type}}）已不在已安装列表中，列表已刷新",
+        "removeBusy": "另一个主题操作正在进行，请稍后重试",
+        "removeInvalid": "无法从界面移除此主题"
       },
       "font": {
         "reset": "恢复默认",

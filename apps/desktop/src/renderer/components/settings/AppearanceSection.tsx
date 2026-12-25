@@ -13,6 +13,7 @@ import {
   FolderOpen,
   Import as ImportIcon,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 
@@ -29,13 +30,14 @@ import {
   useFontSettings,
 } from '@/hooks/useFontSettings';
 import { useSidebarCardMode, useSidebarMainViewMode } from '@/hooks/useSidebarCardMode';
-import { getThemeFamilies, resolveFamilyVariant, type ThemeFamily } from '@/themes/families';
+import { DEFAULT_FAMILY_ID, getThemeFamilies, resolveFamilyVariant, tryGetFamily, type ThemeFamily } from '@/themes/families';
 import { resolveThemeValue } from '@/themes/theme-service';
 import type { Theme } from '@/themes/types';
-import { buildCopyFromTheme, onLocalThemesChange, refreshLocalThemes } from '@/themes/local-themes';
+import { buildCopyFromTheme, getLocalThemes, onLocalThemesChange, refreshLocalThemes } from '@/themes/local-themes';
 import { toast } from '@/lib/toast';
 import { isLocalThemeId } from '../../../shared/local-themes';
 import { Button } from '@/components/ui/button';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Tip } from '@/components/ui/tooltip';
 import { Slider } from '@/components/ui/slider';
 import { TrackbarRow } from '@/components/ui/trackbar-row';
@@ -64,6 +66,13 @@ const IMPORT_ERROR_KEYS: Record<string, string> = {
   THEME_FILE_TOO_LARGE: 'settings.appearance.localThemes.importTooLarge',
   THEME_WRITE_ERROR: 'settings.appearance.localThemes.importWriteError',
   THEME_IMPORT_INTERNAL: 'settings.appearance.localThemes.importInternalError',
+};
+
+const REMOVE_ERROR_KEYS: Record<string, string> = {
+  THEME_REMOVE_INVALID: 'settings.appearance.localThemes.removeInvalid',
+  THEME_REMOVE_NOT_FOUND: 'settings.appearance.localThemes.removeNotFound',
+  THEME_REMOVE_BUSY: 'settings.appearance.localThemes.removeBusy',
+  THEME_REMOVE_FAILED: 'settings.appearance.localThemes.removeFailed',
 };
 
 type ThemeOption = 'light' | 'dark' | 'system';
@@ -423,7 +432,13 @@ export function AppearanceSection() {
   const { t } = useTranslation();
   const [creatingTheme, setCreatingTheme] = useState(false);
   const [localThemesVersion, setLocalThemesVersion] = useState(0);
+  const [removeTarget, setRemoveTarget] = useState<Theme | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const families = useMemo(() => getThemeFamilies(), [localThemesVersion]);
+  const removableThemes = useMemo(
+    () => getLocalThemes().filter((localTheme) => Boolean(localTheme.packageSha256)),
+    [localThemesVersion],
+  );
   const selectedFamily = families.find((f) => f.id === familyId) ?? families[0];
 
   useEffect(() => {
@@ -559,6 +574,34 @@ export function AppearanceSection() {
     await refreshLocalThemes();
     if (isLocalThemeId(familyId)) setFamily(familyId);
     toast.success(t('settings.appearance.localThemes.refreshed'));
+  }, [familyId, setFamily, t]);
+
+  const handleRemove = useCallback(async (target: Theme) => {
+    setRemovingId(target.id);
+    const typeLabel = t(`settings.appearance.theme.${target.type}`);
+    try {
+      const result = await window.electronAPI.localThemes.remove(target.id);
+      if (!result.success) {
+        const key = REMOVE_ERROR_KEYS[result.code] ?? 'settings.appearance.localThemes.removeFailed';
+        toast.error(t(key, { name: target.name, type: typeLabel }));
+        await refreshLocalThemes();
+        return;
+      }
+      await refreshLocalThemes();
+      if (isLocalThemeId(familyId) && !tryGetFamily(familyId)) setFamily(DEFAULT_FAMILY_ID);
+      toast.success(t('settings.appearance.localThemes.removeSuccess', {
+        name: target.name,
+        type: typeLabel,
+      }));
+    } catch (error) {
+      log.warn('Failed to remove local theme:', error);
+      toast.error(t('settings.appearance.localThemes.removeFailed', {
+        name: target.name,
+        type: typeLabel,
+      }));
+    } finally {
+      setRemovingId(null);
+    }
   }, [familyId, setFamily, t]);
 
   const lightPalette = modePalette(resolveFamilyVariant(selectedFamily.id, 'light').theme);
@@ -704,6 +747,49 @@ export function AppearanceSection() {
               </div>
               }
             />
+
+            {removableThemes.length > 0 ? (
+              <SettingsField
+                title={t('settings.appearance.localThemes.installed')}
+                hint={t('settings.appearance.localThemes.installedNote')}
+              >
+                <ul className="flex flex-col gap-1.5">
+                  {removableThemes.map((localTheme) => {
+                    const typeLabel = t(`settings.appearance.theme.${localTheme.type}`);
+                    const removeLabel = t('settings.appearance.localThemes.remove', {
+                      name: localTheme.name,
+                      type: typeLabel,
+                    });
+                    return (
+                      <li
+                        key={localTheme.id}
+                        className="flex items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-1.5"
+                      >
+                        <span className="min-w-0 flex-1 truncate text-13 text-[var(--text-primary)]">
+                          {localTheme.name}
+                        </span>
+                        <Badge>{typeLabel}</Badge>
+                        <Tip text={removeLabel}>
+                          <Button
+                            data-settings-search-action="Removes an imported local theme after confirmation"
+                            variant="secondary"
+                            size="md"
+                            tone="danger"
+                            className="w-8 px-0"
+                            type="button"
+                            disabled={removingId !== null}
+                            aria-label={removeLabel}
+                            onClick={() => setRemoveTarget(localTheme)}
+                          >
+                            <Trash2 size={14} aria-hidden />
+                          </Button>
+                        </Tip>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </SettingsField>
+            ) : null}
           </SettingsCard>
         </SettingsSection>
 
@@ -851,6 +937,27 @@ export function AppearanceSection() {
           </SettingsCard>
         </SettingsSection>
       </div>
+
+      <ConfirmDialog
+        open={removeTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemoveTarget(null);
+        }}
+        title={removeTarget
+          ? t('settings.appearance.localThemes.removeConfirm', {
+              name: removeTarget.name,
+              type: t(`settings.appearance.theme.${removeTarget.type}`),
+            })
+          : ''}
+        description={t('settings.appearance.localThemes.removeDetail')}
+        confirmText={t('settings.appearance.localThemes.removeConfirmAction')}
+        confirmVariant="destructive"
+        onConfirm={() => {
+          const target = removeTarget;
+          setRemoveTarget(null);
+          if (target) void handleRemove(target);
+        }}
+      />
     </div>
   );
 }

@@ -2833,7 +2833,18 @@
         "importWriteError": "No se pudo guardar el tema. Revisa el espacio en disco y los permisos.",
         "importInternalError": "El archivo no se pudo leer ni procesar. Intenta seleccionarlo de nuevo.",
         "openDirFailed": "No se pudo abrir la carpeta: {{error}}",
-        "refreshed": "Temas locales actualizados"
+        "refreshed": "Temas locales actualizados",
+        "installed": "Temas importados",
+        "installedNote": "Elimina los temas de uno en uno. Los demás temas del mismo paquete siguen disponibles; los archivos del paquete se borran solo cuando no queda ningún tema de él.",
+        "remove": "Quitar {{name}} ({{type}})",
+        "removeConfirm": "¿Quitar {{name}} ({{type}})?",
+        "removeDetail": "Solo se quita este tema. Los demás temas del mismo paquete siguen disponibles; los archivos del paquete se borran cuando no queda ninguno de ese paquete.",
+        "removeConfirmAction": "Quitar tema",
+        "removeSuccess": "Se quitó {{name}} ({{type}})",
+        "removeFailed": "No se pudo quitar {{name}} ({{type}}). Revisa los permisos de la carpeta de temas e inténtalo de nuevo.",
+        "removeNotFound": "{{name}} ({{type}}) ya no está instalado. La lista se ha actualizado.",
+        "removeBusy": "Hay otro cambio de tema en curso. Inténtalo de nuevo en un momento.",
+        "removeInvalid": "Este tema no se puede quitar desde aquí."
       },
       "font": {
         "reset": "Restablecer los valores predeterminados",

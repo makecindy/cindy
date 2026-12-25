@@ -2785,7 +2785,18 @@
         "importWriteError": "Could not save the theme. Check disk space and permissions.",
         "importInternalError": "The file could not be read or processed. Try selecting it again.",
         "openDirFailed": "Failed to open folder: {{error}}",
-        "refreshed": "Local themes refreshed"
+        "refreshed": "Local themes refreshed",
+        "installed": "Imported themes",
+        "installedNote": "Remove themes one at a time. Other themes in the same package stay available; package files are deleted only after the last theme from that package is removed.",
+        "remove": "Remove {{name}} ({{type}})",
+        "removeConfirm": "Remove {{name}} ({{type}})?",
+        "removeDetail": "Only this theme is removed. Other themes in the same package stay available; the package files are deleted when no themes from it remain.",
+        "removeConfirmAction": "Remove theme",
+        "removeSuccess": "Removed {{name}} ({{type}})",
+        "removeFailed": "Could not remove {{name}} ({{type}}). Check permissions for the themes folder and try again.",
+        "removeNotFound": "{{name}} ({{type}}) is no longer installed. The list has been refreshed.",
+        "removeBusy": "Another theme change is in progress. Try again in a moment.",
+        "removeInvalid": "This theme cannot be removed from here."
       },
       "font": {
         "reset": "Reset to default",

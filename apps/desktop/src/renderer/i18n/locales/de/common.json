@@ -2785,7 +2785,18 @@
         "importWriteError": "Das Design konnte nicht gespeichert werden. Prüfe Speicherplatz und Berechtigungen.",
         "importInternalError": "Die Datei konnte nicht gelesen oder verarbeitet werden. Wähle sie erneut aus.",
         "openDirFailed": "Ordner konnte nicht geöffnet werden: {{error}}",
-        "refreshed": "Lokale Designs aktualisiert"
+        "refreshed": "Lokale Designs aktualisiert",
+        "installed": "Importierte Themes",
+        "installedNote": "Entferne Themes einzeln. Andere Themes desselben Pakets bleiben verfügbar; Paketdateien werden erst gelöscht, wenn kein Theme mehr aus dem Paket übrig ist.",
+        "remove": "{{name}} ({{type}}) entfernen",
+        "removeConfirm": "{{name}} ({{type}}) entfernen?",
+        "removeDetail": "Nur dieses Theme wird entfernt. Andere Themes desselben Pakets bleiben verfügbar; die Paketdateien werden gelöscht, sobald keine Themes daraus mehr übrig sind.",
+        "removeConfirmAction": "Theme entfernen",
+        "removeSuccess": "{{name}} ({{type}}) entfernt",
+        "removeFailed": "{{name}} ({{type}}) konnte nicht entfernt werden. Prüfe die Berechtigungen des Theme-Ordners und versuche es erneut.",
+        "removeNotFound": "{{name}} ({{type}}) ist nicht mehr installiert. Die Liste wurde aktualisiert.",
+        "removeBusy": "Eine andere Theme-Änderung läuft gerade. Versuche es gleich noch einmal.",
+        "removeInvalid": "Dieses Theme kann hier nicht entfernt werden."
       },
       "font": {
         "reset": "Auf Standard zurücksetzen",
