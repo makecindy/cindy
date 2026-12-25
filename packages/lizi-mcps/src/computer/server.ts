@@ -1848,7 +1848,7 @@ export function createComputerMcpServer(
         ? nested.windows
         : undefined;
     if (listed.isError === true || payload?.ok === false || !windows) {
-      const errorCode = typeof payload?.errorCode === 'string' ? payload.errorCode : 'COMPUTER_DRIVER_ERROR';
+      const errorCode = (typeof payload?.errorCode === 'string' ? payload.errorCode : 'COMPUTER_DRIVER_ERROR') as ComputerToolErrorCode;
       const message = typeof data?.message === 'string'
         ? data.message
         : typeof payload?.message === 'string'
@@ -1932,7 +1932,7 @@ export function createComputerMcpServer(
     | {
         ok: false;
         aborted?: boolean;
-        errorCode: string;
+        errorCode: ComputerToolErrorCode;
         message: string;
         hint?: string;
         candidates: unknown[];
@@ -1980,7 +1980,7 @@ export function createComputerMcpServer(
       };
       const data = isObjectRecord(payload?.data) ? payload.data : undefined;
       if (read.isError === true || payload?.ok === false) {
-        const errorCode = typeof payload?.errorCode === 'string' ? payload.errorCode : 'CUA_UNAVAILABLE';
+        const errorCode = (typeof payload?.errorCode === 'string' ? payload.errorCode : 'CUA_UNAVAILABLE') as ComputerToolErrorCode;
         const message = typeof data?.message === 'string'
           ? data.message
           : typeof payload?.message === 'string'
