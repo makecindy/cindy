@@ -2347,14 +2347,17 @@ export class AgentIslandService {
     return count;
   }
 
-  private startupInterrupted: { scope: string; epoch: number | undefined; tasks: readonly StartupInterruptedTask[] } | undefined;
+  private startupInterrupted: {
+    scope: string; epoch: number | undefined;
+    tasks: readonly StartupInterruptedTask[]; awaitingAnswer: readonly StartupInterruptedTask[];
+  } | undefined;
 
-  setStartupInterruptedTasks(tasks: readonly StartupInterruptedTask[]): void {
+  setStartupInterruptedTasks(tasks: readonly StartupInterruptedTask[], awaitingAnswer: readonly StartupInterruptedTask[] = []): void {
     const scope = activeOwnerScopeKey();
     const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
     if (this.startupInterrupted?.scope === scope && this.startupInterrupted.epoch === epoch
-      && JSON.stringify(this.startupInterrupted.tasks) === JSON.stringify(tasks)) return;
-    this.startupInterrupted = { scope, epoch, tasks };
+      && JSON.stringify([this.startupInterrupted.tasks, this.startupInterrupted.awaitingAnswer]) === JSON.stringify([tasks, awaitingAnswer])) return;
+    this.startupInterrupted = { scope, epoch, tasks, awaitingAnswer };
     this.notifyTaskOverview();
   }
 
@@ -2362,9 +2365,11 @@ export class AgentIslandService {
   private foregroundRevision = 0;
 
   getForegroundTaskActivity() {
-    const interrupted = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
-      && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted.tasks : undefined;
-    const summary = projectHostTaskActivity(this.getLocalTaskOverview(), { includeCompanion: true, interrupted });
+    const startup = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
+      && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted : undefined;
+    const summary = projectHostTaskActivity(this.getLocalTaskOverview(), {
+      includeCompanion: true, interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer,
+    });
     const key = JSON.stringify(summary);
     if (key !== this.foregroundSummaryKey) {
       this.foregroundSummaryKey = key;
@@ -2450,7 +2455,7 @@ export class AgentIslandService {
     const hadCachedOrLoading = Boolean(cached) || this.inboxFactsLoading.delete(sessionId);
     if (policyChanged) {
       this.publish();
-    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length) {
+    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length || this.startupInterrupted?.awaitingAnswer.length) {
       this.notifyTaskOverview();
     }
   }
