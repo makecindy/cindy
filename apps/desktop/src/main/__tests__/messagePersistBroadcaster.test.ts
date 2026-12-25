@@ -1776,6 +1776,25 @@ describe('agent task terminal persistence', () => {
     expect(getSubagentRunDetail).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['Background command "search" completed (exit code 1: No matches found)'],
+    ['Background command "compare" completed (exit code 1: Files differ)'],
+  ])('replays a completed Bash exit code when the summary carries an exit note: %s', async (summary) => {
+    const clientId = onToolUseEvent(SESSION, call, null)!;
+    vi.mocked(findVisibleToolUseMessageByAliases).mockResolvedValueOnce({ clientId, toolUseId, backgroundBash: true });
+    onAgentTaskUpdateEvent(SESSION, { ...launch, status: 'completed', summary });
+    await flushWrites();
+    const patch = vi.mocked(patchMessageAgentMetaWithResult).mock.calls[0]?.[2];
+    expect(patch).toEqual({
+      agentTaskStatus: 'completed',
+      backgroundBashResult: { taskId, summary: 'exit code 1' },
+    });
+    clearSessionPersistState(SESSION);
+    const replay = replayBash(patch ? JSON.parse(JSON.stringify(patch)) : null);
+    expect(replay.completed).toMatchObject([{ kind: 'bash', status: 'completed', toolUseId }]);
+    expect(replay.completed[0].update?.summary).toBe('exit code 1');
+  });
+
   it('does not infer a terminal state from a Bash launch receipt alone', () => {
     expect(replayBash(null, 'failed').completed).toMatchObject([{ status: 'failed' }]);
     const receipt = replayBash(null);
