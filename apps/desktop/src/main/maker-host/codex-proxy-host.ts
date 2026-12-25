@@ -503,7 +503,7 @@ function rewriteCodexBudgetResponse(ctx: ResponseObserverCtx): ((body: Buffer) =
     const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
     if (attempt) attempt.budgetResponse = { ...attempt.budgetResponse, normalized: true };
     const rewritten = { ...error, code: 'insufficient_quota' };
-    return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : rewritten));
+    return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : { error: rewritten }));
   };
 }
 

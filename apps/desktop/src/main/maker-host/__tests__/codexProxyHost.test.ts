@@ -12398,7 +12398,7 @@ describe('Codex HTTP 429 budget responses', () => {
   }
 
   it.each([
-    ...cases.map(test => ({ ...test, path: '/v1/responses', flat: 'flat' in test, compressed: test.rewritten && !('flat' in test) })),
+    ...cases.map(test => ({ ...test, path: '/v1/responses', flat: 'flat' in test, compressed: test.rewritten })),
     { ...cases[0], name: 'budget from another path', path: '/v1/responses/compact', rewritten: false, compressed: false, flat: false },
   ])('preserves the response except for the standard code on $name', async ({ error, rewritten, path: requestPath, compressed, flat }) => {
     const requests = await withGateway(error, async (url, host) => {
@@ -12416,7 +12416,7 @@ describe('Codex HTTP 429 budget responses', () => {
       expect(response.headers.get('retry-after')).toBe('1');
       expect(response.headers.get('content-encoding')).toBeNull();
       const errorBody = { message: 'Gateway rejected the request.', ...error, code: rewritten ? 'insufficient_quota' : error.code };
-      expect(await response.text()).toBe(JSON.stringify(flat ? errorBody : { error: errorBody }));
+      expect(await response.text()).toBe(JSON.stringify(rewritten || !flat ? { error: errorBody } : errorBody));
       expect(host.getCodexBudgetResponse('budget-session', 'budget-thread', 'budget-turn'))
         .toEqual(rewritten ? { normalized: true } : undefined);
     }, { compressed, flat: flat === true });
