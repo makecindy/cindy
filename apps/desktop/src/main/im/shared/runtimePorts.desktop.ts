@@ -34,7 +34,6 @@ import { readAutoReviewHistoryPage } from '../../localDb/ipc/messages.js';
 export function bindDesktopImRuntime(): void {
   bindImRuntimePorts({
     runInbound(channel, operation, source) {
-      if (channel !== 'feishu' || source !== 'teammate') return regionalClientGate.runInbound(channel, operation, source);
       return regionalClientGate.runInbound(channel, check =>
         runOutsideTaskActionContext(() => runOutsideDeviceLinkInvokeContext(() => operation(check))), source);
     },
