@@ -215,6 +215,7 @@ const TARGET_ERROR_CODES = new Set([
   'DELIVERY_REJECTED',
   'STALE_REVISION',
   'ROUTE_UNAVAILABLE',
+  'WORKTREE_UNAVAILABLE',
 ]);
 
 function targetFailure(error: unknown) {

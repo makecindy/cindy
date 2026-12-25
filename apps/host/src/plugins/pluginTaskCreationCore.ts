@@ -17,6 +17,8 @@ import { createPluginTaskStore, insertPluginTaskAndSession } from '../../../desk
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { PluginTaskRequest, PluginTaskRoute, PluginTaskView } from '../../../desktop/src/shared/pluginTasks.js';
 import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
+import { withWorktreeResourceLock } from '../../../desktop/src/main/worktree/resourceLock.js';
+import type { HostPluginWorktreePorts } from './pluginTargetWorktreeCore.js';
 import {
   pluginTaskDefaultsOf, resolveHostPluginTaskDefaultRoute, type HostPluginTaskDefaultRoutePorts,
 } from './pluginTaskDefaultRouteCore.js';
@@ -26,6 +28,8 @@ export type TaskCreation = Extract<PluginTaskRequest, { kind: 'create' }>;
 export interface PluginTaskProjectTarget {
   taskId: string;
   workingDir: string;
+  projectDir?: string;
+  worktreePath?: string;
 }
 
 export interface HostPluginTaskExecutionPorts {
@@ -41,6 +45,7 @@ export interface HostPluginTaskExecutionPorts {
   sessionCreated(id: string): void;
   sessionPatched?(id: string, patch: Record<string, unknown>): void;
   defaultRoute?: HostPluginTaskDefaultRoutePorts;
+  worktrees?: HostPluginWorktreePorts;
   scheduleAutoTitle?(taskId: string, text: string, assertCurrent: () => void): void;
 }
 
@@ -134,7 +139,8 @@ export function preparePluginTaskCreation(input: {
       async createSession(id, taskId, title, selection, isolated, requestedRoute, started, _callId, _hidden, context, requestedPermission) {
         const receipt = staged;
         if (!receipt || id !== pluginId || receipt.id !== taskId
-          || (target ? context?.taskId !== target.taskId || context.workingDir !== target.workingDir : context)) unsupported();
+          || (target ? context?.taskId !== target.taskId || context.workingDir !== target.workingDir
+            || context.projectDir !== target.projectDir || context.worktreePath !== target.worktreePath : context)) unsupported();
         const assertCurrent = () => {
           check(taskId);
           context?.assertCurrent();
@@ -158,7 +164,8 @@ export function preparePluginTaskCreation(input: {
           isPickedDirectory: () => false, assertCurrent,
         }) : undefined;
         const projectDir = normalizeWorkingDirForStorage(workingDir) ?? (target ? unsupported() : undefined);
-        const membership = await projectForNewTask(projectDir);
+        const membership = await projectForNewTask(projectDir, target?.projectDir);
+        const worktreePath = target?.worktreePath ? projectDir : undefined;
         const { row: opened } = await openSession({
           id: taskId,
           source: 'plugin',
@@ -179,7 +186,8 @@ export function preparePluginTaskCreation(input: {
             || row.workspaceKind !== membership.workspaceKind) {
             throw new PluginTaskError('ROUTE_UNAVAILABLE', 'Session admission changed the requested route');
           }
-          await insertPluginTaskAndSession(client, receipt, row, assertOwner);
+          const insert = () => insertPluginTaskAndSession(client, receipt, worktreePath ? { ...row, worktreePath } : row, assertOwner);
+          await (worktreePath ? withWorktreeResourceLock(worktreePath, insert, undefined, assertOwner) : insert());
           input.opened?.(receipt, row.createdAt);
         });
         check();

@@ -2,7 +2,9 @@ import { promiseHooks } from 'node:v8';
 import { assertSessionNotRestarting, SessionRestartInProgressError, withSessionRestartLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { updateGhostPrefsForRelocation } from '../../../desktop/src/main/cindy-brain/ghostPreferenceRelocation.js';
 import { commitSessionPermissionModeWith, createSetSessionPermissionMode } from '../../../desktop/src/main/maker-ipc/sessionPermissionSettings.js';
-import { fork } from 'node:child_process';
+import { execFileSync, fork } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { once } from 'node:events';
 import { createHostAttachments } from '../attachments.js';
 import { hostBlobStore } from '../media-store.js';
@@ -12,7 +14,12 @@ import { admitRetiredPluginWriter } from '../agent/m7/pluginTaskRetirementCore.j
 import { pluginTaskRetirementSql } from '../../../desktop/src/main/maker-ipc/pluginTaskWriterCore.js';
 import { transportCloseSql } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHostWorktreeLifecycle, type HostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
+import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
+import { physicalWorktreeKey, worktreeResourceId } from '../../../desktop/src/main/worktree/resourceLock.js';
+import type { PrepareHandoffWorktreeResult } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
+import { createHostPluginTargetWorktrees } from './pluginTargetWorktreeCore.js';
 import { type PluginAnswerPorts } from '../agent/wave4/plugin43/answers.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import { createHostProfile } from '../ipc-bindings/profile.js';
@@ -274,7 +281,7 @@ async function createQueryRuntimeFixture(
   configureAppDataDir(path.join(profile, 'app-data'));
   configureGhostSnapshotProcess(createSnapshotProcess);
 
-  const db = await createMigratedDb(path.join(profile, 'queries.sqlite'), opts.onStatement);
+  const db = await createMigratedDb(path.join(profile, 'cindy-queries.db'), opts.onStatement);
   const dbClient = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(dbClient, ownerId);
   cleanup.after(() => { clearCurrentDbClient(dbClient); db.close(); });
@@ -1255,6 +1262,7 @@ async function boundTargetQueue(t: TestContext, extra: {
   taskTitle?: TaskTitle; delegation?: true | 'unapproved'; companions?: string[];
   approve?: { tasks?: true; targets?: true; observe?: true; companions?: true }; capabilityPrompt?: CapabilityPrompt;
   extraPlugins?: Array<{ id: string; manifest: Record<string, unknown> }>;
+  worktrees?: (lifecycle: HostWorktreeLifecycle) => HostWorktreeLifecycle;
 } = {}) {
   const maker = createFakeMaker();
   const { catalog, views } = localTaskCatalog();
@@ -1316,11 +1324,14 @@ async function boundTargetQueue(t: TestContext, extra: {
   f.cleanup.after(admission.release);
   f.cleanup.after(() => queue.dispose());
   const title = extra.taskTitle;
-  bindPluginTaskCreation({
+  const worktrees = extra.worktrees?.(createHostWorktreeLifecycle(f.profile));
+  const bind = () => bindPluginTaskCreation({
     profileDir: f.profile, admission, inputQueue: queue,
+    ...(worktrees ? { getWorktreeLifecycle: () => worktrees } : {}),
     ...(title ? { agentGraph: { maker } as never, hostAutoTitle: { schedulePluginTaskTitle: title } as never } : {}),
     taskWriteAdmission,
   }, { current: () => true, plugins: () => f.runtime, sessionCreated() {} });
+  bind();
   const page = f.pages.get('query-full')!;
   const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
   const created = await page.send('send', {
@@ -1329,7 +1340,7 @@ async function boundTargetQueue(t: TestContext, extra: {
   assert.equal(created.ok, true, JSON.stringify(created));
   type Reply = { ok: boolean; data: Record<string, unknown> & { result?: Record<string, unknown> }; error?: { code: string } };
   return {
-    ...f, maker, queue, state, route, taskWriteAdmission, taskId: created.data.taskId,
+    ...f, maker, queue, state, route, taskWriteAdmission, bind, worktrees, taskId: created.data.taskId,
     call: (body: object) => page.send('send', { type: 'targets-request', ...body }) as Promise<Reply>,
     receipts: () => f.db.prepare("SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'target'").get() as { n: number },
   };
@@ -3099,6 +3110,385 @@ test('targets-request opens a project task on its route and permission, delivers
   assertSlowFsObserved(t);
 });
 
+function targetRepository(f: Awaited<ReturnType<typeof boundTargetQueue>>) {
+  const root = path.join(f.profile, 'target-repositories');
+  const origin = path.join(root, 'origin.git');
+  const repo = path.join(root, 'app');
+  mkdirSync(repo, { recursive: true });
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test',
+    '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args],
+  { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
+  git(root, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(repo, 'app.txt'), 'main\n');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'main');
+  git(repo, 'checkout', '-q', '-b', 'topic');
+  writeFileSync(path.join(repo, 'app.txt'), 'topic\n');
+  git(repo, 'commit', '-q', '-am', 'topic');
+  git(repo, 'remote', 'add', 'origin', origin);
+  git(repo, 'push', '-q', 'origin', 'main', 'topic');
+  git(repo, 'checkout', '-q', 'main');
+  git(repo, 'branch', '-q', '-D', 'topic');
+  f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(repo, 8000);
+  const original = () => [git(repo, 'rev-parse', 'HEAD'), git(repo, 'branch', '--show-current'),
+    git(repo, 'status', '--porcelain', '--untracked-files=no'), readFileSync(path.join(repo, 'app.txt'), 'utf8')];
+  const before = original();
+  const trees = () => git(repo, 'worktree', 'list', '--porcelain').split('\n')
+    .filter(line => line.startsWith('worktree ')).map(line => line.slice(9)).filter(tree => tree !== repo);
+  const branches = () => git(repo, 'branch', '--format=%(refname:short)').split('\n').filter(name => name !== 'main');
+  return {
+    repo, origin, git, trees, branches,
+    entries: () => readWorktreesForRead(f.profile),
+    clean: () => ({ trees: trees(), branches: branches(), entries: readWorktreesForRead(f.profile), untouched: isDeepStrictEqual(original(), before) }),
+    send: (requestKey: string, extra: object = {}) => f.call({
+      kind: 'send', requestKey, target: { kind: 'project', id: repo }, text: `Work on ${requestKey}`, route: f.route, useWorktree: true, ...extra,
+    }),
+    row: (id: unknown) => ({ ...f.db.prepare(`SELECT working_dir AS workingDir, worktree_path AS worktreePath, project_dir AS projectDir,
+      workspace_kind AS workspace FROM sessions WHERE id = ?`).get(id) as Record<string, string> }),
+    taskOf: (requestKey: string) => (f.db.prepare(`SELECT json_extract(payload, '$.taskId') AS id FROM plugin_task_requests
+      WHERE operation = 'target' AND request_key = ?`).get(requestKey) as { id: string }).id,
+  };
+}
+
+const NOTHING_LEFT = { trees: [], branches: [], entries: [], untouched: true };
+
+test('targets-request opens each project task in its own managed worktree from the requested base and reports a stale one', async t => {
+  const f = await boundTargetQueue(t, { worktrees: lifecycle => lifecycle });
+  const r = targetRepository(f);
+  const topic = r.git(r.repo, 'rev-parse', 'refs/remotes/origin/topic');
+
+  const [first, twin] = await Promise.all([r.send('fresh', { baseRef: ' origin/topic ' }), r.send('fresh', { baseRef: ' origin/topic ' })]);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  assert.deepEqual(twin, first);
+  assert.deepEqual(first.data, { taskId: first.data.taskId, accepted: true, delivery: 'queue' });
+  const [tree] = r.trees();
+  assert.deepEqual([r.trees().length, r.entries().map(entry => entry.sessionId)], [1, [first.data.taskId]]);
+  assert.deepEqual(r.row(first.data.taskId), { workingDir: tree, worktreePath: tree, projectDir: r.repo, workspace: 'project' });
+  assert.deepEqual([r.git(tree!, 'rev-parse', 'HEAD'), readFileSync(path.join(tree!, 'app.txt'), 'utf8')], [topic, 'topic\n']);
+  await waitUntil(() => f.maker.getSession(String(first.data.taskId))?.sent.length === 1, 'the note must start the worktree task');
+  assert.equal(f.maker.getSession(String(first.data.taskId))!.workDir, tree);
+  assert.deepEqual(await r.send('fresh', { baseRef: 'origin/topic' }), first);
+  assert.equal((await r.send('fresh', { baseRef: 'origin/main' })).error?.code, 'REQUEST_KEY_CONFLICT');
+  assert.equal((await r.send('fresh', { useWorktree: false })).error?.code, 'REQUEST_KEY_CONFLICT');
+  assert.equal(r.trees().length, 1);
+
+  const nested = path.join(r.repo, 'packages', 'web');
+  mkdirSync(nested, { recursive: true });
+  f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(nested, 7000);
+  const inner = await r.send('nested', { target: { kind: 'project', id: nested } });
+  assert.equal(inner.ok, true, JSON.stringify(inner));
+  assert.deepEqual([r.row(inner.data.taskId).projectDir, r.trees().length], [nested, 2]);
+
+  r.git(r.origin, 'update-ref', '-d', 'refs/heads/topic');
+  const gone = await r.send('gone', { baseRef: 'origin/topic' });
+  assert.equal(gone.data.worktreeBaseStaleReason, 'not-on-remote', JSON.stringify(gone));
+  r.git(r.repo, 'remote', 'set-url', 'origin', path.join(f.profile, 'missing.git'));
+  const offline = await r.send('offline', { baseRef: 'origin/topic' });
+  assert.equal(offline.data.worktreeBaseStaleReason, 'fetch-failed', JSON.stringify(offline));
+  const implicit = await r.send('implicit');
+  assert.deepEqual(implicit.data, { taskId: implicit.data.taskId, accepted: true, delivery: 'queue' });
+  for (const [requestKey, reply, extra] of [['gone', gone, { baseRef: 'origin/topic' }], ['offline', offline, { baseRef: 'origin/topic' }], ['implicit', implicit, {}]] as const) {
+    assert.deepEqual(await r.send(requestKey, extra), reply, requestKey);
+    const read = (await f.call({ kind: 'get', requestKey })).data;
+    assert.deepEqual([read.status, read.taskId, read.worktreeBaseStaleReason],
+      ['accepted', reply.data.taskId, reply.data.worktreeBaseStaleReason], requestKey);
+    const own = r.row(reply.data.taskId);
+    assert.equal(r.git(own.workingDir!, 'rev-parse', 'HEAD'), requestKey === 'implicit' ? r.git(r.repo, 'rev-parse', 'HEAD') : topic, requestKey);
+  }
+  assert.deepEqual([r.trees().length, new Set(r.trees()).size, r.clean().untouched], [5, 5, true]);
+  assertSlowFsObserved(t);
+});
+
+test('targets-request reports a worktree it cannot create and never starts the task in the project folder', async t => {
+  const f = await boundTargetQueue(t, { worktrees: lifecycle => lifecycle });
+  const r = targetRepository(f);
+  const plain = path.join(f.profile, 'plain-project');
+  await fs.mkdir(plain);
+  f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(plain, 9000);
+  const opened = f.db.prepare('SELECT count(*) AS n FROM sessions').get();
+  for (const [requestKey, extra] of [
+    ['no-base', { baseRef: 'origin/absent' }],
+    ['no-repository', { target: { kind: 'project', id: plain } }],
+  ] as const) {
+    const failed = await r.send(requestKey, extra);
+    assert.equal(failed.error?.code, 'WORKTREE_UNAVAILABLE', JSON.stringify(failed));
+    assert.equal((await r.send(requestKey, extra)).error?.code, 'DELIVERY_UNCERTAIN', requestKey);
+  }
+  assert.deepEqual([r.clean(), f.db.prepare('SELECT count(*) AS n FROM sessions').get(), f.maker.sessions.size], [NOTHING_LEFT, opened, 0]);
+  assert.deepEqual(await fs.readdir(plain), []);
+  assertSlowFsObserved(t);
+});
+
+test('targets-request takes back the worktree of a project task that was never saved and keeps the one that was', async t => {
+  let created: ((sessionId: string) => unknown) | undefined;
+  let removing: (() => Promise<void>) | undefined;
+  const f = await boundTargetQueue(t, {
+    worktrees: lifecycle => ({
+      ...lifecycle,
+      async discardPrecreatedWorktree(sessionId, worktreePath, options) {
+        assert.equal(options?.reclaimOrphanedRuntimeLeases, true);
+        await removing?.();
+        return lifecycle.discardPrecreatedWorktree(sessionId, worktreePath, options);
+      },
+      async createWorktree(request, options) {
+        assert.equal(options?.awaitFullCheckout, true);
+        const result = await lifecycle.createWorktree(request, options);
+        const next = created;
+        created = undefined;
+        await next?.(request.sessionId);
+        return result;
+      },
+    }),
+  });
+  const r = targetRepository(f);
+  const pluginId = installedGhostStoragePart(f.installed.get('query-full')!);
+  for (const [requestKey, code, change, replay] of [
+    ['cancelled', 'SUPERSEDED', () => f.call({ kind: 'cancel', requestKey: 'cancelled' }), 'SUPERSEDED'],
+    ['removed', 'TARGET_UNAVAILABLE', () => f.db.prepare('DELETE FROM recent_workdirs WHERE path = ?').run(r.repo), 'DELIVERY_UNCERTAIN'],
+    ['lowered', 'PERMISSION_DENIED', () => writePluginTaskConfig(pluginId, { permissionMode: 'ask' }), 'DELIVERY_UNCERTAIN'],
+  ] as const) {
+    f.db.prepare('INSERT OR IGNORE INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(r.repo, 8000);
+    writePluginTaskConfig(pluginId, { permissionMode: 'auto' });
+    let seen = 0;
+    created = sessionId => {
+      seen = r.entries().filter(entry => entry.sessionId === sessionId && existsSync(entry.path)).length;
+      return change();
+    };
+    const extra = { baseRef: 'origin/topic', ...(requestKey === 'lowered' ? { permissionMode: 'auto' } : {}) };
+    const stopped = await r.send(requestKey, extra);
+    assert.deepEqual([stopped.error?.code, seen], [code, 1], `${requestKey} ${JSON.stringify(stopped)}`);
+    assert.deepEqual([r.clean(), r.row(r.taskOf(requestKey))], [NOTHING_LEFT, {}], requestKey);
+    if (requestKey === 'removed') f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(r.repo, 8000);
+    assert.equal((await r.send(requestKey, extra)).error?.code, replay, requestKey);
+  }
+
+  let lock = '';
+  let locked = false;
+  created = async sessionId => {
+    const entry = r.entries().find(item => item.sessionId === sessionId)!;
+    lock = path.join(os.tmpdir(), `cindy-worktree-${process.getuid?.() ?? 0}-${worktreeResourceId(await physicalWorktreeKey(entry.path))}.lock`);
+    assert.equal(existsSync(lock), false);
+  };
+  f.state.onInsert = () => { f.state.onInsert = () => { locked = existsSync(lock); f.state.generation++; }; };
+  assert.equal((await r.send('saved')).ok, false);
+  assert.equal(locked, true, 'the task must be saved while its worktree is locked against removal');
+  const saved = r.taskOf('saved');
+  const [tree] = r.trees();
+  assert.deepEqual([r.row(saved).worktreePath, r.entries().map(entry => entry.sessionId)], [tree, [saved]]);
+  const lost = randomUUID();
+  await createPluginTargetStore(f.dbClient, () => {}).reserve({
+    id: 'plugin-target:lost', pluginId, requestKey: 'lost', hash: 'v2:lost', taskId: lost,
+    target: { kind: 'project', id: r.repo }, approvalRevision: 'any', status: 'pending',
+  });
+  const exited = await f.worktrees!.createWorktree(
+    { sessionId: lost, baseRepo: r.repo, name: 'process-exited', sourceBranch: 'main' },
+    { awaitFullCheckout: true, assertWriteAllowed() {} });
+  assert.equal(exited.ok, true, JSON.stringify(exited));
+  assert.equal(r.trees().length, 2);
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  removing = () => { reached.resolve(); return release.promise; };
+  f.bind();
+  await reached.promise;
+  let disabled = false;
+  void f.runtime.setEnabled(pluginId, false).then(() => { disabled = true; });
+  await waitUntil(() => disabled, 'turning a plugin off must not wait for worktree cleanup');
+  f.queue.holdForDesktop(HOLD_MESSAGE);
+  f.runtime.pauseForDesktop(HOLD_MESSAGE);
+  assert.equal(await f.queue.releaseDesktopHold(), true);
+  let resumed = false;
+  const resuming = f.runtime.resumeAfterDesktop().then(ok => { resumed = true; return ok; });
+  for (let i = 0; i < 200; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([resumed, r.trees().length], [false, 2], 'a hold must wait for the removal that already started');
+  removing = undefined;
+  release.resolve();
+  assert.equal(await resuming, true);
+  await waitUntil(() => r.entries().length === 1 && r.branches().length === 1, 'the next start must take back a worktree whose task was never saved');
+  assert.deepEqual([r.trees(), r.entries().map(entry => entry.sessionId)], [[tree], [saved]]);
+  assertSlowFsObserved(t);
+});
+
+test('targets-request leaves a worktree cut by a profile hold untouched until the same owner resumes', async t => {
+  for (const phase of ['checkout', 'created'] as const) {
+    let cut: (() => void) | undefined;
+    let interrupted: boolean | undefined;
+    const f = await boundTargetQueue(t, {
+      worktrees: lifecycle => ({
+        ...lifecycle,
+        async createWorktree(request, options) {
+          const fire = () => {
+            const next = cut;
+            cut = undefined;
+            if (!next) return;
+            next();
+            interrupted = options?.signal?.aborted;
+          };
+          const result = await lifecycle.createWorktree(request, { ...options, assertWriteAllowed() {
+            if (phase === 'checkout' && r.entries().some(entry => existsSync(path.join(entry.path, '.git')))) fire();
+            options?.assertWriteAllowed?.();
+          } });
+          if (phase === 'created') fire();
+          return result;
+        },
+      }),
+    });
+    const r = targetRepository(f);
+    cut = () => {
+      f.queue.holdForDesktop(HOLD_MESSAGE);
+      f.runtime.pauseForDesktop(HOLD_MESSAGE);
+    };
+    const stopped = await r.send('held', { baseRef: 'origin/topic' }).catch(error => ({ ok: false, error }));
+    assert.deepEqual([stopped.ok, interrupted], [false, true], phase);
+    const taskId = r.taskOf('held');
+    assert.deepEqual([r.entries().map(entry => entry.sessionId), r.trees().length, r.row(taskId)], [[taskId], 1, {}], phase);
+    f.bind();
+    for (let i = 0; i < 200; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual([r.entries().length, r.trees().length], [1, 1], `${phase}: nothing is removed while the profile is held`);
+    assert.equal(await f.queue.releaseDesktopHold(), true, phase);
+    const restarted = f.sandbox.waitForPage(f.sandbox.pages.length + 1);
+    assert.equal(await f.runtime.resumeAfterDesktop(), true, phase);
+    const page = await restarted;
+    await waitUntil(() => r.entries().length === 0 && r.branches().length === 0, `${phase}: the resumed owner must take the worktree back`);
+    assert.deepEqual(r.clean(), NOTHING_LEFT, phase);
+    const again = await page.send('send', { type: 'targets-request', kind: 'send', requestKey: 'held-again',
+      target: { kind: 'project', id: r.repo }, text: 'Work again', route: f.route, useWorktree: true, baseRef: 'origin/topic' }) as { ok: boolean };
+    assert.equal(again.ok, true, JSON.stringify(again));
+    assert.equal(r.trees().length, 1, phase);
+    await f.queue.dispose();
+    await f.runtime.close();
+  }
+  for (const phase of ['rebound', 'closed'] as const) {
+    let cut: (() => unknown) | undefined;
+    let interrupted: boolean | undefined;
+    const f = await boundTargetQueue(t, {
+      worktrees: lifecycle => ({
+        ...lifecycle,
+        createWorktree: (request, options) => lifecycle.createWorktree(request, { ...options, assertWriteAllowed() {
+          const next = r.entries().some(entry => existsSync(path.join(entry.path, '.git'))) ? cut : undefined;
+          if (next) {
+            cut = undefined;
+            next();
+            interrupted = options?.signal?.aborted;
+          }
+          options?.assertWriteAllowed?.();
+        } }),
+      }),
+    });
+    const r = targetRepository(f);
+    cut = phase === 'rebound' ? f.bind : () => void f.runtime.close();
+    const stopped = await r.send('cut').catch(() => ({ ok: false }));
+    assert.deepEqual([stopped.ok, interrupted, r.row(r.taskOf('cut'))], [false, true, {}], phase);
+    if (phase === 'rebound') assert.deepEqual(r.clean(), NOTHING_LEFT);
+    await f.queue.dispose();
+    await f.runtime.close();
+  }
+  assertSlowFsObserved(t);
+});
+
+test('target worktree recovery only takes back unsaved project tasks of the current owner', async t => {
+  const f = await createQueryRuntimeFixture(t);
+  const store = createPluginTargetStore(f.dbClient, () => {});
+  const project = { kind: 'project', id: '/fixture/repo' } as const;
+  const owner = 'owner-a';
+  const entry = (sessionId: string, dataOwnerId: string | undefined = owner) => ({
+    sessionId, name: sessionId, path: `/fixture/repo/.cindy-worktrees/${sessionId}`, baseRepo: project.id,
+    branch: `cindy/${sessionId}`, sourceBranch: 'main', createdAt: '2026-12-25T00:00:00.000Z',
+    ...(dataOwnerId ? { ownerStamp: { dataOwnerId } } : {}),
+  });
+  const reserve = async (taskId: string, target: PluginTargetReceipt['target'] = project) => {
+    await store.reserve({ id: `plugin-target:${taskId}`, pluginId: 'plugin', requestKey: taskId, hash: 'v2:x', taskId, target, approvalRevision: 'r', status: 'pending' });
+  };
+  for (const id of ['pending', 'cancelled', 'accepted', 'saved', 'receipt-only', 'other-owner', 'unstamped']) await reserve(id);
+  await reserve('task-target', { kind: 'task', id: 'task-target' });
+  await store.cancel('plugin', 'cancelled');
+  await store.accept('plugin-target:accepted', 'queue');
+  const save = (id: string) => f.db.prepare(`INSERT INTO sessions (id, title, model, effort, permission_mode, status, source, agent_kind,
+    workspace_kind, created_at, updated_at) VALUES (?, 'Saved', 'm', 'high', 'ask', 'deleted', 'plugin', 'cc', 'project', 1, 1)`).run(id);
+  save('saved');
+  f.db.prepare(`INSERT INTO plugin_task_requests (id, plugin_id, operation, target_id, request_key, fingerprint, payload, revision, created_at)
+    VALUES ('receipt-only', 'plugin', 'create', '', 'target-project:receipt-only', 'x', '{}', 0, 1)`).run();
+  let entries = [...['pending', 'cancelled', 'accepted', 'saved', 'receipt-only', 'no-receipt', 'task-target'].map(id => entry(id)),
+    entry('other-owner', 'owner-b'), { ...entry('unstamped'), ownerStamp: undefined }];
+  const removed: string[] = [];
+  let current = owner;
+  let writable = true;
+  let beforeRemove: ((id: string) => void) | undefined;
+  const refused: string[] = [];
+  let prepare = async (): Promise<PrepareHandoffWorktreeResult> => ({ ok: false, message: 'no base' });
+  const execution = {
+    sessionCreated() {},
+    capture: () => () => { if (!writable) throw new Error('held'); },
+    worktrees: {
+      ownerId: () => current,
+      entries: () => entries,
+      prepare: () => prepare(),
+      async discard(item: { sessionId: string }, options: { ownerId: string; assertWriteAllowed(): void; canRemove(): Promise<boolean> }) {
+        assert.equal(options.ownerId, current);
+        beforeRemove?.(item.sessionId);
+        try { options.assertWriteAllowed(); } catch (error) { refused.push(item.sessionId); throw error; }
+        if (!await options.canRemove()) return { status: 'preserved', reason: 'claimed' };
+        removed.push(item.sessionId);
+        entries = entries.filter(other => other.sessionId !== item.sessionId);
+        return { status: 'discarded' };
+      },
+    },
+  };
+  const worktrees = createHostPluginTargetWorktrees({
+    execution: () => execution,
+    captureTaskDb: check => { check(); return { client: f.dbClient, check }; },
+    projects: async () => [{ kind: 'project', id: project.id, label: 'repo', detail: project.id }],
+  });
+  writable = false;
+  await worktrees.recover();
+  assert.deepEqual(removed, []);
+  writable = true;
+  await worktrees.recover();
+  assert.deepEqual(removed, ['pending', 'cancelled']);
+
+  removed.length = 0;
+  current = 'owner-b';
+  await worktrees.recover();
+  assert.deepEqual(removed, ['other-owner']);
+
+  removed.length = 0;
+  current = owner;
+  await reserve('late');
+  entries = [entry('late')];
+  beforeRemove = save;
+  await worktrees.recover();
+  assert.deepEqual([removed, entries.length], [[], 1]);
+
+  await reserve('held');
+  entries = [entry('held')];
+  beforeRemove = () => { writable = false; };
+  await worktrees.recover();
+  assert.deepEqual([removed, refused], [[], ['held']]);
+  writable = true;
+  beforeRemove = undefined;
+
+  await reserve('building');
+  const checkout = Promise.withResolvers<void>();
+  const built = { ok: true as const, sessionId: 'building', meta: entry('building'), staleBaseReason: 'fetch-failed' };
+  prepare = async () => { entries = [entry('building')]; await checkout.promise; return built; };
+  const opened: unknown[] = [];
+  const open = async (place: unknown) => { opened.push(place); };
+  const building = worktrees.create({ taskId: 'building', project: project.id }, () => {}, open);
+  await worktrees.recover();
+  assert.deepEqual([removed, entries.length], [[], 1], 'recovery must leave a worktree that is still being created');
+  checkout.resolve();
+  assert.equal(await building, undefined, 'a stale default base is not reported when no base was asked for');
+  const place = { workingDir: built.meta.path, projectDir: project.id, worktreePath: built.meta.path };
+  assert.deepEqual(opened, [place]);
+  prepare = async () => built;
+  assert.deepEqual(await worktrees.create({ taskId: 'based', project: project.id, baseRef: 'origin/topic' }, () => {}, open), { staleBaseReason: 'fetch-failed' });
+
+  let revoked = false;
+  prepare = async () => { revoked = true; return { ok: false, message: 'no base' }; };
+  await assert.rejects(worktrees.create({ taskId: 'revoked', project: project.id }, () => { if (revoked) throw new Error('plugin revoked'); }, open), /plugin revoked/);
+  assert.equal(opened.length, 2);
+});
+
 test('tasks-request serves own tasks, runs, messages, and single-writer setHidden with isolation and write-authority fences', async t => {
   let profileHeld = false;
   let writable = true;
@@ -4122,7 +4512,7 @@ async function runBoundTask(t: TestContext, rebind: boolean, rich: boolean, rele
       await queue.dispose();
       clearCurrentDbClient(f.dbClient);
       f.db.close();
-      const dbPath = path.join(f.profile, 'queries.sqlite');
+      const dbPath = path.join(f.profile, 'cindy-queries.db');
       let afterObservation: (() => void) | undefined;
       const reopened = await createMigratedDb(dbPath);
       const client = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
@@ -5184,7 +5574,7 @@ async function runSignedTask(t: TestContext, requested: string, restart?: Restar
     assert.equal(maker.sessions.has(taskId), false);
     clearCurrentDbClient(f.dbClient);
     f.db.close();
-    const reopened = await createMigratedDb(path.join(f.profile, 'queries.sqlite'));
+    const reopened = await createMigratedDb(path.join(f.profile, 'cindy-queries.db'));
     const next = createDbClientForHandle({ db: reopened, drizzle: drizzle(reopened, { schema }) });
     setCurrentDbClient(next, f.ownerId);
     f.cleanup.after(() => { clearCurrentDbClient(next); reopened.close(); });
