@@ -173,6 +173,17 @@ describe('PagedTextDocument paging context', () => {
     expect(captured.props?.text).toContain('UNIQUE-P3-TOKEN-4W8N1C');
   });
 
+  it('finds a query that crosses a wrapped row boundary in the current page', async () => {
+    const pages = await openTextPages(fixture('A'.repeat(4095) + 'XY\nsecond\n'));
+    await renderDocument(pages);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('XY'));
+    await flush(250);
+    expect(captured.props?.find.total).toBe(1);
+    expect(captured.props?.find.current).toBe(1);
+    expect(captured.props?.find.activeRow).toBe(0);
+  });
+
   it('reports no matches across pages for tokens that do not exist', async () => {
     const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n'));
     await renderDocument(pages);

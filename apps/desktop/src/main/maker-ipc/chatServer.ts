@@ -2821,15 +2821,19 @@ function createChatServer(
         page = await pageRead;
       }
       const inactive = isInactiveRoom(s.room);
+      const pageIds = new Set(page.map(m => m.id));
       const failureSourceIds = [...(i.sourceMessageIds ?? []), root.id, ...page.map(m => m.id)];
-      const executionFailures = inactive ? [] : await threadFailures.read(
-        i.groupId, revision, failureSourceIds, () => failureSnapshot(i.groupId, members, failureSourceIds),
+      const executionFailuresRead = inactive ? Promise.resolve([] as BotGroupExecutionFailureView[]) : threadFailures.read(
+        i.groupId, revision, failureSourceIds, missingIds => failureSnapshot(i.groupId, members, [...missingIds]),
       );
+      executionFailuresRead.catch(() => undefined);
       const rootViews = await messageViews(i.groupId, [root], members, members, s.room.assistant_device_id ?? null);
       await decorateThreads(i.groupId, rootViews, [root], page, members, false);
       const replies = await messageViews(i.groupId, shownMessages([...page].reverse(), members, s.room.assistant_device_id ?? null), members, members, s.room.assistant_device_id ?? null);
-      const messageUpdates = projection ? await messageViews(i.groupId, shownMessages(projection.messages.filter(m => m.threadRootId === i.rootId), members, s.room.assistant_device_id ?? null), members, members, s.room.assistant_device_id ?? null) : undefined;
-      const positions = readPositions(i.groupId, s, [root, ...page, ...(projection?.messages ?? [])]);
+      const olderProjection = projection ? projection.messages.filter(m => m.threadRootId === i.rootId && !pageIds.has(m.id)) : undefined;
+      const messageUpdates = olderProjection ? (olderProjection.length ? await messageViews(i.groupId, shownMessages(olderProjection, members, s.room.assistant_device_id ?? null), members, members, s.room.assistant_device_id ?? null) : []) : undefined;
+      const executionFailures = await executionFailuresRead;
+      const positions = readPositions(i.groupId, s, [root, ...page, ...(olderProjection ?? [])]);
       for (const views of [rootViews, replies, messageUpdates ?? []]) markReadByOthers(views, positions);
       const retry = () => {
         if (attempt >= 2) throw new Error('CHAT_HISTORY_CHANGED');
@@ -3043,7 +3047,9 @@ function createChatServer(
     const deciding = planning.get(roomId);
     if (deciding) speakers.push({ botId: deciding.botId, sessionId: null, activity: 'planning', isSelfRequested: true, sourceMessageId: deciding.sourceMessageId, threadRootId: null, timelineAt: deciding.timelineAt, ...speakerRequesterName(deciding.botId, selfId) });
     const messages = summaryOnly ? [] : await messageViews(roomId, page, s.members, ownerMembers, s.room.assistant_device_id ?? null);
-    const projection = !summaryOnly ? await detailHistory()?.projection<Message>(roomId, o.sourceMessageIds ?? []) : undefined;
+    const pageIds = new Set(page.map(m => m.id));
+    const olderSourceIds = (o.sourceMessageIds ?? []).filter(sourceId => !pageIds.has(sourceId));
+    const projection = !summaryOnly && olderSourceIds.length ? await detailHistory()?.projection<Message>(roomId, olderSourceIds) : undefined;
     const messageUpdates = projection ? await messageViews(roomId, shownMessages(projection.messages, s.members, s.room.assistant_device_id ?? null), s.members, ownerMembers, s.room.assistant_device_id ?? null) : undefined;
     const positions = readPositions(roomId, s, [...page, ...(projection?.messages ?? [])]);
     for (const views of [messages, messageUpdates ?? []]) markReadByOthers(views, positions);
@@ -3118,6 +3124,7 @@ function createChatServer(
       const planCreatorId = failure.planId ? planById.get(failure.planId)?.creator_id : undefined;
       return planCreatorId ? { ...failure, planCreatorId } : failure;
     });
+    const detailHistoryRevision = projection?.generation ?? (!summaryOnly ? cacheGeneration : undefined);
     const assistantIds = !direct ? readAssistantSessionIds(roomId) : [];
     return { ...(!direct && boundAssistantDevice && assistantComputers?.length ? { assistantComputers, assistantDeviceId: s.room.assistant_device_id ?? null, ...(selfDeviceId ? { assistantSelfDeviceId: selfDeviceId } : {}) } : {}), ...projected, ...(assistantIds.length ? { assistantSessionIds: assistantIds } : {}), reactionRevision: reactionRevisions.get(roomId)?.room ?? runtimeReactionRevision, reactionRevisions: { ...reactionRevisions.get(roomId)?.messages }, migrationPending: [...upgradeErrors.keys()].some(source => upgradedGroups.get(source) === roomId), canStopAll: false, supportsOwnedStop: true, ...(!direct && singleSpeaker ? { singleSpeaker: true, ...(!independentReplies ? { supportsDivision: true } : {}) } : {}),
       teammateActivity,
@@ -3126,7 +3133,7 @@ function createChatServer(
       ...(!direct && supportsGroupProject ? { supportsGroupProject: true, project: readGroupRepository(s.room.project), ...(supportsGroupProjectGit ? { supportsGroupProjectGit: true } : {}) } : {}),
       ...(singleSpeaker ? { autoContinue: workspace?.autoContinue === true } : {}), speakingBotIds: speakers.map(s => s.botId), planningBotId: planning.get(roomId)?.botId ?? null, openPlan: open ? { id: open.id, status: open.status, currentStep: open.currentStep, stepCount: open.steps.length, currentBotName: open.steps[open.currentStep ?? 0]?.botName ?? null, currentStepStatus: open.steps[open.currentStep ?? 0]?.status ?? null, ...(open.kind ? { kind: open.kind } : {}) } : null,
       ...(metadataRetryAt ? { metadataRetryAt } : {}),
-      messages, ...(!summaryOnly ? hiddenNoticePageBoundary(fullPage, page.length) : {}), ...(projection ? { historyRevision: projection.generation, messageUpdates } : {}), executionFailures: enrichedExecutionFailures, ...(threadShareUpdates && Object.keys(threadShareUpdates).length ? { threadShareUpdates } : {}),
+      messages, ...(!summaryOnly ? hiddenNoticePageBoundary(fullPage, page.length) : {}), ...(detailHistoryRevision ? { historyRevision: detailHistoryRevision, messageUpdates: messageUpdates ?? [] } : {}), executionFailures: enrichedExecutionFailures, ...(threadShareUpdates && Object.keys(threadShareUpdates).length ? { threadShareUpdates } : {}),
       ...(shares ? { threadShareVersion: shares.version } : {}), ...(threadList ? { threads: threadList } : {}), ...(threadsSyncing ? { threadsSyncing: true } : {}), ...(threadsReady ? { threadsReady: true } : {}),
       ...(!direct && readSnapshot.reads ? { threadReadSignature: botGroupThreadReadSignature(readSnapshot.reads, readSnapshot.mentionReadIds) } : {}),
       ...(!direct ? (() => { const sig = botGroupThreadMutationSignature(s.historicalMutationCursor, s.deletedRootIds, s.historicalTailCursor); return sig ? { threadMutationSignature: sig } : {}; })() : {}),
@@ -3426,9 +3433,12 @@ function createChatServer(
           messageId: message.id, authorName: message.author.name, text: message.deleted ? '' : bodyText(message), deleted: message.deleted,
         } };
       }
-      if (input.readIds) await api(`/conversations/${groupId}/mentions/read`,'POST',{
-        operationId:operationId.parse(input.operationId),messageIds:z.array(id).min(1).max(100).parse(input.readIds)});
-      if (input.readIds) changed(groupId);
+      if (input.readIds) {
+        await api(`/conversations/${groupId}/mentions/read`,'POST',{
+          operationId:operationId.parse(input.operationId),messageIds:z.array(id).min(1).max(100).parse(input.readIds)});
+        history()?.invalidate(groupId, true);
+        changed(groupId);
+      }
       const page=await api<{messages:Array<Message & {reply?:{content:Message['content'];maskAttribution:NonNullable<Message['maskAttribution']>} | null}>;hasMore:boolean}>(`/conversations/${groupId}/mentions?limit=100${scope}${before ? `&before=${before}` : ''}`);
       const threadMentions = page.messages.filter(m => !!m.threadRootId);
       if (threadMentions.length && rememberThreadMessages(mentionThreadMessages, groupId, threadMentions) > 0) changed(groupId);
