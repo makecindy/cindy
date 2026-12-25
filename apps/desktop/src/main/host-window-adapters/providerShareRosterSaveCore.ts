@@ -6,7 +6,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { replaceFile } from '../utils/replaceFile.js';
 
 export const PROVIDER_SHARE_ROSTER_SAVE_NOTES = {
-  dormant: '7b 前置：客户端模式的名单导出壳，不注册 EXPORT_ROSTER；第 7 单切换时由桌面 handler 注入可信窗口校验、Host 名单读口和保存框后调用。',
+  wiring: '客户端模式的名单导出壳，不注册 EXPORT_ROSTER；Host 合同声明 export-roster 后，由 Host 代理注入可信窗口校验、Host 名单读口和保存框后调用。',
   split: 'Host 只给同属主代次、已结清的本机名单与成员备注（行和成员指纹），桌面只做可信窗口、保存框和安全 CSV 写出，CSV 与独立桌面 providerShareRosterExport 逐字一致。',
   recheck: '每次 await 之后都重核调用方；写临时文件后重读 Host 名单，代次、成员指纹或 CSV 任一变化就拒绝并删临时文件，原目标文件不被替换。',
 } as const;

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { ComponentProps } from 'react';
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { transferableAbortController } from 'node:util';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
@@ -11,7 +12,12 @@ import { PrRefsProvider } from '@/contexts/PrRefsContext';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { makerChatStore } from '@/lib/makerChatStore';
 import type { ActivePluginEngine } from '@/lib/pluginEngineSelection';
-import { patchDraft, setNewMakerDraftOwner, setWorktreePreference, switchVendor } from '@/state/newMakerDraft';
+import { getDraft, patchDraft, setNewMakerDraftOwner, setWorktreePreference, switchVendor } from '@/state/newMakerDraft';
+import { getLastDeviceTaskWorkspace } from '@/state/lastCreatedTaskWorkspace';
+import { openNewTaskInProject } from '../lib/newTaskEntry';
+import { registerSidebarProjectRestoreHandler } from '../lib/sidebarProjectRestore';
+import { projectIdentityKeyForSession } from '../lib/projectGrouping';
+import i18n from '@/i18n';
 import { FeatureSidebarSlotProvider } from '../../feature-context';
 import { NewMakerDraftRoute } from '../NewMakerDraftRoute';
 import { sshModel, sshNativeCodexProvider } from './sshModelFixtures';
@@ -60,8 +66,10 @@ const engine: ActivePluginEngine = {
 const providers = [sshNativeCodexProvider([sshModel('gpt-5.5')])];
 const createRow = vi.fn(async (body: Record<string, unknown>) => ({ ...body, status: 'active' }));
 const composer = () => state.composer as ComponentProps<typeof ChatInput>;
+let unregisterRestore: (() => void) | undefined;
 
 beforeEach(() => {
+  vi.stubGlobal('AbortController', transferableAbortController().constructor);
   state.composer = null;
   state.engine = null;
   state.provisional = [];
@@ -104,6 +112,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  unregisterRestore?.();
+  unregisterRestore = undefined;
   cleanup();
   resetProvisionalDraftTaskForTest();
   setNewMakerDraftOwner(null);
@@ -125,7 +135,106 @@ async function openDraft(workingDir: string, remoteHostId: string | null) {
     </Tooltip.Provider></PrRefsProvider></WorktreeProvider></ConfirmDialogProvider>);
   });
   await waitFor(() => expect(composer().initialWorkingDir).toBe(workingDir));
+  return router;
 }
+
+const hiddenDir = 'C:\\Work\\Demo One';
+const storedDir = 'C:/Work/Demo One';
+const otherDir = 'C:/Work/Other';
+
+async function openHiddenFolder() {
+  let keys = ['local:c:/work/DEMO ONE/'];
+  const stamp = { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation };
+  const listeners = new Set<(keys: string[], ownerStamp: typeof stamp) => void>();
+  Object.assign(window.electronAPI, {
+    platform: 'win32',
+    sidebarSettings: {
+      loadSnapshot: () => ({ ...stamp, hiddenProjectKeys: keys }),
+      onHiddenProjectKeysChanged: (listener: (keys: string[], ownerStamp: typeof stamp) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  });
+  const publishRestore = () => {
+    keys = [];
+    for (const listener of listeners) listener(keys, stamp);
+  };
+  const restore = vi.fn(async (_key: string) => {
+    publishRestore();
+    return true;
+  });
+  unregisterRestore = registerSidebarProjectRestoreHandler(restore);
+  const router = await openDraft(otherDir, null);
+  const open = async (workingDir: string) => {
+    await act(async () => { openNewTaskInProject(router.navigate, { workingDir, deviceId: null }); });
+  };
+  await open(hiddenDir);
+  expect(getDraft().workingDir).toBe(otherDir);
+  expect(restore).not.toHaveBeenCalled();
+  const dialog = within(await screen.findByRole('alertdialog'));
+  expect(dialog.getByText(hiddenDir)).toBeTruthy();
+  const confirm = async () => {
+    await act(async () => {
+      fireEvent.click(dialog.getByRole('button', { name: i18n.t('ccAgent.sidebar.projectAction.newInDirectory') }));
+    });
+  };
+  return { open, restore, confirm, dialog, publishRestore, router };
+}
+
+it('restores an explicitly opened Windows folder before remembering or sending a project task', async () => {
+  state.engine = engine;
+  const send = vi.spyOn(makerChatStore, 'sendMessage').mockResolvedValue(true);
+  const { restore, confirm } = await openHiddenFolder();
+  await confirm();
+  expect(restore).toHaveBeenCalledExactlyOnceWith('local:C:/Work/Demo One');
+  await waitFor(() => expect(composer().initialWorkingDir).toBe(storedDir));
+  expect(getLastDeviceTaskWorkspace(owner, null)?.workingDir).toBe(storedDir);
+  await act(async () => { await composer().onSend('hello', 'gpt-5.5', 'high', 'default', [], []); });
+  await waitFor(() => expect(send).toHaveBeenCalledOnce());
+  expect(createRow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    workspaceKind: 'project', workingDir: storedDir,
+  }));
+  expect(projectIdentityKeyForSession({ workingDir: send.mock.calls[0][5] })).toBe('local:C:/Work/Demo One');
+});
+
+it.each(['cancel', 'failed', 'still-hidden'] as const)('keeps the previous workspace on %s', async outcome => {
+  const { restore, confirm, dialog } = await openHiddenFolder();
+  const remembered = getLastDeviceTaskWorkspace(owner, null);
+  if (outcome === 'cancel') {
+    fireEvent.click(dialog.getByRole('button', { name: i18n.t('commonUi.confirmDialog.cancel') }));
+    expect(restore).not.toHaveBeenCalled();
+  } else {
+    if (outcome === 'failed') restore.mockRejectedValueOnce(new Error('write failed'));
+    else restore.mockResolvedValueOnce(false);
+    await confirm();
+    expect(restore).toHaveBeenCalledOnce();
+  }
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(getDraft().workingDir).toBe(otherDir);
+  expect(getLastDeviceTaskWorkspace(owner, null)).toEqual(remembered);
+  expect(createRow).not.toHaveBeenCalled();
+});
+
+it.each(['owner', 'folder'] as const)('ignores a late restore after a newer %s selection', async change => {
+  const { restore, confirm, open, publishRestore, router } = await openHiddenFolder();
+  const pending = Promise.withResolvers<boolean>();
+  restore.mockImplementationOnce(() => pending.promise);
+  await confirm();
+  expect(restore).toHaveBeenCalledOnce();
+  await act(async () => { await composer().onSend('early', 'gpt-5.5', 'high', 'default', [], []); });
+  expect(createRow).not.toHaveBeenCalled();
+  const next = 'C:/Work/Newest';
+  if (change === 'folder') await open(next);
+  else act(() => setDataOwnerGeneration(owner));
+  await act(async () => {
+    publishRestore();
+    pending.resolve(true);
+  });
+  expect(getDraft().workingDir).toBe(change === 'folder' ? next : otherDir);
+  expect(router.state.location.state).toEqual({ workspacePrompt: 'project' });
+  expect(restore).toHaveBeenCalledOnce();
+});
 
 const directories = [
   { label: 'SSH with a trailing space', workingDir: SPACED, remoteHostId: 'host-a', expected: SPACED },

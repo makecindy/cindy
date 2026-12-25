@@ -51,6 +51,7 @@ export interface HostReceivedSharesDeps {
   };
   guestEvents?: {
     settled(state: ProviderShareRequestState, preview: ProviderShareLinkPreview | null): void;
+    catalogChanged?(agentDeviceId: string): void;
   };
   crossRegion?: ProviderShareGuestCrossRegion;
 }
@@ -168,10 +169,14 @@ export function createHostReceivedShareAuthority(deps: HostReceivedSharesDeps) {
 
 export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, authority = createHostReceivedShareAuthority(deps)) {
   const unconfirmedByPolicy = () => !authority.policyConfirmed();
+  const crossConfirmed = (shareId: string) => !!deps.crossRegion
+    && deps.crossRegion.confirmedRegions().length > 0
+    && !deps.crossRegion.unavailableShareIds().includes(shareId)
+    && deps.crossRegion.received().some(share => share.shareId === shareId);
   const visibility = () => {
     if (unconfirmedByPolicy()) return () => true;
     const confirmed = authority.confirmedShares();
-    return (shareId: string) => !confirmed(shareId);
+    return (shareId: string) => !confirmed(shareId) && !crossConfirmed(shareId);
   };
   const snapshot = (recovery?: ProviderShareFavoriteRecovery) => {
     const current = guest.getReceivedSharesSnapshot(recovery);
@@ -208,7 +213,11 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
       ? 'confirmed' : 'unavailable';
   }
   return {
-    start: () => guest.startProviderShareGuest({ changed: () => {}, settled: (state, preview) => deps.guestEvents?.settled(state, preview) }),
+    start: (options?: { userDataDir?: string }) => guest.startProviderShareGuest({
+      changed: () => {},
+      settled: (state, preview) => deps.guestEvents?.settled(state, preview),
+      catalogChanged: deviceId => deps.guestEvents?.catalogChanged?.(deviceId),
+    }, options),
     stop: guest.stopProviderShareGuest,
     refresh: guest.refreshReceivedShares,
     refreshAfterAccessFailure: guest.refreshAfterProviderShareAccessFailure,
@@ -218,6 +227,8 @@ export function createHostProviderShareGuest(deps: HostReceivedSharesDeps, autho
     accessEpoch: (shareId: string) => guest.providerShareAccessEpoch(shareId) + authority.policyEpoch(),
     confirmedIds: (): ReadonlySet<string> | null => unconfirmedByPolicy() ? null : guest.getConfirmedReceivedShareIds(),
     onChanged: guest.onProviderShareReceivedChanged,
+    notifyCatalogChanged: guest.notifyReceivedShareCatalogChanged,
+    onCatalogChanged: guest.onReceivedShareCatalogChanged,
     requests: {
       notifies: () => deps.guestEvents !== undefined,
       session: () => guest.requireSession(),

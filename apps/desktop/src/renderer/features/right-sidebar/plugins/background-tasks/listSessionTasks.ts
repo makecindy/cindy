@@ -14,7 +14,7 @@ import {
 } from '@cindy/maker-shared/agent-task';
 
 import type { Message } from '@/lib/ccAgent.types';
-import type { AgentTaskStatus, AgentTaskUpdate } from '@/lib/makerChatStore';
+import type { AgentTaskStatus, AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
 
 export interface SessionTaskItem {
   key: string;
@@ -70,7 +70,7 @@ interface ToolCallShape {
   toolUseId: string | undefined;
 }
 
-function readToolCall(m: Message): ToolCallShape {
+function readToolCall(m: Message | ChatMessage): ToolCallShape {
   const c = isRecord(m.content) ? m.content : undefined;
   const top = m as unknown as { toolName?: unknown; toolInput?: unknown };
   const toolName =
@@ -187,7 +187,7 @@ const LOCAL_BASH_RECEIPT_RE =
   /^Command running in background with ID: (bash_[0-9a-f]{8})\. Output is being written to: /;
 
 function indexLocalBashUpdatesByReceipt(
-  messages: readonly Message[],
+  messages: readonly (Message | ChatMessage)[],
   taskUpdates: ReadonlyMap<string, AgentTaskUpdate> | undefined,
 ): ReadonlyMap<string, AgentTaskUpdate> {
   const updateByToolUseId = new Map<string, AgentTaskUpdate>();
@@ -244,7 +244,7 @@ function compareCompleted(a: SessionTaskItem, b: SessionTaskItem): number {
 }
 
 export function listSessionTasks(input: {
-  messages: readonly Message[];
+  messages: readonly (Message | ChatMessage)[];
   taskUpdates: ReadonlyMap<string, AgentTaskUpdate> | undefined;
   isSessionStreaming: boolean;
   subagentRunStatuses?: SubagentRunStatusIndex;
@@ -270,13 +270,23 @@ export function listSessionTasks(input: {
     if (msg.role !== 'tool_use') continue;
     const { toolName, toolInput, toolUseId } = readToolCall(msg);
 
+    const isWorkflowTool = toolName === 'Workflow';
     const isBackgroundBash =
       toolName === 'Bash' && isRecord(toolInput) && toolInput.run_in_background === true;
-    const update =
+    const history = 'agentMeta' in msg ? msg.agentMeta : isBackgroundBash ? msg : undefined;
+    const persistedStatus = normalizeAgentTaskTerminalStatus(history?.agentTaskStatus);
+    const bashResult = isBackgroundBash ? history?.backgroundBashResult : undefined;
+    let update =
       findUpdate(taskUpdates, toolUseId, msg.clientId) ??
       (isBackgroundBash && toolUseId ? localBashUpdates.get(toolUseId) : undefined);
+    if (!update && persistedStatus && bashResult && typeof bashResult.taskId === 'string' && /^[\w-]{1,128}$/.test(bashResult.taskId)) {
+      update = {
+        provider: 'claude-code', taskType: 'local_bash', status: persistedStatus,
+        taskId: bashResult.taskId, parentToolUseId: toolUseId,
+        ...(typeof bashResult.summary === 'string' ? { summary: bashResult.summary } : {}),
+      };
+    }
     const isTaskTool = isAgentTaskToolCall(toolName, msg, update);
-    const isWorkflowTool = toolName === 'Workflow';
     if (!isTaskTool && !isWorkflowTool && !isBackgroundBash) continue;
 
     let settled = toolUseId !== undefined && settledToolUseIds.has(toolUseId);
@@ -291,7 +301,7 @@ export function listSessionTasks(input: {
       }
     }
 
-    if (isBackgroundBash && !update && !msg.agentMeta?.agentTaskStatus) {
+    if (isBackgroundBash && !update && !persistedStatus) {
       if (isSessionStreaming && !settled) continue;
       if (typeof resultContent === 'string' && isSubagentResultError(resultContent)) continue;
     }
@@ -307,7 +317,6 @@ export function listSessionTasks(input: {
 
     const kind = deriveKind(toolName, update);
     const resultText = typeof resultContent === 'string' ? resultContent : undefined;
-    const persistedStatus = msg.agentMeta?.agentTaskStatus;
     const resultIsError = isClaudeSubagentResult(toolName, update?.provider) && isSubagentResultError(resultText);
     const durableStatus = isWorkflowTool || isBackgroundBash
       ? undefined

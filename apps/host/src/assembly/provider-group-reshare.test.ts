@@ -398,7 +398,7 @@ test('no member is removed while the received list is not fully confirmed or the
   let calls = 0;
   f.state.confirmed = new Proxy(new Set(['b1']), {
     get(target, key, receiver) {
-      if (key === 'has' && ++calls === 1) f.state.owner = 'someone-else';
+      if (key === 'has' && ++calls === 3) { f.state.owner = 'someone-else'; f.state.confirmed = null; }
       const value = Reflect.get(target, key, receiver);
       return typeof value === 'function' ? value.bind(target) : value;
     },
@@ -492,6 +492,91 @@ test('a scope retired by a writer handover hands the pending cleanup to the next
   assert.equal(await until(() => Object.keys(f.cleanups()).length === 0 && !existsSync(lock())), true);
 });
 
+test('a received change while nobody holds the writer is replayed from the confirmed snapshot once the writer comes back', async t => {
+  const f = fixture(t);
+  const reshare = f.create();
+  reshare.start();
+  await f.storage.groups.writeProviderGroup('anthropic', config(LOCAL, FROM_A, FROM_B));
+  f.setPolicy(null);
+  f.state.shares = [received('b1')];
+  f.state.confirmed = new Set(['b1']);
+  f.state.fail = new Error('offline');
+  f.emitReceived();
+  await reshare.settled();
+  assert.deepEqual(f.file().groups.anthropic?.members.map(item => item.key), [LOCAL.key, FROM_A.key, FROM_B.key], 'no writer, no write');
+  f.setPolicy(policy());
+  f.emitScope();
+  await settle();
+  await reshare.settled();
+  const written = f.file();
+  assert.deepEqual(written.groups.anthropic?.members.map(item => item.key), [LOCAL.key, FROM_B.key], 'the gone share is removed after the handover');
+  assert.equal(written.groups.anthropic?.members.find(item => item.key === FROM_B.key)?.hostDeviceId, 'new-mac', 'the host is recorded');
+});
+
+test('a replay that starts after an account switch reads only the new account and never writes the old snapshot', async t => {
+  const f = fixture(t);
+  const reshare = f.create();
+  reshare.start();
+  await f.storage.groups.writeProviderGroup('anthropic', config(LOCAL, FROM_A, FROM_B));
+  f.setPolicy(null);
+  f.state.shares = [received('b1')];
+  f.state.confirmed = new Set(['b1']);
+  f.emitReceived();
+  await reshare.settled();
+  f.state.owner = 'next-account';
+  f.state.shares = [received('a1'), received('b1')];
+  f.state.confirmed = null;
+  f.setPolicy(policy());
+  f.emitScope();
+  await settle();
+  await reshare.settled();
+  assert.deepEqual(f.file().groups.anthropic?.members.map(item => item.key), [LOCAL.key, FROM_A.key, FROM_B.key],
+    'the old account removal never reaches the new account');
+});
+
+test('a replay with an unconfirmed received set removes nobody', async t => {
+  const f = fixture(t);
+  const reshare = f.create();
+  reshare.start();
+  await f.storage.groups.writeProviderGroup('anthropic', config(LOCAL, FROM_A, FROM_B));
+  const before = readFileSync(groupFile(), 'utf8');
+  f.setPolicy(null);
+  f.state.shares = [];
+  f.state.confirmed = null;
+  f.emitReceived();
+  f.setPolicy(policy());
+  f.emitScope();
+  await settle();
+  await reshare.settled();
+  assert.equal(readFileSync(groupFile(), 'utf8'), before, 'nothing is written while the received set is unconfirmed');
+});
+
+test('a received change that lands while a prune is running runs one more pass afterwards', async t => {
+  const f = fixture(t);
+  const reshare = f.create();
+  reshare.start();
+  await f.storage.groups.writeProviderGroup('anthropic', config(LOCAL, FROM_A, FROM_B));
+  f.state.fail = new Error('offline');
+  let calls = 0;
+  f.state.confirmed = new Proxy(new Set(['a1', 'b1']), {
+    get(target, key, receiver) {
+      if (key === 'has' && ++calls === 3) {
+        f.state.shares = [received('b1')];
+        f.state.confirmed = new Set(['b1']);
+        f.emitReceived();
+      }
+      const value = Reflect.get(target, key, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  f.emitReceived();
+  await reshare.settled();
+  await settle();
+  await reshare.settled();
+  assert.deepEqual(f.file().groups.anthropic?.members.map(item => item.key), [LOCAL.key, FROM_B.key],
+    'the change seen mid-prune is applied by the follow-up pass');
+});
+
 test('the group reshare executor stays dormant until the cutover package', () => {
   assert.equal(HOST_IPC_ENTRIES.some(item => /reshare/i.test(item.channel)), false);
   const hostSrc = path.join(import.meta.dirname, '..');
@@ -499,6 +584,6 @@ test('the group reshare executor stays dormant until the cutover package', () =>
   const users = readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
     .filter(file => !dormant.includes(file))
-    .filter(file => /(provider-group-reshare|reshareExecutorCore)(\.[jt]s)?['"]|createHostGroupReshare/.test(readFileSync(path.join(hostSrc, file), 'utf8')));
+    .filter(file => /(provider-group-reshare|reshareExecutorCore)(\.[jt]s)?['"]|createHostGroupReshare/.test(readFileSync(path.join(hostSrc, file), 'utf8').replace(/^import type [^;]+;$/gm, '')));
   assert.deepEqual(users, []);
 });

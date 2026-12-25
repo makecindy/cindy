@@ -35,6 +35,61 @@ describe('useDeviceLinkDeviceList initial request', () => {
     unmount();
   });
 
+  it('does not list devices while the Host reports stopped, then resumes listing and retries after online', async () => {
+    vi.useFakeTimers();
+    const peer: DeviceLinkDeviceView = {
+      deviceId: 'peer', name: 'Mac', platform: 'darwin', appVersion: '1',
+      online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false, lastSeenAt: null,
+    };
+    let status!: (payload: { status: 'stopped' | 'connecting' | 'online' }) => void;
+    const listDevices = vi.fn()
+      .mockResolvedValueOnce({ devices: [peer], partial: true, accountDirectory: true })
+      .mockResolvedValue({ devices: [peer], accountDirectory: true });
+    const getState = vi.fn()
+      .mockResolvedValueOnce({ linkStatus: 'stopped' })
+      .mockResolvedValue({ linkStatus: 'online' });
+    vi.stubGlobal('electronAPI', { deviceLink: {
+      listDevices, getState,
+      onPresenceChanged: vi.fn(),
+      onStatusChanged: (callback: typeof status) => { status = callback; },
+      onControlTargetChanged: vi.fn(),
+    } });
+    const { useDeviceLinkDeviceList, nextDeviceListRetryDelay } =
+      await import('@/features/device-link/useDeviceLinkDeviceList');
+    const { result, unmount } = renderHook(() => useDeviceLinkDeviceList());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(getState).toHaveBeenCalledTimes(1);
+    expect(listDevices).not.toHaveBeenCalled();
+    expect(result.current).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(nextDeviceListRetryDelay(0) * 3); });
+    expect(listDevices).not.toHaveBeenCalled();
+    expect(result.current).toBeNull();
+
+    act(() => status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(listDevices).toHaveBeenCalledTimes(1);
+    expect(result.current).toEqual([peer]);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(nextDeviceListRetryDelay(0)); });
+    expect(listDevices).toHaveBeenCalledTimes(2);
+    expect(result.current).toEqual([peer]);
+
+    act(() => status({ status: 'stopped' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(nextDeviceListRetryDelay(0) * 3); });
+    expect(listDevices).toHaveBeenCalledTimes(2);
+    expect(result.current).toBeNull();
+
+    act(() => status({ status: 'online' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(listDevices).toHaveBeenCalledTimes(3);
+    expect(result.current).toEqual([peer]);
+    unmount();
+  });
+
   it('publishes a refreshed App label so an already listed Friend stops being a computer target', async () => {
     const target: DeviceLinkDeviceView = { deviceId: 'peer', name: 'Mac', platform: 'darwin', appVersion: '1',
       online: true, busy: false, remoteControlEnabled: true, controlEnabled: true, isSelf: false, lastSeenAt: null };

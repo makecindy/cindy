@@ -27,7 +27,7 @@ export function listHostedDecisionModels(options: {
     return listOwnDecisionModels({
       providerId: options.isGuest ? options.guestProviderId ?? undefined : undefined,
       isAllowed: options.isAllowed,
-    }).map(item => {
+    }).filter(item => item.nativeAuth !== 'systemone').map(item => {
       const modelName = item.modelName || item.id;
       return {
         id: item.id, providerId: item.provider_id, name: options.isGuest ? modelName : item.name,
@@ -53,6 +53,7 @@ export async function runHostedDecision(options: {
   options.assertAllowed();
   const own = resolveOwnDecisionModel(options.model, options.providerId);
   if (!own) return evaluationFailure('MODEL_NOT_AUTHORIZED', '模型不可用或已停用');
+  if (own.nativeAuth === 'systemone') return evaluationFailure('MODEL_NOT_AUTHORIZED', '该模型仅支持在本机使用');
   if (options.executionMode === 'native' && own.execution_mode !== 'native') {
     return evaluationFailure('MODEL_NOT_AUTHORIZED', '所选模型的原生决策连接已变化，请重新选择模型');
   }

@@ -13,6 +13,7 @@ import type { MobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { OutboxCreationError } from '@/device-link/remoteStatus';
 import type { DurableOutboxRecord } from '@/session/durableOutbox';
 import { createMobileOutboxCreationHandlers } from '@/session/mobileOutboxCreation';
+import { buildNewSessionProjectOptions } from '@/session/newSession';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { QueuedRemoteMessage, RemoteSession } from '@/session/types';
 
@@ -252,6 +253,61 @@ describe('createMobileOutboxCreationHandlers', () => {
     expect(result).toEqual({ kind: 'unsupported' });
     expect(atomic).toHaveBeenCalledTimes(shouldTry ? 1 : 0);
     if (!shouldTry) expect(harness.updateRecord).not.toHaveBeenCalled();
+  });
+
+  describe('accepted task times', () => {
+    const optimisticAt = '2026-01-01T00:00:00.000Z';
+    const sentAt = Date.parse('2026-01-01T00:00:04.000Z');
+    const optimistic = {
+      id: 'sess-1', deviceLinkDeviceId: 'pc-1', workspaceKind: 'project', workingDir: '/repo/app', status: 'active',
+      userSendAt: optimisticAt, createdAt: optimisticAt, updatedAt: optimisticAt,
+    } as RemoteSession;
+
+    async function accept(session: Record<string, unknown>, existing: RemoteSession[]) {
+      const record = makeRecord();
+      const harness = makeMockHarness(record);
+      harness.sessionStore.getSessions.mockReturnValue(existing);
+      Object.assign(harness.host, {
+        createSessionAndEnqueue: vi.fn(async () => ({ status: 'accepted', sessionId: 'sess-1', session })),
+      });
+      const result = await harness.handlers.createSessionAndEnqueue(record,
+        { clientId: record.item.clientId, text: 'hello' } as QueuedRemoteMessage, harness.updateRecord);
+      expect(result.kind).toBe('accepted');
+      return harness.sessionStore.upsertDeviceSession.mock.calls[0][2] as RemoteSession;
+    }
+
+    const databaseRow = {
+      id: 'sess-1', status: 'active', source: 'desktop', workspaceKind: 'project', workingDir: '/repo/app',
+      clearedAt: null, archivedAt: null,
+    };
+
+    it.each([null, sentAt])('keeps usable times when an older computer returns its database row (userSendAt=%s)', async (userSendAt) => {
+      const row = await accept({ ...databaseRow, userSendAt }, [optimistic]);
+
+      expect(row).toMatchObject({
+        createdAt: optimisticAt,
+        updatedAt: optimisticAt,
+        userSendAt: userSendAt === null ? null : '2026-01-01T00:00:04.000Z',
+        pendingLocalCreation: false,
+      });
+      expect(buildNewSessionProjectOptions({
+        sessions: [row, { ...optimistic, id: 'other', workingDir: '/repo/other' }],
+      }).map((option) => option.workingDir)).toEqual(['/repo/app', '/repo/other']);
+    });
+
+    it('falls back to the queued time when the local row is already gone', async () => {
+      const row = await accept({ ...databaseRow, userSendAt: null }, []);
+
+      expect(row).toMatchObject({ createdAt: '1970-01-01T00:00:01.000Z', updatedAt: '1970-01-01T00:00:01.000Z', userSendAt: null });
+    });
+
+    it('takes the times of a complete row from the computer', async () => {
+      const times = {
+        userSendAt: null, lastActivityAt: '2026-01-01T00:00:03.000Z',
+        createdAt: '2026-01-01T00:00:02.000Z', updatedAt: '2026-01-01T00:00:03.000Z',
+      };
+      expect(await accept({ ...databaseRow, ...times }, [optimistic])).toMatchObject(times);
+    });
   });
 
   it('keeps the queued draft when the task computer no longer confirms its BYOK route', async () => {

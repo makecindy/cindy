@@ -5,6 +5,7 @@ import {
   sessionProjectDirectory,
   sessionTaskProjectIconDirectory,
   groupingWorktreeBaseRepo,
+  groupingWorktreeRoot,
   isManagedWorktreeDirectoryName,
   managedWorktreeBaseRepo,
   rememberByPath,
@@ -53,6 +54,19 @@ describe('worktreePaths', () => {
     expect(managedWorktreeBaseRepo('/repo/.claude/worktrees/feature')).toBeNull();
     expect(groupingWorktreeBaseRepo('/repo/.worktrees/feature')).toBe('/repo');
     expect(groupingWorktreeBaseRepo('/repo/.claude/worktrees/feature/src')).toBe('/repo');
+  });
+
+  it('resolves a worktree root without including subdirectories', () => {
+    expect(groupingWorktreeRoot('/repo/.cindy-worktrees/alpha')).toBe('/repo/.cindy-worktrees/alpha');
+    expect(groupingWorktreeRoot('/repo/.cindy-worktrees/alpha/src')).toBe('/repo/.cindy-worktrees/alpha');
+    expect(groupingWorktreeRoot('/repo/.xdt-worktrees/alpha/src')).toBe('/repo/.xdt-worktrees/alpha');
+    expect(groupingWorktreeRoot('/repo/.worktrees/feature/src')).toBe('/repo/.worktrees/feature');
+    expect(groupingWorktreeRoot('/repo/.claude/worktrees/feature/src')).toBe('/repo/.claude/worktrees/feature');
+    expect(groupingWorktreeRoot('/repo/.cindy-worktrees/outer/.worktrees/inner')).toBe('/repo/.cindy-worktrees/outer');
+    expect(groupingWorktreeRoot(String.raw`C:\Repo\.CINDY-WORKTREES\alpha\src`))
+      .toBe(String.raw`C:\Repo\.CINDY-WORKTREES\alpha`);
+    expect(groupingWorktreeRoot('/repo')).toBeNull();
+    expect(groupingWorktreeRoot('/repo/.cindy-worktrees')).toBeNull();
   });
 
   it('returns null when the path is not a worktree path', () => {

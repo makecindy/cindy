@@ -671,7 +671,7 @@ function recoverMainRendererAfterCrash(
   }
 }
 
-function retireSecondaryWindowAfterCrash(
+function retireSecondaryWindowAfterRendererGone(
   contents: Electron.WebContents,
   details: Pick<Electron.RenderProcessGoneDetails, 'reason' | 'exitCode'>,
 ): boolean {
@@ -686,7 +686,7 @@ function retireSecondaryWindowAfterCrash(
     try {
       findLiveSecondaryWindowByContents(contents)?.destroy();
     } catch (err) {
-      log.error(`failed to close secondary window after crash${diagnosticsSuffix}`, err);
+      log.error(`failed to close secondary window after renderer gone${diagnosticsSuffix}`, err);
     }
   });
   return true;
@@ -956,7 +956,7 @@ export function installQuitHandler(timeoutMs = 2000): void {
     if (details.reason === 'killed' && !_isDisposing && reloadMainRendererAfterExternalKill(webContents)) return;
     if (details.reason === 'killed' && !_isDisposing && retireSecondaryWindowAfterExternalKill(webContents)) return;
     if (details.reason === 'crashed' && !_isDisposing && recoverMainRendererAfterCrash(webContents, details)) return;
-    if (details.reason === 'crashed' && !_isDisposing && retireSecondaryWindowAfterCrash(webContents, details)) return;
+    if (details.reason !== 'oom' && !_isDisposing && retireSecondaryWindowAfterRendererGone(webContents, details)) return;
     armShutdownHardKillWatchdog();
     log.error(
       `render-process-gone: reason=${details.reason} exitCode=${details.exitCode}` +

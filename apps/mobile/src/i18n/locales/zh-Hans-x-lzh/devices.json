@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "须更新 Cindy：{{names}}",
   "usageOnlyDevice": "唯 {{name}}",
   "usagePlans": "诸约余量",
+  "usageSummary": "总览",
+  "usageAllSubscriptions": "诸订阅",
+  "usagePageNext": "次页",
+  "usagePageFirst": "回初页",
+  "usagePageProgress": "第 {{page}} 页，共 {{count}} 页",
   "usageBudget": "本期预算之余",
   "usageWaiting": "既连电脑，诸约余量及今日耗用当见于此",
   "usageUpdateDesktop": "更新电脑之 Cindy，即可观耗用",
@@ -1044,6 +1049,13 @@
     },
     "child": {
       "openA11y": "启自运所生之差事 {{title}}"
+    },
+    "earlierTasks": {
+      "load": "载更早差事",
+      "loading": "方载更早差事…",
+      "retry": "载之未成，点此再试",
+      "update": "欲载更早差事，请更新案头之 Cindy。",
+      "moreOnDevice": "此机尚有更早差事"
     },
     "viewAllRuns": "尽览所行 {{count}} 次"
   },

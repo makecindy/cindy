@@ -589,6 +589,61 @@ export function killPinnedWindowsProcessTree(
   }
 }
 
+export async function killPinnedWindowsProcessTreeAsync(
+  pid: number,
+  original: WindowsProcessIdentity,
+  options: {
+    nativeKill?: typeof terminateWin32PinnedProcessTreeNative;
+  } = {},
+): Promise<PinnedWindowsKillResult> {
+  if (!isValidPinnedWindowsTarget(pid, original)) {
+    return { status: 'failed', via: 'native', reason: 'invalid-process-identity' };
+  }
+  const nativeKill = options.nativeKill ?? terminateWin32PinnedProcessTreeNative;
+  let nativeResult: Win32NativePinnedKillResult;
+  try {
+    nativeResult = nativeKill(pid, original);
+  } catch (err) {
+    nativeResult = { status: 'fallback', reason: describeSafeWin32Error(err) };
+  }
+  if (nativeResult.status !== 'fallback') {
+    if (nativeResult.status === 'timeout' || nativeResult.status === 'failed') {
+      return { status: nativeResult.status, via: 'native', reason: nativeResult.reason };
+    }
+    return { status: nativeResult.status, via: 'native' };
+  }
+  log.warn('native pinned windows kill unavailable; falling back to async powershell', {
+    pid,
+    reason: redactDiagnosticPaths(nativeResult.reason),
+  });
+  const script = buildPinnedWindowsKillScript(pid);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      execFile(
+        `${process.env.SystemRoot ?? 'C:\\Windows'}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
+        ['-NoProfile', '-NonInteractive', '-Command', script],
+        {
+          timeout: WINDOWS_PINNED_KILL_TIMEOUT_MS,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            CINDY_EXPECTED_START: original.start,
+            CINDY_EXPECTED_EXECUTABLE: original.executable,
+            CINDY_EXPECTED_COMMAND_HASH: original.commandHash,
+          },
+        },
+        (error) => {
+          if (error) reject(error);
+          else resolve();
+        },
+      );
+    });
+    return { status: 'terminated', via: 'powershell' };
+  } catch (err) {
+    return classifyPowerShellPinnedKillError(err);
+  }
+}
+
 function killWindowsProcessTree(pid: number): void {
   execFileSync(
     'taskkill',

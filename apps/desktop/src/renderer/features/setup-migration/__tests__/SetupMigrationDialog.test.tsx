@@ -575,7 +575,11 @@ it('uses thisComputer fallback before directory loads, supports Refresh, diffs r
   try {
     const richPlan: SetupMigrationPlan = {
       ...plan,
-      skills: [{ key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true }],
+      skills: [
+        { key: 'skill:my-notes', state: 'ready', name: 'my-notes', version: null, catalogScope: null, enabledOnSource: true, localTransfer: true },
+        { key: 'skill:conflict-notes', state: 'kept', name: 'conflict-notes', version: '1.0.0', catalogScope: 'market', enabledOnSource: true },
+        { key: 'skill:already-same', state: 'present', name: 'already-same', version: '1.0.0', catalogScope: 'market', enabledOnSource: true },
+      ],
       mcpServers: [{ key: 'mcp:blender', state: 'unavailable', reason: 'local-only', server: { id: 'blender', name: 'Blender MCP', transport: 'http', url: 'http://127.0.0.1:9877', headers: {}, hasToken: false } }],
       rendererPrefs: { key: 'renderer-prefs', state: 'ready', values: { theme: 'dark' } },
       unavailable: ['rendererPrefs', 'skills'],
@@ -596,6 +600,13 @@ it('uses thisComputer fallback before directory loads, supports Refresh, diffs r
     fireEvent.click(screen.getByRole('button', { name: locale.t('setupMigration.source.next') }));
     await screen.findByText('my-notes');
     expect(screen.getByText(locale.t('setupMigration.review.skillLocalTransfer', { name: 'Mac mini' }))).toBeTruthy();
+    expect(screen.getByText('conflict-notes')).toBeTruthy();
+    expect(screen.getByText(locale.t('setupMigration.failure.SKILL_CONFLICT_USER_OWNED'))).toBeTruthy();
+    expect((screen.getByRole('checkbox', { name: 'conflict-notes' }) as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByRole('checkbox', { name: 'conflict-notes' }) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole('checkbox', { name: 'my-notes' }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByText('already-same')).toBeNull();
+    expect(screen.getByText(locale.t('setupMigration.review.present', { count: 1 }))).toBeTruthy();
     expect(screen.getByText('Blender MCP')).toBeTruthy();
     expect(screen.getByText(locale.t('setupMigration.review.reason.local-only'))).toBeTruthy();
     expect(screen.getByText(locale.t('setupMigration.review.kept'))).toBeTruthy();

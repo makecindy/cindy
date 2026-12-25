@@ -38,6 +38,11 @@
   "usageAllOutdatedNotice": "Perbarui Cindy di: {{names}}",
   "usageOnlyDevice": "Hanya {{name}}",
   "usagePlans": "Jatah paket",
+  "usageSummary": "Ringkasan",
+  "usageAllSubscriptions": "Semua langganan",
+  "usagePageNext": "Halaman berikutnya",
+  "usagePageFirst": "Kembali ke halaman pertama",
+  "usagePageProgress": "Halaman {{page}} dari {{count}}",
   "usageBudget": "Sisa anggaran periode",
   "usageWaiting": "Setelah terhubung ke komputer, sisa kuota paket dan pemakaian hari ini akan tampil di sini",
   "usageUpdateDesktop": "Perbarui Cindy di komputer untuk melihat pemakaian",
@@ -1044,6 +1049,13 @@
     },
     "child": {
       "openA11y": "Buka tugas otomasi {{title}}"
+    },
+    "earlierTasks": {
+      "load": "Muat tugas sebelumnya",
+      "loading": "Memuat tugas sebelumnya…",
+      "retry": "Gagal memuat tugas. Ketuk untuk mencoba lagi",
+      "update": "Jika perlu memuat tugas sebelumnya, perbarui Cindy di komputer.",
+      "moreOnDevice": "Masih ada tugas yang lebih lama di komputer ini"
     },
     "viewAllRuns": "Lihat semua {{count}} operasi"
   },

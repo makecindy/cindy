@@ -141,7 +141,7 @@ export function registerWorktreeIpc(
     const refs = await owner?.client.query<{ id: string; status: string; projectDir: string | null; worktreePath: string | null }>(
       'SELECT id, status, project_dir AS projectDir, worktree_path AS worktreePath FROM sessions WHERE remote_host_id IS NULL',
     ).catch(() => []);
-    const summary = readRegisteredWorkspaceClutter(
+    const summary = await readRegisteredWorkspaceClutter(
       baseRepo, worktreeStore.readWorktreesForRead(getUserDataDir())
         .filter(entry => !entry.ownerStamp || entry.ownerStamp.dataOwnerId === owner?.userId),
       owner === getCurrentDbClientSnapshot() ? refs ?? [] : [],

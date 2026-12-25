@@ -163,6 +163,7 @@ vi.mock('../../../maker-ipc/botDefaultProvisioning.js', () => ({
   },
 }));
 vi.mock('electron', () => ({
+  safeStorage: { isEncryptionAvailable: () => false },
   app: {
     getPath: vi.fn(() => h.userDataDir),
     getAppPath: () => resolve(__dirname, '../../../../..'),
@@ -2460,6 +2461,74 @@ describe('Bot canonical Session lifecycle', () => {
     const source = await invoke('local-db:bots:choose-avatar-source', undefined);
     expect(source).toEqual({ canceled: false, previewDataUrl: `data:image/png;base64,${readFileSync(filePath).toString('base64')}` });
     expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
+  });
+
+  it('prepares and saves an animated GIF buddy avatar with its original bytes', async () => {
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const source = await invoke('local-db:bots:choose-avatar-source', undefined);
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(source).toEqual({ canceled: false, previewDataUrl: `data:image/gif;base64,${gif.toString('base64')}` });
+
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(saved.canceled).toBe(false);
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      expect(readFileSync(resolveSafe(saved.profile.avatar).absPath)).toEqual(gif);
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
+
+  it('publishes a saved GIF buddy avatar to the cloud actor profile', async () => {
+    const { readCompanionActorProfile, publishCompanionActorProfile } = await import('../../../companion-cloud/actorProfile');
+    const { readFile: readMedia } = await import('../../../cindy-media/blobStore.desktop');
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar-publish.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      const profile = await readCompanionActorProfile('bot-1');
+      const name = profile.profile.displayName;
+      const actor = { id: 'cloud-actor', name, avatar: 'https://cdn.example/old.png', avatarSource: 'old-image' };
+      const { api, calls } = fakeApi(() => ({}));
+      const uploaded: Array<{ mimeType: string; byteLength: number }> = [];
+      await publishCompanionActorProfile({
+        actor,
+        ...profile,
+        api,
+        assertCurrent() {},
+        readAvatar: readMedia,
+        async uploadAvatar(media) {
+          uploaded.push({ mimeType: media.mimeType, byteLength: media.buffer.byteLength });
+          return 'https://cdn.example/companion.gif';
+        },
+      });
+      expect(uploaded).toEqual([{ mimeType: 'image/gif', byteLength: gif.byteLength }]);
+      expect(calls).toContainEqual({
+        route: '/actors/cloud-actor/profile', method: 'POST',
+        data: { name, avatar: 'https://cdn.example/companion.gif', avatarSource: expect.any(String) },
+        actorId: undefined,
+      });
+      expect(actor).toMatchObject({ name, avatar: 'https://cdn.example/companion.gif' });
+    } finally {
+      rmSync(filePath, { force: true });
+    }
   });
 
   it('rejects an untrusted source chooser before opening a file dialog', async () => {

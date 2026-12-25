@@ -20,7 +20,7 @@ const h = vi.hoisted(() => ({
   resourceId: 'bot-1', sessionId: 'task-1', openSearch: '', resourceHistorySessionId: '', resourceThreadRootSessionId: '', resourceThreadRootClientId: '',
   entry: {} as Record<string, string | undefined>, io: {} as { hold?: Promise<void>; failRead?: boolean },
   markRead: vi.fn(), forget: vi.fn(), reportRead: vi.fn(),
-  store: { getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn(), rebindCompanionSessionDevice: vi.fn(() => true) },
+  store: { getInputClearBoundary: vi.fn(), getSessionDeviceId: vi.fn(), upsertDeviceSession: vi.fn(), rebindCompanionSessionDevice: vi.fn(() => true) },
   router: { replace: vi.fn(), setParams: vi.fn() },
   onCanonicalRedirect: vi.fn(),
   auth: { user: { id: 'owner' }, accountGeneration: 1 },
@@ -69,6 +69,9 @@ vi.mock('@/device-link/remoteResourceCache', async () => {
 vi.mock('@/device-link/focusedTopicSubscription', () => ({ startFocusedTopicSubscription: () => () => {} }));
 vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: h.store }));
 import { useRemoteResourceSession } from '@/session/useRemoteResourceSession';
+import { companionReadThrough } from '@/session/teammateUnread';
+import { sessionReturnsToTaskList } from '@/session/sessionDrawerNavigation';
+import { captureRemoteInputStop } from '@/session/remoteInputStop';
 const screen = ts.createSourceFile('screen.tsx', readFileSync(
   resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -90,19 +93,6 @@ function screenReadGate(contentRecoveryKey: string | null, contentSyncedKey: str
     return gate;
   `)(contentRecoveryKey, contentSyncedKey);
 }
-function screenReadHandler(companionChat: boolean, companionTopicsCovering: boolean): unknown {
-  let handler: ts.Expression | undefined;
-  const visit = (node: ts.Node) => {
-    if (ts.isJsxAttribute(node) && node.name.getText(screen) === 'onCompanionReadThrough'
-      && node.initializer && ts.isJsxExpression(node.initializer)) handler = node.initializer.expression;
-    ts.forEachChild(node, visit);
-  };
-  visit(screen);
-  if (!handler) throw new Error('Missing production companion read handler');
-  return new Function('companionChat', 'companionTopicsCovering', 'companionEntry', `return ${handler.getText(screen)};`)(
-    companionChat, companionTopicsCovering, { markReadThrough: 'mark' });
-}
-import { sessionReturnsToTaskList } from '@/session/sessionDrawerNavigation';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let result: ReturnType<typeof useRemoteResourceSession>;
 let root: Root | undefined;
@@ -398,7 +388,7 @@ it.each([false, true].flatMap(ready => [false, true].flatMap(cancelling =>
     ts.forEachChild(node, visit);
   };
   visit(screen);
-  const names = ['canUseComposer', 'remoteRealtimeControlsUnavailable', 'outboxConnectionState'];
+  const names = ['canUseComposer', 'remoteTransportUnavailable', 'remoteRealtimeControlsUnavailable', 'outboxConnectionState'];
   const code = names.map(name => `const ${name} = ${expressions.get(name)};`).join('\n');
   const gates = new Function('ready', 'creationTask', 'cancellingCreation', `
     const useMemo = compute => compute();
@@ -529,6 +519,170 @@ it('does not save or clear a follow-up when cancellation starts during message r
   expect(releaseBackgroundSend).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
   expect(scope.sendInFlightRef.current).toBe(false);
+});
+
+const companionChange = { collectionId: 'teammates', resourceRefs: [{ collectionId: 'teammates', kind: 'bot', id: 'bot-1' }] };
+const messageChange = { ...companionChange, activity: { kind: 'message', sessionId: 'task-1' } };
+const profile = { links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Teammate', lastReadAt: 100 } };
+function pushChange(payload: object) {
+  const [changed] = h.link.onRemoteResourceChanged.mock.calls.at(-1) as unknown as [(device: string, payload: object) => void];
+  act(() => changed('mac', payload));
+}
+
+function screenStop(stop: ReturnType<typeof vi.fn>) {
+  const names = ['remoteTransportUnavailable', 'remoteStopUnavailable', 'composerStopDisabled', 'stopSession'];
+  const declarations = new Map<string, string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && names.includes(node.name.getText(screen))) {
+      declarations.set(node.name.getText(screen), node.getText(screen));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  const code = names.map(name => `const ${declarations.get(name)};`).join('\n');
+  const scope = {
+    companionEntry: result, deviceId: 'mac', sessionId: h.sessionId, status: 'online', targetAvailableForDispatch: true,
+    isDeviceUnresponsive: false, outboxRecoverySyncHeld: false, canUseComposer: result.canCompose, sessionSettingsLocked: false,
+    composerLayout: { stop: { disabled: false } }, Platform: { OS: 'ios' }, queueBusy: false,
+    maker: { input: { stop } }, captureRemoteInputStop, playHaptic: vi.fn(), setStopPending: vi.fn(), setError: vi.fn(),
+    runQueueAction: async (action: () => Promise<boolean>) => action(),
+  };
+  return new Function(...Object.keys(scope), `${code} return { disabled: composerStopDisabled, press: stopSession };`)(...Object.values(scope));
+}
+
+it('keeps the iOS stop entry usable through continuous message and read updates without releasing sends or reads', async () => {
+  vi.useFakeTimers();
+  h.get.mockResolvedValueOnce(profile).mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(profile), 200)));
+  h.reportRead.mockResolvedValue({ effects: [] });
+  await render(true);
+  h.markRead.mockClear();
+  h.reportRead.mockClear();
+  const stop = vi.fn().mockResolvedValue(true);
+  for (let i = 0; i < 5; i++) {
+    pushChange(messageChange);
+    expect(result.stopReady).toBe(true);
+    pushChange({ ...companionChange, activity: { kind: 'read-position' } });
+    await act(async () => vi.advanceTimersByTimeAsync(400));
+    expect(result.ready).toBe(false);
+    expect(result.stopReady).toBe(true);
+    result.markReadThrough(300);
+  }
+  expect(h.get).toHaveBeenCalledTimes(6);
+  expect(h.markRead).not.toHaveBeenCalled();
+  expect(h.reportRead).not.toHaveBeenCalled();
+  const button = screenStop(stop);
+  expect(button.disabled).toBe(false);
+  button.press();
+  expect(stop).toHaveBeenCalledExactlyOnceWith('task-1', { keepQueue: true, pauseQueue: true });
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  expect(result.ready).toBe(true);
+});
+
+it('keeps the main chat stop entry usable while topics of the same teammate keep receiving messages', async () => {
+  vi.useFakeTimers();
+  h.get.mockResolvedValueOnce(profile).mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(profile), 200)));
+  await render();
+  for (let i = 0; i < 5; i++) {
+    pushChange({ ...companionChange, activity: { kind: 'topic-message' } });
+    await act(async () => vi.advanceTimersByTimeAsync(400));
+    expect(result.ready).toBe(false);
+    expect(result.stopReady).toBe(true);
+  }
+  pushChange(companionChange);
+  expect(result.stopReady).toBe(false);
+  pushChange({ ...companionChange, activity: { kind: 'topic-message' } });
+  expect(result.stopReady).toBe(false);
+  await act(async () => vi.advanceTimersByTimeAsync(600));
+  expect(result.ready).toBe(true);
+});
+
+it.each(['topic-message', 'read-position'])('keeps an open topic writable through %s updates until its binding is in doubt', async kind => {
+  vi.useFakeTimers();
+  h.resourceThreadRootSessionId = 'main-chat';
+  h.resourceThreadRootClientId = 'root';
+  const topics = (status: string) => ({ dmThreadsSupported: true, sessions: [{ id: 'task-1', role: 'thread', status,
+    threadRoot: { rootSessionId: 'main-chat', rootClientId: 'root' } }] });
+  h.get.mockResolvedValue(profile);
+  h.link.invoke.mockResolvedValue(topics('active'));
+  await render();
+  expect(result).toMatchObject({ ready: true, stopReady: true, canCompose: true });
+  pushChange({ ...companionChange, activity: { kind } });
+  expect(result).toMatchObject({ ready: false, stopReady: true, canCompose: true });
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  expect(result).toMatchObject({ ready: true, stopReady: true, canCompose: true });
+  pushChange({ ...companionChange, activity: { kind } });
+  pushChange(companionChange);
+  expect(result).toMatchObject({ ready: false, stopReady: false, canCompose: false });
+  h.link.invoke.mockResolvedValue(topics('archived'));
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  expect(result).toMatchObject({ ready: false, stopReady: false, canCompose: false });
+});
+
+it('can finish binding verification during activity but ignores a late response after switching sessions', async () => {
+  vi.useFakeTimers();
+  let verify!: (value: typeof profile) => void;
+  let late!: (value: typeof profile) => void;
+  h.get.mockReturnValueOnce(new Promise(resolve => { verify = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { late = resolve; }))
+    .mockReturnValueOnce(new Promise(() => {}));
+  await render();
+  pushChange(messageChange);
+  expect(result.stopReady).toBe(false);
+  await act(async () => verify(profile));
+  expect(result.stopReady).toBe(true);
+  expect(result.ready).toBe(false);
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  h.sessionId = 'task-2';
+  await render();
+  await act(async () => late(profile));
+  const stop = vi.fn();
+  const button = screenStop(stop);
+  expect(button.disabled).toBe(true);
+  button.press();
+  expect(stop).not.toHaveBeenCalled();
+  expect(h.router.setParams).not.toHaveBeenCalled();
+});
+
+it.each([
+  { ...messageChange, activity: { kind: 'message', sessionId: 'other' } },
+  { ...messageChange, resourceRefs: [] },
+  { ...messageChange, resourceRefs: [...companionChange.resourceRefs, { ...companionChange.resourceRefs[0], id: 'other' }] },
+  { ...companionChange, activity: { kind: 'unknown' } },
+])('requires fresh verification for ambiguous or mismatched activity %#', async change => {
+  vi.useFakeTimers();
+  h.get.mockResolvedValue(profile);
+  await render();
+  expect(result.stopReady).toBe(true);
+  pushChange(change);
+  expect(result.stopReady).toBe(false);
+  pushChange(messageChange);
+  expect(result.stopReady).toBe(false);
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  expect(result.ready).toBe(true);
+  expect(h.get).toHaveBeenCalledTimes(2);
+});
+
+it('invalidates an in-flight activity read on a generic push inside the same timer and handles revocation', async () => {
+  vi.useFakeTimers();
+  let finish!: (value: typeof profile) => void;
+  h.get.mockResolvedValueOnce(profile).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockRejectedValueOnce(Object.assign(new Error('revoked'), { code: 'ACCESS_REVOKED' }));
+  await render();
+  pushChange(messageChange);
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  pushChange(messageChange);
+  pushChange(companionChange);
+  expect(result.stopReady).toBe(false);
+  await act(async () => finish(profile));
+  expect(result.stopReady).toBe(false);
+  await act(async () => vi.advanceTimersByTimeAsync(300));
+  expect(h.get).toHaveBeenCalledTimes(3);
+  expect(h.router.replace).toHaveBeenCalledOnce();
+  const stop = vi.fn();
+  const button = screenStop(stop);
+  expect(button.disabled).toBe(true);
+  button.press();
+  expect(stop).not.toHaveBeenCalled();
 });
 
 it('closes controls immediately on a resource push, keeps the title, and coalesces revalidation', async () => {
@@ -984,9 +1138,10 @@ describe('reporting reads to the computer', () => {
 });
 
 it('gives the main chat no way to mark replies as read while the topic list covers it', () => {
-  expect(screenReadHandler(true, false)).toBe('mark');
-  expect(screenReadHandler(true, true)).toBeUndefined();
-  expect(screenReadHandler(false, false)).toBeUndefined();
+  const mark = vi.fn();
+  expect(companionReadThrough(true, false, mark)).toBe(mark);
+  expect(companionReadThrough(true, true, mark)).toBeUndefined();
+  expect(companionReadThrough(false, false, mark)).toBeUndefined();
 });
 
 describe('opening a topic from a notification', () => {

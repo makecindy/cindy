@@ -39,6 +39,21 @@ import { getDraft } from '@/lib/composerDraftStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent, subscribeDataOwnerGeneration, type DataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { appendMcpAppComposerAttachment } from '@/lib/mcpAppComposerAttachment';
 
+function mcpInitializeFailureKey(error: unknown):
+  | 'mcpApps.unauthorized'
+  | 'mcpApps.httpClientError'
+  | 'mcpApps.httpServerError'
+  | 'mcpApps.networkError'
+  | undefined {
+  const text = String(error);
+  if (!text.includes('MCP_APP_INITIALIZE_FAILED')) return undefined;
+  if (/\b401\b|unauthorized/.test(text)) return 'mcpApps.unauthorized';
+  if (text.includes('network_error')) return 'mcpApps.networkError';
+  if (text.includes('http_server_error')) return 'mcpApps.httpServerError';
+  if (/http_client_error|http_redirect/.test(text)) return 'mcpApps.httpClientError';
+  return undefined;
+}
+
 const appFailureCodes = new Set([
   'MCP_APP_FILES_LOCAL_ONLY', 'MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY', 'MCP_APP_REQUEST_FAILED', 'MCP_APP_SANDBOX_FAILED',
   'MCP_APP_RESOURCE_NAVIGATION_FAILED',
@@ -297,7 +312,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
   const navigationRecoveryKey = JSON.stringify([sessionId, clientId, deviceId, declaredSource?.instanceId, declaredSource?.viewId, composerActionId]);
   const mountedNavigationKey = useRef<string | undefined>(undefined);
   const pendingNavigationClose = useRef<{ key: string; controller: McpAppController } | undefined>(undefined);
-  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer'>();
+  const [error, setError] = useState<ReturnType<typeof mcpAppFailureKey> | 'mcpApps.pluginRevoked' | 'mcpApps.invalidCspDomain' | 'mcpApps.pluginCspRejected' | 'mcpApps.filesOnExecutionComputer' | 'mcpApps.unauthorized' | 'mcpApps.httpClientError' | 'mcpApps.httpServerError' | 'mcpApps.networkError'>();
   const [loading, setLoading] = useState(true);
   const heights = desktopMcpAppHeights;
   const heightKey = JSON.stringify([deviceId ?? null, sessionId, clientId]);
@@ -488,7 +503,6 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       disconnectPet = petSurface.connect(event => {
         if (!disposed && visibleRef.current) shell?.send({ type: mcpAppSandboxCommand.composerPet, version: 1, event });
       });
-      pageReady.current?.(true);
     };
     const invalidatePausedResume = () => {
       pausedResumeEpoch++;
@@ -594,7 +608,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (isPageSession && /MCP_APP_PLUGIN_DISABLED/.test(String(error))) setError('mcpApps.sessionDisabled');
         else if (isPageSession && /MCP_APP_PLUGIN_UNINSTALLED/.test(String(error))) setError('mcpApps.sessionUninstalled');
         else if (/\bMCP_APP_INVALID_CSP_DOMAIN\b/.test(String(error))) setError('mcpApps.invalidCspDomain');
-        else setError(/MCP_APP_FILES_LOCAL_ONLY/.test(String(error)) ? 'mcpApps.filesOnExecutionComputer' : /MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED/.test(String(error)) ? 'mcpApps.pluginCspRejected' : (plugin || isPageSession) && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error)) ? 'mcpApps.pluginRevoked' : mcpAppFailureKey(error));
+        else setError(/MCP_APP_FILES_LOCAL_ONLY/.test(String(error)) ? 'mcpApps.filesOnExecutionComputer' : /MCP_PLUGIN_CSP_DOMAIN_NOT_DECLARED/.test(String(error)) ? 'mcpApps.pluginCspRejected' : (plugin || isPageSession) && /MCP_PLUGIN_UNAVAILABLE|MCP_APP_SERVER_CHANGED|MCP_APP_VIEW_UNAVAILABLE/.test(String(error)) ? 'mcpApps.pluginRevoked' : mcpInitializeFailureKey(error) ?? mcpAppFailureKey(error));
         setMode('inline');
         dispose();
         unavailableRef.current?.();
@@ -609,7 +623,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
         if (disposed) return;
         if (message.method === mcpAppSandboxNotice.handshakeStarted) {
           if (composerActionId && handshakeStarted) { fail(new Error('MCP_APP_VIEW_UNAVAILABLE')); return; }
-          if (petSurface) { disconnectPet?.(); disconnectPet = undefined; initialized = false; pageReady.current?.(false); }
+          if (petSurface) { disconnectPet?.(); disconnectPet = undefined; initialized = false; }
           handshakeStarted = true;
           if (isPageSession) initialized = false;
         }

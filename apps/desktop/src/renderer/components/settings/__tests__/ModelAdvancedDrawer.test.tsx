@@ -369,6 +369,19 @@ describe('model advanced editor', () => {
       .toContain(`settings.providers.models.advanced.${label}`);
   });
 
+  it.each([['seedream-image-v5.5', true], ['custom-alias', false]] as const)('names the maker of enterprise media %s, never its alias namespace', (name, known) => {
+    const media = { id: `byok-factory/${name}`, name, mode: 'image_generation' as const, contextWindow: 0, efforts: [], defaultEffort: null,
+      modalities: { input: ['text'], output: ['image'] } };
+    render(<ModelAdvancedDrawer
+      provider={{ ...provider, id: 'byok-factory', source: 'organization', agents: [], byokMediaModels: [{ ...media, nativeApi: 'tokenhub-si-image' }] }}
+      row={{ id: media.id, name, avail: ['claude-code'], byAgent: { 'claude-code': media } }}
+      open onOpenChange={vi.fn()} pricePresentationOf={() => null}
+      onDisable={vi.fn()} disabled={false} paymentRequired={false}
+    />);
+    expect(Boolean(screen.queryByText('settings.providers.models.management.brand'))).toBe(known);
+    expect(screen.queryByText('byok-factory')).toBeNull();
+  });
+
   it('does not infer Ultrafast support from a non-Codex engine', () => {
     render(<ModelAdvancedDrawer
       provider={{ ...provider, agents: ['pi'] }}

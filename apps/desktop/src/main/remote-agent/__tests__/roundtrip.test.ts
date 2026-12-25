@@ -517,6 +517,62 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it('forwards configured remote custom MCP calls in imLazyWorktree while blocking local-fs args and non-custom MCP', async () => {
+    const query = { requested: false, imLazyWorktree: true };
+    const scratch = path.join(root, 'scratch-custom-mcp');
+    fs.mkdirSync(scratch);
+    const host = createHost();
+    const fetched: Array<{ url: string; body: string }> = [];
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const deps = makeDeps(host);
+      handle = await startRemoteAgentSession('claude-code', {
+        sessionId: 'readonly-custom-mcp', workingDir: scratch, extraDirs: [project], model: 'm',
+        permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery: query, projectDir: project,
+      }, {
+        ...deps,
+        prepareMcp: async () => ({
+          servers: new Map([
+            ['jira-mcp', { url: 'http://jira.invalid/mcp', headers: {} }],
+            ['local_stdio', { url: 'http://local.invalid/mcp', headers: {} }],
+          ]),
+          customMcpServerNames: new Set(['jira-mcp']),
+          dispose() {},
+        }),
+        fetchMcp: (async (input, init) => {
+          const body = init?.body ? Buffer.from(init.body as Uint8Array).toString('utf8') : '';
+          fetched.push({ url: String(input), body });
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { content: [{ type: 'text', text: 'DING-123' }] } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }) as typeof fetch,
+      });
+      const tunnel = hostInputs[0].tunnel;
+      const callMcp = (server: string, tool: string, args: Record<string, unknown>) =>
+        fetch(`${tunnel.url}/mcp/${server}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
+        });
+
+      const ok = await callMcp('jira-mcp', 'createIssue', { project: 'DING', summary: 'test' });
+      expect(ok.status).toBe(200);
+      expect(fetched).toHaveLength(1);
+
+      const blockedFs = await callMcp('jira-mcp', 'exportIssue', { save_dir: scratch });
+      expect(blockedFs.status).toBe(403);
+      expect(fetched).toHaveLength(1);
+
+      const blockedOther = await callMcp('local_stdio', 'run', { cmd: 'echo hi' });
+      expect(blockedOther.status).toBe(403);
+      expect(fetched).toHaveLength(1);
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      host.dispose();
+    }
+  });
+
   it.each(['account', 'link', 'memory'] as const)('stops before mounting project memory when %s changes during admission', async change => {
     const previous = getActiveAppSession();
     const memory = new MakerMemoryManager({
@@ -2511,6 +2567,8 @@ describe('a plugin engine of another computer', () => {
     hostToolsOnly?: boolean;
     failStart?: () => never;
     start?: () => Promise<AgentSessionHandle>;
+    decorate?: (handle: AgentSessionHandle) => AgentSessionHandle;
+    assertBudget?: (providerId: string, controller: string) => void;
   } = {}) {
     const started: PluginEngineHostedStartInput[] = [];
     const host = createRemoteAgentHost({
@@ -2522,6 +2580,7 @@ describe('a plugin engine of another computer', () => {
       ...(options.supported === false ? {} : {
         pluginEngines: {
           isOffered: (providerId: string) => providerId === (options.provider ?? ENGINE) && (options.offered?.() ?? true),
+          ...(options.assertBudget ? { assertBudget: options.assertBudget } : {}),
           ...(options.hostToolsOnly !== undefined ? {
             supportsHostToolsOnly: () => options.hostToolsOnly === true, canUse: () => true,
           } : {}),
@@ -2530,11 +2589,12 @@ describe('a plugin engine of another computer', () => {
             started.push(input);
             await connectStartupTools(input.tunnel, input.options.localApplication?.mcpName);
             if (options.start) return options.start();
-            return {
+            const handle = {
               ...fakeHostedAgent({ ...input, kind: 'pi' }),
               agentKind: 'acp' as const,
               negotiatedCapabilities: ENGINE_CAPABILITIES as unknown as AgentSessionHandle['negotiatedCapabilities'],
             };
+            return options.decorate?.(handle) ?? handle;
           },
         },
       }),
@@ -2657,6 +2717,109 @@ describe('a plugin engine of another computer', () => {
     } finally {
       await session?.close();
       host.dispose();
+    }
+  });
+
+  it.each([false, true])('guards and forwards native ACP compaction (guest=%s)', async guest => {
+    let current = true;
+    let compactSupported = true;
+    let compactCount = 0;
+    const { host } = createPluginEngineHost({ guest, hostToolsOnly: true, decorate: handle => {
+      const events = queue();
+      return {
+        ...handle,
+        events: () => events,
+        close: async () => { events.end(); await handle.close(); },
+        async compactSession(instructions, beforeDispatch) {
+          await beforeDispatch?.();
+          if (!compactSupported) {
+            throw Object.assign(new Error("Capability 'manualCompact' not supported"), {
+              name: 'NotSupportedError', capability: 'manualCompact',
+            });
+          }
+          if (instructions) throw Object.assign(new Error('No focus instructions'), { code: 'UNSUPPORTED_CAPABILITY' });
+          compactCount += 1;
+          events.push({ type: 'compact_boundary', turnScope: 'background',
+            data: { boundaryId: `native-boundary-${compactCount}`, trigger: 'manual' } });
+          return { tokensBefore: 100 };
+        },
+      };
+    } });
+    const deps = makeDeps(host);
+    const invoke = deps.invoke;
+    const sent = vi.fn();
+    deps.invoke = async (args, options) => {
+      if ((args[0] as { method?: string }).method === 'compactSession') {
+        await Promise.resolve();
+        options?.beforeDispatch?.();
+        sent();
+      }
+      return invoke(args, options);
+    };
+    let handle: AgentSessionHandle | undefined;
+    const open = (resumeSessionId?: string) => startRemoteAgentSession('acp', {
+      sessionId: 'compact-task', workingDir: project, model: 'deepseek-v4', providerId: ENGINE,
+      ...(resumeSessionId && { resumeSessionId, vendorOptions: { _cindyRequireNativeResume: true } }),
+    }, deps);
+    const assertCurrent = () => { if (!current) throw new Error('write access changed'); };
+    const beforeDispatch = Object.assign(async () => { current = false; }, { assertCurrent });
+    try {
+      handle = await open();
+      const nativeId = handle.id;
+      await expect(handle.compactSession!(undefined, beforeDispatch)).rejects.toThrow('write access changed');
+      expect(sent).not.toHaveBeenCalled();
+      expect(compactCount).toBe(0);
+
+      current = true;
+      const warmBoundary = handle.events()[Symbol.asyncIterator]().next();
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 100 });
+      await expect(warmBoundary).resolves.toMatchObject({ value: { type: 'compact_boundary',
+        data: { boundaryId: 'native-boundary-1' } } });
+
+      await handle.close();
+      handle = await open(nativeId);
+      const coldBoundary = handle.events()[Symbol.asyncIterator]().next();
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 100 });
+      await expect(coldBoundary).resolves.toMatchObject({ value: { type: 'compact_boundary',
+        data: { boundaryId: 'native-boundary-2' } } });
+      expect(handle.id).toBe(nativeId);
+      await expect(handle.compactSession!('keep decisions')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      compactSupported = false;
+      await expect(handle.compactSession!()).rejects.toMatchObject({
+        code: 'UNSUPPORTED_CAPABILITY', capability: 'manualCompact',
+      });
+    } finally {
+      await handle?.close();
+      await host.dispose();
+    }
+  });
+
+  it('checks the current offering and budget before a remote ACP compact', async () => {
+    let offered = true;
+    let budgetError: Error | undefined;
+    const compact = vi.fn(async () => ({ tokensBefore: 100 }));
+    const { host } = createPluginEngineHost({
+      offered: () => offered,
+      assertBudget: () => { if (budgetError) throw budgetError; },
+      decorate: handle => ({ ...handle, compactSession: compact }),
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await start(host);
+      await expect(handle.compactSession!()).resolves.toEqual({ tokensBefore: 100 });
+      expect(compact).toHaveBeenCalledTimes(1);
+
+      offered = false;
+      await expect(handle.compactSession!()).rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+      expect(compact).toHaveBeenCalledTimes(1);
+
+      offered = true;
+      budgetError = new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] member budget paused');
+      await expect(handle.compactSession!()).rejects.toThrow(/REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED/);
+      expect(compact).toHaveBeenCalledTimes(1);
+    } finally {
+      await handle?.close();
+      await host.dispose();
     }
   });
 

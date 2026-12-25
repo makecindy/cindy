@@ -312,7 +312,8 @@ function knownDeviceIds(): Set<string> {
 type RemoteReseed = (deviceId: string, status: RemoteSessionStatus) => void;
 let reseedImpl: RemoteReseed | null = null;
 let retryImpl: RemoteReseed | null = null;
-let bootstrapRetryImpl: ((deviceId: string) => void) | null = null;
+type RemoteSessionBootstrapRetry = (deviceId: string, mode?: 'full' | 'resubscribe') => void;
+let bootstrapRetryImpl: RemoteSessionBootstrapRetry | null = null;
 
 let mergedSnapshot: Session[] = [];
 let visibleMergedSnapshot: Session[] = [];
@@ -1969,7 +1970,7 @@ export function setRemoteReseedImpl(fn: RemoteReseed | null, retry = fn): void {
   retryImpl = retry;
 }
 
-export function setRemoteSessionBootstrapRetryImpl(fn: ((deviceId: string) => void) | null): void {
+export function setRemoteSessionBootstrapRetryImpl(fn: RemoteSessionBootstrapRetry | null): void {
   bootstrapRetryImpl = fn;
 }
 
@@ -1997,6 +1998,10 @@ function startSessionStatusRead(deviceId: string, status: RemoteSessionStatus, r
 
 export function retryRemoteSessionBootstrap(deviceId: string): void {
   bootstrapRetryImpl?.(deviceId);
+}
+
+export function requestRemoteSessionActivityReplay(deviceId: string): void {
+  bootstrapRetryImpl?.(deviceId, 'resubscribe');
 }
 
 export function useRemoteSessionTitle(sessionId: string | undefined, deviceId?: string): string | null {

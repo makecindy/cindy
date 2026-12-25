@@ -557,7 +557,7 @@ export class DeviceLinkEdge {
     if (env.kind === 'push') {
       const p = env.payload as PushPayload | undefined;
       if (p && typeof p.channel === 'string') {
-        this.daemon.emitRemotePush(src, p.channel, p.payload, p.ownerStamp);
+        this.daemon.emitRemotePush(src, p.channel, p.payload, p.ownerStamp, env.id);
       }
       return;
     }

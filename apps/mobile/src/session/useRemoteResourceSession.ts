@@ -53,6 +53,7 @@ export function useRemoteResourceSession(
   const current = useRef(binding); current.current = binding;
   const required = !!(collectionId && resourceId && resourceKind && deviceId);
   const [verified, setVerified] = useState<string | null>(null);
+  const [pendingActivity, setPendingActivity] = useState<string | null>(null);
   const [failure, setFailure] = useState<{ binding: string; message: string; waitForDeleteReceipt: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
@@ -76,7 +77,8 @@ export function useRemoteResourceSession(
   const cachedTarget = resource?.links.find(link => link.rel === 'conversation')?.target;
   const canCompose = !transcriptEntry && (!threadEntry || verified === binding) && (!required || (!!resource && cachedTarget?.kind === 'session' && (threadEntry || cachedTarget.sessionId === sessionId)
     && (!stage || stage === 'ready') && (!failure || failure.binding !== binding || isAutoRecoveringRemoteError(failure.message))));
-  const ready = !transcriptEntry && (!threadEntry || (required && verified === binding)) && (!required || (focused && getEffectiveAppState() === 'active' && online && verified === binding && metadataVerified));
+  const stopReady = !transcriptEntry && (!threadEntry || (required && verified === binding)) && (!required || (focused && getEffectiveAppState() === 'active' && online && verified === binding && metadataVerified));
+  const ready = stopReady && pendingActivity !== binding;
   const readable = useMemo(() => ({ binding, resource, allowed: ready && canMarkRead }), [binding, resource, ready, canMarkRead]);
   const currentReadable = useRef(readable);
   currentReadable.current = readable;
@@ -135,6 +137,7 @@ export function useRemoteResourceSession(
     setVerified(null);
     let disposed = false;
     let generation = 0;
+    let activityVersion = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const recovery = createRemoteReadRecovery(() => { void coordinator.request({ reason: 'retry' }); },
       () => !disposed && current.current === binding && getEffectiveAppState() === 'active');
@@ -148,6 +151,7 @@ export function useRemoteResourceSession(
     const load = async (run: RemoteSyncRun) => {
       if (getEffectiveAppState() !== 'active') return;
       const expected = ++generation;
+      const expectedActivity = activityVersion;
       const valid = () => !run.isStale() && !disposed && current.current === binding && generation === expected && getEffectiveAppState() === 'active';
       try {
         const resource = await retryRemoteSyncRead(run, async () => {
@@ -168,6 +172,7 @@ export function useRemoteResourceSession(
             throw new Error(t('devices.resources.noConversation'));
           }
           verifiedTopic.current = identity;
+          if (activityVersion === expectedActivity) setPendingActivity(null);
           setDisplay({ identity, resource });
           setFailure(null);
           setVerified(binding);
@@ -220,6 +225,7 @@ export function useRemoteResourceSession(
           router.setParams({ sessionId: session.id });
           return;
         }
+        if (activityVersion === expectedActivity) setPendingActivity(null);
         setVerified(invitationPending ? null : binding);
         recovery.succeeded();
       } catch (error) {
@@ -249,10 +255,20 @@ export function useRemoteResourceSession(
     coordinator.setContext(binding);
     const refresh = () => { void coordinator.request({ reason: 'changed' }); };
     const offPush = onRemoteResourceChanged((source, payload) => {
-      if (source !== deviceId || payload.collectionId !== collectionId || timer) return;
+      if (source !== deviceId || payload.collectionId !== collectionId) return;
       if (payload.resourceRefs?.length && !payload.resourceRefs.some((ref) => ref.id === resourceId && ref.kind === resourceKind)) return;
-      generation += 1;
-      setVerified(null);
+      const activity = payload.activity;
+      const activityOnly = collectionId === 'teammates' && resourceKind === 'bot' && !transcriptEntry
+        && payload.resourceRefs?.length === 1 && (activity?.kind === 'read-position' || activity?.kind === 'topic-message'
+          || (activity?.kind === 'message' && activity.sessionId === sessionId));
+      if (activityOnly) {
+        activityVersion += 1;
+        setPendingActivity(binding);
+      } else {
+        generation += 1;
+        setVerified(null);
+      }
+      if (timer) return;
       timer = setTimeout(() => { timer = undefined; refresh(); }, 300);
     });
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `resource-session:${sessionId}`, topic: 'sessions', subscribe, unsubscribe });
@@ -261,5 +277,5 @@ export function useRemoteResourceSession(
     return () => { disposed = true; recovery.dispose(); coordinator.setContext('disposed'); setVerified(null); offPush(); offTopic(); appState.remove(); if (timer) clearTimeout(timer); };
   }, [attempt, binding, historyEntry, transcriptEntry, threadEntry, notified, threadRootSessionId, threadRootClientId, collectionId, deviceId, deviceName, identity, invoke, openLink, i18n.language, onCanonicalRedirect, onRemoteResourceChanged, resourceId, resourceKind, router, sessionEntry, sessionId, online, subscribe, t, taskListEntry, unsubscribe, user?.id]));
   const error = failure?.binding === binding && !failure.waitForDeleteReceipt ? failure.message : null;
-  return { resource, ready, canCompose, threadRootSessionId, threadRootClientId, readOnly: transcriptEntry, markReadThrough, beginDeletion, error, retry };
+  return { resource, ready, stopReady, canCompose, threadRootSessionId, threadRootClientId, readOnly: transcriptEntry, markReadThrough, beginDeletion, error, retry };
 }

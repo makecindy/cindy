@@ -4,6 +4,7 @@ description: "安装插件、连接账号，并在任务中使用已启用的能
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/settings/McpServerDialog.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/PluginAudiencePicker.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/ImportAudienceEmails.tsx"
   - "apps/desktop/src/renderer/features/plugin/audience/audienceEmailImport.ts"
@@ -20,6 +21,10 @@ verifiedRevision: 6d42a675787c9ddb1896aa755f147a135e2a057c
 4. Skill 提供处理一类任务的步骤。安装所需 Skill 后，在支持它的任务中输入其指令或描述要完成的工作。
 
 安装后没有出现预期能力时，检查扩展类型、当前项目、启用状态和所选引擎。[插件与 Skill 加载排查](/docs/zh-cn/plugins/troubleshooting/)
+
+## 登录自定义 MCP 服务
+
+在执行工具的电脑上打开**设置 → 外部工具**，添加或编辑 HTTP 或 SSE 服务。令牌留空，不设置 Authorization 请求头，其他请求头可以保留。选择**保存并用 OAuth 登录**，或对已有条目直接选择**授权** / **重新登录**，在浏览器中完成授权。服务需提供 OAuth 资源元数据并支持动态客户端注册。条目会显示 OAuth 已连接或需重新登录；选择**断开**只清除已保存的 OAuth 凭证，不删除服务配置。授权被撤销后，可从条目重新登录。
 
 ## 给企业插件批量添加可见成员
 

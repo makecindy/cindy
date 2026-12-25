@@ -109,12 +109,14 @@ describe('Host task action authorization', () => {
       expect(effects).toHaveBeenCalledTimes(1);
     }
   });
-  it('keeps Guide reads/validation read-only and admits saves through the task gate', async () => {
+  it('keeps Guide reads/validation read-only and admits saves and clears through the task gate', async () => {
     const h = fixture();
     for (const action of ['get', 'validate']) expect(await withToolCallAuthority(h.authorize,
       { ...call('manage_media_guide'), args: { change: { action } } }, async () => 'read')).toBe('read');
     const write = vi.fn();
-    expect(await withToolCallAuthority(h.authorize, { ...call('manage_media_guide'), args: { change: { action: 'save' } } }, write)).toMatchObject({ isError: true });
+    for (const action of ['save', 'clear']) {
+      expect(await withToolCallAuthority(h.authorize, { ...call('manage_media_guide'), args: { change: { action } } }, write)).toMatchObject({ isError: true });
+    }
     expect(write).not.toHaveBeenCalled();
   });
   it('keeps provider settings reads free and admits their writes through the task gate', async () => {
@@ -1598,6 +1600,25 @@ describe('restorable local task action delivery authorization', () => {
       getSenderClearBoundaryMs: () => null,
       expectedDb: activeDb,
     })).toThrow('OWNER_SCOPE_CHANGED');
+  });
+
+  it('keeps the persisted digest of queued task messages stable and binds the group reply flag', () => {
+    const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
+    const queued: AgentInputQueuedMessage = {
+      clientId: 'queued-before-upgrade',
+      text: 'Approved body',
+      persistedContent: 'Approved body',
+      chatMessage: { clientId: 'queued-before-upgrade', role: 'user', content: 'Approved body' },
+      origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+      taskActionRequiresAuthorization: true,
+    } as AgentInputQueuedMessage;
+    const flagged: AgentInputQueuedMessage = {
+      ...queued,
+      origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body', groupReplyUnavailable: true },
+    };
+    const digest = localTaskActionAuthDigest('target', queued, baseline);
+    expect(digest).toBe('230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7');
+    expect(localTaskActionAuthDigest('target', flagged, baseline)).not.toBe(digest);
   });
 
   it('rejects digest mismatch when baseline sender or item metadata is altered and excludes botTaskCoordination', async () => {

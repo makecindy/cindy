@@ -199,6 +199,46 @@ describe('WorkerThreadTransport', () => {
     }
   });
 
+  it.each([
+    ['file', 'start'], ['file', 'commit'], ['file', 'never'],
+    ['inline', 'start'], ['inline', 'commit'], ['inline', 'never'],
+  ] as const)('rechecks an agent switch admission inside the %s worker transaction (refused at %s)', async (worker, refusedAt) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-agent-switch-'));
+    const transport = new WorkerThreadTransport({
+      ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
+      betterSqliteModulePath: require.resolve('better-sqlite3'),
+    });
+    try {
+      await transport.send('exec', { sql: 'CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_device_id TEXT, list_message_count INTEGER NOT NULL DEFAULT 0)' });
+      await transport.send('exec', { sql: `CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL,
+        role TEXT NOT NULL, content TEXT NOT NULL, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER NOT NULL)` });
+      await transport.send('exec', { sql: "INSERT INTO sessions (id, agent_device_id, list_message_count) VALUES ('s', 'old-pc', 2)" });
+      const call = { name: 'session.agentSwitchWithBoundary', args: {
+        sessionId: 's',
+        row: { sql: 'update "sessions" set "agent_device_id" = ? where "sessions"."id" = ?', params: ['mini', 's'] },
+        boundary: { id: 'b', clientId: 'agent-switch:b', content: '{"handoff":"SUMMARY"}', createdAt: 900 },
+      } };
+      const refusal = new Error('owner changed after the agent switch was sent');
+      const phases = ['send', 'start', 'commit'];
+      let checks = 0;
+      const result = await transport.send('tx', call, undefined, () => {
+        const phase = phases[checks++];
+        if (phase === refusedAt) throw refusal;
+      }).then(() => 'committed', (error: Error) => error.message);
+      const session = await transport.send('query', { sql: 'SELECT agent_device_id, list_message_count FROM sessions' });
+      const boundaries = await transport.send('query', { sql: "SELECT id FROM messages WHERE role = 'agent_switch'" });
+      expect({ result, checks, session, boundaries }).toEqual(refusedAt === 'never'
+        ? { result: 'committed', checks: 3, session: [{ agent_device_id: 'mini', list_message_count: 3 }], boundaries: [{ id: 'b' }] }
+        : {
+          result: expect.stringContaining('Member transaction expired'), checks: phases.indexOf(refusedAt) + 1,
+          session: [{ agent_device_id: 'old-pc', list_message_count: 2 }], boundaries: [],
+        });
+    } finally {
+      await transport.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('samples live worker and RPC pressure without extra database calls or retaining reply contents', async () => {
     const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1 });
     try {

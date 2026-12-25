@@ -76,7 +76,7 @@ afterEach(async () => {
 
 function checkoutFailure(stderr: string) {
   return new gitCommands.GitExecError({
-    args: ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'],
+    args: ['checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'],
     exitCode: 255, stdout: '', stderr,
   });
 }
@@ -98,7 +98,7 @@ it('preserves a failed post-checkout hook after restart even when all long paths
   await fs.mkdir(hooks);
   await git(root, 'config', 'core.hooksPath', hooks);
   await fs.writeFile(path.join(hooks, 'post-checkout'), '#!/bin/sh\nprintf ran >> hook-ran\nexit 1\n', { mode: 0o755 });
-  await expect(git(tree, 'checkout', '--no-recurse-submodules', 'HEAD', '--', '.', ':(exclude).claude', ':(exclude).sivi'))
+  await expect(git(tree, 'checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'))
     .rejects.toMatchObject({ code: 1 });
   expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
   expect(await fs.readFile(path.join(tree, secondLongFile), 'utf8')).toBe('second missing contents');

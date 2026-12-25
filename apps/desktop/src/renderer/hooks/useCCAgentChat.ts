@@ -628,12 +628,13 @@ export function useCCAgentChat(
     return makerChatStore.loadOlderMessages(sessionId, automatic);
   }, [sessionId]);
 
+  const permissionRequestId = lightState.pendingPermission?.requestId;
   const respondToPermission = useCallback(
     (result: CCAgentPermissionResult) => {
-      if (!sessionId) return;
-      makerChatStore.respondToPermission(sessionId, result);
+      if (!sessionId || !permissionRequestId) return;
+      makerChatStore.respondToPermission(sessionId, result, { requestId: permissionRequestId });
     },
-    [sessionId],
+    [sessionId, permissionRequestId],
   );
 
   const respondToIssueConfirm = useCallback(
@@ -932,7 +933,8 @@ export function useCCAgentChat(
     updateLastSystemCardData,
     updateSystemCardData,
     error: lightState.error ?? lightState.recoverableError,
-    usageLimitRecovery: lightState.error ? (lightState.usageLimitRecovery ?? null) : null,
+    usageLimitRecovery:
+      lightState.error || lightState.recoverableError ? (lightState.usageLimitRecovery ?? null) : null,
     errorSourceProviderId: lightState.error ? lightState.errorSourceProviderId : undefined,
     errorReason:
       lightState.error != null

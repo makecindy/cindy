@@ -130,6 +130,16 @@ describe("DiagramDocumentPreview", () => {
     expect(state.readDrawio).not.toHaveBeenCalled();
   });
 
+  it("escapes every script-breaking character when embedding draw.io options", () => {
+    const source = '<mxGraphModel a="x>y" b="//c" c="line\u2028sep\u2029end" d="</script><img src=x>" />';
+    render("flow.drawio", source);
+    const { source: loaded } = state.webview.mock.lastCall![0];
+    const script = loaded.html.slice(loaded.html.lastIndexOf("<script>"));
+    expect(script).not.toMatch(/[\u2028\u2029]/);
+    expect(script).not.toContain("</script><img");
+    expect(previewDocument().diagram.textContent).toBe(source);
+  });
+
   it.each([true, false])("disposes draw.io until retry and ignores stale errors (didCrash=%s)", didCrash => {
     render("flow.drawio", "<mxGraphModel />");
     const first = state.webview.mock.lastCall![0];

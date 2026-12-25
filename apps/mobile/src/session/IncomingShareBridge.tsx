@@ -1,11 +1,12 @@
 import { resolveResumeSource } from './mobileSessionResume';
 import { useEffect, useRef } from 'react';
-import { AppState, Linking, Platform } from 'react-native';
+import { Alert, AppState, Linking, Platform } from 'react-native';
 import { useRouter, useSegments } from 'expo-router';
 
 import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import { i18n } from '@/i18n';
 import {
   currentIncomingShareBatch,
   hydrateIncomingShareLedger,
@@ -40,6 +41,12 @@ export function IncomingShareBridge() {
           try {
             while (active && refreshQueued) {
               refreshQueued = false;
+              if (AppState.currentState !== 'background' && sharing.consumeOpenFileFailure()) {
+                Alert.alert(
+                  i18n.t('composer.incomingShare.openFailedTitle'),
+                  i18n.t('composer.incomingShare.openFailedMessage'),
+                );
+              }
               try {
                 const { cleanupExpiredIncomingShares } = await import('@/session/incomingShareCleanup');
                 await cleanupExpiredIncomingShares();

@@ -67,7 +67,7 @@ export function createHostShareLifecycle(input: HostShareLifecycleSources) {
       queueMicrotask(() => {
         if (stopped || latest !== entry) return;
         try {
-          if (input.startReceived) snapshot.receivedShares.start();
+          if (input.startReceived) snapshot.receivedShares.start({ userDataDir: input.userDataDir });
         } catch (error) {
           log.warn('received shares failed to start', { error: String(error) });
         }

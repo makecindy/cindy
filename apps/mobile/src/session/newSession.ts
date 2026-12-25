@@ -34,6 +34,7 @@ import type { MobileModelOption } from './agentCapabilities';
 import { isCindyAutoModelId, providerCatalogId } from '@cindy/model-providers/provider-identity';
 import { effectiveSourceIdForModel, movedCindyAutoSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { reconcileEffortForModel, type ProviderModelRow } from './providerModelSections';
+import { toIsoTimestamp } from './sessionTimestamps';
 import type { RemoteSession } from './types';
 import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 
@@ -530,7 +531,7 @@ export function buildRecentWorkspaceOptions(
     const members = membersByPath.get(pathKey) ?? [];
     members.push(session);
     membersByPath.set(pathKey, members);
-    const lastActivityAt = getSessionListActivityAt(session) ?? session.createdAt;
+    const lastActivityAt = toIsoTimestamp(getSessionListActivityAt(session)) ?? toIsoTimestamp(session.createdAt) ?? '';
     const current = byPath.get(pathKey);
     if (!current) {
       byPath.set(pathKey, {

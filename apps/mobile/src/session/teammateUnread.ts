@@ -26,3 +26,6 @@ export const teammateLatestAt = (display: RemoteResourceDisplay): number | undef
   isTopicLatest(display) ? display.topicTimestamp : display.timestamp;
 
 export const unreadCountLabel = (count: number): string => (count > 99 ? '99+' : String(count));
+
+export const companionReadThrough = <T>(companionChat: boolean, topicsCovering: boolean, markReadThrough: T): T | undefined =>
+  companionChat && !topicsCovering ? markReadThrough : undefined;

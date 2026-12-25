@@ -6,6 +6,8 @@ import test, { type TestContext } from 'node:test';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { ProviderShareListUnavailableError } from '../../../desktop/src/main/device-link/providerShareListContinuity.ts';
+import { createHostServerApi } from '../server-api.ts';
+import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { ACCESS_FAILURE_GOLDEN } from '../../../desktop/src/main/device-link/__tests__/providerShareAccessFailureGolden.ts';
 import {
   ACCESS_FAILURE_SCENARIOS, PARITY_SCENARIOS, PARITY_START_MS, createParityServer, runAccessFailureScenario, runParityScenario,
@@ -215,6 +217,33 @@ test('a received share counts as removed only on removal evidence or a confirmed
   await settle();
   assert.deepEqual([guest.state(), guest.removed('a'), guest.removed('never-listed')], ['unavailable', false, false],
     'a failed read keeps a listed share and an unknown share out of removed');
+});
+
+test('after an empty confirmed list, a scope-change or network read failure never shows a newly added share as removed', async t => {
+  const server = createParityServer();
+  const real = createHostServerApi({ token: () => 'synthetic-share-list-token', refresh: async () => false, invalidate: async () => {},
+    locale: () => 'en' });
+  let failure: Error | null = null;
+  const serverApi = (async (...args: Parameters<typeof real>) => {
+    if (failure) throw failure;
+    return real(...args);
+  }) as typeof real;
+  const { guest } = hostShares(t, server, { serverApi });
+  server.reply({ rows: [] });
+  guest.start();
+  await settle();
+  assert.deepEqual([guest.state(), guest.removed('added-later')], ['confirmed', true], 'a confirmed empty list proves absence');
+  for (const error of [new ProviderShareScopeChangedError(), new Error('AGENT_NET_OWNER_CHANGED'), new Error('network down')]) {
+    failure = error;
+    await guest.refresh('scope switch').catch(() => {});
+    await settle();
+    assert.equal(guest.removed('added-later'), false, error.message + ' clears this read\'s confirmation');
+    failure = null;
+    server.reply({ rows: [] });
+    await guest.refresh('read again');
+    await settle();
+    assert.equal(guest.removed('added-later'), true, 'the next successful empty read confirms absence again');
+  }
 });
 
 test('the Host reports no confirmed received set until every region is confirmed, so group pruning never runs on a partial list', async t => {

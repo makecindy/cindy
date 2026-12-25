@@ -12,6 +12,7 @@ import { listEvaluationModels } from './models.js';
 import { listOwnDecisionModels, resolveOwnDecisionModel } from './ownModels.js';
 import { callRemoteDecisions, listRemoteDecisionModels } from './remoteDecisions.js';
 import { nativeDecisionUsageTokens, runOpenAiNativeDecisions } from './openaiNativeDecisions.js';
+import { runSystemOneNativeDecisions } from './systemOneDecisions.js';
 
 export { EvaluationError } from './errors.js';
 export { evaluationFailure } from './ownModelFailure.js';
@@ -29,6 +30,15 @@ const desktopEvaluation = createEvaluationService({
       source: 'decisions', sessionId: context.sessionId, providerId: model.provider_id, model: model.id,
       transport: 'openai-decisions',
     }, record => runOpenAiNativeDecisions({
+      model, questions, state, context,
+      onUsage: usage => record(nativeDecisionUsageTokens(usage)),
+    })),
+  },
+  systemOne: {
+    run: ({ model, questions, state, context }) => withAuxiliaryUsage({
+      source: 'decisions', sessionId: context.sessionId, providerId: model.provider_id, model: model.id,
+      transport: 'typesafe-system-one',
+    }, record => runSystemOneNativeDecisions({
       model, questions, state, context,
       onUsage: usage => record(nativeDecisionUsageTokens(usage)),
     })),

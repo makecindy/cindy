@@ -12,9 +12,15 @@ import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
 import type { LocalAgentPrompt } from '../../../desktop/src/main/local-agent/serviceCore.js';
 
+export const localAgentLegacyPromptFields = {
+  ticket: 'required', title: 'required', message: 'required', detail: 'required',
+  confirmText: 'required', cancelText: 'required',
+} satisfies ResultFields<Pick<LocalAgentPrompt, 'title' | 'message' | 'detail' | 'confirmText' | 'cancelText'> & { ticket: string }>;
+
 export const localAgentPromptFields = {
   ticket: 'required', title: 'required', message: 'required', detail: 'required',
   confirmText: 'required', cancelText: 'required',
+  tertiaryText: 'optional',
 } satisfies ResultFields<LocalAgentPrompt & { ticket: string }>;
 
 export async function assembleLocalAgent(ports: LocalAgentHostPorts) {
@@ -24,7 +30,8 @@ export async function assembleLocalAgent(ports: LocalAgentHostPorts) {
     'local-agent:developer-connection': (_, ctx) => agent.developerConnection(ctx),
     'local-agent:revoke': ([id], ctx) => agent.revoke(ctx, id),
     'local-agent:set-create-visible-sessions': ([id, enabled], ctx) => agent.preference(ctx, id, enabled),
-    'local-agent:confirmation:answer': ([body], ctx) => agent.confirmation(ctx, body),
+    'local-agent:confirmation:answer': ([body], ctx) => agent.confirmation(ctx, body, false),
+    'local-agent:confirmation:answer:v2': ([body], ctx) => agent.confirmation(ctx, body, true),
   } satisfies Record<string, HostIpcBinding>;
   return { bindings, registered: agent.registered, close: agent.close, closing: agent.closing };
 }
@@ -106,7 +113,8 @@ export const localAgentFamily = {
       'result[]': { id: 'required', name: 'required', clientId: 'optional', createVisibleSessions: 'optional' },
     },
     'local-agent:developer-connection': { result: { state: 'required', code: 'required' } },
-    'local-agent:confirmation:answer': { 'result|1': localAgentPromptFields },
+    'local-agent:confirmation:answer': { 'result|1': localAgentLegacyPromptFields },
+    'local-agent:confirmation:answer:v2': { 'result|1': localAgentPromptFields },
   },
   bind(ctx: LocalAgentSource) {
     const bindings = () => ctx.localAgent.bindings;
@@ -116,6 +124,7 @@ export const localAgentFamily = {
       'local-agent:revoke': (args, caller) => bindings()['local-agent:revoke'](args, caller),
       'local-agent:set-create-visible-sessions': (args, caller) => bindings()['local-agent:set-create-visible-sessions'](args, caller),
       'local-agent:confirmation:answer': (args, caller) => bindings()['local-agent:confirmation:answer'](args, caller),
+      'local-agent:confirmation:answer:v2': (args, caller) => bindings()['local-agent:confirmation:answer:v2'](args, caller),
     };
   },
 } satisfies HostFamilyAssembly;

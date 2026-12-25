@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -519,6 +520,47 @@ describe('ProjectSettingsDialog', () => {
     );
   });
 
+  it('keeps the project settings dialog open on a composing Escape', async () => {
+    const project = makeProject({
+      projectKey: 'remote:dev:/home/ubuntu/source/smg',
+      scope: 'remote',
+      deviceLinkDeviceId: null,
+      deviceLinkDeviceName: null,
+      deviceLinkConnectionStatus: null,
+    });
+    const onClose = vi.fn();
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      return open ? (
+        <ProjectSettingsDialog
+          project={project}
+          onClose={() => {
+            onClose();
+            setOpen(false);
+          }}
+        />
+      ) : null;
+    }
+    const view = render(<Harness />);
+    const addDirectory = await view.findByRole('button', { name: 'projectSettings.addDirectory' });
+    await waitFor(() => expect((addDirectory as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(addDirectory);
+    const input = view.getByLabelText('projectSettings.directoryPath') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '/srv/项目' } });
+
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    expect(view.getByRole('dialog')).toBeTruthy();
+    expect(input.value).toBe('/srv/项目');
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect(view.getByRole('dialog')).toBeTruthy();
+    expect(input.value).toBe('/srv/项目');
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 27 });
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(view.queryByRole('dialog')).toBeNull();
+  });
+
   it('surfaces specific clone errors when repository import fails', async () => {
     const snapV12: HostProjectAliasesSnapshot = {
       ...makeSnapshot([]),
@@ -644,5 +686,18 @@ describe('ProjectSettingsDialog', () => {
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(onCreated).toHaveBeenCalledWith('/Users/dev/Projects/cindy-2');
     expect(onImportStarted).not.toHaveBeenCalled();
+  });
+
+  it('opens the empty project preview separately from single removal', async () => {
+    const preview = vi.fn();
+    const remove = vi.fn();
+    const view = render(<ProjectSettingsDialog
+      project={makeProject({ scope: 'local', projectKey: 'local:/work', workingDir: '/work',
+        deviceLinkDeviceId: null, deviceLinkDeviceName: null, deviceLinkConnectionStatus: null })}
+      onClose={vi.fn()} onTogglePin={vi.fn()} onRemove={remove} onRemoveEmpty={preview}
+    />);
+    fireEvent.click(await view.findByText('ccAgent.sidebar.projectAction.emptyProjects'));
+    expect(preview).toHaveBeenCalledOnce();
+    expect(remove).not.toHaveBeenCalled();
   });
 });

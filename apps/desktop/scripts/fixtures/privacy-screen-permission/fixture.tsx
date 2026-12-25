@@ -7,6 +7,7 @@ const state: AwayGuardState = {
   available: true,
   enabled: false,
   delaySeconds: null,
+  appearance: 'default',
   permission: 'missing',
   permissionAppPath: '/Applications/Cindy Personal.app',
 };
@@ -33,6 +34,10 @@ void mountPage({
         },
         setAwayGuardDelay: async (delaySeconds: AwayGuardState['delaySeconds']) => {
           state.delaySeconds = delaySeconds;
+          return { ...state };
+        },
+        setAwayGuardAppearance: async (appearance: AwayGuardState['appearance']) => {
+          state.appearance = appearance;
           return { ...state };
         },
         previewAwayGuard: async () => ({ ok: false, reason: 'permission' }),

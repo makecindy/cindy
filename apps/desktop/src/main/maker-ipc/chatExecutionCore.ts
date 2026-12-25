@@ -6,7 +6,7 @@ import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOw
 import {
   BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, BOT_GROUP_QUOTE_EXCERPT_MAX, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
-  buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
+  buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, isBotGroupNoReplyText, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
   readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   isBotGroupQuoteSource, resolveBotGroupEffectiveThreadRootId, stripBotGroupAttachmentLinks,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLiveTaskView, type BotGroupLocalFailureDiagnostic,
@@ -56,7 +56,7 @@ export type ChatExecutionTextProgress = NonNullable<Running['textProgress']> & {
 type GroupProjection = ReturnType<typeof createChatGroupProjection>;
 type ExecutionAgentPorts = Pick<BotGroupChatServiceDeps, 'ensureLane' | 'dispatch' | 'abortLane' | 'closeLanes'
   | 'syncLanePermission' | 'readLaneContext' | 'refineTopicTitle' | 'isGroupInputLive' | 'hasPendingInteraction'
-  | 'ensureGroupAssistantSession' | 'readGroupTaskStatus' | 'projectOfWorkDir' | 'workDir' | 'log'>;
+  | 'ensureGroupAssistantSession' | 'onGroupAssistantReplyDelivered' | 'readGroupTaskStatus' | 'projectOfWorkDir' | 'workDir' | 'log'>;
 
 export interface ChatExecutionCorePorts {
   current: () => boolean;
@@ -175,6 +175,7 @@ export interface ChatExecutionRun {
   attachmentAfter?: string;
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
+  noReplyReason?: 'guest-policy-trusted-requester' | 'guest-policy-idle-limit' | 'model-no-reply';
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
   startedTasks?: ChatExecutionStartedTask[];
   attachedTasks?: {
@@ -242,6 +243,20 @@ function formatContextText(
     return { text: `${prefix}${suffix}`, truncated: true, keptChars: prefix.length };
   }
   return { text: prefix, truncated: false, keptChars: prefix.length };
+}
+function dispatchRef(value: string) {
+  return createHash('sha256').update(value).digest('hex').slice(0, 16);
+}
+function assistantDispatchDiagnostic(branch: 'assistant' | 'task-card', sourceMessageId: string, sourceThreadRootId: string | null | undefined,
+  targetThreadRootId: string | null | undefined, resolvedThreadRootId: string | null, dispatchedTaskId: string) {
+  return {
+    branch,
+    sourceMessage: dispatchRef(sourceMessageId),
+    sourceThread: sourceThreadRootId ? dispatchRef(sourceThreadRootId) : null,
+    serverTarget: targetThreadRootId === undefined ? 'missing' : targetThreadRootId === null ? null : dispatchRef(targetThreadRootId),
+    resolvedThread: resolvedThreadRootId ? dispatchRef(resolvedThreadRootId) : null,
+    dispatchedTask: dispatchRef(dispatchedTaskId),
+  };
 }
 function boundedContext<T extends { text: string }>(message: T, limit: number) {
   const text = contextPrefix(message.text, limit);
@@ -751,7 +766,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       ? availableQuotedOriginal(quoted, { ...source, threadRootId: null }) : undefined;
     const attachmentSource = original ?? legacyAttachment;
     const explicitAttachments = [source, ...(attachmentSource ? [attachmentSource] : [])];
-    const backgroundAttachments = [...others.included].reverse().filter(message => message.id !== quote?.messageId);
+    const backgroundAttachments = [...visibleOthers.included].reverse().filter(message => message.id !== quote?.messageId);
     const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
       s.room.id, [...explicitAttachments, ...backgroundAttachments], explicitAttachments.length,
     );
@@ -790,6 +805,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         run.lifecycle.markDispatched();
       } });
     if (!dispatched.ok) { Object.assign(run, lane); return false; }
+    if (run.assistant) deps.log?.info?.('Group Cindy dispatch diagnostic',
+      assistantDispatchDiagnostic('task-card', execution.source_message_id, source.threadRootId, execution.target_thread_root_id, rootId, card.taskId));
     taskCards.update(rootId, latest => ({ ...latest, threadSeenSeq: source.seq }));
     changed(s.room.id);
     return true;
@@ -890,7 +907,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     );
     return {
       rootTitleText: await quotes.titleSubject(root),
-      attachmentSources: [...rootContext.included, ...[...replies.included].reverse()].filter(m => m.id !== quote?.messageId),
+      attachmentSources: [...visibleRoot.included, ...[...visibleReplies.included].reverse()].filter(m => m.id !== quote?.messageId),
       visibleBackground: [...visibleOmitted, ...visibleLines.filter((_, i) => visibleMessages[i].id !== quote?.messageId)],
       heading: t(`bots.groupChat.assistant.${threadRootId ? first ? 'threadRecent' : 'threadNew' : first ? 'groupRecent' : 'groupNew'}`),
       background: [...omitted, ...recentLines],
@@ -1066,6 +1083,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           code: dispatched.errorCode,
         });
       }
+      deps.log?.info?.('Group Cindy dispatch diagnostic',
+        assistantDispatchDiagnostic('assistant', execution.source_message_id, source.threadRootId, execution.target_thread_root_id, threadRootId ?? null, sessionId));
       assistantTasks.noteDelivered(roomId, sessionId, scope, source.seq);
       if (ports.selfDeviceId) {
         const model = (await deps.readGroupTaskStatus?.(sessionId, { model: true }).catch(() => null))?.model;
@@ -1151,10 +1170,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         }
         if (isRegularGroupGuest && localBotSettings) {
           if (localBotSettings.whoCanAsk === 'trusted' && (!execution.requester_id || !localBotSettings.trustedMemberIds.includes(execution.requester_id))) {
+            run.noReplyReason = 'guest-policy-trusted-requester';
             await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
             return;
           }
           if (localBotSettings.idleGuestLimitEnabled && (runtimeState.guestPaused || runtimeState.consecutiveGuestReplies >= localBotSettings.idleGuestLimitMax)) {
+            run.noReplyReason = 'guest-policy-idle-limit';
             await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
             return;
           }
@@ -1942,6 +1963,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       .catch(error => deps.log?.warn('Group task card turn could not be noted', chatErrorDiagnostic(error)));
     if (!run) return fallback?.(terminal) ?? false;
     if (!terminal.activeInputClientId && !run.accepted) return false;
+    if (terminal.outcome === 'done' && isBotGroupNoReplyText(terminal.resultText)) run.noReplyReason = 'model-no-reply';
     await settleExecution(run, terminal, terminal.undispatched);
     return true;
   }
@@ -2009,6 +2031,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     renewLeases,
     syncTaskCards,
     hasFollowedTaskCards: taskCards.hasFollowedCards,
+    hasTaskReturnAuthorization: taskCards.hasTaskReturnAuthorization,
     isTaskCardOpener: taskCards.isTaskCardOpener,
     taskReturnTarget: taskCards.taskReturnTarget,
     heartbeat() {
