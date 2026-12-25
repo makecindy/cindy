@@ -4,6 +4,7 @@ import { EditorView } from '@codemirror/view';
 import { useState } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { i18n } from '@/i18n';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { getAppShortcutPlatform } from '@/lib/appShortcutStore';
 import { dispatchForwardedAppShortcut } from '@/lib/desktopShortcutCommands';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -17,7 +18,10 @@ vi.mock('@/components/chat/ImageLightbox', () => ({ ImageLightbox: () => null })
 vi.mock('@/features/cc-agent/workdir-browse/hooks/useConfirmSwitchAwayIfDirty', () => ({
   useConfirmSwitchAwayIfDirty: () => async () => true,
 }));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  revokedDevicesStore.clearAll();
+  vi.unstubAllGlobals();
+});
 
 function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state: FileBrowserState) => {}) {
   function Tab() {
@@ -62,6 +66,65 @@ it('retries from the displayed subdirectory when the root read failed', async ()
   await waitFor(() => expect(listDir.mock.calls.map(([args]) => args.relPath).sort()).toEqual(['', 'docs']));
   expect(view.queryByText(errorText)).toBeNull();
   view.unmount();
+});
+
+function mountPeerBrowser(workdir: string, invoke: (...args: never[]) => Promise<unknown>, state: FileBrowserState) {
+  vi.stubGlobal('electronAPI', {
+    deviceLink: {
+      invoke, subscribe: vi.fn(async () => undefined), unsubscribe: vi.fn(async () => undefined),
+      onRemotePush: () => () => {}, onPresenceChanged: () => () => {}, onStatusChanged: () => () => {},
+    },
+    fileBrowser: { onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn() },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  return render(<FileBrowserBody
+    ctx={{ sessionId: 's', tabId: 'revoked', remoteHostId: null, deviceLinkDeviceId: 'peer', workdir,
+      patchState: vi.fn(), onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }}
+    state={state}
+  />);
+}
+
+it.each(['before the panel opens', 'while the folder is loading'])(
+  'shows a failed tree instead of an empty folder when a peer revokes access %s', async when => {
+    const workdir = `/peer/${when}`;
+    const before = when === 'before the panel opens';
+    const invoke = vi.fn(() => new Promise(() => {}));
+    if (before) revokedDevicesStore.markRevoked('peer');
+    const view = mountPeerBrowser(workdir, invoke, { selectedFilePath: 'notes.txt' });
+    if (!before) {
+      await waitFor(() => expect(invoke).toHaveBeenCalledWith('peer', expect.anything(), [expect.objectContaining({ relPath: '' })]));
+      act(() => revokedDevicesStore.markRevoked('peer'));
+    }
+    const tree = within(view.container.querySelector<HTMLElement>('.rsb-fbody-tree-pane')!);
+    const error = await tree.findByText(i18n.t('rightSidebar.fileBrowser.loadFailed'));
+    expect(tree.queryByText(i18n.t('ccAgent.workdirBrowse.treeEmpty'))).toBeNull();
+    expect(within(error.parentElement!).getByRole('button')).toBeTruthy();
+    view.unmount();
+  });
+
+it('keeps an open subfolder visible when access is revoked before the root was read', async () => {
+  const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+  const guide = { name: 'guide.txt', relPath: 'docs/guide.txt', type: 'file', size: 1, mtimeMs: 1 };
+  const invoke = vi.fn((_deviceId: string, _channel: string, [request]: [{ relPath?: string }]) =>
+    request.relPath === 'docs' ? Promise.resolve([guide]) : new Promise(() => {}));
+  saveExpandedSet('/peer/subfolder', new Set(['docs']), { showIgnoredDirs: false });
+  const view = mountPeerBrowser('/peer/subfolder', invoke, { selectedFilePath: null, currentDirectory: 'docs' });
+  try {
+    await view.findByText('guide.txt');
+    act(() => revokedDevicesStore.markRevoked('peer'));
+    const tree = within(view.container.querySelector<HTMLElement>('.rsb-fbody-tree-pane')!);
+    expect(tree.getByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toBeTruthy();
+    expect(view.getAllByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toHaveLength(1);
+    expect(view.getByText('guide.txt')).toBeTruthy();
+    expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.treeEmpty'))).toBeNull();
+    act(() => revokedDevicesStore.clearRevoked('peer'));
+    expect(view.queryByText(i18n.t('rightSidebar.fileBrowser.loadFailed'))).toBeNull();
+    expect(view.queryByText(i18n.t('ccAgent.workdirBrowse.treeEmpty'))).toBeNull();
+  } finally {
+    view.unmount();
+    height.mockRestore();
+  }
 });
 
 it('reopens the saved directory even when its tree was collapsed before handoff', async () => {

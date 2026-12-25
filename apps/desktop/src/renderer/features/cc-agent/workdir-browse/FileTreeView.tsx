@@ -47,6 +47,7 @@ import {
 import { isBrowserOpenablePath } from '../../../../shared/browserOpenableExts';
 import { pickFileIcon, pickFolderIcon } from './lib/fileIcon';
 import { isLightboxImagePath } from './lib/imageExt';
+import { TreeLoadErrorPlaceholder } from './TreeLoadErrorPlaceholder';
 import type { DirEntry, UseFileTreeReturn } from './hooks/useFileTree';
 import { useDelayedFlag } from './hooks/useDelayedFlag';
 import { useTreeScrollRestore } from './hooks/useTreeScrollRestore';
@@ -296,7 +297,11 @@ export const FileTreeView = forwardRef<FileTreeViewHandle, FileTreeViewProps>(fu
     active,
   );
 
-  const showInitialSpinner = useDelayedFlag(tree.initialLoading);
+  const rootMissing = !tree.entries.has('');
+  const rootUnread = rootMissing
+    && (tree.loadError !== null || (!tree.initialLoading && !tree.loadingPaths.has('')));
+  const treeLoading = tree.initialLoading || (rootMissing && !rootUnread);
+  const showInitialSpinner = useDelayedFlag(treeLoading);
 
   useImperativeHandle(
     ref,
@@ -457,7 +462,11 @@ export const FileTreeView = forwardRef<FileTreeViewHandle, FileTreeViewProps>(fu
     t,
   ]);
 
-  const emptyState = tree.initialLoading ? (
+  const emptyState = rootUnread ? (
+    <div className="flex h-full w-full">
+      <TreeLoadErrorPlaceholder kind={tree.loadError ?? 'load-failed'} onRetry={() => void tree.refresh()} />
+    </div>
+  ) : treeLoading ? (
     <div className="flex h-full w-full flex-col items-center justify-center gap-2">
       {showInitialSpinner && (
         <>

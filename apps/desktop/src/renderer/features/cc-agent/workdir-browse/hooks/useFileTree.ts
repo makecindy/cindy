@@ -576,8 +576,19 @@ function flushRestoreBatch(
   for (const key of reload) void fetchDir(store, key);
 }
 
+function unreadTreeError(snapshot: FileTreeStore['snapshot']): FileTreeStore['snapshot']['loadError'] {
+  return snapshot.loadError ?? (snapshot.entries.size > 0 ? null : 'load-failed');
+}
+
 async function fetchDirOnce(store: FileTreeStore, relPath: string): Promise<void> {
-  if (isRevoked(store.deviceId)) return;
+  if (isRevoked(store.deviceId)) {
+    const loadError = unreadTreeError(store.snapshot);
+    if (loadError !== store.snapshot.loadError) {
+      store.snapshot = { ...store.snapshot, loadError };
+      emit(store);
+    }
+    return;
+  }
   const myToken = (store.tokens.get(relPath) ?? 0) + 1;
   store.tokens.set(relPath, myToken);
 
@@ -843,9 +854,15 @@ async function initStore(store: FileTreeStore): Promise<void> {
       store.inFlight.clear();
       store.restoreGeneration++;
       store.restoreQueue = null;
-      store.snapshot = { ...store.snapshot, loadingPaths: new Set(), initialLoading: false };
+      store.snapshot = {
+        ...store.snapshot,
+        loadingPaths: new Set(),
+        initialLoading: false,
+        loadError: unreadTreeError(store.snapshot),
+      };
       emit(store);
     } else {
+      store.snapshot = { ...store.snapshot, loadError: null };
       ensureWatch(store);
       void refresh(store);
     }
