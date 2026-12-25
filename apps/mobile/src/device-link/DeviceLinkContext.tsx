@@ -4065,7 +4065,7 @@ async function sendOpenLink(
     liftRehydrateSuppressionOnExplicitOpen(rehydrateSuppressedDeviceIds, deviceId);
     return accepted;
   } catch (err) {
-    if (slot) settleDeviceSend(deviceId, slot, classifyLinkOpenFailure(err));
+    if (slot) settleDeviceSend(deviceId, slot, classifyLinkOpenFailure(err), err);
     throw err;
   }
 }
@@ -4139,7 +4139,7 @@ async function sendInvoke<T>(
     );
     result = await (opts?.viaTransport ? opts.viaTransport(handOff) : handOff());
   } catch (err) {
-    settleDeviceSend(deviceId, slot, preSendFailed ? 'inconclusive' : classifyDeviceSendFailure(err));
+    settleDeviceSend(deviceId, slot, preSendFailed ? 'inconclusive' : classifyDeviceSendFailure(err), err);
     throw err;
   }
   settleDeviceSend(deviceId, slot, classifyDeviceSendSuccess(channel, slot.decision === 'probe'));
@@ -4217,7 +4217,7 @@ async function sendSubscribe(
         settleDeviceSend(deviceId, slot, 'inconclusive');
         return false;
       }
-      settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
+      settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err), err);
       throw err;
     }
     settleDeviceSend(deviceId, slot, 'inconclusive');
@@ -4274,7 +4274,7 @@ async function sendUnsubscribe(
       if (remaining.length) await sendUnsubscribe(client, deviceId, remaining, shouldSendTopic);
       return;
     }
-    settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err));
+    settleDeviceSend(deviceId, slot, classifyDeviceSendFailure(err), err);
     throw err;
   }
   settleDeviceSend(deviceId, slot, 'inconclusive');
