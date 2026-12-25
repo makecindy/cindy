@@ -45,7 +45,8 @@ import {
 import { startMockAppServer } from '../../../../scripts/mcp-apps-mock.mjs';
 import { McpAppsHost } from '../host.js';
 import { AppToolCancellation } from '../toolCancellation.js';
-import { AppConnection } from '../connection.js';
+import { AppConnection, type AppServerConfig } from '../connection.js';
+import { authorizedFetch, login } from '../oauth.js';
 import { createAppServerProxy, readInitializeIssue } from '../serverProxy.desktop.js';
 import { setMcpAppsHost, registerAppServer, clearAppServerConfigs } from '../runtime.js';
 
@@ -1044,17 +1045,23 @@ describe('remote MCP initialize failure diagnostics', () => {
 
   async function initializeError(
     handler: (request: IncomingMessage, response: ServerResponse) => void,
-    options: { revoke?: () => void; transport?: 'http' | 'sse' } = {},
+    options: {
+      revoke?: () => void;
+      transport?: 'http' | 'sse';
+      oauth?: (origin: string) => AppServerConfig['oauth'];
+    } = {},
   ) {
-    const { revoke, transport = 'http' } = options;
+    const { revoke, transport = 'http', oauth } = options;
     const listener = createServer(handler);
     await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve));
     const address = listener.address();
     if (!address || typeof address === 'string') throw new Error('loopback listener unavailable');
-    const config = {
+    const oauthPort = oauth?.(`http://127.0.0.1:${address.port}`);
+    const config: AppServerConfig = {
       id: 'initialize-diagnostic',
       url: `http://127.0.0.1:${address.port}/${transport === 'sse' ? 'sse' : 'mcp'}?token=SECRET_QUERY_MARKER`,
       transport,
+      ...(oauthPort ? { oauth: oauthPort } : {}),
     };
     const owner = {};
     const host = new McpAppsHost({
@@ -1094,6 +1101,75 @@ describe('remote MCP initialize failure diagnostics', () => {
     }
     return error;
   }
+
+  it.each(['http', 'sse'] as const)(
+    'classifies a rejected OAuth refresh over %s as authorization required instead of a network failure',
+    async (transport) => {
+      let tokenRequests = 0;
+      let saved = '';
+      const markRelogin = vi.fn(() => {
+        saved = '';
+      });
+      const error = await initializeError(
+        async (request, response) => {
+          const pathname = new URL(request.url ?? '/', 'http://127.0.0.1').pathname;
+          if (pathname === '/token') {
+            tokenRequests += 1;
+            response.statusCode = 400;
+            response.setHeader('Content-Type', 'application/json');
+            response.end(JSON.stringify({ error: 'invalid_grant' }));
+            return;
+          }
+          response.writeHead(401).end();
+        },
+        {
+          transport,
+          oauth: (origin) => {
+            saved = JSON.stringify({
+              client: { client_id: 'public' },
+              tokens: {
+                access_token: 'access-1',
+                token_type: 'Bearer',
+                refresh_token: 'renew-1',
+                expires_in: 3600,
+              },
+              metadata: {
+                issuer: origin,
+                authorization_endpoint: origin + '/authorize',
+                token_endpoint: origin + '/token',
+                registration_endpoint: origin + '/register',
+                response_types_supported: ['code'],
+                code_challenge_methods_supported: ['S256'],
+                token_endpoint_auth_methods_supported: ['none'],
+              },
+              resource: origin + '/mcp',
+              expires: Date.now() - 1_000,
+            });
+            return {
+              login,
+              fetch: authorizedFetch,
+              read: () => saved,
+              write: (value) => {
+                saved = value;
+              },
+              markRelogin,
+              now: () => Date.now(),
+              open: async () => {},
+            };
+          },
+        },
+      );
+      expect(error).toMatchObject({ code: ErrorCode.InternalError });
+      expect((error as Error).message).toContain('MCP_APP_INITIALIZE_FAILED: unauthorized');
+      expect((error as Error).message).not.toContain('network_error');
+      expect((error as { data?: unknown }).data).toEqual({
+        category: 'unauthorized',
+        hasAuthChallenge: false,
+      });
+      expect(tokenRequests).toBe(1);
+      expect(markRelogin).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     {
