@@ -35,7 +35,7 @@ import {
   createHostProviderGroupExecution, type HostProviderGroupExecutionSources,
 } from './provider-group-execution.js';
 import {
-  createHostProviderGroupStore, hostProviderGroupOwnerExecution, wireHostProviderGroupOwner,
+  createHostProviderGroupStore, HOST_PROVIDER_GROUP_SHARE_DISPOSE_TIMEOUT_MS, hostProviderGroupOwnerExecution, wireHostProviderGroupOwner,
   type HostProviderGroupOwnerServices, type HostProviderGroupOwnerSources, type HostProviderGroupShareExecutionPort,
 } from './provider-group-owner.js';
 import { createHostProviderGroupShare, type HostProviderGroupShareDeps } from './provider-group-share-handoff.js';
@@ -90,6 +90,10 @@ interface JointOptions {
   readonly executorNull?: boolean;
   readonly directoryNull?: boolean;
   readonly executionGate?: HostProviderGroupOwnerSources['executionGate'];
+  readonly initialHeld?: boolean;
+  readonly sharePort?: HostProviderGroupShareExecutionPort | null;
+  readonly shareExecutionFactory?: () => HostProviderGroupShareExecutionPort | null;
+  readonly ignoreCleanupCloseError?: boolean;
 }
 
 async function createJointFixture(t: TestContext, options: JointOptions) {
@@ -131,7 +135,7 @@ async function createJointFixture(t: TestContext, options: JointOptions) {
   cleanup.after(() => outbound.dispose());
 
   const state = {
-    held: false,
+    held: options.initialHeld ?? false,
     holdGen: 0,
     boundaryPending: false,
     leaseValid: true,
@@ -141,7 +145,7 @@ async function createJointFixture(t: TestContext, options: JointOptions) {
     shareExecutionReads: 0,
     executorNull: options.executorNull ?? false,
     directoryNull: options.directoryNull ?? false,
-    shareOverride: undefined as HostProviderGroupShareExecutionPort | null | undefined,
+    shareOverride: options.sharePort as HostProviderGroupShareExecutionPort | null | undefined,
   };
 
   const deviceLink = {
@@ -294,15 +298,20 @@ async function createJointFixture(t: TestContext, options: JointOptions) {
     ...(options.injectShare === false ? {} : {
       shareExecution: () => {
         state.shareExecutionReads += 1;
+        if (options.shareExecutionFactory) return options.shareExecutionFactory();
         return state.shareOverride === undefined ? hostShare : state.shareOverride;
       },
     }),
   });
   cleanup.after(async () => {
-    await owner.close();
+    if (options.ignoreCleanupCloseError) {
+      await owner.close().catch(() => undefined);
+    } else {
+      await owner.close();
+    }
   });
 
-  if (options.executionGate === undefined || options.executionGate === OPEN_EXECUTION_GATE) {
+  if (!options.initialHeld && (options.executionGate === undefined || options.executionGate === OPEN_EXECUTION_GATE || options.executionGate.open())) {
     assert.ok(owner.providerGroup(), 'provider group bundle must open');
     await waitFor(() => owner.providerGroup()?.receivedShareState() === 'confirmed', 'received shares confirmed');
     await store.storage.groups.writeProviderGroup('anthropic', {
@@ -844,4 +853,685 @@ test('owner shareAccess fence rejects closed gate, owner change, hold, hold-rele
       assert.equal(shareAccess(SHARE), null, 'lease-revoked: fresh capture must fail-closed');
     }
   }
+});
+
+interface FakeSharePortOptions {
+  readonly onHandoff?: (sessionId: string, signal: AbortSignal) => Promise<void> | void;
+  readonly onRelease?: (sessionId: string) => Promise<void> | void;
+  readonly onLeave?: (sessionId: string) => void;
+  readonly onDispose?: () => Promise<void> | void;
+  readonly omitDispose?: boolean;
+}
+
+function createFakeSharePort(options: FakeSharePortOptions = {}) {
+  const events: string[] = [];
+  let disposeCalls = 0;
+  let handoffCalls = 0;
+  let releaseCalls = 0;
+  let leaveCalls = 0;
+  const handoff: HostProviderGroupShareExecutionPort['handoff'] = {
+    unreachable: () => new Set<string>(),
+    admit: () => ({
+      kind: 'share',
+      target: {
+        shareId: SHARE,
+        memberKey: SHARE_MEMBER_KEY,
+        agentDeviceId: SHARE_AGENT_DEVICE_ID,
+        providerId: 'anthropic',
+      },
+      access: {
+        shareId: SHARE,
+        memberId: 'member-1',
+        hostDeviceId: 'exec-1',
+        accessEpoch: 1,
+        revocation: { stamp: 'stamp-1' },
+        assertCurrent() {},
+      },
+      executor: {
+        acquire: async () => ({
+          shareId: SHARE,
+          sessionId: 's-fake',
+          memberKey: SHARE_MEMBER_KEY,
+          executorDeviceId: 'exec-1',
+          phase: 'granted',
+          expiresAt: Date.now() + 60_000,
+          assertCurrent() {},
+        }),
+        authorization: () => null,
+        release: async () => {},
+        leave() {},
+      },
+      task: {
+        agentKind: 'claude-code',
+        model: MODEL,
+      },
+    } as unknown as ReturnType<HostProviderGroupShareExecutionPort['handoff']['admit']>),
+    handoff: async (sessionId, _admission, check, signal) => {
+      handoffCalls += 1;
+      events.push(`handoff-enter:${sessionId}`);
+      check();
+      await options.onHandoff?.(sessionId, signal);
+      signal.throwIfAborted();
+      check();
+      events.push(`handoff-done:${sessionId}`);
+      return true;
+    },
+    authorized: sessionId => ({
+      shareId: SHARE,
+      sessionId,
+      memberKey: SHARE_MEMBER_KEY,
+      executorDeviceId: 'exec-1',
+      phase: 'granted',
+      expiresAt: Date.now() + 60_000,
+      assertCurrent() {},
+    }),
+    release: async (sessionId) => {
+      releaseCalls += 1;
+      events.push(`release-enter:${sessionId}`);
+      await options.onRelease?.(sessionId);
+      events.push(`release-done:${sessionId}`);
+    },
+    leave: (sessionId) => {
+      leaveCalls += 1;
+      events.push(`leave:${sessionId}`);
+      options.onLeave?.(sessionId);
+    },
+  };
+  const port: HostProviderGroupShareExecutionPort = {
+    handoff,
+    shareAccess: () => () => {},
+    ...(options.omitDispose ? {} : {
+      dispose() {
+        disposeCalls += 1;
+        events.push('dispose');
+        return options.onDispose?.();
+      },
+    }),
+  };
+  return {
+    port,
+    events,
+    get disposeCalls() { return disposeCalls; },
+    get handoffCalls() { return handoffCalls; },
+    get releaseCalls() { return releaseCalls; },
+    get leaveCalls() { return leaveCalls; },
+  };
+}
+
+function createFakeAllocation(calls: string[], options: { readonly throwOnClose?: Error } = {}) {
+  const acquire = (async () => null) as never;
+  const allocator = { readSubscriptionPoolScheduling: async () => null };
+  const cooling = { until: 1 } as never;
+  const accounts: NonNullable<HostProviderGroupOwnerSources['accounts']> = {
+    accountFacts: factory => {
+      calls.push('wrap');
+      return owner => {
+        const source = factory(owner);
+        return {
+          ...source,
+          close() {
+            calls.push('facts close');
+            source.close();
+          },
+        };
+      };
+    },
+    acquireAccount: () => acquire,
+    allocator: () => allocator as never,
+    memoryCooling: () => cooling,
+    close() {
+      calls.push('accounts close');
+      if (options.throwOnClose) throw options.throwOnClose;
+    },
+  };
+  const accountFacts: NonNullable<HostProviderGroupOwnerSources['accountFacts']> = () => ({
+    facts: { snapshot: async () => null },
+    onAccountChange: () => () => {},
+    invalidate() {},
+    rejectCredential() {},
+    close() {
+      calls.push('base facts close');
+    },
+  }) as never;
+  return {
+    accounts,
+    accountFacts,
+    pool: { legacyCanRun: () => true },
+  };
+}
+
+function createLightweightHarness(t: TestContext, options: {
+  readonly sessionSwitch?: () => Promise<void>;
+  readonly throwOnCloseAccounts?: Error;
+} = {}) {
+  const cleanup = lifoCleanup(t);
+  const profileDir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'pg-share-dispose-'));
+  cleanup.after(() => fs.rmSync(profileDir, { recursive: true, force: true }));
+  configureUserDataDir(profileDir);
+  const clock = manualTimers();
+  const store = createHostProviderGroupStore(clock.timers);
+  const profileHolds = createProfileHoldNotifier();
+  const calls: string[] = [];
+  const alloc = createFakeAllocation(calls, options.throwOnCloseAccounts ? { throwOnClose: options.throwOnCloseAccounts } : {});
+  let attachedSources: HostProviderGroupExecutionSources | null = null;
+  let detachCalls = 0;
+  let remoteAttachCalls = 0;
+  let remoteDetachCalls = 0;
+  let scopeListenersActive = 0;
+  let profileHoldSubscribes = 0;
+  let profileHoldUnsubscribes = 0;
+  let releaseGatesActive = 0;
+  const hooks = {
+    throwOnRemoteAttach: null as Error | null,
+    throwOnScopeChanged: null as Error | null,
+    throwOnSecondProfileHoldSubscribe: null as Error | null,
+  };
+  const origExecAttach = store.execution.attach.bind(store.execution);
+  store.execution.attach = next => {
+    attachedSources = next;
+    const rawDetach = origExecAttach(next);
+    return () => {
+      detachCalls += 1;
+      rawDetach();
+    };
+  };
+  const origRemoteAttach = store.remote.attach.bind(store.remote);
+  store.remote.attach = next => {
+    remoteAttachCalls += 1;
+    if (hooks.throwOnRemoteAttach) throw hooks.throwOnRemoteAttach;
+    const rawDetach = origRemoteAttach(next);
+    return () => {
+      remoteDetachCalls += 1;
+      return rawDetach();
+    };
+  };
+  const origOnScopeChanged = store.onScopeChanged.bind(store);
+  store.onScopeChanged = listener => {
+    if (hooks.throwOnScopeChanged) throw hooks.throwOnScopeChanged;
+    scopeListenersActive += 1;
+    const rawOff = origOnScopeChanged(listener);
+    let active = true;
+    return () => {
+      if (active) {
+        active = false;
+        scopeListenersActive -= 1;
+      }
+      rawOff();
+    };
+  };
+  const origSubscribe = profileHolds.subscribe.bind(profileHolds);
+  profileHolds.subscribe = listener => {
+    if (profileHoldSubscribes === 1 && hooks.throwOnSecondProfileHoldSubscribe) {
+      throw hooks.throwOnSecondProfileHoldSubscribe;
+    }
+    profileHoldSubscribes += 1;
+    const rawOff = origSubscribe(listener);
+    let active = true;
+    return () => {
+      if (active) {
+        active = false;
+        profileHoldUnsubscribes += 1;
+      }
+      rawOff();
+    };
+  };
+  const origAddReleaseGate = profileHolds.addReleaseGate.bind(profileHolds);
+  profileHolds.addReleaseGate = gate => {
+    releaseGatesActive += 1;
+    const rawOff = origAddReleaseGate(gate);
+    let active = true;
+    return () => {
+      if (active) {
+        active = false;
+        releaseGatesActive -= 1;
+      }
+      rawOff();
+    };
+  };
+  const services: HostProviderGroupOwnerServices = {
+    profileDir,
+    serverApi: {} as never,
+    sessionControlAdmission: { current: () => null, issue: () => null, assertCurrent() {} } as never,
+    taskWriteAdmission: {
+      readOwnerStamp: () => ({ dataOwnerId: null, ownerGeneration: 0 }),
+      isOwnerBoundaryPending: () => false,
+      profileHoldGeneration: () => 0,
+      assertWritable() {},
+    },
+    profileHolds,
+    hostLog: { warn() {}, info() {}, error() {} } as never,
+    inputQueue: { isHeldForDesktop: () => false, isTurnRunning: () => false, isTurnRecovering: () => false, orcaCoordinator: () => null },
+    eventHub: { publish() {}, subscribe: () => () => {} } as never,
+    agentGraph: null,
+    account: { authenticated: false, realm: null },
+    ownerConfirmations: null as never,
+    captureOwnerCredentials: () => null,
+    listProviders: (async () => ({ providers: [] })) as never,
+    currentGateway: () => null as never,
+    runtime: { owner: null } as never,
+    layout: { version: '1' },
+    currentDeviceId: 'here',
+    providerConfig: null,
+  } as unknown as HostProviderGroupOwnerServices;
+
+  const baseSources = (extra: Partial<HostProviderGroupOwnerSources> = {}): HostProviderGroupOwnerSources => ({
+    codexRuntime: () => null,
+    nativeHistoryLink: () => null,
+    deviceLink: () => null,
+    isProfileHeld: () => false,
+    isMakerTurnRunning: () => false,
+    isRemoteProviderInvocationAllowed: () => false,
+    hostUsageService: () => null,
+    withAvailabilityPolicyMutation: async (_providerId, work) => work(),
+    pool: alloc.pool,
+    accountFacts: alloc.accountFacts,
+    accounts: alloc.accounts,
+    executionGate: OPEN_EXECUTION_GATE,
+    executionPrerequisites: {
+      acquireAccount: () => (async () => null) as never,
+      sessionSwitch: () => (options.sessionSwitch ? async () => { await options.sessionSwitch!(); } : null),
+    },
+    ...extra,
+  });
+
+  const relocate = (sessionId: string) => store.execution.executionSources(
+    {
+      acquireAccount: () => (async () => null) as never,
+      deviceAuthorization: () => () => {},
+      sessionSwitch: () => (options.sessionSwitch ? async () => { await options.sessionSwitch!(); } : null),
+    },
+    () => false,
+  )!.relocate!(
+    sessionId,
+    { agentKind: 'claude-code', model: MODEL, providerId: 'anthropic', agentDeviceId: 'dev' },
+    () => {},
+  );
+
+  return {
+    cleanup,
+    clock,
+    store,
+    services,
+    calls,
+    hooks,
+    baseSources,
+    relocate,
+    stats: () => ({
+      attachedSources,
+      detachCalls,
+      remoteAttachCalls,
+      remoteDetachCalls,
+      scopeListenersActive,
+      profileHoldSubscribes,
+      profileHoldUnsubscribes,
+      releaseGatesActive,
+    }),
+  };
+}
+
+test('owner.close disposes fake shareExecution strictly after execution drain completes and only once on repeated close', async t => {
+  const releaseEntered = Promise.withResolvers<void>();
+  const releaseGate = Promise.withResolvers<void>();
+  const fake = createFakeSharePort({
+    onRelease: async () => {
+      releaseEntered.resolve();
+      await releaseGate.promise;
+    },
+  });
+  const f = await createJointFixture(t, {
+    members: [SHARE_MEMBER],
+    sharePort: fake.port,
+  });
+  const id = 'fake-dispose-after-drain';
+  await f.seedSession(id);
+
+  const sendFailed = new Error('[PRECONDITION_FAILED] synthetic dispatch failure');
+  const turnPromise = f.runTurn(id, 'first', {
+    beforeStarter: async () => {
+      fake.events.push('send-fail');
+      throw sendFailed;
+    },
+  });
+  await releaseEntered.promise;
+  fake.events.push('close-started');
+  const closingFirst = f.owner.close();
+  const closingSecond = f.owner.close();
+  assert.equal(closingFirst, closingSecond, 'concurrent repeated close returns the same closing promise');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fake.disposeCalls, 0, 'dispose must not run while execution drain is still awaiting release');
+
+  releaseGate.resolve();
+  await assert.rejects(turnPromise, /synthetic dispatch failure/);
+  await closingFirst;
+  await f.owner.close();
+  assert.equal(fake.disposeCalls, 1, 'repeated owner.close disposes shareExecution exactly once');
+  const releaseDoneIndex = fake.events.indexOf(`release-done:${id}`);
+  const disposeIndex = fake.events.indexOf('dispose');
+  assert.ok(releaseDoneIndex >= 0, 'release must complete before dispose');
+  assert.ok(disposeIndex > releaseDoneIndex, `dispose must run strictly after drain/release settles: ${JSON.stringify(fake.events)}`);
+});
+
+test('closed executionGate never reads shareExecution during runtime or close, and port swap during drain or held-startup snapshots safely', async t => {
+  const closedFake = createFakeSharePort();
+  const closed = await createJointFixture(t, {
+    members: [SHARE_MEMBER],
+    executionGate: { open: () => false },
+    sharePort: closedFake.port,
+  });
+  assert.equal(closed.state.shareExecutionReads, 0, 'closed gate must not read shareExecution on startup');
+  assert.equal(closed.attachedSources()?.shareAccess?.(SHARE), null, 'closed gate shareAccess must return null');
+  assert.equal(closed.state.shareExecutionReads, 0, 'closed gate shareAccess must not read shareExecution');
+  await closed.owner.close();
+  assert.equal(closed.state.shareExecutionReads, 0, 'closed gate owner.close must not read shareExecution');
+  assert.equal(closedFake.disposeCalls, 0, 'closed gate owner.close must not dispose shareExecution');
+
+  const handoffEntered = Promise.withResolvers<void>();
+  const handoffGate = Promise.withResolvers<void>();
+  const portA = createFakeSharePort({
+    onHandoff: async () => {
+      handoffEntered.resolve();
+      await handoffGate.promise;
+    },
+  });
+  const portB = createFakeSharePort();
+  const swapFixture = await createJointFixture(t, {
+    members: [SHARE_MEMBER],
+    sharePort: portA.port,
+  });
+  await swapFixture.seedSession('fake-swap-during-drain');
+  const swappingTurn = swapFixture.runTurn('fake-swap-during-drain', 'first');
+  await handoffEntered.promise;
+  const swapClosing = swapFixture.owner.close();
+  swapFixture.state.shareOverride = portB.port;
+  handoffGate.resolve();
+  await assert.rejects(swappingTurn, /withdrawn|aborted|unavailable|PRECONDITION_FAILED|PERMISSION_DENIED/i);
+  await swapClosing;
+  assert.equal(portA.disposeCalls, 1, 'old port observed before drain must be disposed');
+  assert.equal(portB.disposeCalls, 0, 'new port swapped in during async drain must never be disposed');
+
+  const heldPort = createFakeSharePort();
+  const heldFixture = await createJointFixture(t, {
+    members: [SHARE_MEMBER],
+    initialHeld: true,
+    executionGate: OPEN_EXECUTION_GATE,
+    sharePort: heldPort.port,
+  });
+  assert.equal(heldFixture.owner.providerGroup(), null, 'held startup keeps bundle unopened');
+  assert.equal(heldFixture.state.shareExecutionReads, 0, 'held startup has not read shareExecution yet');
+  const heldClosing = heldFixture.owner.close();
+  heldFixture.state.shareOverride = null;
+  await heldClosing;
+  assert.equal(heldPort.disposeCalls, 1, 'held startup close must synchronously snapshot and dispose shareExecution before slot is cleared');
+
+  let gateOpenThrows = false;
+  const gatePort = createFakeSharePort();
+  const gateFixture = await createJointFixture(t, {
+    members: [SHARE_MEMBER],
+    executionGate: {
+      open: () => {
+        if (gateOpenThrows) throw new Error('executionGate exploded on close');
+        return true;
+      },
+    },
+    sharePort: gatePort.port,
+    ignoreCleanupCloseError: true,
+  });
+  assert.ok(gateFixture.attachedSources()?.shareAccess?.(SHARE), 'gateFixture observed gatePort before close');
+  assert.ok(gateFixture.state.shareExecutionReads >= 1, 'gatePort was read via shareAccess');
+  gateOpenThrows = true;
+  await assert.rejects(gateFixture.owner.close(), /executionGate exploded on close/);
+  assert.equal(gatePort.disposeCalls, 1, 'already-observed port still disposes when executionGate.open throws during close');
+
+  const shared = createFakeSharePort();
+  let wrapperReads = 0;
+  const dedupFixture = await createJointFixture(t, {
+    members: [SHARE_MEMBER],
+    shareExecutionFactory: () => {
+      wrapperReads += 1;
+      return {
+        handoff: shared.port.handoff,
+        shareAccess: shared.port.shareAccess,
+        dispose: shared.port.dispose,
+      };
+    },
+  });
+  assert.ok(dedupFixture.attachedSources()?.shareAccess?.(SHARE), 'dedupFixture observed projected wrapper');
+  await dedupFixture.owner.close();
+  assert.ok(wrapperReads >= 2, 'projection getter was read multiple times across runtime and close');
+  assert.equal(shared.disposeCalls, 1, 'fresh wrapper projections around the same handoff identity dispose strictly once');
+});
+
+test('shareExecution dispose sync throw, throwing getter, async reject, and bounded timeout all fail owner.close while downstream resources still close', async t => {
+  const syncThrowHarness = createLightweightHarness(t);
+  const syncPort = createFakeSharePort({
+    onDispose: () => {
+      throw new Error('sync dispose boom');
+    },
+  });
+  const syncOwner = wireHostProviderGroupOwner(syncThrowHarness.services, syncThrowHarness.store, syncThrowHarness.baseSources({
+    shareExecution: () => syncPort.port,
+  }));
+  await assert.rejects(syncOwner.close(), /sync dispose boom/);
+  assert.deepEqual(syncThrowHarness.calls, ['wrap', 'facts close', 'base facts close', 'accounts close']);
+
+  const getterHarness = createLightweightHarness(t);
+  const getterBase = createFakeSharePort({ omitDispose: true });
+  const throwingGetterPort: HostProviderGroupShareExecutionPort = {
+    handoff: getterBase.port.handoff,
+    shareAccess: getterBase.port.shareAccess,
+    get dispose(): (() => Promise<void> | void) | undefined {
+      throw new Error('dispose getter boom');
+    },
+  };
+  const getterOwner = wireHostProviderGroupOwner(getterHarness.services, getterHarness.store, getterHarness.baseSources({
+    shareExecution: () => throwingGetterPort,
+  }));
+  await assert.rejects(getterOwner.close(), /dispose getter boom/);
+  assert.deepEqual(getterHarness.calls, ['wrap', 'facts close', 'base facts close', 'accounts close']);
+
+  const asyncRejectHarness = createLightweightHarness(t);
+  const asyncPort = createFakeSharePort({
+    onDispose: async () => {
+      throw new Error('async dispose boom');
+    },
+  });
+  const asyncOwner = wireHostProviderGroupOwner(asyncRejectHarness.services, asyncRejectHarness.store, asyncRejectHarness.baseSources({
+    shareExecution: () => asyncPort.port,
+  }));
+  await assert.rejects(asyncOwner.close(), /async dispose boom/);
+  assert.deepEqual(asyncRejectHarness.calls, ['wrap', 'facts close', 'base facts close', 'accounts close']);
+
+  const timeoutHarness = createLightweightHarness(t);
+  const hung = Promise.withResolvers<void>();
+  let disposeEntered = false;
+  const timeoutPort = createFakeSharePort({
+    onDispose: () => {
+      disposeEntered = true;
+      return hung.promise;
+    },
+  });
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  timeoutHarness.cleanup.after(() => {
+    process.off('unhandledRejection', onUnhandled);
+  });
+  const timeoutOwner = wireHostProviderGroupOwner(timeoutHarness.services, timeoutHarness.store, timeoutHarness.baseSources({
+    shareExecution: () => timeoutPort.port,
+  }));
+  const closing = timeoutOwner.close();
+  await waitFor(() => disposeEntered && timeoutHarness.clock.pending() > 0, 'dispose timeout timer armed');
+  timeoutHarness.clock.fire(HOST_PROVIDER_GROUP_SHARE_DISPOSE_TIMEOUT_MS);
+  await assert.rejects(closing, /\[PRECONDITION_FAILED\] Provider group share execution dispose timed out/);
+  assert.equal(timeoutOwner.close(), closing, 'repeated close returns the same failed promise after timeout');
+  assert.deepEqual(timeoutHarness.calls, ['wrap', 'facts close', 'base facts close', 'accounts close']);
+  hung.reject(new Error('late hung dispose rejection'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(unhandled, [], 'late rejection after bounded dispose timeout must not trigger unhandledRejection');
+});
+
+test('concurrent drained failure and shareExecution dispose failure throw AggregateError containing both errors while still closing downstream resources', async t => {
+  const stuckSwitch = Promise.withResolvers<void>();
+  const h = createLightweightHarness(t, { sessionSwitch: () => stuckSwitch.promise });
+  h.cleanup.after(() => { stuckSwitch.resolve(); });
+  const failPort = createFakeSharePort({
+    onDispose: async () => {
+      throw new Error('share dispose failed alongside drain');
+    },
+  });
+  const owner = wireHostProviderGroupOwner(h.services, h.store, h.baseSources({
+    shareExecution: () => failPort.port,
+  }));
+
+  const moving = h.relocate('s-agg-1');
+  await waitFor(() => h.clock.pending() > 0, 'relocate timeout armed');
+  h.clock.fire(120_000);
+  await assert.rejects(moving, /did not answer in time/);
+
+  const closing = owner.close();
+  await waitFor(() => h.clock.pending() > 0, 'drain wait timer armed');
+  h.clock.fire(30_000);
+  await assert.rejects(
+    closing,
+    (error: unknown) => {
+      assert.ok(error instanceof AggregateError, `expected AggregateError, got ${String(error)}`);
+      assert.equal(error.errors.length, 2, `expected 2 aggregated errors, got ${error.errors.length}`);
+      assert.ok(
+        error.errors.some(item => /did not return after it was given up/.test(String(item))),
+        'AggregateError must include execution drain failure',
+      );
+      assert.ok(
+        error.errors.some(item => /share dispose failed alongside drain/.test(String(item))),
+        'AggregateError must include shareExecution dispose failure',
+      );
+      return true;
+    },
+  );
+  assert.equal(failPort.disposeCalls, 1, 'shareExecution dispose still ran after drain failure');
+  assert.deepEqual(h.calls, ['wrap', 'facts close', 'base facts close', 'accounts close'], 'downstream pool and accounts still closed');
+  const relocator = h.stats().attachedSources?.relocator;
+  assert.ok(relocator);
+  await assert.rejects(
+    relocator.relocate({
+      sessionId: 's-agg-after',
+      kind: 'claude-code',
+      nativeId: 'native-1',
+      workingDir: h.services.profileDir,
+      fromDevice: null,
+      toDevice: 'mini',
+      assertCurrent() {},
+    }),
+    /Native history relocation closed/,
+    'relocator still closed after aggregated drain and dispose failures',
+  );
+});
+
+test('wireHostProviderGroupOwner rolls back relocator, reshare, pool, accounts, and prior hooks on startup failure without disposing shareExecution', async t => {
+  const duringWire = createLightweightHarness(t);
+  duringWire.hooks.throwOnSecondProfileHoldSubscribe = new Error('boom: wireProviderGroup subscribe failed');
+  const duringShare = createFakeSharePort();
+  assert.throws(
+    () => wireHostProviderGroupOwner(duringWire.services, duringWire.store, duringWire.baseSources({
+      shareExecution: () => duringShare.port,
+    })),
+    /boom: wireProviderGroup subscribe failed/,
+  );
+  const duringStats = duringWire.stats();
+  assert.equal(duringStats.detachCalls, 1, 'wireProviderGroup throw must detach execution hub');
+  assert.equal(duringStats.profileHoldUnsubscribes, duringStats.profileHoldSubscribes, 'wireProviderGroup throw must unsubscribe all profileHold listeners');
+  assert.equal(duringStats.scopeListenersActive, 0, 'wireProviderGroup throw must leave zero reshare scope listeners');
+  assert.deepEqual(
+    duringWire.calls,
+    ['wrap', 'facts close', 'base facts close', 'accounts close'],
+    'wireProviderGroup throw must close pool before closing caller-supplied accounts',
+  );
+  assert.equal(duringShare.disposeCalls, 0, 'synchronous startup throw must leave shareExecution disposal to caller');
+  assert.ok(duringStats.attachedSources?.relocator, 'relocator was created and attached before wireProviderGroup threw');
+  await assert.rejects(
+    duringStats.attachedSources.relocator.relocate({
+      sessionId: 's-rollback-wire',
+      kind: 'claude-code',
+      nativeId: 'native-1',
+      workingDir: duringWire.services.profileDir,
+      fromDevice: null,
+      toDevice: 'mini',
+      assertCurrent() {},
+    }),
+    /Native history relocation closed/,
+    'wireProviderGroup throw must close relocator',
+  );
+
+  const afterWireRemote = createLightweightHarness(t, { throwOnCloseAccounts: new Error('secondary rollback error') });
+  afterWireRemote.hooks.throwOnRemoteAttach = new Error('boom: remote attach failed');
+  const afterRemoteShare = createFakeSharePort();
+  assert.throws(
+    () => wireHostProviderGroupOwner(afterWireRemote.services, afterWireRemote.store, afterWireRemote.baseSources({
+      shareExecution: () => afterRemoteShare.port,
+    })),
+    /boom: remote attach failed/,
+    'rollback secondary error must not mask the original startup failure',
+  );
+  await waitFor(() => afterWireRemote.stats().releaseGatesActive === 0, 'wired.close clears releaseGate on post-wire startup failure');
+  const afterRemoteStats = afterWireRemote.stats();
+  assert.equal(afterRemoteStats.detachCalls, 1, 'post-wire throw must detach execution hub');
+  assert.equal(afterRemoteStats.profileHoldUnsubscribes, afterRemoteStats.profileHoldSubscribes, 'post-wire throw must clear all profileHold listeners');
+  assert.equal(afterRemoteStats.scopeListenersActive, 0, 'post-wire throw must leave zero reshare scope listeners');
+  assert.equal(afterWireRemote.store.writer.policy(), null, 'post-wire throw must release writer policy via wired.close');
+  assert.deepEqual(
+    afterWireRemote.calls,
+    ['wrap', 'facts close', 'base facts close', 'accounts close'],
+    'post-wire throw must still close pool and accounts',
+  );
+  assert.equal(afterRemoteShare.disposeCalls, 0, 'post-wire synchronous startup throw must not dispose shareExecution');
+  assert.ok(afterRemoteStats.attachedSources?.relocator);
+  await assert.rejects(
+    afterRemoteStats.attachedSources.relocator.relocate({
+      sessionId: 's-rollback-remote',
+      kind: 'claude-code',
+      nativeId: 'native-1',
+      workingDir: afterWireRemote.services.profileDir,
+      fromDevice: null,
+      toDevice: 'mini',
+      assertCurrent() {},
+    }),
+    /Native history relocation closed/,
+    'post-wire remote attach throw must close relocator',
+  );
+
+  const afterWireReshare = createLightweightHarness(t);
+  afterWireReshare.hooks.throwOnScopeChanged = new Error('boom: reshare start scope failed');
+  const afterReshareShare = createFakeSharePort();
+  assert.throws(
+    () => wireHostProviderGroupOwner(afterWireReshare.services, afterWireReshare.store, afterWireReshare.baseSources({
+      shareExecution: () => afterReshareShare.port,
+    })),
+    /boom: reshare start scope failed/,
+  );
+  await waitFor(() => afterWireReshare.stats().releaseGatesActive === 0, 'wired.close clears releaseGate on reshare.start failure');
+  const afterReshareStats = afterWireReshare.stats();
+  assert.equal(afterReshareStats.detachCalls, 1, 'reshare.start throw must detach execution hub');
+  assert.equal(afterReshareStats.remoteDetachCalls, 1, 'reshare.start throw must detach remote source');
+  assert.equal(afterReshareStats.profileHoldUnsubscribes, afterReshareStats.profileHoldSubscribes, 'reshare.start throw must clear all profileHold listeners');
+  assert.equal(afterReshareStats.scopeListenersActive, 0, 'reshare.start throw must leave zero scope listeners');
+  assert.equal(afterWireReshare.store.writer.policy(), null, 'reshare.start throw must release writer policy');
+  assert.deepEqual(
+    afterWireReshare.calls,
+    ['wrap', 'facts close', 'base facts close', 'accounts close'],
+    'reshare.start throw must close pool and accounts',
+  );
+  assert.equal(afterReshareShare.disposeCalls, 0, 'reshare.start throw must not dispose shareExecution');
+  assert.ok(afterReshareStats.attachedSources?.relocator);
+  await assert.rejects(
+    afterReshareStats.attachedSources.relocator.relocate({
+      sessionId: 's-rollback-reshare',
+      kind: 'claude-code',
+      nativeId: 'native-1',
+      workingDir: afterWireReshare.services.profileDir,
+      fromDevice: null,
+      toDevice: 'mini',
+      assertCurrent() {},
+    }),
+    /Native history relocation closed/,
+    'reshare.start throw must close relocator',
+  );
 });

@@ -3,7 +3,9 @@ import {
 } from './provider-group-continuity-ports.js';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionCommitted, onAppSessionStable }
   from '../../../desktop/src/main/appSessionState.js';
-import type { ProviderGroupBoundTimers } from '../agent/wave4/providerGroup/boundedSourceCore.js';
+import {
+  PROVIDER_GROUP_REAL_TIMERS, type ProviderGroupBoundTimers,
+} from '../agent/wave4/providerGroup/boundedSourceCore.js';
 import { readDeviceProviderCatalog } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { PROVIDER_GROUP_IPC } from '../../../desktop/src/shared/providerGroup.js';
 import type { SubscriptionProvider } from '../../../desktop/src/shared/subscriptionAccounts.js';
@@ -36,7 +38,7 @@ export const HOST_PROVIDER_GROUP_OWNER_NOTES = {
   execution: '执行枢纽的 current 读属主运行时当前 bundle 的 execution（D4 C 包）；执行来源由枢纽按前置口拼出，前置口任一为 null 就不交给运行时，bundle 不建执行者。',
   remote: '远控管理沿 Host 设备链接发出；读对方目录用桌面同款 readDeviceProviderCatalog。经 Host 的远控建链在命令入口就被拒绝，审批窗口登记回调同样拒绝。',
   catalog: 'notifyShareCatalogChanged 在 7a 不做事：属主侧分享在桌面客户端模式与 Host 都没跑，没有可通知的来宾；桌面这侧由 provider-group:changed 推送接上。',
-  lifecycle: '关闭先撤下执行枢纽来源、连贯性、对端入站并停转分享，再并行等待在途执行、入站排空与属主运行时关闭（避免在途执行等运行时退出而死锁），最后关连贯性、分享读口、号池、账号分配和搬迁器。',
+  lifecycle: '关闭先撤下执行枢纽来源（立即中止在途交接与搬迁）、连贯性、对端入站并停转分享，再并行等待在途执行（含交接失败后的 release/leave 收尾）、入站排空与属主运行时关闭（避免在途执行等运行时退出而死锁），最后在排空完成后按有界超时释放 shareExecution.dispose()（失败或超时记入关闭错误，不吞错也不永久卡死），再关连贯性、分享读口、号池、账号分配和搬迁器。启动期（wireHostProviderGroupOwner 返回前）任一步骤同步抛错时，统一按同序回滚所有已建或已挂内部资源（detach、detachContinuity、offSession、reshare.stop、detachRemote、wired.close、continuity.close、shares.close、pool.close、relocator.close）并继续关闭调用方传入的 sources.accounts（因其在入口已同步接管并完成 accountFacts 包装绑定，启动失败一并由属主装配在 pool.close 之后收尾，与 provider-group-host.ts 交接语义一致）；而 sources.shareExecution 为懒读供给且 dispose 可异步，启动同步失败时仅清空 observedShareExecutions、不调 dispose，所有权保留给调用方直到 wireHostProviderGroupOwner 成功返回。',
   usage: '成员报量只交给 partyUsage 给出的 D1 party 实例（与 7b 归因合装同一个实例、同一个写闸），不再直接写桌面的 party store 单例；没有注入时明确拒绝，成员保留序号稍后重发。同账号报量走 D1 的账号级窄许可，没开分享、没连中继也照常落盘；设备与中继的来宾用量不经这里，仍要分享授权。admit 必填，D1 从入队前到替换前一刻会同步调用多次，这里传的是入站提交前检查加 bundle 复核，都是可重复的同步检查；任一次失败都不落盘、不记序号，成员同序号重发即可。',
   pool: '订阅池只读口（D2 hostProviderGroupPoolSources）在这里建一份：held、holdGeneration 用属主同一份 isProfileHeld 与 taskWriteAdmission.profileHoldGeneration（即 inputQueue 的 isHeldForDesktop 与 profileHoldGeneration，进入 hold 时递增，读取中途 hold 再释放也能识别）。这份实例交给对端 bound-reserve 和 D4 执行源（readBoundSubscriptionBelowReserve 原样传入 executionSources），并经返回值的 pool 交给以后的调度读取，随属主关闭；pool 输入或账号事实工厂没有注入时不建，bound-reserve 回空，执行源不带这个口。',
   facts: '账号事实（D3）在这里只建一个：用和池子同一份 owner、held、holdGeneration 调注入的工厂一次，facts 原样交给池子（TTL 内回缓存、过期重读，等价于 snapshot(fresh=false)），经 pool.accountFacts 交给以后的混合池，不另建。任何一种 onAccountChange 通知都调 pool.invalidate()，让读到一半的旧结果作废，下一次读取重读。随属主关闭时先退订，再关池子和事实来源。',
@@ -80,9 +82,12 @@ export interface HostProviderGroupOwnerAccountAllocation {
   close(): void;
 }
 
+export const HOST_PROVIDER_GROUP_SHARE_DISPOSE_TIMEOUT_MS = 10_000;
+
 export interface HostProviderGroupShareExecutionPort {
   readonly handoff: NonNullable<ProviderExecutionSources['shareHandoff']>;
   shareAccess(shareId: string): GroupDeviceAccess | null;
+  dispose?(): Promise<void> | void;
 }
 
 export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringSources,
@@ -155,18 +160,29 @@ export function hostProviderGroupOwnerPool(
     holdGeneration: () => admission.profileHoldGeneration(),
   };
   const accountFacts = sources.accountFacts({ owner: ownerKey, ...hold });
-  const pool = hostProviderGroupPoolSources({ ...sources.pool, facts: accountFacts.facts, ...hold });
-  const off = accountFacts.onAccountChange(() => pool.invalidate());
+  let pool: ReturnType<typeof hostProviderGroupPoolSources> | null = null;
+  let off: (() => void) | null = null;
+  try {
+    pool = hostProviderGroupPoolSources({ ...sources.pool, facts: accountFacts.facts, ...hold });
+    off = accountFacts.onAccountChange(() => pool!.invalidate());
+  } catch (error) {
+    try { off?.(); } catch { }
+    try { pool?.close(); } catch { }
+    try { accountFacts.close(); } catch { }
+    throw error;
+  }
+  const activePool = pool;
+  const activeOff = off;
   let closed = false;
   return {
-    ...pool,
+    ...activePool,
     accountFacts,
     loginVerified: (provider, accountId) => accountFacts.invalidate(provider, accountId, 'quota-reset'),
     close() {
       if (closed) return;
       closed = true;
-      off();
-      pool.close();
+      activeOff();
+      activePool.close();
       accountFacts.close();
     },
   };
@@ -176,7 +192,57 @@ function unreachable(): never {
   throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot reach shared computers yet');
 }
 
+function disposeShareExecution(
+  port: HostProviderGroupShareExecutionPort,
+  timers: ProviderGroupBoundTimers,
+  ms = HOST_PROVIDER_GROUP_SHARE_DISPOSE_TIMEOUT_MS,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let timer: unknown = null;
+    const clear = () => {
+      if (timer !== null) {
+        timers.clear(timer);
+        timer = null;
+      }
+    };
+    const succeed = () => {
+      if (settled) return;
+      settled = true;
+      clear();
+      resolve();
+    };
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      clear();
+      reject(error);
+    };
+    let pending: Promise<void> | void;
+    try {
+      const dispose = port.dispose;
+      if (!dispose) {
+        succeed();
+        return;
+      }
+      pending = dispose.call(port);
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    if (!pending || typeof (pending as PromiseLike<void>).then !== 'function') {
+      succeed();
+      return;
+    }
+    timer = timers.set(() => {
+      fail(new Error('[PRECONDITION_FAILED] Provider group share execution dispose timed out'));
+    }, ms);
+    Promise.resolve(pending).then(succeed, fail);
+  });
+}
+
 export function createHostProviderGroupStore(timers?: ProviderGroupBoundTimers) {
+  const boundTimers = timers ?? PROVIDER_GROUP_REAL_TIMERS;
   const slot = createProviderGroupWriterSlot();
   const scopeListeners = new Set<() => void>();
   const announce = () => queueMicrotask(() => {
@@ -194,7 +260,8 @@ export function createHostProviderGroupStore(timers?: ProviderGroupBoundTimers) 
     storage,
     writer,
     announce,
-    execution: createHostProviderGroupExecution(storage, timers),
+    timers: boundTimers,
+    execution: createHostProviderGroupExecution(storage, boundTimers),
     remote: createHostProviderGroupRemote(),
     onScopeChanged(listener: () => void): () => void {
       scopeListeners.add(listener);
@@ -207,163 +274,252 @@ export type HostProviderGroupStore = ReturnType<typeof createHostProviderGroupSt
 
 export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServices, store: HostProviderGroupStore,
   given: HostProviderGroupOwnerSources) {
-  const sources = hostProviderGroupOwnerAccountSources(given);
   const { storage, writer, announce } = store;
-  const shares = createHostGroupShareRead({
-    serverApi: services.serverApi,
-    account: () => services.account,
-    deviceId: () => services.currentDeviceId,
-    deviceLink: () => sources.deviceLink(),
-    holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
-    isProfileHeld: () => sources.isProfileHeld(),
-    warn: code => services.hostLog.warn('provider group shares', { code }),
-  });
-  const relocator = createHostNativeHistoryRelocator({
-    profileDir: services.profileDir,
-    admission: services.taskWriteAdmission,
-    link: () => sources.nativeHistoryLink(),
-    codexHistory: {
-      readCodexThreadStorageReadOnly: threadId => {
-        const codex = sources.codexRuntime();
-        if (!codex) throwIpcError('UNSUPPORTED_CAPABILITY', 'Codex history is unavailable on this computer');
-        return codex.codexHistory.readCodexThreadStorageReadOnly(threadId);
-      },
-    },
-  });
-  const offSession = [onAppSessionCommitted(announce), onAppSessionStable(announce), services.profileHolds.subscribe(announce)];
-  const reshare = createHostGroupReshare({
-    storage,
-    ownerKey: activeOwnerScopeKey,
-    isBoundaryPending: isAppSessionBoundaryPending,
-    received: shares.reshareReceived,
-    onScopeChanged: store.onScopeChanged,
-    shareDirectory: { captureShareGuestAccess: shareId => (shares.directory() ?? unreachable()).captureShareGuestAccess(shareId) },
-    read: guarded => (sources.deviceLink() ?? unreachable()).invokeGuardedDeviceRead(guarded),
-    changed: providerId => services.eventHub.publish({
-      type: 'plugin_push', channel: PROVIDER_GROUP_IPC.CHANGED, payload: { providerId }, ownerStamp: getActiveDataOwnerPushStamp(),
-    }),
-  });
-  const pool = hostProviderGroupOwnerPool(sources, services.taskWriteAdmission);
-  const openExecution = hostProviderGroupOwnerExecution(store, sources, pool);
-  const wired = wireProviderGroup(services, {
-    storage,
-    writer,
-    deviceLink: () => sources.deviceLink(),
-    withAvailabilityPolicyMutation: (providerId, work) => sources.withAvailabilityPolicyMutation(providerId, work),
-    share: shares.ports,
-    openExecution,
-    cutover: () => ({
-      reshare: { summary: reshare.summary, refreshIfStale: reshare.refreshIfStale, kick: reshare.kick },
-      notifyShareCatalogChanged: () => {},
-      remote: {
-        deviceLink: () => {
-          const link = sources.deviceLink();
-          return link ? remoteLink(link) : null;
+  const offSession: (() => void)[] = [];
+  const observedShareExecutions = new Map<HostProviderGroupShareExecutionPort['handoff'], HostProviderGroupShareExecutionPort>();
+  let sources: ReturnType<typeof hostProviderGroupOwnerAccountSources<HostProviderGroupOwnerSources>> | undefined;
+  let shares: ReturnType<typeof createHostGroupShareRead> | undefined;
+  let relocator: ReturnType<typeof createHostNativeHistoryRelocator> | undefined;
+  let reshare: ReturnType<typeof createHostGroupReshare> | undefined;
+  let pool: HostProviderGroupOwnerPool | null = null;
+  let wired: ReturnType<typeof wireProviderGroup> | null = null;
+  let detach: (() => void) | undefined;
+  let continuity: ReturnType<typeof createHostProviderGroupContinuity> | undefined;
+  let detachContinuity: (() => void) | undefined;
+  let detachRemote: (() => Promise<void>) | undefined;
+  let readShareExecution: (() => HostProviderGroupShareExecutionPort | null) | undefined;
+  try {
+    sources = hostProviderGroupOwnerAccountSources(given);
+    const activeSources = sources;
+    shares = createHostGroupShareRead({
+      serverApi: services.serverApi,
+      account: () => services.account,
+      deviceId: () => services.currentDeviceId,
+      deviceLink: () => activeSources.deviceLink(),
+      holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
+      isProfileHeld: () => activeSources.isProfileHeld(),
+      warn: code => services.hostLog.warn('provider group shares', { code }),
+    });
+    const activeShares = shares;
+    relocator = createHostNativeHistoryRelocator({
+      profileDir: services.profileDir,
+      admission: services.taskWriteAdmission,
+      link: () => activeSources.nativeHistoryLink(),
+      codexHistory: {
+        readCodexThreadStorageReadOnly: threadId => {
+          const codex = activeSources.codexRuntime();
+          if (!codex) throwIpcError('UNSUPPORTED_CAPABILITY', 'Codex history is unavailable on this computer');
+          return codex.codexHistory.readCodexThreadStorageReadOnly(threadId);
         },
-        revocation: () => sources.deviceLink()?.settingsRevocation ?? null,
-        async readDeviceCatalog(agentDeviceId) {
-          const link = sources.deviceLink() ?? unreachable();
-          return (await readDeviceProviderCatalog(remoteLink(link).invokeRemote, agentDeviceId, { groupMember: true })).views;
-        },
-        onApprovalWatchRegistered: refuseApprovalWatch,
-        forgetWatchedRequest: () => {},
       },
-    }),
-    hostUsageService: sources.hostUsageService,
-    codexRuntime: sources.codexRuntime,
-    ...(sources.goal ? { goal: sources.goal } : {}),
-    ...(sources.companionShadow ? { companionShadow: sources.companionShadow } : {}),
-  });
-  const detach = store.execution.attach({
-    link: () => sources.deviceLink(),
-    shareAccess: shareId => {
-      if (!providerGroupExecutionOpen(sources.executionGate) || sources.isProfileHeld()
-        || services.taskWriteAdmission.isOwnerBoundaryPending() || isAppSessionBoundaryPending()) return null;
-      const bundle = wired.bundle();
-      const policy = writer.policy();
-      if (!bundle?.execution || !policy) return null;
-      try { policy.check(); } catch { return null; }
-      const ownerKey = activeOwnerScopeKey();
-      const holdGen = services.taskWriteAdmission.profileHoldGeneration();
-      const share = sources.shareExecution?.() ?? null;
-      const access = share?.shareAccess(shareId) ?? null;
-      if (!share || !access) return null;
-      return () => {
-        if (!providerGroupExecutionOpen(sources.executionGate) || sources.isProfileHeld()
-          || services.taskWriteAdmission.isOwnerBoundaryPending() || isAppSessionBoundaryPending()
-          || activeOwnerScopeKey() !== ownerKey || services.taskWriteAdmission.profileHoldGeneration() !== holdGen
-          || writer.policy() !== policy || wired.bundle() !== bundle
-          || sources.shareExecution?.()?.handoff !== share.handoff) {
-          throw new Error('[PERMISSION_DENIED] Provider group share access lost its owner');
+    });
+    const activeRelocator = relocator;
+    offSession.push(onAppSessionCommitted(announce));
+    offSession.push(onAppSessionStable(announce));
+    offSession.push(services.profileHolds.subscribe(announce));
+    reshare = createHostGroupReshare({
+      storage,
+      ownerKey: activeOwnerScopeKey,
+      isBoundaryPending: isAppSessionBoundaryPending,
+      received: activeShares.reshareReceived,
+      onScopeChanged: store.onScopeChanged,
+      shareDirectory: { captureShareGuestAccess: shareId => (activeShares.directory() ?? unreachable()).captureShareGuestAccess(shareId) },
+      read: guarded => (activeSources.deviceLink() ?? unreachable()).invokeGuardedDeviceRead(guarded),
+      changed: providerId => services.eventHub.publish({
+        type: 'plugin_push', channel: PROVIDER_GROUP_IPC.CHANGED, payload: { providerId }, ownerStamp: getActiveDataOwnerPushStamp(),
+      }),
+    });
+    const activeReshare = reshare;
+    readShareExecution = (): HostProviderGroupShareExecutionPort | null => {
+      const port = activeSources.shareExecution?.() ?? null;
+      if (port) {
+        const existing = observedShareExecutions.get(port.handoff);
+        if (!existing || 'dispose' in port || !('dispose' in existing)) {
+          observedShareExecutions.set(port.handoff, port);
         }
-        policy.check();
-        access();
-      };
-    },
-    held: () => sources.isProfileHeld(),
-    holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
-    current: () => wired.execution(),
-    fastPolicy: () => wired.bundle()?.command.dispatchFastPolicy ?? null,
-    relocator,
-    routeChanged: (sessionId, route) => services.eventHub.publish({ type: 'session_changed', sessionId, patch: route }),
-  });
-  const continuity = createHostProviderGroupContinuity({
-    deviceLink: () => sources.deviceLink(),
-    remoteProviderAccess: () => sources.remoteProviderAccess?.() ?? null,
-    isProfileHeld: () => sources.isProfileHeld(),
-    holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
-    storage,
-    listProviders: async () => await sources.providerViewsReadOnly?.() ?? [],
-    readRunningTurns: () => wired.bundle()?.runtime.readRunningTurnsByProvider() ?? null,
-    ...(sources.continuityHoldHooks ? { holdHooks: sources.continuityHoldHooks } : {}),
-  });
-  const detachContinuity = continuity.attach();
-  const detachRemote = store.remote.attach(createHostProviderGroupRemoteSource({
-    bundle: () => wired.bundle(),
-    localDeviceId: () => sources.deviceLink()?.getSelfDeviceId() ?? null,
-    isProfileHeld: () => sources.isProfileHeld(),
-    holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
-    isRemoteAllowed: providerId => sources.isRemoteProviderInvocationAllowed(providerId),
-    readGroup: providerId => storage.groups.readProviderGroup(providerId),
-    acceptReportedUsage: (controller, report, admit) => (sources.partyUsage?.()
-      ?? throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot record usage reports from linked computers yet')).acceptReport(controller, report, admit),
-    ...(pool ? { readBoundSubscriptionBelowReserve: pool.readBoundSubscriptionBelowReserve } : {}),
-    continuity,
-  }));
-  reshare.start();
+      }
+      return port;
+    };
+    const activeReadShareExecution = readShareExecution;
+    pool = hostProviderGroupOwnerPool(activeSources, services.taskWriteAdmission);
+    const activePool = pool;
+    const openExecution = hostProviderGroupOwnerExecution(
+      store,
+      activeSources.shareExecution ? { ...activeSources, shareExecution: activeReadShareExecution } : activeSources,
+      activePool,
+    );
+    detach = store.execution.attach({
+      link: () => activeSources.deviceLink(),
+      shareAccess: shareId => {
+        if (!providerGroupExecutionOpen(activeSources.executionGate) || activeSources.isProfileHeld()
+          || services.taskWriteAdmission.isOwnerBoundaryPending() || isAppSessionBoundaryPending()) return null;
+        const bundle = wired?.bundle() ?? null;
+        const policy = writer.policy();
+        if (!bundle?.execution || !policy) return null;
+        try { policy.check(); } catch { return null; }
+        const ownerKey = activeOwnerScopeKey();
+        const holdGen = services.taskWriteAdmission.profileHoldGeneration();
+        const share = activeReadShareExecution();
+        const access = share?.shareAccess(shareId) ?? null;
+        if (!share || !access) return null;
+        return () => {
+          if (!providerGroupExecutionOpen(activeSources.executionGate) || activeSources.isProfileHeld()
+            || services.taskWriteAdmission.isOwnerBoundaryPending() || isAppSessionBoundaryPending()
+            || activeOwnerScopeKey() !== ownerKey || services.taskWriteAdmission.profileHoldGeneration() !== holdGen
+            || writer.policy() !== policy || wired?.bundle() !== bundle
+            || activeSources.shareExecution?.()?.handoff !== share.handoff) {
+            throw new Error('[PERMISSION_DENIED] Provider group share access lost its owner');
+          }
+          policy.check();
+          access();
+        };
+      },
+      held: () => activeSources.isProfileHeld(),
+      holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
+      current: () => wired?.execution() ?? null,
+      fastPolicy: () => wired?.bundle()?.command.dispatchFastPolicy ?? null,
+      relocator: activeRelocator,
+      routeChanged: (sessionId, route) => services.eventHub.publish({ type: 'session_changed', sessionId, patch: route }),
+    });
+    wired = wireProviderGroup(services, {
+      storage,
+      writer,
+      deviceLink: () => activeSources.deviceLink(),
+      withAvailabilityPolicyMutation: (providerId, work) => activeSources.withAvailabilityPolicyMutation(providerId, work),
+      share: activeShares.ports,
+      openExecution,
+      cutover: () => ({
+        reshare: { summary: activeReshare.summary, refreshIfStale: activeReshare.refreshIfStale, kick: activeReshare.kick },
+        notifyShareCatalogChanged: () => {},
+        remote: {
+          deviceLink: () => {
+            const link = activeSources.deviceLink();
+            return link ? remoteLink(link) : null;
+          },
+          revocation: () => activeSources.deviceLink()?.settingsRevocation ?? null,
+          async readDeviceCatalog(agentDeviceId) {
+            const link = activeSources.deviceLink() ?? unreachable();
+            return (await readDeviceProviderCatalog(remoteLink(link).invokeRemote, agentDeviceId, { groupMember: true })).views;
+          },
+          onApprovalWatchRegistered: refuseApprovalWatch,
+          forgetWatchedRequest: () => {},
+        },
+      }),
+      hostUsageService: activeSources.hostUsageService,
+      codexRuntime: activeSources.codexRuntime,
+      ...(activeSources.goal ? { goal: activeSources.goal } : {}),
+      ...(activeSources.companionShadow ? { companionShadow: activeSources.companionShadow } : {}),
+    });
+    const activeWired = wired;
+    continuity = createHostProviderGroupContinuity({
+      deviceLink: () => activeSources.deviceLink(),
+      remoteProviderAccess: () => activeSources.remoteProviderAccess?.() ?? null,
+      isProfileHeld: () => activeSources.isProfileHeld(),
+      holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
+      storage,
+      listProviders: async () => await activeSources.providerViewsReadOnly?.() ?? [],
+      readRunningTurns: () => activeWired.bundle()?.runtime.readRunningTurnsByProvider() ?? null,
+      ...(activeSources.continuityHoldHooks ? { holdHooks: activeSources.continuityHoldHooks } : {}),
+    });
+    const activeContinuity = continuity;
+    detachContinuity = activeContinuity.attach();
+    detachRemote = store.remote.attach(createHostProviderGroupRemoteSource({
+      bundle: () => activeWired.bundle(),
+      localDeviceId: () => activeSources.deviceLink()?.getSelfDeviceId() ?? null,
+      isProfileHeld: () => activeSources.isProfileHeld(),
+      holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
+      isRemoteAllowed: providerId => activeSources.isRemoteProviderInvocationAllowed(providerId),
+      readGroup: providerId => storage.groups.readProviderGroup(providerId),
+      acceptReportedUsage: (controller, report, admit) => (activeSources.partyUsage?.()
+        ?? throwIpcError('UNSUPPORTED_CAPABILITY', 'Host cannot record usage reports from linked computers yet')).acceptReport(controller, report, admit),
+      ...(activePool ? { readBoundSubscriptionBelowReserve: activePool.readBoundSubscriptionBelowReserve } : {}),
+      continuity: activeContinuity,
+    }));
+    activeReshare.start();
+  } catch (error) {
+    observedShareExecutions.clear();
+    const safe = (step: () => void) => { try { step(); } catch { } };
+    if (detach) safe(detach);
+    if (detachContinuity) safe(detachContinuity);
+    for (const off of offSession.splice(0)) safe(off);
+    if (reshare) safe(() => reshare!.stop());
+    if (detachRemote) {
+      try { void detachRemote().catch(() => undefined); } catch { }
+    }
+    if (wired) {
+      try { void wired.close().catch(() => undefined); } catch { }
+    }
+    if (continuity) safe(() => continuity!.close());
+    if (shares) safe(() => shares!.close());
+    if (pool) safe(() => pool!.close());
+    const accounts = sources?.accounts ?? given.accounts;
+    if (accounts) safe(() => accounts.close());
+    if (relocator) {
+      try { void relocator.close().catch(() => undefined); } catch { }
+    }
+    throw error;
+  }
+  const activeSources = sources;
+  const activeShares = shares;
+  const activeRelocator = relocator;
+  const activeReshare = reshare;
+  const activePool = pool;
+  const activeWired = wired;
+  const activeDetach = detach;
+  const activeContinuity = continuity;
+  const activeDetachContinuity = detachContinuity;
+  const activeDetachRemote = detachRemote;
+  const activeReadShareExecution = readShareExecution;
   let closing: Promise<void> | undefined;
   return {
     storage,
-    pool,
-    providerGroupCommand: wired.providerGroupCommand,
-    providerGroup: wired.providerGroup,
+    pool: activePool,
+    providerGroupCommand: activeWired.providerGroupCommand,
+    providerGroup: activeWired.providerGroup,
     sync(): void {
-      shares.sync();
-      wired.sync();
+      activeShares.sync();
+      activeWired.sync();
     },
     async retireOwner(): Promise<void> {
-      shares.sync();
-      wired.sync();
+      activeShares.sync();
+      activeWired.sync();
       const [execution] = await Promise.allSettled([store.execution.drained()]);
-      await wired.drained();
+      await activeWired.drained();
       if (execution.status === 'rejected') throw execution.reason;
     },
     close(): Promise<void> {
       return closing ??= (async () => {
-        detach();
-        detachContinuity();
+        activeDetach();
+        activeDetachContinuity();
         for (const off of offSession.splice(0)) off();
-        reshare.stop();
-        let failures: unknown[] = [];
+        activeReshare.stop();
+        const failures: unknown[] = [];
         try {
-          const drains = await Promise.allSettled([store.execution.drained(), detachRemote(), wired.close()]);
-          failures = drains.flatMap(drain => (drain.status === 'rejected' ? [drain.reason] : []));
+          if (providerGroupExecutionOpen(activeSources.executionGate)) {
+            activeReadShareExecution();
+          }
+        } catch (error) {
+          failures.push(error);
+        }
+        const shareToDispose = [...observedShareExecutions.values()];
+        observedShareExecutions.clear();
+        try {
+          const drains = await Promise.allSettled([store.execution.drained(), activeDetachRemote(), activeWired.close()]);
+          for (const drain of drains) {
+            if (drain.status === 'rejected') failures.push(drain.reason);
+          }
         } finally {
-          continuity.close();
-          shares.close();
-          pool?.close();
-          sources.accounts?.close();
-          await relocator.close();
+          const shareDisposals = await Promise.allSettled(
+            shareToDispose.map(port => disposeShareExecution(port, store.timers)),
+          );
+          for (const settled of shareDisposals) {
+            if (settled.status === 'rejected') failures.push(settled.reason);
+          }
+          activeContinuity.close();
+          activeShares.close();
+          activePool?.close();
+          activeSources.accounts?.close();
+          await activeRelocator.close();
         }
         if (failures.length === 1) throw failures[0];
         if (failures.length) throw new AggregateError(failures, 'Provider group owner close did not drain');
