@@ -57,6 +57,8 @@ const driverResolutionEnvKeys = [
   'XDT_CUA_DRIVER_PATH',
   'LOCALAPPDATA',
   'LocalAppData',
+  'CUA_DRIVER_RS_HOME',
+  'CUA_DRIVER_RS_INSTALL_DIR',
   'HTTPS_PROXY',
   'https_proxy',
   'HTTP_PROXY',
@@ -175,6 +177,8 @@ import {
   clearStaleCuaInstallLock,
   extractCurlOutputPath,
   installIdleTimeoutForPlatform,
+  installHardTimeoutForPlatform,
+  getInstallCommand,
   matchAssetSizeByFilename,
   updateComputerDriver,
   autoUpdateComputerDriver,
@@ -538,6 +542,49 @@ describe('computer mcp integration', () => {
       await cleanupAllComputerDriverSessions();
       pathSpy.mockRestore();
       rmSync(tempRoot, { recursive: true, force: true });
+    });
+
+    it('attaches only the current managed PNG to reads and final observations', async () => {
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+      const server = createComputerMcpServer(getComputerMcpDeps(), { getSessionContext: () => ({ sessionId: 'capture-a', workingDir: tempRoot, agentKind: 'claude-code' }) });
+      const target = { pid: 42, window_id: 7 };
+      const observe = { include_screenshot: true };
+      const step = { tool: 'click', args: { x: 15, y: 20, delivery_mode: 'background' } };
+      let mode = 'normal';
+      const other = path.join(tempRoot, 'other.png');
+      writeFileSync(other, Buffer.from(png, 'base64'));
+      mcpCallToolMock.mockImplementation(async ({ name, arguments: args }) => {
+        if (name !== 'get_window_state' && name !== 'get_desktop_state') return { structuredContent: { effect: 'confirmed' } };
+        const file = args.screenshot_out_file as string;
+        if (file) writeFileSync(file, Buffer.concat([Buffer.from(png, 'base64'), Buffer.alloc(mode === 'large' ? 140000 : 0)]));
+        return { structuredContent: {
+          capture_id: 'current', screenshot_frame_valid: mode !== 'failed',
+          screenshot_file_path: mode === 'foreign' || !file ? other : file,
+        } };
+      });
+      try {
+        for (const [name, args] of [
+          ['get_desktop_state', {}],
+          ['get_window_state', { ...target, ...observe }],
+          ['click', { ...target, ...step.args, observe }],
+          ['run_steps', { ...target, steps: [step], observe }],
+        ] as const) {
+          const result = await server.hostTools.call(name, args);
+          expect(result.content).toEqual([expect.objectContaining({ type: 'text', text: expect.stringContaining('"capture_id":"current"') }),
+            { type: 'image', mimeType: 'image/png', data: png }]);
+        }
+        for (mode of ['large', 'foreign', 'failed', 'text', 'export']) {
+          const result = await server.hostTools.call('get_window_state', {
+            ...target, include_screenshot: mode !== 'text',
+            ...(mode === 'export' ? { screenshot_out_file: other } : {}),
+          });
+          expect(result.content).toHaveLength(1);
+          expect(result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('screenshot_file_path') });
+          expect(Boolean(result.isError)).toBe(mode === 'failed');
+        }
+      } finally {
+        await server.hostTools.close();
+      }
     });
 
     it('replaces generated files per session and preserves explicit exports', async () => {
@@ -3168,18 +3215,152 @@ describe('computer mcp integration', () => {
     it.each([
       { help: 'Options:\n  --direct    Own the runtime\n', args: ['mcp'] },
       { help: 'Options:\n  --legacy-mcp    Serve individual tools\n', args: ['mcp', '--legacy-mcp'] },
-    ])('preserves incompatibility handling when help probing succeeds ($args)', async ({ help, args }) => {
+    ])('reprobes on the next request when help probing succeeds without list_windows ($args)', async ({ help, args }) => {
       respondToHelpProbe(null, help);
-      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+      respondToHelpProbe(null, help);
+      mcpListToolsMock.mockResolvedValue({ tools: packedTools });
 
       await expect(callComputerDriverTool('list_windows', {}, context))
         .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
       await expect(callComputerDriverTool('list_windows', {}, context))
         .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(2);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args, args]);
+    });
+  });
+
+  describe('macOS packed MCP probe fallback', () => {
+    const context = { sessionId: 'darwin-packed-probe' };
+    const packedTools = ['apps', 'computer'].map((name) => ({
+      name, inputSchema: { type: 'object', additionalProperties: true },
+    }));
+
+    function respondToHelpProbe(error: Error | null, help = '') {
+      vi.mocked(execFile).mockImplementationOnce(((_file: unknown, args: unknown, _options: unknown,
+        callback: (error: Error | null, stdout: string, stderr: string) => void) => {
+        expect(args).toEqual(['mcp', '--help']);
+        queueMicrotask(() => callback(error, help, ''));
+        return { kill: vi.fn() };
+      }) as unknown as typeof execFile);
+    }
+
+    beforeEach(async () => {
+      setPlatform('darwin');
+      spawnMock.mockImplementation(() => { throw new Error('Unexpected process spawn'); });
+      const actual = await vi.importActual<typeof import('../computer-mcp-args.js')>('../computer-mcp-args.js');
+      resolveCuaMcpArgsMock.mockReset().mockImplementation(actual.resolveCuaMcpArgs);
+      vi.mocked(execFile).mockReset().mockImplementation(() => { throw new Error('Unexpected help probe'); });
+      mcpCallToolMock.mockResolvedValue({ structuredContent: { windows: [] } });
+    });
+
+    afterEach(async () => {
+      try {
+        await cleanupComputerDriverSession(context.sessionId);
+      } finally {
+        resolveCuaMcpArgsMock.mockReset();
+        vi.mocked(execFile).mockReset();
+        setPlatform(originalPlatform);
+      }
+    });
+
+    it.each(['timed out', 'failed'])('closes the cached connection and reprobes on the next call after help probing %s and a packed-only catalog', async (message) => {
+      respondToHelpProbe(new Error(message));
+      respondToHelpProbe(null, 'Options:\n  --legacy-mcp    Serve individual tools\n');
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).rejects.toMatchObject({
+        code: 'COMPUTER_DRIVER_INCOMPATIBLE',
+        message: expect.stringMatching(/request the window list again to re-probe[\s\S]*update or reinstall a compatible driver/i),
+      });
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+      expect(execFile).toHaveBeenCalledTimes(1);
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
+        ['mcp'], ['mcp', '--legacy-mcp'],
+      ]);
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).toEqual(['list_windows', 'list_windows']);
+    });
+
+    it('does not replay an action whose startup probe failure found a packed-only catalog', async () => {
+      respondToHelpProbe(new Error('timed out'));
+      respondToHelpProbe(null, 'Options:\n  --legacy-mcp    Serve individual tools\n');
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools });
+
+      await expect(callComputerDriverTool('click', { pid: 123, window_id: 7, x: 1, y: 1 }, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).toContain('list_windows');
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'click')).toHaveLength(0);
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([
+        ['mcp'], ['mcp', '--legacy-mcp'],
+      ]);
+    });
+
+    it('keeps a working legacy connection when help probing fails', async () => {
+      respondToHelpProbe(new Error('timed out'));
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
       expect(execFile).toHaveBeenCalledTimes(1);
       expect(mcpCloseMock).not.toHaveBeenCalled();
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([['mcp']]);
+    });
+
+    it('does not reject a mixed tool catalog with a traditional tool on a later page', async () => {
+      respondToHelpProbe(new Error('timed out'));
+      mcpListToolsMock.mockResolvedValueOnce({ tools: packedTools, nextCursor: 'legacy' });
+      mcpListToolsMock.mockResolvedValueOnce({ tools: [{
+        name: 'list_windows', inputSchema: { type: 'object', additionalProperties: true },
+      }] });
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      await expect(callComputerDriverTool('get_screen_size', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      await expect(callComputerDriverTool('list_windows', {}, context)).resolves.toEqual({ windows: [] });
+      expect(execFile).toHaveBeenCalledTimes(1);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).not.toHaveBeenCalled();
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name).filter((name) => name === 'list_windows'))
+        .toHaveLength(2);
+    });
+
+    it.each([
+      { help: 'Options:\n  --direct    Own the runtime\n', args: ['mcp'] },
+      { help: 'Options:\n  --legacy-mcp    Serve individual tools\n', args: ['mcp', '--legacy-mcp'] },
+    ])('reprobes on the next request when help probing succeeds without list_windows ($args)', async ({ help, args }) => {
+      respondToHelpProbe(null, help);
+      respondToHelpProbe(null, help);
+      mcpListToolsMock.mockResolvedValue({ tools: packedTools });
+
+      await expect(callComputerDriverTool('list_windows', {}, context)).rejects.toMatchObject({
+        code: 'COMPUTER_DRIVER_INCOMPATIBLE',
+        message: expect.stringMatching(/does not advertise list_windows[\s\S]*request the window list again to re-probe[\s\S]*update or reinstall a compatible driver/i),
+      });
+      expect(mcpCloseMock).toHaveBeenCalledTimes(1);
+      await expect(callComputerDriverTool('list_windows', {}, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(execFile).toHaveBeenCalledTimes(2);
+      expect(mcpCloseMock).toHaveBeenCalledTimes(2);
+      expect(mcpListToolsMock).toHaveBeenCalledTimes(2);
       expect(mcpCallToolMock).not.toHaveBeenCalled();
-      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args]);
+      expect(transportCtorMock.mock.calls.map(([params]) => params.args)).toEqual([args, args]);
     });
   });
 
@@ -7502,5 +7683,234 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
     expect(installIdleTimeoutForPlatform('win32')).toBe(1_800_000);
     expect(installIdleTimeoutForPlatform('darwin')).toBe(180_000);
     expect(installIdleTimeoutForPlatform('linux')).toBe(180_000);
+  });
+
+  it('caps background update installs on Windows at ten minutes while manual installs keep the hard cap', () => {
+    expect(installHardTimeoutForPlatform('win32', true)).toBe(600_000);
+    expect(installHardTimeoutForPlatform('win32', false)).toBe(1_800_000);
+    expect(installHardTimeoutForPlatform('darwin', true)).toBe(1_800_000);
+  });
+
+  it('keeps autostart out of Windows background update install commands via explicit install roots and -NoAutoStart', () => {
+    setPlatform('win32');
+    try {
+      const manual = getInstallCommand(false, false);
+      const background = getInstallCommand(false, true);
+      expect(manual).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+      expect(manual).not.toContain('CUA_DRIVER_RS_HOME');
+      expect(manual).not.toContain('-NoAutoStart');
+      expect(background).toContain("Join-Path $env:LOCALAPPDATA 'Programs\\Cua\\cua-driver\\bin'");
+      expect(background).toContain("Join-Path $env:USERPROFILE '.cua-driver'");
+      expect(background.indexOf('CUA_DRIVER_RS_INSTALL_DIR')).toBeLessThan(background.indexOf('$cuaScript'));
+      expect(background).toMatch(/& \(\[ScriptBlock\]::Create\(\$cuaScript\)\) -NoAutoStart$/);
+      setPlatform('darwin');
+      expect(getInstallCommand(false, true)).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+      expect(getInstallCommand(false, true)).not.toContain('-NoAutoStart');
+    } finally {
+      setPlatform(originalPlatform);
+    }
+  });
+
+  it('skips Windows autostart registration and re-registration during background auto-update without changing status installCommand', async () => {
+    setPlatform('win32');
+    process.env.LOCALAPPDATA = 'C:\\Users\\tester\\AppData\\Local';
+    process.env.CUA_DRIVER_RS_HOME = 'D:\\custom-cua-home';
+    delete process.env.CUA_DRIVER_RS_INSTALL_DIR;
+    resetComputerDriverUpdateStateForTests();
+    resetComputerDriverPermissionProbeCacheForTests();
+    try {
+      mockDriverSpawn({ stdout: 'cua-driver 0.73.7\n' });
+      mockProcessSnapshotSpawn([]);
+      mockProcessSnapshotSpawn([]);
+      mockDriverSpawn({ stdout: 'installed\n' });
+      mockDriverSpawn({ stdout: 'cua-driver 0.84.1\n' });
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      const fetchImpl = vi.fn()
+        .mockResolvedValueOnce({ ok: true, status: 200, text: async () => '0.84.1\n' })
+        .mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers({ 'content-length': '1234' }) });
+
+      await expect(autoUpdateComputerDriver({
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })).resolves.toMatchObject({
+        kind: 'updated',
+        record: { fromVersion: '0.73.7', version: '0.84.1' },
+      });
+
+      const installerCall = spawnMock.mock.calls.find(
+        (call) => String(call[0]).toLowerCase() === 'powershell.exe' && Array.isArray(call[1]) && call[1].includes('-ExecutionPolicy'),
+      );
+      expect(installerCall).toBeDefined();
+      const commandArg = String(installerCall?.[1]?.at(-1) ?? '');
+      expect(commandArg).toContain("if (-not $env:CUA_DRIVER_RS_INSTALL_DIR)");
+      expect(commandArg).toContain("if (-not $env:CUA_DRIVER_RS_HOME)");
+      expect(commandArg).toMatch(/& \(\[ScriptBlock\]::Create\(\$cuaScript\)\) -NoAutoStart$/);
+      expect(installerCall?.[2]?.env?.CUA_DRIVER_RS_HOME).toBe('D:\\custom-cua-home');
+
+      mockDriverSpawn({ stdout: 'cua-driver 0.84.1\n' });
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      const status = await getComputerDriverStatus();
+      expect(status.installCommand).not.toContain('-NoAutoStart');
+      expect(status.installCommand).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+    } finally {
+      setPlatform(originalPlatform);
+      for (const key of driverResolutionEnvKeys) {
+        const value = originalDriverResolutionEnv.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('keeps default autostart behavior for interactive Windows install and manual update', async () => {
+    setPlatform('win32');
+    process.env.LOCALAPPDATA = 'C:\\Users\\tester\\AppData\\Local';
+    delete process.env.CUA_DRIVER_RS_HOME;
+    delete process.env.CUA_DRIVER_RS_INSTALL_DIR;
+    resetComputerDriverUpdateStateForTests();
+    resetComputerDriverPermissionProbeCacheForTests();
+    try {
+      mockDriverSpawn({ stdout: 'installed\n' });
+      mockDriverSpawn({ stdout: 'cua-driver 0.84.1\n' });
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      await expect(installComputerDriver()).resolves.toMatchObject({ ok: true });
+
+      const installCall = spawnMock.mock.calls.find(
+        (call) => String(call[0]).toLowerCase() === 'powershell.exe' && Array.isArray(call[1]) && call[1].includes('-ExecutionPolicy'),
+      );
+      expect(String(installCall?.[1]?.at(-1) ?? '')).not.toContain('-NoAutoStart');
+      expect(String(installCall?.[1]?.at(-1) ?? '')).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+
+      spawnMock.mockReset();
+      resetComputerDriverUpdateStateForTests();
+      const fetchImpl = vi.fn(async (url: string | URL) => (
+        String(url).includes('published-version')
+          ? publishedVersionResponse('0.84.1')
+          : assetHeadResponse()
+      ));
+      mockDriverSpawn({ stdout: 'cua-driver 0.73.7\n' });
+      await checkComputerDriverUpdate(fetchImpl as unknown as typeof fetch);
+      mockDriverSpawn({ stdout: 'installed\n' });
+      mockDriverSpawn({ stdout: 'cua-driver 0.84.1\n' });
+      mockDriverSpawn({ stderr: 'Cua Driver daemon is not running\n', exitCode: 1 });
+      await expect(updateComputerDriver(undefined, {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })).resolves.toMatchObject({ ok: true });
+
+      const updateCall = spawnMock.mock.calls.find(
+        (call) => String(call[0]).toLowerCase() === 'powershell.exe' && Array.isArray(call[1]) && call[1].includes('-ExecutionPolicy'),
+      );
+      expect(String(updateCall?.[1]?.at(-1) ?? '')).not.toContain('-NoAutoStart');
+      expect(String(updateCall?.[1]?.at(-1) ?? '')).not.toContain('CUA_DRIVER_RS_INSTALL_DIR');
+    } finally {
+      setPlatform(originalPlatform);
+      for (const key of driverResolutionEnvKeys) {
+        const value = originalDriverResolutionEnv.get(key);
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  function mockHeldInstallChild(pid: number) {
+    const child = new EventEmitter() as EventEmitter & {
+      pid: number;
+      stdout: EventEmitter;
+      stderr: EventEmitter;
+      kill: ReturnType<typeof vi.fn>;
+      unref: ReturnType<typeof vi.fn>;
+    };
+    child.pid = pid;
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.kill = vi.fn();
+    child.unref = vi.fn();
+    spawnMock.mockImplementationOnce(() => child);
+    return child;
+  }
+
+  it('aborts runaway Windows installer recursion and terminates descendants leaf-first', async () => {
+    setPlatform('win32');
+    vi.useFakeTimers();
+    try {
+      const child = mockHeldInstallChild(9000);
+      const runawayTree = Array.from({ length: 17 }, (_, index) => ({
+        pid: 9001 + index,
+        parentPid: index === 0 ? 9000 : 9000 + index,
+        name: index % 2 === 0 ? 'cua-driver.exe' : 'powershell.exe',
+        command: index % 2 === 0 ? 'cua-driver.exe autostart enable' : 'powershell.exe -Verb RunAs',
+      }));
+      runawayTree.push(
+        { pid: 9000, parentPid: 9017, name: 'powershell.exe', command: 'install.ps1' },
+        { pid: 7777, parentPid: 100, name: 'CindyDev.exe', command: 'CindyDev.exe' },
+      );
+      mockProcessSnapshotSpawn(runawayTree);
+      mockDriverSpawn({ stdout: '' });
+
+      const install = installComputerDriver();
+      const assertion = expect(install).rejects.toThrow(/spawned 17 descendant processes \(limit 16\)/);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await assertion;
+
+      const taskkillCall = spawnMock.mock.calls.find((call) => call[0] === 'taskkill');
+      expect(taskkillCall).toBeDefined();
+      const taskkillArgs = taskkillCall?.[1] as string[];
+      expect(taskkillArgs.slice(0, 2)).toEqual(['/F', '/T']);
+      expect(taskkillCall?.[2]).toMatchObject({ stdio: 'ignore', windowsHide: true });
+      const killedPids: number[] = [];
+      for (let i = 2; i < taskkillArgs.length; i += 2) {
+        expect(taskkillArgs[i]).toBe('/PID');
+        killedPids.push(Number(taskkillArgs[i + 1]));
+      }
+      expect(killedPids[0]).toBe(9017);
+      expect(killedPids.at(-1)).toBe(9000);
+      expect(killedPids).toHaveLength(18);
+      expect(killedPids).not.toContain(7777);
+      expect(child.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      setPlatform(originalPlatform);
+    }
+  });
+
+  it('does not abort when descendant count stays within limit or child exits before poll resolves', async () => {
+    vi.useFakeTimers();
+    try {
+      const healthyChild = mockHeldInstallChild(5000);
+      const runHealthy = runProcessWithActivityTimeout('powershell.exe', ['-Command', 'install'], {
+        idleTimeoutMs: 180_000,
+        hardTimeoutMs: 1_800_000,
+        pollIntervalMs: 15_000,
+        sampleTree: async () => null,
+        sampleDescendantPids: async () => [5001, 5002, 5003, 5004],
+        maxDescendantProcesses: 16,
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      healthyChild.stdout.emit('data', Buffer.from('done\n'));
+      healthyChild.emit('close', 0, null);
+      await expect(runHealthy).resolves.toMatchObject({ exitCode: 0 });
+      expect(healthyChild.kill).not.toHaveBeenCalled();
+
+      const lateChild = mockHeldInstallChild(6000);
+      let resolveSample!: (pids: number[] | null) => void;
+      const samplePromise = new Promise<number[] | null>((resolve) => {
+        resolveSample = resolve;
+      });
+      const runLate = runProcessWithActivityTimeout('powershell.exe', ['-Command', 'install'], {
+        idleTimeoutMs: 180_000,
+        hardTimeoutMs: 1_800_000,
+        pollIntervalMs: 15_000,
+        sampleTree: async () => null,
+        sampleDescendantPids: () => samplePromise,
+        maxDescendantProcesses: 2,
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      lateChild.stdout.emit('data', Buffer.from('done\n'));
+      lateChild.emit('close', 0, null);
+      resolveSample([6001, 6002, 6003, 6004]);
+      await expect(runLate).resolves.toMatchObject({ exitCode: 0 });
+      expect(lateChild.kill).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

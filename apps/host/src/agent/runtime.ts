@@ -143,6 +143,7 @@ export interface HostAgentGraphOptions {
   orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
   readSessionForRun?: ReturnType<typeof createHostSessionReader>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
+  onWorktreeChanged?: (sessionId: string) => void;
   isSessionInTurn?: (id: string) => boolean;
   resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
   wakeSession?: (id: string, reason: string) => void;
@@ -642,6 +643,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     codexAccountState: id => options.providerConfig.codexAccounts.codexAccountState(id),
   });
   const startOptions = createHostStartOptions({
+    onWorktreeChanged: options.onWorktreeChanged,
     assertWritable: options.assertWritable, profileHoldGeneration: options.profileHoldGeneration,
     modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
     ensureProviderCatalog: options.ensureProviderCatalog,

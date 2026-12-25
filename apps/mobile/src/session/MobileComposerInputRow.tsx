@@ -99,6 +99,8 @@ export interface MobileComposerInputRowProps {
   onEntryTransitionComplete?(): void;
   collapsedHeight?: number;
   collapsedOverflowText?: string;
+  collapsedOverflowMuted?: boolean;
+  collapsedOpensEditor?: boolean;
   onCollapsedPress?(): void;
   expandToken?: string;
   accessibilityHint?: string;
@@ -167,6 +169,8 @@ export function MobileComposerInputRow({
   onEntryTransitionComplete,
   collapsedHeight,
   collapsedOverflowText,
+  collapsedOverflowMuted = false,
+  collapsedOpensEditor = true,
   onCollapsedPress,
   expandToken,
   accessibilityHint,
@@ -232,7 +236,7 @@ export function MobileComposerInputRow({
   const geometricSingleLine = !cardLayout;
   const collapsedPlaceholder = geometricSingleLine && inputElement == null && value.length === 0 && !!placeholder;
   const collapsedPreview = geometricSingleLine && value.length > 0 && !!collapsedOverflowText;
-  const previewOpensEditor = collapsedPreview && inputElement != null;
+  const previewOpensEditor = collapsedPreview && inputElement != null && collapsedOpensEditor;
   const rowSurface = !collapsedPreview || nativeComposerFrameAvailable
     ? null
     : (StyleSheet.flatten(rowStyle)?.backgroundColor ?? styles.row.backgroundColor);
@@ -394,7 +398,8 @@ export function MobileComposerInputRow({
         accessible={false} importantForAccessibility="no-hide-descendants" pointerEvents="none"
         numberOfLines={1} ellipsizeMode="tail"
         style={[styles.input, previewOpensEditor ? styles.richInputPreview : styles.inputGeometricSingleLine, inputStyle, StyleSheet.absoluteFill,
-          rowSurface != null && { backgroundColor: rowSurface }]}
+          rowSurface != null && { backgroundColor: rowSurface },
+          collapsedOverflowMuted && { color: placeholderTextColor }]}
         testID={`${inputTestID}.collapsedPreview`}
       >{collapsedOverflowText}</Text> : null}
     </>
@@ -424,6 +429,7 @@ export function MobileComposerInputRow({
             geometricSingleLine && inputFrameMinHeight == null && styles.inputFrameSingleLine,
             inputFrameMinHeight != null && { minHeight: inputFrameMinHeight },
             rowSurface != null && styles.inputFramePreviewClip,
+            !cardLayout && voicePlacement?.floating && styles.inputFrameVoiceInset,
             resolvedInputFrameHeight != null && { height: resolvedInputFrameHeight },
             inputFrameAnimatedStyle,
           ]}
@@ -452,7 +458,7 @@ export function MobileComposerInputRow({
             <Pressable accessible={previewOpensEditor} focusable={previewOpensEditor}
               accessibilityRole={previewOpensEditor ? 'button' : undefined}
               accessibilityLabel={previewOpensEditor ? accessibilityLabel : undefined}
-              accessibilityValue={previewOpensEditor ? { text: value } : undefined}
+              accessibilityValue={previewOpensEditor ? { text: collapsedOverflowMuted ? collapsedOverflowText : value } : undefined}
               importantForAccessibility={previewOpensEditor ? 'yes' : 'no-hide-descendants'}
               onPress={onCollapsedPress ?? focusInputKeepingSelection} style={StyleSheet.absoluteFill} testID={testID ? `${testID}.collapsedOpen` : undefined} />
           ) : null}
@@ -657,7 +663,7 @@ export function ComposerResizeGrabber({ onAdjust, panHandlers, gesture, visible,
 const VOICE_WAVE_HALF_CYCLE_MS = 550;
 const VOICE_WAVE_STAGGER_MS = 180;
 
-export function VoiceMicWaveCaret({ barsOnly, color, testID, viewRef }: { barsOnly?: boolean; color: string; testID?: string; viewRef?: Ref<ViewInstance> }) {
+export function VoiceMicWaveCaret({ color, testID, viewRef }: { color: string; testID?: string; viewRef?: Ref<ViewInstance> }) {
   const styles = useThemedStyles(makeMobileComposerInputRowStyles);
   const bar1 = useRef(new Animated.Value(0)).current;
   const bar2 = useRef(new Animated.Value(0)).current;
@@ -714,14 +720,12 @@ export function VoiceMicWaveCaret({ barsOnly, color, testID, viewRef }: { barsOn
       collapsable={false}
       testID={testID}
     >
-      {barsOnly ? null : <Mic color={color} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
-      <View style={[styles.voiceMicBars, barsOnly && styles.voiceMicBarsOnly]}>
+      <Mic color={color} size={iconSize.lg} strokeWidth={iconStroke.regular} />
+      <View style={styles.voiceMicBars}>
         <Animated.View
           style={[
             styles.voiceMicBar,
             styles.voiceMicBarSide,
-            barsOnly && styles.voiceMicBarOnly,
-            barsOnly && styles.voiceMicBarSideOnly,
             { backgroundColor: color },
             animatedBarStyle(bar1),
           ]}
@@ -730,8 +734,6 @@ export function VoiceMicWaveCaret({ barsOnly, color, testID, viewRef }: { barsOn
           style={[
             styles.voiceMicBar,
             styles.voiceMicBarMiddle,
-            barsOnly && styles.voiceMicBarOnly,
-            barsOnly && styles.voiceMicBarMiddleOnly,
             { backgroundColor: color },
             animatedBarStyle(bar2),
           ]}
@@ -740,8 +742,6 @@ export function VoiceMicWaveCaret({ barsOnly, color, testID, viewRef }: { barsOn
           style={[
             styles.voiceMicBar,
             styles.voiceMicBarSide,
-            barsOnly && styles.voiceMicBarOnly,
-            barsOnly && styles.voiceMicBarSideOnly,
             { backgroundColor: color },
             animatedBarStyle(bar3),
           ]}
@@ -808,6 +808,7 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     minWidth: 0,
     position: 'relative',
   },
+  inputFrameVoiceInset: { marginRight: MOBILE_COMPOSER_CONTROL_SIZE + MOBILE_COMPOSER_TOOL_GAP },
   inputFramePreviewClip: { borderRadius: radius.pill, overflow: 'hidden' as const },
   inputLayer: {
     alignSelf: 'stretch',
@@ -920,24 +921,14 @@ const makeMobileComposerInputRowStyles = (colors: ThemeColors) => ({
     top: 6.8,
     width: 6.2,
   },
-  voiceMicBarsOnly: { gap: 2, height: 14, left: 0, position: 'relative', top: 0, width: 11 },
   voiceMicBar: {
     borderRadius: radius.pill,
     width: 1.15,
   },
-  voiceMicBarOnly: {
-    width: 1.8,
-  },
   voiceMicBarSide: {
     height: 3.4,
   },
-  voiceMicBarSideOnly: {
-    height: 6,
-  },
   voiceMicBarMiddle: {
     height: 6.4,
-  },
-  voiceMicBarMiddleOnly: {
-    height: 12,
   },
 } satisfies Record<string, ViewStyle | TextStyle>);

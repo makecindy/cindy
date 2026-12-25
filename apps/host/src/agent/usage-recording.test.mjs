@@ -1,4 +1,4 @@
-import { test, after, before } from 'node:test';
+import { test, after, before, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,6 +14,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.ts';
 import { setSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.ts';
 import * as broadcastTap from '../../../desktop/src/main/device-link/broadcast-tap.ts';
+import { flushSessionPiTurnUsage } from '../../../desktop/src/main/maker-ipc/piUsageReceiptsCore.ts';
 import { recordSessionTurnSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.ts';
 import { setActiveLedgerCurrency } from '../../../desktop/src/main/usage/ledgerCurrency.ts';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
@@ -45,13 +46,23 @@ setActiveLedgerCurrency('USD');
 
 let profileHeld = false;
 let gatewayPricing = null;
+let pricingGate = null;
+mock.timers.enable({ apis: ['setTimeout'] });
+let failPush = false;
+let todaySpendReads = 0;
+const todaySpendPushes = [];
 const usage = createHostUsageRecording({
-  pricing: { getGatewayModelPricing: async () => gatewayPricing, getGatewayModelPricingForModel: async () => gatewayPricing,
+  pricing: { getGatewayModelPricing: async () => { todaySpendReads += 1; await pricingGate?.promise; return gatewayPricing; }, getGatewayModelPricingForModel: async () => gatewayPricing,
     getGatewayAccountCurrency: () => 'USD' },
   isOpenAiSubscriptionProviderId: () => false,
   readGatewayKey: () => 'fixture-gateway-key',
   codexProxyAuthInjection: () => 'env-key',
   isProfileHeld: () => profileHeld,
+  onUsagePush: (channel, payload, ownerStamp) => {
+    if (channel !== 'usage:today-spend-changed') return;
+    todaySpendPushes.push({ payload, ownerStamp });
+    if (failPush) throw new Error('push channel closed');
+  },
 });
 after(async () => {
   usage.close();
@@ -636,5 +647,291 @@ test('usage-recording: successful foreground done clears matching source failure
   } finally {
     unregister();
     clearRouteScopeFailures(scope);
+  }
+});
+
+const refreshMs = 5_000;
+async function sentNow() {
+  for (let i = 0; i < 20; i += 1) await new Promise(resolve => setImmediate(resolve));
+  await flushSessionPiTurnUsage();
+  for (let i = 0; i < 40; i += 1) await new Promise(resolve => setImmediate(resolve));
+  return todaySpendPushes.splice(0);
+}
+async function sentByRefresh() {
+  mock.timers.tick(refreshMs);
+  return sentNow();
+}
+async function quietHarness(options) {
+  const h = harness(options);
+  await sentNow();
+  await sentByRefresh();
+  return h;
+}
+function assertCurrentTotal(push) {
+  assert.equal(push.ownerStamp?.dataOwnerId, 'usage-a');
+  assert.equal(round(push.payload.money.amount), round(globalTotals(ownerA).spend));
+}
+const acpDone = { type: 'done', source: 'acp', data: { type: 'acp/prompt_end', status: 'completed', usageModel: 'gemini-4-neon',
+  usage: { inputTokens: 1000, outputTokens: 180, cacheReadTokens: 200, cacheCreationTokens: 0 } } };
+const running = source => ({ type: 'status', source, data: { isRunning: true } });
+const piRequest = id => ({ type: 'account_usage', source: 'pi', data: { type: 'pi/request_usage', usage: piReceipt(id) } });
+
+for (const [name, options, events] of [
+  ['plugin engine', { agentKind: 'acp' }, [acpDone]],
+  ['Claude subscription', { provider: 'anthropic' }, [running('claude-code'), claudeDone(2)]],
+]) {
+  test(`usage-recording: a ${name} turn refreshes today's spend once, stamped with its account`, async () => {
+    const h = await quietHarness(options);
+    await h.begin();
+    h.reply('today-spend');
+    for (const event of events) h.emit(event);
+    assert.deepEqual(await sentNow(), []);
+    const pushes = await sentByRefresh();
+    assert.ok(h.added().model.input > 0, 'the usage was recorded');
+    assert.equal(pushes.length, 1);
+    assertCurrentTotal(pushes[0]);
+  });
+}
+
+test('usage-recording: a metered cost recorded in the middle of a long turn is sent at once, before the turn ends', async () => {
+  const h = await quietHarness();
+  await h.begin();
+  h.emit(running('claude-code'));
+  h.reply('segment');
+  h.emit({ ...claudeDone(2, 100, 20), turnContinuationId: 1 });
+  const during = await sentNow();
+  assert.equal(during.length, 1);
+  assertCurrentTotal(during[0]);
+  h.emit(claudeDone(3, 150, 30, { modelUsageCumulativeStartsAtZero: undefined }));
+  const atEnd = await sentNow();
+  assert.equal(h.added().spend, 3);
+  assert.equal(atEnd.length, 1);
+  assertCurrentTotal(atEnd[0]);
+  assert.deepEqual(await sentByRefresh(), []);
+});
+
+test('usage-recording: a long Pi turn refreshes today\'s spend while it runs and again after its last cost', async () => {
+  const h = await quietHarness({ agentKind: 'pi', provider: 'xd' });
+  gatewayPricing = xdQuote;
+  try {
+    await h.begin();
+    h.emit(running('pi'));
+    for (const id of ['spend-1', 'spend-2']) {
+      h.emit(piRequest(id));
+      assert.deepEqual(await sentNow(), []);
+      const during = await sentByRefresh();
+      assert.equal(during.length, 1);
+      assertCurrentTotal(during[0]);
+    }
+    h.reply('reply');
+    h.emit({ type: 'done', source: 'pi', data: { usage: piReceipt('spend-3') } });
+    assert.deepEqual(await sentNow(), []);
+    const pushes = await sentByRefresh();
+    assert.equal(receiptRows(ownerA, h.id).length, 3);
+    assert.equal(pushes.length, 1);
+    assertCurrentTotal(pushes[0]);
+  } finally { gatewayPricing = null; }
+});
+
+test('usage-recording: a Pi turn that ends without usage still sends what its requests recorded', async () => {
+  const h = await quietHarness({ agentKind: 'pi' });
+  await h.begin();
+  h.emit(running('pi'));
+  h.emit(piRequest('before-close'));
+  assert.deepEqual(await sentNow(), []);
+  await h.executor.close(h.id);
+  const pushes = await sentByRefresh();
+  assert.equal(pushes.length, 1);
+  assertCurrentTotal(pushes[0]);
+});
+
+test('usage-recording: refreshes close together are merged and the last cost is never lost', async () => {
+  const h = await quietHarness({ agentKind: 'pi', provider: 'xd' });
+  gatewayPricing = xdQuote;
+  try {
+    await h.begin();
+    h.emit(piRequest('merge-1'));
+    assert.deepEqual(await sentNow(), []);
+    mock.timers.tick(refreshMs - 100);
+    h.emit(piRequest('merge-2'));
+    assert.deepEqual(await sentNow(), []);
+    mock.timers.tick(100);
+    const merged = await sentNow();
+    assert.equal(merged.length, 1);
+    assertCurrentTotal(merged[0]);
+    h.emit(piRequest('merge-3'));
+    assert.deepEqual(await sentNow(), []);
+    const last = await sentByRefresh();
+    assert.equal(last.length, 1);
+    assert.ok(last[0].payload.money.amount > merged[0].payload.money.amount);
+    assertCurrentTotal(last[0]);
+    assert.deepEqual(await sentByRefresh(), []);
+  } finally { gatewayPricing = null; }
+});
+
+test('usage-recording: today\'s spend read for a finished turn is not sent after the account changes', async () => {
+  const h = await quietHarness({ agentKind: 'acp' });
+  pricingGate = Promise.withResolvers();
+  try {
+    await h.begin();
+    h.reply('late');
+    h.emit(acpDone);
+    await sentNow();
+    assert.deepEqual(await sentByRefresh(), []);
+    configureHostOwner({ userDataDir: root, ownerId: 'usage-b' });
+    useOwner(ownerB);
+    pricingGate.resolve();
+    assert.deepEqual(await sentNow(), []);
+    assert.equal(h.added().model.input, 1000);
+  } finally {
+    pricingGate = null;
+    configureHostOwner({ userDataDir: root, ownerId: 'usage-a' });
+    useOwner(ownerA);
+  }
+});
+
+test('usage-recording: a metered cost of the previous account is not sent to the next one', async () => {
+  const h = await quietHarness();
+  try {
+    await h.begin();
+    h.emit(running('claude-code'));
+    h.reply('late-metered');
+    h.emit(claudeDone(2));
+    configureHostOwner({ userDataDir: root, ownerId: 'usage-b' });
+    assert.deepEqual(await sentNow(), []);
+    assert.equal(h.added().spend, 2);
+  } finally { configureHostOwner({ userDataDir: root, ownerId: 'usage-a' }); }
+});
+
+test('usage-recording: a push that cannot be delivered leaves the turn recorded', async () => {
+  const h = await quietHarness();
+  failPush = true;
+  try {
+    await h.begin();
+    h.emit(running('claude-code'));
+    h.reply('undelivered');
+    h.emit(claudeDone(2));
+    assert.equal((await sentNow()).length, 1);
+    assert.equal(h.added().task.amount, 2);
+    assert.equal(h.added().spend, 2);
+    assert.deepEqual(Object.values(turnCostOf(ownerA, h.id)), [2]);
+  } finally { failPush = false; }
+});
+
+test('usage-recording: a Pi turn with a cost every second for a minute reads the total 12 times', async () => {
+  const h = await quietHarness({ agentKind: 'pi', provider: 'xd' });
+  gatewayPricing = xdQuote;
+  todaySpendReads = 0;
+  const pushes = [];
+  try {
+    await h.begin();
+    h.emit(running('pi'));
+    for (let second = 0; second < 60; second += 1) {
+      h.emit(piRequest(`minute-${second}`));
+      pushes.push(...await sentNow());
+      mock.timers.tick(1_000);
+      pushes.push(...await sentNow());
+    }
+    pushes.push(...await sentByRefresh());
+    assert.equal(receiptRows(ownerA, h.id).length, 60);
+    assert.deepEqual({ reads: todaySpendReads, pushes: pushes.length }, { reads: 12, pushes: 12 });
+    assertCurrentTotal(pushes.at(-1));
+  } finally { gatewayPricing = null; }
+});
+
+test('usage-recording: a refresh waiting while the account changes reads and stamps the new account only', async () => {
+  const h = await quietHarness();
+  await h.begin();
+  h.emit(running('claude-code'));
+  h.reply('waiting');
+  h.emit(claudeDone(2));
+  await sentNow();
+  const pi = harness({ agentKind: 'pi' });
+  await pi.begin();
+  pi.emit(piRequest('waiting-refresh'));
+  assert.deepEqual(await sentNow(), []);
+  configureHostOwner({ userDataDir: root, ownerId: 'usage-b' });
+  useOwner(ownerB);
+  try {
+    const pushes = await sentByRefresh();
+    assert.ok(globalTotals(ownerA).spend > 0);
+    assert.equal(pushes.length, 1);
+    assert.equal(pushes[0].ownerStamp?.dataOwnerId, 'usage-b');
+    assert.equal(pushes[0].payload.money.amount, globalTotals(ownerB).spend);
+  } finally {
+    configureHostOwner({ userDataDir: root, ownerId: 'usage-a' });
+    useOwner(ownerA);
+  }
+});
+
+test('usage-recording: a total being read when the recorder closes is not sent', async () => {
+  const h = await quietHarness({ agentKind: 'acp' });
+  pricingGate = Promise.withResolvers();
+  try {
+    await h.begin();
+    h.reply('closing');
+    h.emit(acpDone);
+    await sentNow();
+    todaySpendReads = 0;
+    assert.deepEqual(await sentByRefresh(), []);
+    assert.equal(todaySpendReads, 1);
+    usage.close();
+    pricingGate.resolve();
+    assert.deepEqual(await sentNow(), []);
+  } finally {
+    pricingGate = null;
+    usage.open();
+  }
+});
+
+test('usage-recording: a refresh dropped by close does not block refreshes after it opens again', async () => {
+  const h = await quietHarness({ agentKind: 'acp' });
+  await h.begin();
+  h.reply('before-close');
+  h.emit(acpDone);
+  await sentNow();
+  usage.close();
+  assert.deepEqual(await sentByRefresh(), []);
+  usage.open();
+  const next = harness({ agentKind: 'acp' });
+  await next.begin();
+  next.reply('after-open');
+  next.emit(acpDone);
+  assert.deepEqual(await sentNow(), []);
+  const pushes = await sentByRefresh();
+  assert.equal(pushes.length, 1);
+  assertCurrentTotal(pushes[0]);
+});
+
+test('usage-recording: draining drops the waiting refresh, and the next account still refreshes', async () => {
+  const h = await quietHarness({ agentKind: 'pi', provider: 'xd' });
+  gatewayPricing = xdQuote;
+  try {
+    await h.begin();
+    h.emit(running('pi'));
+    h.emit(piRequest('before-drain'));
+    assert.deepEqual(await sentNow(), []);
+    h.emit(piRequest('during-drain'));
+    await usage.drain();
+    todaySpendReads = 0;
+    assert.deepEqual(await sentByRefresh(), []);
+    assert.equal(todaySpendReads, 0);
+
+    configureHostOwner({ userDataDir: root, ownerId: 'usage-b' });
+    useOwner(ownerB);
+    usage.open();
+    const next = harness({ agentKind: 'pi', provider: 'xd' });
+    await next.begin();
+    next.emit(piRequest('next-account'));
+    assert.deepEqual(await sentNow(), []);
+    const pushes = await sentByRefresh();
+    assert.equal(pushes.length, 1);
+    assert.equal(pushes[0].ownerStamp?.dataOwnerId, 'usage-b');
+    assert.equal(round(pushes[0].payload.money.amount), round(globalTotals(ownerB).spend));
+  } finally {
+    gatewayPricing = null;
+    configureHostOwner({ userDataDir: root, ownerId: 'usage-a' });
+    useOwner(ownerA);
+    usage.open();
   }
 });

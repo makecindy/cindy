@@ -3,6 +3,12 @@ import { invokeOpenPath } from '../openPath';
 import { shouldShowOpenPathError } from '../../shared/openPathResult';
 
 describe('openPath IPC result boundary', () => {
+  it('adds the selected editor only to an explicit task directory request', async () => {
+    const invoke = vi.fn().mockResolvedValue({ success: true });
+    await expect(invokeOpenPath(invoke, '/project', 'vscode')).resolves.toEqual({ success: true });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('shell:open-path', '/project', 'vscode');
+  });
+
   it.each([
     { success: true },
     { success: false, error: 'Path must be absolute' },

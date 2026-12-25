@@ -318,7 +318,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
   const senderBotId = plugin ? undefined : optionalBoundedId(sender.botId, 128);
   const senderBotName = senderBotId ? sanitizeSourceName(sender.botName) : undefined;
   const senderGroupId = plugin || senderBotId ? undefined : optionalBoundedId(sender.groupId, 128);
-  const senderGroupName = senderGroupId ? sanitizeSourceName(sender.groupName) : undefined;
+  const senderGroupName = senderGroupId || senderBotId ? sanitizeSourceName(sender.groupName) : undefined;
   return {
     plugin,
     senderPluginId,
@@ -331,6 +331,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
     senderMessageClientId: plugin ? undefined : sanitizeSourceMessageClientId(sender.messageClientId),
     senderPluginName: plugin ? sanitizeSourceName(sender.name) : undefined,
     senderReplyUnavailable: !plugin && typeof sender.replyUnavailable === 'boolean' ? sender.replyUnavailable : undefined,
+    senderGroupReplyUnavailable: !plugin && sender.groupReplyUnavailable === true ? true : undefined,
     actor: plugin ? { pluginId: senderPluginId! } : { sessionId: senderSessionId! },
   };
 }
@@ -427,6 +428,7 @@ export function createSessionHandoffHandler(deps: {
       senderMessageClientId,
       senderPluginName,
       senderReplyUnavailable,
+      senderGroupReplyUnavailable,
       actor,
     } = parseHandoffSender(request.sender, request.requestSource !== undefined);
     const leaseMode = request.taskActionLease === TASK_ACTION_LEASE_VERSION;
@@ -525,6 +527,7 @@ export function createSessionHandoffHandler(deps: {
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
         ...(senderBotId ? { senderBotId, ...(senderBotName ? { senderBotName } : {}) } : {}),
         ...(senderReplyUnavailable ? { replyUnavailable: true } : {}),
+        ...(senderGroupReplyUnavailable ? { groupReplyUnavailable: true } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
       resumeWithStoredPermissionMode: true,
       ...(silent

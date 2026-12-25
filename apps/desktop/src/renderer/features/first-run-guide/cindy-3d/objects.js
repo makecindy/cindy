@@ -15,6 +15,7 @@ import {
   stroke,
   white,
 } from './shapes.js';
+import { sharedResources } from './resources.js';
 
 const graphite = polymer(0x2a2b30, { roughness: 0.48 });
 const muted = polymer(0x93969f);
@@ -58,6 +59,9 @@ function coin(parent, material, radius, depth, bevel, ...position) {
 const enamel = polymer(0x171923, { roughness: 0.41, clearcoat: 0.38, clearcoatRoughness: 0.32 });
 const pearl = polymer(0xedeef3, { roughness: 0.32, metalness: 0.22 });
 const satin = polymer(0x787d92, { roughness: 0.45, metalness: 0.17 });
+for (const material of [graphite, muted, ceramic, trim, glass, scarlet, enamel, pearl, satin]) {
+  sharedResources.add(material);
+}
 
 function check(parent, size, material, ...position) {
   const group = place(parent, new THREE.Group(), ...position);

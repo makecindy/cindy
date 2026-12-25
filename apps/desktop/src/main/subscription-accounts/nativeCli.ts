@@ -22,6 +22,7 @@ import { parseClaudeOAuthUsageResponse } from '../../shared/claudeSubscriptionUs
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { AccountServiceUnreachableError, CodexAccountReadClosedError, isAccountServiceUnreachable } from './accountServiceError.js';
+import { codexResetCreditExpiries } from './codexResetCredits.js';
 
 export async function readLegacyCodexAccount(): Promise<AuthState> {
   const { desktopCodexAuthAdapter } = await import('../maker-host/auth-adapters.js');
@@ -271,17 +272,6 @@ export async function readNativeAccountUsage(
     codexPlan: typeof rateLimits?.rateLimits?.planType === 'string'
       ? rateLimits.rateLimits.planType.trim() || undefined : undefined,
   };
-}
-
-function codexResetCreditExpiries(raw: unknown): number[] {
-  const credits = (raw as { rateLimitResetCredits?: { credits?: unknown } } | null)?.rateLimitResetCredits?.credits;
-  if (!Array.isArray(credits)) return [];
-  return credits.flatMap((credit) => {
-    const { status, resetType, expiresAt } = (credit ?? {}) as Record<string, unknown>;
-    return status === 'available' && resetType === 'codexRateLimits'
-      && typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > 0
-      ? [expiresAt * 1000] : [];
-  }).sort((a, b) => a - b);
 }
 
 function codexCredits(raw: unknown) {

@@ -190,6 +190,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
       return compactSessionToolResults(db, txArgs);
     case 'session.agentSwitchFallback':
       return sessionAgentSwitchFallback(db, txArgs);
+    case 'session.agentSwitchWithBoundary':
+      return sessionAgentSwitchWithBoundary(db, txArgs, assertCommit);
     case 'context.rebuild':
       return contextRebuild(db, txArgs, assertCommit);
     case 'pluginTasks.createPage':
@@ -2299,6 +2301,35 @@ function sessionAgentSwitchFallback(db: Database.Database, args: unknown): void 
   transaction();
 }
 
+function sessionAgentSwitchWithBoundary(db: Database.Database, args: unknown, assertCommit?: () => void): void {
+  const payload = asRecord(args, 'session.agentSwitchWithBoundary args');
+  const sessionId = expectString(payload.sessionId, 'sessionId');
+  const row = asRecord(payload.row, 'row');
+  const rowSql = expectString(row.sql, 'row.sql');
+  if (!Array.isArray(row.params)) throw Object.assign(new Error('row.params must be an array'), { code: 'INVALID_PARAMS' });
+  const rowParams = row.params as unknown[];
+  if (!/^update "sessions" set /.test(rowSql) || !rowSql.endsWith(' where "sessions"."id" = ?') || rowParams[rowParams.length - 1] !== sessionId) {
+    throw Object.assign(new Error('Agent switch row must update only its own session'), { code: 'INVALID_PARAMS' });
+  }
+  const boundary = asRecord(payload.boundary, 'boundary');
+  const boundaryId = expectString(boundary.id, 'boundary.id');
+  const boundaryClientId = expectString(boundary.clientId, 'boundary.clientId');
+  const boundaryContent = expectString(boundary.content, 'boundary.content');
+  const boundaryCreatedAt = expectNumber(boundary.createdAt, 'boundary.createdAt');
+  const transaction = db.transaction(() => {
+    assertCommit?.();
+    if (db.prepare(rowSql).run(...rowParams).changes !== 1) {
+      throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
+    }
+    db.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at) VALUES (?, ?, ?, 'agent_switch', ?, NULL, NULL, NULL, ?)",
+    ).run(boundaryId, boundaryClientId, sessionId, boundaryContent, boundaryCreatedAt);
+    db.prepare('UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?').run(sessionId);
+    assertCommit?.();
+  });
+  return assertCommit ? transaction.immediate() : transaction();
+}
+
 function contextRebuild(db: Database.Database, args: unknown, assertCommit?: () => void): { updatedAt: number; reused?: true } | undefined {
   const payload = asRecord(args, 'context.rebuild args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
@@ -2686,6 +2717,7 @@ function messageDelete(
       }
       return target;
     });
+    const effectiveWindow = scoped ? proof?.roundWindow ?? null : subagentTurnWindow;
     const evidence = proof?.evidence ?? planMessageDelete(db, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
@@ -2731,9 +2763,9 @@ function messageDelete(
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId) as Array<{ id: string }>;
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
-      if (subagentTurnWindow) {
+      if (effectiveWindow) {
         const parentlessRows = (
-          subagentTurnWindow.startedAtExclusive === undefined
+          effectiveWindow.startedAtExclusive === undefined
             ? db.prepare(
                 `SELECT id
                    FROM subagent_runs
@@ -2742,7 +2774,7 @@ function messageDelete(
                     AND rewind_at IS NULL
                     AND deleted_at IS NULL
                     AND started_at >= ?`,
-              ).all(sessionId, subagentTurnWindow.startedAtInclusive)
+              ).all(sessionId, effectiveWindow.startedAtInclusive)
             : db.prepare(
                 `SELECT id
                    FROM subagent_runs
@@ -2754,8 +2786,8 @@ function messageDelete(
                     AND started_at < ?`,
               ).all(
                 sessionId,
-                subagentTurnWindow.startedAtInclusive,
-                subagentTurnWindow.startedAtExclusive,
+                effectiveWindow.startedAtInclusive,
+                effectiveWindow.startedAtExclusive,
               )
         ) as Array<{ id: string }>;
         for (const row of parentlessRows) subagentRunIds.add(row.id);

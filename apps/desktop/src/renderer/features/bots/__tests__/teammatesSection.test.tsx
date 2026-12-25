@@ -2135,9 +2135,112 @@ it('hides partner tasks when collapsing the teammates section across icons and l
   cleanup();
   await renderSidebar();
 
-  expect(await screen.findByRole('button', { name: 'Quiet Bot · bots.workspace.summaryInProgress:{"count":1}' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: 'Quiet Bot · bots.avatarStatus.running' })).toBeTruthy();
   expect(screen.queryByTestId('bot-icons-active-toggle')).toBeNull();
   expect(screen.queryByText('Build partner release')).toBeNull();
+});
+
+it('counts only awaiting tasks on partner toggles and hides the count after approval while keeping reported tasks reachable', async () => {
+  const reportedA = {
+    id: 'reported-a', title: 'Reported A', status: 'active',
+    createdAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T10:00:00Z', workingDir: '/tmp/app',
+    lastTurnEndedAt: Date.parse('2026-12-06T09:30:00Z'),
+  } as Session;
+  const reportedB = {
+    ...reportedA, id: 'reported-b', title: 'Reported B',
+    lastTurnEndedAt: Date.parse('2026-12-06T09:40:00Z'),
+  };
+  const approval = {
+    ...reportedA, id: 'approval', title: 'Approve deploy', lastTurnEndedAt: undefined,
+  };
+  const running = {
+    ...reportedA, id: 'running', title: 'Running analysis', lastTurnEndedAt: undefined,
+  };
+  const summaryFor = (
+    attention: ReadonlyMap<string, 'awaiting'>,
+    runningIds: ReadonlySet<string>,
+  ) => workspaceData.classifyBotWorkspaceTasks(
+    [reportedA, reportedB, approval, running], runningIds, attention, new Map(), () => null,
+  );
+  let summary = summaryFor(new Map([['approval', 'awaiting']]), new Set(['running']));
+  expect(summary.awaitingCount).toBe(1);
+  expect(summary.workingCount).toBe(1);
+  expect(summary.sidebarTasks).toHaveLength(4);
+  const spy = vi.spyOn(workspaceData, 'useBotNestedTasksMap')
+    .mockImplementation(() => new Map([['local:mate', summary]]));
+  localStorage.setItem('bots.sidebar.pendingTaskOpenTarget', 'main');
+  try {
+    mocks.profiles = [bot({ id: 'mate', name: 'Mate' })];
+    writeTeammatesViewMode('fixture-owner', 'list');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+    const view = await renderSidebar();
+    const toggle = screen.getByTestId('bot-nested-toggle');
+    expect(toggle.getAttribute('aria-label')).toBe(translate('bots.workspace.needsResponse', { count: 1 }));
+
+    summary = summaryFor(new Map(), new Set(['running', 'approval']));
+    expect(summary.awaitingCount).toBe(0);
+    view.rerender(<TeammatesSection />);
+    const approvedToggle = screen.getByTestId('bot-nested-toggle');
+    expect(approvedToggle.getAttribute('aria-label')).toBe(translate('bots.workspace.expandNested'));
+    expect(approvedToggle.getAttribute('aria-label')).not.toContain('count');
+    fireEvent.click(approvedToggle);
+    const viewAll = screen.getByTestId('bot-nested-view-all');
+    fireEvent.click(viewAll);
+    expect(screen.getByRole('button', { name: 'Reported A' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reported B' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reported A' }));
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/cc-agent/reported-a'));
+  } finally {
+    spy.mockRestore();
+    localStorage.removeItem('bots.sidebar.pendingTaskOpenTarget');
+  }
+});
+
+it('shows only the awaiting count on avatar labels and icon strip summaries until approval clears it', async () => {
+  const reportedA = {
+    id: 'reported-a', title: 'Reported A', status: 'active',
+    createdAt: '2026-12-06T09:00:00Z', updatedAt: '2026-12-06T10:00:00Z', workingDir: '/tmp/app',
+    lastTurnEndedAt: Date.parse('2026-12-06T09:30:00Z'),
+  } as Session;
+  const reportedB = {
+    ...reportedA, id: 'reported-b', title: 'Reported B',
+    lastTurnEndedAt: Date.parse('2026-12-06T09:40:00Z'),
+  };
+  const approval = { ...reportedA, id: 'approval', title: 'Approve deploy', lastTurnEndedAt: undefined };
+  const running = { ...reportedA, id: 'running', title: 'Running analysis', lastTurnEndedAt: undefined };
+  const summaryFor = (
+    attention: ReadonlyMap<string, 'awaiting'>,
+    runningIds: ReadonlySet<string>,
+  ) => workspaceData.classifyBotWorkspaceTasks(
+    [reportedA, reportedB, approval, running], runningIds, attention, new Map(), () => null,
+  );
+  let summary = summaryFor(new Map([['approval', 'awaiting']]), new Set(['running']));
+  const spy = vi.spyOn(workspaceData, 'useBotNestedTasksMap')
+    .mockImplementation(() => new Map([['local:mate', summary]]));
+  try {
+    mocks.profiles = [bot({ id: 'mate', name: 'Mate' })];
+    writeTeammatesViewMode('fixture-owner', 'icons');
+    writeTeammatesSectionCollapsed('fixture-owner', false);
+    const view = await renderSidebar();
+    expect(screen.getByRole('button', {
+      name: `Mate · ${translate('bots.workspace.needsResponse', { count: 1 })}`,
+    })).toBeTruthy();
+    const stripToggle = screen.getByTestId('bot-icons-active-toggle');
+    expect(stripToggle.textContent).toBe(translate('bots.workspace.needsResponse', { count: 1 }));
+    expect(stripToggle.getAttribute('aria-label')).toBe(translate('bots.workspace.needsResponse', { count: 1 }));
+
+    summary = summaryFor(new Map(), new Set(['running', 'approval']));
+    view.rerender(<TeammatesSection />);
+    expect(screen.getByRole('button', { name: 'Mate · bots.avatarStatus.running' })).toBeTruthy();
+    const approvedStrip = screen.getByTestId('bot-icons-active-toggle');
+    expect(approvedStrip.textContent).toBe('');
+    expect(approvedStrip.getAttribute('aria-label')).toBe(translate('bots.workspace.expandNested'));
+    fireEvent.click(approvedStrip);
+    expect(approvedStrip.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByTestId('bot-icons-view-all')).toBeTruthy();
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it('resets a target partner glance tab back to overview on click even when switching from another partner', async () => {
