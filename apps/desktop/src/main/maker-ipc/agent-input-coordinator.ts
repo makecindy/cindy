@@ -3526,7 +3526,7 @@ export class AgentInputCoordinator {
         const imagePromptRejected = err instanceof TurnDispatchRejectedError && err.diagnostic === 'acp-image-prompt-too-large';
         const imageRejected = imagePromptRejected || isImageInputUnsupportedError(err);
         const uncertain = !imageRejected && isSteerDeliveryUncertainError(err);
-        const keepTurnFailure = steersStoredQueueItem && latest.recovery?.kind === 'active-turn'
+        const keepTurnFailure = latest.recovery?.kind === 'active-turn'
           && !imageRejected && !uncertain;
         if (!keepTurnFailure) {
           latest.error = imagePromptRejected ? `provider-rejected-before-dispatch: ${ACP_IMAGE_PROMPT_TOO_LARGE}` : errorMessage(err);
