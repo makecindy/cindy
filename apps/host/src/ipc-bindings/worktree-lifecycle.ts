@@ -28,7 +28,7 @@ const discardResult = { result: { discarded: 'required', branchDeleted: 'optiona
 const worktreeMetaFields = {
   sessionId: 'required', name: 'required', path: 'required', baseRepo: 'required', branch: 'required',
   sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
-  quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional',
+  quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', pendingCommit: 'optional', projectSubdir: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional',
   multiboxEnv: 'optional', multiboxWarnings: 'optional', pendingSessionTransfer: 'optional', ownerStamp: 'optional',
 } as const satisfies ResultFields<HostCreatedWorktreeMeta>;
 

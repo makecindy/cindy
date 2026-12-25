@@ -360,6 +360,12 @@ export async function resumePersistedRemoteCreation(
   const effectiveCreateArgs: DeviceLinkCreateArgs = {
     ...(record.createArgs as unknown as DeviceLinkCreateArgs),
   };
+  const worktreeProjectDir = record.worktree?.enabled && record.worktree.onDemand &&
+    record.worktree.workingDir && record.worktree.workingDir !== record.worktree.baseRepo
+    ? record.worktree.workingDir : undefined;
+  if (worktreeProjectDir && effectiveCreateArgs.projectDir === undefined) {
+    effectiveCreateArgs.projectDir = worktreeProjectDir;
+  }
   const files = fromOutboxAttachments(record.firstMessage.attachments);
   const nowIso = record.firstMessage.createdAt;
   const message: ChatMessage = {
@@ -518,6 +524,7 @@ export async function resumePersistedRemoteCreation(
               sourceBranch: record.worktree.sourceBranch ?? 'HEAD',
               ...(record.worktree.onDemand ? { onDemand: true, agentKind: record.worktree.agentKind } : {}),
               ...(record.worktree.sparseProfile ? { sparseProfile: record.worktree.sparseProfile } : {}),
+              ...(worktreeProjectDir ? { projectDir: worktreeProjectDir } : {}),
               resolveName: async (name) => {
                 try {
                   return await resolveTaskWorktreeName(record.firstMessage.content, name);

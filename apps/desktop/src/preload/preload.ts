@@ -5682,6 +5682,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     name: string;
     sourceBranch: string;
     sparseProfile?: string;
+    projectDir?: string;
   }): Promise<unknown> => ipcRenderer.invoke('worktree:create', req),
   worktreeDetectCwd: (req: { cwd: string }): Promise<unknown> =>
     ipcRenderer.invoke('worktree:detect-cwd', req),

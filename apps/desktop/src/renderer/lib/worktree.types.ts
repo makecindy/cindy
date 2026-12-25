@@ -12,6 +12,7 @@ export interface WorktreeMeta {
   sourceBranch: string;
   createdAt: string;
   pendingCommit?: string;
+  projectSubdir?: string;
   quarantinePath?: string;
   sparseProfile?: string;
   multiboxEnv?: Record<string, string>;
@@ -42,6 +43,7 @@ export interface CreateWorktreeReq {
   name: string;
   sourceBranch: string;
   sparseProfile?: string;
+  projectDir?: string;
 }
 
 export type CreateWorktreeResp =

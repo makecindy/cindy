@@ -1,5 +1,5 @@
-import { isReviewSensitiveCredentialPath } from '@cindy/maker-core';
 import { GitExecError, gitExec } from './gitExec.js';
+import { isSafeProjectSubdir } from './projectSubdir.js';
 
 const sha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const maxBytes = 24 * 1024;
@@ -13,9 +13,18 @@ type Item =
   | { path: string; line: number; text: string; part?: number };
 
 function safePath(value: string): boolean {
-  if (Buffer.byteLength(value) > 2048 || /[\\:\p{Cc}\p{Cf}\uFFFD]/u.test(value)) return false;
-  if (value.split('/').some(part => !part || /[. ]$/.test(part) || /^(?:\.git|git~1)$/i.test(part))) return false;
-  return !isReviewSensitiveCredentialPath('/' + value);
+  return isSafeProjectSubdir(value);
+}
+
+async function snapshotSubdir(
+  git: (argv: string[], maxBuffer?: number) => Promise<string>, commit: string, subdir: string | undefined,
+): Promise<string> {
+  if (typeof subdir !== 'string' || !safePath(subdir)) return '';
+  try {
+    return (await git(['cat-file', '-t', `${commit}:${subdir}`])).trim() === 'tree' ? subdir : '';
+  } catch {
+    return '';
+  }
 }
 
 function pageNumber(value: unknown, fallback: number, min: number): number {
@@ -120,7 +129,7 @@ function* changes(output: string): Generator<Item> {
 }
 
 export async function readProjectSnapshot(
-  baseRepo: string, commit: string, operation: string, args: Record<string, unknown>,
+  baseRepo: string, commit: string, operation: string, args: Record<string, unknown>, projectSubdir?: string,
 ): Promise<string> {
   const search = operation === 'snapshot_search';
   const history = ['snapshot_log', 'snapshot_show', 'snapshot_branches'].includes(operation);
@@ -130,8 +139,8 @@ export async function readProjectSnapshot(
     || Object.keys(args).some(key => ![history ? 'sha' : 'path', 'limit', 'offset'].includes(key) && !(search && key === 'query'))) {
     throw new Error('Invalid project snapshot request');
   }
-  const path = args.path === undefined || args.path === '.' ? '' : args.path;
-  if (typeof path !== 'string' || (path && !safePath(path)) || (!path && operation === 'snapshot_read')) {
+  const requestedPath = args.path === undefined || args.path === '.' ? '' : args.path;
+  if (typeof requestedPath !== 'string' || (requestedPath && !safePath(requestedPath)) || (!requestedPath && operation === 'snapshot_read')) {
     throw new Error('Invalid project snapshot path');
   }
   const limit = Math.min(200, pageNumber(args.limit, 80, 1));
@@ -153,6 +162,9 @@ export async function readProjectSnapshot(
     if ((await git(['cat-file', '-t', target])).trim() !== 'commit') throw new Error('Snapshot requires a commit');
     await git(['merge-base', '--is-ancestor', target, commit]);
   }
+  const path = args.path === undefined && (operation === 'snapshot_list' || operation === 'snapshot_search')
+    ? await snapshotSubdir(git, commit, projectSubdir)
+    : requestedPath;
   let result: Iterable<Item>;
   let skip = offset;
   if (operation === 'snapshot_log') {

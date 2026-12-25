@@ -238,6 +238,23 @@ describe('createRemoteSessionWithPrecreatedWorktree', () => {
       expect(ledgerRecords).toEqual([expect.objectContaining({ path: WORKTREE_PATH, phase: 'precreated' })]);
     });
 
+    it('includes the initiating project directory for on-demand worktrees', async () => {
+      const invoke = vi.fn(async (_channel: string, [request]: unknown[]) => ({
+        ok: true,
+        meta: { ...(request as object), path: WORKTREE_PATH, branch: 'cindy/quiet-otter',
+          createdAt: '2026-11-25T00:00:00.000Z' },
+      }));
+      await expect(precreateRemoteDraftWorktree({
+        deviceId: DEVICE_ID, sessionId: SESSION_ID, dataOwnerId: 'owner-1', baseRepo: '/repo', name: '',
+        sourceBranch: 'main', onDemand: true, agentKind: 'codex', projectDir: '/repo/group-a/project-a',
+        resolveName: async () => 'quiet-otter', makeRecoveryKey: () => RECOVERY_KEY,
+        invoke, isCurrent: () => true, progress: { start: vi.fn(), named: vi.fn(), end: vi.fn() },
+      })).resolves.toMatchObject({ ok: true, path: WORKTREE_PATH });
+      expect(invoke).toHaveBeenCalledWith('worktree:create', [expect.objectContaining({
+        onDemand: true, agentKind: 'codex', projectDir: '/repo/group-a/project-a',
+      })]);
+    });
+
     it('drops the obligation and reports the error when the computer refuses the checkout', async () => {
       const invoke = vi.fn(async () => ({ ok: false, error: { kind: 'not-a-git-repo', message: 'not a repo' } }));
       await expect(precreate(invoke, 'feature/x')).resolves.toEqual({

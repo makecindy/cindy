@@ -39,8 +39,14 @@ export function withProjectCheckout(
 ): AgentSessionHandle {
   const snapshot = query.snapshot;
   if (!snapshot) return initial;
+  const baseBranch = snapshot.baseBranch?.trim();
+  const subdir = snapshot.subdir?.trim();
   const note = 'The project is pinned to Git commit ' + snapshot.commit +
-    '. Use cindy_project_query with snapshot_list, snapshot_read or snapshot_search to inspect this commit. ' +
+    (baseBranch ? ' on base branch ' + baseBranch : '') + '.' +
+    (subdir ? ' The project lives in the repository subdirectory ' + JSON.stringify(subdir) +
+      '; snapshot paths are relative to the repository root, snapshot_list and snapshot_search default to this subdirectory, ' +
+      'and the checkout after cindy_request_worktree starts in it.' : '') +
+    ' Use cindy_project_query with snapshot_list, snapshot_read or snapshot_search to inspect this commit. ' +
     'Use snapshot_log for local history, snapshot_show for changed files and snapshot_branches for containing local branches. ' +
     'These three accept optional sha (full lowercase hash of this commit or an ancestor). ' +
     'Files are not checked out yet. Read files only at the pinned commit. Do not inspect a parent directory. ' +
@@ -215,6 +221,7 @@ export function withProjectCheckout(
           await snapshot.activate(signal);
           activatedCheckout = true;
           snapshot.activated = true;
+          if (snapshot.checkoutWorkingDir) changes.workingDir = snapshot.checkoutWorkingDir;
           signal.throwIfAborted();
           const resumed = await resume(reopenSource, signal, changes);
           next = resumed;
@@ -235,7 +242,9 @@ export function withProjectCheckout(
           signal.throwIfAborted();
           await beforeContinue?.(signal);
           signal.throwIfAborted();
-          const followup = withNote(input.message, 'The isolated checkout is ready at the requested commit. ' +
+          const checkoutSubdir = snapshot.checkoutWorkingDir ? snapshot.subdir?.trim() : undefined;
+          const followup = withNote(input.message, 'The isolated checkout is ready at the requested commit' +
+            (checkoutSubdir ? ' in repository subdirectory ' + JSON.stringify(checkoutSubdir) : '') + '. ' +
             'Continue the pending user request below with normal project tools. Respect later instructions. ' +
             'Do not repeat actions already completed during the query.');
           await resumed.send(followup, {

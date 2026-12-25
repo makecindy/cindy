@@ -372,6 +372,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
           }
           const createRequest = buildWorktreeCreateRequest({
             ...onDemandWorktreeRequest(wt.onDemand === true && detected.supportsOnDemand === true && !effectiveDraft.pluginEngine, effectiveDraft.agentKind, effectiveDraft.agentDeviceId),
+            projectDir: wt.workingDir,
             sessionId: currentRecord.item.sessionId,
             eligibility: { status: 'eligible', baseRepo, sourceBranch },
             sourceBranch,

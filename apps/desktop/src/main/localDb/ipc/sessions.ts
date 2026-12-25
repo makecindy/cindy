@@ -13,6 +13,7 @@ import { runProjectArchive } from '../projectArchive.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict, type SessionRowSnapshot } from '../sessionDispatchSnapshot.js';
 import { commitProvisionalSession as commitSessionDraft, discardProvisionalSessionRow as discardSessionDraft } from '../sessionDraftLifecycle.js';
 import { createUserSession, withWorktreeMutation, type UserSessionCreatePorts } from './createUserSession.js';
+import { setSessionWorkingDir } from './sessionWorkingDirCore.js';
 import {
   assertReviewSessionPatchAllowed,
   assertSessionWorkspaceKindPatch,
@@ -2655,6 +2656,23 @@ export async function setWorktreePathInDb(
   } catch (err) {
     log.warn(
       `[localDb] setWorktreePathInDb failed for ${sessionId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+}
+
+export async function setSessionWorkingDirInDb(
+  sessionId: string,
+  workingDir: string,
+): Promise<void> {
+  invalidateSessionGetFlight(sessionId);
+  try {
+    await setSessionWorkingDir(getDbClient(), sessionId, workingDir);
+  } catch (err) {
+    log.warn(
+      `[localDb] setSessionWorkingDirInDb failed for ${sessionId}:`,
       err instanceof Error ? err.message : String(err),
     );
   } finally {

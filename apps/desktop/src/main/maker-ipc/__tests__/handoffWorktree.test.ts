@@ -135,6 +135,23 @@ describe('prepareHandoffWorktree', () => {
     });
   });
 
+  it('passes the initiating project directory only for on-demand worktrees inside the repository', async () => {
+    const subdir = path.join(BASE, 'group-a', 'project-a');
+    const onDemandDeps = makeDeps();
+    await prepareHandoffWorktree(onDemandDeps, undefined, subdir, { onDemand: true, agentKind: 'codex' });
+    expect(onDemandDeps.createWorktree).toHaveBeenCalledWith(expect.objectContaining({
+      onDemand: true, agentKind: 'codex', projectDir: subdir,
+    }));
+
+    const rootDeps = makeDeps();
+    await prepareHandoffWorktree(rootDeps, undefined, BASE, { onDemand: true, agentKind: 'codex' });
+    expect(rootDeps.createWorktree).toHaveBeenCalledWith(expect.not.objectContaining({ projectDir: expect.anything() }));
+
+    const immediateDeps = makeDeps();
+    await prepareHandoffWorktree(immediateDeps, undefined, subdir);
+    expect(immediateDeps.createWorktree).toHaveBeenCalledWith(expect.not.objectContaining({ projectDir: expect.anything() }));
+  });
+
   it('detached HEAD(current 为空)→ sourceBranch 回退 HEAD', async () => {
     const deps = makeDeps({
       listBranches: vi.fn(async () => ({ branches: [], current: '' })),

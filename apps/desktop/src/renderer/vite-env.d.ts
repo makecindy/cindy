@@ -5335,6 +5335,7 @@ interface ElectronAPI {
     name: string;
     sourceBranch: string;
     sparseProfile?: string;
+    projectDir?: string;
   }) => Promise<import('@/lib/worktree.types').CreateWorktreeResp>;
   worktreeDetectCwd: (req: {
     cwd: string;

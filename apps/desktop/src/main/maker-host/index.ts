@@ -1,5 +1,5 @@
 import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
-import { broadcastWorktreeChanged } from '../localDb/ipc/sessions.js';
+import { broadcastSessionPatched, broadcastWorktreeChanged, setSessionWorkingDirInDb } from '../localDb/ipc/sessions.js';
 import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
@@ -2489,7 +2489,13 @@ export function getMaker(): Maker {
           }
           await prepareProjectCheckout(sessionId, createOpts, () => {
             if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
-          }, broadcastWorktreeChanged);
+          }, async (id, workingDir) => {
+            if (workingDir) {
+              await setSessionWorkingDirInDb(id, workingDir);
+              broadcastSessionPatched(id, { workingDir });
+            }
+            broadcastWorktreeChanged(id);
+          });
           let preparedSkillLinksDir: string | null = null;
           if (!createOpts.imProjectQuery?.snapshot && !createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({

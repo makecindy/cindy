@@ -21,6 +21,10 @@ export function checkWorktreeSourceRef(ref: string | null | undefined): Worktree
   return { ok: true, value };
 }
 
+export function displaySourceBranchName(ref: string): string {
+  return ref.trim().replace(/^refs\/heads\//, '').replace(/^refs\/remotes\//, '');
+}
+
 export function checkWorktreeBaseRefArg(
   baseRef: string | undefined,
   useWorktree: boolean | undefined,

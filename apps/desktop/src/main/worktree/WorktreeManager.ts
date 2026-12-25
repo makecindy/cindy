@@ -1,4 +1,5 @@
 import { checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from './checkoutReservationCore.js';
+import { isSafeProjectSubdir, relativeProjectSubdir } from './projectSubdir.js';
 import { detectCwd } from './detectCwd.js';
 export { detectCwd } from './detectCwd.js';
 
@@ -154,6 +155,24 @@ async function sameNormalizedPath(a: string, b: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+async function requestProjectSubdir(
+  baseRepo: string,
+  req: CreateWorktreeReq,
+  reservation: WorktreeMeta | undefined,
+): Promise<string | undefined> {
+  const recorded = reservation?.projectSubdir;
+  if (recorded && isSafeProjectSubdir(recorded)) return recorded;
+  if (typeof req.projectDir !== 'string') return undefined;
+  return relativeProjectSubdir(baseRepo, req.projectDir, async () => {
+    const roots: string[] = [];
+    for (const meta of store.getAll()) {
+      if (meta.sessionId === req.sessionId) continue;
+      if (await sameNormalizedPath(meta.baseRepo, baseRepo)) roots.push(meta.path);
+    }
+    return roots;
+  });
 }
 
 const metadataOnlyWrite = { syncDb: false };
@@ -1848,11 +1867,15 @@ async function createWorktreeInner(
       options?.prepareRuntimeReferences?.();
       const branch = getBranchName(name);
       const generation = randomUUID();
+      const projectSubdir = deferCheckout || reservation
+        ? await requestProjectSubdir(baseRepo, req, reservation)
+        : undefined;
       const receipt: WorktreeMeta = {
         sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch,
         sourceBranch: reservation?.sourceBranch ?? (resolveOriginAlias ? checkoutSource : sourceBranch),
         createdAt: nowIso(), generation, ...(recoveryKey ? { recoveryKey } : {}), ephemeral: req.ephemeral ?? false,
         ...(resolvedSparseProfile ? { sparseProfile: resolvedSparseProfile.id } : {}),
+        ...(projectSubdir ? { projectSubdir } : {}),
       };
       if (deferCheckout) {
         const pendingCommit = await revParseCommit(baseRepo, checkoutSource);

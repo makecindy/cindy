@@ -73,6 +73,7 @@ export interface RemoteWorktreeCreateRequest {
   sparseProfile?: string;
   onDemand?: true;
   agentKind?: string;
+  projectDir?: string;
 }
 
 export type ConfirmedRemoteWorktreeCreateResult =
@@ -854,6 +855,7 @@ export interface PrecreateRemoteDraftWorktreeInput {
   sparseProfile?: string;
   onDemand?: true;
   agentKind?: string;
+  projectDir?: string;
   resolveName: (name: string) => Promise<string>;
   makeRecoveryKey: () => string;
   invoke: RemoteWorktreeInvoke;
@@ -921,6 +923,7 @@ export async function precreateRemoteDraftWorktree(
       recoveryKey,
       ...(input.sparseProfile ? { sparseProfile: input.sparseProfile } : {}),
       ...(input.onDemand ? { onDemand: true, agentKind: input.agentKind } : {}),
+      ...(input.onDemand && input.projectDir ? { projectDir: input.projectDir } : {}),
     };
     const parse = createResultParserOverride ?? parseRemoteWorktreeCreateResult;
     const resp = parse(await invoke('worktree:create', [createRequest]), createRequest);

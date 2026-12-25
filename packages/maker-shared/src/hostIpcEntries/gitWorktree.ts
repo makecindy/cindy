@@ -50,7 +50,7 @@ const worktreeMeta = object({
   quarantinePath: optional(text),
   backgroundCheckoutPending: optional(boolean),
   ephemeral: optional(boolean),
-  pendingCommit: optional(text), creationMs: optional(number),
+  pendingCommit: optional(text), projectSubdir: optional(text), creationMs: optional(number),
   sparseProfile: optional(text),
   multibox: optional(boolean),
   multiboxEnv: optional(environment),
@@ -244,6 +244,7 @@ export const WORKTREE_LIFECYCLE_IPC: readonly HostIpcEntry[] = [
     name: { type: 'string', maxLength: 20 }, sourceBranch: bounded(1024),
     recoveryKey: optional(bounded(256)), ephemeral: optional(boolean),
     sparseProfile: optional(bounded(64)), onDemand: optional(boolean), agentKind: optional(bounded(64)),
+    projectDir: optional(absolutePath),
   })], result: { type: 'oneOf', variants: [
     object({ ok: yes, meta: createdWorktreeMeta, temporaryLocation: optional(yes) }),
     object({ ok: no, error: object({

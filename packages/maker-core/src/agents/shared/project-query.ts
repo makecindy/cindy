@@ -258,6 +258,7 @@ const snapshotOperations = ['snapshot_list', 'snapshot_read', 'snapshot_search',
 export const SNAPSHOT_QUERY_TOOL = {
   ...PROJECT_QUERY_TOOL,
   description: 'Inspect the pinned project commit. Pass arguments_json as a JSON object encoded as text. ' +
+    'Paths are relative to the repository root; when the task project is a repository subdirectory, snapshot_list and snapshot_search default to that subdirectory. ' +
     'snapshot_list: optional path. snapshot_read: relative file path in path. snapshot_search: literal query, optional path. ' +
     'snapshot_log lists commits, snapshot_show lists changed files against the first parent, snapshot_branches lists containing local branches. ' +
     'Only these three accept optional sha (full lowercase hash of the pinned commit or an ancestor, defaults to pinned). ' +

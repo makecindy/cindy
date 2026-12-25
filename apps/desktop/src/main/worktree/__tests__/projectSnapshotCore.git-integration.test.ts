@@ -93,6 +93,25 @@ describe('fixed project snapshot', () => {
     expect((await read('search', { query: '-not-a-switch' })).items).toEqual([]);
   });
 
+  it('defaults snapshot_list and snapshot_search to the project subdirectory while keeping paths repository-relative', async () => {
+    const listed = JSON.parse(await readProjectSnapshot(repo, commit, 'snapshot_list', {}, 'src'));
+    expect(listed.path).toBe('src');
+    expect(listed.items.map((entry: { path: string }) => entry.path)).toEqual(['src/one [a].ts', 'src/test.ts']);
+    const scoped = JSON.parse(await readProjectSnapshot(repo, commit, 'snapshot_search', { query: 'word' }, 'src'));
+    expect(scoped.path).toBe('src');
+    expect(scoped.items).toEqual([]);
+    const explicitRoot = JSON.parse(await readProjectSnapshot(repo, commit, 'snapshot_list', { path: '.' }, 'src'));
+    expect(explicitRoot.path).toBe('');
+    expect(explicitRoot.items.map((entry: { path: string }) => entry.path)).toEqual(['binary', 'src', 'wide']);
+    const rootSearch = JSON.parse(await readProjectSnapshot(repo, commit, 'snapshot_search', { query: 'word', path: '.' }, 'src'));
+    expect(rootSearch.items[0].path).toBe('wide');
+    const missing = JSON.parse(await readProjectSnapshot(repo, commit, 'snapshot_list', {}, 'missing-subdir'));
+    expect(missing.path).toBe('');
+    expect(missing.items.map((entry: { path: string }) => entry.path)).toEqual(['binary', 'src', 'wide']);
+    const file = JSON.parse(await readProjectSnapshot(repo, commit, 'snapshot_read', { path: 'src/one [a].ts', limit: 1 }, 'src'));
+    expect(file.items[0].text).toBe('start');
+  });
+
   it('caps responses and keeps the matched text visible in long lines', async () => {
     const result = await read('search', { query: 'word' });
     expect(result.items[0].text).toContain('word');

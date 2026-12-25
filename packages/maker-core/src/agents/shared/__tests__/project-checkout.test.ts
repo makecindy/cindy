@@ -3,13 +3,16 @@ import type { AgentSessionHandle } from '../../base-agent.js';
 import type { AgentEvent } from '../../../types/events.js';
 import { withProjectCheckout } from '../project-checkout.js';
 
-function createFakeHandle(id: string, onSend?: () => void): AgentSessionHandle {
+function createFakeHandle(
+  id: string,
+  onSend?: (message: Parameters<AgentSessionHandle['send']>[0]) => void,
+): AgentSessionHandle {
   return {
     id,
     agentKind: 'codex',
     model: 'test',
-    async send() {
-      onSend?.();
+    async send(message) {
+      onSend?.(message);
     },
     async steer() {},
     async abort() {},
@@ -70,6 +73,52 @@ describe('withProjectCheckout activation failure reporting', () => {
       await handle.send({ type: 'user', content: 'Retry read only' });
       expect(reopen).toHaveBeenCalledOnce();
       expect(resume).not.toHaveBeenCalled();
+    } finally {
+      await handle.close();
+      await consume;
+    }
+  });
+});
+
+describe('withProjectCheckout project context', () => {
+  it('states the base branch and subdirectory and resumes in the checked out subdirectory', async () => {
+    const snapshot = {
+      commit: 'b'.repeat(40),
+      baseBranch: 'origin/main',
+      subdir: 'group-a/project-a',
+      checkoutWorkingDir: '/isolated/group-a/project-a',
+      read: vi.fn(async () => ''),
+      activate: vi.fn(async () => {}),
+    };
+    const query = { requested: false, snapshot };
+    const initialMessages: string[] = [];
+    const resumedMessages: string[] = [];
+    const initial = createFakeHandle('initial', (message) => {
+      initialMessages.push(String(message.content));
+      query.requested = true;
+    });
+    const resumed = createFakeHandle('resumed', (message) => {
+      resumedMessages.push(String(message.content));
+    });
+    const resume = vi.fn(async () => resumed);
+    const handle = withProjectCheckout(initial, query, resume);
+    const events: AgentEvent[] = [];
+    const consume = (async () => {
+      for await (const event of handle.events()) events.push(event);
+    })();
+    try {
+      await handle.send({ type: 'user', content: 'Edit the project' });
+      await vi.waitFor(() => expect(resumedMessages).toHaveLength(1));
+      expect(initialMessages).toHaveLength(1);
+      expect(initialMessages[0]).toContain('Git commit ' + snapshot.commit);
+      expect(initialMessages[0]).toContain('base branch origin/main');
+      expect(initialMessages[0]).toContain('repository subdirectory "group-a/project-a"');
+      expect(initialMessages[0]).toContain('snapshot paths are relative to the repository root');
+      expect(resume).toHaveBeenCalledOnce();
+      expect(resume.mock.calls[0]).toMatchObject([initial, expect.any(AbortSignal), { workingDir: snapshot.checkoutWorkingDir }]);
+      expect(resumedMessages[0]).toContain('is ready at the requested commit in repository subdirectory "group-a/project-a"');
+      await handle.close();
+      await consume;
     } finally {
       await handle.close();
       await consume;
