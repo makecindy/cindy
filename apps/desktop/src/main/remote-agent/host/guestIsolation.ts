@@ -2,6 +2,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type { RemoteAgentKind } from '@cindy/device-link';
+import type { UserContentBlock, UserMessage } from '@cindy/maker-core';
 import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
 
 import {
@@ -124,6 +125,45 @@ export function neutralizeExternalImports(
       index % 2 === 1 ? part : neutralizeImportsInText(part, fileDir, allowedRoot, home)
     )).join('');
   }).join('');
+}
+
+const MENTION_TOKEN = /(^|[\s(])@(?:"([^"\n]+)"?|(\S+))/g;
+
+function isOutsideTask(candidate: string, baseDirs: readonly string[], allowedRoot: string, home: string): boolean {
+  return baseDirs.some((dir) => !isInside(resolveImport(candidate, dir, home), allowedRoot));
+}
+
+export function neutralizeExternalMentions(
+  text: string,
+  baseDirs: readonly string[],
+  allowedRoot: string,
+  home: string = os.homedir(),
+): string {
+  return text.replace(MENTION_TOKEN, (whole, prefix: string, quoted: string | undefined, bare: string | undefined) => (
+    isOutsideTask(quoted ?? bare ?? '', baseDirs, allowedRoot, home)
+      ? `${prefix}\`${whole.slice(prefix.length)}\``
+      : whole
+  ));
+}
+
+export function confineGuestMessage(
+  message: UserMessage,
+  workspaceDir: string,
+  virtualRoot: string,
+  home: string = os.homedir(),
+): UserMessage {
+  const confineText = (text: string) => neutralizeExternalMentions(text, [workspaceDir], virtualRoot, home);
+  if (typeof message.content === 'string') return { ...message, content: confineText(message.content) };
+  return {
+    ...message,
+    content: message.content.map((block): UserContentBlock => {
+      if (block.type === 'text') return { ...block, text: confineText(block.text) };
+      if ((block.type === 'file' || block.type === 'mention') && isOutsideTask(block.path, [workspaceDir], virtualRoot, home)) {
+        return { type: 'text', text: `\`${block.path}\`` };
+      }
+      return block;
+    }),
+  };
 }
 
 export function guestInstructionAsset(file: RemoteAgentWireFile): RemoteAgentWireFile[] {

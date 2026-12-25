@@ -117,6 +117,8 @@ export const DEVICE_HOSTED_GUEST_CLAUDE_TOOLS = [
   'WebSearch',
 ] as const;
 
+export const DEVICE_HOSTED_GUEST_CLAUDE_ENV = { CLAUDE_CODE_DISABLE_FILE_MENTIONS: '1' } as const;
+
 export function deviceHostedGuestAgentDenial(toolName: string, input: unknown): string | null {
   if (toolName !== 'Agent' && toolName !== 'Task') return null;
   const isolation = input && typeof input === 'object' ? (input as { isolation?: unknown }).isolation : undefined;

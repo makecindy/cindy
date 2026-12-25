@@ -127,8 +127,10 @@ import {
 import {
   GUEST_SUPPORTED_AGENTS,
   confineGuestDirs,
+  confineGuestMessage,
   guestInstructionAsset,
   neutralizeExternalImports,
+  neutralizeExternalMentions,
   sanitizeGuestOpenPayload,
   sanitizeGuestVendorOptions,
   type RemoteAgentControllerTrust,
@@ -551,6 +553,7 @@ interface Run {
   execBatchWindowDepth?: number;
   attachmentsDir: string;
   workspaceDir?: string;
+  shadowDir?: string;
   virtualRoot?: string;
   pending: Map<string, PendingReverse>;
   calls: Map<string, 'running' | 'done'>;
@@ -1868,14 +1871,18 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         ? Buffer.from(neutralizeExternalImports(data.toString('utf8'), fileDir, sessionRoot), 'utf8')
         : data
     );
-    const markdownBytes = (data: Buffer, file: string): Buffer => (
-      /\.(?:md|markdown|txt)$/i.test(file) ? instructionBytes(data, path.dirname(file)) : data
-    );
     const mirrorRoot = path.join(sessionRoot, 'fs');
     const segments = payload.virtualWorkspace
       ? ['workspace', ...workspaceSegments]
       : mirrorSegments(payload.workspace.workingDir);
     const shadowDir = path.join(mirrorRoot, ...segments);
+    const markdownBytes = (data: Buffer, file: string): Buffer => (
+      trust === 'guest' && /\.(?:md|markdown|txt)$/i.test(file)
+        ? Buffer.from(neutralizeExternalMentions(
+            instructionBytes(data, path.dirname(file)).toString('utf8'), [path.dirname(file), shadowDir], sessionRoot,
+          ), 'utf8')
+        : data
+    );
     await fsp.rm(sessionRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     await fsp.mkdir(shadowDir, { recursive: true });
     if (payload.virtualWorkspace) await Promise.all(['home', 'tmp'].map((name) => fsp.mkdir(path.join(mirrorRoot, name), { recursive: true })));
@@ -2225,6 +2232,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         }),
       );
       run.workspaceDir = sessionRoot;
+      run.shadowDir = shadowDir;
       run.virtualRoot = payload.virtualWorkspace ? mirrorRoot : undefined;
       const shortcut = payload.virtualWorkspace && !applicationMcp ? createExecServerShortcut(shortcutLayout) : null;
       execServerStats.shortcutEnabled = shortcut !== null;
@@ -4044,7 +4052,9 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         || compactionChanged;
       let isAsyncQuestionAnswer = false;
       if (method === 'send' || method === 'steer') {
-        const message = await decodeUserMessage(args[0], (data, ext) => writeAttachment(run, data, ext));
+        const received = await decodeUserMessage(args[0], (data, ext) => writeAttachment(run, data, ext));
+        if (run.trust === 'guest' && (!run.shadowDir || !run.virtualRoot)) fail('REMOTE_AGENT_INVALID', 'shared tasks need a virtual workspace');
+        const message = run.trust === 'guest' ? confineGuestMessage(received, run.shadowDir!, run.virtualRoot!) : received;
         const opts = await decodeSendOptions(args[1], {
           onTranscriptUserEntry: async (entryId) => {
             await reverse(run, { type: 'callback', name: 'onTranscriptUserEntry', args: [callId, entryId] }).catch(() => undefined);

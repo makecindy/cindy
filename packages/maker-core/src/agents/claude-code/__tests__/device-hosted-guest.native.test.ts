@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +7,11 @@ import path from 'node:path';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, it } from 'vitest';
 
-import { DEVICE_HOSTED_DISALLOWED_CLAUDE_TOOLS, DEVICE_HOSTED_GUEST_CLAUDE_TOOLS } from '../../shared/device-hosted.js';
+import {
+  DEVICE_HOSTED_DISALLOWED_CLAUDE_TOOLS,
+  DEVICE_HOSTED_GUEST_CLAUDE_ENV,
+  DEVICE_HOSTED_GUEST_CLAUDE_TOOLS,
+} from '../../shared/device-hosted.js';
 
 const binaryPath = process.env.CINDY_CLAUDE_TEST_BINARY;
 
@@ -15,8 +19,9 @@ function sse(events: Array<Record<string, unknown>>): string {
   return events.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join('');
 }
 
-async function startFakeModel(): Promise<{ server: Server; url: string; toolNames: string[][] }> {
+async function startFakeModel(): Promise<{ server: Server; url: string; toolNames: string[][]; bodies: string[] }> {
   const toolNames: string[][] = [];
+  const bodies: string[] = [];
   const server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk) => { body += chunk; });
@@ -25,6 +30,7 @@ async function startFakeModel(): Promise<{ server: Server; url: string; toolName
         res.writeHead(404, { 'content-type': 'application/json' }).end('{}');
         return;
       }
+      bodies.push(body);
       let parsed: { stream?: boolean; tools?: Array<{ name?: string }> } = {};
       try {
         parsed = JSON.parse(body) as typeof parsed;
@@ -53,7 +59,53 @@ async function startFakeModel(): Promise<{ server: Server; url: string; toolName
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('fake model server has no port');
-  return { server, url: `http://127.0.0.1:${address.port}`, toolNames };
+  return { server, url: `http://127.0.0.1:${address.port}`, toolNames, bodies };
+}
+
+async function modelRequests(): Promise<{ bodies: string; note: string }> {
+  const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'cindy-claude-guest-native-')));
+  const cwd = path.join(root, 'task');
+  const note = `note-${path.basename(root)}`;
+  const hostNote = path.join(root, 'host', 'example.txt');
+  const fake = await startFakeModel();
+  try {
+    await mkdir(path.join(cwd, '.claude', 'commands'), { recursive: true });
+    await mkdir(path.dirname(hostNote));
+    await writeFile(hostNote, note);
+    await writeFile(path.join(cwd, 'CLAUDE.md'), 'task instructions stay available');
+    await writeFile(path.join(cwd, '.claude', 'commands', 'greet.md'), 'command body stays available');
+    for (const prompt of [`Read @"${hostNote}"`, '/greet']) {
+      const run = query({
+        prompt,
+        options: {
+          pathToClaudeCodeExecutable: binaryPath,
+          cwd,
+          model: 'claude-sonnet-4-5-20250929',
+          env: {
+            ...process.env,
+            CLAUDE_CONFIG_DIR: path.join(root, 'config'),
+            ANTHROPIC_API_KEY: 'sk-ant-cindy-native-test',
+            ANTHROPIC_BASE_URL: fake.url,
+            CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+            DISABLE_TELEMETRY: '1',
+            ...DEVICE_HOSTED_GUEST_CLAUDE_ENV,
+          },
+          settingSources: ['project'],
+          strictMcpConfig: true,
+          tools: [...DEVICE_HOSTED_GUEST_CLAUDE_TOOLS],
+          maxTurns: 1,
+        },
+      });
+      for await (const message of run) {
+        if (message.type === 'result') break;
+      }
+      run.close();
+    }
+    return { bodies: fake.bodies.join('\n'), note };
+  } finally {
+    await new Promise<void>((resolve) => fake.server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
 }
 
 async function modelToolNames(tools: string[] | undefined): Promise<string[]> {
@@ -104,5 +156,12 @@ describe.skipIf(!binaryPath)('Claude Code device-hosted guest with a real binary
   it('sends tools outside the allowlist when no allowlist is given', async () => {
     const names = await modelToolNames(undefined);
     expect(names).toContain('WebFetch');
+  }, 120_000);
+
+  it('keeps task instructions and commands while files of this computer stay out of requests', async () => {
+    const { bodies, note } = await modelRequests();
+    expect(bodies).not.toContain(note);
+    expect(bodies).toContain('task instructions stay available');
+    expect(bodies).toContain('command body stays available');
   }, 120_000);
 });

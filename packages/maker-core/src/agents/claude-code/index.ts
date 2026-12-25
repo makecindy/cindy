@@ -232,6 +232,7 @@ import {
 import {
   DEVICE_HOSTED_DISALLOWED_CLAUDE_TOOLS,
   DEVICE_HOSTED_EXEC_MCP_SERVER,
+  DEVICE_HOSTED_GUEST_CLAUDE_ENV,
   DEVICE_HOSTED_GUEST_CLAUDE_TOOLS,
   DEVICE_HOSTED_MCP_TIMEOUT_MS,
   deviceHostedBuiltinToolName,
@@ -1624,6 +1625,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       ? `${DEVICE_HOSTED_GUEST_ROUTE_HEADER}: ${guestProvider.routeToken}`
       : undefined;
     if (guestProvider) env.ANTHROPIC_SMALL_FAST_MODEL = sdkModel;
+    if (hosted?.guest) Object.assign(env, DEVICE_HOSTED_GUEST_CLAUDE_ENV);
     if (hosted && !env.MCP_TIMEOUT) env.MCP_TIMEOUT = String(DEVICE_HOSTED_MCP_TIMEOUT_MS);
     if (!opts.remoteHostId && !hosted && !reviewMode && opts.sessionId) {
       Object.assign(env, this.deps.runtimeConfig.taskShellEnv?.({ sessionId: opts.sessionId }));

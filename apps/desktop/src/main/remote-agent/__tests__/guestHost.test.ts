@@ -84,8 +84,11 @@ function makeHost(
         model: input.options.model,
         async send(message, opts) {
           record.sends.push({ message, opts });
+          record.calls.push({ method: 'send', args: [message] });
         },
-        async steer() {},
+        async steer(message) {
+          record.calls.push({ method: 'steer', args: [message] });
+        },
         async abort() {},
         async close(teardown) { await options.onNativeClose?.(teardown); },
         async setVendorOptions(patch) {
@@ -897,6 +900,24 @@ describe('guest mid-task calls', () => {
     const outside = path.join(root, 'host-user', 'secrets');
     expect(await startAndCall(GUEST, 'setExtraDirs', [[inside('task-1'), outside], outside], 'task-1')).toEqual([[inside('task-1')], null]);
     expect(await startAndCall(GUEST, 'setWritableDirs', [[outside, inside('task-2')]], 'task-2')).toEqual([[inside('task-2')]]);
+  });
+
+  it.each(['send', 'steer'])('confines the paths in a guest %s to the virtual workspace', async (method) => {
+    const outside = path.join(root, 'elsewhere', 'notes.txt');
+    const inside = path.join(shadowDir(GUEST, 'task-1'), 'a.md');
+    const message = { type: 'user', content: [
+      { type: 'text', text: `compare @${outside} with @${inside}` },
+      { type: 'file', path: outside },
+      { type: 'file', path: inside },
+    ] };
+    const [guest] = await startAndCall(GUEST, method, [message, {}]);
+    expect(guest).toEqual({ type: 'user', content: [
+      { type: 'text', text: `compare \`@${outside}\` with @${inside}` },
+      { type: 'text', text: `\`${outside}\`` },
+      { type: 'file', path: inside },
+    ] });
+    const [owner] = await startAndCall(OWNER, method, [message, {}]);
+    expect(owner).toEqual(message);
   });
 
   it('leaves same-account directories unchanged', async () => {
