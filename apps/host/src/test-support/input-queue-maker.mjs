@@ -79,6 +79,7 @@ export function createFakeMaker() {
           await opts.onAccepted?.(opts.signal);
           await opts.resolveAutoReviewUserIntent?.();
           opts.onDispatching?.();
+          opts.onProviderDispatch?.();
           session.running = true;
           session.sent.push(typeof text === 'string' ? text : text.content);
           session.sendOptions.push(opts);

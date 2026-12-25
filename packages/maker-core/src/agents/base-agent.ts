@@ -1299,6 +1299,10 @@ export interface AppliedRemoteRuntimeSelection extends RemoteRuntimeAxes {
   model: string;
 }
 
+export type ModelCompactionPolicy =
+  | { mode: 'native' }
+  | { mode: 'pct'; pct: number };
+
 export interface StartSessionOptions {
   confirmHostedRuntimeSelection?: true;
   requireRemoteRuntimeSelection?: true;
@@ -1317,6 +1321,7 @@ export interface StartSessionOptions {
   deviceHosted?: DeviceHostedSession;
   model: string;
   contextWindowBudget?: number;
+  compactionPolicy?: ModelCompactionPolicy;
   subscriptionReservePercent?: number;
   providerId?: string | null;
   effort?: Effort;
@@ -1701,17 +1706,18 @@ export interface AgentSessionHandle {
       assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       contextWindowBudget?: number | null;
+      compactionPolicy?: ModelCompactionPolicy | null;
     },
   ): Promise<void>;
 
   previewModelSwitch?(
     model: string,
-    opts?: { providerId?: string | null; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): Promise<PiModelSwitchPreview>;
 
   requiresModelSwitchRebuild?(
     model: string,
-    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null },
+    opts?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes; contextWindowBudget?: number | null; compactionPolicy?: ModelCompactionPolicy | null },
   ): boolean | Promise<boolean>;
 
   setEffort?(effort: Effort): Promise<void>;

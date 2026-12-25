@@ -7,6 +7,7 @@ import {
   normalizeContextWindowBudget,
   resolveContextWindowBudgetTiers,
 } from '../../shared/sessionContextWindowBudget.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 
@@ -36,7 +37,7 @@ export async function resolveRemoteSessionContextWindowBounds(input: {
     input.agent,
     input.providerId,
     input.modelId,
-    'remote',
+    isProviderShareAgentDeviceId(input.agentDeviceId) ? 'share' : 'remote',
   );
   if (!remoteBounds) return null;
   const budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0

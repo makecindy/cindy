@@ -847,8 +847,9 @@ export class Maker {
         startOpts[LOCAL_AGENT_CLIENT])) {
         throw new AgentStartupStoppedError(new Error('Project queries require an isolated read-only runtime'));
       }
-      if (startOpts.readOnlyTools && (startOpts.agentDeviceId || startOpts.remoteHostId || startOpts.deviceHosted
-        || opts.agentKind === 'acp')) {
+      if (startOpts.readOnlyTools && (startOpts.remoteHostId || startOpts.deviceHosted
+        || opts.agentKind === 'acp' || (startOpts.agentDeviceId
+          && (!startOpts.imProjectQuery || startOpts.imProjectQuery.snapshot)))) {
         throw new AgentStartupStoppedError(new Error('Read-only project access requires a supported local engine'));
       }
       if (opts.agentKind === 'codex' && isClaimableCodexThreadId(startOpts.resumeSessionId)) {

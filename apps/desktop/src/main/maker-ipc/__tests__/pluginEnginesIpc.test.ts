@@ -302,6 +302,41 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(pluginEngineDescriptors().map((item) => item.providerId)).toEqual([`acp-plugin:${KEY}`]);
   });
 
+  it('advertises concrete host routes only for eligible local models', () => {
+    const engine: PluginHarness = {
+      key: 'grok-acp:grok',
+      ghostId: 'grok-acp',
+      harnessId: 'grok',
+      name: 'Grok Harness',
+      protocol: 'acp',
+      availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] },
+    };
+    register([engine, {
+      ...engine, key: 'other:other', ghostId: 'other', harnessId: 'other',
+      hostModelRouting: { protocols: ['anthropic-messages'] },
+    }, dsh()]);
+    const models = ['xai/grok-4', 'xai/grok-disabled'].map(id => ({
+      id, name: id, status: 'active' as const, contextWindow: 128000,
+      piApi: 'openai-responses' as const, efforts: ['high' as const], defaultEffort: 'high' as const,
+    }));
+    expect(pluginEngineDescriptors(undefined, {
+      providers: [{
+        id: 'xai', name: 'xAI', source: 'builtin', connected: true, agents: ['pi'],
+        auth: { method: 'oauth', native: 'xai' },
+        routing: { pi: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', authStrategy: 'oauth-passthrough' } },
+        models: { pi: models },
+      }],
+      access: { disabledModels: { 'xai:grok-disabled': true } },
+    })).toEqual([
+      expect.objectContaining({ providerId: `acp-plugin:${KEY}`, models: expect.arrayContaining([expect.objectContaining({ id: 'default' })]) }),
+      {
+        providerId: 'acp-plugin:grok-acp:grok@xai', name: 'Grok Harness', available: true,
+        models: [{ id: 'xai/grok-4', label: 'xai/grok-4', efforts: ['high'], defaultEffort: 'high' }],
+      },
+    ]);
+  });
+
   it('keeps the default unavailable when all listed models are turned off', async () => {
     const ipc = register([dsh({ hostModelRouting: { protocols: ['openai-responses'] }, hostModelRoutingDeclared: true })]);
     await ipc.set({ key: KEY, models: { ids: ['deepseek-v4', 'deepseek-lite'], disabled: true } });

@@ -2166,11 +2166,15 @@ it('passes the dispatcher Agent receipt through the host worker adapter', async 
   }));
   const compiled = ts.transpileModule(`return ({${register.slice(start, end)}}).dispatchWorkerMessage;`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const dispatchWorkerMessage = new Function('dispatchOrEnqueueOrcaInterAgentMessage', compiled)(dispatched);
+  const cancelWaitingWorker = vi.fn();
+  const dispatchWorkerMessage = new Function(
+    'dispatchOrEnqueueOrcaInterAgentMessage', 'activeStartupAutoResumeRunner', compiled,
+  )(dispatched, { cancelWaitingWorker });
   await expect(dispatchWorkerMessage({
     targetSessionId: 'worker-session', message: 'Continue', workerId: 'worker-1',
     dispatchMeta: { source: 'orca', context: 'switched-agent-receipt' },
   })).resolves.toMatchObject({ ok: true, agentKind: 'pi' });
+  expect(cancelWaitingWorker).toHaveBeenCalledExactlyOnceWith('worker-session');
 });
 
 it.each(directSwitchCases)('applies a deferred Agent switch before direct $name', async ({ source, from, to }) => {

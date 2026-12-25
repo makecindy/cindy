@@ -1,4 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
 
 import type {
   AgentEvent,
@@ -502,6 +503,51 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     await fireToCompletion(runner, baseSchedule(), h);
 
     expect(closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('keeps a delayed cancellation after manual stop out of failure notifications (queued=%s)', async queued => {
+    const events = createAsyncQueue<AgentEvent>();
+    const sent = Promise.withResolvers<void>();
+    const handle = {
+      id: 'fixture-provider', agentKind: 'pi', model: 'fixture-model',
+      send: async () => sent.resolve(), events: () => events, close: async () => events.end(),
+      abort: async () => {}, isTurnRunning: () => false, setInteractionResolver: () => {},
+    };
+    const logger = { trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: () => logger };
+    const session = new RuntimeSession({
+      id: 'scheduler-session', agentKind: 'pi', workDir: process.cwd(), handle: handle as never,
+      capabilities: { sameTurnSteer: { supported: true } } as never, logger: logger as never, turnStallMs: 0,
+      permissionMode: 'bypassPermissions',
+    });
+    const notify = vi.fn();
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', permissionMode: 'bypassPermissions', planModeEnabled: false });
+    const { runner } = createRunnerHarness(session, {
+      notifier: { notify },
+      applyPiModelSelectionUnderLock: async () => ({ status: 'applied' }),
+      schedulerQueue: queued ? {
+        isSessionBusy: () => false, hasQueuedPrompt: () => false, isPromptTracked: () => true,
+        removeQueuedPrompt: () => {},
+        enqueuePrompt: async req => {
+          await req.onPreparing?.();
+          await session.send(req.text, { origin: req.origin, onAccepted: () => req.onAccepted({ permissionMode: 'bypassPermissions', planMode: false }) });
+          return { clientId: 'scheduled-input' };
+        },
+      } : undefined,
+    });
+    const ctx = { ...createFireContext(), onRunnerNotified: vi.fn() };
+    const fire = runner.fire(baseSchedule({ agentKind: 'pi', model: 'fixture-model' }), ctx);
+    try {
+      await Promise.race([sent.promise, fire]);
+      await session.abort();
+      expect(session.getStatus()).toBe('active');
+      events.push({ type: 'done', source: 'pi', data: { status: 'cancelled' } });
+      await expect(fire).rejects.toBeInstanceOf(ScheduleQueueInterruptedError);
+      expect(ctx.signal.aborted).toBe(false);
+      expect(ctx.onRunnerNotified).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+    } finally {
+      await session.close();
+    }
   });
 
   it.each(['plugin', 'user'] as const)(

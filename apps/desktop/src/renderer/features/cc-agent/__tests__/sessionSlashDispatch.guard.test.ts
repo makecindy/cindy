@@ -10,6 +10,7 @@ import { startReviewOnDevice } from '../../../lib/startReviewOnDevice';
 import { afterEach, expect, it, vi } from 'vitest';
 import * as slash from '../../../lib/slashCommands';
 import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../../lib/queueComposerEdit';
+import { toRemoteInputInvokeArgs } from '../../../../shared/remoteInputWire';
 
 const source = ts.createSourceFile('CCAgentSessionView.tsx', readFileSync(
   new URL('../CCAgentSessionView.tsx', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -69,6 +70,8 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
     buildCreateOptsForCurrentSession: (_id: string, model: string, effort: string, permissionMode: string, workingDir: string) =>
       ({ model, effort, permissionMode, workingDir }),
     window: { setTimeout, electronAPI: { maker: { prewarmSession: create }, deviceLink: { invoke: create } } },
+    prewarmSessionOnDevice: (deviceId: string, id: string, createOpts: unknown) =>
+      create(deviceId, 'maker:session:prewarm', toRemoteInputInvokeArgs('maker:session:prewarm', [id, createOpts])),
     CINDY_MAKE_ENABLED: true, allCommandsRef: { current: [discovered] }, allCommandsSessionIdRef: { current: session.id },
     getHelpCommandsSnapshot: async () => [discovered],
     loadAllCommands: async () => ready ? [loaded] : runtimeOnly ? [] : [discovered],

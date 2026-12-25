@@ -913,7 +913,12 @@
       "modelsEmpty": "相手はまだ利用できるモデルを公開していません。",
       "pausedNote": "相手がこの共有を一時停止しています。再開されると使えるようになります。",
       "offlineNote": "相手のパソコンがオフラインです。オンラインに戻ると使えるようになります。",
-      "needsUpdateNote": "相手の Cindy が更新されると、この共有を使えるようになります。"
+      "needsUpdateNote": "相手の Cindy が更新されると、この共有を使えるようになります。",
+      "modelSettings": {
+        "configureAction": "モデル設定",
+        "contextLimitHint": "このコンピュータでこの共有モデルを使う際のデフォルトコンテキスト上限と自動圧縮しきい値を設定します。",
+        "localOnlyNote": "このコンピュータからこの共有プロバイダーで開始するタスクにのみ適用され、共有元の設定は変更されません。"
+      }
     },
     "picker": {
       "unavailable": "利用できなくなった共有",
@@ -933,7 +938,8 @@
     },
     "runLimits": {
       "title": "リモートタスク数",
-      "description": "自分の他のパソコンと共有先のデバイスを含め、このパソコンのすべてのプロバイダーに適用されます。応答済みのタスクも回収されるまでは含まれます。このパソコンで直接実行するタスクは含まれません。",
+      "description": "このパソコンのすべてのプロバイダーに適用されます。同じアカウントの直接接続タスクに別の上限を設定していない場合、自分の他のパソコン、招待したデバイス、グループ中継のタスクがこの上限を共有します。応答済みのタスクも回収されるまでは含まれます。このパソコンで直接実行するタスクは含まれません。",
+      "descriptionOwner": "同じアカウントの直接接続タスクには別の上限が設定されています。デフォルトの上限は招待したデバイスとグループ中継のタスクにのみ適用され、自分の同アカウント直接接続タスクは別の上限でカウントされます。応答済みのタスクも回収されるまでは含まれます。このパソコンで直接実行するタスクは含まれません。",
       "perDevice": "接続デバイスごとの最大タスク数",
       "total": "全接続デバイスの合計最大タスク数",
       "invalid": "1～{{max}} の整数を入力してください。デバイスごとの上限は合計上限以下にしてください。",
@@ -2153,6 +2159,8 @@
       "tasks": "タスク",
       "tokenUnit": "token",
       "noTasksToday": "今日のタスクはまだありません",
+      "pinPanel": "カードを固定",
+      "unpinPanel": "カードの固定を解除",
       "tabUnread": "未読",
       "tabOngoing": "進行中",
       "tabUsage": "今日の使用量",
@@ -2681,21 +2689,13 @@
         "width": "コンテンツの幅",
         "hint": "チャット欄の左右の余白を除いた幅に対する割合です。狭い欄では自動で調整されます。"
       },
+      "selectionMenuPlacement": {
+        "label": "テキスト選択メニューの位置",
+        "auto": "自動",
+        "below": "下側を優先"
+      },
       "title": "外観",
       "modeLabel": "表示モード",
-      "limitedAppearance": {
-        "label": "画面エフェクト",
-        "mascot": "ホリデーの猫",
-        "options": {
-          "off": "なし",
-          "christmas": "ホワイトクリスマス"
-        },
-        "menu": {
-          "hideMascot": "猫を非表示",
-          "closeAll": "すべてオフ",
-          "openSettings": "外観設定を開く"
-        }
-      },
       "appIcon": {
         "label": "Dock アイコン",
         "description": "Dock に表示するアプリのアイコンを選択します",
@@ -3028,6 +3028,12 @@
           "hint": "キーボードとマウスにこの時間触れなかったときにプライバシースクリーンを表示します。デフォルトはシステムの画面オフの時間です。",
           "system": "画面オフの時間"
         },
+        "appearance": {
+          "label": "プライバシースクリーンの外観",
+          "hint": "デフォルトではイラスト、ロゴ、状態が表示されます。真っ黒では黒い画面だけを表示します。",
+          "default": "デフォルト",
+          "black": "真っ黒"
+        },
         "hintWindows": "操作がなくてもパソコンがスリープしないようにします。このパソコンのタスクの実行中や開始直前は、画面をオンに保ちます。タスクがないときは、画面がオフになったりロックされたりすることがあります。離席中はプライバシースクリーンが画面を覆い、画面がロックされていない間は AI が作業を続けられます。キーを押すかクリックするとロックされます。",
         "hintLinux": "システムが自動で画面をオフにしたりロックしたりしなくなります。離席中はプライバシースクリーンが画面を覆い、AI は作業を続けます。キーを押すかクリックするとロックされます。",
         "permissionMissing": "プライバシースクリーンはオフです。キー操作やクリックで Mac をロックするには、Cindy に権限が必要です。",
@@ -3072,6 +3078,8 @@
       "soundAria": "Agent Notch サウンドを切り替え",
       "soundSelectAria": "{{event}} のサウンド",
       "soundPreviewAria": "{{event}} のサウンドをプレビュー",
+      "soundVolume": "音量",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "{{skin}} のプレビューアニメーションを切り替え",
       "skins": {
         "cindy": {
@@ -3790,7 +3798,8 @@
             "hint": "ASR サービスが実装しているメッセージ形式を選択します。",
             "ariaLabel": "カスタムリアルタイム ASR プロトコル",
             "openai": "OpenAI 文字起こし",
-            "qwen": "Qwen リアルタイム ASR"
+            "qwen": "Qwen リアルタイム ASR",
+            "openaiHttpBatch": "OpenAI 互換 HTTP バッチ文字起こし"
           },
           "websocketUrl": {
             "label": "WebSocket URL",
@@ -3801,7 +3810,8 @@
           "model": {
             "label": "ASR モデル",
             "hint": "サービスが受け付ける音声認識モデル ID を入力します。",
-            "placeholder": "音声認識モデル ID"
+            "placeholder": "音声認識モデル ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API キー",
@@ -3812,7 +3822,25 @@
             "savedPlaceholder": "キーは保存済みです。新しい値で置き換えられます",
             "clear": "キーを削除"
           },
-          "save": "音声サービスを保存"
+          "save": "音声サービスを保存",
+          "httpBatchNotice": "録音終了後に OpenAI 互換の POST /v1/audio/transcriptions エンドポイントを呼び出します。専用の URL とキーを入力するか、設定済みの OpenAI 互換モデルプロバイダーを再利用できます。",
+          "providerSource": {
+            "label": "接続元",
+            "hint": "専用の HTTP URL とキーを入力するか、設定済みの OpenAI 互換モデルプロバイダーを再利用します。",
+            "ariaLabel": "カスタム HTTP バッチ ASR の接続元",
+            "standalone": "カスタム URL と API キー",
+            "standaloneHint": "下で設定した URL とローカル暗号化保存された API キーを使用",
+            "unsupported": "このモデルプロバイダーは HTTP バッチ文字起こしに対応していません。",
+            "missingKey": "このモデルプロバイダーには API キーが保存されていません。",
+            "unavailable": "選択したモデルプロバイダーは利用できないか、設定されていません。",
+            "activeEndpoint": "選択したモデルプロバイダーの認証情報とアドレスを再利用: {{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "ベース URL またはエンドポイント URL",
+            "hint": "https:// のベース URL（ローカルループバックのみ http:// 可）または /v1/audio/transcriptions の完全な URL を入力します。/v1 は重複しません。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "認証情報・#フラグメント・未対応のクエリパラメーターを含まない有効な https:// URL（ローカルループバックのみ http:// 可）を入力してください。"
+          }
         },
         "credential": {
           "gatewayKey": "AI ゲートウェイが選択したリアルタイム ASR ルートに対応している必要があります",
@@ -3826,7 +3854,8 @@
           "elevenlabsMissing": "ElevenLabs キー（環境変数）が未設定のため、このモデルは使用できません。",
           "customAsrConfigMissing": "音声入力を開始する前に、リアルタイム ASR サービスの設定をすべて入力して保存してください。",
           "customAsrKeyMissing": "カスタムリアルタイム ASR サービスの API キーを入力して保存してください。",
-          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。"
+          "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。",
+          "customAsrProviderUnavailable": "選択したモデルプロバイダーは利用できないか、HTTP バッチ文字起こしに対応していません。"
         },
         "manageProviders": "モデルプロバイダーを開く",
         "reset": "既定に戻す",
@@ -3857,7 +3886,7 @@
       "shortcut": {
         "label": "ショートカット",
         "hint": "組み合わせキー、F1-F24 単独、または左右の Command / Option / Control / Fn の長押しを使えます。",
-        "linuxUnsupported": "Wayland セッションではグローバル音声入力ショートカットをまだサポートしていません。ログイン時に X11（Xorg）セッションを選ぶか、アプリ内の音声入力ボタンを使ってください。",
+        "linuxUnsupported": "Wayland では Cindy の入力欄でこのショートカットを使えます。他のアプリでも使うには X11（Xorg）セッションが必要です。",
         "ariaLabel": "ショートカットを設定",
         "recording": "新しいショートカットを押してください",
         "none": "未設定",
@@ -5096,7 +5125,6 @@
           "pricing": "料金",
           "pricingLabel": "料金",
           "noPricing": "このルートの料金データがありません",
-          "mediaPrice": "100万トークンあたり {{price}}、実際の使用量に応じて課金",
           "perMtok": "/ 100万 tokens",
           "discount": "割引",
           "reasoningToggle": "自動 · 思考のオン／オフ",
@@ -5113,11 +5141,13 @@
           "contextLimitAria": "コンテキスト上限（tokens、K、M）",
           "compaction": {
             "title": "自動圧縮",
-            "hint": "使用量が選択した割合に達するとコンテキストを整理します。低い値ほど早く圧縮します。実際のタイミングはエンジンの制限に従います。",
+            "hint": "デフォルトではエンジンの標準圧縮タイミングに従います。スライダーでカスタム割合を指定できます。",
             "defaultBadge": "既定",
             "sliderAria": "自動圧縮のトリガー閾値を調整",
             "restoreAria": "自動圧縮の比率を既定値に戻す",
-            "timing": "この提供元のモデルで利用可能なすべてのエンジンに適用します。以降の実行で有効になり、生成中の応答は中断しません。"
+            "timing": "この提供元のモデルで利用可能なすべてのエンジンに適用します。以降の実行で有効になり、生成中の応答は中断しません。",
+            "codexCeiling": "Codex の自動圧縮のしきい値は、コンテキストウィンドウ全体の {{max}}% が上限です。",
+            "nativeValue": "エンジン標準"
           },
           "antigravityHydrogenDescription": "日常のコーディングや素早い実行向け。",
           "contextLimitRoute": "現在 {{tokens}} tokens",
@@ -5623,7 +5653,14 @@
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
         "saveProvider": "プロバイダーを保存",
-        "removeModel": "モデルを削除"
+        "piOnlyHint": "この接続はまず Pi でのみ使用されます。保存後、「{{edit}}」で Claude Code または Codex を設定できます。",
+        "removeModel": "モデルを削除",
+        "manualContextWindow": "コンテキスト上限（任意）",
+        "manualContextWindowHint": "モデルの実際の容量に応じてトークン数、または K・M を入力してください。不明な場合は空欄のままで構いません。",
+        "manualContextWindowUnverified": "コンテキストウィンドウ未確認",
+        "manualContextWindowUnverifiedHint": "コンテキストウィンドウは未確認です。ここで任意に入力するか、保存後にモデルの「詳細設定」から設定できます。",
+        "editContextWindow": "上限を設定",
+        "manualContextWindowValue": "コンテキスト上限: {{tokens}} tokens"
       },
       "byok": {
         "managed": "組織が接続とモデルを管理",
@@ -6499,6 +6536,8 @@
       },
       "emptySlot": "未選択",
       "customHint": "選んだ順に試し、内蔵モデルが使えない場合は自動レビューにも使います。選択したプロバイダーに送るレビュー情報には、メッセージと引用内容、Agent の公開テキスト（参考用）、タスク・操作の詳細（ブロック済みの操作を含む）、依頼者の識別・権限情報、ファイルパス、OS が含まれます。",
+      "autoReviewBillingHint": "アプリの自動レビューは、補助モデルより先に内蔵レビューモデルを使います。まず有料の Cindy AI レビューモデル、次に利用可能な内蔵の OpenAI サブスクリプションレビューモデルです。そのため、補助モデルだけを変更しても、レビューで Cindy AI の残高が使われないわけではありません。カスタムの補助チェーンは、これらの内蔵候補が利用できなくなってから試されます。エンジン自体のネイティブレビューは、このアプリの自動レビューとは別です。",
+      "autoReviewDisableCindyHint": "Cindy AI を一切使わない場合は、モデルプロバイダーで Cindy AI プロバイダーを無効にし、「カスタム」で他のプロバイダーのモデルを選んでください。プロバイダーの無効化は全体に適用されます。そのプロバイダーのモデルは、レビューや補助機能だけでなく、どこでも利用できません。自動おすすめも利用できません。それでも、利用可能な OpenAI サブスクリプションのレビューモデルは、カスタムのフォールバックより先に試されます。",
       "compatibilityHint": "互換性のあるテキストモデルのみ表示されます。画像専用の接続と、Google ネイティブなどの未対応プロトコルは表示されません。Gemini のテキストモデルには、OpenAI Chat を使用する Google Gemini API 接続を追加してください。",
       "claudeSubscriptionHint": "Claude のサブスクリプションは内蔵の Claude Code エンジンで利用できます。ここで Claude モデルを使うには、API キーを設定済みの対応プロバイダーを選んでください。API の利用料金はサブスクリプションとは別に請求されます。",
       "signInHint": "Cindy にログインすると自動おすすめを使えます。未ログイン時は「カスタム」で設定済みの他のプロバイダーのモデルを選択してください。",
@@ -6717,6 +6756,15 @@
       "choose": "ディレクトリを選択",
       "clear": "既定を解除",
       "failed": "既定の作業ディレクトリを保存できませんでした。もう一度お試しください。"
+    },
+    "taskEditor": {
+      "title": "外部エディター",
+      "label": "優先エディター",
+      "hint": "ローカルタスクのフォルダー名の横にボタンを表示し、現在のディレクトリまたは worktree をこのエディターで開けるようにします。",
+      "off": "ボタンを非表示",
+      "saveFailed": "エディター設定を保存できませんでした",
+      "open": "{{editor}}で現在の作業ディレクトリを開く",
+      "openFailed": "{{editor}}でこのディレクトリを開けません。アプリがインストールされ、ディレクトリがまだ存在することを確認してください。"
     },
     "linkOpen": {
       "title": "リンクを開く",
@@ -7031,6 +7079,7 @@
           "noAuthDb": "コピーできるブラウザのログインデータが見つかりません。通常のブラウザで先にログインするか、「ブラウザのログイン状態を使う」をオフにして Agent 専用ブラウザでログインしてください。",
           "copyFailed": "ブラウザのログイン状態をコピーできませんでした。通常のブラウザを完全に終了して再試行するか、「ブラウザのログイン状態を使う」をオフにしてください。",
           "headlessForbidden": "Agent 専用ブラウザがヘッドレスモードで動作している間は、ブラウザのログイン状態を使用できません。",
+          "statusUnavailable": "ブラウザーサービスを利用できません。もう一度お試しください。",
           "stopFailed": "Agent 専用ブラウザを完全に終了してから、もう一度お試しください。",
           "appBoundEncryptionUnsupported": "Windows のアプリバウンド暗号化で保護されているため、Cindy はこのブラウザのログイン状態をコピーできません。「ブラウザのログイン状態を使う」をオフにし、Agent 専用ブラウザを開いて一度ログインしてください。"
         },
@@ -7573,6 +7622,7 @@
           "NOT_OWNER": "このリレーを管理できるのは、デプロイまたは開始したコンピュータだけです。",
           "BUSY": "デプロイ中です。しばらくお待ちください。",
           "INVALID_ADDRESS": "グローバル IP またはドメインを、http:// やポートを付けずに入力してください。",
+          "BOOTSTRAP_SAVE_FAILED": "保存できませんでした。書き込み可能な場所を選んでください。",
           "NO_DEPLOYMENT": "まだサーバーにデプロイしていません。",
           "OWNER_MISMATCH": "リレーから返された証明書は、共有リンクの所有者が発行したものではありません。偽のリレーに接続している可能性があるため、参加を中止しました。",
           "OWNER_UNAVAILABLE": "「{{device}}」から応答がありません。そのコンピュータで Cindy が起動していてオンラインか確認するか、共有リンクを送ってもらってください。",
@@ -7735,6 +7785,7 @@
           "version": "リレーのバージョン",
           "latest": "最新",
           "remove": "このリレーを削除",
+          "exportBootstrap": "Agent-Net 初期化ファイルをエクスポート",
           "protocolsBoth": "Device Link と Agent-Net に対応",
           "protocolsLegacy": "Device Link のみ対応",
           "upgradeForSharing": "更新するとほかのアカウントと共有できます",
@@ -8762,9 +8813,40 @@
         "disconnected": "すべてのリモート接続を切断しました",
         "disconnectFailed": "リモート接続の切断に失敗しました",
         "remoteSessionEnded": "リモートデバイスがこのセッションを終了しました",
-        "remotePowerControlToggleFailed": "リモートスリープ・再起動設定の更新に失敗しました"
+        "remotePowerControlOn": "リモートスリープ・再起動・シャットダウンを有効にしました。",
+        "remotePowerControlOff": "リモートスリープ・再起動・シャットダウンを無効にしました。",
+        "remotePowerControlToggleFailed": "リモートスリープ・再起動・シャットダウンの設定を更新できませんでした"
       },
-      "control": "操作",
+      "control": {
+        "showRemoteWindow": "リモートウィンドウを表示",
+        "localConnectedShort": "このデバイスで接続中",
+        "beingControlledShort": "操作中",
+        "controlledCount": "{{count}} 台が接続中",
+        "runningTasksShort": "タスク {{count}} 件",
+        "runningTasksBanner": "Agent が {{count}} 件のタスクを実行中",
+        "controlledByThisDevice": "このデバイスから操作中",
+        "controlledByPeer": "「{{name}}」が操作中",
+        "viewedByPeer": "「{{name}}」が表示中",
+        "controlledByMultiple": "{{count}} 台のデバイスが接続中",
+        "disconnectOne": "切断",
+        "disconnectAll": "接続を切断",
+        "disconnectAllShort": "すべて切断",
+        "disconnectAllConfirmTitle": "「{{name}}」のリモートデスクトップ接続を切断しますか？",
+        "disconnectPeerConfirmTitle": "「{{peer}}」による「{{name}}」の操作を切断しますか？",
+        "disconnectAllConfirmDescription": "現在のリモートデスクトップ接続を直ちに終了します。実行中のタスクは継続されます。",
+        "disconnectAndLockConfirmDescription": "現在のリモートデスクトップ接続を終了し、「{{name}}」の画面を直ちにロックします。",
+        "disconnectAllConfirmAction": "切断",
+        "disconnectAndLockConfirmAction": "切断してロック",
+        "lockAfterDisconnectOption": "同時にリモート画面をロック",
+        "disconnected": "「{{name}}」のリモートデスクトップ接続を切断しました。",
+        "disconnectedAndLocked": "「{{name}}」の接続を切断し、画面をロックしました。",
+        "disconnectFailed": "「{{name}}」のリモートデスクトップ接続を切断できませんでした。",
+        "lockButton": "画面をロック",
+        "locked": "「{{name}}」の画面をロックしました。",
+        "lockUnsupported": "「{{name}}」ではリモートロックに対応していません。{{appName}} を更新してください。",
+        "lockFailed": "「{{name}}」の画面をロックできませんでした。",
+        "upgradeRequired": "リモート接続の管理には「{{name}}」の {{appName}} の更新が必要です。"
+      },
       "standbyHint": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
       "identityConflict": {
         "notice": "このパソコンと「{{name}}」が同じパソコンとして認識されています。互いにリモート接続を奪い合い、ログアウトされることもあります。どちらか一方に新しいデバイス ID を割り当てると解決します。",
@@ -8794,9 +8876,12 @@
       },
       "actions": {
         "settings": "リモート設定",
+        "settingsShort": "設定",
         "settingsAria": "「{{name}}」のリモート設定を開く",
         "update": "更新",
         "updateAria": "「{{name}}」の更新を確認・管理",
+        "power": "電源",
+        "powerAria": "{{name}} のロックと電源操作",
         "offlineReason": "デバイスがオフラインです",
         "controlOffReason": "「これを操作」がオフです",
         "notReadyReason": "現在の状態では利用できません",
@@ -8870,14 +8955,15 @@
           "toastFailed": "更新をリクエストできませんでした。しばらくしてから再試行してください。"
         }
       },
-      "remotePowerControl": "リモートスリープと再起動を許可",
-      "remotePowerControlHint": "同じアカウントの他のデバイスから、確認のうえこのコンピューターをスリープ・再起動できます。Wake-on-LAN にはこの設定は不要です。",
+      "remotePowerControl": "リモートスリープ・再起動・シャットダウンを許可",
+      "remotePowerControlHint": "同じアカウントの他のデバイスから、確認のうえこのコンピューターをスリープ・再起動・シャットダウンできます。Wake-on-LAN にはこの設定は不要です。",
       "wol": {
         "wakeButton": "リモート起動",
         "wakeAria": "LAN 経由で {{name}} を起動",
         "waking": "起動中…",
         "waitingOnline": "接続待ち…",
         "sent": "「{{name}}」に Wake-on-LAN パケットを送信しました。オンラインになるのを待っています…",
+        "timeout": "「{{name}}」のオンライン待機がタイムアウトしました。電源が切れているか、Wake-on-LAN が無効、または {{appName}} が自動起動していない可能性があります。",
         "alreadyOnline": "「{{name}}」はすでにオンラインです。",
         "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
         "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
@@ -8893,7 +8979,25 @@
         "sleepFailed": "「{{name}}」をスリープできませんでした。",
         "trustedProxy": "起動プロキシ",
         "trustedProxyAria": "{{name}} にこのコンピューターの Wake-on-LAN ネットワーク情報のキャッシュを許可",
-        "trustedProxyFailed": "起動プロキシの認可更新に失敗しました。"
+        "trustedProxyFailed": "起動プロキシの認可更新に失敗しました。",
+        "powerDisabled": "「{{name}}」ではリモート電源操作が無効です。",
+        "powerUpdateRequired": "リモートスリープ・再起動・シャットダウンを使うには、「{{name}}」の {{appName}} を更新してください。",
+        "powerOffMenuTitle": "リモート電源操作はオフです",
+        "powerOffMenuHint": "対象デバイスの「このデバイス」設定で有効化",
+        "powerUpdateMenuTitle": "リモート電源操作は利用できません",
+        "powerUpdateMenuHint": "対象デバイスの {{appName}} を更新してください",
+        "restartButton": "再起動",
+        "restartConfirmTitle": "「{{name}}」を再起動しますか？",
+        "restartConfirmDescription": "「{{name}}」を直ちに再起動します。リモート接続や実行中のタスクは中断されます。",
+        "restartConfirmAction": "再起動",
+        "restartSent": "「{{name}}」へ再起動コマンドを送信しました。",
+        "restartFailed": "「{{name}}」を再起動できませんでした。",
+        "shutdownButton": "シャットダウン",
+        "shutdownConfirmTitle": "「{{name}}」をシャットダウンしますか？",
+        "shutdownConfirmDescription": "「{{name}}」の電源を直ちに切ります。未保存の作業が失われる可能性があります。完全シャットダウン（S5）後は、ファームウェアで電源オフ時の Wake-on-LAN が有効でない限りリモート起動できない場合があります。",
+        "shutdownConfirmAction": "シャットダウン",
+        "shutdownSent": "「{{name}}」へシャットダウンコマンドを送信しました。",
+        "shutdownFailed": "「{{name}}」をシャットダウンできませんでした。"
       }
     },
     "imBot": {
@@ -9135,6 +9239,10 @@
         "searchPlaceholderChannels": "チャンネル名で検索",
         "emptyLocal": "まだ記録されたグループがありません。グループでボットを一度 @ すると、ここに表示されます。",
         "emptyChannels": "まだ開いているチャンネルがありません。先に「サーバーのチャンネル」でボットが働くチャンネルをオンにしてください。",
+        "topicVideos": {
+          "label": "スレッドで引用した動画を受け取る",
+          "hint": "このグループのスレッドで動画に返信してボットを @メンションすると、その動画を優先して添付します（最大 30 MB）。動画だけではタスクは開始されません。"
+        },
         "members": {
           "label": "メンバーも質問できる",
           "hint": "オンにすると、ほかのメンバーがボットを @ しても回答し、このグループのプロジェクトとモデルを使います。メンバーの質問は最大でも「自動レビュー」で実行され、操作には引き続きあなたの確認が必要です。あなた自身の質問はこのグループの権限に従います。",
@@ -9173,7 +9281,7 @@
       },
       "sections": {
         "defaults": "新しいタスクの既定",
-        "defaultsHint": "メッセージから新しいタスクを開くときに使います。",
+        "defaultsHint": "メッセージから新しいタスクを開くときに使います。モデルを変えると、既存のタスクも次のメッセージから切り替わります。",
         "chats": "グループと DM",
         "chatsHint": "行を開くと、そのチャットだけのプロジェクト・モデル・権限を設定できます。設定していない項目は上の既定に従います。",
         "more": "その他の設定",
@@ -9187,6 +9295,35 @@
         "emptyDescription": "まず 1 つ接続しましょう。あとから追加できます。",
         "addTitle": "ボットを追加",
         "officialBadge": "公式"
+      },
+      "existing": {
+        "notFollowing_one": "既存のタスク {{count}} 件はこのモデルに連動していません",
+        "notFollowing_other": "既存のタスク {{count}} 件はこのモデルに連動していません",
+        "follow": "このモデルに切り替える",
+        "followed_one": "{{count}} 件のタスクは次のメッセージからこのモデルを使います",
+        "followed_other": "{{count}} 件のタスクは次のメッセージからこのモデルを使います",
+        "followFailed": "既存のタスクのモデルを切り替えられませんでした。もう一度お試しください。"
+      },
+      "changeAll": {
+        "title": "すべてのモデルを変更",
+        "hint": "ボット、プロジェクト、既存のタスクをまとめて同じモデルに切り替えます",
+        "model": "新しいモデル",
+        "bots": "ボット",
+        "none": "なし",
+        "projects": "プロジェクト",
+        "projectsHint": "個別に設定していないプロジェクトは既定に従い、一緒に切り替わります",
+        "projectsValue_one": "個別設定 {{count}} 件",
+        "projectsValue_other": "個別設定 {{count}} 件",
+        "tasks": "既存のタスク",
+        "tasksHint": "次のメッセージから新しいモデルを使います",
+        "tasksValue_one": "{{count}} 件",
+        "tasksValue_other": "{{count}} 件",
+        "unchanged": "グループや DM で個別に選んだモデルと、すべての権限は変わりません。",
+        "confirm": "すべて変更",
+        "done_one": "すべて変更しました。既存のタスク {{count}} 件は次のメッセージから新しいモデルを使います",
+        "done_other": "すべて変更しました。既存のタスク {{count}} 件は次のメッセージから新しいモデルを使います",
+        "partial": "変更できませんでした：{{names}}。既存のタスクはまだ切り替わっていません。もう一度お試しください。",
+        "unsupported": "{{names}} はこのモデルに対応していないため、変更していません。"
       }
     },
     "shortcuts": {
@@ -9602,6 +9739,10 @@
         "globalOccupied": "他のアプリで使用中です。別の組み合わせを選んでください"
       },
       "items": {
+        "show-main-window": {
+          "label": "メインウィンドウを表示",
+          "description": "ほかのアプリを使用中でも {{appName}} を最前面に表示します"
+        },
         "away-guard": {
           "label": "プライバシースクリーンを開く",
           "description": "すぐにすべての画面を覆って AI の作業を続け、キー入力かクリックで Mac をロックします"
@@ -10134,6 +10275,7 @@
         "rerecord": "やり直す"
       },
       "yielded": {
+        "savedVoice": "このアカウントでは音声入力がこのキーの組み合わせを使用しています。音声入力で使わなくなると、設定したショートカットが再び有効になります。",
         "shortcut": "既存の「{{name}}」と競合したため既定キーを譲りました。クリックして再設定できます。",
         "voice": "音声入力ショートカットと競合したため既定キーを譲りました。クリックして再設定できます。"
       },
@@ -10961,6 +11103,7 @@
       "errors": {
         "fileInvalid": "有効な .cindy プラグインファイルではありません",
         "hostUnsupported": "この Cindy バージョンでは、プラグインのマニフェスト形式を読み取れません。",
+        "restartRequired": "プラグインは有効ですが、現在利用できません。Cindy を再起動してから使用してください。",
         "reinstallCleanupPending": "前回のプラグインのアンインストールが完了していません。しばらくしてから再度インストールしてください。",
         "reinstallStartupCleanupPending": "前回のプラグインのアンインストールが完了していません。次回の起動時に Cindy がクリーンアップを再開します。完了後にプラグインを再インストールできます。",
         "alreadyInstalled": "このプラグインは既にインストールされています",
@@ -11542,6 +11685,27 @@
         "versionUnknown": "バージョン不明",
         "noPendingVersion": "審査待ちなし",
         "versionFacts": "バージョンの状況",
+        "viewPlugin": "プラグインを表示",
+        "previewMarket": "マーケットで確認",
+        "updatedOn": "{{date}}更新",
+        "viewSubmission": "申請内容を表示",
+        "trend": "データ概要",
+        "trendHelp": "成功が報告された操作を UTC の日付ごとに集計します。端末で新規と確認できたインストールのみを数え、更新、再インストール、復元、提供元の変更は除きます。",
+        "weekChange": "直近7日間の{{metric}}（前の7日間比）",
+        "statsUnavailable": "現在データを取得できません",
+        "noOperations": "過去 7 日間の「{{metric}}」の記録はありません",
+        "allRatings": "すべて",
+        "currentRatings": "現行版 v{{release}}",
+        "lowRatings": "星1〜2",
+        "noMatchingReviews": "該当するレビューはありません",
+        "trendPeriod": "過去{{days}}日間",
+        "installs": "新規",
+        "updates": "更新",
+        "uninstalls": "アンインストール",
+        "missingDays": "「—」はデータを取得できない項目です。",
+        "feedback": "ユーザーの評価",
+        "invite": "試用に招待",
+        "viewChanges": "このバージョンの変更点",
         "publishing": "公開管理",
         "latestSubmission": "最新の提出",
         "noSubmission": "まだ提出されていません",
@@ -11695,8 +11859,8 @@
         "keepReview": "審査を続ける",
         "cancelledAt": "取消日時",
         "cancelled": "取り消し済み",
-        "cancelReviewCompleted": "審査を取り消しました。公開中のバージョンに影響はありません。",
-        "cancelReviewAlreadyFinal": "審査は完了しているため取り消されませんでした。実際の結果を下に表示します。",
+        "cancelReviewCompleted": "v{{version}} の審査を取り消しました。",
+        "cancelReviewAlreadyFinal": "v{{version}} の審査はすでに完了しているため、取り消せませんでした。",
         "submitFailed": "提出に失敗",
         "viewDetails": "詳細を見る",
         "publishTo": "公開先",
@@ -11781,6 +11945,16 @@
           "loadFailed": "読み込めませんでした",
           "noMembers": "一致するメンバーはいません",
           "addEmail": "メールアドレスで追加 {{email}}",
+          "importEmails": "メールアドレスを一括追加",
+          "importHint": "後からこのメールアドレスで組織に参加したメンバーにもプラグインが表示されます。",
+          "pasteEmails": "アドレスを改行またはカンマ区切りで貼り付け",
+          "chooseFile": "ファイルを選択",
+          "fileHint": "CSV、XLSX（最初のシート）に対応。上限は 1 MB です。複数列の場合は対象の列名を Email にしてください。",
+          "importError": "インポートできません。形式、サイズ、アドレスの列を確認してください。",
+          "importSummary": "追加予定 {{count}} 件 · 重複 {{duplicates}} 件を除外",
+          "invalidEmails": "形式が正しくないため除外（{{count}} 件）",
+          "emailLimit": "既存分と合わせて {{total}} 件になります。{{max}} 件以内に減らしてください。",
+          "addEmails": "{{count}} 件追加",
           "selected": "{{count}} 件を選択中",
           "clear": "クリア",
           "noneSelected": "まだ選択していません",
@@ -11803,10 +11977,21 @@
       }
     },
     "mcp": {
+      "oauthSave": "保存して OAuth でログイン",
+      "oauthSignIn": "OAuth でログイン",
+      "oauthConnected": "OAuth 接続済み",
+      "oauthFailed": "保存しました。OAuth ログインに失敗しました。URL を確認して再試行してください。",
+      "oauthRemote": "OAuth が必要な場合は、この端末の設定 → 外部ツールでログインしてください。",
       "title": "外部ツール",
       "subtitle": "独自のリモート MCP サーバーを接続します。HTTP / Streamable HTTP サーバーは Claude と Codex の両方で利用できます。SSE は Claude 専用です。",
       "cancel": "キャンセル",
       "save": "保存",
+      "initialize": {
+        "oauth": "Bearer 認証が必要です。OAuth トークンを確認してください。",
+        "unauthorized": "認証に失敗しました。認証情報を確認してください。",
+        "server": "サーバーエラーです。後でもう一度お試しください。",
+        "network": "接続できません。ネットワークと URL を確認してください。"
+      },
       "editAria": "編集",
       "deleteAria": "削除",
       "addCustom": {
@@ -12059,6 +12244,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（電源接続時）",
+      "keepAwakeOnBattery": "バッテリー駆動時もスリープを防ぐ",
+      "batteryHint": "オフにすると、バッテリー駆動時はシステムのスリープ設定に従います。",
+      "batteryPrivacyHint": "プライバシースクリーンが有効な間は、バッテリー駆動時もスリープを防ぎます。",
       "title": "離席中",
       "mode": {
         "system": {
@@ -13266,7 +13455,7 @@
       "filterRgUnavailable": "リモートマシンに ripgrep がインストールされていないため、ファイル名フィルタは利用できません",
       "filterIndexFailed": "ファイルのインデックス作成に失敗しました",
       "filterTruncated": "結果が多すぎます。先頭 {{limit}} 件のみ表示。キーワードを絞ってください",
-      "deviceTooOld": "相手のデバイスの {{appName}} のバージョンが古く、リモートファイルブラウズに対応していません。アップデート後にもう一度お試しください",
+      "channelNotAllowed": "リモートデバイスはリモートファイルブラウズを提供していないか、許可していません",
       "loadFailed": "ファイルツリーの読み込みに失敗しました",
       "unsupportedDropFile": "この形式のファイルはまだプレビューできません",
       "multipleDropFilesUnsupported": "一度にドラッグできるファイルは1つだけです"
@@ -14274,14 +14463,14 @@
     "profile": {
       "title": "プロフィール",
       "changeAvatar": "アバターを変更",
-      "avatarFailed": "アバターを変更できませんでした。5 MB未満のPNG、JPEG、WebP画像を選択してください。",
+      "avatarFailed": "アバターを変更できませんでした。5 MB未満のPNG、JPEG、WebP、GIF画像を選択してください。",
       "summary": "自己紹介",
       "summaryPlaceholder": "例：連載小説を書くのが大好きな小説家。少しユーモアがあり、登場人物の心の動きを考えるのが好き。",
       "keepAnimation": "アニメーションを保持",
-      "avatarOriginal": "アニメーション全体を切り抜かずに保存し、EXIF と XMP のメタデータを削除します。",
+      "avatarOriginal": "アニメーション全体を切り抜かずに保存します。",
       "avatarStaticCrop": "切り抜くと 1 フレームだけが残り、アバターは静止画になります。",
       "avatarAnimationTooLarge": "アニメーションが 5 MB を超えています。静止画としてのみ切り抜けます。",
-      "avatarSelectionFailed": "画像を読み込めませんでした。5 MB 以下の PNG、JPEG、WebP 画像を選んでください。",
+      "avatarSelectionFailed": "画像を読み込めませんでした。5 MB 以下の PNG、JPEG、WebP、GIF 画像を選んでください。",
       "personality": "性格と話し方",
       "sourceLength": "{{length}} / {{limit}} UTF-16 コード単位（前後の空白を除く）。",
       "sourceExcess": "上限を {{excess}} 単位超えています。保存するには文章を短くしてください。",
@@ -14395,6 +14584,7 @@
       "working": "更新中…",
       "actionFailed": "操作が完了しませんでした。しばらくしてから再試行してください。",
       "deleteFailed": "削除は完了しませんでした。",
+      "localCopyDeleted": "このコンピューター上の仲間のコピーのみを削除しました。",
       "restart": "仲間を再起動",
       "restartDescription": "現在の実行を停止して再開の準備をします。会話履歴、メモリ、ファイルは保持されます。",
       "restarting": "再起動中…",
@@ -14711,7 +14901,10 @@
         "allBotsHint": "仲間のみ",
         "memberAction": "@ {{name}}",
         "openDirectChat": "ダイレクトチャットを開く",
-        "copyName": "名前をコピー"
+        "copyName": "名前をコピー",
+        "myBuddyTag": "自分の仲間",
+        "inThreadHint": "このスレッド",
+        "recentHint": "最近"
       },
       "composer": {
         "label": "グループチャットのメッセージ",
@@ -15266,10 +15459,9 @@
           "noTeammates": "まだ仲間がいません",
           "createTeammate": "仲間を作成",
           "back": "グループ設定に戻る",
-          "about": "グループについて",
+          "about": "グループ情報",
           "edit": "編集",
-          "add": "追加",
-          "aboutEmpty": "トピックと説明を追加すると、新しいメンバーがこのグループの目的をすぐに分かります。",
+          "aboutEmpty": "グループ名、トピック、説明を編集できます。",
           "showMore": "もっと見る",
           "showLess": "閉じる",
           "you": "あなた",
@@ -15323,7 +15515,7 @@
           "unarchiveRowHint": "メッセージと仲間の作業を再開します",
           "dissolveRowHint": "元に戻せません。誰もメッセージを送れなくなります",
           "editTitle": "グループ情報を編集",
-          "topicHint": "「グループについて」の最初に表示されます",
+          "topicHint": "「グループ情報」の最初に表示されます",
           "descriptionHint": "仲間は返信のたびに最新の説明を参照します。",
           "companionTitle": "このグループでの {{name}}",
           "yourTeammate": "あなたの仲間",
@@ -15335,6 +15527,11 @@
           "accessChatHint": "グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
           "accessToolsTitle": "ツールと情報も使える",
           "accessToolsHint": "{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+          "ownedMemberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
+          "ownedMemberAccessToolsHint": "他のメンバーが尋ねたときは、{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+          "memberAccessNoneHint": "このグループで応答を求められるのは所有者のみです。",
+          "memberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。所有者の記憶や個人情報は読まず、ツールも使いません。",
+          "memberAccessToolsHint": "他のメンバーが尋ねたときは、既存ツールと所有者の個人情報を使えます。結果は全員に表示されます。既存の承認ルールは引き続き適用されます。",
           "capabilitiesRow": "{{name}} のツールと権限",
           "accessMenu": "このグループでの権限",
           "botControls": {
@@ -15681,7 +15878,7 @@
       "learned": {
         "group": "覚えたスキル",
         "loadFailed": "覚えたスキルを読み込めませんでした。",
-        "empty": "まだ覚えたスキルはありません。夜間学習が繰り返し使うやり方をスキルにまとめます。チャットで覚えるよう頼むこともできます。",
+        "empty": "まだ覚えたスキルはありません。チャットでやり方をスキルとして覚えるよう頼むことができます。",
         "meta": "自分で覚えた · {{date}} 更新",
         "metaUndated": "自分で覚えた",
         "missing": "このスキルはもうありません。",
@@ -16492,6 +16689,8 @@
       "nestedCount_other": "タスク {{count}} 件",
       "viewAllTasks_other": "全 {{count}} 件を見る",
       "collapseNested": "タスクを折りたたむ",
+      "needsResponse_other": "{{count}} 件が対応待ち",
+      "expandNested": "タスクを表示",
       "separateWindowNotice": "リアルタイムの進捗はメインウィンドウで確認してください。",
       "addAutomation": "新規",
       "noAutomations": "関連する自動化はありません",
@@ -18048,6 +18247,7 @@
       "viewAvailableEngines": "このモデルで使えるエンジンを見る…",
       "effortStatus": {
         "unknown": "この接続では強度段階の情報が提供されていません",
+        "unknownManual": "このモデルの詳細設定で、強度段階を手動で選択できます。",
         "fixed": "固定",
         "none": "切替可能な段階なし"
       },
@@ -18200,6 +18400,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "読み取り専用スナップショット",
+      "readOnlySnapshotDescription": "ブラウザーで読み取れるのは指定のドキュメントサイトに限られ、デスクトップ操作ツールは利用できません。分離されたコピーをチェックアウトすると、選択した権限モードが有効になります。",
       "triggerAria": "権限モードを選択：{{label}}",
       "listAria": "権限モード",
       "autoFallback": "自動レビューは一時的に利用できないため、デフォルト権限に切り替えました。必要な操作は確認します。",
@@ -18348,6 +18550,7 @@
       "taskInactive": "このタスクは現在メッセージを受信できません。",
       "inputNotSupported": "このコンピューターでは、このタスクにこの種類のメッセージを送信できません。",
       "taskClearedBeforeSend": "タスクはクリア済みか、クリア中です。メッセージはこの端末に保存されています。",
+      "pluginEngineLeadOnly": "相手のコンピューターは、このプラグインエンジンのタスクへのメッセージを Lead の端末からのみ受け付けます。",
       "invalidInput": "内容が無効なため、コンピューターはメッセージを受け付けませんでした。",
       "maintenanceRetry": "ホストはメンテナンスの準備中です。下書きは保持されています。しばらくしてから再試行してください。",
       "profileInUseByDesktop": "このデータは単独で起動している Cindy デスクトップアプリが使用中です。アプリを終了してから、もう一度送信してください。",
@@ -18590,7 +18793,20 @@
       "approve": "計画を承認してコーディングを開始",
       "feedbackPlaceholder": "Agent にどうすべきかを伝える",
       "cancel": "今回の計画をキャンセル",
-      "submitFeedbackAria": "フィードバックを送信"
+      "submitFeedbackAria": "フィードバックを送信",
+      "selectionCommentRegion": "選択したテキストにコメント",
+      "addComment": "コメントを追加",
+      "dismissSelection": "選択を解除",
+      "commentPlaceholder": "選択したテキストについてコメントを書く",
+      "commentInputAria": "選択したテキストにコメント",
+      "saveComment": "コメントを保存",
+      "cancelComment": "キャンセル",
+      "commentsLabel": "選択したテキストへのコメント",
+      "editComment": "コメントを編集",
+      "deleteComment": "コメントを削除",
+      "editCommentPlaceholder": "コメントを編集",
+      "feedbackQuoteLabel": "引用したテキスト",
+      "feedbackCommentLabel": "コメント"
     },
     "pastedText": {
       "pluginContextLabel": "補足資料",
@@ -19122,6 +19338,7 @@
     "cindyServiceUnavailable": "Cindy 音声サービスを利用できません。ネットワークを確認するか、サービス提供元を切り替えてください。",
     "asrServiceUnavailable": "音声認識サービスに接続できません。ネットワークを確認してから再試行してください。",
     "emptyTranscript": "音声は検出されましたが、テキストを認識できませんでした。もう一度お試しください。",
+    "noSoundDetectedCheckMicrophone": "音声が検出されませんでした。マイクがオンになっているか、正しいマイクが選択されているか確認して、もう一度お試しください。",
     "speakerFiltered": "他の人の声を除外しました",
     "connectionInterrupted": "音声接続が中断されました。ネットワークを確認してからやり直してください。",
     "recognitionStalled": "音声認識の結果が返ってこなくなりました。もう一度お試しください。",
@@ -19454,7 +19671,13 @@
     },
     "errorBanner": {
       "companionModelRequired": "このチャットで利用できるモデルを選ぶか、メインのコンピューターで「設定 → モデルプロバイダー → スマートルーティング」から仲間のモデルを設定し、元のメッセージを再試行してください。",
-      "companionDefaultModelHint": "{{message}}仲間のデフォルトモデルを変更したばかりの場合は、「プロバイダー → スマートルーティング」で元のモデルに戻せます。",
+      "companionDefaultModelHint": "{{message}}仲間のデフォルトモデルを変更したばかりの場合は、「プロバイダー → スマートルーティング」で元のモデルに戻せます。それでも切り替えられない場合は、仲間の設定で「仲間を再起動」を選んでコンテキストを再構築してください（会話履歴と送信待ちのメッセージは保持され、失敗した切り替え待ちのモデル選択は削除されます）。再起動後は、利用可能なモデルか、より小さいコンテキストウィンドウのモデルを選んで再送信してください。",
+      "companionRequestTooLarge": "この相棒との会話がローカルプロキシのリクエストサイズ上限を超えました。テキストの進捗と待機キューを保持したまま圧縮または再構築して続行できます。",
+      "requestStillTooLarge": "圧縮または再構築後もリクエストがサイズ上限を超えています。再送信は行っていません。内容を短くするか大きな添付ファイルを外してからお試しください。",
+      "compactAndRecoverCompanion": "圧縮して相棒の会話を再開",
+      "compactAndRecoverCompanionTitle": "相棒のIDと待機キューを保持したまま圧縮またはテキスト引き継ぎで再構築します",
+      "compactAndRecoverSuccess": "相棒の会話を圧縮して再開しました",
+      "compactAndRecoverFailed": "相棒の会話を圧縮または再開できませんでした。後でもう一度試すか内容を短くしてください。",
       "codexHelperUnavailable": "このタスクでは cindy_helper が有効ですが、利用できません。タスクの結果を報告できない可能性があります。",
       "codexHelperUnverified": "このタスクの cindy_helper が利用可能か確認できませんでした。タスクの結果を報告できない可能性があります。",
       "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
@@ -19470,6 +19693,8 @@
       "sharedTurnBusy": "メッセージは送信されませんでした。Agent を実行しているパソコンが前のメッセージをまだ処理しています。しばらくしてから再試行してください。",
       "sharedTurnStopped": "メッセージは送信されませんでした。Agent を実行しているパソコンが送信前に停止しました。",
       "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
+      "acpInlineMediaLimit": "この会話の画像などのメディアの合計サイズがエンジンの上限を超えています。",
+      "continueWithText": "テキストのみで続ける",
       "acpExecutorStepInterrupted": "プラグインエンジンで内部実行状態のエラーが発生し、この応答が中断されました。このタスクで再試行または続行すると、新しいエンジンプロセスで再開できます。",
       "byokModelRelayRevoked": "組織の BYOK モデルを利用する権限が無効になりました。引き続き利用できることを確認してから、もう一度お試しください。",
       "byokPluginBindingRemoved": "管理者がこのモデルでのプラグインエンジンを無効にしました。続けるには別のモデルを選んでください。",
@@ -19547,9 +19772,11 @@
       "networkReconnecting": "接続が中断されました。再接続中（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "モデルプロバイダーが一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "リクエストがレート制限されました。自動的に再試行しています（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "リクエストがレート制限されました。自動的に再試行しています（{{attempt}}/{{maxAttempts}}）。{{resetAt}} 以降に再試行できる見込みです。",
       "overloadBusy": "モデルプロバイダーが一時的に混雑しており、空き容量がありません。「再試行」を押すか、別のモデルに切り替えてください。",
       "overloadBusyNoRetry": "モデルプロバイダーが一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterrupted": "モデルプロバイダーからの応答ストリームが途中で中断されました。「再試行」を押してください。",
+      "streamInterruptedSavedReply": "応答が中断されました。受信済みの本文は保存されています。",
       "streamInterruptedNoRetry": "モデルプロバイダーからの応答ストリームが途中で中断されました。しばらくしてからもう一度お試しください。",
       "networkShowRaw": "エラーの詳細",
       "networkHideRaw": "詳細を閉じる",
@@ -19583,6 +19810,9 @@
       "attachmentSourceUnavailableNamed": "添付ファイル「{{name}}」は利用できなくなりました",
       "attachmentSourceUnavailable": "利用できなくなった添付ファイルがあります",
       "attachmentSourceUnavailableRecovery": "添付ファイルを削除するか追加し直してから、メッセージを送信してください。",
+      "workdirMissing": "このタスクの作業ディレクトリは存在しないため、メッセージは送信されませんでした。",
+      "workdirMissingQueuedRecovery": "元のメッセージは保持されています。ディレクトリを復元してから「再試行」を押すとそのまま送信できます。新しいタスクで続けることもできます。",
+      "workdirMissingRecovery": "ディレクトリを復元してから再試行するか、新しいタスクで続けてください。",
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
       "providerSafetyRefusalWithProvider": "{{provider}} の安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "overloadRetryingWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
@@ -19696,6 +19926,7 @@
       "enablePlugin": "プラグインを有効にする",
       "dismissTitle": "過去の失敗通知を閉じる"
     },
+    "worktreeCheckoutPending": "チェックアウト待ちです。予約済みのブランチ {{branch}} は、タスクの作業領域をチェックアウトすると作成されます。それまではプラグインの呼び出しと外部アクセスが制限されます。この状態でツールが表示されなくても、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
     "worktreeRestoreBanner": {
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
@@ -20276,6 +20507,7 @@
       "addPrToHeader": "上部に追加",
       "prAlreadyInHeader": "上部に追加済み",
       "prAddedToHeader": "上部に追加しました。ステータスはこのタスクに紐づきます。",
+      "prAssociated": "このタスクに関連付けました",
       "prAssociatedNotInHeader": "関連付け済み・上部には非表示",
       "prSaved": "関連付けを保存しました",
       "prSavedNotInHeader": "関連付けを保存しました。上部の3件は埋まっています。タスク上部の PR 管理からこの PR を固定できます。",
@@ -21001,6 +21233,7 @@
       "loading": "タスクを読み込み中…",
       "syncing": "タスクを同期中…",
       "suspectStall": "このターンはしばらく更新がありません。ストリームが切断された可能性があります",
+      "syncHalted": "このタスクを同期できないため、自動再試行を一時停止しています",
       "finalizeStuck": "ターンを終了",
       "issue": {
         "auth-failed": "ログインの有効期限が切れました。再ログインするとリモート接続が復旧します",
@@ -21056,6 +21289,7 @@
     },
     "layout": {
       "new": "新規",
+      "newHint": "新規作成するのは通常のタスクで、仲間に自動で割り当てられることはありません",
       "automations": "自動化",
       "markAllAsRead": "すべて既読にする",
       "markedAsRead_one": "{{count}} 件の実行を既読にしました",
@@ -21262,6 +21496,7 @@
         "acp": "プラグインエンジン"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "flat": "フラット表示",
         "device": "デバイス",
@@ -21270,6 +21505,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "プロジェクト内で worktree ごとに表示",
         "device": "最上位",
         "dialogue": "プロジェクトのないタスク",
         "automation": "自動化の実行",
@@ -21429,6 +21665,7 @@
       },
       "renameFailed": "名前の変更に失敗しました",
       "pinFailed": "操作に失敗しました",
+      "projectPinSaveFailed": "プロジェクトの固定状態を保存できませんでした。繰り返し発生する場合は、設定の「情報」からログをアップロードしてください。",
       "muteNotificationsFailed": "通知設定の変更に失敗しました",
       "deleteFailed": "削除に失敗しました。再試行してください",
       "deleteUnconfirmed": "削除はまだ確認できていません。しばらくしてからタスク一覧を更新して確認してください。",
@@ -21717,6 +21954,7 @@
       },
       "railNavCount": "{{count}} 件のタスク",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "プロジェクト",
         "dialogue": "チャット",
         "automation": "自動化",
@@ -25087,6 +25325,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "ロールと識別子",
         "customRole": "カスタム",
         "roleName": "カスタムロール名",
         "customRoleRequired": "カスタムロール名を入力してください",
@@ -25176,6 +25415,8 @@
         "invalid": "確認が必要な設定があります。",
         "conflict": "この保存済みチームは別の場所で更新されました。",
         "writeFailed": "チームの変更を保存できませんでした。",
+        "clearExecutionDevice": "SSH ホストで実行する",
+        "clearCompanion": "仲間を外す",
         "fix": {
           "executionDevice": "このメンバーを実行するコンピューターを確認してください。",
           "companion": "選択した仲間を確認してください。",
@@ -25541,6 +25782,7 @@
       "cleared": "目標をクリアしました"
     },
     "wake": "目標を起こす",
+    "wakeByMessage": "メッセージを送信すると続行できます。",
     "networkResumeNotice": "ネットワークが復旧しました。目標を再開します"
   },
   "review": {
@@ -27522,6 +27764,8 @@
     "reading": "「{{name}}」の設定を読み込んでいます…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "「{{name}}」の Cindy は古いため移行に対応していません。そのパソコンの Cindy を更新してから、もう一度お試しください",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "設定を読み取れませんでした。このコンピューターの接続を確認して、もう一度お試しください。",
+      "SETUP_READ_FAILED": "「{{name}}」の設定を読み取れませんでした。もう一度お試しください。",
       "SETUP_SOURCE_UNAVAILABLE": "「{{name}}」の設定を読み込めませんでした。移行にはそのパソコンがオンラインで、「同一アカウントのデバイスによる操作を許可」がオンである必要があります",
       "SETUP_SNAPSHOT_INVALID": "「{{name}}」から届いた設定を認識できませんでした。2 台の Cindy のバージョンが異なると起こります。同じバージョンに更新してから、もう一度お試しください",
       "SETUP_PLAN_EXPIRED": "移行リストの有効期限が切れました。「{{name}}」の設定をもう一度読み込んでください",
@@ -28275,6 +28519,10 @@
     "loginSignedInElsewhere": "コマンドラインがまだ別のアカウントでログインしているため、再ログインしても切り替わりません。先にコマンドラインでログアウトしてから「再ログイン」を選んでください。個別に追加したアカウントは、削除してから追加し直してください。",
     "unassigned": "アカウント未割り当て",
     "boundUnavailable": "アカウントを利用できません",
+    "codexAuthModeApiKey": "Codex は API キーを使用しています。ChatGPT アカウントで Codex にログインするか、別のアカウントでログインして個別の設定を使用してください。",
+    "codexConfigInvalid": "Codex の設定を読み込めませんでした。Codex の設定を修正するか、別のアカウントでログインしてから、もう一度お試しください。",
+    "codexCliExited": "アカウントを読み取る前に Codex のプロセスが終了しました。Cindy を再起動して、もう一度お試しください。",
+    "codexRpcError": "Codex がアカウントのリクエストを拒否しました。Codex の設定と ChatGPT のログイン状態を確認し、もう一度お試しください。",
     "codexLoginUnconfirmed": "Codex での ChatGPT へのログインを確認できませんでした。ChatGPT アカウントで Codex にログインしているか確認し、もう一度お試しください。",
     "providerManagedAuth": "現在の Codex プロバイダーでは ChatGPT アカウント情報を取得できません。プロバイダーの追加時に「$t(subscriptionAccounts.signIn.anotherAccount)」を選ぶと、別のフォルダーを使用できます。",
     "providerManagedAuthRow": "現在の Codex プロバイダーでは ChatGPT アカウント情報を取得できません。ChatGPT でログインする設定に戻すと、再ログインできます。",
@@ -28334,6 +28582,10 @@
   "crashDiagnosis": {
     "title": "Cindy が予期せず終了しました",
     "description": "原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。強制終了や停電でも発生することがあります。",
+    "windowProcessKilled": {
+      "title": "Cindy のウィンドウプロセスが外部から終了されました",
+      "description": "別のプログラムまたはシステムによってウィンドウプロセスが強制終了され、Cindy が閉じました。原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。"
+    },
     "diagnose": "問題を診断",
     "later": "今はしない",
     "logExcerpt": "関連ログ（抜粋、不完全な場合があります）",

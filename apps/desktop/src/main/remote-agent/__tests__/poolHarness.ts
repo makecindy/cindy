@@ -1,5 +1,5 @@
 import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
-import { withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
+import { setSendToSessionLockStage, withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,6 +38,7 @@ import { messages, sessions } from '../../localDb/schema';
 import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx';
 import { relocateForFreshStart } from '../../maker-ipc/sessionAgentSwitchHandler';
 import { withSharedSessionResumeRecovery } from '../../maker-ipc/sharedSessionResumeRecovery';
+import { enterImBootstrapSession } from '../../maker-ipc/imStartupDiagnostics';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
 import { RuntimePluginControlError } from '../../cindy-brain/runtimeControl';
 import { SessionCreationCleanupPendingError } from '@cindy/maker-core';
@@ -287,6 +288,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
       signal: AbortSignal.any(signals.filter((signal): signal is AbortSignal => !!signal)), close: noop,
     }),
     captureHostPersonalization: async () => {},
+    setSendToSessionLockStage,
     remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
@@ -363,6 +365,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     withRehydrateCloseSuppressed: (_id: string, run: () => unknown) => run(),
     createSessionStartTimer: () => ({ lap: noop, attempt: noop, finish: noop }),
     logSessionStartTiming: noop,
+    enterImBootstrapSession,
     RuntimePluginControlError, SessionCreationCleanupPendingError,
     withSharedSessionResumeRecovery, withSharedReconnectHandoff, runOutsideSharedTaskInvokeContext, isProviderShareAgentDeviceId,
     getDeviceLinkInvokeContext, CREATE_SESSION_AND_ENQUEUE_CHANNEL, admitMobileBoundByokSelection,

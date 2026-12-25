@@ -68,12 +68,14 @@ import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta
 import { prependNoteToWireUserMessage } from '../agentHandoff.js';
 import { buildWireMessageSourceNote } from '../messageSourceNote.js';
 import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.js';
+import { resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin.js';
 import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
 import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
 import Database from 'better-sqlite3';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { botSessionLinks } from '../../localDb/schema.js';
+import { botProfiles, botSessionLinks, sessions } from '../../localDb/schema.js';
+import { parseBotGroupThreadRouteKey } from '../../../shared/botGroupChat.js';
 import { botDmThreadAuthoritySql } from '../../localDb/botDmThreadAuthorityCore.js';
 import type { Schedule } from '@cindy/maker-scheduler';
 import { SchedulerScriptCapabilityBroker, type SchedulerScriptRuntime } from '../../scheduler-host/script-capability-broker.js';
@@ -190,6 +192,23 @@ enqueueGroupMessage: ${slice('async function enqueueSendToSessionMessage(params:
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
   ).outputText;
 }
+
+// eslint-disable-next-line @typescript-eslint/no-implied-eval
+const loadReadSenderIdentity = new Function(
+  'scope',
+  `with (scope) { return (function () {
+    ${ts.transpileModule(`${registerSource.slice(
+      registerSource.indexOf('async function readSenderIdentity('),
+      registerSource.indexOf('async function readOfferedRemotePluginEngines(', registerSource.indexOf('async function readSenderIdentity(')),
+    )}\nreturn readSenderIdentity;`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText}
+  })(); }`,
+) as (scope: object) => (
+  sessionId: string | undefined,
+  explicitMessageClientId?: string,
+  targetSessionId?: string,
+) => Promise<Record<string, unknown>>;
 
 // eslint-disable-next-line @typescript-eslint/no-implied-eval
 const loadBotTaskDispatch = new Function(
@@ -330,6 +349,7 @@ function botTaskDispatchHarness(
     assertBotDmThreadInputAllowed: asyncNoop,
     buildSessionCreatedBy,
     parseSessionCreatedBy,
+    resolveDispatchGroupOrigin,
     readGroupToolSource: () => undefined,
     serializeSessionCreatedBy,
     normalizeAutoTitle,
@@ -1968,16 +1988,21 @@ it.each([
   expect(result).not.toHaveProperty('providerDeviceInherited');
 });
 
-it('creates a plugin-engine standalone task through sendToSessionInternal and rejects invalid config before worktree allocation', async () => {
-  const providerId = 'acp-plugin:antigravity:antigravity';
+it.each([
+  { kind: 'standalone', hostRouted: false, model: 'gemini-4-neon', effort: 'xhigh' },
+  { kind: 'host-routed', hostRouted: true, model: 'xai/grok-4', effort: 'high' },
+] as const)('creates a $kind ACP task and rejects invalid config before worktree allocation', async ({ hostRouted, model, effort }) => {
+  const standaloneId = 'acp-plugin:antigravity:antigravity';
+  const providerId = hostRouted ? `${standaloneId}@xai` : standaloneId;
   const engine = {
     key: 'antigravity:antigravity',
-    providerId,
+    providerId: standaloneId,
     ghostId: 'antigravity',
     harnessId: 'antigravity',
     name: 'Antigravity',
     availability: { state: 'available' },
-    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }],
+    ...(hostRouted ? { hostModelRouting: { protocols: ['openai-responses'] } } : {}),
+    models: hostRouted ? [] : [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }],
     permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Full access' }],
     defaultPermissionMode: 'default',
   };
@@ -1988,6 +2013,17 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
   });
   const h = botTaskDispatchHarness({}, {}, {
     listPluginEngineViews: () => [engine],
+    readLocalPluginHostCatalog: async () => ({
+      providers: [{
+        id: 'xai', name: 'xAI', source: 'builtin', connected: true,
+        auth: { method: 'oauth', native: 'xai' }, agents: ['pi'],
+        routing: { pi: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', authStrategy: 'oauth-passthrough' } },
+        models: { pi: [{
+          id: 'xai/grok-4', name: 'Grok 4', status: 'active', contextWindow: 128000,
+          piApi: 'openai-responses', efforts: ['high'], defaultEffort: 'high',
+        }] },
+      }],
+    }),
     openSession: open,
     broadcastSessionCreated: vi.fn(),
     worktreeManager: {},
@@ -1999,7 +2035,7 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
     dispatcherSessionId: 'source',
     message: 'Fix bug',
     useWorktree: true,
-    execution: { agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'ultra' },
+    execution: { agentKind: 'acp', providerId, model, effort: 'ultra' },
   });
   expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   expect(prepareWorktree).not.toHaveBeenCalled();
@@ -2008,31 +2044,31 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
   const created = await h.sendToSessionInternal({
     dispatcherSessionId: 'source',
     message: 'Fix mobile QA ordering',
-    execution: { agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh' },
+    execution: { agentKind: 'acp', providerId, model, effort },
   });
   expect(created).toMatchObject({
     ok: true,
     wakeKind: 'created',
     agentKind: 'acp',
     providerId,
-    model: 'gemini-4-neon',
-    effort: 'xhigh',
+    model,
+    effort,
     fastMode: false,
   });
   expect(open).toHaveBeenCalledWith(expect.objectContaining({
     body: expect.objectContaining({
       agentKind: 'acp',
       providerId,
-      model: 'gemini-4-neon',
-      effort: 'xhigh',
+      model,
+      effort,
       fastMode: false,
     }),
   }), expect.any(Function));
   expect(h.bootstrapped[0]).toMatchObject({
     agentKind: 'acp',
     providerId,
-    model: 'gemini-4-neon',
-    effort: 'xhigh',
+    model,
+    effort,
     fastMode: false,
   });
 });
@@ -2216,7 +2252,7 @@ describe('idle forwarded request authorization', () => {
     ).outputText;
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const tagDirectSessionModelGroupInput = new Function(
-      'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'activeModelGroupBinding',
+      'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'recoveryModelGroupBinding',
       'modelGroupInputs', 'modelGroupAutoSwitchFor', 'readModelGroupsConfigForSelected',
       'findModelGroupRoute', 'refreshAutoModelGroupRoutes', compiledTag,
     )(
@@ -3891,3 +3927,189 @@ it.each(['teammate-refusal:fixture', 'child-task-failure:fixture'])(
     expect(enqueue).toHaveBeenCalledTimes(1);
   },
 );
+
+describe('group-thread dispatcher reply guidance', () => {
+  function setupGroupThreadDispatch(options: {
+    authorized?: boolean;
+    actorTarget?: Record<string, unknown>;
+    groupMemberBotIds?: readonly string[];
+  } = {}) {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, source TEXT, status TEXT);
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, display_name TEXT, status TEXT);
+      CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
+    `);
+    const insertSession = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)');
+    const insertProfile = sqlite.prepare('INSERT INTO bot_profiles VALUES (?, ?, ?)');
+    const insertLink = sqlite.prepare('INSERT INTO bot_session_links VALUES (?, ?, ?, ?, ?, ?)');
+    insertSession.run('a-group-thread', '群话题 A', 'bot', 'active');
+    insertSession.run('b-private', 'B 私聊', 'bot', 'active');
+    insertSession.run('ordinary-target', '普通任务', 'maker', 'active');
+    insertProfile.run('bot-a', 'A', 'active');
+    insertProfile.run('bot-b', 'B', 'active');
+    insertLink.run('link-a', 'bot-a', 'a-group-thread', 'group', 'group:g-1:access:owner:1:thread:root-1', null);
+    insertLink.run('link-b', 'bot-b', 'b-private', 'canonical', null, null);
+    const db = { drizzle: drizzle(sqlite) };
+    onTestFinished(() => { sqlite.close(); });
+    let sourceGroup: { groupId: string; name?: string; messageId?: string; threadRootId?: string } | undefined =
+      options.authorized === false ? undefined
+        : { groupId: 'g-1', name: 'Launch', messageId: 'trigger-1', threadRootId: 'root-1' };
+    const groupMemberBotIds = options.groupMemberBotIds ?? ['bot-a', 'bot-b'];
+    const resolveGroupActorTarget = vi.fn(async (input: { botId?: string }) => {
+      if (options.actorTarget) return options.actorTarget;
+      if (!input.botId || !groupMemberBotIds.includes(input.botId)) {
+        return { ok: false, reason: 'NOT_GROUP_MEMBER' };
+      }
+      const isA = input.botId === 'bot-a';
+      return {
+        ok: true, groupId: 'g-1', groupName: 'Launch', threadRootId: 'root-1',
+        actorId: isA ? 'actor-a' : 'actor-b', actorName: isA ? 'A' : 'B',
+        sender: 'bot', botId: input.botId,
+      };
+    });
+    const holder = { agentTools: { resolveGroupActorTarget } };
+    const actualReadSenderIdentity = loadReadSenderIdentity({
+      getDbClient: () => db,
+      sessions, botSessionLinks, botProfiles, eq, and, isNull,
+      readSessionSenderMessageAnchor: async () => undefined,
+      liveSenderAnchorCandidates: () => [],
+      parseBotGroupThreadRouteKey,
+      readGroupToolSource: () => sourceGroup,
+      botGroupChatServiceHolder: holder,
+    });
+    const wireMessages: string[] = [];
+    const liveSession = (id: string) => ({
+      id, agentKind: 'claude-code', isTurnRunning: () => false, getStatus: () => 'active',
+      getCurrentTurnOrigin: () => undefined,
+      sendToSessionHint: { agentKind: 'claude-code' as const, supportsRemote: true },
+      send: async (message: unknown, sendOpts: SessionSendOptions) => {
+        const content = message && typeof message === 'object' && typeof (message as { content?: unknown }).content === 'string'
+          ? (message as { content: string }).content
+          : typeof message === 'string' ? message : JSON.stringify(message);
+        wireMessages.push(content);
+        await sendOpts.onAccepted?.(new AbortController().signal);
+        sendOpts.onDispatching?.();
+        return { accepted: true };
+      },
+    });
+    const liveSessions: Record<string, ReturnType<typeof liveSession>> = {
+      'b-private': liveSession('b-private'),
+      'ordinary-target': liveSession('ordinary-target'),
+    };
+    const h = botTaskDispatchHarness({
+      'b-private': { permissionMode: 'auto', planModeEnabled: false },
+      'ordinary-target': { permissionMode: 'auto', planModeEnabled: false },
+    }, liveSessions, {
+      getDbClient: () => db,
+      getCurrentDbClientSnapshot: () => db,
+      sessions, botSessionLinks, botProfiles, eq, and, isNull,
+      readSenderIdentity: actualReadSenderIdentity,
+      sessionQueueOriginForDispatcher,
+      botGroupChatServiceHolder: holder,
+      readGroupToolSource: () => sourceGroup,
+      parseBotGroupThreadRouteKey,
+      readSessionSenderMessageAnchor: async () => undefined,
+      liveSenderAnchorCandidates: () => [],
+      buildWireMessageSourceNote,
+      shouldPrependMobileClientPromptNote: () => true,
+      prependNoteToWireUserMessage,
+    });
+    return {
+      h, wireMessages, resolveGroupActorTarget, actualReadSenderIdentity,
+      setSourceGroup: (value: typeof sourceGroup) => { sourceGroup = value; },
+    };
+  }
+
+  it('sends a group-thread partner reply route to a teammate private chat instead of send_to_session', async () => {
+    const setup = setupGroupThreadDispatch();
+    const result = await setup.h.sendToSessionInternal({
+      targetSessionId: 'b-private',
+      dispatcherSessionId: 'a-group-thread',
+      message: '请帮我检查发布',
+      clientId: 'group-dispatch-1',
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'b-private' });
+    expect(setup.resolveGroupActorTarget).toHaveBeenCalledWith({
+      groupId: 'g-1', threadRootId: 'root-1', sender: 'bot', botId: 'bot-a',
+    });
+    expect(setup.resolveGroupActorTarget).toHaveBeenCalledWith({
+      groupId: 'g-1', threadRootId: 'root-1', sender: 'bot', botId: 'bot-b',
+    });
+    expect(setup.wireMessages).toHaveLength(1);
+    const wire = setup.wireMessages[0]!;
+    expect(wire).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
+    expect(wire).toContain('reply_group_thread');
+    expect(wire).toContain('group_id="g-1"');
+    expect(wire).toContain('target_message_id="root-1"');
+    expect(wire).toContain('as_teammate=true');
+    expect(wire).toContain('mention_actor_ids=["actor-a"]');
+    expect(wire).not.toContain('send_to_session');
+
+    const identity = await setup.actualReadSenderIdentity('a-group-thread', undefined, 'b-private');
+    expect(identity).toMatchObject({
+      dispatcherBot: { id: 'bot-a', name: 'A' },
+      dispatcherGroupThread: {
+        groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-a', speakerName: 'A',
+        threadRootId: 'root-1', replyAsTeammate: true,
+      },
+    });
+    const ordinaryTarget = await setup.actualReadSenderIdentity('a-group-thread', undefined, 'ordinary-target');
+    expect(ordinaryTarget.dispatcherGroupThread).toMatchObject({ groupId: 'g-1', threadRootId: 'root-1' });
+    expect(ordinaryTarget.dispatcherGroupThread).not.toHaveProperty('replyAsTeammate');
+  });
+
+  it('does not offer reply_group_thread when the enabled target partner is not a joined group member', async () => {
+    const setup = setupGroupThreadDispatch({ groupMemberBotIds: ['bot-a'] });
+    const result = await setup.h.sendToSessionInternal({
+      targetSessionId: 'b-private',
+      dispatcherSessionId: 'a-group-thread',
+      message: '请已不在群里的伙伴检查发布',
+      clientId: 'group-dispatch-not-member',
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'b-private' });
+    expect(setup.wireMessages).toHaveLength(1);
+    const wire = setup.wireMessages[0]!;
+    expect(wire).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
+    expect(wire).not.toContain('send_to_session');
+    expect(wire).not.toContain('reply_group_thread');
+    expect(wire).not.toContain('as_teammate=true');
+    expect(wire).not.toContain('mention_actor_ids');
+    expect(setup.resolveGroupActorTarget).toHaveBeenCalledWith({
+      groupId: 'g-1', threadRootId: 'root-1', sender: 'bot', botId: 'bot-b',
+    });
+
+    const identity = await setup.actualReadSenderIdentity('a-group-thread', undefined, 'b-private');
+    expect(identity.dispatcherGroupThread).toMatchObject({
+      groupId: 'g-1', speakerId: 'actor-a', threadRootId: 'root-1',
+    });
+    expect(identity.dispatcherGroupThread).not.toHaveProperty('replyAsTeammate');
+  });
+
+  it('withholds both reply routes when the group grant or member identity is unavailable', async () => {
+    const unauthorized = setupGroupThreadDispatch({ authorized: false });
+    expect(await unauthorized.h.sendToSessionInternal({
+      targetSessionId: 'b-private', dispatcherSessionId: 'a-group-thread', message: '未授权', clientId: 'group-dispatch-2',
+    })).toMatchObject({ ok: true, targetSessionId: 'b-private' });
+    expect(unauthorized.resolveGroupActorTarget).not.toHaveBeenCalled();
+    expect(unauthorized.wireMessages[0]).toContain('回复不到原会话');
+    expect(unauthorized.wireMessages[0]).not.toContain('send_to_session');
+    expect(unauthorized.wireMessages[0]).not.toContain('reply_group_thread');
+
+    const missingActor = setupGroupThreadDispatch({ actorTarget: { ok: false, reason: 'NOT_GROUP_MEMBER' } });
+    expect(await missingActor.h.sendToSessionInternal({
+      targetSessionId: 'b-private', dispatcherSessionId: 'a-group-thread', message: '成员缺失', clientId: 'group-dispatch-3',
+    })).toMatchObject({ ok: true, targetSessionId: 'b-private' });
+    expect(missingActor.wireMessages[0]).toContain('回复不到原会话');
+    expect(missingActor.wireMessages[0]).not.toContain('send_to_session');
+    expect(missingActor.wireMessages[0]).not.toContain('reply_group_thread');
+
+    const ordinary = setupGroupThreadDispatch();
+    expect(await ordinary.h.sendToSessionInternal({
+      targetSessionId: 'ordinary-target', dispatcherSessionId: 'a-group-thread', message: '普通任务', clientId: 'group-dispatch-4',
+    })).toMatchObject({ ok: true, targetSessionId: 'ordinary-target' });
+    expect(ordinary.wireMessages[0]).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
+    expect(ordinary.wireMessages[0]).not.toContain('send_to_session');
+    expect(ordinary.wireMessages[0]).not.toContain('reply_group_thread');
+  });
+});
