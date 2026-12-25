@@ -539,6 +539,93 @@ it.each(['mobile', 'renderer'] as const)('lets %s switch tasks past an old lates
   }
 });
 
+it.each(['mobile', 'renderer'] as const)('keeps the latest-page slot for a task switch after slow-background wake on %s', async source => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const gate = deferred();
+  const started: string[] = [];
+  const background = scheduler.run('host', 'background', 30_000,
+    () => { started.push('background'); return gate.promise; }, { channel: 'maker:slow-read', request: 'slow-read' });
+  const ordinary = Array.from({ length: 10 }, (_, index) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(`ordinary-${index}`); return gate.promise; }));
+  const page = (name: string, task: string) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(name); return gate.promise; },
+    { channel: 'local-db:messages:view', request: name, source, latestHistory: true }, undefined, task);
+  const oldLatest = page('latest-A', 'A');
+  const duplicate = page('duplicate-A', 'A');
+  let current: Promise<void> | undefined;
+  let send: Promise<void> | undefined;
+  let timersRemaining = 0;
+  try {
+    expect(started).toHaveLength(12);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(started).not.toContain('duplicate-A');
+
+    current = page('latest-B', 'B');
+    send = scheduler.run('host', 'interactive', 30_000, () => {
+      started.push('send');
+      return gate.promise;
+    });
+    expect(started.slice(-2)).toEqual(['latest-B', 'send']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 14, queued: 1 });
+  } finally {
+    gate.resolve();
+    await Promise.all([background, ...ordinary, oldLatest, duplicate, ...(current ? [current] : []), ...(send ? [send] : [])]);
+    timersRemaining = vi.getTimerCount();
+    vi.useRealTimers();
+  }
+  expect(timersRemaining).toBe(0);
+});
+
+it.each(['mobile', 'renderer'] as const)('keeps latest-page and send capacity after the old page settles on %s', async source => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const ordinaryGate = deferred();
+  const backgroundGate = deferred();
+  const latestGate = deferred();
+  const nextGate = deferred();
+  const started: string[] = [];
+  const background = scheduler.run('host', 'background', 30_000, () => backgroundGate.promise,
+    { channel: 'maker:slow-read', request: 'slow-read' });
+  const ordinary = Array.from({ length: 10 }, (_, index) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(`ordinary-${index}`); return ordinaryGate.promise; }));
+  const page = (name: string, task: string, gate: ReturnType<typeof deferred>) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(name); return gate.promise; },
+    { channel: 'local-db:messages:view', request: name, source, latestHistory: true }, undefined, task);
+  const oldLatest = page('latest-A', 'A', latestGate);
+  const histories = ['history-1', 'history-2'].map(name => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(name); return ordinaryGate.promise; },
+    { channel: 'local-db:messages:view', request: name, source, latestHistory: false }));
+  let latestB: Promise<void> | undefined;
+  let send: Promise<void> | undefined;
+  try {
+    expect(started).toHaveLength(11);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(started).toHaveLength(11);
+
+    latestGate.resolve();
+    await oldLatest;
+    await flush();
+    expect(started).toContain('history-1');
+    expect(started).toContain('history-2');
+
+    latestB = page('latest-B', 'B', nextGate);
+    send = scheduler.run('host', 'interactive', 30_000, () => {
+      started.push('send');
+      return nextGate.promise;
+    });
+    expect(started.slice(-2)).toEqual(['latest-B', 'send']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 15, queued: 0 });
+  } finally {
+    latestGate.resolve();
+    ordinaryGate.resolve();
+    backgroundGate.resolve();
+    nextGate.resolve();
+    await Promise.all([background, ...ordinary, oldLatest, ...histories, ...(latestB ? [latestB] : []), ...(send ? [send] : [])]);
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('rescues a waiting foreground detail only after the latest page gets first choice, keeping a send slot', async () => {
   vi.useFakeTimers();
   const scheduler = new InvokeScheduler();
@@ -558,6 +645,51 @@ it('rescues a waiting foreground detail only after the latest page gets first ch
   } finally {
     gate.resolve();
     await Promise.all([...dump, ...tasks]);
+  }
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['mobile', 'renderer'] as const)('rescues a waiting detail after a slow-background foreground borrow on %s', async source => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const regularGate = deferred();
+  const backgroundGate = deferred();
+  const started: string[] = [];
+  const background = scheduler.run('host', 'background', 30_000, () => backgroundGate.promise,
+    { channel: 'maker:slow-read', request: 'slow-read' });
+  const ordinary = Array.from({ length: 11 }, (_, index) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(`ordinary-${index}`); return regularGate.promise; }));
+  const history = scheduler.run('host', 'foreground', 30_000,
+    () => { started.push('history'); return regularGate.promise; },
+    { channel: 'local-db:messages:view', request: 'history', source, latestHistory: false });
+  let detail: Promise<void> | undefined;
+  let send: Promise<void> | undefined;
+  try {
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 12, queued: 1 });
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(started).toContain('history');
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 13, queued: 0 });
+
+    detail = scheduler.run('host', 'foreground', 12_000, () => {
+      started.push('detail');
+      return regularGate.promise;
+    }, { channel: 'local-db:sessions:get', source, request: 'session-detail' });
+    await vi.advanceTimersByTimeAsync(249);
+    expect(started).not.toContain('detail');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(started.at(-1)).toBe('detail');
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 14, queued: 0 });
+
+    send = scheduler.run('host', 'interactive', 12_000, () => {
+      started.push('send');
+      return regularGate.promise;
+    });
+    expect(started.at(-1)).toBe('send');
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 15, queued: 0 });
+  } finally {
+    regularGate.resolve();
+    backgroundGate.resolve();
+    await Promise.all([background, ...ordinary, history, ...(detail ? [detail] : []), ...(send ? [send] : [])]);
   }
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -766,4 +898,150 @@ it('never promotes a pressured session list into an unpressured shared-host queu
     await Promise.allSettled([...active, unpressuredRefresh, pressuredList]);
   }
   expect(started.slice(4)).toEqual(['unpressured-refresh', 'pressured-sessions']);
+});
+
+it('prevents slow background reads from starving a 30-request foreground waterfall or distinct fast background reads', async () => {
+  vi.useFakeTimers();
+  let mono = 0;
+  const scheduler = new InvokeScheduler(() => false, undefined, () => mono);
+  const slowBg = Array.from({ length: 4 }, deferred);
+  const slowDone = slowBg.map((d, i) =>
+    scheduler.run('host', 'background', 30_000, () => d.promise, {
+      channel: i < 2 ? 'maker:subscription-accounts' : 'maker:model-catalog:read',
+      request: `slow-${i}`,
+    }),
+  );
+  const fastBgRan = vi.fn(async () => 'fast-bg');
+  const fastBg = scheduler.run('host', 'background', 30_000, fastBgRan, {
+    channel: 'maker:session-background-activity',
+    request: 'fast-bg-1',
+  });
+  expect(fastBgRan).not.toHaveBeenCalled();
+
+  mono = 1_000;
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect(fastBg).resolves.toBe('fast-bg');
+  expect(fastBgRan).toHaveBeenCalledOnce();
+
+  const fgGates = Array.from({ length: 30 }, deferred);
+  const fgStarted: number[] = [];
+  const fgPromises = fgGates.map((d, i) =>
+    scheduler.run('host', 'foreground', 30_000, () => {
+      fgStarted.push(i);
+      return d.promise;
+    }, { channel: 'local-db:messages:view', request: `fg-${i}`, source: 'renderer' }),
+  );
+  const interactiveRan = vi.fn(async () => 'sent');
+  const interactive = scheduler.run('host', 'interactive', 30_000, interactiveRan, {
+    channel: 'maker:send',
+    request: 'send-1',
+    source: 'renderer',
+  });
+  await expect(interactive).resolves.toBe('sent');
+  expect(fgStarted.length).toBeGreaterThanOrEqual(9);
+
+  for (const d of fgGates) d.resolve();
+  await Promise.all(fgPromises);
+  expect(fgStarted).toHaveLength(30);
+
+  for (const d of slowBg) d.resolve();
+  await Promise.all(slowDone);
+});
+
+it('wakes a queued foreground request after one slow background request crosses the age threshold', async () => {
+  vi.useFakeTimers();
+  let mono = 0;
+  const scheduler = new InvokeScheduler(() => false, undefined, () => mono);
+  const background = deferred();
+  const foreground = Array.from({ length: 12 }, deferred);
+  const started: number[] = [];
+  const backgroundDone = scheduler.run('host', 'background', 30_000, () => background.promise, {
+    channel: 'maker:subscription-accounts', request: 'slow-bg',
+  });
+  const foregroundDone = foreground.map((gate, i) => scheduler.run('host', 'foreground', 30_000, () => {
+    started.push(i);
+    return gate.promise;
+  }, { channel: 'local-db:messages:view', request: `fg-${i}` }));
+  expect(started).toHaveLength(11);
+  mono = 1_001;
+  await vi.advanceTimersByTimeAsync(1_001);
+  expect(started).toHaveLength(12);
+  foreground.forEach(gate => gate.resolve());
+  background.resolve();
+  await Promise.all([...foregroundDone, backgroundDone]);
+});
+
+it('enforces per-channel background fairness so one slow channel cannot monopolize all four slots', async () => {
+  const scheduler = new InvokeScheduler();
+  const gates = Array.from({ length: 4 }, deferred);
+  const started: string[] = [];
+  const firstTwo = [0, 1].map((i) =>
+    scheduler.run('host', 'background', 30_000, () => {
+      started.push(`sub-${i}`);
+      return gates[i]!.promise;
+    }, { channel: 'maker:subscription-accounts', request: `sub-${i}` }),
+  );
+  const filler = [2, 3].map((i) =>
+    scheduler.run('host', 'background', 30_000, () => {
+      started.push(`cat-${i}`);
+      return gates[i]!.promise;
+    }, { channel: 'maker:provider:list', request: `cat-${i}` }),
+  );
+  const thirdSub = scheduler.run('host', 'background', 30_000, async () => {
+    started.push('sub-2');
+  }, { channel: 'maker:subscription-accounts', request: 'sub-2' });
+  const distinctGate = deferred();
+  const distinct = scheduler.run('host', 'background', 30_000, () => {
+    started.push('agent-status');
+    return distinctGate.promise;
+  }, { channel: 'maker:agent:status', request: 'status-1' });
+
+  gates[2]!.resolve();
+  await flush();
+  expect(started).toEqual(['sub-0', 'sub-1', 'cat-2', 'cat-3', 'agent-status']);
+
+  distinctGate.resolve();
+  gates.forEach((g) => g.resolve());
+  await Promise.all([...firstTwo, ...filler, thirdSub, distinct]);
+  expect(started).toEqual(['sub-0', 'sub-1', 'cat-2', 'cat-3', 'agent-status', 'sub-2']);
+});
+
+it('cancels pre-sleep queued jobs without misreporting expired or slow diagnostics and ignores NTP jumps', async () => {
+  vi.useFakeTimers();
+  let mono = 1_000;
+  const observed: Array<{ reason: string; waitMs?: number }> = [];
+  const scheduler = new InvokeScheduler(
+    () => false,
+    (_peer, reason, snapshot) => { observed.push({ reason, waitMs: snapshot.waitMs as number | undefined }); },
+    () => mono,
+  );
+  const active = deferred();
+  const running = Array.from({ length: 12 }, () =>
+    scheduler.run('host', 'foreground', 30_000, () => active.promise),
+  );
+  const sleptJob = scheduler.run('host', 'background', 30_000, async () => 'stale', {
+    channel: 'maker:provider:list',
+    request: 'slept-1',
+  });
+  const sleptRejection = expect(sleptJob).rejects.toMatchObject({
+    code: 'BACKPRESSURE',
+    message: 'remote invoke expired across system suspend',
+  });
+
+  mono += 700_000;
+  vi.setSystemTime(Date.now() + 700_000);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await sleptRejection;
+  expect(observed.filter((row) => row.reason === 'expired' || row.reason === 'slow')).toEqual([]);
+
+  const ntpJob = scheduler.run('host', 'foreground', 30_000, async () => 'survived-ntp', {
+    channel: 'local-db:sessions:get',
+    request: 'ntp-1',
+  });
+  vi.setSystemTime(Date.now() + 3_600_000);
+  mono += 50;
+  active.resolve();
+  await Promise.all(running);
+  await expect(ntpJob).resolves.toBe('survived-ntp');
+  expect(observed.filter((row) => row.reason === 'expired' || row.reason === 'slow')).toEqual([]);
 });

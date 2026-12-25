@@ -6,7 +6,7 @@ import { controlFileDigest, controlFileVersion } from '../../../desktop/src/main
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { DEVICE_LINK_SETTINGS_FILE } from '../../../desktop/src/main/device-link/newProfileDefaults.js';
 import { deviceLinkSettingsObservation } from '../../../desktop/src/main/device-link/settingsObservationClientCore.js';
-import type { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
+import { getRemoteControlAccountForSession, type createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { createDesktopOwnedSettings, desktopProfileKey } from '../device-link/desktop-owned-settings.js';
 import { bindObservedSettings, createSettingsObservation } from '../device-link/settingsObservationCore.js';
@@ -21,14 +21,17 @@ function deny(): never {
 type SettingsStore = ReturnType<typeof createDeviceLinkSettingsStore>;
 
 function inspectByVersion(store: SettingsStore, file: string): SettingsStore {
-  let memo: { version: string; value: ReturnType<SettingsStore['inspectDeviceLinkSettings']> } | undefined;
+  let memo: { version: string; account: string | null | false; value: ReturnType<SettingsStore['inspectDeviceLinkSettings']> } | undefined;
   return {
     ...store,
-    inspectDeviceLinkSettings() {
+    inspectDeviceLinkSettings(accountScope) {
+      if (accountScope !== undefined) return store.inspectDeviceLinkSettings(accountScope);
       const version = controlFileVersion(file);
-      if (version && memo?.version === version) return memo.value;
+      const account = getRemoteControlAccountForSession();
+      if (version && memo?.version === version && memo.account === account) return memo.value;
       const value = store.inspectDeviceLinkSettings();
-      memo = version && controlFileVersion(file) === version ? { version, value } : undefined;
+      memo = version && controlFileVersion(file) === version && getRemoteControlAccountForSession() === account
+        ? { version, account, value } : undefined;
       return value;
     },
   };

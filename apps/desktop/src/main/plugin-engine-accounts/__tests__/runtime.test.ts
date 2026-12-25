@@ -163,6 +163,7 @@ describe('plugin engine account pool', () => {
     const { readRemotePluginEngines } = await import('../../remote-agent/controller/deviceCatalog.desktop.js');
     const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
     let list!: (...args: unknown[]) => unknown;
+    let lastListArgs: unknown[] = [];
     const disabledModels = ['other'];
     const dispose = registerPluginEnginesIpc({
       handle: (channel, listener) => {
@@ -185,6 +186,7 @@ describe('plugin engine account pool', () => {
       remoteBackgroundInvoke: async (deviceId: string, channel: string, args: unknown[]) => {
         expect(deviceId).toBe('device-b');
         expect(channel).toBe(PLUGIN_ENGINES_INVOKE.LIST);
+        lastListArgs = args;
         return { ok: true, result: await list(...args) };
       },
     }));
@@ -199,6 +201,7 @@ describe('plugin engine account pool', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(Date.now() + 60_001);
       await expect(admit()).resolves.toMatchObject({ model: 'extra', effort: 'high' });
+      expect(lastListArgs).toEqual([{ includeIcons: false, forceRefresh: true }]);
       vi.setSystemTime(Date.now() + 60_001);
       vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(async () => {
         disabledModels.push('extra');
@@ -1623,6 +1626,60 @@ describe('plugin engine account pool', () => {
     } finally {
       await handle.close();
     }
+  });
+
+  it('attributes a resume usage limit to the model the plugin reports instead of the newly requested model', async () => {
+    const oldModel = 'claude-opus-5-5';
+    const newModel = 'gemini-4-neon';
+    const resetsAt = Date.now() + 3_600_000;
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    await writePluginEngineBindings(ENGINE, ['task:model-attribution', 'native:old-native'], A, PROVIDER);
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+    const agent = withPluginEngineAccounts(new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async () => {
+        const lineListeners = new Set<(line: string) => void>();
+        const emit = (message: object) => {
+          const line = JSON.stringify(message);
+          for (const listener of [...lineListeners]) listener(line);
+        };
+        return {
+          onLine(listener) { lineListeners.add(listener); return () => lineListeners.delete(listener); },
+          onClose: () => () => {},
+          close: async () => {},
+          write(line: string) {
+            const message = JSON.parse(line) as { id?: number; method?: string };
+            if (typeof message.id !== 'number') return;
+            if (message.method === 'initialize') {
+              queueMicrotask(() => emit({ jsonrpc: '2.0', id: message.id, result: {
+                protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } }, authMethods: [],
+              } }));
+            } else if (message.method === 'session/resume') {
+              queueMicrotask(() => emit({ jsonrpc: '2.0', id: message.id, error: {
+                code: -32603, message: 'quota', data: { _meta: { cindy: { kind: 'usage-limit', resetsAt, model: oldModel } } },
+              } }));
+            }
+          },
+        };
+      } },
+    }));
+    const failure = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'model-attribution', resumeSessionId: 'old-native',
+      model: newModel, workingDir: '/w',
+    } as StartSessionOptions).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpAccountError);
+    expect(h.cooling[ENGINE]?.[A]).toEqual({ 'claude:opus': resetsAt });
+    expect(readPluginEngineAccountBlocked(ENGINE, A, newModel)).toBe(false);
+    expect(readPluginEngineAccountBlocked(ENGINE, A, oldModel)).toBe(true);
+    const nextNewModel = await acquirePluginEngineAccount(PROVIDER, newModel, ['task:next-new-model']);
+    expect(nextNewModel?.accountId).toBe(A);
+    nextNewModel?.release();
+    const nextOldModel = await acquirePluginEngineAccount(PROVIDER, oldModel, ['task:next-old-model']);
+    expect(nextOldModel?.accountId).toBe(B);
+    nextOldModel?.release();
   });
 
   it('moves a new task to the next account when its account refuses to start, and cools that account', async () => {
@@ -3180,6 +3237,46 @@ it('clears model and claude cooldowns from all-empty models[] windows by group l
   expect(h.clearCooling).not.toHaveBeenCalled();
 });
 
+it('clears Antigravity model and claude cooldowns from legacy group-labeled windows without models', async () => {
+  const now = Date.now();
+  const AGY = '_ns__local__cindy-antigravity-acp:agy';
+  const AGY_PROVIDER = `acp-plugin:${AGY}`;
+  h.harnesses = [{ ...h.harnesses[0], key: AGY, ghostId: '_ns__local__cindy-antigravity-acp', harnessId: 'agy', name: 'Antigravity', reportsUsage: true }];
+  await updatePluginEnginePool(AGY, pool => ({
+    ...pool,
+    strategy: 'order',
+    accounts: [
+      ...pool.accounts.filter(account => account.id === 'default').map(account => ({ ...account, paused: true })),
+      ...[A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+    ],
+  }));
+  h.cooling = { [AGY]: { [A]: { 'model:gemini-4-neon': now + 86_400_000 } } };
+  resetPluginEngineAccountsRuntimeForTests();
+  h.usage.set(A, {
+    updatedAt: now + 1_000,
+    windows: [
+      { label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, windowMinutes: 300 },
+      { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 2 * 86_400_000, windowMinutes: 10_080 },
+    ],
+  });
+  await readPluginEnginePoolView(AGY_PROVIDER, undefined, true);
+  expect(h.clearCooling).toHaveBeenCalledWith(AGY, A, ['model:gemini-4-neon']);
+
+  h.clearCooling.mockClear();
+  h.cooling = { [AGY]: { [A]: { 'claude:opus': now + 86_400_000 } } };
+  resetPluginEngineAccountsRuntimeForTests();
+  h.usage.set(A, {
+    updatedAt: now + 2_000,
+    windows: [
+      { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: now + 2 * 86_400_000, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+    ],
+  });
+  await readPluginEnginePoolView(AGY_PROVIDER, undefined, true);
+  expect(h.clearCooling).toHaveBeenCalledWith(AGY, A, ['claude:opus']);
+});
+
 it.each([
   { engine: 'antigravity:agy', expected: true },
   { engine: ENGINE, expected: undefined },
@@ -3240,6 +3337,64 @@ it.each([
     reads.mockRestore();
     vi.useRealTimers();
   }
+});
+
+describe('Antigravity shared Gemini cooldowns', () => {
+  const engine = 'antigravity:agy';
+  const first = 'gemini-4-hydrogen';
+  const sibling = 'gemini-4-neon';
+  const other = 'gemini-independent';
+
+  async function hitLimit(usage: GhostHarnessUsage, resetAt: number | undefined, key = engine) {
+    const provider = `acp-plugin:${key}`;
+    h.harnesses = [{ ...h.harnesses[0], key, reportsUsage: true }];
+    await updatePluginEnginePool(key, pool => ({
+      ...pool, strategy: 'order',
+      accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+    }));
+    h.usage.set(A, usage);
+    h.usage.set(B, usage);
+    const lease = await acquirePluginEngineAccount(provider, first, ['task:limited']);
+    expect(lease?.accountId).toBe(A);
+    lease!.observeFailure({ usageLimit: true, usageResetAt: resetAt }, first, 'run');
+    lease!.release();
+    expect(readPluginEngineAccountBlocked(key, A, first)).toBe(true);
+    return provider;
+  }
+
+  it('routes a sibling to a healthy account until a newer reading restores the shared window', async () => {
+    const now = Date.now();
+    const resetsAt = now + 3_600_000;
+    const shared = { label: '5h', models: [first, sibling, 'claude-opus-5'], windowMinutes: 300, resetsAt, remainingPercent: 0.2 };
+    const weekly = { label: 'Weekly', models: [first, sibling, other], resetsAt: now + 86_400_000, remainingPercent: 80 };
+    const provider = await hitLimit({ updatedAt: now, windows: [shared, weekly] }, resetsAt);
+    expect(readPluginEngineAccountBlocked(engine, A, sibling)).toBe(true);
+    expect(readPluginEngineAccountBlocked(engine, A, other)).toBe(false);
+    expect(h.cooling[engine]?.[A]).toEqual({ [`model:${first}`]: resetsAt, [`model:${sibling}`]: resetsAt });
+    const next = await acquirePluginEngineAccount(provider, sibling, ['task:next']);
+    expect(next?.accountId).toBe(B);
+    next!.release();
+    h.usage.set(A, { updatedAt: Date.now() + 1_000, windows: [{ ...shared, remainingPercent: 100 }, weekly] });
+    await readPluginEnginePoolView(provider, undefined, true);
+    expect(readPluginEngineAccountBlocked(engine, A, first)).toBe(false);
+    expect(readPluginEngineAccountBlocked(engine, A, sibling)).toBe(false);
+  });
+
+  it.each(['different reset', 'no reset', 'omitted models', 'other engine', 'ambiguous windows', 'oversized pool'])(
+    'preserves per-model cooling for %s', async scenario => {
+      const now = Date.now();
+      const resetsAt = now + 3_600_000;
+      const key = scenario === 'other engine' ? ENGINE : engine;
+      const models = scenario === 'omitted models' ? undefined : [first, sibling];
+      if (scenario === 'oversized pool') models!.push(...Array.from({ length: 64 }, (_, i) => `gemini-variant-${i}`));
+      const windows = [{ label: 'Gemini · 5h', models, resetsAt, remainingPercent: 10 }];
+      if (scenario === 'ambiguous windows') windows.push({ ...windows[0]!, models: [first, other] });
+      const reset = scenario === 'no reset' ? undefined : scenario === 'different reset' ? resetsAt + 60_000 : resetsAt;
+      await hitLimit({ updatedAt: now, windows }, reset, key);
+      expect(readPluginEngineAccountBlocked(key, A, sibling)).toBe(false);
+      expect(readPluginEngineAccountBlocked(key, A, other)).toBe(false);
+    },
+  );
 });
 
 describe('legacy Antigravity quota pools named only by label', () => {

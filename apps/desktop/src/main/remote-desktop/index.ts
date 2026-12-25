@@ -1854,6 +1854,7 @@ async function ice(request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceRe
 
 const standbyRemoteDesktopRouter = createStandbyRemoteDesktopRouter({
   platform: () => process.platform,
+  readLockState: readDesktopLockState,
   isAuthorized: (peer) => {
     const settings = readDeviceLinkSettings();
     return (

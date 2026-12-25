@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ts from 'typescript';
 import { useTranslation } from 'react-i18next';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
 import { pickLiveWorkPreview, projectWorkTimeline } from '@cindy/maker-shared/work-activity-projection';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
@@ -162,6 +163,7 @@ const {
     Layers: leaf,
     Sparkles: leaf,
     CompactActivityIndicator: leaf,
+    isFirstHistoryDetailLoad,
     WorkGroupElapsed: leaf,
     PluginInvocationHeader: leaf,
     WorkRhythmBar: leaf,

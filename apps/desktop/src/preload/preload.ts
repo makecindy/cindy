@@ -1135,6 +1135,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     answerConfirmation: (requestId: string, confirmed: boolean): Promise<boolean> =>
       ipcRenderer.invoke('local-agent:confirmation:answer', requestId, confirmed),
+    notifyConfirmationReady: (ready: boolean): void => {
+      ipcRenderer.send('local-agent:confirmation:ready', ready);
+    },
     developerConnection: (): Promise<import('../shared/localAgent').LocalAgentDeveloperConnection | null> => ipcRenderer.invoke('local-agent:developer-connection'),
     connections: (): Promise<import('../shared/localAgent').LocalAgentConnection[]> => ipcRenderer.invoke('local-agent:connections'),
     setCreateVisibleSessions: (connectionId: string, enabled: boolean): Promise<boolean> => ipcRenderer.invoke('local-agent:set-create-visible-sessions', connectionId, enabled),
@@ -5195,6 +5198,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cloudComputerEntry: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_ENTRY),
     cloudComputerList: (): Promise<import('../shared/cloudComputer').CloudComputerListResult> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST),
+    cloudComputerRestoredModel: (previous: string): Promise<{ deviceId: string | null }> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RESTORED_MODEL, previous),
     cloudComputerPower: (
       request: import('../shared/cloudComputer').CloudComputerPowerRequest,
     ): Promise<import('../shared/cloudComputer').CloudComputerPowerResult> =>

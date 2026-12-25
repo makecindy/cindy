@@ -4941,6 +4941,7 @@ interface ElectronAPI {
   deviceLink: {
     cloudComputerEntry(): Promise<unknown>;
     cloudComputerList(): Promise<import('../shared/cloudComputer').CloudComputerListResult>;
+    cloudComputerRestoredModel?(previous: string): Promise<{ deviceId: string | null }>;
     cloudComputerPower(
       request: import('../shared/cloudComputer').CloudComputerPowerRequest,
     ): Promise<import('../shared/cloudComputer').CloudComputerPowerResult>;
