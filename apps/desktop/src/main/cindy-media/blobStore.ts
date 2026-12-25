@@ -4,6 +4,7 @@ import { constants as fsConstants, lstatSync, realpathSync, type Stats } from 'n
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { assertSameMediaDirectory } from './mediaDirectory.js';
+import { SVG_MIME } from './svgDocument.js';
 export type BlobScope = 'blobs' | 'client-wallpaper' | 'org-splash';
 
 export interface WrittenBlob {
@@ -54,6 +55,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.m4a': 'audio/mp4',
   '.ogg': 'audio/ogg',
   '.glb': 'model/gltf-binary',
+  '.svg': SVG_MIME,
 };
 
 const EXT_BY_MIME: Record<string, string> = {
@@ -84,7 +86,7 @@ export function supportedMime(mimeType: string): boolean {
 }
 
 export function mimeForExt(ext: string): string | null {
-  return MIME_BY_EXT[ext] ?? null;
+  return ext === '.svg' ? null : MIME_BY_EXT[ext] ?? null;
 }
 
 export function createBlobStore(ports: BlobStorePaths) {
@@ -104,11 +106,12 @@ export function createBlobStore(ports: BlobStorePaths) {
 
   async function writeBlob(params: BlobSource & {
     mimeType: string;
+    vector?: true;
     assertStillValid?: () => void;
     scope?: BlobScope;
   }): Promise<WrittenBlob> {
     const { mimeType } = params;
-    const ext = EXT_BY_MIME[mimeType];
+    const ext = params.vector && mimeType === SVG_MIME ? '.svg' : EXT_BY_MIME[mimeType];
     if (!ext) throw new Error(`cindy-media: unsupported mime type: ${mimeType}`);
     const source = params.filePath !== undefined ? await fs.open(params.filePath, noFollowReadFlags()) : undefined;
     try {

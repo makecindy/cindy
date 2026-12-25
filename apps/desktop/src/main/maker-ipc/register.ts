@@ -1533,6 +1533,7 @@ import {
 import { registerOrcaWorkerControlHandlers } from './orcaWorkerControlHandlers.js';
 import {
   clearOrcaMcpHydrated,
+  releaseOrcaWorkerRuntime,
   isOrcaMcpHydrated,
   knownNonOrcaSessionIds,
   markOrcaMcpHydratedIfNeeded,
@@ -1678,6 +1679,7 @@ import {
 } from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
+  type AcpMediaRecovery,
   canContinueContextRecovery,
   isBotChatContext,
   isContextOverflowErrorData,
@@ -1783,7 +1785,7 @@ import { registerStopSessionBackgroundTasksHandler } from './stopSessionBackgrou
 import { registerProviderHandlers } from './providerHandlers.js';
 import { readModelImageInputOverride, writeModelImageInputOverride, writeModelReasoningOverride } from '../maker-host/model-catalog-override-store.js';
 import { createLocalCliScanDeps, scanLocalCliAuth } from './localCliDetect.js';
-import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth } from '../mcp-integrations/mcpOAuth.desktop.js';
+import { authorizeMcp, desktopMcpOAuth, forgetMcpOAuth, setMcpOAuthReloginListener } from '../mcp-integrations/mcpOAuth.desktop.js';
 import { registerMcpHandlers } from './mcpHandlers.js';
 import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-duplicate-preferences.js';
 import {
@@ -3827,6 +3829,7 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
   const rows = await listInterruptedPendingRows({ includeBotTasks: true });
   const questions = await findInterruptedAwaitingAnswerCards(rows);
   const groups = new Map<string, StartupInterruptedTask>();
+  const asked = new Map<string, StartupInterruptedTask>();
   const unresolved = new Set(rows.map(({ sessionId, startedAt }) => JSON.stringify([sessionId, startedAt])));
   const leads = new Map<string, Awaited<ReturnType<typeof readLead>>>();
   const canOpen = async (id: string) => ['ordinary', 'visible'].includes(await readRemoteBotSessionAccess(id, 'active-session'));
@@ -3843,12 +3846,13 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
       unresolved.delete(key);
       continue;
     }
-    if (questions.has(sessionId) || hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
+    if (hasPendingAgentInteractionForSession(sessionId) || isSessionSharedTaskActive(sessionId)
       || agentInputCoordinatorHolder?.isExecutionPaused(sessionId)) continue;
-    if (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
+    const asking = questions.has(sessionId);
+    if (!asking && (startupAutoContinuePending.hasResponsibility(sessionId) || activeStartupAutoResumeRunner?.isWaitingForNetwork(sessionId)
       || hasSavedOrActiveNetworkRecoveryWait(sessionId) || hasSavedOrActiveUsageLimitWait(sessionId)
       || goalStartupResumeObserver?.isCovering(sessionId)
-      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker')) {
+      || agentInputCoordinatorHolder?.hasPendingInterruptionContinuation(sessionId, row.orcaRole === 'worker'))) {
       waiting = true;
       continue;
     }
@@ -3865,17 +3869,20 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
     if (targetId === sessionId && !await canOpen(sessionId)) continue;
     const target = targetId === sessionId ? row : lead;
     const direct = row.orcaRole !== 'worker' && row.source !== 'scheduler' && row.userSendAt != null;
-    const task = groups.get(targetId) ?? {
+    const bucket = asking ? asked : groups;
+    const task = bucket.get(targetId) ?? {
       sessionId: targetId, title: target?.title ?? '', startedAt, direct, interruptions: [],
     };
     task.startedAt = Math.max(task.startedAt, startedAt);
     task.direct ||= direct;
     task.interruptions.push([sessionId, startedAt]);
-    groups.set(targetId, task);
+    bucket.set(targetId, task);
   }
-  const tasks = [...groups.values()].sort((a, b) =>
+  const sorted = (list: Map<string, StartupInterruptedTask>) => [...list.values()].sort((a, b) =>
     Number(b.direct) - Number(a.direct) || b.startedAt - a.startedAt || a.sessionId.localeCompare(b.sessionId));
-  return current() ? { waiting, unresolved: [...unresolved], tasks, exhausted: rows.length === 0 } : pending;
+  return current()
+    ? { waiting, unresolved: [...unresolved], tasks: sorted(groups), awaitingAnswer: sorted(asked), exhausted: rows.length === 0 }
+    : pending;
 }
 
 export async function listStartupAutoResumeCoveredSessionIds(
@@ -7510,9 +7517,9 @@ export async function prepareUnhealthySessionForSend(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
-  continueAfterError = false,
+  acpMediaRecovery?: AcpMediaRecovery,
 ): Promise<boolean> {
-  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, continueAfterError));
+  return withRemoteAccountReads(() => prepareSessionAccountsAndHistory(sessionId, retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery));
 }
 
 async function prepareSessionAccountsAndHistory(
@@ -7520,7 +7527,7 @@ async function prepareSessionAccountsAndHistory(
   retry?: Parameters<NonNullable<typeof contextOverflowRolloverHolder>['prepareNativeSessionRecovery']>[4],
   freshInputClientId?: string,
   userInitiatedRecovery = false,
-  continueAfterError = false,
+  acpMediaRecovery?: AcpMediaRecovery,
 ): Promise<boolean> {
   const accountRecovery = retry ? {
     ...subscriptionAccountRecoveryDeps,
@@ -7544,9 +7551,10 @@ async function prepareSessionAccountsAndHistory(
       agentInputCoordinatorHolder?.cancelUsageLimitWait(id);
     },
   }) || await prepareSubscriptionAccountFailover(sessionId, accountRecovery);
-  const localInput = freshInputClientId && !hasLocalAgentVisibleRuntime(sessionId) ? freshInputClientId : undefined;
-  return switched || (await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, localInput,
-    userInitiatedRecovery || !!freshInputClientId, undefined, continueAfterError && !hasLocalAgentVisibleRuntime(sessionId)) ?? false);
+  if (switched) return true;
+  const managed = hasLocalAgentVisibleRuntime(sessionId);
+  return await contextOverflowRolloverHolder?.prepareUnhealthySession(sessionId, managed ? undefined : freshInputClientId,
+    userInitiatedRecovery || !!freshInputClientId, undefined, managed ? undefined : acpMediaRecovery) ?? false;
 }
 
 let runtimePluginBudgetClearer: ((sessionId: string) => void) | undefined;
@@ -10638,6 +10646,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   const broadcastMcpChanged = () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {});
   setInitializeIssueListener(broadcastMcpChanged);
+  setMcpOAuthReloginListener(broadcastMcpChanged);
   registerMcpHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {
     authorizeMcp, forgetMcpOAuth,
     oauthState: config => {
@@ -13633,6 +13642,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (maker.getSession(sessionId) || hasPendingRemoteStart(sessionId)) throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
     },
     writeRemoteLead: writeOrcaRemoteLead,
+    releaseLiveWorker: (sessionId, assertOwner) => releaseOrcaWorkerRuntime(maker, sessionId, () => assertOwner?.()),
     withSessionLock: withSendToSessionLock,
     now: Date.now,
   });
@@ -15802,8 +15812,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (!row) return {};
       let dispatcherGroupThread: MessageSourceGroupThread | undefined;
       let dispatcherGroupReplyUnavailable: true | undefined;
-      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null) {
-        const parsed = parseBotGroupThreadRouteKey(row.botRouteKey);
+      const parsed = row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        ? parseBotGroupThreadRouteKey(row.botRouteKey) : null;
+      if (row.botId && row.botRole === 'group' && row.botLinkArchivedAt == null
+        && (parsed !== null || row.botRouteKey?.includes(':thread:') === true)) {
         const sourceGroup = readGroupToolSource(sessionId);
         if (parsed && sourceGroup && sourceGroup.groupId === parsed.groupId && sourceGroup.threadRootId === parsed.threadRootId) {
           try {
@@ -26292,6 +26304,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     if (!liveSessionIdle) return false;
     const endedTurn = { sessionInstanceId: sess.instanceId, sessionTurnGeneration: sess.getTurnGeneration() };
+    sess.reconcileStaleIdleTurnBoundary();
     sealLostTerminalPersistState(sessionId);
     const trackerStale =
       sessionTurnActivityTracker.isSessionInTurn(sessionId) ||
@@ -26344,6 +26357,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         });
       }
     }
+    attemptBotCompactRuntimeRefresh(sess, `reconcile:${source}`);
     return true;
   };
 
@@ -29113,6 +29127,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (options && typeof options === 'object' && !Array.isArray(options)
       && (options as Record<string, unknown>).summary === true
       && (options as Record<string, unknown>).snapshotVersion === 2) {
+      for (const row of activityService?.listRestoredActiveSessions() ?? []) {
+        if (!activeIds.has(row.sessionId) && !provisioningById.has(row.sessionId)) sessionsList.push(row);
+      }
       const leadDevice = readDeviceLinkModelSelectionOrigin() === 'owner'
         ? getDeviceLinkInvokeContext()?.controllerDeviceId : undefined;
       return { format: 'active-sessions-v2', sessions: await attachRemoteWorkerModelIdentities(sessionsList, options, leadDevice) };

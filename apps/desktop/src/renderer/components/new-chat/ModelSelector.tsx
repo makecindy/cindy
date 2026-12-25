@@ -3200,8 +3200,13 @@ function ModelSelectorContentView({
   if (providersOverrideState && providersOverrideState.status !== 'ready') {
     return <RemoteModelLoadNotice status={providersOverrideState.status} onRetry={providersOverrideState.refresh} />;
   }
+  const sshCodexApplicable = unifiedPanel
+    ? (!unifiedAgents || unifiedAgents.includes('codex'))
+    : currentAgentKind === 'codex';
   const sshCodexPending =
-    sshCodex?.status === 'loading' || sshCodex?.status === 'error' ? sshCodex.status : null;
+    sshCodexApplicable && (sshCodex?.status === 'loading' || sshCodex?.status === 'error')
+      ? sshCodex.status
+      : null;
   const sshCodexMessage = sshCodex?.readinessError ? t(sshCodexReadinessErrorKeys[sshCodex.readinessError]) : undefined;
   if (sshCodex && sshCodexPending && !unifiedPanel && currentAgentKind === 'codex') {
     return <RemoteModelLoadNotice status={sshCodexPending} message={sshCodexMessage} onRetry={sshCodex.refresh} />;
@@ -4363,6 +4368,9 @@ export function ModelSelector({
   const [open, setOpen] = useState(false);
   const openRef = useRef(false);
   const sshCodexRefresh = sshCodex?.refresh;
+  const sshCodexSelectable = useUnifiedPanel
+    ? (!unifiedAgents || unifiedAgents.includes('codex'))
+    : vendorKeyToAgentKind(agentIdentity?.vendorKey ?? vendorKey) === 'codex';
   const pluginEngineSessionActive = !!pluginEngineSession && !pluginEngines;
   const localByokPluginSession = !pluginEngineSession?.agentDeviceId
     && parsePluginEngineProviderId(pluginEngineSession?.providerId)?.hostProviderId?.startsWith('byok-') === true;
@@ -4447,7 +4455,7 @@ export function ModelSelector({
           ]);
         }
       } else if (nextOpen && !wasOpen && !deviceId && !providersOverride && !pluginEngineSessionActive) {
-        sshCodexRefresh?.();
+        if (sshCodexSelectable) sshCodexRefresh?.();
         discovery.begin(() =>
           window.electronAPI.maker.requestProviderModelsAutoRefresh('model-selector-open'),
         );
@@ -4462,7 +4470,7 @@ export function ModelSelector({
       setOpen(nextOpen);
     },
     [deviceId, disabled, discovery, resetDiscoveryPresentation, providersOverride, providersOverrideState, sshCodexRefresh,
-      pluginEngineSessionActive, localByokPluginSession],
+      sshCodexSelectable, pluginEngineSessionActive, localByokPluginSession],
   );
 
   const consumedOpenRequest = useRef(0);
