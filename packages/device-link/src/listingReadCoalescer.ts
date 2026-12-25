@@ -148,7 +148,7 @@ function cloneFlightFailureForWaiter(error: unknown, waiterTimeoutMs: number): u
     return Object.assign(new DeviceLinkError(error.code, error.message), {
       ...(error.inFlight !== undefined ? { inFlight: error.inFlight } : {}),
       ...(error.awaitingPeerAckMs !== undefined && error.awaitingPeerAckMs >= waiterTimeoutMs
-        ? { awaitingPeerAckMs: error.awaitingPeerAckMs } : {}),
+        ? { awaitingPeerAckMs: error.awaitingPeerAckMs, sharedFailure: error.sharedFailure ?? error } : {}),
     });
   }
   return error;

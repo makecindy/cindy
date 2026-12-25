@@ -192,22 +192,6 @@ describe('responsivenessTracker', () => {
     expect(probeInvoke).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps backing off when the peer only accepts the recovery handshake without acknowledging', async () => {
-    const probeInvoke = vi.fn<() => Promise<unknown>>(async () => { throw timeoutError(); });
-    let noteProgress = (): void => {};
-    const recoverLink = vi.fn(async () => { await Promise.resolve(); noteProgress(); });
-    const h = harness({ probeInvoke, recoverLink });
-    noteProgress = () => h.tracker.notePeerSendProgress(DEV);
-    await openBreaker(h);
-    for (let i = 0; i < 120; i++) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      h.advance(5_000);
-      h.tracker.probeTick();
-    }
-    expect(recoverLink.mock.calls.length).toBeGreaterThan(3);
-    expect(probeInvoke.mock.calls.length).toBeLessThanOrEqual(7);
-  });
-
   it('remembers a single acknowledgement that arrives during the interval and probes once it ends', async () => {
     const probeInvoke = vi.fn<() => Promise<unknown>>(async () => { throw timeoutError(); });
     const h = harness({ probeInvoke });

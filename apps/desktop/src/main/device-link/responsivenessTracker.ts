@@ -171,6 +171,7 @@ export function createResponsivenessTracker(
   const probeInFlight = new Map<string, Promise<void>>();
   const lastProbeStartedAt = new Map<string, number>();
   const sendProgressAwaitingProbe = new Set<string>();
+  const peerAckFailureCohorts = new WeakMap<object, number>();
   const bootstrapFanOutCohorts = new Map<string, { cohort: number; expiresAt: number }>();
   const lifecycleEpochs = new Map<string, number>();
   const activeDeliverySince = new Map<string, number>();
@@ -200,6 +201,14 @@ export function createResponsivenessTracker(
     } finally {
       recoveryEvidence = false;
     }
+  };
+
+  const slotForFailure = (slot: BreakerSendSlot, err: unknown): BreakerSendSlot => {
+    if (!(err instanceof DeviceLinkError) || !isAwaitingPeerAckError(err)) return slot;
+    const failure = err.sharedFailure ?? err;
+    const cohort = peerAckFailureCohorts.get(failure) ?? slot.cohort;
+    peerAckFailureCohorts.set(failure, cohort);
+    return { ...slot, cohort };
   };
 
   const triggerLinkRecovery = (deviceId: string): void => {
@@ -289,7 +298,7 @@ export function createResponsivenessTracker(
           ? 'inconclusive'
           : classified;
       markBreakerObserved(err);
-      settle(deviceId, slot, outcome, false);
+      settle(deviceId, slotForFailure(slot, err), outcome, false);
       if (sameLifecycle && (outcome === 'timeout' || (excusedByActiveDelivery && deps.canUpgradeLink?.(deviceId) === true)))
         triggerLinkRecovery(deviceId);
       throw err;
@@ -368,7 +377,7 @@ export function createResponsivenessTracker(
     now() - (lastProbeStartedAt.get(deviceId) ?? -Infinity) < SEND_PROGRESS_PROBE_MIN_INTERVAL_MS;
 
   const notePeerSendProgress = (deviceId: string): void => {
-    if (!unresponsive.has(deviceId) || probeInFlight.has(deviceId) || linkRecoveryInFlight.has(deviceId)) return;
+    if (!unresponsive.has(deviceId) || probeInFlight.has(deviceId)) return;
     sendProgressAwaitingProbe.add(deviceId);
     if (probedRecently(deviceId)) return;
     if (breaker.expediteProbe(deviceId, { preserveBackoff: true, minIntervalMs: SEND_PROGRESS_PROBE_MIN_INTERVAL_MS })) void probeDevice(deviceId);

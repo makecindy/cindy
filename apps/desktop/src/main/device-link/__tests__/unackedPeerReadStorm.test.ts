@@ -21,6 +21,8 @@ const MINUTE = 60_000;
 
 class RelaySocket implements WsLike {
   bufferedAmount = 0;
+  route: 'direct' | 'relay' | null = 'relay';
+  pathTo(): 'direct' | 'relay' | null { return this.route; }
   sent: Envelope[] = [];
   private handlers = new Map<string, ((...args: unknown[]) => void)[]>();
   constructor(private readonly onSent: (env: Envelope) => void) {}
@@ -40,14 +42,16 @@ class RelaySocket implements WsLike {
   }
 }
 
+vi.setConfig({ testTimeout: 60_000 });
 const FAKED = ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'performance', 'Date'] as const;
 vi.useFakeTimers({ toFake: [...FAKED] });
 beforeEach(() => { vi.useFakeTimers({ toFake: [...FAKED] }); });
 afterEach(() => { vi.useRealTimers(); });
 
-function lab() {
+function lab({ probeOnAck = true } = {}) {
   const modes = new Map<string, Mode>([[PEER, 'healthy'], [HEALTHY, 'healthy']]);
   const invokes = new Map<string, Set<string>>();
+  const streams = new Map<string, number>();
   let socket!: RelaySocket;
   const reply = (fn: () => void) => { setTimeout(fn, 20); };
   const onSent = (env: Envelope): void => {
@@ -59,7 +63,7 @@ function lab() {
       return reply(() => socket.push({ kind: 'link-accept', src: dst, id: env.id, payload: {
         appVersion: '1', allowlistHash: 'fixture',
         capabilities: [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE],
-        transportStreamId: `${dst}-stream`, transportBaseSeq: 1,
+        transportStreamId: `${dst}-stream${streams.get(dst) ?? ''}`, transportBaseSeq: 1,
       } }));
     }
     if (env.kind !== 'invoke' || !env.id) return;
@@ -95,6 +99,7 @@ function lab() {
     return client.invoke(peer, { channel, args }, timeoutMs, { background });
   };
   const opened = vi.fn();
+  const probes: number[] = [];
   const tracker = createResponsivenessTracker({
     confirmRelayForTimeout: () => client.confirmRelayForPeerTimeout(),
     isPeerDeliveringTraffic: (peer, elapsedMs) => {
@@ -102,6 +107,7 @@ function lab() {
       return ago !== null && ago <= 5_000 && (elapsedMs <= 0 || ago < elapsedMs);
     },
     probeInvoke: peer => {
+      probes.push(performance.now());
       const probe = deviceResponsivenessProbe(peer);
       return invoke(peer, probe.channel, probe.args, false);
     },
@@ -110,7 +116,7 @@ function lab() {
     onUnresponsiveChanged: opened,
     now: () => performance.now(),
   });
-  client.onPeerSendProgress(peer => tracker.notePeerSendProgress(peer));
+  if (probeOnAck) client.onPeerAckAdvanced(peer => tracker.notePeerSendProgress(peer));
   const probing = setInterval(() => tracker.probeTick(), 5_000);
   let running = true;
   const outcomes: { peer: string; at: number; code: string }[] = [];
@@ -128,7 +134,7 @@ function lab() {
     void read();
   };
   return {
-    client, tracker, opened, modes, invokes, outcomes, open, reader, invoke,
+    client, tracker, opened, probes, streams, modes, invokes, outcomes, open, reader, invoke,
     socket: () => socket,
     deliver: (peer: string) => setInterval(() => {
       if (modes.get(peer) === 'delivering') socket.push({ kind: 'push', src: peer, payload: { channel: 'maker:event', payload: { sessionId: 'fixture' } } });
@@ -160,13 +166,15 @@ async function sample(h: ReturnType<typeof lab>, peer = PEER) {
   };
 }
 
-async function leaveUnacked(h: ReturnType<typeof lab>, batches: number[]) {
+async function leaveUnacked(h: ReturnType<typeof lab>, batches: number[], timeoutMs = 30_000) {
   for (const count of batches) {
-    const filling = Array.from({ length: count }, (_, i) => h.invoke(PEER, 'maker:input:get', [count, i], false).catch(() => null));
-    await vi.advanceTimersByTimeAsync(30_100);
+    const filling = Array.from({ length: count }, (_, i) => h.invoke(PEER, 'maker:input:get', [count, i], false, timeoutMs).catch(() => null));
+    await vi.advanceTimersByTimeAsync(timeoutMs + 100);
     await Promise.all(filling);
   }
 }
+
+const heldFor = (error: unknown) => (error as DeviceLinkError).awaitingPeerAckMs;
 
 const unsent = (h: ReturnType<typeof lab>, timeoutMs?: number) => h.invoke(PEER, 'local-db:sessions:get', ['late', timeoutMs], false, timeoutMs).catch((error: unknown) => error);
 
@@ -229,7 +237,7 @@ it('marks an unsent request only when the peer has held the send window for the 
     const [overdue, patient] = await blocked;
     expect(overdue).toMatchObject({ code: 'BACKPRESSURE', inFlight: false, awaitingPeerAckMs: expect.any(Number) });
     expect(patient).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
-    expect(patient).toHaveProperty('awaitingPeerAckMs', undefined);
+    expect(heldFor(patient)).toBeUndefined();
   } finally { clearInterval(delivering); h.close(); }
 });
 
@@ -250,7 +258,7 @@ it('starts the wait over when the link is reopened, so time spent offline is not
     await vi.advanceTimersByTimeAsync(31_000);
     const held = (await blocked).filter(error => (error as DeviceLinkError).code === 'BACKPRESSURE');
     expect(held.length).toBeGreaterThan(0);
-    for (const error of held) expect(error).toHaveProperty('awaitingPeerAckMs', undefined);
+    for (const error of held) expect(heldFor(error)).toBeUndefined();
   } finally { clearInterval(delivering); h.close(); }
 });
 
@@ -270,7 +278,7 @@ it('recognises list reads that share one request, so a screen that only refreshe
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await brief).toMatchObject({ code: 'BACKPRESSURE', awaitingPeerAckMs: expect.any(Number) });
     expect(await patient).toMatchObject({ code: 'BACKPRESSURE' });
-    expect(await patient).toHaveProperty('awaitingPeerAckMs', undefined);
+    expect(heldFor(await patient)).toBeUndefined();
     for (const [i, channel] of BACKGROUND.entries()) h.reader(PEER, channel, [i], true);
     await sample(h);
     expect(h.tracker.isUnresponsive(PEER)).toBe(true);
@@ -291,7 +299,7 @@ it('does not blame the peer when its send window and the local socket are both f
     await vi.advanceTimersByTimeAsync(10_100);
     const error = await blocked;
     expect(error).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
-    expect(error).toHaveProperty('awaitingPeerAckMs', undefined);
+    expect(heldFor(error)).toBeUndefined();
   } finally { clearInterval(delivering); h.close(); }
 });
 
@@ -310,7 +318,7 @@ it('does not blame a peer that has just released the window but whose room is no
     await vi.advanceTimersByTimeAsync(31_000);
     const expired = (await blocked).filter(error => (error as DeviceLinkError).code === 'BACKPRESSURE');
     expect(expired.length).toBeGreaterThan(0);
-    for (const error of expired) expect(error).toHaveProperty('awaitingPeerAckMs', undefined);
+    for (const error of expired) expect(heldFor(error)).toBeUndefined();
   } finally { clearInterval(delivering); h.close(); }
 });
 
@@ -326,8 +334,249 @@ it('does not blame the peer when the socket cannot report its own backlog', asyn
     await vi.advanceTimersByTimeAsync(10_100);
     const error = await blocked;
     expect(error).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
-    expect(error).toHaveProperty('awaitingPeerAckMs', undefined);
+    expect(heldFor(error)).toBeUndefined();
   } finally { clearInterval(delivering); h.close(); }
+});
+
+function attachDirect(h: ReturnType<typeof lab>, bytesPerFrame: number | undefined = 0) {
+  const state = { sent: 0 };
+  const handle = h.client.attachDirectPath(PEER, {
+    send: () => { state.sent++; },
+    get bufferedAmount() { return bytesPerFrame === undefined ? undefined : state.sent * bytesPerFrame; },
+    close: () => {},
+  });
+  return { ...handle, state };
+}
+
+const acknowledge = (h: ReturnType<typeof lab>, ackSeq: number) => {
+  const { streamId } = h.socket().sent.flatMap(env => parseTransportPayload(env.payload)?.meta ?? []).at(-1)!;
+  h.socket().push({ kind: 'push', src: PEER, payload: { channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId, ackSeq } } });
+};
+
+const readList = (h: ReturnType<typeof lab>, limit: number) => h.tracker
+  .guardInvoke(PEER, 'local-db:sessions:list', () => h.invoke(PEER, 'local-db:sessions:list', [limit], false))
+  .catch((error: unknown) => error);
+
+it.each([0, 90 * 1024])('does not carry the wait on the relay over to a direct path attached just before the deadline (%i bytes queued per frame)', async (bytesPerFrame) => {
+  const h = lab();
+  const delivering = h.deliver(PEER);
+  try {
+    await start(h);
+    h.socket().route = null;
+    h.modes.set(PEER, 'delivering');
+    await leaveUnacked(h, [12, 4]);
+    const lists = Promise.all([1, 2, 3].map(limit => readList(h, limit)));
+    await vi.advanceTimersByTimeAsync(9_900);
+    const direct = attachDirect(h, bytesPerFrame);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(direct.state.sent).toBeGreaterThan(0);
+    for (const error of await lists) {
+      expect(error).toMatchObject({ code: 'BACKPRESSURE' });
+      expect(heldFor(error)).toBeUndefined();
+    }
+    expect(h.tracker.isUnresponsive(PEER)).toBe(false);
+  } finally { clearInterval(delivering); h.close(); }
+});
+
+it('does not carry the wait on a direct path over to the relay after it closes', async () => {
+  const h = lab();
+  const delivering = h.deliver(PEER);
+  try {
+    await start(h);
+    h.socket().route = null;
+    h.modes.set(PEER, 'delivering');
+    const direct = attachDirect(h);
+    await leaveUnacked(h, [12, 4], 500);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(direct.state.sent).toBeGreaterThanOrEqual(16);
+    const blocked = unsent(h, 1_000);
+    await vi.advanceTimersByTimeAsync(500);
+    direct.closed();
+    await vi.advanceTimersByTimeAsync(600);
+    const error = await blocked;
+    expect(error).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+    expect(heldFor(error)).toBeUndefined();
+  } finally { clearInterval(delivering); h.close(); }
+});
+
+it.each([
+  ['is empty', 0, true],
+  ['is backed up on this computer', 90 * 1024, false],
+  ['cannot report its backlog', undefined, false],
+])('blames a silent peer on a direct path only when the channel buffer %s: %s bytes per frame', async (_label, bytesPerFrame, blamed) => {
+  const h = lab();
+  const delivering = h.deliver(PEER);
+  try {
+    await start(h);
+    h.modes.set(PEER, 'delivering');
+    const handle = h.client.attachDirectPath(PEER, { send: () => {}, bufferedAmount: bytesPerFrame && bytesPerFrame * 8, close: () => {} });
+    await leaveUnacked(h, [12, 4], 500);
+    const blocked = unsent(h, 1_000);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(handle.isActive()).toBe(true);
+    const error = await blocked;
+    expect(error).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+    expect(heldFor(error) !== undefined).toBe(blamed);
+  } finally { clearInterval(delivering); h.close(); }
+});
+
+it.each([['relay', 'direct'], ['direct', 'relay']] as const)('starts the wait over when the socket itself moves from %s to %s', async (from, to) => {
+  const h = lab();
+  const delivering = h.deliver(PEER);
+  try {
+    await start(h);
+    h.socket().route = from;
+    h.modes.set(PEER, 'delivering');
+    await leaveUnacked(h, [12, 4], 500);
+    const interrupted = unsent(h, 1_000);
+    await vi.advanceTimersByTimeAsync(900);
+    h.socket().route = to;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(heldFor(await interrupted)).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    const blocked = unsent(h);
+    await vi.advanceTimersByTimeAsync(10_100);
+    const held = heldFor(await blocked);
+    expect(held).toBeGreaterThanOrEqual(30_000);
+    expect(held).toBeLessThanOrEqual(MINUTE + 10_200);
+  } finally { clearInterval(delivering); h.close(); }
+});
+
+it('starts the wait over when the peer restarts with a new stream on the same connection', async () => {
+  const h = lab();
+  const delivering = h.deliver(PEER);
+  try {
+    await start(h);
+    h.modes.set(PEER, 'delivering');
+    for (let k = 0; k < 11; k++) void h.invoke(PEER, 'maker:input:get', ['live', k], false, 30 * MINUTE).catch(() => null);
+    await leaveUnacked(h, [1, 1, 1, 1, 1], 7_000);
+    const blocked = unsent(h);
+    await vi.advanceTimersByTimeAsync(5_000);
+    h.streams.set(PEER, 2);
+    const reopened = h.open(PEER);
+    await vi.advanceTimersByTimeAsync(5_100);
+    await reopened;
+    const error = await blocked;
+    expect(error).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+    expect(heldFor(error)).toBeUndefined();
+  } finally { clearInterval(delivering); h.close(); }
+});
+
+it('does not blame a peer whose large reply is still arriving on the direct path', async () => {
+  const h = lab();
+  const reply = encodeReliableFrames({ v: PROTOCOL_VERSION, kind: 'invoke-result', src: PEER, dst: 'self', id: 'bulk',
+    payload: { ok: true, result: 'x'.repeat(3_900_000) } }, `${PEER}-stream`, 1);
+  try {
+    await start(h);
+    h.modes.set(PEER, 'delivering');
+    const direct = attachDirect(h);
+    await leaveUnacked(h, [12, 4], 500);
+    direct.receive(JSON.stringify(reply[0]));
+    const blocked = unsent(h, 1_000);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(direct.isActive()).toBe(true);
+    const error = await blocked;
+    expect(error).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+    expect(heldFor(error)).toBeUndefined();
+  } finally { h.close(); }
+});
+
+it('still blames a peer that stays silent for a whole request budget after the path changed', async () => {
+  const h = lab();
+  const delivering = h.deliver(PEER);
+  try {
+    await start(h);
+    h.modes.set(PEER, 'delivering');
+    await leaveUnacked(h, [12, 4]);
+    attachDirect(h);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    const blocked = unsent(h);
+    await vi.advanceTimersByTimeAsync(10_100);
+    const error = await blocked;
+    expect(error).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
+    expect(heldFor(error)).toBeGreaterThanOrEqual(30_000);
+    expect(heldFor(error)).toBeLessThan(MINUTE + 10_100);
+  } finally { clearInterval(delivering); h.close(); }
+});
+
+it('counts one failed list request once however many screens were waiting for it', async () => {
+  const h = lab();
+  const delivering = h.deliver(PEER);
+  try {
+    await start(h);
+    h.modes.set(PEER, 'delivering');
+    await leaveUnacked(h, [12, 4]);
+    const shared = Promise.all([0, 0, 0, 0].map(limit => readList(h, limit)));
+    await vi.advanceTimersByTimeAsync(10_100);
+    for (const error of await shared) expect(heldFor(error)).toBeGreaterThanOrEqual(30_000);
+    expect(h.tracker.isUnresponsive(PEER)).toBe(false);
+    const separate = Promise.all([1, 2].map(limit => readList(h, limit)));
+    await vi.advanceTimersByTimeAsync(10_100);
+    for (const error of await separate) expect(heldFor(error)).toBeGreaterThanOrEqual(30_000);
+    expect(h.tracker.isUnresponsive(PEER)).toBe(true);
+  } finally { clearInterval(delivering); h.close(); }
+});
+
+it('does not blame a peer that acknowledged something just before the deadline', async () => {
+  const h = lab();
+  const delivering = h.deliver(PEER);
+  try {
+    await start(h);
+    h.modes.set(PEER, 'delivering');
+    await leaveUnacked(h, [12, 4]);
+    const blocked = Promise.all(Array.from({ length: 4 }, () => unsent(h)));
+    await vi.advanceTimersByTimeAsync(9_900);
+    acknowledge(h, 1);
+    await vi.advanceTimersByTimeAsync(200);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    const expired = (await blocked).filter(error => (error as DeviceLinkError).code === 'BACKPRESSURE');
+    expect(expired).toHaveLength(3);
+    for (const error of expired) expect(heldFor(error)).toBeUndefined();
+  } finally { clearInterval(delivering); h.close(); }
+});
+
+async function openThenDisturb(h: ReturnType<typeof lab>, rounds: number) {
+  await start(h);
+  h.modes.set(PEER, 'delivering');
+  await leaveUnacked(h, [12, 4]);
+  const lists = Promise.all([1, 2, 3].map(limit => readList(h, limit)));
+  await vi.advanceTimersByTimeAsync(10_100);
+  await lists;
+  expect(h.tracker.isUnresponsive(PEER)).toBe(true);
+  const progress = vi.fn();
+  h.client.onPeerSendProgress(progress);
+  const since = performance.now();
+  for (let i = 0; i < rounds; i++) {
+    void h.open(PEER).catch(() => null);
+    await vi.advanceTimersByTimeAsync(5_000);
+  }
+  expect(progress.mock.calls.length).toBeGreaterThan(rounds / 2);
+  return h.probes.map(at => Math.round(at - since));
+}
+
+it('keeps the normal probe backoff while handshakes and withdrawn requests make progress without an acknowledgement', async () => {
+  const runs: number[][] = [];
+  for (const probeOnAck of [true, false]) {
+    const h = lab({ probeOnAck });
+    const delivering = h.deliver(PEER);
+    try { runs.push(await openThenDisturb(h, 24)); } finally { clearInterval(delivering); h.close(); }
+  }
+  expect(runs[0]!.length).toBeGreaterThanOrEqual(3);
+  expect(runs[0]).toEqual(runs[1]);
+});
+
+it('probes before the backoff ends once the peer really acknowledges', async () => {
+  for (const probeOnAck of [true, false]) {
+    const h = lab({ probeOnAck });
+    const delivering = h.deliver(PEER);
+    try {
+      await openThenDisturb(h, 11);
+      const before = h.probes.length;
+      acknowledge(h, 1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.probes.length - before).toBe(probeOnAck ? 1 : 0);
+    } finally { clearInterval(delivering); h.close(); }
+  }
 });
 
 it('does not blame the peer for a congested local socket', async () => {
@@ -342,7 +591,7 @@ it('does not blame the peer for a congested local socket', async () => {
     await vi.advanceTimersByTimeAsync(10_100);
     const error = await blocked;
     expect(error).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
-    expect(error).toHaveProperty('awaitingPeerAckMs', undefined);
+    expect(heldFor(error)).toBeUndefined();
   } finally { clearInterval(delivering); h.close(); }
 });
 
@@ -360,6 +609,6 @@ it('does not blame a peer whose large reply is still arriving ahead of its ackno
     await vi.advanceTimersByTimeAsync(10_100);
     const error = await blocked;
     expect(error).toMatchObject({ code: 'BACKPRESSURE', inFlight: false });
-    expect(error).toHaveProperty('awaitingPeerAckMs', undefined);
+    expect(heldFor(error)).toBeUndefined();
   } finally { clearInterval(chunks); h.close(); }
 });

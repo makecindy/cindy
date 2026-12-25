@@ -106,6 +106,7 @@ export class DeviceLinkError extends Error {
   inFlight?: boolean;
   expiredBeforeDelivery?: boolean;
   awaitingPeerAckMs?: number;
+  sharedFailure?: object;
 
   constructor(
     public readonly code: DeviceLinkErrorCode,
