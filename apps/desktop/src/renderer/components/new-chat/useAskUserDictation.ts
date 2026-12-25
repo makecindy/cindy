@@ -27,6 +27,7 @@ import {
 } from '@/voice-input/refinementContext';
 import { resolveVoiceInputStartGuards } from '@/voice-input/startGuards';
 import { startVoiceInputCaptureSession } from '@/voice-input/captureSession';
+import { captureEventDiagnostic } from '@/voice-input/captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from '@/voice-input/pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from '@/voice-input/failedAudioReplay';
 import { getVoiceInputWorkletUrl } from '@/voice-input/workletUrl';
@@ -51,6 +52,7 @@ import { useTranslation } from 'react-i18next';
 import { replaceUneditedSpan, spliceText, type TextRange } from './askUserDictation';
 
 const log = createLogger('ask-user-dictation');
+const LONG_SILENT_RECORDING_THRESHOLD_MS = 3_000;
 
 export type AskUserDictationTarget = {
   getText: () => string;
@@ -138,6 +140,8 @@ export function useAskUserDictation(
   const pendingMuteRef = useRef<Promise<void> | null>(null);
   const samplesRef = useRef<RecordingSamplesRef['current']>(null);
   const audioAccumulatorRef = useRef(new FailedVoiceAudioAccumulator());
+  const silentAudioMsRef = useRef(0);
+  const hasRecordingContentRef = useRef(false);
   const retainedAudioRef = useRef<RetainedFailedVoiceAudio | null>(null);
   const retainedAudioTimerRef = useRef<number | null>(null);
   const retryingRef = useRef(false);
@@ -435,6 +439,8 @@ export function useAskUserDictation(
     pendingStartRunRef.current = null;
     audioAccumulatorRef.current.clear();
     clearRetainedAudio();
+    silentAudioMsRef.current = 0;
+    hasRecordingContentRef.current = false;
     setLastError(null);
     clearSpeakerFiltered();
     setCaptureReady(false);
@@ -467,9 +473,22 @@ export function useAskUserDictation(
         onPcmCaptured: (pcm) => audioAccumulatorRef.current.append(pcm),
         isInStartCueEchoWindow: () => cueEchoTracker.isInEchoWindow(),
         onSamples: (pcm) => samplesRef.current?.(pcm),
-        appendAudioChunk: (chunk) => { api.appendAudio(chunk); },
+        appendAudioChunk: (chunk) => {
+          if (!hasRecordingContentRef.current && !chunk.trace.startCueEchoWindow) {
+            silentAudioMsRef.current += chunk.trace.durationMs;
+          }
+          api.appendAudio(chunk);
+        },
+        onSoundDetected: () => { hasRecordingContentRef.current = true; },
         onInterrupted: (message) => { if (attemptRef.current === attempt) void fail(message, { captureFailed: true }); },
-        onStateChange: () => undefined,
+        onStateChange: (event, details) => {
+          const diagnostic = captureEventDiagnostic(event, details);
+          if (diagnostic) {
+            log.warn('ask-user microphone capture failed', diagnostic);
+          } else {
+            log.debug('ask-user microphone engine', event, details);
+          }
+        },
         getFallbackMessage: () => t('settings.voiceInput.microphone.errors.fallbackToAuto'),
         onFallback: (message) => toast.warning(message),
         formatStartError: (error) => error instanceof Error ? error.message : String(error),
@@ -621,6 +640,8 @@ export function useAskUserDictation(
     anchorRef.current = { text: targetRef.current.getText(), range: selection };
     submittedRef.current = null;
     draftTextRef.current = null;
+    silentAudioMsRef.current = 0;
+    hasRecordingContentRef.current = true;
     retryingRef.current = true;
     let resolveCompletion!: (ok: boolean) => void;
     const completion = new Promise<boolean>((resolve) => { resolveCompletion = resolve; });
@@ -702,6 +723,37 @@ export function useAskUserDictation(
         if (settings.playInteractionSound) playVoiceInputEndCue();
         await stopEngine();
         if (runIdRef.current) {
+          const silentAudioMs = silentAudioMsRef.current;
+          const shouldPromptLongSilence = !hasRecordingContentRef.current
+            && submittedRef.current === null
+            && draftTextRef.current === null
+            && silentAudioMs >= LONG_SILENT_RECORDING_THRESHOLD_MS;
+          if (shouldPromptLongSilence) {
+            log.warn('ask-user dictation stopped after long silence without recognition', {
+              stage: 'stop',
+              reason: 'long_silent_recording',
+              silentAudioMs,
+              promptShown: true,
+            });
+            const runId = runIdRef.current;
+            runIdRef.current = null;
+            anchorRef.current = null;
+            draftTextRef.current = null;
+            setLiveText(null);
+            audioAccumulatorRef.current.clear();
+            clearRetainedAudio();
+            try {
+              await window.electronAPI.voiceInput.cancel({ runId });
+            } catch (error) {
+              log.warn('ask-user dictation cancel failed after long silence', {
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+            if (attemptRef.current !== attempt) return false;
+            setVoiceState('error');
+            reportError(t('voiceInputOverlay.noSoundDetectedCheckMicrophone'));
+            return false;
+          }
           if (stateRef.current === 'listening') setVoiceState('submitting');
           const result = await window.electronAPI.voiceInput.stop();
           if (attemptRef.current !== attempt) return false;
@@ -726,7 +778,7 @@ export function useAskUserDictation(
     });
     stopInFlightRef.current = finishing;
     return finishing;
-  }, [fail, formatError, restoreMute, setVoiceState, stopEngine]);
+  }, [clearRetainedAudio, fail, formatError, reportError, restoreMute, setVoiceState, stopEngine, t]);
 
   const cancel = useCallback(async () => {
     const attempt = ++attemptRef.current;
