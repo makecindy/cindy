@@ -157,7 +157,7 @@ function visit(node: ts.Node) {
   }
   if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
     const name = ts.isIdentifier(node.name) ? node.name.text : '';
-    if (['resolveDetectedProjectWorktreeMode', 'activePluginEngine', 'rememberRemotePermission', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
+    if (['resolveDetectedProjectWorktreeMode', 'activePluginEngine', 'rememberRemotePermission', 'handlePlanModeChange', 'handleEffortDidChange', 'handleFastModeChange', 'handlePermissionModeDidChange', 'handleVendorChange', 'handleUnifiedDraftSelect', 'createSession', 'openProvisionalDraftTask', 'sendWithPluginEngine', 'handleSend', 'handleCreateGoal', 'handleWtReturnToMain', 'localDraftEffort', 'draftSeedSelection', 'draftInitialEffort', 'targetSelectableProviders', 'pluginEnginesProps', 'modelGroupsProps', 'buildRestoredWorkdirChoicePlan', 'prepareLocalWorkdirModelRestore'].includes(name)) {
       callbacks[name] = node.initializer.arguments[0];
     }
     if (name === 'mirroredControlledPluginEngine') {
@@ -4483,6 +4483,38 @@ describe('homepage New Goal submission to Main admission and goal start', () => 
     const clears = target === 'other device' ? 1 : 0;
     expect(result.clearDraft).toHaveBeenCalledTimes(clears);
     expect(result.environment.resetDraftWorkspaceAfterSend).toHaveBeenCalledTimes(clears);
+  });
+  it('preserves a reopened remote draft after a plan-mode edit during Goal acceptance', async () => {
+    const key = newMakerDraftKeyForDevice('host');
+    const text = plainTextToTiptapDoc('hello goal');
+    vi.stubGlobal('window', {});
+    try {
+      saveDraft(key, { text, attachments: [] });
+      const setRemoteDraftPlan = vi.fn();
+      const edit = vi.fn(() => {
+        runInNewContext(executable('handlePlanModeChange'), {
+          isDeviceLinkDraft: true,
+          remotePlanKey: 'host:pi',
+          setRemoteDraftPlan,
+          patchActivePrefs: vi.fn(),
+          NEW_MAKER_DRAFT_KEY: key,
+          dataOwnerGeneration: 1,
+          catalogDeviceId: 'host',
+          markDraftSelectionEdited,
+        })(true);
+      });
+      const result = await submit({ entry: 'goal', deviceId: 'host', composerKey: key, leaveDuringGoal: 'create', onRemoteGoal: edit });
+      expect(result.errors).toEqual([]);
+      expect(edit).toHaveBeenCalledOnce();
+      expect(setRemoteDraftPlan).toHaveBeenCalledWith({ key: 'host:pi', enabled: true });
+      expect(result.clearDraft).not.toHaveBeenCalled();
+      expect(result.environment.resetDraftWorkspaceAfterSend).not.toHaveBeenCalled();
+      expect(getComposerDraft(key)).toEqual({ text, attachments: [] });
+    } finally {
+      vi.stubGlobal('window', {});
+      clearDraftAndNotify(key);
+      vi.unstubAllGlobals();
+    }
   });
   it.each([{ model: 'other-model' }, { effort: 'high' }] as const)('preserves alternate edits %j during off-page Goal acceptance', async patch => {
     const original: AlternateDraftModel = {

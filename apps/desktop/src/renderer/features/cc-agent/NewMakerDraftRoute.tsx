@@ -4940,12 +4940,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const handlePlanModeChange = useCallback(
     (enabled: boolean) => {
       if (isDeviceLinkDraft) {
+        markDraftSelectionEdited(NEW_MAKER_DRAFT_KEY, {
+          generation: dataOwnerGeneration,
+          deviceId: catalogDeviceId,
+        });
         setRemoteDraftPlan({ key: remotePlanKey, enabled });
         return;
       }
       patchActivePrefs({ planMode: enabled });
     },
-    [isDeviceLinkDraft, remotePlanKey, patchActivePrefs],
+    [isDeviceLinkDraft, remotePlanKey, patchActivePrefs, NEW_MAKER_DRAFT_KEY, dataOwnerGeneration, catalogDeviceId],
   );
   const handleProviderDidChange = useCallback(
     (newProviderId: string | null) => {
