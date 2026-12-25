@@ -57,7 +57,7 @@ function fixture(options: { withFastPolicy?: boolean; withRebalance?: boolean; w
     runningTurns: async () => new Map([['anthropic', 2]]),
     scope: () => scope,
     now: () => Date.now(),
-    replaceReportedUsage: (controller, _since, rows) => { calls.reported.push({ controller, rows }); },
+    acceptReportedUsage: async (controller, report, admit) => { admit(); calls.reported.push({ controller, rows: report.rows }); return true; },
     sessionGroup: async () => ({ providerId: 'anthropic', memberKey: 'local' }) as never,
     management: {
       async read(_link, command) { calls.read.push(command); return { providerId: 'anthropic', config: GROUP, members: [] }; },
@@ -194,6 +194,73 @@ test('usage reports commit once per sequence, assemble parts in order and refuse
   f.state.held = true;
   await assert.rejects(f.send({ ...usage, seq: 8 }), refused('PRECONDITION_FAILED'));
   assert.equal(f.calls.reported.length, 2);
+});
+
+test('a usage report written from a queue outside its request still checks that request at commit, and refuses once write access or the link is lost', async () => {
+  const queue: Array<() => void> = [];
+  let queued: () => void = () => {};
+  const next = () => new Promise<void>(resolve => { queued = resolve; });
+  const f = fixture({ extra: {
+    acceptReportedUsage: (controller, report, admit) => new Promise<boolean>((resolve, reject) => {
+      queue.push(() => {
+        try { admit(); f.calls.reported.push({ controller, rows: report.rows }); resolve(true); } catch (error) { reject(error); }
+      });
+      queued();
+    }),
+  } });
+  const other = { controllerDeviceId: 'peer-2', channel: PROVIDER_GROUP_REMOTE_CHANNEL };
+  let pushed = next();
+  const first = f.send({ action: 'usage', seq: 5, sinceDay: null, rows: [USAGE_ROW] });
+  await pushed;
+  runDeviceLinkInvokeContext(other as never, () => queue.shift()!());
+  await first;
+  assert.equal(f.calls.reported.length, 1);
+
+  pushed = next();
+  const second = f.send({ action: 'usage', seq: 6, sinceDay: null, rows: [USAGE_ROW] });
+  await pushed;
+  queue.shift()!();
+  await second;
+  assert.equal(f.calls.reported.length, 2);
+
+  pushed = next();
+  const revoked = f.send({ action: 'usage', seq: 7, sinceDay: null, rows: [USAGE_ROW] });
+  await pushed;
+  f.state.writable = false;
+  queue.shift()!();
+  await assert.rejects(revoked, refused('PRECONDITION_FAILED'));
+  f.state.writable = true;
+
+  pushed = next();
+  const dropped = f.send({ action: 'usage', seq: 8, sinceDay: null, rows: [USAGE_ROW] });
+  await pushed;
+  f.state.alive = false;
+  runDeviceLinkInvokeContext(other as never, () => queue.shift()!());
+  await assert.rejects(dropped, refused('PRECONDITION_FAILED'));
+  assert.equal(f.calls.reported.length, 2);
+});
+
+test('usage and multi-part usage-part refuse immediately when no usage writer is wired or the owner scope is stale', async () => {
+  const unwired = fixture({ extra: { acceptReportedUsage: undefined } });
+  await assert.rejects(unwired.send({ action: 'usage', seq: 1, sinceDay: null, rows: [USAGE_ROW] }), refused('UNSUPPORTED_CAPABILITY'));
+  await assert.rejects(
+    unwired.send({ action: 'usage-part', seq: 2, sinceDay: null, total: 2, offset: 0, rows: [USAGE_ROW] }),
+    refused('UNSUPPORTED_CAPABILITY'),
+  );
+  unwired.state.held = true;
+  await assert.rejects(unwired.send({ action: 'usage', seq: 3, sinceDay: null, rows: [USAGE_ROW] }), refused('PRECONDITION_FAILED'));
+
+  let current = false;
+  const router = {} as never;
+  const externalLoad = createProviderGroupExternalLoad({ now: () => 1 });
+  const staleScope = fixture({
+    extra: { scope: () => ({ router, externalLoad, isCurrent: () => current }) as unknown as ProviderGroupOwnerScope },
+  });
+  await assert.rejects(staleScope.send({ action: 'usage', seq: 1, sinceDay: null, rows: [USAGE_ROW] }), refused('PRECONDITION_FAILED'));
+  assert.equal(staleScope.calls.reported.length, 0);
+  current = true;
+  assert.deepEqual(await staleScope.send({ action: 'usage', seq: 1, sinceDay: null, rows: [USAGE_ROW] }), {});
+  assert.equal(staleScope.calls.reported.length, 1);
 });
 
 test('view shows the public group only while sharing is allowed and the link is current', async () => {
@@ -521,4 +588,99 @@ test('committed management writes and rebalance choices survive post-commit life
     },
   });
   await assert.rejects(runDeviceLinkInvokeContext(ctx, () => inbound4.handler.handle(CONTROLLER, save)), refused('PRECONDITION_FAILED'));
+});
+
+test('pick rejects after post-bind hold or lifetime abort, and no-op usage does not bypass stale checks', async () => {
+  const pick = { action: 'pick', providerId: 'anthropic', agentKind: 'claude-code', model: 'claude-sonnet-4-5', sessionId: 's1', exclude: [] };
+  for (const mutate of [
+    (f: ReturnType<typeof fixture>) => { f.state.held = true; },
+    (f: ReturnType<typeof fixture>) => { f.lifetime.abort(); },
+  ]) {
+    let bound = 0;
+    const f = fixture({
+      extra: {
+        bindFastPolicy: async (_input, link) => {
+          link.assertBeforeCommit();
+          bound += 1;
+          mutate(f);
+        },
+      },
+    });
+    await assert.rejects(f.send(pick), refused('PRECONDITION_FAILED'));
+    assert.equal(bound, 1);
+  }
+
+  const fNoopUsage = fixture({
+    extra: {
+      acceptReportedUsage: async (_controller, _report, admit) => {
+        admit();
+        fNoopUsage.state.held = true;
+        fNoopUsage.lifetime.abort();
+        return false;
+      },
+    },
+  });
+  await assert.rejects(
+    fNoopUsage.send({ action: 'usage', seq: 21, sinceDay: null, rows: [USAGE_ROW] }),
+    refused('PRECONDITION_FAILED'),
+  );
+});
+
+test('committed usage reports survive post-commit hold or lifetime abort while pre-commit loss and post-commit disconnect or owner switch still refuse', async () => {
+  const report = { action: 'usage', seq: 11, sinceDay: null, rows: [USAGE_ROW] };
+
+  const f1 = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        admit();
+        f1.calls.reported.push({ controller, rows: payload.rows });
+        f1.state.held = true;
+        f1.state.generation += 1;
+        f1.lifetime.abort();
+        return true;
+      },
+    },
+  });
+  assert.deepEqual(await f1.send(report), {});
+  assert.equal(f1.calls.reported.length, 1);
+
+  const f2 = fixture({
+    extra: {
+      acceptReportedUsage: async (_controller, _payload, admit) => {
+        f2.state.held = true;
+        admit();
+        f2.calls.reported.push({ controller: CONTROLLER, rows: [] });
+        return true;
+      },
+    },
+  });
+  await assert.rejects(f2.send(report), refused('PRECONDITION_FAILED'));
+  assert.equal(f2.calls.reported.length, 0);
+
+  const f3 = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        admit();
+        f3.calls.reported.push({ controller, rows: payload.rows });
+        f3.state.alive = false;
+        return true;
+      },
+    },
+  });
+  await assert.rejects(f3.send(report), refused('PRECONDITION_FAILED'));
+  assert.equal(f3.calls.reported.length, 1);
+
+  const f4 = fixture({
+    extra: {
+      acceptReportedUsage: async (controller, payload, admit) => {
+        admit();
+        f4.calls.reported.push({ controller, rows: payload.rows });
+        f4.state.owner = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+        f4.state.ownerKey = 'key-b';
+        return true;
+      },
+    },
+  });
+  await assert.rejects(f4.send(report), refused('PRECONDITION_FAILED'));
+  assert.equal(f4.calls.reported.length, 1);
 });
