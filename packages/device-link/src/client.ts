@@ -2878,6 +2878,8 @@ export class DeviceLinkClient {
           ? new BeforeWriteError('BACKPRESSURE', `request expired before socket write within ${sendWaitMs}ms`)
           : new DeviceLinkError('INVOKE_TIMEOUT', `no ${expectKind} within ${timeout}ms after first socket write`);
         err.inFlight = firstWriteAt !== undefined;
+        const heldByPeerMs = retired && !cancelled ? this.sendWindowHeldByPeerMs(env.dst!, retired) : 0;
+        if (heldByPeerMs >= timeout) err.awaitingPeerAckMs = heldByPeerMs;
         reject(err);
       };
       let timer = setTimeout(() => expire(false), sendWaitMs);
@@ -3259,6 +3261,19 @@ export class DeviceLinkClient {
       if (retired && !this.isPeerSendReady(peer)) this.emitPeerSendProgress(dst);
       return retired;
     }
+  }
+
+  private sendWindowHeldByPeerMs(dst: string, { seq, gate }: { seq: number; gate: string }): number {
+    const peer = this.peerTransport.get(dst);
+    if (!peer) return 0;
+    const stillHeld = (gate === 'receive-window' && this.isOutsideReceiveWindow(peer, seq))
+      || (gate === 'recovery-ack' && this.shouldHoldRecoverySend(peer, 1));
+    if (!stillHeld || this.status !== 'online' || !this.isPeerSendReady(peer) || this.hasActiveRelayReassembly(dst)
+      || (this.ws?.bufferedAmount ?? Infinity) > SOCKET_DATA_LOW_WATER_BYTES) return 0;
+    const head = peer.pending.values().next().value;
+    return head?.sent === true && head.firstWireAt !== undefined
+      ? this.monotonicNow() - Math.max(head.firstWireAt, peer.sendPhaseSince)
+      : 0;
   }
 
   private sendSkipPlaceholderNow(

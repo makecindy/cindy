@@ -22,6 +22,13 @@ function timeoutError(): DeviceLinkError {
   return new DeviceLinkError('INVOKE_TIMEOUT', 'no invoke-result within 12000ms');
 }
 
+function heldByPeerError(): DeviceLinkError {
+  const error = new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 10000ms');
+  error.inFlight = false;
+  error.awaitingPeerAckMs = 30_000;
+  return error;
+}
+
 function harness(overrides?: {
   probeInvoke?: ReturnType<typeof vi.fn>;
   isProbeEligible?: () => boolean;
@@ -107,6 +114,119 @@ describe('responsivenessTracker', () => {
     expect(recoverLink).not.toHaveBeenCalled();
     await expect(h.tracker.guardInvoke(OTHER_DEV, 'local-db:sessions:list', async () => ['healthy']))
       .resolves.toEqual(['healthy']);
+  });
+
+  it('requests held back by an unacknowledging peer open its circuit even while it keeps pushing', async () => {
+    const h = harness({ isPeerDeliveringTraffic: () => true, probeInvoke: vi.fn(async () => { throw heldByPeerError(); }) });
+    for (let i = 0; i < BREAKER_FAILURE_THRESHOLD; i++) {
+      expect(h.tracker.isUnresponsive(DEV)).toBe(false);
+      await expect(h.tracker.guardInvoke(DEV, 'local-db:sessions:list', () => Promise.reject(heldByPeerError())))
+        .rejects.toMatchObject({ code: 'BACKPRESSURE' });
+      h.advance(10_000);
+    }
+    expect(h.tracker.isUnresponsive(DEV)).toBe(true);
+    expect(h.tracker.isUnresponsive(OTHER_DEV)).toBe(false);
+    await h.tracker.probeDevice(DEV);
+    expect(h.probeInvoke).toHaveBeenCalledTimes(1);
+    h.advance(BREAKER_PROBE_BACKOFF_BASE_MS);
+    await h.tracker.probeDevice(DEV);
+    expect(h.probeInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count a request held back by the peer while the relay itself is unconfirmed', async () => {
+    const h = harness({ confirmRelayForTimeout: () => false });
+    for (let i = 0; i < BREAKER_FAILURE_THRESHOLD + 1; i++) {
+      await expect(h.tracker.guardInvoke(DEV, 'local-db:sessions:list', () => Promise.reject(heldByPeerError()))).rejects.toThrow();
+    }
+    expect(h.tracker.isUnresponsive(DEV)).toBe(false);
+  });
+
+  it('probes as soon as the peer acknowledges again, at most once per interval after a failure', async () => {
+    const probeInvoke = vi.fn<() => Promise<unknown>>(async () => { throw timeoutError(); });
+    const h = harness({ probeInvoke });
+    h.tracker.notePeerSendProgress(DEV);
+    await openBreaker(h);
+    expect(probeInvoke).not.toHaveBeenCalled();
+    h.tracker.notePeerSendProgress(DEV);
+    h.tracker.notePeerSendProgress(DEV);
+    expect(probeInvoke).toHaveBeenCalledTimes(1);
+    h.advance(30_000);
+    await h.tracker.probeDevice(DEV);
+    h.advance(9_999);
+    h.tracker.notePeerSendProgress(DEV);
+    expect(probeInvoke).toHaveBeenCalledTimes(1);
+    probeInvoke.mockResolvedValueOnce([]);
+    h.advance(1);
+    h.tracker.notePeerSendProgress(DEV);
+    expect(probeInvoke).toHaveBeenCalledTimes(2);
+    await h.tracker.probeDevice(DEV);
+    expect(h.tracker.isUnresponsive(DEV)).toBe(false);
+  });
+
+  it('send progress cannot restart a probe that keeps failing locally more than once per interval', async () => {
+    const probeInvoke = vi.fn<() => Promise<unknown>>(async () => { throw new DeviceLinkError('BACKPRESSURE', 'local queue full'); });
+    const h = harness({ probeInvoke });
+    await openBreaker(h);
+    for (let i = 0; i < 20; i++) {
+      h.tracker.notePeerSendProgress(DEV);
+      h.tracker.probeTick();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      h.advance(400);
+    }
+    expect(probeInvoke.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it('keeps the interval on regular ticks after a prompt probe fails locally', async () => {
+    const probeInvoke = vi.fn<() => Promise<unknown>>(async () => { throw new DeviceLinkError('BACKPRESSURE', 'local queue full'); });
+    const h = harness({ probeInvoke });
+    await openBreaker(h);
+    h.tracker.notePeerSendProgress(DEV);
+    for (let i = 0; i < 9; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      h.advance(1_000);
+      h.tracker.probeTick();
+    }
+    expect(probeInvoke).toHaveBeenCalledTimes(1);
+    h.advance(1_000);
+    h.tracker.probeTick();
+    expect(probeInvoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps backing off when the peer only accepts the recovery handshake without acknowledging', async () => {
+    const probeInvoke = vi.fn<() => Promise<unknown>>(async () => { throw timeoutError(); });
+    let noteProgress = (): void => {};
+    const recoverLink = vi.fn(async () => { await Promise.resolve(); noteProgress(); });
+    const h = harness({ probeInvoke, recoverLink });
+    noteProgress = () => h.tracker.notePeerSendProgress(DEV);
+    await openBreaker(h);
+    for (let i = 0; i < 120; i++) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      h.advance(5_000);
+      h.tracker.probeTick();
+    }
+    expect(recoverLink.mock.calls.length).toBeGreaterThan(3);
+    expect(probeInvoke.mock.calls.length).toBeLessThanOrEqual(7);
+  });
+
+  it('remembers a single acknowledgement that arrives during the interval and probes once it ends', async () => {
+    const probeInvoke = vi.fn<() => Promise<unknown>>(async () => { throw timeoutError(); });
+    const h = harness({ probeInvoke });
+    await openBreaker(h);
+    for (let i = 0; i < 3; i++) {
+      h.advance(BREAKER_PROBE_BACKOFF_BASE_MS * 2 ** i);
+      await h.tracker.probeDevice(DEV);
+    }
+    expect(probeInvoke).toHaveBeenCalledTimes(3);
+    h.advance(5_000);
+    h.tracker.notePeerSendProgress(DEV);
+    h.tracker.probeTick();
+    expect(probeInvoke).toHaveBeenCalledTimes(3);
+    probeInvoke.mockResolvedValueOnce([]);
+    h.advance(5_000);
+    h.tracker.probeTick();
+    expect(probeInvoke).toHaveBeenCalledTimes(4);
+    await h.tracker.probeDevice(DEV);
+    expect(h.tracker.isUnresponsive(DEV)).toBe(false);
   });
 
   it('late probe timeout cannot recover a newly opened lifecycle', async () => {

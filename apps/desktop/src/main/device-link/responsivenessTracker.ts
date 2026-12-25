@@ -8,6 +8,7 @@ import {
   DeviceLinkError,
   DL_SUBSCRIBE_CHANNEL,
   DL_UNSUBSCRIBE_CHANNEL,
+  isAwaitingPeerAckError,
   isProviderSharePeer,
   parseProviderSharePeer,
   shortDeviceRef,
@@ -90,6 +91,7 @@ const BOOTSTRAP_FAN_OUT_CHANNELS: ReadonlySet<string> = new Set([
 ]);
 const BOOTSTRAP_FAN_OUT_COHORT_WINDOW_MS = 250;
 export const PEER_ACTIVE_DELIVERY_PATIENCE_MS = 90_000;
+const SEND_PROGRESS_PROBE_MIN_INTERVAL_MS = 10_000;
 
 const BREAKER_OBSERVED_MARKER = Symbol.for('cindy.deviceLink.breakerObserved');
 
@@ -106,7 +108,7 @@ export function isBreakerObservedError(err: unknown): boolean {
 
 export function classifyDeviceSendFailure(error: unknown): BreakerSettleOutcome {
   if (!(error instanceof DeviceLinkError)) return 'inconclusive';
-  if (error.code === 'INVOKE_TIMEOUT') return 'timeout';
+  if (error.code === 'INVOKE_TIMEOUT' || isAwaitingPeerAckError(error)) return 'timeout';
   if (
     error.code === 'DEVICE_OFFLINE'
     || error.code === 'REMOTE_DISABLED'
@@ -152,6 +154,7 @@ export interface DeviceResponsivenessTracker {
   ): Promise<T>;
   probeTick(): void;
   probeDevice(deviceId: string): Promise<void>;
+  notePeerSendProgress(deviceId: string): void;
   isUnresponsive(deviceId: string): boolean;
   getUnresponsiveDeviceIds(): string[];
   clearDevice(deviceId: string): void;
@@ -166,6 +169,8 @@ export function createResponsivenessTracker(
   const unresponsive = new Set<string>();
   const linkRecoveryInFlight = new Map<string, Promise<unknown>>();
   const probeInFlight = new Map<string, Promise<void>>();
+  const lastProbeStartedAt = new Map<string, number>();
+  const sendProgressAwaitingProbe = new Set<string>();
   const bootstrapFanOutCohorts = new Map<string, { cohort: number; expiresAt: number }>();
   const lifecycleEpochs = new Map<string, number>();
   const activeDeliverySince = new Map<string, number>();
@@ -175,6 +180,7 @@ export function createResponsivenessTracker(
     onOpenChanged: (deviceId, open) => {
       if (open) unresponsive.add(deviceId);
       else unresponsive.delete(deviceId);
+      sendProgressAwaitingProbe.delete(deviceId);
       log.info(
         `device ${shortDeviceRef(deviceId)} responsiveness circuit ${open ? 'opened' : 'closed'}`,
       );
@@ -268,6 +274,7 @@ export function createResponsivenessTracker(
       const sameLifecycle = lifecycleEpochs.get(deviceId) === lifecycleEpoch;
       const excusedByActiveDelivery =
         classified === 'timeout'
+        && !isAwaitingPeerAckError(err)
         && sameLifecycle
         && deps.confirmRelayForTimeout?.(deviceId) !== false
         && shouldExcuseTimeoutForActiveDelivery(deviceId, startedAt);
@@ -303,6 +310,8 @@ export function createResponsivenessTracker(
     });
     if (slot.decision !== 'probe') return Promise.resolve();
     const probeStartedAt = now();
+    lastProbeStartedAt.set(deviceId, probeStartedAt);
+    sendProgressAwaitingProbe.delete(deviceId);
     let probePromise: Promise<unknown>;
     try {
       const probe = deviceResponsivenessProbe(deviceId);
@@ -330,6 +339,7 @@ export function createResponsivenessTracker(
         const sameLifecycle = lifecycleEpochs.get(deviceId) === lifecycleEpoch;
         const excusedByActiveDelivery =
           classified === 'timeout'
+          && !isAwaitingPeerAckError(err)
           && sameLifecycle
           && deps.confirmRelayForTimeout?.(deviceId) !== false
           && shouldExcuseTimeoutForActiveDelivery(deviceId, probeStartedAt);
@@ -354,9 +364,20 @@ export function createResponsivenessTracker(
     return settled;
   };
 
+  const probedRecently = (deviceId: string): boolean =>
+    now() - (lastProbeStartedAt.get(deviceId) ?? -Infinity) < SEND_PROGRESS_PROBE_MIN_INTERVAL_MS;
+
+  const notePeerSendProgress = (deviceId: string): void => {
+    if (!unresponsive.has(deviceId) || probeInFlight.has(deviceId) || linkRecoveryInFlight.has(deviceId)) return;
+    sendProgressAwaitingProbe.add(deviceId);
+    if (probedRecently(deviceId)) return;
+    if (breaker.expediteProbe(deviceId, { preserveBackoff: true, minIntervalMs: SEND_PROGRESS_PROBE_MIN_INTERVAL_MS })) void probeDevice(deviceId);
+  };
+
   const probeTick = (): void => {
     for (const deviceId of [...unresponsive]) {
-      void probeDevice(deviceId);
+      if (sendProgressAwaitingProbe.has(deviceId)) notePeerSendProgress(deviceId);
+      else if (!probedRecently(deviceId)) void probeDevice(deviceId);
     }
   };
 
@@ -364,12 +385,15 @@ export function createResponsivenessTracker(
     guardInvoke,
     probeTick,
     probeDevice,
+    notePeerSendProgress,
     isUnresponsive: (deviceId) => unresponsive.has(deviceId),
     getUnresponsiveDeviceIds: () => [...unresponsive],
     clearDevice: (deviceId) => {
       lifecycleEpochs.set(deviceId, (lifecycleEpochs.get(deviceId) ?? 0) + 1);
       linkRecoveryInFlight.delete(deviceId);
       probeInFlight.delete(deviceId);
+      lastProbeStartedAt.delete(deviceId);
+      sendProgressAwaitingProbe.delete(deviceId);
       bootstrapFanOutCohorts.delete(deviceId);
       activeDeliverySince.delete(deviceId);
       breaker.clear(deviceId);
@@ -378,6 +402,8 @@ export function createResponsivenessTracker(
       for (const [deviceId, epoch] of lifecycleEpochs) lifecycleEpochs.set(deviceId, epoch + 1);
       linkRecoveryInFlight.clear();
       probeInFlight.clear();
+      lastProbeStartedAt.clear();
+      sendProgressAwaitingProbe.clear();
       bootstrapFanOutCohorts.clear();
       activeDeliverySince.clear();
       breaker.resetAll();

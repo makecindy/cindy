@@ -140,13 +140,15 @@ function cloneInvokeResult(result: InvokeResultPayload): InvokeResultPayload {
   return JSON.parse(JSON.stringify(result)) as InvokeResultPayload;
 }
 
-function cloneFlightFailureForWaiter(error: unknown): unknown {
+function cloneFlightFailureForWaiter(error: unknown, waiterTimeoutMs: number): unknown {
   if (error instanceof DeviceLinkUnsentInvokeError) {
     return new DeviceLinkUnsentInvokeError();
   }
   if (error instanceof DeviceLinkError) {
     return Object.assign(new DeviceLinkError(error.code, error.message), {
       ...(error.inFlight !== undefined ? { inFlight: error.inFlight } : {}),
+      ...(error.awaitingPeerAckMs !== undefined && error.awaitingPeerAckMs >= waiterTimeoutMs
+        ? { awaitingPeerAckMs: error.awaitingPeerAckMs } : {}),
     });
   }
   return error;
@@ -524,7 +526,7 @@ export class RemoteListingReadCoalescer {
               continue;
             }
             waiter.settled = true;
-            waiter.reject(cloneFlightFailureForWaiter(error));
+            waiter.reject(cloneFlightFailureForWaiter(error, waiter.timeoutMs));
           }
         }
         this.advanceSlot(slot, flight);
