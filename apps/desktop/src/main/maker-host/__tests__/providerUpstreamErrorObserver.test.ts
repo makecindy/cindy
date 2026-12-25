@@ -1,9 +1,9 @@
+import { createServer } from 'node:http';
 import { gzipSync } from 'node:zlib';
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 
-import type { ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
-import { buildUserProvider } from '@cindy/model-providers';
+import { createAnthropicCompatProxy, type ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
 
 const logMock = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock('../logger-adapter.js', () => ({
@@ -25,15 +25,11 @@ import {
   setProviderUpstreamSuccessObserver,
   type ProviderUpstreamErrorEvent,
 } from '../provider-upstream-error-observer.js';
-import { providerUpstreamDiagnostic, setCustomProviderKeyReader } from '../provider-route.js';
-import { setCustomProviders } from '../active-catalog.js';
 
 afterEach(() => {
   setProviderUpstreamErrorBroadcaster(() => {});
   setProviderUpstreamHealthCapture(() => undefined);
   setProviderUpstreamSuccessObserver(() => undefined);
-  setCustomProviders([]);
-  setCustomProviderKeyReader(() => null);
 });
 
 function ctx(over: Partial<ResponseObserverCtx> = {}): ResponseObserverCtx {
@@ -516,46 +512,33 @@ describe('Zhipu 1113 bridge report', () => {
 });
 
 describe('provider upstream failure diagnostic', () => {
-  function installProvider(key: string | null) {
-    setCustomProviders([buildUserProvider({
-      id: 'zhipu-plan',
-      name: 'Zhipu Plan',
-      runtimes: {
-        'claude-code': {
-          baseUrl: 'https://open.bigmodel.cn/api/anthropic',
-          catalogPresetId: 'zhipu-coding-plan-cn',
-          wireProtocol: 'anthropic-messages',
-          models: [{ id: 'glm-5.4', name: 'GLM-5.4' }],
-        },
-      },
-    })]);
-    setCustomProviderKeyReader(() => key);
-  }
+  const privateMarkers = [
+    'fixture-private-key',
+    'private-body-marker',
+    'private-session-marker',
+    '/api/anthropic',
+    '/v1/messages',
+    'relay.example',
+  ];
 
   it.each([
     {
-      name: 'Zhipu quota error on the Claude Messages route',
+      name: 'Zhipu quota error',
       upstreamBase: 'https://open.bigmodel.cn/api/anthropic',
       url: '/v1/messages?beta=true',
       status: 429,
       body: '{"error":{"code":"1113","message":"private-body-marker"}}',
-      expected: { target: 'zhipu_anthropic', credential: 'saved_key', reason: 'ZHIPU_QUOTA_1113', status: 429 },
+      code: 'QUOTA_EXCEEDED',
+      reason: 'ZHIPU_QUOTA_1113',
     },
     {
-      name: 'Zhipu ordinary rate limit on the Coding Chat route',
-      upstreamBase: 'https://open.bigmodel.cn/api/coding/paas/v4',
-      url: '/chat/completions',
+      name: 'Zhipu ordinary rate limit',
+      upstreamBase: 'https://open.bigmodel.cn/api/anthropic',
+      url: '/v1/messages?beta=true',
       status: 429,
       body: '{"error":{"code":"1302","message":"private-body-marker"}}',
-      expected: { target: 'zhipu_coding_chat', credential: 'saved_key', reason: 'RATE_LIMITED', status: 429 },
-    },
-    {
-      name: 'Zhipu rate limit on the Responses route',
-      upstreamBase: 'https://open.bigmodel.cn/api/v1',
-      url: '/responses',
-      status: 429,
-      body: '{"error":{"code":"1302","message":"private-body-marker"}}',
-      expected: { target: 'zhipu_v1', credential: 'saved_key', reason: 'RATE_LIMITED', status: 429 },
+      code: 'RATE_LIMITED',
+      reason: 'RATE_LIMITED',
     },
     {
       name: 'custom relay authentication failure',
@@ -563,15 +546,16 @@ describe('provider upstream failure diagnostic', () => {
       url: '/v1/messages',
       status: 401,
       body: '{"error":{"message":"private-body-marker"}}',
-      expected: { target: 'custom', credential: 'saved_key', reason: 'AUTH_INVALID', status: 401 },
+      code: 'AUTH_INVALID',
+      reason: 'AUTH_INVALID',
     },
-  ])('logs fixed stage, target, credential source and reason codes for $name', ({ upstreamBase, url, status, body, expected }) => {
-    installProvider('zhipu-private-key');
+  ])('logs only fixed stage and reason codes for $name', ({ upstreamBase, url, status, body, code, reason }) => {
+    const events: ProviderUpstreamErrorEvent[] = [];
+    setProviderUpstreamErrorBroadcaster(event => events.push(event));
     logMock.warn.mockClear();
     const observer = createProviderUpstreamErrorObserver({
       agent: 'claude-code',
-      resolveUserProviderId: () => 'zhipu-plan',
-      resolveProviderDiagnostic: providerUpstreamDiagnostic,
+      resolveUserProviderId: () => 'fixture',
       now: () => 1000,
     });
 
@@ -580,52 +564,109 @@ describe('provider upstream failure diagnostic', () => {
       url,
       status,
       requestHeaders: { 'x-claude-code-session-id': 'private-session-marker' },
-      outboundHeaders: { authorization: 'Bearer zhipu-private-key', 'x-api-key': 'zhipu-private-key' },
+      outboundHeaders: { authorization: 'Bearer fixture-private-key', 'x-api-key': 'fixture-private-key' },
     }), Buffer.from(body));
 
-    expect(logMock.warn).toHaveBeenCalledWith('provider upstream failure', {
-      stage: 'upstream-response',
-      agent: 'claude-code',
-      preset: 'zhipu-coding-plan-cn',
-      target: expected.target,
-      credential: expected.credential,
-      reason: expected.reason,
-      status: expected.status,
-    });
+    expect(logMock.warn).toHaveBeenCalledTimes(1);
+    const [message, payload] = logMock.warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(message).toBe('provider upstream failure');
+    expect(payload).toEqual({ stage: 'upstream-response', reason });
+    expect(Object.keys(payload).sort()).toEqual(['reason', 'stage']);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ code, status });
     const logged = JSON.stringify(logMock.warn.mock.calls);
-    expect(logged).not.toContain('zhipu-private-key');
-    expect(logged).not.toContain('private-body-marker');
-    expect(logged).not.toContain('private-session-marker');
-    expect(logged).not.toContain('/api/anthropic');
-    expect(logged).not.toContain('/v1/messages');
-    expect(logged).not.toContain('relay.example');
+    for (const marker of privateMarkers) expect(logged).not.toContain(marker);
   });
 
-  it('reports a missing saved credential without exposing header values', () => {
-    installProvider(null);
+  it.each([
+    ['1113', 'ZHIPU_QUOTA_1113'],
+    ['1302', 'RATE_LIMITED'],
+  ])('logs only fixed stage and reason codes for bridge reports with business code %s', (business, reason) => {
     logMock.warn.mockClear();
-    const observer = createProviderUpstreamErrorObserver({
-      agent: 'claude-code',
-      resolveUserProviderId: () => 'zhipu-plan',
-      resolveProviderDiagnostic: providerUpstreamDiagnostic,
+    reportProviderUpstreamError({
+      agent: 'codex',
+      providerId: 'fixture',
+      sessionId: 'private-session-marker',
+      status: 429,
+      bodyText: JSON.stringify({ error: { code: business, message: 'private-body-marker' } }),
+      upstreamUrl: 'https://open.bigmodel.cn/api/anthropic',
       now: () => 1000,
     });
 
-    drive(observer, ctx({
-      upstreamBase: 'https://open.bigmodel.cn/api/anthropic',
-      status: 429,
-      outboundHeaders: { 'x-api-key': 'cindy-missing-custom-provider-api-key' },
-    }), Buffer.from('{"error":{"code":"1113"}}'));
+    expect(logMock.warn).toHaveBeenCalledTimes(1);
+    const [message, payload] = logMock.warn.mock.calls[0] as [string, Record<string, unknown>];
+    expect(message).toBe('provider upstream failure');
+    expect(payload).toEqual({ stage: 'upstream-response', reason });
+    expect(Object.keys(payload).sort()).toEqual(['reason', 'stage']);
+    const logged = JSON.stringify(logMock.warn.mock.calls);
+    for (const marker of privateMarkers) expect(logged).not.toContain(marker);
+  });
 
-    expect(logMock.warn).toHaveBeenCalledWith('provider upstream failure', {
-      stage: 'upstream-response',
-      agent: 'claude-code',
-      preset: 'zhipu-coding-plan-cn',
-      target: 'zhipu_anthropic',
-      credential: 'missing',
-      reason: 'ZHIPU_QUOTA_1113',
-      status: 429,
+  it('keeps the existing proxy non-2xx log indistinguishable between business codes 1113 and 1302', async () => {
+    const proxyWarnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
+    const server = createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(chunk));
+      request.on('end', () => {
+        const body = Buffer.concat(chunks).toString('utf8');
+        const code = body.includes('quota-marker') ? '1113' : '1302';
+        response.writeHead(429, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { code, message: 'private-body-marker' } }));
+      });
     });
-    expect(JSON.stringify(logMock.warn.mock.calls)).not.toContain('cindy-missing-custom-provider-api-key');
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('missing fixture address');
+    const proxy = await createAnthropicCompatProxy({
+      upstream: `http://127.0.0.1:${address.port}`,
+      responseObserver: createProviderUpstreamErrorObserver({
+        agent: 'claude-code',
+        resolveUserProviderId: () => 'fixture',
+        now: (() => {
+          let time = 1000;
+          return () => (time += 31_000);
+        })(),
+      }),
+      logger: {
+        warn: (message: string, fields?: Record<string, unknown>) => {
+          proxyWarnings.push({ message, fields: fields ?? {} });
+        },
+      },
+    });
+    try {
+      logMock.warn.mockClear();
+      for (const marker of ['quota-marker', 'rate-marker']) {
+        const response = await fetch(`${proxy.url}/v1/messages`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-claude-code-session-id': 'private-session-marker' },
+          body: JSON.stringify({ model: 'glm-5.4', messages: [{ role: 'user', content: marker }] }),
+          signal: AbortSignal.timeout(5_000),
+        });
+        expect(response.status).toBe(429);
+        await response.text();
+      }
+      const non2xx = proxyWarnings
+        .filter(entry => entry.message === '◀ upstream response (non-2xx)')
+        .map(entry => entry.fields);
+      expect(non2xx).toHaveLength(2);
+      const normalized = non2xx.map(({ reqId: _reqId, ...fields }) => fields);
+      expect(normalized[0]).toEqual(normalized[1]);
+      expect(normalized[0]).toEqual(expect.objectContaining({ status: 429, contentType: 'application/json' }));
+      expect(normalized[0]).not.toHaveProperty('errorType');
+      expect(JSON.stringify(non2xx)).not.toContain('1113');
+      expect(JSON.stringify(non2xx)).not.toContain('1302');
+      expect(logMock.warn).toHaveBeenCalledTimes(2);
+      for (const [, payload] of logMock.warn.mock.calls as Array<[string, Record<string, unknown>]>) {
+        expect(Object.keys(payload).sort()).toEqual(['reason', 'stage']);
+        expect(payload.stage).toBe('upstream-response');
+      }
+    } finally {
+      await proxy.dispose();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
   });
 });

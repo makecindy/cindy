@@ -130,7 +130,6 @@ import {
   getUserProviderIdForSession,
   readProviderOAuthToken,
   providerRoutingServesWireModel,
-  providerUpstreamDiagnostic,
   resolveImplicitLocalBridgeRoute,
   resolveImplicitProviderOAuthRouteDecision,
   resolveProviderOAuthControlRouteDecision,
@@ -5125,7 +5124,6 @@ async function createCodexProxyHandle(
         },
         resolveUserProviderName: (providerId) =>
           getActiveCatalog().providers.find((provider) => provider.id === providerId)?.name ?? null,
-        resolveProviderDiagnostic: providerUpstreamDiagnostic,
       }),
       createXaiProxyAuthInvalidationObserver((ctx) => {
         const sessionId = sessionIdFromHeaders(ctx.requestHeaders);

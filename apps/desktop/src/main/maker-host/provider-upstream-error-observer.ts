@@ -17,44 +17,6 @@ import { createMakerLogger } from './logger-adapter.js';
 
 const log = createMakerLogger('provider-upstream');
 
-export type ProviderUpstreamTargetCode =
-  | 'zhipu_anthropic'
-  | 'zhipu_coding_chat'
-  | 'zhipu_public_chat'
-  | 'zhipu_v1'
-  | 'zhipu_other'
-  | 'zai_anthropic'
-  | 'zai_coding_chat'
-  | 'zai_public_chat'
-  | 'zai_v1'
-  | 'zai_other'
-  | 'custom'
-  | 'unknown';
-
-export function providerUpstreamTargetCode(upstreamBase: string, requestUrl: string): ProviderUpstreamTargetCode {
-  let host: string;
-  let basePath: string;
-  try {
-    const base = new URL(upstreamBase);
-    host = base.hostname.toLowerCase();
-    basePath = base.pathname.replace(/\/+$/, '');
-  } catch {
-    return 'unknown';
-  }
-  const family = host === 'open.bigmodel.cn' ? 'zhipu' : host === 'api.z.ai' ? 'zai' : undefined;
-  if (!family) return 'custom';
-  const requestPath = requestUrl.split('?', 1)[0] ?? '';
-  const normalizedRequestPath = requestPath.startsWith('/') ? requestPath : `/${requestPath}`;
-  const effectiveBasePath = normalizedRequestPath === '/v1' || normalizedRequestPath.startsWith('/v1/')
-    ? basePath.replace(/\/v1$/, '') : basePath;
-  const fullPath = `${effectiveBasePath}${normalizedRequestPath}`;
-  if (fullPath === '/api/anthropic' || fullPath.startsWith('/api/anthropic/')) return `${family}_anthropic`;
-  if (fullPath.startsWith('/api/coding/paas/v4')) return `${family}_coding_chat`;
-  if (fullPath.startsWith('/api/paas/v4')) return `${family}_public_chat`;
-  if (fullPath.startsWith('/api/v1')) return `${family}_v1`;
-  return `${family}_other`;
-}
-
 export interface ProviderUpstreamErrorEvent {
   agent: AgentKind;
   providerId: string;
@@ -151,11 +113,16 @@ export function reportProviderUpstreamError(params: {
   const now = params.now ?? Date.now;
   const cls = classifyProviderError({ status: params.status, bodyText: params.bodyText });
   const sessionId = params.sessionId?.trim() || undefined;
-  const notice = isZhipuQuotaError(params.status, params.upstreamUrl ?? '', params.bodyText)
+  const zhipuQuota = isZhipuQuotaError(params.status, params.upstreamUrl ?? '', params.bodyText);
+  const notice = zhipuQuota
     ? { code: 'QUOTA_EXCEEDED' as const, retryable: false } : cls;
   const bucket = isRetryableUpstream5xx({ retryable: notice.retryable, status: params.status }) ? '5xx' : 'non5xx';
   const key = `${params.agent}:${sessionId ?? ''}:${params.providerId}:${notice.code}:${bucket}`;
   if (!tryAcquireThrottleSlot(bridgeLastEmit, key, now())) return;
+  log.warn('provider upstream failure', {
+    stage: 'upstream-response',
+    reason: zhipuQuota ? 'ZHIPU_QUOTA_1113' : cls.code,
+  });
   _broadcast({
     agent: params.agent,
     providerId: params.providerId,
@@ -226,8 +193,6 @@ export interface ProviderUpstreamErrorObserverOptions {
   healthOnly?: boolean;
   resolveUserProviderId: (requestHeaders: Readonly<Record<string, string>>) => string | null;
   resolveUserProviderName?: (providerId: string) => string | null;
-  resolveProviderDiagnostic?: (providerId: string, agent: AgentKind) =>
-    { preset: string; credential: string } | undefined;
   now?: () => number;
 }
 
@@ -288,15 +253,9 @@ export function createProviderUpstreamErrorObserver(
         const bucket = isRetryableUpstream5xx({ retryable: notice.retryable, status: ctx.status }) ? '5xx' : 'non5xx';
         const key = `${sessionId ?? ''}:${providerId}:${notice.code}:${bucket}`;
         if (!tryAcquireThrottleSlot(lastEmit, key, now())) return;
-        const diagnostic = opts.resolveProviderDiagnostic?.(providerId, opts.agent);
         log.warn('provider upstream failure', {
           stage: 'upstream-response',
-          agent: opts.agent,
-          preset: diagnostic?.preset ?? 'unknown',
-          target: providerUpstreamTargetCode(ctx.upstreamBase, ctx.url),
-          credential: diagnostic?.credential ?? 'unknown',
           reason: zhipuQuota ? 'ZHIPU_QUOTA_1113' : cls.code,
-          status: ctx.status,
         });
         _broadcast({
           agent: opts.agent,

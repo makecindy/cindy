@@ -81,7 +81,6 @@ import {
 import {
   buildRouteDecision,
   providerRoutingForModel,
-  providerUpstreamDiagnostic,
   sessionProviderRoutingForModel,
   gatewayDefaultRouteDecision,
   getUserProviderIdForSession,
@@ -1207,7 +1206,6 @@ async function startAnthropicCompatProxy(generation: number): Promise<void> {
           },
           resolveUserProviderName: (providerId) =>
             getActiveCatalog().providers.find((provider) => provider.id === providerId)?.name ?? null,
-          resolveProviderDiagnostic: providerUpstreamDiagnostic,
         }),
         createProviderUpstreamErrorObserver({
           agent: 'pi',
