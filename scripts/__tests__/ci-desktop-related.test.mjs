@@ -459,3 +459,59 @@ test("planScopedDesktopUnitFiles stays fast on repeatedly referenced paths and n
 	assert.equal(planWith({}).mode, "full");
 	assert.equal(planWith({ [`${tests}/b-reader.test.ts`]: "readFileSync('src/renderer/lib/leaf.ts');" }).mode, "full");
 });
+
+test("planScopedDesktopUnitFiles keeps readers it cannot follow instead of dropping them", (t) => {
+	const tests = "apps/desktop/src/renderer/__tests__";
+	const leaf = "apps/desktop/src/renderer/leaf.ts";
+	const target = "join('src', 'renderer', 'leaf.ts')";
+	const candidates = Array.from({ length: 201 }, (_, index) => `'${index === 200 ? "leaf" : `other${index}`}.ts'`);
+	const chain = Array.from({ length: 3_000 }, (_, index) => `const p${index + 1} = p${index};`);
+	const readers = {
+		aliasShadowedByCatch: `import { readFileSync as r } from 'node:fs'; try {} catch (r) {} r(${target});`,
+		appendedText: "let file = 'src/renderer/lea'; file += 'f.ts'; readFileSync(file);",
+		arrayAssigned: "const parts = ['..', 'other.ts']; parts[1] = 'leaf.ts'; readFileSync(join(__dirname, ...parts));",
+		arrayEscaped: "const parts = ['..']; addLeaf(parts); readFileSync(join(__dirname, ...parts));",
+		arrayJoined: "const parts = ['src', 'other.ts']; parts.splice(1, 1, 'renderer', 'leaf.ts'); readFileSync(parts.join('/'));",
+		arrayIndexed: "const files = [join('src', 'renderer/leaf.ts')]; log(files[0]); for (const file of files) readFileSync(file);",
+		arrayMutatedInCallback:
+			"const parts = ['..', 'x.ts']; parts.forEach((part, index, all) => { all[1] = 'leaf.ts'; }); readFileSync(join(__dirname, ...parts));",
+		arrayMutatedByAlias:
+			"const parts = ['..', 'x.ts']; const edit = (part, index, all) => { all[1] = 'leaf.ts'; }; const alias = edit; parts.forEach(alias); readFileSync(join(__dirname, ...parts));",
+		arrayPushed: "const parts = ['..']; parts.push('leaf.ts'); readFileSync(join(__dirname, ...parts));",
+		arrayTruncated: "const parts = ['..', 'leaf.ts', 'x']; parts.length = 2; readFileSync(join(__dirname, ...parts));",
+		backslashes: "readFileSync(join(__dirname, '..\\\\leaf.ts'));",
+		classParameter: `class C { run(p = ${target}) { readFileSync(p); } } new C().run();`,
+		deepChain: `const p0 = ${target}; ${chain.join(" ")} readFileSync(p3000);`,
+		destructured: `const { p } = { p: ${target} }; readFileSync(p);`,
+		dirnameText: "readFileSync(join(dirname('src/renderer/sibling.ts'), 'leaf.ts'));",
+		doubledText: `const t0 = 'x'; ${Array.from({ length: 40 }, (_, index) => `const t${index + 1} = t${index} + t${index};`).join(" ")} readFileSync(t40);`,
+		elementCall: `fs['readFileSync'](${target});`,
+		emptySegment: "const suffix = ''; readFileSync(join('src', 'renderer', 'leaf', suffix) + '.ts');",
+		globPattern: "globSync('src/renderer/*.ts');",
+		joinedAbsoluteSegment: "readFileSync(join(__dirname, '/../leaf.ts'));",
+		manyCandidates: `for (const name of [${candidates.join(", ")}]) readFileSync(join('src', 'renderer', name));`,
+		manyCombinations: `for (const a of [${candidates.slice(0, 20).join(", ")}]) for (const b of [${candidates.slice(20, 40).join(", ")}]) readFileSync(join('src', a, b));`,
+		objectProperty: `const o = { p: ${target} }; readFileSync(o.p);`,
+		reassigned: "let file = 'src/renderer/other.ts'; file = pick(); readFileSync(file);",
+		shorthandReader: `import { readFileSync as r } from 'node:fs'; const io = { r }; io.r(${target});`,
+		singleSegment: "const root = resolve(__dirname, '..'); const file = root + '/leaf.ts'; readFileSync(path.join(file));",
+		wrappedReader: `const read = promisify(fs.readFile); read(${target});`,
+	};
+	const files = Object.fromEntries(Object.entries(readers).map(([name, source]) => [`${tests}/${name}.test.ts`, source]));
+	const warn = t.mock.method(console, "warn", () => {});
+
+	const plan = planVirtualChange(
+		{
+			[leaf]: "export const leaf = 1;",
+			...files,
+			[`${tests}/mockedReader.test.ts`]:
+				"vi.mock('node:fs', () => ({ readFileSync: vi.fn() })); const parts = ['src', 'x']; parts.map(String);",
+		},
+		[leaf],
+	);
+
+	assert.equal(plan.mode, "scoped");
+	assert.deepEqual(plan.selectedFiles, Object.keys(files).sort());
+	assert.equal(warn.mock.callCount(), 1);
+	assert.match(warn.mock.calls[0].arguments[0], /deepChain\.test\.ts \(RangeError: Maximum call stack size exceeded\)/);
+});

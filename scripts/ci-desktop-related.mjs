@@ -298,12 +298,16 @@ export function buildDesktopDependencyGraph({
 			}
 		}
 		if (!includeTextReads || !TEST_SUPPORT_RE.test(importer) || !mayReadRepoFiles(source)) continue;
-		const reads = analyzeStaticFileReads({
-			ts: requireDesktop("typescript"),
-			file: importer,
-			source,
-			cwd: DESKTOP_CWD,
-		});
+		const ts = requireDesktop("typescript");
+		let reads;
+		try {
+			reads = analyzeStaticFileReads({ ts, file: importer, source, cwd: DESKTOP_CWD });
+		} catch (error) {
+			const reason = `${error.name}: ${error.message}`.replace(/\s+/g, " ").slice(0, 200);
+			console.warn(`DESKTOP_CI cannot analyze file reads in ${importer} (${reason}); always selecting it`);
+			unresolvedReaders.add(importer);
+			continue;
+		}
 		for (const file of reads.files) {
 			if (knownFiles.has(file)) addEdge(file, importer, textReaders);
 		}
