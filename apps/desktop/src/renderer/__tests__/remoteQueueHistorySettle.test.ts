@@ -43,6 +43,9 @@ let rows: Message[] = [];
 let linkUp = true;
 let sent: string[] = [];
 let aroundReads = 0;
+let failEnqueues = 0;
+let projectionVersion = false;
+let historyViewUnsupported = false;
 let deliveryProjection: Promise<unknown> | undefined;
 let remotePush: (push: unknown, stamp: typeof OWNER) => void;
 let around: (row: Message | undefined) => Promise<Message[]>;
@@ -62,6 +65,10 @@ const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]): 
   if (channel === 'maker:input:enqueue') {
     const item = args[1] as { clientId: string };
     sent.push(item.clientId);
+    if (failEnqueues > 0) {
+      failEnqueues -= 1;
+      throw new Error('[DEVICE_LINK_INVOKE_TIMEOUT] reply lost');
+    }
     if (sent.length === 1) {
       linkUp = false;
       throw new Error('[TIMEOUT] reply lost');
@@ -71,8 +78,15 @@ const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]): 
   if (!linkUp && (channel.startsWith('local-db:messages') || channel === 'maker:input:get-projection')) {
     throw new Error('[NOT_CONNECTED] offline');
   }
+  if (channel === 'local-db:messages:view' && historyViewUnsupported) {
+    throw new Error('[CHANNEL_NOT_ALLOWED] history view unsupported');
+  }
   if (channel === 'maker:input:get-projection' && args[1] && deliveryProjection) return deliveryProjection;
-  if (channel === 'maker:input:get-projection') return projection(sessionId);
+  if (channel === 'maker:input:get-projection') {
+    return projectionVersion
+      ? { ...projection(sessionId), inputDeliveryVersion: 1, deliveryReceipts: [] }
+      : projection(sessionId);
+  }
   if (channel === 'local-db:messages:view') {
     const items = projectHistoryView(rows, false);
     return { version: 1, items, hasMore: false, nextCursor: null };
@@ -99,6 +113,9 @@ beforeEach(() => {
   sent = [];
   aroundReads = 0;
   deliveryProjection = undefined;
+  failEnqueues = 0;
+  projectionVersion = false;
+  historyViewUnsupported = false;
   around = async (row) => (row ? [row] : []);
   dataOwnerTesting.reset();
   setDataOwnerGeneration(OWNER.dataOwnerId, OWNER.ownerGeneration);
@@ -483,6 +500,76 @@ describe('unconfirmed remote queue head confirmed by device history', () => {
     await t.release();
     await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
     expect(shown(t.sessionId, t.head)).toHaveLength(1);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('settles a failed head that still awaits delivery proof once history confirms it', async () => {
+    const sessionId = `history-failed-${sequence++}`;
+    remoteProjectsStore.setDeviceSessions(DEVICE, 'Device A', [{ id: sessionId } as Session]);
+    makerChatStore.enterView(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flush(); await flush();
+    const queue = () => makerChatStore.getSnapshot(sessionId).pendingQueue;
+    const send = (text: string) => makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/project');
+    failEnqueues = 2;
+    projectionVersion = true;
+    around = async () => { throw new Error('[NOT_FOUND] missing'); };
+    await send('first');
+    await vi.waitFor(() => expect(queue()[0]?.remoteDelivery).toEqual({ state: 'failed' }));
+    expect(sent).toHaveLength(2);
+    const later = Date.now() + 6 * 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    await send('second');
+    await flush();
+    const [head, follower] = queue().map((item) => item.clientId);
+    expect(queue().map((item) => item.remoteDelivery)).toEqual([{ state: 'failed' }, { state: 'waiting' }]);
+    rows = [userRow(sessionId, head)];
+    around = async (row) => (row ? [row] : []);
+    await makerChatStore.reconcileRemoteMessages(sessionId, { freshHistory: true });
+    await vi.waitFor(() => expect(sent).toEqual([head, head, follower]));
+    await flush();
+    expect(queue().map((item) => item.clientId)).not.toContain(head);
+    expect(makerChatStore.getSnapshot(sessionId).messages.filter((row) => row.clientId === head)).toHaveLength(1);
+    makerChatStore.purgeSession(sessionId);
+  });
+
+  async function unconfirmedHeadForRawHistory() {
+    const sessionId = `history-raw-${sequence++}`;
+    remoteProjectsStore.setDeviceSessions(DEVICE, 'Device A', [{ id: sessionId } as Session]);
+    makerChatStore.enterView(sessionId);
+    makerChatStore.ensureInitialMessages(sessionId);
+    await flush(); await flush();
+    const queue = () => makerChatStore.getSnapshot(sessionId).pendingQueue;
+    const send = (text: string) => makerChatStore.sendMessage(sessionId, text, 'claude', '', 'default', '/project');
+    await send('first');
+    await vi.waitFor(() => expect(queue()[0]?.remoteDelivery?.state).toBe('unconfirmed'));
+    const later = Date.now() + 6 * 60_000;
+    vi.spyOn(Date, 'now').mockReturnValue(later);
+    await send('second');
+    await flush();
+    const [head, follower] = queue().map((item) => item.clientId);
+    expect(sent).toEqual([head]);
+    linkUp = true;
+    rows = [userRow(sessionId, head)];
+    historyViewUnsupported = true;
+    return { sessionId, queue, head, follower };
+  }
+
+  it('settles the head when an older peer reloads history through the raw list', async () => {
+    const t = await unconfirmedHeadForRawHistory();
+    makerChatStore.reloadMessages(t.sessionId);
+    await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
+    expect(t.queue().map((item) => item.clientId)).not.toContain(t.head);
+    expect(makerChatStore.getSnapshot(t.sessionId).messages.filter((row) => row.clientId === t.head)).toHaveLength(1);
+    makerChatStore.purgeSession(t.sessionId);
+  });
+
+  it('settles the head when an older peer reconciles history through the raw list', async () => {
+    const t = await unconfirmedHeadForRawHistory();
+    await makerChatStore.reconcileRemoteMessages(t.sessionId, { freshHistory: true });
+    await vi.waitFor(() => expect(sent).toEqual([t.head, t.follower]));
+    expect(t.queue().map((item) => item.clientId)).not.toContain(t.head);
+    expect(makerChatStore.getSnapshot(t.sessionId).messages.filter((row) => row.clientId === t.head)).toHaveLength(1);
     makerChatStore.purgeSession(t.sessionId);
   });
 });

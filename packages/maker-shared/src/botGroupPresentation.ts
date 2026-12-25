@@ -1075,7 +1075,9 @@ export type BotGroupErrorVariant =
   | 'messageDeleteForbidden'
   | 'slowmodeLimited'
   | 'topicLocked'
-  | 'topicLockForbidden';
+  | 'topicLockForbidden'
+  | 'topicRenameForbidden'
+  | 'topicTitleRequired';
 
 const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGroupErrorCode, BotGroupErrorVariant>([
   ['INVALID_ATTACHMENT', 'invalidAttachment'],
@@ -1110,6 +1112,8 @@ const ERROR_VARIANTS: ReadonlyMap<string, BotGroupErrorVariant> = new Map<BotGro
   ['SLOWMODE_LIMITED', 'slowmodeLimited'],
   ['TOPIC_LOCKED', 'topicLocked'],
   ['TOPIC_LOCK_FORBIDDEN', 'topicLockForbidden'],
+  ['TOPIC_RENAME_FORBIDDEN', 'topicRenameForbidden'],
+  ['TOPIC_TITLE_REQUIRED', 'topicTitleRequired'],
 ]);
 
 export function botGroupErrorVariant(errorCode: BotGroupErrorCode | null | undefined): BotGroupErrorVariant | null {
@@ -1300,7 +1304,7 @@ export function botGroupBodyParts(content: string, authorKind?: BotGroupMessageV
   const parts = splitRichAnswer(content);
   return parts.flatMap((part, index) => {
     const source = content.slice(part.key, parts[index + 1]?.key ?? content.length);
-    if (part.kind === 'markdown') return [{ kind: 'markdown' as const, content: source }];
+    if (part.kind !== 'rich') return [{ kind: 'markdown' as const, content: part.kind === 'draft' ? part.source : source }];
     const doc = new RichAnswerStream().update(part.source, true);
     if (doc.issues) return [{ kind: 'markdown' as const, content: source }];
     const values = richResolvedValues(doc);
