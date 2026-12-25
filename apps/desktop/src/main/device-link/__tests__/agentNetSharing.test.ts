@@ -4722,3 +4722,32 @@ it.each([false, true])('preserves a renewal Retry-After after 4410 across list r
     vi.useRealTimers();
   }
 });
+
+it('keeps a joined guest task and its listed row when its own origin list request fails beside a healthy origin', async () => {
+  const receipt = { v: 3 as const, kind: 'shared-task' as const, resourceId: 'flaky-task', invitation: randomBytes(32).toString('base64url'),
+    networkId: 'private:remote', rootPublicKey: state.api.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+  const invitation = buildAgentNetSharingInvitation(receipt, FRIEND_SHARING_ORIGIN);
+  const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
+  const row = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: receipt.hostDeviceId,
+    ownerAccountId: 'remote-owner', title: 'Flaky', revision: 1 };
+  let friendDown = false;
+  state.http.mockImplementation(async (url: string) => {
+    if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'member', status: 'joined', created: true });
+    if (isFriendSharingOrigin(url)) {
+      if (friendDown) throw new TypeError('fetch failed');
+      return Response.json({ sharedTasks: [row] });
+    }
+    return Response.json({ sharedTasks: [] });
+  });
+  await joinAgentNetSharedTask(invitation, 'Guest');
+  friendDown = true;
+  const failed = await listAgentNetSharedTasks(vi.fn());
+  expect(failed).toMatchObject({ sharedTasks: [], pendingGuestPeers: new Set([peer]), authorityIncomplete: true });
+  friendDown = false;
+  await expect(listAgentNetSharedTasks(vi.fn())).resolves.toMatchObject({ sharedTasks: [row] });
+  friendDown = true;
+  const retained = await listAgentNetSharedTasks(vi.fn());
+  expect(retained).toMatchObject({ sharedTasks: [row], authorityIncomplete: true });
+  expect(retained).not.toHaveProperty('pendingGuestPeers');
+  expect(agentNetSharingRoute('shared-task', receipt.resourceId)?.retired).toBe(false);
+});

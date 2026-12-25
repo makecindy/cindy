@@ -244,3 +244,63 @@ test('tasks.list omission retirement respects admissionEpoch across concurrent s
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });
+
+test('tasks.list keeps a joined guest peer when its own origin request fails beside a healthy source', async () => {
+  const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-sharing-flaky-')));
+  const key = randomBytes(32);
+  const store = await createCredentialStore({ userDataDir: profile, codec: {
+    encrypt(value: string) {
+      const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', key, iv);
+      const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64');
+    },
+    decrypt(value: string) {
+      const data = Buffer.from(value, 'base64'), decrypt = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12));
+      decrypt.setAuthTag(data.subarray(12, 28));
+      return Buffer.concat([decrypt.update(data.subarray(28)), decrypt.final()]).toString('utf8');
+    },
+  } });
+  const root = generateIdentity('network-flaky'), host = generateIdentity('desktop-flaky');
+  const networkId = 'private:flaky-test', resourceId = 'flaky-task', rootPublicKey = root.signingKey;
+  const peer = sharedTaskHostPeer(resourceId, host.deviceId);
+  let failList = false;
+  const flakyFetch: typeof fetch = async (input, init) => {
+    if (failList && String(input).endsWith('/shared-tasks')) throw new TypeError('fetch failed');
+    return fetch(input, init);
+  };
+  const server = createServer(async (req, res) => {
+    try {
+      for await (const _chunk of req) { void _chunk; }
+      if (req.url!.endsWith('/join')) {
+        res.end(JSON.stringify({ status: 'joined', created: true, sharedTaskId: resourceId, memberId: 'member' }));
+        return;
+      }
+      res.end(JSON.stringify({ sharedTasks: [] }));
+    } catch { res.writeHead(400); res.end('{}'); }
+  });
+  let api: ReturnType<typeof createHostSharedTaskApi> | undefined;
+  try {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === 'object');
+    const serverRoot = 'http://127.0.0.1:' + addr.port;
+    const net: HostSharingNetwork = {
+      service: () => null, allowLegacy: () => true, encryptedActive: () => false, member: () => null, serverRoot, app: 'cindy', realm: 'global',
+      displayName: () => 'Guest', legacyRequest: async () => ({ sharedTasks: [] }),
+      fetch: flakyFetch, identityCard: async () => { throw Error('private network'); }, createWebSocket: () => { throw Error('not connected'); },
+    };
+    api = createHostSharedTaskApi(profile, 'guest', 'guest-device', store, net, () => {});
+    const link = buildAgentNetSharingInvitation({ kind: 'shared-task', v: 3, hostDeviceId: host.deviceId, region: 'global',
+      networkId, rootPublicKey, resourceId, invitation: 'C'.repeat(43) }, serverRoot);
+    await api.tasks.join(link, 'Guest');
+    failList = true;
+    const listing = await api.tasks.list();
+    assert.equal(api.routeFor(resourceId)?.retired, false);
+    assert.deepEqual(listing.pendingGuestPeers, new Set([peer]));
+    assert.equal(listing.authorityIncomplete, true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
