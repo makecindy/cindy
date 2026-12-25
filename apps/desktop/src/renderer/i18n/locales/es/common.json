@@ -14560,6 +14560,7 @@
       "doneCount_one": "{{count}} completado",
       "doneCount_other": "{{count}} completados",
       "recentTasks": "Tareas recientes",
+      "silentTasks": "Tareas silenciosas",
       "activeTasksHint": "Ver el resultado no completa la tarea.",
       "unread": "Resultado no leído",
       "outputs": "Salidas",

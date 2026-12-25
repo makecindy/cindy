@@ -1754,7 +1754,7 @@ it.each([
     avatar: '🤖', avatarColor: 'blue', description: '', preview: '', activityAt: 1, sessionId: 'peer-chat', online: true }] : [];
   const summary: workspaceData.BotWorkspaceTasksSummary = {
     allTasks: [], sidebarTasks: [{ session: { id: 'window-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
-    inbox: [], working: [], snoozed: [], archived: [], inboxCount: 1, workingCount: 0,
+    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1, unreadDoneKeys: ['before-open'], initialSnapshotReady: true,
   };
@@ -1814,7 +1814,7 @@ it.each(['rejected', 'owner-changed'] as const)('keeps task completions unacknow
     openSessionInNewWindow: vi.fn(() => opening.promise) } };
   const summary: workspaceData.BotWorkspaceTasksSummary = {
     allTasks: [], sidebarTasks: [{ session: { id: 'window-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
-    inbox: [], working: [], snoozed: [], archived: [], inboxCount: 1, workingCount: 0,
+    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1, unreadDoneKeys: ['before-open'], initialSnapshotReady: true,
   };
@@ -2443,7 +2443,7 @@ it('acknowledges the initial selected partner snapshot after hydration, but keep
 
 it('consumes a loaded empty initial snapshot so later completions are not automatically acknowledged', async () => {
   const empty = {
-    allTasks: [], sidebarTasks: [], inbox: [], working: [], snoozed: [], archived: [],
+    allTasks: [], sidebarTasks: [], inbox: [], working: [], snoozed: [], archived: [], silentTasks: [],
     inboxCount: 0, workingCount: 0, snoozedCount: 0, archivedCount: 0,
     awaitingCount: 0, errorCount: 0, unreadDoneCount: 0, unreadDoneKeys: [], initialSnapshotReady: true,
   } as workspaceData.BotWorkspaceTasksSummary;
@@ -2497,6 +2497,7 @@ it('clears the partner row green dot on click while preserving nested task unrea
       working: [],
       snoozed: [],
       archived: [],
+      silentTasks: [],
       inboxCount: 1,
       workingCount: 0,
       snoozedCount: 0,
@@ -2562,7 +2563,7 @@ it('clears the partner row green dot on click while preserving nested task unrea
 it('keeps a new Cindy result visible when the same selected conversation is regrouped across device rows', async () => {
   const makeSummary = (completion: string): workspaceData.BotWorkspaceTasksSummary => ({
     allTasks: [], sidebarTasks: [{ session: { id: 'cindy-task', status: 'active' } }] as workspaceData.BotWorkspaceTaskItem[],
-    inbox: [], working: [], snoozed: [], archived: [], inboxCount: 1, workingCount: 0,
+    inbox: [], working: [], snoozed: [], archived: [], silentTasks: [], inboxCount: 1, workingCount: 0,
     snoozedCount: 0, archivedCount: 0, awaitingCount: 0, errorCount: 0,
     unreadDoneCount: 1, unreadDoneKeys: [completion], initialSnapshotReady: true,
   });
@@ -2631,6 +2632,7 @@ it('keeps multi-device Cindy and single-device Cindy task-done ack consistent ac
       working: [],
       snoozed: [],
       archived: [],
+      silentTasks: [],
       inboxCount: 1,
       workingCount: 0,
       snoozedCount: 0,

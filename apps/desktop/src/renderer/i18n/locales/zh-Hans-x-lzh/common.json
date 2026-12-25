@@ -14364,6 +14364,7 @@
       "showLess": "收",
       "doneCount_other": "已毕 {{count}}",
       "recentTasks": "近日差事",
+      "silentTasks": "默行差事",
       "activeTasksHint": "览果不竟差事",
       "unread": "未读之果",
       "outputs": "所出",

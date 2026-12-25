@@ -14364,6 +14364,7 @@
       "showLess": "접기",
       "doneCount_other": "완료 {{count}}",
       "recentTasks": "최근 작업",
+      "silentTasks": "조용한 작업",
       "activeTasksHint": "결과를 확인해도 작업이 완료되지 않아요.",
       "unread": "읽지 않은 결과",
       "outputs": "결과물",
