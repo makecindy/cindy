@@ -179,6 +179,28 @@ describe('useCompanionCloudScrollback', () => {
     expect(result.current.messages).toEqual([]);
   });
 
+  it('disables cloud scrollback once /clear covers every message older than the local prune boundary', () => {
+    const { result, rerender } = renderHook(
+      ({ clearedAtMs }: { clearedAtMs: number | null }) => useCompanionCloudScrollback({
+        enabled: true,
+        botId: 'bot-mia',
+        sessionId: 'session-1',
+        localHasMore: false,
+        clearedAtMs,
+      }),
+      { initialProps: { clearedAtMs: null as number | null } },
+    );
+    expect(result.current.eligible).toBe(true);
+    rerender({ clearedAtMs: 8_000 });
+    expect(result.current.eligible).toBe(true);
+    expect(result.current.hasMoreCloud).toBe(true);
+    rerender({ clearedAtMs: 9_999 });
+    expect(result.current.eligible).toBe(false);
+    expect(result.current.hasMoreCloud).toBe(false);
+    expect(result.current.offlineNotice).toBe(false);
+    expect(result.current.localPrunedBefore).toBeUndefined();
+  });
+
   it('skips more than 10 overlapping pages, loads up to target timestamp, and locates cloud-history search hits', async () => {
     for (let i = 0; i < 12; i += 1) {
       mocks.getCompanionTranscript.mockResolvedValueOnce({
