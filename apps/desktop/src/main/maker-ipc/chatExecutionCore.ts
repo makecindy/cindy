@@ -175,6 +175,7 @@ export interface ChatExecutionRun {
   attachmentAfter?: string;
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
+  noReplyReason?: 'guest-policy-trusted-requester' | 'guest-policy-idle-limit';
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
   startedTasks?: ChatExecutionStartedTask[];
   attachedTasks?: {
@@ -1169,10 +1170,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         }
         if (isRegularGroupGuest && localBotSettings) {
           if (localBotSettings.whoCanAsk === 'trusted' && (!execution.requester_id || !localBotSettings.trustedMemberIds.includes(execution.requester_id))) {
+            run.noReplyReason = 'guest-policy-trusted-requester';
             await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
             return;
           }
           if (localBotSettings.idleGuestLimitEnabled && (runtimeState.guestPaused || runtimeState.consecutiveGuestReplies >= localBotSettings.idleGuestLimitMax)) {
+            run.noReplyReason = 'guest-policy-idle-limit';
             await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
             return;
           }
