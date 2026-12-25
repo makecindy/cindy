@@ -90,12 +90,80 @@ describe("WeCom markdown chunking", () => {
     }
   });
 
+  it("keeps a top-level code fence intact when its code contains indented fences", () => {
+    const text = [
+      "```python",
+      "def demo():",
+      '    """',
+      "    ```bash",
+      '    echo "**hi**"',
+      "    ```",
+      '    """',
+      ...Array.from(
+        { length: 600 },
+        (_, index) => `    value_${index} = "保持代码原样"`,
+      ),
+      "```",
+      "",
+      "尾段正文。",
+    ].join("\n");
+    const chunks = chunkWecomMarkdown(text);
+    expectFencedChunks(chunks, "python", "value_", "尾段正文。");
+    expect(chunks[0]!.startsWith("```python\n")).toBe(true);
+  });
+
+  it("reopens a fence indented four spaces at the top level in continuation chunks", () => {
+    const text = [
+      "10. 运行下面的脚本：",
+      "",
+      "    ```ts",
+      ...Array.from(
+        { length: 600 },
+        (_, index) => `    const **value${index}** = "保持代码原样";`,
+      ),
+      "    ```",
+      "",
+      "11. 完成后查看输出。",
+    ].join("\n");
+    const chunks = chunkWecomMarkdown(text);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[0]!.startsWith("10. 运行下面的脚本：\n\n    ```ts\n")).toBe(true);
+    expectFencedChunks(chunks.slice(1), "ts", "const **value", "11. 完成后查看输出。");
+    for (const chunk of chunks.slice(1)) expect(chunk.startsWith("```ts\n")).toBe(true);
+  });
+
   it("escapes plain text before sending it through markdown", () => {
     expect(escapeWecomMarkdown("**not bold** [link](x)")).toBe(
       "\\*\\*not bold\\*\\* \\[link\\]\\(x\\)",
     );
   });
 });
+
+function expectFencedChunks(
+  chunks: string[],
+  lang: string,
+  codeMarker: string,
+  proseMarker: string,
+): void {
+  expect(chunks.length).toBeGreaterThan(0);
+  for (const chunk of chunks) {
+    let inCode = false;
+    for (const line of chunk.split("\n")) {
+      if (line === `\`\`\`${lang}`) {
+        expect(inCode, `fence opened while already open:\n${chunk}`).toBe(false);
+        inCode = true;
+      } else if (line === "```") {
+        expect(inCode, `fence closed while not open:\n${chunk}`).toBe(true);
+        inCode = false;
+      } else if (line.includes(codeMarker)) {
+        expect(inCode, `code rendered outside a fence:\n${chunk}`).toBe(true);
+      } else if (line.includes(proseMarker)) {
+        expect(inCode, `prose rendered inside a fence:\n${chunk}`).toBe(false);
+      }
+    }
+    expect(inCode, `chunk ends with an unclosed fence:\n${chunk}`).toBe(false);
+  }
+}
 
 describe("properties from fix history (wecom codec)", () => {
   it("group lanes round-trip and only canonical encodings decode", () => {

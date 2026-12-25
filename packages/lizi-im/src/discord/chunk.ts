@@ -15,16 +15,22 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
   let inFence = false;
   let fenceLang = '';
   let fenceIndent = '';
+  let renderedFenceIndent = '';
 
-  const reopenFence = () => `${fenceIndent}\`\`\`${fenceLang}\n`;
+  const reopenFence = () => `${renderedFenceIndent}\`\`\`${fenceLang}\n`;
   const closeFence = () =>
-    `${current.endsWith('\n') ? '' : '\n'}${fenceIndent}\`\`\``;
+    `${current.endsWith('\n') ? '' : '\n'}${renderedFenceIndent}\`\`\``;
 
   const flush = () => {
     if (current.length === 0) return;
     const rendered = inFence ? `${current}${closeFence()}` : current;
     chunks.push(rendered);
-    current = inFence ? reopenFence() : '';
+    if (inFence) {
+      renderedFenceIndent = normalizeFenceIndent(fenceIndent);
+      current = reopenFence();
+    } else {
+      current = '';
+    }
   };
 
   for (let tokenIndex = 0; tokenIndex < tokens.length; tokenIndex += 1) {
@@ -32,15 +38,25 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
 
     while (token.length > 0) {
       const nextState = stateAfterToken(token, inFence, fenceLang, fenceIndent);
+      const text =
+        inFence && !nextState.inFence
+          ? normalizeClosingFence(token, renderedFenceIndent)
+          : token;
+      const nextRenderedIndent = nextState.inFence
+        ? inFence
+          ? renderedFenceIndent
+          : nextState.fenceIndent
+        : '';
       const closeReserve = nextState.inFence
-        ? closeFenceLengthAfter(current, token, nextState.fenceIndent)
+        ? closeFenceLengthAfter(current, text, nextRenderedIndent)
         : 0;
 
-      if (current.length + token.length + closeReserve <= limit) {
-        current += token;
+      if (current.length + text.length + closeReserve <= limit) {
+        current += text;
         inFence = nextState.inFence;
         fenceLang = nextState.fenceLang;
         fenceIndent = nextState.fenceIndent;
+        renderedFenceIndent = nextRenderedIndent;
         token = '';
         continue;
       }
@@ -50,21 +66,21 @@ export function chunkDiscordText(text: string, limit = MAX_MESSAGE_LEN): string[
         continue;
       }
 
-      const reserve = inFence ? 4 + fenceIndent.length : 0;
+      const reserve = inFence ? 4 + renderedFenceIndent.length : 0;
       let take = Math.max(0, limit - current.length - reserve);
-      const whitespace = /\s+\S*$/u.exec(token.slice(0, take));
+      const whitespace = /\s+\S*$/u.exec(text.slice(0, take));
       if (whitespace && whitespace.index > 0) {
         take = whitespace.index + whitespace[0].length - whitespace[0].trimStart().length;
       }
       if (
-        take < token.length &&
-        /[\uD800-\uDBFF]/.test(token[take - 1] ?? '') &&
-        /[\uDC00-\uDFFF]/.test(token[take] ?? '')
+        take < text.length &&
+        /[\uD800-\uDBFF]/.test(text[take - 1] ?? '') &&
+        /[\uDC00-\uDFFF]/.test(text[take] ?? '')
       )
         take--;
       if (take === 0) throw new RangeError('chunk limit cannot fit a code point with its fence');
-      current += token.slice(0, take);
-      token = token.slice(take);
+      current += text.slice(0, take);
+      token = text.slice(take);
       flush();
     }
   }
@@ -97,7 +113,7 @@ function stateAfterToken(
   fenceIndent: string,
 ): FenceState {
   if (inFence) {
-    return /^[ \t]*```[^`\r\n]*\r?\n?$/.test(token)
+    return isClosingFence(token, fenceIndent)
       ? { inFence: false, fenceLang: '', fenceIndent: '' }
       : { inFence, fenceLang, fenceIndent };
   }
@@ -105,6 +121,24 @@ function stateAfterToken(
   return fence
     ? { inFence: true, fenceLang: fence[2] ?? '', fenceIndent: fence[1] ?? '' }
     : { inFence, fenceLang, fenceIndent };
+}
+
+function isClosingFence(token: string, openingIndent: string): boolean {
+  if (openingIndent.length === 0) {
+    return /^```[^`\n]*\n?$/.test(token);
+  }
+  const closing = token.match(/^([ \t]*)```[ \t]*\r?\n?$/);
+  return closing !== null && (closing[1] ?? '').length <= openingIndent.length;
+}
+
+function normalizeFenceIndent(indent: string): string {
+  return /^ {0,3}$/.test(indent) ? indent : '';
+}
+
+function normalizeClosingFence(token: string, renderedIndent: string): string {
+  const indent = /^([ \t]*)/.exec(token)?.[1] ?? '';
+  if (indent.length <= renderedIndent.length) return token;
+  return `${renderedIndent}${token.slice(indent.length)}`;
 }
 
 function closeFenceLengthAfter(current: string, token: string, fenceIndent: string): number {
