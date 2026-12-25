@@ -13832,6 +13832,14 @@
         "unified": "Unifié",
         "split": "Côte à côte"
       },
+      "addComment": "Ajouter un commentaire",
+      "removeComment": "Supprimer le commentaire",
+      "oldSide": "Avant",
+      "newSide": "Après",
+      "requestChanges": "Merci de modifier le code selon les commentaires suivants.",
+      "commentFailed": "Échec de l’envoi. Vérifiez la tâche et réessayez.",
+      "clearComments": "Effacer après envoi",
+      "sendComments": "Envoyer les commentaires",
       "noNewlineAtEof": "\\ Pas de retour à la ligne à la fin du fichier",
       "commitMenu": {
         "loading": "Chargement des commits…",

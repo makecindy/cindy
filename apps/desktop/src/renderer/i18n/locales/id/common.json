@@ -13705,6 +13705,14 @@
         "unified": "Unified",
         "split": "Split"
       },
+      "addComment": "Tambah komentar",
+      "removeComment": "Hapus komentar",
+      "oldSide": "Lama",
+      "newSide": "Baru",
+      "requestChanges": "Harap ubah kode sesuai komentar berikut.",
+      "commentFailed": "Gagal mengirim. Periksa tugas dan coba lagi.",
+      "clearComments": "Hapus setelah dikirim",
+      "sendComments": "Kirim komentar",
       "noNewlineAtEof": "\\ Tidak ada baris baru di akhir berkas",
       "commitMenu": {
         "loading": "Memuat commit…",

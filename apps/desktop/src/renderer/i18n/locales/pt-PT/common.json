@@ -13832,6 +13832,14 @@
         "unified": "Unificado",
         "split": "Dividido"
       },
+      "addComment": "Adicionar comentário",
+      "removeComment": "Eliminar comentário",
+      "oldSide": "Anterior",
+      "newSide": "Novo",
+      "requestChanges": "Altere o código de acordo com os comentários seguintes.",
+      "commentFailed": "Falha ao enviar. Verifique a tarefa e tente novamente.",
+      "clearComments": "Limpar após enviar",
+      "sendComments": "Enviar comentários",
       "noNewlineAtEof": "\\ Sem nova linha no fim do ficheiro",
       "commitMenu": {
         "loading": "A carregar commits…",
