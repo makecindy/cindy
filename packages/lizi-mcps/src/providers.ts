@@ -348,20 +348,29 @@ export function createLiziMcpProviders(
   }
 
   if (opts.orca && selected(enabled, 'cindy_orca')) {
+    const codexDirectOrcaTools = ['update_worker', 'save_team', 'delete_saved_team'] as const;
     providers.push({
       name: 'cindy_orca',
-      toClaudeSdkConfig: (ctx) => ({
-        type: 'sdk',
-        name: 'cindy_orca',
-        instance: createOrcaMcpServer(opts.orca!, {
-          agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
-          workingDir: ctx.workingDir,
-          ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
-          sessionId: ctx.sessionId,
-          sessionInstanceId: ctx.sessionInstanceId,
-          vendorOptions: ctx.vendorOptions,
-        }),
-      }),
+      toClaudeSdkConfig: (ctx) => {
+        const progressiveDisclosure = opts.orca!.progressiveDisclosure ?? ctx.agentKind === 'codex';
+        return {
+          type: 'sdk',
+          name: 'cindy_orca',
+          instance: createOrcaMcpServer(opts.orca!, {
+            agentKind: ctx.agentKind === 'codex' ? 'codex' : ctx.agentKind === 'pi' ? 'pi' : 'claude-code',
+            workingDir: ctx.workingDir,
+            ...(ctx.getSessionContext ? { getSessionContext: ctx.getSessionContext } : {}),
+            sessionId: ctx.sessionId,
+            sessionInstanceId: ctx.sessionInstanceId,
+            vendorOptions: ctx.vendorOptions,
+          }, {
+            progressiveDisclosure,
+            ...(progressiveDisclosure && ctx.agentKind === 'codex' && opts.orca!.progressiveDisclosure === undefined
+              ? { directTools: codexDirectOrcaTools }
+              : {}),
+          }),
+        };
+      },
     });
   }
 

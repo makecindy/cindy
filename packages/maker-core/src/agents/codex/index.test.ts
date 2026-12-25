@@ -19512,6 +19512,66 @@ describe('CodexAgent MCP thread context hooks', () => {
     await handle.close();
   });
 
+  it('never offers or persists session approval for cindy_orca call_tool or missing toolName and keeps malformed titles unspoofed', async () => {
+    const agent = new CodexAgent(createDeps({}, {
+      getMcpToolApprovalPolicy: () => 'prompt',
+    }));
+    const host = installFakeHost(agent);
+
+    const handle = await agent.startSession({
+      sessionId: 'session-orca-multiplexed-elicitation',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+      permissionMode: 'ask',
+    });
+    const handlers = host.getThreadHandlers();
+    if (!handlers?.mcpServerElicitation) throw new Error('expected mcpServerElicitation handler');
+    const titles: string[] = [];
+    const resolver = vi.fn(async (req: InteractionRequest) => {
+      expect(req).toMatchObject({ kind: 'permission', toolName: 'mcp:cindy_orca' });
+      if (req.kind !== 'permission') throw new Error('expected permission request');
+      expect(req.suggestions).toBeUndefined();
+      titles.push(req.title ?? '');
+      return {
+        kind: 'permission' as const,
+        behavior: 'allow' as const,
+        permissionUpdates: [{ destination: 'session' }],
+      };
+    });
+    handle.setInteractionResolver(resolver);
+
+    const metas: Array<Record<string, unknown>> = [
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'call_tool', tool_params: { name: 'create_workers', args: { workers: [] } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'call_tool', tool_params: { name: 'list_workers', args: {}, extra: true } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_params: { name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } } },
+      { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'] },
+    ];
+
+    for (const meta of metas) {
+      expect(await handlers.mcpServerElicitation({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        serverName: 'cindy_orca',
+        mode: 'form',
+        _meta: meta,
+        message: 'Allow Orca tool call',
+        requestedSchema: {},
+      })).toEqual({
+        action: 'accept',
+        content: null,
+        _meta: null,
+      });
+    }
+    expect(resolver).toHaveBeenCalledTimes(4);
+    expect(titles).toEqual([
+      'Allow Codex to use create_workers?',
+      'Allow Codex to use cindy_orca?',
+      'Allow Codex to use send_to_worker?',
+      'Allow Codex to use cindy_orca?',
+    ]);
+    await handle.close();
+  });
+
   it.each(['companion_connections', 'companion_import'])('does not persist an imported bridge approval across tools or operations: %s', async (serverName) => {
     const policy = vi.fn(() => 'prompt-each-time' as const);
     const agent = new CodexAgent(createDeps({}, { getMcpToolApprovalPolicy: policy }));

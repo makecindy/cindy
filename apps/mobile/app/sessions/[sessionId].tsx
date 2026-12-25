@@ -1473,6 +1473,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     getDevicePresenceEpoch,
     getPresenceAvailability,
     getSubscriptionIdentity,
+    trackSubscriptionWait,
     onAgentsChanged,
     readDeviceList,
     holdBackgroundConnection,
@@ -2633,7 +2634,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const contentRecoveryStage = status !== 'online' || targetAvailableForDispatch === false ? 'connect'
     : contentRecoveryKey === null ? 'subscribe'
       : canValidateReadingTail ? 'settle' : 'content';
-  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`, contentRecoveryStage);
+  useContentRecoveryDiagnostics(contentRecoveryState, `${deviceId}:${sessionId}`, contentRecoveryStage,
+    () => deviceId && sessionId ? trackSubscriptionWait?.(deviceId, ['sessions', `session:${sessionId}`]) : undefined);
   const showConnectionBanner = useShowConnectionBanner(
     status,
     bannerError,
@@ -7382,6 +7384,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     onHistoryUnavailable: () => requestSync({ reason: 'manual', replaceMessages: true }),
   }), [questionReading.loadOlder, requestSync]);
   const loadEarlierReading = detachedReading ? loadEarlierInQuestionReading : loadEarlierMessages;
+  const loadNewerReading = useCallback(() => questionReading.loadNewer(maker.aroundMessagesByClientId),
+    [questionReading.loadNewer, maker]);
   const chasingHiddenHistory = useHiddenHistoryChase({
     scope: `${auth.accountGeneration}:${deviceId}:${sessionId}`,
     enabled: appStateActive && remoteHistoryAvailable && !isScheduleDetail && !detachedReading,
@@ -13796,6 +13800,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     nativeShellLayout.pendingSurfaceMaxHeight,
   ]);
   const handleMessageListUserScrollBegin = useCallback(() => {
+    questionReading.allowNewer();
     if (
       companionInlineInteraction
       || activePendingKind !== 'ask_user_question'
@@ -13816,6 +13821,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     activePendingRequestId,
     companionInlineInteraction,
     pendingAskRequestIds,
+    questionReading.allowNewer,
     sessionId,
   ]);
   const pendingInteractionDock = sessionOperationLayout.composerSlot === 'pending-interaction';
@@ -14932,6 +14938,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onDeleteMessage={isSharedTaskPeer(deviceId) ? undefined : deleteMessage}
                     onForkMessage={isSharedTaskPeer(deviceId) ? undefined : forkAtMessage}
                     onLoadEarlier={loadEarlierReading}
+                    onLoadNewer={detachedReading ? loadNewerReading : undefined}
                     onLoadToolInput={loadToolInput}
                     onRetryImageDelivery={isSharedTaskPeer(deviceId) ? undefined : retryImageDelivery}
                     onOpenForkOrigin={forkOrigin ? openForkOrigin : undefined}

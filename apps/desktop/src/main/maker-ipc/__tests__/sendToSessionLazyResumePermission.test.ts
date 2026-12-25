@@ -3933,6 +3933,9 @@ describe('group-thread dispatcher reply guidance', () => {
     authorized?: boolean;
     actorTarget?: Record<string, unknown>;
     groupMemberBotIds?: readonly string[];
+    dispatchSessionId?: string;
+    routeKey?: string;
+    sourceGroup?: { groupId: string; name?: string; messageId?: string; threadRootId?: string };
   } = {}) {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
@@ -3940,21 +3943,23 @@ describe('group-thread dispatcher reply guidance', () => {
       CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, display_name TEXT, status TEXT);
       CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
     `);
+    const dispatchSessionId = options.dispatchSessionId ?? 'a-group-thread';
     const insertSession = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)');
     const insertProfile = sqlite.prepare('INSERT INTO bot_profiles VALUES (?, ?, ?)');
     const insertLink = sqlite.prepare('INSERT INTO bot_session_links VALUES (?, ?, ?, ?, ?, ?)');
-    insertSession.run('a-group-thread', '群话题 A', 'bot', 'active');
+    insertSession.run(dispatchSessionId, '群话题 A', 'bot', 'active');
     insertSession.run('b-private', 'B 私聊', 'bot', 'active');
     insertSession.run('ordinary-target', '普通任务', 'maker', 'active');
     insertProfile.run('bot-a', 'A', 'active');
     insertProfile.run('bot-b', 'B', 'active');
-    insertLink.run('link-a', 'bot-a', 'a-group-thread', 'group', 'group:g-1:access:owner:1:thread:root-1', null);
+    insertLink.run('link-a', 'bot-a', dispatchSessionId, 'group', options.routeKey ?? 'group:g-1:access:owner:1:thread:root-1', null);
     insertLink.run('link-b', 'bot-b', 'b-private', 'canonical', null, null);
     const db = { drizzle: drizzle(sqlite) };
     onTestFinished(() => { sqlite.close(); });
     let sourceGroup: { groupId: string; name?: string; messageId?: string; threadRootId?: string } | undefined =
-      options.authorized === false ? undefined
-        : { groupId: 'g-1', name: 'Launch', messageId: 'trigger-1', threadRootId: 'root-1' };
+      options.sourceGroup !== undefined ? options.sourceGroup
+        : options.authorized === false ? undefined
+          : { groupId: 'g-1', name: 'Launch', messageId: 'trigger-1', threadRootId: 'root-1' };
     const groupMemberBotIds = options.groupMemberBotIds ?? ['bot-a', 'bot-b'];
     const resolveGroupActorTarget = vi.fn(async (input: { botId?: string }) => {
       if (options.actorTarget) return options.actorTarget;
@@ -4111,5 +4116,26 @@ describe('group-thread dispatcher reply guidance', () => {
     expect(ordinary.wireMessages[0]).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
     expect(ordinary.wireMessages[0]).not.toContain('send_to_session');
     expect(ordinary.wireMessages[0]).not.toContain('reply_group_thread');
+  });
+
+  it('keeps the ordinary reply route for a main-group lane dispatch', async () => {
+    const setup = setupGroupThreadDispatch({
+      dispatchSessionId: 'a-group-main',
+      routeKey: 'group:g-1:access:owner:1',
+      sourceGroup: { groupId: 'g-1', name: 'Launch', messageId: 'trigger-1' },
+    });
+    expect(await setup.h.sendToSessionInternal({
+      targetSessionId: 'ordinary-target', dispatcherSessionId: 'a-group-main', message: '请帮我检查发布', clientId: 'group-main-dispatch-1',
+    })).toMatchObject({ ok: true, targetSessionId: 'ordinary-target' });
+    expect(setup.wireMessages).toHaveLength(1);
+    expect(setup.wireMessages[0]).toContain('需要回复时再用');
+    expect(setup.wireMessages[0]).toContain('send_to_session');
+    expect(setup.wireMessages[0]).toContain('target_session_id="a-group-main"');
+    expect(setup.wireMessages[0]).not.toContain('回复不到原会话');
+    expect(setup.wireMessages[0]).not.toContain('reply_group_thread');
+    expect(setup.resolveGroupActorTarget).not.toHaveBeenCalled();
+    const identity = await setup.actualReadSenderIdentity('a-group-main', undefined, 'ordinary-target');
+    expect(identity).not.toHaveProperty('dispatcherGroupThread');
+    expect(identity).not.toHaveProperty('dispatcherGroupReplyUnavailable');
   });
 });

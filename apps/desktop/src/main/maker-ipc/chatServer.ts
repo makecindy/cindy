@@ -552,6 +552,7 @@ function createChatServer(
   let supportsMessageDelete = false;
   let supportsSlowmode = false;
   let supportsTopicLock = false;
+  let supportsTopicRename = false;
   let supportsJoinControl = false;
   let supportsPublicAddress = false;
   let supportsMessageSearch = false;
@@ -693,6 +694,7 @@ function createChatServer(
     canChooseAssistantComputer: () => boundAssistantDevice,
     supportsMessageDelete: () => supportsMessageDelete,
     supportsTopicLock: () => supportsTopicLock,
+    supportsTopicRename: () => supportsTopicRename,
     roomChatMode: roomId => (history()?.committedSnapshot<Snapshot>(roomId) ?? snapshots.get(roomId)?.value)?.room.chat_mode,
     botId: actor => localBot(actor)?.id,
     localBot, actorHome: actor => actors.find(candidate => candidate.id === actor)?.homeDeviceId,
@@ -705,7 +707,7 @@ function createChatServer(
     supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
     groupAssistant: assistantActorId !== null, supportsPublicAddress, supportsGroupThreadIndex,
-    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock, supportsJoinControl,
+    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock, supportsTopicRename, supportsJoinControl,
   });
   const projectFolders = createGroupProjectFolders({
     chosen: roomId => {
@@ -1119,6 +1121,22 @@ function createChatServer(
   const backfilledThreadMessages = new Map<string, Map<string, Message>>();
   const threadBackfillState = new Map<string, { status: 'running' | 'done' | 'failed'; retryAt?: number; coveredCursor?: string }>();
   const threadIndexRevisions = new Map<string, string>();
+  const invalidateMessageCache = (room: string, messageId: string, threadRootId: string | null, deleted: boolean) => {
+    threads.invalidate(room, messageId);
+    backfilledThreadMessages.get(room)?.delete(messageId);
+    mentionThreadMessages.get(room)?.delete(messageId);
+    const cachedIndex = threadIndexCache.peek(room);
+    if (cachedIndex && (messageId in cachedIndex.entries || (threadRootId && threadRootId in cachedIndex.entries))) {
+      const nextEntries = { ...cachedIndex.entries };
+      if (messageId in nextEntries) {
+        if (deleted) delete nextEntries[messageId];
+        else nextEntries[messageId] = { ...nextEntries[messageId]!, dirty: true, rootResolved: false };
+      } else if (threadRootId) {
+        nextEntries[threadRootId] = { ...nextEntries[threadRootId]!, dirty: true };
+      }
+      threadIndexCache.save(room, { ...cachedIndex, entries: nextEntries });
+    }
+  };
   const edits = createChatMessageEdits({
     current, self: () => selfId, resolveRoomId: id => resolveGroup(id), validateRoom: validateGroupRoom,
     api, changed, history, ensureRegistered,
@@ -1126,22 +1144,7 @@ function createChatServer(
     hasSourcePlanning: (room, sourceId) => groupSend.planning.get(room)?.sourceMessageId === sourceId,
     retirePlanning: (room, sourceId) => groupSend.retirePlanning(room, sourceId),
     needsHistoryRefresh: room => !connected || !rooms.has(room),
-    invalidateMessage(room, messageId, threadRootId, deleted) {
-      threads.invalidate(room, messageId);
-      backfilledThreadMessages.get(room)?.delete(messageId);
-      mentionThreadMessages.get(room)?.delete(messageId);
-      const cachedIndex = threadIndexCache.peek(room);
-      if (cachedIndex && (messageId in cachedIndex.entries || (threadRootId && threadRootId in cachedIndex.entries))) {
-        const nextEntries = { ...cachedIndex.entries };
-        if (messageId in nextEntries) {
-          if (deleted) delete nextEntries[messageId];
-          else nextEntries[messageId] = { ...nextEntries[messageId]!, dirty: true, rootResolved: false };
-        } else if (threadRootId) {
-          nextEntries[threadRootId] = { ...nextEntries[threadRootId]!, dirty: true };
-        }
-        threadIndexCache.save(room, { ...cachedIndex, entries: nextEntries });
-      }
-    },
+    invalidateMessage: invalidateMessageCache,
   });
   const forgetRoomThreadIndex = (roomId: string) => {
     threads.forgetRoom(roomId);
@@ -1452,6 +1455,7 @@ function createChatServer(
       supportsMessageDelete = groupCaps.supportsMessageDelete === true;
       supportsSlowmode = groupCaps.supportsSlowmode === true;
       supportsTopicLock = groupCaps.supportsTopicLock === true;
+      supportsTopicRename = groupCaps.supportsTopicRename === true;
       supportsJoinControl = groupCaps.supportsJoinControl === true;
       supportsPublicAddress = groupCaps.supportsPublicAddress;
       supportsMessageSearch = (me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1;
@@ -3618,6 +3622,9 @@ function createChatServer(
           resumeUnarchivedUpgrade(target);
         }
       }
+      if (action.type === 'renameTopic') {
+        invalidateMessageCache(target, action.messageId, null, false);
+      }
       changed(target); return {};
     }),
     status: async () => ({ enabled: true, connected: current() && connected, ...(current() && personalMask ? { personalMask: true } : {}) }),
@@ -3780,6 +3787,7 @@ function createChatServer(
         topicPostSlowmodeSeconds: normalizeBotGroupSlowmodeSeconds(room.topic_post_slowmode_seconds),
       } : {}),
       ...(supportsTopicLock ? { supportsTopicLock: true } : {}),
+      ...(supportsTopicRename ? { supportsTopicRename: true } : {}),
       ...(supportsJoinControl ? { supportsJoinControl: true, canInviteBots: false } : {}),
       dissolvedAt: room.dissolved_at ?? null,
       archived: room.archived || Boolean(room.dissolved_at),

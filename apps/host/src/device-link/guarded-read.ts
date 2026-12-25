@@ -9,6 +9,7 @@ export interface GuardedDeviceRead {
   readonly flightKey: string;
   readonly revocationStamp: string;
   readonly signal: AbortSignal;
+  readonly shareHostLookup?: (shareId: string) => string | null;
   assertCurrent(): void;
 }
 
@@ -20,10 +21,18 @@ export function guardedReadFlightPartition(scope: { owner: unknown; holdGenerati
   return JSON.stringify([scope.owner, scope.holdGeneration, scope.closeEpoch, read.revocationStamp, read.flightKey]);
 }
 
-export function createGuardedReadFlights(open: (peer: string, preSend: () => void) => Promise<void>) {
+export function createGuardedReadFlights(
+  open: (peer: string, preSend: () => void, shareHostLookup?: (shareId: string) => string | null) => Promise<void>,
+) {
   const flights = new Map<string, { waiters: Set<() => void>; work: Promise<void> }>();
   return {
-    async join(peer: string, partition: string, signal: AbortSignal, check: () => void): Promise<void> {
+    async join(
+      peer: string,
+      partition: string,
+      signal: AbortSignal,
+      check: () => void,
+      shareHostLookup?: (shareId: string) => string | null,
+    ): Promise<void> {
       let flight = flights.get(partition);
       if (!flight) {
         const waiters = new Set<() => void>();
@@ -33,7 +42,7 @@ export function createGuardedReadFlights(open: (peer: string, preSend: () => voi
           }
           throwIpcError('PERMISSION_DENIED', 'No current request is waiting for the execution computer');
         };
-        const work = Promise.resolve().then(() => open(peer, preSend))
+        const work = Promise.resolve().then(() => open(peer, preSend, shareHostLookup))
           .finally(() => flights.delete(partition));
         flight = { waiters, work };
         flights.set(partition, flight);
