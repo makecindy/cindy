@@ -213,16 +213,20 @@ function StructureSpecimen() {
     localSessions: sessions,
   });
   const filter = useSidebarFilter(hidden, snapshot);
+  const work = { id: 'preset:work', name: 'Work', color: 'indigo', favoriteOrder: null, revision: 1 } as const;
+  const follow = { ...work, id: 'preset:follow-up', name: 'Follow up', color: 'pink' } as const;
   const task = {
     ...sessions[0],
     workingDir: '/workspace/Cindy',
     workspaceKind: 'project' as const,
+    tags: [work, follow],
   };
-  const report: Session = { ...task, id: 'report', title: '每日自动巡检', source: 'scheduler' };
-  const teammate: Session = { ...task, id: 'teammate', title: '伙伴的例行整理', source: 'bot',
+  const report: Session = { ...task, id: 'report', title: '每日自动巡检', source: 'scheduler', tags: [follow] };
+  const teammate: Session = { ...task, id: 'teammate', title: '伙伴的例行整理', source: 'bot', tags: [],
     companion: { id: 'demo', role: 'routine', taskProjectDir: task.workingDir } };
   const source = [task, report, teammate];
-  const inboxSessions = filterSidebarTasks([task, ...sessions.slice(1), report], filter.inbox, new Map());
+  const inboxSource = [task, ...sessions.slice(1), report];
+  const inboxSessions = filterSidebarTasks(inboxSource, filter.inbox, new Map());
   const inboxPriority = { ...priorityContext, attentionSessionIds: new Set(['report', 'waiting']) };
   const { hasUnread, now: inboxNow } = useInboxUnread(inboxSessions, inboxPriority, () => false);
   const allProjects = groupSessions(source).projects;
@@ -244,7 +248,7 @@ function StructureSpecimen() {
         inboxNow={inboxNow}
         allKnownProjects={allProjects}
         allProjectKeysForOrder={projects.map((p) => p.projectKey)}
-        filter={{ ...filter, groupBy: 'project', groupDevice: true, groupDialogue: true }}
+        filter={{ ...filter, tagSessions: mode === 'inbox' ? inboxSource : source, groupBy: 'project', groupDevice: true, groupDialogue: true }}
         collapsed={new Set(projectCollapsed ? projects.map((p) => p.projectKey) : [])}
         isAllCollapsed={projectCollapsed}
         priorityContext={inboxPriority}

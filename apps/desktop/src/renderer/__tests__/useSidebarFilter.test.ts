@@ -10,6 +10,9 @@ import {
   nextCreatorsAfterToggle,
   STATUS_KEY,
   VENDOR_KEY,
+  TAGS_KEY,
+  loadTags,
+  persistTags,
   loadVendor,
   persistVendor,
   nextVendorAfterToggle,
@@ -1063,6 +1066,26 @@ describe('项目拖拽(机器过滤态):mergeVisibleReorder + normalizeManualPro
         move,
       }),
     ).toEqual(expected);
+  });
+});
+
+describe('task tag filter persistence', () => {
+  afterEach(uninstallLocalStorage);
+  it('accepts only unique source and tag pairs or the untagged choice and ignores damaged storage', () => {
+    const { store } = installMemoryLocalStorage();
+    const key = ownerKey(TAGS_KEY);
+    for (const raw of ['{', 'null', '[]', '[["","a"],[null,""],["device"],42,false,"all"]']) {
+      store.set(key, raw);
+      expect(loadTags(OWNER_ID)).toBe('all');
+    }
+    store.set(key, JSON.stringify([[null, 'a'], [null, 'a'], 'untagged', 1, ['remote', 'a'], 'untagged']));
+    expect(loadTags(OWNER_ID)).toEqual([[null, 'a'], 'untagged', ['remote', 'a']]);
+    expect(loadTags('owner-b')).toBe('all');
+    expect(loadTags(OWNER_ID, 'inbox')).toBe('all');
+    persistTags([['remote', 'a']], OWNER_ID, 'inbox');
+    expect(loadTags(OWNER_ID, 'inbox')).toEqual([['remote', 'a']]);
+    persistTags('all', OWNER_ID);
+    expect(loadTags(OWNER_ID)).toBe('all');
   });
 });
 

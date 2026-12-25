@@ -21591,6 +21591,10 @@
       "filterAllText": "すべて",
       "filterSelectedProjects": "{{count}} 件選択",
       "filterSelectedHarnesses": "{{count}} 件選択",
+      "filterAllTags": "すべて",
+      "filterUntagged": "タグなし",
+      "filterTagUnavailable": "利用できないタグ",
+      "filterSelectedTags": "{{count}} 件選択",
       "filterVendorPluginHeading": "プラグイン提供",
       "filterStatus": {
         "active": "アクティブ",

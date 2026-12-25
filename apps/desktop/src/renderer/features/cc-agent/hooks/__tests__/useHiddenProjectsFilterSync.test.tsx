@@ -12,6 +12,8 @@ import { getDraft as getComposerDraft, saveDraft as saveComposerDraft } from '@/
 import { NEW_MAKER_DRAFT_KEY } from '../../newMakerDraftKeys';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { sidebarOwnerStorageKey } from '@/lib/sidebarOwnerStorage';
+import { useTaskListMode } from '@/hooks/useTaskListMode';
+import { TAGS_KEY, getSidebarFilterChangeSnapshot, subscribeSidebarFilterChanges } from '../helpers/sidebarFilterCore';
 import { restoreSelectedHiddenProject } from '../../lib/sidebarProjectRestore';
 import type { DataOwnerPushStamp } from '../../../../../shared/dataOwnerPush';
 
@@ -400,6 +402,47 @@ describe('hidden-project filter synchronization', () => {
 });
 
 describe('sidebar content filter reset', () => {
+  it('synchronizes tags across windows while keeping tasks, inbox and other accounts separate', () => {
+    const mode = renderHook(useTaskListMode);
+    const first = renderHook(useSyncedSidebarFilter);
+    const second = renderHook(useSyncedSidebarFilter);
+    const key = sidebarOwnerStorageKey(TAGS_KEY, 'owner-a');
+    const unsubscribe = subscribeSidebarFilterChanges(() => {});
+    const storage = (key: string | null) => act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key }));
+    });
+    try {
+      act(() => first.result.current.setTags([[null, 'work'], ['laptop', 'work']]));
+      expect(first.result.current.isSessionContentFiltered).toBe(true);
+      storage(sidebarOwnerStorageKey(TAGS_KEY, 'owner-b'));
+      expect(second.result.current.tags).toBe('all');
+      const before = getSidebarFilterChangeSnapshot();
+      storage(key);
+      expect(getSidebarFilterChangeSnapshot()).toBeGreaterThan(before);
+      expect(second.result.current.tags).toEqual([[null, 'work'], ['laptop', 'work']]);
+      expect(second.result.current.inbox.tags).toBe('all');
+      act(() => mode.result.current.setMode('inbox'));
+      act(() => second.result.current.setTags(['untagged']));
+      storage(sidebarOwnerStorageKey(TAGS_KEY + '.inbox', 'owner-a'));
+      expect(first.result.current.tags).toEqual(['untagged']);
+      act(() => mode.result.current.setMode('tasks'));
+      act(() => first.result.current.resetContentFilters());
+      storage(key);
+      expect(second.result.current.tags).toBe('all');
+      expect(second.result.current.inbox.tags).toEqual(['untagged']);
+      expect(second.result.current.isSessionContentFiltered).toBe(false);
+      localStorage.clear();
+      storage(null);
+      expect(first.result.current.inbox.tags).toBe('all');
+    } finally {
+      unsubscribe();
+      act(() => mode.result.current.setMode('tasks'));
+      first.unmount();
+      second.unmount();
+      mode.unmount();
+    }
+  });
+
   it('preserves archived status and display preferences while clearing project, Pi and activity filters', () => {
     const view = renderHook(() => useSyncedSidebarFilter());
     act(() => {

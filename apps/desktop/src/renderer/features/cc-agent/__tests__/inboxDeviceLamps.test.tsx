@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import { useContext } from 'react';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { CCAgentSidebarUpper } from '../CCAgentSidebarUpper';
 import { __getWorkerProjectionOwnerCountForTest, clearWorkerProjectionStore } from '../hooks/workerProjectionStore';
-import { pinnedProjectEntryId } from '../lib/pinnedSidebarOrder';
+import { pinnedProjectEntryId, type PinnedSidebarEntry } from '../lib/pinnedSidebarOrder';
 import { groupSessions } from '../lib/projectGrouping';
 import { DeviceLampsContext } from '../sidebar/deviceLampsContext';
 
@@ -16,6 +17,7 @@ const state = vi.hoisted(() => ({
   filter: {} as Record<string, unknown>, inbox: {} as Record<string, unknown>,
   lamps: null as null | ReadonlyMap<string, { dotTone: string | null }>,
   rows: [] as string[],
+  pins: [] as string[],
   workers: [] as unknown[],
   workerQueries: [] as string[][],
 }));
@@ -96,7 +98,13 @@ vi.mock('../sidebar/sections/ProjectsSection', async (original) => ({
     return null;
   },
 }));
-vi.mock('../sidebar/sections/PinnedSection', () => ({ PinnedSection: () => null }));
+vi.mock('../sidebar/sections/PinnedSection', () => ({
+  PinnedSection: ({ entries }: { entries: PinnedSidebarEntry[] }) => {
+    state.pins = entries.flatMap(entry => entry.kind === 'session'
+      ? [entry.session.id] : entry.displaySessions.map(session => session.id)).sort();
+    return null;
+  },
+}));
 vi.mock('@/features/device-link/SharedTasksSection', () => ({ SharedTasksSection: () => null }));
 vi.mock('@/features/bots/TeammatesSection', () => ({ TeammatesSection: () => null }));
 vi.mock('@/components/sidebar/SidebarTopNav', () => ({ SidebarTopNav: () => null, SidebarRailNavigation: () => null }));
@@ -140,7 +148,7 @@ beforeEach(() => {
   }) });
   Object.assign(state, {
     local: [row('l-a')], remote: [row('r-a', { deviceLinkDeviceId: 'dev-r' })],
-    notifications: new Set(['l-a', 'r-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [], workers: [], workerQueries: [],
+    notifications: new Set(['l-a', 'r-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [], pins: [], workers: [], workerQueries: [],
   });
 });
 afterEach(() => {
@@ -149,6 +157,132 @@ afterEach(() => {
 });
 
 describe('inbox device lamps', () => {
+  it.each(['tasks', 'inbox'] as const)('retains each pinned task and project row once with a nonmatching tag in %s', mode => {
+    state.mode = mode;
+    state.local = [row('direct', { pinnedAt: '2026-01-02T00:00:00Z' }), row('l-a')];
+    const [project] = groupSessions([row('l-a')], {}).projects;
+    const tags = [[null, 'nonmatching']];
+    state.filter = { tags, manualPinnedOrder: [pinnedProjectEntryId(project!.projectKey)] };
+    state.inbox = { tags };
+    const lamps = mount();
+    expect(state.pins).toEqual(['direct', 'l-a']);
+    expect(state.rows).toEqual([]);
+    expect(lamps).toEqual({ local: 'done', remote: null });
+  });
+
+  it.each(['task', 'project'] as const)('keeps only pinned %s lamps across task device selections', kind => {
+    state.mode = 'tasks';
+    const pinned = row('r-a', {
+      deviceLinkDeviceId: 'dev-r',
+      ...(kind === 'task' ? { pinnedAt: '2026-01-02T00:00:00Z' } : {}),
+    });
+    state.remote = [pinned];
+    const tags = [['dev-r', 'missing']];
+    const manualPinnedOrder = kind === 'task' ? [] :
+      [pinnedProjectEntryId(groupSessions([pinned], {}).projects[0]!.projectKey)];
+    state.filter = { tags, manualPinnedOrder };
+    const sidebar = () => <MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>;
+    const view = render(sidebar());
+    expect(state.pins).toEqual(['r-a']);
+    expect(state.lamps?.get('dev-r')?.dotTone).toBe('done');
+    expect(state.lamps?.has('local')).toBe(false);
+    state.selection = ['local'];
+    view.rerender(sidebar());
+    expect(state.pins).toEqual([]);
+    expect(state.lamps?.get('dev-r')?.dotTone).toBe('done');
+    state.filter = { tags, manualPinnedOrder, status: 'archived' };
+    view.rerender(sidebar());
+    expect(state.lamps?.has('dev-r')).toBe(false);
+    state.filter = { tags, manualPinnedOrder, pluginSources: 'plugins' };
+    view.rerender(sidebar());
+    expect(state.lamps?.has('dev-r')).toBe(false);
+    state.remote = [row('r-a', { deviceLinkDeviceId: 'dev-r' })];
+    state.filter = { tags, manualPinnedOrder: [] };
+    view.rerender(sidebar());
+    expect(state.lamps?.has('dev-r')).toBe(false);
+  });
+
+  it('uses inbox tags for its rows and lamps even when the task list has another selection', () => {
+    const tag = { id: 'preset:work', name: 'Work', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+    const tags = [tag, { ...tag, id: 'second' }];
+    state.local = [row('l-a', { tags })];
+    state.remote = [row('r-a', { deviceLinkDeviceId: 'dev-r', tags })];
+    state.filter = { tags: [['dev-r', tag.id]] };
+    state.inbox = { tags: [[null, tag.id], [null, 'second']] };
+    expect(mount()).toEqual({ local: 'done', remote: null });
+    expect(state.rows).toEqual(['l-a']);
+  });
+
+  it('drops and restores only matching remote rows and lamps as a device leaves and rejoins', () => {
+    const tag = { id: 'work', name: 'Work', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+    const tags = [tag, { ...tag, id: 'follow' }];
+    const remote = row('r-a', { deviceLinkDeviceId: 'dev-r', tags });
+    state.local = [row('l-a', { tags })];
+    state.remote = [remote];
+    state.filter = state.inbox = { tags: [['dev-r', tag.id], ['dev-r', 'follow']] };
+    const sidebar = () => <MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>;
+    const view = render(sidebar());
+    const check = (rows: string[], local: boolean, remote: boolean) => {
+      expect(state.rows).toEqual(rows);
+      expect(state.lamps?.get('local')?.dotTone ?? null).toBe(local ? 'done' : null);
+      expect(state.lamps?.get('dev-r')?.dotTone ?? null).toBe(remote ? 'done' : null);
+    };
+    check(['r-a'], false, true);
+    state.remote = [];
+    view.rerender(sidebar());
+    check([], false, false);
+    state.remote = [remote];
+    view.rerender(sidebar());
+    check(['r-a'], false, true);
+    state.filter = state.inbox = { tags: 'all' };
+    view.rerender(sidebar());
+    check(['l-a', 'r-a'], true, true);
+  });
+
+  it('keeps cached remote tags offline and refreshes the same task on reconnect', () => {
+    const work = { id: 'work', name: 'Work', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+    const device = 'dev-r';
+    state.local = [row('l-a', { tags: [work] })];
+    state.inbox = { tags: [[device, work.id]] };
+    const sidebar = () => <MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>;
+    const refresh = (tags: Session['tags']) => {
+      remoteProjectsStore.setDeviceSessions(device, 'Studio', [row('r-a', { tags })]);
+    };
+    try {
+      refresh([work]);
+      state.remote = [...remoteProjectsStore.getDeviceSessions(device)];
+      const view = render(sidebar());
+      const check = (connection: 'connected' | 'disconnected', matches: boolean) => {
+        const sessions = remoteProjectsStore.getDeviceSessions(device);
+        expect(sessions).toMatchObject([{ id: 'r-a', deviceLinkConnectionStatus: connection }]);
+        state.remote = [...sessions];
+        view.rerender(sidebar());
+        expect(state.rows).toEqual(matches ? ['r-a'] : []);
+        expect(state.lamps?.get(device)?.dotTone ?? null).toBe(matches ? 'done' : null);
+        expect(state.lamps?.has('local')).toBe(false);
+      };
+      check('connected', true);
+      act(() => remoteProjectsStore.markDeviceDisconnected(device));
+      check('disconnected', true);
+      act(() => refresh([]));
+      check('connected', false);
+      act(() => refresh([{ ...work, name: 'Renamed', revision: 2 }]));
+      check('connected', true);
+    } finally {
+      act(() => remoteProjectsStore.clear());
+    }
+  });
+
+  it('uses the task tag selection for other device lamps when one device is selected', () => {
+    state.mode = 'tasks';
+    state.selection = ['local'];
+    state.remote = [row('r-a', { deviceLinkDeviceId: 'dev-r', tags: [
+      { id: 'work', name: 'Work', color: 'blue', revision: 1, favoriteOrder: null },
+    ] })];
+    state.filter = { tags: ['untagged'] };
+    expect(mount()).toEqual({ local: 'done', remote: null });
+  });
+
   it('ignores the hidden task status filter', () => {
     state.filter = { status: 'archived' };
     expect(mount()).toEqual({ local: 'done', remote: 'done' });
@@ -230,6 +364,28 @@ describe('inbox device lamps', () => {
     render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
     expect(state.lamps).not.toBeNull();
     await waitFor(() => expect(state.lamps?.get('local')).toMatchObject({ running: true }));
+  });
+
+  it('tracks a running lead through inbox tag changes independently of the task filters', async () => {
+    const tag = { id: 'work', name: 'Work', color: 'indigo', revision: 1, favoriteOrder: null } as const;
+    state.local = [row('lead-a', { orcaRole: 'lead', tags: [tag] })];
+    state.remote = [];
+    state.notifications = new Set();
+    state.running = new Set(['worker-a']);
+    state.workers = [{ id: 'worker-a', sessionId: 'worker-a', status: 'running', role: 'developer' }];
+    state.filter = { status: 'archived', tags: ['untagged'] };
+    state.inbox = { tags: [[null, tag.id]] };
+    const sidebar = () => <MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>;
+    const view = render(sidebar());
+    await waitFor(() => expect(state.lamps?.get('local')).toMatchObject({ running: true }));
+    state.inbox = { tags: ['untagged'] };
+    view.rerender(sidebar());
+    expect(state.rows).toEqual([]);
+    expect(state.lamps?.has('local')).toBe(false);
+    state.inbox = { tags: [[null, tag.id]] };
+    view.rerender(sidebar());
+    expect(state.rows).toEqual(['lead-a']);
+    expect(state.lamps?.get('local')).toMatchObject({ running: true });
   });
 
   it('does not query or retain archived local leads in inbox mode when the hidden task status filter is active', async () => {

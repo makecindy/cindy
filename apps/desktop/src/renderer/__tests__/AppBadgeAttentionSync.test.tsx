@@ -127,6 +127,7 @@ import {
   persistHideIm,
   persistHideTaskCreated,
   persistLastActivity,
+  persistTags,
 } from '../features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { useSessionDisplayRunningState } from '../features/cc-agent/hooks/useSessionDisplayRunningState';
 import { useTaskListMode } from '../hooks/useTaskListMode';
@@ -644,6 +645,60 @@ it.each(['win32', 'linux'] as const)('requests a %s taskbar flash for a new unre
     count: 5,
     windowsHasNewAttention: true,
   }));
+});
+
+it('never substitutes local badge attention for a selected remote tag when its device disconnects', () => {
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  const tags = [{ id: 'work' }, { id: 'follow' }];
+  const remote = { id: 'remote', status: 'active', deviceLinkDeviceId: 'dev-r', tags };
+  state.sessions = [{ id: 'local', status: 'active', tags }];
+  state.remoteSessions = [remote];
+  state.attention = new Map([['local', 'done'], ['remote', 'done']]);
+  persistTags([['dev-r', 'work'], ['dev-r', 'follow']], state.owner.dataOwnerId, 'tasks');
+  const view = render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  const check = (count: number, sessionIds: string[]) => {
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count, sessionIds }));
+    expect(navigation.result.current.tasks).toBe(count);
+  };
+  check(0, ['local', 'remote']);
+  state.remoteSessions = [];
+  view.rerender(<AppBadgeAttentionSync />);
+  check(0, ['local']);
+  state.remoteSessions = [remote];
+  view.rerender(<AppBadgeAttentionSync />);
+  check(0, ['local', 'remote']);
+  act(() => persistTags('all', state.owner.dataOwnerId, 'tasks'));
+  check(1, ['local', 'remote']);
+});
+
+it('counts a task matching two tags once in the app and navigation badges and keeps pinned tasks', () => {
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  state.sessions = [
+    { id: 'a', status: 'active', tags: [{ id: 'work' }, { id: 'follow' }] },
+    { id: 'b', status: 'active', tags: [{ id: 'other' }] },
+    { id: 'c', status: 'active', pinnedAt: '2026-01-02T00:00:00Z', tags: [{ id: 'other' }] },
+    { id: 'd', status: 'active' },
+  ];
+  state.attention = new Map(['a', 'b', 'c', 'd'].map(id => [id, 'done']));
+  const mode = renderHook(useTaskListMode);
+  render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  const checkCount = (count: number) => {
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count, sessionIds: ['a', 'b', 'c', 'd'] }));
+    expect(navigation.result.current.tasks).toBe(count);
+  };
+  checkCount(4);
+  act(() => persistTags([[null, 'work'], [null, 'follow']], state.owner.dataOwnerId, 'tasks'));
+  checkCount(2);
+  act(() => mode.result.current.setMode('inbox'));
+  checkCount(4);
+  act(() => persistTags(['untagged'], state.owner.dataOwnerId, 'inbox'));
+  checkCount(2);
+  act(() => persistTags('all', state.owner.dataOwnerId, 'tasks'));
+  checkCount(2);
+  act(() => mode.result.current.setMode('tasks'));
+  checkCount(4);
 });
 
 it('excludes hidden task-created done sessions in inbox mode while preserving awaiting/error and mode isolation', () => {

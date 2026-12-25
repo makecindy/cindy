@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { mountPage, subscription } from '../../ui-page/harness';
+import { useTranslation } from 'react-i18next';
+import { ctx, mountPage, subscription } from '../../ui-page/harness';
+import { useTaskListMode } from '../../../src/renderer/hooks/useTaskListMode';
 import { WorktreeProvider } from '../../../src/renderer/contexts/WorktreeContext';
 import { OrcaRemoteLeadBadge } from '../../../src/renderer/features/cc-agent/OrcaRemoteLeadBadge';
 import { SessionOriginChip } from '../../../src/renderer/features/cc-agent/SessionOriginChip';
@@ -100,16 +102,28 @@ const sampleTasks: Session[] = [
   },
 ];
 
+const work = { id: 'preset:work', name: 'Work', color: 'indigo', favoriteOrder: null, revision: 1 } as const;
+const follow = { ...work, id: 'preset:follow-up', name: 'Follow up', color: 'pink' } as const;
+const tagTasks: Session[] = [
+  { ...base, id: 'both', title: '确认下周交付计划', tags: [work, follow] },
+  { ...base, id: 'work', title: '整理设计评审纪要', tags: [work] },
+  { ...base, id: 'follow', title: '跟进试用反馈', tags: [follow] },
+  { ...base, id: 'laptop', title: '复核移动端适配', deviceLinkDeviceId: 'laptop', deviceLinkDeviceName: 'Studio', tags: [work] },
+  { ...base, id: 'untagged', title: '整理阅读清单' },
+];
 const emptyCreators = new Map<string, ReadonlySet<string>>();
 const noop = () => {};
 
 function Fixture() {
+  const { t } = useTranslation();
+  const { mode } = useTaskListMode();
+  const tasks = ctx.case === 'tags' ? tagTasks : sampleTasks;
   const hidden = useMemo(() => new Set<string>(), []);
   const filter = useSidebarFilter(hidden, snapshot, []);
   const [open, setOpen] = useState(false);
   const visible = useMemo(
-    () => filterSidebarTasks(sampleTasks, filter, emptyCreators),
-    [filter],
+    () => filterSidebarTasks(tasks, filter, emptyCreators),
+    [tasks, filter],
   );
 
   return (
@@ -118,9 +132,9 @@ function Fixture() {
         <div className="flex h-full bg-[var(--content-area)] text-foreground">
         <aside className="flex w-[312px] shrink-0 flex-col border-r border-sidebar-border bg-sidebar p-3">
           <div className="mb-2 flex items-center justify-between px-1">
-            <span className="text-12 font-semibold text-[var(--text-secondary)]">任务列表</span>
+            <span className="text-12 font-semibold text-[var(--text-secondary)]">{t(`ccAgent.sidebar.taskListMode.${mode}`)}</span>
             <SidebarFilterPopover
-              filter={filter}
+              filter={{ ...filter, tagSessions: tasks }}
               allKnownProjects={[]}
               open={open}
               onOpenChange={setOpen}
@@ -141,7 +155,7 @@ function Fixture() {
               />
             ))}
           </div>
-          <div className="mt-3 border-t border-sidebar-border pt-2" data-testid="list-rows">
+          {ctx.case !== 'tags' && <div className="mt-3 border-t border-sidebar-border pt-2" data-testid="list-rows">
             {visible.slice(0, 3).map((session, index) => (
               <SessionCard
                 key={session.id}
@@ -157,9 +171,9 @@ function Fixture() {
                 onTogglePin={noop}
               />
             ))}
-          </div>
+          </div>}
         </aside>
-        <main className="flex flex-1 flex-col gap-3 p-4">
+        {ctx.case !== 'tags' && <main className="flex flex-1 flex-col gap-3 p-4">
           <div className="flex h-10 items-center rounded-xl border border-border bg-[var(--surface-elevated)] px-3">
             <span className="truncate text-sm font-medium">{sampleTasks[1]!.title}</span>
             <SessionOriginChip session={sampleTasks[1]!} />
@@ -168,7 +182,7 @@ function Fixture() {
             <span className="truncate text-sm font-medium">{sampleTasks[2]!.title}</span>
             <OrcaRemoteLeadBadge session={sampleTasks[2]!} />
           </div>
-        </main>
+        </main>}
       </div>
       </WorktreeProvider>
     </MemoryRouter>

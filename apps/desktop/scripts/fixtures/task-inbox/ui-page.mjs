@@ -16,7 +16,7 @@ export default {
       about: 'A dismissed worktree group stays hidden after switching to the list and back',
     },
     structure: {
-      about: 'Switch modes and filter automation tasks from the inbox menu',
+      about: 'Switch modes and keep tags, automation filters and display styles independent in the inbox',
       viewport: { width: 880, height: 560 },
     },
     list: { about: 'Default list-row presentation with inbox actions at narrow width' },
@@ -375,6 +375,36 @@ export default {
         await openMenu(inboxMode);
         await (await menuRow('ccAgent.sidebar.hideHeading')).press('ArrowRight');
       }
+      async function openTags() {
+        await openMenu();
+        await (await menuRow('ccAgent.sidebar.filterHeading')).press('ArrowRight');
+        await (await menuRow('taskTags.title')).press('ArrowRight');
+      }
+      const teammate = page.locator('[data-session-id="teammate"]');
+      const work = page.getByRole('menuitemcheckbox', { name: await ui.t('taskTags.presetWork'), exact: true });
+      const follow = page.getByRole('menuitemcheckbox', { name: await ui.t('taskTags.presetFollowUp'), exact: true });
+      const working = page.locator('[data-task-inbox-section="working"] > button');
+      const workingCount = () => working.locator('span').last().innerText();
+      const allWorking = await workingCount();
+      await openTags();
+      await work.press('Enter');
+      await report.waitFor({ state: 'detached' });
+      await follow.press('Space');
+      await report.waitFor();
+      assert.equal(await workingCount(), '1', 'The active task with both tags counts once');
+      assert.equal(await report.count(), 1);
+      await ui.capture('inbox-tags');
+      await closeMenu();
+      await toggle.click();
+      await teammate.waitFor();
+      await toggle.click();
+      await openTags();
+      assert.equal(await work.getAttribute('aria-checked'), 'true');
+      assert.equal(await follow.getAttribute('aria-checked'), 'true');
+      await page.keyboard.press('ArrowLeft');
+      await (await menuRow('ccAgent.sidebar.filterReset')).press('Enter');
+      assert.equal(await workingCount(), allWorking, 'Reset restores the untagged rows');
+      await closeMenu();
       await openHidden();
       const hide = page.getByRole('menuitemcheckbox', { name: await ui.t('ccAgent.sidebar.hideOptions.automations'), exact: true });
       assert.equal(await hide.getAttribute('aria-checked'), 'false');
@@ -388,7 +418,6 @@ export default {
       await toggle.click();
       await project.waitFor();
       await report.waitFor();
-      const teammate = page.locator('[data-session-id="teammate"]');
       await teammate.waitFor();
       assert.equal(await toggle.getAttribute('aria-description'), null, 'Task mode keeps the inbox filter for its dot');
       await openHidden(false);
@@ -409,21 +438,25 @@ export default {
       assert.equal(Number(await pending.locator('span').last().innerText()), count);
       await closeMenu();
 
-      const rowStyle = async (key) => page.getByRole('radio', { name: await ui.t(key), exact: true });
+      async function openRowStyle(key) {
+        await openSettings();
+        await (await menuRow('ccAgent.sidebar.displayHeading')).press('ArrowRight');
+        const item = page.getByRole('menuitem', { name: await ui.t(key), exact: true });
+        await item.waitFor();
+        return item;
+      }
       const compact = 'ccAgent.sidebar.viewStyleList';
       const wide = 'ccAgent.sidebar.viewStyleListWide';
-      await openSettings();
-      await (await rowStyle(compact)).click();
+      await (await openRowStyle(compact)).click();
       await closeMenu();
       await toggle.click();
       await project.waitFor();
-      await openSettings();
-      assert.equal(await (await rowStyle(wide)).getAttribute('aria-checked'), 'true', 'Regular list retains its own row style');
+      assert.equal(await (await openRowStyle(wide)).locator('svg.lucide-check').count(), 1, 'Regular list retains its own row style');
       await closeMenu();
       await toggle.click();
       await pending.waitFor();
-      await openSettings();
-      assert.equal(await (await rowStyle(compact)).getAttribute('aria-checked'), 'true', 'Inbox restores its row style');
+      assert.equal(await (await openRowStyle(compact)).locator('svg.lucide-check').count(), 1, 'Inbox restores its row style');
+      await page.keyboard.press('ArrowLeft');
       await (await menuRow('ccAgent.sidebar.taskListMode.inboxTips')).click();
       const introduction = page.getByRole('dialog', { name: await ui.t('featureIntro.taskInbox.title') });
       await introduction.waitFor();
