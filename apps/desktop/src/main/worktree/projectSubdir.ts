@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { isReviewSensitiveCredentialPath } from '@cindy/maker-core';
+import { isReviewSensitiveCredentialPath } from '@cindy/maker-core/sensitive-credential-paths';
 import { MANAGED_WORKTREE_DIR_NAMES } from '@cindy/maker-shared/worktree-paths';
 
 export function isSafeProjectSubdir(value: string): boolean {

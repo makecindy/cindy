@@ -20,6 +20,7 @@
     "./pi-extension-ui": "./src/agents/pi/extension-ui-capabilities.ts",
     "./pi-subagent-runs": "./src/agents/pi/pi-subagent-runs.ts",
     "./skill-scan-limits": "./src/agents/shared/skill-scan-limits.ts",
+    "./sensitive-credential-paths": "./src/agents/shared/sensitive-credential-paths.ts",
     "./handover-gate": "./src/handover-gate.ts",
     "./handover-error": "./src/handover-error.ts",
     "./runtime-owner-lock": {
