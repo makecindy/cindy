@@ -21,6 +21,14 @@ const tidyStatus = { type: 'object', properties: {
   cadence, isCustomCadence: flag, running: flag, lastRunAt: nullableNumber, lastOutcome: maybeText,
   lastSummary: text, lastTouchedBots: strings, nextEligibleAt: nullableNumber,
 } } as const;
+const tidyStatusWithRuns = { type: 'object', properties: {
+  ...tidyStatus.properties,
+  recentRuns: { type: 'array', optional: true, maxItems: 20, items: { type: 'object', properties: {
+    trigger: { ...text, enum: ['manual', 'scheduled'] }, startedAt: number, finishedAt: number,
+    outcome: { ...text, enum: ['idle', 'updated', 'error'] },
+    reason: { ...text, optional: true, enum: ['usage-limited', 'timeout', 'not-ready', 'no-model', 'failed'] },
+  } } },
+} } as const;
 const tidyRunResult = { type: 'object', properties: {
   outcome: { ...text, enum: ['idle', 'updated', 'skipped', 'error'] },
   summary: text,
@@ -104,6 +112,7 @@ export const WAVE4_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'maker:memory:tidy-run', timeoutMs: 780_000, params: [], result: tidyRunResult },
   { ...write, channel: 'maker:memory:tidy-set-cadence', params: [{ ...cadence, nullable: true }], result: tidyStatus },
   { ...read, channel: 'maker:memory:tidy-status', params: [], result: tidyStatus },
+  { ...read, channel: 'maker:memory:tidy-status:v2', params: [], result: tidyStatusWithRuns },
   { ...write, channel: 'maker:turn-change-set:apply', params: [id, id, action],
     result: { type: 'object', properties: { action, changed: flag, summary: changeSummary } } },
   { ...write, channel: 'worktree-recycle:control', params: [recycleControl], result: { type: 'void' } },

@@ -107,11 +107,36 @@ async function inspectJob(job: MacJob) {
   return { state: 'failed', nodeJob, runs, legacy: fields.get('minimum runtime') === '2' } as const;
 }
 
+export type MacStandbyStateCode =
+  | 'running'
+  | 'loaded'
+  | 'failed-legacy-node'
+  | 'failed-supervisor'
+  | 'missing'
+  | 'unknown';
+
+export interface MacStandbyStateDiagnostic {
+  stage: 'standby-state';
+  code: MacStandbyStateCode;
+}
+
 export class MacStandbyRecovery {
   private nodeJob = false;
   private failure?: { version: string; runs: number };
   private nextInstall?: { version: string | null; at: number };
   private nextFileCheck?: { version: string; at: number };
+  private lastState?: MacStandbyStateCode;
+
+  constructor(private readonly onState?: (diagnostic: MacStandbyStateDiagnostic) => void) {}
+
+  private reportState(status: Awaited<ReturnType<typeof inspectJob>>) {
+    const code: MacStandbyStateCode = status.state === 'failed'
+      ? status.nodeJob ? 'failed-legacy-node' : 'failed-supervisor'
+      : status.state;
+    if (code === this.lastState) return;
+    this.lastState = code;
+    this.onState?.({ stage: 'standby-state', code });
+  }
 
   get needsNodeRuntime() {
     return this.nodeJob;
@@ -128,6 +153,7 @@ export class MacStandbyRecovery {
     const previous = this.failure;
     this.failure = undefined;
     const status = await inspectJob(job);
+    this.reportState(status);
     this.nodeJob = status.nodeJob === true;
     if (status.state === 'unknown') return 'observe';
     if (status.state === 'loaded' || status.state === 'running') return 'wait';

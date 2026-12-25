@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
-import { projectSessionContextWindow, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
+import { projectSessionContextWindow, resolveShareClientDefaultWindow, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
 import { shouldRebuildForModelWindowSwitch } from '../../main/maker-ipc/contextOverflowRollover';
 
 const model: CatalogModel = {
@@ -110,6 +110,17 @@ describe('session context read projection', () => {
     expect(projectSessionContextWindow(legacy, () => null)).toBe(legacy);
   });
 
+  it('does not fill a shared route from the local namesake when rereading a session', () => {
+    const shared = { ...session, agentDeviceId: 'share:team', contextWindow: 0 };
+    const shareCatalog = { providers: [provider('openai', { ...model, contextWindow: 1_000_000 })] };
+    const read = (row: typeof shared & { contextWindowRuntime?: number; remoteHostId?: string }) =>
+      projectSessionContextWindow(row, route => resolveSessionContextWindow(catalog, route));
+    expect(resolveSessionContextWindow(shareCatalog, shared)).toBe(1_000_000);
+    expect(read(shared)).toEqual(shared);
+    expect(read({ ...shared, contextWindow: 400_000, contextWindowRuntime: 400_000 }).contextWindow).toBe(400_000);
+    expect(read({ ...shared, remoteHostId: 'ssh' }).contextWindow).toBe(272_000);
+  });
+
   it('uses the actual provider, preserving explicit long-window overrides', () => {
     const routes = {
       providers: [provider('openai'), provider('custom', { ...model, contextWindow: 872_000 })],
@@ -208,5 +219,14 @@ describe('route context window bounds', () => {
     expect(resolveRouteContextWindowBounds(catalog, 'claude-code', 'openai', row.id, 'share')).toEqual({
       providerId: 'openai', defaultWindow: 300_000, maxWindow: 1_000_000,
     });
+  });
+});
+
+describe('share client default window', () => {
+  it('caps a configured limit only when a catalog maximum is known', () => {
+    expect(resolveShareClientDefaultWindow(1_200_000, 400_000, 1_000_000)).toBe(1_000_000);
+    expect(resolveShareClientDefaultWindow(600_000, 400_000, 1_000_000)).toBe(600_000);
+    expect(resolveShareClientDefaultWindow(1_200_000, 400_000, null)).toBe(1_200_000);
+    expect(resolveShareClientDefaultWindow(null, 400_000, 1_000_000)).toBe(400_000);
   });
 });
