@@ -13,6 +13,7 @@ import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
+import { Session, type AgentSessionHandle } from '@cindy/maker-core';
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
@@ -23,7 +24,10 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { holdError } from '../agent/profile-hold.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.ts';
-import { createHostMakerLifecycleHooks } from '../agent/runtime.ts';
+import { createHostMakerLifecycleHooks, LOGGER } from '../agent/runtime.ts';
+import {
+  _resetInMemoryBackgroundCheckoutStateForTests, awaitBackgroundCheckout, createWorktree, getForSession,
+} from '../../../desktop/src/main/worktree/WorktreeManager.ts';
 import {
   HOST_FAMILY_ASSEMBLY, HOST_INLINE_REPLY_SCOPES, assembleHostFamilies, createHostReplyScopes,
 } from '../assembly/manifest.ts';
@@ -756,6 +760,63 @@ function breakableCheckout(f: Awaited<ReturnType<typeof fixture>>) {
     branches: (name: string) => git('branch', '--list', `*${name}*`).trim(),
   };
 }
+
+test('local Codex sends reject an incomplete staged checkout on first send, retry and restart', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const broken = breakableCheckout(f);
+  broken.fail();
+  const id = 'local-checkout';
+  const created = await createWorktree({ sessionId: id, baseRepo: f.repo, name: id, sourceBranch: 'main' });
+  assert.ok(created.ok, f.explain(created));
+  await awaitBackgroundCheckout(id);
+  assert.equal(fs.existsSync(broken.invoked), true);
+  assert.equal(fs.statSync(created.meta.path).isDirectory(), true);
+  assert.equal(getForSession(id)?.backgroundCheckoutPending, true);
+  const { beforeTurn } = createHostMakerLifecycleHooks(
+    { prepareStartOptions: async () => {} } as unknown as Parameters<typeof createHostMakerLifecycleHooks>[0], {});
+  const send = t.mock.fn(async () => {});
+  const open = (sessionId: string, workDir: string) => {
+    const stopped = Promise.withResolvers<void>();
+    return new Session({
+      id: sessionId, agentKind: 'codex', workDir, beforeTurn, logger: LOGGER, turnStallMs: 0,
+      capabilities: { sameTurnSteer: { supported: false } } as never,
+      handle: {
+        send, setInteractionResolver() {}, async close() { stopped.resolve(); },
+        async *events() { await stopped.promise; },
+      } as unknown as AgentSessionHandle,
+    });
+  };
+  const session = open(id, created.meta.path);
+  try {
+    const rejected = async () => {
+      await assert.rejects(session.send('inspect files'), (error: Error) => {
+        assert.match(error.message, /Git.*checkout/i);
+        assert.doesNotMatch(error.message, /fixture-break|break\.txt|local-checkout|cindy-worktree-life/);
+        return true;
+      });
+      assert.equal(send.mock.callCount(), 0);
+    };
+    await rejected();
+    await rejected();
+    _resetInMemoryBackgroundCheckoutStateForTests();
+    await rejected();
+  } finally {
+    await session.close();
+    _resetInMemoryBackgroundCheckoutStateForTests();
+  }
+  broken.fix();
+  const retry = await createWorktree({ sessionId: 'retry', baseRepo: f.repo, name: 'retry', sourceBranch: 'main' });
+  assert.ok(retry.ok, f.explain(retry));
+  await awaitBackgroundCheckout('retry');
+  assert.equal(checkedOutText(path.join(retry.meta.path, 'break.txt')), 'fixture\n');
+  const ready = open('retry', retry.meta.path);
+  try {
+    assert.equal((await ready.send('inspect files')).accepted, true);
+    assert.equal(send.mock.callCount(), 1);
+  } finally {
+    await ready.close();
+  }
+});
 
 function claimTask(f: Awaited<ReturnType<typeof fixture>>, sessionId: string) {
   f.db.prepare("INSERT INTO sessions (id, status, workspace_kind, working_dir, project_dir) VALUES (?, 'active', 'project', ?, ?)")

@@ -15,6 +15,7 @@ sources:
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/turnCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
@@ -73,8 +74,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-23
-verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
+verified: 2026-12-25
+verifiedRevision: a1d2cc913aaec56eddc91aa178456d0e03dd2151
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -99,6 +100,8 @@ When you turn on a separate copy on desktop or mobile, Cindy defaults to **On de
 The permission selector shows **Read-only snapshot** while a task uses the snapshot. The browser can only read approved documentation sites, and desktop tools are unavailable. If the snapshot blocks a URL, Cindy can tell you that the request never reached the site. The selected permission mode takes effect after Cindy checks out an isolated copy.
 
 For local desktop tasks, the chat shows the reserved branch while checkout is pending. The branch is created at checkout. Until then, plugin calls and external access are limited. A missing tool during this stage cannot diagnose plugin installation, authorization, or gateway health.
+
+If Git checkout fails in the background, Cindy blocks the next local turn in the incomplete copy even if its folder still exists. Check that Git can check out the selected branch locally. If sending again still fails, save any changes in the original copy, then start a new task with **New separate copy** turned on.
 
 In local Claude Code tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are still unavailable after checkout, check that the cindy-github plugin is installed, enabled and authorized.
 

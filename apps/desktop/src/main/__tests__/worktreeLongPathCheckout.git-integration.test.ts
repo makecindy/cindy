@@ -8,6 +8,7 @@ import { app } from 'electron';
 import { getBranchName } from '../../shared/managedWorktreeBranches';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import { _resetInMemoryBackgroundCheckoutStateForTests, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
+import { ensureLocalTurnCheckout } from '../worktree/turnCheckoutCore';
 import { clearBackgroundCheckoutFailure, recordBackgroundCheckoutFailure } from '../worktree/backgroundCheckoutFailure';
 import * as gitCommands from '../worktree/gitExec';
 import { releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
@@ -17,6 +18,7 @@ import type { WorktreeMeta } from '../worktree/types';
 const registry = vi.hoisted(() => new Map<string, WorktreeMeta>());
 vi.mock('../worktree/worktreeStore', () => ({
   get: (id: string) => registry.get(id),
+  getForRead: (id: string) => registry.get(id),
   captureOwnerStamp: () => ({ dataOwnerId: 'active', ownerGeneration: 1 }),
   set: async (id: string, meta: WorktreeMeta) => { registry.set(id, meta); },
 }));
@@ -38,7 +40,7 @@ beforeEach(async () => {
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('GIT_')) vi.stubEnv(key, undefined);
   }
-  vi.stubEnv('GIT_CONFIG_GLOBAL', os.devNull);
+  vi.stubEnv('GIT_CONFIG_GLOBAL', process.platform === 'win32' ? 'NUL' : os.devNull);
   vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
   root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-checkout-')));
   vi.spyOn(app, 'getPath').mockReturnValue(root);
@@ -91,6 +93,15 @@ it.each(['cached', 'restart'])('repairs only never-written long files after %s f
   expect((await git(tree, 'diff', '--cached', '--name-only')).stdout).toBe('');
   expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
   await expect(ensureBackgroundCheckoutReady(id)).resolves.toBeUndefined();
+});
+
+it('allows a local turn after recovering missing long paths without overwriting edits', async () => {
+  const local = { id, workDir: tree, agentKind: 'codex', agentDeviceId: null, remoteHostId: null } as const;
+  await ensureLocalTurnCheckout(local);
+  expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
+  expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
+  expect(await fs.readFile(path.join(tree, 'short.txt'), 'utf8')).toBe('my edits');
+  await expect(ensureLocalTurnCheckout(local)).resolves.toBeUndefined();
 });
 
 it('preserves a failed post-checkout hook after restart even when all long paths are present', async () => {

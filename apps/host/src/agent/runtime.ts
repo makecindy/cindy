@@ -1,7 +1,7 @@
 import { reconcileOrcaRemoteWorkerBeforePublish } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../../../desktop/src/main/projectDirectoryRuntime.js';
-import { ensureBackgroundCheckoutReady } from '../../../desktop/src/main/worktree/WorktreeManager.js';
+import { ensureLocalTurnCheckout } from '../../../desktop/src/main/worktree/turnCheckoutCore.js';
 import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxiliaryUsage.js';
 import { getDesktopClaudeReadOnlyAllowedTools, getDesktopMcpToolApprovalPolicy } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
 import { claudeSubagentUsageBridge } from '../../../desktop/src/main/maker-host/claude-subagent-usage-bridge.js';
@@ -544,9 +544,7 @@ export function createHostMakerLifecycleHooks(
   return explicitPorts<MakerDeps['lifecycleHooks']>({
     beforeTurn: async (session, signal, start) => {
       if (checkSshDispatch(session.id, session)) return;
-      if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
-        await ensureBackgroundCheckoutReady(session.id, signal);
-      }
+      await ensureLocalTurnCheckout(session, signal);
       await applyProjectDirectoriesForTurn(session, start);
     },
     assertUserInputSupported: (session, message) => {

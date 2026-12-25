@@ -903,6 +903,58 @@ describe('createWorktree naming authority', () => {
     await manager.awaitBackgroundCheckout(sessionId);
   });
 
+  it('allows ordinary turns during a live checkout and after success while local ACP waits', async () => {
+    const { ensureLocalTurnCheckout } = await import('../worktree/turnCheckoutCore');
+    const previousGit = gitExecMock.getMockImplementation()!;
+    const checkout = Promise.withResolvers<{ stdout: string; stderr: string }>();
+    gitExecMock.mockImplementation((args: string[], ...rest: unknown[]) =>
+      args[0] === 'checkout' && !args.includes('--') ? checkout.promise : previousGit(args, ...rest));
+    const id = 'live-checkout';
+    const created = await manager.createWorktree({ sessionId: id, baseRepo, name: id, sourceBranch: 'main' });
+    expect(created).toMatchObject({ ok: true, meta: { backgroundCheckoutPending: true } });
+    if (!created.ok) return;
+    const local = { id, workDir: created.meta.path, agentDeviceId: null, remoteHostId: null };
+    const abort = new AbortController();
+    try {
+      const waiting = ensureLocalTurnCheckout({ ...local, agentKind: 'acp' }, abort.signal);
+      await ensureLocalTurnCheckout({ ...local, agentKind: 'codex' });
+      expect(manager.hasActiveBackgroundCheckout(id)).toBe(true);
+      abort.abort(new Error('cancel waiting'));
+      await expect(waiting).rejects.toBe(abort.signal.reason);
+    } finally {
+      checkout.resolve({ stdout: '', stderr: '' });
+      await manager.awaitBackgroundCheckout(id);
+    }
+    expect(storeMap.get(id)?.backgroundCheckoutPending).toBeUndefined();
+    await expect(ensureLocalTurnCheckout({ ...local, agentKind: 'codex' })).resolves.toBeUndefined();
+  });
+
+  it('blocks only local turns using the failed checkout and never exposes the Git error', async () => {
+    const { ensureLocalTurnCheckout } = await import('../worktree/turnCheckoutCore');
+    const previousGit = gitExecMock.getMockImplementation()!;
+    gitExecMock.mockImplementation(async (args: string[], ...rest: unknown[]) => {
+      if (args[0] === 'checkout' && !args.includes('--')) throw new Error('filter failed in ' + baseRepo);
+      return previousGit(args, ...rest);
+    });
+    const id = 'broken-checkout';
+    const created = await manager.createWorktree({ sessionId: id, baseRepo, name: id, sourceBranch: 'main' });
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    await manager.awaitBackgroundCheckout(id);
+    const local = { id, workDir: created.meta.path, agentKind: 'pi', agentDeviceId: null, remoteHostId: null } as const;
+    for (const agentKind of ['pi', 'claude-code', 'codex'] as const) {
+      await expect(ensureLocalTurnCheckout({ ...local, agentKind, workDir: path.join(local.workDir, 'src') }))
+        .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: expect.stringMatching(/Git checkout/) });
+    }
+    await expect(ensureLocalTurnCheckout(local)).rejects.not.toThrow(baseRepo);
+    await ensureLocalTurnCheckout({ ...local, remoteHostId: 'ssh' });
+    await ensureLocalTurnCheckout({ ...local, agentDeviceId: 'device' });
+    await ensureLocalTurnCheckout({ ...local, workDir: baseRepo });
+    await ensureLocalTurnCheckout({ ...local, workDir: local.workDir + '-other' });
+    const cancelled = AbortSignal.abort(new Error('cancel turn'));
+    await expect(ensureLocalTurnCheckout(local, cancelled)).rejects.toBe(cancelled.reason);
+  });
+
   it('ensureBackgroundCheckoutReady waits, supports abort, and retains failures until removal succeeds', async () => {
     const previousGit = gitExecMock.getMockImplementation()!;
     let finishOk!: () => void;

@@ -15,6 +15,7 @@ sources:
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/turnCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
@@ -73,8 +74,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-23
-verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
+verified: 2026-12-25
+verifiedRevision: a1d2cc913aaec56eddc91aa178456d0e03dd2151
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -99,6 +100,8 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 任务使用快照时，权限选择器旁会显示 **只读快照**。浏览器只能读取指定文档站，桌面操作工具暂不可用。如果快照拦截了网址，Cindy 可以说明请求尚未发往网站。检出隔离副本后，所选权限档生效。
 
 桌面本机任务在等待检出时会显示预留分支名，正式检出时才会创建该分支。检出前，插件调用和外部访问受限。此时缺少工具入口，无法据此判断插件是否已安装、是否获得授权或网关是否正常。
+
+如果 Git 后台检出失败，即使独立副本的目录还在，Cindy 也会阻止本机任务在不完整的副本中开始下一轮。请先检查本地仓库能否正常检出所选分支。如果重发仍失败，保留原副本中的改动，再新建任务并选择 **新建独立副本**。
 
 本机 Claude Code 从只读快照创建隔离副本前，会先请你确认。如果快照限制了外部仓库查询，切换到自动模式仍会保留快照。你可以在原任务里说“请申请创建隔离副本，继续刚才的查询”。确认创建后，Cindy 会检出同一提交并继续。命令和联网请求仍按当前权限处理。拒绝创建会保留只读状态。正式检出后如果 GitHub 查询仍不可用，请检查 cindy-github 插件是否已安装、启用并获得授权。
 
