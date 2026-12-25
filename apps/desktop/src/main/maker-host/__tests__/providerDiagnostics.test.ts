@@ -855,6 +855,9 @@ describe('ordinary Responses connection probes', () => {
     ] }, ok: true },
     { name: 'nested errors are not provider failures', body: { metadata: { error: { message: 'private fixture detail' } } }, ok: true },
     { name: 'legacy empty response', body: {}, ok: true },
+    { name: 'long error after padding', body: { padding: 'x'.repeat(17000), error: { message: 'private fixture detail' } }, ok: false },
+    { name: 'long completed response', body: { padding: 'x'.repeat(17000), status: 'completed' }, ok: true },
+    { name: 'response beyond the inspection limit', body: { padding: 'x'.repeat(1024 * 1024), status: 'completed' }, ok: false },
   ])('checks $name after a JSON keepalive', async ({ body, ok }) => {
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       expect(String(url)).toBe('http://127.0.0.1:38383/v1/responses');
@@ -869,7 +872,7 @@ describe('ordinary Responses connection probes', () => {
     } }, fetchImpl);
     expect(fetchImpl).toHaveBeenCalledOnce();
     expect(result).toMatchObject({ ok, modelId: 'probe-model',
-      ...(!ok ? { code: 'UPSTREAM_ERROR', status: 200 } : {}) });
+      ...(!ok ? { code: 'INVALID_PROBE_RESPONSE', status: 200 } : {}) });
     expect(JSON.stringify([result, probeLog.warn.mock.calls])).not.toContain('private fixture detail');
   });
 });

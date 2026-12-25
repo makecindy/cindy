@@ -99,6 +99,7 @@ const log = createMakerLogger('provider-probe');
 
 const PROBE_TIMEOUT_MS = 10_000;
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
+const MAX_RESPONSES_PROBE_BODY_BYTES = 1024 * 1024;
 
 export interface ProviderProbeSpec {
   providerId?: string;
@@ -555,10 +556,13 @@ export function createProviderDiagnostics({ outboundFetch, keyReader, oauthProbe
         await observe(raw).catch(() => {});
         return { ok: true, latencyMs };
       }
-      const raw = await readBoundedResponseText(res, MAX_ERROR_BODY_BYTES).catch(() => '');
-      await observe(raw).catch(() => {});
-      if (wire === 'openai-responses' && hasExplicitResponsesFailure(raw)) {
-        return { ok: false, code: 'UPSTREAM_ERROR', status: res.status, latencyMs };
+      const raw = await readBoundedResponseText(res, wire === 'openai-responses'
+        ? MAX_RESPONSES_PROBE_BODY_BYTES + 1 : MAX_ERROR_BODY_BYTES).catch(() => null);
+      await observe(raw ?? '').catch(() => {});
+      if (wire === 'openai-responses' && (raw === null
+        || Buffer.byteLength(raw, 'utf8') > MAX_RESPONSES_PROBE_BODY_BYTES
+        || hasExplicitResponsesFailure(raw))) {
+        return { ok: false, code: 'INVALID_PROBE_RESPONSE', status: res.status, latencyMs };
       }
       return { ok: true, latencyMs };
     }
