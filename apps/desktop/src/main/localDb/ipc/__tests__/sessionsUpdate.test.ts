@@ -3164,6 +3164,26 @@ it.each(['logical', 'physical'])('excludes a managed worktree in the %s path of 
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
 });
 
+it('keeps a new local task in an existing visible project folder that is not registered', async () => {
+  const db = h.sqlite!;
+  const root = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const projectDir = `${root}/existing-project`;
+  const plainDir = `${root}/plain-folder`;
+  await mkdir(projectDir);
+  await mkdir(plainDir);
+  db.prepare(`
+    INSERT INTO sessions (id, working_dir, project_dir, agent_kind, workspace_kind, created_at, updated_at)
+    VALUES (?, ?, ?, 'codex', 'project', 1, 1)
+  `).run('existing-project-task', projectDir, projectDir);
+  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
+  await expect(invokeCreate({
+    id: 'from-existing-project', workingDir: projectDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'project', workingDir: projectDir, projectDir });
+  await expect(invokeCreate({
+    id: 'from-plain-folder', workingDir: plainDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture',
+  })).resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+});
+
 it('only infers visible, ready local imports and respects exact registration and explicit opt-out', async () => {
   const db = h.sqlite!;
   const workingDir = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;

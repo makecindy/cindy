@@ -152,6 +152,32 @@ async function hasImportedProject(context: LocalProjectContext, directory: strin
   return !!match;
 }
 
+async function hasVisibleLocalProjectSession(context: LocalProjectContext, directory: string) {
+  const logical = validateLocalProjectDirectory(directory);
+  if (!logical.ok || !workingDirEquals(logical.workingDir, directory)) return false;
+  const [match] = await context.client.drizzle
+    .select({ id: sessions.id })
+    .from(sessions)
+    .leftJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
+    .where(and(
+      or(
+        eq(sessions.projectDir, directory),
+        and(isNull(sessions.projectDir), eq(sessions.workingDir, directory)),
+      ),
+      eq(sessions.workspaceKind, 'project'),
+      isNull(sessions.remoteHostId),
+      isNull(sessions.hiddenAt),
+      ne(sessions.status, 'deleted'),
+      or(
+        isNull(sessionImports.sessionId),
+        and(ne(sessionImports.source, 'shared'), eq(sessionImports.status, 'ready')),
+      ),
+    ))
+    .limit(1);
+  context.assertCurrent();
+  return !!match;
+}
+
 async function nearestVisibleProject(
   context: LocalProjectContext,
   workingDir: string,
@@ -166,9 +192,12 @@ async function nearestVisibleProject(
   const requested = path.normalize(workingDir);
   for (let directory = requested; ;) {
     const match = rows.find((row) => workingDirEquals(row.path, directory));
-    const imported = !match && mode !== 'registered' && directory === requested &&
-      !hidden?.has(identity(workingDir)) && await hasImportedProject(context, workingDir);
-    if (match || imported) {
+    const existingProject = !match && mode !== 'registered' && directory === requested &&
+      !hidden?.has(identity(workingDir)) && (
+        await hasImportedProject(context, workingDir) ||
+        (mode === 'user' && await hasVisibleLocalProjectSession(context, workingDir))
+      );
+    if (match || existingProject) {
       if (!hidden) throwIpcError('PRECONDITION_FAILED', 'Sidebar project visibility is not available yet');
       const candidate = match?.path ?? workingDir;
       if (!hidden.has(identity(candidate))) {
