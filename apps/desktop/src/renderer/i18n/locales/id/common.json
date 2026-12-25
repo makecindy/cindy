@@ -14793,6 +14793,19 @@
       "fullThread": "Obrolan lengkap",
       "threadClosed": "Obrolan Rekan di giliran ini telah berakhir · hanya untuk dilihat"
     },
+    "folders": {
+      "label": "Pindahkan ke folder",
+      "create": "Folder baru",
+      "createAndMove": "Buat dan pindahkan",
+      "none": "Tanpa folder",
+      "name": "Nama folder",
+      "rename": "Ubah nama folder",
+      "remove": "Hapus folder",
+      "removeHint": "Jika “{{name}}” dihapus, anggotanya kembali ke Tanpa folder. Semua percakapan tetap tersimpan.",
+      "manage": "Kelola folder “{{name}}”",
+      "duplicate": "Nama folder ini sudah digunakan",
+      "failed": "Gagal menyimpan folder. Coba lagi."
+    },
     "groupChat": {
       "mask": {
         "toolAccess": "Izin tool",

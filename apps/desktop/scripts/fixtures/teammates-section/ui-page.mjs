@@ -28,6 +28,21 @@ export default {
     'src/renderer/features/bots/BotDeleteDialog': 'export const BotDeleteDialog=()=>null;',
   },
   cases: {
+    'partner-folders': {
+      about: '本机和远程伙伴新建、加入、折叠、重命名、移出和解散编组',
+      data: {
+        profiles: [
+          { ...profiles[0], name: '源码开发', lastMessageAt: Date.now() - 60000, avatar: 'cindy://avatar/preset/dash', lastMessagePreview: '已整理本周提交' },
+          { ...profiles[1], name: '投流操盘手', lastMessageAt: Date.now() - 180000, avatar: 'cindy://avatar/preset/lizi', lastMessagePreview: '日报已更新' },
+          { ...profiles[2], name: '面试系统开发', lastMessageAt: Date.now() - 300000, lastMessagePreview: '已完成问题清单' },
+        ],
+        remoteBots: [
+          { id: 'mate-1', name: '界面设计师', deviceId: 'studio', deviceName: 'Mac Studio', avatar: 'cindy://avatar/preset/cindy',
+            avatarColor: 'blue', online: true, connectionKnown: true, preview: '设计稿已就绪', pinned: false, activityAt: Date.now() - 420000 },
+        ],
+        route: '/bots/mate-1',
+      },
+    },
     'startup-read-pending': {
       about: '#9706: initial read is pending; show loading instead of implying no buddies',
       data: { profiles: [], remoteBots: [], route: '/bots', loadState: 'pending' },
@@ -409,6 +424,46 @@ export default {
     },
   },
   async check(page, ui) {
+    if (ui.case === 'partner-folders') {
+      const label = key => ui.t('bots.folders.' + key);
+      const item = async key => page.getByRole('menuitem', { name: await label(key), exact: true });
+      const open = async name => {
+        await page.getByText(name, { exact: true }).click({ button: 'right' });
+        await (await item('label')).hover();
+        await (await item('create')).waitFor();
+      };
+      const manage = async name => page.getByRole('button', { name: await ui.t('bots.folders.manage', { name }), exact: true });
+      await open('源码开发');
+      await (await item('create')).click();
+      const input = page.getByRole('textbox', { name: await label('name') });
+      await input.fill('产品研发');
+      await page.getByRole('button', { name: await label('createAndMove') }).click();
+      await open('界面设计师');
+      await ui.capture('folder-menu');
+      await page.getByRole('menuitemradio', { name: '产品研发' }).click();
+      const heading = page.locator('button[aria-expanded][title="产品研发"]');
+      await heading.getByText('2').waitFor();
+      await ui.capture('folder-expanded');
+      await heading.click();
+      await page.getByText('源码开发', { exact: true }).waitFor({ state: 'hidden' });
+      assert.equal(await page.getByText('界面设计师', { exact: true }).count(), 0);
+      await ui.capture('folder-collapsed');
+      await (await manage('产品研发')).click();
+      await (await item('rename')).click();
+      await input.fill('研发');
+      await input.press('Enter');
+      await page.locator('button[aria-expanded][title="研发"]').click();
+      await open('界面设计师');
+      await page.getByRole('menuitemradio', { name: await label('none') }).click();
+      await page.locator('button[title="研发"]').getByText('1').waitFor();
+      await (await manage('研发')).click();
+      await (await item('remove')).click();
+      await page.getByRole('button', { name: await label('remove'), exact: true }).click();
+      await (await manage('研发')).waitFor({ state: 'detached' });
+      assert.equal(await page.getByText('源码开发', { exact: true }).count(), 1);
+      assert.equal(await page.getByText('界面设计师', { exact: true }).count(), 1);
+      return;
+    }
     if (ui.case === 'nested-collapsed-spacing') {
       const section = page.locator('[data-sidebar-section="teammates"]');
       await section.getByTestId('bot-nested-toggle').nth(1).waitFor();

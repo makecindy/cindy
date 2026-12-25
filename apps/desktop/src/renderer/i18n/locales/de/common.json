@@ -14811,6 +14811,19 @@
       "fullThread": "Vollständige Unterhaltung",
       "threadClosed": "Diese Unterhaltung zwischen Freunden ist beendet · nur ansehen"
     },
+    "folders": {
+      "label": "In Ordner verschieben",
+      "create": "Neuer Ordner",
+      "createAndMove": "Erstellen und verschieben",
+      "none": "Ohne Ordner",
+      "name": "Ordnername",
+      "rename": "Ordner umbenennen",
+      "remove": "Ordner entfernen",
+      "removeHint": "Wenn du „{{name}}“ entfernst, werden die Mitglieder wieder unter „Ohne Ordner“ angezeigt. Alle Chats bleiben erhalten.",
+      "manage": "Ordner „{{name}}“ verwalten",
+      "duplicate": "Dieser Ordnername ist bereits vergeben",
+      "failed": "Ordner konnten nicht gespeichert werden. Bitte erneut versuchen."
+    },
     "groupChat": {
       "mask": {
         "toolAccess": "Tool-Zugriff",

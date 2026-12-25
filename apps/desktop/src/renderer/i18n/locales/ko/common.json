@@ -14740,6 +14740,19 @@
       "fullThread": "전체 대화",
       "threadClosed": "이번 동반자 간 대화가 끝났습니다 · 보기 전용"
     },
+    "folders": {
+      "label": "폴더로 이동",
+      "create": "새 폴더",
+      "createAndMove": "만들고 이동",
+      "none": "미분류",
+      "name": "폴더 이름",
+      "rename": "폴더 이름 변경",
+      "remove": "폴더 삭제",
+      "removeHint": "‘{{name}}’ 폴더를 삭제하면 구성원이 미분류로 돌아갑니다. 모든 대화는 유지됩니다.",
+      "manage": "‘{{name}}’ 폴더 관리",
+      "duplicate": "이미 사용 중인 폴더 이름입니다",
+      "failed": "폴더를 저장하지 못했습니다. 다시 시도하세요."
+    },
     "groupChat": {
       "mask": {
         "toolAccess": "도구 권한",
