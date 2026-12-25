@@ -847,6 +847,6 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     await server.close();
     daemon = null;
     expect(server.getStatus().upstream.upgrading).toBe(false);
-    expect(reconciled).toEqual([[], ['cap-b']]);
+    expect(reconciled).toEqual([[], ['cap-b'], ['cap-b']]);
   });
 });

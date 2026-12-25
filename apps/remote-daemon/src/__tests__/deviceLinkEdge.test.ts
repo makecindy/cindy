@@ -894,6 +894,69 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
     }
   });
 
+  it('resets inbound links that negotiated while upgrading when the upgrade grace expires with upstream still attached', async () => {
+    relay = await createLoopbackRelay();
+    const daemonRoot = path.join(tmpRoot, 'upgrade-grace-attached-reset');
+    let clock = 5_000_000;
+    daemon = new RemoteDaemonServer({
+      rootDir: daemonRoot,
+      version: '0.1.0',
+      now: () => clock,
+      upstreamUpgradeGraceMs: 180_000,
+      initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] },
+      adapter: { platform: 'darwin', listDisplays: async () => [], canControl: async () => true },
+    });
+    const edgeManager = new RemoteDaemonEdgeManager({ daemon });
+    daemon.attachEdgeManager(edgeManager);
+    await daemon.start();
+
+    const sameCaps = [DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1];
+    desktop = new RemoteDaemonBridgeClient({
+      rootDir: daemonRoot,
+      kind: 'desktop',
+      appVersion: '2.0.0',
+      capabilities: sameCaps,
+      onInvoke: async () => ({ ok: true }),
+    });
+    await desktop.connect();
+
+    await edgeManager.applyConfig({
+      mode: 'delegated-relay',
+      deviceName: 'Upgrade-Mac',
+      wsUrl: relay.url,
+      accessToken: 'upgrade-token',
+    });
+    await vi.waitFor(() => expect(daemon!.getStatus().deviceLinkConnected).toBe(true));
+
+    try {
+      const openPeer = async (peer: string, id: string) => {
+        const acceptPromise = relay!.nextFrame((e) => e.kind === 'link-accept' && e.dst === peer);
+        relay!.sendToDaemon({
+          v: PROTOCOL_VERSION,
+          kind: 'link-open',
+          id,
+          src: peer,
+          dst: 'daemon-dev-1',
+          payload: { controllerName: peer, protocolVersion: PROTOCOL_VERSION, appVersion: '2.0.0', capabilities: [] },
+        });
+        return (await acceptPromise).payload as { capabilities?: string[] };
+      };
+
+      desktop.prepareForAppUpgrade('2.1.0');
+      await vi.waitFor(() => expect(daemon!.getStatus().upstream.upgrading).toBe(true));
+      expect((await openPeer('during-upgrade-peer', 'open-during-attached')).capabilities).toEqual([]);
+
+      clock += 180_000;
+      expect(daemon!.getStatus().upstream.upgrading).toBe(false);
+      expect(edgeManager.edge!.getInboundLinks()).toEqual([]);
+      const reset = await relay.nextFrame((e) => e.kind === 'link-close' && e.dst === 'during-upgrade-peer');
+      expect((reset.payload as { reason?: string }).reason).toBe('transport-timeout');
+      expect((await openPeer('during-upgrade-peer', 'reopen-after-grace')).capabilities).toEqual(sameCaps);
+    } finally {
+      edgeManager.dispose();
+    }
+  });
+
   it('forwards outbound link/invoke/close and inbound presence/push/link-close across the daemon bridge and fails closed on disallowed channels or disconnect', async () => {
     relay = await createLoopbackRelay();
     const daemonRoot = path.join(tmpRoot, 'outbound-bridge');

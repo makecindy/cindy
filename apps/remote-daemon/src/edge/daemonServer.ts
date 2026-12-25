@@ -298,14 +298,16 @@ export class RemoteDaemonServer {
     }
   }
 
-  private clearUpstreamUpgrading(options?: { reconcileIfDetached?: boolean; emitState?: boolean }): void {
+  private clearUpstreamUpgrading(options?: { reconcileCapabilities?: boolean; emitState?: boolean }): void {
     const wasUpgrading = this.upstreamUpgrading;
     this.upstreamUpgrading = false;
     this.upstreamUpgradingSince = null;
     this.clearUpstreamUpgradeTimer();
     if (!wasUpgrading) return;
-    if (options?.reconcileIfDetached && !this.upstream) {
-      this.edgeManager?.reconcileUpstreamCapabilities([]);
+    if (options?.reconcileCapabilities) {
+      this.edgeManager?.reconcileUpstreamCapabilities(
+        this.upstream ? [...this.upstream.capabilities] : [],
+      );
     }
     if (options?.emitState) {
       this.emitEdgeState();
@@ -316,7 +318,7 @@ export class RemoteDaemonServer {
     if (!this.upstreamUpgrading) return false;
     const anchor = this.upstreamDetachedAt ?? this.upstreamUpgradingSince;
     if (anchor === null || this.now() - anchor < this.upstreamUpgradeGraceMs) return false;
-    this.clearUpstreamUpgrading({ reconcileIfDetached: true, emitState: true });
+    this.clearUpstreamUpgrading({ reconcileCapabilities: true, emitState: true });
     return true;
   }
 
