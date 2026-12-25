@@ -7565,6 +7565,7 @@ async function openGroupOutsideHomeFilter(t, tag, respond) {
     openLink: async host => { links.push(['open', host]); linked = true; return { capabilities: [] }; },
     closeLink: host => { links.push(['close', host]); linked = false; },
     invoke: async (host, { channel, args }) => {
+      if (host === 'mac-a' && channel === 'device-link:media:fetch') return respond('media', args[0]);
       if (host !== 'mac-a' || !channel.startsWith('maker:remote-resources:')) return { ok: true, result: [] };
       const action = channel.split(':').at(-1);
       calls.push(action);
@@ -7586,8 +7587,8 @@ async function openGroupOutsideHomeFilter(t, tag, respond) {
   await app.openCompanion(key);
   return { app, key, links, calls, listed: () => app.state.companions.some(row => row.key === key) };
 }
-const localGroupPage = ref => ({ ok: true, result: { ref, blocks: [{ primitive: 'bot-group-chat', data: { id: 'local', name: 'Mac A Group',
-  members: [], messages: [{ id: 'm1', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Writer', content: 'hello', createdAt: 100 }] } }] } });
+const localGroupPage = (ref, members = []) => ({ ok: true, result: { ref, blocks: [{ primitive: 'bot-group-chat', data: { id: 'local', name: 'Mac A Group',
+  members, messages: [{ id: 'm1', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Writer', content: 'hello', createdAt: 100 }] } }] } });
 const hostFailure = code => ({ ok: false, error: { code, message: code } });
 
 test('a local group outside the home filter opens, and a reply survives leaving or failing', async t => {
@@ -7654,6 +7655,22 @@ test('a local group outside the home filter closes when its computer revokes acc
   assert.equal(listed(), false);
   assert.deepEqual(app.state.cloudMessages, []);
   assert.deepEqual(app.state.devices.map(device => device.id), ['mac-b']);
+});
+
+test('a hosted member portrait outside the home filter loads from that computer', async t => {
+  const managed = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=', 'base64');
+  const media = [];
+  const { app } = await openGroupOutsideHomeFilter(t, 'local-group-portrait', (action, request) => {
+    if (action === 'get') return localGroupPage(request.ref, [{ botId: 'writer', name: 'Writer', avatar: managed }]);
+    if (action === 'media') { media.push(request); return { ok: true, result: { size: png.length, mimeType: 'image/png', inlineBase64: png.toString('base64') } }; }
+    return hostFailure('NOT_FOUND');
+  });
+  const member = app.state.cloudProfile.members.find(item => item.id === 'writer');
+  assert.equal(member.avatarImage, managed);
+  assert.equal(await app.companionAvatar(member, () => true), 'data:image/png;base64,' + png.toString('base64'));
+  assert.deepEqual(media, [{ url: managed, thumbnail: true, prepareOnly: false }]);
+  assert.equal(app.home.peers.has('mac-a'), false);
 });
 
 test('task list folds repeated automation runs before project collapse while inbox keeps runs unfolded', async t => {
