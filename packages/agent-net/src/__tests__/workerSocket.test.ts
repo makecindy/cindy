@@ -537,6 +537,19 @@ parentPort.on('message', (m) => {
   expect(sockets[2].terminate).not.toHaveBeenCalled();
 });
 
+it('reports itself as closing from the close request on, before its relay connection is counted down', async () => {
+  const { socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 60_000, timeoutMs: 120_000 } });
+  await vi.waitFor(() => expect(socket.relayConnected()).toBe(true));
+  expect(socket.closing()).toBe(false);
+  const closed = once(socket, 'close');
+  socket.close();
+  expect(socket.relayConnected()).toBe(true);
+  expect(socket.closing()).toBe(true);
+  socket.terminate();
+  await closed;
+  expect(socket.closing()).toBe(true);
+});
+
 it('caches and freezes verified delegations in scopedPeerTarget across guest and host branches while enforcing expiry, clock rollback, replaceClient, and revocation', async () => {
   const { createDelegation, generateIdentity, issueCertificate, signature } = await import('@cindy/agent-net-relay');
   const { delegationPayload } = await import('@cindy/agent-net-protocol');

@@ -1708,7 +1708,7 @@
     "INVALID_PARAMS": "引數無效，請察之而後再試。",
     "PRECONDITION_FAILED": "今之狀態下不能行此操作，請稍後再試。",
     "PROVIDER_GROUP_CHANGED": "機組已於他處修改，此番操作未行。請察最新設定而後重為之",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：不能確知今差事已用之上下文。請留今模型，或新開差事後再擇",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：今差事已用上下文之長短未明，故不知所欲用者能否容之。請留今模型，或新開差事後再擇",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未易：不能確知今模型之上下文視窗。請察自訂模型之視窗設定；若不能改，請留今模型或新開差事",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未易：不能確知目標模型之上下文視窗。若為自訂模型，請於設此連接之機，往「規制 → 模型供方」，擇其連接，於該模型之「進階之設」中，以模型實有之視窗填「上下文上限」，再擇該模型。若不能改，請另擇模型或新開差事",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未易：遠端差事不能為較小之上下文視窗安全整理上下文。請留今模型，或新開差事後擇目標模型",
@@ -2759,7 +2759,18 @@
         "importWriteError": "主題無法儲存，請查磁碟空間與權柄",
         "importInternalError": "此卷無法讀取或處理，請重擇之",
         "openDirFailed": "啟目錄未成：{{error}}",
-        "refreshed": "此機主題已重整"
+        "refreshed": "此機主題已重整",
+        "installed": "已納之題",
+        "installedNote": "每題可獨去；同包他題仍存，待其包無餘題方清包檔。",
+        "remove": "去 {{name}}（{{type}}）",
+        "removeConfirm": "去 {{name}}（{{type}}）乎？",
+        "removeDetail": "所去者僅此一題。同包他題仍可用；此包無餘題時，並清其包檔。",
+        "removeConfirmAction": "去此題",
+        "removeSuccess": "已去 {{name}}（{{type}}）",
+        "removeFailed": "未能去 {{name}}（{{type}}），請察題目錄之權而後試",
+        "removeNotFound": "{{name}}（{{type}}）已不在所納之列，已重整其目",
+        "removeBusy": "別有題務方行，少頃再試",
+        "removeInvalid": "此題不可於此去之"
       },
       "font": {
         "reset": "復預設",
@@ -5973,6 +5984,10 @@
         "reset": "復常例",
         "unavailable": "所擇目錄今不可達；新言談暫用 Cindy 所掌之專用目錄。"
       },
+      "syncDesktopReplies": {
+        "title": "同步電腦端之覆於微信",
+        "hint": "開之，則所繫個人微信言談中自電腦端所起之輪，助手終稿亦送達對應微信聯絡人；惟不並傳中間進度、工具呼叫及誤。"
+      },
       "unbind": {
         "title": "解繫個人微信？",
         "description": "解繫則止收遣、刪此機微信憑證，並清未竟之行。已立之 Cindy 差事、舊訊與已存附件皆留。",
@@ -5986,7 +6001,8 @@
         "unbindFailed": "解繫未成，請稍後再試",
         "workingDirSaved": "微信新言談之工作目錄已更",
         "workingDirReset": "微信新言談已復用常例目錄",
-        "workingDirFailed": "工作目錄更之未成，請重擇"
+        "workingDirFailed": "工作目錄更之未成，請重擇",
+        "syncDesktopRepliesFailed": "電腦端回覆同步之開關未成，請重試"
       },
       "companion": {
         "assigned": "由所繫同伴應答",
@@ -6520,6 +6536,27 @@
           "idle": "諸憶錄技藝皆已清整，無須更易",
           "skipped": "暫無待理之伴",
           "failed": "理輯未成"
+        },
+        "history": {
+          "title": "近次理輯之錄",
+          "empty": "尚無所錄",
+          "period": "始於 {{start}}，終於 {{end}}",
+          "triggers": {
+            "manual": "手啟",
+            "scheduled": "依期"
+          },
+          "outcomes": {
+            "idle": "無須更易",
+            "updated": "已更",
+            "error": "未成"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已盡。請稍後再試，或易他模型。",
+            "timeout": "歷時過久，已止。請稍後再試。",
+            "notReady": "Cindy 尚未備妥，請稍後再試。",
+            "noModel": "無可用之模型。請察模型設定而後再試。",
+            "failed": "理輯未竟，請稍後再試。"
+          }
         }
       }
     },
@@ -10663,7 +10700,6 @@
         "debugTitle": "確認用 Cindy 除錯身分",
         "debugDescription": "納後，此開發副本向下列網域發請求時，將附以君當前個人身分所簽之除錯令牌。請確認此即君方才所建之法器；不確認亦照常納之，唯不用除錯身分。",
         "debugHostsLabel": "收除錯令牌之網域",
-        "typedIdLabel": "輸入法器 id <strong>{{id}}</strong> 以確認",
         "confirm": "納之並許自測",
         "cancel": "罷",
         "debugConfirm": "納之並用除錯身分",
@@ -14387,6 +14423,7 @@
       "showLess": "收",
       "doneCount_other": "已畢 {{count}}",
       "recentTasks": "近日差事",
+      "silentTasks": "默行差事",
       "activeTasksHint": "覽果不竟差事",
       "unread": "未讀之果",
       "outputs": "所出",
@@ -19735,6 +19772,8 @@
       "failed": "圖生成未成，請再試"
     },
     "errorBanner": {
+      "currentModelLabel": "今用模型：{{model}}",
+      "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "請為此言談擇可用模型，或於主力電腦「規制 → 模型供方 → 智能路由 → 同伴之模型」設定後，重試原訊息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之預設模型，可於「模型供方 → 智慧路由」復其原模型。若仍不能易，可至同伴之設置擇「重啟同伴」以重構上下文（言談錄與待發之訊皆存，敗而待易之選則清），重啟後再擇可用或窗更小之模而發。",
       "companionRequestTooLarge": "此同伴之往來已逾本機 Proxy 所限。可壓縮或重建當前對話，以留文字進度與待發佇列而續之。",
@@ -20583,6 +20622,11 @@
       "openInCurrentWindow": "於此視窗開",
       "locateProject": "定位其案",
       "shiftClick": "Shift+點"
+    },
+    "draftFrame": {
+      "defaultTitle": "文稿",
+      "copy": "錄之",
+      "copied": "已錄"
     },
     "ghostSummon": {
       "directiveLabel": "附予模型之令",
@@ -25422,6 +25466,8 @@
         "saveChanges": "存改",
         "saving": "存改中…",
         "saved": "已存",
+        "openSession": "赴差事",
+        "openSessionAria": "赴{{name}}之差事",
         "saveAndContinue": "存改而後繼續",
         "editingMember": "正修 {{name}}",
         "remainingChanges": "部分已存，請再試餘項。",

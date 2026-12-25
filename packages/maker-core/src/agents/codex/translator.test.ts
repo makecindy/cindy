@@ -101,6 +101,24 @@ it('attributes only the unclassified terminal disconnect corroborated by the pro
   ]) expect(classifyCodexError(error, undefined, true).reason).not.toBe('upstream-server-error');
 });
 
+it('restricts the no-replay signal to the exact terminal Codex error', async () => {
+  const message = 'stream disconnected before completion: Model output contains an unrecoverable tool call. Previously delivered tool calls must not be executed again on retry.';
+  for (const [candidate, willRetry, info] of [
+    [message, false, 'other'], [message, true, 'other'],
+    [message + ' Quoted in a diagnostic.', false, 'other'],
+    [message, false, 'serverOverloaded'],
+    ['stream disconnected before completion: stream closed before response.completed', false, 'other'],
+  ] as const) {
+    const q = createAsyncQueue<AgentEvent>();
+    translateErrorNotification(makeParams({ message: candidate, willRetry, codexErrorInfo: info }), q, makeCtx(newCodexRuntimeState()));
+    const events = await collect(q);
+    const e = events.find(ev => ev.type === 'error');
+    expect(e?.data).toMatchObject({ willRetry, isTerminal: !willRetry });
+    expect((e?.data as { reason?: string })?.reason === 'codex-unrecoverable-tool-call')
+      .toBe(candidate === message && !willRetry && info === 'other');
+  }
+});
+
 describe('Codex assistant text streaming contract', () => {
   it.each(['completed', 'failed', 'interrupted'])('isolates failed sampling items when the retry turn is %s', async (status) => {
     const rt = newCodexRuntimeState();
