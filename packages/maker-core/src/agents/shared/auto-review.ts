@@ -1,6 +1,7 @@
 import { lstatSync, realpathSync } from 'node:fs';
 import * as nodeOs from 'node:os';
 import * as nodePath from 'node:path';
+import { gitGrepShortOptionsAreReadOnly } from './git-grep-options.js';
 
 import {
   isDotenvCredentialPath,
@@ -3250,6 +3251,7 @@ function isReadOnlyGitSubcommand(sub: string, args: readonly string[], segment: 
   if (!SAFE_GIT_SUBCOMMANDS.has(sub)) {
     return sub === 'config' && isReadOnlyGitConfigArgs(args);
   }
+  if (sub === 'grep') return gitGrepShortOptionsAreReadOnly(args);
   if (sub === 'reflog') {
     const next = args.find((t) => !t.startsWith('-'));
     return !(next && /^(?:expire|delete|drop)$/.test(next));

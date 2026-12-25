@@ -160,6 +160,34 @@ describe('native history transfer', () => {
     expect(await fs.readdir(path.join(root, 'target-staging'))).toEqual([]);
   });
 
+  it('leaves a restored import alone and still releases it when the restore receipt is lost', async () => {
+    const h = setup();
+    await fs.writeFile(h.sourceFile, h.bytes);
+    const run = async (loseReceipt: boolean) => {
+      const calls: string[] = [];
+      const releases: unknown[] = [];
+      const outcome = await transferNativeHistory(
+        command => h.source('scope', command, root, () => {}),
+        async command => {
+          calls.push(command.action);
+          const result = await h.target('scope', command, root, () => {});
+          if (command.action === 'release') releases.push(result);
+          if (command.action === 'restore' && loseReceipt) throw new Error('receipt lost');
+          return result;
+        }, 'codex', nativeId, () => {},
+      ).catch((error: Error) => error.message);
+      return { calls, releases, outcome };
+    };
+    expect(await run(false)).toEqual({
+      calls: ['import', 'write', 'restore'], releases: [], outcome: '22222222-2222-4222-8222-222222222222',
+    });
+    expect(await run(true)).toEqual({
+      calls: ['import', 'write', 'restore', 'release'], releases: [{ ok: true }], outcome: 'receipt lost',
+    });
+    expect(await fs.readdir(path.join(root, 'source-staging'))).toEqual([]);
+    expect(await fs.readdir(path.join(root, 'target-staging'))).toEqual([]);
+  });
+
   it('does not let an incoming Codex manifest inject other threads', async () => {
     const h = setup();
     await expect(h.target('scope', { action: 'import', manifest: {
@@ -247,6 +275,24 @@ describe('native history transfer', () => {
       kind: 'claude-code', nativeId, bytes: 10, sha256: 'a'.repeat(64), claudeOwner: 'raw-email@example.test',
     })).toThrow('REMOTE_AGENT_INVALID');
   });
+});
+
+it('accepts the trailing release that older controllers send after a successful restore', async () => {
+  const h = setup();
+  const host = createRemoteAgentHost({
+    nativeHistory: h.target, isAgentAvailable: () => true, startHosted: vi.fn(),
+    isControllerAuthorized: () => true, controllerTrust: () => 'owner',
+    captureOwner: () => 'owner', isOwnerCurrent: () => true, runsRoot: root,
+  });
+  const send = (command: unknown) => host.handle('owner-device', { op: 'native-history', sessionId: 'task', command });
+  try {
+    const { id } = await send({ action: 'import', manifest: h.manifest }) as { id: string };
+    await send({ action: 'write', id, offset: 0, data: h.bytes.toString('base64') });
+    await send({ action: 'restore', id });
+    expect(await send({ action: 'release', id })).toEqual({ ok: true });
+    await expect(send({ action: 'restore', id })).rejects.toThrow('REMOTE_AGENT_NOT_FOUND');
+    expect(h.restore).toHaveBeenCalledOnce();
+  } finally { host.dispose(); }
 });
 
 it('only advertises and accepts native transfer for same-account callers', async () => {
