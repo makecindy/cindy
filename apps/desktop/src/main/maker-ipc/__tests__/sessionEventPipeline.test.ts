@@ -2460,6 +2460,8 @@ describe('plugin engine automatic compaction through the production event pipeli
         h.emit(event('error', data, { ...stamp, ...scope }));
       }
       expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      handleSessionEvent(h.dependencies, h.session, event('error', data, stamp), () => false);
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
       h.emit(event('error', data, stamp));
       expect(effects.fn('recordSessionContextSnapshot')).toHaveBeenCalledExactlyOnceWith('task', 1_110_505, 1_048_576);
     } finally {
