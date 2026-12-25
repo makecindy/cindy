@@ -364,7 +364,7 @@ function ImageLightboxContent({
     const single: GalleryImage =
       annotationFallbackSrc && !annotationEdit && initialStrokes?.length
         ? { src: annotationFallbackSrc, annotationSourceUrl: src, annotationStrokes: initialStrokes }
-        : { src, caption: galleryScope ? caption : undefined };
+        : { src, caption };
     if (!enableGallery) return { items: [single], start: 0 };
     const opening = {
       src: single.src,
