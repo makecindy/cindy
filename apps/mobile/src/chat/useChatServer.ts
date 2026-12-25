@@ -1112,10 +1112,11 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       stop?.(); clearInterval(recovery); control.reset();
       if (AppState.currentState !== 'active') return;
       let socketState: 'connecting' | 'syncing' | 'subscribed' = 'connecting';
+      let socketRetryAt = 0;
       if (opened) void request({ reason: 'changed' }); else reload();
       recovery = setInterval(() => {
         if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId);
-        if (socketState === 'connecting') start();
+        if (socketState === 'connecting' && Date.now() > socketRetryAt) start();
         else if (socketState === 'subscribed' && !freshRead.current && !backoffTimer) reload();
       }, 30_000);
       let cancelled = false;
@@ -1285,7 +1286,12 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
             throw error;
           }
           void request({ reason: 'changed' });
-        }, available: () => { socketState = 'subscribed'; }, unavailable: () => { socketState = 'connecting'; freshRead.current = false; api.client.invalidateHistory(groupId); } });
+        }, available: () => { socketState = 'subscribed'; }, unavailable: (retryAt = 0) => {
+          socketState = 'connecting';
+          socketRetryAt = retryAt;
+          freshRead.current = false;
+          api.client.invalidateHistory(groupId);
+        } });
       }).catch(() => {});
     };
     start(true);

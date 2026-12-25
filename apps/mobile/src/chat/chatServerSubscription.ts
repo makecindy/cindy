@@ -24,7 +24,7 @@ export function subscribeChatServer(options: {
   ready(actorId: string, isCurrent: () => boolean): Promise<{ scope: string; cursor: string } | Array<{ scope: string; cursor: string }>>;
   changed(changes?: Array<{ type: string; entityId?: string; data: unknown }>): void | Promise<void>;
   receive?(frame: ChatChangesFrame): void | Promise<void>;
-  unavailable(): void; available?(): void;
+  unavailable(retryAt?: number): void; available?(): void;
   reset?(): Promise<void>;
 }) {
   let stopped = false;
@@ -123,9 +123,9 @@ export function subscribeChatServer(options: {
     }
   };
   const schedule = () => {
-    options.unavailable();
     clearTimeout(retry);
     const waitMs = Math.max(delay, chatRetryWaitMs(nextRetryAt));
+    options.unavailable(Date.now() + waitMs);
     retry = setTimeout(() => { void connect(); }, waitMs);
     delay = Math.min(delay * 2, 15000);
   };

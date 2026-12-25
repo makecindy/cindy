@@ -2578,18 +2578,22 @@ describe('incremental mobile group sync and 429 resilience', () => {
     expect(opened).toHaveLength(transition === 'blur' ? 1 : 2);
   });
 
-  it('times out an unready group socket and respects a rate-limited handshake retry', async () => {
+  it.each([7_000, 29_000])('times out an unready group socket and respects a %i ms handshake retry delay', async wait => {
     vi.useFakeTimers();
     const { opened, deliver } = fakeSockets();
-    mockActorHead(vi.fn(async () => '8').mockRejectedValueOnce({ status: 429, retryAt: Date.now() + 23_000 }));
+    const readHead = vi.fn(async () => '8');
+    mockActorHead(readHead);
     showChat = true; await render();
     await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
     expect(opened[0]!.close).toHaveBeenCalledOnce();
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    readHead.mockRejectedValueOnce({ status: 429, retryAt: Date.now() + wait });
     await deliver(opened[1]!, { type: 'ready', actorId: self });
     expect(opened[1]!.close).toHaveBeenCalledOnce();
-    await act(async () => { await vi.advanceTimersByTimeAsync(6_999); });
+    h.auth.apiFetch.mockClear();
+    await act(async () => { await vi.advanceTimersByTimeAsync(wait - 1); });
     expect(opened).toHaveLength(2);
+    expect(h.auth.apiFetch).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     await deliver(opened[2]!, { type: 'ready', actorId: self });
     expect(opened[2]!.send).toHaveBeenCalledWith(JSON.stringify({ type: 'subscribe', scope: `conversation:${id}`, after: '1' }));
