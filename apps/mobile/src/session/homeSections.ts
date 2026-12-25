@@ -2,7 +2,7 @@ import { isTeammateInboxTask, taskInboxSection, taskInboxSignalsFromRank, taskSn
 import {
   type ProjectAliasesByDevice,
 } from '@cindy/maker-shared/project-alias-sync';
-import { getSessionArchivedActivityAt } from '@cindy/maker-shared/session-activity';
+import { getSessionArchivedActivityAt, getSessionInboxActivityAt } from '@cindy/maker-shared/session-activity';
 import { getMobileOfflineInboxIntent } from './offlineInboxIntents';
 import { mobileTaskInboxContextSignals } from './teammateWorkspaceTasks';
 import type { HomePinnedSort } from './homeDisplaySettings';
@@ -11,6 +11,8 @@ import {
   automationGroupKey,
   compareSessionListStrings,
   groupAutomationListItems,
+  inboxAutoRuns,
+  inboxAutoRunStartedAt,
   belongsInImSidebarGroup,
   isImSidebarSession,
 } from '@cindy/maker-shared/session-list';
@@ -720,6 +722,10 @@ export function buildInboxHomeSections(
           teammate: isTeammateInboxTask(task as RemoteSession),
           turnInboxPolicy: item.liveActivity?.turnInboxPolicy
             ?? priorityContext.offlineSignals?.get(task.id)?.turnInboxPolicy,
+          autoRuns: inboxAutoRuns(item.scheduleInfo),
+          autoRunStartedAtMs: inboxAutoRunStartedAt(
+            item.scheduleInfo, item.liveActivity, priorityContext.offlineSignals?.get(task.id),
+          ),
         }, nowMs);
         if (!group) continue;
         if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;
@@ -735,7 +741,7 @@ export function buildInboxHomeSections(
               : row.sourceLabel;
         const displayActivityAt = group === 'archived'
           ? (getSessionArchivedActivityAt(task) ?? item.lastActivityAt)
-          : item.lastActivityAt;
+          : (getSessionInboxActivityAt(task) ?? item.lastActivityAt);
         const rowItem = displayActivityAt !== item.lastActivityAt
           ? { ...item, lastActivityAt: displayActivityAt }
           : item;

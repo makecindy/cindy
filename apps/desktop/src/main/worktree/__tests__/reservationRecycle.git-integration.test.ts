@@ -160,6 +160,66 @@ it('reconciles an older deleted reservation only after both the placeholder and 
   }
 }, 30_000);
 
+it('clears a paused pending reservation after the task is deleted and both the placeholder and ref are gone', async () => {
+  const { id, meta, row, recycle, completed, maintenance, stop } = await startReservationRecycle();
+  try {
+    const pending = await readRecycleRecord(meta.path);
+    expect(pending).toMatchObject({ phase: 'pending', generation: meta.generation });
+    await writeRecycleRecord({
+      ...pending!,
+      attempts: 3,
+      reason: 'recycle-failed',
+      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      legacyArchiveRetry: true,
+      largeListingRetry: true,
+    });
+    row.status = 'deleted';
+    await del(id, meta);
+    await releaseCheckout(meta, guard);
+    await forgetReservationRef(meta, guard);
+
+    await maintenance.start();
+
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+    const statuses = await listWorktreeRecycleStatus(record => maintenance.isRetrySuspended(record));
+    expect(statuses.filter(status => status.path === meta.path)).toEqual([]);
+    expect(recycle).not.toHaveBeenCalled();
+    expect(completed).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+  }
+}, 30_000);
+
+it('keeps a paused pending reservation with a mismatched recorded generation while the Git ref remains', async () => {
+  const { id, meta, repo, head, row, recycle, maintenance, stop } = await startReservationRecycle();
+  try {
+    const pending = await readRecycleRecord(meta.path);
+    expect(pending).toMatchObject({ phase: 'pending', generation: meta.generation });
+    await writeRecycleRecord({
+      ...pending!,
+      generation: 'different',
+      attempts: 3,
+      reason: 'recycle-failed',
+      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      legacyArchiveRetry: true,
+      largeListingRetry: true,
+    });
+    row.status = 'deleted';
+    await del(id, meta);
+    await releaseCheckout(meta, guard);
+    expect(git(repo, 'rev-parse', 'refs/cindy/pending/' + meta.generation)).toBe(head);
+
+    await maintenance.start();
+
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('pending');
+    const statuses = await listWorktreeRecycleStatus(record => maintenance.isRetrySuspended(record));
+    expect(statuses.some(status => status.path === meta.path)).toBe(true);
+    expect(recycle).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+}, 30_000);
+
 it('keeps the pending record and registration if a missing reservation has a changed Git ref', async () => {
   const { id, meta, repo, head } = await reserve();
   await requestWorktreeRecycle(id);

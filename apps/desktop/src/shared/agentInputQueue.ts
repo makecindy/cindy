@@ -321,6 +321,7 @@ export interface AgentInputQueuedMessage {
         displayText: string;
         senderSessionTitle?: string;
         replyUnavailable?: true;
+        groupReplyUnavailable?: true;
         dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
@@ -360,6 +361,11 @@ export type AgentInputRecovery =
   | { kind: 'active-turn'; item: AgentInputQueuedMessage }
   | null;
 
+export function shouldTouchInputActivity(item: AgentInputQueuedMessage, recordsUserSend: boolean): boolean {
+  if (item.autoResume || item.silent || item.origin?.kind === 'scheduler') return false;
+  return !recordsUserSend || isAutomaticInputOriginKind(item.origin?.kind)
+    || !!item.sourcePlugin || !!item.originalSyntheticTrigger || !!item.retrySourceClientId || !!item.supersedesUserClientId;
+}
 export function normalizeAgentInputClearBoundaryMs(value: unknown): number | null | undefined {
   if (value === null) return null;
   if (typeof value === 'number') {
@@ -765,8 +771,8 @@ export function reconcileSessionRefsForText(
   deviceIdForSession?: (sessionId: string) => string | undefined,
 ): AgentInputSessionRef[] {
   const hints = new Map((previous ?? []).map((ref) => [ref.sessionId, ref.deviceId]));
-  const refs: AgentInputSessionRef[] = [];
-  const seen = new Set<string>();
+  const refs = new Map<string, AgentInputSessionRef>();
+  const explicitOnly = new Set<string>();
   for (const match of text.matchAll(new RegExp(SESSION_REF_LINK_RE.source, 'g'))) {
     let sessionId: string;
     try {
@@ -796,16 +802,19 @@ export function reconcileSessionRefsForText(
     }
     if (!messageClientId && isSharedTaskPeer(linkDeviceId)) continue;
     const key = `${sessionId}\u0000${messageClientId ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (refs.has(key)) {
+      if (messageClientId || linkDeviceId || !explicitOnly.delete(key)) continue;
+    } else if (!messageClientId && linkDeviceId) {
+      explicitOnly.add(key);
+    }
     const deviceId = linkDeviceId ?? deviceIdForSession?.(sessionId) ?? hints.get(sessionId);
-    refs.push({
+    refs.set(key, {
       sessionId,
       ...(messageClientId ? { messageClientId } : {}),
       ...(deviceId ? { deviceId } : {}),
     });
   }
-  return refs;
+  return Array.from(refs.values());
 }
 
 export const ANNOTATED_IMAGE_NOTE =

@@ -17,9 +17,9 @@ function isWordBoundary(title: string, i: number): boolean {
 }
 
 function lowercasePreservingOffsets(value: string): string {
-  const lower = value.toLowerCase();
+  const lower = value.toLowerCase().replace(/\u03c2/g, '\u03c3');
   if (lower.length === value.length) return lower;
-  return value.replaceAll('İ', 'i').toLowerCase();
+  return value.replaceAll('İ', 'i').toLowerCase().replace(/\u03c2/g, '\u03c3');
 }
 
 export interface FuzzyMatchResult {

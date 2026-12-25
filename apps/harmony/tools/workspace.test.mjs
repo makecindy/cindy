@@ -2729,7 +2729,7 @@ test('room mention picker groups eligible members, filters at the caret and keep
   const picker = new RoomMentionPicker(profile, 'zh-CN');
   const options = picker.options('');
   assert.deepEqual(options.map(row => [row.id, row.hint, row.divider]), [
-    ['@bots', '仅伙伴', false], ['group', '群伙伴', false], ['mine', '伙伴', false], ['other', '伙伴', false],
+    ['group', '群伙伴', false], ['mine', '伙伴', false], ['@bots', '仅伙伴', false], ['other', '伙伴', false],
     ['@all', '仅真人', true], ['owner', '群主', false], ['admin', '管理员', false], ['visitor', '', false],
   ]);
   assert.equal(picker.options(''), options);
@@ -3796,6 +3796,556 @@ test('scope slash, resource and plugin completion to the active task without per
   ws.version++;await assert.rejects(actions.palette('/'));
 });
 
+async function chatNotificationFixture(t, openDirect = false) {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#push-route');
+  const app = new Workspace(() => {}, true);
+  const [self, bot, group, thread, message, other] = [1,2,3,4,5,6].map(i => '00000000-0000-4000-a000-00000000000' + i);
+  const hash = createHash('sha256').update('companion-direct:' + self + ':' + bot).digest('hex');
+  const direct = [hash.slice(0,8), hash.slice(8,12), '4'+hash.slice(13,16), 'a'+hash.slice(17,20), hash.slice(20,32)].join('-');
+  const target = { chatActorId: self, conversation: openDirect ? direct : group, message, thread: '' };
+  app.external({ target });
+  assert.equal(app.notification, target);
+  app.session = { id: 'membership' };
+  app.cache = { read: async () => undefined, write: async () => {} };
+  const hub = app.companions = new Companions(app);
+  const receipts = [], writes = [];
+  const row = { id: message, seq: '15', authorId: bot, author: { kind: 'bot', name: 'Cindy' }, content: [{ type: 'text', text: 'test' }] };
+  const room = { kind: 'group', id: group, state: 'joined', name: 'Group', head: '15' };
+  hub.api = async (path, body) => {
+    if (body) writes.push(path);
+    if (path === '/me') return { actor:{id:self, kind:'human'}, capabilities:{companionHome:true} };
+    if (path === '/actors') return [{ id:bot, kind:'bot', name:'Cindy', externalId:'buddy', homeDeviceId:'host' }];
+    if (path === '/conversations?limit=100') return [room, {id:direct, kind:'direct', state:'joined', head:'15'}];
+    if (path.endsWith('/snapshot')) return { room, members:[], messages:[row] };
+    if (path.endsWith('/read')) { receipts.push([path, body.readSeq]); return { readSeq:body.readSeq }; }
+    if (path.endsWith('/messages/' + thread)) return { ...row, id:thread, conversationId:group };
+    if (path.endsWith('&threadRootId=' + thread)) return [{ ...row, threadRootId:thread }];
+    if (path.includes('/messages?')) return [row];
+    return [];
+  };
+  t.after(() => hub.close());
+  return { app, hub, self, bot, group, thread, message, other, direct, target, room, receipts, writes };
+}
+
+test('Harmony chat clicks wait for the signed-in actor, select joined rooms and acknowledge only visible messages', async t => {
+  const { app, hub, self, bot, group, thread, message, other, direct, target, room, receipts, writes } = await chatNotificationFixture(t);
+  await app.openNotification();
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.notificationRevision, 1);
+  assert.equal(app.takeRoomFocus('stale', ''), '');
+  assert.equal(app.takeRoomFocus(hub.open.key, ''), message);
+  assert.equal(app.takeRoomFocus(hub.open.key, ''), '');
+  app.external({ target:{ ...target, thread } });
+  await app.openNotification();
+  assert.equal(app.state.cloudThread, thread);
+  assert.equal(app.takeRoomFocus(hub.open.key, thread), message);
+  app.external({ target:{ ...target, conversation:direct } });
+  await app.openNotification();
+  assert.equal(hub.open.id, direct);
+  assert.equal(app.state.cloudCompanion.actor, bot);
+  assert.deepEqual(writes, []);
+  app.seenCompanionMessage(message, 'wrong', '');
+  assert.equal(hub.open.readTimer, undefined);
+  app.seenCompanionMessage(message, hub.open.key, '');
+  await until(() => hub.open.acknowledged === '15');
+  app.seenCompanionMessage(message, hub.open.key, '');
+  assert.equal(hub.open.readTimer, undefined);
+  assert.deepEqual(receipts, [['/conversations/' + direct + '/read','15']]);
+  await app.routeChatNotification({ ...target, chatActorId:other });
+  assert.match(app.state.error, /账号/);
+  assert.equal(hub.open.id, direct);
+  await assert.rejects(app.routeChatNotification({ ...target, conversation:other }), { feedbackKey:'room_unavailable' });
+  room.state = 'left';
+  await assert.rejects(app.routeChatNotification(target), { feedbackKey:'room_unavailable' });
+  assert.equal(app.state.notificationRevision, 3);
+  app.closeCloudCompanion();
+  hub.refresh = async () => { app.companions = null; return self; };
+  await app.routeChatNotification({ ...target, conversation:direct });
+  assert.equal(app.state.cloudCompanion, undefined);
+});
+
+async function linkedNotificationFixture(t) {
+  const fixture = await chatNotificationFixture(t);
+  const { app } = fixture;
+  app.notification = null;
+  app.directoryReady = true;
+  app.devices = async () => true;
+  const host = 'host', id = 'bot/1', sessionId = 'buddy-session';
+  const manual = { id: 'manual', source: 'local', status: 'active', title: 'Manual', agentKind: 'codex' };
+  const session = { ...manual, id: sessionId, source: 'bot', title: 'Buddy' };
+  const buddy = { id, key: JSON.stringify([host, id]), host, title: 'Cindy', sessionId };
+  const bots = { rows: [buddy], refresh: async () => {} };
+  const binding = { kind: 'session', sessionId };
+  const calls = [];
+  Object.assign(app.state, { relay: 'online', devices: [{ id: host }], device: host, linked: true, tasks: [manual] });
+  app.home.peers.set(host, { id: host, opened: true, rows: new Map(), signals: new Map(), schedules: new Map(), truncated: new Set(), bots });
+  app.client = { invoke: async (device, { channel, args }) => {
+    calls.push({ device, channel, args });
+    if (channel === 'local-db:sessions:get') return { ok: true, result: [manual, session].find(row => row.id === args[0]) };
+    if (channel === 'maker:remote-resources:get') return { ok: true, result: { ref: args[0].ref, links: [{ rel: 'conversation', target: binding }] } };
+    return { ok: true, result: channel === 'maker:input:list-queue' ? { items: [] } : [] };
+  } };
+  t.after(() => app.cancelDraftTimer());
+  return { ...fixture, buddy, bots, session, binding, calls, buddyTarget: { owner: app.session.id, task: sessionId, host, botId: id } };
+}
+
+test('Harmony buddy notifications restore host identity on cold entry and in an already open session', async t => {
+  const { app, buddy, bots, calls, buddyTarget } = await linkedNotificationFixture(t);
+  bots.rows = [];
+  bots.refresh = async () => { bots.rows = [buddy]; };
+  app.external({ target: buddyTarget });
+  await app.openNotification();
+  assert.equal(app.state.task, buddy.sessionId);
+  assert.equal(app.state.taskCompanion?.key, buddy.key);
+  assert.equal(app.companion.title, buddy.title);
+  const lookup = calls.find(call => call.channel === 'maker:remote-resources:get');
+  assert.equal(lookup.device, buddy.host);
+  assert.deepEqual(lookup.args[0].ref, { collectionId: 'teammates', kind: 'bot', id: buddy.id });
+  await app.back();
+  await app.routeNotification({ owner: buddyTarget.owner, host: buddy.host, task: buddy.sessionId });
+  assert.equal(app.state.taskCompanion, undefined);
+  await app.routeNotification(buddyTarget);
+  assert.equal(app.state.taskCompanion?.key, buddy.key);
+  assert.equal(app.companion.id, buddy.id);
+});
+
+test('Harmony buddy notifications reject rebound, unavailable or non-bot sessions before leaving the current task', async t => {
+  const { app, buddy, binding, session, buddyTarget, calls } = await linkedNotificationFixture(t);
+  await app.openTask('manual');
+  binding.sessionId = 'different';
+  await assert.rejects(app.routeNotification(buddyTarget), { feedbackKey: 'room_unavailable' });
+  binding.sessionId = buddy.sessionId;
+  await assert.rejects(app.routeNotification({ ...buddyTarget, botId: 'unknown' }), { feedbackKey: 'room_unavailable' });
+  session.source = 'local';
+  await assert.rejects(app.routeNotification(buddyTarget), { feedbackKey: 'room_unavailable' });
+  assert.equal(app.state.task, 'manual');
+  assert.ok(!app.state.notificationRevision);
+  assert.ok(!calls.some(call => call.channel === 'device-link:unsubscribe'));
+});
+
+for (const stage of ['roster', 'thread', 'failed thread', 'draft']) {
+  test('Harmony delayed chat notification keeps a later task and draft during ' + stage + ' loading', async t => {
+    const { app, hub, target, thread, calls, buddyTarget } = await linkedNotificationFixture(t);
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const wait = () => { started.resolve(); return resume.promise; };
+    if (stage === 'draft') {
+      await app.routeNotification(buddyTarget);
+      app.editDraft('previous');
+      app.cache.write = async key => { if (key.includes('draft')) await wait(); };
+    } else {
+      const api = hub.api;
+      hub.api = async (path, body) => {
+        if (stage === 'roster' ? path === '/me' : path.endsWith('/messages/' + thread)) await wait();
+        if (stage === 'failed thread' && path.endsWith('/messages/' + thread)) throw new Error('stale thread');
+        return api(path, body);
+      };
+    }
+    const revision = app.state.notificationRevision;
+    app.external({ target: { ...target, thread } });
+    const flight = app.openNotification();
+    await started.promise;
+    await app.openTask('manual');
+    app.editDraft('keep me');
+    resume.resolve();
+    await flight;
+    assert.equal(app.state.task, 'manual');
+    assert.equal(app.state.draft, 'keep me');
+    assert.equal(app.state.error, '');
+    assert.equal(app.state.cloudCompanion, undefined);
+    assert.equal(app.state.notificationRevision, revision);
+    assert.ok(!calls.some(call => call.channel === 'device-link:unsubscribe'));
+  });
+}
+
+async function observeSharePicker(app) {
+  const source = new URL('../entry/src/main/ets/pages/navigationPanels.ts', import.meta.url);
+  const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
+  const { sharePickerAfterUpdate } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  let previous = { ...app.state }, picking = false;
+  app.changed = next => {
+    picking = sharePickerAfterUpdate(previous, next, picking);
+    previous = next;
+  };
+  return () => picking;
+}
+
+for (const destination of ['group', 'thread', 'task']) {
+  test('Harmony suspends the share picker without consuming the share for a ' + destination + ' notification', async t => {
+    const { app, group, thread, target, buddyTarget, writes } = await linkedNotificationFixture(t);
+    const picking = await observeSharePicker(app);
+    const share = { text: 'Keep this', uris: ['file://org.test.sender/share/sample.pdf'] };
+    app.external({ share });
+    assert.equal(picking(), true);
+    app.external({ target: destination === 'task' ? buddyTarget : { ...target, thread: destination === 'thread' ? thread : '' } });
+    await app.openNotification();
+    if (destination === 'task') assert.equal(app.state.task, buddyTarget.task);
+    else {
+      assert.equal(app.state.cloudCompanion.id, group);
+      assert.equal(app.state.cloudThread, destination === 'thread' ? thread : '');
+    }
+    assert.equal(picking(), false);
+    assert.equal(app.share, share);
+    assert.equal(app.state.shareLabel, share.text);
+    assert.equal(app.state.shareText, share.text);
+    assert.deepEqual(app.state.shareFiles, ['sample.pdf']);
+    assert.equal(app.state.draft, '');
+    assert.deepEqual(writes, []);
+    app.external({ share: { text: share.text, uris: [] } });
+    assert.equal(picking(), true);
+    app.dismissShare();
+    assert.equal(picking(), false);
+  });
+}
+
+test('Harmony keeps the share picker ahead of a notification queued before sign-in', async t => {
+  const { app } = await chatNotificationFixture(t);
+  const picking = await observeSharePicker(app);
+  app.external({ share: { text: '', uris: ['file://org.test.sender/share/sample.pdf'] } });
+  await app.openNotification();
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareLabel, 'sample.pdf');
+  assert.equal(app.state.cloudCompanion, undefined);
+  assert.ok(!app.state.notificationRevision);
+});
+
+test('Harmony keeps the share picker open for rejected or superseded chat notifications', async t => {
+  const { app, target, other, hub } = await linkedNotificationFixture(t);
+  const picking = await observeSharePicker(app);
+  app.external({ share: { text: 'First', uris: [] } });
+  app.external({ target: { ...target, chatActorId: other } });
+  await app.openNotification();
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareText, 'First');
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { started.resolve(); await resume.promise; return refresh(); };
+  app.external({ target });
+  const flight = app.openNotification();
+  await started.promise;
+  app.external({ share: { text: 'Later', uris: [] } });
+  resume.resolve();
+  await flight;
+  assert.equal(picking(), true);
+  assert.equal(app.state.shareText, 'Later');
+  assert.equal(app.state.cloudCompanion, undefined);
+  assert.ok(!app.state.notificationRevision);
+});
+
+for (const stage of ['roster', 'thread', 'group already open', 'connecting', 'lookup failure']) {
+  test('Harmony newer chat notification supersedes a pending home companion selection (' + stage + ')', async t => {
+    const { app, hub, buddy, group, target, thread, calls } = await linkedNotificationFixture(t);
+    const started = Promise.withResolvers(), release = Promise.withResolvers();
+    const wait = () => { started.resolve(); return release.promise; };
+    if (stage === 'connecting') {
+      app.state.linked = false;
+      app.home.sync = async () => {};
+      app.home.load = wait;
+    } else {
+      const invoke = app.client.invoke;
+      app.client.invoke = async (device, request) => {
+        if (request.channel === 'maker:remote-resources:get') {
+          await wait();
+          if (stage === 'lookup failure') throw new Error('stale companion lookup');
+        }
+        return invoke(device, request);
+      };
+    }
+    const opening = app.openCompanion(buddy.key);
+    await started.promise;
+    const loading = Promise.withResolvers(), resume = Promise.withResolvers();
+    const api = hub.api;
+    hub.api = async (path, body) => {
+      if (stage === 'thread' ? path.endsWith('/messages/' + thread) : path === '/me') {
+        loading.resolve();
+        await resume.promise;
+      }
+      return api(path, body);
+    };
+    app.external({ target: { ...target, thread: stage === 'thread' ? thread : '' } });
+    const flight = app.openNotification();
+    await loading.promise;
+    if (stage === 'group already open') {
+      resume.resolve();
+      await flight;
+    }
+    release.resolve();
+    await opening;
+    if (stage !== 'group already open') {
+      resume.resolve();
+      await flight;
+    }
+    assert.ok(!calls.some(call => call.channel === 'device-link:subscribe'));
+    if (stage === 'connecting') assert.ok(!calls.some(call => call.channel === 'maker:remote-resources:get'));
+    assert.equal(app.state.cloudCompanion.id, group);
+    assert.equal(app.state.cloudThread, stage === 'thread' ? thread : '');
+    assert.equal(app.state.notificationRevision, 1);
+    assert.equal(app.state.error, '');
+  });
+}
+
+test('Harmony keeps a later home companion selection and reports its own lookup errors', async t => {
+  const { app, hub, buddy, target } = await linkedNotificationFixture(t);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { started.resolve(); await resume.promise; return refresh(); };
+  app.external({ target });
+  const flight = app.openNotification();
+  await started.promise;
+  await app.openCompanion(buddy.key);
+  resume.resolve();
+  await flight;
+  assert.equal(app.state.taskCompanion.key, buddy.key);
+  assert.ok(!app.state.notificationRevision);
+  await app.back();
+  app.client.invoke = async () => { throw new Error('companion unavailable'); };
+  await assert.rejects(app.openCompanion(buddy.key), /companion unavailable/);
+});
+
+test('Harmony chat notification can leave an existing task but cannot replace a later manual room selection', async t => {
+  const { app, hub, target, thread, group, calls } = await linkedNotificationFixture(t);
+  await app.openTask('manual');
+  await app.routeChatNotification(target);
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.ok(calls.some(call => call.channel === 'device-link:unsubscribe'));
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const root = hub.notificationRoot.bind(hub);
+  hub.notificationRoot = async value => { started.resolve(); await resume.promise; return root(value); };
+  const flight = app.routeChatNotification({ ...target, thread });
+  await started.promise;
+  await app.openCompanion(hub.open.key);
+  resume.resolve();
+  await flight;
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.cloudThread, '');
+  assert.equal(app.state.notificationRevision, 1);
+});
+
+test('Harmony pending chat notification survives automatic device recovery at launch', async t => {
+  const { app, hub, target, group } = await linkedNotificationFixture(t);
+  Object.assign(app.state, { device: '', linked: false });
+  app.home.sync = async () => {};
+  app.home.load = async () => {};
+  const refresh = hub.refresh.bind(hub);
+  hub.refresh = async () => { await app.recover(); return refresh(); };
+  await app.routeChatNotification(target);
+  assert.equal(app.state.device, 'host');
+  assert.equal(app.state.cloudCompanion.id, group);
+  assert.equal(app.state.notificationRevision, 1);
+});
+
+async function directNotificationFixture(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fixture = await chatNotificationFixture(t, true);
+  const { app, hub } = fixture;
+  const key = JSON.stringify(['host', 'buddy']);
+  const calls = [], attached = [];
+  const connect = () => {
+    app.directoryReady = true;
+    Object.assign(app.state, { relay: 'online', devices: [{ id: 'host' }], device: 'host', linked: true });
+    app.home.peers.set('host', { id: 'host', opened: true, bots: { rows: [{ id: 'buddy', key, host: 'host', title: 'Cindy' }] } });
+    hub.publish();
+  };
+  app.invoke = async (channel, [arg]) => {
+    calls.push([channel, arg.ref.id]);
+    return { ref: arg.ref, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'host-session' } }] };
+  };
+  app.attachTask = async () => attached.push(app.state.task);
+  return { ...fixture, key, calls, attached, connect };
+}
+
+for (const online of [true, false]) {
+  test('Harmony direct notification focuses the message before replying on a host ' + (online ? 'already online' : 'connecting after launch'), async t => {
+    const { app, hub, message, key, direct, writes, calls, receipts, attached, connect } = await directNotificationFixture(t);
+    if (online) connect();
+    await app.openNotification();
+    hub.publish();
+    assert.deepEqual(calls, []);
+    assert.equal(app.takeRoomFocus(key, ''), message);
+    assert.equal(app.takeRoomFocus(key, ''), '');
+    assert.deepEqual(writes, []);
+    app.seenCompanionMessage(message, key, '');
+    t.mock.timers.tick(250);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(receipts, [['/conversations/' + direct + '/read', '15']]);
+    if (!online) {
+      assert.deepEqual(calls, []);
+      assert.equal(app.state.cloudCompanion.key, key);
+      connect();
+    }
+    assert.deepEqual(calls, [['maker:remote-resources:get', 'buddy']]);
+    hub.publish();
+    t.mock.timers.tick(5000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [['maker:remote-resources:get', 'buddy']]);
+    assert.deepEqual(attached, ['host-session']);
+    assert.equal(app.state.taskCompanion.key, key);
+    assert.equal(app.state.cloudCompanion, undefined);
+  });
+}
+
+test('Harmony direct notification preserves a visible read queued just before the focus timeout', async t => {
+  const { app, key, message, direct, receipts, attached, connect } = await directNotificationFixture(t);
+  connect();
+  await app.openNotification();
+  assert.equal(app.takeRoomFocus(key, ''), message);
+  t.mock.timers.tick(900);
+  app.seenCompanionMessage(message, key, '');
+  t.mock.timers.tick(100);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(150);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(receipts, [['/conversations/' + direct + '/read', '15']]);
+  assert.deepEqual(attached, ['host-session']);
+});
+
+test('Harmony direct notification hands off without marking a missing message read', async t => {
+  const { app, target, other, writes, attached, connect } = await directNotificationFixture(t);
+  connect();
+  app.external({ target: { ...target, message: other } });
+  await app.openNotification();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(attached, ['host-session']);
+  assert.deepEqual(writes, []);
+});
+
+test('Harmony direct notification cannot reopen a closed room or displace a newer group notification', async t => {
+  const { app, hub, target, group, writes, calls, attached, connect } = await directNotificationFixture(t);
+  await app.openNotification();
+  app.closeCloudCompanion();
+  connect();
+  t.mock.timers.tick(5000);
+  assert.deepEqual(calls, []);
+  let resolveHost;
+  app.invoke = (channel, [arg]) => new Promise(resolve => {
+    resolveHost = () => resolve({ ref: arg.ref, links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'old' } }] });
+  });
+  app.external({ target });
+  await app.openNotification();
+  t.mock.timers.tick(5000);
+  assert.equal(typeof resolveHost, 'function');
+  app.external({ target: { ...target, conversation: group } });
+  await app.openNotification();
+  resolveHost();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(hub.open.id, group);
+  assert.deepEqual(attached, []);
+  assert.deepEqual(writes, []);
+});
+
+for (const stage of ['roster', 'thread', 'focus timeout', 'host reconnect']) {
+  test('Harmony newer notification wins over a pending direct handoff during ' + stage, async t => {
+    const { app, hub, target, group, thread, message, key, receipts, calls, attached, connect } = await directNotificationFixture(t);
+    const host = Promise.withResolvers(), started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const invoke = app.invoke;
+    app.invoke = async (...args) => {
+      const result = await invoke(...args);
+      await host.promise;
+      return result;
+    };
+    if (stage !== 'host reconnect') connect();
+    await app.openNotification();
+    if (stage !== 'focus timeout') {
+      assert.equal(app.takeRoomFocus(key, ''), message);
+      app.seenCompanionMessage(message, key, '');
+      t.mock.timers.tick(250);
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const expectedCalls = stage === 'roster' || stage === 'thread' ? [['maker:remote-resources:get', 'buddy']] : [];
+    assert.deepEqual(calls, expectedCalls);
+    const api = hub.api;
+    hub.api = async (path, body) => {
+      if (stage === 'thread' ? path.endsWith('/messages/' + thread) : path === '/me') {
+        started.resolve();
+        await resume.promise;
+      }
+      return api(path, body);
+    };
+    app.external({ target: { ...target, conversation: group, thread: stage === 'thread' ? thread : '' } });
+    const flight = app.openNotification();
+    await started.promise;
+    if (stage === 'focus timeout') t.mock.timers.tick(1000);
+    if (stage === 'host reconnect') connect();
+    host.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    resume.resolve();
+    await flight;
+    assert.deepEqual(calls, expectedCalls);
+    assert.deepEqual(attached, []);
+    assert.equal(app.state.cloudCompanion.id, group);
+    assert.equal(app.state.cloudThread, stage === 'thread' ? thread : '');
+    assert.equal(app.state.notificationRevision, 2);
+    assert.equal(receipts.length, stage === 'focus timeout' ? 0 : 1);
+  });
+}
+
+test('Harmony reconciles interrupted registration before rotating a token and never enables another account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#pending-push');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.token = async () => 'fresh';
+  const calls = [];
+  let pending = true, offline = true;
+  app.native = {
+    restorePush: async owner => owner === 'owner' && pending ? 'pending' : 'disabled',
+    enablePush: async () => calls.push('unexpected registration'),
+    disablePush: async (owner, access) => {
+      calls.push([owner, access]);
+      if (offline) throw Object.assign(new Error(), { feedbackKey: 'push_retry' });
+      pending = false;
+    },
+  };
+  await app.refreshPush();
+  assert.deepEqual(calls, [['owner', 'fresh']]);
+  assert.equal(app.state.pushStatus, 'push_retry');
+  assert.equal(app.state.pushEnabled, false);
+  offline = false;
+  await Promise.all([app.refreshPush(), app.refreshPush('rotated')]);
+  assert.deepEqual(calls, [['owner', 'fresh'], ['owner', 'fresh']]);
+  assert.equal(app.state.pushEnabled, false);
+  assert.equal(app.state.pushStatus, '');
+  pending = true;
+  app.token = async () => { app.session = { id: 'other' }; return 'other-access'; };
+  await app.refreshPush();
+  await app.refreshPush('other-token');
+  assert.equal(calls.length, 2);
+});
+
+test('Harmony push serializes token updates and ignores a late result from an old account', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#push-state');
+  const app = new Workspace(() => {}, true);
+  app.session = { id:'owner' };
+  const calls = [];
+  let bound = false, release;
+  app.native = {
+    restorePush:async () => bound ? 'enabled' : 'disabled',
+    enablePush:async (ws, owner, prompt, value) => {
+      calls.push(value || 'start');
+      bound = true;
+      if (value === 'late') await new Promise(resolve => { release = resolve; });
+      return 'push_chat_only';
+    },
+    disablePush:async () => { bound = false; calls.push('stop'); }
+  };
+  await app.refreshPush('before');
+  await app.changePush(true);
+  assert.equal(app.state.pushEnabled,true);
+  assert.equal(app.state.pushStatus,'push_chat_only');
+  await Promise.all([app.refreshPush('next'),app.changePush(false),app.refreshPush('after')]);
+  assert.deepEqual(calls,['start','next','stop']);
+  const late = app.changePush(true,true,'late');
+  await until(() => !!release);
+  app.session = {id:'another'};
+  release();
+  await late;
+  assert.equal(app.state.pushEnabled,false);
+});
+
 test('plugin engine tasks map acp away from built-in channels and keep engine-specific permissions and plan mode isolated', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -4178,6 +4728,28 @@ test('keep a silently completed home task out of Pending from its persisted poli
   assert.deepEqual(pending.sort(), ['corrupt', 'older-host', 'ordinary']);
 });
 
+test('keep a home result in Pending at the same place while an automatic follow-up runs', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#background-run');
+  const now = Date.UTC(2026, 11, 24, 12);
+  const ago = minutes => new Date(now - minutes * 60_000).toISOString();
+  const row = (id, patch, signal, schedule) => homeTask({ id, title: id, status: 'active', workingDir: '/repo',
+    createdAt: ago(600), userSendAt: ago(500), updatedAt: ago(0), ...patch }, signal, schedule);
+  const sections = (signal, schedule, patch) => Object.fromEntries(inboxGroups([
+    row('silent', { createdAt: ago(300), userSendAt: null, lastActivityAt: null }),
+    row('second', { lastActivityAt: ago(60), ...patch }, signal, schedule),
+    row('first', { lastActivityAt: ago(30) }),
+  ], now).map(section => [section.key, section.rows.map(item => item.id)]));
+  const running = { isTurnRunning: true, activityPhase: 'running' };
+  const settled = ['first', 'second', 'silent'];
+  assert.deepEqual(sections()['inbox-inbox'], settled);
+  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now })['inbox-inbox'], settled);
+  assert.deepEqual(sections(undefined, { running: true, latestRunAt: now })['inbox-inbox'], settled);
+  assert.deepEqual(sections(running)['inbox-working'], ['second']);
+  assert.deepEqual(sections({ ...running, autoRunStartedAtMs: now }, undefined, { orcaRole: 'lead' })['inbox-working'], ['second']);
+});
+
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -4208,6 +4780,346 @@ test('read the voice dictionary from its Host and reject a late reply after swit
   online = false;
   assert.deepEqual(await app.voiceDictionary(), { rows:[], available:false });
   assert.equal(saved.size,1);
+});
+
+test('voiceDictionary reads an online non-scoped host when Home is filtered to another computer', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-read-non-scoped');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v) };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: [
+      { id: 'mac-a', title: 'Mac A', offline: false },
+      { id: 'mac-b', title: 'Mac B', offline: false },
+    ],
+  });
+  app.home.scope = 'mac-b';
+  app.home.peers.set('mac-b', {
+    id: 'mac-b',
+    call: async () => ({ ok: true, emittedAt: 1000, stateVector: {}, entries: [] }),
+  });
+  const opened = [];
+  const closed = [];
+  app.client = {
+    isLinkReady: () => false,
+    openLink: async (host) => { opened.push(host); return { capabilities: [] }; },
+    closeLink: (host, reason) => { closed.push([host, reason]); },
+    invoke: async (host, { channel }) => {
+      if (host === 'mac-a' && channel === 'device-link:voice:dictionary:get') {
+        return {
+          ok: true,
+          result: { ok: true, emittedAt: 2000, stateVector: { 'mac-a': '1' }, entries: [{ text: 'Alpha', frequency: 1, aliases: [] }] },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const view = await app.voiceDictionary();
+  assert.deepEqual(view.rows.map(r => r.text), ['Alpha']);
+  assert.equal(app.home.peers.has('mac-a'), false);
+  assert.deepEqual(opened, ['mac-a']);
+  assert.deepEqual(closed, []);
+});
+
+test('mutateVoiceDictionary applies returned desktop snapshots for add and delete under another Home scope', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-mutate-snapshot');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v) };
+  await app.cache.write(
+    ['u1', 'mac-a', '', 'voice-dictionary'],
+    { entries: [{ text: 'OldTerm', frequency: 1, aliases: [] }], stateVector: { 'mac-a': '1' }, emittedAt: 1000, fetchedAt: 1000 },
+  );
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: [
+      { id: 'mac-a', title: 'Mac A', offline: false },
+      { id: 'mac-b', title: 'Mac B', offline: false },
+    ],
+  });
+  app.home.scope = 'mac-b';
+  app.home.peers.set('mac-b', {
+    id: 'mac-b',
+    call: async () => ({ ok: true, emittedAt: 1000, stateVector: { 'mac-a': '1' }, entries: [{ text: 'OldTerm', frequency: 1, aliases: [] }] }),
+  });
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => ({ capabilities: [] }),
+    invoke: async (host, { channel, args }) => {
+      assert.equal(host, 'mac-a');
+      if (channel === 'device-link:voice:dictionary:mutate') {
+        const req = args[0];
+        if (req.action === 'add') {
+          return {
+            ok: true,
+            result: {
+              ok: true,
+              snapshot: {
+                ok: true, emittedAt: 2000, stateVector: { 'mac-a': '2' },
+                entries: [
+                  { text: 'OldTerm', frequency: 1, aliases: [] },
+                  { text: 'HarmonyOS', frequency: 1, aliases: [{ text: '鸿蒙', count: 1 }] },
+                ],
+              },
+            },
+          };
+        }
+        return {
+          ok: true,
+          result: {
+            ok: true,
+            snapshot: {
+              ok: true, emittedAt: 3000, stateVector: { 'mac-a': '3' },
+              entries: [{ text: 'OldTerm', frequency: 1, aliases: [] }],
+            },
+          },
+        };
+      }
+      throw new Error('unexpected follow-up read failure');
+    },
+  };
+
+  const added = await app.settings.mutateVoiceDictionary('mac-a', { action: 'add', text: 'HarmonyOS', aliases: ['鸿蒙'] });
+  assert.deepEqual(added.rows.map(r => r.text), ['HarmonyOS', 'OldTerm']);
+  assert.deepEqual(added.rows.find(r => r.text === 'HarmonyOS')?.aliases, ['鸿蒙']);
+  const removed = await app.settings.mutateVoiceDictionary('mac-a', { action: 'delete', originalText: 'HarmonyOS' });
+  assert.deepEqual(removed.rows.map(r => r.text), ['OldTerm']);
+});
+
+test('mutateVoiceDictionary falls back to voiceDictionary refresh when host reply omits snapshot', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-mutate-fallback');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v) };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: [{ id: 'mac-a', title: 'Mac A', offline: false }],
+  });
+  let gets = 0;
+  app.home.peers.set('mac-a', {
+    id: 'mac-a',
+    call: async (channel) => {
+      assert.equal(channel, 'device-link:voice:dictionary:get');
+      gets++;
+      return { ok: true, emittedAt: 2000, stateVector: { 'mac-a': '2' }, entries: [{ text: 'LegacySync', frequency: 1, aliases: [] }] };
+    },
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { channel }) => {
+      assert.equal(channel, 'device-link:voice:dictionary:mutate');
+      return { ok: true, result: { ok: true } };
+    },
+  };
+
+  const view = await app.settings.mutateVoiceDictionary('mac-a', { action: 'add', text: 'LegacySync' });
+  assert.equal(gets, 1);
+  assert.deepEqual(view.rows.map(r => r.text), ['LegacySync']);
+});
+
+test('voiceDictionary read keeps the reliable link open for concurrent settings requests on the same host', async t => {
+  let socket;
+  const seqByHost = new Map();
+  let releaseDict;
+  let releaseProviders;
+  const receive = (kind, payload, src, id, extra = {}) =>
+    socket.emit('message', JSON.stringify({ v: 1, kind, src, dst: 'phone', id, payload, ...extra }));
+  globalThis.harmonyPorts = {
+    relayUrl: 'ws://fixture.invalid',
+    accountUrl: 'https://fixture.invalid',
+    directoryUrl: '/devices',
+    request: async url => url === '/devices'
+      ? { devices: [
+        { deviceId: 'mac-a', name: 'Mac A', online: true, platform: 'darwin', remoteControlEnabled: true },
+        { deviceId: 'mac-b', name: 'Mac B', online: true, platform: 'darwin', remoteControlEnabled: true },
+      ] }
+      : [],
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          if (frame.kind === 'hello') {
+            return receive('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'u1' }, undefined, frame.id);
+          }
+          if (frame.kind === 'link-open') {
+            return receive('link-accept', {
+              appVersion: 'fixture',
+              allowlistHash: 'fixture',
+              capabilities: ['reliable-transport-v1'],
+              transportStreamId: 'stream-' + frame.dst,
+            }, frame.dst, frame.id);
+          }
+          if (frame.kind !== 'invoke') return;
+          const sendResult = (result) => {
+            const nextSeq = (seqByHost.get(frame.dst) || 0) + 1;
+            seqByHost.set(frame.dst, nextSeq);
+            receive(
+              'invoke-result',
+              {
+                __cindyDeviceLinkTransport: { version: 1, streamId: 'stream-' + frame.dst, seq: nextSeq },
+                data: JSON.stringify({ ok: true, result }),
+              },
+              frame.dst,
+              frame.id,
+            );
+          };
+          const inner = frame.payload?.__cindyDeviceLinkTransport
+            ? JSON.parse(frame.payload.data)
+            : frame.payload;
+          const { channel } = inner;
+          if (channel === 'device-link:voice:dictionary:get' && frame.dst === 'mac-a') {
+            releaseDict = () => sendResult({ ok: true, emittedAt: 2000, stateVector: { 'mac-a': '1' }, entries: [{ text: 'Alpha', frequency: 1, aliases: [] }] });
+            return;
+          }
+          if (channel === 'maker:provider:list' && frame.dst === 'mac-a') {
+            releaseProviders = () => sendResult([{ id: 'p-1', name: 'OpenAI', source: 'custom', connected: true, remoteInvocationEnabled: true }]);
+            return;
+          }
+          sendResult([]);
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-concurrent-settings');
+  const app = new Workspace(() => {}, true);
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v), forget: async () => {} };
+  app.session = { id: 'u1' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.home.scope = 'mac-b';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+  await until(() => app.state.relay === 'online' && app.state.devices.length === 2);
+  assert.equal(app.home.peers.has('mac-a'), false);
+
+  const dictRead = app.voiceDictionary();
+  await until(() => !!releaseDict);
+  const providersRead = app.settings.listShareableProviders('mac-a');
+  await until(() => !!releaseProviders);
+  releaseDict();
+  const dictView = await dictRead;
+  assert.deepEqual(dictView.rows.map(r => r.text), ['Alpha']);
+  releaseProviders();
+  const providers = await providersRead;
+  assert.deepEqual(providers, [{ id: 'p-1', name: 'OpenAI' }]);
+});
+
+test('computers that never answer do not hold up the voice dictionary, and their late replies are kept only while they belong', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-unresponsive');
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  app.cache = { read: async k => store.get(JSON.stringify(k)), write: async (k, v) => store.set(JSON.stringify(k), v) };
+  const saved = (host, owner = 'u1') => store.get(JSON.stringify([owner, host, '', 'voice-dictionary']))?.entries.map(entry => entry.text);
+  const snapshot = (text, emittedAt) => ({ ok: true, emittedAt, entries: [{ text, frequency: 1, aliases: [] }] });
+  const silent = ['back-later', 'removed', 'switched', 'never-a', 'never-b', 'never-c'];
+  await app.cache.write(['u1', 'back-later', '', 'voice-dictionary'], { ...snapshot('Cached', 1000), fetchedAt: 1000 });
+  app.show({ account: 'u1', relay: 'online', linked: true,
+    devices: [...silent, 'selected'].map(id => ({ id, title: id, offline: false })) });
+  app.home.scope = 'selected';
+  app.home.peers.set('selected', { id: 'selected', call: async () => snapshot('Selected', 1500) });
+  const answers = new Map();
+  app.client = {
+    isLinkReady: () => true,
+    invoke: (host, { channel }) => channel === 'device-link:voice:dictionary:mutate'
+      ? Promise.resolve({ ok: true, result: { ok: true, snapshot: snapshot('Added', 2000) } })
+      : new Promise(resolve => { answers.set(host, text => resolve({ ok: true, result: snapshot(text, 3000) })); }),
+  };
+
+  let view;
+  const reading = app.voiceDictionary().then(value => { view = value; });
+  await settle();
+  assert.deepEqual([...answers.keys()], silent);
+  assert.deepEqual(saved('selected'), ['Selected']);
+  assert.equal(view, undefined);
+  t.mock.timers.tick(5000);
+  await settle();
+  assert.deepEqual(view?.rows.map(row => row.text), ['Selected']);
+  await reading;
+  const added = await app.settings.mutateVoiceDictionary('selected', { action: 'add', text: 'Added' });
+  assert.deepEqual(added.rows.map(row => row.text), ['Added']);
+
+  answers.get('back-later')('Late');
+  await settle();
+  assert.deepEqual(saved('back-later'), ['Late']);
+  app.show({ devices: app.state.devices.filter(device => device.id !== 'removed') });
+  answers.get('removed')('Late');
+  await settle();
+  assert.equal(saved('removed'), undefined);
+  app.session = { id: 'u2' };
+  answers.get('switched')('Late');
+  await settle();
+  assert.equal(saved('switched'), undefined);
+  assert.equal(saved('switched', 'u2'), undefined);
+});
+
+test('a voice dictionary save survives an older read that finishes storing after it', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#voice-dict-save-order');
+  const settle = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const store = new Map();
+  let finishOlder;
+  app.cache = {
+    read: async k => store.get(JSON.stringify(k)),
+    write: async (k, v) => {
+      if (v.entries[0].text === 'Older') await new Promise(resolve => { finishOlder = resolve; });
+      if (v.entries[0].text === 'Unwritable') throw new Error('disk full');
+      store.set(JSON.stringify(k), v);
+    },
+  };
+  app.show({ account: 'u1', relay: 'online', linked: true, devices: [{ id: 'mac-a', title: 'Mac A', offline: false }] });
+  const snapshot = (text, emittedAt) => ({ ok: true, emittedAt, entries: [{ text, frequency: 1, aliases: [] }] });
+  app.home.peers.set('mac-a', { id: 'mac-a', call: async () => snapshot('Older', 1000) });
+  let clock = 1000;
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { args }) => ({ ok: true, result: { ok: true, snapshot: snapshot(args[0].text, clock += 1000) } }),
+  };
+  const save = text => app.settings.mutateVoiceDictionary('mac-a', { action: 'add', text });
+  const texts = view => view.rows.map(row => row.text);
+
+  const reading = app.voiceDictionary();
+  await settle();
+  assert.equal(typeof finishOlder, 'function');
+  const saving = save('Newer');
+  await settle();
+  finishOlder();
+  await reading;
+  assert.deepEqual(texts(await saving), ['Newer']);
+  assert.deepEqual([...store.values()].map(value => value.entries[0].text), ['Newer']);
+
+  const [, next] = await Promise.all([save('Unwritable'), save('Next')]);
+  assert.deepEqual(texts(next), ['Next']);
+  assert.equal(app.home.dictionarySaves.size, 0);
 });
 
 test('admit an invited guest, read and send on its scoped link, then clear access on revocation', async t => {
@@ -4753,6 +5665,99 @@ test('group history failures use the selected language, including after a langua
   assert.notEqual(catalogs.en_US.feedback_room_actor_invalid,catalogs.base.feedback_room_actor_invalid);
 });
 
+test('an open computer group shows new replies from its own change notices without losing the last one', async t => {
+  const rows = ['question'];
+  const reads = [];
+  let socket, held, failing = false, lists = 0;
+  const receive = (kind, payload, src, id) => socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+  const changed = id => receive('push', { channel: 'maker:remote-resources:changed', payload: { collectionId: 'bot-groups',
+    ...(id ? { resourceRefs: [{ collectionId: 'bot-groups', kind: 'bot-group', id }] } : {}) } }, 'mac');
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices', relayUrl: 'ws://fixture.invalid',
+    request: async url => url === '/devices'
+      ? { devices: [{ deviceId: 'mac', name: 'Mac', online: true, platform: 'darwin', remoteControlEnabled: true }] } : [],
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(async () => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'link-open') return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          if (frame.kind !== 'invoke') return;
+          const { channel, args: [request] } = frame.payload;
+          let result = [];
+          if (channel === 'maker:remote-resources:manifest') result = { collections: [{ id: 'bot-groups', resourceKind: 'bot-group' }] };
+          if (channel === 'maker:remote-resources:list') {
+            const groups = request.collectionId === 'bot-groups';
+            if (groups) lists++;
+            result = { items: (groups ? ['room', 'other'] : []).map(id => ({ ref: { collectionId: 'bot-groups', kind: 'bot-group', id },
+              display: { title: id, timestamp: 1, lastReadAt: 1 } })) };
+          }
+          if (channel === 'maker:remote-resources:get') {
+            const { id } = request.ref;
+            reads.push(id);
+            const messages = rows.map((content, i) => ({ id: 'm' + i, sequence: i + 1, kind: 'message', authorKind: 'bot',
+              authorName: 'Bot', content, createdAt: i + 1 }));
+            await held?.promise;
+            if (failing) return reply('invoke-result', { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'test timeout' } });
+            result = { ref: request.ref, blocks: [{ primitive: 'bot-group-chat', data: { id, name: id, members: [], messages } }] };
+          }
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#open-group-changes');
+  const app = new Workspace(() => {}, true);
+  app.cache = { read: async () => undefined, write: async () => {}, forget: async () => {} };
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+  const open = id => app.openCompanion(app.state.companions.find(row => row.id === id).key);
+  const shown = () => app.state.cloudMessages.map(row => row.title);
+  const listed = async change => { const before = lists; change(); await until(() => lists > before); };
+  await until(() => app.state.companions?.length === 2);
+  await open('room');
+  assert.deepEqual(shown(), ['question']);
+
+  await listed(() => changed('other'));
+  assert.deepEqual(reads, ['room']);
+
+  held = Promise.withResolvers();
+  rows.push('reply');
+  await listed(() => { changed('room'); changed('other'); changed('room'); });
+  await until(() => reads.length === 2);
+  assert.equal(app.state.cloudLoading, false);
+  rows.push('last');
+  await listed(() => changed('room'));
+  held.resolve();
+  await until(() => shown().includes('last'));
+  assert.deepEqual(shown(), ['question', 'reply', 'last']);
+  assert.deepEqual(reads, ['room', 'room', 'room']);
+
+  failing = true;
+  changed();
+  await until(() => app.state.cloudError);
+  assert.deepEqual(shown(), ['question', 'reply', 'last']);
+  assert.equal(reads.length, 4);
+  failing = false;
+
+  changed('room');
+  await listed(() => { void open('other'); });
+  await until(() => shown().length === 3);
+  assert.deepEqual(reads.slice(4), ['other']);
+  app.background();
+  await listed(() => changed('other'));
+  assert.equal(reads.length, 5);
+});
+
 test('home drawer reads one usage snapshot, tracks real plugin badges and isolates accounts', async t => {
   globalThis.harmonyPorts = { saveSession: async () => {} };
   t.after(() => { delete globalThis.harmonyPorts; });
@@ -5094,6 +6099,71 @@ test('shared guest task detail, approvals, attachments and leave stay scoped', a
   assert.ok(apiCalls.some(([m, u]) => m === 'POST' && u.endsWith('/st-1/leave')));
 });
 
+test('provider shares mark computers that reject the share command as needing an update', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#provider-shares-old-host');
+  const app = new Workspace(() => {});
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const messages = {
+    'mac-old-action': '[INVALID_PARAMS] unknown provider group action',
+    'mac-old-command': '[INVALID_PARAMS] Unknown command',
+    'mac-no-capability': '[UNSUPPORTED_CAPABILITY] provider groups are not supported',
+  };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: Object.keys(messages).map(id => ({ id, title: id, offline: false })),
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async host => ({ ok: false, error: { code: 'IPC_ERROR', message: messages[host] } }),
+  };
+
+  const groups = await app.settings.listProviderShares();
+  assert.deepEqual(
+    groups.map(g => [g.deviceId, g.unsupported, g.error]),
+    Object.keys(messages).map(id => [id, true, '']),
+  );
+});
+
+test('provider shares name each computer that failed to load and keep the healthy ones', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#provider-shares-partial-failure');
+  const app = new Workspace(() => {});
+  app.session = { id: 'u1' };
+  app.directoryReady = true;
+  const share = { shareId: 'sh-1', providerId: 'prov-1', providerLabel: 'OpenAI', members: [], requests: [] };
+  const replies = {
+    'Healthy Mac': { ok: true, result: { result: { ready: true, shares: [share] } } },
+    'Unshared Mac': { ok: true, result: { result: { ready: true, shares: [] } } },
+    'Slow Mac': { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'request timed out' } },
+    'Booting Mac': { ok: true, result: { result: { ready: false, shares: [] } } },
+    'Blank Mac': { ok: true, result: { result: null } },
+    'Invalid Mac': { ok: false, error: { code: 'IPC_ERROR', message: '[INVALID_PARAMS] Invalid command' } },
+    'Headless Host': { ok: false, error: { code: 'IPC_ERROR', message: '[PERMISSION_DENIED] Share management is not available' } },
+  };
+  app.show({
+    account: 'u1', relay: 'online', linked: true,
+    devices: Object.keys(replies).map(title => ({ id: title, title, offline: false })),
+  });
+  const calls = [];
+  app.client = { isLinkReady: () => true, invoke: async host => { calls.push(host); return replies[host]; } };
+
+  const groups = await app.settings.listProviderShares();
+  assert.deepEqual(groups.map(g => [g.deviceName, g.shares.map(s => s.shareId), g.unsupported, g.error || '']), [
+    ['Healthy Mac', ['sh-1'], false, ''],
+    ['Unshared Mac', [], false, ''],
+    ['Slow Mac', [], false, '连接失败，请重试'],
+    ['Booting Mac', [], false, '连接失败，请重试'],
+    ['Blank Mac', [], false, '连接失败，请重试'],
+    ['Invalid Mac', [], false, '连接失败，请重试'],
+    ['Headless Host', [], false, '当前电脑或任务无法使用此操作'],
+  ]);
+  assert.deepEqual(calls, Object.keys(replies));
+});
+
 test('settings service handles voice dictionary CRUD, provider shares, gift cards and account deletion', async t => {
   const httpCalls = [];
   const peerCalls = [];
@@ -5278,6 +6348,145 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   await app.settings.confirmAccountDeletion(chal.challengeId, chal.receiptToken, '123456');
   assert.equal(loggedOut, true);
   assert.ok(httpCalls.some(([m, u]) => m === 'POST' && u.endsWith('/api/auth/account/deletion/confirm')));
+});
+
+test('provider share picker isolates pages, cancels stale loads/links and invalidates on account switch', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#share-pick-race');
+  const app = new Workspace(() => {});
+  app.session = { id: 'owner-1' };
+  app.authEpoch = 1;
+  app.locale = 'zh-CN';
+  app.state.devices = [
+    { id: 'mac-a', title: 'Mac A', offline: false },
+    { id: 'mac-b', title: 'Mac B', offline: false },
+  ];
+  app.available = (id) => id === 'mac-a' || id === 'mac-b';
+
+  const pending = new Map();
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => {},
+    invoke(peer, { channel }) {
+      const key = `${peer}:${channel}`;
+      return new Promise((resolve, reject) => {
+        const list = pending.get(key) || [];
+        list.push({ resolve, reject });
+        pending.set(key, list);
+      });
+    },
+  };
+  const nextCall = (peer, channel = 'maker:provider:list') => pending.get(`${peer}:${channel}`).shift();
+  const shareable = (id, name) => ({ id, name, source: 'custom', connected: true, remoteInvocationEnabled: true });
+
+  const picker = app.settings.createProviderSharePicker();
+
+  const pickA1 = picker.load('mac-a');
+  const pickB1 = picker.load('mac-b');
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b', 'Provider B')] });
+  assert.deepEqual(await pickB1, { current: true, providers: [{ id: 'p-b', name: 'Provider B' }], error: '' });
+  nextCall('mac-a').resolve({ ok: true, result: [shareable('p-a', 'Provider A')] });
+  assert.deepEqual(await pickA1, { current: false, providers: [], error: '' });
+
+  const pickA2 = picker.load('mac-a');
+  const pickB2 = picker.load('mac-b');
+  nextCall('mac-a').reject(new Error('Mac A timed out'));
+  assert.deepEqual(await pickA2, { current: false, providers: [], error: '' });
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b2', 'Provider B2')] });
+  assert.deepEqual(await pickB2, { current: true, providers: [{ id: 'p-b2', name: 'Provider B2' }], error: '' });
+
+  const pickA2b = picker.load('mac-a');
+  const pickB2b = picker.load('mac-b');
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b2b', 'Provider B2b')] });
+  assert.deepEqual(await pickB2b, { current: true, providers: [{ id: 'p-b2b', name: 'Provider B2b' }], error: '' });
+  nextCall('mac-a').reject(new Error('Mac A late error'));
+  assert.deepEqual(await pickA2b, { current: false, providers: [], error: '' });
+
+  const staleSideEffects = [];
+  const staleLinkA = picker.createLink('mac-a', 'p-a', {
+    onLink: (link) => staleSideEffects.push(['link', link]),
+    copyLink: async (link) => staleSideEffects.push(['copy', link]),
+    onCopied: () => staleSideEffects.push(['toast']),
+    refresh: async () => staleSideEffects.push(['refresh']),
+  });
+  assert.equal(picker.cancel(), true);
+  assert.equal(picker.cancel(), false);
+  const pickB3 = picker.load('mac-b');
+  nextCall('mac-a', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/stale-a' } } });
+  assert.deepEqual(await staleLinkA, { current: false, link: '', error: '' });
+  assert.deepEqual(staleSideEffects, []);
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b3', 'Provider B3')] });
+  assert.deepEqual(await pickB3, { current: true, providers: [{ id: 'p-b3', name: 'Provider B3' }], error: '' });
+
+  const staleErrLinkA = picker.createLink('mac-a', 'p-a');
+  const pickB3b = picker.load('mac-b');
+  nextCall('mac-a', 'provider-group:remote').reject(new Error('Mac A link failed'));
+  assert.deepEqual(await staleErrLinkA, { current: false, link: '', error: '' });
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b3b', 'Provider B3b')] });
+  assert.deepEqual(await pickB3b, { current: true, providers: [{ id: 'p-b3b', name: 'Provider B3b' }], error: '' });
+
+  const okSideEffects = [];
+  const okLinkB = picker.createLink('mac-b', 'p-b3b', {
+    onLink: (link) => okSideEffects.push(['link', link]),
+    copyLink: async (link) => okSideEffects.push(['copy', link]),
+    onCopied: () => okSideEffects.push(['toast']),
+    refresh: async () => okSideEffects.push(['refresh']),
+  });
+  nextCall('mac-b', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/ok-b' } } });
+  assert.deepEqual(await okLinkB, { current: true, link: 'https://cindy.cn/s/ok-b', error: '' });
+  assert.deepEqual(okSideEffects, [
+    ['link', 'https://cindy.cn/s/ok-b'],
+    ['copy', 'https://cindy.cn/s/ok-b'],
+    ['toast'],
+    ['refresh'],
+  ]);
+
+  const closedClipboard = [];
+  const closedPicker = app.settings.createProviderSharePicker();
+  const closingLink = closedPicker.createLink('mac-a', 'p-a', {
+    onLink: (link) => closedClipboard.push(['link', link]),
+    copyLink: async (link) => closedClipboard.push(['copy', link]),
+    onCopied: () => closedClipboard.push(['toast']),
+    refresh: async () => closedClipboard.push(['refresh']),
+  });
+  assert.equal(closedPicker.dispose(), true);
+  nextCall('mac-a', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/after-close' } } });
+  assert.deepEqual(await closingLink, { current: false, link: '', error: '' });
+  assert.deepEqual(closedClipboard, []);
+
+  const pageA = app.settings.createProviderSharePicker();
+  const pageB = app.settings.createProviderSharePicker();
+  const pageALoad = pageA.load('mac-a');
+  const pageBLoad = pageB.load('mac-b');
+  assert.equal(pageA.dispose(), true);
+  nextCall('mac-a').resolve({ ok: true, result: [shareable('p-a4', 'Provider A4')] });
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b4', 'Provider B4')] });
+  assert.deepEqual(await pageALoad, { current: false, providers: [], error: '' });
+  assert.deepEqual(await pageBLoad, { current: true, providers: [{ id: 'p-b4', name: 'Provider B4' }], error: '' });
+
+  const switchPicker = app.settings.createProviderSharePicker();
+  const switchEffects = [];
+  const switchedLoad = switchPicker.load('mac-a');
+  app.authEpoch = 2;
+  app.session = { id: 'owner-2' };
+  nextCall('mac-a').resolve({ ok: true, result: [shareable('p-old-owner', 'Old Owner')] });
+  assert.deepEqual(await switchedLoad, { current: false, providers: [], error: '' });
+
+  const switchedLink = switchPicker.createLink('mac-b', 'p-b', {
+    onLink: (link) => switchEffects.push(['link', link]),
+    copyLink: async (link) => switchEffects.push(['copy', link]),
+    onCopied: () => switchEffects.push(['toast']),
+    refresh: async () => switchEffects.push(['refresh']),
+  });
+  app.authEpoch = 3;
+  nextCall('mac-b', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/old-epoch' } } });
+  assert.deepEqual(await switchedLink, { current: false, link: '', error: '' });
+  assert.deepEqual(switchEffects, []);
+
+  const errLoad = switchPicker.load('mac-b');
+  nextCall('mac-b').reject(new Error('Mac B offline'));
+  assert.deepEqual(await errLoad, { current: true, providers: [], error: 'Mac B offline' });
 });
 
 test('schedule writes send project or dialogue workspaceKind and omit it when workingDir is unchanged', async t => {
@@ -5750,16 +6959,18 @@ test('taskPlugins reads effectiveEnabled with enabled fallback and pluginDetail 
   );
 
   const view = app.management.open('plugins', host);
-  view.plugins = { detail: async () => ({}) };
+  view.plugins = { detail: async (id) => (id === 'market-tools' ? { manifest: { tools: [{ name: 'search_issues' }, 'create_pr'] } } : {}) };
   view.snapshot = {
     ghosts: [{
       instanceKey: 'legacy-plugin', enabled: true, builtin: false,
       manifest: { id: 'legacy-plugin', name: 'Legacy', version: '1.0.0', permissions: ['network'], tools: [] },
     }],
-    market: { items: [] },
+    market: { items: [{ pluginId: 'market-tools' }, { pluginId: 'market-empty' }] },
   };
   const detail = await view.pluginDetail('installed:legacy-plugin');
   assert.deepEqual(detail.permissions, ['network']);
+  assert.deepEqual((await view.pluginDetail('market:market-tools')).tools, ['search_issues', 'create_pr']);
+  assert.deepEqual((await view.pluginDetail('market:market-empty')).tools, []);
   view.close();
 });
 
@@ -6091,7 +7302,8 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
     { id: 'side-chat-row', title: 'Side Chat', source: 'side-chat', status: 'active', updatedAt: '2026-12-06T08:00:00.000Z' },
     { id: 'muted-idle', title: 'Muted Idle', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T08:50:00.000Z', updatedAt: '2026-12-06T08:50:00.000Z' },
     { id: 'muted-error', title: 'Muted Error', status: 'active', workingDir: '/muted', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:15:00.000Z', updatedAt: '2026-12-06T09:15:00.000Z' },
-    { id: 'silent-turn', title: 'Silent Turn', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:10:00.000Z', updatedAt: '2026-12-06T09:10:00.000Z' },
+    { id: 'silent-turn', title: 'Silent Turn', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: null, updatedAt: '2026-12-06T09:10:00.000Z' },
+    { id: 'silent-after-delivery', title: 'Pending Result', status: 'active', workingDir: '/repo', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:10:00.000Z', updatedAt: '2026-12-06T09:10:00.000Z' },
     { id: 'pin-unhandled', title: 'Pinned Pending', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T09:20:00.000Z', inboxHandledAt: null, lastActivityAt: '2026-12-06T09:20:00.000Z', updatedAt: '2026-12-06T09:20:00.000Z' },
     { id: 'pin-handled', title: 'Pinned Settled', status: 'active', workingDir: '/repo', pinnedAt: '2026-12-06T07:00:00.000Z', inboxHandledAt: '2026-12-06T09:30:00.000Z', lastActivityAt: '2026-12-06T09:00:00.000Z', updatedAt: '2026-12-06T09:00:00.000Z' },
     { id: 'arch-old-just-done', title: 'Old Just Done', status: 'archived', workingDir: '/repo', lastActivityAt: '2026-12-01T00:00:00.000Z', archivedAt: '2026-12-06T10:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z' },
@@ -6146,7 +7358,11 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
     return cron?.rightStatus === 'error' && muted?.projectMuted === true && lead?.followingSchedule === true;
   });
 
-  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'silent-turn', phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  for (const sessionId of ['silent-turn', 'silent-after-delivery']) {
+    app.home.push(host, 'local-db:sessions:activity', { sessionId, phase: 'completed', attention: false, turnInboxPolicy: 'silent' });
+  }
+  app.home.push(host, 'local-db:sessions:activity', { sessionId: 'bound-unhandled', phase: 'running', attention: false,
+    autoRunStartedAtMs: Date.parse('2026-12-06T10:00:00.000Z') });
 
   const byId = id => app.state.homeIndex.find(r => r.id === id);
   assert.equal(byId('orca-worker-follow'), undefined);
@@ -6163,10 +7379,99 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   const sections = inboxGroups(app.state.homeIndex, Date.parse('2026-12-06T10:30:00.000Z'));
   const ids = key => sections.find(s => s.key === key).rows.map(r => r.id);
   assert.deepEqual(ids('pinned'), ['pin-unhandled', 'pin-handled']);
-  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'cron-failed', 'cron-run', 'bound-unhandled']);
+  assert.deepEqual(ids('inbox-inbox'), ['pin-unhandled', 'muted-error', 'silent-after-delivery', 'cron-failed', 'cron-run', 'bound-unhandled']);
   assert.deepEqual(ids('inbox-working'), ['bound-handled', 'orca-lead']);
   assert.deepEqual(ids('inbox-snoozed'), []);
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
+});
+
+test('an open group survives its computer reconnecting and leaves only when a fresh list drops it', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#group-reconnect');
+  const app = new Workspace(() => {}, true);
+  app.locale = 'en';
+  app.cache = { read: async () => undefined, write: async () => {}, forget: async () => {} };
+  app.directoryReady = true;
+  let listGroups = async () => ['kept', 'removed'];
+  let listBuddies = async () => ['buddy'];
+  let content = 'history';
+  const start = owner => {
+    app.session = { id: owner };
+    app.client = { openLink: async () => ({}), closeLink() {}, stop() {}, invoke: async (host, { channel, args: [request] }) => {
+      let result = [];
+      if (channel === 'maker:remote-resources:manifest') result = { collections: [{ id: 'bot-groups', resourceKind: 'bot-group' }] };
+      if (channel === 'maker:remote-resources:list') {
+        const group = request.collectionId === 'bot-groups';
+        const ids = host === 'mac' ? await (group ? listGroups() : listBuddies()) : [];
+        if (!ids) return { ok: false, error: { code: 'TIMEOUT' } };
+        result = { items: ids.map(id => ({ ref: { collectionId: request.collectionId, kind: group ? 'bot-group' : 'bot', id }, display: { title: id, lastReadAt: 1 } })) };
+      }
+      if (channel === 'maker:remote-resources:get') result = { ref: request.ref, blocks: [{ primitive: 'bot-group-chat', data: { id: request.ref.id,
+        name: request.ref.id, members: [], messages: [{ id: 'm', sequence: 1, kind: 'message', authorKind: 'bot', content, createdAt: 1 }] } }] };
+      return { ok: true, result };
+    } };
+    app.companions = new Companions(app);
+    app.companions.refresh = async () => {};
+    app.show({ relay: 'online', devices: [{ id: 'mac' }, { id: 'pc' }] });
+    return app.home.sync();
+  };
+  const groups = () => app.state.companions.filter(row => row.group).map(row => row.id);
+  const buddies = () => app.state.companions.filter(row => !row.group).map(row => row.id);
+  const settled = () => until(() => { const peer = app.home.peers.get('mac'); return peer?.groups && !peer.groups.flight && !peer.bots.flight; });
+  const hold = () => {
+    const waiting = Promise.withResolvers();
+    listGroups = () => waiting.promise;
+    return waiting.resolve;
+  };
+  const pending = () => until(() => { const peer = app.home.peers.get('mac'); return peer?.groups?.flight && !peer.bots.flight; });
+  const shown = () => [app.state.cloudCompanion?.id, app.state.cloudMessages.map(row => row.title), groups()];
+  await start('owner');
+  await settled();
+  await app.openCompanion(app.state.companions.find(row => row.id === 'removed').key);
+  const before = ['removed', ['history'], ['kept', 'removed']];
+  assert.deepEqual(shown(), before);
+
+  let answer = hold();
+  app.setHomeScope('pc');
+  app.setHomeScope('mac');
+  await pending();
+  assert.deepEqual(shown(), before);
+  content = 'sent while away';
+  before[1] = [content];
+  answer(['kept', 'removed']);
+  await settled();
+  await until(() => app.state.cloudMessages[0]?.title === content);
+  assert.deepEqual(shown(), before);
+
+  answer = hold();
+  listBuddies = async () => undefined;
+  app.peerClosed('mac', 'transport-timeout');
+  app.home.sync();
+  await pending();
+  assert.deepEqual(shown(), before);
+  assert.deepEqual(buddies(), ['buddy']);
+  answer();
+  await settled();
+  assert.deepEqual(shown(), before);
+  assert.equal(app.state.companionError, true);
+
+  listGroups = async () => ['kept'];
+  listBuddies = async () => ['new buddy'];
+  await app.refreshCompanions();
+  assert.deepEqual(buddies(), ['new buddy']);
+  assert.deepEqual(shown(), [undefined, [], ['kept']]);
+  assert.equal(app.state.companionError, false);
+
+  await app.clearAccount(true);
+  answer = hold();
+  listBuddies = async () => undefined;
+  start('other');
+  await pending();
+  assert.deepEqual(groups(), []);
+  assert.deepEqual(buddies(), []);
+  answer([]);
+  await settled();
 });
 
 test('home devices sort online alphabetically with ordinal duplicate names and keep buddies account-wide across scopes', async t => {

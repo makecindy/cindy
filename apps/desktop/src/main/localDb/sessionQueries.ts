@@ -12,6 +12,7 @@ import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
 import { SESSION_LIST_IM_CHANNEL_SQL } from './sessionListProjection.sql';
 import { LIST_PREVIEW_EXTRACT_SQL, LATEST_VISIBLE_PREVIEW_FILTER_SQL } from './sessionListProjection';
 import { sessionToCamel, type SessionRowWithCount } from './mapper';
+import { withSyncReadBatch } from '../readBatchScope.js';
 import { projectSessionContextWindow, type ContextWindowSession } from '../../shared/sessionContextWindow';
 import { lastUserMessageOriginSql } from './sessionLastUserMessageOrigin.js';
 
@@ -136,6 +137,15 @@ export function projectSessionReadResult(
   return { ...sessionToCamel(projectSessionContextWindow(row, resolve)), localAppToolPolicy: localAppToolPolicy(row.id) };
 }
 
+export function projectSessionListRows(
+  rows: readonly SessionListRow[],
+  resolve?: (session: ContextWindowSession) => number | null,
+) {
+  return withSyncReadBatch(() =>
+    rows.map((row) => projectSessionReadResult(flattenSessionReadRow(row), resolve)),
+  );
+}
+
 export function projectSessionDetail(
   row: SessionRowWithCount,
   resolve?: (session: ContextWindowSession) => number | null,
@@ -217,6 +227,7 @@ export async function selectOrdinarySessionListRows(
     cap: number;
     statusFilter: 'active' | 'archived' | null;
     includePinned?: boolean;
+    separatePinned?: boolean;
     includePluginSession?: boolean;
     before?: { updatedAt: number; id: string };
     ids?: readonly string[];
@@ -229,7 +240,8 @@ export async function selectOrdinarySessionListRows(
     query.ids ? inArray(sessions.id, [...query.ids]) : undefined,
   );
   const isSilent = createSilentGroupRunLookup();
-  const rows = await selectSessionListRows(db, where, query.cap, query.before, query.includePluginSession, isSilent);
+  const windowFilter = query.separatePinned ? and(where, isNull(sessions.pinnedAt)) : where;
+  const rows = await selectSessionListRows(db, windowFilter, query.cap, query.before, query.includePluginSession, isSilent);
   if (query.includePinned) {
     const pinnedRows = await selectSessionListRows(db, and(where, isNotNull(sessions.pinnedAt)), null, undefined, query.includePluginSession, isSilent);
     const seen = new Set(rows.map(row => row.session.id));

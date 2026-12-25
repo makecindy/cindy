@@ -37,7 +37,8 @@
     "scopeAll": "Alle Geräte",
     "scopeLocal": "Dieser Computer",
     "sourceAuto": "Automatisch",
-    "sourceAutoHint": "Der Computer, der zuletzt geantwortet hat",
+    "sourceAutoHint": "Der Computer, den du am meisten nutzt",
+    "sourceAway": "{{name}} ist gerade nicht erreichbar",
     "sourceTitle": "Datenquelle",
     "today": "Heute",
     "todayNone": "Heute noch keine Nutzung",
@@ -51,7 +52,11 @@
     "usageDescription": "Die heutige Nutzung und der Verlauf der letzten Tage.",
     "usageName": "Tägliche Nutzung",
     "valueBasis": "Abonnementwert",
-    "valueBasisLong": "Abonnementwert (geschätzt)"
+    "valueBasisLong": "Abonnementwert (geschätzt)",
+    "configAllSubscriptions": "Alle Abos",
+    "pageFirst": "Zurück zur ersten Seite",
+    "pageNext": "Nächste Seite",
+    "pageProgress": "Seite {{page}} von {{count}}"
   },
   "en": {
     "configAdd": "Add account",
@@ -91,7 +96,8 @@
     "scopeAll": "All devices",
     "scopeLocal": "This computer",
     "sourceAuto": "Automatic",
-    "sourceAutoHint": "The computer that answered last",
+    "sourceAutoHint": "The computer you use most",
+    "sourceAway": "Can't reach {{name}} right now",
     "sourceTitle": "Data source",
     "today": "Today",
     "todayNone": "No usage today",
@@ -105,7 +111,11 @@
     "usageDescription": "Today's usage and the trend of recent days.",
     "usageName": "Daily usage",
     "valueBasis": "Subscription value",
-    "valueBasisLong": "Subscription value estimate"
+    "valueBasisLong": "Subscription value estimate",
+    "configAllSubscriptions": "All subscriptions",
+    "pageFirst": "Back to first page",
+    "pageNext": "Next page",
+    "pageProgress": "Page {{page}} of {{count}}"
   },
   "es": {
     "configAdd": "Añadir cuenta",
@@ -145,7 +155,8 @@
     "scopeAll": "Todos los dispositivos",
     "scopeLocal": "Esta computadora",
     "sourceAuto": "Automático",
-    "sourceAutoHint": "El ordenador que respondió la última vez",
+    "sourceAutoHint": "La computadora que más usas",
+    "sourceAway": "No se puede conectar con {{name}} por ahora",
     "sourceTitle": "Fuente de datos",
     "today": "Hoy",
     "todayNone": "Sin uso hoy",
@@ -159,7 +170,11 @@
     "usageDescription": "El uso de hoy y la tendencia de los últimos días.",
     "usageName": "Uso diario",
     "valueBasis": "Valor de suscripción",
-    "valueBasisLong": "Valor de suscripción estimado"
+    "valueBasisLong": "Valor de suscripción estimado",
+    "configAllSubscriptions": "Todas las suscripciones",
+    "pageFirst": "Volver a la primera página",
+    "pageNext": "Página siguiente",
+    "pageProgress": "Página {{page}} de {{count}}"
   },
   "fr": {
     "configAdd": "Ajouter un compte",
@@ -199,7 +214,8 @@
     "scopeAll": "Tous les appareils",
     "scopeLocal": "Cet ordinateur",
     "sourceAuto": "Automatique",
-    "sourceAutoHint": "L'ordinateur qui a répondu en dernier",
+    "sourceAutoHint": "L'ordinateur que vous utilisez le plus",
+    "sourceAway": "{{name}} est injoignable pour le moment",
     "sourceTitle": "Source de données",
     "today": "Aujourd'hui",
     "todayNone": "Aucun usage aujourd'hui",
@@ -213,7 +229,11 @@
     "usageDescription": "L'usage d'aujourd'hui et la tendance des derniers jours.",
     "usageName": "Usage quotidien",
     "valueBasis": "Valeur de l'abonnement",
-    "valueBasisLong": "Valeur de l'abonnement (estimation)"
+    "valueBasisLong": "Valeur de l'abonnement (estimation)",
+    "configAllSubscriptions": "Tous les abonnements",
+    "pageFirst": "Revenir à la première page",
+    "pageNext": "Page suivante",
+    "pageProgress": "Page {{page}} sur {{count}}"
   },
   "ja": {
     "configAdd": "アカウントを追加",
@@ -253,7 +273,8 @@
     "scopeAll": "すべてのデバイス",
     "scopeLocal": "このコンピュータ",
     "sourceAuto": "自動",
-    "sourceAutoHint": "最後に応答したコンピュータ",
+    "sourceAutoHint": "いちばんよく使うコンピュータ",
+    "sourceAway": "現在 {{name}} に接続できません",
     "sourceTitle": "データソース",
     "today": "今日",
     "todayNone": "今日の使用量はまだありません",
@@ -267,7 +288,11 @@
     "usageDescription": "今日の使用量と、最近の日ごとの推移。",
     "usageName": "毎日の使用量",
     "valueBasis": "サブスク換算",
-    "valueBasisLong": "サブスク換算（見積もり）"
+    "valueBasisLong": "サブスク換算（見積もり）",
+    "configAllSubscriptions": "すべてのサブスク",
+    "pageFirst": "最初のページに戻る",
+    "pageNext": "次のページ",
+    "pageProgress": "{{count}} ページ中 {{page}} ページ目"
   },
   "ko": {
     "configAdd": "계정 추가",
@@ -307,7 +332,8 @@
     "scopeAll": "모든 기기",
     "scopeLocal": "이 컴퓨터",
     "sourceAuto": "자동",
-    "sourceAutoHint": "마지막으로 응답한 컴퓨터",
+    "sourceAutoHint": "가장 많이 사용하는 컴퓨터",
+    "sourceAway": "지금은 {{name}}에 연결할 수 없음",
     "sourceTitle": "데이터 소스",
     "today": "오늘",
     "todayNone": "오늘 사용량이 아직 없어요",
@@ -321,7 +347,11 @@
     "usageDescription": "오늘 사용량과 최근 며칠의 추이.",
     "usageName": "일일 사용량",
     "valueBasis": "구독 환산",
-    "valueBasisLong": "구독 환산 추정"
+    "valueBasisLong": "구독 환산 추정",
+    "configAllSubscriptions": "모든 구독",
+    "pageFirst": "첫 페이지로 돌아가기",
+    "pageNext": "다음 페이지",
+    "pageProgress": "{{count}}페이지 중 {{page}}페이지"
   },
   "pt-BR": {
     "configAdd": "Adicionar conta",
@@ -361,7 +391,8 @@
     "scopeAll": "Todos os dispositivos",
     "scopeLocal": "Este computador",
     "sourceAuto": "Automático",
-    "sourceAutoHint": "O computador que respondeu por último",
+    "sourceAutoHint": "O computador que você mais usa",
+    "sourceAway": "Não é possível acessar {{name}} no momento",
     "sourceTitle": "Fonte de dados",
     "today": "Hoje",
     "todayNone": "Nenhum uso hoje",
@@ -375,7 +406,11 @@
     "usageDescription": "O uso de hoje e a tendência dos últimos dias.",
     "usageName": "Uso diário",
     "valueBasis": "Valor da assinatura",
-    "valueBasisLong": "Valor da assinatura (estimativa)"
+    "valueBasisLong": "Valor da assinatura (estimativa)",
+    "configAllSubscriptions": "Todas as assinaturas",
+    "pageFirst": "Voltar à primeira página",
+    "pageNext": "Próxima página",
+    "pageProgress": "Página {{page}} de {{count}}"
   },
   "pt-PT": {
     "configAdd": "Adicionar conta",
@@ -415,7 +450,8 @@
     "scopeAll": "Todos os dispositivos",
     "scopeLocal": "Este computador",
     "sourceAuto": "Automático",
-    "sourceAutoHint": "O computador que respondeu por último",
+    "sourceAutoHint": "O computador que mais utiliza",
+    "sourceAway": "De momento, não é possível aceder a {{name}}",
     "sourceTitle": "Fonte de dados",
     "today": "Hoje",
     "todayNone": "Sem utilização hoje",
@@ -429,7 +465,11 @@
     "usageDescription": "A utilização de hoje e a tendência dos últimos dias.",
     "usageName": "Utilização diária",
     "valueBasis": "Valor da subscrição",
-    "valueBasisLong": "Valor da subscrição (estimativa)"
+    "valueBasisLong": "Valor da subscrição (estimativa)",
+    "configAllSubscriptions": "Todas as subscrições",
+    "pageFirst": "Voltar à primeira página",
+    "pageNext": "Página seguinte",
+    "pageProgress": "Página {{page}} de {{count}}"
   },
   "zh-Hans": {
     "configAdd": "添加账号",
@@ -455,7 +495,8 @@
     "reset": "已重置",
     "resetsIn": "{{duration}}后重置",
     "sourceAuto": "自动",
-    "sourceAutoHint": "优先用上次回应的那台电脑",
+    "sourceAutoHint": "你最常用的电脑",
+    "sourceAway": "暂时连不上 {{name}}",
     "sourceTitle": "数据来源",
     "todayNone": "今天还没有用量",
     "updateBody": "更新后这里会显示余量和每天的用量。",
@@ -463,7 +504,11 @@
     "usageDescription": "今天用了多少，和最近每天的走势。",
     "usageName": "每日用量",
     "valueBasis": "订阅等值",
-    "valueBasisLong": "订阅等值估算"
+    "valueBasisLong": "订阅等值估算",
+    "configAllSubscriptions": "全部订阅",
+    "pageFirst": "回到第一页",
+    "pageNext": "下一页",
+    "pageProgress": "第 {{page}} 页，共 {{count}} 页"
   },
   "zh-Hant": {
     "configAdd": "加入帳號",
@@ -489,7 +534,8 @@
     "reset": "已重置",
     "resetsIn": "{{duration}}後重置",
     "sourceAuto": "自動",
-    "sourceAutoHint": "優先使用上次回應的那台電腦",
+    "sourceAutoHint": "你最常用的電腦",
+    "sourceAway": "暫時連不上 {{name}}",
     "sourceTitle": "資料來源",
     "todayNone": "今天還沒有用量",
     "updateBody": "更新後這裡會顯示餘量和每天的用量。",
@@ -497,7 +543,11 @@
     "usageDescription": "今天用了多少，和最近每天的走勢。",
     "usageName": "每日用量",
     "valueBasis": "訂閱等值",
-    "valueBasisLong": "訂閱等值估算"
+    "valueBasisLong": "訂閱等值估算",
+    "configAllSubscriptions": "全部訂閱",
+    "pageFirst": "回到第一頁",
+    "pageNext": "下一頁",
+    "pageProgress": "第 {{page}} 頁，共 {{count}} 頁"
   },
   "id": {
     "configAdd": "Tambah akun",
@@ -535,7 +585,8 @@
     "scopeAll": "Semua perangkat",
     "scopeLocal": "Komputer ini",
     "sourceAuto": "Otomatis",
-    "sourceAutoHint": "Komputer yang terakhir merespons",
+    "sourceAutoHint": "Komputer yang paling sering Anda gunakan",
+    "sourceAway": "{{name}} belum dapat dihubungi saat ini",
     "sourceTitle": "Sumber data",
     "today": "Hari ini",
     "todayNone": "Belum ada penggunaan hari ini",
@@ -551,6 +602,10 @@
     "valueBasis": "Nilai langganan",
     "valueBasisLong": "Perkiraan nilai langganan",
     "estimateUnavailable": "Tidak ada perkiraan",
-    "partialEstimate": "Sebagian pemakaian tanpa perkiraan"
+    "partialEstimate": "Sebagian pemakaian tanpa perkiraan",
+    "configAllSubscriptions": "Semua langganan",
+    "pageFirst": "Kembali ke halaman pertama",
+    "pageNext": "Halaman berikutnya",
+    "pageProgress": "Halaman {{page}} dari {{count}}"
   }
 }
