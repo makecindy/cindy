@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { useNavigation, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
@@ -31,7 +31,6 @@ type EditorMessage = { kind: 'info' | 'error'; text: string } | null;
 export default function RenameSelfDeviceScreen() {
   const auth = useAuth();
   const router = useRouter();
-  const navigation = useNavigation();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
@@ -113,7 +112,7 @@ export default function RenameSelfDeviceScreen() {
     }
   }, [back, dirty, leaveAfterSave]);
 
-  usePreventRemove(saving || (dirty && !leaveAfterSave), ({ data }) => {
+  usePreventRemove(saving || (dirty && !leaveAfterSave), ({ repeat }) => {
     if (saving) return;
     Alert.alert(
       t('settings.deviceNameEditor.discardTitle'),
@@ -123,7 +122,11 @@ export default function RenameSelfDeviceScreen() {
         {
           text: t('settings.deviceNameEditor.discardConfirm'),
           style: 'destructive',
-          onPress: () => navigation.dispatch(data.action),
+          onPress: () => {
+            touchedRef.current = false;
+            setDraft(currentName);
+            repeat();
+          },
         },
       ],
     );
