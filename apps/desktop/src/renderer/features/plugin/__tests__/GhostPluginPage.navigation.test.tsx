@@ -29,7 +29,8 @@ import { leadingSlashInvocation, loadAllCommands, rewriteAgentSkillInvocationFor
 import { toast } from '@/lib/toast';
 import { getDraft as getWorkspaceDraft, patchDraft, resetDraftWorkspaceTargets } from '@/state/newMakerDraft';
 
-const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRenders, confirmDialog } = vi.hoisted(() => ({
+const { auth, translation, pickAndUpdateGhost, catalog, detailRenders, readmeRenders, confirmDialog, runningSnapshot } = vi.hoisted(() => ({
+  runningSnapshot: new Map<string, { isRunning: boolean }>(),
   readmeRenders: vi.fn(),
   detailRenders: vi.fn(),
   confirmDialog: vi.fn(),
@@ -97,6 +98,9 @@ vi.mock('react-i18next', async (importOriginal) => ({
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
   useConfirmDialog: () => ({ confirm: confirmDialog }),
   useOptionalConfirmDialog: () => ({ confirm: confirmDialog }),
+}));
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => runningSnapshot },
 }));
 
 const detail: PluginMarketDetail = {
@@ -183,6 +187,7 @@ beforeEach(() => {
   detailRenders.mockClear();
   readmeRenders.mockClear();
   confirmDialog.mockReset();
+  runningSnapshot.clear();
   catalog.device = null;
   catalog.useRealScope = false;
   auth.isAuthenticated = false;
@@ -2709,6 +2714,48 @@ describe('plugin use details and independent author management', () => {
       enabled: true, approval: { state: 'approved', revision: 'revision' },
     };
   }
+
+  it('keeps the current local plugin detail when leaving local mode is cancelled', async () => {
+    auth.mode = 'local';
+    const installed = {
+      manifest: { ...detail.manifest, id: 'local-author-plugin', name: 'Local Author Plugin' },
+      dir: path.resolve('brain', 'local-author-plugin'),
+      namespace: null, namespaceState: 'confirmed', publishingSource: { kind: 'local', source: 'manual' },
+      enabled: true, approval: { state: 'approved', revision: 'revision' },
+    } as InstalledGhost;
+    window.electronAPI.ghosts.listSync = () => ({ ghosts: [installed] });
+    window.electronAPI.pluginMarket.snapshot = async () => ({
+      items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+    });
+    Object.assign(window.electronAPI, {
+      pluginContributions: {
+        list: vi.fn().mockResolvedValue({ plugins: [], nextCursor: null, queriedAt: '2026-10-15T00:00:00Z' }),
+        transfers: vi.fn().mockResolvedValue([]),
+        prepare: vi.fn(), discard: vi.fn().mockResolvedValue(undefined), submit: vi.fn(), status: vi.fn(),
+      },
+    });
+    runningSnapshot.set('session-1', { isRunning: true });
+    confirmDialog.mockResolvedValueOnce(false);
+    function LocationProbe() {
+      const location = useLocation();
+      return <output data-testid="location">{location.pathname + location.search}</output>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/plugins?ghost=' + installed.manifest.id]}>
+        <GhostPluginPage />
+        <LocationProbe />
+      </MemoryRouter>,
+    );
+    await screen.findByRole('heading', { name: 'Local Author Plugin' });
+    const locationBeforeClick = screen.getByTestId('location').textContent;
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.ghosts.contribution.publishPlugin' }));
+    await waitFor(() => expect(confirmDialog).toHaveBeenCalledOnce());
+    expect(screen.getByTestId('location').textContent).toBe(locationBeforeClick);
+    expect(screen.getByTestId('location').textContent).not.toContain('myPlugins');
+    expect(screen.getByTestId('location').textContent).not.toContain('contributionIntent');
+    expect(screen.getByRole('heading', { name: 'Local Author Plugin' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { level: 1, name: 'settings.ghosts.contribution.myPlugins' })).toBeNull();
+  });
 
   it.each([
     ['failed', 'Missing entry file: main.js\nPackage validation stopped.'],
