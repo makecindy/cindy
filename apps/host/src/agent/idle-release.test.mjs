@@ -16,6 +16,8 @@ import {
   noteClaudeSessionTurnState, recordClaudeApiActivity, resetClaudeBackgroundActivityForTests,
 } from '../../../desktop/src/main/maker-host/claude-session-background-activity.ts';
 import { readHostCollaborationSettings } from '../../../desktop/src/main/maker-host/collaborationSettingsCore.ts';
+import { bindImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.ts';
+import { createImOrchestrator } from '../../../desktop/src/main/im/shared/orchestrator.ts';
 import { createHostIdleRelease } from './idle-release.ts';
 
 const MINUTE = 60_000;
@@ -314,6 +316,52 @@ test('idle release: a bot-bound task with a pending async question keeps its run
   f.pass(240 * MINUTE);
   await f.release.scanNow();
   assert.deepEqual(f.released(), [], 'bot-bound pending question remains protected');
+});
+
+test('idle release: a bot-bound task with in-flight IM input keeps its runtime until the input clears', async t => {
+  const f = await fixture(t);
+  await f.task('bot-input', 'claude-code');
+  f.db.prepare(`INSERT INTO bot_profiles (id, display_name, status, created_at, updated_at)
+    VALUES ('bot-1', 'Bot', 'active', 0, 0)`).run();
+  f.db.prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at)
+    VALUES ('link-bot-input', 'bot-1', 'bot-input', 'canonical', 0)`).run();
+  const pendingInput = new Set(['bot-input']);
+  const unbind = bindImRuntimePorts({
+    sessionControl: { registerSwitchedSessionVendorOptionsResolver: () => () => {} },
+  });
+  const orchestrator = createImOrchestrator({
+    channel: 'slack',
+    im: { getStatus: () => ({ kind: 'disconnected' }), onMessage: () => () => {} },
+    output: { kind: 'chunked-text' },
+    config: { agentKind: 'claude-code', defaultModel: 'model', defaultPermissionMode: 'default' },
+    ui: { thread: undefined },
+    sessions: {
+      source: 'slack',
+      sessionIdFor: (botContextId, userId, scopeKey) => `${botContextId}:${userId}:${scopeKey ?? ''}`,
+      defaultTitle: () => 'Task',
+      ensureWorkingDir: () => '/tmp',
+      extraInsertColumns: () => ({}),
+    },
+    processingEmoji: '',
+    buildVendorOptions: () => ({}),
+  }, { instanceKey: 'slack#idle-release-test' });
+  orchestrator.turnRunner.hasPendingSessionInput = id => pendingInput.has(id);
+  t.after(() => {
+    orchestrator.unregister();
+    unbind();
+  });
+  await f.release.scanNow();
+  f.pass(31 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), [], 'in-flight bot input keeps the runtime past the idle window');
+  pendingInput.clear();
+  await f.release.scanNow();
+  f.pass(29 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), [], 'the idle window restarts after the in-flight input clears');
+  f.pass(2 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), ['bot-input']);
 });
 
 test('idle release: finished Orca Workers on all four engines release their runtimes after the default 30 idle minutes', async t => {

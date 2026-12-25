@@ -249,7 +249,7 @@ export function createClaudeIdleReleaseWatcher(deps: ClaudeIdleReleaseDeps) {
           await deps.withLock(session.id, async () => {
             if (!releaseReason(minutes)) return;
             const sdkSessionId = session.sdkSessionId;
-            const botBound = deps.isBotBound ? await deps.isBotBound(session.id, sdkSessionId) === true : true;
+            const botBound = deps.isBotBound ? await deps.isBotBound(session.id, sdkSessionId) === true : false;
             if (session.sdkSessionId !== sdkSessionId) return postpone();
             if (!await deps.isOrdinaryTask(session.id, sdkSessionId) || await deps.hasPendingInput(session.id)
               || deps.hasInFlightBotInput?.(session.id) === true
