@@ -1925,3 +1925,107 @@ it('preserves fullscreen shortcut capture after a cached viewer window is destro
     status: 'active',
   });
 });
+
+it('brings the main window forward when a child display window returns to it', async () => {
+  const sender: any = { id: 104 };
+  let leaseCount = 0;
+  vi.mocked(remoteInvoke).mockImplementation(async (device, _channel, [req]: any[]) => {
+    fixture.calls.push([device, _channel, [req]]);
+    if (req.op === 'capabilities') {
+      return {
+        ok: true,
+        result: {
+          version: 1,
+          enabled: true,
+          canControl: true,
+          platform: 'win32',
+          multiDisplay: true,
+          displays: [
+            { id: 'd1', name: 'Left', width: 1920, height: 1080 },
+            { id: 'd2', name: 'Right', width: 1920, height: 1080 },
+          ],
+        },
+      };
+    }
+    if (req.op === 'start') {
+      leaseCount += 1;
+      return {
+        ok: true,
+        result: {
+          lease: `lease-${leaseCount}`,
+          display: { id: req.displayId, name: req.displayId, width: 1920, height: 1080 },
+          controlling: true,
+        },
+      };
+    }
+    return { ok: true, result: { ok: true } };
+  });
+
+  manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+  manager.register();
+  manager.open(sender, { deviceId: 'host-return', name: 'XD-PC' });
+  const primary = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, primary);
+  call(REMOTE_VIEWER.PRESENTED, primary);
+  const primaryState = call(REMOTE_VIEWER.STATE, primary);
+  await call(REMOTE_VIEWER.REQUEST, primary, primaryState.generation, { op: 'capabilities' });
+  await call(REMOTE_VIEWER.REQUEST, primary, primaryState.generation, {
+    op: 'start',
+    displayId: 'd1',
+    multiDisplay: true,
+  });
+
+  const openChild = async () => {
+    await call(REMOTE_VIEWER.OPEN, primary, {
+      generation: primaryState.generation,
+      displayId: 'd2',
+    });
+    const child = fixture.windows[1];
+    call(REMOTE_VIEWER.READY, child);
+    call(REMOTE_VIEWER.PRESENTED, child);
+    const state = call(REMOTE_VIEWER.STATE, child);
+    await call(REMOTE_VIEWER.REQUEST, child, state.generation, { op: 'capabilities' });
+    await call(REMOTE_VIEWER.REQUEST, child, state.generation, {
+      op: 'start',
+      displayId: 'd2',
+      multiDisplay: true,
+    });
+    return { child, state };
+  };
+  const minimizePrimary = () => {
+    primary.isMinimized = () => true;
+    primary.restore.mockClear();
+    primary.focus.mockClear();
+  };
+
+  let { child, state: childState } = await openChild();
+  minimizePrimary();
+  await call(REMOTE_VIEWER.OPEN, child, {
+    generation: childState.generation,
+    action: 'merge',
+    displayId: 'd2',
+  });
+  expect(call(REMOTE_VIEWER.STATE, child).active).toBe(false);
+  expect(primary.restore).toHaveBeenCalled();
+  expect(primary.focus).toHaveBeenCalled();
+
+  ({ child, state: childState } = await openChild());
+  minimizePrimary();
+  const bounds = primary.getBounds();
+  await call(REMOTE_VIEWER.OPEN, child, {
+    generation: childState.generation,
+    displayId: 'd2',
+    screenX: bounds.x + 120,
+    screenY: bounds.y + 24,
+  });
+  expect(call(REMOTE_VIEWER.STATE, child).active).toBe(false);
+  expect(primary.restore).toHaveBeenCalled();
+  expect(primary.focus).toHaveBeenCalled();
+
+  ({ child, state: childState } = await openChild());
+  minimizePrimary();
+  await call(REMOTE_VIEWER.CLOSE, child, childState.generation);
+  expect(call(REMOTE_VIEWER.STATE, child).active).toBe(false);
+  expect(primary.restore).toHaveBeenCalled();
+  expect(primary.focus).toHaveBeenCalled();
+});
