@@ -279,15 +279,17 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
 
   it('carries the remote device identity into the locate request', async () => {
     const locateOrdinarySession = vi.fn();
+    const openOrdinary = vi.fn();
     const open = createSessionEntryNavigator({
       isRemoteDevice: async () => true,
       readKnownBotRoute: vi.fn(() => null),
       resolveBotRoute: vi.fn(),
-      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary: vi.fn(), locateOrdinarySession,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary, locateOrdinarySession,
     });
     open('same', undefined, undefined, 'device-1');
     await Promise.resolve();
     expect(locateOrdinarySession).toHaveBeenCalledWith('same', 'device-1');
+    expect(openOrdinary).toHaveBeenCalledWith('same', undefined, expect.any(Function), 'device-1');
   });
 
   it('locates an explicitly local session without a device identity', () => {
@@ -299,6 +301,37 @@ describe('通知入口在伙伴投影未加载时的路由', () => {
     });
     open('same-id', undefined, undefined, 'local');
     expect(locateOrdinarySession).toHaveBeenCalledWith('same-id');
+  });
+
+  it('normalizes a self-device deep link before opening an ordinary session', async () => {
+    const openOrdinary = vi.fn();
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      isRemoteDevice: async () => false,
+      readKnownBotRoute: () => null,
+      resolveBotRoute: async () => null,
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary, locateOrdinarySession,
+    });
+    open('self-task', 'message-1', undefined, 'self-device');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(openOrdinary).toHaveBeenCalledWith('self-task', 'message-1', expect.any(Function));
+    expect(locateOrdinarySession).toHaveBeenCalledWith('self-task');
+  });
+
+  it('normalizes a self-device deep link when the ordinary route is already known', async () => {
+    const openOrdinary = vi.fn();
+    const locateOrdinarySession = vi.fn();
+    const open = createSessionEntryNavigator({
+      isRemoteDevice: async () => false,
+      readKnownBotRoute: () => ({ route: '/cc-agent/self-task', consumesAlert: false }),
+      resolveBotRoute: vi.fn(),
+      openBotRoute: vi.fn(), consumeAlert: vi.fn(), openOrdinary, locateOrdinarySession,
+    });
+    open('self-task', 'message-1', undefined, 'self-device');
+    await Promise.resolve();
+    expect(openOrdinary).toHaveBeenCalledWith('self-task', 'message-1', expect.any(Function));
+    expect(locateOrdinarySession).toHaveBeenCalledWith('self-task');
   });
 
   it('drops a delayed device lookup after a newer entry has opened', async () => {

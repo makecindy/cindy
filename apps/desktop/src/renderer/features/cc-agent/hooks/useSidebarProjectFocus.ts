@@ -58,6 +58,7 @@ export function useSidebarProjectFocus({
       projectKeyScope,
     );
     if (representativeKey) {
+      if (isLoadingSidebarSessions) return;
       expand(representativeKey);
       if (!opensSession) {
         requestAnimationFrame(() => {

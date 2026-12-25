@@ -179,7 +179,7 @@ import { useCorruptionRestoredToast } from '@/hooks/useCorruptionRestoredToast';
 import { useSchemaDriftWarningToast } from '@/hooks/useSchemaDriftWarningToast';
 import { useVoiceInputShortcutRecoveryToast } from '@/hooks/useVoiceInputShortcutRecoveryToast';
 import { usePluginRemovalNoticeToast } from '@/hooks/usePluginRemovalNoticeToast';
-import { cancelSupersededSessionLocate, locateDirectSessionRoute, requestProjectFocus } from '@/state/pendingProjectFocus';
+import { cancelSupersededSessionLocate, createSessionNavigationSuppression, locateDirectSessionRoute, requestProjectFocus } from '@/state/pendingProjectFocus';
 import { openNewTaskInProject } from '@/features/cc-agent/lib/newTaskEntry';
 import { applyAskDeepLink } from '@/features/cc-agent/lib/askDeepLink';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -788,7 +788,7 @@ function MainLayoutContent() {
 
   const currentPathRef = useRef(`${location.pathname}${location.search}`);
   currentPathRef.current = `${location.pathname}${location.search}`;
-  const navigatorTargetsRef = useRef<Set<string>>(new Set());
+  const navigatorTargetsRef = useRef(createSessionNavigationSuppression());
   const navigateToOrdinarySession = useStableCallback(
     (sessionId: string, messageClientId?: string, isLatest: () => boolean = () => true, deviceId?: string) => {
       const remoteSession =
@@ -809,7 +809,7 @@ function MainLayoutContent() {
           target = `${url.pathname}${url.search}`;
         }
         if (messageClientId) {
-          navigatorTargetsRef.current.add(target);
+          navigatorTargetsRef.current.markTarget(currentPathRef.current, target);
           navigate(target, {
             state: {
               searchJump: {
@@ -822,7 +822,7 @@ function MainLayoutContent() {
             },
           });
         } else if (currentPathRef.current !== target) {
-          navigatorTargetsRef.current.add(target);
+          navigatorTargetsRef.current.markTarget(currentPathRef.current, target);
           navigate(target);
         }
 
@@ -845,7 +845,7 @@ function MainLayoutContent() {
     }),
     openBotRoute: (route, islandEntryId, messageClientId, sessionId) => {
       if (messageClientId && sessionId) {
-        navigatorTargetsRef.current.add(route);
+        navigatorTargetsRef.current.markTarget(currentPathRef.current, route);
         sessionEntryDepsRef.current.navigate(route, { state: {
           ...(islandEntryId ? islandEntryRouteState(islandEntryId) : {}),
           searchJump: { kind: 'conversation-search', sessionId, messageId: messageClientId, messageIdKind: 'clientId', messageClientId },
@@ -853,13 +853,13 @@ function MainLayoutContent() {
         return;
       }
       if (islandEntryId) {
-        navigatorTargetsRef.current.add(route);
+        navigatorTargetsRef.current.markTarget(currentPathRef.current, route);
         sessionEntryDepsRef.current.navigate(route, {
           replace: currentPathRef.current === route,
           state: islandEntryRouteState(islandEntryId),
         });
       } else if (currentPathRef.current !== route) {
-        navigatorTargetsRef.current.add(route);
+        navigatorTargetsRef.current.markTarget(currentPathRef.current, route);
         sessionEntryDepsRef.current.navigate(route);
       }
     },
@@ -875,7 +875,7 @@ function MainLayoutContent() {
   useEffect(() => {
     const committedPath = `${location.pathname}${location.search}`;
     cancelSupersededSessionLocate(committedPath);
-    if (navigatorTargetsRef.current.delete(committedPath)) return;
+    if (navigatorTargetsRef.current.consumeCommit(committedPath)) return;
     locateDirectSessionRoute(committedPath);
   }, [location.pathname, location.search]);
   useEffect(() => {

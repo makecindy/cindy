@@ -179,7 +179,6 @@ export function createSessionEntryNavigator(
     committedSinceOpen = new Set();
     const ownerCurrent = deps.captureOwner?.() ?? (() => true);
     const isLatest = () => sequence === entry && ownerCurrent();
-    let locateDeviceId = deviceId === 'local' ? undefined : deviceId;
     if (deviceId === 'local') {
       openOrdinaryLocated(sessionId, messageClientId, isLatest, deviceId);
       return;
@@ -188,10 +187,7 @@ export function createSessionEntryNavigator(
       void deps.isRemoteDevice(deviceId).then((remote) => {
         if (!isLatest() || committedSinceOpen.size > 0) return;
         if (remote) openOrdinaryLocated(sessionId, messageClientId, isLatest, deviceId);
-        else {
-          locateDeviceId = undefined;
-          openLocal();
-        }
+        else openLocal();
       }).catch(() => undefined);
       return;
     }
@@ -205,20 +201,18 @@ export function createSessionEntryNavigator(
       let movedToBotPage = false;
       const ordinaryIsLatest = () => isLatest() && !movedToBotPage && committedSinceOpen.size === 0;
       if (known) {
-        locateOrdinary(sessionId, locateDeviceId);
-        if (deviceId === undefined) deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
-        else deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest, deviceId);
+        locateOrdinary(sessionId);
+        deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
         return;
       }
-      if (deviceId === undefined) deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
-      else deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest, deviceId);
+      deps.openOrdinary(sessionId, messageClientId, ordinaryIsLatest);
       const ordinaryRoute = `/cc-agent/${encodeURIComponent(sessionId)}`;
       const locateSettledOrdinary = () => {
         if (!isLatest() || movedToBotPage) return;
         for (const path of committedSinceOpen) {
           if (path !== ordinaryRoute) return;
         }
-        locateOrdinary(sessionId, locateDeviceId);
+        locateOrdinary(sessionId);
       };
       void deps.resolveBotRoute(sessionId).then((target) => {
         if (!isLatest()) return;

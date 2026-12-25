@@ -113,6 +113,25 @@ export function locateDirectSessionRoute(committedPath: string): void {
     : { sessionId: target.sessionId, deviceId: target.deviceId });
 }
 
+export interface SessionNavigationSuppression {
+  markTarget: (currentPath: string, targetPath: string) => void;
+  consumeCommit: (committedPath: string) => boolean;
+}
+
+export function createSessionNavigationSuppression(): SessionNavigationSuppression {
+  const targets = new Set<string>();
+  return {
+    markTarget: (currentPath, targetPath) => {
+      if (currentPath !== targetPath) targets.add(targetPath);
+    },
+    consumeCommit: (committedPath) => {
+      const suppressed = targets.delete(committedPath);
+      targets.clear();
+      return suppressed;
+    },
+  };
+}
+
 const LOCATE_HIGHLIGHT_MS = 1200;
 let locatedProjectKey: string | null = null;
 let locateTimer: ReturnType<typeof setTimeout> | null = null;

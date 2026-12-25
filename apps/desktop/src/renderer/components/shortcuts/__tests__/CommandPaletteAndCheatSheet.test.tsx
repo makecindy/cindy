@@ -888,6 +888,29 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(getPendingProjectFocus()).toBeNull();
   });
 
+  it('keeps a matched directory focus pending while remote sessions still load', () => {
+    const key = 'local:/Users/dev/project-alpha';
+    const expand = vi.fn();
+    act(() => requestProjectFocus('/Users/dev/project-alpha'));
+    const { rerender } = renderHook(
+      ({ isLoadingSidebarSessions }: { isLoadingSidebarSessions: boolean }) => useSidebarProjectFocus({
+        projects: [{ projectKey: key }],
+        projectKeyScope: mocks.platform,
+        expand,
+        sidebarScrollRef: { current: null },
+        selectedMachineId: MACHINE_ALL,
+        isLoadingSessions: false,
+        isLoadingSidebarSessions,
+      }),
+      { initialProps: { isLoadingSidebarSessions: true } },
+    );
+    expect(expand).not.toHaveBeenCalled();
+    expect(getPendingProjectFocus()?.workingDir).toBe('/Users/dev/project-alpha');
+    rerender({ isLoadingSidebarSessions: false });
+    expect(expand).toHaveBeenCalledWith(key);
+    expect(getPendingProjectFocus()).toBeNull();
+  });
+
   it('retries explicit project links across machines before warning', async () => {
     const { unmount } = renderSidebarFocus([], ['other-device']);
     act(() => requestProjectFocus('local:/missing'));

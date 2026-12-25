@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   cancelSupersededSessionLocate,
   consumePendingProjectFocus,
+  createSessionNavigationSuppression,
   getPendingProjectFocus,
   locateDirectSessionRoute,
   ordinarySessionTargetFromRoute,
@@ -154,5 +155,29 @@ describe('device-aware session locate requests', () => {
     requestProjectFocus('/some/project');
     locateDirectSessionRoute('/cc-agent/session-1');
     expect(getPendingProjectFocus()?.workingDir).toBe('/some/project');
+  });
+});
+
+describe('session navigation suppression markers', () => {
+  it('suppresses the matching target commit once and expires afterwards', () => {
+    const suppression = createSessionNavigationSuppression();
+    suppression.markTarget('/cc-agent/start', '/cc-agent/one');
+    expect(suppression.consumeCommit('/cc-agent/one')).toBe(true);
+    expect(suppression.consumeCommit('/cc-agent/one')).toBe(false);
+  });
+
+  it('leaves no marker for a same-path message jump', () => {
+    const suppression = createSessionNavigationSuppression();
+    suppression.markTarget('/cc-agent/one', '/cc-agent/one');
+    expect(suppression.consumeCommit('/cc-agent/one')).toBe(false);
+    expect(suppression.consumeCommit('/settings')).toBe(false);
+    expect(suppression.consumeCommit('/cc-agent/one')).toBe(false);
+  });
+
+  it('expires stale markers when another location commits', () => {
+    const suppression = createSessionNavigationSuppression();
+    suppression.markTarget('/cc-agent/start', '/cc-agent/one');
+    expect(suppression.consumeCommit('/settings')).toBe(false);
+    expect(suppression.consumeCommit('/cc-agent/one')).toBe(false);
   });
 });
