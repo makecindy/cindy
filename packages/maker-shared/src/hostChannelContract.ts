@@ -8,6 +8,12 @@ function tailRecoveryGuardBody(opts: unknown): { expectedTailRecoveryId?: unknow
   return expectedTailRecoveryId === undefined ? {} : { expectedTailRecoveryId };
 }
 
+function sessionUpdateBody(sessionId: unknown, patch: unknown) {
+  if (!patch || typeof patch !== 'object' || !Object.hasOwn(patch, 'deleteTarget')) return { sessionId, patch: patch ?? {} };
+  const { deleteTarget, ...fields } = patch as { deleteTarget?: unknown };
+  return { sessionId, patch: fields, ...(deleteTarget === undefined ? {} : { deleteTarget }) };
+}
+
 export interface HostChannelDef {
   readonly desktopChannel: string;
   readonly webPath: string;
@@ -78,7 +84,7 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     desktopChannel: 'local-db:sessions:update',
     webPath: 'localDb.sessions.update',
     hostPath: '/api/sessions/update',
-    body: ([sessionId, patch]) => ({ sessionId, patch: patch ?? {} }),
+    body: ([sessionId, patch]) => sessionUpdateBody(sessionId, patch),
   },
   {
     desktopChannel: 'local-db:sessions:create',

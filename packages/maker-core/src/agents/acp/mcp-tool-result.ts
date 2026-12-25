@@ -342,22 +342,34 @@ function canonicalizeJson(value: unknown): string {
   }
 }
 
+function secondaryDeviceSuffix(input: Record<string, unknown>): string {
+  const device = typeof input.device === 'string' ? input.device.trim() : '';
+  return device ? `:dev:${device}` : '';
+}
+
 function secondaryTargetKey(toolName: string, input: unknown): string | null {
   if (!isPlainRecord(input)) return null;
+  const deviceSuffix = secondaryDeviceSuffix(input);
   if (toolName === 'ghost_call') {
     const ghostId = typeof input.ghost_id === 'string' ? input.ghost_id : '';
     const innerTool = typeof input.tool === 'string' ? input.tool : '';
-    if (!ghostId || !innerTool) return null;
+    if (!ghostId || !innerTool) {
+      return deviceSuffix ? `ghost_call${deviceSuffix}` : null;
+    }
     const ns = input.namespace === null
       ? 'null'
       : typeof input.namespace === 'string'
         ? `s:${input.namespace}`
         : '';
-    return `ghost_call:${ghostId}:${ns}:${innerTool}`;
+    return `ghost_call:${ghostId}:${ns}:${innerTool}${deviceSuffix}`;
   }
   if (toolName === 'ghost_info' || toolName === 'ghost_manual') {
     const ghostId = typeof input.ghost_id === 'string' ? input.ghost_id : '';
-    return ghostId ? `${toolName}:${ghostId}` : null;
+    if (ghostId) return `${toolName}:${ghostId}${deviceSuffix}`;
+    return deviceSuffix ? `${toolName}${deviceSuffix}` : null;
+  }
+  if ((toolName === 'ghost_list' || toolName === 'ghost_market_search') && deviceSuffix) {
+    return `${toolName}${deviceSuffix}`;
   }
   if (toolName === 'call_tool' || toolName === 'run_tool' || toolName === 'describe_tool') {
     const innerName = typeof input.name === 'string' ? input.name : '';
@@ -404,6 +416,7 @@ interface StoredReceipt {
   toolName: string;
   inputKey: string;
   targetKey: string | null;
+  hasDeviceTarget: boolean;
   fullText: string;
   isError: boolean;
   processMedia?: NativeToolMedia[];
@@ -478,6 +491,13 @@ export function createMcpToolResultBucket(
         toolName: entry.toolName,
         inputKey,
         targetKey: opts.exactInputOnly ? null : secondaryTargetKey(entry.toolName, entry.input),
+        hasDeviceTarget: isPlainRecord(entry.input) && secondaryDeviceSuffix(entry.input).length > 0 && (
+          entry.toolName === 'ghost_call'
+          || entry.toolName === 'ghost_info'
+          || entry.toolName === 'ghost_manual'
+          || entry.toolName === 'ghost_list'
+          || entry.toolName === 'ghost_market_search'
+        ),
         fullText: clipMcpToolResultText(entry.fullText, maxTextChars),
         isError: entry.isError,
         ...(processMedia ? { processMedia } : {}),
@@ -517,6 +537,13 @@ export function createMcpToolResultBucket(
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]!;
         if (entry.serverName !== query.serverName || entry.toolName !== query.toolName) continue;
+        const isGhostTool =
+          entry.toolName === 'ghost_call'
+          || entry.toolName === 'ghost_info'
+          || entry.toolName === 'ghost_manual'
+          || entry.toolName === 'ghost_list'
+          || entry.toolName === 'ghost_market_search';
+        if (isGhostTool && (entry.hasDeviceTarget || entry.targetKey !== null)) continue;
         if (candidateIdx >= 0) return null;
         candidateIdx = i;
       }

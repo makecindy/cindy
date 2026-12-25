@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import type { MobileUsageWidgetRoute as Route, MobileUsageWidgetSnapshot as Snapshot } from '@cindy/maker-shared/device-link-contract';
+import type {
+  MobileUsageWidgetProviderBalance as ProviderBalance,
+  MobileUsageWidgetRoute as Route,
+  MobileUsageWidgetSnapshot as Snapshot,
+} from '@cindy/maker-shared/device-link-contract';
 import { buildAllComputersUsageView, type AllComputersUsageView } from './allComputersUsage';
 import { MainWindowOptionButton } from '@/components/MobilePrimitives';
 import { quotaOverviewSources, quotaTabs } from './usageQuota';
@@ -313,6 +317,22 @@ function QuotaBrowser({ snapshot, accounts, stale }: {
   </>;
 }
 
+function ProviderBalances({ rows }: {
+  rows?: (ProviderBalance & { deviceId?: string; deviceName?: string })[];
+}) {
+  const s = useThemedStyles(styles);
+  const { t, i18n } = useTranslation();
+  return <>{rows?.map(row => (
+    <View key={JSON.stringify([row.deviceId, row.providerId, row.currency])}>
+      <View style={s.between}>
+        <Text style={[s.meta, { flexShrink: 1 }]}>{row.deviceName ? `${row.name} · ${row.deviceName}` : row.name}</Text>
+        <Text style={s.meta}>{`${row.currency} ${row.totalBalance}`}</Text>
+      </View>
+      <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(row.fetchedAtMs).toLocaleString(i18n.language) })}</Text>
+    </View>
+  ))}</>;
+}
+
 export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
   const { t, i18n } = useTranslation();
   const s = useThemedStyles(styles);
@@ -335,6 +355,7 @@ export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: 
         <Text style={s.meta}>{source.value ?? source.label}</Text>
       </View>
     ))}
+    <ProviderBalances rows={snapshot.providerBalances} />
     {snapshot.updatedAtMs != null && <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(snapshot.updatedAtMs).toLocaleString(i18n.language) })}</Text>}
   </View>;
 }
@@ -403,6 +424,7 @@ export function AllComputersUsageDashboard({
         <Text style={s.meta}>{item.source.value ?? item.source.label}</Text>
       </View>;
     })}
+    <ProviderBalances rows={view.providerBalances} />
     {view.latestUpdatedAtMs != null && (
       <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(view.latestUpdatedAtMs).toLocaleString(i18n.language) })}</Text>
     )}

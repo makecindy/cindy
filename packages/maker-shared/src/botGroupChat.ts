@@ -6,6 +6,7 @@ import { isOwnBotGroupSpeaker, isOwnBotGroupWork } from './teammateStatus.js';
 import { effectiveBotLanePermissionModeFromPolicy } from './executionPolicy.js';
 
 export * from './botGroupQuote';
+export * from './botGroupSelectionQuote.js';
 export * from './botGroupTask';
 export * from './botGroupMessageEdit';
 export * from './botGroupAttachmentLinks.js';
@@ -1487,26 +1488,28 @@ export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolea
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
 }
 
-export function createBotLanePermissionPolicy() {
-  function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
-    const match = typeof routeKey === 'string'
-      ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
-      : null;
-    return match ? (match[1] as ChatLaneGuestPolicy) : null;
-  }
+export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
+  const match = typeof routeKey === 'string'
+    ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
+    : null;
+  return match ? (match[1] as ChatLaneGuestPolicy) : null;
+}
 
+export function createBotLanePermissionPolicy(
+  evaluateEffectiveMode: typeof effectiveBotLanePermissionModeFromPolicy = effectiveBotLanePermissionModeFromPolicy,
+) {
   function effectiveBotLanePermissionMode<T extends string | undefined>(
     baseMode: T,
     role: string,
     routeKey: string | null | undefined,
   ): T | 'ask' | 'auto' {
-    return effectiveBotLanePermissionModeFromPolicy(baseMode, role, routeKey);
+    return evaluateEffectiveMode(baseMode, role, routeKey);
   }
 
   return { groupLaneGuestPolicy, effectiveBotLanePermissionMode };
 }
 
-export const { groupLaneGuestPolicy, effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
+export const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
 
 export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
   return groupLaneGuestPolicy(routeKey) === 'ro';
@@ -1662,7 +1665,7 @@ export interface ChatServerApi {
     nextBefore: string | null;
   }>>;
   followThread(input: { groupId: string; rootId: string; following: boolean }): Promise<ChatServerResult<{ following: boolean }>>;
-  reply(input: { groupId: string; rootId: string; quote?: BotGroupQuoteInput; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[] }): Promise<ChatServerResult<{ messageId: string }>>;
+  reply(input: { groupId: string; rootId: string; quote?: BotGroupQuoteInput; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[]; skipRootAuthorInference?: boolean }): Promise<ChatServerResult<{ messageId: string }>>;
   editMessage?(input: {
     groupId: string;
     messageId: string;

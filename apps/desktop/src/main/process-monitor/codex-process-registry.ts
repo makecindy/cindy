@@ -4,7 +4,10 @@ import { readFileSync, readlinkSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { AgentProcessRole } from '../../shared/processMonitor.js';
-import { readWin32ProcessIdentityNative } from '../utils/win32NativeProbe.js';
+import {
+  normalizeWin32ExecutablePath,
+  readWin32ProcessIdentityNative,
+} from '../utils/win32NativeProbe.js';
 import type { MonitoredAgentKind } from './agent-scan.js';
 
 export interface RegisteredProcessIdentity {
@@ -18,13 +21,7 @@ export function normalizeProcessExecutable(
   platform: NodeJS.Platform = process.platform,
 ): string {
   if (platform !== 'win32') return executable;
-  let normalized = executable;
-  if (normalized.toLowerCase().startsWith('\\\\?\\unc\\')) {
-    normalized = `\\${normalized.slice(7)}`;
-  } else if (normalized.startsWith('\\\\?\\')) {
-    normalized = normalized.slice(4);
-  }
-  return path.win32.normalize(normalized).toLowerCase();
+  return normalizeWin32ExecutablePath(executable);
 }
 
 function digestCommand(value: string): string {

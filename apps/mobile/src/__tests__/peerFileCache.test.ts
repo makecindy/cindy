@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+vi.mock("react-native", () => ({ Platform: { OS: "android" } }));
 vi.mock("@/config/env", () => ({ getActiveMobileSessionRealm: () => 'global' }));
 const disk = vi.hoisted(() => ({
   files: new Map<string, Uint8Array>(),

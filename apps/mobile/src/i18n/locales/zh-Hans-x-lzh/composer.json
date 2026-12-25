@@ -48,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "未能收毕所分享之物，请重开此页再试。",
+    "shareReceiveBusy": "所分享之物暂为占用，请稍候片刻，重开此页再试。",
+    "shareReceiveDataLost": "所分享之物已损或失，请自来处应用重分享。",
+    "shareReceiveSystemCancelled": "系统已罢此次分享之收，请重开此页再试。",
     "emptyFile": "此卷为空，不可作附件遣之。",
     "fileTooLarge": "卷逾 {{limit}}，唯与电脑直连时可遣，今未能直连。请确认电脑端 Cindy 已更至最新版本，并令 App 留于前景后再试。",
     "cancelled": "附件上传已罢。",
@@ -75,7 +78,8 @@
     "simulatorNoCamera": "模拟器无相机。请由「照片与视频」择取。",
     "cameraPermission": "相机权限未开，请于系统设置中允许 {{appName}} 使用相机。",
     "photoPermission": "照片权限未开，请于系统设置中允许 {{appName}} 访问照片。",
-    "noFileRead": "未读得可上传之卷。"
+    "noFileRead": "未读得可上传之卷。",
+    "copyFailed": "附件复制未成，请重选文件后再试。"
   },
   "voice": {
     "cancelled": "声之输入已罢。",
@@ -135,12 +139,10 @@
     "releaseToSend": "释指 则发",
     "releaseToCancel": "释指 则弃",
     "releaseToEdit": "释指 则修",
-    "secondsLeft": "尚可言 {{seconds}} 秒",
     "tapToSend": "言毕，点「发」",
     "minimize": "收",
     "expand": "展",
     "listeningInComposer": "听录中…",
-    "tapLimitReached": "已满 {{seconds}} 秒，点「发」",
     "cancel": "弃",
     "edit": "修",
     "send": "发",

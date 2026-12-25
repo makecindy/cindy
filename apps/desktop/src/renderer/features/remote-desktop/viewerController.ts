@@ -1032,6 +1032,14 @@ export class DesktopViewerController {
   get generation(): number {
     return this.scope.generation;
   }
+  private canSwitchDisplayInPlace(): boolean {
+    return Boolean(
+      this.state.controlling &&
+      !this.protectedDesktop &&
+      !this.session.lease?.privacyActive &&
+      (this.state.caps?.windowDisplay || this.state.caps?.multiDisplay),
+    );
+  }
   selectDisplay(displayId: string, forceLocal = false): void {
     if (!forceLocal && this.pendingActivateDisplay) {
       this.lastActivateSeq = Math.max(this.lastActivateSeq, this.pendingActivateDisplay.seq);
@@ -1048,17 +1056,15 @@ export class DesktopViewerController {
       void this.openDisplay(displayId).catch(() => {});
       return;
     }
-    if (this.state.caps.windowDisplay || this.state.caps.multiDisplay) {
-      if (this.state.caps.windowDisplay) this.setFollowWindow(false);
-      if (this.state.controlling) {
-        if (this.displaySwitching) {
-          this.queuedDisplaySwitch = displayId;
-          this.publish({ displayId, displayChangeFailed: false });
-          return;
-        }
-        void this.switchDisplay(displayId);
+    if (this.state.caps.windowDisplay) this.setFollowWindow(false);
+    if (this.canSwitchDisplayInPlace()) {
+      if (this.displaySwitching) {
+        this.queuedDisplaySwitch = displayId;
+        this.publish({ displayId, displayChangeFailed: false });
         return;
       }
+      void this.switchDisplay(displayId);
+      return;
     }
     this.reconnectDisplay(displayId);
   }
@@ -1092,7 +1098,7 @@ export class DesktopViewerController {
       return;
     const generation = this.scope.generation;
     if (displayId === this.state.displayId && fallbackDisplayId && fallbackDisplayId !== displayId) {
-      if (this.state.controlling && (this.state.caps.windowDisplay || this.state.caps.multiDisplay)) {
+      if (this.canSwitchDisplayInPlace()) {
         const lease = this.session.lease;
         const switched = await this.switchDisplay(fallbackDisplayId);
         if (
@@ -1122,17 +1128,17 @@ export class DesktopViewerController {
           return;
         }
       } else {
-        const epoch = this.epoch;
-        await this.session.stop(false).catch(() => {});
+        const fallback = this.reconnectDisplay(fallbackDisplayId);
+        await fallback.released;
         if (
           this.disposed ||
           !this.scope.active ||
           this.state.closing ||
           this.scope.generation !== generation ||
-          this.epoch !== epoch
+          this.epoch !== fallback.epoch ||
+          this.state.displayId !== fallbackDisplayId
         )
           return;
-        this.reconnectDisplay(fallbackDisplayId);
       }
     }
     await this.openDisplay(displayId, position);
@@ -1208,6 +1214,14 @@ export class DesktopViewerController {
     const lease = this.session.lease;
     if (!lease || this.state.controlPending || this.state.closing || this.displaySwitching)
       return { status: 'failed' };
+    if (this.protectedDesktop || lease.privacyActive) {
+      if (serial === undefined) {
+        const fallback = this.reconnectDisplay(displayId);
+        return { status: 'reconnected', ...fallback };
+      }
+      this.showWindowHint(displayId);
+      return { status: 'failed' };
+    }
     const previousDisplayId = lease.display.id;
     this.displaySwitching = true;
     this.showWindowHint(null);
@@ -1311,7 +1325,8 @@ export class DesktopViewerController {
         queued !== this.session.lease.display.id &&
         this.state.caps?.displays.some((d) => d.id === queued)
       ) {
-        void this.switchDisplay(queued);
+        if (this.canSwitchDisplayInPlace()) void this.switchDisplay(queued);
+        else this.reconnectDisplay(queued);
       } else if (this.session.lease && this.state.displayId !== this.session.lease.display.id) {
         this.publish({ displayId: this.session.lease.display.id });
       }
@@ -2169,7 +2184,7 @@ export class DesktopViewerController {
         break;
       }
       case 'inputOverflow':
-        this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'), 'input-overflow');
+        this.fail(new Error('DESKTOP_INPUT_OVERFLOW'), 'input-overflow');
         break;
       case 'fileDrop': {
         const point = message.point as { x?: unknown; y?: unknown } | undefined;

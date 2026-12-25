@@ -26,6 +26,44 @@ const MAX_DIRS = 200;
 const MAX_DIR_ENTRIES = 500;
 const MAX_FRONTMATTER_BYTES = 32 * 1024;
 const MAX_ELAPSED_MS = 1_500;
+const SUBAGENT_CACHE_TTL_MS = 4_000;
+const SUBAGENT_CACHE_MAX_ENTRIES = 128;
+
+interface CachedSubagentsEntry {
+  value: DiscoveredSubagent[];
+  expiresAt: number;
+}
+
+const subagentScanCache = new Map<string, CachedSubagentsEntry>();
+const subagentScanInFlight = new Map<string, Promise<DiscoveredSubagent[]>>();
+
+function normalizeCachePath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function cloneDiscoveredSubagents(items: readonly DiscoveredSubagent[]): DiscoveredSubagent[] {
+  return items.map((item) => ({
+    ...item,
+    frontmatter: { ...item.frontmatter },
+  }));
+}
+
+function evictSubagentCache(nowMs: number): void {
+  for (const [key, entry] of subagentScanCache) {
+    if (entry.expiresAt <= nowMs) subagentScanCache.delete(key);
+  }
+  while (subagentScanCache.size >= SUBAGENT_CACHE_MAX_ENTRIES) {
+    const oldest = subagentScanCache.keys().next().value;
+    if (oldest === undefined) break;
+    subagentScanCache.delete(oldest);
+  }
+}
+
+export function __clearSubagentDefinitionsCacheForTests(): void {
+  subagentScanCache.clear();
+  subagentScanInFlight.clear();
+}
 
 class ScanBudget {
   private files = 0;
@@ -259,7 +297,54 @@ export async function discoverSubagentDefinitions(
   opts: DiscoverSubagentsOptions,
 ): Promise<DiscoveredSubagent[]> {
   const deadlineMs = opts.deadlineMs ?? MAX_ELAPSED_MS;
-  return await withDeadline(scanSubagentDefinitions(opts, deadlineMs), deadlineMs);
+  if (opts.now !== undefined) {
+    return await withDeadline(scanSubagentDefinitions(opts, deadlineMs), deadlineMs);
+  }
+  const resolvedMaxDepth = resolveBudgetLimit(opts.maxDepth, MAX_DEPTH);
+  const resolvedMaxFiles = resolveBudgetLimit(opts.maxFiles, MAX_FILES);
+  const resolvedMaxDirEntries = resolveBudgetLimit(opts.maxDirEntries, MAX_DIR_ENTRIES);
+  const userDir = userAgentsDir(opts.env, opts.hostEnv ?? process.env);
+  const normalizedWorkingDir = opts.workingDir && path.isAbsolute(opts.workingDir)
+    ? normalizeCachePath(opts.workingDir)
+    : opts.workingDir;
+  const cacheKey = [
+    normalizedWorkingDir,
+    normalizeCachePath(userDir),
+    String(deadlineMs),
+    String(resolvedMaxDepth),
+    String(resolvedMaxFiles),
+    String(resolvedMaxDirEntries),
+  ].join('\0');
+  const nowMs = Date.now();
+  const cached = subagentScanCache.get(cacheKey);
+  if (cached) {
+    if (cached.expiresAt > nowMs) {
+      subagentScanCache.delete(cacheKey);
+      subagentScanCache.set(cacheKey, cached);
+      return cloneDiscoveredSubagents(cached.value);
+    }
+    subagentScanCache.delete(cacheKey);
+  }
+  const pending = subagentScanInFlight.get(cacheKey);
+  if (pending) {
+    return cloneDiscoveredSubagents(await pending);
+  }
+  const run = withDeadline(scanSubagentDefinitions(opts, deadlineMs), deadlineMs);
+  subagentScanInFlight.set(cacheKey, run);
+  try {
+    const result = await run;
+    const completedAt = Date.now();
+    evictSubagentCache(completedAt);
+    subagentScanCache.set(cacheKey, {
+      value: cloneDiscoveredSubagents(result),
+      expiresAt: completedAt + SUBAGENT_CACHE_TTL_MS,
+    });
+    return cloneDiscoveredSubagents(result);
+  } finally {
+    if (subagentScanInFlight.get(cacheKey) === run) {
+      subagentScanInFlight.delete(cacheKey);
+    }
+  }
 }
 
 async function scanSubagentDefinitions(

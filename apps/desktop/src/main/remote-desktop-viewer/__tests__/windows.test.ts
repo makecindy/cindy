@@ -20,7 +20,7 @@ const fixture = vi.hoisted(() => ({
   },
 }));
 vi.mock('electron', () => ({
-  BrowserWindow: { fromWebContents: () => null },
+  BrowserWindow: { fromWebContents: () => null, getAllWindows: () => fixture.windows },
   powerMonitor: new EventEmitter(),
   screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) },
   clipboard: { readText: () => '', writeText: vi.fn() },
@@ -1439,6 +1439,26 @@ it('pushes synchronized preferences to sibling renderers bidirectionally and syn
     ).toBe(true);
   });
   expect(call(REMOTE_VIEWER.STATE, win2).preferences.lockOnExit).toBe(true);
+
+  win1.webContents.send.mockClear();
+  win2.webContents.send.mockClear();
+  await call(REMOTE_VIEWER.PREFERENCES, win1, state1.generation, { localIme: true });
+  const win2LocalImeCalls = win2.webContents.send.mock.calls.filter(
+    ([channel]: [string]) => channel === REMOTE_VIEWER.ACTIVE,
+  );
+  expect(win2LocalImeCalls).toHaveLength(1);
+  expect(win2LocalImeCalls[0][1].preferences.localIme).toBe(true);
+  expect(call(REMOTE_VIEWER.STATE, win2).preferences.localIme).toBe(true);
+
+  win1.webContents.send.mockClear();
+  win2.webContents.send.mockClear();
+  await call(REMOTE_VIEWER.PREFERENCES, win2, state2.generation, { localIme: false });
+  const win1LocalImeCalls = win1.webContents.send.mock.calls.filter(
+    ([channel]: [string]) => channel === REMOTE_VIEWER.ACTIVE,
+  );
+  expect(win1LocalImeCalls).toHaveLength(1);
+  expect(win1LocalImeCalls[0][1].preferences.localIme).toBe(false);
+  expect(call(REMOTE_VIEWER.STATE, win1).preferences.localIme).toBe(false);
 });
 
 it('activates the requested inactive display when reusing a multi-tab sibling window via openDisplay or open', async () => {
@@ -1706,6 +1726,34 @@ it('aborts display transfer and rolls back ownership when source switch or close
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('exposes active desktop target deviceIds via ACTIVE_TARGETS and emits changes on open and close', async () => {
+  const pushed: string[][] = [];
+  const sender: any = {
+    id: 109,
+    isDestroyed: () => false,
+    send: vi.fn((channel: string, ids: string[]) => {
+      if (channel === REMOTE_VIEWER.ACTIVE_TARGETS_CHANGED) pushed.push(ids);
+    }),
+  };
+  const mainWin: any = { isDestroyed: () => false, webContents: sender };
+  fixture.windows.push(mainWin);
+  manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, undefined, false);
+  manager.register();
+  expect(call(REMOTE_VIEWER.ACTIVE_TARGETS, { webContents: sender })).toEqual([]);
+
+  manager.open(sender, { deviceId: 'host-active', name: 'Office Mac' });
+  const win = fixture.windows[1];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  expect(call(REMOTE_VIEWER.ACTIVE_TARGETS, { webContents: sender })).toEqual(['host-active']);
+  expect(pushed).toEqual([['host-active']]);
+
+  const state = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.CLOSE, win, state.generation);
+  expect(call(REMOTE_VIEWER.ACTIVE_TARGETS, { webContents: sender })).toEqual([]);
+  expect(pushed).toEqual([['host-active'], []]);
 });
 
 it('resets shortcutCapture status via SHORTCUT_PERMISSION IPC and propagates keyboard preference patches across peer windows', async () => {

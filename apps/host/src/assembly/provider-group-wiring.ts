@@ -1,6 +1,7 @@
 import { activeOwnerScopeKey, onAppSessionCommitted, onAppSessionInvalidated, onAppSessionStable } from '../../../desktop/src/main/appSessionState.js';
 import { onCurrentDbClientInstalled } from '../../../desktop/src/main/localDb/client/current.js';
-import { createHostProviderGroupRuntime, type HostGroupScheduling } from '../agent/provider-group-runtime.js';
+import { createHostProviderGroupRuntime } from '../agent/provider-group-runtime.js';
+import type { ProviderExecutionCore } from '../agent/wave4/providerGroup/executionCore.js';
 import {
   createProviderGroupHostRuntime, type ProviderGroupCutoverSources, type ProviderGroupHostRuntimeSources, type ProviderGroupHostScope,
   type ProviderGroupSharePorts, type ProviderGroupWriterSlot,
@@ -8,6 +9,7 @@ import {
 import { createHostOpenAiAccountSources } from '../agent/wave4/providerGroup/openAiAccountSourcesCore.js';
 import { createHostProviderGroupCommand } from './provider-group-command.js';
 import { hostProviderGroupInputs, type ProviderGroupInputServices, type ProviderGroupOwnerHostServices } from './provider-group-inputs.js';
+import { hostProviderGroupScheduling } from './provider-group-scheduling.js';
 import type { SharedWiringServices } from './wiring/services.js';
 
 export interface ProviderGroupWiringSources extends ProviderGroupOwnerHostServices {
@@ -15,8 +17,8 @@ export interface ProviderGroupWiringSources extends ProviderGroupOwnerHostServic
   readonly writer: ProviderGroupWriterSlot;
   deviceLink: ProviderGroupHostScope['deviceLink'];
   withAvailabilityPolicyMutation: ProviderGroupHostRuntimeSources['withAvailabilityPolicyMutation'];
-  readonly scheduling?: HostGroupScheduling;
   readonly share: ProviderGroupSharePorts;
+  readonly execution?: ProviderGroupHostRuntimeSources['execution'];
   cutover(lifetime: AbortSignal): ProviderGroupCutoverSources;
   onChanged?(listener: () => void): () => void;
 }
@@ -47,7 +49,8 @@ export function wireProviderGroup(services: ProviderGroupWiringServices, group: 
     writer: group.writer,
     withAvailabilityPolicyMutation: (providerId, work) => group.withAvailabilityPolicyMutation(providerId, work),
     inputs: hostProviderGroupInputs(services, group, group.storage.bindings),
-    ...(group.scheduling ? { scheduling: group.scheduling } : {}),
+    scheduling: hostProviderGroupScheduling(services.eventHub, group.storage),
+    ...(group.execution ? { execution: group.execution } : {}),
     createAccounts: createHostOpenAiAccountSources,
     share: group.share,
     cutover: lifetime => group.cutover(lifetime),
@@ -62,8 +65,10 @@ export function wireProviderGroup(services: ProviderGroupWiringServices, group: 
   return {
     providerGroupCommand: runtime.providerGroupCommand,
     providerGroup: runtime.providerGroup,
+    execution: (): ProviderExecutionCore | null => runtime.current()?.execution ?? null,
     writerPolicy: () => group.writer.policy(),
     sync: runtime.sync,
+    drained: runtime.drained,
     async close() {
       try {
         await runtime.dispose();
