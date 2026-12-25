@@ -891,6 +891,48 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
     }
   });
 
+  it('keeps work that resumes from a background command after the wake contract timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { handle, stream, events, fakeQueries } = await startSessionWithStream();
+
+      await handle.send({ type: 'user', content: 'spawn background work' });
+      stream.emit(taskStarted('task-agent', 'local_agent'));
+      stream.emit(taskStarted('task-build', 'local_bash'));
+      await vi.advanceTimersByTimeAsync(0);
+      stream.emit(taskNotification('task-agent', 'completed'));
+      stream.emit(turnResult('waiting for the build'));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(WAKE_CONTRACT_GRACE_MS + 1_000);
+      if (handle.isTurnRunning?.()) throw new Error('the wake contract should have settled the turn');
+      const settled = events.length;
+
+      stream.emit(taskNotification('task-build', 'completed'));
+      stream.emit(assistantText('the build finished, here is the report'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handle.isTurnRunning?.()).toBe(true);
+      stream.emit(turnResult('report delivered'));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const late = events.slice(settled);
+      expect(late).toContainEqual(expect.objectContaining({
+        type: 'status',
+        data: expect.objectContaining({ isRunning: true, providerInitiatedTurn: true }),
+      }));
+      expect(JSON.stringify(late.filter((event) => event.type === 'text'))).toContain('here is the report');
+      expect(late.filter(isProductTerminal)).toHaveLength(1);
+      expect(handle.isTurnRunning?.()).toBe(false);
+
+      await handle.send({ type: 'user', content: 'next message' });
+      expect(fakeQueries).toHaveLength(1);
+
+      stream.end();
+      await handle.close().catch(() => undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('retains the cancellation cause until the queued parent boundary is acknowledged (#10547)', async () => {
     vi.useFakeTimers();
     try {

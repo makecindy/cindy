@@ -28,6 +28,7 @@ import {
   buildAgentIslandTaskOverview,
   buildLocalAgentIslandTaskOverview,
   buildAllSessionActivitySnapshots,
+  getAgentIslandCompletionToken,
   readSessionActivityFlags,
   closeAgentIslandSessionPreservingUnread,
   completedReplySummary,
@@ -3113,6 +3114,53 @@ describe('Agent Island error read semantics (已读以 App 内真实展示为准
       phase: 'completed',
       attention: true,
     });
+  });
+
+  it('returns a finished task to its unread result when its leftover setup card times out', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'done', title: 'Done' };
+    const card = { kind: 'plugin_setup', requestId: 'setup-1', detail: '连接账号' } as const;
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Running'), 1_000);
+    applyAgentIslandInteractionRequest(state, meta, card, 1_100);
+    applyAgentIslandEvent(state, meta, doneEvent(), 2_000);
+
+    applyAgentIslandInteractionRequest(state, meta, card, 600_000);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'done', phase: 'needs-interaction' }),
+    ]);
+    applyAgentIslandInteractionDismissed(state, 'done', 'setup-1', 600_001);
+
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'done', phase: 'completed', attention: true }),
+    ]);
+    expect(acknowledgeAgentIslandSessionRead(state, 'done', 600_100, {
+      expectedCompletionToken: getAgentIslandCompletionToken(state, 'done'),
+    })).toBe('cleared');
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([]);
+  });
+
+  it('does not leave a read or unknown task running after a card without a turn closes', () => {
+    const state = createAgentIslandState();
+    const card = { kind: 'plugin_setup', requestId: 'setup-1', detail: '连接账号' } as const;
+    applyAgentIslandEvent(state, { sessionId: 'read' }, statusEvent(true, 'Running'), 1_000);
+    applyAgentIslandEvent(state, { sessionId: 'read' }, doneEvent(), 2_000);
+    acknowledgeAgentIslandSessionRead(state, 'read', 2_100);
+    for (const sessionId of ['read', 'unknown']) {
+      applyAgentIslandInteractionRequest(state, { sessionId }, card, 3_000);
+      applyAgentIslandInteractionDismissed(state, sessionId, 'setup-1', 3_001);
+    }
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([]);
+  });
+
+  it('keeps a task running when a turn starts while its card is still open', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'live' };
+    applyAgentIslandInteractionRequest(state, meta, { kind: 'plugin_setup', requestId: 'setup-1', detail: '连接账号' }, 1_000);
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Running'), 1_100);
+    applyAgentIslandInteractionDismissed(state, 'live', 'setup-1', 1_200);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'live', phase: 'running' }),
+    ]);
   });
 
   it('keeps a failed turn in error through its accounting status Done and done events', () => {
