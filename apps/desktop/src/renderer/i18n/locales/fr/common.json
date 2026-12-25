@@ -1101,7 +1101,7 @@
     },
     "staleQuota": {
       "label": "Ignorer les membres dont les données de quota sont obsolètes",
-      "description": "Activé, un membre dont l’instantané de quota Claude n’a pas été actualisé depuis plus de 10 minutes (après une tentative d’actualisation forcée) est ignoré pour les nouvelles sessions jusqu’à l’arrivée de données fraîches. Désactivé, le routage reste inchangé."
+      "description": "Activé, un membre dont l’instantané de quota Claude n’a pas été actualisé depuis plus de 10 minutes (après une tentative d’actualisation forcée) est ignoré pour les nouvelles tâches jusqu’à l’arrivée de données fraîches. Désactivé, le routage reste inchangé."
     },
     "member": {
       "local": "Cet ordinateur",

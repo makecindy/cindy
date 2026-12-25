@@ -1101,7 +1101,7 @@
     },
     "staleQuota": {
       "label": "Omitir miembros con datos de cuota obsoletos",
-      "description": "Cuando está activado, un miembro cuya instantánea de cuota de Claude no se ha actualizado en más de 10 minutos (tras un intento de actualización forzada) se omite para sesiones nuevas hasta que lleguen datos recientes. Cuando está desactivado, el enrutamiento se comporta como antes."
+      "description": "Cuando está activado, un miembro cuya instantánea de cuota de Claude no se ha actualizado en más de 10 minutos (tras un intento de actualización forzada) se omite para tareas nuevas hasta que lleguen datos recientes. Cuando está desactivado, el enrutamiento se comporta como antes."
     },
     "member": {
       "local": "Esta computadora",

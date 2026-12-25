@@ -1101,7 +1101,7 @@
     },
     "staleQuota": {
       "label": "Pular membros com dados de cota desatualizados",
-      "description": "Quando ativado, um membro cujo snapshot de cota do Claude não foi atualizado há mais de 10 minutos (após uma tentativa de atualização forçada) é pulado para novas sessões até que dados novos cheguem. Quando desativado, o roteamento se comporta como antes."
+      "description": "Quando ativado, um membro cujo snapshot de cota do Claude não foi atualizado há mais de 10 minutos (após uma tentativa de atualização forçada) é pulado para novas tarefas até que dados novos cheguem. Quando desativado, o roteamento se comporta como antes."
     },
     "member": {
       "local": "Este computador",

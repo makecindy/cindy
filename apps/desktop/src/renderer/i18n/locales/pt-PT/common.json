@@ -1101,7 +1101,7 @@
     },
     "staleQuota": {
       "label": "Ignorar membros com dados de quota desatualizados",
-      "description": "Quando ativado, um membro cujo snapshot de quota do Claude não foi atualizado há mais de 10 minutos (após uma tentativa de atualização forçada) é ignorado para novas sessões até chegarem dados recentes. Quando desativado, o encaminhamento comporta-se como antes."
+      "description": "Quando ativado, um membro cujo snapshot de quota do Claude não foi atualizado há mais de 10 minutos (após uma tentativa de atualização forçada) é ignorado para novas tarefas até chegarem dados recentes. Quando desativado, o encaminhamento comporta-se como antes."
     },
     "member": {
       "local": "Este computador",

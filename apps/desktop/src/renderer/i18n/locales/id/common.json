@@ -1090,7 +1090,7 @@
     },
     "staleQuota": {
       "label": "Lewati anggota dengan data kuota kedaluwarsa",
-      "description": "Saat aktif, anggota yang snapshot kuota Claude-nya belum diperbarui lebih dari 10 menit (setelah percobaan penyegaran paksa) dilewati untuk sesi baru sampai data segar tiba. Saat nonaktif, perutean berperilaku seperti sebelumnya."
+      "description": "Saat aktif, anggota yang snapshot kuota Claude-nya belum diperbarui lebih dari 10 menit (setelah percobaan penyegaran paksa) dilewati untuk tugas baru sampai data segar tiba. Saat nonaktif, perutean berperilaku seperti sebelumnya."
     },
     "member": {
       "local": "Komputer ini",
