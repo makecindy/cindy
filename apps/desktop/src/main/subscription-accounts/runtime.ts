@@ -286,7 +286,7 @@ interface PublishedSubscriptionCatalog {
 interface OwnerRuntime {
   owner: string;
   cache: Map<string, AccountSnapshot>;
-  flights: Map<string, { promise: Promise<AccountSnapshot>; forceUsage: ForceUsageMode; early?: Promise<AccountSnapshot | null> }>;
+  flights: Map<string, { promise: Promise<AccountSnapshot>; forceUsage: ForceUsageMode; passiveUsage?: PassiveUsageRead; early?: Promise<AccountSnapshot | null> }>;
   running: Map<string, Set<string>>;
   pendingStarts: Map<string, { accountId: string; token: string; until: number }>;
   lastPicked: Map<string, string>;
@@ -1392,6 +1392,10 @@ interface ClaudeUsageThrottle {
 type PassiveUsageRead = 'attended' | 'background';
 type ForceUsageMode = boolean | 'reset';
 
+function passiveUsageRank(passive?: PassiveUsageRead): number {
+  return passive === 'background' ? 2 : passive === 'attended' ? 1 : 0;
+}
+
 function createClaudeUsageThrottle(identity: string | undefined): ClaudeUsageThrottle {
   return {
     identity, backoffMs: 0, backoffUntil: 0, failedRetryAt: 0,
@@ -1448,6 +1452,7 @@ async function snapshot(
   passiveUsage?: PassiveUsageRead,
   staleWhileRevalidate = false,
   notifyUsageChange = false,
+  recheckUsage = false,
 ): Promise<AccountSnapshot> {
   assertOwner(state);
   const key = keyOf(provider, id);
@@ -1458,7 +1463,7 @@ async function snapshot(
     && now - cached.usageAt < SUBSCRIPTION_USAGE_TTL_MS;
   const ttl = cached?.unavailable ? cached.retryDelayMs ?? ACCOUNT_SNAPSHOT_FAILURE_TTL_MS
     : passiveOpenAiUsageFresh ? SUBSCRIPTION_USAGE_TTL_MS : ACCOUNT_SNAPSHOT_TTL_MS;
-  if (!force && !forceUsage && cached && now - cached.at < ttl
+  if (!force && !forceUsage && !recheckUsage && cached && now - cached.at < ttl
     && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, now))
     && (id !== 'default' || defaultAccountBound(provider))) return cached;
   if (!force && !forceUsage && staleWhileRevalidate && cached && !cached.unavailable
@@ -1490,12 +1495,17 @@ async function snapshot(
       const early = await pending.early;
       if (usableEarly(early)) return early;
     }
-    const pendingCoversUsage = !forceUsage
+    const pendingStricter = provider === 'anthropic'
+      && pending.forceUsage !== true
+      && passiveUsageRank(pending.passiveUsage) > passiveUsageRank(passiveUsage);
+    const pendingCoversUsage = !pendingStricter && (
+      !forceUsage
       || pending.forceUsage === true
-      || (forceUsage === 'reset' && pending.forceUsage === 'reset');
+      || (forceUsage === 'reset' && pending.forceUsage === 'reset')
+    );
     if (pendingCoversUsage) return readCurrent(pending.promise);
     await pending.promise;
-    return snapshot(state, provider, id, force, forceUsage, quota, passiveUsage);
+    return snapshot(state, provider, id, force, forceUsage, quota, passiveUsage, false, notifyUsageChange, pendingStricter);
   }
   const directory = directoryFor(provider, id);
   const defaultCodexAuthEpoch = state.defaultCodexAuthEpoch;
@@ -1866,7 +1876,7 @@ async function snapshot(
     noteSignInEvidence(state, provider, previous, result);
     return result;
   })();
-  state.flights.set(key, { promise: flight, forceUsage, ...(early ? { early: early.promise } : {}) });
+  state.flights.set(key, { promise: flight, forceUsage, passiveUsage, ...(early ? { early: early.promise } : {}) });
   void flight
     .finally(() => {
       state.flights.delete(key);

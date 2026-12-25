@@ -13054,6 +13054,33 @@ describe('pooled Claude shared quota throttling and live-window retention', () =
     }
   });
 
+  it('rechecks attended Claude refresh policy when overlapping a stricter background flight', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockResolvedValueOnce(claudeQuota(now, 10));
+      await readSubscriptionPool('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 10 * 60_000;
+      let releaseAuth!: (value: { authenticated: true; identity: string; plan: string }) => void;
+      h.read.mockImplementationOnce(() => new Promise(resolve => { releaseAuth = resolve; }));
+      const background = readSubscriptionPoolInBackground('anthropic');
+      await vi.waitFor(() => expect(releaseAuth).toBeTypeOf('function'));
+
+      h.usage.mockResolvedValueOnce(claudeQuota(now, 55));
+      const attended = readSubscriptionPool('anthropic');
+      releaseAuth({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      const [, attendedView] = await Promise.all([background, attended]);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+      expect(attendedView.accounts[0].usage?.claude?.fiveHour?.utilization).toBe(55);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('recovers a pooled Claude 401 immediately after overlapping or later Claude activity', async () => {
     let now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
