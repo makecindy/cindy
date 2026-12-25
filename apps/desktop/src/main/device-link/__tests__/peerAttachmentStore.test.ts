@@ -28,6 +28,15 @@ const metadata = {
   sha256: createHash('sha256').update('hello').digest('hex'),
   mimeType: 'text/plain',
 };
+it('frees a finished but never delivered ticket when its sender releases it', async () => {
+  const { ticket } = (await handlePeerAttachment('a', { op: 'begin', ...metadata })) as { ticket: string };
+  await handlePeerAttachment('a', { op: 'write', ticket, offset: 0, data: 'aGVsbG8=' });
+  await handlePeerAttachment('a', { op: 'finish', ticket });
+  await expect(handlePeerAttachment('b', { op: 'cancel', ticket })).rejects.toThrow('DENIED');
+  expect((await fs.readdir(state.root)).sort()).toEqual([ticket, `${ticket}.json`]);
+  await handlePeerAttachment('a', { op: 'cancel', ticket });
+  expect(await fs.readdir(state.root)).toEqual([]);
+});
 it('expires unfinished tickets after one idle hour even without admission sweeping', async () => {
   const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
   const { ticket } = (await handlePeerAttachment('a', { op: 'begin', ...metadata })) as {

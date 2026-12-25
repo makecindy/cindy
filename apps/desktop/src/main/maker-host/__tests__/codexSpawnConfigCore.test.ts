@@ -174,9 +174,9 @@ describe('Codex spawn MCP ownership', () => {
     second.buildSessionMcpConfig!('two');
     expect(f.buildSessionMcpConfig).toHaveBeenCalledWith('one', session);
     await first.onHostRetired!();
-    expect(closeSessionInstance.mock.calls).toEqual([['one']]);
+    expect(closeSessionInstance.mock.calls).toEqual([['one', 'host']]);
     await second.onHostRetired!();
-    expect(closeSessionInstance.mock.calls).toEqual([['one'], ['two']]);
+    expect(closeSessionInstance.mock.calls).toEqual([['one', 'host'], ['two', 'host']]);
     expect(f.release).toHaveBeenCalledWith('account');
   });
 

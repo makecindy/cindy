@@ -1433,6 +1433,7 @@
     "disconnectRevokeHint": "撤之则彼不能再远程连此机，须于「规制 → 远程连接」中复之。",
     "back": "归",
     "connect": "连",
+    "reconnect": "重连",
     "connecting": "方连…",
     "disconnected": "已断",
     "compatibility": "兼容之式 · 帧率稍低",
@@ -8743,6 +8744,11 @@
         "modelLabel": "模型",
         "effortLabel": "思之深浅",
         "permissionLabel": "权柄模式",
+        "worktreeModeLabel": "Git 别院隔离",
+        "worktreeModeOnDemand": "按需辟院",
+        "worktreeModeOnDemandHint": "初启唯读，俟须改撰代码或行本机令策时，乃另辟 Git worktree。",
+        "worktreeModeDirect": "直入正院",
+        "worktreeModeDirectHint": "略唯读与别院之隔，IM 新务直于项目目录中行之。",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9132,6 +9138,7 @@
         },
         "officialHint": "毋庸自建应用，径与阁下 Cindy 账号相系。",
         "added": "已添",
+        "wechatOnlyOne": "此机一次仅可连一微信号。既连，退回上页，开「{{bot}}」，于「{{target}}」择一同伴代答。",
         "personalOnlyOne": "今每平台暂只可连一自有之机器人。欲更添，可于同伴之「消息平台」为同伴添之。"
       },
       "rows": {
@@ -13761,6 +13768,22 @@
         "disabledWriteGate": "当前之态不许提交或推送。",
         "disabledWriteGateWithReasons": "此时暂不能提交或推送：{{reasons}}。"
       },
+      "localMerge": {
+        "target": "合并到本地分支",
+        "preview": "预览合并",
+        "confirm": "确认快进",
+        "summary": "{{commits}} 个提交 · {{files}} 个文件",
+        "excluded": "未提交的改动不会合入。",
+        "merged": "已在本地合并，未推送远端，已保留 worktree。",
+        "stale": "状态已变化，请重新预览。",
+        "blocked": "请检查分支和读写权限后重新预览。",
+        "dirty": "请先处理目标工作区的改动，再重新预览。",
+        "operation": "请先结束正在进行的 Git 操作，再重新预览。",
+        "diverged": "分支已分叉，未检测到冲突。请手动变基或合并。",
+        "conflict": "请先手动解决以下冲突再重试。",
+        "current": "没有新提交需要合并。",
+        "running": "请等待任务结束。"
+      },
       "push": {
         "submit": "推送",
         "ready_one": "将推送 {{count}} 个本地提交。",
@@ -15019,6 +15042,13 @@
         "lockTopic": "封此话题",
         "unlockTopic": "启此话题",
         "lockTopicFailed": "封启话题未果。",
+        "topicMoreActions": "更多事宜",
+        "renameTopic": "更易话题名",
+        "renameTopicTitle": "更易话题名",
+        "renameTopicHint": "仅更其题名，原言、答复与旧录皆如故。",
+        "renameTopicPlaceholder": "输入话题名",
+        "renameTopicEmpty": "话题名不可为空。",
+        "renameTopicFailed": "更易话题名未果。",
         "chatModeSwitchedToTopic": "自此始行话题之制",
         "chatModeSwitchedToStandard": "自此复归常言",
         "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
@@ -15164,7 +15194,9 @@
         "messageDeleteForbidden": "无权删此一言。",
         "slowmodeLimited": "缓发之制已启，须俟冷却毕再发。",
         "topicLocked": "此话题已封，不可复答。",
-        "topicLockForbidden": "唯群主与执事可封启话题。"
+        "topicLockForbidden": "唯群主与执事可封启话题。",
+        "topicRenameForbidden": "唯话题发起者、群主与执事可更易此话题名。",
+        "topicTitleRequired": "话题名不可为空。"
       },
       "organizer": "主事",
       "plan": {
@@ -15524,7 +15556,7 @@
           "manageHintOwner": "接话之式、主事、分工、封存与解散",
           "manageHintAdmin": "接话之式、主事、分工、封存",
           "manageCaption": "此页唯群主与执事可见。",
-          "hideHint": "不退出群议，但不显于君之列表",
+          "hideHint": "不退出群议，然自诸机之录移除",
           "leaveRowHint": "君之同伴将随君退出",
           "leaveRowHintAlone": "退出后不复收新讯，亦不能览群中旧录",
           "leaveBlocked": "须先将群主转让他人，方可退出",
@@ -17377,7 +17409,10 @@
           "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。",
           "worktreeRetry": "独立 worktree 未备，项目未改。可重发再试。",
           "preparingWorktree": "方备 worktree…",
-          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 之模型今不可用，此讯未行。请于 {{appName}} 之「规制 → 模型供方 → 智能路由」为其另择一模型，再遣一次。",
+          "companionNoModel": "{{name}} 尚无可用之模型，此讯未行。请于 {{appName}} 之「规制 → 模型供方 → 智能路由」为其择一模型，再遣一次。",
+          "companionUnavailable": "司答之同伴今不可用，此讯未行。请于 {{appName}} 之「规制 → IM 机器人」重择「得讯之后」所付，再遣一次。"
         }
       },
       "wecom": {
@@ -22388,6 +22423,9 @@
           "reviewRequired": "待审"
         },
         "checksTotal": "凡 {{count}} 项",
+        "cancelled": "已撤",
+        "timedOut": "逾时",
+        "notPassed": "未过",
         "failed": "未成",
         "passed": "已过",
         "pending": "方行",
@@ -22545,6 +22583,7 @@
         "menuInsertTable": "插表格",
         "externalChangeBlocked": "卷已为外部所改，自动保存已暂停。确认后可亲手存之以覆盖。",
         "targetChanged": "档案指向已变更，目前的草稿仍保留在编辑器中。请先复制草稿，再重新开启档案",
+        "notUtf8": "档案并非 UTF-8 编码，保存将损坏原文，故未写入。请只复制新增之文，再用支持原编码的编辑器修改",
         "tableMenu": {
           "addRowAbove": "上增一行",
           "addRowBelow": "下增一行",
@@ -26203,8 +26242,9 @@
         "description": "请将下列信息寄至客服信箱 {{email}}，以请开立发票。",
         "requiredInfo": "邮件中请具下列信息：",
         "emailSubject": "请开订单 {{orderId}} 之发票",
-        "personalInvoicePolicy": "Cindy 个人版储值，预设开立<strong>个人抬头发票</strong>，抬头可书姓名或「个人」。如需企业抬头发票以供公司报销，请具<strong>加盖公司公章之报销说明</strong>，并于说明中注明开票抬头。",
-        "invoiceTitleHint": "填写说明：个人抬头请书姓名或「个人」；如需企业抬头以供公司报销，请随邮件附加盖公司公章、注明开票抬头之报销说明。",
+        "personalApplication": "Cindy 个人版",
+        "invoiceTitleHint": "个人抬头，书姓名或“个人”；企业抬头，书企业名及税号。",
+        "overseasTitleHint": "个人抬头，书姓名或“个人”；企业抬头，书企业名、注册地址及税号（如有）。",
         "emailBody": "敬启者：\n\n欲请开立下列订单之发票：\n\n────────────────────\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用程序：{{application}}\n付款方式：{{paymentMethod}}\n开票金额：{{amount}}\n发票抬头：\n{{invoiceTitleHint}}\n\n联系人：\n联系电话：\n信箱：\n────────────────────\n\n谨谢。",
         "sendAction": "寄开票之请",
         "emailCopied": "客服信箱已录",
@@ -26220,6 +26260,8 @@
           "application": "应用",
           "paymentMethod": "支付方式",
           "amount": "开票金额",
+          "companyAddress": "注册地址",
+          "taxId": "税号",
           "invoiceTitle": "发票抬头",
           "contact": "联系人",
           "phone": "联系电话",
@@ -26239,7 +26281,9 @@
           "phoneOptional": "电话（可略）",
           "phonePlaceholder": "电话号码",
           "holdHint": "付款满七日，自呈司库开具，成则发至上列邮址。",
-          "companyMailHint": "请以钤盖公章之报销说明并单据寄至",
+          "companyName": "企业名称",
+          "taxIdOptional": "税号（可不填）",
+          "domesticInvoiceOnly": "惟开增值税普通发票。",
           "submitAction": "呈递开票",
           "submitting": "呈递中…",
           "detailTitle": "开票进度",
@@ -26260,7 +26304,7 @@
           },
           "statusHints": {
             "REQUESTED": "付款满七日自呈司库，未呈之前皆可撤回更易。",
-            "SENT": "已呈司库开具，成则径发至收票邮址。",
+            "SENT": "已交财务，预计三工作日内开具，寄至所指定之邮箱。",
             "ISSUED": "发票既成，已发至收票邮址。",
             "VOID_REQUESTED": "方候司库红冲作废。",
             "VOIDED": "此票已作废。",
@@ -26274,6 +26318,7 @@
             "numberCopyFailed": "誊录编号未成，请重试"
           },
           "errors": {
+            "taxIdInvalid": "请书十五至二十位字母或数字之纳税人识别号。",
             "titleRequired": "请填发票抬头",
             "emailInvalid": "请填有效之收票邮址",
             "invalidParams": "请核抬头与邮址后再试",
