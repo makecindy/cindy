@@ -222,6 +222,18 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
       throw error;
     }
   };
+  const readHistoryForSettlement = async (record: DurableOutboxRecord) => {
+    try {
+      return await readHistory(record);
+    } catch (error) {
+      if (!deps.legacyHistory || !hasRemoteCode(error, 'CHANNEL_NOT_ALLOWED')) throw error;
+      if (!current(record) || !deps.canRun(record)) return { kind: 'unknown' as const };
+      const found = await deps.legacyHistory(record).catch(() => false);
+      return found
+        ? { kind: 'found' as const, anchor: isDurableHistoryAnchor(found) ? found : undefined }
+        : { kind: 'unknown' as const };
+    }
+  };
   async function deliver(initial: DurableOutboxRecord, inspectOnly = false) {
     let record = initial;
     if (!inspectOnly) attempted.add(initial);
@@ -408,7 +420,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         }
         const epoch = deps.connectionEpoch?.(record.deviceId);
         blockedReads.add(id(record));
-        const history = await readHistory(record).catch((error: unknown) => {
+        const history = await readHistoryForSettlement(record).catch((error: unknown) => {
           if (current(record)) traceAnchorFailure(error);
           return undefined;
         });
@@ -764,7 +776,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (deps.retryable(error) && inspectSent(record)
           && (retryDeadline === undefined || retryDeadline <= Date.now())) {
           const epoch = deps.connectionEpoch?.(record.deviceId);
-          const history = await readHistory(record).catch((readError: unknown) => {
+          const history = await readHistoryForSettlement(record).catch((readError: unknown) => {
             if (current(record)) traceAnchorFailure(readError);
             return undefined;
           });

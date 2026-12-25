@@ -2906,6 +2906,51 @@ describe("app-owned delivery and reconciliation", () => {
     expect(store.getSnapshot()).toEqual([]);
     expect(deps.cleanup).toHaveBeenCalledOnce();
   });
+  it("settles a blocked sent record through legacy history when the host denies the exact history channel", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 45 };
+    await store.add({ ...message("id-1"), state: "failed", historyConfirmation: "unconfirmed",
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage, enqueueStarted: true });
+    await store.add({ ...message("id-2"), createdAt: 2, state: "confirming", enqueueStarted: true,
+      sendAtMs: 2, prepared: { clientId: "id-2" } as QueuedRemoteMessage });
+    deps.history.mockRejectedValue(new DeviceLinkError("CHANNEL_NOT_ALLOWED", "channel unavailable"));
+    const legacyHistory = vi.fn(async () => anchor);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      legacyHistory,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(legacyHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message("id-2").item,
+    }));
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1"]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message("id-2").item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
+  it("confirms a timed-out sent record through legacy history when the host denies the exact history channel", async () => {
+    const { store, deps } = await setup();
+    const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 46 };
+    await store.add({ ...message(), state: "confirming", enqueueStarted: true, sendAtMs: 1,
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage });
+    deps.projection.mockRejectedValue(new DeviceLinkError("INVOKE_TIMEOUT", "timed out"));
+    deps.history.mockRejectedValue(new DeviceLinkError("CHANNEL_NOT_ALLOWED", "channel unavailable"));
+    const legacyHistory = vi.fn(async () => anchor);
+    const runner = createDurableOutboxDelivery({
+      ...deps,
+      legacyHistory,
+      cacheHistory: async (r, passed) => (passed ?? r.historyAnchor)?.rowid === anchor.rowid,
+    });
+    await runner.run();
+    expect(legacyHistory).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: message().item }));
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot()).toEqual([]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: message().item, state: "host-owned", cleanupOutcome: "accepted",
+    }), false);
+  });
   it("does not enqueue after the account changes during preparation", async () => {
     const { store, runner, deps, deactivate } = await setup();
     await store.add(message());
