@@ -176,6 +176,26 @@ describe('quota within the model row', () => {
     expect(details.textContent).not.toContain('Different ID');
   });
 
+  it('identifies the period for a positive balance, including the monthly-only fallback', () => {
+    const day = { ...quota.group, daily: true, limit: 20, spend: 5 };
+    const view = render(<UnifiedModelRow {...rowProps()} groupQuota={{ ...quota, group: day }} />);
+    const badge = () => view.container.querySelector('[data-byok-group-quota]')?.textContent;
+    expect(badge()).toContain('newChat.modelSelector.groupQuota.dailyShort');
+    view.rerender(<UnifiedModelRow {...rowProps()} groupQuota={quota} />);
+    expect(badge()).toContain('newChat.modelSelector.groupQuota.short');
+  });
+
+  it('shows both periods and the daily reset when today is exhausted', () => {
+    const daily = { ...quota.group, daily: true, limit: 20, spend: 20, resetAt: new Date(Date.now() + 86_400_000).toISOString() };
+    const view = render(<UnifiedModelRow {...rowProps()} groupQuota={{ ...quota, group: daily, otherPeriod: quota.group }} />);
+    fireEvent.click(view.container.querySelector('[data-byok-group-quota="exhausted"]')!);
+    expect(screen.getAllByText('newChat.modelSelector.groupQuota.models')).toHaveLength(1);
+    expect(screen.getAllByText(quota.group.name)).toHaveLength(1);
+    expect(screen.getByText('newChat.modelSelector.groupQuota.dailyUsed')).toBeTruthy();
+    expect(screen.getByText('newChat.modelSelector.groupQuota.usedTotal')).toBeTruthy();
+    expect(screen.getAllByText('newChat.modelSelector.groupQuota.reset').length).toBeGreaterThan(0);
+  });
+
   it('opens usage for exhausted groups and leaves the model selectable', () => {
     const props = rowProps();
     const view = render(<UnifiedModelRow {...props} groupQuota={{ ...quota, group: { ...quota.group, spend: 101 } }} />);
@@ -196,6 +216,38 @@ afterEach(() => {
 });
 
 describe('on-demand quota fetching', () => {
+  it.each([true, false])('shows the later reset first when both quotas are exhausted, daily first %s', async dailyFirst => {
+    const month = { ...quota.group, spend: 115, resetAt: new Date(Date.now() + 90_000).toISOString() };
+    const day = { ...month, daily: true, limit: 20, spend: 50, resetAt: new Date(Date.now() + 60_000).toISOString() };
+    read.mockResolvedValueOnce({ ...snapshot, groups: dailyFirst ? [day, month] : [month, day] });
+    const hook = mount(true, true);
+    await act(async () => { visible(true); });
+    expect(hook.result.current?.models.get(month.modelIds[0]!)).toEqual(month);
+    expect(hook.result.current?.otherPeriod.get(month.modelIds[0]!)).toEqual(day);
+  });
+
+  it('keeps both periods for the same model and reorders them after the daily reset', async () => {
+    vi.useFakeTimers();
+    try {
+      const id = quota.group.modelIds[0]!;
+      const month = { ...quota.group, limit: 500, spend: 489, resetAt: new Date(Date.now() + 60_000).toISOString() };
+      const day = { ...month, daily: true, limit: 20, spend: 20, resetAt: new Date(Date.now() + 1_000).toISOString() };
+      const fresh = { ...day, spend: 0, resetAt: new Date(Date.now() + 120_000).toISOString() };
+      read.mockResolvedValueOnce({ ...snapshot, groups: [month, day] })
+        .mockResolvedValueOnce({ ...snapshot, groups: [fresh, month] });
+      const hook = mount(true, true);
+      await act(async () => { visible(true); });
+      expect(hook.result.current?.models.get(id)).toEqual(day);
+      expect(hook.result.current?.otherPeriod.get(id)).toEqual(month);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(hook.result.current?.models.get(id)).toEqual(month);
+      expect(hook.result.current?.otherPeriod.get(id)).toEqual(fresh);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hides exhausted quota at reset while keeping other groups and refreshing the visible panel', async () => {
     vi.useFakeTimers();
     try {

@@ -8942,7 +8942,7 @@
           "reasonExpired": "云主机期满，续费后方可更新。",
           "reasonReleaseUnavailable": "暂未能取新版，请稍后再试。",
           "reasonUnsupported": "此云主机暂不可于此更新。",
-          "reasonHostOutdated": "此云主机之 Cindy 后台服务版本过旧，不可在线更新。于网页控制台重装系统一次，即可在线更新；重装将清系统盘之环境与文档。",
+          "reasonHostOutdated": "此云主机之 Cindy 后台服务版本过旧，须重装系统方可在线更新。重装将清系统盘，请先于网页控制台查明所留，另存要件。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，无须更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -18210,11 +18210,14 @@
         "action": "览付费之法"
       },
       "groupQuota": {
-        "short": "余 {{amount}}",
+        "dailyExhausted": "今日已尽",
+        "dailyUsed": "今日已用 / 日限",
+        "dailyShared": "同组诸模型共此日额",
+        "dailyShort": "今余 {{amount}}",
+        "short": "月余 {{amount}}",
         "exhausted": "本月已尽",
         "details": "模型组配额详情",
         "remainingAmount": "尚余 {{amount}}",
-        "remainingPercent": "本月尚余 {{percent}}",
         "usedTotal": "本月所用 / 总额",
         "models": "组中模型",
         "reset": "重置之时：{{at}}",
@@ -28605,6 +28608,10 @@
       "title": "Cindy 前次窗程为外所止",
       "description": "窗程为他程序或系统强止，致 Cindy 闭。欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 前次界面进程崩矣",
+      "description": "主窗界面进程崩，致 Cindy 闭。欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。"
+    },
     "diagnose": "诊断其因",
     "later": "暂置",
     "logExcerpt": "相关日志（节录，或有未全）",
@@ -29274,7 +29281,8 @@
     "saveFailed": "规制未存，请重行之。",
     "archivedNotice": "已自动封存 {{count}} 件闲置差事",
     "undo": "复原",
-    "undoFailed": "未能复原，请於已封存差事中恢复。"
+    "undoFailed": "未能复原，请於已封存差事中恢复。",
+    "undoPartial": "仅复原 {{restored}} / {{total}} 件差事，余者请於已封存差事中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29468,7 +29476,7 @@
       "rebootTitle": "重启「{{name}}」乎？",
       "rebootDescription": "重启将暂断方行差事与连线，毕则自复在线。",
       "reinstallTitle": "重装「{{name}}」之系统乎？",
-      "reinstallDescription": "重装将清系统盘之环境与文档，复归初像。续行将赴网页控制台确认。",
+      "reinstallDescription": "重装将清系统盘。虽择保留数据，个人目录之外诸文件及 Docker 数据卷亦不复原。请先备份要件，再赴网页控制台确认。",
       "reinstallAction": "赴控制台重装"
     },
     "reconnect": {

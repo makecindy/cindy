@@ -2826,6 +2826,21 @@ describe("app-owned delivery and reconciliation", () => {
       item: blocked.item, state: "host-owned", cleanupOutcome: "accepted",
     }), false);
   });
+  it("cancels a blocked record behind an unsettled head without resending", async () => {
+    const { store, deps } = await setup();
+    await store.add({ ...message("id-1"), state: "failed", historyConfirmation: "unconfirmed",
+      prepared: { clientId: "id-1" } as QueuedRemoteMessage, enqueueStarted: true });
+    const blocked = { ...message("id-2"), createdAt: 2, state: "confirming" as const, enqueueStarted: true,
+      sendAtMs: 2, prepared: { clientId: "id-2" } as QueuedRemoteMessage, cancelRequested: true };
+    await store.add(blocked);
+    await createDurableOutboxDelivery(deps).run();
+    expect(deps.cancel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ item: blocked.item }));
+    expect(deps.enqueue).not.toHaveBeenCalled();
+    expect(store.getSnapshot().map(r => r.item.clientId)).toEqual(["id-1"]);
+    expect(deps.cleanup).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      item: blocked.item, state: "host-owned", cleanupOutcome: "cancelled",
+    }), true);
+  });
   it("probes a blocked sent record once per wake and settles after the host answers", async () => {
     const { store, deps } = await setup();
     const anchor = { createdAt: "2026-12-01T00:00:00.000Z", rowid: 42 };

@@ -416,6 +416,7 @@ import { buildMobileMessageListExtraData, type MobilePendingSendItem } from '@/s
 import { dedupeToolMediaByUrl } from '@cindy/maker-shared/message-render';
 import { tokenizeThinkingText } from '@cindy/maker-shared/thinking-text';
 import {
+  backgroundBashResultIndicatesRunning,
   buildAgentTaskCardModel,
   type AgentTaskCardModel,
   type AgentTaskStatus,
@@ -6468,6 +6469,7 @@ function ToolActionRow({
   tool: NormalizedRemoteMessage;
 }) {
   const { t } = useTranslation();
+  const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const isCollabTool = typeof tool.label === 'string' && tool.label.startsWith('collab:');
   const visibleSecondaryBody = isCollabTool && typeof tool.secondaryBody === 'string'
@@ -6488,10 +6490,19 @@ function ToolActionRow({
     ? new Set(generatedImageStepImages(tool.label, tool.secondaryBody).map((image) => image.url))
     : null;
   const processMedia = toolStepPreviewMedia(tool.label, tool.secondaryBody).filter((entry) => !shownOutside?.has(entry.url));
+  const backgroundCall = tool.agentTaskStatus === 'failed' && tool.source?.role === 'tool_use'
+    && tool.toolResultIsError !== true && !row.hasError
+    ? parseMessageToolUse(tool.source) : null;
+  const failedBackgroundBash = backgroundCall !== null && !backgroundCall.mcpToolName && !backgroundCall.acp
+    && backgroundBashResultIndicatesRunning(backgroundCall.toolName, backgroundCall.input, tool.secondaryBody);
   return (
     <ToolActivityRow node={node} label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
-      preview={processMedia.length ? processMedia.map((entry) => (
+      preview={failedBackgroundBash || processMedia.length ? [
+        ...(failedBackgroundBash ? [<Text key="background-bash-failed"
+          style={[styles.toolRowDetailText, { color: colors.errorText }]}
+          testID="message.backgroundBashFailed">{t('message.renderer.statusBackgroundTaskFailed')}</Text>] : []),
+        ...processMedia.map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}
           layout={contentLayout} media={{ ...entry, previewable: false }}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(
@@ -6500,7 +6511,8 @@ function ToolActionRow({
           onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia}
           variant={entry.kind === 'image' ? 'attachment' : 'card'} />
-        )) : undefined}>
+        )),
+      ] : undefined}>
       {row.detail || visibleBody ? (
         <Text style={styles.toolRowDetailText}>{row.detail ?? visibleBody}</Text>
       ) : null}
@@ -6752,9 +6764,9 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
   );
 }
 
-function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
+function buildAgentTaskMeta(model: AgentTaskCardModel, modelLabel: string): string[] {
   const reported = subagentActivityLabelKey(model.reportedActivity);
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status), modelLabel];
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
@@ -6806,10 +6818,22 @@ function AgentTaskCard({
     [item.toolCall, item.update, tool],
   );
   const requestedTaskCount = piRequestedTaskCount(item, tool);
+  const reportedModel = item.update?.model;
+  const input = tool?.input;
+  const collabReceivers = item.update?.provider === 'codex' && tool?.toolName.startsWith('collab:')
+    && !tool.acp && !tool.mcpToolName && input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>).receiverThreadIds : undefined;
+  const hasMultipleReceivers = (item.update?.receiverThreadIds?.length ?? 0) > 1
+    || (Array.isArray(collabReceivers) && new Set(collabReceivers.filter(
+      (id): id is string => typeof id === 'string' && !!id.trim(),
+    ).map(id => id.trim())).size > 1);
+  const modelName = !requestedTaskCount && !hasMultipleReceivers
+    && typeof reportedModel === 'string' ? reportedModel.trim() : '';
+  const modelLabel = modelName ? `${t('message.systemCard.modelLabel')}: ${modelName}` : t('message.usageCost.unknownModel');
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
     : t('message.renderer.subagentTaskTitle');
-  const subtitle = buildAgentTaskMeta(model).join(' · ');
+  const subtitle = buildAgentTaskMeta(model, modelLabel).join(' · ');
   const layout = useMemo(
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
@@ -6871,6 +6895,7 @@ function AgentTaskCard({
       ) : null}
       testID="message.agentTaskToggle"
     >
+      <Text selectable style={styles.detailText} testID="message.agentTaskModel">{modelLabel}</Text>
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
           {requestedTaskCount ? (
@@ -7554,6 +7579,15 @@ function FoldablePanel({
       paddingHorizontal: layout.foldHeaderPaddingHorizontal,
       paddingVertical: layout.foldHeaderPaddingVertical,
     };
+  const foldBodyStyle = [
+    styles.foldBody,
+    variant === 'plain'
+      ? styles.foldBodyPlain
+      : {
+        paddingBottom: layout.foldBodyPaddingBottom,
+        paddingHorizontal: layout.foldBodyPaddingHorizontal,
+      },
+  ];
   const chevron = expanded ? (
     <ChevronDown color={colors.textTertiary} size={chevronSize} strokeWidth={iconStroke.regular} />
   ) : (
@@ -7591,29 +7625,13 @@ function FoldablePanel({
         {chevronPosition === 'trailing' ? chevron : null}
         {afterChevron}
       </FoldableHeaderButton>
-      {footer}
+      {variant === 'plain' || !footer ? footer : <View style={foldBodyStyle}>{footer}</View>}
       {expanded ? (
-        <FoldBodyReveal style={[
-          styles.foldBody,
-          variant === 'plain'
-            ? styles.foldBodyPlain
-            : {
-              paddingBottom: layout.foldBodyPaddingBottom,
-              paddingHorizontal: layout.foldBodyPaddingHorizontal,
-            },
-        ]}>
+        <FoldBodyReveal style={foldBodyStyle}>
           {children}
         </FoldBodyReveal>
       ) : collapsedBody ? (
-        <View style={[
-          styles.foldBody,
-          variant === 'plain'
-            ? styles.foldBodyPlain
-            : {
-              paddingBottom: layout.foldBodyPaddingBottom,
-              paddingHorizontal: layout.foldBodyPaddingHorizontal,
-            },
-        ]}>
+        <View style={foldBodyStyle}>
           {collapsedBody}
         </View>
       ) : null}

@@ -12,14 +12,12 @@ export function TeammateStatusDot({ status, mentioned = false, group = false, ac
   const wallpaper = useWallpaper();
   const { t } = useTranslation();
   if (status === 'idle') return null;
+  if (group && !mentioned && status === 'unread') return null;
   const mentionHighlight = group && mentioned && status !== 'awaiting' && status !== 'error';
-  const neutralGroupUnread = group && !mentioned && status === 'unread';
   const color = mentionHighlight
     ? colors.botUnread
-    : neutralGroupUnread
-      ? colors.textTertiary
-      : { running: colors.statusAccent, awaiting: colors.statusAwaiting,
-          done: colors.statusDone, error: colors.statusError, unread: colors.botUnread }[status];
+    : { running: colors.statusAccent, awaiting: colors.statusAwaiting,
+        done: colors.statusDone, error: colors.statusError, unread: colors.botUnread }[status];
   const label = [
     t(`devices.companions.avatarStatus.${status}`),
     ...(group && mentioned ? [t('groupChat.thread.mentioned')] : []),
