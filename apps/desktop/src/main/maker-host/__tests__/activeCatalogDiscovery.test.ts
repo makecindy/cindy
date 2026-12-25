@@ -333,6 +333,61 @@ describe('active-catalog discovered augment', () => {
     }
   });
 
+  it('keeps MiniMax plan specs when the published catalog carries the bundled metered preset', () => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const config = {
+      id: 'minimax-plan-published', name: 'MiniMax',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+      runtimes: providerPresetOAuthRuntimes(preset),
+    };
+    try {
+      setActiveCatalog(mergeWithBundled(BUNDLED_CATALOG), { authorityCatalog: BUNDLED_CATALOG });
+      setCustomProviderConfigs([config]);
+      for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+        expect(getActiveCatalog().providers.find(provider => provider.id === config.id)!
+          .models[agent]!.find(model => model.id === id)).toMatchObject({
+          contextWindow: 1_000_000, maxOutput: 524_288, supportsImageInput: true,
+        });
+      }
+    } finally {
+      setCustomProviderConfigs([]);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
+  it('keeps MiniMax plan specs for a new OAuth seed built from a lean published preset', () => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const leanPreset = {
+      ...preset,
+      runtimes: Object.fromEntries(Object.entries(preset.runtimes).map(([agent, runtime]) => [
+        agent,
+        runtime && { ...runtime, models: runtime.models.map(model => ({ id: model.id, name: model.name })) },
+      ])),
+    };
+    const published = { ...BUNDLED_CATALOG, presets: [leanPreset] };
+    try {
+      setActiveCatalog(mergeWithBundled(published), { authorityCatalog: published });
+      const activePreset = getActiveCatalog().presets!.find(item => item.id === 'minimax-cn')!;
+      const config = {
+        id: 'minimax-plan-lean', name: 'MiniMax',
+        auth: { method: 'oauth' as const, oauth: providerPresetOAuth(activePreset.id)! },
+        runtimes: providerPresetOAuthRuntimes(activePreset),
+      };
+      setCustomProviderConfigs([config]);
+      for (const agent of ['claude-code', 'codex', 'pi'] as const) {
+        expect(getActiveCatalog().providers.find(provider => provider.id === config.id)!
+          .models[agent]!.find(model => model.id === id)).toMatchObject({
+          contextWindow: 1_000_000, maxOutput: 524_288, supportsImageInput: true,
+        });
+      }
+    } finally {
+      setCustomProviderConfigs([]);
+      setActiveCatalog(BUNDLED_CATALOG);
+    }
+  });
+
   it('keeps a future subscription model inherited window unverified', () => {
     setActiveCatalog(structuredClone(BUNDLED_CATALOG));
     setDiscoveredCodexModels([{ ...fake('gpt-7-sol'), discoveredMetadata: {}, contextWindowVerified: false }]);

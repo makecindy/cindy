@@ -61,6 +61,18 @@ export function isMiniMaxPlanDeepSeekFlash(
   return modelId === 'DeepSeek-Flash' && isChinaPlanRoute(oauth, route);
 }
 
+export function stripLegacyMiniMaxPlanMetadata(metadata: ModelMetadata): ModelMetadata {
+  if (metadata.contextWindow !== LEGACY_METERED_CONTEXT_WINDOW) return metadata;
+  const {
+    contextWindow: _contextWindow,
+    contextWindowMax: _contextWindowMax,
+    supportsImageInput: _supportsImageInput,
+    modalities: _modalities,
+    ...rest
+  } = metadata;
+  return rest;
+}
+
 export function isLegacyMiniMaxPlanSeed(
   agent: AgentKind,
   oauth: OAuthProviderDescriptor | undefined,
@@ -71,7 +83,7 @@ export function isLegacyMiniMaxPlanSeed(
   if (model.api !== 'anthropic-messages' || model.route !== undefined) return false;
   if (model.interfaceId !== undefined && model.interfaceId !== 'auto') return false;
   if (agent === 'pi' && model.piApi !== 'anthropic-messages') return false;
-  if (model.contextWindow !== LEGACY_METERED_CONTEXT_WINDOW || model.supportsImageInput !== false) return false;
+  if (model.contextWindow !== LEGACY_METERED_CONTEXT_WINDOW || model.supportsImageInput === true) return false;
   const wireProtocol = runtime.wireProtocol ?? defaultWireProtocol(agent);
   if (wireProtocol !== 'anthropic-messages') return false;
   return miniMaxPlanModelMetadata(model.id, oauth, {

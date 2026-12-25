@@ -1,6 +1,6 @@
 import { copilotModelsUrl, isOpenRouterChatImageModel, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { isImplicitEmbeddingModel } from './classification.js';
-import { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
+import { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata, stripLegacyMiniMaxPlanMetadata } from './miniMaxPlanModelMetadata.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, availableModelInterfaces, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { defaultWireProtocol, providerWireProtocolForApi } from './wireProtocol.js';
@@ -674,11 +674,11 @@ export function buildUserProvider(
           if (withoutTrailingSlashes(route.baseUrl) !== withoutTrailingSlashes(planRoute.baseUrl) ||
               route.wireProtocol !== planRoute.wireProtocol ||
               !miniMaxPlanModelMetadata(m.id, oauth, route)) continue;
-          publishedPlanDefaults = mergeModelMetadata(model.discoveredMetadata, pickModelMetadata({
+          publishedPlanDefaults = mergeModelMetadata(model.discoveredMetadata, stripLegacyMiniMaxPlanMetadata(pickModelMetadata({
             ...model,
             efforts: model.reasoning === false ? [] : model.reasoningEfforts,
             defaultEffort: model.reasoningDefaultEffort,
-          }));
+          })));
           break;
         }
       }
