@@ -252,4 +252,58 @@ describe('ClaudeCodeAgent MCP hot-mount', () => {
     });
     expect(setMcpServers).toHaveBeenCalledTimes(4);
   });
+
+  it('passes the startup systemGhostRosterPrompt across dynamic syncMcpServers rebuilds', async () => {
+    const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-mcp-hot-mount-roster-'));
+    tempDirs.push(workingDir);
+    const { fakeQuery, setMcpServers } = createFakeQuery();
+    sdkMock.query.mockReturnValue(fakeQuery);
+
+    const startupRoster = '<ghost-roster>\n{"id":"art"}\n</ghost-roster>';
+    const observedPrompts: Array<string | undefined> = [];
+    let skipCindy = true;
+    const providers: McpProvider[] = [
+      {
+        name: 'cindy',
+        isEnabled: () => !skipCindy,
+        toClaudeSdkConfig: (ctx) => {
+          observedPrompts.push(ctx.systemGhostRosterPrompt);
+          return { type: 'sdk', name: 'cindy', instance: {} };
+        },
+      },
+    ];
+    const auth: AuthAdapter = {
+      async getState() { return { authenticated: true }; },
+      async triggerLogin() { return { authenticated: true }; },
+      async logout() {},
+      async getAuthEnv() { return { ANTHROPIC_API_KEY: 'sk-ant-test' }; },
+    };
+    const agent = new ClaudeCodeAgent({
+      auth,
+      runtimeConfig: {},
+      binaryPath: process.execPath,
+      logger: createNoopLogger(),
+      mcpProviders: providers,
+      getGhostRosterPrompt: () => startupRoster,
+    });
+    const handle = await agent.startSession({
+      sessionId: 'hot-mount-roster-proof',
+      workingDir,
+      model: 'claude-sonnet-4-6',
+    });
+    liveHandles.push(handle);
+
+    expect(observedPrompts).toEqual([]);
+    skipCindy = false;
+    setMcpServers.mockResolvedValueOnce({ added: ['cindy'], removed: [], errors: {} });
+    await expect(handle.syncMcpServers!()).resolves.toEqual({
+      status: 'synced',
+      added: ['cindy'],
+      removed: [],
+      updated: [],
+    });
+    expect(observedPrompts).toEqual([startupRoster]);
+    await expect(handle.syncMcpServers!()).resolves.toEqual({ status: 'unchanged' });
+    expect(observedPrompts).toEqual([startupRoster]);
+  });
 });

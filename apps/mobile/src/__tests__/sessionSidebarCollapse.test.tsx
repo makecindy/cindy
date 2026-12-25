@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, useEffect, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WindowGeometry } from '@/platform/windowGeometry';
@@ -41,6 +42,7 @@ const state = vi.hoisted(() => ({
   },
   storage: new Map<string, string>(),
   getItemGate: null as null | (() => Promise<string | null>),
+  setItemGate: null as null | (() => Promise<void>),
   setItemCalls: [] as Array<[string, string]>,
   toolbarButtons: [] as Array<Record<string, unknown>>,
 }));
@@ -52,6 +54,7 @@ vi.mock('@react-native-async-storage/async-storage', () => ({
       return state.storage.get(key) ?? null;
     }),
     setItem: vi.fn(async (key: string, value: string) => {
+      if (state.setItemGate) await state.setItemGate();
       state.setItemCalls.push([key, value]);
       state.storage.set(key, value);
     }),
@@ -179,7 +182,10 @@ function geometry(patch: Partial<WindowGeometry> = {}): WindowGeometry {
   };
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  state.getItemGate = null;
+  state.setItemGate = null;
+  await writeSessionSidebarPreferences({ width: null, collapsed: false });
   state.platform = 'android';
   state.segments = ['sessions', '[sessionId]'];
   state.geometry = geometry();
@@ -841,7 +847,12 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
 
     let resolveStored!: (raw: string | null) => void;
     const pendingStored = new Promise<string | null>(resolve => { resolveStored = resolve; });
-    state.getItemGate = () => pendingStored;
+    let initialRead = false;
+    state.getItemGate = () => {
+      state.getItemGate = null;
+      initialRead = true;
+      return pendingStored;
+    };
 
     const layoutRef: { current: ReturnType<typeof useSessionPaneLayout> | null } = { current: null };
     function HydrateScene() {
@@ -856,6 +867,7 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
     expect(layoutRef.current?.sidebarCollapsed).toBe(false);
     expect(layoutRef.current?.sidebarWidth).toBe(280);
 
+    await vi.waitFor(() => expect(initialRead).toBe(true));
     await act(async () => {
       resolveStored(JSON.stringify({ width: 316, collapsed: true }));
       await pendingStored;
@@ -866,7 +878,12 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
 
     let resolveLate!: (raw: string | null) => void;
     const pendingLate = new Promise<string | null>(resolve => { resolveLate = resolve; });
-    state.getItemGate = () => pendingLate;
+    let lateRead = false;
+    state.getItemGate = () => {
+      state.getItemGate = null;
+      lateRead = true;
+      return pendingLate;
+    };
     const widthPrefRef: { current: ReturnType<typeof useSessionSidebarWidthPreference> | null } = { current: null };
     const toggleRef: { current: ReturnType<typeof useSessionSidebarToggleControl> } = { current: undefined };
     function RaceScene() {
@@ -879,6 +896,7 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
     const raceRoot = createRoot(raceHost);
     roots.push(raceRoot);
     act(() => raceRoot.render(<ResidentHomeListProvider><RaceScene /></ResidentHomeListProvider>));
+    await vi.waitFor(() => expect(lateRead).toBe(true));
     act(() => {
       widthPrefRef.current!.setWidth(332);
       toggleRef.current!.onToggle();
@@ -891,4 +909,230 @@ describe('dual-pane collapse across task, companion, group chat and divider drag
     expect(layoutRef.current?.sidebarCollapsed).toBe(true);
     expect(widthPrefRef.current?.width).toBe(332);
   });
+
+  it('persists both width and collapsed intent when updates occur in the same render batch', async () => {
+    vi.stubEnv('EXPO_OS', 'android');
+    const key = 'cindy.mobile.session-sidebar.v1';
+    await writeSessionSidebarPreferences({ width: 316, collapsed: false });
+    const widthRef: { current: ReturnType<typeof useSessionSidebarWidthPreference> | null } = { current: null };
+    const toggleRef: { current: ReturnType<typeof useSessionSidebarToggleControl> } = { current: undefined };
+    function Scene() {
+      widthRef.current = useSessionSidebarWidthPreference();
+      toggleRef.current = useSessionSidebarToggleControl();
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    roots.push(root);
+    act(() => root.render(<ResidentHomeListProvider><Scene /></ResidentHomeListProvider>));
+    await act(async () => { await readSessionSidebarPreferences(); });
+    expect(widthRef.current?.width).toBe(316);
+    act(() => {
+      widthRef.current!.setWidth(332);
+      toggleRef.current!.onToggle();
+    });
+    await vi.waitFor(() => {
+      expect(state.storage.get(key)).toBe(JSON.stringify({ width: 332, collapsed: true }));
+    });
+  });
+
+  it.each([
+    ['toggle', { width: 316, collapsed: false }, { width: 316, collapsed: true }],
+    ['resize', { width: 316, collapsed: true }, { width: 332, collapsed: true }],
+  ] as const)('does not overwrite an untouched persisted preference when the user chooses %s before hydration', async (action, initial, expected) => {
+    vi.stubEnv('EXPO_OS', 'android');
+    const key = 'cindy.mobile.session-sidebar.v1';
+    await writeSessionSidebarPreferences(initial);
+    let hydrate!: (raw: string) => void;
+    const pending = new Promise<string>(resolve => { hydrate = resolve; });
+    let waiting = false;
+    state.getItemGate = () => {
+      state.getItemGate = null;
+      waiting = true;
+      return pending;
+    };
+    const widthRef: { current: ReturnType<typeof useSessionSidebarWidthPreference> | null } = { current: null };
+    const toggleRef: { current: ReturnType<typeof useSessionSidebarToggleControl> } = { current: undefined };
+    function Scene() {
+      widthRef.current = useSessionSidebarWidthPreference();
+      toggleRef.current = useSessionSidebarToggleControl();
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    roots.push(root);
+    act(() => root.render(<ResidentHomeListProvider><Scene /></ResidentHomeListProvider>));
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    act(() => {
+      if (action === 'toggle') toggleRef.current!.onToggle();
+      else widthRef.current!.setWidth(332);
+    });
+    await act(async () => {
+      hydrate(JSON.stringify(initial));
+      await pending;
+    });
+    await vi.waitFor(() => expect(state.storage.get(key)).toBe(JSON.stringify(expected)));
+  });
+
+
+  it.each([
+    ['collapse', 'during'],
+    ['collapse', 'after'],
+    ['cancel', 'during'],
+    ['cancel', 'after'],
+    ['commit', 'during'],
+    ['commit', 'after'],
+  ] as const)('preserves the saved width on divider %s when hydration completes %s the drag', async (outcome, timing) => {
+    vi.stubEnv('EXPO_OS', 'android');
+    const key = 'cindy.mobile.session-sidebar.v1';
+    const stored = { width: 316, collapsed: false };
+    await writeSessionSidebarPreferences(stored);
+    state.setItemCalls = [];
+    let hydrate!: (raw: string) => void;
+    const pending = new Promise<string>(resolve => { hydrate = resolve; });
+    let waiting = false;
+    state.getItemGate = () => {
+      state.getItemGate = null;
+      waiting = true;
+      return pending;
+    };
+    const layoutRef: { current: ReturnType<typeof useSessionPaneLayout> | null } = { current: null };
+    const toggleRef: { current: ReturnType<typeof useSessionSidebarToggleControl> } = { current: undefined };
+    function Scene() {
+      layoutRef.current = useSessionPaneLayout();
+      toggleRef.current = useSessionSidebarToggleControl();
+      return <ResidentHomeList focused top={0} left={0} right={0}><div /></ResidentHomeList>;
+    }
+    const root = createRoot(document.createElement('div'));
+    roots.push(root);
+    act(() => root.render(<ResidentHomeListProvider><Scene /></ResidentHomeListProvider>));
+    await vi.waitFor(() => expect(waiting).toBe(true));
+    expect(layoutRef.current?.sidebarWidth).toBe(280);
+    const handlers = state.pan.handlers;
+    const delta = outcome === 'commit' ? 35 : -180;
+    act(() => handlers.onStart());
+    act(() => handlers.onUpdate({ translationX: delta }));
+    const duringWidth = outcome === 'commit' ? 315 : 240;
+    expect(layoutRef.current?.sidebarWidth).toBe(duringWidth);
+    expect(state.setItemCalls).toHaveLength(0);
+    const finishHydration = async () => {
+      await act(async () => {
+        hydrate(JSON.stringify(stored));
+        await pending;
+      });
+    };
+    if (timing === 'during') {
+      await finishHydration();
+      expect(layoutRef.current?.sidebarWidth).toBe(duringWidth);
+    }
+    if (outcome === 'cancel') {
+      act(() => handlers.onFinalize({}, false));
+    } else {
+      act(() => handlers.onEnd({ translationX: delta }));
+      act(() => handlers.onFinalize({}, true));
+    }
+    if (timing === 'after') await finishHydration();
+    if (outcome === 'collapse') {
+      expect(layoutRef.current?.sidebarCollapsed).toBe(true);
+      await vi.waitFor(() => expect(state.storage.get(key)).toBe(JSON.stringify({ width: 316, collapsed: true })));
+      act(() => toggleRef.current!.onToggle());
+      expect(layoutRef.current?.sidebarWidth).toBe(316);
+      await vi.waitFor(() => expect(state.storage.get(key)).toBe(JSON.stringify(stored)));
+    } else if (outcome === 'cancel') {
+      expect(layoutRef.current?.sidebarWidth).toBe(316);
+      expect(state.setItemCalls).toHaveLength(0);
+      expect(state.storage.get(key)).toBe(JSON.stringify(stored));
+    } else {
+      expect(layoutRef.current?.sidebarWidth).toBe(315);
+      await vi.waitFor(() => expect(state.storage.get(key)).toBe(JSON.stringify({ width: 315, collapsed: false })));
+    }
+  });
+
+
+  it('hydrates a remounted layout only after the previous preference write settles', async () => {
+    vi.stubEnv('EXPO_OS', 'android');
+    const key = 'cindy.mobile.session-sidebar.v1';
+    await writeSessionSidebarPreferences({ width: 316, collapsed: false });
+    const layoutRef: { current: ReturnType<typeof useSessionPaneLayout> | null } = { current: null };
+    const toggleRef: { current: ReturnType<typeof useSessionSidebarToggleControl> } = { current: undefined };
+    function Scene() {
+      layoutRef.current = useSessionPaneLayout();
+      toggleRef.current = useSessionSidebarToggleControl();
+      return null;
+    }
+    const first = createRoot(document.createElement('div'));
+    roots.push(first);
+    act(() => first.render(<ResidentHomeListProvider><Scene /></ResidentHomeListProvider>));
+    await act(async () => { await readSessionSidebarPreferences(); });
+    expect(layoutRef.current?.sidebarWidth).toBe(316);
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let writing = false;
+    state.setItemGate = () => {
+      state.setItemGate = null;
+      writing = true;
+      return pending;
+    };
+    act(() => toggleRef.current!.onToggle());
+    await vi.waitFor(() => expect(writing).toBe(true));
+    act(() => first.unmount());
+    roots.splice(roots.indexOf(first), 1);
+
+    let newRead = false;
+    state.getItemGate = () => {
+      state.getItemGate = null;
+      newRead = true;
+      return Promise.resolve(state.storage.get(key) ?? null);
+    };
+    const second = createRoot(document.createElement('div'));
+    roots.push(second);
+    act(() => second.render(<ResidentHomeListProvider><Scene /></ResidentHomeListProvider>));
+    await act(async () => { await Promise.resolve(); });
+    const readBeforeWriteFinished = newRead;
+    await act(async () => {
+      release();
+      await pending;
+      await readSessionSidebarPreferences();
+    });
+    expect(readBeforeWriteFinished).toBe(false);
+    expect(newRead).toBe(true);
+    expect(await readSessionSidebarPreferences()).toEqual({ width: 316, collapsed: true });
+    expect(layoutRef.current?.sidebarCollapsed).toBe(true);
+    act(() => toggleRef.current!.onToggle());
+    expect(layoutRef.current?.sidebarWidth).toBe(316);
+  });
+
+  it('keeps previous stored fields on a failed merge read and allows the next queued change', async () => {
+    const key = 'cindy.mobile.session-sidebar.v1';
+    await writeSessionSidebarPreferences({ width: 316, collapsed: false });
+    state.setItemCalls = [];
+    state.getItemGate = () => {
+      state.getItemGate = null;
+      return Promise.reject(new Error('synthetic preference read failure'));
+    };
+    await Promise.all([
+      writeSessionSidebarPreferences({ collapsed: true }),
+      writeSessionSidebarPreferences({ width: 332 }),
+    ]);
+    expect(state.setItemCalls).toEqual([[key, JSON.stringify({ width: 332, collapsed: false })]]);
+  });
+
+  it('merges queued single-field changes in order with exactly one write for each', async () => {
+    const key = 'cindy.mobile.session-sidebar.v1';
+    await writeSessionSidebarPreferences({ width: 316, collapsed: false });
+    state.setItemCalls = [];
+    const readsBefore = vi.mocked(AsyncStorage.getItem).mock.calls.length;
+    await Promise.all([
+      writeSessionSidebarPreferences({ width: 332 }),
+      writeSessionSidebarPreferences({ collapsed: true }),
+      writeSessionSidebarPreferences({ width: 345 }),
+      writeSessionSidebarPreferences({ collapsed: false }),
+    ]);
+    expect(state.setItemCalls).toEqual([
+      [key, JSON.stringify({ width: 332, collapsed: false })],
+      [key, JSON.stringify({ width: 332, collapsed: true })],
+      [key, JSON.stringify({ width: 345, collapsed: true })],
+      [key, JSON.stringify({ width: 345, collapsed: false })],
+    ]);
+    expect(vi.mocked(AsyncStorage.getItem).mock.calls.length - readsBefore).toBe(4);
+  });
+
 });

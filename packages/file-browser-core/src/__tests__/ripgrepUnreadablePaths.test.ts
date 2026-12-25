@@ -54,6 +54,18 @@ describe.skipIf(!canRun)('ripgrep with an unreadable folder', () => {
     await expect(listAllFiles({ rgPath: 'rg', workdir })).rejects.toThrow(/ripgrep exited with code 2/);
   });
 
+  it('reports only a startup failure when the project cannot be entered and recovers after access returns', async () => {
+    await fs.chmod(workdir, 0o600);
+    expect(await search('needle')).toMatchObject([{ type: 'error' }]);
+
+    await fs.chmod(workdir, 0o700);
+    expect(await search('needle')).toMatchObject([
+      { type: 'match', relPath: 'src/a.txt' },
+      { type: 'end', totalMatches: 1 },
+    ]);
+    expect(await search('absent')).toMatchObject([{ type: 'end', totalMatches: 0 }]);
+  });
+
   it('finishes a search with or without matches and fails only when the project itself is unreadable', async () => {
     const found = await search('needle');
     expect(found).toMatchObject([

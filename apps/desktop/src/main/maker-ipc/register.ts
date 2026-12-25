@@ -349,6 +349,7 @@ import {
   readPluginImLaneModelOverride, reportPluginImStatus, resetPluginImLane, setPluginImLaneModel,
 } from '../im/shared/pluginImLaneRuntime.js';
 import { noteSharedChannelSession } from '../im/shared/channelSessionLanes.js';
+import { hasPendingImSessionInput } from '../im/shared/orchestrator.js';
 import { isPluginImGuestRouteKey } from './pluginImTaskAdmissionCore.js';
 import { markImSessionManualRouteOverride } from '../im/shared/manualRouteOverride.js';
 import { configureAppDefaultModelLocations, configureAppDefaultModelSelection, configureTaskModelGroupPreview, inspectAppDefaultModel, teammatePluginEngineModelChoices } from './appDefaultModelControl.js';
@@ -573,6 +574,7 @@ import {
   deriveAutoTitleSeed,
   getAgentInputAttachmentBlockType,
   isAutomaticInputOriginKind,
+  shouldTouchInputActivity,
   normalizeAgentInputClearBoundaryMs,
   sanitizeSessionRefDevices,
   serializeSessionReferencePayload,
@@ -1184,7 +1186,7 @@ import {
 } from './orcaIdleReleaseWatcher.js';
 import { createOrcaWorkerResumeScheduler } from './orcaWorkerResumeScheduler.js';
 import { readClaudeIdleMinutes } from '../maker-host/claude-idle-release-settings.js';
-import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
+import { createBotBoundIdleReleaseCheck, createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, DEFAULT_CODEX_IDLE_RELEASE_MINUTES, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES } from './claudeIdleReleaseWatcher.js';
 import { configureTaskArchiveRuntime } from '../task-management/service.js';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput as hasPendingIdleReleaseInputFor, hasScheduledIdleReleaseAutoResume } from './idleReleaseInputGates.js';
 import {
@@ -1202,6 +1204,7 @@ import {
   listInterruptedPendingRows,
   markSessionTurnEndedAfterBarrier,
   markSessionTurnEndedDurable,
+  recordSessionTurnDeliveredElsewhere,
   recordSessionTurnInboxPolicy,
 } from '../localDb/sessionActiveTurn.js';
 import {
@@ -4898,6 +4901,7 @@ type SendToSessionInternalResult =
         | 'UNSUPPORTED_CAPABILITY'
         | 'BUDGET_MODEL_REQUIRES_API_MODE'
         | 'PROVIDER_ROUTE_UNAVAILABLE'
+        | 'MODEL_CATALOG_UNCONFIRMED'
         | 'LEAD_NOT_SUPPORTED'
         | 'WORKTREE_UNAVAILABLE'
         | 'PERMISSION_DENIED'
@@ -7931,7 +7935,7 @@ function shouldNotifyAgentIslandForSession(sessionId: string): boolean {
 function notifyAgentIslandUserPrompt(
   session: { id: string; agentKind?: unknown; workDir?: unknown; workspaceKind?: unknown },
   content: unknown,
-  options: { source: string; clientId?: string; replacesCurrentTurn?: boolean } = {
+  options: { source: string; clientId?: string; replacesCurrentTurn?: boolean; origin?: SendOrigin } = {
     source: 'unknown',
   },
 ): boolean {
@@ -7946,6 +7950,7 @@ function notifyAgentIslandUserPrompt(
       clientId: options.clientId,
       notifiedAt: Date.now(),
       replacesCurrentTurn: options.replacesCurrentTurn,
+      origin: options.origin,
     });
   } catch (error) {
     log.warn('Agent Island prompt preview update failed after user message persistence', {
@@ -16308,6 +16313,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 };
               },
               readLocalPluginEngines: listPluginEngineViewsForAdmission,
+              readLocalPluginEngineSettings: pluginEngineSettingsOf,
               readLocalPluginHostCatalog: () => readLocalPluginHostCatalog(),
               readDevicePluginEngines: (deviceId) => readOfferedRemotePluginEngines(deviceId),
             });
@@ -16487,7 +16493,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   notifyAgentIslandUserPrompt(
                     { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
                     persistedContent ?? message,
-                    { source: 'send_to_session:silent-create:provisioning', clientId },
+                    {
+                      source: 'send_to_session:silent-create:provisioning',
+                      clientId,
+                      ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
+                    },
                   );
                 }
                 if (params.silent === true) {
@@ -16546,7 +16556,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 notifyAgentIslandUserPrompt(
                   { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
                   persistedContent ?? message,
-                  { source: 'send_to_session:silent-create:fast-path', clientId },
+                  {
+                    source: 'send_to_session:silent-create:fast-path',
+                    clientId,
+                    ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
+                  },
                 );
               }
               if (params.silent === true) {
@@ -16794,6 +16808,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 notifyAgentIslandUserPrompt(session, persistedContent ?? message, {
                   source: 'send_to_session:silent-create:onAccepted',
                   clientId,
+                  ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
                 });
               }
               if (params.silent === true) {
@@ -17182,6 +17197,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         notifyAgentIslandUserPrompt(previewSessionMeta, persistedContent ?? message, {
           source: 'send_to_session:persist:onPersisting',
           clientId,
+          ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
         });
         userPromptPreviewStarted = true;
         await persistUserTurnMessage(targetSessionId, {
@@ -17908,6 +17924,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         readRemoteRouting: async (id, agent) => deviceWorkerRoutingContext(await readDeviceProviderViews(remoteBackgroundInvoke, id), agent),
         readLocalPluginEngines: listPluginEngineViewsForAdmission,
+        readLocalPluginEngineSettings: pluginEngineSettingsOf,
         readRemotePluginEngines: (id) => readOfferedRemotePluginEngines(id),
       }),
       prepareWorktree: async (id, directory, baseRef, signal) => {
@@ -18424,7 +18441,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return;
       }
       clearSessionAttention(sessionId, 'explicit');
-      return recordSessionTurnInboxPolicy(sessionId, 'silent');
+      return recordSessionTurnDeliveredElsewhere(sessionId);
     },
     readGroupTaskStatus: async (taskId, options) => {
       const [row] = await getDbClient().drizzle.select({ title: sessions.title, status: sessions.status, model: sessions.model })
@@ -20458,6 +20475,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     create: async (pluginId, project, taskId, title, route, guard, autoTitle, permissionMode, worktree) => {
       guard();
       let worktreePath: string | undefined;
+      let staleBaseReason: string | undefined;
       let cleanupWorktree = false;
       try {
         if (worktree) {
@@ -20486,7 +20504,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ? `Could not create the worktree from base_ref "${checked.value}": ${prepared.message}`
                 : prepared.message);
             }
+            if (prepared.staleBaseReason) {
+              throw new PluginTaskError('WORKTREE_UNAVAILABLE',
+                `Could not refresh the worktree base${checked.value ? ` "${checked.value}"` : ''}: ${prepared.staleBaseReason}`);
+            }
             worktreePath = prepared.meta.path;
+            if (checked.value !== undefined) staleBaseReason = prepared.staleBaseReason;
             guard();
             if (!(await listPluginTargetCandidates('project')).some(item => item.id === project))
               throw new PluginTaskError('TARGET_UNAVAILABLE', 'The target project is no longer available');
@@ -20502,6 +20525,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertCurrent: guard,
         });
         guard();
+        if (staleBaseReason) return { staleBaseReason };
       } catch (error) {
         if (cleanupWorktree) {
           await worktreeManager.removeWorktreeForSession(taskId).catch(() => {
@@ -22153,7 +22177,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSession: (id) => maker.getSession(id),
     readMinutes: readClaudeIdleMinutes,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CLAUDE_TASK_SQL),
+    isBotBound: createBotBoundIdleReleaseCheck(getDbClient),
     hasPendingInput: hasPendingIdleReleaseInput,
+    hasInFlightBotInput: hasPendingImSessionInput,
     isHostBusy: isIdleReleaseHostBusy,
     withLock: withSendToSessionLock,
     close: createIdleReleaseRuntimeClose(maker, withRehydrateCloseSuppressed),
@@ -22182,7 +22208,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSession: (id) => maker.getSession(id),
     readMinutes: () => DEFAULT_CODEX_IDLE_RELEASE_MINUTES,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_CODEX_TASK_SQL),
+    isBotBound: createBotBoundIdleReleaseCheck(getDbClient),
     hasPendingInput: hasPendingIdleReleaseInput,
+    hasInFlightBotInput: hasPendingImSessionInput,
     isHostBusy: (id) => isSessionTurnPendingCompletion(id)
       || hasPendingAgentInteractionForSession(id)
       || hasIdleReleaseQueuedWork(inputCoordinator, id)
@@ -22202,7 +22230,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getSession: (id) => maker.getSession(id),
     readMinutes: () => DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES,
     isOrdinaryTask: createOrdinaryIdleReleaseTaskCheck(getDbClient, ORDINARY_PLUGIN_ENGINE_TASK_SQL),
+    isBotBound: createBotBoundIdleReleaseCheck(getDbClient),
     hasPendingInput: hasPendingIdleReleaseInput,
+    hasInFlightBotInput: hasPendingImSessionInput,
     isHostBusy: (id) => isSessionTurnPendingCompletion(id)
       || hasPendingAgentInteractionForSession(id)
       || hasIdleReleaseQueuedWork(inputCoordinator, id)
@@ -23909,7 +23939,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     },
     steerControlInput: (sessionId, item, expectedTurn) =>
-      inputCoordinator.steerControlInput(sessionId, { item }, expectedTurn),
+      inputCoordinator.steerControlInput(sessionId, { item, touchUserSend: true }, expectedTurn),
     dispatchBotSessionMessage,
     stopSessionTurn: (params) => sessionControlService.stopSessionTurn(params),
     updateQueuedMessageText: (sessionId, expected, text, finalize) => {
@@ -26801,7 +26831,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     supersedeRetriedUserTurn,
     getLastAssistantTranscriptUuid,
     onSteerAccepted: async (sessionId, item) => {
-      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void touchSessionActivityInDb(sessionId);
+      if (shouldTouchInputActivity(item, true)) void touchSessionActivityInDb(sessionId);
       void settleTaskActionInput(item).catch(() => undefined);
       orcaInterAgentDispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },
@@ -26868,7 +26898,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     bindSchedulerRetryDispatch,
     onDispatchedUserTurn: async (sessionId, item, preVendorDispatchAt, queueHeadAttemptToken): Promise<void> => {
-      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') {
+      if (shouldTouchInputActivity(item, true)) {
         void touchSessionActivityInDb(sessionId, preVendorDispatchAt);
       }
       void settleTaskActionInput(item).catch(() => undefined);
@@ -26964,7 +26994,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         item.origin?.kind === 'orca'
           ? (item.origin.displayText ?? item.text)
           : item.persistedContent || item.text,
-        { source: 'enqueue', clientId: item.clientId },
+        {
+          source: 'enqueue',
+          clientId: item.clientId,
+          ...(item.origin?.kind === 'scheduler' ? { origin: item.origin } : {}),
+        },
       );
     },
     onAutomaticEnqueue: (sessionId, item, preserveLiveQuota) => {
@@ -29008,6 +29042,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           activityAttention: prov ? prov.status === 'failed' : (activity?.attention ?? false),
           ...(!prov && activity?.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
           ...(typeof activity?.startedAt === 'number' ? { activityStartedAtMs: activity.startedAt } : {}),
+          ...(!prov && activity?.autoRunStartedAt ? { activityAutoRunStartedAtMs: activity.autoRunStartedAt } : {}),
           ...(typeof activityLastActivityAtMs === 'number' ? { activityLastActivityAtMs } : {}),
           ...(!prov && activity ? { activityCurrentActionSummary: safeSessionActionSummary(activity) } : {}),
         } : {}),

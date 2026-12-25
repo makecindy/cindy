@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -17,8 +18,20 @@ function counted() {
   return { calls, options };
 }
 
-const open = (runId = 'run-1') => [{ op: 'open', runId, agentKind: 'claude-code', payload: {} }];
-const call = (callId: string, runId = 'run-1') => [{ op: 'call', runId, callId, method: 'send', payload: {} }];
+const ids = new Map<string, string>();
+const names = new Map<string, string>();
+const id = (label: string) => {
+  let value = ids.get(label);
+  if (!value) {
+    value = randomUUID();
+    ids.set(label, value);
+    names.set(value, label);
+  }
+  return value;
+};
+const name = (row: { request: { callId?: string; op?: string } }) => (row.request.callId ? names.get(row.request.callId) : undefined) ?? row.request.op;
+const open = (runId = 'run-1') => [{ op: 'open', runId: id(runId), agentKind: 'claude-code', payload: { json: {} } }];
+const call = (callId: string, runId = 'run-1') => [{ op: 'call', runId: id(runId), callId: id(callId), method: 'send', payload: { json: [] } }];
 
 function spyClientPreSend(t: Parameters<typeof shareOutboundLinkHarness>[0]) {
   const seen: number[] = [];
@@ -49,8 +62,8 @@ test('opens the share link only for an open and writes each conversation request
   assert.equal(h.owner.linkOpens.length, 1);
   const stamp = link.connectionStamp(OWNER_PEER);
   assert.ok(stamp);
-  assert.deepEqual(await link.send(OWNER_PEER, call('c-1'), c.options()), { ok: true, result: { echo: 'call', callId: 'c-1' } });
-  assert.deepEqual(await link.send(OWNER_PEER, [{ op: 'poll', runs: [{ runId: 'run-1', cursor: 0 }], waitMs: 0, maxBytes: 1024 }], c.options()),
+  assert.deepEqual(await link.send(OWNER_PEER, call('c-1'), c.options()), { ok: true, result: { echo: 'call', callId: id('c-1') } });
+  assert.deepEqual(await link.send(OWNER_PEER, [{ op: 'poll', runs: [{ runId: id('run-1'), cursor: 0 }], waitMs: 0, maxBytes: 1024 }], c.options()),
     { ok: true, result: { echo: 'poll', callId: null } });
   assert.equal(link.connectionStamp(OWNER_PEER), stamp);
   assert.equal(h.owner.linkOpens.length, 1);
@@ -93,13 +106,14 @@ test('while a reply is pending, owner close, relay reconnect, revocation, hold, 
       const next = link.send(OWNER_PEER, call('c-after'), c.options());
       if (refusesNext) {
         await assert.rejects(next);
-        assert.equal(stamp, null, `${label}: the old connection no longer has a stamp`);
+        if (label === 'share moved to another owner device') assert.ok(stamp, 'a stamp is not authorization: the old owner is still a host of a received share');
+        else assert.equal(stamp, null, `${label}: the old connection no longer has a stamp`);
       } else {
         assert.equal((await next).ok, true, label);
       }
       // real-wait: an unsent frame has no event to await, so give a resend time to reach the owner.
       await new Promise(resolve => setTimeout(resolve, 100));
-      const seen = h.remoteAgentInvokes().map(row => row.request.callId ?? row.request.op);
+      const seen = h.remoteAgentInvokes().map(name);
       assert.deepEqual(seen, refusesNext ? ['open', 'c-held'] : ['open', 'c-held', 'c-after'], `${label}: the held call is never resent`);
       const writes = refusesNext ? 2 : 3;
       assert.deepEqual({ ...c.calls, preSend: c.calls.preSend >= writes }, { beforeDispatch: writes, preSend: true, written: writes }, label);
@@ -123,7 +137,7 @@ test('a relay reconnect never carries a written request onto the new connection'
   // real-wait: an unsent frame has no event to await, so give a post-reconnect resend time to reach the owner.
   await new Promise(resolve => setTimeout(resolve, 300));
   assert.notEqual(link.connectionStamp(OWNER_PEER), before);
-  assert.deepEqual(h.remoteAgentInvokes().map(row => row.request.callId ?? row.request.op), ['open', 'c-1']);
+  assert.deepEqual(h.remoteAgentInvokes().map(name), ['open', 'c-1']);
   await assert.rejects(link.send(OWNER_PEER, call('c-2'), c.options()), /link is not open|PERMISSION_DENIED/);
   assert.equal(h.remoteAgentInvokes().length, 2);
 });
@@ -133,7 +147,7 @@ test('a written request whose reply is lost with the connection is retracted, no
   const link = h.host.createShareGuestOutboundLink();
   const c = counted();
   await link.send(OWNER_PEER, open(), c.options());
-  h.wire.swallow.add('c-lost');
+  h.wire.swallow.add(id('c-lost'));
   const pending = link.send(OWNER_PEER, call('c-lost'), c.options());
   void pending.catch(() => undefined);
   await until(() => c.calls.written === 2, 'the call is written to the relay');
@@ -145,8 +159,8 @@ test('a written request whose reply is lost with the connection is retracted, no
   await link.send(OWNER_PEER, call('c-next', 'run-2'), c.options());
   // real-wait: a retransmitted frame has no guest-side event, so give the restored link time to replay anything still queued.
   await new Promise(resolve => setTimeout(resolve, 1_500));
-  assert.deepEqual(h.remoteAgentInvokes().map(row => row.request.callId ?? row.request.op), ['open', 'open', 'c-next']);
-  const lostOnWire = h.wire.sent.filter(frame => frame.kind === 'invoke' && wireRequest(frame)?.callId === 'c-lost').length;
+  assert.deepEqual(h.remoteAgentInvokes().map(name), ['open', 'open', 'c-next']);
+  const lostOnWire = h.wire.sent.filter(frame => frame.kind === 'invoke' && wireRequest(frame)?.callId === id('c-lost')).length;
   assert.ok(lostOnWire <= 1, `the lost call was never retransmitted (${lostOnWire} copies on the wire)`);
   assert.ok(c.calls.preSend >= 4);
   assert.equal(c.calls.beforeDispatch, 4);
@@ -159,14 +173,14 @@ test('a frame lost once on the same connection is retransmitted by the link and 
   const c = counted();
   await link.send(OWNER_PEER, open(), c.options());
   const before = link.connectionStamp(OWNER_PEER);
-  h.wire.swallow.add('c-again');
+  h.wire.swallow.add(id('c-again'));
   const preSendsBefore = c.calls.preSend;
   let preSendsAtWrite = -1;
   const reply = await link.send(OWNER_PEER, call('c-again'), { ...c.options(), onRequestWritten() { c.calls.written++; preSendsAtWrite = c.calls.preSend; } });
   assert.deepEqual(reply, { ok: true, result: { echo: 'call' } });
-  const copies = h.wire.sent.filter(frame => frame.kind === 'invoke' && wireRequest(frame)?.callId === 'c-again').length;
+  const copies = h.wire.sent.filter(frame => frame.kind === 'invoke' && wireRequest(frame)?.callId === id('c-again')).length;
   assert.ok(copies >= 2, `the link retransmitted the lost frame (${copies} copies on the wire)`);
-  assert.deepEqual(h.remoteAgentInvokes().map(row => row.request.callId ?? row.request.op), ['open', 'c-again']);
+  assert.deepEqual(h.remoteAgentInvokes().map(name), ['open', 'c-again']);
   assert.equal(c.calls.written, 2);
   assert.ok(preSendsAtWrite > preSendsBefore);
   assert.equal(c.calls.preSend, preSendsAtWrite, 'the retransmit ran no further pre-write check');
@@ -182,7 +196,7 @@ test('the share conversation send port stays dormant: nothing outside device-lin
     'apps/host/src/device-link/shareGuestOutboundLinkCore.test.ts',
     'apps/host/src/device-link-share-guest-outbound.test.ts',
     'apps/host/src/test-support/share-guest-outbound-link.ts',
-    'apps/host/src/assembly/provider-share-guest-outbound-link.test.ts',
+    'apps/host/src/assembly/provider-share-guest-outbound-link.test.ts', 'apps/host/src/device-link-share-executor-link.test.ts',
   ]);
   const hits: string[] = [];
   const walk = (dir: string) => {

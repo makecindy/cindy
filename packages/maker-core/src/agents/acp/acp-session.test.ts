@@ -687,6 +687,49 @@ describe('openAcpSession handshake', () => {
     expect((failure as AcpAccountError).signals).toEqual({ usageLimit: true, usageResetAt: 1_900_000_000_000 });
   });
 
+  it('keeps the failing model in a classified resume error and prompt turn signals', async () => {
+    const oldModel = 'claude-opus-5-5';
+    const resumeAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: {
+        'session/resume': () => {
+          throw Object.assign(new Error('quota'), {
+            code: -32603,
+            data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000, model: oldModel } } },
+          });
+        },
+      },
+    });
+    const failure = await openAcpSession({
+      transport: resumeAgent.transport, cwd: '/w', clientInfo: { name: 'c', version: '1' },
+      resumeSessionId: 'old-1', model: 'gemini-4-neon',
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AcpAccountError);
+    expect((failure as AcpAccountError).classified).toEqual({
+      kind: 'usage-limit', resetsAt: 1_900_000_000_000, model: oldModel,
+    });
+    expect((failure as AcpAccountError).signals).toEqual({
+      usageLimit: true, usageResetAt: 1_900_000_000_000, model: oldModel,
+    });
+
+    const promptAgent = createFakeAgent();
+    const { session, events } = await open(promptAgent);
+    try {
+      await session.send({ type: 'user', content: 'go' });
+      await vi.waitFor(() => expect(promptAgent.prompts).toHaveLength(1));
+      promptAgent.prompts[0]!.settle.reject(Object.assign(new Error('quota'), {
+        code: -32603,
+        data: { _meta: { cindy: { kind: 'usage-limit', resetsAt: 1_900_000_000_000, model: oldModel } } },
+      }));
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
+      expect(events.at(-1)?.data).toMatchObject({
+        reason: 'acp-usage-limit', usageLimit: true, usageResetAt: 1_900_000_000_000, model: oldModel,
+      });
+    } finally {
+      await session.close();
+    }
+  });
+
   it.each([
     {
       name: 'session/new with classified proxy error redacts userinfo in both proxy and message and avoids account cooling',
@@ -3133,6 +3176,33 @@ describe('AcpSession model and effort', () => {
       },
     });
   };
+
+  it('marks an omitted model catalog as unreliable instead of an explicit empty catalog', async () => {
+    const resumeAgent = createFakeAgent({
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+      handlers: { 'session/resume': () => ({}) },
+    });
+    const { session: resumed } = await open(resumeAgent, { resumeSessionId: 'old-omitted-catalog' });
+    const updates: Array<{ omitted: boolean; models: number }> = [];
+    resumed.onCapabilitiesChange((caps) => updates.push({
+      omitted: caps.availableModelsOmitted === true,
+      models: caps.availableModels.length,
+    }));
+    expect(resumed.capabilities.availableModels).toEqual([]);
+    expect(resumed.capabilities.availableModelsOmitted).toBe(true);
+    resumeAgent.update({ sessionUpdate: 'config_option_update', configOptions: makeEffortConfigOptions('v4-flash', 'high') }, 'old-omitted-catalog');
+    await vi.waitFor(() => expect(resumed.capabilities.availableModelsOmitted).toBeUndefined());
+    expect(resumed.capabilities.availableModels.map((model) => model.id)).toEqual(['v4-pro', 'v4-flash']);
+    await resumed.close();
+
+    const emptyAgent = createFakeAgent({
+      configOptions: [{ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'v4-flash', options: [] }],
+    });
+    const { session: empty } = await open(emptyAgent);
+    expect(empty.capabilities.availableModels).toEqual([]);
+    expect(empty.capabilities.availableModelsOmitted).toBeUndefined();
+    await empty.close();
+  });
 
   it('keeps unmodified model defaultEffort after setEffort and marks models switched post-override as defaultEffortUnknown', async () => {
     const agent = createStatefulEffortAgent();

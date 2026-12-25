@@ -3882,7 +3882,7 @@ function resolveCodexCustomProviderRoutingDecision(
       && (path === '/images/generations' || path === '/images/edits')) {
       const refusal = () => codexRouteFailure(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
       if (wasHostedSessionModelAccessRevoked(sessionId)) return refusal();
-      if (explicitProviderId === 'openai' && hasHostedSessionModelAccess(sessionId)) {
+      if (explicitProviderId && hasHostedSessionModelAccess(sessionId) && isOpenAiSubscriptionProviderId(explicitProviderId)) {
         const imageModel = subscriptionImageModelId(explicitProviderId);
         const wireModel = 'gpt-image-2';
         const access = captureHostedSessionModelAccess(sessionId);
@@ -3900,7 +3900,10 @@ function resolveCodexCustomProviderRoutingDecision(
           try {
             getSessionSubscriptionAccount(sessionId);
             const provider = getActiveCatalog().providers.find(candidate => candidate.id === explicitProviderId);
-            return provider?.source === 'builtin' && provider.auth.method === 'oauth'
+            return provider?.auth.method === 'oauth'
+              && (provider.id === 'openai'
+                ? provider.source === 'builtin'
+                : provider.source === 'user' && provider.auth.native === 'codex' && !provider.subscriptionPool)
               && provider.routing.codex?.authStrategy === 'oauth-passthrough'
               && provider.routing.codex.upstream === routing?.upstream && !provider.routing.codex.disabled
               && provider.imageModels?.some(candidate => candidate.id === imageModel && !candidate.disabled) === true

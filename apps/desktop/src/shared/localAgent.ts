@@ -16,6 +16,7 @@ export interface LocalAgentSettingsApi {
   onConfirmation(listener: (request: LocalAgentConfirmation) => void): () => void;
   onConfirmationDismissed(listener: (requestId: string) => void): () => void;
   answerConfirmation(requestId: string, confirmed: boolean): Promise<boolean>;
+  notifyConfirmationReady?(ready: boolean): void;
 }
 
 export interface LocalAgentConfirmation {
