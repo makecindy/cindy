@@ -1,6 +1,7 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { AuthContextValue } from '@/auth/AuthContext';
 import { PEER_FILE_DISK_RESERVE_BYTES, protectPeerMedia } from '@/device-link/peerFileRegistry';
+import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { canShareLightboxImage } from './imageLightboxModel';
 import type { NormalizedToolMedia } from './messageNormalize';
@@ -108,9 +109,14 @@ export function createCachedRemoteMediaQueue(
     else doDelete();
   };
 
-  const lookupImage = async (disk: RemoteMediaDiskCache, source: string, fallback?: string) => {
-    const hit = await disk.lookup(source).catch(() => null)
-      ?? (fallback ? await disk.lookup(fallback).catch(() => null) : null);
+  const lookupImage = async (
+    disk: RemoteMediaDiskCache,
+    source: string,
+    fallback?: string,
+    retain?: Parameters<RemoteMediaDiskCache['lookup']>[2],
+  ): Promise<MobileResolvedRemoteMedia | null> => {
+    const hit = await disk.lookup(source, undefined, retain).catch(() => null)
+      ?? (fallback ? await disk.lookup(fallback, undefined, retain).catch(() => null) : null);
     return hit ? {
       url: hit.uri,
       ossKey: '',
@@ -212,8 +218,15 @@ export function createCachedRemoteMediaQueue(
         ...(mutable ? { revalidate: true } : {}),
         ...(media.videoCompat ? { videoCompat: media.videoCompat } : {}),
         ...fileOptions,
-      }).catch((error: unknown) => {
+      }).catch(async (error: unknown) => {
         if (cloudKey && isMobileAuthOwnerCurrent(owner)) deleteObject({ ossKey: cloudKey });
+        if (mutable && diskCache && isTransientRemoteError(error)) {
+          assertCurrent();
+          const cached = media.thumbnail
+            ? await lookupImage(diskCache, diskSource, bareDiskSource, retain)
+            : await lookupImage(diskCache, bareDiskSource, undefined, retain);
+          if (cached) return cached;
+        }
         throw error;
       });
       try { assertCurrent(); }
