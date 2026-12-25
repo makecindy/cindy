@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'node:path';
 import { promises as fsp } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -28,6 +28,7 @@ vi.mock('../../maker-ipc/reviewOutboundInput', () => ({
 import { withSharedTaskMedia } from '../sharedTaskMediaContext.js';
 import { assertSharedTaskReferences } from '../sharedTaskDispatch.js';
 import { parseAttachmentOssRef, isAttachmentOssRef } from '../../../shared/attachmentOssRef';
+import { setStructuredDiagnosticRecorder } from '../../log-upload/diagnosticSink';
 
 const SHA256 = 'a'.repeat(64);
 
@@ -1065,5 +1066,162 @@ describe('rewriteOutboundMedia — 有界并发、单飞去重与权限弹窗串
 
     dialog.resolve(null);
     await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+});
+
+describe('rewriteOutboundMedia — upload failure diagnostics', () => {
+  const recordedFailures = () => {
+    const recorder = vi.fn();
+    setStructuredDiagnosticRecorder(recorder);
+    return () => recorder.mock.calls.map(([event]) => event).filter((event) => event.category === 'media-error');
+  };
+
+  afterEach(() => setStructuredDiagnosticRecorder(null));
+
+  const waitingForAbort = (opts?: { signal?: AbortSignal }) => new Promise<never>((_, reject) => {
+    opts?.signal?.addEventListener('abort', () => reject(new Error('UPLOAD_CANCELLED')), { once: true });
+  });
+
+  it('keeps one event per failed upload and tags the siblings cancelled by the first failure', async () => {
+    const failures = recordedFailures();
+    const siblingsWaiting = Promise.withResolvers<void>();
+    const failGate = Promise.withResolvers<void>();
+    let waiting = 0;
+    uploadLocalFile.mockImplementation(async (file: string, opts?: { signal?: AbortSignal }) => {
+      if (file === '/batch/root.txt') {
+        await failGate.promise;
+        throw new Error('network boom');
+      }
+      if (++waiting === 3) siblingsWaiting.resolve();
+      return waitingForAbort(opts);
+    });
+    const content = ['root', 'b', 'c', 'd'].map((name) => ({ type: 'file', path: `/batch/${name}.txt`, size: 1 }));
+
+    const pending = withSourceFileAccessRecovery(
+      { selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['sess', { type: 'user', content }]),
+    );
+    await siblingsWaiting.promise;
+    failGate.resolve();
+    await expect(pending).rejects.toThrow('network boom');
+
+    expect(failures()).toHaveLength(4);
+    expect(failures().map((event) => event.code)).toEqual(Array(4).fill('UPLOAD_FAILED'));
+    expect(failures().map((event) => event.meta.reason).sort()).toEqual([
+      'CANCELLED_BY_SIBLING_FAILURE', 'CANCELLED_BY_SIBLING_FAILURE', 'CANCELLED_BY_SIBLING_FAILURE', 'OTHER',
+    ]);
+    expect(failures().every((event) => event.meta.sizeBucket === '<1MB')).toBe(true);
+  });
+
+  it('tags uploads in a batch the sender cancelled', async () => {
+    const failures = recordedFailures();
+    const controller = new AbortController();
+    const started = Promise.withResolvers<void>();
+    let running = 0;
+    uploadLocalFile.mockImplementation(async (_file: string, opts?: { signal?: AbortSignal }) => {
+      if (++running === 2) started.resolve();
+      return waitingForAbort(opts);
+    });
+
+    const pending = withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [
+        { type: 'file', path: '/sender/a.pdf', size: 1 }, { type: 'file', path: '/sender/b.pdf', size: 1 },
+      ] }]));
+    await started.promise;
+    controller.abort();
+    await expect(pending).rejects.toBeDefined();
+
+    expect(failures().map((event) => event.meta.reason)).toEqual(['CANCELLED_BY_SENDER', 'CANCELLED_BY_SENDER']);
+  });
+
+  it('tags a single upload the sender cancelled', async () => {
+    const failures = recordedFailures();
+    const controller = new AbortController();
+    uploadLocalFile.mockImplementationOnce(async () => { controller.abort(); throw new Error('UPLOAD_CANCELLED'); });
+
+    await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/cancelled.pdf', size: 1 }] }]),
+    )).rejects.toThrow('UPLOAD_CANCELLED');
+
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0]).toMatchObject({ code: 'UPLOAD_FAILED', meta: { reason: 'CANCELLED_BY_SENDER' } });
+  });
+
+  it.each([
+    ['the abort reason itself', (signal: AbortSignal) => signal.reason, 'CANCELLED_BY_SENDER'],
+    ['an abort error from somewhere else', () => Object.assign(new Error('aborted'), { name: 'AbortError' }), 'ABORTED'],
+  ] as const)('credits the sender only for %s', async (_name, failure, reason) => {
+    const failures = recordedFailures();
+    const controller = new AbortController();
+    uploadLocalFile.mockImplementationOnce(async () => { controller.abort(); throw failure(controller.signal); });
+
+    await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/aborted.pdf', size: 1 }] }]),
+    )).rejects.toBeDefined();
+
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0].meta.reason).toBe(reason);
+  });
+
+  it('does not credit the sender with a peer cancellation that can also come from a stale connection', async () => {
+    const failures = recordedFailures();
+    const controller = new AbortController();
+    uploadLocalFile.mockImplementationOnce(async () => { controller.abort(); throw new Error('FILE_PEER_CANCELLED'); });
+
+    await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/stale.pdf', size: 1 }] }]),
+    )).rejects.toThrow('FILE_PEER_CANCELLED');
+
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0].meta.reason).toBe('FILE_PEER_CANCELLED');
+  });
+
+  it('does not call a cancellation-shaped error a cancellation when nobody cancelled', async () => {
+    const failures = recordedFailures();
+    uploadLocalFile.mockRejectedValueOnce(new Error('UPLOAD_CANCELLED'));
+
+    await expect(withSourceFileAccessRecovery({ signal: new AbortController().signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/unexpected.pdf' }] }]),
+    )).rejects.toThrow('UPLOAD_CANCELLED');
+
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0].meta.reason).toBe('UPLOAD_CANCELLED');
+  });
+
+  it('records synchronously without reading the file when the sender gave no size', async () => {
+    const failures = recordedFailures();
+    const stat = vi.spyOn(fsp, 'stat');
+    try {
+      uploadLocalFile.mockRejectedValueOnce(Object.assign(new Error('OSS upload failed'), { name: 'OssPutNetworkUnavailableError' }));
+
+      await expect(withSourceFileAccessRecovery({ selectFile: async () => null, assertCurrent: () => {} },
+        () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', path: '/clip.mov' }] }]),
+      )).rejects.toThrow('OSS upload failed');
+
+      expect(failures()).toHaveLength(1);
+      expect(failures()[0].meta).toMatchObject({ reason: 'OSS_NETWORK_UNAVAILABLE' });
+      expect(failures()[0].meta).not.toHaveProperty('sizeBucket');
+      expect(stat).not.toHaveBeenCalled();
+      expect(JSON.stringify(failures()[0])).not.toContain('clip.mov');
+    } finally {
+      stat.mockRestore();
+    }
+  });
+
+  it('keeps the original error when reading it for the diagnostic throws', async () => {
+    const failures = recordedFailures();
+    const hostile = {};
+    for (const key of ['name', 'code', 'message', 'cause']) {
+      Object.defineProperty(hostile, key, { get() { throw new Error('getter exploded'); } });
+    }
+    const controller = new AbortController();
+    uploadBuffer.mockImplementationOnce(async () => { controller.abort(); throw hostile; });
+
+    await expect(withSourceFileAccessRecovery({ signal: controller.signal, selectFile: async () => null, assertCurrent: () => {} },
+      () => rewriteOutboundMedia('maker:send', ['session', { type: 'user', content: [{ type: 'file', base64: 'aGk=', mimeType: 'text/plain' }] }]),
+    )).rejects.toBe(hostile);
+
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0].meta.reason).toBe('OTHER');
   });
 });

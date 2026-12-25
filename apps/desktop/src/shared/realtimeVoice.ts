@@ -161,6 +161,7 @@ export type RealtimeVoiceEvent =
   | { type: 'realtime-utterance'; itemId: string; text: string; question: boolean }
   | { type: 'realtime-reconnecting'; attempt: number; maxAttempts: number }
   | { type: 'realtime-reconnected' }
+  | { type: 'realtime-model'; serverModel?: string }
   | { type: 'realtime-reconnect-audio-lost' };
 
 export function normalizeRealtimeVoiceSelection(

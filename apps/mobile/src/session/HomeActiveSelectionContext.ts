@@ -1,4 +1,4 @@
-import { createContext, useContext } from 'react';
+import { createContext, createElement, useContext, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { ThemeColors, ThemeMode } from '@/theme/tokens';
 import { isWallpaperActive, wallpaperRaisedFill, type WallpaperChoice } from '@/theme/wallpaper';
@@ -13,10 +13,48 @@ export interface HomeActiveSelection {
 
 export const EMPTY_HOME_ACTIVE_SELECTION: HomeActiveSelection = {};
 
-export const HomeActiveSelectionContext = createContext<HomeActiveSelection>(EMPTY_HOME_ACTIVE_SELECTION);
+function createHomeActiveSelectionSource(initial: HomeActiveSelection) {
+  let current = initial;
+  const listeners = new Set<() => void>();
+  return {
+    read: () => current,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    publish(next: HomeActiveSelection) {
+      if (Object.is(current, next)) return;
+      current = next;
+      for (const listener of [...listeners]) listener();
+    },
+  };
+}
 
-export function useHomeActiveSelection(): HomeActiveSelection {
-  return useContext(HomeActiveSelectionContext);
+const HomeActiveSelectionContext = createContext(createHomeActiveSelectionSource(EMPTY_HOME_ACTIVE_SELECTION));
+
+export function HomeActiveSelectionProvider({ value, children }: { value: HomeActiveSelection; children?: ReactNode }) {
+  const [source] = useState(() => createHomeActiveSelectionSource(value));
+  useLayoutEffect(() => source.publish(value), [source, value]);
+  return createElement(HomeActiveSelectionContext.Provider, { value: source }, children);
+}
+
+export function useHomeActiveSelectionValue<T extends string | boolean | undefined | HomeActiveSelection>(
+  select: (selection: HomeActiveSelection) => T,
+): T {
+  const source = useContext(HomeActiveSelectionContext);
+  const read = () => select(source.read());
+  return useSyncExternalStore(source.subscribe, read, read);
+}
+
+const highlightedSelection = (selection: HomeActiveSelection) =>
+  selection.highlightSidebarSelection ? selection : EMPTY_HOME_ACTIVE_SELECTION;
+
+export function useHighlightedHomeSelection(): HomeActiveSelection {
+  return useHomeActiveSelectionValue(highlightedSelection);
+}
+
+export function useHighlightedHomeSessionId(): string | undefined {
+  return useHighlightedHomeSelection().sessionId;
 }
 
 export function resolveSidebarActiveFill(

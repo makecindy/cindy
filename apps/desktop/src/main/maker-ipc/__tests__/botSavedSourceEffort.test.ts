@@ -1,22 +1,44 @@
-import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { BotModelRoute } from '../../../shared/botModelChain';
-import type { ModelGroupsConfig } from '../../../shared/modelGroups.js';
+import { modelGroupCandidateKey, type ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import { createBotModelChainStore } from '../../maker-host/bot-model-chain-settingsCore.js';
 import { modelGroupCandidateRoute } from '../../model-groups/botRoutes.js';
 import * as botRoutes from '../../model-groups/botRoutes.js';
 import { createModelGroupResolver } from '../../model-groups/resolver.js';
 import { createBotModelRouteReconciler } from '../botModelRouteReconciler';
+import { createBotRouteAppliedStore } from '../botRouteAppliedStore.js';
+import { createSetSessionEffort } from '../sessionRuntimeAxisSettings.js';
+import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
+import { clearOwnerScopedSessionRuntimeSelection, getSessionRuntimeControlSnapshot } from '../sessionRuntimeControl.js';
+import { getSessionEffort, setSessionEffort } from '../../maker-host/session-effort-store.js';
+import { bindModelGroupSession, markModelGroupSessionTaskEffort, peekModelGroupSessionBinding } from '../../model-groups/sessionBindings.js';
+
+const owner = vi.hoisted(() => ({ dir: '' }));
+vi.mock(import('../../ownerContext.js'), async original => ({
+  ...await original(),
+  activeDataOwnerId: () => 'owner',
+  ownerScopedPath: (name: string) => join(owner.dir, name),
+}));
+vi.mock('../../localDb/client/current.js', () => ({
+  getDbClient: () => {
+    const query = { from: () => query, where: () => query, limit: async () => [{ status: 'active' }] };
+    return { drizzle: { select: () => query } };
+  },
+}));
 
 const SOURCE = 'src:auto:demo|gpt';
 const CUSTOM = 'custom';
 const FULL = ['low', 'medium', 'high', 'max'];
 const LIMITED = ['low', 'medium', 'high'];
 
-function setup(options: { efforts?: string[]; routeEffort?: string } = {}) {
+function setup(options: { efforts?: string[]; routeEffort?: string; defaultEffort?: string } = {}) {
   const view = (id: string, efforts: string[]) => ({
     id, name: id, source: 'user', connected: true, agents: ['codex'], routing: { codex: { enabled: true } },
-    models: { codex: [{ id: 'gpt', name: 'Demo', mode: 'chat', efforts, defaultEffort: 'medium' }] },
+    models: { codex: [{ id: 'gpt', name: 'Demo', mode: 'chat', efforts, defaultEffort: options.defaultEffort ?? 'medium' }] },
   }) as unknown as ProviderView;
   const candidates = ['a', 'b'].map((providerId) => ({ agentKind: 'codex' as const, providerId, model: 'gpt' }));
   const config: ModelGroupsConfig = { routes: [
@@ -30,13 +52,13 @@ function setup(options: { efforts?: string[]; routeEffort?: string } = {}) {
     harnessInstalled: async () => true, quotaWindows: async () => new Map(), scope: () => 'owner', now: () => 1_800_000_000_000,
   });
   const contexts: unknown[] = [];
-  const pick = async (id: string, limits: { dryRun: boolean; context?: { effort?: string } }) => {
+  const pick = async (id: string, limits: { dryRun: boolean; context?: { effort?: string; taskEffort?: true } }) => {
     contexts.push(limits.context);
     const result = await resolver.resolve({ selection: { type: 'route', id }, dryRun: limits.dryRun,
       ...(limits.context ? { context: limits.context } : {}) });
     return result.outcome === 'routed' ? result.route : null;
   };
-  return { pick, contexts };
+  return { pick, contexts, config };
 }
 
 const saved = (modelGroup: string, effort = 'max'): BotModelRoute =>
@@ -108,7 +130,167 @@ describe('saved companion effort on provider source routes', () => {
 
   it.each(['medium', 'low', null])('does not raise a conversation already on %s', async (effort) => {
     const source = setup();
-    expect(await firstTurn(saved(SOURCE), effort, source.pick)).toMatchObject({ effort: null });
-    expect(source.contexts).toEqual([undefined]);
+    expect(await firstTurn(saved(SOURCE), effort, source.pick)).toMatchObject({ effort });
+    expect(source.contexts).toEqual([effort ? { effort } : undefined]);
+  });
+
+  it('keeps the current session effort when the model default is higher than the saved route', async () => {
+    const source = setup({ defaultEffort: 'high' });
+    expect(await firstTurn(saved(SOURCE), 'medium', source.pick)).toMatchObject({ effort: 'medium' });
+    expect(source.contexts).toEqual([{ effort: 'medium' }]);
+  });
+});
+
+describe('task effort before the first companion send', () => {
+  afterEach(() => {
+    clearOwnerScopedSessionRuntimeSelection();
+    if (owner.dir) rmSync(owner.dir, { recursive: true, force: true });
+    owner.dir = '';
+  });
+
+  function conversation(bound = false, efforts = FULL, routeEffort: string | null = 'high') {
+    owner.dir = mkdtempSync(join(tmpdir(), 'bot-effort-'));
+    const source = setup({ ...(routeEffort ? { routeEffort } : {}), efforts });
+    const current = { agentKind: 'codex' as const, model: 'gpt', providerId: 'a', effort: 'high' as string | null, fastMode: false };
+    const id = 'canonical';
+    if (bound) expect(bindModelGroupSession(id, { type: 'route', id: SOURCE }, modelGroupCandidateKey(current))).toBe(true);
+    let pendingChoice = false;
+    const apply = vi.fn<Parameters<typeof createBotModelRouteReconciler>[0]['apply']>(async (_id, target) => {
+      Object.assign(current, target);
+      setSessionEffort(id, target.effort);
+    });
+    const open = () => createBotModelRouteReconciler({
+      ownerEpoch: () => 'owner', applied: createBotRouteAppliedStore(() => owner.dir),
+      read: async () => ({
+        current: { ...current }, chain: [saved(SOURCE, 'high')],
+        modelGroupsSignature: botRoutes.botModelGroupsSignature([saved(SOURCE)], source.config),
+        acceptsTaskEffort: !pendingChoice,
+        hasRuntimeOverride: getSessionRuntimeControlSnapshot(id).effectiveOverride !== null,
+      }),
+      apply,
+      pickModelGroup: async (groupId, _saved, options) => {
+        const route = await source.pick(groupId, options);
+        return route && { route: { ...current, providerId: route.providerId, effort: route.effort ?? null }, commit: vi.fn() };
+      },
+    });
+    const reconcile = open();
+    const persist = vi.fn(async (_id: string, patch: { effort: string }) => { current.effort = patch.effort; });
+    const set = createSetSessionEffort({
+      maker: { getSession: vi.fn(), closeSession: vi.fn(), closeSessionIfCurrent: vi.fn() },
+      agentSwitchPending: new Map() as never,
+      assertReviewSettingsUnlocked: vi.fn(), broadcastSessionRuntimeProjection: async () => {},
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      updateScheduledPreference: vi.fn(), stagePendingUserRuntimeAxis: vi.fn(), updateSavedScheduledAxis: vi.fn(),
+      resolvePendingRuntimeAxisPatch: async (_id, patch) => patch,
+      readSessionRuntimeProfiles: vi.fn(), recoverRemoteRuntimeAxisPersistence: vi.fn(),
+      markRemoteSettingPersistedInsideHandler: vi.fn(), persistSessionFields: persist as never,
+      getPendingCredentialSwitchHolder: () => null,
+      updateRouteEffort: async (_id, effort) => {
+        pendingChoice = effort === '';
+        return pendingChoice;
+      },
+      rememberTaskEffort: async (sessionId, effort) => {
+        markModelGroupSessionTaskEffort(sessionId, effort);
+        await reconcile.rememberTaskEffort(sessionId, effort);
+      },
+      log: { debug: vi.fn(), warn: vi.fn() } as never,
+    });
+    return { id, set, reconcile, open, current, apply, persist, source };
+  }
+
+  it.each([false, true])('uses the committed task effort on preview, send and restart (bound=%s)', async bound => {
+    const h = conversation(bound);
+    await h.set(h.id, 'low', true);
+    expect(peekModelGroupSessionBinding(h.id)?.taskEffortLevel).toBe(bound ? 'low' : undefined);
+    expect(getSessionEffort(h.id)).toBe('low');
+    const preview = await h.reconcile.preview(h.id);
+    const send = h.open();
+    await send(h.id);
+    await send(h.id);
+    await h.open()(h.id);
+    expect([preview?.effort, h.current.effort, getSessionEffort(h.id)]).toEqual(['low', 'low', 'low']);
+    expect(h.source.contexts).toEqual(Array(2).fill({ effort: 'low', taskEffort: true }));
+    expect(h.apply).not.toHaveBeenCalled();
+    h.source.config.routes[0]!.effort = 'medium';
+    await send(h.id);
+    expect(h.current.effort).toBe('medium');
+  });
+
+  it('keeps an ordinary current value out of the task preference after a failed save', async () => {
+    const h = conversation();
+    await h.set(h.id, 'low');
+    h.persist.mockRejectedValueOnce(new Error('write failed'));
+    await expect(h.set(h.id, 'low', true)).rejects.toThrow('write failed');
+    await h.reconcile(h.id);
+    expect(h.current.effort).toBe('high');
+    expect(h.source.contexts).toStrictEqual([{ effort: 'low' }]);
+  });
+
+  it('still switches away from a disabled source and respects the new source capabilities', async () => {
+    const h = conversation(false, LIMITED);
+    h.current.providerId = 'b';
+    h.source.config.routes[0]!.candidates[1]!.off = true;
+    await h.set(h.id, 'max', true);
+    await h.reconcile(h.id);
+    expect(h.source.contexts).toEqual([{ effort: 'max', taskEffort: true }]);
+    expect(h.current).toMatchObject({ providerId: 'a', effort: 'high' });
+  });
+
+  it('keeps the latest committed level and retries a failed switch without losing it', async () => {
+    const h = conversation();
+    h.current.providerId = 'b';
+    await h.set(h.id, 'medium', true);
+    await h.set(h.id, 'low', true);
+    h.apply.mockRejectedValueOnce(new Error('switch failed'));
+    await expect(h.reconcile(h.id)).rejects.toThrow('switch failed');
+    await h.open()(h.id);
+    expect(h.current).toMatchObject({ providerId: 'a', effort: 'low' });
+  });
+
+  it('does not apply the preference to a newer default or explicit profile save', async () => {
+    const h = conversation();
+    await h.set(h.id, 'low', true);
+    h.source.config.routes[0]!.effort = 'medium';
+    expect((await h.open().preview(h.id))?.effort).toBe('medium');
+    h.source.config.routes[0]!.effort = 'high';
+    await h.reconcile.profileChanged(h.id);
+    expect(h.current.effort).toBe('high');
+  });
+
+  it('lets a deferred route reset supersede the task effort before sending', async () => {
+    const h = conversation(true);
+    await h.set(h.id, 'low', true);
+    await h.set(h.id, '', true);
+    expect((await h.reconcile.preview(h.id))?.effort).toBe('high');
+    await h.reconcile(h.id);
+    expect(h.current.effort).toBe('high');
+  });
+
+  it.each([false, true])('keeps a manually chosen effort on an applied session when its source route gains an explicit effort (bound=%s)', async bound => {
+    const h = conversation(bound, FULL, null);
+    await h.reconcile(h.id);
+    expect(h.apply).not.toHaveBeenCalled();
+    await h.set(h.id, 'medium', true);
+    expect((await h.reconcile.preview(h.id))?.effort).toBe('medium');
+    h.source.config.routes[0]!.effort = 'high';
+    expect((await h.reconcile.preview(h.id))?.effort).toBe('medium');
+    expect(h.source.contexts.at(-1)).toEqual({ effort: 'medium', taskEffort: true });
+    await h.open()(h.id);
+    expect(h.current.effort).toBe('medium');
+    expect(getSessionEffort(h.id)).toBe('medium');
+    h.source.config.routes[0]!.effort = 'low';
+    expect((await h.open().preview(h.id))?.effort).toBe('medium');
+  });
+
+  it.each([false, true])('still switches away from a disabled source after a manual effort change on an applied session (bound=%s)', async bound => {
+    const h = conversation(bound, FULL, null);
+    await h.reconcile(h.id);
+    expect(h.apply).not.toHaveBeenCalled();
+    h.source.config.routes[0]!.candidates[0]!.off = true;
+    await h.set(h.id, 'medium', true);
+    await h.reconcile(h.id);
+    expect(h.apply).toHaveBeenCalledTimes(1);
+    expect(h.current).toMatchObject({ providerId: 'b', effort: 'medium' });
+    expect(getSessionEffort(h.id)).toBe('medium');
   });
 });

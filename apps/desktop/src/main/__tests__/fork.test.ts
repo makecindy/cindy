@@ -1445,10 +1445,23 @@ describe('forkSessionAtMessage', () => {
     expect(txCalls).toHaveLength(1);
   });
 
-  it.each([false, true])('uses a completed Codex reply instead of a route card after a handoff (prior reply: %s)', async hasReply => {
+  it.each([
+    ['desktop', null, false, true],
+    ['desktop', null, false, false],
+    ['canonical', null, false, true],
+    ['canonical', null, false, false],
+    ['canonical', null, true, true],
+    ['thread', 'dm-thread:1', false, true],
+    ['group', 'group:1', false, true],
+    ['canonical', 'im:telegram:g:stale', false, true],
+    ['canonical', null, false, true, { canonicalSessionId: null }],
+    ['canonical', null, false, true, { hiddenAt: 2 }],
+    ['canonical', null, false, true, { status: 'paused' }],
+    [null, null, false, true],
+  ] as const)('forks only completed history of an eligible main chat (%s, %s, %s, %s, %j)', async (role, routeKey, archived, hasReply, profileOverrides?) => {
     const sqlite = new Database(':memory:');
     try {
-      for (const table of [sessions, messages]) {
+      for (const table of [sessions, messages, schema.botProfiles, schema.botSessionLinks]) {
         const config = getTableConfig(table);
         sqlite.exec(`CREATE TABLE "${config.name}" (${config.columns.map(column =>
           `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`,
@@ -1456,8 +1469,15 @@ describe('forkSessionAtMessage', () => {
       }
       const db = drizzle(sqlite, { schema });
       db.insert(sessions).values({
-        id: 'src-session', title: 'Codex task', agentKind: 'codex', sdkSessionId: 'source-sdk',
-        activeTurnStartedAt: 3000, lastTurnEndedAt: 2500, createdAt: 1, updatedAt: 1,
+        id: 'src-session', title: 'Companion chat', source: role === 'desktop' ? 'desktop' : 'bot', agentKind: 'codex', sdkSessionId: 'source-sdk',
+        activeTurnStartedAt: 3000, lastTurnEndedAt: hasReply || role === 'desktop' ? 2500 : null, createdAt: 1, updatedAt: 1,
+      }).run();
+      db.insert(schema.botProfiles).values({
+        id: 'bot', displayName: 'Companion', canonicalSessionId: 'src-session', createdAt: 1, updatedAt: 1, ...profileOverrides,
+      }).run();
+      if (role && role !== 'desktop') db.insert(schema.botSessionLinks).values({
+        id: 'link', botId: 'bot', sessionId: 'src-session', role, routeKey, createdAt: 1,
+        archivedAt: archived ? 2 : null,
       }).run();
       const insertMessage = (id: string, role: 'user' | 'assistant', createdAt: number, agentMeta?: object) => {
         db.insert(messages).values({
@@ -1493,12 +1513,20 @@ describe('forkSessionAtMessage', () => {
         return { newSdkSessionId: 'child-sdk', uuidMap: new Map(), usedNativeForkAnchor: true };
       });
 
+      if ((role !== 'canonical' && role !== 'desktop') || archived || routeKey || profileOverrides) {
+        await expect(createSideChat('src-session')).rejects.toMatchObject({ code: 'UNSUPPORTED_HISTORY' });
+        expect(forkSdkSessionMock).not.toHaveBeenCalled();
+        return;
+      }
       if (!hasReply) {
         await expect(createSideChat('src-session')).rejects.toMatchObject({ code: 'NO_PRIOR_ASSISTANT' });
         expect(forkSdkSessionMock).not.toHaveBeenCalled();
         return;
       }
       const child = await createSideChat('src-session');
+      expect(db.select().from(sessions).where(eq(sessions.id, 'src-session')).get()).toMatchObject({
+        status: 'active', activeTurnStartedAt: 3000, lastTurnEndedAt: 2500,
+      });
       expect(forkSdkSessionMock).toHaveBeenCalledExactlyOnceWith('codex', expect.objectContaining({
         lastTurnId: 'completed-turn', sourceSdkSessionId: 'source-sdk',
       }));
@@ -4145,6 +4173,15 @@ describe('forkSessionAtMessage', () => {
     expect(txArgs.targetCreatedAt).toBe(3000);
     expect(txArgs.newMessageIds).toHaveLength(3);
     expect(txArgs.newSession.forkedAtMessageId).toBe('asst-mid-cid');
+    const uuidV7Re = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    for (let i = 0; i < txArgs.newMessageIds.length; i += 1) {
+      expect(txArgs.newMessageIds[i]!.id).toMatch(uuidV7Re);
+      expect(txArgs.newMessageIds[i]!.clientId).toMatch(uuidV7Re);
+      if (i > 0) {
+        expect(txArgs.newMessageIds[i - 1]!.id < txArgs.newMessageIds[i]!.id).toBe(true);
+        expect(txArgs.newMessageIds[i - 1]!.clientId < txArgs.newMessageIds[i]!.clientId).toBe(true);
+      }
+    }
   });
 
   it.each([false, true])('assistant target (claude): resolves synthetic block uuid through JSONL request id (secondary=%s)', async (secondary) => {
@@ -4706,5 +4743,21 @@ describe('Codex native boundary helpers skip synthetic assistant cards', () => {
         'thread-x',
       ),
     ).toBeUndefined();
+  });
+
+  it('createMonotonicUuidV7 stays strictly monotonic and RFC 9562 v7 across 12-bit counter rollover and clock rollback', async () => {
+    const { createMonotonicUuidV7 } = await import('../maker-orchestration/fork');
+    const uuidV7Re = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const baseMs = Date.now() + 60_000;
+    const seen = new Set<string>();
+    let prev = '';
+    for (let i = 0; i < 5_000; i += 1) {
+      const id = createMonotonicUuidV7(i === 4_500 ? baseMs - 10_000 : baseMs);
+      expect(id).toMatch(uuidV7Re);
+      expect(seen.has(id)).toBe(false);
+      seen.add(id);
+      if (prev) expect(prev < id).toBe(true);
+      prev = id;
+    }
   });
 });

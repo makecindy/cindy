@@ -2,16 +2,40 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { AgentInputSendOpts } from '../agent-input-coordinator.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
+import type { AgentEvent } from '@cindy/maker-core';
 import {
   ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON,
   ACP_TRANSIENT_MODEL_CATALOG_MAX_CONSECUTIVE_ATTEMPTS,
 } from '../interruptedTurnAutoResume.js';
+import { redactEventForRenderer } from '../rendererEventRedaction.js';
+import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
 
 const AGY_PROVIDER_ID = 'acp-plugin:_root__cindy-antigravity-acp:agy';
 const AGY_STALE_CATALOG_MESSAGE =
   'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found';
 const AGY_EXECUTOR_STEP_MESSAGE =
   'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
+const UNREADABLE_MEDIA_PEER =
+  'INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.';
+const UNREADABLE_MEDIA_MESSAGE = `ACP session/prompt failed (-32603): ${UNREADABLE_MEDIA_PEER}`;
+
+function readUnreadableMediaFailure(message = UNREADABLE_MEDIA_MESSAGE) {
+  const event: AgentEvent = {
+    type: 'error',
+    data: {
+      message,
+      reason: 'acp-request-failed',
+      errorStatus: 400,
+      usageLimit: false,
+      unreadableMedia: message === UNREADABLE_MEDIA_MESSAGE,
+      isTerminal: true,
+    },
+  };
+  return readTerminalTurnErrorSignals(event, redactEventForRenderer(event), {
+    providerId: AGY_PROVIDER_ID,
+    hasRecoverableSessionContext: true,
+  });
+}
 
 function makeAgyItem(
   clientId: string,
@@ -334,5 +358,169 @@ describe('ACP transient runtime rebuild recovery', () => {
     expect(String((resumed.dispatched[1]?.message as { content?: string })?.content)).toMatch(
       /continue from where it left off/i,
     );
+  });
+
+  it.each([
+    ['structured unreadable-media signal', true],
+    ['message-only unreadable-media rejection', false],
+  ])('closes the poisoned ACP runtime once on manual retry for %s', async (_label, structured) => {
+    const h = createRebuildHarness();
+    const sid = `unreadable-media-manual-${String(structured)}`;
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeAgyItem('u1', 'fix the broken video handling'));
+    await h.waitForDispatched(sid, 1);
+    const poisonedRuntime = h.getRuntime();
+    expect(poisonedRuntime?.id).toBe(1);
+
+    h.setRunning(false);
+    const failure = structured
+      ? readUnreadableMediaFailure()
+      : { message: UNREADABLE_MEDIA_MESSAGE, signals: { reason: 'acp-request-failed', errorStatus: 400, usageLimit: false } };
+    h.coordinator.onTurnEvent(sid, 'error', failure.message, failure.signals);
+
+    const outcome = await h.coordinator.retryLastErrorWithOutcome(sid);
+    expect(outcome.outcome).toBe('resumed');
+    await h.waitForDispatched(sid, 2);
+
+    expect(h.closeSessionForRebuild).toHaveBeenCalledTimes(1);
+    expect(h.closedRuntimes).toEqual([poisonedRuntime]);
+    expect(h.dispatched[1]?.runtimeId).toBe(2);
+    expect(h.dispatched[1]?.message).toEqual({ type: 'user', content: 'fix the broken video handling' });
+  });
+
+  it.each([
+    ['structured unreadable-media signal', true],
+    ['message-only unreadable-media rejection', false],
+  ])('closes the poisoned ACP runtime once before dispatching a follow-up for %s', async (_label, structured) => {
+    const h = createRebuildHarness();
+    const sid = `unreadable-media-follow-up-${String(structured)}`;
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeAgyItem('u1', 'first prompt'));
+    await h.waitForDispatched(sid, 1);
+    const poisonedRuntime = h.getRuntime();
+    expect(poisonedRuntime?.id).toBe(1);
+
+    h.setRunning(false);
+    const failure = structured
+      ? readUnreadableMediaFailure()
+      : { message: UNREADABLE_MEDIA_MESSAGE, signals: { reason: 'acp-request-failed', errorStatus: 400, usageLimit: false } };
+    h.coordinator.onTurnEvent(sid, 'error', failure.message, failure.signals);
+
+    h.coordinator.clearError(sid);
+    h.coordinator.enqueue(sid, makeAgyItem('u2', 'continue please'));
+    await h.waitForDispatched(sid, 2);
+
+    expect(h.closeSessionForRebuild).toHaveBeenCalledTimes(1);
+    expect(h.closedRuntimes).toEqual([poisonedRuntime]);
+    expect(h.dispatched[1]?.runtimeId).toBe(2);
+    expect(h.dispatched[1]?.message).toEqual({ type: 'user', content: 'continue please' });
+  });
+
+  it('omits failed unreadable-media attachments when rebuilding on manual retry', async () => {
+    const h = createRebuildHarness();
+    const sid = 'unreadable-media-attachment';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = makeAgyItem('u1', 'describe this clip');
+    item.persistedContent = JSON.stringify({ text: 'describe this clip', images: [{ url: '/repo/clip.mp4', mimeType: 'video/mp4' }] });
+    item.files = [{
+      id: 'f1',
+      name: 'clip.mp4',
+      path: '/repo/clip.mp4',
+      ext: '.mp4',
+      size: 16,
+      category: 'file',
+      mimeType: 'video/mp4',
+      base64: 'Q09SUlVQVEVE',
+    }];
+    item.chatMessage = {
+      ...item.chatMessage,
+      images: [{ url: '/repo/clip.mp4', mimeType: 'video/mp4', originalName: 'clip.mp4' }],
+    };
+    h.coordinator.enqueue(sid, item);
+    await h.waitForDispatched(sid, 1);
+    expect(JSON.stringify(h.dispatched[0]?.message)).toContain('Q09SUlVQVEVE');
+
+    h.setRunning(false);
+    const failure = readUnreadableMediaFailure();
+    h.coordinator.onTurnEvent(sid, 'error', failure.message, failure.signals);
+
+    const outcome = await h.coordinator.retryLastErrorWithOutcome(sid);
+    expect(outcome.outcome).toBe('resumed');
+    await h.waitForDispatched(sid, 2);
+    expect(h.closeSessionForRebuild).toHaveBeenCalledTimes(1);
+    expect(h.dispatched[1]?.runtimeId).toBe(2);
+    expect(h.dispatched[1]?.message).toEqual({ type: 'user', content: 'describe this clip' });
+    expect(JSON.stringify(h.dispatched[1]?.message)).not.toContain('clip.mp4');
+    expect(JSON.stringify(h.dispatched[1]?.message)).not.toContain('Q09SUlVQVEVE');
+  });
+
+  it('keeps recovery instead of dispatching an empty message when retrying an attachment-only unreadable-media turn', async () => {
+    const h = createRebuildHarness();
+    const sid = 'unreadable-media-attachment-only';
+    await h.coordinator.ensureQueueRestored(sid);
+    const item = makeAgyItem('u1', '');
+    item.persistedContent = JSON.stringify({ text: '', images: [{ url: '/repo/clip.mp4', mimeType: 'video/mp4' }] });
+    item.files = [{
+      id: 'f1',
+      name: 'clip.mp4',
+      path: '/repo/clip.mp4',
+      ext: '.mp4',
+      size: 16,
+      category: 'file',
+      mimeType: 'video/mp4',
+      base64: 'Q09SUlVQVEVE',
+    }];
+    item.chatMessage = {
+      ...item.chatMessage,
+      content: '',
+      images: [{ url: '/repo/clip.mp4', mimeType: 'video/mp4', originalName: 'clip.mp4' }],
+    };
+    h.coordinator.enqueue(sid, item);
+    await h.waitForDispatched(sid, 1);
+    expect(JSON.stringify(h.dispatched[0]?.message)).toContain('Q09SUlVQVEVE');
+
+    h.setRunning(false);
+    const failure = readUnreadableMediaFailure();
+    h.coordinator.onTurnEvent(sid, 'error', failure.message, failure.signals);
+
+    const outcome = await h.coordinator.retryLastErrorWithOutcome(sid);
+    expect(outcome.outcome).toBe('no-progress');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.closeSessionForRebuild).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).error).toBe(UNREADABLE_MEDIA_MESSAGE);
+    expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('active-turn');
+
+    h.coordinator.clearError(sid);
+    h.coordinator.enqueue(sid, makeAgyItem('u2', 'describe the frames instead'));
+    await h.waitForDispatched(sid, 2);
+    expect(h.closeSessionForRebuild).toHaveBeenCalledTimes(1);
+    expect(h.dispatched[1]?.runtimeId).toBe(2);
+    expect(h.dispatched[1]?.message).toEqual({ type: 'user', content: 'describe the frames instead' });
+  });
+
+  it('keeps other 400s and quoted user text from poisoning the runtime', async () => {
+    const cases: Array<[string, string]> = [
+      ['other 400', 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the request is malformed.'],
+      ['quoted user text', `ACP session/prompt failed (-32603): User quoted: "${UNREADABLE_MEDIA_PEER}"`],
+      ['user text ending with quote', `ACP session/prompt failed (-32603): ${UNREADABLE_MEDIA_PEER} was quoted by the user`],
+    ];
+    for (const [label, message] of cases) {
+      const h = createRebuildHarness();
+      const sid = `non-poison-${label}`;
+      await h.coordinator.ensureQueueRestored(sid);
+      h.coordinator.enqueue(sid, makeAgyItem('u1', 'first prompt'));
+      await h.waitForDispatched(sid, 1);
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', message, {
+        reason: 'acp-request-failed',
+        errorStatus: 400,
+        usageLimit: false,
+      });
+      h.coordinator.clearError(sid);
+      h.coordinator.enqueue(sid, makeAgyItem('u2', 'continue please'));
+      await h.waitForDispatched(sid, 2);
+      expect(h.closeSessionForRebuild, label).not.toHaveBeenCalled();
+      expect(h.dispatched[1]?.runtimeId, label).toBe(1);
+    }
   });
 });

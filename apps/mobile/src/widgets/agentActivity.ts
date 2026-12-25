@@ -208,8 +208,9 @@ function collectFilteredActivityCandidates(
         teammate: isTeammateOwnInboxTask(session),
         turnInboxPolicy,
         projectMuted,
+        autoRuns: options?.homeMetadata?.autoRuns?.(session),
       }, nowMs);
-      if (section !== 'inbox' && section !== 'working') return [];
+      if (section !== 'inbox' && (section !== 'working' || !running)) return [];
       if (section === 'inbox' && options?.inboxCompletePreviewIds?.has(session.id)) return [];
     }
 
